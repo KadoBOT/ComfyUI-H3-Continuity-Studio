@@ -17,7 +17,7 @@ import {
   watchEvent,
 } from '../../web/h3c_render_watch.mjs';
 import { isolateVideoPrompt, videoOutputs } from '../../web/h3c_stills.mjs';
-import { Studio } from '../../web/h3c_studio.mjs?v=8757f3705db5';
+import { Studio } from '../../web/h3c_studio.mjs?v=c7dc0af7f014';
 
 function setupStudioDom() {
   installDom();
@@ -1498,12 +1498,167 @@ test('Studio preflight banner sets unique Apply aria-labels, preserves keyboard 
 
   // Clear banner when all models are relinked -> polite announcement and focus moves out of hidden banner.
   announcements.length = 0;
-  studio.syncModelPreflight(null);
+  studio.syncModelPreflight(null, { reason: 'resolved' });
   assert.equal(studio.preflightBanner.hidden, true);
   assert.ok(
     announcements.some((a) => a.msg === 'All missing workflow models relinked.' && a.opts?.politeness === 'polite'),
-    'clearing preflight banner after missing models must announce resolution politely',
+    'clearing preflight banner with reason=resolved must announce resolution politely',
   );
   assert.notEqual(document.activeElement, remainingSelects[0], 'focus must not remain on detached select');
   assert.equal(studio.preflightBanner.contains(document.activeElement), false, 'focus must move out of hidden preflight banner');
+
+  // Dismiss announces dismissal (never relinking), and implicit null (host switch) stays silent.
+  studio.syncModelPreflight(twoMissing);
+  announcements.length = 0;
+  studio.syncModelPreflight(null, { reason: 'dismissed' });
+  assert.equal(studio.preflightBanner.hidden, true);
+  assert.ok(
+    announcements.some((a) => a.msg === 'Model preflight notice dismissed.' && a.opts?.politeness === 'polite'),
+    'dismissing preflight banner must announce dismissal politely',
+  );
+  assert.equal(
+    announcements.some((a) => a.msg === 'All missing workflow models relinked.'),
+    false,
+    'dismissing preflight banner must NOT announce that models were relinked',
+  );
+
+  studio.syncModelPreflight(twoMissing);
+  announcements.length = 0;
+  studio.syncModelPreflight(null);
+  assert.equal(studio.preflightBanner.hidden, true);
+  assert.equal(announcements.length, 0, 'implicit null sync (e.g. host switch) must not emit any announcement');
+
+  studio.syncModelPreflight(twoMissing);
+  announcements.length = 0;
+  studio.syncModelPreflight({ ok: true });
+  assert.equal(studio.preflightBanner.hidden, true);
+  assert.ok(
+    announcements.some((a) => a.msg === 'All missing workflow models relinked.' && a.opts?.politeness === 'polite'),
+    'syncModelPreflight({ ok: true }) must announce resolution politely',
+  );
+});
+
+test('Studio preflight focus recovers even when disabling a button synchronously blurs document.activeElement to document.body', async () => {
+  setupStudioDom();
+  const studio = new Studio();
+  studio.root.hidden = false;
+  const announcements = [];
+  studio.announcer = {
+    announce(msg, opts) { announcements.push({ msg, opts }); },
+    clear() {},
+    destroy() {},
+  };
+
+  // Mimic real browser behavior: setting el.disabled = true synchronously blurs activeElement to document.body.
+  const installBrowserDisableBlur = (el) => {
+    let disabled = Boolean(el.disabled);
+    Object.defineProperty(el, 'disabled', {
+      configurable: true,
+      get() { return disabled; },
+      set(next) {
+        disabled = Boolean(next);
+        if (disabled && document.activeElement === el) {
+          document.activeElement = document.body;
+        }
+      },
+    });
+  };
+
+  const row1 = {
+    nodeId: '1',
+    classType: 'UNETLoader',
+    nodeTitle: '1. Load H3 Diffusion Model',
+    inputName: 'unet_name',
+    missingFile: 'missing_a.safetensors',
+    suggestions: ['good_unet.safetensors'],
+    installedModels: ['good_unet.safetensors'],
+    totalInstalled: 1,
+  };
+  const row2 = {
+    nodeId: '3',
+    classType: 'VAELoader',
+    nodeTitle: '3. Load H3 Video VAE',
+    inputName: 'vae_name',
+    missingFile: 'missing_b.safetensors',
+    suggestions: ['good_vae.safetensors'],
+    installedModels: ['good_vae.safetensors'],
+    totalInstalled: 1,
+  };
+
+  let currentReport = { ok: false, unavailable: false, warning: '', missing: [row1, row2] };
+  studio.host = {
+    history: { endGroup() {} },
+    modelPreflightState: () => currentReport,
+    dismissModelPreflight: () => {
+      currentReport = null;
+      studio.syncModelPreflight(undefined, { reason: 'dismissed' });
+    },
+    relinkWorkflowModels: async (updates) => {
+      await Promise.resolve();
+      const relinkedIds = new Set(updates.map((u) => u.nodeId));
+      const remaining = (currentReport?.missing || []).filter((entry) => !relinkedIds.has(entry.nodeId));
+      if (remaining.length > 0) {
+        currentReport = { ok: false, unavailable: false, warning: '', missing: remaining };
+        studio.syncModelPreflight(currentReport);
+      } else {
+        currentReport = null;
+        studio.syncModelPreflight(undefined, { reason: 'resolved' });
+      }
+    },
+  };
+
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+
+  // 1) Row Apply button blurs to document.body on disabled=true -> focus still recovers to remaining row's <select>.
+  studio.syncModelPreflight(currentReport);
+  const applyBtns = findAll(studio.preflightList, (n) => n.className?.includes('h3cx-preflight-apply'));
+  assert.equal(applyBtns.length, 2);
+  installBrowserDisableBlur(applyBtns[0]);
+  applyBtns[0].focus();
+  assert.equal(document.activeElement, applyBtns[0]);
+
+  applyBtns[0].click();
+  assert.equal(document.activeElement, document.body, 'disabling the clicked button should blur activeElement to document.body');
+  await flush();
+
+  const remainingSelects = findAll(studio.preflightList, (n) => n.className?.includes('h3cx-preflight-select'));
+  assert.equal(remainingSelects.length, 1);
+  assert.equal(document.activeElement, remainingSelects[0], 'focus must recover to next remaining row select after browser disable-blur');
+
+  // 2) Relink All Suggested blurs to document.body on disabled=true -> banner hides, announces relinking, and focus recovers to visible Studio control.
+  installBrowserDisableBlur(studio.preflightRelinkAllBtn);
+  studio.preflightRelinkAllBtn.focus();
+  assert.equal(document.activeElement, studio.preflightRelinkAllBtn);
+  announcements.length = 0;
+
+  studio.preflightRelinkAllBtn.click();
+  assert.equal(document.activeElement, document.body);
+  await flush();
+
+  assert.equal(studio.preflightBanner.hidden, true);
+  assert.notEqual(document.activeElement, document.body, 'focus must recover to a Studio control rather than staying on document.body');
+  assert.equal(studio.preflightBanner.contains(document.activeElement), false);
+  assert.ok(
+    announcements.some((a) => a.msg === 'All missing workflow models relinked.' && a.opts?.politeness === 'polite'),
+    'Relink All Suggested clearing the banner must announce resolution politely',
+  );
+
+  // 3) Clicking Dismiss button calls host.dismissModelPreflight -> announces dismissal and never announces relinking.
+  currentReport = { ok: false, unavailable: false, warning: '', missing: [row1] };
+  studio.syncModelPreflight(currentReport);
+  announcements.length = 0;
+  studio.preflightDismissBtn.focus();
+  studio.preflightDismissBtn.click();
+  assert.equal(studio.preflightBanner.hidden, true);
+  assert.ok(
+    announcements.some((a) => a.msg === 'Model preflight notice dismissed.' && a.opts?.politeness === 'polite'),
+    'clicking Dismiss must announce dismissal politely',
+  );
+  assert.equal(
+    announcements.some((a) => a.msg === 'All missing workflow models relinked.'),
+    false,
+    'clicking Dismiss must not announce relinking',
+  );
+
+  studio.close();
 });

@@ -1606,6 +1606,12 @@ export class Studio {
       && this.preflightBanner
       && (this.preflightBanner === document.activeElement || this.preflightBanner.contains?.(document.activeElement)),
     );
+    this._runPreflightAction = (btn, busyLabel, task) => {
+      if (!this._preflightLock.busy && !btn?.disabled && btn?.getAttribute?.('aria-busy') !== 'true' && isFocusInPreflight()) {
+        this._preflightHadFocus = true;
+      }
+      return runAsyncAction({ button: btn, busyLabel, lock: this._preflightLock }, task);
+    };
     const syncPreflightBusy = (busy) => {
       if (busy) {
         if (isFocusInPreflight()) this._preflightHadFocus = true;
@@ -1630,7 +1636,7 @@ export class Studio {
     };
     this._preflightLock.subscribe(syncPreflightBusy);
     this.preflightRelinkAllBtn = button('Relink All Suggested', 'Apply the top suggested installed model to every missing loader', () => (
-      runAsyncAction({ button: this.preflightRelinkAllBtn, busyLabel: 'Relinking…', lock: this._preflightLock }, async () => {
+      this._runPreflightAction(this.preflightRelinkAllBtn, 'Relinking…', async () => {
         this.hideErrorNotice();
         const updates = (this._preflightMissing || [])
           .filter((entry) => Array.isArray(entry.suggestions) && entry.suggestions.length > 0)
@@ -1649,7 +1655,7 @@ export class Studio {
     ), 'h3ct-primary h3cx-preflight-relink-all');
     this.preflightRelinkAllBtn.hidden = true;
     this.preflightRetryBtn = button('Re-check & Render', 'Refresh installed ComfyUI models and retry rendering', () => (
-      runAsyncAction({ button: this.preflightRetryBtn, busyLabel: 'Checking…', lock: this._preflightLock }, async () => {
+      this._runPreflightAction(this.preflightRetryBtn, 'Checking…', async () => {
         this.hideErrorNotice();
         try {
           await this.host?.recheckModelPreflight?.({ retry: true });
@@ -1659,7 +1665,7 @@ export class Studio {
       })
     ), 'h3ct-primary h3cx-preflight-retry');
     this.preflightRefreshBtn = button('Refresh models', 'Refresh installed ComfyUI model metadata', () => (
-      runAsyncAction({ button: this.preflightRefreshBtn, busyLabel: 'Checking…', lock: this._preflightLock }, async () => {
+      this._runPreflightAction(this.preflightRefreshBtn, 'Checking…', async () => {
         this.hideErrorNotice();
         try {
           await this.host?.recheckModelPreflight?.({ retry: false });
@@ -1673,7 +1679,7 @@ export class Studio {
       })
     ), 'h3cx-preflight-refresh');
     this.preflightProceedBtn = button('Proceed anyway', 'Queue the render without model preflight validation', () => (
-      runAsyncAction({ button: this.preflightProceedBtn, busyLabel: 'Queueing…', lock: this._preflightLock }, async () => {
+      this._runPreflightAction(this.preflightProceedBtn, 'Queueing…', async () => {
         this.hideErrorNotice();
         try {
           await this.host?.proceedWithoutModelPreflight?.();
@@ -3186,7 +3192,10 @@ export class Studio {
     if (this.persistenceErrorBanner) this.persistenceErrorBanner.hidden = true;
   }
 
-  syncModelPreflight(report = this.host?.modelPreflightState?.() ?? this.host?.modelPreflight ?? null) {
+  syncModelPreflight(
+    report = this.host?.modelPreflightState?.() ?? this.host?.modelPreflight ?? null,
+    { reason = null } = {},
+  ) {
     if (!this.preflightBanner) return;
     const hadFocus = Boolean(
       this._preflightHadFocus
@@ -3204,7 +3213,8 @@ export class Studio {
       }
     };
     if (!report || report.ok) {
-      const wasVisibleWithMissing = !this.preflightBanner.hidden && (this._preflightMissing?.length > 0);
+      const wasVisible = !this.preflightBanner.hidden;
+      const wasVisibleWithMissing = wasVisible && (this._preflightMissing?.length > 0);
       this.preflightBanner.hidden = true;
       this.preflightBanner.classList.remove('is-warn');
       if (this.preflightRelinkAllBtn) this.preflightRelinkAllBtn.hidden = true;
@@ -3212,8 +3222,10 @@ export class Studio {
       this._preflightRowControls = [];
       this._preflightMissing = [];
       this._lastPreflightKey = '';
-      if (wasVisibleWithMissing) {
+      if (wasVisibleWithMissing && (reason === 'resolved' || report?.ok === true)) {
         this.announcer?.announce('All missing workflow models relinked.', { politeness: 'polite' });
+      } else if (wasVisible && reason === 'dismissed') {
+        this.announcer?.announce('Model preflight notice dismissed.', { politeness: 'polite' });
       }
       if (hadFocus) {
         const fallback = this.root?.querySelector?.('button:not([hidden]):not([disabled])') ?? this.root;
@@ -3300,7 +3312,7 @@ export class Studio {
           select.value = defaultModel;
           select.disabled = busy;
           const applyBtn = button('Apply', `Relink ${entry.nodeTitle || entry.classType} to the selected model`, () => (
-            runAsyncAction({ button: applyBtn, busyLabel: 'Applying…', lock: this._preflightLock }, async () => {
+            this._runPreflightAction(applyBtn, 'Applying…', async () => {
               this.hideErrorNotice();
               try {
                 await this.host?.relinkWorkflowModels?.([{

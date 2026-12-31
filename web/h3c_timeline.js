@@ -46,7 +46,7 @@ import {
   queueAhead,
 } from './h3c_queue_feed.mjs?v=21397ccc972f';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=5130148a4442';
-import { studio } from './h3c_studio.mjs?v=8757f3705db5';
+import { studio } from './h3c_studio.mjs?v=c7dc0af7f014';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=fff22ef624dd';
 import { computeStudioCapabilities, optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=d89bc6b31170';
@@ -1051,12 +1051,12 @@ export class TimelineHost {
     return this.modelPreflight;
   }
 
-  _setModelPreflight(report, pendingAction = null) {
+  _setModelPreflight(report, pendingAction = null, { reason = null } = {}) {
     this.modelPreflight = report;
     this._pendingPreflightAction = report ? pendingAction : null;
     const shown = studio();
     if (shown.host === this) {
-      shown.syncModelPreflight?.();
+      shown.syncModelPreflight?.(undefined, { reason });
     }
     if (report && !report.ok && (shown.host !== this || shown.root?.hidden)) {
       this.feedMessage = formatPreflightSummary(report);
@@ -1066,7 +1066,7 @@ export class TimelineHost {
 
   dismissModelPreflight() {
     this.feedMessage = null;
-    this._setModelPreflight(null, null);
+    this._setModelPreflight(null, null, { reason: 'dismissed' });
   }
 
   async recheckModelPreflight({ retry = false } = {}) {
@@ -1094,7 +1094,7 @@ export class TimelineHost {
       return report;
     }
     this.feedMessage = null;
-    this._setModelPreflight(null, null);
+    this._setModelPreflight(null, null, { reason: 'resolved' });
     if (retry && typeof pendingAction === 'function') {
       try {
         await pendingAction({ skipPreflight: true });
@@ -1226,7 +1226,7 @@ export class TimelineHost {
         this._setModelPreflight(report, pendingAction);
       } else {
         this.feedMessage = null;
-        this._setModelPreflight(null, null);
+        this._setModelPreflight(null, null, { reason: 'resolved' });
       }
     }
 
@@ -4217,7 +4217,9 @@ export class TimelineHost {
         return { blocked: true };
       }
     }
-    if (this.modelPreflight) this._setModelPreflight(null, null);
+    if (this.modelPreflight) {
+      this._setModelPreflight(null, null, { reason: meta && !skipPreflight ? 'resolved' : null });
+    }
     return { blocked: false, snapshot, id, definitions, outputs, prompt };
   }
 
