@@ -1,7 +1,7 @@
 // Timeline-wide settings for long continuing chains: the Timeline keys context_noise, continuation_guide,
 // audio_feather, audio_continuation, vae_calibrator_strength and video_slices, as h3_continuity/timeline.py reads them.
 // A default is never written.
-import {CHAIN_GUIDE_COPY} from './h3c_copy.mjs?v=3663aac9052f';
+import {CHAIN_GUIDE_COPY} from './h3c_copy.mjs?v=9dd0303fc119';
 import {describeVaeCalibratorStatus} from './h3c_continuity_weights.mjs?v=24a5c4cbe455';
 
 const MAX_FEATHER = 16;
