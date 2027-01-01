@@ -1345,6 +1345,16 @@ export class BeatEditControls {
     return Boolean(this.editor?.readOnly?.length) || this.editor?.promptDraftsReady?.() === false;
   }
 
+  isReadOnlyForRender() {
+    if (this.editor?.readOnly?.length) return true;
+    if (this.editor?.promptForm?.hasDrafts?.()) return true;
+    if (typeof this.editor?.promptForm?.hasDrafts === 'function') return false;
+    if (typeof this.editor?.promptDraftsReady === 'function' && Object.hasOwn(this.editor, 'promptDraftsReady')) {
+      return this.editor.promptDraftsReady() === false;
+    }
+    return false;
+  }
+
   runUndoable(mutator) {
     if (this.isReadOnly()) return false;
     this.editor.host?.undoStep?.();
@@ -1486,7 +1496,7 @@ export class BeatEditControls {
   }
 
   render(clip = this.selectedAudioClip()) {
-    const readOnly = this.isReadOnly();
+    const readOnly = this.isReadOnlyForRender();
     const busy = Boolean(this.audioLanes.findingBeats);
     const hasClip = Boolean(clip);
     const beatMarkerCount = countBeatMarkers(this.editor?.state);
