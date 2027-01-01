@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import * as model from '../../web/h3c_timeline_model.mjs?v=b4fb6bcf4dda';
+import * as model from '../../web/h3c_timeline_model.mjs?v=03fa2a3cc5b2';
 import * as tracks from '../../web/h3c_tracks.mjs?v=11ce68b5e9ad';
-import * as cast from '../../web/h3c_cast.mjs?v=c33824f8e7cd';
+import * as cast from '../../web/h3c_cast.mjs?v=5415bb262691';
 
 test('castSources includes scheduled props with pin or earlier appearance unless active picture is mentioned', () => {
   const state = model.parseState(JSON.stringify({
