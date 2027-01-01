@@ -17,6 +17,8 @@ import {
   resolveLoraOptions,
   syncLoraSelectOptions,
 } from './h3c_lora_controls.mjs?v=54d8aa26e1c2';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=586917da885d';
+import { formatClipSpeedInputValue, parseCustomSpeedInput } from './h3c_retime_controls.mjs?v=b0a2fb6edd23';
 
 const STYLE_ID = 'h3ct-bulk-style';
 const MIXED_SENTINEL = '__h3c_mixed__';
@@ -24,6 +26,7 @@ let pasteDialogSeq = 0;
 
 export const ATTRIBUTE_GROUPS = [
   { id: 'length', label: 'Frame length & exact length' },
+  { id: 'retime', label: 'Speed & reverse' },
   { id: 'join', label: 'Cut / join mode' },
   { id: 'seed_mode', label: 'Seed mode' },
   { id: 'memory', label: 'Visual memory' },
@@ -215,6 +218,9 @@ export function extractClipAttributes(state, index) {
     imported,
     frames: model.renderedFrames(state, index),
     exact: Boolean(box.exact),
+    speed: model.clipSpeed(box),
+    reverse: model.clipReverse(box),
+    audio_pitch_preserve: model.clipAudioPitchPreserve(box),
     joinKind,
     joinNote: box.join?.note ?? '',
     cut: Boolean(box.cut),
@@ -298,9 +304,14 @@ export function summarizeBulkSelection(state, indices) {
     return !model.isImported(state, idx) && !b.freeze;
   });
   const loraIneligibleCount = valid.length - loraEligible.length;
+  const retimeEligible = valid.filter((idx) => !state.boxes[idx]?.freeze);
+  const retimeFreezeCount = valid.length - retimeEligible.length;
 
   const framesSummary = commonOrMixed(framesEligible.map((idx) => model.visibleFrames(state, idx, trackIndex)));
   const exactSummary = commonOrMixed(exactEligible.map((idx) => Boolean(state.boxes[idx].exact)));
+  const speedSummary = commonOrMixed(retimeEligible.map((idx) => model.clipSpeed(state.boxes[idx])));
+  const reverseSummary = commonOrMixed(retimeEligible.map((idx) => model.clipReverse(state.boxes[idx])));
+  const pitchSummary = commonOrMixed(retimeEligible.map((idx) => model.clipAudioPitchPreserve(state.boxes[idx])));
   const joinSummary = commonOrMixed(joinEligible.map((idx) => model.joinKind(state.boxes[idx])));
   const seedModeSummary = commonOrMixed(valid.map((idx) => (state.boxes[idx].seed_mode === 'randomize' ? 'randomize' : 'fixed')));
   const memorySummary = commonOrMixed(valid.map((idx) => state.boxes[idx].memory ?? 'off'));
@@ -328,8 +339,13 @@ export function summarizeBulkSelection(state, indices) {
     includesFirstClip,
     loraEligible,
     loraIneligibleCount,
+    retimeEligible,
+    retimeFreezeCount,
     frames: framesSummary,
     exact: exactSummary,
+    speed: speedSummary,
+    reverse: reverseSummary,
+    audio_pitch_preserve: pitchSummary,
     joinKind: joinSummary,
     seed_mode: seedModeSummary,
     memory: memorySummary,
@@ -356,6 +372,59 @@ function finalizeMultiTrackIfNeeded(state, context) {
 
 export function applyBulkDisabled(state, indices, disabled) {
   return model.setClipDisabled(state, indices, disabled);
+}
+
+export function applyBulkRetime(state, indices, patch = {}) {
+  const { reset = false } = patch ?? {};
+  let cleanPatch;
+  if (reset) {
+    cleanPatch = { reset: true };
+  } else {
+    cleanPatch = {};
+    if (patch.speed !== undefined) {
+      const parsed = parseCustomSpeedInput(patch.speed);
+      if (parsed === null) return { changed: false, skippedFreeze: 0 };
+      cleanPatch.speed = parsed;
+    }
+    if (patch.reverse !== undefined) cleanPatch.reverse = Boolean(patch.reverse);
+    if (patch.audio_pitch_preserve !== undefined) cleanPatch.audio_pitch_preserve = Boolean(patch.audio_pitch_preserve);
+    if (!Object.keys(cleanPatch).length) return { changed: false, skippedFreeze: 0 };
+  }
+
+  const beforeMarkers = state.markers?.length && !model.isMarkerReconcileSuppressed(state)
+    ? model.snapshotClipPlacements(state)
+    : null;
+  let changed = false;
+  let skippedFreeze = 0;
+
+  model.withSuppressedMarkerReconcile(state, () => {
+    for (const idx of indices ?? []) {
+      const box = state?.boxes?.[idx];
+      if (!box) continue;
+      if (box.freeze) {
+        skippedFreeze += 1;
+        continue;
+      }
+      const prevSpeed = box.speed;
+      const prevReverse = box.reverse;
+      const prevPitch = box.audio_pitch_preserve;
+      const prevVisible = model.visibleFrames(state, idx);
+      const res = model.setClipRetime(state, idx, cleanPatch);
+      if (!res) continue;
+      if (
+        box.speed !== prevSpeed
+        || box.reverse !== prevReverse
+        || box.audio_pitch_preserve !== prevPitch
+        || model.visibleFrames(state, idx) !== prevVisible
+      ) {
+        changed = true;
+      }
+    }
+  });
+  if (changed && beforeMarkers) {
+    model.reconcileMarkers(state, beforeMarkers);
+  }
+  return { changed, skippedFreeze };
 }
 
 export function applyBulkFrames(state, indices, rawFrames, context) {
@@ -698,6 +767,17 @@ export function applyPasteAttributes(state, indices, clipboard, selectedGroups, 
         kind: 'paste',
       }));
     }
+    if (groups.has('retime')) {
+      const retimeRes = applyBulkRetime(state, indices, {
+        speed: clipboard.speed ?? model.DEFAULT_CLIP_SPEED,
+        reverse: Boolean(clipboard.reverse),
+        audio_pitch_preserve: clipboard.audio_pitch_preserve !== false,
+      });
+      if (retimeRes.changed) changed = true;
+      if (retimeRes.skippedFreeze > 0) {
+        notes.push(`Skipped ${retimeRes.skippedFreeze} freeze-frame clip${retimeRes.skippedFreeze === 1 ? '' : 's'} for speed & reverse.`);
+      }
+    }
   });
   if (changed && beforeMarkers) {
     model.reconcileMarkers(state, beforeMarkers);
@@ -725,10 +805,24 @@ export function applyPasteAttributes(state, indices, clipboard, selectedGroups, 
   return { changed, notes };
 }
 
-function describeAttributePreview(groupId, clipboard) {
+export function describeAttributePreview(groupId, clipboard) {
   if (!clipboard) return '';
   if (groupId === 'length') {
     return `${clipboard.frames} frames (${clipboard.exact ? 'exact' : 'H3 grid'})`;
+  }
+  if (groupId === 'retime') {
+    const speed = typeof clipboard.speed === 'number' && Number.isFinite(clipboard.speed)
+      ? clipboard.speed
+      : model.DEFAULT_CLIP_SPEED;
+    const reverse = Boolean(clipboard.reverse);
+    const pitchPreserve = clipboard.audio_pitch_preserve !== false;
+    if (speed === model.DEFAULT_CLIP_SPEED && !reverse) return '1× (normal)';
+    const parts = [];
+    if (speed !== model.DEFAULT_CLIP_SPEED) parts.push(`${formatClipSpeedInputValue(speed)}×`);
+    else parts.push('1×');
+    if (reverse) parts.push('Reverse');
+    if (speed !== model.DEFAULT_CLIP_SPEED) parts.push(pitchPreserve ? 'Preserve pitch' : 'Varispeed');
+    return parts.join(' · ');
   }
   if (groupId === 'join') {
     const label = JOIN_LABELS[clipboard.joinKind] ?? clipboard.joinKind;
@@ -995,6 +1089,104 @@ export class BulkInspector {
     this.importedHint.hidden = true;
     lengthSec.append(lengthRow, this.importedHint);
 
+    // 1b. Speed & reverse
+    const retimeSec = el('section', 'h3ct-bulk-section');
+    retimeSec.dataset.bulkRetimeSection = '1';
+    retimeSec.append(el('div', 'h3ct-bulk-section-title', 'Speed & reverse'));
+    const retimeRow = el('div', 'h3ct-bulk-row');
+    this.retimeSpeedSelect = el('select', 'h3ct-select');
+    this.retimeSpeedSelect.setAttribute('aria-label', 'Bulk clip speed preset');
+    this.retimeSpeedMixedOpt = opt(MIXED_SENTINEL, 'Mixed');
+    this.retimeSpeedSelect.append(this.retimeSpeedMixedOpt);
+    for (const preset of model.CLIP_SPEED_PRESETS) {
+      this.retimeSpeedSelect.append(opt(String(preset), `${preset}×`));
+    }
+    this.retimeSpeedSelect.append(opt('custom', 'Custom'));
+    this.retimeSpeedSelect.addEventListener('change', () => {
+      if (this._isBlocked()) return;
+      if (this.retimeSpeedSelect.value === MIXED_SENTINEL) return;
+      if (this.retimeSpeedSelect.value === 'custom') {
+        this.retimeSpeedInput.focus?.();
+        return;
+      }
+      this._applyRetime({ speed: Number(this.retimeSpeedSelect.value) });
+    });
+
+    this.retimeSpeedInput = el('input', 'h3ct-number');
+    this.retimeSpeedInput.type = 'number';
+    this.retimeSpeedInput.min = String(model.MIN_CLIP_SPEED);
+    this.retimeSpeedInput.max = String(model.MAX_CLIP_SPEED);
+    this.retimeSpeedInput.step = '0.05';
+    this.retimeSpeedInput.setAttribute('aria-label', 'Bulk clip speed multiplier');
+    this.retimeSpeedInput.title = 'Constant clip speed (0.25× to 4×) applied to eligible selected clips.';
+    const commitBulkCustomSpeed = () => {
+      if (this._isBlocked()) {
+        this._syncBulkRetimeSpeedInput();
+        return;
+      }
+      const currentKey = this._selectionKey();
+      const committedKey = this.retimeSpeedInput.dataset?.h3cCommittedSelectionIds;
+      if (committedKey !== undefined && committedKey !== currentKey) {
+        this._syncBulkRetimeSpeedInput();
+        return;
+      }
+      const val = parseCustomSpeedInput(this.retimeSpeedInput.value);
+      if (val === null) {
+        this._syncBulkRetimeSpeedInput();
+        return;
+      }
+      this._applyRetime({ speed: val });
+      this._syncBulkRetimeSpeedInput();
+    };
+    this.retimeSpeedInput.addEventListener('change', commitBulkCustomSpeed);
+    this.retimeSpeedInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        event.stopPropagation();
+        commitBulkCustomSpeed();
+      }
+    });
+    const retimeSpeedField = el('label', 'h3ct-bulk-field');
+    retimeSpeedField.append(el('span', 'h3ct-label', 'Speed'), this.retimeSpeedSelect, this.retimeSpeedInput);
+
+    this.retimeReverseInput = el('input');
+    this.retimeReverseInput.type = 'checkbox';
+    this.retimeReverseInput.setAttribute('aria-label', 'Bulk reverse clip playback');
+    this.retimeReverseInput.addEventListener('change', () => {
+      if (this._isBlocked()) return;
+      this._applyRetime({ reverse: this.retimeReverseInput.checked });
+    });
+    const retimeReverseField = el('label', 'h3ct-bulk-field');
+    retimeReverseField.title = 'Play eligible selected clips backward (non-destructive CPU stack rebuild)';
+    retimeReverseField.append(this.retimeReverseInput, el('span', null, 'Reverse'));
+
+    this.retimePitchInput = el('input');
+    this.retimePitchInput.type = 'checkbox';
+    this.retimePitchInput.checked = true;
+    this.retimePitchInput.addEventListener('change', () => {
+      if (this._isBlocked()) return;
+      this._applyRetime({ audio_pitch_preserve: this.retimePitchInput.checked });
+    });
+    const retimePitchField = el('label', 'h3ct-bulk-field');
+    retimePitchField.title = 'Keep original audio pitch with FFmpeg atempo (uncheck for varispeed pitch shift)';
+    retimePitchField.append(this.retimePitchInput, el('span', null, 'Preserve pitch'));
+    bindLabeledControl({
+      label: retimePitchField,
+      control: this.retimePitchInput,
+      description: retimePitchField.title,
+    });
+
+    this.retimeResetBtn = btn('Reset retime', 'Reset speed and reverse to 1× normal on eligible selected clips', () => {
+      if (this._isBlocked()) return;
+      this._applyRetime({ reset: true });
+    });
+    this.retimeResetBtn.dataset.action = 'bulk-reset-retime';
+
+    retimeRow.append(retimeSpeedField, retimeReverseField, retimePitchField, this.retimeResetBtn);
+    this.retimeHint = el('p', 'h3ct-bulk-hint');
+    this.retimeHint.hidden = true;
+    retimeSec.append(retimeRow, this.retimeHint);
+
     // 2. Cut / Join mode
     const joinSec = el('section', 'h3ct-bulk-section');
     joinSec.append(el('div', 'h3ct-bulk-section-title', 'Cut & join'));
@@ -1193,7 +1385,7 @@ export class BulkInspector {
       this.loraRouterWrap,
     );
 
-    grid.append(lengthSec, joinSec, seedSec, contSec, loraSec);
+    grid.append(lengthSec, retimeSec, joinSec, seedSec, contSec, loraSec);
 
     this.excludedNote = el('p', 'h3ct-bulk-hint',
       'Prompt text, story beats, and First/Last frame uploads are edited per clip to prevent accidental overwrites.');
@@ -1223,6 +1415,54 @@ export class BulkInspector {
     this.noticeEl.hidden = !this.noticeText;
     this.noticeEl.classList.toggle('warn', this.noticeWarn);
     setText(this.noticeEl, this.noticeText);
+  }
+
+  _applyRetime(patch) {
+    this.editor.applyBulkMutation((indices) => {
+      const res = applyBulkRetime(this.editor.state, indices, patch);
+      if (res.skippedFreeze > 0) {
+        this.setNotice(`Skipped ${res.skippedFreeze} freeze-frame clip${res.skippedFreeze === 1 ? '' : 's'} for speed & reverse.`, true);
+      } else {
+        this.clearNotice();
+      }
+      return res.changed;
+    });
+  }
+
+  _selectionKey(indices = null) {
+    const boxes = this.editor.state?.boxes ?? [];
+    const resolvedIndices = indices ?? selectedBoxIndices(this.editor.state, this.editor.selectedIds);
+    return JSON.stringify(resolvedIndices.map((idx) => boxes[idx]?.id ?? '').sort());
+  }
+
+  _syncBulkRetimeSpeedInput(summary = null, { preserveUncommitted = false, selectionKey = null } = {}) {
+    const indices = summary ? null : selectedBoxIndices(this.editor.state, this.editor.selectedIds);
+    const resolved = summary ?? summarizeBulkSelection(this.editor.state, indices);
+    const currentKey = selectionKey ?? this._selectionKey(indices);
+    const noRetimeEligible = resolved.retimeEligible.length === 0;
+    if (preserveUncommitted) {
+      const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+      const sameSelection = this.retimeSpeedInput.dataset?.h3cCommittedSelectionIds === currentKey;
+      const uncommitted = this.retimeSpeedInput === activeEl
+        && sameSelection
+        && this.retimeSpeedInput.dataset?.h3cCommittedValue !== undefined
+        && this.retimeSpeedInput.value !== this.retimeSpeedInput.dataset.h3cCommittedValue;
+      if (uncommitted) return;
+    }
+    if (noRetimeEligible) {
+      this.retimeSpeedInput.value = '';
+      this.retimeSpeedInput.placeholder = 'Freeze';
+    } else if (resolved.speed.mixed) {
+      this.retimeSpeedInput.value = '';
+      this.retimeSpeedInput.placeholder = 'Mixed';
+    } else {
+      this.retimeSpeedInput.placeholder = '';
+      this.retimeSpeedInput.value = formatClipSpeedInputValue(resolved.speed.value);
+    }
+    markCommittedNumberInput(this.retimeSpeedInput);
+    if (this.retimeSpeedInput.dataset) {
+      this.retimeSpeedInput.dataset.h3cCommittedSelectionIds = currentKey;
+    }
   }
 
   _applyLoras(nextList) {
@@ -1447,6 +1687,50 @@ export class BulkInspector {
       setText(this.importedHint, lengthHints.join(' '));
     } else {
       this.importedHint.hidden = true;
+    }
+
+    // Speed & reverse
+    const noRetimeEligible = summary.retimeEligible.length === 0;
+    const retimeDisabled = blocked || noRetimeEligible;
+    this.retimeSpeedSelect.disabled = retimeDisabled;
+    if (noRetimeEligible) {
+      this.retimeSpeedMixedOpt.hidden = true;
+      this.retimeSpeedMixedOpt.disabled = true;
+      this.retimeSpeedSelect.value = '1';
+    } else if (summary.speed.mixed) {
+      this.retimeSpeedMixedOpt.hidden = false;
+      this.retimeSpeedMixedOpt.disabled = false;
+      this.retimeSpeedSelect.value = MIXED_SENTINEL;
+    } else {
+      this.retimeSpeedMixedOpt.hidden = true;
+      this.retimeSpeedMixedOpt.disabled = true;
+      const matchedPreset = model.CLIP_SPEED_PRESETS.find((p) => Math.abs(p - summary.speed.value) < 1e-6);
+      this.retimeSpeedSelect.value = matchedPreset !== undefined ? String(matchedPreset) : 'custom';
+    }
+    this.retimeSpeedInput.disabled = retimeDisabled;
+    this._syncBulkRetimeSpeedInput(summary, {
+      preserveUncommitted: true,
+      selectionKey: this._selectionKey(indices),
+    });
+    this.retimeReverseInput.disabled = retimeDisabled;
+    this.retimeReverseInput.indeterminate = !noRetimeEligible && summary.reverse.mixed;
+    this.retimeReverseInput.checked = !noRetimeEligible && !summary.reverse.mixed && Boolean(summary.reverse.value);
+    const hasNonDefaultSpeed = !noRetimeEligible && (summary.speed.mixed || summary.speed.value !== model.DEFAULT_CLIP_SPEED);
+    this.retimePitchInput.disabled = retimeDisabled || !hasNonDefaultSpeed;
+    this.retimePitchInput.indeterminate = !noRetimeEligible && hasNonDefaultSpeed && summary.audio_pitch_preserve.mixed;
+    this.retimePitchInput.checked = !noRetimeEligible && (!hasNonDefaultSpeed || (!summary.audio_pitch_preserve.mixed && Boolean(summary.audio_pitch_preserve.value)));
+    const anyRetimed = summary.retimeEligible.some((idx) => model.isClipRetimed(editor.state.boxes[idx]));
+    this.retimeResetBtn.disabled = retimeDisabled || !anyRetimed;
+    if (summary.retimeFreezeCount > 0) {
+      this.retimeHint.hidden = false;
+      setText(
+        this.retimeHint,
+        noRetimeEligible
+          ? 'All selected clips are freeze-frame clips; speed & reverse is unavailable.'
+          : `${summary.retimeFreezeCount} freeze-frame clip${summary.retimeFreezeCount === 1 ? '' : 's'} will be skipped for speed & reverse.`,
+      );
+    } else {
+      this.retimeHint.hidden = true;
     }
 
     // Cut / Join
