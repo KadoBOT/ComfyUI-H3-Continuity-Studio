@@ -131,6 +131,11 @@ def _compute_disk_sig(
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
+def _timeline_box_count(timeline) -> int:
+    boxes = timeline.get("boxes") if isinstance(timeline, dict) else None
+    return len(boxes) if isinstance(boxes, list) else 0
+
+
 def _project_metrics(timeline: dict) -> tuple[int, float]:
     boxes = timeline.get("boxes") if isinstance(timeline, dict) and isinstance(timeline.get("boxes"), list) else []
     total_frames = sum(
@@ -1197,14 +1202,15 @@ def save_checkpoint(project_id, name, *, timeline, sequence) -> dict:
             db.execute(
                 """
                 INSERT INTO project_checkpoints
-                    (id, project_id, name, sequence, timeline_json, active_takes_json, created)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                    (id, project_id, name, sequence, box_count, timeline_json, active_takes_json, created)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     checkpoint_id,
                     pid,
                     clean_name,
                     seq,
+                    _timeline_box_count(tl),
                     _encode_json(tl),
                     _encode_json(active_takes),
                     created_ts,
@@ -1240,7 +1246,7 @@ def list_checkpoints(project_id) -> list[dict]:
     with LOCK, studio_db.connect() as db:
         rows = db.execute(
             """
-            SELECT id, project_id, name, sequence, timeline_json, active_takes_json, created
+            SELECT id, project_id, name, sequence, box_count, active_takes_json, created
             FROM project_checkpoints
             WHERE project_id = ?
             ORDER BY created DESC, id DESC
@@ -1249,12 +1255,6 @@ def list_checkpoints(project_id) -> list[dict]:
         ).fetchall()
         items = []
         for row in rows:
-            try:
-                tl = json.loads(row["timeline_json"] or "{}")
-                if not isinstance(tl, dict):
-                    tl = {}
-            except ValueError:
-                tl = {}
             try:
                 raw_active = row["active_takes_json"]
                 if raw_active is None or raw_active == "":
@@ -1265,15 +1265,14 @@ def list_checkpoints(project_id) -> list[dict]:
                     active = {}
             except ValueError:
                 active = {}
-            boxes = tl.get("boxes") if isinstance(tl.get("boxes"), list) else []
             items.append({
                 "id": row["id"],
                 "project_id": row["project_id"],
                 "name": row["name"] or "Checkpoint",
                 "created": _format_checkpoint_ts(row["created"]),
                 "sequence": row["sequence"] or "",
-                "active_takes": copy.deepcopy(active),
-                "boxes": len(boxes),
+                "active_takes": active,
+                "boxes": int(row["box_count"] or 0),
             })
         return items
 
@@ -3058,14 +3057,15 @@ def migrate_h3c_projects_if_needed(path: str | None = None) -> int:
                             cur = db.execute(
                                 """
                                 INSERT OR IGNORE INTO project_checkpoints
-                                    (id, project_id, name, sequence, timeline_json, active_takes_json, created)
-                                VALUES (?, ?, ?, ?, ?, ?, ?)
+                                    (id, project_id, name, sequence, box_count, timeline_json, active_takes_json, created)
+                                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                                 """,
                                 (
                                     cid,
                                     pid,
                                     cp_label,
                                     cp_seq,
+                                    _timeline_box_count(cp_tl),
                                     _encode_json(cp_tl),
                                     _encode_json(active_takes),
                                     cp_created,
@@ -3310,14 +3310,15 @@ def migrate_h3c_projects_if_needed(path: str | None = None) -> int:
                         cur = db.execute(
                             """
                             INSERT OR IGNORE INTO project_checkpoints
-                                (id, project_id, name, sequence, timeline_json, active_takes_json, created)
-                            VALUES (?, ?, ?, ?, ?, ?, ?)
+                                (id, project_id, name, sequence, box_count, timeline_json, active_takes_json, created)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                             """,
                             (
                                 cid,
                                 parent_pid,
                                 cp_name,
                                 sequence,
+                                _timeline_box_count(timeline),
                                 _encode_json(timeline),
                                 "null",
                                 ts,
@@ -3689,14 +3690,15 @@ def import_legacy_h3c_state() -> list[dict]:
                         cur = db.execute(
                             """
                             INSERT OR IGNORE INTO project_checkpoints
-                                (id, project_id, name, sequence, timeline_json, active_takes_json, created)
-                            VALUES (?, ?, ?, ?, ?, ?, ?)
+                                (id, project_id, name, sequence, box_count, timeline_json, active_takes_json, created)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                             """,
                             (
                                 cid,
                                 parent_pid,
                                 cp_name,
                                 sequence,
+                                _timeline_box_count(timeline),
                                 _encode_json(timeline),
                                 "null",
                                 ts or time.time(),
