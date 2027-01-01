@@ -494,8 +494,11 @@ test('Click-word seek, drag/Shift-click [In, Out] selection, Paper-Edit actions,
   assert.equal(panel.actionBarEl.hidden, false, 'Shift-click reveals Paper-Edit Action Bar');
   assert.ok(panel.selQuoteEl.textContent.includes('bravo charlie'));
 
-  // 3. Action 1: AI Edit Words (`ai_chunk`) -> local frames must include trim_in=12 -> local [36, 60], audio_mode: 'regenerate'
-  buttonNamed(panel.root, 'AI Edit Words').click();
+  // 3. Action 1: Edit range (`ai_chunk`) -> local frames must include trim_in=12 -> local [36, 60], audio_mode: 'regenerate'
+  const editRangeBtn = buttonNamed(panel.root, 'Edit range');
+  assert.equal(editRangeBtn.getAttribute('aria-label'), 'Edit range');
+  assert.match(editRangeBtn.title, /selected words/i);
+  editRangeBtn.click();
   assert.equal(editor.state.boxes[0].patches?.length, 1);
   const aiPatch = editor.state.boxes[0].patches[0];
   assert.equal(aiPatch.kind, 'ai_chunk');

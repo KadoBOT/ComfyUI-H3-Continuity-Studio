@@ -5,20 +5,20 @@
 // Add/Duplicate/Delete actions, inline <video> preview, and Studio Inspector sync.
 // Zero-dependency ES module safe in browsers and Node fake_dom tests.
 
-import * as model from './h3c_timeline_model.mjs?v=3269e052bb23';
+import * as model from './h3c_timeline_model.mjs?v=2481c6556332';
 import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
-import * as videoLayers from './h3c_layers.mjs?v=3269e052bb23';
+import * as videoLayers from './h3c_layers.mjs?v=2481c6556332';
 import {
   buildContinuitySheetModel,
   sanitizeReportImageSrc,
-} from './h3c_continuity_sheet.mjs?v=e58c3ebae89a';
+} from './h3c_continuity_sheet.mjs?v=4c864c6971cf';
 import {
   applyVideoPitchPreserve,
   clampPlaybackRate,
   createReverseVideoStepper,
-} from './h3c_partial_video.mjs?v=37047b189476';
+} from './h3c_partial_video.mjs?v=f010419fa4b3';
 import { openConfirmDialog } from './h3c_confirm_dialog.mjs?v=aeb8cd2731ed';
-import { PROMPT_MODE_LABELS } from './h3c_copy.mjs?v=3663aac9052f';
+import { PROMPT_MODE_LABELS } from './h3c_copy.mjs?v=9dd0303fc119';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=f6b3f1bd27c2';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
 
