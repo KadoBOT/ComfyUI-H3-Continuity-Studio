@@ -1,6 +1,6 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
-import {TrackEditor} from './h3c_track_editor.mjs?v=df0ba11e02e8';
+import {TrackEditor} from './h3c_track_editor.mjs?v=3341eb76ac92';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=605c9c356611';
 import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
@@ -13,9 +13,9 @@ import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=680da01961b7';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import * as model from './h3c_timeline_model.mjs?v=6f800b646033';
 import * as videoLayers from './h3c_layers.mjs?v=6f800b646033';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=e1ee4fa80f18';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=de5e8759c261';
 import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=6f800b646033';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=9e6844e7936b';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=610377671d26';
 import {StillBatchControl} from './h3c_still_batch.mjs?v=f340d62c8579';
 import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=10fa272ece4e';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=2ba513e79686';
@@ -23,13 +23,13 @@ import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=7c5871
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=65d1611bd9dc';
 import { CastPage } from './h3c_cast.mjs?v=e566d677a7b0';
 import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=53ec2dca1924';
-import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=347a6be2f344';
-import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=d94c8c2c207a';
+import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=04e272e44286';
+import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=87e55acf8daf';
 import { canInspectSeam } from './h3c_seam_inspector.mjs?v=b2784980dd53';
 import { DialoguePanel } from './h3c_dialogue.mjs?v=4f778a495b76';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=cddfbacbb473';
 import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=92d3d00667f0';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=9416af25c847';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=d67a34fae464';
 import { drawsSame, replaceChanged, setAccessibleLabel, setText, showImages, syncChildren } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { bindLabeledControl, bindSelectableGroup } from './h3c_a11y.mjs?v=07682f0adb7b';
 import { focusSurface } from './h3c_focus.mjs?v=6ff91d818c20';
@@ -38,9 +38,9 @@ import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
 import { createContinuityBadge, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=fafac065d12a';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=a3c51e946d28';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=00edb492fe7c';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=746b2811bd58';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=0ce5504bedee';
 import { applyCutawayRecipe, cutawayBlockedReason, openCutawayAssistantDialog } from './h3c_cutaway_assistant.mjs?v=a35a68ad8a22';
-import { TimelineIndex } from './h3c_timeline_index.mjs?v=b5fc802fb25b';
+import { TimelineIndex } from './h3c_timeline_index.mjs?v=284ffc1b1061';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=1e640b051fde';
 import { normalizeVisualBoxes } from './h3c_stage_annotations.mjs?v=02e6ecbdfc3c';
 import { formatTriggerWordsNotice, hasActiveStillJob, hasStillData, hasStillImageCapability } from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
@@ -89,7 +89,7 @@ function clipRenderStamp(entry) {
   if (!active || (!active.filename && !active.download_url)) return '';
   return `${stackFile ? 'stack' : 'base'}:${active.download_url ?? active.filename ?? ''}:${active.subfolder ?? ''}:${active.v ?? ''}:${entry?.created ?? ''}:${entry?.take ?? ''}`;
 }
-import { markCommittedNumberInput } from './h3c_history.mjs?v=e2199d9c7b98';
+import { commitWithUndoToast, markCommittedNumberInput } from './h3c_history.mjs?v=6feb27efc853';
 import {
   BRIDGE_COPY,
   CACHED_REF_COPY,
@@ -2770,6 +2770,10 @@ export class TimelineEditor {
     if (this.expandedTimeline?.active) this._castChangedDirty = true;
     else this.cast.changed();
     return true;
+  }
+
+  runUndoableMutation(mutateFn, options = {}) {
+    return commitWithUndoToast(this, mutateFn, options);
   }
 
   promptCarryMs() {
@@ -8959,12 +8963,14 @@ export class TimelineEditor {
       contextFrames: ctxFrames,
       container: mount,
       onCommit: (choice) => {
-        this.host.undoStep?.();
-        const applied = applyCutawayRecipe(this.state, index, {...choice, context_frames: ctxFrames, mutate: true});
-        this.picked = choice.select_layer !== false ? applied.layer_id : null;
-        this.commit();
-        this.host.undoStep?.();
-        return applied;
+        const outcome = this.runUndoableMutation((state) => {
+          const applied = applyCutawayRecipe(state, index, {...choice, context_frames: ctxFrames, mutate: true});
+          this.picked = choice.select_layer !== false ? applied.layer_id : null;
+          return applied;
+        }, {
+          toast: (applied) => `Added cutaway layer${applied?.layer_label ? ` (${applied.layer_label})` : ''} to Clip ${index + 1}`,
+        });
+        return outcome.committed ? outcome.result : null;
       },
     });
   }

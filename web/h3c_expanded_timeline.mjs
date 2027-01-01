@@ -9,9 +9,9 @@ import {
   sourceSecondsToTimelineFrame,
 } from './h3c_partial_video.mjs?v=92d3d00667f0';
 import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=6f800b646033';
-import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=d94c8c2c207a';
+import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=87e55acf8daf';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=f5d57cea93c3';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=e1ee4fa80f18';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=de5e8759c261';
 import { isSubtitleFile } from './h3c_timed_text.mjs?v=8aefd58eab35';
 import {
   applyAudioLaneMixClasses,
@@ -39,7 +39,7 @@ import { createContinuityBadge, decorateJoinPillContinuity, evaluateTimelineCont
 import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=6f800b646033';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
 import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=a3c51e946d28';
-import { markCommittedNumberInput } from './h3c_history.mjs?v=e2199d9c7b98';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=6feb27efc853';
 import { BRIDGE_COPY, FLF_REFMODS_COPY, PROMPT_MODE_LABELS, describeBridgeBadge, describeBridgeMode } from './h3c_copy.mjs?v=d89bc6b31170';
 import {
   MEMORY_MODES,
@@ -51,7 +51,7 @@ import {
   measureSvgPillWidth,
 } from './h3c_visual_memory_diagrams.mjs?v=0d3badc9b9c9';
 import { renderContinuityPresenceBar } from './h3c_continuity_presence.mjs?v=12f1db95d77f';
-import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=e4ed43b0d918';
+import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=71dfab286ceb';
 import {
   resolveSnap,
   resolveSnapFrame,
@@ -59,7 +59,7 @@ import {
   createPixelTrackAdapter,
   bindPointerDrag,
 } from './h3c_timeline_interactions.mjs?v=1e640b051fde';
-import { placeClip } from './h3c_track_editor.mjs?v=df0ba11e02e8';
+import { placeClip } from './h3c_track_editor.mjs?v=3341eb76ac92';
 
 function scheduleScrubRaf(cb) {
   if (typeof globalThis.requestAnimationFrame === 'function') {

@@ -16,6 +16,7 @@ import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {decorateIcon} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {seedValue} from './h3c_project.mjs?v=e208a8947e2d';
+import {commitWithUndoToast} from './h3c_history.mjs?v=6feb27efc853';
 
 export const COMPARE_MODES = ['side', 'wipe', 'flip'];
 export const AUDIO_MODES = ['a', 'b', 'mute'];
@@ -1882,15 +1883,16 @@ export class TakeCompareModal {
     const bIdx = this.boxIndex;
     if (!editor?.state || bIdx < 0) return null;
     try {
-      editor.host?.undoStep?.();
-      const patchId = model.addPatch(editor.state, bIdx, {
+      const outcome = commitWithUndoToast(editor, () => model.addPatch(editor.state, bIdx, {
         kind: 'take',
         in_frame: comp.inFrame,
         out_frame: comp.outFrame,
         source_take: this.takeB.take.created,
-      }, {bypassOverlapping: true});
-      editor.commit?.();
-      editor.host?.undoStep?.();
+      }, {bypassOverlapping: true}), {
+        toast: () => `Added Take B to comp on Clip ${bIdx + 1} (f${comp.inFrame}–f${comp.outFrame})`,
+      });
+      if (!outcome.committed) return null;
+      const patchId = outcome.result;
       const msg = `Added take rendered ${whenStamp(this.takeB.take.created)} to comp (f${comp.inFrame}–f${comp.outFrame}).`;
       this.panel?.setNote?.(this.section, this.boxId, msg);
       this._setBanner(msg, '');

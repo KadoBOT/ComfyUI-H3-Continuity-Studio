@@ -4,6 +4,7 @@ import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import * as model from './h3c_timeline_model.mjs?v=6f800b646033';
 import { icon } from './h3c_icons.mjs?v=e91c97b6efd3';
+import { commitWithUndoToast } from './h3c_history.mjs?v=6feb27efc853';
 
 export const STYLE_ID = 'h3c-rough-cut-advisor-style';
 export const DEFAULT_FPS = 24;
@@ -1319,15 +1320,13 @@ export function applyRoughCutTrims(state, trims, { editor = null, inPlace = fals
   };
 
   if (editor) {
-    if (editor.readOnly?.length || editor.promptDraftsReady?.() === false) {
-      return { timeline: target, applied: [], applied_count: 0 };
-    }
-    editor.host?.undoStep?.();
-    mutate();
-    if (applied.length > 0) {
-      editor.commit();
-      editor.host?.undoStep?.();
-    }
+    commitWithUndoToast(editor, () => {
+      mutate();
+      return applied.length;
+    }, {
+      shouldCommit: (count) => count > 0,
+      toast: (count) => `Applied rough-cut tighten to ${count} clip${count === 1 ? '' : 's'}`,
+    });
   } else {
     mutate();
   }

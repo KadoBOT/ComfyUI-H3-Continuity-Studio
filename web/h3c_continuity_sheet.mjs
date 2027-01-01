@@ -7,6 +7,7 @@ import * as model from './h3c_timeline_model.mjs?v=6f800b646033';
 import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
 import { promptSections, promptShots } from './h3c_prompt_sections.mjs?v=1f35473e5668';
 import { endpointGuide, endpointReference } from './h3c_shot_preview.mjs?v=6f800b646033';
+import { commitWithUndoToast, isEditorReadOnly } from './h3c_history.mjs?v=6feb27efc853';
 
 export const STYLE_ID = 'h3c-continuity-sheet-style';
 export const FILTER_MODES = ['all', 'flagged', 'current_scene'];
@@ -1804,8 +1805,7 @@ export class ContinuitySheetModal {
     const editor = this.editor;
     const boxes = editor?.state?.boxes;
     if (!Array.isArray(boxes) || !boxId) return false;
-    const readOnly = Boolean(editor?.readOnly?.length || editor?.promptDraftsReady?.() === false);
-    if (readOnly) {
+    if (isEditorReadOnly(editor)) {
       this._setStatus('Cannot pin anchors while timeline is read-only.', { error: true });
       return false;
     }
@@ -1826,11 +1826,17 @@ export class ContinuitySheetModal {
       .slice(0, 3);
     if (!normalized.length) return false;
 
-    editor.undoStep?.();
-    boxes[idx].memory = 'selected';
-    boxes[idx].memories = normalized;
-    editor.commit?.();
-    this._setStatus(`Pinned ${normalized.length} visual memory anchor${normalized.length === 1 ? '' : 's'} to Clip ${idx + 1} (Ctrl+Z to undo).`);
+    const summary = `Pinned ${normalized.length} visual memory anchor${normalized.length === 1 ? '' : 's'} to Clip ${idx + 1}`;
+    const outcome = commitWithUndoToast(editor, () => {
+      boxes[idx].memory = 'selected';
+      boxes[idx].memories = normalized;
+      return { count: normalized.length, clipNumber: idx + 1 };
+    }, {
+      onReadOnly: () => this._setStatus('Cannot pin anchors while timeline is read-only.', { error: true }),
+      toast: () => summary,
+    });
+    if (!outcome.committed) return false;
+    this._setStatus(`${summary} (Ctrl+Z to undo).`);
     return true;
   }
 

@@ -269,3 +269,65 @@ export function historyShortcut(event) {
   const key = event.key.toLowerCase();
   return key === 'z' ? (event.shiftKey ? 'redo' : 'undo') : key === 'y' && !event.shiftKey ? 'redo' : null;
 }
+
+export const UNDO_MUTATION_NOOP = Symbol('h3c.undoMutationNoop');
+
+export function isEditorReadOnly(editor) {
+  return Boolean(editor?.readOnly?.length || editor?.promptDraftsReady?.() === false);
+}
+
+/**
+ * Shared Studio undoable mutation lifecycle:
+ * guards read-only state, brackets mutation+commit with `host.undoStep`, and emits `host.showUndoToast`.
+ */
+export function commitWithUndoToast(editor, mutateFn, options = {}) {
+  const {
+    toast = '',
+    toastOptions,
+    shouldCommit = null,
+    afterCommit = null,
+    onReadOnly = null,
+    renderPanel,
+  } = options ?? {};
+
+  if (!editor || isEditorReadOnly(editor)) {
+    const readOnly = Boolean(editor && isEditorReadOnly(editor));
+    if (readOnly) onReadOnly?.(editor);
+    return {committed: false, readOnly, result: undefined, toastMessage: ''};
+  }
+
+  editor.host?.undoStep?.();
+  const result = mutateFn(editor.state, editor);
+
+  const isNoOp = result === UNDO_MUTATION_NOOP
+    || (typeof shouldCommit === 'function' && !shouldCommit(result));
+  if (isNoOp) {
+    return {
+      committed: false,
+      readOnly: false,
+      result: result === UNDO_MUTATION_NOOP ? undefined : result,
+      toastMessage: '',
+    };
+  }
+
+  const commitResult = renderPanel === undefined ? editor.commit?.() : editor.commit?.(renderPanel);
+  if (commitResult === false) {
+    return {committed: false, readOnly: false, result, toastMessage: ''};
+  }
+
+  afterCommit?.(result, editor);
+  editor.host?.undoStep?.();
+
+  const rawToast = typeof toast === 'function' ? toast(result) : toast;
+  const toastMessage = String(rawToast ?? '').trim();
+  if (toastMessage) {
+    if (toastOptions && typeof toastOptions === 'object') {
+      editor.host?.showUndoToast?.(toastMessage, toastOptions);
+    } else {
+      editor.host?.showUndoToast?.(toastMessage);
+    }
+  }
+
+  return {committed: true, readOnly: false, result, toastMessage};
+}
+

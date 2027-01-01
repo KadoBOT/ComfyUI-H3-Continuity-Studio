@@ -10,6 +10,7 @@ import {
   normalizePromptSpec,
 } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
+import {commitWithUndoToast} from './h3c_history.mjs?v=6feb27efc853';
 
 const STYLE_ID = 'h3jr-style';
 const CSS = `
@@ -1619,10 +1620,12 @@ export async function draftJoinBridgeWithAI(editor, boxIndex = editor?.selected)
   const liveIdx = editor.state.boxes.findIndex((b) => b.id === box.id);
   const liveBridge = liveIdx >= 0 ? model.bridgeOf(editor.state, liveIdx) : null;
   if (liveBridge) {
-    editor.host?.undoStep?.();
-    liveBridge.prompt = drafted;
-    editor.commit?.();
-    editor.host?.undoStep?.();
+    commitWithUndoToast(editor, () => {
+      liveBridge.prompt = drafted;
+      return liveIdx + 1;
+    }, {
+      toast: (clipNum) => `Drafted bridge prompt for Clip ${clipNum}`,
+    });
   }
   return result;
 }
@@ -1651,25 +1654,47 @@ export function executeJoinRepair(editor, recipeId, options = {}) {
 
   const stateBackup = structuredClone(editor.state);
   try {
-    editor.host?.undoStep?.();
-    let applied;
-    if (recipeId === 'stitch_edit_bridge') {
-      applied = applyEditBridgeRecipe(editor.state, boxIndex, {...options, context, diagnosis, statusBox, prevStatusBox});
-    } else if (recipeId === 'opening_chunk_patch') {
-      applied = applyOpeningPatchRecipe(editor.state, boxIndex, {...options, context, diagnosis, statusBox, prevStatusBox});
-    } else if (recipeId === 'anchor_memory_place_shot1') {
-      applied = applyAnchorContinuityRecipe(editor.state, boxIndex, {...options, context, diagnosis, statusBox, prevStatusBox});
-    } else if (recipeId === 'mark_new_scene') {
-      applied = applyMarkNewSceneRecipe(editor.state, boxIndex, {...options, context, diagnosis, statusBox, prevStatusBox});
-    } else {
-      throw new Error(`Unknown join repair recipe: ${recipeId}`);
-    }
+    const outcome = commitWithUndoToast(editor, () => {
+      let applied;
+      if (recipeId === 'stitch_edit_bridge') {
+        applied = applyEditBridgeRecipe(editor.state, boxIndex, {...options, context, diagnosis, statusBox, prevStatusBox});
+      } else if (recipeId === 'opening_chunk_patch') {
+        applied = applyOpeningPatchRecipe(editor.state, boxIndex, {...options, context, diagnosis, statusBox, prevStatusBox});
+      } else if (recipeId === 'anchor_memory_place_shot1') {
+        applied = applyAnchorContinuityRecipe(editor.state, boxIndex, {...options, context, diagnosis, statusBox, prevStatusBox});
+      } else if (recipeId === 'mark_new_scene') {
+        applied = applyMarkNewSceneRecipe(editor.state, boxIndex, {...options, context, diagnosis, statusBox, prevStatusBox});
+      } else {
+        throw new Error(`Unknown join repair recipe: ${recipeId}`);
+      }
 
-    editor.selected = boxIndex;
-    if ('selectionAnchor' in editor) editor.selectionAnchor = boxIndex;
-    if (editor.selectedIds instanceof Set) editor.selectedIds = new Set([box.id]);
-    editor.commit?.();
-    editor.host?.undoStep?.();
+      editor.selected = boxIndex;
+      if ('selectionAnchor' in editor) editor.selectionAnchor = boxIndex;
+      if (editor.selectedIds instanceof Set) editor.selectedIds = new Set([box.id]);
+      return applied;
+    }, {
+      toast: (applied) => {
+        if (recipeId === 'stitch_edit_bridge') {
+          return `Prepared seam bridge on Clip ${boxIndex + 1} (${applied.totalFrames}f)`;
+        }
+        if (recipeId === 'opening_chunk_patch') {
+          const kindLabel = applied.patchKind === 'keyframe_chunk' ? 'Keyframe Fix' : 'AI Chunk';
+          return `Prepared opening ${kindLabel} patch on Clip ${boxIndex + 1}`;
+        }
+        if (recipeId === 'anchor_memory_place_shot1') {
+          return `Anchored visual memory and continuity on Clip ${boxIndex + 1}`;
+        }
+        if (recipeId === 'mark_new_scene') {
+          return `Marked Clip ${boxIndex + 1} as New scene`;
+        }
+        return `Applied join repair on Clip ${boxIndex + 1}`;
+      },
+    });
+    if (!outcome.committed) {
+      editor.state = stateBackup;
+      return {ok: false, reason: 'readonly', error: 'Timeline is currently read-only.'};
+    }
+    const applied = outcome.result;
 
     let message = '';
     if (recipeId === 'stitch_edit_bridge') {
