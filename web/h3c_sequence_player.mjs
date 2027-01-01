@@ -9,14 +9,14 @@ import {
   AUDIO_VOLUME_KEYFRAMES_MAX,
   keptCutTransitions,
   isCutTransitionAudioActive,
-} from './h3c_timeline_model.mjs?v=6f800b646033';
-import {applyVideoPitchPreserve} from './h3c_partial_video.mjs?v=92d3d00667f0';
+} from './h3c_timeline_model.mjs?v=ab63d21bc2eb';
+import {applyVideoPitchPreserve} from './h3c_partial_video.mjs?v=3d6f60d4d3cc';
 import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
-import {timelineAudioParts, resolveWindows, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=f5d57cea93c3';
+import {timelineAudioParts, resolveWindows, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=49bd0359f011';
 import {icon} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindActionButton, syncToggleButton} from './h3c_a11y.mjs?v=07682f0adb7b';
-import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=4a7a0dbf353f';
+import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=d1336fe7e388';
 
 const STYLE_ID = 'h3csp-style';
 const PRELOAD_REMAINING_SEC = 2.5;
@@ -95,6 +95,83 @@ export function createSilentAudioLevel() {
   };
 }
 
+export const VIEWER_ZOOM_MIN = 0.5;
+export const VIEWER_ZOOM_MAX = 4;
+export const VIEWER_ZOOM_PRESETS = Object.freeze(['fit', 0.5, 1.5, 2, 4]);
+export const VIEWER_GUIDE_MODES = Object.freeze(['off', 'thirds', 'safe', 'crosshair']);
+const PAN_DRAG_THRESHOLD_PX = 4;
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+export function normalizeViewerZoom(value) {
+  if (value === 'fit' || value == null || value === '') return 'fit';
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return 'fit';
+  const clamped = clamp(num, VIEWER_ZOOM_MIN, VIEWER_ZOOM_MAX);
+  const rounded = Math.round(clamped * 1000) / 1000;
+  return rounded === 1 ? 'fit' : rounded;
+}
+
+export function normalizeViewerGuide(value) {
+  const mode = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  return VIEWER_GUIDE_MODES.includes(mode) ? mode : 'off';
+}
+
+/**
+ * Compute the rendered `<video>` content rectangle inside `stage` for `object-fit: contain`.
+ * Mirrors `computeVideoContentRect` in `web/h3c_stage_annotations.mjs`.
+ * Falls back to full stage bounds when `videoWidth` or `videoHeight` is 0 or invalid.
+ */
+export function computeViewerContentRect(stageWidth, stageHeight, videoWidth, videoHeight) {
+  const sw = Number.isFinite(Number(stageWidth)) && Number(stageWidth) > 0 ? Number(stageWidth) : 0;
+  const sh = Number.isFinite(Number(stageHeight)) && Number(stageHeight) > 0 ? Number(stageHeight) : 0;
+  const vw = Number(videoWidth);
+  const vh = Number(videoHeight);
+  if (!Number.isFinite(vw) || !Number.isFinite(vh) || vw <= 0 || vh <= 0 || sw <= 0 || sh <= 0) {
+    return {left: 0, top: 0, width: sw, height: sh};
+  }
+  const containerAspect = sw / sh;
+  const videoAspect = vw / vh;
+  let width;
+  let height;
+  if (videoAspect > containerAspect) {
+    width = sw;
+    height = sw / videoAspect;
+  } else {
+    height = sh;
+    width = sh * videoAspect;
+  }
+  const left = (sw - width) / 2;
+  const top = (sh - height) / 2;
+  return {left, top, width, height};
+}
+
+/**
+ * Clamp viewer pan offsets so zoomed video content never drifts off-screen.
+ * Returns `{x: 0, y: 0}` when `scale <= 1` or stage bounds are empty.
+ */
+export function clampViewerPan(panX, panY, scale, stageWidth, stageHeight, contentRect = null) {
+  const s = Number(scale);
+  const sw = Number(stageWidth);
+  const sh = Number(stageHeight);
+  if (!Number.isFinite(s) || s <= 1 || !Number.isFinite(sw) || !Number.isFinite(sh) || sw <= 0 || sh <= 0) {
+    return {x: 0, y: 0};
+  }
+  const cw = Number.isFinite(contentRect?.width) && contentRect.width > 0 ? contentRect.width : sw;
+  const ch = Number.isFinite(contentRect?.height) && contentRect.height > 0 ? contentRect.height : sh;
+  const maxX = Math.max(0, (cw * s - sw) / 2);
+  const maxY = Math.max(0, (ch * s - sh) / 2);
+  const x = Number.isFinite(Number(panX)) ? clamp(Number(panX), -maxX, maxX) : 0;
+  const y = Number.isFinite(Number(panY)) ? clamp(Number(panY), -maxY, maxY) : 0;
+  return {x, y};
+}
+
+function createSvgElement(tag) {
+  if (typeof document !== 'undefined' && typeof document.createElementNS === 'function') {
+    return document.createElementNS(SVG_NS, tag);
+  }
+  return document.createElement(tag);
+}
+
 const CSS = `
 .h3csp-root {
   position: relative; display: flex; flex-direction: column;
@@ -107,6 +184,13 @@ const CSS = `
 .h3csp-stage {
   position: relative; flex: 1 1 auto; min-width: 0; min-height: 0;
   overflow: hidden; background: #000; cursor: pointer;
+  touch-action: none;
+}
+.h3csp-stage.is-pannable { cursor: grab; }
+.h3csp-stage.is-panning { cursor: grabbing; }
+.h3csp-viewport {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  transform-origin: center center; will-change: transform;
 }
 .h3csp-video {
   position: absolute; inset: 0; width: 100%; height: 100%;
@@ -116,6 +200,26 @@ const CSS = `
 .h3csp-standby { opacity: 0; z-index: 1; pointer-events: none; }
 .h3csp-gap-overlay {
   position: absolute; inset: 0; z-index: 3; background: #000; pointer-events: none;
+}
+.h3csp-guides {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  z-index: 4; pointer-events: none; overflow: visible;
+}
+.h3csp-guide-line {
+  stroke: rgba(255, 255, 255, 0.55); stroke-width: 1;
+  vector-effect: non-scaling-stroke; fill: none;
+}
+.h3csp-guide-rect {
+  stroke: rgba(255, 255, 255, 0.62); stroke-width: 1;
+  vector-effect: non-scaling-stroke; fill: none;
+}
+.h3csp-guide-rect-inner {
+  stroke: rgba(143, 188, 255, 0.72); stroke-width: 1;
+  stroke-dasharray: 5 4; vector-effect: non-scaling-stroke; fill: none;
+}
+.h3csp-guide-center {
+  stroke: rgba(255, 255, 255, 0.75); stroke-width: 1;
+  vector-effect: non-scaling-stroke; fill: none;
 }
 .h3csp-controls {
   flex: 0 0 auto; display: flex; align-items: center; gap: 6px;
@@ -133,6 +237,18 @@ const CSS = `
 .h3csp-btn:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
 .h3csp-btn svg { width: 16px; height: 16px; }
 .h3csp-btn.is-muted { color: #e28b8b; }
+.h3csp-select {
+  flex: 0 0 auto; min-height: var(--h3c-target-min, 24px); height: 28px;
+  padding: 0 6px; border: 1px solid var(--h3c-border-control, #6b768c);
+  border-radius: 5px; background: #14161c; color: #dfe3ea;
+  font: inherit; font-size: 11px; font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.h3csp-select option { background: #14161c; color: #dfe3ea; }
+.h3csp-select:hover:not(:disabled) { background: #222632; }
+.h3csp-select:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
+.h3csp-zoom-select { min-width: 58px; }
+.h3csp-guide-select { min-width: 82px; }
 .h3csp-scrubber-wrap {
   position: relative; flex: 1 1 auto; min-width: 60px;
   display: flex; align-items: center; height: 24px;
@@ -159,6 +275,7 @@ const CSS = `
 .h3csp-audio-bin { display: none; }
 @media (pointer: coarse) {
   .h3csp-btn { min-width: 40px; min-height: 40px; }
+  .h3csp-select { min-height: 40px; height: 40px; }
 }
 @media (max-width: 600px) {
   .h3csp-root .h3csp-controls {
@@ -173,8 +290,19 @@ const CSS = `
   .h3csp-root .h3csp-btn {
     min-width: 44px; min-height: 44px; padding: 6px;
   }
+  .h3csp-root .h3csp-select {
+    min-height: 44px; height: 44px; font-size: 12px;
+  }
   .h3csp-root .h3csp-mute {
     margin-left: auto;
+  }
+}
+@media (forced-colors: active) {
+  .h3csp-select {
+    border-color: ButtonBorder; background: Canvas; color: CanvasText;
+  }
+  .h3csp-guide-line, .h3csp-guide-rect, .h3csp-guide-rect-inner, .h3csp-guide-center {
+    stroke: CanvasText;
   }
 }
 `;
@@ -1508,9 +1636,36 @@ export class SequencePlayer {
     this.onPlayStateChange = typeof options.onPlayStateChange === 'function' ? options.onPlayStateChange : null;
     this.onEnded = typeof options.onEnded === 'function' ? options.onEnded : null;
     this.onAudioLevel = typeof options.onAudioLevel === 'function' ? options.onAudioLevel : null;
+    this.onViewerPrefsChange = typeof options.onViewerPrefsChange === 'function' ? options.onViewerPrefsChange : null;
+    this.onViewerTransformChange = typeof options.onViewerTransformChange === 'function'
+      ? options.onViewerTransformChange
+      : null;
+    this.isViewerInteractionBlocked = typeof options.isViewerInteractionBlocked === 'function'
+      ? options.isViewerInteractionBlocked
+      : null;
 
     const width = Number.isInteger(options.width) && options.width > 0 ? options.width : DEFAULT_VIDEO_WIDTH;
     const height = Number.isInteger(options.height) && options.height > 0 ? options.height : DEFAULT_VIDEO_HEIGHT;
+    this._defaultWidth = width;
+    this._defaultHeight = height;
+
+    this._viewerZoom = this._isPanInteractionBlocked() ? 'fit' : normalizeViewerZoom(options.viewerZoom);
+    this._viewerGuide = normalizeViewerGuide(options.viewerGuide);
+    this._panX = 0;
+    this._panY = 0;
+    this._panDragging = false;
+    this._panPointerId = null;
+    this._panStartX = 0;
+    this._panStartY = 0;
+    this._panOriginX = 0;
+    this._panOriginY = 0;
+    this._panMoved = false;
+    this._suppressNextStageClick = false;
+    this._suppressStageClickTimer = null;
+    this._lastAppliedTransform = '';
+    this._guideRect = {left: 0, top: 0, width, height};
+    this._stageResizeObserver = null;
+    this._windowListeners = [];
 
     this._playing = false;
     this._destroyed = false;
@@ -1569,17 +1724,79 @@ export class SequencePlayer {
 
     this._stage = document.createElement('div');
     this._stage.className = 'h3csp-stage';
-    this._stage.addEventListener('click', () => {
+    const onStageClick = () => {
+      if (this._suppressNextStageClick) {
+        this._clearStageClickSuppression();
+        return;
+      }
+      if (this._isPanInteractionBlocked()) return;
       if (this._playing) this.pause();
       else this.play();
-    });
+    };
+    const onStageDblClick = (event) => this._onStageDblClick(event);
+    const onStageWheel = (event) => this._onStageWheel(event);
+    const onStagePointerDown = (event) => this._onStagePointerDown(event);
+    const onStagePointerMove = (event) => this._onStagePointerMove(event);
+    const onStagePointerUp = (event) => this._onStagePointerUp(event);
+    this._stage.addEventListener('click', onStageClick);
+    this._stage.addEventListener('dblclick', onStageDblClick);
+    this._stage.addEventListener('wheel', onStageWheel, {passive: false});
+    this._stage.addEventListener('pointerdown', onStagePointerDown);
+    this._stage.addEventListener('pointermove', onStagePointerMove);
+    this._stage.addEventListener('pointerup', onStagePointerUp);
+    this._stage.addEventListener('pointercancel', onStagePointerUp);
+    this._slotListeners.push(
+      [this._stage, 'click', onStageClick],
+      [this._stage, 'dblclick', onStageDblClick],
+      [this._stage, 'wheel', onStageWheel],
+      [this._stage, 'pointerdown', onStagePointerDown],
+      [this._stage, 'pointermove', onStagePointerMove],
+      [this._stage, 'pointerup', onStagePointerUp],
+      [this._stage, 'pointercancel', onStagePointerUp],
+    );
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      const onWinPointerMove = (event) => {
+        if (this._panDragging && event?.target !== this._stage) this._onStagePointerMove(event);
+      };
+      const onWinPointerUp = (event) => {
+        if (this._panDragging && event?.target !== this._stage) this._onStagePointerUp(event);
+      };
+      window.addEventListener('pointermove', onWinPointerMove);
+      window.addEventListener('pointerup', onWinPointerUp);
+      window.addEventListener('pointercancel', onWinPointerUp);
+      this._windowListeners.push(
+        ['pointermove', onWinPointerMove],
+        ['pointerup', onWinPointerUp],
+        ['pointercancel', onWinPointerUp],
+      );
+    }
+
+    // Transform viewport layer wrapping video slots, gap overlay, and framing guides SVG.
+    this._viewport = document.createElement('div');
+    this._viewport.className = 'h3csp-viewport';
 
     // Strictly 2 <video> elements (active + standby preloader) with explicit integer width/height.
     this._slots = [this._createVideoSlot(width, height, true), this._createVideoSlot(width, height, false)];
     this._gapOverlay = document.createElement('div');
     this._gapOverlay.className = 'h3csp-gap-overlay';
     this._gapOverlay.hidden = true;
-    this._stage.append(this._slots[0], this._slots[1], this._gapOverlay);
+
+    this._guidesSvg = createSvgElement('svg');
+    this._guidesSvg.setAttribute('class', 'h3csp-guides');
+    this._guidesSvg.setAttribute('aria-hidden', 'true');
+    this._guidesSvg.setAttribute('focusable', 'false');
+    if (this._viewerGuide === 'off') this._guidesSvg.setAttribute('hidden', '');
+    else this._guidesSvg.removeAttribute('hidden');
+
+    this._viewport.append(this._slots[0], this._slots[1], this._gapOverlay, this._guidesSvg);
+    this._stage.append(this._viewport);
+
+    if (typeof ResizeObserver === 'function') {
+      this._stageResizeObserver = new ResizeObserver(() => {
+        if (!this._destroyed) this.syncViewerLayout();
+      });
+      this._stageResizeObserver.observe(this._stage);
+    }
 
     // Compact unified control bar
     this._controls = document.createElement('div');
@@ -1653,6 +1870,54 @@ export class SequencePlayer {
     this._clipEl = document.createElement('span');
     this._clipEl.className = 'h3csp-clip';
 
+    this._zoomSelect = document.createElement('select');
+    this._zoomSelect.className = 'h3csp-select h3csp-zoom-select';
+    this._zoomSelect.setAttribute('aria-label', 'Viewer zoom');
+    this._zoomSelect.title = 'Viewer zoom (scroll to zoom, drag to pan, double-click to reset)';
+    for (const [val, label] of [['fit', 'Fit (100%)'], ['0.5', '50%'], ['1.5', '150%'], ['2', '200%'], ['4', '400%']]) {
+      const opt = document.createElement('option');
+      opt.value = val;
+      opt.textContent = label;
+      this._zoomSelect.append(opt);
+    }
+    this._zoomCustomOption = document.createElement('option');
+    this._zoomCustomOption.value = 'custom';
+    this._zoomCustomOption.hidden = true;
+    this._zoomSelect.append(this._zoomCustomOption);
+    const onZoomChange = () => {
+      const val = this._zoomSelect.value;
+      if (val === 'custom') return;
+      const next = val === 'fit' ? 'fit' : Number(val);
+      if (next !== 'fit' && this._isPanInteractionBlocked()) {
+        this._syncViewerControls();
+        return;
+      }
+      this.setViewerZoom(next);
+    };
+    this._zoomSelect.addEventListener('change', onZoomChange);
+    this._slotListeners.push([this._zoomSelect, 'change', onZoomChange]);
+
+    this._guideSelect = document.createElement('select');
+    this._guideSelect.className = 'h3csp-select h3csp-guide-select';
+    this._guideSelect.setAttribute('aria-label', 'Framing guides');
+    this._guideSelect.title = 'Framing guides overlay';
+    for (const [val, label] of [
+      ['off', 'Guides: Off'],
+      ['thirds', 'Rule of Thirds'],
+      ['safe', 'Safe 90/80'],
+      ['crosshair', 'Crosshair'],
+    ]) {
+      const opt = document.createElement('option');
+      opt.value = val;
+      opt.textContent = label;
+      this._guideSelect.append(opt);
+    }
+    const onGuideChange = () => {
+      this.setViewerGuide(this._guideSelect.value);
+    };
+    this._guideSelect.addEventListener('change', onGuideChange);
+    this._slotListeners.push([this._guideSelect, 'change', onGuideChange]);
+
     this._captureBtn = document.createElement('button');
     this._captureBtn.type = 'button';
     this._captureBtn.className = 'h3csp-btn h3csp-capture';
@@ -1695,6 +1960,7 @@ export class SequencePlayer {
     this._onFullscreenChange = () => {
       if (this._destroyed) return;
       this._syncFullscreenButton();
+      this.syncViewerLayout();
     };
     if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
       document.addEventListener('fullscreenchange', this._onFullscreenChange);
@@ -1705,6 +1971,8 @@ export class SequencePlayer {
       this._scrubberWrap,
       this._timeEl,
       this._clipEl,
+      this._zoomSelect,
+      this._guideSelect,
       this._captureBtn,
       this._muteBtn,
       this._fullscreenBtn,
@@ -1724,6 +1992,8 @@ export class SequencePlayer {
     } else {
       this._syncControls();
     }
+    this._syncViewerControls();
+    this.syncViewerLayout();
   }
 
   _createVideoSlot(width, height, isActive) {
@@ -1748,6 +2018,9 @@ export class SequencePlayer {
       } else if (video === this._standbySlot() && this._standbyMeta
         && video.getAttribute('src') === this._standbyMeta.url) {
         safeSetCurrentTime(video, this._standbyMeta.sourceStartSec);
+      }
+      if (video === this._activeSlot() && !this._destroyed) {
+        this.syncViewerLayout();
       }
     };
     const onReady = () => {
@@ -2805,6 +3078,7 @@ export class SequencePlayer {
     active.classList.remove('h3csp-standby');
     standby.classList.add('h3csp-standby');
     standby.classList.remove('h3csp-active');
+    this.syncViewerLayout();
   }
 
   _loadSegmentIntoActive(seg, idx, localOffsetSec, {deferSync = false} = {}) {
@@ -2818,6 +3092,7 @@ export class SequencePlayer {
       this._gapAnchorTime = seg.outputStartSec + localOffsetSec;
       this._applyAudioSettings({applyTransitionGains: !deferSync});
       if (!deferSync) this._maybePreloadStandby();
+      this.syncViewerLayout();
       return;
     }
     this._gapOverlay.hidden = true;
@@ -2840,6 +3115,7 @@ export class SequencePlayer {
       safePlay(active);
     }
     if (!deferSync) this._maybePreloadStandby();
+    this.syncViewerLayout();
   }
 
   _swapToStandby(seg, idx, localOffsetSec, {deferSync = false} = {}) {
@@ -3468,6 +3744,8 @@ export class SequencePlayer {
   release() {
     closeSequencePlayerFrameCapture(this);
     this._cancelPendingScrub();
+    this._cancelPanDrag();
+    this._clearStageClickSuppression();
     const wasPlaying = this._playing;
     this._playing = false;
     this._stopTick();
@@ -3497,9 +3775,332 @@ export class SequencePlayer {
     if (wasPlaying) this.onPlayStateChange?.(false);
   }
 
+  get viewerZoom() { return this._viewerZoom; }
+  get viewerGuide() { return this._viewerGuide; }
+  get panX() { return this._panX; }
+  get panY() { return this._panY; }
+
+  getGuideRect() {
+    return {...this._guideRect};
+  }
+
+  _effectiveScale() {
+    return this._viewerZoom === 'fit' ? 1 : this._viewerZoom;
+  }
+
+  _isPanInteractionBlocked() {
+    try {
+      return Boolean(this.isViewerInteractionBlocked?.());
+    } catch {
+      return false;
+    }
+  }
+
+  _measureStageBounds() {
+    const rect = typeof this._stage?.getBoundingClientRect === 'function'
+      ? this._stage.getBoundingClientRect()
+      : null;
+    const w = Number.isFinite(rect?.width) && rect.width > 0 ? rect.width : this._defaultWidth;
+    const h = Number.isFinite(rect?.height) && rect.height > 0 ? rect.height : this._defaultHeight;
+    return {width: w, height: h};
+  }
+
+  _activeVideoDims() {
+    const active = this._activeSlot?.();
+    const vw = Number(active?.videoWidth) || 0;
+    const vh = Number(active?.videoHeight) || 0;
+    if (vw > 0 && vh > 0) return {width: vw, height: vh};
+    return {width: 0, height: 0};
+  }
+
+  setViewerZoom(zoom, {emit = true} = {}) {
+    const next = normalizeViewerZoom(zoom);
+    if (next !== 'fit' && this._isPanInteractionBlocked()) {
+      this._syncViewerControls();
+      return;
+    }
+    const changed = next !== this._viewerZoom;
+    this._viewerZoom = next;
+    if (next === 'fit' || this._effectiveScale() <= 1) {
+      this._panX = 0;
+      this._panY = 0;
+    }
+    this._syncViewerControls();
+    this.syncViewerLayout();
+    if (emit && changed) {
+      this.onViewerPrefsChange?.({viewerZoom: this._viewerZoom, viewerGuide: this._viewerGuide});
+    }
+  }
+
+  _cancelPanDrag() {
+    const pointerId = this._panPointerId;
+    this._panDragging = false;
+    this._panMoved = false;
+    this._panPointerId = null;
+    this._stage?.classList?.remove?.('is-panning');
+    if (pointerId != null) {
+      try { this._stage?.releasePointerCapture?.(pointerId); } catch { /* ignore */ }
+    }
+  }
+
+  _clearStageClickSuppression() {
+    this._suppressNextStageClick = false;
+    if (this._suppressStageClickTimer != null) {
+      clearTimeout(this._suppressStageClickTimer);
+      this._suppressStageClickTimer = null;
+    }
+  }
+
+  _armStageClickSuppression() {
+    this._clearStageClickSuppression();
+    this._suppressNextStageClick = true;
+    this._suppressStageClickTimer = setTimeout(() => {
+      this._suppressStageClickTimer = null;
+      this._suppressNextStageClick = false;
+    }, 0);
+  }
+
+  resetViewerZoom({emit = true} = {}) {
+    const hadZoomOrPan = this._viewerZoom !== 'fit' || this._panX !== 0 || this._panY !== 0;
+    const zoomChanged = this._viewerZoom !== 'fit';
+    this._viewerZoom = 'fit';
+    this._panX = 0;
+    this._panY = 0;
+    this._cancelPanDrag();
+    this._clearStageClickSuppression();
+    this._syncViewerControls();
+    this.syncViewerLayout();
+    if (emit && zoomChanged) {
+      this.onViewerPrefsChange?.({viewerZoom: this._viewerZoom, viewerGuide: this._viewerGuide});
+    }
+    return hadZoomOrPan;
+  }
+
+  setViewerGuide(guide, {emit = true} = {}) {
+    const next = normalizeViewerGuide(guide);
+    const changed = next !== this._viewerGuide;
+    this._viewerGuide = next;
+    this._syncViewerControls();
+    this.syncViewerLayout();
+    if (emit && changed) {
+      this.onViewerPrefsChange?.({viewerZoom: this._viewerZoom, viewerGuide: this._viewerGuide});
+    }
+  }
+
+  _syncViewerControls() {
+    if (this._zoomSelect) {
+      const preset = VIEWER_ZOOM_PRESETS.find((p) => p === this._viewerZoom);
+      if (preset !== undefined) {
+        if (this._zoomCustomOption) this._zoomCustomOption.hidden = true;
+        this._zoomSelect.value = String(preset);
+      } else {
+        const pct = `${Math.round(this._effectiveScale() * 100)}%`;
+        if (this._zoomCustomOption) {
+          this._zoomCustomOption.hidden = false;
+          this._zoomCustomOption.textContent = pct;
+        }
+        this._zoomSelect.value = 'custom';
+      }
+    }
+    if (this._guideSelect) {
+      this._guideSelect.value = this._viewerGuide;
+    }
+  }
+
+  syncViewerLayout() {
+    const {width: sw, height: sh} = this._measureStageBounds();
+    const {width: vw, height: vh} = this._activeVideoDims();
+    const contentRect = computeViewerContentRect(sw, sh, vw, vh);
+    this._guideRect = contentRect;
+    const scale = this._effectiveScale();
+    const clamped = clampViewerPan(this._panX, this._panY, scale, sw, sh, contentRect);
+    this._panX = clamped.x;
+    this._panY = clamped.y;
+    this._applyViewerTransform(scale);
+    this._renderGuides(sw, sh, contentRect);
+  }
+
+  _applyViewerTransform(scale = this._effectiveScale()) {
+    const nextTransform = (this._viewerZoom === 'fit' && this._panX === 0 && this._panY === 0)
+      ? ''
+      : `translate(${this._panX}px, ${this._panY}px) scale(${scale})`;
+    const transformChanged = nextTransform !== this._lastAppliedTransform;
+    this._lastAppliedTransform = nextTransform;
+    if (this._viewport?.style) {
+      this._viewport.style.transform = nextTransform;
+    }
+    if (this._stage?.classList) {
+      const pannable = scale > 1 && !this._isPanInteractionBlocked();
+      this._stage.classList.toggle('is-pannable', pannable);
+      if (!pannable) this._stage.classList.remove('is-panning');
+    }
+    if (this.root?.dataset) {
+      this.root.dataset.viewerZoom = String(this._viewerZoom);
+      this.root.dataset.viewerGuide = this._viewerGuide;
+    }
+    if (transformChanged) {
+      this.onViewerTransformChange?.({
+        viewerZoom: this._viewerZoom,
+        scale,
+        panX: this._panX,
+        panY: this._panY,
+        isZoomedOrPanned: this._viewerZoom !== 'fit' || this._panX !== 0 || this._panY !== 0,
+      });
+    }
+  }
+
+  _renderGuides(stageW, stageH, rect) {
+    const svg = this._guidesSvg;
+    if (!svg) return;
+    if (this._viewerGuide === 'off' || stageW <= 0 || stageH <= 0 || rect.width <= 0 || rect.height <= 0) {
+      svg.setAttribute('hidden', '');
+      svg.replaceChildren();
+      return;
+    }
+    svg.removeAttribute('hidden');
+    svg.setAttribute('viewBox', `0 0 ${stageW} ${stageH}`);
+    svg.setAttribute('preserveAspectRatio', 'none');
+    const {left, top, width, height} = rect;
+    const nodes = [];
+    const makeLine = (x1, y1, x2, y2, cls = 'h3csp-guide-line') => {
+      const el = createSvgElement('line');
+      el.setAttribute('class', cls);
+      el.setAttribute('x1', String(x1));
+      el.setAttribute('y1', String(y1));
+      el.setAttribute('x2', String(x2));
+      el.setAttribute('y2', String(y2));
+      return el;
+    };
+    const makeRect = (x, y, w, h, cls = 'h3csp-guide-rect') => {
+      const el = createSvgElement('rect');
+      el.setAttribute('class', cls);
+      el.setAttribute('x', String(x));
+      el.setAttribute('y', String(y));
+      el.setAttribute('width', String(w));
+      el.setAttribute('height', String(h));
+      return el;
+    };
+
+    if (this._viewerGuide === 'thirds') {
+      const x1 = left + width / 3;
+      const x2 = left + (width * 2) / 3;
+      const y1 = top + height / 3;
+      const y2 = top + (height * 2) / 3;
+      nodes.push(
+        makeLine(x1, top, x1, top + height),
+        makeLine(x2, top, x2, top + height),
+        makeLine(left, y1, left + width, y1),
+        makeLine(left, y2, left + width, y2),
+      );
+    } else if (this._viewerGuide === 'safe') {
+      // 90% Action Safe (5% inset per side) + 80% Title Safe (10% inset per side)
+      nodes.push(
+        makeRect(left + width * 0.05, top + height * 0.05, width * 0.9, height * 0.9, 'h3csp-guide-rect'),
+        makeRect(left + width * 0.1, top + height * 0.1, width * 0.8, height * 0.8, 'h3csp-guide-rect-inner'),
+      );
+    } else if (this._viewerGuide === 'crosshair') {
+      const cx = left + width / 2;
+      const cy = top + height / 2;
+      const r = Math.max(4, Math.min(width, height) * 0.02);
+      const circle = createSvgElement('circle');
+      circle.setAttribute('class', 'h3csp-guide-center');
+      circle.setAttribute('cx', String(cx));
+      circle.setAttribute('cy', String(cy));
+      circle.setAttribute('r', String(r));
+      nodes.push(
+        makeLine(cx, top, cx, top + height, 'h3csp-guide-center'),
+        makeLine(left, cy, left + width, cy, 'h3csp-guide-center'),
+        circle,
+      );
+    }
+    svg.replaceChildren(...nodes);
+  }
+
+  _onStageWheel(event) {
+    if (this._destroyed || this._isPanInteractionBlocked()) return;
+    let dy = Number(event?.deltaY);
+    if (!Number.isFinite(dy) || dy === 0) return;
+    if (event?.deltaMode === 1) dy *= 16;
+    else if (event?.deltaMode === 2) dy *= (this._measureStageBounds().height || 400);
+    event.preventDefault?.();
+    const base = this._effectiveScale();
+    const factor = Math.exp(-clamp(dy, -300, 300) * 0.0018);
+    const next = clamp(base * factor, VIEWER_ZOOM_MIN, VIEWER_ZOOM_MAX);
+    this.setViewerZoom(next);
+  }
+
+  _onStagePointerDown(event) {
+    if (this._destroyed || this._panDragging || this._isPanInteractionBlocked()) return;
+    if (event?.button != null && event.button !== 0) return;
+    if (this._effectiveScale() <= 1) return;
+    this._clearStageClickSuppression();
+    this._panDragging = true;
+    this._panMoved = false;
+    this._panPointerId = event?.pointerId ?? null;
+    this._panStartX = Number(event?.clientX) || 0;
+    this._panStartY = Number(event?.clientY) || 0;
+    this._panOriginX = this._panX;
+    this._panOriginY = this._panY;
+    if (this._panPointerId != null) {
+      try { this._stage.setPointerCapture?.(this._panPointerId); } catch { /* ignore */ }
+    }
+    this._stage?.classList?.add?.('is-panning');
+  }
+
+  _onStagePointerMove(event) {
+    if (!this._panDragging || this._destroyed) return;
+    if (this._isPanInteractionBlocked()) {
+      this._onStagePointerUp(event);
+      return;
+    }
+    if (this._panPointerId != null && event?.pointerId != null && event.pointerId !== this._panPointerId) return;
+    const dx = (Number(event?.clientX) || 0) - this._panStartX;
+    const dy = (Number(event?.clientY) || 0) - this._panStartY;
+    if (!this._panMoved && Math.hypot(dx, dy) >= PAN_DRAG_THRESHOLD_PX) {
+      this._panMoved = true;
+    }
+    if (!this._panMoved) return;
+    event.preventDefault?.();
+    const {width: sw, height: sh} = this._measureStageBounds();
+    const {width: vw, height: vh} = this._activeVideoDims();
+    const contentRect = computeViewerContentRect(sw, sh, vw, vh);
+    const clamped = clampViewerPan(this._panOriginX + dx, this._panOriginY + dy, this._effectiveScale(), sw, sh, contentRect);
+    this._panX = clamped.x;
+    this._panY = clamped.y;
+    this._applyViewerTransform();
+  }
+
+  _onStagePointerUp(event) {
+    if (!this._panDragging) return;
+    if (this._panPointerId != null && event?.pointerId != null && event.pointerId !== this._panPointerId) return;
+    const moved = this._panMoved;
+    this._cancelPanDrag();
+    if (moved && event?.type === 'pointerup') {
+      this._armStageClickSuppression();
+    }
+  }
+
+  _onStageDblClick(event) {
+    if (this._destroyed || this._isPanInteractionBlocked()) return;
+    if (this._viewerZoom !== 'fit' || this._panX !== 0 || this._panY !== 0) {
+      event?.preventDefault?.();
+      this.resetViewerZoom();
+    }
+  }
+
   destroy() {
     this._destroyed = true;
+    this._cancelPanDrag();
+    this._clearStageClickSuppression();
     this.release();
+    if (this._stageResizeObserver) {
+      try { this._stageResizeObserver.disconnect?.(); } catch { /* ignore */ }
+      this._stageResizeObserver = null;
+    }
+    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      for (const [type, fn] of this._windowListeners) window.removeEventListener(type, fn);
+    }
+    this._windowListeners.length = 0;
     for (const chain of this._videoNodes.values()) {
       try { chain.source?.disconnect?.(); } catch { /* ignore */ }
       try { chain.gainNode?.disconnect?.(); } catch { /* ignore */ }

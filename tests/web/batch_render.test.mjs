@@ -1345,7 +1345,7 @@ test('editor render gating distinguishes paused batch (feeding only) from runnin
   assert.equal(calls.queue.length, 2);
 });
 
-test('TimelineFace renders Pause / Resume / Stop actions for active and paused batches and hides them when idle', () => {
+test('TimelineFace renders Pause / Resume / Stop actions for active and paused batches and hides them when idle', async () => {
   setupDialogDom();
   const doc = {version: 1, boxes: [{id: 'b1', frames: 39, prompt: 'One', seed: 10}]};
   const {editor} = makeEditor(doc);
@@ -1399,7 +1399,9 @@ test('TimelineFace renders Pause / Resume / Stop actions for active and paused b
   assert.equal(face.cancelBatchButton.hidden, true);
   assert.equal(face.stopButton.hidden, false);
   face.pauseButton.click();
+  await flushMicrotasks();
   face.stopButton.click();
+  await flushMicrotasks();
   assert.equal(paused, 1);
   assert.deepEqual(stopCalls.at(-1), {directOnly: false});
 
@@ -1435,6 +1437,7 @@ test('TimelineFace renders Pause / Resume / Stop actions for active and paused b
   assert.equal(face.stopButton.hidden, true);
   assert.equal(face.progressEl.classList.contains('h3ct-face-warn'), true);
   face.resumeButton.click();
+  await flushMicrotasks();
   assert.deepEqual(resumeCalls.at(-1), null);
 
   // Paused on step_failed -> Retry, Skip step, and Cancel controls shown and wired.
@@ -1454,10 +1457,13 @@ test('TimelineFace renders Pause / Resume / Stop actions for active and paused b
   assert.equal(face.cancelBatchButton.textContent, 'Cancel');
   assert.equal(face.progressEl.classList.contains('h3ct-face-warn'), true);
   face.resumeButton.click();
+  await flushMicrotasks();
   assert.deepEqual(resumeCalls.at(-1), null);
   face.skipStepButton.click();
+  await flushMicrotasks();
   assert.deepEqual(resumeCalls.at(-1), {skipFailed: true});
   face.cancelBatchButton.click();
+  await flushMicrotasks();
   assert.deepEqual(stopCalls.at(-1), {directOnly: false});
 
   // Paused on step_interrupted -> Retry, Skip step, and Cancel controls shown.
@@ -1501,12 +1507,14 @@ test('TimelineFace renders Pause / Resume / Stop actions for active and paused b
   assert.equal(face.cancelBatchButton.hidden, false);
   assert.equal(face.stopButton.hidden, false);
   face.stopButton.click();
+  await flushMicrotasks();
   assert.deepEqual(stopCalls.at(-1), {directOnly: true});
   face.cancelBatchButton.click();
+  await flushMicrotasks();
   assert.deepEqual(stopCalls.at(-1), {directOnly: false});
 });
 
-test('TimelineHost wires server batches, h3c-batch-updated, scoped stop, lastEndedPromptId, and non-blocking newProjectBusy', async () => {
+test('TimelineHost wires server batches, h3c-batch-updated, scoped stop, lastEndedPromptId, and blocking newProjectBusy', async () => {
   setupDialogDom();
   document.addEventListener ??= () => {};
   document.removeEventListener ??= () => {};
@@ -1692,8 +1700,9 @@ test('TimelineHost wires server batches, h3c-batch-updated, scoped stop, lastEnd
     assert.equal(host.feeding(), true);
     assert.equal(host.batchActive(), true);
 
-    // 2) Running server batch MUST NOT block switching stories (newProjectBusy() === null).
-    assert.equal(host.newProjectBusy(), null);
+    // 2) Running server batch blocks switching/creating stories with action-specific messages.
+    assert.match(host.newProjectBusy() ?? '', /active render.*before creating a project\./i);
+    assert.match(host.newProjectBusy('switch') ?? '', /active render.*before switching projects\./i);
 
     // 3) h3c-batch-updated normalizes batch_id -> id, ignores other sequences, schedules status on step_completed.
     const schedules = [];
@@ -1747,7 +1756,7 @@ test('TimelineHost wires server batches, h3c-batch-updated, scoped stop, lastEnd
     assert.ok(mock.fetchCalls.some((c) => c.url === '/queue' && JSON.parse(c.init.body).delete.includes('direct-1')));
     assert.ok(mock.fetchCalls.some((c) => c.url === '/interrupt' && JSON.parse(c.init.body).prompt_id === 'direct-1'));
 
-    // 7) Regression (Finding 1): syncServerBatch() replaces sequencePromptIds (never poisons directPromptIds or newProjectBusy).
+    // 7) Regression (Finding 1): syncServerBatch() replaces sequencePromptIds (never poisons directPromptIds; only active serverBatch blocks newProjectBusy).
     mock.emit('execution_success', {prompt_id: 'direct-1'});
     const baseFetch = mock.fetchImpl;
     let syncSeqPrompts = ['bp-sync-1', 'stale-99'];
@@ -1782,17 +1791,18 @@ test('TimelineHost wires server batches, h3c-batch-updated, scoped stop, lastEnd
     await host.syncServerBatch();
     assert.equal(host.directPromptIds.size, 0, 'hydrated sequence_prompts must never enter directPromptIds');
     assert.deepEqual([...host.sequencePromptIds].sort(), ['bp-sync-1', 'stale-99']);
-    assert.equal(host.newProjectBusy(), null, 'server batch + hydrated sequence_prompts must NOT block newProjectBusy()');
+    assert.match(host.newProjectBusy() ?? '', /active render.*before creating a project\./i, 'active server batch must block newProjectBusy()');
 
     // Subsequent sync replaces stale-99 instead of accumulating forever.
     syncSeqPrompts = ['bp-sync-1'];
     await host.syncServerBatch();
     assert.deepEqual([...host.sequencePromptIds], ['bp-sync-1']);
 
-    // Cancelling the server batch prunes its prompt ID from sequencePromptIds as well.
+    // Cancelling the server batch prunes its prompt ID from sequencePromptIds and unblocks newProjectBusy().
     await host.stop();
     assert.equal(host.sequencePromptIds.has('bp-sync-1'), false);
     assert.equal(host.serverBatch, null);
+    assert.equal(host.newProjectBusy(), null, 'stopped server batch must unblock newProjectBusy()');
 
     // 8) Regression (Finding 2): stopping an active direct run while a server batch is paused leaves the paused batch intact.
     host.serverBatch = {
@@ -2309,7 +2319,7 @@ test('batch dialog displays per-item cost and updates aggregate workload summary
   await p;
 });
 
-test('TimelineFace shows Retry failed, Continue remaining, and Dismiss on recoverable failures and hides them when managed or active', () => {
+test('TimelineFace shows Retry failed, Continue remaining, and Dismiss on recoverable failures and hides them when managed or active', async () => {
   setupDialogDom();
   const {editor} = makeEditor({version: 1, boxes: [{id: 'b1', frames: 39, prompt: 'One', seed: 1}]});
   let retried = 0;
@@ -2344,7 +2354,9 @@ test('TimelineFace shows Retry failed, Continue remaining, and Dismiss on recove
   assert.equal(face.dismissBatchButton.hidden, false);
   assert.equal(face.progressEl.classList.contains('h3ct-face-warn'), true);
   face.retryBatchButton.click();
+  await flushMicrotasks();
   face.continueBatchButton.click();
+  await flushMicrotasks();
   face.dismissBatchButton.click();
   assert.equal(retried, 1);
   assert.equal(continued, 1);

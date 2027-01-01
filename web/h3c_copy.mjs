@@ -176,6 +176,37 @@ export const FLATTEN_MODE_LABELS = Object.freeze({
 });
 
 export const FLATTEN_COPY = Object.freeze({
+  buttonLabel: 'Flatten clip',
+  instantButtonLabel: 'Flatten clip (instant)',
+  busyButtonLabel: 'Flattening clip…',
+  buttonLabelFor(mode, { flattening = false } = {}) {
+    if (flattening) return FLATTEN_COPY.busyButtonLabel;
+    return mode === 'instant' ? FLATTEN_COPY.instantButtonLabel : FLATTEN_COPY.buttonLabel;
+  },
+  defaultTooltip: 'Flatten layered edits permanently into this clip',
+  instantTooltip(clipNumber, reason = '') {
+    const detail = String(reason ?? '').trim();
+    return `Flatten layered edits permanently into Clip ${clipNumber} immediately (no GPU needed).${detail ? ` ${detail}` : ''}`;
+  },
+  gpuTooltip(clipNumber, reason = '') {
+    const detail = String(reason ?? '').trim();
+    return `Flatten layered edits permanently into Clip ${clipNumber} (re-encodes on GPU).${detail ? ` ${detail}` : ''}`;
+  },
+  busyNote(clipNumber) {
+    return `Flattening Clip ${clipNumber}…`;
+  },
+  completedNote(clipNumber) {
+    return `Flattened Clip ${clipNumber}.`;
+  },
+  completedInstantNote(clipNumber) {
+    return `Flattened Clip ${clipNumber} instantaneously on CPU.`;
+  },
+  completedGpuNote(clipNumber) {
+    return `Flattened Clip ${clipNumber} on GPU.`;
+  },
+  unavailableError: 'Clip flattening is unavailable right now. Check that ComfyUI is running and try again.',
+  defaultError: 'Could not flatten clip.',
+  retryError: 'Could not flatten clip. Try again or check the ComfyUI console.',
   selectClipFirst: 'Select a clip first.',
   legacyLayers: 'Clip has legacy video layers; requires a full GPU flatten.',
   freezeFrame: 'Freeze frame hold requires a full GPU flatten.',
@@ -198,6 +229,15 @@ export const FLATTEN_COPY = Object.freeze({
   },
 });
 
+export const RANGE_EDIT_COPY = Object.freeze({
+  buttonLabel: 'Edit range',
+  transportTooltip: 'Edit marked In/Out range with AI, or click across a cut to open a Bridge (never auto-renders)',
+  transcriptWordsTooltip: 'Prepare a surgical [In, Out] visual+audio AI chunk patch over the selected words',
+  crossCutBracketTooltip(beforeClipNumber, afterClipNumber) {
+    return `Cross-cut selection across seam (Clip ${beforeClipNumber} → Clip ${afterClipNumber}) · ${RANGE_EDIT_COPY.buttonLabel} opens Bridge settings`;
+  },
+});
+
 export const DATASET_EXPORT_COPY = Object.freeze({
   buttonTooltip: 'Export rated takes and training clips as a dataset bundle',
   outputDirLabel: 'Dataset folder name (optional)',
@@ -207,7 +247,8 @@ export const DATASET_EXPORT_COPY = Object.freeze({
   linkFastOption: 'Link files (fast, copies if needed)',
   copyOption: 'Copy files',
   activeOnlyLabel: 'Active timeline clips only (skip archived takes)',
-  continuationOnlyLabel: 'Continuation clips only (includes parent clips for seam pairs)',
+  continuationOnlyLabel: 'Continuation clips only',
+  includeLineageParentsLabel: 'Include parent clips for continuation pairs (even if filtered out)',
   includeVideoLabel: 'Include played MP4 video clips',
   includeOverlapLabel: 'Include seam overlap clips',
   overwriteLabel: 'Overwrite existing non-empty export folder',
@@ -224,6 +265,9 @@ export const CONTINUOUS_EXPORT_COPY = Object.freeze({
     return `Continuous Export decodes directly from saved clips and will skip: ${skipped}.\n\n`
       + 'Flatten clips first or use Export master to include those edits.\n\n'
       + 'Continue with Continuous Export anyway?';
+  },
+  cancelledNotice(skipped) {
+    return `Continuous Export cancelled (skipped edits: ${skipped}; flatten clips first or use Export master).`;
   },
   queuedNotice: 'Queued Continuous Export…',
   exportingNotice: 'Exporting seamless MP4 master…',
