@@ -2772,8 +2772,20 @@ def _asset_src_uri(asset: dict[str, Any], *, relative_media: bool = False) -> st
     return asset["src"]
 
 
-def _otio_target_url(asset: dict[str, Any], *, relative_media: bool = False) -> str:
+def _otio_target_url(
+    asset: dict[str, Any],
+    *,
+    relative_media: bool = False,
+    media_path_mode: str = "absolute",
+) -> str:
     if relative_media or not asset.get("path"):
+        return asset["archive_path"].lstrip("./")
+    src = asset.get("src")
+    if isinstance(src, str) and src:
+        if media_path_mode == "relative" and src.startswith("file://"):
+            return asset["archive_path"].lstrip("./")
+        return src
+    if media_path_mode == "relative":
         return asset["archive_path"].lstrip("./")
     return Path(asset["path"]).resolve().as_uri()
 
@@ -3542,6 +3554,7 @@ def _render_otio(
 ) -> tuple[str, dict[str, Any]]:
     """Serialize a canonical interchange model as OpenTimelineIO ``Timeline.1`` JSON."""
     fps = float(model["fps"])
+    path_mode = str(model.get("media_path_mode") or "absolute").strip().lower()
     assets_by_id = {a["id"]: a for a in model["assets"]}
     has_split_sync = bool(model.get("sync_audio"))
     soundtrack_active = bool(model.get("soundtrack_active"))
@@ -3561,7 +3574,7 @@ def _render_otio(
                 }
             },
             "name": asset["name"],
-            "target_url": _otio_target_url(asset, relative_media=relative_media),
+            "target_url": _otio_target_url(asset, relative_media=relative_media, media_path_mode=path_mode),
         }
 
     def make_gap(duration_frames: int, name: str = "") -> dict[str, Any]:

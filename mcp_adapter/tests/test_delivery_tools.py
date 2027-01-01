@@ -413,10 +413,74 @@ class DeliveryToolsTest(unittest.TestCase):
             'generated_gain_db',
             'soundtrack_gain_db',
             'audio_clip_protection',
+            'room_tone_matching',
             'loudness_preset',
             'loudness_target_lufs',
         ):
             self.assertNotIn(omitted, managed_ic['echo'])
+
+    def test_room_tone_matching_false_forwarded_across_export_tools(self):
+        # Default (None) omits room_tone_matching so backend default (True) applies
+        default_video = self.tools.h3_timeline_build_video(self.native_target, self.native_rev, quality='master')
+        self.assertNotIn('room_tone_matching', default_video['echo'])
+        default_stems = self.tools.h3_export_stems(self.native_target, self.native_rev)
+        self.assertNotIn('room_tone_matching', default_stems['echo'])
+        default_ic = self.tools.h3_export_interchange(self.native_target, self.native_rev, include_stems=True)
+        self.assertNotIn('room_tone_matching', default_ic['echo'])
+
+        # Explicit False reaches request bodies on native and managed targets
+        native_video = self.tools.h3_timeline_build_video(
+            self.native_target, self.native_rev, quality='master', room_tone_matching=False
+        )
+        self.assertIs(native_video['echo']['room_tone_matching'], False)
+
+        managed_video = self.tools.h3_timeline_build_video(
+            self.managed_target, self.managed_rev, quality='draft', room_tone_matching=False
+        )
+        self.assertEqual(managed_video['echo']['kind'], 'video')
+        self.assertIs(managed_video['echo']['room_tone_matching'], False)
+
+        native_stems = self.tools.h3_export_stems(
+            self.native_target, self.native_rev, stem_format='wav', room_tone_matching=False
+        )
+        self.assertIs(native_stems['echo']['room_tone_matching'], False)
+
+        managed_stems = self.tools.h3_export_stems(
+            self.managed_target, self.managed_rev, stem_format='flac', room_tone_matching=False
+        )
+        self.assertEqual(managed_stems['echo']['kind'], 'stems')
+        self.assertIs(managed_stems['echo']['room_tone_matching'], False)
+
+        native_ic_with_stems = self.tools.h3_export_interchange(
+            self.native_target,
+            self.native_rev,
+            format='fcpxml',
+            include_stems=True,
+            room_tone_matching=False,
+        )
+        self.assertIs(native_ic_with_stems['echo']['include_stems'], True)
+        self.assertIs(native_ic_with_stems['echo']['room_tone_matching'], False)
+
+        managed_ic_with_stems = self.tools.h3_export_interchange(
+            self.managed_target,
+            self.managed_rev,
+            format='zip',
+            include_stems=True,
+            room_tone_matching=False,
+        )
+        self.assertEqual(managed_ic_with_stems['echo']['kind'], 'interchange')
+        self.assertIs(managed_ic_with_stems['echo']['include_stems'], True)
+        self.assertIs(managed_ic_with_stems['echo']['room_tone_matching'], False)
+
+        # Omitted when include_stems=False
+        native_ic_no_stems = self.tools.h3_export_interchange(
+            self.native_target,
+            self.native_rev,
+            format='fcpxml',
+            include_stems=False,
+            room_tone_matching=False,
+        )
+        self.assertNotIn('room_tone_matching', native_ic_no_stems['echo'])
 
 
 if __name__ == '__main__':

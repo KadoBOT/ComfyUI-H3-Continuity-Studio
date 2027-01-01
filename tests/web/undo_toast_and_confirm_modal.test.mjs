@@ -40,7 +40,7 @@ function clickBtn(btn) {
 }
 
 const {Studio} = await import('../../web/h3c_studio.mjs');
-const {openConfirmDialog, createConfirmDialog} = await import('../../web/h3c_confirm_dialog.mjs');
+const {openConfirmDialog, createConfirmDialog, openPromptDialog, createPromptDialog} = await import('../../web/h3c_confirm_dialog.mjs');
 const {TimelineEditor} = await import('../../web/h3c_timeline_editor.mjs');
 const {TimelineHistory} = await import('../../web/h3c_history.mjs');
 const {PromptFormPanel} = await import('../../web/h3c_prompt_form.mjs');
@@ -121,6 +121,18 @@ test('zero direct globalThis.confirm or window.confirm calls remain across web/'
     }
   }
   assert.deepEqual(hits, [], `Unexpected native confirm() calls in: ${hits.join(', ')}`);
+});
+
+test('zero direct globalThis.prompt or window.prompt calls remain across web/', () => {
+  const webDir = path.join(REPO_ROOT, 'web');
+  const hits = [];
+  for (const file of walkFiles(webDir)) {
+    const text = fs.readFileSync(file, 'utf8');
+    if (/\b(?:globalThis|window)\.prompt\b/.test(text)) {
+      hits.push(path.relative(REPO_ROOT, file));
+    }
+  }
+  assert.deepEqual(hits, [], `Unexpected native prompt() calls in: ${hits.join(', ')}`);
 });
 
 test('Studio Undo toast renders inside .h3cx-toasts with polite status semantics, one-click Undo, and dismiss', () => {
@@ -480,4 +492,90 @@ test('Studio Delete story opens styled confirmation modal instead of globalThis.
   await new Promise((r) => setTimeout(r, 0));
   assert.deepEqual(deleted, ['proj_overpass']);
   assert.equal(removed.length, 1);
+});
+
+test('createPromptDialog / openPromptDialog supports prefill, blank validation, Enter submit, Escape/backdrop cancel, and focus restoration', async () => {
+  const container = document.createElement('div');
+  const trigger = document.createElement('button');
+  trigger.textContent = 'Save checkpoint…';
+  container.append(trigger);
+  trigger.focus();
+
+  // 1. Prefill, initial focus on input, blank validation, Escape cancels and restores focus
+  const handle1 = createPromptDialog({
+    title: 'Save checkpoint',
+    label: 'Checkpoint name',
+    defaultValue: 'Demo Story',
+    confirmLabel: 'Save checkpoint',
+    cancelLabel: 'Cancel',
+    emptyError: 'Enter a checkpoint name.',
+    container,
+    fallbackFocus: () => trigger,
+  });
+  const dlg1 = handle1.dialog;
+  assert.equal(dlg1.getAttribute('role'), 'dialog');
+  assert.equal(dlg1.getAttribute('aria-modal'), 'true');
+  assert.ok(dlg1.getAttribute('aria-labelledby'));
+  assert.equal(handle1.input.value, 'Demo Story');
+  assert.equal(document.activeElement, handle1.input, 'initial focus must land on the text input');
+
+  // Blank submit is rejected inline and keeps dialog open
+  handle1.input.value = '   ';
+  const submitBtn1 = findAll(dlg1, (n) => n.tagName === 'BUTTON' && n.textContent === 'Save checkpoint')[0];
+  clickBtn(submitBtn1);
+  assert.equal(handle1.input.getAttribute('aria-invalid'), 'true');
+  const errEl = findAll(dlg1, (n) => n.classList?.contains('h3cx-prompt-error'))[0];
+  assert.equal(errEl.hidden, false);
+  assert.equal(errEl.getAttribute('role'), 'alert');
+  assert.equal(errEl.textContent, 'Enter a checkpoint name.');
+  assert.equal(dlg1.open, true);
+
+  // Typing a non-blank name clears the validation error
+  handle1.input.value = 'Cut A';
+  handle1.input.dispatchEvent({type: 'input', target: handle1.input});
+  assert.equal(errEl.hidden, true);
+  assert.equal(handle1.input.getAttribute('aria-invalid'), null);
+
+  // Escape cancels and restores focus to trigger
+  dlg1.dispatchEvent({type: 'keydown', key: 'Escape', preventDefault() {}, stopPropagation() {}});
+  assert.equal(await handle1.promise, null);
+  assert.equal(document.activeElement, trigger, 'focus must restore to triggering button on Escape');
+
+  // 2. Enter ignores IME composition (isComposing / keyCode 229) and submits trimmed value on normal Enter
+  const handle2 = createPromptDialog({
+    title: 'Save checkpoint',
+    message: 'Enter a label for this snapshot.',
+    hint: 'You can compare or restore it later.',
+    label: 'Checkpoint name',
+    defaultValue: '  Before edit  ',
+    confirmLabel: 'Save checkpoint',
+    container,
+    fallbackFocus: () => trigger,
+  });
+  const describedByIds = (handle2.dialog.getAttribute('aria-describedby') || '').trim().split(/\s+/).filter(Boolean);
+  assert.equal(describedByIds.length, 2, 'aria-describedby must include both message and hint IDs');
+  assert.ok(findAll(handle2.dialog, (n) => n.id === describedByIds[0]).length === 1);
+  assert.ok(findAll(handle2.dialog, (n) => n.id === describedByIds[1]).length === 1);
+
+  handle2.input.dispatchEvent({type: 'keydown', key: 'Enter', isComposing: true, preventDefault() {}, stopPropagation() {}});
+  assert.equal(handle2.dialog.open, true, 'Enter during IME composition (isComposing) must not submit');
+  handle2.input.dispatchEvent({type: 'keydown', key: 'Enter', keyCode: 229, preventDefault() {}, stopPropagation() {}});
+  assert.equal(handle2.dialog.open, true, 'Enter with IME keyCode 229 must not submit');
+
+  handle2.input.dispatchEvent({type: 'keydown', key: 'Enter', isComposing: false, keyCode: 13, preventDefault() {}, stopPropagation() {}});
+  assert.equal(await handle2.promise, 'Before edit');
+  assert.equal(document.activeElement, trigger);
+
+  // 3. Backdrop click cancels with null
+  const promptPromise = openPromptDialog({
+    title: 'Save checkpoint',
+    label: 'Checkpoint name',
+    defaultValue: 'Draft',
+    container,
+    fallbackFocus: () => trigger,
+  });
+  const openDlg = findAll(container, (n) => n.tagName === 'DIALOG' && n.classList?.contains('h3cx-prompt-dialog'))[0];
+  assert.ok(openDlg);
+  openDlg.dispatchEvent({type: 'click', target: openDlg});
+  assert.equal(await promptPromise, null);
 });

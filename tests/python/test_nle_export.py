@@ -92,13 +92,14 @@ class NleExportFormatsTest(unittest.TestCase):
                 },
                 {
                     "index": 3,
-                    "stem": "seg_0003",
-                    "frames": 73,
+                    "stem": "stack@b3",
+                    "stack": True,
+                    "frames": 39,
                     "context_frames": 0,
                     "created": "2026-12-25T10:10:00Z",
                     "audio_sample_rate": 48000,
                     "timeline": {"box": "b3", "seed": 33},
-                    "video": {"file": "seg_0003.mp4", "played_frames": 73, "width": 1280, "height": 720, "fps": 24},
+                    "video": {"file": "stack@b3.mp4", "played_frames": 39, "width": 1280, "height": 720, "fps": 24},
                 },
             ],
             "bridges": [
@@ -603,6 +604,282 @@ class NleExportFormatsTest(unittest.TestCase):
             if private_zip.exists():
                 private_zip.unlink()
 
+    def test_corrupt_manifest_raises_while_missing_manifest_preserves_offline_export(self) -> None:
+        simple_tl = {
+            "version": 1,
+            "boxes": [{"id": "b1", "frames": 48, "exact": True, "cut": True, "seed": 1, "prompt": "Shot"}],
+        }
+
+        # Missing manifest.json on an unrendered sequence still succeeds with offline media,
+        # including when a clip requires compositing and materialize_stacks=True
+        unrendered_dir = self.seq_root / "unrendered_seq"
+        unrendered_dir.mkdir()
+        ok_res = nle_export.export_timeline(simple_tl, format="otio", folder=str(unrendered_dir))
+        self.assertTrue(ok_res["ok"])
+        self.assertEqual(ok_res["summary"]["online_assets"], 0)
+
+        offline_comp_tl = {
+            "version": 1,
+            "requires": ["clip-edits-1"],
+            "boxes": [
+                {
+                    "id": "b1",
+                    "frames": 48,
+                    "exact": True,
+                    "cut": True,
+                    "seed": 1,
+                    "prompt": "Offline composited shot",
+                    "patches": [{"id": "p1", "kind": "audio_patch", "audio_mode": "mute", "in_frame": 0, "out_frame": 24}],
+                }
+            ],
+        }
+        (unrendered_dir / "stack@b1.mp4").write_bytes(b"STALE_OFFLINE_STACK")
+        with mock.patch("h3_continuity.stacks.substitute", side_effect=AssertionError("should not materialize offline clip")):
+            offline_comp_res = nle_export.export_timeline(
+                offline_comp_tl, format="otio", folder=str(unrendered_dir), materialize_stacks=True
+            )
+        self.assertTrue(offline_comp_res["ok"])
+        self.assertEqual(offline_comp_res["summary"]["online_assets"], 0)
+        self.assertNotIn("stack@b1.mp4", offline_comp_res["content"])
+
+        # Invalid JSON in manifest.json fails fast with manifest path in error
+        bad_json_dir = self.seq_root / "bad_json_seq"
+        bad_json_dir.mkdir()
+        (bad_json_dir / "manifest.json").write_text("{corrupt json", encoding="utf-8")
+        with self.assertRaises(ValueError) as ctx:
+            nle_export.export_timeline(simple_tl, format="fcpxml", folder=str(bad_json_dir))
+        self.assertIn("manifest.json", str(ctx.exception))
+
+        # Non-object JSON in manifest.json fails fast
+        bad_type_dir = self.seq_root / "bad_type_seq"
+        bad_type_dir.mkdir()
+        (bad_type_dir / "manifest.json").write_text("[]", encoding="utf-8")
+        with self.assertRaises(ValueError) as ctx_type:
+            nle_export.export_timeline(simple_tl, format="otio", folder=str(bad_type_dir))
+        self.assertIn("manifest.json", str(ctx_type.exception))
+
+        # Unreadable manifest.json (directory) raises OSError
+        dir_manifest_seq = self.seq_root / "dir_manifest_seq"
+        (dir_manifest_seq / "manifest.json").mkdir(parents=True)
+        with self.assertRaises(OSError) as ctx_os:
+            nle_export.export_timeline(simple_tl, format="edl", folder=str(dir_manifest_seq))
+        self.assertIn("manifest.json", str(ctx_os.exception))
+
+    def test_stack_compositing_failure_and_stale_stack_file_rejection(self) -> None:
+        comp_dir = self.seq_root / "comp_fail_seq"
+        comp_dir.mkdir()
+        (comp_dir / "seg_0001.mp4").write_bytes(b"RAW_BASE_CLIP")
+        (comp_dir / "stack@c1.mp4").write_bytes(b"STALE_UNVALIDATED_STACK")
+        base_manifest = {
+            "version": 1,
+            "name": "comp_fail_seq",
+            "segments": [
+                {
+                    "index": 1,
+                    "stem": "seg_0001",
+                    "frames": 48,
+                    "context_frames": 0,
+                    "audio_sample_rate": 48000,
+                    "timeline": {"box": "c1", "seed": 1},
+                    "video": {"file": "seg_0001.mp4", "played_frames": 48, "width": 1280, "height": 720, "fps": 24},
+                }
+            ],
+            "bridges": [],
+            "patches": [],
+        }
+        (comp_dir / "manifest.json").write_text(json.dumps(base_manifest), encoding="utf-8")
+        comp_tl = {
+            "version": 1,
+            "requires": ["clip-edits-1"],
+            "boxes": [
+                {
+                    "id": "c1",
+                    "frames": 48,
+                    "exact": True,
+                    "cut": True,
+                    "seed": 1,
+                    "prompt": "Comp shot",
+                    "patches": [{"id": "p1", "kind": "audio_patch", "audio_mode": "mute", "in_frame": 0, "out_frame": 24}],
+                }
+            ],
+        }
+
+        # 1. host_stacks.substitute exception propagates when materialize_stacks=True
+        with mock.patch("h3_continuity.stacks.substitute", side_effect=RuntimeError("stack compose boom")):
+            with self.assertRaisesRegex(RuntimeError, "stack compose boom"):
+                nle_export.export_timeline(comp_tl, format="otio", folder=str(comp_dir), materialize_stacks=True)
+
+        # 2. When host_stacks.substitute omits a validated stack entry, materialize_stacks=True fails
+        #    instead of exporting stale stack@c1.mp4 or raw seg_0001.mp4
+        with mock.patch("h3_continuity.stacks.substitute", return_value=(base_manifest, [])):
+            with self.assertRaisesRegex(ValueError, "c1"):
+                nle_export.export_timeline(comp_tl, format="fcpxml", folder=str(comp_dir), materialize_stacks=True)
+
+            # Under materialize_stacks=False, stale unvalidated stack@c1.mp4 is still never exported
+            pure_res = nle_export.export_timeline(comp_tl, format="fcpxml", folder=str(comp_dir), materialize_stacks=False)
+            self.assertNotIn("stack@c1.mp4", pure_res["content"])
+            self.assertIn("seg_0001.mp4", pure_res["content"])
+
+        # 3. Out-of-range composited clip is ignored under In/Out range export even when its stack fails,
+        #    while an in-range rendered composited clip still fails fast
+        range_dir = self.seq_root / "range_comp_seq"
+        range_dir.mkdir()
+        (range_dir / "seg_0001.mp4").write_bytes(b"CLIP_ONE")
+        (range_dir / "seg_0002.mp4").write_bytes(b"CLIP_TWO_NEEDS_STACK")
+        range_manifest = {
+            "version": 1,
+            "name": "range_comp_seq",
+            "segments": [
+                {
+                    "index": 1,
+                    "stem": "seg_0001",
+                    "frames": 48,
+                    "context_frames": 0,
+                    "audio_sample_rate": 48000,
+                    "timeline": {"box": "r1", "seed": 1},
+                    "video": {"file": "seg_0001.mp4", "played_frames": 48, "width": 1280, "height": 720, "fps": 24},
+                },
+                {
+                    "index": 2,
+                    "stem": "seg_0002",
+                    "frames": 48,
+                    "context_frames": 0,
+                    "audio_sample_rate": 48000,
+                    "timeline": {"box": "r2", "seed": 2},
+                    "video": {"file": "seg_0002.mp4", "played_frames": 48, "width": 1280, "height": 720, "fps": 24},
+                },
+            ],
+            "bridges": [],
+            "patches": [],
+        }
+        (range_dir / "manifest.json").write_text(json.dumps(range_manifest), encoding="utf-8")
+        range_tl = {
+            "version": 1,
+            "requires": ["clip-edits-1"],
+            "boxes": [
+                {"id": "r1", "frames": 48, "exact": True, "cut": True, "seed": 1, "prompt": "Clean in-range shot"},
+                {
+                    "id": "r2",
+                    "frames": 48,
+                    "exact": True,
+                    "cut": True,
+                    "seed": 2,
+                    "prompt": "Out-of-range draft stack shot",
+                    "patches": [{"id": "p2", "kind": "audio_patch", "audio_mode": "mute", "in_frame": 0, "out_frame": 24}],
+                },
+            ],
+        }
+        with mock.patch("h3_continuity.stacks.substitute", side_effect=RuntimeError("out-of-range stack boom")) as mock_sub:
+            in_range_ok = nle_export.export_timeline(
+                range_tl,
+                format="otio",
+                folder=str(range_dir),
+                materialize_stacks=True,
+                in_frame=0,
+                out_frame=48,
+            )
+            self.assertTrue(in_range_ok["ok"])
+            self.assertEqual(in_range_ok["summary"]["clips"], 1)
+            self.assertEqual(in_range_ok["summary"]["online_assets"], 1)
+            mock_sub.assert_not_called()
+
+            # Including r2 in the requested range still fails fast
+            with self.assertRaisesRegex(RuntimeError, "out-of-range stack boom"):
+                nle_export.export_timeline(
+                    range_tl,
+                    format="otio",
+                    folder=str(range_dir),
+                    materialize_stacks=True,
+                    in_frame=48,
+                    out_frame=96,
+                )
+
+        # 4. Unrendered clip with a patch alongside a rendered plain clip preserves offline placeholder
+        draft_dir = self.seq_root / "draft_comp_seq"
+        draft_dir.mkdir()
+        (draft_dir / "seg_0001.mp4").write_bytes(b"CLIP_ONE")
+        draft_manifest = {
+            "version": 1,
+            "name": "draft_comp_seq",
+            "segments": [range_manifest["segments"][0]],
+            "bridges": [],
+            "patches": [],
+        }
+        (draft_dir / "manifest.json").write_text(json.dumps(draft_manifest), encoding="utf-8")
+        with mock.patch("h3_continuity.stacks.substitute", side_effect=AssertionError("should not materialize unrendered clip")):
+            draft_ok = nle_export.export_timeline(
+                range_tl,
+                format="otio",
+                folder=str(draft_dir),
+                materialize_stacks=True,
+            )
+        self.assertTrue(draft_ok["ok"])
+        self.assertEqual(draft_ok["summary"]["clips"], 2)
+        self.assertEqual(draft_ok["summary"]["online_assets"], 1)
+
+    def test_standalone_otio_honors_relative_vs_absolute_media_path_mode_and_preserves_zip(self) -> None:
+        def _collect_target_urls(otio_doc: dict) -> list[str]:
+            urls: list[str] = []
+            for track in otio_doc["tracks"]["children"]:
+                for child in track.get("children") or ():
+                    ref = child.get("media_reference") or {}
+                    if ref.get("OTIO_SCHEMA") == "ExternalReference.1":
+                        urls.append(ref["target_url"])
+            return urls
+
+        rel_res = nle_export.export_timeline(
+            self.timeline,
+            format="otio",
+            folder=str(self.seq_dir),
+            audio_roots={"input": str(self.input_dir)},
+            media_path_mode="relative",
+        )
+        rel_urls = _collect_target_urls(json.loads(rel_res["content"]))
+        self.assertTrue(rel_urls)
+        for url in rel_urls:
+            self.assertFalse(url.startswith("file://"), f"Unexpected absolute URI in relative OTIO: {url}")
+            self.assertFalse(os.path.isabs(url), f"Unexpected absolute path in relative OTIO: {url}")
+        self.assertIn("seg_0001.mp4", rel_urls)
+        self.assertIn("stack@b3.mp4", rel_urls)
+
+        # Even without a sequence folder, relative mode must not leak host-absolute file:/// URIs
+        no_folder_rel = nle_export.export_timeline(
+            self.timeline,
+            format="otio",
+            folder=None,
+            audio_roots={"input": str(self.input_dir)},
+            media_path_mode="relative",
+        )
+        for url in _collect_target_urls(json.loads(no_folder_rel["content"])):
+            self.assertFalse(url.startswith("file://"), f"Leaked absolute URI without folder: {url}")
+
+        # Absolute mode emits file:// URIs for online media
+        abs_res = nle_export.export_timeline(
+            self.timeline,
+            format="otio",
+            folder=str(self.seq_dir),
+            audio_roots={"input": str(self.input_dir)},
+            media_path_mode="absolute",
+        )
+        abs_urls = _collect_target_urls(json.loads(abs_res["content"]))
+        self.assertTrue(all(url.startswith("file://") for url in abs_urls), abs_urls)
+
+        # ZIP bundle OTIO continues to use media/... portable archive paths
+        zip_res = nle_export.export_timeline(
+            self.timeline,
+            format="zip",
+            include_media=False,
+            folder=str(self.seq_dir),
+            audio_roots={"input": str(self.input_dir)},
+            media_path_mode="relative",
+            return_bytes=True,
+        )
+        with zipfile.ZipFile(io.BytesIO(zip_res["raw_bytes"]), "r") as zf:
+            zip_otio = json.loads(zf.read("Neo_Noir_Cut.otio").decode("utf-8"))
+            zip_urls = _collect_target_urls(zip_otio)
+            self.assertTrue(zip_urls)
+            self.assertTrue(all(url.startswith("media/") for url in zip_urls), zip_urls)
+
 
 class NleExportRouteIntegrationTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
@@ -722,6 +999,164 @@ class NleExportRouteIntegrationTest(unittest.IsolatedAsyncioTestCase):
             resp_503 = await routes.timeline_export_nle(_FakeJsonRequest(direct_body))
             self.assertEqual(resp_503.status, 503)
             self.assertIn("Retry-After", resp_503.headers)
+
+        # 6. Corrupt manifest.json returns HTTP 400 error instead of ok: True
+        corrupt_dir = self.seq_root / "corrupt_seq"
+        corrupt_dir.mkdir(parents=True)
+        (corrupt_dir / "manifest.json").write_text("{not valid json", encoding="utf-8")
+        resp_corrupt = await routes.timeline_export_nle(
+            _FakeJsonRequest({
+                "name": "corrupt_seq",
+                "timeline": direct_body["timeline"],
+                "format": "otio",
+            })
+        )
+        self.assertEqual(resp_corrupt.status, 400)
+        corrupt_payload = json.loads(resp_corrupt.body.decode("utf-8"))
+        self.assertFalse(corrupt_payload["ok"])
+        self.assertIn("manifest.json", corrupt_payload["error"])
+
+        # 7. Standalone OTIO via HTTP route honors media_path_mode="relative"
+        rel_seq_dir = self.seq_root / "rel_otio_seq"
+        rel_seq_dir.mkdir(parents=True)
+        (rel_seq_dir / "seg_0001.mp4").write_bytes(b"FAKE_MP4")
+        (rel_seq_dir / "manifest.json").write_text(
+            json.dumps({
+                "version": 1,
+                "name": "rel_otio_seq",
+                "segments": [
+                    {
+                        "index": 1,
+                        "frames": 48,
+                        "context_frames": 0,
+                        "timeline": {"box": "a"},
+                        "video": {"file": "seg_0001.mp4", "played_frames": 48, "width": 1280, "height": 720, "fps": 24},
+                    }
+                ],
+                "bridges": [],
+            }),
+            encoding="utf-8",
+        )
+        resp_rel = await routes.timeline_export_nle(
+            _FakeJsonRequest({
+                "name": "rel_otio_seq",
+                "timeline": direct_body["timeline"],
+                "format": "otio",
+                "media_path_mode": "relative",
+            })
+        )
+        self.assertEqual(resp_rel.status, 200)
+        rel_otio = json.loads(json.loads(resp_rel.body.decode("utf-8"))["content"])
+        v1_ref = rel_otio["tracks"]["children"][0]["children"][0]["media_reference"]
+        self.assertEqual(v1_ref["target_url"], "seg_0001.mp4")
+
+        # 8. HTTP route (handle_export_request, materialize_stacks=True) preserves offline placeholder
+        #    for an unrendered timeline whose clip requires compositing
+        offline_comp_dir = self.seq_root / "offline_comp_route_seq"
+        offline_comp_dir.mkdir(parents=True)
+        offline_comp_tl = {
+            "version": 1,
+            "requires": ["clip-edits-1"],
+            "boxes": [
+                {
+                    "id": "oc1",
+                    "frames": 48,
+                    "exact": True,
+                    "cut": True,
+                    "seed": 1,
+                    "prompt": "Offline comp shot",
+                    "patches": [{"id": "p1", "kind": "audio_patch", "audio_mode": "mute", "in_frame": 0, "out_frame": 24}],
+                }
+            ],
+        }
+        with mock.patch("h3_continuity.stacks.substitute", side_effect=AssertionError("offline route should not build stack")):
+            resp_offline_comp = await routes.timeline_export_nle(
+                _FakeJsonRequest({
+                    "name": "offline_comp_route_seq",
+                    "timeline": offline_comp_tl,
+                    "format": "otio",
+                })
+            )
+        self.assertEqual(resp_offline_comp.status, 200)
+        offline_payload = json.loads(resp_offline_comp.body.decode("utf-8"))
+        self.assertTrue(offline_payload["ok"])
+        self.assertEqual(offline_payload["summary"]["online_assets"], 0)
+
+        # 9. HTTP route In/Out range export ignores an out-of-range clip with a missing/failing stack,
+        #    while failing fast (HTTP 400) when the rendered failing stack is in-range
+        range_route_dir = self.seq_root / "range_route_seq"
+        range_route_dir.mkdir(parents=True)
+        (range_route_dir / "seg_0001.mp4").write_bytes(b"ROUTE_CLIP_1")
+        (range_route_dir / "seg_0002.mp4").write_bytes(b"ROUTE_CLIP_2")
+        range_route_manifest = {
+            "version": 1,
+            "name": "range_route_seq",
+            "segments": [
+                {
+                    "index": 1,
+                    "frames": 48,
+                    "context_frames": 0,
+                    "timeline": {"box": "rc1"},
+                    "video": {"file": "seg_0001.mp4", "played_frames": 48, "width": 1280, "height": 720, "fps": 24},
+                },
+                {
+                    "index": 2,
+                    "frames": 48,
+                    "context_frames": 0,
+                    "timeline": {"box": "rc2"},
+                    "video": {"file": "seg_0002.mp4", "played_frames": 48, "width": 1280, "height": 720, "fps": 24},
+                },
+            ],
+            "bridges": [],
+        }
+        (range_route_dir / "manifest.json").write_text(json.dumps(range_route_manifest), encoding="utf-8")
+        range_route_tl = {
+            "version": 1,
+            "requires": ["clip-edits-1"],
+            "boxes": [
+                {"id": "rc1", "frames": 48, "exact": True, "cut": True, "seed": 1, "prompt": "In-range clip"},
+                {
+                    "id": "rc2",
+                    "frames": 48,
+                    "exact": True,
+                    "cut": True,
+                    "seed": 2,
+                    "prompt": "Out-of-range composited clip",
+                    "patches": [{"id": "p2", "kind": "audio_patch", "audio_mode": "mute", "in_frame": 0, "out_frame": 24}],
+                },
+            ],
+        }
+        with mock.patch("h3_continuity.stacks.substitute", return_value=(range_route_manifest, [])) as mock_route_sub:
+            resp_excl = await routes.timeline_export_nle(
+                _FakeJsonRequest({
+                    "name": "range_route_seq",
+                    "timeline": range_route_tl,
+                    "format": "otio",
+                    "in_frame": 0,
+                    "out_frame": 48,
+                })
+            )
+            self.assertEqual(resp_excl.status, 200)
+            excl_payload = json.loads(resp_excl.body.decode("utf-8"))
+            self.assertTrue(excl_payload["ok"])
+            self.assertEqual(excl_payload["summary"]["clips"], 1)
+            mock_route_sub.assert_not_called()
+
+            resp_incl = await routes.timeline_export_nle(
+                _FakeJsonRequest({
+                    "name": "range_route_seq",
+                    "timeline": range_route_tl,
+                    "format": "otio",
+                    "in_frame": 48,
+                    "out_frame": 96,
+                })
+            )
+            self.assertEqual(resp_incl.status, 400)
+            incl_payload = json.loads(resp_incl.body.decode("utf-8"))
+            self.assertFalse(incl_payload["ok"])
+            self.assertIn("rc2", incl_payload["error"])
+            mock_route_sub.assert_called_once()
+            self.assertEqual(mock_route_sub.call_args.kwargs.get("indices"), {1})
 
     async def test_route_streams_zip_download_in_chunks_and_cleans_up_temp_on_completion_and_cancellation(self) -> None:
         seq_dir = self.seq_root / "stream_seq"
