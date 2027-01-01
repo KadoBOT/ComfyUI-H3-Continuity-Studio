@@ -3,10 +3,10 @@
 // Plain DOM without ComfyUI imports or innerHTML so Node tests run directly with fake_dom.mjs.
 import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
-import * as model from './h3c_timeline_model.mjs?v=6d6f2540465c';
-import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
+import * as model from './h3c_timeline_model.mjs?v=cdac7aee5d1f';
+import * as tracks from './h3c_tracks.mjs?v=1d1ca8649681';
 import { promptSections, promptShots } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import { endpointGuide, endpointReference } from './h3c_shot_preview.mjs?v=6d6f2540465c';
+import { endpointGuide, endpointReference } from './h3c_shot_preview.mjs?v=cdac7aee5d1f';
 
 export const STYLE_ID = 'h3c-continuity-sheet-style';
 export const FILTER_MODES = ['all', 'flagged', 'current_scene'];
@@ -1311,7 +1311,20 @@ function bytesToBase64(bytes) {
   return btoa(binary);
 }
 
-async function resolveExportImageMap(sheetModel, { fetchImpl = globalThis.fetch, embedImages = true, origin = '' } = {}) {
+const DEFAULT_EXPORT_IMAGE_CONCURRENCY = 6;
+
+function normalizeExportConcurrency(value, fallback = DEFAULT_EXPORT_IMAGE_CONCURRENCY) {
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed < 1) return fallback;
+  return Math.floor(parsed);
+}
+
+async function resolveExportImageMap(sheetModel, {
+  fetchImpl = globalThis.fetch,
+  embedImages = true,
+  origin = '',
+  concurrency = DEFAULT_EXPORT_IMAGE_CONCURRENCY,
+} = {}) {
   const urls = new Set();
   for (const clip of sheetModel?.clips ?? []) {
     if (clip.incomingThumb?.url) urls.add(clip.incomingThumb.url);
@@ -1321,6 +1334,7 @@ async function resolveExportImageMap(sheetModel, { fetchImpl = globalThis.fetch,
     ? globalThis.location.origin
     : '');
   const map = new Map();
+  const pending = [];
 
   for (const rawUrl of urls) {
     if (rawUrl.startsWith('data:image/')) {
@@ -1332,22 +1346,38 @@ async function resolveExportImageMap(sheetModel, { fetchImpl = globalThis.fetch,
       resolvedUrl = `${baseOrigin}${rawUrl}`;
     }
     if (embedImages && typeof fetchImpl === 'function') {
-      try {
-        const resp = await fetchImpl(resolvedUrl);
-        if (resp?.ok && typeof resp.arrayBuffer === 'function') {
-          const buf = new Uint8Array(await resp.arrayBuffer());
-          const rawType = String(resp.headers?.get?.('content-type') || 'image/png').split(';')[0].trim().toLowerCase();
-          const mime = /^image\/(?:png|jpeg|jpg|webp|gif|avif)$/.test(rawType) ? rawType : 'image/png';
-          if (buf.byteLength > 0) {
-            map.set(rawUrl, `data:${mime};base64,${bytesToBase64(buf)}`);
-            continue;
-          }
-        }
-      } catch {
-        // Fall through cleanly to resolved URL when offline or running in unit tests without live HTTP.
-      }
+      pending.push({ rawUrl, resolvedUrl });
+    } else {
+      map.set(rawUrl, resolvedUrl);
     }
-    map.set(rawUrl, resolvedUrl);
+  }
+
+  const workerCount = Math.min(normalizeExportConcurrency(concurrency), pending.length);
+  if (workerCount > 0) {
+    let nextIndex = 0;
+    const worker = async () => {
+      while (nextIndex < pending.length) {
+        const currentIndex = nextIndex;
+        nextIndex += 1;
+        const { rawUrl, resolvedUrl } = pending[currentIndex];
+        let resolvedValue = resolvedUrl;
+        try {
+          const resp = await fetchImpl(resolvedUrl);
+          if (resp?.ok && typeof resp.arrayBuffer === 'function') {
+            const buf = new Uint8Array(await resp.arrayBuffer());
+            const rawType = String(resp.headers?.get?.('content-type') || 'image/png').split(';')[0].trim().toLowerCase();
+            const mime = /^image\/(?:png|jpeg|jpg|webp|gif|avif)$/.test(rawType) ? rawType : 'image/png';
+            if (buf.byteLength > 0) {
+              resolvedValue = `data:${mime};base64,${bytesToBase64(buf)}`;
+            }
+          }
+        } catch {
+          // Fall through cleanly to resolved URL when offline or running in unit tests without live HTTP.
+        }
+        map.set(rawUrl, resolvedValue);
+      }
+    };
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
   }
   return map;
 }
@@ -1367,11 +1397,16 @@ export async function exportStoryboardReportHtml(editorOrModel, {
   fetchImpl = globalThis.fetch,
   download = true,
   generatedAt = null,
+  concurrency = DEFAULT_EXPORT_IMAGE_CONCURRENCY,
 } = {}) {
   const sheetModel = editorOrModel?.scenes && Array.isArray(editorOrModel.clips)
     ? editorOrModel
     : buildContinuitySheetModel(editorOrModel);
-  const imageMap = await resolveExportImageMap(sheetModel, { fetchImpl, embedImages });
+  const imageMap = await resolveExportImageMap(sheetModel, {
+    fetchImpl,
+    embedImages,
+    concurrency: normalizeExportConcurrency(concurrency),
+  });
   let embeddedCount = 0;
   for (const val of imageMap.values()) {
     if (String(val).startsWith('data:image/')) embeddedCount += 1;

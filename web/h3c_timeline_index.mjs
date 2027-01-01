@@ -1,7 +1,7 @@
 // Shared timeline search bar and collapsible Edit Index drawer for Compact & Expanded Timelines.
 // Zero ComfyUI imports so Node DOM tests run offline via `node --test tests/js/*.test.mjs tests/web/*.test.mjs`.
-import * as model from './h3c_timeline_model.mjs?v=6d6f2540465c';
-import { hasCheckIssue } from './h3c_check.mjs?v=0709a7eec50f';
+import * as model from './h3c_timeline_model.mjs?v=cdac7aee5d1f';
+import { hasCheckIssue } from './h3c_check.mjs?v=8d5e28f2f361';
 import { compilePromptSpec } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import { icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { setText, ensureFocusStyle } from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -1310,6 +1310,9 @@ export class TimelineIndex {
       bar.toggle.setAttribute('aria-expanded', String(next));
     }
     if (next) {
+      if (this.editor?.expandedTimeline?.active) {
+        this.editor.expandedTimeline.setBulkDrawerOpen?.(false, { restoreFocus: false });
+      }
       this.render();
     } else if (focusWasInside && !focusInput) {
       this._getActiveBar()?.toggle?.focus?.();

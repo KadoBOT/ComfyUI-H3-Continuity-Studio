@@ -1,18 +1,18 @@
 // Pure model, routing helpers, and high-performance Full-Screen Expanded Timeline + Floating Composer.
 // Zero DOM dependencies in exported pure helpers; projects strictly existing Timeline schema fields.
-import * as model from './h3c_timeline_model.mjs?v=6d6f2540465c';
-import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
+import * as model from './h3c_timeline_model.mjs?v=cdac7aee5d1f';
+import * as tracks from './h3c_tracks.mjs?v=1d1ca8649681';
 import {
   applyVideoPitchPreserve,
   clampPlaybackRate,
   createReverseVideoStepper,
   sourceSecondsToTimelineFrame,
-} from './h3c_partial_video.mjs?v=69cee7238c2f';
-import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=6d6f2540465c';
-import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=2c1715288991';
+} from './h3c_partial_video.mjs?v=cf03430f6556';
+import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=cdac7aee5d1f';
+import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=fba216e8879c';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=49bd0359f011';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=2e3a7f80c8b9';
-import { isSubtitleFile } from './h3c_timed_text.mjs?v=52e7944a45f0';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=b47e766ced8d';
+import { isSubtitleFile } from './h3c_timed_text.mjs?v=bc4d79b4d19b';
 import {
   applyAudioLaneMixClasses,
   attachAudioMixOverlay,
@@ -23,22 +23,22 @@ import {
   syncAudioMixInspectorInput,
   toggleAudioClipMute,
   toggleAudioClipSolo,
-} from './h3c_audio_mix_overlay.mjs?v=03848a9a7e4d';
+} from './h3c_audio_mix_overlay.mjs?v=2782318a3e3d';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
-import { shotTiming } from './h3c_prompt_shots.mjs?v=e9da95456cc9';
+import { shotTiming } from './h3c_prompt_shots.mjs?v=95682343fc53';
 import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=a2c2e43d1261';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=5d89f44b7cf4';
+import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=191bffa2427f';
 import { ensureFocusStyle, ensureSrOnlyStyle, replaceChanged, setAccessibleLabel, setText, showImages } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=623d7a13445c';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { bindLabeledControl, bindMenuPopover, bindSelectableGroup } from './h3c_a11y.mjs?v=07682f0adb7b';
-import { createContinuityBadge, decorateJoinPillContinuity, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=89a42bef25a6';
-import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=6d6f2540465c';
+import { createContinuityBadge, decorateJoinPillContinuity, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=8a624a98443b';
+import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=cdac7aee5d1f';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
-import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=ff2ce00a0f57';
+import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=7eb7c289bbd3';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=9fd31c49c7ac';
 import { BRIDGE_COPY, FLATTEN_COPY, FLF_REFMODS_COPY, PROMPT_MODE_LABELS, RANGE_EDIT_COPY, describeBridgeBadge, describeBridgeMode } from './h3c_copy.mjs?v=9dd0303fc119';
 import {
@@ -49,23 +49,23 @@ import {
   buildMemoryDiagramRow,
   fitSvgPillLabel,
   measureSvgPillWidth,
-} from './h3c_visual_memory_diagrams.mjs?v=0d3badc9b9c9';
-import { renderContinuityPresenceBar } from './h3c_continuity_presence.mjs?v=028b47aea7e7';
-import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=ef69d47bcc1c';
+} from './h3c_visual_memory_diagrams.mjs?v=bdee95575c4d';
+import { renderContinuityPresenceBar } from './h3c_continuity_presence.mjs?v=dcb0acb8408c';
+import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=4aaf24ee1c56';
 import {
   resolveSnap,
   resolveSnapFrame,
   isSnapBypass,
   createPixelTrackAdapter,
   bindPointerDrag,
-} from './h3c_timeline_interactions.mjs?v=384c2b90d4f0';
-import { placeClip } from './h3c_track_editor.mjs?v=3e365efc51f4';
+} from './h3c_timeline_interactions.mjs?v=55cfb46f700e';
+import { placeClip } from './h3c_track_editor.mjs?v=1e2dbb002571';
 import { formatLabelWithShortcut, normalizeShortcutMode } from './h3c_shortcuts.mjs?v=170573f7fdcc';
 import {
   applyClipRetimeEdit,
   commitCustomSpeedInput,
   syncCommittedSpeedInput,
-} from './h3c_retime_controls.mjs?v=de1b73d28286';
+} from './h3c_retime_controls.mjs?v=ebde8d945d21';
 
 function scheduleScrubRaf(cb) {
   if (typeof globalThis.requestAnimationFrame === 'function') {
@@ -1241,6 +1241,8 @@ const CSS = `
 .h3cet-index-host { flex: 0 0 min(340px, 40vw); min-width: 240px; max-width: 380px; min-height: 0; display: flex; flex-direction: column; border-left: 1px solid #282e3b; background: #14171e; padding: 6px; box-sizing: border-box; overflow: hidden; }
 .h3cet-index-host[hidden] { display: none !important; }
 .h3cet-index-host > .h3cti-drawer { flex: 1 1 auto; min-height: 0; max-height: none; }
+.h3cet-bulk-host { flex: 0 0 min(340px, 40vw); min-width: 260px; max-width: 380px; min-height: 0; display: flex; flex-direction: column; border-left: 1px solid #282e3b; background: #14171e; padding: 10px; box-sizing: border-box; overflow: hidden; }
+.h3cet-bulk-host[hidden] { display: none !important; }
 .h3cet-canvas { position: relative; min-width: 100%; min-height: 100%; flex: 1 0 auto; display: flex; flex-direction: column; background: #12161e; }
 .h3cet-playhead { position: absolute; top: 0; bottom: 0; width: 1.5px; background: #ff6b6b; opacity: 0.92; z-index: 14; pointer-events: none; will-change: left; }
 .h3cet-playhead-cap { position: absolute; top: 0; transform: translateX(-50%); width: 10px; height: 10px; background: #ff6b6b; clip-path: polygon(0 0, 100% 0, 100% 55%, 50% 100%, 0 55%); z-index: 15; pointer-events: none; }
@@ -2105,6 +2107,8 @@ export class ExpandedTimeline {
 
     // Shared scrollable viewport (timeline surface sits compactly at top; clean empty workspace below!)
     this.viewportEl = el('div', 'h3cet-viewport');
+    this.viewportEl.tabIndex = -1;
+    this.viewportEl.setAttribute('tabindex', '-1');
     this.canvasEl = el('div', 'h3cet-canvas');
     this.playheadEl = el('div', 'h3cet-playhead');
     this.playheadEl.hidden = true;
@@ -2237,7 +2241,10 @@ export class ExpandedTimeline {
     this.bodyRow = el('div', 'h3cet-body');
     this.indexDrawerHost = el('div', 'h3cet-index-host');
     this.indexDrawerHost.hidden = true;
-    this.bodyRow.append(this.viewportEl, this.indexDrawerHost);
+    this.bulkDrawerHost = el('div', 'h3cet-bulk-host');
+    this.bulkDrawerHost.hidden = true;
+    this._bulkDrawerOpen = false;
+    this.bodyRow.append(this.viewportEl, this.indexDrawerHost, this.bulkDrawerHost);
 
     // 10. Slim sticky bottom Add-lane footer bar (matching regular timeline's .h3ct-track-footer)
     this.footerBar = this._buildFooterBar();
@@ -2631,6 +2638,17 @@ export class ExpandedTimeline {
     this.root.hidden = !next;
     if (this.editor?.timelineIndex) {
       this.editor.timelineIndex.mountDrawer(next ? this.indexDrawerHost : this.editor.timelineIndex.compactDrawerHost);
+    }
+    if (this.editor?.bulkInspector) {
+      if (next) {
+        this._bulkDrawerOpen = false;
+        this.editor.bulkInspector.onClose = () => this.setBulkDrawerOpen(false, { restoreFocus: true });
+        this.editor.bulkInspector.mountDrawer(this.bulkDrawerHost, { open: false });
+      } else {
+        this._bulkDrawerOpen = false;
+        this.editor.bulkInspector.onClose = null;
+        this.editor.bulkInspector.mountDrawer(this.editor.bulkInspector.compactHost ?? this.editor.panelEl);
+      }
     }
     if (next) {
       this.zoom = this.editor?.zoom ?? this.zoom ?? 1;
@@ -3533,6 +3551,73 @@ export class ExpandedTimeline {
     this._positionBridgesLane(this.editor?.state, spans, layout);
   }
 
+  _isMultiSelected() {
+    const selIds = this.editor?.selectedIds;
+    if (!selIds || selIds.size <= 1) return false;
+    const boxes = this.editor?.state?.boxes ?? [];
+    let count = 0;
+    for (const b of boxes) {
+      if (selIds.has(b.id)) {
+        count += 1;
+        if (count > 1) return true;
+      }
+    }
+    return false;
+  }
+
+  isBulkDrawerOpen() {
+    return Boolean(this._bulkDrawerOpen && this.bulkDrawerHost && !this.bulkDrawerHost.hidden);
+  }
+
+  setBulkDrawerOpen(open, { restoreFocus = true } = {}) {
+    const bulk = this.editor?.bulkInspector;
+    const want = Boolean(open) && this.active && this._isMultiSelected();
+    const wasOpen = this._bulkDrawerOpen || Boolean(this.bulkDrawerHost && !this.bulkDrawerHost.hidden);
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    const focusWasInside = !want && Boolean(activeEl && this.bulkDrawerHost?.contains?.(activeEl));
+    this._bulkDrawerOpen = want;
+    if (want) {
+      if (this.editor?.timelineIndex?.open) {
+        this.editor.timelineIndex.setOpen(false);
+      }
+      this._closeSubPopover({ restoreFocus: false });
+      this.closeComposer({ restoreFocus: false });
+      if (bulk) {
+        bulk.onClose = () => this.setBulkDrawerOpen(false, { restoreFocus: true });
+        bulk.mountDrawer(this.bulkDrawerHost, { open: true });
+        bulk.render();
+      } else if (this.bulkDrawerHost) {
+        this.bulkDrawerHost.hidden = false;
+      }
+    } else {
+      if (this.bulkDrawerHost) this.bulkDrawerHost.hidden = true;
+      if (bulk && bulk._hostEl === this.bulkDrawerHost) {
+        bulk.root.hidden = true;
+      }
+      if (focusWasInside && restoreFocus) {
+        const target = [this._ctxEditBtn, this._ctxAddClipBtn, this.viewportEl].find(
+          (node) => node && !node.hidden && !node.disabled,
+        );
+        target?.focus?.();
+      }
+    }
+    if (this._ctxEditBtn && this._isMultiSelected()) {
+      const drawerId = bulk?.root?.id || this.bulkDrawerHost?.id || '';
+      this._ctxEditBtn.classList.toggle('is-active', want);
+      this._ctxEditBtn.setAttribute('aria-expanded', String(want));
+      if (drawerId) this._ctxEditBtn.setAttribute('aria-controls', drawerId);
+    }
+    return wasOpen && !want;
+  }
+
+  closeBulkDrawer({ restoreFocus = true } = {}) {
+    return this.setBulkDrawerOpen(false, { restoreFocus });
+  }
+
+  toggleBulkDrawer() {
+    this.setBulkDrawerOpen(!this._bulkDrawerOpen, { restoreFocus: true });
+  }
+
   _buildPersistentCtxBar() {
     const editor = this.editor;
     const guardEdit = () => Boolean(editor.readOnly?.length || editor.promptDraftsReady?.() === false);
@@ -3541,10 +3626,15 @@ export class ExpandedTimeline {
     this._ctxEditBtn = el('button', 'h3cet-btn is-primary');
     this._ctxEditBtn.type = 'button';
     this._ctxEditBtn.dataset.action = 'open-composer';
-    this._ctxEditBtn.append(icon('write'), el('span', null, 'Edit'));
+    this._ctxEditLbl = el('span', null, 'Edit');
+    this._ctxEditBtn.append(icon('write'), this._ctxEditLbl);
     this._ctxEditBtn.title = 'Open floating prompt & clip settings composer';
     this._ctxEditBtn.addEventListener('click', (e) => {
       e.stopPropagation();
+      if (this._isMultiSelected()) {
+        this.toggleBulkDrawer();
+        return;
+      }
       const idx = this._activeClipIndex();
       const box = idx != null ? editor.state?.boxes?.[idx] : null;
       if (!box) return;
@@ -3608,7 +3698,7 @@ export class ExpandedTimeline {
     this._ctxAddVidBtn.type = 'button';
     this._ctxAddVidBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      if (guardEdit()) return;
+      if (guardEdit() || this._isMultiSelected()) return;
       editor.addVideo();
       if (this._composerTarget?.kind === 'clip' && editor.box?.()) {
         this.openClipComposer(editor.selected, editor.picked ?? null, this._promptNodes.get(editor.box().id)?.cell ?? this._ctxEditBtn, { preserveMore: true });
@@ -3686,6 +3776,7 @@ export class ExpandedTimeline {
       e.stopPropagation();
       this._closeSubPopover();
       this.closeComposer();
+      this.closeBulkDrawer({ restoreFocus: false });
       this._calmDeselected = true;
       this._selectedBridgeBefore = null;
       this._updateVisualMemoryAndSelection();
@@ -3963,12 +4054,37 @@ export class ExpandedTimeline {
     this._ctxMoreBtn.hidden = !hasSel || !compact;
     this._ctxTakeGroup.hidden = true;
 
+    if (multiCount > 1) {
+      if (this._composerEl) this.closeComposer({ restoreFocus: false });
+      const drawerId = editor.bulkInspector?.root?.id || this.bulkDrawerHost?.id || '';
+      setText(this._ctxEditLbl, 'Bulk Edit');
+      this._ctxEditBtn.title = 'Toggle Bulk Inspector drawer for selected clips';
+      this._ctxEditBtn.dataset.action = 'toggle-bulk-drawer';
+      this._ctxEditBtn.classList.toggle('is-active', this._bulkDrawerOpen);
+      this._ctxEditBtn.setAttribute('aria-expanded', String(this._bulkDrawerOpen));
+      if (drawerId) this._ctxEditBtn.setAttribute('aria-controls', drawerId);
+      if (this._bulkDrawerOpen && editor.bulkInspector) {
+        editor.bulkInspector.mountDrawer(this.bulkDrawerHost, { open: true });
+        editor.bulkInspector.render();
+      }
+    } else {
+      if (this._bulkDrawerOpen || (this.bulkDrawerHost && !this.bulkDrawerHost.hidden)) {
+        this.setBulkDrawerOpen(false, { restoreFocus: true });
+      }
+      setText(this._ctxEditLbl, 'Edit');
+      this._ctxEditBtn.title = 'Open floating prompt & clip settings composer';
+      this._ctxEditBtn.dataset.action = 'open-composer';
+      this._ctxEditBtn.classList.remove('is-active');
+      this._ctxEditBtn.removeAttribute('aria-expanded');
+      this._ctxEditBtn.removeAttribute('aria-controls');
+    }
+
     if (hasSel) {
       setText(this._ctxClipTag, tagText);
-      const minIdx = multiCount ? Math.min(...selIndices) : selIdx;
-      const maxIdx = multiCount ? Math.max(...selIndices) : selIdx;
-      this._ctxMoveLeft.disabled = readOnly || minIdx === 0;
-      this._ctxMoveRight.disabled = readOnly || maxIdx >= state.boxes.length - 1;
+      const moveIndices = multiCount ? selIndices : [selIdx];
+      const bounds = tracks.moveBounds(state, moveIndices, this._renderIndex?.trackIndex ?? null);
+      this._ctxMoveLeft.disabled = readOnly || !bounds.canMoveEarlier;
+      this._ctxMoveRight.disabled = readOnly || !bounds.canMoveLater;
       setText(this._ctxDupBtn, multiCount ? `Duplicate (${multiCount})` : 'Duplicate');
       setText(this._ctxDelBtn, multiCount ? `Delete (${multiCount})` : 'Delete');
       const draftsBlocked = Boolean(editor.promptForm?.hasDrafts?.());
@@ -4009,7 +4125,8 @@ export class ExpandedTimeline {
         }
       }
 
-      const addVidBlocked = editor.addVideoBlocked?.(selIdx) || '';
+      const multiAddVidBlocked = multiCount ? 'Select a single clip to add an alternate video layer' : '';
+      const addVidBlocked = multiAddVidBlocked || editor.addVideoBlocked?.(selIdx) || '';
       this._ctxAddVidBtn.title = addVidBlocked || 'Add an alternate video layer to this clip';
       this._ctxAddVidBtn.disabled = readOnly || Boolean(addVidBlocked);
       this._ctxDupBtn.disabled = readOnly;
@@ -4856,9 +4973,9 @@ export class ExpandedTimeline {
         this._calmDeselected = false;
         this._selectedBridgeBefore = null;
         const multiGesture = Boolean(event.shiftKey || event.ctrlKey || event.metaKey);
-        if (editor.selected === idx && editor.picked) {
+        if (editor.selected === idx && editor.picked && !this._isMultiSelected()) {
           editor.pick(box.id);
-        } else if (editor.selected === idx && !multiGesture) {
+        } else if (editor.selected === idx && !multiGesture && !this._isMultiSelected()) {
           this._updateVisualMemoryAndSelection();
         } else {
           editor.selectClip(idx, event);
@@ -6438,7 +6555,7 @@ export class ExpandedTimeline {
           this.closeComposer();
           return;
         }
-        if (this.editor.selected !== idx) this.editor.selectClip(idx, event);
+        if (this.editor.selected !== idx || this._isMultiSelected()) this.editor.selectClip(idx, event);
         else this._updateVisualMemoryAndSelection();
         this.openClipComposer(idx, this.editor.picked ?? null, cell);
       });
@@ -7355,7 +7472,8 @@ export class ExpandedTimeline {
     const editor = this.editor;
     const box = editor?.state?.boxes?.[idx];
     if (!box) return;
-    if (editor.selected !== idx) editor.select(idx);
+    this.closeBulkDrawer({ restoreFocus: false });
+    if (editor.selected !== idx || this._isMultiSelected()) editor.select(idx);
     const same = this._composerTarget?.kind === 'clip'
       && this._composerTarget.boxId === box.id
       && (this._composerTarget.layerId ?? null) === (layerId ?? null);
@@ -7382,6 +7500,17 @@ export class ExpandedTimeline {
   }
 
   openBridgeComposer(beforeBoxId, boxIndex, anchorEl = null) {
+    this.closeBulkDrawer({ restoreFocus: false });
+    if (this._isMultiSelected()) {
+      const targetIdx = (typeof boxIndex === 'number' && this.editor?.state?.boxes?.[boxIndex])
+        ? boxIndex
+        : this.editor?.selected;
+      if (typeof targetIdx === 'number' && this.editor?.state?.boxes?.[targetIdx]) {
+        this.editor.select(targetIdx);
+      } else {
+        this.editor?.clearSelection?.();
+      }
+    }
     this._selectedBridgeBefore = beforeBoxId;
     this._composerTarget = { kind: 'bridge', before: beforeBoxId, boxIndex };
     this._composerAnchor = anchorEl ?? this._promptNodes.get(`bridge:${beforeBoxId}`)?.cell ?? null;
@@ -11618,7 +11747,7 @@ export class ExpandedTimeline {
     return promise;
   }
 
-  // Escape hierarchy: connect popover -> sub-popover -> floating composer -> return false (Studio handles Escape).
+  // Escape hierarchy: connect popover -> sub-popover -> floating composer -> return false (Studio handles docked drawers & Escape).
   closePopover() {
     if (this._closeMemConnectPopover()) return true;
     if (this._closeSubPopover({ restoreFocus: true })) return true;
@@ -11658,6 +11787,11 @@ export class ExpandedTimeline {
     this._closeMemConnectPopover();
     this._closeSubPopover();
     this.closeComposer();
+    this.closeBulkDrawer({ restoreFocus: false });
+    if (this.editor?.bulkInspector) {
+      this.editor.bulkInspector.onClose = null;
+      this.editor.bulkInspector.mountDrawer(this.editor.bulkInspector.compactHost ?? this.editor.panelEl);
+    }
     this.active = false;
     this.root.hidden = true;
   }
