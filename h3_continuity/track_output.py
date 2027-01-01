@@ -620,7 +620,7 @@ def _assemble_rows_audio(folder, parsed, manifest, entries, rows, *, loop_trim=F
         gen_rows = rows
     trim_lo = audio_trim[0] if audio_trim is not None else None
     trim_hi = (audio_trim[0] + audio_trim[1]) if audio_trim is not None else None
-    sound_items, own_sound, sound_cut_audio = [], [], []
+    sound_items, own_sound, sound_cut_audio, sound_joins = [], [], [], []
     prev_sound_id = None
     prev_was_bridge = False
     active_bridge_boxes = {
@@ -691,6 +691,19 @@ def _assemble_rows_audio(folder, parsed, manifest, entries, rows, *, loop_trim=F
                 }
         sound_items.append((None if is_source else entry, first, count, played, wave, rate, break_seam, continues_prev))
         sound_cut_audio.append(ca)
+        if sound_id in box_index:
+            box_obj = parsed.boxes[box_index[sound_id]]
+            if bool(getattr(box_obj, 'new_scene', False)):
+                row_join = 'new_scene'
+            else:
+                row_join = 'cut' if bool(getattr(box_obj, 'cut', False)) else 'continue'
+        elif is_source or entry is None:
+            row_join = 'new_scene'
+        elif isinstance(entry, dict) and (entry.get('new_scene') or (entry.get('timeline') or {}).get('new_scene')):
+            row_join = 'new_scene'
+        else:
+            row_join = 'cut'
+        sound_joins.append(row_join)
         prev_sound_id = None if (is_bridge_sound or is_source) else sound_id
         prev_was_bridge = is_bridge_row
     for row in rows:
@@ -713,11 +726,15 @@ def _assemble_rows_audio(folder, parsed, manifest, entries, rows, *, loop_trim=F
             own_sound.append(media.entry_audio_window(entry, first, count, wave, rate))
         else:
             own_sound.append(None)
-    generated_sound = media.assemble_entry_audio(
-        sound_items,
-        loop_wrap=bool(loop_trim and not has_range),
-        cut_audio=sound_cut_audio if any(sound_cut_audio) else None,
-    )
+    assemble_kwargs = {
+        'loop_wrap': bool(loop_trim and not has_range),
+        'cut_audio': sound_cut_audio if any(sound_cut_audio) else None,
+    }
+    if any(j == 'new_scene' for j in sound_joins):
+        assemble_kwargs['joins'] = sound_joins
+    if not bool(spec.get('room_tone_matching', True)):
+        assemble_kwargs['room_tone_matching'] = False
+    generated_sound = media.assemble_entry_audio(sound_items, **assemble_kwargs)
     if audio_trim is not None:
         generated_sound = media.slice_audio_frames(generated_sound, audio_trim[0], audio_trim[1])
     soundtrack = audio_tracks.marked(parsed, manifest.get('reference_audio'))

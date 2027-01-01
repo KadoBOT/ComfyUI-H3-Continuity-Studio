@@ -29,7 +29,7 @@ import {
 import {
   H3_MODE_LABELS as EDITOR_H3_MODE_LABELS,
   describeH3Mode as editorDescribeH3Mode,
-} from '../../web/h3c_timeline_editor.mjs?v=e6ea76b3c2d0';
+} from '../../web/h3c_timeline_editor.mjs?v=7ed7b248a260';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const readWeb = (name) => fs.readFileSync(path.join(ROOT, 'web', name), 'utf8');
