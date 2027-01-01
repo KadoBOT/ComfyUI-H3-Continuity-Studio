@@ -1,13 +1,13 @@
-import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=b3f71d8190c9';
-import {hasCheckIssue} from './h3c_check.mjs?v=9c47288b8d49';
-import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
-import * as model from './h3c_timeline_model.mjs?v=129a16e7a544';
-import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=129a16e7a544';
-import {icon,iconButton} from './h3c_icons.mjs?v=e91c97b6efd3';
+import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=a2295ff9f040';
+import {hasCheckIssue} from './h3c_check.mjs?v=462c1a037154';
+import * as tracks from './h3c_tracks.mjs?v=1d1ca8649681';
+import * as model from './h3c_timeline_model.mjs?v=cd65f871a3d6';
+import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=cd65f871a3d6';
+import {icon,iconButton} from './h3c_icons.mjs?v=f6b3f1bd27c2';
 import {replaceChanged} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {attachAccessibleSlider,formatFrameTime,preserveHandleFocus} from './h3c_accessible_handle.mjs?v=623d7a13445c';
-import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=5264b3aca529';
-import {resolveSnap,resolveSnapFrame,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=c64469ba28bd';
+import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=0bdbbe43fbc0';
+import {resolveSnap,resolveSnapFrame,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=f047d9bc858c';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
 // A lane's type as an icon and its number, with the full name for screen readers and as a tooltip.
 function laneLabel(track) {
@@ -157,9 +157,9 @@ export class TrackEditor {
   const state=structuredClone(this.editor.state),id=this.editor.box()?.id,bridged=bridgeEnds(state);
   const ripple=this.editor.rippleMarkers!==false;
   model.setMarkerRipple(state,ripple);
-  const beforeMarkers=reconcileMarkers&&state.markers?.length?model.snapshotClipPlacements(state):null;
+  const beforeMarkers=reconcileMarkers&&ripple&&state.markers?.length?model.snapshotClipPlacements(state):null;
   try{const selected=model.withSuppressedMarkerReconcile(state,()=>operation(state));tracks.reconcileOverlapSwitches(state,{duration:(_,i)=>model.visibleFrames(state,i)});tracks.validate(state,(_,i)=>model.visibleFrames(state,i));model.clearNonLastLoop(state);
-   if(beforeMarkers)model.reconcileMarkers(state,beforeMarkers,{ripple});
+   if(reconcileMarkers&&state.markers?.length){if(beforeMarkers)model.reconcileMarkers(state,beforeMarkers,{ripple});else model.clampMarkers(state);}
    const kept=new Set(model.keptBridges(state).map(b=>b.before));
    if(bridged.some(({before,after})=>[before,after].every(x=>state.boxes.some(b=>b.id===x))&&!kept.has(after)))throw Error('That would separate a clip from its insertion bridge. Remove the bridge first.');const notice=tracks.formatSwitchReconcileNotice(tracks.consumeReconcileSummary(state));this.editor.host.undoStep?.();this.editor.state=state;this.editor.selected=Math.max(0,state.boxes.findIndex(b=>b.id===(selected??id)));this.editor.commit();this.editor.host.undoStep?.();this.message.textContent=notice;return true;}
   catch(error){this.message.textContent=error.message;return false;}
@@ -201,15 +201,57 @@ export class TrackEditor {
   });this.editor.inspectClip({reveal: !this.editor.expandedTimeline?.active});
  }
  move(delta) {
-  this.mutate(state=>{
-   const index=this.editor.selected,indices=tracks.trackIndices(state,index),target=indices[indices.indexOf(index)+delta];
-   if(target===undefined)return;
-   const box=state.boxes[index],other=state.boxes[target],first=delta<0?other:box,last=delta<0?box:other;
-   const firstLen=tracks.visibleLength(first),lastLen=tracks.visibleLength(last);
-   const gap=last.start-first.start-firstLen,start=first.start;
-   last.start=start;first.start=start+lastLen+gap;
-   model.normalize(state,this.editor.host.context());
-  });this.editor.inspectClip();
+  const step=delta<0?-1:delta>0?1:0;
+  if(!step)return;
+  this.editor.syncSelectedIds?.();
+  const activeBox=this.editor.box?.();
+  const selectedIds=this.editor.selectedIds?.size>0
+   ?new Set(this.editor.selectedIds)
+   :(activeBox?new Set([activeBox.id]):new Set());
+  if(!selectedIds.size)return;
+  const selIndices=this.editor.state.boxes.map((b,i)=>selectedIds.has(b.id)?i:-1).filter(i=>i>=0);
+  const bounds=tracks.moveBounds(this.editor.state,selIndices);
+  if((step<0&&!bounds.canMoveEarlier)||(step>0&&!bounds.canMoveLater))return;
+  const ok=this.mutate(state=>{
+   const seenTracks=new Set();
+   let moved=false;
+   for(let i=0;i<state.boxes.length;i++){
+    const box=state.boxes[i];
+    if(!selectedIds.has(box.id)||seenTracks.has(box.track))continue;
+    seenTracks.add(box.track);
+    const order=[...tracks.trackIndices(state,i)];
+    if(step<0){
+     for(let pos=1;pos<order.length;pos++){
+      const curIdx=order[pos],prevIdx=order[pos-1];
+      if(!selectedIds.has(state.boxes[curIdx].id)||selectedIds.has(state.boxes[prevIdx].id))continue;
+      const first=state.boxes[prevIdx],last=state.boxes[curIdx];
+      const firstLen=tracks.visibleLength(first),lastLen=tracks.visibleLength(last);
+      const gap=last.start-first.start-firstLen,start=first.start;
+      last.start=start;first.start=start+lastLen+gap;
+      order[pos-1]=curIdx;order[pos]=prevIdx;
+      moved=true;
+     }
+    }else{
+     for(let pos=order.length-2;pos>=0;pos--){
+      const curIdx=order[pos],nextIdx=order[pos+1];
+      if(!selectedIds.has(state.boxes[curIdx].id)||selectedIds.has(state.boxes[nextIdx].id))continue;
+      const first=state.boxes[curIdx],last=state.boxes[nextIdx];
+      const firstLen=tracks.visibleLength(first),lastLen=tracks.visibleLength(last);
+      const gap=last.start-first.start-firstLen,start=first.start;
+      last.start=start;first.start=start+lastLen+gap;
+      order[pos]=nextIdx;order[pos+1]=curIdx;
+      moved=true;
+     }
+    }
+   }
+   if(moved)model.normalize(state,this.editor.host.context());
+   return activeBox?.id;
+  });
+  if(ok&&selectedIds.size>1){
+   this.editor.selectedIds=new Set(selectedIds);
+   this.editor.selectionAnchor=this.editor.selected;
+  }
+  this.editor.inspectClip();
  }
  moveGroup(deltaFrames,ids=null) {
   const delta=Math.round(Number(deltaFrames)||0);
