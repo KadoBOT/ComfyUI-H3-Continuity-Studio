@@ -5498,6 +5498,230 @@ class DiTLoRARuntimePlanAndFullHorizonTests(unittest.TestCase):
         self.assertEqual(model_fp32.compute_dtype, torch.float32)
         self.assertTrue(torch.isfinite(out_fp32).all())
 
+    def test_call_linear_safe_casts_weights_to_activation_dtype_and_preserves_fast_path(self) -> None:
+        from tools.training import h3_standalone_models as h3m
+
+        # 1) BF16 weights + FP32 activations must execute in FP32 without downcasting x.
+        lin = torch.nn.Linear(2, 2, bias=True).to(torch.bfloat16)
+        with torch.no_grad():
+            lin.weight.copy_(torch.eye(2, dtype=torch.bfloat16))
+            lin.bias.zero_()
+        x_fp32 = torch.tensor([[1.0 + 2.0**-12, -1.0 - 2.0**-12]], dtype=torch.float32)
+        seen_calls: list[tuple[torch.dtype, torch.dtype, torch.dtype | None, bool, bool]] = []
+        orig_linear = torch.nn.functional.linear
+
+        def _spy_linear(inp, weight, bias=None):
+            seen_calls.append(
+                (
+                    inp.dtype,
+                    weight.dtype,
+                    bias.dtype if bias is not None else None,
+                    weight is lin.weight,
+                    bias is lin.bias if bias is not None else False,
+                )
+            )
+            return orig_linear(inp, weight, bias)
+
+        with mock.patch.object(h3m.F, "linear", side_effect=_spy_linear):
+            out_fp32 = h3m._call_linear_safe(lin, x_fp32)
+        self.assertEqual(out_fp32.dtype, torch.float32)
+        self.assertTrue(torch.allclose(out_fp32, x_fp32, atol=0.0, rtol=0.0))
+        self.assertNotEqual(float(out_fp32[0, 0].item()), float(x_fp32.bfloat16()[0, 0].float().item()))
+        self.assertEqual(seen_calls[-1][:3], (torch.float32, torch.float32, torch.float32))
+
+        # 2) BF16 weights + FP16 activations must execute in FP16 (preserves FP16 mantissa bits & detects FP16 overflow).
+        x_fp16 = torch.tensor([[1.0 + 2.0**-10, 0.5]], dtype=torch.float16)
+        with mock.patch.object(h3m.F, "linear", side_effect=_spy_linear):
+            out_fp16 = h3m._call_linear_safe(lin, x_fp16)
+        self.assertEqual(out_fp16.dtype, torch.float16)
+        self.assertEqual(float(out_fp16[0, 0].item()), float(x_fp16[0, 0].item()))
+        self.assertNotEqual(float(out_fp16[0, 0].item()), float(x_fp16.bfloat16()[0, 0].float().item()))
+        self.assertEqual(seen_calls[-1][:3], (torch.float16, torch.float16, torch.float16))
+
+        lin_large = torch.nn.Linear(2, 2, bias=False).to(torch.bfloat16)
+        with torch.no_grad():
+            lin_large.weight.fill_(70000.0)  # Finite in BF16, overflows FP16 (>65504)
+        out_overflow = h3m._call_linear_safe(lin_large, torch.full((1, 2), 1e-3, dtype=torch.float16))
+        self.assertEqual(out_overflow.dtype, torch.float16)
+        self.assertFalse(bool(torch.isfinite(out_overflow).all()))
+
+        # 3) Matching BF16 weights + BF16 activations must take the zero-copy fast path.
+        x_bf16 = torch.tensor([[1.25, -0.75]], dtype=torch.bfloat16)
+        with mock.patch.object(h3m.F, "linear", side_effect=_spy_linear):
+            out_bf16 = h3m._call_linear_safe(lin, x_bf16)
+        self.assertEqual(out_bf16.dtype, torch.bfloat16)
+        self.assertTrue(seen_calls[-1][3])  # weight is lin.weight (zero-copy)
+        self.assertTrue(seen_calls[-1][4])  # bias is lin.bias (zero-copy)
+
+        # 4) Mixed weight and bias dtypes must never raise a PyTorch dtype mismatch error.
+        lin_mixed = torch.nn.Linear(2, 2, bias=True)
+        with torch.no_grad():
+            lin_mixed.weight = torch.nn.Parameter(torch.eye(2, dtype=torch.bfloat16), requires_grad=False)
+            lin_mixed.bias = torch.nn.Parameter(torch.tensor([0.25, -0.5], dtype=torch.float32), requires_grad=False)
+        out_mixed_bf16 = h3m._call_linear_safe(lin_mixed, x_bf16)
+        self.assertEqual(out_mixed_bf16.dtype, torch.bfloat16)
+        self.assertTrue(torch.allclose(out_mixed_bf16, x_bf16 + lin_mixed.bias.to(torch.bfloat16)))
+
+        # 5) FP8 weights (float8_e4m3fn & float8_e5m2) continue dequantizing to x.dtype.
+        for fp8_dt in (torch.float8_e4m3fn, torch.float8_e5m2):
+            lin_fp8 = torch.nn.Linear(2, 2, bias=True)
+            with torch.no_grad():
+                lin_fp8.weight = torch.nn.Parameter(torch.eye(2, dtype=torch.float32).to(fp8_dt), requires_grad=False)
+                lin_fp8.bias = torch.nn.Parameter(torch.tensor([0.5, -0.25], dtype=torch.bfloat16), requires_grad=False)
+            for x_in in (x_fp32, x_fp16, x_bf16):
+                out_fp8 = h3m._call_linear_safe(lin_fp8, x_in)
+                expected = orig_linear(x_in, lin_fp8.weight.to(x_in.dtype), lin_fp8.bias.to(x_in.dtype))
+                self.assertEqual(out_fp8.dtype, x_in.dtype)
+                self.assertTrue(torch.allclose(out_fp8, expected))
+
+    def test_standalone_adaln_proj_and_lora_sidecars_preserve_activation_dtype(self) -> None:
+        from tools.training import evaluate as eval_mod
+        from tools.training import h3_standalone_models as h3m
+        from tools.training import train as train_mod
+
+        # 1) StandaloneAdalnProj keeps float32 precision for t_emb even with bfloat16 weights.
+        for apply_silu in (False, True):
+            adaln = h3m.StandaloneAdalnProj(t_dim=4, hidden=2, expand=2, modalities=1, apply_silu=apply_silu)
+            adaln.to(torch.bfloat16)
+            with torch.no_grad():
+                adaln.linear.weight.zero_()
+                adaln.linear.weight[:4, :4].copy_(torch.eye(4, dtype=torch.bfloat16))
+                adaln.linear.bias.zero_()
+            t_emb = torch.tensor([[1.0 + 2.0**-12, 0.5 + 2.0**-12, -0.25, 0.125]], dtype=torch.float32)
+            chunks = adaln(t_emb)
+            self.assertEqual(len(chunks), 2)
+            self.assertEqual(chunks[0].dtype, torch.float32)
+            self.assertEqual(chunks[1].dtype, torch.float32)
+            x_ref = torch.nn.functional.silu(t_emb) if apply_silu else t_emb
+            ref_out = torch.nn.functional.linear(x_ref, adaln.linear.weight.float(), adaln.linear.bias.float())
+            ref_chunks = ref_out.view(1, 4).chunk(2, dim=-1)
+            self.assertTrue(torch.allclose(chunks[0], ref_chunks[0], atol=0.0, rtol=0.0))
+            self.assertTrue(torch.allclose(chunks[1], ref_chunks[1], atol=0.0, rtol=0.0))
+            bf16_downcast = torch.nn.functional.linear(
+                x_ref.bfloat16(), adaln.linear.weight, adaln.linear.bias
+            ).float()
+            self.assertNotEqual(float(chunks[0][0, 0].item()), float(bf16_downcast[0, 0].item()))
+
+        # 2) _LoRALinearSidecar (train.py) and _LoRALinearEvalSidecar (evaluate.py) execute in x.dtype.
+        base = torch.nn.Linear(2, 2, bias=True).to(torch.bfloat16)
+        with torch.no_grad():
+            base.weight.copy_(torch.eye(2, dtype=torch.bfloat16))
+            base.bias.zero_()
+        down_w = torch.tensor([[0.5, -0.25]], dtype=torch.float32)
+        up_w = torch.tensor([[0.25], [-0.5]], dtype=torch.float32)
+
+        sidecar_cls = train_mod._get_lora_linear_sidecar_cls()
+        train_sidecar = sidecar_cls(base, rank=1, alpha=1.0)
+        with torch.no_grad():
+            train_sidecar.lora_down.weight.copy_(down_w)
+            train_sidecar.lora_up.weight.copy_(up_w)
+        eval_sidecar = eval_mod._LoRALinearEvalSidecar(base, down_w, up_w, alpha=1.0)
+
+        x_fp32 = torch.tensor([[1.0 + 2.0**-12, 0.25]], dtype=torch.float32)
+        x_fp16 = torch.tensor([[1.0 + 2.0**-10, 0.25]], dtype=torch.float16)
+
+        for sidecar in (train_sidecar, eval_sidecar):
+            sidecar.enabled = False
+            out_fp32_off = sidecar(x_fp32)
+            self.assertEqual(out_fp32_off.dtype, torch.float32)
+            self.assertTrue(torch.allclose(out_fp32_off, x_fp32, atol=0.0, rtol=0.0))
+
+            out_fp16_off = sidecar(x_fp16)
+            self.assertEqual(out_fp16_off.dtype, torch.float16)
+            self.assertEqual(float(out_fp16_off[0, 0].item()), float(x_fp16[0, 0].item()))
+
+            sidecar.enabled = True
+            delta_fp32 = torch.nn.functional.linear(torch.nn.functional.linear(x_fp32, down_w), up_w)
+            out_fp32_on = sidecar(x_fp32)
+            self.assertEqual(out_fp32_on.dtype, torch.float32)
+            self.assertTrue(torch.allclose(out_fp32_on, x_fp32 + delta_fp32, atol=1e-6, rtol=0.0))
+
+            delta_fp16 = torch.nn.functional.linear(torch.nn.functional.linear(x_fp16.float(), down_w), up_w).to(
+                torch.float16
+            )
+            out_fp16_on = sidecar(x_fp16)
+            self.assertEqual(out_fp16_on.dtype, torch.float16)
+            self.assertTrue(torch.allclose(out_fp16_on, x_fp16 + delta_fp16, atol=1e-3, rtol=0.0))
+
+        # 3) FP16 overflow detection through both sidecars when base weight is BF16 > 65504.
+        base_large = torch.nn.Linear(2, 2, bias=False).to(torch.bfloat16)
+        with torch.no_grad():
+            base_large.weight.fill_(70000.0)
+        x_small_fp16 = torch.full((1, 2), 1e-3, dtype=torch.float16)
+        for sidecar in (
+            sidecar_cls(base_large, rank=1, alpha=1.0),
+            eval_mod._LoRALinearEvalSidecar(base_large, down_w, up_w, alpha=1.0),
+        ):
+            sidecar.enabled = False
+            self.assertFalse(bool(torch.isfinite(sidecar(x_small_fp16)).all()))
+
+    def test_forward_video_continuation_bf16_weights_fp32_and_pre_ampere_fp16_probe(self) -> None:
+        from tools.training import h3_standalone_models as h3m
+
+        class _OneBlockBF16DiT(h3m.StandaloneMiniMaxH3DiT):
+            def __init__(self):
+                torch.nn.Module.__init__(self)
+                self.hidden_size = 8
+                self.patch_size = (1, 2, 2)
+                self.sigma_shift_video = 12.0
+                self.sigma_shift_audio = 3.0
+                self.video_patch_proj = torch.nn.Linear(96, 8, bias=True).to(torch.bfloat16)
+                self.audio_patch_proj = torch.nn.Linear(32, 8, bias=True).to(torch.bfloat16)
+                self.register_buffer("adaln_t_table", torch.linspace(0.0, 1.0, 16, dtype=torch.float32).unsqueeze(1).repeat(1, 4))
+                self.rope = torch.nn.Module()
+                self.rope.register_buffer("inv_freq", torch.ones(1, dtype=torch.float32))
+                blk = h3m.StandaloneDiTBlock(hidden=8, heads=1, head_dim=8, ffn=16, t_dim=4).to(torch.bfloat16)
+                self.blocks = torch.nn.ModuleList([blk])
+                self.final_layer = h3m.StandaloneFinalLayer(hidden=8, t_dim=4, video_dim=96, audio_dim=32).to(
+                    torch.bfloat16
+                )
+                self.use_checkpointing = False
+                self.grad_from_block = 0
+                self.cpu_offload_before_block = 0
+                self.compute_dtype = None
+
+        z = torch.randn(1, 24, 4, 4, 4)
+        mask = torch.ones(1, 1, 4, 4, 4)
+        mask[:, :, :2] = 0.0
+
+        # 1) Under compute_dtype=float32 with BF16 checkpoint weights, every F.linear call runs in float32
+        #    while checkpoint parameters stay in bfloat16 (no 2x static memory expansion).
+        model = _OneBlockBF16DiT()
+        model.compute_dtype = torch.float32
+        linear_dtypes: list[tuple[torch.dtype, torch.dtype]] = []
+        orig_linear = torch.nn.functional.linear
+
+        def _record_linear(inp, weight, bias=None):
+            linear_dtypes.append((inp.dtype, weight.dtype))
+            return orig_linear(inp, weight, bias)
+
+        with mock.patch.object(h3m.F, "linear", side_effect=_record_linear):
+            out_fp32 = model.forward_video_continuation(z, 0.5, mask)
+        self.assertTrue(torch.isfinite(out_fp32).all())
+        self.assertGreaterEqual(len(linear_dtypes), 8)
+        self.assertTrue(all(in_dt == torch.float32 and w_dt == torch.float32 for in_dt, w_dt in linear_dtypes))
+        self.assertEqual(model.blocks[0].attn.qkv_proj.weight.dtype, torch.bfloat16)
+        self.assertEqual(model.blocks[0].adaln_proj.linear.weight.dtype, torch.bfloat16)
+
+        # 2) Pre-Ampere FP16 overflow probe path: BF16 weights exceeding FP16 max (>65504) overflow
+        #    under compute_dtype=float16 (so the probe detects overflow), while staying finite in bfloat16.
+        probe_model = _OneBlockBF16DiT()
+        with torch.no_grad():
+            for p in probe_model.parameters():
+                p.mul_(0.01)
+            probe_model.blocks[0].mlp.fc1.weight.fill_(70000.0)
+            probe_model.blocks[0].mlp.fc2.weight.fill_(1e-4)
+
+        probe_model.compute_dtype = torch.float16
+        with torch.no_grad():
+            out_fp16_probe = probe_model.forward_video_continuation(z, 0.5, mask)
+        self.assertFalse(bool(torch.isfinite(out_fp16_probe).all()))
+
+        probe_model.compute_dtype = torch.bfloat16
+        with torch.no_grad():
+            out_bf16_fallback = probe_model.forward_video_continuation(z, 0.5, mask)
+        self.assertTrue(bool(torch.isfinite(out_bf16_fallback).all()))
+
     def test_full_horizon_windowing_ctx_sampling_and_seam_weights(self) -> None:
         from tools.training import train as train_mod
 
@@ -6868,6 +7092,97 @@ class EvaluateRecipeAndBenchmarkModesTests(unittest.TestCase):
                 self.assertFalse(seq_res["gates"]["passed"])
                 dumped = json.dumps(seq_res, allow_nan=False)
                 self.assertIn('"passed": false', dumped)
+
+    def test_evaluate_cli_drift_slope_gates_regression_missing_and_invalid_keys(self) -> None:
+        import contextlib
+        import io
+
+        cfg = str(CONFIGS_DIR / "seam_continuity_lora.yaml")
+        art = str(WEIGHTS_DIR / "h3_seam_continuity_lora_v1.safetensors")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            # Baseline darkens & drifts strongly across segments; candidate drifts mildly.
+            base_dir = _create_synthetic_sequence(
+                tmp_dir / "slope_base", "slope_base", [(160, 160, 160), (110, 110, 110), (60, 60, 60)]
+            )
+            cand_dir = _create_synthetic_sequence(
+                tmp_dir / "slope_cand", "slope_cand", [(160, 160, 160), (154, 154, 154), (148, 148, 148)]
+            )
+            single_dir = _create_synthetic_sequence(
+                tmp_dir / "slope_single", "slope_single", [(140, 140, 140)]
+            )
+
+            # 1. Passing all 6 slope CLI flags + slope regression gate on cand vs base.
+            pass_out = tmp_dir / "slope_pass.json"
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc_pass = training_cli.main([
+                    "evaluate", "--config", cfg, "--artifact", art,
+                    "--sequence", str(cand_dir), "--baseline", str(base_dir),
+                    "--every", "2",
+                    "--max-delta-e-slope", "5.0",
+                    "--max-crackle-slope", "1.0",
+                    "--max-crush16-slope", "1.0",
+                    "--min-lightness-slope", "-5.0",
+                    "--min-saturation-slope", "-1.0",
+                    "--min-texture-slope", "-1.0",
+                    "--regression-gate", "slope:delta_e76=0.2",
+                    "--output", str(pass_out),
+                ])
+            self.assertEqual(rc_pass, 0)
+            pass_report = json.loads(pass_out.read_text(encoding="utf-8"))
+            self.assertTrue(pass_report["passed"])
+            self.assertTrue(pass_report["sequence_benchmark"]["gates"]["passed"])
+
+            # 2. Failing slope CLI flags + slope regression gate when reversed (drifting base vs cand).
+            fail_out = tmp_dir / "slope_fail.json"
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc_fail = training_cli.main([
+                    "evaluate", "--config", cfg, "--artifact", art,
+                    "--sequence", str(base_dir), "--baseline", str(cand_dir),
+                    "--every", "2",
+                    "--max-delta-e-slope", "1.0",
+                    "--min-lightness-slope", "-1.0",
+                    "--regression-gate", "slope:delta_e76=0.2",
+                    "--output", str(fail_out),
+                ])
+            self.assertEqual(rc_fail, 1)
+            fail_report = json.loads(fail_out.read_text(encoding="utf-8"))
+            self.assertFalse(fail_report["passed"])
+            self.assertEqual(len(fail_report["sequence_benchmark"]["gates"]["failures"]), 3)
+
+            # 3. Single-segment sequence (None slopes) fails closed by default, skips with --allow-missing-metrics.
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc_single_fail = training_cli.main([
+                    "evaluate", "--config", cfg, "--artifact", art,
+                    "--sequence", str(single_dir), "--every", "2",
+                    "--max-delta-e-slope", "1.0",
+                ])
+            self.assertEqual(rc_single_fail, 1)
+
+            single_skip_out = tmp_dir / "single_skip.json"
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc_single_skip = training_cli.main([
+                    "evaluate", "--config", cfg, "--artifact", art,
+                    "--sequence", str(single_dir), "--every", "2",
+                    "--max-delta-e-slope", "1.0",
+                    "--allow-missing-metrics",
+                    "--output", str(single_skip_out),
+                ])
+            self.assertEqual(rc_single_skip, 0)
+            skip_report = json.loads(single_skip_out.read_text(encoding="utf-8"))
+            self.assertTrue(skip_report["passed"])
+            self.assertTrue(skip_report["sequence_benchmark"]["gates"]["checks"][0]["skipped"])
+
+            # 4. Misspelled slope key fails closed even with --allow-missing-metrics.
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc_bad_slope = training_cli.main([
+                    "evaluate", "--config", cfg, "--artifact", art,
+                    "--sequence", str(cand_dir), "--every", "2",
+                    "--gate", "max_foo_slope=1.0",
+                    "--allow-missing-metrics",
+                ])
+            self.assertEqual(rc_bad_slope, 1)
 
     def test_package_empty_metrics_warning_and_strict_mode(self) -> None:
         recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_continuity_lora.yaml")
