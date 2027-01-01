@@ -279,6 +279,203 @@ class DeterministicDatasetSplitTests(unittest.TestCase):
             for token in forbidden:
                 self.assertNotIn(token, text, f"Hardcoded sequence {token!r} found in {yaml_path.name}")
 
+    def test_load_raw_sequences_defers_splits_past_empty_drafts_and_missing_latents(self) -> None:
+        all_seqs = ["seq_alpha", "seq_beta", "seq_gamma"]
+        initial_splits = train_ds.assign_sequence_splits(all_seqs, test_fraction=0.25, seed=42)
+        sole_test_seq = [s for s, sp in initial_splits.items() if sp == "test"][0]
+        populated_seqs = sorted(s for s in all_seqs if s != sole_test_seq)
+
+        for empty_mode in ("empty_segments", "missing_safetensors"):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp) / "h3_sequences"
+                for seq_idx, seq_name in enumerate(all_seqs):
+                    seq_dir = root / seq_name
+                    seq_dir.mkdir(parents=True)
+                    if seq_name == sole_test_seq:
+                        if empty_mode == "empty_segments":
+                            manifest = {"segments": []}
+                        else:
+                            manifest = {
+                                "segments": [
+                                    {"index": 1, "stem": "seg_0001", "frames": 56, "context_frames": 0},
+                                ]
+                            }
+                        (seq_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+                    else:
+                        manifest = {
+                            "segments": [
+                                {"index": 1, "stem": "seg_0001", "frames": 56, "context_frames": 0},
+                                {"index": 2, "stem": "seg_0002", "frames": 56, "context_frames": 22},
+                            ]
+                        }
+                        (seq_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+                        torch.manual_seed(seq_idx + 10)
+                        save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(seq_dir / "seg_0001.safetensors"))
+                        save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(seq_dir / "seg_0002.safetensors"))
+
+                with self.assertLogs("tools.training.dataset", level="WARNING"):
+                    bundle = train_ds.build_dataset_bundle(root, test_fraction=0.25, split_seed=42)
+
+                meta = bundle["meta"]
+                self.assertEqual(meta["skipped_empty_sequences"], [sole_test_seq])
+                self.assertNotIn(sole_test_seq, meta["split_assignments"])
+                self.assertEqual(sorted(meta["split_assignments"].keys()), populated_seqs)
+                self.assertEqual(len(meta["train_sequences"]), 1)
+                self.assertEqual(len(meta["held_out_test_sequences"]), 1)
+                self.assertEqual(set(meta["train_sequences"]) & set(meta["held_out_test_sequences"]), set())
+                self.assertEqual(meta["num_train_clips"], 2)
+                self.assertEqual(meta["num_test_clips"], 2)
+                for clip in bundle["clips"]:
+                    self.assertEqual(clip["split"], meta["split_assignments"][clip["seq"]])
+                self.assertEqual(len(bundle["continuation_pairs"]), 2)
+                for pair in bundle["continuation_pairs"]:
+                    self.assertEqual(pair["split"], meta["split_assignments"][pair["seq"]])
+
+                tr_clips, te_clips, tr_pairs, te_pairs, summary = train_mod._load_dataset_splits(root)
+                self.assertEqual(summary["split_mode"], "sequence")
+                self.assertEqual(len(tr_clips), 2)
+                self.assertEqual(len(te_clips), 2)
+                self.assertEqual(len(tr_pairs), 1)
+                self.assertEqual(len(te_pairs), 1)
+                self.assertEqual(set(summary["train_sequences"]) & set(summary["held_out_test_sequences"]), set())
+
+    def test_resolve_bundle_splits_and_pruned_bundles_rebalance_single_class_exported_splits(self) -> None:
+        # 1. Direct _resolve_bundle_splits on 2 train-only sequences rebalances deterministically
+        exported = {"seq_a": "train", "seq_b": "train"}
+        with self.assertLogs("tools.training.dataset", level="WARNING") as cm:
+            splits, split_source = train_ds._resolve_bundle_splits(
+                ["seq_a", "seq_b"],
+                exported,
+                explicit_held_out=set(),
+                cross_bundle_conflicts=[],
+                test_fraction=0.25,
+                split_seed=42,
+            )
+        self.assertEqual(split_source, "exported_rebalanced")
+        self.assertEqual(sorted(splits.keys()), ["seq_a", "seq_b"])
+        self.assertEqual(sorted(splits.values()), ["test", "train"])
+        self.assertEqual(
+            splits,
+            train_ds.assign_sequence_splits(["seq_a", "seq_b"], test_fraction=0.25, seed=42),
+        )
+        self.assertTrue(any("rebalancing" in msg.lower() for msg in cm.output))
+
+        # 2. End-to-end h3c-dataset-v1 bundle whose exported test sequence fails to load (missing or corrupt latent)
+        for bad_mode in ("missing_file", "missing_video_key"):
+            with tempfile.TemporaryDirectory() as tmp:
+                bdir = Path(tmp) / f"bundle_{bad_mode}"
+                (bdir / "samples").mkdir(parents=True)
+                save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(bdir / "samples/train_a.safetensors"))
+                save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(bdir / "samples/train_b.safetensors"))
+                if bad_mode == "missing_video_key":
+                    save_file({"audio": torch.zeros(1, 4)}, str(bdir / "samples/test_c.safetensors"))
+
+                manifest_lines = [
+                    json.dumps({"sample_id": "train_a", "sequence": "seq_a", "split": "train", "files": {"latent": "samples/train_a.safetensors"}}),
+                    json.dumps({"sample_id": "train_b", "sequence": "seq_b", "split": "train", "files": {"latent": "samples/train_b.safetensors"}}),
+                    json.dumps({"sample_id": "test_c", "sequence": "seq_c", "split": "test", "files": {"latent": "samples/test_c.safetensors"}}),
+                ]
+                (bdir / "manifest.jsonl").write_text("\n".join(manifest_lines) + "\n", encoding="utf-8")
+                (bdir / "dataset.json").write_text(
+                    json.dumps(
+                        {
+                            "format": "h3c-dataset-v1",
+                            "version": 1,
+                            "project": {"id": None, "title": bad_mode, "sequence": None, "revision": None},
+                            "splits": {"sequence_splits": {"seq_a": "train", "seq_b": "train", "seq_c": "test"}},
+                            "manifest_file": "manifest.jsonl",
+                            "samples_dir": "samples",
+                        }
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+
+                with self.assertLogs("tools.training.dataset", level="WARNING"):
+                    tr_c, te_c, _, _, summary = train_mod._load_dataset_splits(bdir)
+                self.assertEqual(summary["split_source"], "exported_rebalanced")
+                self.assertEqual(summary["split_mode"], "sequence")
+                self.assertEqual(len(tr_c), 1)
+                self.assertEqual(len(te_c), 1)
+                self.assertNotIn("seq_c", summary["split_assignments"])
+                self.assertEqual(sorted(summary["split_assignments"].keys()), ["seq_a", "seq_b"])
+                self.assertEqual(set(summary["train_sequences"]) & set(summary["held_out_test_sequences"]), set())
+
+    def test_resolve_bundle_splits_and_bundles_preserve_all_test_exported_splits(self) -> None:
+        # 1. Direct _resolve_bundle_splits preserves explicit all-test assignments and warns about missing train split
+        exported = {"seq_a": "test", "seq_b": "test"}
+        with self.assertLogs("tools.training.dataset", level="WARNING") as cm:
+            splits, split_source = train_ds._resolve_bundle_splits(
+                ["seq_a", "seq_b"],
+                exported,
+                explicit_held_out=set(),
+                cross_bundle_conflicts=[],
+                test_fraction=0.25,
+                split_seed=42,
+            )
+        self.assertEqual(split_source, "exported")
+        self.assertEqual(splits, {"seq_a": "test", "seq_b": "test"})
+        self.assertTrue(any("no 'train' split" in msg.lower() for msg in cm.output))
+
+        # 2. Mixed labeled test + unlabeled sequence preserves the labeled test sequence and assigns only the unlabeled one
+        mixed_splits, mixed_source = train_ds._resolve_bundle_splits(
+            ["seq_a", "seq_b"],
+            {"seq_a": "test"},
+            explicit_held_out=set(),
+            cross_bundle_conflicts=[],
+            test_fraction=0.25,
+            split_seed=42,
+        )
+        self.assertEqual(mixed_source, "exported+assigned")
+        self.assertEqual(mixed_splits["seq_a"], "test")
+        self.assertEqual(mixed_splits["seq_b"], "train")
+
+        # 3. End-to-end held-out-only and pruned-to-all-test h3c-dataset-v1 bundles keep all labeled test sequences in test
+        for mode in ("held_out_only", "pruned_train_missing"):
+            with tempfile.TemporaryDirectory() as tmp:
+                bdir = Path(tmp) / f"bundle_{mode}"
+                (bdir / "samples").mkdir(parents=True)
+                save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(bdir / "samples/test_a.safetensors"))
+                save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(bdir / "samples/test_b.safetensors"))
+
+                manifest_lines = [
+                    json.dumps({"sample_id": "test_a", "sequence": "seq_a", "split": "test", "files": {"latent": "samples/test_a.safetensors"}}),
+                    json.dumps({"sample_id": "test_b", "sequence": "seq_b", "split": "test", "files": {"latent": "samples/test_b.safetensors"}}),
+                ]
+                seq_splits = {"seq_a": "test", "seq_b": "test"}
+                if mode == "pruned_train_missing":
+                    manifest_lines.append(
+                        json.dumps({"sample_id": "train_c", "sequence": "seq_c", "split": "train", "files": {"latent": "samples/train_c.safetensors"}})
+                    )
+                    seq_splits["seq_c"] = "train"
+
+                (bdir / "manifest.jsonl").write_text("\n".join(manifest_lines) + "\n", encoding="utf-8")
+                (bdir / "dataset.json").write_text(
+                    json.dumps(
+                        {
+                            "format": "h3c-dataset-v1",
+                            "version": 1,
+                            "project": {"id": None, "title": mode, "sequence": None, "revision": None},
+                            "splits": {"sequence_splits": seq_splits},
+                            "manifest_file": "manifest.jsonl",
+                            "samples_dir": "samples",
+                        }
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+
+                with self.assertLogs("tools.training.dataset", level="WARNING") as cm:
+                    tr_c, te_c, _, _, summary = train_mod._load_dataset_splits(bdir)
+                self.assertEqual(summary["split_source"], "exported")
+                self.assertEqual(summary["split_mode"], "sequence")
+                self.assertEqual(len(tr_c), 0)
+                self.assertEqual(len(te_c), 2)
+                self.assertEqual(summary["train_sequences"], [])
+                self.assertEqual(summary["held_out_test_sequences"], ["seq_a", "seq_b"])
+                self.assertEqual(summary["split_assignments"], {"seq_a": "test", "seq_b": "test"})
+                self.assertTrue(any("no 'train' split" in msg.lower() for msg in cm.output))
+
 
 def _write_h3c_bundle(
     bundle_dir: Path,
@@ -1960,6 +2157,202 @@ class H3CDatasetV1AndLineageTrainingTests(unittest.TestCase):
             self.assertEqual(bundle["meta"]["num_orphaned_continuations"], 0)
             self.assertEqual(bundle["continuation_pairs"][0]["prev_sample_id"], "take_0000_parent")
             self.assertEqual(bundle["continuation_pairs"][0]["curr_sample_id"], "active_0002_cont")
+
+    @staticmethod
+    def _make_h3c_containment_bundle(
+        bdir: Path,
+        *,
+        manifest_file: object = "manifest.jsonl",
+        include_manifest_key: bool = True,
+        write_decoy_manifest: bool = False,
+        manifest_rel_to_write: str | None = None,
+        seq_name: str = "safe_seq",
+    ) -> Path:
+        (bdir / "samples").mkdir(parents=True, exist_ok=True)
+        save_file(
+            {"video": torch.randn(1, 24, 17, 16, 24)},
+            str(bdir / "samples" / "s1.safetensors"),
+        )
+        rec_line = (
+            json.dumps(
+                {
+                    "sample_id": "s1",
+                    "sequence": seq_name,
+                    "index": 1,
+                    "frames": 56,
+                    "context_frames": 0,
+                    "files": {"latent": "samples/s1.safetensors"},
+                }
+            )
+            + "\n"
+        )
+        if write_decoy_manifest:
+            (bdir / "manifest.jsonl").write_text(rec_line, encoding="utf-8")
+        if manifest_rel_to_write is not None:
+            target = bdir / manifest_rel_to_write
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(rec_line, encoding="utf-8")
+        meta: dict[str, object] = {
+            "format": "h3c-dataset-v1",
+            "version": 1,
+            "project": {"id": "p1", "title": seq_name, "sequence": seq_name, "revision": 1},
+            "samples_dir": "samples",
+        }
+        if include_manifest_key:
+            meta["manifest_file"] = manifest_file
+        (bdir / "dataset.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+        return bdir
+
+    def test_h3c_bundle_manifest_file_containment_blocks_escapes_and_allows_contained_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            outside_secret = tmp_path / "outside_secret.txt"
+            outside_secret.write_text("NOT_JSON_OUTSIDE_SECRET\n", encoding="utf-8")
+
+            # 1. Valid contained relative manifest_file (nested subdirectory, no root manifest.jsonl)
+            custom_bundle = self._make_h3c_containment_bundle(
+                tmp_path / "valid_custom",
+                manifest_file="manifests/custom.jsonl",
+                manifest_rel_to_write="manifests/custom.jsonl",
+                seq_name="custom_seq",
+            )
+            self.assertTrue(train_ds.is_h3c_dataset_bundle(custom_bundle))
+            self.assertEqual(train_ds.discover_h3c_bundles(custom_bundle), [custom_bundle])
+            loaded_custom = train_ds.build_dataset_bundle(custom_bundle)
+            self.assertEqual(loaded_custom["meta"]["num_clips"], 1)
+            self.assertEqual(loaded_custom["clips"][0]["seq"], "custom_seq")
+
+            # 2. Valid default manifest.jsonl when manifest_file is omitted
+            omitted_bundle = self._make_h3c_containment_bundle(
+                tmp_path / "valid_omitted",
+                include_manifest_key=False,
+                manifest_rel_to_write="manifest.jsonl",
+                seq_name="omitted_seq",
+            )
+            self.assertTrue(train_ds.is_h3c_dataset_bundle(omitted_bundle))
+            loaded_omitted = train_ds.build_dataset_bundle(omitted_bundle)
+            self.assertEqual(loaded_omitted["meta"]["num_clips"], 1)
+
+            # 2b. Omitted manifest_file with missing default manifest.jsonl reports H3C_MANIFEST_FILENAME
+            omitted_missing_bundle = self._make_h3c_containment_bundle(
+                tmp_path / "missing_omitted",
+                include_manifest_key=False,
+                write_decoy_manifest=False,
+                seq_name="missing_omitted_seq",
+            )
+            self.assertFalse(train_ds.is_h3c_dataset_bundle(omitted_missing_bundle))
+            with self.assertRaises(ValueError) as ctx_omitted:
+                train_ds._load_h3c_bundles(
+                    [omitted_missing_bundle],
+                    crop_h=16,
+                    crop_w=24,
+                    max_tokens=22,
+                    held_out_sequences=None,
+                    test_fraction=0.25,
+                    split_seed=42,
+                    max_per_sequence=None,
+                )
+            self.assertIn(repr(train_ds.H3C_MANIFEST_FILENAME), str(ctx_omitted.exception))
+            self.assertNotIn("None", str(ctx_omitted.exception))
+
+            # 3. Relative traversal, absolute (outside & in-bundle), rooted/drive-relative, blank, and non-string
+            in_bundle_abs_dir = tmp_path / "bad_abs_in_bundle"
+            malicious_cases: list[tuple[str, object]] = [
+                ("rel_traversal", "../outside_secret.txt"),
+                ("abs_outside", str(outside_secret.resolve())),
+                ("abs_in_bundle", str((in_bundle_abs_dir / "manifest.jsonl").resolve())),
+                ("rooted_posix", "/manifest.jsonl"),
+                ("rooted_windows", "\\manifest.jsonl"),
+                ("drive_relative", "D:manifest.jsonl"),
+                ("drive_anchored_posix_sep", "C:/manifest.jsonl"),
+                ("drive_anchored_win_sep", "C:\\manifest.jsonl"),
+                ("blank_empty", ""),
+                ("blank_spaces", "   "),
+                ("non_string_int", 123),
+                ("non_string_list", ["manifest.jsonl"]),
+            ]
+            for name, bad_manifest in malicious_cases:
+                with self.subTest(case=name, manifest_file=bad_manifest):
+                    target_dir = in_bundle_abs_dir if name == "abs_in_bundle" else (tmp_path / f"bad_{name}")
+                    bdir = self._make_h3c_containment_bundle(
+                        target_dir,
+                        manifest_file=bad_manifest,
+                        write_decoy_manifest=True,
+                    )
+                    if name == "drive_relative" and os.name != "nt":
+                        # Even if a literal file with this name exists on POSIX, drive-relative paths must be rejected.
+                        try:
+                            (bdir / "D:manifest.jsonl").write_text((bdir / "manifest.jsonl").read_text(encoding="utf-8"), encoding="utf-8")
+                        except OSError:
+                            pass
+                    self.assertFalse(train_ds.is_h3c_dataset_bundle(bdir))
+                    self.assertEqual(train_ds.discover_h3c_bundles(bdir), [])
+                    with self.assertRaises(ValueError):
+                        train_ds.build_dataset_bundle(bdir)
+                    with self.assertRaises(ValueError):
+                        train_ds._load_h3c_bundles(
+                            [bdir],
+                            crop_h=16,
+                            crop_w=24,
+                            max_tokens=22,
+                            held_out_sequences=None,
+                            test_fraction=0.25,
+                            split_seed=42,
+                            max_per_sequence=None,
+                        )
+
+            # 4. Parent directory discovery skips escaping bundles and loads only valid bundles
+            mixed_root = tmp_path / "mixed_parent"
+            good_child = self._make_h3c_containment_bundle(
+                mixed_root / "a_good",
+                manifest_file="manifest.jsonl",
+                manifest_rel_to_write="manifest.jsonl",
+                seq_name="good_child_seq",
+            )
+            self._make_h3c_containment_bundle(
+                mixed_root / "b_escape",
+                manifest_file="../../outside_secret.txt",
+                write_decoy_manifest=True,
+                seq_name="bad_child_seq",
+            )
+            self.assertEqual(train_ds.discover_h3c_bundles(mixed_root), [good_child])
+            mixed_bundle = train_ds.build_dataset_bundle(mixed_root)
+            self.assertEqual(mixed_bundle["meta"]["bundle_count"], 1)
+            self.assertEqual(mixed_bundle["meta"]["num_clips"], 1)
+            self.assertEqual(mixed_bundle["clips"][0]["seq"], "good_child_seq")
+
+    def test_h3c_bundle_manifest_file_rejects_escaping_symlink(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            outside_secret = tmp_path / "outside_secret.txt"
+            outside_secret.write_text("NOT_JSON_OUTSIDE_SECRET\n", encoding="utf-8")
+
+            symlink_bundle = self._make_h3c_containment_bundle(
+                tmp_path / "bad_symlink",
+                manifest_file="manifest.jsonl",
+                write_decoy_manifest=False,
+            )
+            symlink_manifest = symlink_bundle / "manifest.jsonl"
+            try:
+                symlink_manifest.symlink_to(outside_secret)
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest(f"symlinks unavailable: {exc}")
+
+            self.assertFalse(train_ds.is_h3c_dataset_bundle(symlink_bundle))
+            self.assertEqual(train_ds.discover_h3c_bundles(symlink_bundle), [])
+            with self.assertRaises(ValueError):
+                train_ds.build_dataset_bundle(symlink_bundle)
+            with self.assertRaises(ValueError):
+                train_ds._load_h3c_bundles(
+                    [symlink_bundle],
+                    crop_h=16,
+                    crop_w=24,
+                    max_tokens=22,
+                    held_out_sequences=None,
+                    test_fraction=0.25,
+                    split_seed=42,
+                    max_per_sequence=None,
+                )
 
 
 class LoRAFormattingAndManifestTests(unittest.TestCase):
@@ -3736,6 +4129,84 @@ class SharedCalibrationAndEvaluationTests(unittest.TestCase):
             self.assertIn(metrics["calibrated_strength"], (0.35, 0.70))
             _, loaded_cal = load_vae_roundtrip_calibrator(out_path, use_cache=False)
             self.assertAlmostEqual(float(loaded_cal.calibrated_strength.item()), metrics["calibrated_strength"], places=4)
+
+    def test_train_vae_calibrator_and_photometric_eval_handle_empty_test_and_short_clips(self) -> None:
+        from h3_continuity.learned_continuity import PhasePhotometricProjector, load_vae_roundtrip_calibrator
+        from tools.training import h3_standalone_models
+        from tools.training import train as train_mod
+
+        # 1. evaluate_photometric_pairs returns None when test_pairs is empty
+        projector = PhasePhotometricProjector(hidden_dim=16)
+        self.assertIsNone(train_eval.evaluate_photometric_pairs(projector, [], torch.device("cpu")))
+
+        base_recipe = train_cfg.load_recipe(CONFIGS_DIR / "vae_roundtrip_calibrator.yaml")
+        fast_recipe = train_cfg.TrainingRecipe(
+            schema_version=base_recipe.schema_version,
+            name=base_recipe.name,
+            description=base_recipe.description,
+            kind=base_recipe.kind,
+            artifact=dict(base_recipe.artifact),
+            base_checkpoints=dict(base_recipe.base_checkpoints),
+            dataset=dict(base_recipe.dataset),
+            runtime=dict(base_recipe.runtime),
+            model={"projector_hidden_dim": 16, "calibrator_hidden_channels": 16, "ridge_lambda": 0.015},
+            training={
+                "stage_a1_steps": 2,
+                "stage_a1_max_train_clips": 2,
+                "stage_a2_round1_steps": 2,
+                "stage_a2_round2_steps": 2,
+                "stage_a2_max_rollout_clips": 2,
+                "stage_a2_closed_loop_clips": 2,
+                "candidate_strengths": [0.0, 0.35, 0.70],
+            },
+            evaluation={"eval_hops": [1, 2], "max_eval_clips": 2},
+        )
+        plan = train_cfg.resolve_runtime_plan(fast_recipe, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+        mock_vae = _MockVideoVAE(drift_scale=0.95)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # 2. Single-clip dataset (empty test_pairs & test_latents) completes without RuntimeError
+            single_clip_ds = self._make_dataset_bundle(Path(tmp) / "single.pt", num_train=1, num_test=0, tokens=7, num_pairs=0)
+            out_single = Path(tmp) / "out_single"
+            with (
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="/fake/vae.safetensors"),
+                mock.patch.object(
+                    h3_standalone_models.StandaloneMiniMaxH3VideoVAE,
+                    "from_safetensors",
+                    return_value=mock_vae,
+                ),
+            ):
+                out_path_single, metrics_single = train_mod.train_vae_calibrator(fast_recipe, plan, single_clip_ds, out_single)
+
+            self.assertTrue(out_path_single.is_file())
+            self.assertIsNone(metrics_single["stage_a1_psnr_db"])
+            self.assertIsNone(metrics_single["stage_a1_r2"])
+            self.assertIsNone(metrics_single["stage_a1_delta_e76"])
+            self.assertIsNone(metrics_single["stage_a2_hop2_psnr_db"])
+            loaded_proj_s, loaded_cal_s = load_vae_roundtrip_calibrator(out_path_single, use_cache=False)
+            self.assertTrue(torch.isfinite(loaded_proj_s.rgb_factors).all())
+            self.assertTrue(torch.isfinite(loaded_cal_s.calibrated_strength).all())
+
+            # 3. Short-clip dataset (< NUM_PHASES=5 tokens) falls back cleanly for missing phases
+            short_clip_ds = self._make_dataset_bundle(Path(tmp) / "short.pt", num_train=1, num_test=0, tokens=3, num_pairs=0)
+            out_short = Path(tmp) / "out_short"
+            with (
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="/fake/vae.safetensors"),
+                mock.patch.object(
+                    h3_standalone_models.StandaloneMiniMaxH3VideoVAE,
+                    "from_safetensors",
+                    return_value=mock_vae,
+                ),
+            ):
+                out_path_short, metrics_short = train_mod.train_vae_calibrator(fast_recipe, plan, short_clip_ds, out_short)
+
+            self.assertTrue(out_path_short.is_file())
+            self.assertIsNone(metrics_short["stage_a1_psnr_db"])
+            self.assertIsNone(metrics_short["stage_a1_r2"])
+            self.assertIsNone(metrics_short["stage_a1_delta_e76"])
+            loaded_proj_short, _ = load_vae_roundtrip_calibrator(out_path_short, use_cache=False)
+            self.assertTrue(torch.isfinite(loaded_proj_short.rgb_factors).all())
+            self.assertTrue(torch.isfinite(loaded_proj_short.rgb_bias).all())
 
     def test_train_seam_adapter_raises_clear_value_error_on_short_clips(self) -> None:
         from tools.training import train as train_mod
