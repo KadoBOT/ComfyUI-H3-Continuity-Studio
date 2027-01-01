@@ -22,8 +22,14 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 COVERAGE_PATH = ROOT / "h3_continuity" / "agent_api" / "coverage.json"
 EXTENSION_PATH = ROOT / "h3_continuity" / "extension.py"
+TIMELINE_ASSETS_PATH = ROOT / "h3_continuity" / "timeline_api" / "assets.py"
+TIMELINE_API_DOC_PATH = ROOT / "docs" / "TIMELINE-API.md"
+TIMELINE_API_GUIDE_PATH = ROOT / "guide" / "automation" / "api.md"
 SKILLS_DIR = ROOT / "skills"
 WEB_DIR = ROOT / "web"
+
+TIMELINE_API_V1_PREFIX = "/h3c/api/v1"
+DOC_ROUTE_RE = re.compile(r"\b(GET|POST|PUT|DELETE|PATCH)`?\s+`?(/[A-Za-z0-9_{}/-]+)")
 
 VALID_ROUTE_STATUSES = {"mcp_covered", "internal_mcp", "ui_only"}
 HTTP_METHODS = {"get", "post", "put", "delete", "patch"}
@@ -166,6 +172,54 @@ def discover_ast_nodes() -> set[str]:
     raise AssertionError("Could not locate get_node_list() return list in h3_continuity/extension.py")
 
 
+def _normalize_v1_route_path(path: str) -> str:
+    clean = path.split("?", 1)[0].rstrip("/")
+    if clean.startswith(TIMELINE_API_V1_PREFIX + "/"):
+        clean = clean[len(TIMELINE_API_V1_PREFIX):]
+    return re.sub(r"\{[^}]+\}", "{}", clean)
+
+
+def _extract_documented_v1_routes(markdown: str) -> set[tuple[str, str]]:
+    found: set[tuple[str, str]] = set()
+    for method, raw_path in DOC_ROUTE_RE.findall(markdown):
+        clean_path = raw_path.split("?", 1)[0].rstrip("/")
+        if clean_path.startswith("/h3c/") and not clean_path.startswith(TIMELINE_API_V1_PREFIX + "/"):
+            continue
+        found.add((method.upper(), _normalize_v1_route_path(clean_path)))
+    return found
+
+
+def _extract_asset_kinds_from_source(path: Path) -> tuple[str, ...]:
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef) and node.name == "ingest":
+            for child in ast.walk(node):
+                if (
+                    isinstance(child, ast.Compare)
+                    and isinstance(child.left, ast.Name)
+                    and child.left.id == "kind"
+                    and len(child.ops) == 1
+                    and isinstance(child.ops[0], ast.NotIn)
+                    and len(child.comparators) == 1
+                    and isinstance(child.comparators[0], (ast.Tuple, ast.List, ast.Set))
+                ):
+                    kinds = tuple(
+                        elt.value
+                        for elt in child.comparators[0].elts
+                        if isinstance(elt, ast.Constant) and isinstance(elt.value, str)
+                    )
+                    if kinds:
+                        return kinds
+    raise AssertionError(f"Could not locate accepted asset kinds in {path}")
+
+
+def _extract_asset_upload_block(markdown: str) -> str:
+    for block in re.split(r"\n\s*\n", markdown):
+        if re.search(r"\bPOST`?\s+`?(?:/h3c/api/v1)?/assets\b", block):
+            return block
+    return ""
+
+
 def _route_path_matches(web_path: str, registered_paths: set[str]) -> bool:
     clean = web_path.split("?", 1)[0].rstrip("/")
     if not clean:
@@ -304,6 +358,61 @@ class MCPCoverageGuardrailTest(unittest.TestCase):
             [],
             "Web UI references /h3c/ endpoint(s) not registered by backend: " + "; ".join(unresolved),
         )
+
+    def test_timeline_api_v1_routes_and_asset_kinds_documented_in_docs_and_guide(self):
+        covered_routes = self.coverage.get("routes", {})
+        v1_routes = sorted(
+            route
+            for route in covered_routes
+            if route.split(" ", 1)[1].startswith(TIMELINE_API_V1_PREFIX + "/")
+        )
+        self.assertGreater(
+            len(v1_routes),
+            0,
+            "coverage.json['routes'] must include /h3c/api/v1/* endpoints",
+        )
+
+        expected_asset_kinds = _extract_asset_kinds_from_source(TIMELINE_ASSETS_PATH)
+        self.assertGreater(
+            len(expected_asset_kinds),
+            0,
+            "h3_continuity/timeline_api/assets.py must define accepted asset kinds",
+        )
+
+        for doc_path in (TIMELINE_API_DOC_PATH, TIMELINE_API_GUIDE_PATH):
+            rel = doc_path.relative_to(ROOT).as_posix()
+            with self.subTest(doc=rel):
+                self.assertTrue(doc_path.is_file(), f"Missing Timeline API documentation file: {rel}")
+                text = doc_path.read_text(encoding="utf-8")
+                documented = _extract_documented_v1_routes(text)
+
+                missing_routes = []
+                for route in v1_routes:
+                    method, route_path = route.split(" ", 1)
+                    normalized = (method.upper(), _normalize_v1_route_path(route_path))
+                    if normalized not in documented:
+                        missing_routes.append(route)
+
+                self.assertEqual(
+                    missing_routes,
+                    [],
+                    f"Timeline API v1 route(s) missing from {rel}: " + ", ".join(missing_routes),
+                )
+
+                asset_block = _extract_asset_upload_block(text)
+                self.assertTrue(
+                    asset_block,
+                    f"Could not locate POST /h3c/api/v1/assets upload documentation in {rel}",
+                )
+                missing_kinds = [
+                    kind for kind in expected_asset_kinds if f"`{kind}`" not in asset_block
+                ]
+                self.assertEqual(
+                    missing_kinds,
+                    [],
+                    f"Asset kind(s) from h3_continuity/timeline_api/assets.py missing from {rel}: "
+                    + ", ".join(missing_kinds),
+                )
 
 
 if __name__ == "__main__":

@@ -1,17 +1,17 @@
 import {readPromptFields,writePromptField,SECTION_TITLES,RETENTION_VISUAL,RETENTION_AUDIO,SUMMARY_TASKS,SHOT_FIELDS} from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import {promptSections,promptShots,replacePromptRanges} from './h3c_prompt_sections.mjs?v=1f35473e5668';
 import {SwitchSection} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
-import {MentionLayer} from './h3c_mentions.mjs?v=165deff81670';
-import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=ac2e4d58cff0';
+import {MentionLayer} from './h3c_mentions.mjs?v=a4a5c2184b6c';
+import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=b058dd3e4e49';
 import {decorateIcon,icon,iconButton} from './h3c_icons.mjs?v=e91c97b6efd3';
-import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=e1e7a2af1bff';
-import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=a7e7b8273c48';
+import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=70a370669f95';
+import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=219bc0770764';
 import {compilePromptSpec,createEmptyPromptSpec,lintPromptSpec,normalizePromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
-import {renderContinuityPresenceBar} from './h3c_continuity_presence.mjs?v=691b28ee712b';
+import {renderContinuityPresenceBar} from './h3c_continuity_presence.mjs?v=87ec194ef08e';
 import {setAccessibleLabel,setText,syncChildren} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindTablist} from './h3c_a11y.mjs?v=07682f0adb7b';
 import {formatTriggerWordsNotice} from './h3c_timeline_sockets.mjs?v=d4640a6e2a7b';
-import {OPTIONAL_SOCKET_COPY, PROMPT_MODE_LABELS, formatUserError} from './h3c_copy.mjs?v=72b17599e9c3';
+import {OPTIONAL_SOCKET_COPY, PROMPT_MODE_LABELS, formatUserError} from './h3c_copy.mjs?v=218bdaf7033c';
 
 let nextPromptFormId = 0;
 const el=(tag,cls,text)=>{const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node;};

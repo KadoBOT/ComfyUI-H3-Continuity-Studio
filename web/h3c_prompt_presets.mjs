@@ -4,7 +4,7 @@
 
 import {readPromptFields, writePromptField} from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import {createEmptyPromptSpec, normalizePromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
-import {buildHttpError, readJsonResponseSafe} from './h3c_copy.mjs?v=72b17599e9c3';
+import {buildHttpError, readJsonResponseSafe} from './h3c_copy.mjs?v=218bdaf7033c';
 
 export const PROMPT_PRESETS_URL = '/h3c/prompt-presets';
 

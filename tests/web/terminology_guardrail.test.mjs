@@ -25,11 +25,11 @@ import {
   formatCameraBadge,
   formatUserError,
   sanitizeUserCopy,
-} from '../../web/h3c_copy.mjs?v=72b17599e9c3';
+} from '../../web/h3c_copy.mjs?v=218bdaf7033c';
 import {
   H3_MODE_LABELS as EDITOR_H3_MODE_LABELS,
   describeH3Mode as editorDescribeH3Mode,
-} from '../../web/h3c_timeline_editor.mjs?v=62de744e1c4c';
+} from '../../web/h3c_timeline_editor.mjs?v=c0dc5651abc8';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const readWeb = (name) => fs.readFileSync(path.join(ROOT, 'web', name), 'utf8');
@@ -71,6 +71,7 @@ test('h3c_copy exports plain labels and timeline_editor re-exports H3_MODE_LABEL
   assert.doesNotMatch(FLATTEN_COPY.legacyLayers, /VAE|latent/i);
   assert.doesNotMatch(FLATTEN_COPY.offGridPatch(1), /VAE|latent/i);
   assert.doesNotMatch(DATASET_EXPORT_COPY.continuationOnlyLabel, /carried_from/);
+  assert.doesNotMatch(DATASET_EXPORT_COPY.includeLineageParentsLabel, /carried_from|lineage/i);
   assert.doesNotMatch(DATASET_EXPORT_COPY.includeOverlapLabel, /_overlap\.mp4/);
   assert.doesNotMatch(DATASET_EXPORT_COPY.outputDirLabel, /output\/h3_datasets/);
   assert.doesNotMatch(DATASET_EXPORT_COPY.linkFastOption, /Hardlink/);
