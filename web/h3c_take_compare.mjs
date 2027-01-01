@@ -11,8 +11,9 @@ import {
   matchesCharacterShortcut,
   normalizeShortcutMode,
 } from './h3c_shortcuts.mjs?v=170573f7fdcc';
-import * as model from './h3c_timeline_model.mjs?v=0a073bd2a9b6';
-import * as tracks from './h3c_tracks.mjs?v=1d1ca8649681';
+import * as model from './h3c_timeline_model.mjs?v=5700b163df21';
+import * as tracks from './h3c_tracks.mjs?v=cb9837041661';
+import {applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper} from './h3c_partial_video.mjs?v=67a033a7d645';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {decorateIcon} from './h3c_icons.mjs?v=f6b3f1bd27c2';
 import {seedValue} from './h3c_project.mjs?v=13b1a5354f5a';
@@ -545,6 +546,9 @@ export function resolvePrecedingLeadIn(editor, section, {leadInSec = DEFAULT_LEA
             endSec,
             durationSec,
             fps,
+            speed: 1,
+            reverse: false,
+            pitchPreserve: true,
             takeEntryFrame: 0,
             label: `Pre-roll Clip ${boxIndex + 1} (${durationSec.toFixed(1)}s)`,
             reason: '',
@@ -556,13 +560,40 @@ export function resolvePrecedingLeadIn(editor, section, {leadInSec = DEFAULT_LEA
 
   let prevIndex = null;
   if (tracks.enabled(state)) {
-    prevIndex = tracks.previousIndex(state, boxIndex, false, (item, i) => model.visibleFrames(state, i));
-    if (prevIndex == null && boxIndex > 0) prevIndex = boxIndex - 1;
+    const durationFn = (item, i) => model.visibleFrames(state, i);
+    let cursor = boxIndex;
+    const visited = new Set([cursor]);
+    while (cursor != null) {
+      const cand = tracks.previousIndex(state, cursor, false, durationFn);
+      if (cand == null || visited.has(cand)) break;
+      visited.add(cand);
+      if (boxes[cand] && !model.clipDisabled(boxes[cand])) {
+        prevIndex = cand;
+        break;
+      }
+      cursor = cand;
+    }
+    if (prevIndex == null) {
+      for (let i = boxIndex - 1; i >= 0; i--) {
+        if (boxes[i] && !model.clipDisabled(boxes[i])) {
+          prevIndex = i;
+          break;
+        }
+      }
+    }
   } else {
-    prevIndex = boxIndex > 0 ? boxIndex - 1 : null;
+    for (let i = boxIndex - 1; i >= 0; i--) {
+      if (boxes[i] && !model.clipDisabled(boxes[i])) {
+        prevIndex = i;
+        break;
+      }
+    }
   }
   if (prevIndex == null || prevIndex < 0 || !boxes[prevIndex]) {
-    return {available: false, reason: 'No preceding clip before Clip 1.'};
+    return {
+      available: false,
+      reason: boxIndex === 0 ? 'No preceding clip before Clip 1.' : 'No enabled preceding clip available.',
+    };
   }
 
   const prevBox = boxes[prevIndex];
@@ -580,14 +611,35 @@ export function resolvePrecedingLeadIn(editor, section, {leadInSec = DEFAULT_LEA
   const rendered = model.renderedFrames(state, prevIndex) || prevMedia.frames || Math.round(windowSec * fps);
   const visible = model.visibleFrames(state, prevIndex) || rendered;
   const trimIn = Number.isInteger(prevBox?.trim_in) && prevBox.trim_in > 0 ? prevBox.trim_in : 0;
-  const endFrames = prevMedia.stacked
-    ? (prevMedia.frames > 0 ? prevMedia.frames : visible)
-    : (trimIn + visible);
-  const minFrames = prevMedia.stacked ? 0 : trimIn;
-  const endSec = Math.max(0, endFrames / fps);
-  const minSec = Math.max(0, minFrames / fps);
-  const startSec = Math.max(minSec, endSec - windowSec);
-  const durationSec = Math.max(0, endSec - startSec);
+  const trimOut = Number.isInteger(prevBox?.trim_out) && prevBox.trim_out > 0
+    ? Math.min(rendered, prevBox.trim_out)
+    : rendered;
+  const stacked = Boolean(prevMedia.stacked);
+  const speed = stacked ? 1 : model.clipSpeed(prevBox);
+  const reverse = stacked ? false : model.clipReverse(prevBox);
+  const pitchPreserve = stacked || prevBox?.freeze ? true : model.clipAudioPitchPreserve(prevBox);
+
+  let startSec;
+  let endSec;
+  let durationSec;
+  if (stacked) {
+    const endFrames = prevMedia.frames > 0 ? prevMedia.frames : visible;
+    endSec = Math.max(0, endFrames / fps);
+    startSec = Math.max(0, endSec - windowSec);
+    durationSec = Math.max(0, endSec - startSec);
+  } else {
+    const minSec = Math.max(0, trimIn / fps);
+    const maxSec = Math.max(minSec, trimOut / fps);
+    const sourceWindowSec = windowSec * speed;
+    if (reverse) {
+      startSec = minSec;
+      endSec = Math.min(maxSec, minSec + sourceWindowSec);
+    } else {
+      endSec = maxSec;
+      startSec = Math.max(minSec, maxSec - sourceWindowSec);
+    }
+    durationSec = Math.max(0, (endSec - startSec) / speed);
+  }
   if (durationSec <= 1e-4) {
     return {
       available: false,
@@ -611,6 +663,9 @@ export function resolvePrecedingLeadIn(editor, section, {leadInSec = DEFAULT_LEA
     endSec,
     durationSec,
     fps,
+    speed,
+    reverse,
+    pitchPreserve,
     takeEntryFrame,
     label: `Pre-roll Clip ${prevIndex + 1} (${durationSec.toFixed(1)}s)`,
     reason: '',
@@ -640,6 +695,8 @@ function initVideoElement(video) {
   if (typeof video.duration !== 'number') setMockMediaProp(video, 'duration', NaN);
   if (typeof video.paused !== 'boolean') setMockMediaProp(video, 'paused', true);
   if (typeof video.ended !== 'boolean') setMockMediaProp(video, 'ended', false);
+  if (typeof video.playbackRate !== 'number') setMockMediaProp(video, 'playbackRate', 1);
+  if (typeof video.defaultPlaybackRate !== 'number') setMockMediaProp(video, 'defaultPlaybackRate', 1);
   return video;
 }
 
@@ -742,6 +799,7 @@ export class TakeCompareModal {
     this.usingInFlight = false;
     this._closed = false;
     this._rafId = null;
+    this._leadReverseStepper = null;
     this._draggingWipe = null;
 
     this._initInheritedRange();
@@ -1287,10 +1345,17 @@ export class TakeCompareModal {
     const onLeadMeta = (video) => () => {
       if (this._closed) return;
       if (this.leadInActive() && this.inLeadInPhase) {
-        const leadTime = clamp(this.leadIn.startSec + this.cursorSec, this.leadIn.startSec, this.leadIn.endSec);
+        const leadTime = this._leadTimeForCursor(this.cursorSec);
         seekMedia(video, leadTime);
         this._applyAudioMuteState();
-        if (this.playing && (video === this.leadVideoA || this.mode === 'side')) playMedia(video);
+        this._applyLeadInPlaybackRate();
+        if (this.playing) {
+          if (this._leadInReverse()) {
+            if (video === this.leadVideoA) this._startLeadInPlayback();
+          } else if (video === this.leadVideoA || this.mode === 'side') {
+            playMedia(video);
+          }
+        }
       }
       this._syncUI();
     };
@@ -1373,6 +1438,7 @@ export class TakeCompareModal {
     this._closed = true;
     this._focusManager?.deactivate({restoreFocus: false});
     this._stopRaf();
+    this._stopLeadInPlayback();
     this.playing = false;
     if (typeof document !== 'undefined') {
       document.removeEventListener?.('keydown', this._docKeyHandler, true);
@@ -1475,7 +1541,10 @@ export class TakeCompareModal {
     if (this.playing && this.inLeadInPhase) {
       if (mode === 'side') {
         seekMedia(this.leadVideoB, this.leadVideoA.currentTime);
-        playMedia(this.leadVideoB);
+        if (!this._leadInReverse()) {
+          this._applyLeadInPlaybackRate();
+          playMedia(this.leadVideoB);
+        }
       } else {
         pauseMedia(this.leadVideoB);
       }
@@ -1564,6 +1633,96 @@ export class TakeCompareModal {
     return {startSec: 0, endSec: total};
   }
 
+  _leadInSpeed() {
+    const raw = Number(this.leadIn?.speed);
+    return Number.isFinite(raw) && raw > 0 ? raw : 1;
+  }
+
+  _leadInReverse() {
+    return Boolean(this.leadIn?.reverse);
+  }
+
+  _leadTimeForCursor(virtualSec) {
+    const speed = this._leadInSpeed();
+    const cur = Math.max(0, Number(virtualSec) || 0);
+    if (this._leadInReverse()) {
+      return clamp(this.leadIn.endSec - cur * speed, this.leadIn.startSec, this.leadIn.endSec);
+    }
+    return clamp(this.leadIn.startSec + cur * speed, this.leadIn.startSec, this.leadIn.endSec);
+  }
+
+  _cursorForLeadTime(leadTime) {
+    const speed = this._leadInSpeed();
+    const t = Number(leadTime) || 0;
+    if (this._leadInReverse()) {
+      return clamp((this.leadIn.endSec - t) / speed, 0, this.seamSec());
+    }
+    return clamp((t - this.leadIn.startSec) / speed, 0, this.seamSec());
+  }
+
+  _applyLeadInPlaybackRate() {
+    const rate = clampPlaybackRate(this._leadInSpeed());
+    const preserve = this.leadIn?.pitchPreserve !== false;
+    for (const lv of [this.leadVideoA, this.leadVideoB]) {
+      if (!lv) continue;
+      try {
+        setMockMediaProp(lv, 'defaultPlaybackRate', rate);
+        setMockMediaProp(lv, 'playbackRate', rate);
+      } catch { /* ignore */ }
+      applyVideoPitchPreserve(lv, preserve);
+    }
+  }
+
+  _stopLeadInPlayback() {
+    if (this._leadReverseStepper) {
+      this._leadReverseStepper.stop();
+      this._leadReverseStepper = null;
+    }
+    pauseMedia(this.leadVideoA);
+    pauseMedia(this.leadVideoB);
+  }
+
+  _startLeadInPlayback() {
+    this._applyLeadInPlaybackRate();
+    if (this._leadInReverse()) {
+      if (this._leadReverseStepper) {
+        this._leadReverseStepper.stop();
+        this._leadReverseStepper = null;
+      }
+      pauseMedia(this.leadVideoA);
+      pauseMedia(this.leadVideoB);
+      const startAt = this._leadTimeForCursor(this.cursorSec);
+      const stepper = createReverseVideoStepper(this.leadVideoA, {
+        startSec: this.leadIn.startSec,
+        endSec: this.leadIn.endSec,
+        getRate: () => this._leadInSpeed(),
+        fps: this.leadIn.fps || this.fps,
+        loop: false,
+        isActive: () => !this._closed && this.playing && this.inLeadInPhase,
+        onFrame: (sec) => {
+          if (this.mode === 'side') seekMedia(this.leadVideoB, sec);
+          this.cursorSec = this._cursorForLeadTime(sec);
+          this._syncUI();
+        },
+        onEnded: () => {
+          if (!this._closed && this.playing && this.inLeadInPhase) {
+            this._enterTakePhaseFromLeadIn();
+          }
+        },
+      });
+      this._leadReverseStepper = stepper;
+      stepper.start(startAt);
+      return;
+    }
+    if (this._leadReverseStepper) {
+      this._leadReverseStepper.stop();
+      this._leadReverseStepper = null;
+    }
+    playMedia(this.leadVideoA);
+    if (this.mode === 'side') playMedia(this.leadVideoB);
+    else pauseMedia(this.leadVideoB);
+  }
+
   play() {
     if (this._closed) return;
     const {startSec, endSec} = this._loopBoundsSec();
@@ -1577,12 +1736,9 @@ export class TakeCompareModal {
       seekMedia(this.videoA, this.takeEntrySec());
       seekMedia(this.videoB, this.takeEntrySec());
       this._applyAudioMuteState();
-      playMedia(this.leadVideoA);
-      if (this.mode === 'side') playMedia(this.leadVideoB);
-      else pauseMedia(this.leadVideoB);
+      this._startLeadInPlayback();
     } else {
-      pauseMedia(this.leadVideoA);
-      pauseMedia(this.leadVideoB);
+      this._stopLeadInPlayback();
       this._applyAudioMuteState();
       playMedia(this.videoA);
       playMedia(this.videoB);
@@ -1594,7 +1750,8 @@ export class TakeCompareModal {
   pause() {
     this.playing = false;
     this._stopRaf();
-    for (const v of [this.videoA, this.videoB, this.leadVideoA, this.leadVideoB]) {
+    this._stopLeadInPlayback();
+    for (const v of [this.videoA, this.videoB]) {
       pauseMedia(v);
     }
     this._syncUI();
@@ -1614,9 +1771,11 @@ export class TakeCompareModal {
 
     if (this.leadInActive() && target < seam - 1e-5) {
       this.inLeadInPhase = true;
-      const leadTime = clamp(this.leadIn.startSec + target, this.leadIn.startSec, this.leadIn.endSec);
+      const leadTime = this._leadTimeForCursor(target);
+      if (!keepPlaying) this._stopLeadInPlayback();
       seekMedia(this.leadVideoA, leadTime);
       seekMedia(this.leadVideoB, leadTime);
+      this._applyLeadInPlaybackRate();
       pauseMedia(this.videoA);
       pauseMedia(this.videoB);
       seekMedia(this.videoA, entrySec);
@@ -1624,14 +1783,12 @@ export class TakeCompareModal {
       this._applyAudioMuteState();
       if (keepPlaying) {
         this.playing = true;
-        playMedia(this.leadVideoA);
-        if (this.mode === 'side') playMedia(this.leadVideoB);
+        this._startLeadInPlayback();
         this._startRaf();
       }
     } else {
       this.inLeadInPhase = false;
-      pauseMedia(this.leadVideoA);
-      pauseMedia(this.leadVideoB);
+      this._stopLeadInPlayback();
       const takeSec = entrySec + Math.max(0, target - seam);
       seekMedia(this.videoA, takeSec);
       seekMedia(this.videoB, takeSec);
@@ -1662,8 +1819,7 @@ export class TakeCompareModal {
     const entrySec = this.takeEntrySec();
     this.inLeadInPhase = false;
     this.cursorSec = seam;
-    pauseMedia(this.leadVideoA);
-    pauseMedia(this.leadVideoB);
+    this._stopLeadInPlayback();
     seekMedia(this.videoA, entrySec);
     seekMedia(this.videoB, entrySec);
     this._applyAudioMuteState();
@@ -1687,15 +1843,21 @@ export class TakeCompareModal {
   syncFromMedia() {
     if (!this.playing) return;
     if (this.inLeadInPhase) {
+      if (this._leadReverseStepper?.isRunning?.()) return;
       const t = Number(this.leadVideoA.currentTime) || 0;
       if (this.mode === 'side' && Math.abs((this.leadVideoB.currentTime || 0) - t) > DRIFT_TOLERANCE_SEC) {
         seekMedia(this.leadVideoB, t);
       }
-      if (t >= this.leadIn.endSec - END_EPSILON_SEC || this.leadVideoA.ended) {
+      if (this._leadInReverse()) {
+        if (t <= this.leadIn.startSec + END_EPSILON_SEC) {
+          this._enterTakePhaseFromLeadIn();
+          return;
+        }
+      } else if (t >= this.leadIn.endSec - END_EPSILON_SEC || this.leadVideoA.ended) {
         this._enterTakePhaseFromLeadIn();
         return;
       }
-      this.cursorSec = clamp(t - this.leadIn.startSec, 0, this.seamSec());
+      this.cursorSec = this._cursorForLeadTime(t);
       this._syncUI();
       return;
     }
