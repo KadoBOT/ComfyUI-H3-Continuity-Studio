@@ -5,9 +5,9 @@ import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { wireRadioGroup } from './h3c_a11y.mjs?v=07682f0adb7b';
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { icon } from './h3c_icons.mjs?v=614983894ecd';
-import { exportedVideo, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=037c445dd517';
-import { AUDIO_VOLUME_KEYFRAMES_MAX, FPS, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=faed7af3ea67';
-import { addAudioClipKeyframeAtPlayhead, commitAudioMixEdit, highlightAudioKeyframeNode } from './h3c_audio_mix_overlay.mjs?v=1d0d93a32e35';
+import { exportedVideo, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=e7fa0cdcd57d';
+import { AUDIO_VOLUME_KEYFRAMES_MAX, FPS, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=bf466d716ab6';
+import { addAudioClipKeyframeAtPlayhead, commitAudioMixEdit, highlightAudioKeyframeNode } from './h3c_audio_mix_overlay.mjs?v=c851a8c0d6d8';
 import * as tracks from './h3c_tracks.mjs?v=eda290d84150';
 import {
   SHORTCUT_MODE_OPTIONS,
@@ -1837,7 +1837,7 @@ export function buildStudioCommands(studio) {
       shortcuts: [],
       keywords: 'diagnostics bundle support logs bug report troubleshoot',
       isEnabled: () => Boolean(studio?.downloadDiagnostics),
-      run: (s) => s.downloadDiagnostics?.({ buttonEl: s.shortcutsDiagnosticsBtn }),
+      run: (s) => s.downloadDiagnostics?.(),
     },
     {
       id: 'toggle-shortcuts',
@@ -1992,14 +1992,7 @@ export class ShortcutsModal {
     title.id = 'h3cx-shortcuts-title';
 
     const headActions = el('div', 'h3cx-shortcuts-head-actions');
-    const diagnosticsBtn = this.diagnosticsButton = el('button', 'h3ct-button h3cx-diagnostics-btn', 'Download diagnostics');
-    diagnosticsBtn.type = 'button';
-    diagnosticsBtn.title = 'Download a redacted diagnostics bundle for troubleshooting';
-    diagnosticsBtn.addEventListener('click', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      this.studio?.downloadDiagnostics?.({ buttonEl: diagnosticsBtn });
-    });
+    this.diagnosticsButton = null;
 
     const closeBtn = this.closeButton = el('button', 'h3c-dialog-close h3c-sc-close', '×');
     closeBtn.type = 'button';
@@ -2011,7 +2004,7 @@ export class ShortcutsModal {
       this.close();
     });
 
-    headActions.append(diagnosticsBtn, closeBtn);
+    headActions.append(closeBtn);
     titleRow.append(title, headActions);
 
     const diagStatus = this.diagnosticsStatus = el('p', 'h3cx-shortcuts-diagnostics-status');

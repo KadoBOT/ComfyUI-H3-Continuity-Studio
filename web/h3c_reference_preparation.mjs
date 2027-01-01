@@ -1,8 +1,8 @@
 import {icon,iconButton} from './h3c_icons.mjs?v=614983894ecd';
 import {openImageLightbox} from './h3c_reference_pictures.mjs?v=ff14ff2b59df';
 import {SHEET_LAYOUT_CHOICES,sheetLayoutPicture} from './h3c_sheet_layouts.mjs?v=0db8977322c8';
-import {stringifyJSON,seedValue} from './h3c_project.mjs?v=e208a8947e2d';
-import {ImageJobClient} from './h3c_image_jobs.mjs?v=23d3e1bb0ccf';
+import {stringifyJSON,seedValue} from './h3c_project.mjs?v=13b1a5354f5a';
+import {ImageJobClient} from './h3c_image_jobs.mjs?v=b531747fc1d8';
 import {setAccessibleLabel} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindTablist,wireRadioGroup} from './h3c_a11y.mjs?v=07682f0adb7b';
 import {OPTIONAL_SOCKET_COPY, missingSocketFromError} from './h3c_copy.mjs?v=9dd0303fc119';

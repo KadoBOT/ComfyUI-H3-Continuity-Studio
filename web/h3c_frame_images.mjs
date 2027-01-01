@@ -1,9 +1,9 @@
 // Marker images own editable still prompts, candidates and the acceptance transaction. Queue recovery belongs to the host.
-import {frameTargets, applyFrameGuide, endpointGuide, endpointReference, resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=faed7af3ea67';
-import {parseState, serialize, newSeed, isFresh, continuingFollower, isLoopClosing, isLoopEnabled, firstClipIndex, lastClipIndex} from './h3c_timeline_model.mjs?v=faed7af3ea67';
+import {frameTargets, applyFrameGuide, endpointGuide, endpointReference, resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=bf466d716ab6';
+import {parseState, serialize, newSeed, isFresh, continuingFollower, isLoopClosing, isLoopEnabled, firstClipIndex, lastClipIndex} from './h3c_timeline_model.mjs?v=bf466d716ab6';
 import {StillPromptPreparation,preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=72f62dc2d3d7';
 
-import {seedValue} from './h3c_project.mjs?v=e208a8947e2d';
+import {seedValue} from './h3c_project.mjs?v=13b1a5354f5a';
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=614983894ecd';
 import {openImageLightbox} from './h3c_reference_pictures.mjs?v=ff14ff2b59df';
 import {setText,syncChildren} from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -16,7 +16,7 @@ const key = target => target?.kind === 'shot' ? `shot:${target.shot}` : (target?
 export const targetLabel = target => target?.kind === 'shot' ? `Shot ${target.shot}` : target?.kind === 'last' ? 'Last' : target?.kind === 'patch_frame' ? `Patch f${target.frame ?? 0}` : 'First';
 const itemTarget = item => item.target ?? (item.shot === 1 ? {kind:'first'} : {kind:'shot',shot:item.shot});
 import {acceptSceneAnchor,selectSceneAnchor,sceneAnchor} from './h3c_still_scene.mjs?v=0906bb5de9d7';
-import {registerEditorForCapture} from './h3c_frame_capture.mjs?v=0f893dbacf44';
+import {registerEditorForCapture} from './h3c_frame_capture.mjs?v=1c642ce4627b';
 
 const guideLabel = (state, guide) => {
   const index=state.boxes.findIndex(box=>box.id===guide.box);

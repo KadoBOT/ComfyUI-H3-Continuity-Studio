@@ -7,18 +7,18 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { classifyRenderFailure, estimateRemainingMs, formatDuration, formatRenderFailureForCopy, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=778a7265822b';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=73fc8d0981b9';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=0b6eda48bf88';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=476da4d3a48a';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=faeeaa8afefd';
-import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
-import { addBox, clampMarkers, clipAudioPitchPreserve, clipReverse, clipSpeed, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, reconcileMarkers, removeBridge, renderedFrames, resolveSpatialMaskAtFrame, serialize, setAudioClipMix, snapFrames, snapshotClipPlacements, soundtrackLine, soundtrackSlots, sourceFrameToTimelineOffset, timelineOffsetToSourceFrame, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=faed7af3ea67';
-import { addPictures } from './h3c_pictures.mjs?v=f2d2b17d8779';
+import { formatCastChanges } from './h3c_story_client.mjs?v=db42e5830af3';
+import { addBox, clampMarkers, clipAudioPitchPreserve, clipReverse, clipSpeed, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, reconcileMarkers, removeBridge, renderedFrames, resolveSpatialMaskAtFrame, serialize, setAudioClipMix, snapFrames, snapshotClipPlacements, soundtrackLine, soundtrackSlots, sourceFrameToTimelineOffset, timelineOffsetToSourceFrame, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=bf466d716ab6';
+import { addPictures } from './h3c_pictures.mjs?v=fc756ee100ed';
 import * as tracks from './h3c_tracks.mjs?v=eda290d84150';
 
-import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame as partialTimelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=037c445dd517';
-import { buildSequencePlaylist, hasPlayableSequence, normalizeViewerGuide, normalizeViewerZoom, SequencePlayer } from './h3c_sequence_player.mjs?v=4dd52a4d3c8a';
+import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame as partialTimelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=e7fa0cdcd57d';
+import { buildSequencePlaylist, hasPlayableSequence, normalizeViewerGuide, normalizeViewerZoom, SequencePlayer } from './h3c_sequence_player.mjs?v=839e296b8195';
 import { ComparePlayer } from './h3c_compare_player.mjs?v=c32e8fbe8c1a';
-import {historyShortcut} from './h3c_history.mjs?v=165c4f3d5c35';
+import {historyShortcut} from './h3c_history.mjs?v=6f2c66a4093b';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
 import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=6ff91d818c20';
@@ -26,19 +26,19 @@ import {bindActionButton, bindLabeledControl, bindMenuPopover, bindSplitter, bin
 import {createModalFocusManager, getActiveModalLayers, openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {createConfirmDialog, createPromptDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=aeb8cd2731ed';
 import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=7bc0fb5e60f4';
-import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=f58725aa78a0';
-import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=187944e3a33b';
+import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
+import {StageTransport} from './h3c_transport.mjs?v=d5e8df9aed21';
+import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=def5c912b1b7';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=00f64b46cb28';
-import {StoryboardView} from './h3c_storyboard_view.mjs?v=00661479a7b6';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=e4fb9d29a382';
-import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=38f45983d08b';
-import {NLE_EXPORT_URL, buildNleExportPayload} from './h3c_nle_export.mjs?v=a8fcec3607b7';
-import {executeMatchFrame, resolveLivePlayheadMatch} from './h3c_frame_capture.mjs?v=0f893dbacf44';
+import {StoryboardView} from './h3c_storyboard_view.mjs?v=8522773f80dc';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=a82816a31cc3';
+import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=d6e401a3a60a';
+import {NLE_EXPORT_URL, buildNleExportPayload} from './h3c_nle_export.mjs?v=eb425e095f60';
+import {executeMatchFrame, resolveLivePlayheadMatch} from './h3c_frame_capture.mjs?v=1c642ce4627b';
 import {CACHED_REF_COPY, CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=9dd0303fc119';
 import {computeStudioCapabilities} from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=5130148a4442';
-import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=8469608a1c65';
+import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=9d683e3bbb19';
 import {
   SHORTCUT_MODE_OPTIONS,
   STUDIO_SHORTCUTS,
@@ -183,6 +183,8 @@ const CSS = `
 .h3cx-studio :is(.h3ct-button,.h3cs-button):not([role=tab])[aria-pressed=true]{background:var(--h3b-pressed);border-color:var(--h3b-pressed-line);color:#e3edff}
 .h3cx-studio :is(.h3ct-primary,.h3cs-primary):not(:has(>.h3ci-sr)){background:var(--h3b-accent);border-color:var(--h3b-accent-line);color:#fff}
 .h3cx-studio :is(.h3ct-primary,.h3cs-primary):not(:has(>.h3ci-sr)):hover:not(:disabled){background:var(--h3b-accent-hover,#335ea6);border-color:var(--h3b-accent-hover-line,#6b97e0)}
+.h3cx-studio :is(.h3ct-button,.h3cs-button).h3c-btn-danger{background:var(--h3c-danger);border-color:var(--h3c-danger-border);color:var(--h3c-text-on-accent,#fff);font-weight:600}
+.h3cx-studio :is(.h3ct-button,.h3cs-button).h3c-btn-danger:hover:not(:disabled){background:var(--h3c-danger-hover);border-color:var(--h3c-danger-hover-border)}
 .h3cx-studio .h3ci-button svg{width:16px;height:16px;flex:0 0 16px}
 .h3cx-studio .h3ci-button:has(>.h3ci-caption){padding:3px 10px 3px 8px!important}
 .h3cx-studio .h3ci-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
@@ -281,8 +283,31 @@ const CSS = `
 .h3cx-project-section:has(> :only-child:empty){display:none}
 .h3cx-project-prompt>*>.h3ct-label:first-child{display:none}
 .h3cx-project-section>.h3cx-note{font-size:12px}
-.h3cx-project-files{display:flex;flex-wrap:wrap;gap:12px}
+.h3cx-project-section>.h3cx-note:empty{display:none}
+.h3cx-project-section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.h3cx-project-files{display:flex;flex-direction:column;gap:12px}
 .h3cx-project-files .h3cs-row{flex-wrap:wrap}
+.h3cx-project-routine{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.h3cx-project-zone{display:flex;flex-direction:column;gap:10px;padding:12px 14px;border:1px solid var(--h3c-border);border-radius:8px;background:var(--h3c-surface)}
+.h3cx-project-zone-head{display:flex;flex-direction:column;gap:2px}
+.h3cx-project-zone-title{margin:0;font-size:13px;font-weight:600;color:var(--h3c-text-strong)}
+.h3cx-project-zone-desc{margin:0;font-size:12px;color:var(--h3c-text-muted);line-height:1.45}
+.h3cx-project-zone-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.h3cx-project-backups .h3cx-project-zone-actions{justify-content:space-between}
+.h3cx-project-backups-primary{display:inline-flex;flex-wrap:wrap;align-items:center;gap:10px}
+.h3cx-project-backups-secondary{display:inline-flex;flex-wrap:wrap;align-items:center;gap:8px}
+.h3cx-project-disclosure{border:1px solid var(--h3c-border);border-radius:8px;background:var(--h3c-surface);overflow:hidden}
+.h3cx-project-disclosure-summary{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:36px;padding:8px 14px;font-size:13px;font-weight:600;color:var(--h3c-text-strong);cursor:pointer;list-style:none}
+.h3cx-project-disclosure-summary::-webkit-details-marker{display:none}
+.h3cx-project-disclosure-summary::after{content:'▸';font-size:12px;color:var(--h3c-text-muted);transition:transform .15s}
+.h3cx-project-disclosure[open]>.h3cx-project-disclosure-summary::after{transform:rotate(90deg)}
+.h3cx-project-disclosure-summary:hover{background:var(--h3b-hover)}
+.h3cx-project-disclosure-summary:focus-visible{outline:var(--h3c-focus-width,2px) solid var(--h3c-focus-color,#8fbcff);outline-offset:var(--h3c-focus-offset-inset,-2px)}
+.h3cx-project-disclosure-body{display:flex;flex-direction:column;gap:8px;padding:10px 14px 12px;border-top:1px solid var(--h3c-border)}
+.h3cx-project-danger-zone{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:12px 14px;border:1px solid var(--h3c-danger-surface-border);border-radius:8px;background:var(--h3c-danger-surface)}
+.h3cx-project-danger-zone .h3cx-project-zone-title{color:var(--h3c-danger-text)}
+.h3cx-project-danger-zone .h3cx-project-zone-desc{color:var(--h3c-text)}
+.h3cx-project-danger-zone .h3c-btn-danger{flex-shrink:0}
 .h3cx-project-section>button{align-self:flex-start}
 .h3cx-project-notes{margin:0;padding-left:18px;color:var(--h3b-muted);font-size:12px;display:flex;flex-direction:column;gap:4px}
 .h3cx-studio .h3ct-callout,.h3cx-inspector .h3ct-mode.problem{margin:0;padding:8px 10px;border:1px solid #ff8a8040;border-radius:6px;background:#ff8a8012;color:#ffc2bb;font-size:12px;line-height:1.5}
@@ -2506,11 +2531,13 @@ export class Studio {
     this.archiveIncludeTakesInput.setAttribute('aria-label', 'Include archived takes');
     this.archiveIncludeTakesRow = el('label', 'h3cx-autosave-row');
     this.archiveIncludeTakesRow.append(this.archiveIncludeTakesInput, el('span', null, 'Include archived takes'));
-    this.projectFileNote = el('p', 'h3cx-note', 'Portable .h3c-archive.zip backups (with takes, audio, stills, and scene maps), lightweight JSON export, duplicate, and instant checkpoints.');
     this.checkpointList = el('div');
     this.projectActionNote = el('p', 'h3cx-note');
     this.projectActionNote.setAttribute('aria-live', 'polite');
     this.projectStill = el('div');
+    const projectHead = el('div', 'h3cx-project-section-head');
+    projectHead.append(el('h3', 'h3cx-title', 'Project & Checkpoints'), this.autosaveRow);
+    this.projectFiles.append(this.checkpointList);
     const notes = el('ul', 'h3cx-project-notes');
     for (const note of ['Each Clip is one generated shot on the timeline.',
       formatUnwiredSocketGuidance('text_generator', 'projectGraphSettings'),
@@ -2521,7 +2548,7 @@ export class Studio {
     this.pages.project.append(
       section('Shared prompt', el('p', 'h3cx-note', 'Applies to every clip.'), this.projectPrompt),
       section(null, this.projectChain),
-      section('Project & Checkpoints', this.autosaveRow, this.archiveIncludeTakesRow, this.projectFiles, this.projectFileNote, this.projectActionNote, this.checkpointList),
+      section(null, projectHead, this.projectFiles, this.projectActionNote),
       section(null, this.projectStill),
       section('Graph settings', notes, this.projectTextGeneratorBanner, back));
     this.focus.append(focusHead, this.focusBody);
@@ -3805,12 +3832,19 @@ export class Studio {
     elStatus.setAttribute?.('role', isError ? 'alert' : 'status');
   }
 
-  async downloadDiagnostics({ buttonEl = null } = {}) {
+  async downloadDiagnostics({ buttonEl = null, reportToProjectNote = false } = {}) {
     this._diagnosticsLock ??= createAsyncLock();
     return runAsyncAction(
       { button: buttonEl, busyLabel: 'Downloading…', lock: this._diagnosticsLock },
       async () => {
-        const inShortcutsDialog = Boolean(this.shortcutsDialog?.open || buttonEl === this.shortcutsDiagnosticsBtn);
+        const inShortcutsDialog = Boolean(
+          this.shortcutsDialog?.open ||
+          (buttonEl && this.shortcutsDiagnosticsBtn && buttonEl === this.shortcutsDiagnosticsBtn),
+        );
+        const inProjectSettings = Boolean(
+          reportToProjectNote ||
+          (buttonEl && this.projectDiagnosticsBtn && buttonEl === this.projectDiagnosticsBtn),
+        );
         if (inShortcutsDialog) this._setShortcutsDiagnosticsStatus('');
         try {
           const basePath = '/h3c/diagnostics/bundle';
@@ -3858,16 +3892,22 @@ export class Studio {
           if (inShortcutsDialog) {
             this._setShortcutsDiagnosticsStatus('Diagnostics bundle downloaded.');
           }
+          if (inProjectSettings && this.projectActionNote) {
+            this.projectActionNote.textContent = 'Diagnostics bundle downloaded.';
+          }
           this.showStatusToast?.('Diagnostics bundle downloaded.');
           return { ok: true, filename };
         } catch (error) {
+          const detail = formatUserError(error, 'Something went wrong. Please try again.');
+          const prefix = 'Could not download diagnostics';
+          const message = !detail.toLowerCase().startsWith(prefix.toLowerCase())
+            ? `${prefix}: ${detail}`
+            : detail;
           if (inShortcutsDialog) {
-            const detail = formatUserError(error, 'Something went wrong. Please try again.');
-            const prefix = 'Could not download diagnostics';
-            const message = !detail.toLowerCase().startsWith(prefix.toLowerCase())
-              ? `${prefix}: ${detail}`
-              : detail;
             this._setShortcutsDiagnosticsStatus(message, { isError: true });
+          }
+          if (inProjectSettings && this.projectActionNote) {
+            this.projectActionNote.textContent = message;
           }
           this._showRecoveryError('Could not download diagnostics', error);
           return { ok: false, error };
@@ -4609,7 +4649,7 @@ export class Studio {
             : `Exported project archive (${filename}).`;
         } catch (err) { this.projectActionNote.textContent = formatUserError(err, 'Could not export project archive. Try again.'); }
       });
-    });
+    }, 'h3ct-primary');
     const importArchiveBtn = button('Import archive', 'Restore a self-contained .h3c-archive.zip backup as a new project', () => {
       if (projectLock.busy) return;
       const busy = host.newProjectBusy?.('switch');
@@ -4693,6 +4733,9 @@ export class Studio {
         } catch (err) { this.projectActionNote.textContent = formatUserError(err, 'Could not import legacy stories. Try again.'); }
       });
     });
+    const diagnosticsBtn = this.projectDiagnosticsBtn = button('Download diagnostics', 'Download a redacted diagnostics bundle for troubleshooting', () => (
+      this.downloadDiagnostics({ buttonEl: diagnosticsBtn, reportToProjectNote: true })
+    ));
     const deleteStoryBtn = button('Delete story', 'Delete the current saved story from Studio (media renders are kept)', async () => {
       if (projectLock.busy) return;
       if (host.project) return;
@@ -4723,10 +4766,54 @@ export class Studio {
           await this.refreshCheckpoints();
         } catch (err) { this.projectActionNote.textContent = formatUserError(err, 'Could not delete story. Try again.'); }
       });
-    });
+    }, 'h3c-btn-danger');
     this._projectMutationButtons = [saveCp, dupBtn, exportArchiveBtn, importArchiveBtn, importBtn, deleteStoryBtn];
     this._syncProjectMutationButtons();
-    this.projectFiles.append(libraryBtn, saveCp, dupBtn, exportArchiveBtn, importArchiveBtn, exportBtn, exportDatasetBtn, importBtn, migrateBtn, deleteStoryBtn);
+
+    const routineGroup = el('div', 'h3cx-project-routine');
+    routineGroup.dataset.projectZone = 'routine';
+    routineGroup.append(libraryBtn, saveCp, dupBtn);
+
+    const backupsGroup = el('section', 'h3cx-project-zone h3cx-project-backups');
+    backupsGroup.dataset.projectZone = 'backups';
+    const backupsHead = el('div', 'h3cx-project-zone-head');
+    backupsHead.append(
+      el('h4', 'h3cx-project-zone-title', 'Backups & transfers'),
+      el('p', 'h3cx-project-zone-desc', 'Create portable .h3c-archive.zip backups with media, or export lightweight JSON project manifests.'),
+    );
+    const backupsActions = el('div', 'h3cx-project-zone-actions');
+    const backupsPrimary = el('div', 'h3cx-project-backups-primary');
+    backupsPrimary.append(exportArchiveBtn);
+    if (this.archiveIncludeTakesRow) backupsPrimary.append(this.archiveIncludeTakesRow);
+    const backupsSecondary = el('div', 'h3cx-project-backups-secondary');
+    backupsSecondary.append(importArchiveBtn, exportBtn, importBtn);
+    backupsActions.append(backupsPrimary, backupsSecondary);
+    backupsGroup.append(backupsHead, backupsActions);
+
+    const advancedDetails = el('details', 'h3cx-project-disclosure');
+    advancedDetails.dataset.projectZone = 'advanced';
+    advancedDetails.setAttribute('data-managed-disclosure', '');
+    const advancedSummary = el('summary', 'h3cx-project-disclosure-summary', 'Advanced & maintenance');
+    const advancedBody = el('div', 'h3cx-project-disclosure-body');
+    const advancedActions = el('div', 'h3cx-project-zone-actions');
+    advancedActions.append(exportDatasetBtn, migrateBtn, diagnosticsBtn);
+    const advancedDesc = el('p', 'h3cx-project-zone-desc', 'Diagnostics bundles are automatically redacted to strip local file paths and sensitive environment tokens.');
+    advancedBody.append(advancedActions, advancedDesc);
+    advancedDetails.append(advancedSummary, advancedBody);
+
+    const dangerZone = el('section', 'h3cx-project-danger-zone');
+    dangerZone.dataset.projectZone = 'danger';
+    const dangerHead = el('div', 'h3cx-project-zone-head');
+    dangerHead.append(
+      el('h4', 'h3cx-project-zone-title', 'Danger zone'),
+      el('p', 'h3cx-project-zone-desc', 'Removes the saved story from Studio. Rendered media files on disk are kept.'),
+    );
+    dangerZone.append(dangerHead, deleteStoryBtn);
+
+    const children = [routineGroup];
+    if (this.checkpointList) children.push(this.checkpointList);
+    children.push(backupsGroup, advancedDetails, dangerZone);
+    this.projectFiles.append(...children);
     await this.refreshCheckpoints();
   }
 
@@ -4782,7 +4869,7 @@ export class Studio {
               try {
                 const [loaded, {openCheckpointDiffModal}] = await Promise.all([
                   host.projectStore.loadCheckpoint(cp.id),
-                  import('./h3c_checkpoint_diff.mjs?v=8c4475e39bec'),
+                  import('./h3c_checkpoint_diff.mjs?v=56e22ccd7403'),
                 ]);
                 if (!loaded) throw new Error('Checkpoint not found.');
                 return {loaded, openCheckpointDiffModal};
@@ -4841,7 +4928,7 @@ export class Studio {
             const loaded = await runAsyncAction({button: compareFileBtn, busyLabel: 'Loading…', lock: projectLock}, async () => {
               try {
                 const [{openCheckpointDiffModal, extractTimelinePayload}, rawText] = await Promise.all([
-                  import('./h3c_checkpoint_diff.mjs?v=8c4475e39bec'),
+                  import('./h3c_checkpoint_diff.mjs?v=56e22ccd7403'),
                   file.text(),
                 ]);
                 const extracted = extractTimelinePayload(rawText);
@@ -5180,7 +5267,7 @@ export class Studio {
   buildShortcutsDialog() {
     const modal = this.shortcutsModal = new ShortcutsModal(this);
     this.shortcutsDialog = modal.dialog;
-    this.shortcutsDiagnosticsBtn = modal.diagnosticsButton;
+    this.shortcutsDiagnosticsBtn = modal.diagnosticsButton ?? null;
     this.shortcutsDiagnosticsStatus = modal.diagnosticsStatus;
     this._shortcutsModeGroup = modal.modeGroup;
     this._shortcutsModeRadio = modal.modeRadio;
