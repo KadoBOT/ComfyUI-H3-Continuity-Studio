@@ -1154,3 +1154,90 @@ class BatchPlanTest(unittest.TestCase):
             })
             self.assertFalse(bad["ok"])
             self.assertIn("include_all", bad["error"])
+
+
+class BatchPlanPerformanceAndParityTest(unittest.TestCase):
+    def test_resolve_steps_matches_reference_closure_across_topologies(self):
+        from tests.test_batch_plan_optimization import (
+            _make_outdated_chain,
+            _meta,
+            _reference_resolve_steps,
+        )
+
+        cases = [
+            ("outdated_chain", *_make_outdated_chain(12), False),
+            (
+                "diamond_and_cycles",
+                ["b1", "b2", "b3", "b4", "b5"],
+                {
+                    "b1": _meta("b1", 1, "outdated", incompatible_rebuild=True, incompatible_reason="short",
+                                required_continuations=["b2"],
+                                memory_loop_dependents=[{"id": "b5", "number": 5, "kind": "loop", "reason": "Loops to Clip 1"}]),
+                    "b2": _meta("b2", 2, "outdated", upstream_prerequisites=[{"id": "b1", "number": 1, "reason": "res"}]),
+                    "b3": _meta("b3", 3, "outdated", upstream_prerequisites=[{"id": "b1", "number": 1, "reason": "mem"}]),
+                    "b4": _meta("b4", 4, "done", upstream_prerequisites=[{"id": "b2", "number": 2, "reason": "res"}]),
+                    "b5": _meta("b5", 5, "done"),
+                },
+                ["box:b1", "box:b2", "box:b3"],
+                False,
+            ),
+            (
+                "selectable_done_and_soft_cycle",
+                ["a", "d", "b"],
+                {
+                    "a": _meta("a", 1, "outdated", memory_loop_dependents=[
+                        {"id": "d", "number": 2, "kind": "memory", "reason": "Uses visual memory from Clip 1"},
+                    ]),
+                    "d": _meta("d", 2, "done", upstream_prerequisites=[{"id": "b", "number": 3, "reason": "res"}]),
+                    "b": _meta("b", 3, "outdated", upstream_prerequisites=[{"id": "a", "number": 1, "reason": "res"}]),
+                },
+                ["box:a", "box:b", "box:d"],
+                True,
+            ),
+        ]
+        for name, order, box_meta, selected, selectable_done in cases:
+            with self.subTest(case=name):
+                expected = _reference_resolve_steps(
+                    order, box_meta, [], [], selected, selectable_done=selectable_done,
+                )
+                actual = batch_plan.resolve_steps(
+                    order, box_meta, [], [], selected, selectable_done=selectable_done,
+                )
+                self.assertEqual(actual, expected)
+
+    def test_200_clip_resolve_steps_and_memory_loop_map_budgets(self):
+        import time
+        from tests.test_batch_plan_optimization import _make_outdated_chain
+
+        order, box_meta, selected = _make_outdated_chain(200)
+        t0 = time.perf_counter()
+        resolved = batch_plan.resolve_steps(order, box_meta, [], [], selected)
+        resolve_ms = (time.perf_counter() - t0) * 1000.0
+        self.assertEqual(len(resolved["steps"]), 200)
+        self.assertEqual(len(resolved["locked_required"]), 199)
+        self.assertLess(resolve_ms, 50.0, f"resolve_steps(B=200) took {resolve_ms:.2f} ms")
+
+        boxes = []
+        for i in range(200):
+            kwargs = {"cut": True, "prompt": f"Shot {i + 1}"}
+            if i == 199:
+                kwargs["loop_to_start"] = True
+            if i > 0 and i % 5 == 0:
+                kwargs["memory"] = "selected"
+                kwargs["memories"] = [{"box": "b0", "frame": 0, "label": "anchor"}]
+            boxes.append(box(f"b{i}", 107, **kwargs))
+        parsed = rules.parse(json.dumps(document(boxes)))
+        entries = {
+            i + 1: {"timeline": {"memories": [{"box": f"b{i - 1}"}] if i > 0 and i % 3 == 0 else []}}
+            for i in range(200)
+        }
+        saved_eligible = set(range(200))
+
+        t0 = time.perf_counter()
+        dep_map = batch_plan._build_memory_loop_dependents_map(parsed, entries, saved_eligible)
+        mem_ms = (time.perf_counter() - t0) * 1000.0
+        self.assertEqual(dep_map[0][0]["id"], "b199")
+        self.assertEqual(dep_map[0][0]["kind"], "loop")
+        self.assertEqual(batch_plan._memory_loop_dependents(parsed, 0, entries, saved_eligible), dep_map[0])
+        self.assertLess(mem_ms, 10.0, f"_build_memory_loop_dependents_map(B=200) took {mem_ms:.2f} ms")
+
