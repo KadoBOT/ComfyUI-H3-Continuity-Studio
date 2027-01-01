@@ -1426,6 +1426,50 @@ class SceneMemoryLoRATests(unittest.TestCase):
         self.assertEqual(path_a3, path_a)
         self.assertEqual(adapter_a_retrained.metadata.get("model_identity"), key_a)
 
+        # Metadata-free models whose target weights cannot be probed (e.g., meta tensors) must not share persistent cache
+        meta_patcher_1 = make_mock_patcher(num_layers=50, seed=11)
+        meta_patcher_2 = make_mock_patcher(num_layers=50, seed=77)
+        for p in (meta_patcher_1, meta_patcher_2):
+            for idx in (24, 25):
+                blk = p.model.diffusion_model.blocks[idx]
+                blk.attn.qkv_proj.weight = nn.Parameter(
+                    torch.empty_like(blk.attn.qkv_proj.weight, device="meta"), requires_grad=False
+                )
+                blk.attn.out_proj.weight = nn.Parameter(
+                    torch.empty_like(blk.attn.out_proj.weight, device="meta"), requires_grad=False
+                )
+
+        self.assertIsNone(scene_lora.base_model_identity_key(meta_patcher_1, blocks="24-25", targets="attn"))
+        self.assertIsNone(scene_lora.base_model_identity_key(meta_patcher_2, blocks="24-25", targets="attn"))
+
+        anchors_dir = os.path.dirname(path_a)
+        before_files = sorted(os.listdir(anchors_dir))
+        call_count = 0
+
+        def _fake_meta_adapt(dm, x_root, **kw):
+            nonlocal call_count
+            call_count += 1
+            return scene_lora.SceneLoRAAdapter(
+                layers=adapter_a.layers,
+                rank=adapter_a.rank,
+                alpha=adapter_a.alpha,
+                metadata=dict(kw.get("metadata") or {}),
+            )
+
+        with mock.patch.object(scene_lora, "adapt_scene_lora", side_effect=_fake_meta_adapt):
+            _, meta_path_1, meta_cached_1 = scene_lora.get_or_adapt_scene_lora(
+                meta_patcher_1, seg_2, rank=4, steps=2, lr=5e-3, blocks="24-25"
+            )
+            _, meta_path_2, meta_cached_2 = scene_lora.get_or_adapt_scene_lora(
+                meta_patcher_2, seg_2, rank=4, steps=2, lr=5e-3, blocks="24-25"
+            )
+        self.assertFalse(meta_cached_1)
+        self.assertFalse(meta_cached_2)
+        self.assertEqual(meta_path_1, "")
+        self.assertEqual(meta_path_2, "")
+        self.assertEqual(call_count, 2)
+        self.assertEqual(sorted(os.listdir(anchors_dir)), before_files)
+
 
 if __name__ == "__main__":
     unittest.main()

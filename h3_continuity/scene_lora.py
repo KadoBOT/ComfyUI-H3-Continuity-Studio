@@ -1785,7 +1785,7 @@ def _lightweight_weight_probe(resolved_targets: Mapping[str, tuple[nn.Module, in
     probes: list[list[object]] = []
     for layer_key, (mod, _in_dim, _out_dim) in sample_items:
         w = getattr(mod, "weight", None)
-        if w is None or getattr(w, "is_meta", False):
+        if w is None or getattr(w, "is_meta", False) or getattr(getattr(w, "device", None), "type", None) == "meta":
             continue
         if not (hasattr(w, "detach") and hasattr(w, "reshape") and hasattr(w, "numel")):
             continue
@@ -1811,8 +1811,13 @@ def base_model_identity_key(
     *,
     blocks: str | Sequence[int] = DEFAULT_BLOCKS,
     targets: str | Sequence[str] = "attn",
-) -> str:
-    """Compute a deterministic 16-hex-char identity key for a base diffusion model without hashing full weights."""
+) -> str | None:
+    """Compute a deterministic 16-hex-char identity key for a base diffusion model without hashing full weights.
+
+    Returns ``None`` when neither checkpoint metadata nor readable target weights are available
+    (for example, metadata-free models with ``meta`` or unreadable offloaded weights), signaling
+    callers to avoid persistent cross-model cache reuse.
+    """
     model_obj, core, diffusion_model = _extract_diffusion_model(model_or_dm)
     if diffusion_model is None:
         raise ValueError(f"{WHO}: model has no diffusion_model.")
@@ -1862,11 +1867,15 @@ def base_model_identity_key(
     except ValueError:
         pass
 
+    checkpoint_entries = _checkpoint_identity_entries(model_obj, core, diffusion_model)
+    if not checkpoint_entries and not weight_probes:
+        return None
+
     payload = {
         "v": 1,
         "arch": arch,
         "targets": target_sig,
-        "checkpoint": _checkpoint_identity_entries(model_obj, core, diffusion_model),
+        "checkpoint": checkpoint_entries,
         "probe": weight_probes,
     }
     material = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -1881,6 +1890,8 @@ def validate_adapter_for_model(
     require_model_key: bool = False,
 ) -> tuple[bool, str | None]:
     """Validate that `adapter`'s model identity metadata and target layer shapes match `diffusion_model`."""
+    if require_model_key and not expected_model_key:
+        return False, "reliable model identity is unavailable for cached anchor validation"
     if expected_model_key:
         meta = adapter.metadata if isinstance(adapter.metadata, Mapping) else {}
         saved_key = meta.get("model_identity") or meta.get("model_key")
@@ -2142,10 +2153,10 @@ def cache_descriptor(
 def _try_load_valid_cached_anchor(
     cache_path: str,
     diffusion_model: nn.Module,
-    model_key: str,
+    model_key: str | None,
 ) -> SceneLoRAAdapter | None:
     """Load `cache_path` only if it exists, parses cleanly, and matches `diffusion_model` + `model_key`."""
-    if not os.path.isfile(cache_path):
+    if not model_key or not os.path.isfile(cache_path):
         return None
     try:
         adapter = load_scene_lora(cache_path)
@@ -2189,6 +2200,69 @@ def get_or_adapt_scene_lora(
     seq_folder = getattr(getattr(segment, "sequence", None), "folder", None)
     eff_alpha = float(rank if alpha is None else alpha)
     model_key = base_model_identity_key(model, blocks=blocks, targets=targets)
+
+    def _run_adaptation(x_root: torch.Tensor, root_entry: dict, root_meta: dict) -> SceneLoRAAdapter:
+        cmm = None
+        load_dev = getattr(model, "load_device", None)
+        root_seed = int((root_entry.get("timeline") or {}).get("seed") or seed or 0)
+        try:
+            if load_dev is not None and getattr(load_dev, "type", "cpu") != "cpu":
+                try:
+                    import comfy.model_management as cmm  # type: ignore[import-not-found]
+                    cmm.load_models_gpu([model])
+                except Exception:
+                    cmm = None
+
+            is_dynamic = bool(
+                (callable(getattr(model, "is_dynamic", None)) and model.is_dynamic())
+                or (
+                    getattr(core, "current_patcher", None) is not None
+                    and callable(getattr(core.current_patcher, "is_dynamic", None))
+                    and core.current_patcher.is_dynamic()
+                )
+            )
+
+            return adapt_scene_lora(
+                diffusion_model,
+                x_root,
+                rank=rank,
+                alpha=eff_alpha,
+                steps=steps,
+                lr=lr,
+                weight_decay=weight_decay,
+                blocks=blocks,
+                targets=targets,
+                spatial_crop=spatial_crop,
+                max_tokens=max_tokens,
+                seed=root_seed,
+                latent_format=getattr(core, "latent_format", None),
+                prefetch_dynamic_vbars=is_dynamic,
+                compute_device=load_dev,
+                metadata=root_meta,
+            )
+        finally:
+            del x_root
+            if cmm is not None and callable(getattr(cmm, "soft_empty_cache", None)):
+                try:
+                    cmm.soft_empty_cache()
+                except Exception:
+                    pass
+
+    if model_key is None:
+        # Reliable base-model identity is unavailable (metadata-free model with unreadable/meta weights).
+        # Avoid persistent cross-model cache lookup or write; train an ephemeral in-memory adapter.
+        with sequence_read_lock(seq_folder):
+            root_entry, stamp, src_dir, root_id = _resolve_root_entry(segment)
+            x_root = _load_clean_root_video(src_dir, root_entry)
+        root_meta = {
+            "root_id": root_id,
+            "root_index": int(root_entry.get("index") or 1),
+            "root_stem": root_entry.get("stem"),
+            "root_created": root_entry.get("created"),
+            "source_stamp": list(stamp),
+        }
+        adapter = _run_adaptation(x_root, root_entry, root_meta)
+        return adapter, "", False
 
     def _compute_cache_key(folder: str, r_id: str, src_stamp: Sequence[int]) -> tuple[str, str]:
         return scene_anchor_path(
@@ -2243,9 +2317,6 @@ def get_or_adapt_scene_lora(
                 stamp_tag = cur_stamp_tag
                 x_root = _load_clean_root_video(src_dir, root_entry)
 
-            cmm = None
-            load_dev = getattr(model, "load_device", None)
-            root_seed = int((root_entry.get("timeline") or {}).get("seed") or seed or 0)
             root_meta = {
                 "root_id": root_id,
                 "root_index": int(root_entry.get("index") or 1),
@@ -2255,48 +2326,7 @@ def get_or_adapt_scene_lora(
                 "stamp_tag": stamp_tag,
                 "model_identity": model_key,
             }
-            try:
-                if load_dev is not None and getattr(load_dev, "type", "cpu") != "cpu":
-                    try:
-                        import comfy.model_management as cmm  # type: ignore[import-not-found]
-                        cmm.load_models_gpu([model])
-                    except Exception:
-                        cmm = None
-
-                is_dynamic = bool(
-                    (callable(getattr(model, "is_dynamic", None)) and model.is_dynamic())
-                    or (
-                        getattr(core, "current_patcher", None) is not None
-                        and callable(getattr(core.current_patcher, "is_dynamic", None))
-                        and core.current_patcher.is_dynamic()
-                    )
-                )
-
-                adapter = adapt_scene_lora(
-                    diffusion_model,
-                    x_root,
-                    rank=rank,
-                    alpha=eff_alpha,
-                    steps=steps,
-                    lr=lr,
-                    weight_decay=weight_decay,
-                    blocks=blocks,
-                    targets=targets,
-                    spatial_crop=spatial_crop,
-                    max_tokens=max_tokens,
-                    seed=root_seed,
-                    latent_format=getattr(core, "latent_format", None),
-                    prefetch_dynamic_vbars=is_dynamic,
-                    compute_device=load_dev,
-                    metadata=root_meta,
-                )
-            finally:
-                del x_root
-                if cmm is not None and callable(getattr(cmm, "soft_empty_cache", None)):
-                    try:
-                        cmm.soft_empty_cache()
-                    except Exception:
-                        pass
+            adapter = _run_adaptation(x_root, root_entry, root_meta)
             anchors_dir = os.path.dirname(cache_path)
             safe_id = _sanitize_root_id(root_id)
             with _anchor_root_lock(anchors_dir, safe_id):
@@ -2483,11 +2513,11 @@ class H3C_SceneMemoryLoRA(io.ComfyNode):
             eff_blocks = DEFAULT_BLOCKS if blocks is None else blocks
             eff_targets = "attn" if targets is None else targets
             eff_crop = int(spatial_crop) if spatial_crop is not None else DEFAULT_SPATIAL_CROP
-            model_key = (
-                base_model_identity_key(model, blocks=eff_blocks, targets=eff_targets)
-                if model is not None
-                else None
-            )
+            model_key: str | None = None
+            if model is not None:
+                model_key = base_model_identity_key(model, blocks=eff_blocks, targets=eff_targets)
+                if model_key is None:
+                    return float("nan")
             anchor_path, stamp_tag = scene_anchor_path(
                 seq_folder,
                 root_id,
@@ -2575,4 +2605,4 @@ class H3C_SceneMemoryLoRA(io.ComfyNode):
                 f"{WHO}: adapted scene_{_sanitize_root_id(str(root_label))} in {int(steps)} steps "
                 f"(loss {init_l:.4f} -> {fin_l:.4f}, rank {adapter.rank}, {n_blocks} blocks, strength {strength:.2f})."
             )
-        return io.NodeOutput(patched, os.path.abspath(saved_path), msg)
+        return io.NodeOutput(patched, os.path.abspath(saved_path) if saved_path else "", msg)

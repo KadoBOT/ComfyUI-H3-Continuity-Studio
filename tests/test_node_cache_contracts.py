@@ -291,8 +291,20 @@ class _ComfyStubContext:
         torch_mod.float16 = float
         torch_mod.bfloat16 = float
         torch_mod.dtype = object
+        class _StubModule:
+            def __init__(self):
+                object.__setattr__(self, "_modules", {})
+
+            def __setattr__(self, name, value):
+                if isinstance(value, _StubModule):
+                    modules = self.__dict__.get("_modules")
+                    if modules is None:
+                        raise AttributeError("cannot assign module before Module.__init__() call")
+                    modules[name] = value
+                object.__setattr__(self, name, value)
+
         torch_nn = types.ModuleType("torch.nn")
-        torch_nn.Module = type("Module", (), {})
+        torch_nn.Module = _StubModule
         torch_nn_f = types.ModuleType("torch.nn.functional")
         torch_nn.functional = torch_nn_f
         torch_mod.nn = torch_nn
@@ -2079,12 +2091,21 @@ class NodeFingerprintAndNotIdempotentBehaviorTest(unittest.TestCase):
         nn_module_base = sys.modules["torch.nn"].Module
 
         class _FakeTensor:
-            def __init__(self, shape: tuple[int, ...], vals: list[float], dtype: str = "torch.float32"):
+            def __init__(
+                self,
+                shape: tuple[int, ...],
+                vals: list[float],
+                dtype: str = "torch.float32",
+                *,
+                is_meta: bool = False,
+                unreadable: bool = False,
+            ):
                 self.shape = shape
                 self._vals = list(vals)
                 self.dtype = dtype
                 self.ndim = len(shape)
-                self.is_meta = False
+                self.is_meta = is_meta
+                self._unreadable = unreadable
 
             def numel(self):
                 n = 1
@@ -2099,44 +2120,105 @@ class NodeFingerprintAndNotIdempotentBehaviorTest(unittest.TestCase):
                 return self
 
             def __getitem__(self, slc):
-                return _FakeTensor((len(self._vals[slc]),), self._vals[slc], dtype=self.dtype)
+                return _FakeTensor(
+                    (len(self._vals[slc]),),
+                    self._vals[slc],
+                    dtype=self.dtype,
+                    is_meta=self.is_meta,
+                    unreadable=self._unreadable,
+                )
 
             def to(self, device=None, dtype=None):
+                if self._unreadable:
+                    raise RuntimeError("offloaded weight tensor cannot be read")
                 return self
 
             def contiguous(self):
                 return self
 
             def tolist(self):
+                if self._unreadable:
+                    raise RuntimeError("offloaded weight tensor cannot be read")
                 return list(self._vals)
 
         class _FakeLinear(nn_module_base):
-            def __init__(self, in_features: int, out_features: int, seed_val: float, dtype: str = "torch.float32"):
+            def __init__(
+                self,
+                in_features: int,
+                out_features: int,
+                seed_val: float,
+                dtype: str = "torch.float32",
+                *,
+                is_meta: bool = False,
+                unreadable_weight: bool = False,
+            ):
+                super().__init__()
                 self.in_features = in_features
                 self.out_features = out_features
                 self.weight = _FakeTensor(
                     (out_features, in_features),
                     [seed_val + i * 0.01 for i in range(16)],
                     dtype=dtype,
+                    is_meta=is_meta,
+                    unreadable=unreadable_weight,
                 )
 
         class _FakeAttn(nn_module_base):
-            def __init__(self, hidden: int, seed_val: float, dtype: str = "torch.float32"):
-                self.qkv_proj = _FakeLinear(hidden, hidden * 3, seed_val, dtype=dtype)
-                self.out_proj = _FakeLinear(hidden, hidden, seed_val + 1.0, dtype=dtype)
+            def __init__(
+                self,
+                hidden: int,
+                seed_val: float,
+                dtype: str = "torch.float32",
+                *,
+                is_meta: bool = False,
+                unreadable_weight: bool = False,
+            ):
+                super().__init__()
+                self.qkv_proj = _FakeLinear(
+                    hidden, hidden * 3, seed_val, dtype=dtype, is_meta=is_meta, unreadable_weight=unreadable_weight
+                )
+                self.out_proj = _FakeLinear(
+                    hidden, hidden, seed_val + 1.0, dtype=dtype, is_meta=is_meta, unreadable_weight=unreadable_weight
+                )
 
         class _FakeBlock(nn_module_base):
-            def __init__(self, hidden: int, seed_val: float, dtype: str = "torch.float32"):
-                self.attn = _FakeAttn(hidden, seed_val, dtype=dtype)
+            def __init__(
+                self,
+                hidden: int,
+                seed_val: float,
+                dtype: str = "torch.float32",
+                *,
+                is_meta: bool = False,
+                unreadable_weight: bool = False,
+            ):
+                super().__init__()
+                self.attn = _FakeAttn(
+                    hidden, seed_val, dtype=dtype, is_meta=is_meta, unreadable_weight=unreadable_weight
+                )
 
         class _FakeDiT(nn_module_base):
-            def __init__(self, hidden: int = 32, num_layers: int = 4, seed_val: float = 1.0, dtype: str = "torch.float32"):
+            def __init__(
+                self,
+                hidden: int = 32,
+                num_layers: int = 4,
+                seed_val: float = 1.0,
+                dtype: str = "torch.float32",
+                *,
+                is_meta: bool = False,
+                unreadable_weight: bool = False,
+            ):
+                super().__init__()
                 self.hidden_size = hidden
                 self.latents_dim = 24
                 self.audio_latents_dim = 32
                 self.patch_size = (1, 2, 2)
                 self.dtype = dtype
-                self.blocks = [_FakeBlock(hidden, seed_val + i, dtype=dtype) for i in range(num_layers)]
+                self.blocks = [
+                    _FakeBlock(
+                        hidden, seed_val + i, dtype=dtype, is_meta=is_meta, unreadable_weight=unreadable_weight
+                    )
+                    for i in range(num_layers)
+                ]
 
         def _make_model(
             *,
@@ -2145,8 +2227,17 @@ class NodeFingerprintAndNotIdempotentBehaviorTest(unittest.TestCase):
             seed_val: float = 1.0,
             dtype: str = "torch.float32",
             ckpt_name: str | None = None,
+            is_meta: bool = False,
+            unreadable_weight: bool = False,
         ):
-            dm = _FakeDiT(hidden=hidden, num_layers=num_layers, seed_val=seed_val, dtype=dtype)
+            dm = _FakeDiT(
+                hidden=hidden,
+                num_layers=num_layers,
+                seed_val=seed_val,
+                dtype=dtype,
+                is_meta=is_meta,
+                unreadable_weight=unreadable_weight,
+            )
             core = types.SimpleNamespace(
                 diffusion_model=dm,
                 model_config=types.SimpleNamespace(unet_config={"hidden": hidden}),
@@ -2284,6 +2375,53 @@ class NodeFingerprintAndNotIdempotentBehaviorTest(unittest.TestCase):
             self.assertTrue(os.path.isfile(saved_a))
             self.assertTrue(os.path.isfile(saved_b))
 
+            # 4b. Metadata-free models with meta or unreadable/offloaded target weights have no reliable identity:
+            # base_model_identity_key returns None, validate_adapter_for_model(require_model_key=True) rejects,
+            # fingerprint_inputs returns NaN, and get_or_adapt_scene_lora avoids persistent cross-model cache reuse.
+            meta_model_1 = _make_model(hidden=32, seed_val=1.0, ckpt_name=None, is_meta=True)
+            meta_model_2 = _make_model(hidden=32, seed_val=9.0, ckpt_name=None, is_meta=True)
+            offloaded_model = _make_model(hidden=32, seed_val=5.0, ckpt_name=None, unreadable_weight=True)
+            meta_with_ckpt = _make_model(hidden=32, seed_val=1.0, ckpt_name="h3_meta_named.safetensors", is_meta=True)
+
+            self.assertIsNone(scene_lora.base_model_identity_key(meta_model_1, blocks="0-3", targets="attn"))
+            self.assertIsNone(scene_lora.base_model_identity_key(meta_model_2, blocks="0-3", targets="attn"))
+            self.assertIsNone(scene_lora.base_model_identity_key(offloaded_model, blocks="0-3", targets="attn"))
+            self.assertIsNotNone(scene_lora.base_model_identity_key(meta_with_ckpt, blocks="0-3", targets="attn"))
+
+            ok_unreliable, _ = scene_lora.validate_adapter_for_model(
+                good_adapter, meta_model_1.model.diffusion_model, expected_model_key=None, require_model_key=True
+            )
+            self.assertFalse(ok_unreliable)
+
+            fp_meta = scene_lora.H3C_SceneMemoryLoRA.fingerprint_inputs(
+                enabled=True, strength=0.85, lora_path="", segment=seg, model=meta_model_1, rank=4, blocks="0-3"
+            )
+            self.assertTrue(math.isnan(fp_meta))
+
+            anchors_dir = os.path.dirname(saved_a)
+            files_before_meta = sorted(os.listdir(anchors_dir))
+            retrained_before_meta = len(retrained_calls)
+
+            ad_meta_1, saved_meta_1, cached_meta_1 = scene_lora.get_or_adapt_scene_lora(
+                meta_model_1, seg, rank=4, blocks="0-3"
+            )
+            ad_meta_2, saved_meta_2, cached_meta_2 = scene_lora.get_or_adapt_scene_lora(
+                meta_model_2, seg, rank=4, blocks="0-3"
+            )
+            ad_offload, saved_offload, cached_offload = scene_lora.get_or_adapt_scene_lora(
+                offloaded_model, seg, rank=4, blocks="0-3"
+            )
+            self.assertFalse(cached_meta_1)
+            self.assertFalse(cached_meta_2)
+            self.assertFalse(cached_offload)
+            self.assertEqual(saved_meta_1, "")
+            self.assertEqual(saved_meta_2, "")
+            self.assertEqual(saved_offload, "")
+            self.assertIsNot(ad_meta_1, ad_meta_2)
+            self.assertIsNot(ad_meta_1, ad_offload)
+            self.assertEqual(len(retrained_calls) - retrained_before_meta, 3)
+            self.assertEqual(sorted(os.listdir(anchors_dir)), files_before_meta)
+
         # 5. Same-size, mtime-preserving overwrite invalidates both fingerprint_inputs and cache_descriptor via weight_fingerprint_for_path.
         H3C_SceneMemoryLoRA = scene_lora.H3C_SceneMemoryLoRA
         loras_dir = Path(self.tmp) / "loras"
@@ -2355,7 +2493,8 @@ class NodeFingerprintAndNotIdempotentBehaviorTest(unittest.TestCase):
                 def get_node(self, nid):
                     return self._g[str(nid)]
 
-            with mock.patch.dict(sys.modules["nodes"].NODE_CLASS_MAPPINGS, {"H3C_SceneMemoryLoRA": H3C_SceneMemoryLoRA}):
+            comfy_nodes = sys.modules.get("nodes") or importlib.import_module("nodes")
+            with mock.patch.dict(comfy_nodes.NODE_CLASS_MAPPINGS, {"H3C_SceneMemoryLoRA": H3C_SceneMemoryLoRA}):
                 for bad_strength in ("not-a-number", None, {}, True, False, float("nan"), float("inf")):
                     with self.subTest(bad_strength=bad_strength):
                         bad_graph = {
