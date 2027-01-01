@@ -122,7 +122,7 @@ function makeHost(projectId = 'proj_diag_42') {
   const host = {
     node: {id: 1, widgets: []},
     projectId,
-    projectStore: {projectId},
+    projectStore: {projectId, loadProject: async () => ({checkpoints: []})},
     title: () => 'Diagnostics Test Project',
     sequence: () => 'diag_seq',
     read: () => stored,
@@ -154,18 +154,32 @@ function makeHost(projectId = 'proj_diag_42') {
   return host;
 }
 
-test('Download diagnostics button appears in Help dialog header and fetches bundle with active project_id', async () => {
+test('Download diagnostics button appears in Project settings Advanced & maintenance disclosure and fetches bundle with active project_id', async () => {
   setupStudioDom();
   const studio = new Studio();
   studio.host = makeHost('proj_diag_42');
+  await studio.refreshProjectActions();
 
-  const shortcutsBtn = studio.shortcutsDiagnosticsBtn;
-  assert.ok(shortcutsBtn, 'Help dialog exposes a Download diagnostics button');
-  assert.equal(shortcutsBtn.textContent, 'Download diagnostics');
+  assert.equal(studio.shortcutsDiagnosticsBtn, null, 'Help dialog header omits Download diagnostics button');
   const shortcutsHead = studio.shortcutsDialog.querySelector('.h3cx-shortcuts-head');
+  assert.equal(
+    shortcutsHead?.querySelector('.h3cx-diagnostics-btn') ?? null,
+    null,
+    'Download diagnostics button is not rendered inside the Help dialog header',
+  );
+
+  const projectDiagBtn = studio.projectDiagnosticsBtn;
+  assert.ok(projectDiagBtn, 'Project settings exposes a Download diagnostics button');
+  assert.equal(projectDiagBtn.textContent, 'Download diagnostics');
+  const advancedDetails = findAll(
+    studio.projectFiles,
+    (n) => n.tagName === 'DETAILS' && n.dataset?.projectZone === 'advanced',
+  )[0];
+  assert.ok(advancedDetails, 'Project settings renders an Advanced & maintenance disclosure');
+  assert.equal(Boolean(advancedDetails.open), false, 'Advanced & maintenance starts collapsed by default');
   assert.ok(
-    shortcutsHead?.querySelector('.h3cx-diagnostics-btn'),
-    'Download diagnostics button is rendered inside the Help dialog header',
+    findAll(advancedDetails, (n) => n === projectDiagBtn).length === 1,
+    'Download diagnostics button is rendered inside Advanced & maintenance',
   );
 
   const calls = [];
@@ -194,8 +208,7 @@ test('Download diagnostics button appears in Help dialog header and fetches bund
   };
 
   try {
-    studio.shortcutsDialog.showModal();
-    const result = await studio.downloadDiagnostics({buttonEl: shortcutsBtn});
+    const result = await studio.downloadDiagnostics({buttonEl: projectDiagBtn});
     assert.equal(result.ok, true);
     assert.equal(calls.length, 1);
     assert.equal(calls[0].url, '/h3c/diagnostics/bundle?project_id=proj_diag_42');
@@ -206,9 +219,7 @@ test('Download diagnostics button appears in Help dialog header and fetches bund
     assert.deepEqual(revokeDelays, [1000]);
     assert.match(studio.statusToastText.textContent, /Diagnostics bundle downloaded/i);
     assert.equal(studio.statusToast.hidden, false);
-    assert.equal(studio.shortcutsDiagnosticsStatus.hidden, false);
-    assert.match(studio.shortcutsDiagnosticsStatus.textContent, /Diagnostics bundle downloaded/i);
-    assert.equal(studio.shortcutsDiagnosticsStatus.classList.contains('is-error'), false);
+    assert.match(studio.projectActionNote.textContent, /Diagnostics bundle downloaded/i);
   } finally {
     globalThis.setTimeout = prevSetTimeout;
     globalThis.fetch = prevFetch;
@@ -264,6 +275,7 @@ test('Download diagnostics surfaces a concise error notice when the request fail
   setupStudioDom();
   const studio = new Studio();
   studio.host = makeHost('proj_err');
+  await studio.refreshProjectActions();
 
   const prevFetch = globalThis.fetch;
   globalThis.fetch = async () => ({
@@ -273,16 +285,13 @@ test('Download diagnostics surfaces a concise error notice when the request fail
   });
 
   try {
-    studio.shortcutsDialog.showModal();
-    const result = await studio.downloadDiagnostics({buttonEl: studio.shortcutsDiagnosticsBtn});
+    const result = await studio.downloadDiagnostics({buttonEl: studio.projectDiagnosticsBtn});
     assert.equal(result.ok, false);
     assert.equal(studio.errorToast.hidden, false);
     assert.match(studio.errorToastText.textContent, /Could not download diagnostics/i);
     assert.match(studio.errorToastText.textContent, /Diagnostics collector temporarily unavailable/i);
-    assert.equal(studio.shortcutsDiagnosticsStatus.hidden, false);
-    assert.equal(studio.shortcutsDiagnosticsStatus.classList.contains('is-error'), true);
-    assert.match(studio.shortcutsDiagnosticsStatus.textContent, /Could not download diagnostics/i);
-    assert.match(studio.shortcutsDiagnosticsStatus.textContent, /Diagnostics collector temporarily unavailable/i);
+    assert.match(studio.projectActionNote.textContent, /Could not download diagnostics/i);
+    assert.match(studio.projectActionNote.textContent, /Diagnostics collector temporarily unavailable/i);
   } finally {
     globalThis.fetch = prevFetch;
   }

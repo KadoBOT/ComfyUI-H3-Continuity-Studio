@@ -1061,3 +1061,119 @@ test('Structured Shots tab omits recording-cues banner when no cues exist and sw
   assert.equal(hCues.stored().boxes[0].dialogue, 'manual');
   assert.ok(buttonNamed(hCues.panel.root, 'Add dialogue'));
 });
+
+test('Structured clip switching pools DOM across AI assist, manual dialogue, and all structured tabs without _resetPanel and mutates active clip with undo/redo', async () => {
+  const makeClipSpec = (n, { withWarning = false } = {}) => {
+    const spec = createEmptyPromptSpec({ advanced: true });
+    spec.style = `Neon noir ${n}`;
+    spec.summary = `Summary for clip ${n}`;
+    spec.shots[0].subject_state.summary = `Hero stands in alley ${n}`;
+    spec.shots[0].action_chain.primary_action = withWarning
+      ? `Hero sprints in 35mm film grain ${n}`
+      : `Hero walks down alley ${n}`;
+    spec.shots[0].dialogue = [{
+      speakers: ['S1'],
+      identity: 'Hero',
+      language: 'English',
+      text: `Line for clip ${n}`,
+      delivery: 'Quietly',
+      voiceover: false,
+      singing: false,
+      from_previous: false,
+      to_next: false,
+      cutoff: false,
+    }];
+    return spec;
+  };
+
+  const h = makeEditorHarness({
+    boxes: [
+      { id: 'c1', frames: 96, exact: true, seed: 1, cut: true, dialogue: 'manual', prompt: '', prompt_spec: makeClipSpec(1) },
+      { id: 'c2', frames: 96, exact: true, seed: 2, cut: true, dialogue: 'manual', prompt: '', prompt_spec: makeClipSpec(2, { withWarning: true }) },
+      { id: 'c3', frames: 96, exact: true, seed: 3, cut: true, dialogue: 'manual', prompt: '', prompt_spec: makeClipSpec(3) },
+    ],
+    hasTextAi: true,
+  });
+  h.openTab('Shots');
+
+  // Capture initial pooled DOM references on Clip 1
+  const mainActionEl = h.field('Shot 1 Main Action');
+  const dlgFieldset = findAll(h.panel.root, (n) => n.tagName === 'FIELDSET' && n.classList?.contains('h3pf-dlg-row'))[0];
+  const dlgWordsEl = h.field('Shot 1 dialogue 1 words');
+  const dlgVoChk = findAll(h.panel.root, (n) => n.tagName === 'INPUT' && n.type === 'checkbox' && n.getAttribute?.('aria-label') === 'Shot 1 dialogue 1 Off-screen voiceover')[0];
+  const aiTriggerBtn = findAll(h.panel.root, (n) => n.getAttribute?.('aria-label') === 'Enhance Shot 1 Main Action with AI')[0];
+  const blockTriggerBtn = findAll(h.panel.root, (n) => n.getAttribute?.('aria-label') === 'Enhance Shot 1 block with AI')[0];
+  assert.ok(mainActionEl && dlgFieldset && dlgWordsEl && dlgVoChk && aiTriggerBtn && blockTriggerBtn);
+
+  // Spy on _resetPanel to guarantee zero panel rebuilds when switching clips on the same structured tab
+  let resetCalls = 0;
+  const origReset = h.panel._resetPanel.bind(h.panel);
+  h.panel._resetPanel = (...args) => { resetCalls++; return origReset(...args); };
+
+  // Switch from Clip 1 -> Clip 2 -> Clip 3 -> Clip 2 on Shots tab (AI assist + manual dialogue active)
+  for (const idx of [1, 2, 1]) {
+    h.editor.selected = idx;
+    h.panel.render();
+  }
+  assert.equal(resetCalls, 0, 'Switching clips with AI assist and dialogue must not call _resetPanel()');
+  assert.equal(h.field('Shot 1 Main Action'), mainActionEl, 'Main Action textarea must be reused from pool');
+  assert.equal(findAll(h.panel.root, (n) => n.tagName === 'FIELDSET' && n.classList?.contains('h3pf-dlg-row'))[0], dlgFieldset, 'Dialogue fieldset must be reused from pool');
+  assert.equal(h.field('Shot 1 dialogue 1 words'), dlgWordsEl, 'Dialogue words textarea must be reused from pool');
+  assert.equal(findAll(h.panel.root, (n) => n.tagName === 'INPUT' && n.type === 'checkbox' && n.getAttribute?.('aria-label') === 'Shot 1 dialogue 1 Off-screen voiceover')[0], dlgVoChk, 'Dialogue checkbox must be reused from pool');
+  assert.equal(findAll(h.panel.root, (n) => n.getAttribute?.('aria-label') === 'Enhance Shot 1 Main Action with AI')[0], aiTriggerBtn, 'Field AI trigger button must be reused in place');
+  assert.equal(findAll(h.panel.root, (n) => n.getAttribute?.('aria-label') === 'Enhance Shot 1 block with AI')[0], blockTriggerBtn, 'Block AI trigger button must be reused in place');
+  assert.equal(dlgWordsEl.value, 'Line for clip 2');
+
+  // Verify memoized lint updates warning pills on clip switch and invalidates on _commitSpec
+  assert.ok(findAll(h.panel.root, (n) => n.classList?.contains('h3pf-warn-pill') && n.dataset?.code === 'unsolicited_screen_fx').length > 0, 'Clip 2 warning pill must be shown');
+  h.input('Shot 1 Main Action', 'Hero walks cleanly down alley 2');
+  assert.equal(h.stored().boxes[1].prompt_spec.shots[0].action_chain.primary_action, 'Hero walks cleanly down alley 2');
+  assert.equal(h.stored().boxes[0].prompt_spec.shots[0].action_chain.primary_action, 'Hero walks down alley 1', 'Clip 1 must remain untouched');
+  assert.equal(findAll(h.panel.root, (n) => n.classList?.contains('h3pf-warn-pill') && n.dataset?.code === 'unsolicited_screen_fx').length, 0, 'Warning pill must clear after _commitSpec invalidates lint cache');
+
+  // Edit pooled dialogue words and toggle pooled checkbox on Clip 2 -> verify mutation & undo/redo
+  h.input('Shot 1 dialogue 1 words', 'Updated line on clip 2');
+  assert.equal(h.stored().boxes[1].prompt_spec.shots[0].dialogue[0].text, 'Updated line on clip 2');
+  assert.equal(h.stored().boxes[0].prompt_spec.shots[0].dialogue[0].text, 'Line for clip 1');
+
+  const prevHistoryLen = h.history.entries.length;
+  dlgVoChk.checked = true;
+  dlgVoChk.fire('change');
+  assert.equal(h.stored().boxes[1].prompt_spec.shots[0].dialogue[0].voiceover, true, 'Pooled checkbox must mutate Clip 2');
+  assert.equal(h.stored().boxes[0].prompt_spec.shots[0].dialogue[0].voiceover, false, 'Clip 1 checkbox state must remain untouched');
+  assert.ok(h.history.entries.length > prevHistoryLen, 'Pooled checkbox toggle must record history entry');
+
+  const undone = h.history.jump(h.history.index - 1);
+  assert.equal(undone.timeline.boxes[1].prompt_spec.shots[0].dialogue[0].voiceover, false, 'Undo must revert Clip 2 dialogue checkbox');
+  const redone = h.history.jump(h.history.index + 1);
+  assert.equal(redone.timeline.boxes[1].prompt_spec.shots[0].dialogue[0].voiceover, true, 'Redo must reapply Clip 2 dialogue checkbox');
+
+  // Click pooled AI assist button on Clip 2 -> verify AI suggestion applies to Clip 2, not Clip 1
+  const beforeAi = h.assistCalls.length;
+  aiTriggerBtn.click();
+  buttonNamed(h.panel.root, 'Enhance').click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(h.assistCalls.length, beforeAi + 1);
+  buttonNamed(h.panel.root, 'Accept').click();
+  assert.equal(h.stored().boxes[1].prompt_spec.shots[0].action_chain.primary_action, 'Drives three urgent strides down the slick alley.');
+  assert.equal(h.stored().boxes[0].prompt_spec.shots[0].action_chain.primary_action, 'Hero walks down alley 1');
+
+  // Verify pooling across non-Shots structured tabs (Summary and Camera)
+  h.openTab('Summary');
+  const summaryEl = h.panel.controls.get('Summary');
+  resetCalls = 0;
+  h.editor.selected = 2;
+  h.panel.render();
+  assert.equal(resetCalls, 0, 'Switching clips on Summary tab must not call _resetPanel()');
+  assert.equal(h.panel.controls.get('Summary'), summaryEl, 'Summary textarea must be reused from pool');
+  assert.equal(summaryEl.value, 'Summary for clip 3');
+
+  h.openTab('Camera');
+  const shotSizeEl = h.field('Shot 1 Shot size');
+  resetCalls = 0;
+  h.editor.selected = 0;
+  h.panel.render();
+  assert.equal(resetCalls, 0, 'Switching clips on Camera detail tab must not call _resetPanel()');
+  assert.equal(h.field('Shot 1 Shot size'), shotSizeEl, 'Camera detail input must be reused from pool');
+});
+
