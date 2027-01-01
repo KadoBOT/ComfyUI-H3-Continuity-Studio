@@ -2,6 +2,7 @@
 // cancellation, project scoping, and safe preflight response parsing.
 // Zero DOM and zero ComfyUI imports so Node tests can exercise every transition offline.
 import {lookupRunState as defaultLookupRunState} from './h3c_queue_feed.mjs?v=21397ccc972f';
+import {CONTINUOUS_EXPORT_COPY} from './h3c_copy.mjs?v=9c6375399648';
 
 export const CONTINUOUS_EXPORT_PHASES = Object.freeze([
   'idle',
@@ -169,8 +170,8 @@ function deriveNotice(phase, {result, error, message}) {
   if (phase === 'cancelled') return message || 'Continuous Export cancelled.';
   if (phase === 'checking') return message || 'Checking sequence for Continuous Export…';
   if (phase === 'confirming') return message || 'Waiting for confirmation to start Continuous Export…';
-  if (phase === 'queuing') return message || 'Queuing Continuous Export via ComfyUI VAE…';
-  if (phase === 'running') return message || 'Exporting continuous latent master via ComfyUI VAE…';
+  if (phase === 'queuing') return message || CONTINUOUS_EXPORT_COPY.queuedNotice;
+  if (phase === 'running') return message || CONTINUOUS_EXPORT_COPY.exportingNotice;
   return '';
 }
 
@@ -354,7 +355,7 @@ export class ContinuousExportClient {
     this._promptId = promptId ? String(promptId) : null;
     this._result = null;
     this._error = null;
-    this._message = 'Queued Continuous Export via ComfyUI VAE…';
+    this._message = CONTINUOUS_EXPORT_COPY.queuedNotice;
     this._cancelling = false;
     this._emit();
     return this._generation;
@@ -369,7 +370,7 @@ export class ContinuousExportClient {
     }
     if (assignedPromptId) this._promptId = String(assignedPromptId);
     this._phase = 'running';
-    this._message = 'Exporting continuous latent master via ComfyUI VAE…';
+    this._message = CONTINUOUS_EXPORT_COPY.exportingNotice;
     this._startWatchdog();
     this._emit();
     return true;
