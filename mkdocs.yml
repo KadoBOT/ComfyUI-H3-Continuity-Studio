@@ -106,6 +106,7 @@ nav:
       - Visual memory: continuity/visual-memory.md
       - Joins and bridges: continuity/joins-and-bridges.md
       - Takes: continuity/takes.md
+      - Continuity preflight: continuity/preflight.md
       - The continuity check: continuity/check.md
       - Long continuing chains: continuity/long-chains.md
       - Training and continuity weights: continuity/training-and-weights.md
