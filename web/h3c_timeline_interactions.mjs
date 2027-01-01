@@ -1,6 +1,6 @@
 // Shared timeline interaction, snap resolver, H3 frame-grid fitting, and view adapters.
-import * as tracks from './h3c_tracks.mjs?v=45d9e51396df';
-import * as model from './h3c_timeline_model.mjs?v=419190bbd561';
+import * as tracks from './h3c_tracks.mjs?v=159367391c18';
+import * as model from './h3c_timeline_model.mjs?v=e971cafb290f';
 
 export const SNAP_BYPASS_KEY = 'Alt';
 
