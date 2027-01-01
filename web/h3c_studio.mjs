@@ -1,6 +1,6 @@
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=dda89e891f8f';
-import {LibraryManager} from './h3c_library_manager.mjs?v=5f0c55c6ba2f';
+import {LibraryManager} from './h3c_library_manager.mjs?v=851adf2ad025';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
@@ -16,7 +16,7 @@ import { addPictures } from './h3c_pictures.mjs?v=57dfd93ad527';
 import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
 
 import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame as partialTimelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=5128c375c552';
-import { buildSequencePlaylist, hasPlayableSequence, normalizeViewerGuide, normalizeViewerZoom, SequencePlayer } from './h3c_sequence_player.mjs?v=4ae4e27c159c';
+import { buildSequencePlaylist, hasPlayableSequence, normalizeViewerGuide, normalizeViewerZoom, SequencePlayer } from './h3c_sequence_player.mjs?v=4fa79f4940e8';
 import { ComparePlayer } from './h3c_compare_player.mjs?v=03ffd4931b14';
 import {historyShortcut} from './h3c_history.mjs?v=9fd31c49c7ac';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -27,13 +27,13 @@ import {createModalFocusManager, getActiveModalLayers, openAccessibleModalDialog
 import {createConfirmDialog, createPromptDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=aeb8cd2731ed';
 import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=7bc0fb5e60f4';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=ac6bc2bac3a1';
+import {StageTransport} from './h3c_transport.mjs?v=beede8fc3c27';
 import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=0585eb35c3df';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=02e6ecbdfc3c';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=5264b3aca529';
 import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=114cb53b69b6';
 import {NLE_EXPORT_URL, buildNleExportPayload} from './h3c_nle_export.mjs?v=fbc21e1c38f3';
-import {executeMatchFrame, resolveLivePlayheadMatch} from './h3c_frame_capture.mjs?v=382d3f434d66';
+import {executeMatchFrame, resolveLivePlayheadMatch} from './h3c_frame_capture.mjs?v=853d78f326aa';
 import {CACHED_REF_COPY, CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=9dd0303fc119';
 import {computeStudioCapabilities} from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=5130148a4442';
@@ -5135,14 +5135,21 @@ export class Studio {
       : patchObj?.kind === 'audio_patch' ? 'Audio patch'
       : patchObj?.kind === 'keyframe_chunk' ? 'Keyframe patch'
       : 'Chunk patch';
+    const isBulkSelection = Boolean(editor?.box()) && (editor.selectedIds?.size ?? 0) > 1;
+    const bulkLabel = isBulkSelection ? `${editor.selectedIds.size} clips selected` : '';
     setText(this.inspectorTitle, target === 'audio' ? `Audio @${this.inspectorTarget.slot}`
       : target === 'patch' ? (patchBoxIdx >= 0 ? `Clip ${patchBoxIdx + 1} · ${patchLabel}` : patchLabel)
-      : target==='overlap'?'Overlap':target === 'text' ? 'Timed text' : editor?.box() ? `Clip ${editor.selected + 1}` : 'No clip selected');
+      : target === 'overlap' ? 'Overlap'
+      : target === 'text' ? 'Timed text'
+      : isBulkSelection ? bulkLabel
+      : editor?.box() ? `Clip ${editor.selected + 1}` : 'No clip selected');
     if (target === 'patch' && this.patchInspector && editor) {
       this.patchInspector.show(this.inspectorTarget.boxId, this.inspectorTarget.patchId);
     }
     this.syncSizeMatchNotice();
-    setText(this.focusContext, editor?.box() ? `Selected clip ${editor.selected + 1}` : 'No clip selected');
+    setText(this.focusContext, isBulkSelection && target === 'clip'
+      ? bulkLabel
+      : editor?.box() ? `Selected clip ${editor.selected + 1}` : 'No clip selected');
     this.renderMobile();
     this._syncLivePip?.(this.host?.watch?.() ?? null);
     this.syncStageMaskPreview?.();
