@@ -1,16 +1,18 @@
 import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
-import * as model from './h3c_timeline_model.mjs?v=6f800b646033';
-import { MAX_SUBTITLE_BYTES, importSubtitles, isSubtitleFile, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=8aefd58eab35';
-import { TranscriptPanel } from './h3c_transcript_panel.mjs?v=29fe207693ac';
+import * as model from './h3c_timeline_model.mjs?v=759e818babe7';
+import { MAX_SUBTITLE_BYTES, importSubtitles, isSubtitleFile, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=67590113e297';
+import { TranscriptPanel } from './h3c_transcript_panel.mjs?v=cb892cc80f97';
 import { loadAudio, loaded, beatTimes, drawWave } from './h3c_waveform.mjs?v=162256e10b5b';
-import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=f5d57cea93c3';
+import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=2b0a2a6bda5b';
 import {replaceChanged, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindSelectableGroup} from './h3c_a11y.mjs?v=07682f0adb7b';
 import {attachAccessibleSlider, formatFrameTime, preserveHandleFocus} from './h3c_accessible_handle.mjs?v=623d7a13445c';
-import {freeAudioSlot} from './h3c_voices.mjs?v=8df6cc6b532b';
-import {BeatEditControls} from './h3c_beat_edit.mjs?v=34ad125257fa';
-import {markCommittedNumberInput} from './h3c_history.mjs?v=e2199d9c7b98';
-import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=1e640b051fde';
+import {freeAudioSlot} from './h3c_voices.mjs?v=255f9611a8e0';
+import {BeatEditControls} from './h3c_beat_edit.mjs?v=b9afda72f658';
+import {markCommittedNumberInput} from './h3c_history.mjs?v=586917da885d';
+import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=23d1a11c63f6';
+import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=2ead2e4b939d';
+import {formatUserError} from './h3c_copy.mjs?v=3663aac9052f';
 import {
   gainDbToPercent,
   percentToGainDb,
@@ -24,7 +26,7 @@ import {
   nudgeAudioClipGain,
   nudgeAudioClipFade,
   clearAudioClipKeyframes,
-} from './h3c_audio_mix_overlay.mjs?v=446b3b21107a';
+} from './h3c_audio_mix_overlay.mjs?v=3148465e3357';
 
 export {gainDbToPercent, percentToGainDb};
 
@@ -101,6 +103,7 @@ export function removeAudioClip(editor, slot, audioLanes = editor?.audioLanes ??
 export class AudioLanes {
   constructor(editor) {
     this.editor = editor;
+    this._textImportLock = createAsyncLock();
     this.root = node('div', 'h3ct-audio');
     this.header = node('div', 'h3ct-row h3ct-audio-lane');
     this.header.style.height = 'auto'; this.header.style.minHeight = '40px';
@@ -144,7 +147,7 @@ export class AudioLanes {
       const file = this.textUpload.files?.[0]; this.textUpload.value = '';
       if (file) this.importText(file);
     });
-    this.textButton = button('+ Text', () => this.textUpload.click());
+    this.textButton = button('+ Text', () => { if (!this._textImportLock.busy) this.textUpload.click(); });
     this.textButton.title = 'Import timed text from SRT, WebVTT, or Whisper JSON';
     this.textMessage = node('span', 'h3ct-hint'); this.textMessage.setAttribute('role', 'status');
     this.header.append(node('span', 'h3ct-label', 'Audio'), this.addButton, this.connectedSelect, this.upload,
@@ -322,27 +325,32 @@ export class AudioLanes {
   }
 
   async importText(file) {
-    const originalState=this.editor.state,targetTrack=this.selectedTextTrack;
-    this.textButton.disabled = true; this.textMessage.textContent = 'Reading text…';
-    try {
-      if (typeof file?.size === 'number' && file.size > MAX_SUBTITLE_BYTES) {
-        throw new Error(`H3 Subtitles: subtitle file exceeds maximum size of ${MAX_SUBTITLE_BYTES / (1024 * 1024)} MiB.`);
+    return runAsyncAction({button: this.textButton, busyLabel: 'Reading…', lock: this._textImportLock}, async () => {
+      const originalState=this.editor.state,targetTrack=this.selectedTextTrack;
+      this.textMessage.textContent = 'Reading text…';
+      try {
+        if (typeof file?.size === 'number' && file.size > MAX_SUBTITLE_BYTES) {
+          throw new Error(`H3 Subtitles: subtitle file exceeds maximum size of ${MAX_SUBTITLE_BYTES / (1024 * 1024)} MiB.`);
+        }
+        const bytes = await file.arrayBuffer();
+        if (bytes.byteLength > MAX_SUBTITLE_BYTES) {
+          throw new Error(`H3 Subtitles: subtitle file exceeds maximum size of ${MAX_SUBTITLE_BYTES / (1024 * 1024)} MiB.`);
+        }
+        const digest = await crypto.subtle.digest('SHA-256', bytes);
+        const hash = Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, '0')).join('');
+        const value = importSubtitles(new TextDecoder('utf-8', {fatal:true}).decode(bytes), file.name, hash);
+        await this.editor.host.uploadWhisper?.(file, hash);
+        if(originalState!==this.editor.state||targetTrack!==this.selectedTextTrack)throw Error('The project or text lane changed; import the file again.');
+        this.text = value;
+        this.textSettings.open = true; this.textMessage.textContent = '';
+        this.commitUndoStep();
+        this.selectText();
+      } catch (error) {
+        const message = formatUserError(error, 'Could not import timed text. Try again.');
+        this.textMessage.textContent = message;
+        if(this.editor.trackEditor)this.editor.trackEditor.message.textContent=message;
       }
-      const bytes = await file.arrayBuffer();
-      if (bytes.byteLength > MAX_SUBTITLE_BYTES) {
-        throw new Error(`H3 Subtitles: subtitle file exceeds maximum size of ${MAX_SUBTITLE_BYTES / (1024 * 1024)} MiB.`);
-      }
-      const digest = await crypto.subtle.digest('SHA-256', bytes);
-      const hash = Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, '0')).join('');
-      const value = importSubtitles(new TextDecoder('utf-8', {fatal:true}).decode(bytes), file.name, hash);
-      await this.editor.host.uploadWhisper?.(file, hash);
-      if(originalState!==this.editor.state||targetTrack!==this.selectedTextTrack)throw Error('The project or text lane changed; import the file again.');
-      this.text = value;
-      this.textSettings.open = true; this.textMessage.textContent = '';
-      this.commitUndoStep();
-      this.selectText();
-    } catch (error) { this.textMessage.textContent = error.message; if(this.editor.trackEditor)this.editor.trackEditor.message.textContent=error.message; }
-    finally { this.textButton.disabled = false; }
+    });
   }
 
   renderText() {

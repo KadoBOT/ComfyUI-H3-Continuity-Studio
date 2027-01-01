@@ -55,6 +55,8 @@ See [installation and Codex/Claude Code setup](guide/automation/mcp.md) for uv/v
 
 The full user guide, with screenshots of every feature and the **[Interactive Feature Wizard](https://kadobot.github.io/ComfyUI-H3-Continuity-Studio/wizard/)**, is at **https://kadobot.github.io/ComfyUI-H3-Continuity-Studio/**. Its source is in [`guide/`](guide/).
 
+For custom continuity LoRA/calibrator training, weight verification, and external LoRA setup, see the [Training and continuity weights guide](guide/continuity/training-and-weights.md) and the [native PyTorch training CLI reference](tools/training/README.md).
+
 Deeper reference notes: [Story Studio](docs/QWEN-STORY-STUDIO.md), [external Timeline](docs/EXTERNAL-TIMELINE.md), and [continuity checks](docs/CONTINUITY-CHECK.md). Generation quality and continuity vary with the model, inputs and settings; inspect the resulting joins.
 
 ## Credits

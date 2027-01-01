@@ -419,7 +419,15 @@ def entry_audio_window(entry, first, count, waveform, sample_rate):
     return waveform[..., start:start + sample_at_frame(count, sample_rate)], sample_rate
 
 
-def assemble_entry_audio(items, crossfade_seconds=CROSSFADE_SECONDS, *, loop_wrap=False, cut_audio=None):
+def assemble_entry_audio(
+    items,
+    crossfade_seconds=CROSSFADE_SECONDS,
+    *,
+    loop_wrap=False,
+    cut_audio=None,
+    joins=None,
+    room_tone_matching: bool = True,
+):
     """Assemble audio for `(entry, first, count, played, waveform, sample_rate, break_seam[, continues_prev])` items.
 
     Tracks cumulative decoded sample positions and applies `carried_local_sample` across contiguous
@@ -464,7 +472,12 @@ def assemble_entry_audio(items, crossfade_seconds=CROSSFADE_SECONDS, *, loop_wra
             else 0
         )
         parts.append((front + first + count, front + first, wave, sr, local, ca, head_floor))
-    assembled = assemble_audio(parts, crossfade_seconds=crossfade_seconds)
+    assembled = assemble_audio(
+        parts,
+        crossfade_seconds=crossfade_seconds,
+        joins=joins,
+        room_tone_matching=room_tone_matching,
+    )
     if assembled is None or not loop_wrap:
         return assembled
     out, out_sr = assembled
@@ -643,7 +656,15 @@ def _slice_wave_padded(waveform, start_sample, length, channels):
     return piece
 
 
-def _assemble_audio_with_cuts(normalized, sample_rate, channels, crossfade_seconds):
+def _assemble_audio_with_cuts(
+    normalized,
+    sample_rate,
+    channels,
+    crossfade_seconds,
+    *,
+    joins=None,
+    room_tone_matching: bool = True,
+):
     """Assemble audio when one or more parts carry per-cut J/L `audio_offset` or `audio_crossfade` settings."""
     from . import cut_transitions
 
@@ -825,6 +846,88 @@ def _assemble_audio_with_cuts(normalized, sample_rate, channels, crossfade_secon
         elif (crossfade_seconds > 0 or fade_frames > 0) and waves[i - 1] is not None and waves[i] is not None:
             pending_declicks.append((cut_pos, cuts[i + 1] - cut_pos, cuts[i + 1]))
 
+    # Apply scene-scoped room-tone continuity on plain same-scene cuts without pre-roll or custom cut_audio,
+    # keeping all J/L split edits and explicit raised-cosine crossfades untouched.
+    if room_tone_matching and crossfade_seconds > 0 and pending_declicks:
+        from . import audio_continuity
+
+        declick_by_pos = {cp: idx_d for idx_d, (cp, _, _) in enumerate(pending_declicks)}
+        handled_declicks: set[int] = set()
+        target_fade = max(0, round(float(crossfade_seconds) * sample_rate))
+        min_margin = max(2 * target_fade, 2 * max(2, round(0.005 * sample_rate)), 64)
+        scene_root_idx: int | None = None
+        scene_profile = None
+        matched_segs: set[int] = set()
+
+        def _seg_safe_bounds(seg_idx: int) -> tuple[int, int]:
+            lo = cuts[seg_idx] + (eff_fade_r[seg_idx] if is_custom[seg_idx] else 0)
+            hi = cuts[seg_idx + 1]
+            if seg_idx + 1 < n:
+                hi -= eff_fade_l[seg_idx + 1] if is_custom[seg_idx + 1] else std_fade_lefts[seg_idx + 1]
+            return lo, max(lo, hi)
+
+        for i in range(n):
+            join_mode = joins[i] if (joins is not None and i < len(joins)) else "cut"
+            is_new_scene = i > 0 and str(join_mode).strip().lower() == "new_scene"
+            if is_new_scene:
+                scene_root_idx = None
+                scene_profile = None
+            if waves[i] is None or cuts[i + 1] <= cuts[i]:
+                continue
+            if scene_root_idx is None:
+                scene_root_idx = i
+            if i == 0 or is_custom[i] or std_fade_lefts[i] > 0:
+                continue
+            cut_pos = cuts[i]
+            d_idx = declick_by_pos.get(cut_pos)
+            if d_idx is None or waves[i - 1] is None:
+                continue
+            if is_new_scene:
+                audio_continuity._micro_declick_seam(out, cut_pos, sample_rate)
+                handled_declicks.add(d_idx)
+                continue
+            if scene_profile is None and scene_root_idx is not None:
+                r_lo, r_hi = _seg_safe_bounds(scene_root_idx)
+                if r_hi - r_lo >= 16:
+                    scene_profile = audio_continuity.extract_room_tone_profile(out[:, r_lo:r_hi], sample_rate)
+            if scene_profile is None or float(scene_profile.rms.max()) <= 1e-8:
+                continue
+            prev_lo, prev_hi = _seg_safe_bounds(i - 1)
+            cur_lo, cur_hi = _seg_safe_bounds(i)
+            if (i - 1) not in matched_segs and prev_hi - prev_lo >= 16:
+                matched_p = audio_continuity.match_scene_room_tone(
+                    out[:, prev_lo:prev_hi], scene_profile, sample_rate, join="cut", seed=(i - 1) * 97 + 101
+                )
+                assert isinstance(matched_p, torch.Tensor)
+                out[:, prev_lo:prev_hi] = matched_p
+                matched_segs.add(i - 1)
+            if i not in matched_segs and cur_hi - cur_lo >= 16:
+                matched_c = audio_continuity.match_scene_room_tone(
+                    out[:, cur_lo:cur_hi], scene_profile, sample_rate, join=str(join_mode), seed=i * 97 + 101
+                )
+                assert isinstance(matched_c, torch.Tensor)
+                out[:, cur_lo:cur_hi] = matched_c
+                matched_segs.add(i)
+            tail_n = min(max(0, cut_pos - prev_lo), min_margin)
+            head_n = min(max(0, cur_hi - cut_pos), min_margin)
+            if tail_n > 0 and head_n > 0:
+                seam = audio_continuity.crossbed_same_scene_cut_audio(
+                    out[:, cut_pos - tail_n : cut_pos],
+                    out[:, cut_pos : cut_pos + head_n],
+                    sample_rate,
+                    root_profile=scene_profile,
+                    join=str(join_mode),
+                    crossfade_seconds=float(crossfade_seconds),
+                    preserve_length=True,
+                    match_room_tone=False,
+                    seed=i * 97,
+                )
+                assert isinstance(seam, torch.Tensor)
+                out[:, cut_pos - tail_n : cut_pos] = seam[:, :tail_n]
+                out[:, cut_pos : cut_pos + head_n] = seam[:, tail_n:]
+                handled_declicks.add(d_idx)
+        pending_declicks = [item for idx_d, item in enumerate(pending_declicks) if idx_d not in handled_declicks]
+
     # Apply deferred de-click fallbacks after all crossfades so adjacent fades cannot overwrite them.
     for cut_pos, span, seg_e in pending_declicks:
         _declick_cut(out, cut_pos, span, seg_e, sample_rate)
@@ -837,7 +940,13 @@ def _assemble_audio_with_cuts(normalized, sample_rate, channels, crossfade_secon
     return out, sample_rate
 
 
-def assemble_audio(parts, crossfade_seconds=CROSSFADE_SECONDS):
+def assemble_audio(
+    parts,
+    crossfade_seconds=CROSSFADE_SECONDS,
+    *,
+    joins=None,
+    room_tone_matching: bool = True,
+):
     """Join segment audio on the 24 fps timeline.
 
     `parts` holds `(frames, context_frames, waveform [C, S] or None, sample_rate or None)` or a 5-tuple ending
@@ -848,6 +957,9 @@ def assemble_audio(parts, crossfade_seconds=CROSSFADE_SECONDS):
     J/L head handles).
     Each segment fills the span of its new frames from its own waveform, starting after its carried
     frames, and fades in over the end of the previous segment from its own decode of that moment.
+    On same-scene cuts without pre-roll overlap (`fade == 0`, `crossfade_seconds > 0`, `room_tone_matching=True`),
+    applies scene-scoped O(N) room-tone matching (at most once per clip) and boundary-only equal-power
+    cross-bedding while isolating `join == "new_scene"` boundaries with micro-declick.
     Returns `(waveform, sample_rate)`, or `None` when no segment has audio."""
     normalized = [
         (
@@ -871,18 +983,40 @@ def assemble_audio(parts, crossfade_seconds=CROSSFADE_SECONDS):
         for _, _, _, _, _, ca, _ in normalized[1:]
     )
     if has_cut_audio:
-        return _assemble_audio_with_cuts(normalized, sample_rate, channels, crossfade_seconds)
+        return _assemble_audio_with_cuts(
+            normalized,
+            sample_rate,
+            channels,
+            crossfade_seconds,
+            joins=joins,
+            room_tone_matching=room_tone_matching,
+        )
     total = sample_at_frame(sum(f - c for f, c, *_ in normalized), sample_rate)
     out = torch.zeros(channels, total)
     position = 0
     real_end = 0
+    scene_root_span: tuple[int, int] | None = None
+    scene_profile = None
+    prev_span: tuple[int, int] | None = None
+    prev_matched = False
+    target_fade = max(0, round(float(crossfade_seconds) * sample_rate)) if crossfade_seconds > 0 else 0
+    min_margin = max(2 * target_fade, 2 * max(2, round(0.005 * sample_rate)), 64) if crossfade_seconds > 0 else 0
+
     for index, (frames, context, waveform, rate, local_override, _, head_floor) in enumerate(normalized):
+        join_mode = joins[index] if (joins is not None and index < len(joins)) else "cut"
+        is_new_scene = index > 0 and str(join_mode).strip().lower() == "new_scene"
+        if is_new_scene:
+            scene_profile = None
+            scene_root_span = None
+            prev_matched = False
         start = sample_at_frame(position, sample_rate)
         position += frames - context
         end = sample_at_frame(position, sample_rate)
         if waveform is None:
             if crossfade_seconds > 0 and 0 < real_end <= start:
                 _taper_tail(out, real_end, sample_rate)
+            prev_span = None
+            prev_matched = False
             continue
         waveform = waveform.float().cpu()
         hf = max(0, int(head_floor or 0))
@@ -908,6 +1042,7 @@ def assemble_audio(parts, crossfade_seconds=CROSSFADE_SECONDS):
             actual_len = fade + span
         elif actual_len < fade + span:
             piece = torch.nn.functional.pad(piece, (0, fade + span - actual_len))
+        real_piece_len = min(max(0, actual_len - fade), span)
         if fade > 0:
             valid_fade = max(0, min(fade, real_end - (start - fade)))
             if valid_fade > 0:
@@ -919,10 +1054,90 @@ def assemble_audio(parts, crossfade_seconds=CROSSFADE_SECONDS):
             if valid_fade < fade:
                 out[:, start - fade + valid_fade:start] = piece[:, valid_fade:fade]
             out[:, start:end] = piece[:, fade:]
+            if scene_root_span is None and real_piece_len > 0:
+                scene_root_span = (start, start + real_piece_len)
+            prev_span = (start, start + real_piece_len) if real_piece_len > 0 else None
+            prev_matched = False
         else:
-            out[:, start:end] = piece
-            if crossfade_seconds > 0 and real_end >= start:
-                _declick_cut(out, start, actual_len, end, sample_rate)
+            if (
+                room_tone_matching
+                and crossfade_seconds > 0
+                and index > 0
+                and real_end >= start
+                and prev_span is not None
+                and real_piece_len > 0
+            ):
+                from . import audio_continuity
+
+                if is_new_scene:
+                    out[:, start:end] = piece
+                    audio_continuity._micro_declick_seam(out, start, sample_rate)
+                    scene_root_span = (start, start + real_piece_len)
+                    scene_profile = None
+                    prev_span = (start, start + real_piece_len)
+                    prev_matched = False
+                else:
+                    if scene_profile is None:
+                        rs, re = scene_root_span if scene_root_span is not None else prev_span
+                        if re - rs >= 16:
+                            scene_profile = audio_continuity.extract_room_tone_profile(out[:, rs:re], sample_rate)
+                    if scene_profile is not None and float(scene_profile.rms.max()) > 1e-8:
+                        ps, pe = prev_span
+                        if not prev_matched and pe - ps >= 16:
+                            matched_prev = audio_continuity.match_scene_room_tone(
+                                out[:, ps:pe],
+                                scene_profile,
+                                sample_rate,
+                                join="cut",
+                                seed=(index - 1) * 97 + 101,
+                            )
+                            assert isinstance(matched_prev, torch.Tensor)
+                            out[:, ps:pe] = matched_prev
+                            prev_matched = True
+                        if real_piece_len >= 16:
+                            matched_cur = audio_continuity.match_scene_room_tone(
+                                piece[:, :real_piece_len],
+                                scene_profile,
+                                sample_rate,
+                                join=str(join_mode),
+                                seed=index * 97 + 101,
+                            )
+                            assert isinstance(matched_cur, torch.Tensor)
+                            piece = piece.clone()
+                            piece[:, :real_piece_len] = matched_cur
+                        out[:, start:end] = piece
+                        tail_n = min(max(0, start - ps), min_margin)
+                        head_n = min(real_piece_len, min_margin)
+                        if tail_n > 0 and head_n > 0:
+                            seam = audio_continuity.crossbed_same_scene_cut_audio(
+                                out[:, start - tail_n : start],
+                                out[:, start : start + head_n],
+                                sample_rate,
+                                root_profile=scene_profile,
+                                join=str(join_mode),
+                                crossfade_seconds=float(crossfade_seconds),
+                                preserve_length=True,
+                                match_room_tone=False,
+                                seed=index * 97,
+                            )
+                            assert isinstance(seam, torch.Tensor)
+                            out[:, start - tail_n : start] = seam[:, :tail_n]
+                            out[:, start : start + head_n] = seam[:, tail_n:]
+                        prev_span = (start, start + real_piece_len)
+                        prev_matched = True
+                    else:
+                        out[:, start:end] = piece
+                        _declick_cut(out, start, actual_len, end, sample_rate)
+                        prev_span = (start, start + real_piece_len)
+                        prev_matched = False
+            else:
+                out[:, start:end] = piece
+                if crossfade_seconds > 0 and real_end >= start:
+                    _declick_cut(out, start, actual_len, end, sample_rate)
+                if scene_root_span is None and real_piece_len > 0:
+                    scene_root_span = (start, start + real_piece_len)
+                prev_span = (start, start + real_piece_len) if real_piece_len > 0 else None
+                prev_matched = False
         real_end = min(total, start - fade + min(actual_len, fade + span))
     if crossfade_seconds > 0 and 0 < real_end < total:
         _taper_tail(out, real_end, sample_rate)

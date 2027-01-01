@@ -137,13 +137,123 @@ def _record_clip_window(entry_dir, entry, record):
     else:
         delivered = timing.frames_for_tokens(tokens)
     if _is_retimed_record(record):
-        local_indices, _ = _retimed_frame_indices(record, entry, entry_dir, delivered)
-        return min(local_indices), max(local_indices) + 1, delivered, tokens
+        retime_count = max(5, delivered) if not record.get("whole") else delivered
+        local_indices, _ = _retimed_frame_indices(record, entry, entry_dir, retime_count)
+        return min(local_indices), max(local_indices) + 1, retime_count, tokens
     is_imported = bool(entry.get("imported") or (entry.get("timeline") or {}).get("imported"))
     has_latents = (not is_imported) and store.has_segment_latents(entry_dir, entry)
     context = int(entry.get("context_frames") or 0) if has_latents else 0
     win_start_clip = max(0, int(record["frame"]) - context)
     return win_start_clip, win_start_clip + delivered, delivered, tokens
+
+
+def _resolve_source_edit_frame(timeline, source, frame, label, *, is_selected=False):
+    """Resolve clip trim/speed/reverse bounds and map `frame` into trimmed clip-local coordinates."""
+    from . import stacks
+
+    trim_in, trim_end, base_frames = stacks._box_trim(timeline, source)
+    speed = rules.clip_speed(timeline, source)
+    reverse = rules.clip_reverse(timeline, source)
+    is_retimed = (speed != rules.DEFAULT_CLIP_SPEED or reverse)
+    if is_retimed:
+        clamped_frame = _map_retimed_moment(
+            frame, trim_in, trim_end, base_frames, speed, reverse, label, is_selected=is_selected
+        )
+    else:
+        clamped_frame = frame
+        if trim_in > 0 or trim_end < base_frames:
+            clamped_frame = max(trim_in, min(frame, max(trim_in, trim_end - 5)))
+    return trim_in, trim_end, base_frames, speed, reverse, is_retimed, clamped_frame
+
+
+def _raw_frame_for_source(entry_dir, entry, clamped_frame, trim_in, is_imported, is_retimed):
+    """Convert a trimmed clip-local frame to the raw segment frame coordinate stored on a memory record."""
+    if is_retimed:
+        if is_imported or not store.has_segment_latents(entry_dir, entry):
+            return clamped_frame
+        context = int(entry.get("context_frames") or 0)
+        return min(max(context + trim_in, context + clamped_frame), max(0, entry["frames"] - 1))
+    # Two tokens are five frames. Starting on a full 17-frame cycle preserves H3's temporal phase; the first
+    # cycle after the carried frames keeps the window on the source box's own frames.
+    return window_frame(entry, clamped_frame)
+
+
+def _overlapping_visual_patches(folder, timeline, source, entry_dir, entry, record, manifest_box, take_index_box):
+    """Return `stacks.visual_patch_stamp_record` entries for active visual patches overlapping `record`."""
+    from . import stacks
+
+    box_patches = stacks._box_patches(timeline, source)
+    if not box_patches:
+        return []
+    if manifest_box[0] is None and folder:
+        manifest_box[0] = store.load_manifest(folder)
+    if take_index_box[0] is None and folder and any(p.get("source_take") for p in box_patches):
+        take_index_box[0] = stacks.TakeIndex(folder)
+    active_patches = stacks._active_patches(
+        folder, timeline, manifest_box[0], source, entry, take_index=take_index_box[0]
+    )
+    win_start_clip, win_end_clip, _, _ = _record_clip_window(entry_dir, entry, record)
+    return [
+        stacks.visual_patch_stamp_record(p, p_dir, p_entry)
+        for (p, p_dir, p_entry) in active_patches
+        if p.get("kind") in stacks.VISUAL_PATCH_KINDS
+        and p["out_frame"] > win_start_clip
+        and p["in_frame"] < win_end_clip
+    ]
+
+
+def _resolve_single_patch_latent_slice(
+    folder,
+    entry_dir,
+    entry,
+    raw_frame,
+    win_start_clip,
+    win_end_clip,
+    tokens,
+    patch,
+    *,
+    is_imported,
+    width=None,
+    height=None,
+    manifest_box,
+    take_index_box,
+):
+    """Return `(p_dir, p_entry, patch_start_tok)` for a zero-VAE single-patch raw latent load, or `None`."""
+    from . import stacks
+
+    if not stacks.patch_raw_latent_eligible(patch, win_start_clip, win_end_clip):
+        return None
+    if manifest_box[0] is None and folder:
+        manifest_box[0] = store.load_manifest(folder)
+    if take_index_box[0] is None and folder and patch.get("source_take"):
+        take_index_box[0] = stacks.TakeIndex(folder)
+    found = stacks._resolve_patch_entry(folder, manifest_box[0], patch, take_index=take_index_box[0])
+    if found is None:
+        return None
+    p_dir, p_entry = found
+    dim_ok = (
+        (not width or not p_entry.get("latent_width") or int(p_entry["latent_width"]) == int(width))
+        and (not height or not p_entry.get("latent_height") or int(p_entry["latent_height"]) == int(height))
+    )
+    if p_entry is None or not dim_ok or not store.has_segment_latents(p_dir, p_entry):
+        return None
+    patch_win = p_entry.get("patch_window") or (p_entry.get("timeline") or {}).get("patch_window") or {}
+    is_full = bool(p_entry.get("latent_is_full_clip") or patch_win.get("is_full_clip", True))
+    out_start_l = 0 if is_full else int(patch_win.get("output_start_l") or 0)
+    base_ctx = int(entry.get("context_frames") or 0)
+    base_start_l = (
+        int(raw_frame)
+        if (not is_imported and store.has_segment_latents(entry_dir, entry))
+        else (base_ctx + win_start_clip)
+    )
+    patch_start_l = base_start_l - out_start_l
+    if patch_start_l < 0 or patch_start_l % timing.GRID_STEP != 0:
+        return None
+    patch_start_tok = (patch_start_l // timing.GRID_STEP) * 5
+    patch_total_tok = store.video_tokens(p_dir, p_entry)
+    if patch_start_tok + int(tokens) > patch_total_tok:
+        return None
+    return p_dir, p_entry, patch_start_tok
 
 
 def _resolve_source_index(timeline, record):
@@ -168,10 +278,13 @@ def records(timeline, index, folder, entries, is_done, width=None, height=None, 
     if timeline.boxes[index].memory == "framepack":
         from . import framepack_memory
         return framepack_memory.build_records(
-            timeline, index, folder, entries, is_done, width=width, height=height, layer_entries=layer_entries
+            timeline, index, folder, entries, is_done, width=width, height=height, layer_entries=layer_entries,
+            manifest=manifest, take_index=take_index,
         )
     from . import stacks
     result = []
+    manifest_box = [manifest]
+    take_index_box = [take_index]
     is_selected = timeline.boxes[index].memory == "selected"
     user_selected = (
         {(m.get("box"), m.get("frame"), m.get("label") or "visual continuity")
@@ -180,19 +293,10 @@ def records(timeline, index, folder, entries, is_done, width=None, height=None, 
     )
     for number, (source, frame, label) in enumerate(rules.memory_sources(timeline, index)):
         whole = number == 0 and rules.replays_previous(timeline, index)
-        trim_in, trim_end, base_frames = stacks._box_trim(timeline, source)
-        speed = rules.clip_speed(timeline, source)
-        reverse = rules.clip_reverse(timeline, source)
-        is_retimed = (speed != rules.DEFAULT_CLIP_SPEED or reverse)
-        if is_retimed:
-            item_is_selected = is_selected and (timeline.boxes[source].id, frame, label) in user_selected
-            clamped_frame = _map_retimed_moment(
-                frame, trim_in, trim_end, base_frames, speed, reverse, label, is_selected=item_is_selected
-            )
-        else:
-            clamped_frame = frame
-            if trim_in > 0 or trim_end < base_frames:
-                clamped_frame = max(trim_in, min(frame, max(trim_in, trim_end - 5)))
+        item_is_selected = is_selected and (timeline.boxes[source].id, frame, label) in user_selected
+        trim_in, trim_end, base_frames, speed, reverse, is_retimed, clamped_frame = _resolve_source_edit_frame(
+            timeline, source, frame, label, is_selected=item_is_selected
+        )
         if whole:
             if reverse:
                 video = layers.on_screen(timeline, source, trim_in)
@@ -214,11 +318,13 @@ def records(timeline, index, folder, entries, is_done, width=None, height=None, 
         else:
             pinned_source = stacks._box_source_take(timeline, source)
             if pinned_source is not None:
-                if manifest is None:
-                    manifest = store.load_manifest(folder)
-                if take_index is None:
-                    take_index = stacks.TakeIndex(folder)
-                resolved = stacks._find_take_by_created(folder, manifest, pinned_source, take_index=take_index)
+                if manifest_box[0] is None:
+                    manifest_box[0] = store.load_manifest(folder)
+                if take_index_box[0] is None:
+                    take_index_box[0] = stacks.TakeIndex(folder)
+                resolved = stacks._find_take_by_created(
+                    folder, manifest_box[0], pinned_source, take_index=take_index_box[0]
+                )
                 if resolved is None or not (
                     store.has_segment_latents(resolved[0], resolved[1])
                     or store.has_segment_media(resolved[0], resolved[1])
@@ -241,16 +347,7 @@ def records(timeline, index, folder, entries, is_done, width=None, height=None, 
                 and ((width is not None and entry.get("latent_width") != width)
                      or (height is not None and entry.get("latent_height") != height))):
             raise ValueError(f"H3 Timeline: memory source box {source + 1} has a different resolution; render it again")
-        if is_retimed:
-            if is_imported or not store.has_segment_latents(entry_dir, entry):
-                raw = clamped_frame
-            else:
-                context = int(entry.get("context_frames") or 0)
-                raw = min(max(context + trim_in, context + clamped_frame), max(0, entry["frames"] - 1))
-        else:
-            # Two tokens are five frames. Starting on a full 17-frame cycle preserves H3's temporal phase; the first
-            # cycle after the carried frames keeps the window on the source box's own frames.
-            raw = window_frame(entry, clamped_frame)
+        raw = _raw_frame_for_source(entry_dir, entry, clamped_frame, trim_in, is_imported, is_retimed)
         record = {"box": timeline.boxes[source].id, "index": source + 1, "frame": raw, "label": label,
                   "created": entry.get("created"), "layout": (entry.get("timeline") or {}).get("layout"),
                   "file_stamp": store.latent_stamp(entry_dir, entry)}
@@ -320,30 +417,220 @@ def records(timeline, index, folder, entries, is_done, width=None, height=None, 
             record.update(frame=start_frame, tokens=tokens, frames=delivered, whole=True,
                           new_scene=timeline.boxes[index].new_scene)
         if video == timeline.boxes[source].id:
-            box_patches = stacks._box_patches(timeline, source)
-            if box_patches:
-                if manifest is None and folder:
-                    manifest = store.load_manifest(folder)
-                if take_index is None and folder and any(p.get("source_take") for p in box_patches):
-                    take_index = stacks.TakeIndex(folder)
-                active_patches = stacks._active_patches(
-                    folder, timeline, manifest, source, entry, take_index=take_index
-                )
-                win_start_clip, win_end_clip, _, _ = _record_clip_window(entry_dir, entry, record)
-                overlapping = [
-                    stacks.visual_patch_stamp_record(p, p_dir, p_entry)
-                    for (p, p_dir, p_entry) in active_patches
-                    if p.get("kind") in stacks.VISUAL_PATCH_KINDS
-                    and p["out_frame"] > win_start_clip
-                    and p["in_frame"] < win_end_clip
-                ]
-                if overlapping:
-                    record["patches"] = overlapping
+            overlapping = _overlapping_visual_patches(
+                folder, timeline, source, entry_dir, entry, record, manifest_box, take_index_box
+            )
+            if overlapping:
+                record["patches"] = overlapping
         if not any(item["index"] == record["index"] and item["frame"] == record["frame"]
                    and item.get("whole", False) == record.get("whole", False)
                    and item.get("layer") == record.get("layer") for item in result):
             result.append(record)
     return result
+
+
+def load_record_latent(
+    folder,
+    entries,
+    record,
+    layer_entries=None,
+    *,
+    vae=None,
+    width=None,
+    height=None,
+    manifest_box=None,
+    take_index_box=None,
+    timeline=None,
+    default_tokens=2,
+):
+    """Load one memory record's H3 video latent window `[1, 24, tokens, H, W]`, honoring patches, retiming, and imports."""
+    from . import imported_videos, stacks
+
+    if manifest_box is None:
+        manifest_box = [None]
+    if take_index_box is None:
+        take_index_box = [None]
+
+    tokens = int(record.get("tokens", default_tokens))
+    entry_dir = folder
+    if "layer" in record:
+        entry = (layer_entries or {}).get(record["layer"])
+        if entry is None:
+            raise ValueError(
+                f"H3 Timeline: memory source box {record['index']}'s video layer {record['layer']!r} is missing"
+            )
+    elif record.get("source_take"):
+        if manifest_box[0] is None:
+            manifest_box[0] = store.load_manifest(folder)
+        if take_index_box[0] is None:
+            take_index_box[0] = stacks.TakeIndex(folder)
+        resolved = stacks._find_take_by_created(
+            folder, manifest_box[0], record["source_take"], take_index=take_index_box[0]
+        )
+        if resolved is None:
+            raise ValueError(f"H3 Timeline: memory source box {record['index']} pinned take is missing")
+        entry_dir, entry = resolved
+    else:
+        entry = entries[record["index"]]
+
+    is_imported = bool(entry.get("imported") or (entry.get("timeline") or {}).get("imported"))
+    rec_patches = record.get("patches") or []
+    is_retimed = _is_retimed_record(record) and "stack" not in entry
+    video = None
+
+    if rec_patches and "layer" not in record:
+        if manifest_box[0] is None and folder:
+            manifest_box[0] = store.load_manifest(folder)
+        if take_index_box[0] is None and folder and any(p.get("source_take") for p in rec_patches):
+            take_index_box[0] = stacks.TakeIndex(folder)
+        win_start_clip, win_end_clip, delivered, _ = _record_clip_window(entry_dir, entry, record)
+        # Zero-VAE fast path: single unfaded, unmasked AI patch covering the full window with valid latents
+        # (never slice raw causal H3 latents when retimed/reversed).
+        if len(rec_patches) == 1 and not is_retimed:
+            patch_slice = _resolve_single_patch_latent_slice(
+                folder,
+                entry_dir,
+                entry,
+                record["frame"],
+                win_start_clip,
+                win_end_clip,
+                tokens,
+                rec_patches[0],
+                is_imported=is_imported,
+                width=width,
+                height=height,
+                manifest_box=manifest_box,
+                take_index_box=take_index_box,
+            )
+            if patch_slice is not None:
+                p_dir, p_entry, patch_start_tok = patch_slice
+                video = store.load_video_window(p_dir, p_entry, patch_start_tok, tokens)
+        # Composited fallback: build/reuse stack@<clip_id>.mp4 and VAE-encode only the selected window.
+        if video is None:
+            if vae is None:
+                raise ValueError(
+                    f"H3 Timeline: connect vae to load patched visual memory from clip {record['index']}"
+                )
+            source_index = _resolve_source_index(timeline, record)
+            if timeline is None or source_index is None:
+                raise ValueError(
+                    f"H3 Timeline: timeline is required to composite patched visual memory for clip {record['index']}"
+                )
+            stack_entry = stacks.ensure_clip_stack(folder, timeline, manifest_box[0], source_index)
+            if stack_entry is None or not stack_entry.get("video"):
+                raise ValueError(
+                    f"H3 Timeline: clip {record['index']} has no composited video for patched visual memory"
+                )
+            trim_in, trim_end, _ = stacks._box_trim(timeline, source_index)
+            if is_retimed:
+                local_indices, _ = _retimed_frame_indices(record, entry, entry_dir, delivered)
+                speed = float(record.get("speed") or rules.DEFAULT_CLIP_SPEED)
+                reverse = bool(record.get("reverse", False))
+                visible = max(1, rules.retimed_frames(max(1, trim_end - trim_in), speed))
+                first_src = local_indices[0]
+                stack_start = max(
+                    0,
+                    min(
+                        visible - 1,
+                        int(round(((trim_end - 1 - first_src) if reverse else (first_src - trim_in)) / speed)),
+                    ),
+                )
+            else:
+                stack_start = max(0, win_start_clip - trim_in)
+            want_frames = (
+                min(max(1, delivered), rules.MAX_FRAMES)
+                if record.get("whole")
+                else max(5, timing.frames_for_tokens(tokens))
+            )
+            vid = stack_entry.get("video") or {}
+            target_w = int(width or entry.get("latent_width") or vid.get("width") or 0)
+            target_h = int(height or entry.get("latent_height") or vid.get("height") or 0)
+            video, _, _ = imported_videos.encode_clip_window(
+                folder, stack_entry, stack_start, want_frames, target_w, target_h, vae, carry_audio=False,
+            )
+            if video.shape[2] > tokens:
+                video = video[:, :, :tokens].clone()
+    elif is_retimed:
+        if vae is None:
+            raise ValueError(
+                f"H3 Timeline: connect vae to load retimed visual memory from box {record['index']}"
+            )
+        import os
+        from . import box_checks, color
+        delivered = (
+            int(record["frames"])
+            if record.get("frames") is not None
+            else max(5, timing.frames_for_tokens(tokens))
+        )
+        grid_frames = max(5, timing.frames_for_tokens(tokens))
+        local_indices, context = _retimed_frame_indices(record, entry, entry_dir, delivered)
+        if len(local_indices) < grid_frames:
+            local_indices = local_indices + local_indices[-1:] * (grid_frames - len(local_indices))
+        else:
+            local_indices = local_indices[:grid_frames]
+        vid = entry.get("video") if isinstance(entry.get("video"), dict) else {}
+        video_file = vid.get("file")
+        video_path = os.path.join(entry_dir, video_file) if video_file else None
+        has_video = bool(video_path and os.path.isfile(video_path))
+        has_latents = store.has_segment_latents(entry_dir, entry)
+        can_decode_latents = has_latents and hasattr(vae, "decode")
+        space = (vid.get("color_space") or "sRGB") if vid else "sRGB"
+        mp4_clean = (
+            has_video
+            and not box_checks.is_post_processed_video(entry)
+            and space not in color.HDR_SPACES
+        )
+        if mp4_clean or (has_video and not can_decode_latents):
+            target_w = int(width or entry.get("latent_width") or vid.get("width") or 0)
+            target_h = int(height or entry.get("latent_height") or vid.get("height") or 0)
+            frames_t = _load_retimed_video_frames(video_path, local_indices, target_w, target_h)
+            video = vae.encode(frames_t)
+        elif can_decode_latents:
+            # Reorder/retime in pixel space and re-encode; never reverse raw causal H3 latents.
+            raw_indices = [context + idx for idx in local_indices]
+            lo_raw, hi_raw = min(raw_indices), max(raw_indices)
+            lo_win = lo_raw // timing.GRID_STEP * timing.GRID_STEP
+            start_tok = lo_win // timing.GRID_STEP * 5
+            span_frames = hi_raw - lo_win + 1
+            total_tok = timing.tokens_for_frames(entry["frames"])
+            max_tok = max(1, total_tok - start_tok)
+            span_tok = next((t for t in range(1, max_tok + 1)
+                             if timing.frames_for_tokens(t) >= span_frames), max_tok)
+            raw_lat = store.load_video_window(entry_dir, entry, start_tok, span_tok)
+            decoded = vae.decode(raw_lat)
+            decoded = decoded.reshape(-1, *decoded.shape[-3:])
+            pick_idx = [min(len(decoded) - 1, max(0, r - lo_win)) for r in raw_indices]
+            video = vae.encode(decoded[pick_idx])
+        else:
+            raise ValueError(f"H3 Timeline: memory source box {record['index']} has no decodable media to retime")
+        if video.ndim == 4:
+            video = video.unsqueeze(0)
+        video = video[:1]
+        if video.shape[2] > tokens:
+            video = video[:, :, :tokens].clone()
+    elif is_imported or (not store.has_segment_latents(entry_dir, entry) and store.has_segment_media(entry_dir, entry)):
+        if vae is None:
+            raise ValueError(
+                f"H3 Timeline: connect vae to load visual memory from imported clip {record['index']}"
+            )
+        vid = entry.get("video") or {}
+        target_w = int(width or vid.get("width") or 0)
+        target_h = int(height or vid.get("height") or 0)
+        if record.get("whole"):
+            want_frames = min(max(1, int(record.get("frames") or store.played_frames(entry))), rules.MAX_FRAMES)
+        else:
+            want_frames = max(5, timing.frames_for_tokens(tokens))
+        video, _, _ = imported_videos.encode_clip_window(
+            entry_dir, entry, int(record["frame"]), want_frames, target_w, target_h, vae, carry_audio=False,
+        )
+        if video.shape[2] > tokens:
+            video = video[:, :, :tokens].clone()
+    else:
+        video = store.load_video_window(entry_dir, entry, (int(record["frame"]) // timing.GRID_STEP) * 5, tokens)
+
+    if video.ndim != 5 or video.shape[1] != 24 or video.shape[2] != tokens:
+        raise ValueError(f"H3 Timeline: memory source box {record['index']} has an invalid H3 latent window")
+    return video
 
 
 def load(folder, entries, records, layer_entries=None, *, vae=None, width=None, height=None,
@@ -352,186 +639,27 @@ def load(folder, entries, records, layer_entries=None, *, vae=None, width=None, 
     if any("framepack_tier" in record for record in records):
         from . import framepack_memory
         return framepack_memory.load_packed_latents(
-            folder, entries, records, layer_entries=layer_entries, vae=vae, width=width, height=height
+            folder, entries, records, layer_entries=layer_entries, vae=vae, width=width, height=height,
+            manifest=manifest, take_index=take_index, timeline=timeline,
         )
-    from . import imported_videos, stacks
-    windows = []
-    for record in records:
-        tokens = record.get("tokens", 2)
-        entry_dir = folder
-        if "layer" in record:
-            entry = (layer_entries or {}).get(record["layer"])
-            if entry is None:
-                raise ValueError(
-                    f"H3 Timeline: memory source box {record['index']}'s video layer {record['layer']!r} is missing"
-                )
-        elif record.get("source_take"):
-            if manifest is None:
-                manifest = store.load_manifest(folder)
-            if take_index is None:
-                take_index = stacks.TakeIndex(folder)
-            resolved = stacks._find_take_by_created(folder, manifest, record["source_take"], take_index=take_index)
-            if resolved is None:
-                raise ValueError(f"H3 Timeline: memory source box {record['index']} pinned take is missing")
-            entry_dir, entry = resolved
-        else:
-            entry = entries[record["index"]]
-        is_imported = bool(entry.get("imported") or (entry.get("timeline") or {}).get("imported"))
-        rec_patches = record.get("patches") or []
-        is_retimed = _is_retimed_record(record) and "stack" not in entry
-        video = None
-        if rec_patches and "layer" not in record:
-            if manifest is None and folder:
-                manifest = store.load_manifest(folder)
-            if take_index is None and folder and any(p.get("source_take") for p in rec_patches):
-                take_index = stacks.TakeIndex(folder)
-            win_start_clip, win_end_clip, delivered, _ = _record_clip_window(entry_dir, entry, record)
-            # Zero-VAE fast path: single unfaded, unmasked AI patch covering the full window with valid latents
-            # (never slice raw causal H3 latents when retimed/reversed).
-            if len(rec_patches) == 1 and not is_retimed:
-                p = rec_patches[0]
-                if stacks.patch_raw_latent_eligible(p, win_start_clip, win_end_clip):
-                    found = stacks._resolve_patch_entry(folder, manifest, p, take_index=take_index)
-                    if found is not None:
-                        p_dir, p_entry = found
-                        dim_ok = (
-                            (not width or not p_entry.get("latent_width") or int(p_entry["latent_width"]) == int(width))
-                            and (not height or not p_entry.get("latent_height") or int(p_entry["latent_height"]) == int(height))
-                        )
-                        if p_entry is not None and dim_ok and store.has_segment_latents(p_dir, p_entry):
-                            patch_win = p_entry.get("patch_window") or (p_entry.get("timeline") or {}).get("patch_window") or {}
-                            is_full = bool(p_entry.get("latent_is_full_clip") or patch_win.get("is_full_clip", True))
-                            out_start_l = 0 if is_full else int(patch_win.get("output_start_l") or 0)
-                            base_ctx = int(entry.get("context_frames") or 0)
-                            base_start_l = (
-                                int(record["frame"])
-                                if (not is_imported and store.has_segment_latents(entry_dir, entry))
-                                else (base_ctx + win_start_clip)
-                            )
-                            patch_start_l = base_start_l - out_start_l
-                            if patch_start_l >= 0 and patch_start_l % timing.GRID_STEP == 0:
-                                patch_start_tok = (patch_start_l // timing.GRID_STEP) * 5
-                                patch_total_tok = store.video_tokens(p_dir, p_entry)
-                                if patch_start_tok + tokens <= patch_total_tok:
-                                    video = store.load_video_window(p_dir, p_entry, patch_start_tok, tokens)
-            # Composited fallback: build/reuse stack@<clip_id>.mp4 and VAE-encode only the selected window.
-            if video is None:
-                if vae is None:
-                    raise ValueError(
-                        f"H3 Timeline: connect vae to load patched visual memory from clip {record['index']}"
-                    )
-                source_index = _resolve_source_index(timeline, record)
-                if timeline is None or source_index is None:
-                    raise ValueError(
-                        f"H3 Timeline: timeline is required to composite patched visual memory for clip {record['index']}"
-                    )
-                stack_entry = stacks.ensure_clip_stack(folder, timeline, manifest, source_index)
-                if stack_entry is None or not stack_entry.get("video"):
-                    raise ValueError(
-                        f"H3 Timeline: clip {record['index']} has no composited video for patched visual memory"
-                    )
-                trim_in, trim_end, _ = stacks._box_trim(timeline, source_index)
-                if is_retimed:
-                    local_indices, _ = _retimed_frame_indices(record, entry, entry_dir, delivered)
-                    speed = float(record.get("speed") or rules.DEFAULT_CLIP_SPEED)
-                    reverse = bool(record.get("reverse", False))
-                    visible = max(1, rules.retimed_frames(max(1, trim_end - trim_in), speed))
-                    first_src = local_indices[0]
-                    stack_start = max(
-                        0,
-                        min(
-                            visible - 1,
-                            int(round(((trim_end - 1 - first_src) if reverse else (first_src - trim_in)) / speed)),
-                        ),
-                    )
-                else:
-                    stack_start = max(0, win_start_clip - trim_in)
-                want_frames = min(max(1, delivered), rules.MAX_FRAMES) if record.get("whole") else timing.frames_for_tokens(tokens)
-                vid = stack_entry.get("video") or {}
-                target_w = int(width or entry.get("latent_width") or vid.get("width") or 0)
-                target_h = int(height or entry.get("latent_height") or vid.get("height") or 0)
-                video, _, _ = imported_videos.encode_clip_window(
-                    folder, stack_entry, stack_start, want_frames, target_w, target_h, vae, carry_audio=False,
-                )
-                if video.shape[2] > tokens:
-                    video = video[:, :, :tokens]
-        elif is_retimed:
-            if vae is None:
-                raise ValueError(
-                    f"H3 Timeline: connect vae to load retimed visual memory from box {record['index']}"
-                )
-            import os
-            from . import box_checks, color
-            delivered = int(record["frames"]) if record.get("frames") is not None else timing.frames_for_tokens(tokens)
-            grid_frames = timing.frames_for_tokens(tokens)
-            local_indices, context = _retimed_frame_indices(record, entry, entry_dir, delivered)
-            if len(local_indices) < grid_frames:
-                local_indices = local_indices + local_indices[-1:] * (grid_frames - len(local_indices))
-            else:
-                local_indices = local_indices[:grid_frames]
-            vid = entry.get("video") if isinstance(entry.get("video"), dict) else {}
-            video_file = vid.get("file")
-            video_path = os.path.join(entry_dir, video_file) if video_file else None
-            has_video = bool(video_path and os.path.isfile(video_path))
-            has_latents = store.has_segment_latents(entry_dir, entry)
-            can_decode_latents = has_latents and hasattr(vae, "decode")
-            space = (vid.get("color_space") or "sRGB") if vid else "sRGB"
-            mp4_clean = (
-                has_video
-                and not box_checks.is_post_processed_video(entry)
-                and space not in color.HDR_SPACES
-            )
-            if mp4_clean or (has_video and not can_decode_latents):
-                target_w = int(width or entry.get("latent_width") or vid.get("width") or 0)
-                target_h = int(height or entry.get("latent_height") or vid.get("height") or 0)
-                frames_t = _load_retimed_video_frames(video_path, local_indices, target_w, target_h)
-                video = vae.encode(frames_t)
-            elif can_decode_latents:
-                # Reorder/retime in pixel space and re-encode; never reverse raw causal H3 latents.
-                raw_indices = [context + idx for idx in local_indices]
-                lo_raw, hi_raw = min(raw_indices), max(raw_indices)
-                lo_win = lo_raw // timing.GRID_STEP * timing.GRID_STEP
-                start_tok = lo_win // timing.GRID_STEP * 5
-                span_frames = hi_raw - lo_win + 1
-                total_tok = timing.tokens_for_frames(entry["frames"])
-                max_tok = max(1, total_tok - start_tok)
-                span_tok = next((t for t in range(1, max_tok + 1)
-                                 if timing.frames_for_tokens(t) >= span_frames), max_tok)
-                raw_lat = store.load_video_window(entry_dir, entry, start_tok, span_tok)
-                decoded = vae.decode(raw_lat)
-                decoded = decoded.reshape(-1, *decoded.shape[-3:])
-                pick_idx = [min(len(decoded) - 1, max(0, r - lo_win)) for r in raw_indices]
-                video = vae.encode(decoded[pick_idx])
-            else:
-                raise ValueError(f"H3 Timeline: memory source box {record['index']} has no decodable media to retime")
-            if video.ndim == 4:
-                video = video.unsqueeze(0)
-            video = video[:1]
-            if video.shape[2] > tokens:
-                video = video[:, :, :tokens]
-        elif is_imported or (not store.has_segment_latents(entry_dir, entry) and store.has_segment_media(entry_dir, entry)):
-            if vae is None:
-                raise ValueError(
-                    f"H3 Timeline: connect vae to load visual memory from imported clip {record['index']}"
-                )
-            vid = entry.get("video") or {}
-            target_w = int(width or vid.get("width") or 0)
-            target_h = int(height or vid.get("height") or 0)
-            if record.get("whole"):
-                want_frames = min(max(1, int(record.get("frames") or store.played_frames(entry))), rules.MAX_FRAMES)
-            else:
-                want_frames = timing.frames_for_tokens(tokens)
-            video, _, _ = imported_videos.encode_clip_window(
-                entry_dir, entry, int(record["frame"]), want_frames, target_w, target_h, vae, carry_audio=False,
-            )
-            if video.shape[2] > tokens:
-                video = video[:, :, :tokens]
-        else:
-            video = store.load_video_window(entry_dir, entry, record["frame"] // 17 * 5, tokens)
-        if video.ndim != 5 or video.shape[1] != 24 or video.shape[2] != tokens:
-            raise ValueError(f"H3 Timeline: memory source box {record['index']} has an invalid H3 latent window")
-        windows.append(video)
-    return windows
+    manifest_box = [manifest]
+    take_index_box = [take_index]
+    return [
+        load_record_latent(
+            folder,
+            entries,
+            record,
+            layer_entries=layer_entries,
+            vae=vae,
+            width=width,
+            height=height,
+            manifest_box=manifest_box,
+            take_index_box=take_index_box,
+            timeline=timeline,
+            default_tokens=2,
+        )
+        for record in records
+    ]
 
 
 def _resolve_record_entry(folder, entries, record, layer_entries, manifest_box, take_index=None):
@@ -591,7 +719,8 @@ def load_pixels(folder, entries, records, layer_entries=None, *, manifest=None, 
         is_retimed = _is_retimed_record(record) and "stack" not in entry
         sampled_local = None
         if is_retimed:
-            local_indices, _ = _retimed_frame_indices(record, entry, entry_dir, delivered)
+            retime_count = max(5, delivered) if not record.get("whole") else delivered
+            local_indices, _ = _retimed_frame_indices(record, entry, entry_dir, retime_count)
             sampled_local = [local_indices[i] for i in rel_indices]
             mem_context = 0 if is_imported else context
             raw_indices = [mem_context + idx for idx in sampled_local]
