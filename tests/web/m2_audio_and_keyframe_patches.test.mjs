@@ -1078,10 +1078,10 @@ test('stackEl renders Mute, Duck (-12 dB / decimals / +dB), AI Audio, and Keyfra
   assert.equal(byClass(rowOf('p_ai_aud'), 'h3ct-stale-badge').length, 1, 'Stale ai_audio_only must show stale warning in stackEl');
   assert.equal(byClass(rowOf('p_kf'), 'h3ct-stale-badge').length, 1, 'Stale keyframe_chunk must show stale warning in stackEl');
 
-  // Flatten label with active CPU mute/duck -> GPU flatten / Bake edits
+  // Flatten label with active CPU mute/duck -> GPU Flatten clip
   const gpuBakeBtn = byClass(editor.stackEl, 'h3ct-flatten-btn')[0];
   assert.ok(gpuBakeBtn);
-  assert.match(gpuBakeBtn.textContent, /Flatten & Encode Latents \(GPU\)|Bake edits/);
+  assert.equal(gpuBakeBtn.textContent, 'Flatten clip');
 
   // Positive gain decimal formatting (+3.5 dB)
   editor.updatePatch('b1', 'p_duck_dec', { gain_db: 3.5 });
@@ -1112,7 +1112,7 @@ test('stackEl renders Mute, Duck (-12 dB / decimals / +dB), AI Audio, and Keyfra
   editor.renderTrack();
   const instantBakeBtn = byClass(editor.stackEl, 'h3ct-flatten-btn')[0];
   assert.ok(instantBakeBtn);
-  assert.match(instantBakeBtn.textContent, /Instant Flatten|Bake edits \(instant\)/, 'Single full-clip unfaded keyframe_chunk must show instant flatten/bake');
+  assert.equal(instantBakeBtn.textContent, 'Flatten clip (instant)', 'Single full-clip unfaded keyframe_chunk must show Flatten clip (instant)');
 });
 
 test('Fix Round 1 regressions: DOM stability during Duck drag & Keyframe typing, async queued->complete/failed still fix, invalidateStillProbe, staleRerenderBtn/renderChunk gate, empty Duck gain & regenerate audio_mode preservation', async () => {
