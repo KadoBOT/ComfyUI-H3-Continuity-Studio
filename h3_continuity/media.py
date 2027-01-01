@@ -1456,7 +1456,7 @@ def _active_transitions(windows, transitions):
 def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, seams=None, transitions=None,
                      preset="medium", report=None, color_match="off", window_scenes=None, codec=None,
                      container_format=None, video_bitrate=None, audio_format="aac", audio_bitrate=None,
-                     caption_burn_in=None, check_cancel=None):
+                     caption_burn_in=None, check_cancel=None, output_trim=None, clock_origin=None):
     """Concatenate segment videos into `path` with `audio` = (waveform, sample_rate) or None. Each video is a path, or
     (path, first frame, frames) for a window of it.
     Videos may differ in frame rate, size, aspect ratio, colour space and codec: the join takes
@@ -1515,10 +1515,18 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
         or (audio_bitrate is not None and int(audio_bitrate) != AUDIO_BIT_RATE)
         or has_burn_in
     )
+    has_output_trim = output_trim is not None
+    if has_output_trim:
+        trim_start = max(0, int(output_trim[0]))
+        trim_count = max(0, int(output_trim[1]))
+        trim_end = trim_start + trim_count
+    else:
+        trim_start, trim_end = 0, None
     formats_match = (all(signature[:2] == first[:2] and signature[2:4] == (width, height) and signature[4:] == first[4:]
                          for signature in signatures)
                      and all(start == 0 for _, start, _ in windows))
-    copy = formats_match and not has_seams and not has_transitions and not has_color_grade and not custom_encode
+    copy = (formats_match and not has_seams and not has_transitions and not has_color_grade
+            and not custom_encode and not has_output_trim)
     k_mult = _fps_multiplier(float(rate))
     decay_len = max(1, round(OVERLAP_EXPOSURE_DECAY_SECONDS * float(rate)))
     if temporary is None:
@@ -1541,7 +1549,7 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
     if not copy and has_transitions:
         pre_picks = []
         pre_src_counts = []
-        pre_clock = Fraction(0)
+        pre_clock = Fraction(0) if clock_origin is None else Fraction(clock_origin)
         for (video, start, frames), signature in zip(windows, signatures):
             src_count = _source_frames(video, start, frames)
             pre_src_counts.append(src_count)
@@ -1566,11 +1574,16 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
             audio_stream = (_add_audio_stream(container, *audio, audio_format=target_audio_fmt,
                                               audio_bitrate=audio_bitrate)
                             if audio is not None else None)
-            offset, encoded, clock = Fraction(0), 0, Fraction(0)
+            offset, rendered, encoded = Fraction(0), 0, 0
+            clock = Fraction(0) if clock_origin is None else Fraction(clock_origin)
             rate_float = float(rate)
 
             def _encode_rgb_frame(rgb_arr):
-                nonlocal encoded
+                nonlocal rendered, encoded
+                frame_idx = rendered
+                rendered += 1
+                if has_output_trim and not (trim_start <= frame_idx < trim_end):
+                    return
                 if has_burn_in:
                     rgb_arr = caption_burn_in.apply(rgb_arr, encoded / rate_float, target_space=space)
                 out_frame = _rgb_to_frame(rgb_arr, video_stream, space, hdr)
@@ -1581,6 +1594,8 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
             incoming_gain = 1.0
             pending_tr = None  # {"tr", "left", "right", "a_tail": [rgb], "a_handles": [rgb], "a_last": rgb}
             for idx, ((video, start, frames), signature) in enumerate(zip(windows, signatures)):
+                if not copy and has_output_trim and rendered >= trim_end and pending_tr is None:
+                    break
                 if check_cancel is not None:
                     check_cancel()
                 with av.open(video) as source_container:
@@ -1688,7 +1703,12 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                                 in_tail = tail_keep > 0 and position >= tail_start
                                 in_tr_tail = tr_tail_keep > 0 and position >= tr_tail_start
                                 need_last_rgb = (next_tr is not None and next_left == 0 and next_right > 0 and position == len(picks) - 1)
-                                needs_caption = has_burn_in and caption_burn_in.has_caption_at(encoded / rate_float)
+                                emit_now = (not has_output_trim) or (trim_start <= rendered < trim_end)
+                                if not emit_now and not in_tr_tail and not in_tail and not need_last_rgb:
+                                    rendered += 1
+                                    position += 1
+                                    continue
+                                needs_caption = emit_now and has_burn_in and caption_burn_in.has_caption_at(encoded / rate_float)
                                 if needs_grade or in_b_blend or needs_gain or in_tail or in_tr_tail or need_last_rgb or needs_caption:
                                     if rgb_cached is None:
                                         rgb_cached = _frame_to_rgb(frame, source_space, space, width, height, color)
@@ -1718,6 +1738,10 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                                         tail_buf.append(rgb.copy())
                                         position += 1
                                         continue
+                                    if not emit_now:
+                                        rendered += 1
+                                        position += 1
+                                        continue
                                     if needs_caption:
                                         rgb = caption_burn_in.apply(rgb, encoded / rate_float, target_space=space)
                                     out = _rgb_to_frame(rgb, video_stream, space, hdr)
@@ -1743,6 +1767,7 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                                     out = base_frame if position + 1 >= len(picks) or picks[position + 1] != number \
                                         else base_frame.reformat(format=base_frame.format.name)
                                 out.pts, out.time_base = encoded, 1 / rate
+                                rendered += 1
                                 encoded += 1
                                 position += 1
                                 container.mux(video_stream.encode(out))

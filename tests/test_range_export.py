@@ -2358,5 +2358,604 @@ class PaddedRangeAudioExportTests(unittest.TestCase):
             self.assertTrue(_real_torch.allclose(plan["audio"][0], expected_slice, atol=1e-6))
 
 
+class PaddedRangeVisualExportTests(unittest.TestCase):
+    """End-to-end tests for padded visual cut transitions and output-frame trimming in range exports."""
+
+    def test_padded_visual_range_helpers_bounds_and_clamping(self):
+        ct = _load_module("h3_continuity.cut_transitions", "h3_continuity/cut_transitions.py")
+        self.assertEqual(ct.MAX_VISUAL_RANGE_PAD, ct.MAX_FRAMES + 1)
+        self.assertEqual(ct.visual_range_pad([]), 0)
+        self.assertEqual(
+            ct.visual_range_pad([{"before": "b2", "type": "none", "frames": 0, "audio_offset": 12, "audio_crossfade": 8}]),
+            0,
+        )
+        self.assertEqual(
+            ct.visual_range_pad([{"before": "b2", "type": "cross_dissolve", "frames": 12, "bypass": True}]),
+            0,
+        )
+        self.assertEqual(
+            ct.visual_range_pad([{"before": "b2", "type": "cross_dissolve", "frames": 12}]),
+            13,
+        )
+        self.assertEqual(
+            ct.visual_range_pad([
+                {"before": "b2", "type": "wipe", "frames": 8},
+                {"before": "b3", "type": "dip_to_black", "frames": 72},
+            ]),
+            ct.MAX_FRAMES + 1,
+        )
+        self.assertEqual(ct.padded_visual_range(10, 40, 50, pad=20), (0, 50))
+        self.assertEqual(ct.padded_visual_range(200, 250, 1000, pad=500), (200 - 73, 250 + 73))
+        self.assertEqual(ct.padded_visual_range(500, 520, 100, pad=10), (100, 100))
+
+    @staticmethod
+    def _decode_rgb_frames(path):
+        import av
+        import numpy as np
+        with av.open(path) as container:
+            return [
+                f.to_ndarray(format="rgb24", src_colorspace="itu709").astype(np.float32) / 255.0
+                for f in container.decode(video=0)
+            ]
+
+    def _run_single_track_plan(self, tmp, parsed, manifest, *, in_frame=None, out_frame=None):
+        import copy as _copy
+        ct = _load_module("h3_continuity.cut_transitions", "h3_continuity/cut_transitions.py")
+        media_mod = _load_module("h3_continuity.media", "h3_continuity/media.py")
+
+        class _PlanStore:
+            @staticmethod
+            def played_frames(entry):
+                return entry["frames"] - entry.get("context_frames", 0)
+
+            @staticmethod
+            def box_of(entry):
+                return (entry.get("timeline") or {}).get("box")
+
+            @staticmethod
+            def full_video_fingerprint(*a, **kw):
+                return "fp_visual_test"
+
+            @staticmethod
+            def has_overlap_video(*a, **kw):
+                return False
+
+        fake_subtitles = types.SimpleNamespace(attach_subtitle_digest=lambda spec, tl, **kw: spec)
+        fake_mastering = types.SimpleNamespace(
+            normalize_options=lambda m: {},
+            is_audio_active=lambda m: False,
+            is_video_active=lambda m: False,
+            cache_tag=lambda fp, m: fp,
+        )
+        fake_export_seams = types.SimpleNamespace(boundaries_from_ordered_parts=lambda *a, **kw: [])
+        fake_audio_tracks = types.SimpleNamespace(soundtrack_sources=lambda st: (), named=lambda st: "")
+        helper_ns = {
+            "os": os,
+            "store": _PlanStore,
+            "media": media_mod,
+            "timing": timing,
+            "timeline": timeline,
+            "cut_transitions": ct,
+        }
+        helper_funcs = _extract_functions(
+            "h3_continuity/nodes.py",
+            [
+                "ordered_parts",
+                "_virtual_parts_for_range",
+                "_slice_parts_to_range",
+                "_leading_movie_frames",
+                "_video_windows",
+                "_video_transitions",
+                "_video_seams",
+            ],
+            helper_ns,
+        )
+        plan_ns = {
+            "os": os,
+            "copy": _copy,
+            "store": _PlanStore,
+            "media": media_mod,
+            "timing": timing,
+            "audio_tracks": fake_audio_tracks,
+            "cut_transitions": ct,
+            "_plural": lambda n, w: f"{n} {w}s",
+            "_not_rebuilt": lambda err: str(err),
+            "_assemble_routed_audio": lambda *a, **kw: (None, None, {}),
+            "audio_parts": lambda *a, **kw: [],
+            "_virtual_audio_parts": lambda *a, **kw: [],
+            **helper_funcs,
+        }
+        h3_pkg = sys.modules["h3_continuity"]
+        patch_modules = {
+            "h3_continuity.cut_transitions": ct,
+            "h3_continuity.subtitles": fake_subtitles,
+            "h3_continuity.sequence_mastering": fake_mastering,
+            "h3_continuity.export_seams": fake_export_seams,
+        }
+        spec = media_mod.resolve_delivery_spec(
+            {"in_frame": in_frame, "out_frame": out_frame} if in_frame is not None else None,
+            default_crf=10,
+            check_available=False,
+        )
+        with (
+            mock.patch.dict(sys.modules, patch_modules),
+            mock.patch.object(h3_pkg, "cut_transitions", ct, create=True),
+            mock.patch.object(h3_pkg, "subtitles", fake_subtitles, create=True),
+            mock.patch.object(h3_pkg, "sequence_mastering", fake_mastering, create=True),
+            mock.patch.object(h3_pkg, "export_seams", fake_export_seams, create=True),
+        ):
+            plan_funcs = _extract_functions("h3_continuity/nodes.py", ["_plan_full_video"], plan_ns)
+            return plan_funcs["_plan_full_video"](
+                tmp, "demo", manifest, 10, [], [], [],
+                defer_audio=False,
+                blend_seams=False,
+                loop_trim=False,
+                timeline=parsed,
+                delivery=spec,
+            )
+
+    def test_single_track_visual_transitions_match_full_export_across_boundaries(self):
+        try:
+            import av  # noqa: F401
+            import numpy as np
+            import torch
+        except ImportError:
+            self.skipTest("torch/av/numpy not installed")
+        media_mod = _load_module("h3_continuity.media", "h3_continuity/media.py")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # Distinct per-frame colors so any timing shift is immediately visible
+            img_a = torch.zeros((24, 32, 32, 3), dtype=torch.float32)
+            for i in range(24):
+                img_a[i, :, :, 0] = 0.2 + 0.6 * (i / 23.0)
+            img_b = torch.zeros((24, 32, 32, 3), dtype=torch.float32)
+            for i in range(24):
+                img_b[i, :, :, 2] = 0.2 + 0.6 * (i / 23.0)
+            media_mod.write_segment_video(os.path.join(tmp, "a.mp4"), img_a, fps=24, crf=0)
+            media_mod.write_segment_video(os.path.join(tmp, "b.mp4"), img_b, fps=24, crf=0)
+            manifest = {
+                "segments": [
+                    {"index": 1, "stem": "a", "frames": 24, "context_frames": 0, "timeline": {"box": "box_1"}, "video": {"file": "a.mp4", "fps": 24, "frames": 24}},
+                    {"index": 2, "stem": "b", "frames": 24, "context_frames": 0, "timeline": {"box": "box_2"}, "video": {"file": "b.mp4", "fps": 24, "frames": 24}},
+                ],
+            }
+
+            for tr_type in ("cross_dissolve", "dip_to_black", "dip_to_white", "wipe"):
+                doc = {
+                    "version": 1,
+                    "requires": ["cut-transitions-1"],
+                    "boxes": [
+                        {"id": "box_1", "frames": 24, "cut": True, "exact": True, "prompt": "A"},
+                        {"id": "box_2", "frames": 24, "cut": True, "exact": True, "prompt": "B"},
+                    ],
+                    "cut_transitions": [{"before": "box_2", "type": tr_type, "frames": 12}],
+                }
+                parsed = timeline.parse(json.dumps(doc))
+                full_plan, err = self._run_single_track_plan(tmp, parsed, manifest)
+                self.assertEqual(err, "")
+                full_out = os.path.join(tmp, f"full_{tr_type}.mp4")
+                written, note = media_mod.build_full_video(
+                    full_out, full_plan["windows"], None, 0, transitions=full_plan["transitions"]
+                )
+                self.assertIsNotNone(written, note)
+                full_frames = self._decode_rgb_frames(full_out)
+                self.assertEqual(len(full_frames), 48)
+
+                # Test before-cut, mid-dissolve-left, exact-cut, mid-dissolve-right, and end-inside-transition
+                for in_f, out_f in ((14, 34), (21, 30), (24, 36), (26, 40), (10, 24), (10, 27)):
+                    rng_plan, err = self._run_single_track_plan(tmp, parsed, manifest, in_frame=in_f, out_frame=out_f)
+                    self.assertEqual(err, "")
+                    self.assertIsNotNone(rng_plan["output_trim"])
+                    rng_out = os.path.join(tmp, f"rng_{tr_type}_{in_f}_{out_f}.mp4")
+                    written, note = media_mod.build_full_video(
+                        rng_out,
+                        rng_plan["windows"],
+                        None,
+                        0,
+                        transitions=rng_plan["transitions"],
+                        output_trim=rng_plan["output_trim"],
+                        clock_origin=rng_plan["clock_origin"],
+                    )
+                    self.assertIsNotNone(written, note)
+                    rng_frames = self._decode_rgb_frames(rng_out)
+                    self.assertEqual(len(rng_frames), out_f - in_f, f"{tr_type} [{in_f},{out_f})")
+                    for idx, (rf, ff) in enumerate(zip(rng_frames, full_frames[in_f:out_f])):
+                        max_diff = float(np.abs(rf - ff).max())
+                        self.assertLessEqual(
+                            max_diff, 1e-4,
+                            f"{tr_type} [{in_f},{out_f}) frame {idx} drifted by {max_diff}",
+                        )
+
+    def test_single_track_short_clip_mixed_fps_and_caption_burn_in(self):
+        try:
+            import av  # noqa: F401
+            import numpy as np
+            import torch
+        except ImportError:
+            self.skipTest("torch/av/numpy not installed")
+        media_mod = _load_module("h3_continuity.media", "h3_continuity/media.py")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) Short clip A (4f) -> clip B (24f) with 12f cross_dissolve (left=4, right=8)
+            img_short = torch.full((4, 32, 32, 3), 0.8, dtype=torch.float32)
+            img_short[:, :, :, 1:] = 0.0
+            img_long = torch.full((24, 32, 32, 3), 0.8, dtype=torch.float32)
+            img_long[:, :, :, :2] = 0.0
+            media_mod.write_segment_video(os.path.join(tmp, "short.mp4"), img_short, fps=24, crf=0)
+            media_mod.write_segment_video(os.path.join(tmp, "long.mp4"), img_long, fps=24, crf=0)
+            doc_short = {
+                "version": 1,
+                "requires": ["cut-transitions-1"],
+                "boxes": [
+                    {"id": "box_1", "frames": 4, "cut": True, "exact": True, "prompt": "Short"},
+                    {"id": "box_2", "frames": 24, "cut": True, "exact": True, "prompt": "Long"},
+                ],
+                "cut_transitions": [{"before": "box_2", "type": "cross_dissolve", "frames": 12}],
+            }
+            parsed_short = timeline.parse(json.dumps(doc_short))
+            manifest_short = {
+                "segments": [
+                    {"index": 1, "stem": "short", "frames": 4, "context_frames": 0, "timeline": {"box": "box_1"}, "video": {"file": "short.mp4", "fps": 24, "frames": 4}},
+                    {"index": 2, "stem": "long", "frames": 24, "context_frames": 0, "timeline": {"box": "box_2"}, "video": {"file": "long.mp4", "fps": 24, "frames": 24}},
+                ],
+            }
+            full_plan, err = self._run_single_track_plan(tmp, parsed_short, manifest_short)
+            self.assertEqual(err, "")
+            full_path = os.path.join(tmp, "short_full.mp4")
+            media_mod.build_full_video(full_path, full_plan["windows"], None, 0, transitions=full_plan["transitions"])
+            full_frames = self._decode_rgb_frames(full_path)
+
+            # Start at frame 6 (inside B's 8-frame incoming half, past A!)
+            rng_plan, err = self._run_single_track_plan(tmp, parsed_short, manifest_short, in_frame=6, out_frame=18)
+            self.assertEqual(err, "")
+            rng_path = os.path.join(tmp, "short_rng.mp4")
+            seen_caption_times = []
+
+            class _FakeCaptionBurnIn:
+                has_cues = True
+
+                def has_caption_at(self, t):
+                    return True
+
+                def apply(self, rgb_arr, t, target_space="sRGB"):
+                    seen_caption_times.append(round(t, 6))
+                    return rgb_arr
+
+            media_mod.build_full_video(
+                rng_path,
+                rng_plan["windows"],
+                None,
+                0,
+                transitions=rng_plan["transitions"],
+                output_trim=rng_plan["output_trim"],
+                clock_origin=rng_plan["clock_origin"],
+                caption_burn_in=_FakeCaptionBurnIn(),
+            )
+            rng_frames = self._decode_rgb_frames(rng_path)
+            self.assertEqual(len(rng_frames), 12)
+            for rf, ff in zip(rng_frames, full_frames[6:18]):
+                self.assertLessEqual(float(np.abs(rf - ff).max()), 1.0 / 255.0 + 1e-5)
+            # Caption timestamps must be rebased to 0..11/24 (not padded timestamps)
+            self.assertEqual(seen_caption_times, [round(i / 24.0, 6) for i in range(12)])
+
+            # 2) Mixed FPS (24fps odd 39f clip A + 60fps 39 timeline frames = 98f clip B)
+            img_24 = torch.full((39, 32, 32, 3), 0.75, dtype=torch.float32)
+            img_24[:, :, :, 1:] = 0.0
+            img_60 = torch.full((98, 32, 32, 3), 0.75, dtype=torch.float32)
+            img_60[:, :, :, :2] = 0.0
+            media_mod.write_segment_video(os.path.join(tmp, "m24.mp4"), img_24, fps=24, crf=0)
+            media_mod.write_segment_video(os.path.join(tmp, "m60.mp4"), img_60, fps=60, crf=0)
+            doc_mix = {
+                "version": 1,
+                "requires": ["cut-transitions-1"],
+                "boxes": [
+                    {"id": "box_1", "frames": 39, "cut": True, "exact": True, "prompt": "24fps"},
+                    {"id": "box_2", "frames": 39, "cut": True, "exact": True, "prompt": "60fps"},
+                ],
+                "cut_transitions": [{"before": "box_2", "type": "cross_dissolve", "frames": 12}],
+            }
+            parsed_mix = timeline.parse(json.dumps(doc_mix))
+            manifest_mix = {
+                "segments": [
+                    {"index": 1, "stem": "m24", "frames": 39, "context_frames": 0, "timeline": {"box": "box_1"}, "video": {"file": "m24.mp4", "fps": 24, "frames": 39}},
+                    {"index": 2, "stem": "m60", "frames": 39, "context_frames": 0, "timeline": {"box": "box_2"}, "video": {"file": "m60.mp4", "fps": 60, "frames": 98}},
+                ],
+            }
+            mix_full_plan, err = self._run_single_track_plan(tmp, parsed_mix, manifest_mix)
+            self.assertEqual(err, "")
+            mix_full_path = os.path.join(tmp, "mix_full.mp4")
+            media_mod.build_full_video(
+                mix_full_path, mix_full_plan["windows"], None, 0, transitions=mix_full_plan["transitions"]
+            )
+            mix_full_frames = self._decode_rgb_frames(mix_full_path)
+
+            # Test both even and odd pad_in parities (in_frame=36 -> pad_in=23 odd; in_frame=38 -> pad_in=25 odd)
+            for in_f, out_f in ((36, 46), (38, 48)):
+                mix_rng_plan, err = self._run_single_track_plan(
+                    tmp, parsed_mix, manifest_mix, in_frame=in_f, out_frame=out_f
+                )
+                self.assertEqual(err, "")
+                mix_rng_path = os.path.join(tmp, f"mix_rng_{in_f}_{out_f}.mp4")
+                media_mod.build_full_video(
+                    mix_rng_path,
+                    mix_rng_plan["windows"],
+                    None,
+                    0,
+                    transitions=mix_rng_plan["transitions"],
+                    output_trim=mix_rng_plan["output_trim"],
+                    clock_origin=mix_rng_plan["clock_origin"],
+                )
+                mix_rng_frames = self._decode_rgb_frames(mix_rng_path)
+                lo_out = round(in_f * 60 / 24)
+                hi_out = round(out_f * 60 / 24)
+                self.assertEqual(len(mix_rng_frames), hi_out - lo_out)
+                for rf, ff in zip(mix_rng_frames, mix_full_frames[lo_out:hi_out]):
+                    self.assertLessEqual(float(np.abs(rf - ff).max()), 1e-4)
+
+    def test_single_track_missing_margin_clip_zero_pad_and_range_inputs(self):
+        try:
+            import av  # noqa: F401
+            import torch
+        except ImportError:
+            self.skipTest("torch/av not installed")
+        media_mod = _load_module("h3_continuity.media", "h3_continuity/media.py")
+        ct = _load_module("h3_continuity.cut_transitions", "h3_continuity/cut_transitions.py")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            img_b = torch.full((24, 32, 32, 3), 0.5, dtype=torch.float32)
+            media_mod.write_segment_video(os.path.join(tmp, "b.mp4"), img_b, fps=24, crf=0)
+            doc = {
+                "version": 1,
+                "requires": ["cut-transitions-1"],
+                "boxes": [
+                    {"id": "box_1", "frames": 24, "cut": True, "exact": True, "prompt": "Missing A"},
+                    {"id": "box_2", "frames": 24, "cut": True, "exact": True, "prompt": "Rendered B"},
+                    {"id": "box_3", "frames": 24, "cut": True, "exact": True, "prompt": "Missing C"},
+                ],
+                "cut_transitions": [
+                    {"before": "box_2", "type": "cross_dissolve", "frames": 12},
+                    {"before": "box_3", "type": "wipe", "frames": 12},
+                ],
+            }
+            parsed = timeline.parse(json.dumps(doc))
+            # Only box_2 is rendered; neighbors box_1 and box_3 are unrendered
+            manifest = {
+                "segments": [
+                    {"index": 2, "stem": "b", "frames": 24, "context_frames": 0, "timeline": {"box": "box_2"}, "video": {"file": "b.mp4", "fps": 24, "frames": 24}},
+                ],
+            }
+            # Exporting [24, 48) (box_2) succeeds and skips transitions to missing neighbors
+            plan, err = self._run_single_track_plan(tmp, parsed, manifest, in_frame=24, out_frame=48)
+            self.assertEqual(err, "")
+            self.assertIsNotNone(plan)
+            self.assertIsNone(plan["output_trim"])
+            self.assertFalse(plan["has_active_transitions"])
+            self.assertEqual(len(plan["windows"]), 1)
+
+            # Exporting [20, 48) (overlaps unrendered box_1) MUST fail
+            bad_plan, bad_err = self._run_single_track_plan(tmp, parsed, manifest, in_frame=20, out_frame=48)
+            self.assertIsNone(bad_plan)
+            self.assertIn("no saved frames", bad_err)
+
+            # Verify _single_track_range_inputs retains rendered neighbor for visual-only cut transition
+            media_mod.write_segment_video(os.path.join(tmp, "a.mp4"), img_b, fps=24, crf=0)
+            full_view = {
+                "segments": [
+                    {"index": 1, "stem": "a", "frames": 24, "context_frames": 0, "timeline": {"box": "box_1"}, "video": {"file": "a.mp4", "fps": 24, "frames": 24}},
+                    {"index": 2, "stem": "b", "frames": 24, "context_frames": 0, "timeline": {"box": "box_2"}, "video": {"file": "b.mp4", "fps": 24, "frames": 24}},
+                ],
+            }
+
+            class _TinyStore:
+                @staticmethod
+                def placed(view, count):
+                    return list(view["segments"])
+
+                @staticmethod
+                def played_frames(entry):
+                    return entry["frames"] - entry.get("context_frames", 0)
+
+                @staticmethod
+                def box_of(entry):
+                    return (entry.get("timeline") or {}).get("box")
+
+            tn_ns = {"os": os, "rules": timeline, "store": _TinyStore}
+            h3_pkg = sys.modules["h3_continuity"]
+            with (
+                mock.patch.dict(sys.modules, {"h3_continuity.cut_transitions": ct}),
+                mock.patch.object(h3_pkg, "cut_transitions", ct, create=True),
+            ):
+                tn_funcs = _extract_functions(
+                    "h3_continuity/timeline_node.py",
+                    ["_track_inserting_bridges", "_range_scope", "_single_track_range_inputs"],
+                    tn_ns,
+                )
+                joined, _, _ = tn_funcs["_single_track_range_inputs"](
+                    tmp, parsed, full_view, 3, [], [], 24, 48
+                )
+            # box_1 is rendered and within visual_pad of [24, 48), so it must be retained
+            self.assertEqual([e["index"] for e in joined["segments"]], [1, 2])
+
+    def test_multitrack_visual_transitions_short_clip_mixed_fps_jl_audio_and_missing_margin(self):
+        try:
+            import av  # noqa: F401
+            import numpy as np
+            import torch
+            from safetensors.torch import save_file
+        except ImportError:
+            self.skipTest("torch/av/numpy/safetensors not installed")
+        media_mod = _load_module("h3_continuity.media", "h3_continuity/media.py")
+        fake_stacks = types.ModuleType("h3_continuity.stacks")
+        fake_stacks.has_clip_edits = lambda *a, **kw: False
+        fake_stacks._box_trim_in = lambda *a, **kw: 0
+        fake_stacks._box_trim_out = lambda *a, **kw: 0
+        fake_stacks._box_speed = lambda *a, **kw: 1.0
+        fake_stacks._box_reverse = lambda *a, **kw: False
+        fake_stacks._box_freeze = lambda *a, **kw: None
+        fake_stacks._box_patches = lambda *a, **kw: ()
+        fake_stacks._box_audio_pitch_preserve = lambda *a, **kw: True
+        fake_stacks.substitute = lambda folder, parsed, manifest, count, crf, **kw: (manifest, [])
+        fake_stacks.waiting = lambda *a, **kw: []
+        fake_bridges = types.ModuleType("h3_continuity.bridges")
+        fake_bridges.bridge_audio_mode = lambda *a, **kw: "keep"
+        fake_audio_tracks = types.ModuleType("h3_continuity.audio_tracks")
+        fake_audio_tracks.marked = lambda *a, **kw: []
+        fake_audio_tracks.soundtrack_sources = lambda *a, **kw: ()
+        stub_mods = {}
+        if "h3_continuity.audio_tracks" not in sys.modules:
+            stub_mods["h3_continuity.audio_tracks"] = fake_audio_tracks
+        if "h3_continuity.stacks" not in sys.modules:
+            stub_mods["h3_continuity.stacks"] = fake_stacks
+        if "h3_continuity.bridges" not in sys.modules:
+            stub_mods["h3_continuity.bridges"] = fake_bridges
+        with mock.patch.dict(sys.modules, stub_mods):
+            track_output_mod = _load_module("h3_continuity.track_output", "h3_continuity/track_output.py")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) Two 24fps clips on v1 with visual transition + J-cut audio offset
+            img_a = torch.zeros((24, 32, 32, 3), dtype=torch.float32)
+            for i in range(24):
+                img_a[i, :, :, 0] = 0.2 + 0.6 * (i / 23.0)
+            img_b = torch.zeros((24, 32, 32, 3), dtype=torch.float32)
+            for i in range(24):
+                img_b[i, :, :, 2] = 0.2 + 0.6 * (i / 23.0)
+            media_mod.write_segment_video(os.path.join(tmp, "va.mp4"), img_a, fps=24, crf=0)
+            media_mod.write_segment_video(os.path.join(tmp, "vb.mp4"), img_b, fps=24, crf=0)
+
+            sr = 24000
+            save_file({"waveform": torch.full((1, sr), 0.25, dtype=torch.float32)}, os.path.join(tmp, "va.safetensors"), metadata={"sample_rate": str(sr)})
+            save_file({"waveform": torch.full((1, sr), -0.25, dtype=torch.float32)}, os.path.join(tmp, "vb.safetensors"), metadata={"sample_rate": str(sr)})
+
+            manifest = {
+                "segments": [
+                    {"index": 1, "stem": "va", "frames": 24, "context_frames": 0, "audio_sample_rate": sr, "timeline": {"box": "clip_a"}, "video": {"file": "va.mp4", "fps": 24, "frames": 24}},
+                    {"index": 2, "stem": "vb", "frames": 24, "context_frames": 0, "audio_sample_rate": sr, "timeline": {"box": "clip_b"}, "video": {"file": "vb.mp4", "fps": 24, "frames": 24}},
+                ],
+            }
+
+            def _build_mt(parsed_tl, manifest_in, in_f=None, out_f=None):
+                spec = media_mod.resolve_delivery_spec(
+                    {"in_frame": in_f, "out_frame": out_f} if in_f is not None else None,
+                    default_crf=0,
+                    check_available=False,
+                )
+                with mock.patch.object(track_output_mod.stacks, "has_clip_edits", return_value=False):
+                    return track_output_mod.build(tmp, "mt", parsed_tl, manifest_in, 0, "full", delivery=spec)
+
+            for tr_type in ("cross_dissolve", "dip_to_black", "dip_to_white", "wipe"):
+                doc = {
+                    "version": 1,
+                    "requires": ["timeline-tracks-1", "cut-transitions-1"],
+                    "tracks": [{"id": "v1", "type": "video", "name": "V1"}],
+                    "boxes": [
+                        {"id": "clip_a", "track": "v1", "start": 0, "frames": 24, "cut": True, "exact": True, "prompt": "a"},
+                        {"id": "clip_b", "track": "v1", "start": 24, "frames": 24, "cut": True, "exact": True, "prompt": "b"},
+                    ],
+                    "cut_transitions": [
+                        {"before": "clip_b", "type": tr_type, "frames": 12, "audio_offset": -4, "audio_crossfade": 4}
+                    ],
+                }
+                parsed = timeline.parse(json.dumps(doc))
+                rec_full, note = _build_mt(parsed, manifest)
+                self.assertIsNotNone(rec_full, note)
+                full_frames = self._decode_rgb_frames(os.path.join(tmp, rec_full["file"]))
+                self.assertEqual(len(full_frames), 48)
+
+                for in_f, out_f in ((14, 34), (21, 30), (24, 36), (26, 40), (10, 24)):
+                    rec_rng, note = _build_mt(parsed, manifest, in_f, out_f)
+                    self.assertIsNotNone(rec_rng, note)
+                    rng_frames = self._decode_rgb_frames(os.path.join(tmp, rec_rng["file"]))
+                    self.assertEqual(len(rng_frames), out_f - in_f, f"mt {tr_type} [{in_f},{out_f})")
+                    for idx, (rf, ff) in enumerate(zip(rng_frames, full_frames[in_f:out_f])):
+                        self.assertLessEqual(
+                            float(np.abs(rf - ff).max()), 1e-4,
+                            f"mt {tr_type} [{in_f},{out_f}) frame {idx} drifted",
+                        )
+
+            # 2) Mixed FPS (24fps odd 39f + 60fps 39 timeline frames = 98f)
+            img_24 = torch.full((39, 32, 32, 3), 0.75, dtype=torch.float32)
+            img_24[:, :, :, 1:] = 0.0
+            img_60 = torch.full((98, 32, 32, 3), 0.75, dtype=torch.float32)
+            img_60[:, :, :, :2] = 0.0
+            media_mod.write_segment_video(os.path.join(tmp, "mt24.mp4"), img_24, fps=24, crf=0)
+            media_mod.write_segment_video(os.path.join(tmp, "mt60.mp4"), img_60, fps=60, crf=0)
+            doc_mix = {
+                "version": 1,
+                "requires": ["timeline-tracks-1", "cut-transitions-1"],
+                "tracks": [{"id": "v1", "type": "video", "name": "V1"}],
+                "boxes": [
+                    {"id": "clip_a", "track": "v1", "start": 0, "frames": 39, "cut": True, "exact": True, "prompt": "a"},
+                    {"id": "clip_b", "track": "v1", "start": 39, "frames": 39, "cut": True, "exact": True, "prompt": "b"},
+                ],
+                "cut_transitions": [{"before": "clip_b", "type": "cross_dissolve", "frames": 12}],
+            }
+            parsed_mix = timeline.parse(json.dumps(doc_mix))
+            manifest_mix = {
+                "segments": [
+                    {"index": 1, "stem": "mt24", "frames": 39, "context_frames": 0, "timeline": {"box": "clip_a"}, "video": {"file": "mt24.mp4", "fps": 24, "frames": 39}},
+                    {"index": 2, "stem": "mt60", "frames": 39, "context_frames": 0, "timeline": {"box": "clip_b"}, "video": {"file": "mt60.mp4", "fps": 60, "frames": 98}},
+                ],
+            }
+            rec_mix_full, note = _build_mt(parsed_mix, manifest_mix)
+            self.assertIsNotNone(rec_mix_full, note)
+            mix_full_frames = self._decode_rgb_frames(os.path.join(tmp, rec_mix_full["file"]))
+            for in_f, out_f in ((36, 46), (38, 48)):
+                rec_mix_rng, note = _build_mt(parsed_mix, manifest_mix, in_f, out_f)
+                self.assertIsNotNone(rec_mix_rng, note)
+                mix_rng_frames = self._decode_rgb_frames(os.path.join(tmp, rec_mix_rng["file"]))
+                lo_out = round(in_f * 60 / 24)
+                hi_out = round(out_f * 60 / 24)
+                self.assertEqual(len(mix_rng_frames), hi_out - lo_out)
+                for rf, ff in zip(mix_rng_frames, mix_full_frames[lo_out:hi_out]):
+                    self.assertLessEqual(float(np.abs(rf - ff).max()), 1e-4)
+
+            # 3) Missing margin clip outside [in_frame, out_frame) succeeds; missing inside fails
+            doc_3 = {
+                "version": 1,
+                "requires": ["timeline-tracks-1", "cut-transitions-1"],
+                "tracks": [{"id": "v1", "type": "video", "name": "V1"}],
+                "boxes": [
+                    {"id": "clip_a", "track": "v1", "start": 0, "frames": 24, "cut": True, "exact": True, "prompt": "a"},
+                    {"id": "clip_b", "track": "v1", "start": 24, "frames": 24, "cut": True, "exact": True, "prompt": "b"},
+                    {"id": "clip_c", "track": "v1", "start": 48, "frames": 24, "cut": True, "exact": True, "prompt": "c"},
+                ],
+                "cut_transitions": [
+                    {"before": "clip_b", "type": "cross_dissolve", "frames": 12},
+                    {"before": "clip_c", "type": "wipe", "frames": 12},
+                ],
+            }
+            parsed_3 = timeline.parse(json.dumps(doc_3))
+            manifest_only_b = {"segments": [manifest["segments"][1]]}
+            rec_ok, note_ok = _build_mt(parsed_3, manifest_only_b, 24, 48)
+            self.assertIsNotNone(rec_ok, note_ok)
+            self.assertEqual(len(self._decode_rgb_frames(os.path.join(tmp, rec_ok["file"]))), 24)
+            rec_bad, note_bad = _build_mt(parsed_3, manifest_only_b, 20, 48)
+            self.assertIsNone(rec_bad)
+            self.assertIn("Missing footage", note_bad)
+
+            # 4) No active visual cut transitions -> zero extra frame decoding
+            doc_plain = {
+                "version": 1,
+                "requires": ["timeline-tracks-1"],
+                "tracks": [{"id": "v1", "type": "video", "name": "V1"}],
+                "boxes": [
+                    {"id": "clip_a", "track": "v1", "start": 0, "frames": 24, "cut": True, "exact": True, "prompt": "a"},
+                    {"id": "clip_b", "track": "v1", "start": 24, "frames": 24, "cut": True, "exact": True, "prompt": "b"},
+                ],
+            }
+            parsed_plain = timeline.parse(json.dumps(doc_plain))
+            orig_track_frames = track_output_mod._track_frames
+            picked_counts = {}
+
+            def _spy_track_frames(path, frames, *a, **kw):
+                picked_counts[os.path.basename(path)] = len(frames)
+                return orig_track_frames(path, frames, *a, **kw)
+
+            with mock.patch.object(track_output_mod, "_track_frames", side_effect=_spy_track_frames):
+                rec_plain, note_plain = _build_mt(parsed_plain, manifest, 24, 36)
+            self.assertIsNotNone(rec_plain, note_plain)
+            self.assertEqual(picked_counts, {"vb.mp4": 12})
+
+
 if __name__ == "__main__":
     unittest.main()

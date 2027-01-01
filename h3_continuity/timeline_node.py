@@ -3169,10 +3169,23 @@ def _single_track_range_inputs(
         )
     wanted_indices = {i + 1 for i in range_boxes}
     from . import cut_transitions as _ct
-    pad_fn = getattr(_ct, "audio_range_pad", None)
-    audio_pad = pad_fn(getattr(parsed, "cut_transitions", None)) if callable(pad_fn) else 0
-    if audio_pad > 0 and total_frames:
-        pad_in, pad_out = _ct.padded_audio_range(in_frame, out_frame, total_frames, pad=audio_pad)
+    audio_pad_fn = getattr(_ct, "audio_range_pad", None)
+    audio_pad = audio_pad_fn(getattr(parsed, "cut_transitions", None)) if callable(audio_pad_fn) else 0
+    visual_pad_fn = getattr(_ct, "visual_range_pad", None)
+    visual_pad = visual_pad_fn(getattr(parsed, "cut_transitions", None)) if callable(visual_pad_fn) else 0
+    if (audio_pad > 0 or visual_pad > 0) and total_frames:
+        a_in, a_out = (
+            _ct.padded_audio_range(in_frame, out_frame, total_frames, pad=audio_pad)
+            if audio_pad > 0
+            else (in_frame, out_frame)
+        )
+        v_in, v_out = (
+            _ct.padded_visual_range(in_frame, out_frame, total_frames, pad=visual_pad)
+            if visual_pad > 0
+            else (in_frame, out_frame)
+        )
+        pad_in = min(a_in, v_in)
+        pad_out = max(a_out, v_out)
         _, pad_boxes, pad_spliced, pad_replaced = _range_scope(
             parsed, view, spliced, replaced, pad_in, pad_out
         )
