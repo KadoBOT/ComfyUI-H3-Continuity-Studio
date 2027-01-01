@@ -3,6 +3,7 @@
 // No ComfyUI imports so Node tests run directly with tests/web/fake_dom.mjs.
 import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
+import { CUTAWAY_ASSISTANT_COPY } from './h3c_copy.mjs?v=9c6375399648';
 
 export const STYLE_ID = 'h3c-cutaway-assistant-style';
 export const LAYERS_FEATURE = 'video-layers-1';
@@ -2080,7 +2081,7 @@ function lintCutawayPrompt(text) {
     warnings.push('Spoken <d> tags will be stripped on commit so the cutaway stays silent while main audio plays.');
   }
   if (NEGATION_CLAUSE_RE.test(text)) {
-    warnings.push('CFG=1 tip: prefer positive physical cues (e.g. "lips gently closed") over negations ("not speaking").');
+    warnings.push(CUTAWAY_ASSISTANT_COPY.negationTip);
   }
   BANNED_FX_RE.lastIndex = 0;
   if (BANNED_FX_RE.test(text)) {
@@ -2220,7 +2221,7 @@ export function openCutawayAssistantDialog({
   // 5. Editable CFG=1 prompt preview
   const promptSection = domEl('div', 'h3cca-section');
   const promptHead = domEl('div', 'h3cca-section-head');
-  promptHead.append(domEl('span', 'h3cca-label', 'Cutaway Prompt (CFG=1 Positive Prose)'));
+  promptHead.append(domEl('span', 'h3cca-label', CUTAWAY_ASSISTANT_COPY.promptLabel));
   const resetPromptBtn = domEl('button', 'h3cca-link', 'Reset to recipe prompt');
   resetPromptBtn.type = 'button';
   resetPromptBtn.hidden = true;
@@ -2410,7 +2411,7 @@ export function openCutawayAssistantDialog({
     const pWarnings = lintCutawayPrompt(draftPrompt);
     promptWarnEl.textContent = pWarnings.length
       ? pWarnings.join(' ')
-      : 'Positive CFG=1 description matched to active scene lighting, room, and cast references.';
+      : CUTAWAY_ASSISTANT_COPY.positiveDescriptionHint;
     promptWarnEl.className = pWarnings.length ? 'h3cca-hint h3cca-pill-warn' : 'h3cca-hint';
 
     applyBtn.disabled = !win.ok || !bundle.context?.ok || !String(draftPrompt).trim();
@@ -2441,7 +2442,7 @@ export function openCutawayAssistantDialog({
     const pWarnings = lintCutawayPrompt(draftPrompt);
     promptWarnEl.textContent = pWarnings.length
       ? pWarnings.join(' ')
-      : 'Positive CFG=1 description matched to active scene lighting, room, and cast references.';
+      : CUTAWAY_ASSISTANT_COPY.positiveDescriptionHint;
     const { bundle, win } = computeCurrent();
     applyBtn.disabled = !win.ok || !bundle.context?.ok || !String(draftPrompt).trim();
   });

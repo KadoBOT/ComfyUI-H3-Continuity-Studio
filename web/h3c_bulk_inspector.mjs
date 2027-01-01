@@ -1,13 +1,13 @@
 // Multi-clip bulk inspector, attribute clipboard, and Paste Attributes modal.
 // Zero ComfyUI imports so Node DOM tests run directly with tests/web/fake_dom.mjs.
-import * as model from './h3c_timeline_model.mjs?v=ca8ea6ff0ed6';
-import * as videoLayers from './h3c_layers.mjs?v=ca8ea6ff0ed6';
+import * as model from './h3c_timeline_model.mjs?v=d0da41a1d75a';
+import * as videoLayers from './h3c_layers.mjs?v=d0da41a1d75a';
 import * as tracks from './h3c_tracks.mjs?v=1d1ca8649681';
 import { setText, syncChildren, ensureFocusStyle } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { bindLabeledControl } from './h3c_a11y.mjs?v=07682f0adb7b';
-import { FLF_REFMODS_COPY } from './h3c_copy.mjs?v=9dd0303fc119';
+import { CLIP_RETIME_COPY, FLF_REFMODS_COPY } from './h3c_copy.mjs?v=9c6375399648';
 import { describeContinuityLoraBadge, findContinuityWeight } from './h3c_continuity_weights.mjs?v=24a5c4cbe455';
 import {
   buildLoraChoiceSet,
@@ -17,9 +17,9 @@ import {
   resolveLoraOptions,
   syncLoraSelectOptions,
 } from './h3c_lora_controls.mjs?v=54d8aa26e1c2';
-import { PromptPresetsBar } from './h3c_prompt_presets_bar.mjs?v=74baaeb31163';
-import { markCommittedNumberInput } from './h3c_history.mjs?v=423a8185bc05';
-import { formatClipSpeedInputValue, parseCustomSpeedInput } from './h3c_retime_controls.mjs?v=4066684b015a';
+import { PromptPresetsBar } from './h3c_prompt_presets_bar.mjs?v=6fbce09f366f';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=18841db663a1';
+import { formatClipSpeedInputValue, parseCustomSpeedInput } from './h3c_retime_controls.mjs?v=df4bf00e6ff2';
 
 const STYLE_ID = 'h3ct-bulk-style';
 const MIXED_SENTINEL = '__h3c_mixed__';
@@ -1237,7 +1237,7 @@ export class BulkInspector {
       this._applyRetime({ reverse: this.retimeReverseInput.checked });
     });
     const retimeReverseField = el('label', 'h3ct-bulk-field');
-    retimeReverseField.title = 'Play eligible selected clips backward (non-destructive CPU stack rebuild)';
+    retimeReverseField.title = CLIP_RETIME_COPY.bulkReverseTooltip;
     retimeReverseField.append(this.retimeReverseInput, el('span', null, 'Reverse'));
 
     this.retimePitchInput = el('input');
@@ -1248,7 +1248,7 @@ export class BulkInspector {
       this._applyRetime({ audio_pitch_preserve: this.retimePitchInput.checked });
     });
     const retimePitchField = el('label', 'h3ct-bulk-field');
-    retimePitchField.title = 'Keep original audio pitch with FFmpeg atempo (uncheck for varispeed pitch shift)';
+    retimePitchField.title = CLIP_RETIME_COPY.preservePitchTooltip;
     retimePitchField.append(this.retimePitchInput, el('span', null, 'Preserve pitch'));
     bindLabeledControl({
       label: retimePitchField,

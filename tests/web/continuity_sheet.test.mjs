@@ -275,10 +275,10 @@ const {
   formatSequenceTimecode,
   renderStoryboardReportHtml,
   sanitizeReportImageSrc,
-} = await import('../../web/h3c_continuity_sheet.mjs?v=4410c8229f28');
-const { CheckPanel } = await import('../../web/h3c_check.mjs?v=91b8ee3ad164');
-const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs?v=100de0b0a45d');
-const { Studio } = await import('../../web/h3c_studio.mjs?v=5951da5ae5cf');
+} = await import('../../web/h3c_continuity_sheet.mjs?v=2a9da347308a');
+const { CheckPanel } = await import('../../web/h3c_check.mjs?v=35b911ec921c');
+const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs?v=29a17054d1a6');
+const { Studio } = await import('../../web/h3c_studio.mjs?v=0893d1ae094b');
 
 const thumbFile = (filename, v = '2026-12-26T05:00:00') => ({
   filename,
@@ -1034,7 +1034,7 @@ test('ContinuitySheetModal Identity Consistency Matrix displays cast/location dr
   await modalOk.loadIdentityMatrix();
 
   assert.match(modalOk.bodyEl.textContent, /Identity Consistency Matrix/);
-  assert.match(modalOk.bodyEl.textContent, /CUSUM onset · Clip 3/);
+  assert.match(modalOk.bodyEl.textContent, /Drift onset · Clip 3/);
   assert.match(modalOk.bodyEl.textContent, /Cast identity drifted at Clip 3/);
 
   const pinBtn = findAll(modalOk.bodyEl, (n) => n.dataset?.action === 'apply-identity-anchors')[0];

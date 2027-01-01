@@ -5,6 +5,7 @@ import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
 import * as maps from './h3c_scene_maps.mjs?v=393480022407';
 import * as tracks from './h3c_tracks.mjs?v=1d1ca8649681';
 import {compilePromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
+import {CONTINUITY_PROMPT_COPY} from './h3c_copy.mjs?v=9c6375399648';
 
 export const EYELINE_AXIS_STYLE_ID = 'h3c-eyeline-axis-style';
 export const DEFAULT_WIDTH = 1600;
@@ -1214,7 +1215,7 @@ export class CinematographyDirectorBar {
       type: 'button',
       className: 'h3cea-btn h3cea-btn-insert',
       textContent: 'Insert Eyeline',
-      title: 'Insert CFG=1 positive screen-direction & eyeline clause into this clip’s prompt',
+      title: CONTINUITY_PROMPT_COPY.insertEyelineTitle,
     });
     this.insertBtn.dataset.action = 'insert_eyeline';
     this.insertBtn.addEventListener('click', () => {
