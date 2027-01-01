@@ -194,7 +194,7 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
   - `set_settings` (`settings`, including `pin_target_audio` and Timeline node settings)
   - `set_chain_settings` (`chain_settings`, sparse Timeline-level long-chain keys: `context_noise`, `continuation_guide` [`true | false | "auto"`], `audio_feather` [`0..16`], `audio_continuation` [`"freeze" | "guide"`], `vae_calibrator_strength` [`0.0..1.0`, default `0.0`], `video_slices` [`["video1", ...]`]; setting a default or `null` omits the key)
   - `set_loop` (`loop` boolean, optional `box_id` or `box_index` defaulting to the last clip — sets/clears `loop_to_start` on the last clip only, rejecting non-last, imported, freeze-frame, or multi-layer last clips, and omitting `loop_to_start` when `false`)
-  - `upsert_box` (`box_id`, `box` including optional last-clip `loop_to_start`, visual memory mode `memory` in `off` | `scene` | `scene_tail` | `cast` | `framepack` | `selected`, optional `prompt_spec`, and optional non-destructive `disabled` bool under `clip-edits-1` omitted when `false`, `seed?`, `index?`), `delete_box` (`box_id`) — automatically strips `loop_to_start` from any box that ceases to be the last clip; rejects a conflicting raw `prompt` write onto an existing `prompt_spec`-backed box with `400 invalid_arguments` unless `prompt_spec` is updated or detached (exact-match compiled `prompt` passes idempotently)
+  - `upsert_box` (`box_id`, `box` including optional last-clip `loop_to_start`, visual memory mode `memory` in `off` | `scene` | `scene_tail` | `cast` | `framepack` | `selected`, optional `prompt_spec`, optional non-destructive `disabled` bool under `clip-edits-1` omitted when `false`, and optional visual-only `color` label as a `#RRGGBB` hex string normalized to uppercase — pass `""` or `null` to clear and omit `color` without invalidating `layout_key()` or adding `requires`, `seed?`, `index?`), `delete_box` (`box_id`) — automatically strips `loop_to_start` from any box that ceases to be the last clip; rejects a conflicting raw `prompt` write onto an existing `prompt_spec`-backed box with `400 invalid_arguments` unless `prompt_spec` is updated or detached (exact-match compiled `prompt` passes idempotently)
   - `trim_box` (`box_id`, `trim_in?`, `trim_out?`, `clear_trim_out?`)
   - `extend_clip` (`box_id?` or `box_index?`, `direction`: `head` | `tail`, `delta_frames` `>= 1`, `snap_mode?`: `grid` | `exact` [default `grid`], `context_frames?` on `17k + 5` [e.g. `22` | `39` | `90` | `141`], `ripple?` boolean [default `true`], `carry_audio?` boolean, `audio_continuation?`: `freeze` | `guide`, `audio_feather?` `0..16`, `halo_ticks?` `0..128` [default `40`], `extend_prompt?`, `seed?`) — Premiere-Pro-style bidirectional NLE Generative Extend (also exposed directly for managed REST clients at `POST /h3c/api/v1/projects/{project_id}/clips/{clip_id}/extend`): uncovers existing non-destructive `trim_in` / `trim_out` handles first (`handle_reveal`), and when extending beyond rendered frames (`tail`) or before raw frame 0 on a fresh clip (`head`) prepares a phase-grid-aligned `box.generative_extend` continuation (`tail_continuation`) or reverse-anchored precursor (`head_precursor` suffix-pinned via `build_ending` + lossless token stitch) plan while rippling downstream same-track clips and markers (or validating track gaps when `ripple=false`) and shifting clip-local patches/plate changes/memories by `head_frame_shift` (`17 * j`) on head pre-extend
   - `retime_box` (`box_id`, `speed?` float `0.25..4.0` default `1.0`, `reverse?` bool default `false`, `audio_pitch_preserve?` bool default `true`, `reset_retime?` bool) — non-destructively sets constant clip speed, reverse playback, and pitch-preserved FFmpeg `atempo` vs varispeed audio retiming under `clip-edits-1` without altering `layout_key()` or re-running H3 diffusion (rejected on `freeze` clips; defaults are omitted on save)
@@ -536,19 +536,25 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Safety**: `RO`, `IDEM`
 - **Parameters**: `q?`, `category?`, `scope` (`all` | `workspace` | `builtin`, default `all`)
 - **Routes**: `GET /h3c/prompt-presets`
-- **Behavior**: Lists workspace-persisted and read-only built-in prompt presets containing partial canonical `prompt_spec` shot fields (`style`, `composition`, `camera_chain`, `lighting`), with optional substring search, category filter, and scope filter.
+- **Behavior**: Lists workspace-persisted and read-only built-in prompt presets / visual style moodboards containing partial canonical `prompt_spec` shot fields (`style`, `composition`, `camera_chain`, `lighting`), optional workspace-stored `style_images`, and optional `clip_loras`, with optional substring search, category filter, and scope filter.
 
 #### `h3_save_prompt_preset`
 - **Safety**: `WRITE`
-- **Parameters**: `title`, `fields` (object of partial `prompt_spec` shot fields: `style`, `composition`, `camera_chain`, `lighting`), `category?` (default `"look"` on create; omit on `PUT` updates to preserve existing), `description?` (default `""` on create; omit on `PUT` updates to preserve existing), `preset_id?` (omit to create a new preset; pass an existing workspace id to update)
+- **Parameters**: `title`, `fields?` (object of partial `prompt_spec` shot fields: `style`, `composition`, `camera_chain`, `lighting`), `style_images?` (up to 16 ComfyUI image descriptors copied into persistent workspace storage), `clip_loras?` (list of per-clip LoRA override objects `{name, strength_model, strength_clip?, enabled?}`), `category?` (default `"look"` on create; omit on `PUT` updates to preserve existing), `description?` (default `""` on create; omit on `PUT` updates to preserve existing), `preset_id?` (omit to create a new preset; pass an existing workspace id to update)
 - **Routes**: `POST /h3c/prompt-presets`, `PUT /h3c/prompt-presets/{id}`
-- **Behavior**: Creates or updates a workspace-persisted prompt preset in `studio.sqlite3`. Rejects empty titles, unsupported field groups, and edits to read-only `builtin:` presets.
+- **Behavior**: Creates or updates a workspace-persisted prompt preset / visual style moodboard in `studio.sqlite3` (copying style reference images into workspace storage so they survive source project deletion). Rejects empty titles, unsupported field groups, and edits to read-only `builtin:` presets.
 
 #### `h3_delete_prompt_preset`
 - **Safety**: `DESTRUCTIVE`
 - **Parameters**: `preset_id`
 - **Routes**: `DELETE /h3c/prompt-presets/{id}`
-- **Behavior**: Permanently deletes a user-created workspace prompt preset by id. Rejects attempts to delete read-only `builtin:` presets.
+- **Behavior**: Permanently deletes a user-created workspace prompt preset / moodboard and its stored workspace media folder by id without affecting projects that previously applied it. Rejects attempts to delete read-only `builtin:` presets.
+
+#### `h3_apply_prompt_preset`
+- **Safety**: `WRITE`
+- **Parameters**: `preset_id`, `target`, `expected_revision`, `box_ids?` (list of clip IDs to update; omits to apply to all clips in the project)
+- **Routes**: `POST /h3c/prompt-presets/apply`
+- **Behavior**: Applies a workspace or built-in prompt preset / visual style moodboard to one or more clips in a saved project. Copies stored style reference images into ComfyUI's `input/h3c_preset_imports/` folder, assigns unused Studio picture slots (`image17+`), merges look text fields and `clip_loras` without overwriting `subject_state`, `action_chain`, or `dialogue`, and returns `assigned_slots`, `applied_box_ids`, and any `missing_loras` warnings.
 
 ### Workspace Cast library tools
 

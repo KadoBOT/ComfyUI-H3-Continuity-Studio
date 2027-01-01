@@ -3787,6 +3787,25 @@
       "description": "Human-attested close of a held managed job. Requires explicit reason and matching held prompt id."
     },
     {
+      "name": "h3_apply_prompt_preset",
+      "category": "presets",
+      "category_label": "Prompt Presets",
+      "routes": [
+        "POST /h3c/prompt-presets/apply"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": false,
+      "open_world": false,
+      "parameters": [
+        "preset_id",
+        "target",
+        "expected_revision",
+        "box_ids"
+      ],
+      "description": "Apply a workspace or built-in prompt preset / visual style moodboard to one or more clips in a saved project: imports style reference images into unused image17+ Studio picture slots, merges look text fields and clip_loras onto targeted clips (or all clips when box_ids is omitted), preserves subject_state/action_chain/dialogue, and reports any missing local LoRAs."
+    },
+    {
       "name": "h3_batch_jobs",
       "category": "jobs",
       "category_label": "Jobs",
@@ -4910,11 +4929,13 @@
       "parameters": [
         "title",
         "fields",
+        "style_images",
+        "clip_loras",
         "category",
         "description",
         "preset_id"
       ],
-      "description": "Create a new workspace prompt preset (when preset_id is omitted) or update an existing workspace preset with partial prompt_spec shot fields (style, composition, camera_chain, lighting)."
+      "description": "Create a new workspace prompt preset / visual style moodboard (when preset_id is omitted) or update an existing workspace preset with partial prompt_spec shot fields (style, composition, camera_chain, lighting), optional style_images (up to 16), and optional clip_loras."
     },
     {
       "name": "h3_scene_map_images",
@@ -6087,7 +6108,8 @@
         "tools": [
           "h3_list_prompt_presets",
           "h3_save_prompt_preset",
-          "h3_delete_prompt_preset"
+          "h3_delete_prompt_preset",
+          "h3_apply_prompt_preset"
         ],
         "source": "docs/MCP.md"
       },
@@ -6129,7 +6151,7 @@
         "source": "docs/research/2026-11-08-mcp-capability-audit.md"
       }
     },
-    "route_count": 134
+    "route_count": 136
   },
   "guided": {
     "goals": [

@@ -3,10 +3,11 @@
 // across clips, bridges, and multi-track overlap switches, and quick seam loop / bridge actions.
 import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
 import { openAccessibleModalDialog } from './h3c_focus_trap.mjs?v=b350e23a78be';
-import * as model from './h3c_timeline_model.mjs?v=759e818babe7';
-import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
-import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=205e7ed2c8d7';
-import { decorateIcon, icon } from './h3c_icons.mjs?v=e91c97b6efd3';
+import * as model from './h3c_timeline_model.mjs?v=5700b163df21';
+import * as tracks from './h3c_tracks.mjs?v=cb9837041661';
+import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=67a033a7d645';
+import { decorateIcon, icon } from './h3c_icons.mjs?v=f6b3f1bd27c2';
+import { SEAM_METRIC_COPY } from './h3c_copy.mjs?v=9c6375399648';
 
 const STYLE_ID = 'h3csi-style';
 
@@ -1645,7 +1646,7 @@ export class SeamInspectorModal {
       const sign = (n, digits = 1) => `${n >= 0 ? '+' : '−'}${Math.abs(n).toFixed(digits)}`;
       this.metricsEl.append(
         chip(
-          'Mean ΔLuma',
+          SEAM_METRIC_COPY.meanBrightnessShiftLabel,
           `${sign(m.meanDeltaLuma)} (|Δ| ${m.absDeltaLuma.toFixed(1)})`,
           m.severities.luma,
           `Outgoing Y=${m.meanLumaA.toFixed(1)} → Incoming Y=${m.meanLumaB.toFixed(1)} (BT.709 0–255)`,
