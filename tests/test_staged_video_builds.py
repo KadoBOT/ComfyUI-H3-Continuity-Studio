@@ -384,6 +384,50 @@ class MediaStageOnlyTest(unittest.TestCase):
         leftovers = [f for f in os.listdir(self.root) if ".tmp" in f]
         self.assertEqual(leftovers, [])
 
+    def test_staged_replace_preserves_recovery_copy_on_failed_restore_and_later_retry(self):
+        for disable_link in (False, True):
+            with self.subTest(disable_link=disable_link):
+                subdir = tempfile.mkdtemp(dir=self.root)
+                dst = os.path.join(subdir, "seq_full.mp4")
+                tmp1 = os.path.join(subdir, "seq_full.worker1.tmp.mp4")
+                tmp2 = os.path.join(subdir, "seq_full.worker2.tmp.mp4")
+                Path(dst).write_bytes(b"committed-v1")
+                Path(tmp1).write_bytes(b"staged-v2")
+                Path(tmp2).write_bytes(b"staged-v3")
+
+                link_patch = mock.patch.object(os, "link", side_effect=OSError("unsupported")) if disable_link else None
+                if link_patch is not None:
+                    link_patch.start()
+                try:
+                    with mock.patch.object(media, "_replace_with_retry", side_effect=PermissionError("locked by player")):
+                        with self.assertRaisesRegex(OSError, "manifest write failed"):
+                            with media.staged_replace(tmp1, dst) as (written, _):
+                                self.assertEqual(written, dst)
+                                self.assertEqual(Path(dst).read_bytes(), b"staged-v2")
+                                raise OSError("manifest write failed")
+
+                    # Restore failed, so the recovery copy must survive with the original bytes.
+                    backups = [f for f in os.listdir(subdir) if ".rollback.tmp" in f]
+                    self.assertEqual(len(backups), 1)
+                    recovery_path = os.path.join(subdir, backups[0])
+                    self.assertEqual(Path(recovery_path).read_bytes(), b"committed-v1")
+
+                    # A later retry on the same thread must use a distinct backup name and must not
+                    # delete or overwrite the surviving recovery copy.
+                    with media.staged_replace(tmp2, dst) as (written, _):
+                        self.assertEqual(written, dst)
+                        self.assertEqual(Path(dst).read_bytes(), b"staged-v3")
+
+                    self.assertTrue(os.path.isfile(recovery_path))
+                    self.assertEqual(Path(recovery_path).read_bytes(), b"committed-v1")
+                    self.assertEqual(
+                        [f for f in os.listdir(subdir) if ".rollback.tmp" in f],
+                        [backups[0]],
+                    )
+                finally:
+                    if link_patch is not None:
+                        link_patch.stop()
+
 
 class FullVideoStagedConcurrencyTest(unittest.TestCase):
     def setUp(self):
@@ -643,6 +687,37 @@ class FullVideoStagedConcurrencyTest(unittest.TestCase):
         self.assertEqual(latest["full_video"]["sources"], "fp-old-committed")
         self.assertEqual(plan_a["manifest"]["full_video"]["sources"], "fp-old-committed")
         self._assert_no_temps()
+
+    def test_manifest_write_failure_with_failed_restore_preserves_recovery_copy(self):
+        seg_a = self._seg("seg_0001_a.mp4", "seg_0001_a")
+        live_full = os.path.join(self.root, f"{self.name}_full.mp4")
+        Path(live_full).write_bytes(b"committed-full-mp4-v1")
+
+        manifest = {
+            "name": self.name,
+            "segments": [seg_a],
+            "full_video": {
+                "file": f"{self.name}_full.mp4",
+                "sources": "fp-old-committed",
+            },
+        }
+        store.write_manifest(self.root, manifest)
+        fp_a = store.full_video_fingerprint(self.root, manifest, [], (), blend_seams=True)
+        plan_a = self._make_plan(seg_a, fp_a)
+        plan_a["manifest"]["full_video"] = dict(manifest["full_video"])
+
+        with mock.patch.object(store, "write_manifest", side_effect=OSError("manifest write failed")), \
+                mock.patch.object(media, "_replace_with_retry", side_effect=PermissionError("player locked file")):
+            with self.assertRaisesRegex(OSError, "manifest write failed"):
+                nodes._finish_full_video(plan_a)
+
+        # Manifest must remain unchanged and the recovery copy must preserve the original bytes.
+        latest = store.load_manifest(self.root)
+        self.assertEqual(latest["full_video"]["sources"], "fp-old-committed")
+        self.assertEqual(plan_a["manifest"]["full_video"]["sources"], "fp-old-committed")
+        backups = [f for f in os.listdir(self.root) if ".rollback.tmp" in f]
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(Path(os.path.join(self.root, backups[0])).read_bytes(), b"committed-full-mp4-v1")
 
 
 class PartialVideoStagedConcurrencyTest(unittest.TestCase):

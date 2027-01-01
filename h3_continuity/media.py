@@ -8,6 +8,7 @@ import os
 import tempfile
 import threading
 import time
+import uuid
 from fractions import Fraction
 
 import av
@@ -1140,6 +1141,15 @@ def _replace(temporary, path):
         return alternative, f"{os.path.basename(path)} is open in another program, so this version is {os.path.basename(alternative)}."
 
 
+def _unique_rollback_path(stem, ext):
+    pid = os.getpid()
+    tid = threading.get_ident()
+    while True:
+        candidate = f"{stem}.{pid}.{tid}.{uuid.uuid4().hex[:12]}.rollback.tmp{ext}"
+        if not os.path.exists(candidate):
+            return candidate
+
+
 @contextlib.contextmanager
 def staged_replace(staged, dest_path):
     """Promote `staged` into `dest_path` while retaining a rollback copy of any existing `dest_path`.
@@ -1147,21 +1157,18 @@ def staged_replace(staged, dest_path):
     Yields `(written, replace_note)`. If the body completes (e.g. after the manifest commit succeeds),
     the rollback copy is deleted. If an exception is raised before the body completes, any prior file
     at `dest_path` is restored and any newly promoted file is removed so the previously committed
-    manifest continues to reference its original bytes.
+    manifest continues to reference its original bytes. If restoring `dest_path` fails (for example,
+    another process opened the newly promoted file), the uniquely named rollback recovery copy is
+    preserved on disk rather than deleted so a later retry cannot overwrite or discard it.
     """
     stem, ext = os.path.splitext(dest_path)
-    backup_path = f"{stem}.{os.getpid()}.{threading.get_ident()}.rollback.tmp{ext}"
     backup = None
     linked_backup = False
     use_alternative = False
     written = None
 
     if os.path.exists(dest_path):
-        try:
-            if os.path.exists(backup_path):
-                os.remove(backup_path)
-        except OSError:
-            pass
+        backup_path = _unique_rollback_path(stem, ext)
         try:
             os.link(dest_path, backup_path)
             backup = backup_path
@@ -1217,11 +1224,13 @@ def staged_replace(staged, dest_path):
                 except OSError:
                     pass
             else:
+                restored = False
                 try:
                     _replace_with_retry(backup, dest_path)
+                    restored = True
                 except OSError:
                     pass
-                if os.path.exists(backup):
+                if restored and os.path.exists(backup):
                     try:
                         os.remove(backup)
                     except OSError:
