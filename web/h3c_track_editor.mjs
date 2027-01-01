@@ -1,4 +1,4 @@
-import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=ef219707245e';
+import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=586c4de4c66d';
 import {hasCheckIssue} from './h3c_check.mjs?v=232ac920f22d';
 import * as tracks from './h3c_tracks.mjs?v=1d1ca8649681';
 import * as model from './h3c_timeline_model.mjs?v=177f694f0ed8';
@@ -148,11 +148,11 @@ const CSS=`
 .h3ct-lane.h3ct-independent>.h3ct-stills,.h3ct-lane.h3ct-independent>.h3ct-ruler,.h3ct-lane>.h3ct-track-editor{width:calc(100% * var(--h3ct-zoom,1))}
 .h3ct-independent>.h3ct-audio .h3ct-audio-lanes>.h3ct-audio-lane{margin-left:var(--h3ct-track-head,68px);width:calc(100% - var(--h3ct-track-head,68px));overflow:visible}
 .h3ct-independent .h3ct-lane-header{position:sticky;left:0;margin-left:calc(-1 * var(--h3ct-track-head,68px));width:var(--h3ct-track-head,68px);height:100%;display:flex;align-items:center;gap:var(--h3c-target-gap,4px);background:#242932;border-right:1px solid #2c313c;padding:0 2px 0 8px;z-index:7;overflow:hidden;font-size:12px;color:#aab1bd}
-.h3ct-lane.h3ct-independent{--h3ct-track-head:68px;--h3ct-playhead-offset:var(--h3ct-track-head)}
+.h3ct-lane.h3ct-independent{--h3ct-track-head:92px;--h3ct-playhead-offset:var(--h3ct-track-head)}
 .h3ct-independent .h3ct-audio>.h3ct-row,.h3ct-independent .h3ct-text-lane{display:none!important}
 .h3ct-independent .h3ct-audio .h3ct-audio-lanes>.h3ct-row{display:none!important}
 .h3cx-track{flex-direction:column}.h3cx-track>.h3ct-lane{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;border-radius:3px}.h3cx-track>.h3ct-lane>*{flex-shrink:0}.h3cx-track>.h3ct-lane>.h3ct-track-editor{flex:0 0 auto;min-height:0}.h3cx-track>.h3ct-hint{margin-bottom:0}.h3ct-track-editor .h3ct-text-cue{position:absolute;top:8px;bottom:8px;background:#4b405e;color:#f0e7fc;border:1px solid #847297;padding:3px;overflow:hidden;font:12px system-ui}
-@media(pointer:coarse){.h3ci-button{min-height:var(--h3c-target-coarse,44px);min-width:var(--h3c-target-coarse,44px)}.h3ct-lane .h3ci-button.h3ct-lane-action{min-height:32px;min-width:32px;padding:4px!important}.h3ct-lane,.h3ct-lane.h3ct-independent{--h3ct-track-head:88px}.h3ct-track-row,.h3ct-track-body{min-height:56px}.h3ct-lane-action.h3ct-lane-delete{opacity:1}.h3ct-track-clip .h3ct-handle::after{opacity:.7}}
+@media(pointer:coarse){.h3ci-button{min-height:var(--h3c-target-coarse,44px);min-width:var(--h3c-target-coarse,44px)}.h3ct-lane .h3ci-button.h3ct-lane-action{min-height:32px;min-width:32px;padding:4px!important}.h3ct-lane,.h3ct-lane.h3ct-independent{--h3ct-track-head:112px}.h3ct-track-row,.h3ct-track-body{min-height:56px}.h3ct-lane-action.h3ct-lane-delete{opacity:1}.h3ct-track-clip .h3ct-handle::after{opacity:.7}}
 `;
 export class TrackEditor {
  constructor(editor) {
