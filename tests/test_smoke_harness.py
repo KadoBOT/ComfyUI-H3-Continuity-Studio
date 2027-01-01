@@ -884,8 +884,16 @@ class SmokeGateAndManifestParityTest(unittest.TestCase):
                 "--check-weights",
                 "--spec", str(spec_path),
                 "--gate", "max_delta_e=10",
+                "--gate", "max_lightness_slope=0.5",
                 "--regression-gate", "max_delta_e=1.5",
+                "--regression-gate", "slope:delta_e76=0.2",
                 "--min-ssim", "0.9",
+                "--max-delta-e-slope", "0.8",
+                "--max-crackle-slope", "0.001",
+                "--max-crush16-slope", "0.05",
+                "--min-lightness-slope", "-0.5",
+                "--min-saturation-slope", "-0.05",
+                "--min-texture-slope", "-0.05",
             ])
         self.assertEqual(rc, 0)
         payload = json.loads(buf.getvalue())
@@ -901,8 +909,11 @@ class SmokeGateAndManifestParityTest(unittest.TestCase):
         for bad_args in (
             ["--max-delta-e", "nan"],
             ["--max-delta-e", "inf"],
+            ["--max-delta-e-slope", "nan"],
+            ["--min-lightness-slope=-inf"],
             ["--gate", "max_delta_e=nan"],
             ["--regression-gate", "max_delta_e=-inf"],
+            ["--regression-gate", "slope:delta_e76=inf"],
         ):
             with self.subTest(bad_args=bad_args):
                 err = io.StringIO()
