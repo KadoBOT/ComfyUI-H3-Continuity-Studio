@@ -1520,4 +1520,46 @@ test('test_cancelPendingSaves_during_503_backoff_clears_inflight_and_allows_futu
   client.dispose();
 });
 
+test('test_restoreCheckpoint_failure_preserves_pending_debounced_save', async () => {
+  const calls = [];
+  const fetchImpl = async (url, init = {}) => {
+    const method = (init.method || 'GET').toUpperCase();
+    const body = init.body ? JSON.parse(init.body) : undefined;
+    calls.push({url, method, body});
+    if (url.endsWith('/checkpoints/cp1/restore')) {
+      return {
+        ok: false,
+        status: 500,
+        text: async () => JSON.stringify({error: 'disk busy'}),
+      };
+    }
+    if (url.endsWith('/save')) {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({id: 'proj-rf', revision: 5, disk_sig: 'sig-5', title: body?.title}),
+      };
+    }
+    return {ok: false, status: 404, text: async () => JSON.stringify({error: 'not found'})};
+  };
+
+  const client = new ProjectStoreClient({fetchImpl, debounceMs: 35});
+  client.bind('proj-rf', 4, 'sig-4');
+
+  const pendingSave = client.scheduleSave({
+    title: 'Queued edit',
+    sequence: 'seq_rf',
+    timeline: {boxes: [{id: 'b1', prompt: 'Keep me'}]},
+  });
+
+  await assert.rejects(() => client.restoreCheckpoint('cp1'), /disk busy/i);
+
+  const saveRes = await pendingSave;
+  assert.notEqual(saveRes?.cancelled, true, 'Failed restoreCheckpoint must not cancel queued saves');
+  assert.equal(saveRes.revision, 5);
+  assert.equal(client.revision, 5);
+  assert.equal(calls.filter((c) => c.url.endsWith('/save')).length, 1);
+  client.dispose();
+});
+
 

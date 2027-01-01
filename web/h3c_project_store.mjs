@@ -967,7 +967,6 @@ export class ProjectStoreClient {
   async restoreCheckpoint(cid) {
     const pid = this._requireProjectId();
     const gen = this._bindGen;
-    this._invalidateSaves();
     const result = await this._request(
       `/${encodeURIComponent(pid)}/checkpoints/${encodeURIComponent(cid)}/restore`,
       {method: 'POST', body: {client_id: this.clientId}},

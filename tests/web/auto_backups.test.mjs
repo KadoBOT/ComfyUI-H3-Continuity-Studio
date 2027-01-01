@@ -579,3 +579,289 @@ test('Studio renders Manual/Auto/Safety badges, filters checkpoints, persists ba
   assert.equal(savedLocalCheckpoints[0].name, 'Before restore');
   assert.equal(savedLocalCheckpoints[0].kind, 'pre_destructive');
 });
+
+test('Studio saveBackupPrefs serializes rapid changes and rolls back all four controls on rejection', async () => {
+  const makeDeferred = () => {
+    let resolve;
+    let reject;
+    const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+    return {promise, resolve, reject};
+  };
+  let cached = {enabled: true, interval_minutes: 5, max_auto_backups: 10, pre_destructive_enabled: true};
+  let inFlight = 0;
+  let maxConcurrent = 0;
+  const requests = [];
+  const tl = parseState(JSON.stringify({boxes: [{id: 'b1', prompt: 'Shot 1', frames: 65, seed: 1}]}));
+  const host = {
+    title: () => 'Backup Guard Project',
+    sequenceName: () => 'seq_bg',
+    projectPayload: () => ({title: 'Backup Guard Project', sequence: 'seq_bg', timeline: JSON.parse(serialize(tl))}),
+    editor: {
+      state: tl,
+      context: () => 39,
+      readOnly: [],
+      commit: () => {},
+      renderTrack: () => {},
+      inspectClip: () => {},
+      root: document.createElement('div'),
+    },
+    saved: {flush: async () => {}, cancelPending: () => {}},
+    applyLoadedProject: () => {},
+    projectStore: {
+      projectId: 'proj_bg',
+      getCachedBackupSettings: () => ({...cached}),
+      getBackupSettings: async () => ({...cached}),
+      updateBackupSettings: async (updates) => {
+        inFlight += 1;
+        maxConcurrent = Math.max(maxConcurrent, inFlight);
+        const deferred = makeDeferred();
+        requests.push({updates: {...updates}, deferred});
+        try {
+          const confirmed = await deferred.promise;
+          cached = {...confirmed};
+          return {...cached};
+        } finally {
+          inFlight -= 1;
+        }
+      },
+    },
+  };
+
+  const studio = new Studio(host);
+  studio.host = host;
+  await studio.refreshBackupSettings();
+
+  // Trigger 3 rapid changes across all four controls while the first request is in flight.
+  studio.backupIntervalInput.value = '12';
+  studio.backupIntervalInput.dispatchEvent({type: 'change', target: studio.backupIntervalInput});
+  studio.backupMaxInput.value = '25';
+  studio.backupMaxInput.dispatchEvent({type: 'change', target: studio.backupMaxInput});
+  studio.backupPreDestructiveInput.checked = false;
+  studio.backupPreDestructiveInput.dispatchEvent({type: 'change', target: studio.backupPreDestructiveInput});
+
+  assert.equal(requests.length, 1, 'Only one updateBackupSettings call may be in flight at a time');
+  assert.equal(requests[0].updates.interval_minutes, 12);
+
+  // Resolve the first request; the coalesced latest state should immediately dispatch next.
+  requests[0].deferred.resolve(requests[0].updates);
+  await flushAsync();
+  assert.equal(requests.length, 2, 'Queued latest change must flush after first request completes');
+  assert.equal(maxConcurrent, 1, 'updateBackupSettings calls must never overlap');
+  assert.equal(requests[1].updates.interval_minutes, 12);
+  assert.equal(requests[1].updates.max_auto_backups, 25);
+  assert.equal(requests[1].updates.pre_destructive_enabled, false);
+
+  requests[1].deferred.resolve(requests[1].updates);
+  await flushAsync();
+  assert.equal(studio.backupEnabledInput.checked, true);
+  assert.equal(studio.backupIntervalInput.value, '12');
+  assert.equal(studio.backupMaxInput.value, '25');
+  assert.equal(studio.backupPreDestructiveInput.checked, false);
+
+  // Now reject an update after mutating all four controls; UI must revert to cached confirmed settings.
+  studio.backupEnabledInput.checked = false;
+  studio.backupIntervalInput.value = '45';
+  studio.backupMaxInput.value = '50';
+  studio.backupPreDestructiveInput.checked = true;
+  studio.backupEnabledInput.dispatchEvent({type: 'change', target: studio.backupEnabledInput});
+  assert.equal(requests.length, 3);
+  requests[2].deferred.reject(new Error('Storage offline'));
+  await flushAsync();
+
+  assert.equal(studio.backupEnabledInput.checked, true);
+  assert.equal(studio.backupIntervalInput.value, '12');
+  assert.equal(studio.backupMaxInput.value, '25');
+  assert.equal(studio.backupPreDestructiveInput.checked, false);
+  assert.equal(studio.backupIntervalInput.disabled, false);
+  assert.equal(studio.backupMaxInput.disabled, false);
+  assert.match(studio.projectActionNote.textContent, /Storage offline|Could not update backup settings/i);
+});
+
+test('Studio checkpoint Restore requires confirmation, warns on pending saves, preserves saves on cancel/error, and cancels only after restore resolves', async () => {
+  const checkpoints = [
+    {id: 'cp_1', name: 'Safe Point', kind: 'manual', boxes: 2, created: '2026-12-30T19:00:00Z'},
+  ];
+  const tl = parseState(JSON.stringify({boxes: [{id: 'b1', prompt: 'Shot 1', frames: 65, seed: 1}]}));
+  let cancelCalls = 0;
+  let applyCalls = 0;
+  let restoreCalls = 0;
+  let shouldReject = true;
+  const host = {
+    title: () => 'Restore Guard Story',
+    sequenceName: () => 'seq_rg',
+    projectPayload: () => ({title: 'Restore Guard Story', sequence: 'seq_rg', timeline: JSON.parse(serialize(tl))}),
+    editor: {
+      state: tl,
+      context: () => 39,
+      readOnly: [],
+      commit: () => {},
+      renderTrack: () => {},
+      inspectClip: () => {},
+      root: document.createElement('div'),
+    },
+    saved: {
+      isDirty: true,
+      flush: async () => {},
+      cancelPending: () => { cancelCalls += 1; },
+    },
+    applyLoadedProject: () => { applyCalls += 1; },
+    projectStore: {
+      projectId: 'proj_rg',
+      _pendingPayload: {timeline: {boxes: [{id: 'b1', prompt: 'Unsaved'}]}},
+      loadProject: async () => ({checkpoints}),
+      restoreCheckpoint: async () => {
+        restoreCalls += 1;
+        if (shouldReject) throw new Error('Restore failed on disk');
+        return {project: {id: 'proj_rg', title: 'Restore Guard Story', revision: 9}};
+      },
+      deleteCheckpoint: async () => ({ok: true}),
+    },
+  };
+
+  const studio = new Studio(host);
+  studio.host = host;
+  await studio.refreshCheckpoints(checkpoints);
+
+  const findRestoreBtn = () => findAll(studio.checkpointList, (n) => n.tagName === 'BUTTON' && n.textContent === 'Restore')[0];
+  const findConfirmDialog = () => findAll(studio.root, (n) => n.tagName === 'DIALOG' && n.classList?.contains('h3cx-confirm-dialog'))[0];
+
+  // 1. Clicking Restore opens confirm dialog with unsaved-edits warning; cancelling skips network call and preserves saves.
+  findRestoreBtn().click();
+  await flushAsync();
+  const dialog1 = findConfirmDialog();
+  assert.ok(dialog1, 'Expected confirmation dialog to open on Restore click');
+  const warningItems = findAll(dialog1, (n) => n.classList?.contains('h3cx-confirm-list'));
+  assert.equal(warningItems.length, 1, 'Expected unsaved-edits warning list in confirmation dialog');
+  assert.match(warningItems[0].textContent, /unsaved|pending saves/i);
+  const cancelBtn1 = findAll(dialog1, (n) => n.tagName === 'BUTTON' && n.textContent === 'Cancel')[0];
+  cancelBtn1.click();
+  await flushAsync();
+  assert.equal(restoreCalls, 0);
+  assert.equal(cancelCalls, 0);
+
+  // 2. Confirming when restoreCheckpoint rejects must NOT call saved.cancelPending() or applyLoadedProject().
+  findRestoreBtn().click();
+  await flushAsync();
+  const dialog2 = findConfirmDialog();
+  assert.ok(dialog2);
+  findAll(dialog2, (n) => n.tagName === 'BUTTON' && n.textContent === 'Restore checkpoint')[0].click();
+  await flushAsync();
+  assert.equal(restoreCalls, 1);
+  assert.equal(cancelCalls, 0, 'Failed restore must preserve pending saves');
+  assert.equal(applyCalls, 0);
+  assert.match(studio.projectActionNote.textContent, /Restore failed on disk|Could not restore checkpoint/i);
+
+  // 3. Confirming when restoreCheckpoint succeeds cancels pending saves and applies restored project.
+  shouldReject = false;
+  findRestoreBtn().click();
+  await flushAsync();
+  const dialog3 = findConfirmDialog();
+  assert.ok(dialog3);
+  findAll(dialog3, (n) => n.tagName === 'BUTTON' && n.textContent === 'Restore checkpoint')[0].click();
+  await flushAsync();
+  assert.equal(restoreCalls, 2);
+  assert.equal(cancelCalls, 1, 'Pending saves must be cancelled after restoreCheckpoint resolves with a project');
+  assert.equal(applyCalls, 1);
+});
+
+test('Studio refreshCheckpoints renders informative empty state with library/save actions when projectId is null', async () => {
+  let libraryOpened = 0;
+  let flushCalls = 0;
+  const tl = parseState(JSON.stringify({boxes: []}));
+  const host = {
+    title: () => 'Unsaved Story',
+    sequenceName: () => 'seq_unsaved',
+    editor: {
+      state: tl,
+      context: () => 39,
+      readOnly: [],
+      commit: () => {},
+      renderTrack: () => {},
+      inspectClip: () => {},
+      root: document.createElement('div'),
+    },
+    saved: {
+      flush: async () => { flushCalls += 1; },
+      cancelPending: () => {},
+    },
+    projectStore: {
+      projectId: null,
+    },
+  };
+
+  const studio = new Studio(host);
+  studio.host = host;
+  studio.storySavedList = document.createElement('div');
+  studio.openLibrary = () => { libraryOpened += 1; };
+
+  await studio.refreshCheckpoints();
+
+  assert.equal(studio.checkpointFilterBar.hidden, true);
+  assert.match(studio.storySavedList.textContent, /saved project/i);
+  assert.match(studio.checkpointList.textContent, /saved project/i);
+
+  const openLibBtn = findAll(studio.storySavedList, (n) => n.tagName === 'BUTTON' && /Open library/i.test(n.textContent))[0];
+  assert.ok(openLibBtn, 'Expected Open library button in unbound Story Checkpoints empty state');
+  openLibBtn.click();
+  assert.equal(libraryOpened, 1);
+
+  const saveProjBtn = findAll(studio.storySavedList, (n) => n.tagName === 'BUTTON' && /Save project/i.test(n.textContent))[0];
+  assert.ok(saveProjBtn, 'Expected Save project button in unbound Story Checkpoints empty state');
+  saveProjBtn.click();
+  await flushAsync();
+  assert.equal(flushCalls, 1);
+});
+
+test('Backup settings and checkpoint CSS rules in web/h3c_studio.mjs use shared theme tokens with zero hardcoded hex literals and AA contrast', async () => {
+  const {readFileSync} = await import('node:fs');
+  const {resolve} = await import('node:path');
+  const root = resolve(import.meta.dirname, '../..');
+  const studioSource = readFileSync(resolve(root, 'web/h3c_studio.mjs'), 'utf8');
+  const themeSource = readFileSync(resolve(root, 'web/h3c_theme.mjs'), 'utf8');
+
+  const startIdx = studioSource.indexOf('.h3cx-autosave-row, .h3cx-ai-check');
+  const endIdx = studioSource.indexOf('.h3cx-key-meta');
+  assert.ok(startIdx > 0 && endIdx > startIdx, 'Expected backup/checkpoint CSS block in web/h3c_studio.mjs');
+  const block = studioSource.slice(startIdx, endIdx);
+
+  assert.doesNotMatch(block, /#[0-9a-fA-F]{3,8}\b/, 'Backup/checkpoint CSS must contain zero hardcoded hex color literals');
+  const usedTokens = [...block.matchAll(/var\((--h3[cb]-[a-z0-9-]+)\)/g)].map((m) => m[1]);
+  assert.ok(usedTokens.length >= 10, 'Expected semantic --h3c-* / --h3b-* token references');
+  for (const token of new Set(usedTokens)) {
+    assert.ok(themeSource.includes(`${token}:`), `Token ${token} must be defined in web/h3c_theme.mjs`);
+  }
+
+  // Verify WCAG 2.2 AA contrast for migrated text/surface pairs.
+  const tokenHex = (name) => {
+    const match = new RegExp(`${name}:\\s*(#[0-9a-fA-F]{6})`).exec(themeSource);
+    assert.ok(match, `Expected hex value for ${name} in web/h3c_theme.mjs`);
+    return match[1];
+  };
+  const relLum = (hex) => {
+    const [r, g, b] = [1, 3, 5].map((i) => {
+      const s = parseInt(hex.slice(i, i + 2), 16) / 255;
+      return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contrast = (fg, bg) => {
+    const l1 = relLum(fg);
+    const l2 = relLum(bg);
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+  };
+  const pairs = [
+    ['--h3c-text', '--h3c-surface-low', 4.5],
+    ['--h3c-text-strong', '--h3c-surface-recessed', 4.5],
+    ['--h3c-accent-text', '--h3b-pressed', 4.5],
+    ['--h3c-accent-text', '--h3c-accent-surface', 4.5],
+    ['--h3c-success-text', '--h3c-success-surface', 4.5],
+    ['--h3c-warning-text', '--h3c-warning-surface', 4.5],
+    ['--h3c-text-muted', '--h3c-surface', 4.5],
+    ['--h3c-border-control', '--h3c-surface-low', 3.0],
+    ['--h3c-border-control', '--h3c-surface-recessed', 3.0],
+  ];
+  for (const [fg, bg, minRatio] of pairs) {
+    const ratio = contrast(tokenHex(fg), tokenHex(bg));
+    assert.ok(ratio >= minRatio, `${fg} on ${bg} must be >= ${minRatio}:1, got ${ratio.toFixed(2)}`);
+  }
+});
