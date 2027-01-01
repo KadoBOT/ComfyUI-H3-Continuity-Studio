@@ -314,6 +314,48 @@ def clip_spans_on_output(clips, full_parts, *, output_offset_sec=0.0):
     return spans
 
 
+def _render_clip_windows(wave, rate, clip, windows, range_first, range_last, span_start, span_end, target):
+    """Sample each output window and apply its clip mix envelope in clip-elapsed source time."""
+    clip_src_start = float(clip.get('source_start', 0.0) or 0.0)
+    raw_dur = clip.get('duration')
+    clip_dur = float(raw_dur) if isinstance(raw_dur, (int, float)) and type(raw_dur) is not bool and float(raw_dur) > 0.0 else None
+    gain_db = float(clip.get('gain_db', 0.0) or 0.0)
+    fade_in_sec = float(clip.get('fade_in_sec', 0.0) or 0.0)
+    fade_out_sec = float(clip.get('fade_out_sec', 0.0) or 0.0)
+    volume_keyframes = clip.get('volume_keyframes')
+    placement = clip.get('sample_clock')
+    src = dict(waveform=wave, sample_rate=rate)
+    for window in windows:
+        win_start_sample = round(window['start'] * rate)
+        win_end_sample = round((window['start'] + window['duration']) * rate)
+        seg_first = max(range_first, win_start_sample)
+        seg_last = min(range_last, win_end_sample)
+        if seg_last <= seg_first:
+            continue
+        win_chunk = samples(src, [window], seg_first, seg_last, placement)
+        win_src_elapsed = float(window['source_start']) - clip_src_start
+        is_rev = bool(window.get('reverse'))
+        if is_rev:
+            source_offset_sec = win_src_elapsed + (float(window['start']) + float(window['duration']) - span_end)
+        else:
+            source_offset_sec = win_src_elapsed - (float(window['start']) - span_start)
+        win_chunk = delivery.apply_clip_mix_envelope(
+            win_chunk,
+            rate,
+            window_start_sec=seg_first / float(rate),
+            clip_start_sec=span_start,
+            clip_end_sec=span_end,
+            gain_db=gain_db,
+            fade_in_sec=fade_in_sec,
+            fade_out_sec=fade_out_sec,
+            volume_keyframes=volume_keyframes,
+            source_offset_sec=source_offset_sec,
+            reverse=is_rev,
+            keyframe_duration_sec=clip_dur,
+        )
+        target[:, seg_first - range_first : seg_last - range_first] += win_chunk
+
+
 def place(clips, sources, parts, *, loop_wrap=False, movie_offset=0, clip_spans=None):
     """The full video's audio: `clips` from their decoded `sources` by slot, on the full video's clock.
 
@@ -350,23 +392,11 @@ def place(clips, sources, parts, *, loop_wrap=False, movie_offset=0, clip_spans=
         if not windows:
             continue
         played += windows
-        chunk = samples(dict(waveform=wave, sample_rate=rate), windows, 0, out.shape[-1], clip.get('sample_clock'))
         if clip_spans and clip["slot"] in clip_spans:
             span_start, span_end = clip_spans[clip["slot"]]
         else:
             span_start, span_end = _unsliced_clip_span(clip, resolved, windows)
-        chunk = delivery.apply_clip_mix_envelope(
-            chunk,
-            rate,
-            window_start_sec=0.0,
-            clip_start_sec=span_start,
-            clip_end_sec=span_end,
-            gain_db=float(clip.get('gain_db', 0.0) or 0.0),
-            fade_in_sec=float(clip.get('fade_in_sec', 0.0) or 0.0),
-            fade_out_sec=float(clip.get('fade_out_sec', 0.0) or 0.0),
-            volume_keyframes=clip.get('volume_keyframes'),
-        )
-        out += chunk
+        _render_clip_windows(wave, rate, clip, windows, 0, out.shape[-1], span_start, span_end, out)
     joins, position = [], 0
     for part in parts:
         begin, end = position / FPS, (position + part['frames']) / FPS
@@ -414,23 +444,11 @@ def place(clips, sources, parts, *, loop_wrap=False, movie_offset=0, clip_spans=
                 ext_windows = audio_windows.on_output(clip, resolved, extended_parts, movie_offset=movie_offset)
                 if any(w['start'] + w['duration'] > boundary_sec + 1e-9 for w in ext_windows):
                     has_tail_coverage = True
-                    tail_chunk = samples(dict(waveform=wave, sample_rate=rate), ext_windows, total_samples, tail_end, clip.get('sample_clock'))
                     if clip_spans and clip["slot"] in clip_spans:
                         span_start, span_end = clip_spans[clip["slot"]]
                     else:
                         span_start, span_end = _unsliced_clip_span(clip, resolved, ext_windows)
-                    tail_chunk = delivery.apply_clip_mix_envelope(
-                        tail_chunk,
-                        rate,
-                        window_start_sec=total_samples / float(rate),
-                        clip_start_sec=span_start,
-                        clip_end_sec=span_end,
-                        gain_db=float(clip.get('gain_db', 0.0) or 0.0),
-                        fade_in_sec=float(clip.get('fade_in_sec', 0.0) or 0.0),
-                        fade_out_sec=float(clip.get('fade_out_sec', 0.0) or 0.0),
-                        volume_keyframes=clip.get('volume_keyframes'),
-                    )
-                    tail += tail_chunk
+                    _render_clip_windows(wave, rate, clip, ext_windows, total_samples, tail_end, span_start, span_end, tail)
             if has_tail_coverage:
                 extra_tail = tail
         out = media.apply_loop_audio_crossfade(out, rate, extra_tail=extra_tail)

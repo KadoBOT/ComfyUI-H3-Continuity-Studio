@@ -3382,8 +3382,82 @@ def apply_timeline_operations(
             if existing is not None:
                 if item.audio_slot and 'slot' not in clip:
                     clip['slot'] = item.audio_slot
+                old_source_start = existing.get('source_start')
+                explicit_kfs = 'volume_keyframes' in clip
+                explicit_fades = 'fade_in_sec' in clip or 'fade_out_sec' in clip
                 existing.update(clip)
                 slot = existing.get('slot') or slot
+                new_dur = existing.get('duration')
+                valid_dur = (
+                    isinstance(new_dur, (int, float))
+                    and type(new_dur) is not bool
+                    and math.isfinite(float(new_dur))
+                    and float(new_dur) > 0.0
+                )
+                if not explicit_fades and valid_dur:
+                    cur_in = float(existing.get('fade_in_sec', 0.0) or 0.0)
+                    cur_out = float(existing.get('fade_out_sec', 0.0) or 0.0)
+                    total_fade = cur_in + cur_out
+                    if total_fade > float(new_dur) + 1e-9 and total_fade > 0.0:
+                        scale = float(new_dur) / total_fade
+                        clamped_in = round(cur_in * scale, 4)
+                        clamped_out = round(cur_out * scale, 4)
+                        if clamped_in + clamped_out > float(new_dur):
+                            clamped_out = max(0.0, round(float(new_dur) - clamped_in, 4))
+                        if clamped_in > 0.0:
+                            existing['fade_in_sec'] = clamped_in
+                        else:
+                            existing.pop('fade_in_sec', None)
+                        if clamped_out > 0.0:
+                            existing['fade_out_sec'] = clamped_out
+                        else:
+                            existing.pop('fade_out_sec', None)
+                if not explicit_kfs and isinstance(existing.get('volume_keyframes'), list) and len(existing['volume_keyframes']) > 0:
+                    new_source_start = existing.get('source_start')
+                    valid_old_src = (
+                        isinstance(old_source_start, (int, float))
+                        and type(old_source_start) is not bool
+                        and math.isfinite(float(old_source_start))
+                    )
+                    valid_new_src = (
+                        isinstance(new_source_start, (int, float))
+                        and type(new_source_start) is not bool
+                        and math.isfinite(float(new_source_start))
+                    )
+                    src_shift = (float(old_source_start) - float(new_source_start)) if (valid_old_src and valid_new_src) else 0.0
+                    if abs(src_shift) > 1e-9 or 'duration' in clip:
+                        kept_kfs: list[dict[str, float]] = []
+                        for kf in existing['volume_keyframes']:
+                            if not isinstance(kf, dict):
+                                continue
+                            raw_t = kf.get('t_sec')
+                            raw_db = kf.get('gain_db')
+                            if (
+                                type(raw_t) is bool
+                                or not isinstance(raw_t, (int, float))
+                                or not math.isfinite(float(raw_t))
+                                or type(raw_db) is bool
+                                or not isinstance(raw_db, (int, float))
+                                or not math.isfinite(float(raw_db))
+                            ):
+                                continue
+                            t_val = float(raw_t) + src_shift
+                            if t_val < -1e-6 or (valid_dur and t_val > float(new_dur) + 1e-6):
+                                continue
+                            clamped_t = max(0.0, min(float(new_dur), t_val)) if valid_dur else max(0.0, t_val)
+                            rounded_t = round(clamped_t, 4)
+                            safe_t = min(float(new_dur), rounded_t) if valid_dur else rounded_t
+                            kept_kfs.append({
+                                't_sec': max(0.0, safe_t),
+                                'gain_db': round(max(_AUDIO_GAIN_MIN_DB, min(_AUDIO_GAIN_MAX_DB, float(raw_db))), 3),
+                            })
+                        kept_kfs.sort(key=lambda item_kf: item_kf['t_sec'])
+                        if len(kept_kfs) > _AUDIO_VOLUME_KEYFRAMES_MAX:
+                            kept_kfs = kept_kfs[:_AUDIO_VOLUME_KEYFRAMES_MAX]
+                        if kept_kfs:
+                            existing['volume_keyframes'] = kept_kfs
+                        else:
+                            existing.pop('volume_keyframes', None)
             else:
                 if clip.get('file'):
                     if not slot:

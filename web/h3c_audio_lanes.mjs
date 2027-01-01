@@ -1032,7 +1032,29 @@ export class AudioLanes {
           markCommittedNumberInput(input);
           return;
         }
-        if (key === 'source_start') { clip.source_start = Math.min(value, Math.max(0, clip.source_duration - clip.duration)); }
+        if (key === 'source_start') {
+          const oldSourceStart = Number.isFinite(Number(clip.source_start)) ? Number(clip.source_start) : 0;
+          clip.source_start = Math.min(value, Math.max(0, clip.source_duration - clip.duration));
+          const delta = oldSourceStart - clip.source_start;
+          if (Math.abs(delta) > 1e-9 && Array.isArray(clip.volume_keyframes) && clip.volume_keyframes.length > 0) {
+            const kept = [];
+            for (const kf of clip.volume_keyframes) {
+              if (!kf || typeof kf !== 'object') continue;
+              const t = Number(kf.t_sec) + delta;
+              const db = Number(kf.gain_db);
+              if (!Number.isFinite(t) || !Number.isFinite(db)) continue;
+              if (t < -1e-6 || t > clip.duration + 1e-6) continue;
+              const clampedT = Math.max(0, Math.min(clip.duration, t));
+              const roundedT = Number(clampedT.toFixed(4));
+              kept.push({
+                t_sec: Math.max(0, Math.min(clip.duration, roundedT)),
+                gain_db: Number(Math.max(model.AUDIO_GAIN_MIN_DB, Math.min(model.AUDIO_GAIN_MAX_DB, db)).toFixed(3)),
+              });
+            }
+            kept.sort((a, b) => a.t_sec - b.t_sec);
+            model.setAudioClipMix(clip, { volume_keyframes: kept });
+          }
+        }
         else if (key === 'duration') {
           clip.duration = Math.min(value, clip.source_duration - clip.source_start);
           if ((Number(clip.fade_in_sec) || 0) + (Number(clip.fade_out_sec) || 0) > clip.duration + 1e-9) {
