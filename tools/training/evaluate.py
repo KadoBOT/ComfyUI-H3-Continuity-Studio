@@ -26,6 +26,7 @@ from h3_continuity.learned_continuity import (
     STATIC_H3_RGB_BIAS,
     STATIC_H3_RGB_FACTORS,
 )
+from tools.training.h3_standalone_models import _call_linear_safe
 
 
 def compute_psnr(pred01: torch.Tensor, target01: torch.Tensor) -> float:
@@ -662,13 +663,7 @@ class _LoRALinearEvalSidecar(nn.Module):
         self.enabled = True
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        w = self.base.weight
-        if w.dtype in (torch.float8_e4m3fn, torch.float8_e5m2):
-            b = self.base.bias.to(x.dtype) if self.base.bias is not None else None
-            base_out = F.linear(x, w.to(x.dtype), b)
-        else:
-            b = self.base.bias.to(w.dtype) if self.base.bias is not None else None
-            base_out = F.linear(x.to(w.dtype), w, b).to(x.dtype)
+        base_out = _call_linear_safe(self.base, x)
         if not self.enabled:
             return base_out
         delta = F.linear(F.linear(x.float(), self.lora_down), self.lora_up) * self.scale
