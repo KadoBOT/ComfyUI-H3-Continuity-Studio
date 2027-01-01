@@ -55,7 +55,7 @@ Use them exactly like connected pictures: mention them in any prompt, choose the
 A new picture never takes a slot the Timeline still names. When a clip renders, only the pictures that clip uses are loaded, with ComfyUI's own Load Image code, so a Timeline picture renders exactly like the same file on a wired node. A clip that uses a picture whose file is gone stops with a message naming the clip, the picture and the file; a picture no clip uses never stops a render.
 
 !!! note "Where files live"
-    Uploaded pictures are stored in ComfyUI's `input/h3_pictures`; uploading the same file again reuses it. Exports keep file references rather than embedding the images, so moving a Timeline to another computer needs those files, just as it does for wired pictures.
+    Uploaded pictures are stored in ComfyUI's `input/h3_pictures`; uploading the same file again reuses it. Style reference images imported when applying a [Visual style moodboard](prompts.md#visual-style-moodboards-and-prompt-presets) are copied into ComfyUI's `input/h3c_preset_imports/` and assigned to unused `@image17+` slots automatically. Exports keep file references rather than embedding the images, so moving a Timeline to another computer needs those files, just as it does for wired pictures.
 
 ## Cached references { #refmods }
 
