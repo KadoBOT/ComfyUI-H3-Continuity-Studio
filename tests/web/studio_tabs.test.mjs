@@ -218,7 +218,7 @@ test('Scene map panel and editor apply dark-studio button and segmented-tab chro
   }
 });
 
-test('Studio activity bar renders Pause / Resume / Cancel batch controls, restart warning, scoped Stop tooltip, and isolates unrelated workflows', () => {
+test('Studio activity bar renders Pause / Resume / Cancel batch controls, restart warning, scoped Stop tooltip, and isolates unrelated workflows', async () => {
   const studio = Object.create(Studio.prototype);
   studio.build = Studio.prototype.build;
   studio.root = {hidden: false};
@@ -346,7 +346,9 @@ test('Studio activity bar renders Pause / Resume / Cancel batch controls, restar
   assert.equal(studio.cancelBatchButton.textContent, 'Cancel');
   const fireClickEarly = (btn) => btn.dispatchEvent({type: 'click', target: btn, bubbles: true, preventDefault() {}, stopPropagation() {}});
   fireClickEarly(realStudio.resumeButton);
+  await new Promise((r) => setTimeout(r, 0));
   fireClickEarly(realStudio.skipStepButton);
+  await new Promise((r) => setTimeout(r, 0));
   assert.deepEqual(resumeCalls, [null, {skipFailed: true}]);
 
   // 3) Paused batch + active direct single-clip run -> Stop (directOnly: true), Resume, and Cancel batch (directOnly: false) all visible.
@@ -366,7 +368,9 @@ test('Studio activity bar renders Pause / Resume / Cancel batch controls, restar
   assert.equal(studio.pauseButton.hidden, true);
   const fireClick = (btn) => btn.dispatchEvent({type: 'click', target: btn, bubbles: true, preventDefault() {}, stopPropagation() {}});
   fireClick(realStudio.stopButton);
+  await new Promise((r) => setTimeout(r, 0));
   fireClick(realStudio.cancelBatchButton);
+  await new Promise((r) => setTimeout(r, 0));
   assert.deepEqual(stopCalls, [{directOnly: true}, {directOnly: false}]);
 
   // 4) Unrelated workflow running (scoped watch idle, batchState null) -> idle UI, no Stop, no preview.
