@@ -40,11 +40,20 @@ Open **Project settings** in the Studio's top bar to open the modal settings she
 | **Shared prompt & visual style** | Curated **Visual style** (`ComboField`) plus shared text added before every clip's prompt. |
 | **Chain settings** | Settings for [long continuing chains](../continuity/long-chains.md#in-the-studio). |
 | **Duplicate / Export project JSON / Import project JSON** | Duplicate the current project into an independent sequence, or export/import a lightweight JSON project archive (metadata, Story settings, Timeline, Cast bible; media stays as file references). |
+| **Export archive / Import archive** | Download or restore a self-contained `.h3c-archive.zip` project backup with rendered takes, audio, stills, and scene maps (see [Project backups](#project-backups-h3c-archivezip) below). |
 | **Still prompt instructions** | Reusable conversion instructions for preparing still guide prompts. |
 | **New project** | Start a fresh project in this workflow while keeping uploaded assets. |
 | **Back to graph** | Close the sheet and return to the ComfyUI graph. |
 
 AI backend settings and server-side API keys live in Studio's **Story** drawer, and the Timeline's name, width, height, context frames, carry audio and reference size stay on the Timeline node.
+
+### Project backups (`.h3c-archive.zip`)
+
+Use **Export archive** (in **Project settings** or the Library Manager) to stream a self-contained `.h3c-archive.zip` backup containing `archive_manifest.json`, `project.json`, sequence media and `manifest.json` (excluding `.latent_cache`), and referenced external audio tracks, reference images, stills, and scene maps.
+
+- **Active dependencies vs. unreferenced history (`Include archived takes`):** With **Include archived takes** unchecked (the default), Studio keeps backups compact by omitting unreferenced historical takes under `takes/`, while still automatically bundling every `takes/<folder>/` subtree referenced by active timeline pointers (`source_take`, `audio_source_take`, `freeze.source_take`, and `patch.source_take`) and keeping their `manifest.json` `takes` entries so restored timelines stay lossless. Check **Include archived takes** to bundle the entire `takes/` history as well.
+- **Unresolved take references:** If an active timeline pointer references a take `created` ID that does not match any active entry in `manifest.json` (`segments`, `patches`, `layers`) or any folder under `takes/`, export completes without aborting and records the unresolved ID in `archive_manifest.json` under both `missing_takes` and `missing_assets` (`{"type": "take", "created": "<id>"}`) so you can detect incomplete backups.
+- **Restoring (`Import archive`):** Imports the archive into a new independent project with non-colliding sequence and asset paths, rewriting external asset references and remapping layout hashes across both `manifest.json` and any restored archived takes under `takes/`.
 
 ### New project
 
