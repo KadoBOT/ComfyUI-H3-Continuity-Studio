@@ -74,6 +74,16 @@ A **bridge** is a generated move between two rendered clips; see [Joins and brid
 **Still shots tab (First & last frame, Timed shots & Scene map)**
 :   Pick or upload [First and last frames](frame-guides.md), manage timed-shot guides and shot splits, **Scene maps** ([Scene maps](scene-maps.md)), and accepted appearance plates.
 
+## Clip color labels, Bulk Inspector, and Edit Index
+
+You can tag clips with optional `#RRGGBB` color labels (`Blue`, `Cyan`, `Green`, `Yellow`, `Red`, `Pink`, `Purple`, or `Sand`) to organize scenes, B-roll, or review passes. Color labels are visual-only metadata: assigning, changing, or clearing a color never changes `layout_key()` or invalidates rendered takes, and split or duplicated clips inherit the source clip's color.
+
+- **Single-clip color labels:** Open a clip in the Right Inspector and pick a swatch in the **Color label** row—or click **Clear** to remove it. You can also right-click any clip on the Timeline strip, in an expanded video lane, or in [Expanded Timeline](expanded-timeline.md) (or open the contextual **More** menu in Expanded Timeline) to assign or clear its color label directly. Labeled clips display a 3 px top color stripe while preserving cut, new-scene, trim, and check-issue border indicators.
+- **Bulk color labels:** Select multiple clips (`Shift+Click`, `Ctrl/Cmd+Click`, or marquee drag) to open the **Bulk Inspector**. Its **Color label** section displays the shared color name, `None`, or `Mixed colors`, and lets you apply or clear a color label across every selected clip in one undoable edit.
+- **Paste Attributes:** Click **Copy Attributes** (`Ctrl/Cmd+Shift+C`) on a source clip, select one or more target clips, and click **Paste Attributes** (`Ctrl/Cmd+Shift+V`). Tick or untick **Color label** in the **Paste Attributes** dialog to copy and paste a clip's color label (or clear it when the source clip has none) alongside or independently of other clip attributes without overwriting prompts, beats, or frame uploads.
+- **Edit Index color filtering:** Click **Index** in the Timeline toolbar (or press `Cmd/Ctrl+F`) to open the **Edit Index** drawer in Classic or Expanded Timeline. Labeled clips show a matching color dot in their index row, and the **Color** filter chip row lets you filter clips by one or more color labels (combinable with search text, status, join kind, and `@` mention filters; click **Clear filters** to reset). Typing a preset color name such as `Blue` or `Red` in the search box also matches labeled clips.
+- **Read-only timelines:** On read-only timelines, single-clip, right-click, Bulk Inspector, and Paste Attributes color controls are disabled while existing color stripes and Edit Index filtering remain visible.
+
 ## Rendering
 
 | Button | Renders |

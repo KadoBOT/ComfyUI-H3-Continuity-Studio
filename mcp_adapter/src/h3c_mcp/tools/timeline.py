@@ -33,6 +33,21 @@ from ..transport import StudioError, encoded
 from ..visual_boxes import has_change_box, rebase_visual_boxes_for_range, validate_visual_boxes
 from .registry import ToolGroup, studio_tool
 
+_BOX_COLOR_RE = re.compile(r'^#[0-9A-Fa-f]{6}\Z')
+
+
+def _normalize_box_color(raw: Any, label: str) -> str | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise StudioError(f'{label} color must be a #RRGGBB hex string (or empty/null to clear).', code='invalid_arguments')
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    if not _BOX_COLOR_RE.match(cleaned):
+        raise StudioError(f'{label} color must be a #RRGGBB hex string (or empty/null to clear).', code='invalid_arguments')
+    return cleaned.upper()
+
 
 class TimelineOperation(BaseModel):
     model_config = ConfigDict(extra='forbid')
@@ -3147,6 +3162,8 @@ def apply_timeline_operations(
                 if raw_loop is not None and not isinstance(raw_loop, bool):
                     raise StudioError('box.loop_to_start must be a boolean.', code='invalid_arguments')
                 requested_loop = raw_loop
+            has_color = 'color' in payload
+            normalized_color = _normalize_box_color(payload.pop('color'), f'box:{box_id}') if has_color else None
             if item.seed is not None:
                 payload['seed'] = parse_uint64_seed(item.seed)
             else:
@@ -3183,6 +3200,11 @@ def apply_timeline_operations(
                     candidate.pop('loop_to_start', None)
                 elif requested_loop is True:
                     candidate['loop_to_start'] = True
+                if has_color:
+                    if normalized_color is None:
+                        candidate.pop('color', None)
+                    else:
+                        candidate['color'] = normalized_color
                 if 'disabled' in payload and payload['disabled'] is False:
                     candidate.pop('disabled', None)
                 elif 'disabled' in payload and payload['disabled'] is None:
@@ -3216,6 +3238,8 @@ def apply_timeline_operations(
                         payload['lora_overrides'] = _validate_lora_overrides(payload['lora_overrides'], f'box:{box_id}')
                 if requested_loop is True:
                     payload['loop_to_start'] = True
+                if has_color and normalized_color is not None:
+                    payload['color'] = normalized_color
                 if 'disabled' in payload and (payload['disabled'] is False or payload['disabled'] is None):
                     payload.pop('disabled', None)
                 insert_idx = item.index if item.index is not None else item.box_index
