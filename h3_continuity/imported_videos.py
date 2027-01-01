@@ -591,8 +591,6 @@ def ingest_video(
 
             existing = [seg for seg in manifest["segments"] if store.box_of(seg) == box_id]
             existing_index = int(existing[0]["index"]) if existing else None
-            if existing:
-                store.archive_box(folder, manifest, box_id, now)
 
             if existing_index is not None:
                 next_index = existing_index
@@ -637,6 +635,7 @@ def ingest_video(
                 entry["audio_sample_rate"] = int(audio_sr)
 
             placed_files = []
+            takes_before = None
             try:
                 store._replace_with_retry(staged_mp4, mp4_path)
                 staged_mp4 = None
@@ -651,16 +650,28 @@ def ingest_video(
                 st_path = store.save_imported_segment(folder, entry, waveform)
                 placed_files.append(st_path)
 
+                takes_before = len(manifest.get("takes") or [])
+                if existing:
+                    store.archive_box(folder, manifest, box_id, now)
+
                 manifest["segments"].append(entry)
                 manifest["segments"].sort(key=lambda seg: int(seg.get("index", 0)))
                 store.write_manifest(folder, manifest)
-            except Exception:
+            except BaseException:
+                if takes_before is not None:
+                    archived_relatives = [
+                        t["folder"] for t in (manifest.get("takes") or [])[takes_before:]
+                        if isinstance(t, dict) and t.get("folder")
+                    ]
+                    if archived_relatives:
+                        store.restore_takes(folder, archived_relatives)
                 for path in placed_files:
                     try:
                         if os.path.exists(path):
                             os.remove(path)
                     except OSError:
                         pass
+                store.remove_stem_files(folder, stem_name)
                 raise
     finally:
         if staged_mp4 and os.path.exists(staged_mp4):

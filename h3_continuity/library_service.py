@@ -845,15 +845,7 @@ def bulk_action(
         return {"ok": True, "succeeded": [], "failed": []}
 
     if action == "delete":
-        succeeded: list[str] = []
-        failed: list[dict[str, str]] = []
-        for pid in ordered_ids:
-            try:
-                delete_project(pid, delete_media=delete_media)
-                succeeded.append(pid)
-            except (ValueError, OSError, KeyError, TypeError, APIError) as error:
-                failed.append({"id": pid, "error": str(error)})
-        return {"ok": True, "succeeded": succeeded, "failed": failed}
+        return project_store.delete_projects(ordered_ids, delete_media=bool(delete_media))
 
     norm_folder: str | None = None
     if action == "move":
