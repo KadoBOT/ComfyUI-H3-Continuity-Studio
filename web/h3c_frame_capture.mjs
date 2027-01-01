@@ -9,13 +9,13 @@ import {
   matchesCharacterShortcut,
   normalizeShortcutMode,
 } from './h3c_shortcuts.mjs?v=170573f7fdcc';
-import * as model from './h3c_timeline_model.mjs?v=422937b535f6';
+import * as model from './h3c_timeline_model.mjs?v=54a0a9cea7e5';
 import * as tracks from './h3c_tracks.mjs?v=1d1ca8649681';
-import { addPictures, removePicture } from './h3c_pictures.mjs?v=810c834e8094';
-import { picturesAt, withLook, withLookPicture, withPin } from './h3c_cast.mjs?v=0b8103e5f1e8';
-import { applyFrameGuide, frameTargets } from './h3c_shot_preview.mjs?v=422937b535f6';
+import { addPictures, removePicture } from './h3c_pictures.mjs?v=b81875a7882d';
+import { picturesAt, withLook, withLookPicture, withPin } from './h3c_cast.mjs?v=b8486aa8c36f';
+import { applyFrameGuide, frameTargets } from './h3c_shot_preview.mjs?v=54a0a9cea7e5';
 import { acceptSceneAnchor } from './h3c_still_scene.mjs?v=0906bb5de9d7';
-import { decorateIcon, icon } from './h3c_icons.mjs?v=e91c97b6efd3';
+import { decorateIcon, icon } from './h3c_icons.mjs?v=f6b3f1bd27c2';
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 
 export const STYLE_ID = 'h3c-frame-capture-style';
