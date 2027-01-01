@@ -8,6 +8,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const readRepoFile = (relPath) => fs.readFileSync(path.join(ROOT, relPath), 'utf8');
 
 const STUDIO_UI_GUIDES = [
+  'guide/getting-started/first-sequence.md',
   'guide/getting-started/studio-tour.md',
   'guide/build/timeline.md',
   'guide/build/prompts.md',
@@ -55,7 +56,7 @@ const LEGACY_PATTERNS = [
   },
   {
     name: 'legacy Settings Clip Inspector tab',
-    regex: /\|\s*\*\*Settings\*\*\s*\||\*\*Settings\s+tab\b|\[!\[Settings tab\]|clip's \*\*Settings\*\*|\*\*Settings\s*(?:→|->)\s*(?:Join|Bridge|Visual memory)\b|edit \*\*Frames\*\* in \*\*Settings\*\*/i,
+    regex: /\|\s*\*\*Settings\*\*\s*\||\*\*Settings\s+tab\b|\[!\[Settings tab\]|\b(?:its|clip's)\s+\*\*Settings\*\*(?:\s+tab)?\b|\*\*Settings\s*(?:→|->)\s*(?:Join|Bridge|Visual memory)\b|edit \*\*Frames\*\* in \*\*Settings\*\*/i,
   },
   {
     name: 'legacy h3c_projects/<project_id>/ storage path',
@@ -109,8 +110,10 @@ test('Studio UI guides contain no legacy Clip Inspector tab names or legacy proj
 test('doc-lint helper rejects legacy Clip Inspector references while allowing Patch Inspector Settings', () => {
   const badSamples = [
     'Open the Right Inspector **Write** tab.',
+    'Review or edit its prompt in the **Prompt** tab on the right.',
     '[![Prompt tab](../assets/screens/clip-prompt.png)](../assets/screens/clip-prompt.png)',
     '| **Settings** | Length, Seed, Join |',
+    'In its **Settings** tab, leave the join on **Continue**.',
     'Open **Settings → Visual memory** in the clip.',
     'Edit **Frames** in **Settings**.',
     'Use **Shots / Still shots** for frame guides.',
