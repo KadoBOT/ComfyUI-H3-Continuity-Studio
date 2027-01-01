@@ -1,6 +1,6 @@
 // Pure client and status-copy helpers for /h3c/timeline/batches*. Zero DOM and zero ComfyUI imports.
-import { estimateRemainingMs, formatDuration, stageLabel } from './h3c_render_watch.mjs?v=e592a2b8749a';
-import { formatUserError } from './h3c_copy.mjs?v=218bdaf7033c';
+import { estimateRemainingMs, formatDuration, stageLabel } from './h3c_render_watch.mjs?v=778a7265822b';
+import { formatUserError } from './h3c_copy.mjs?v=152379ec0359';
 
 export const BATCHES_URL = '/h3c/timeline/batches';
 

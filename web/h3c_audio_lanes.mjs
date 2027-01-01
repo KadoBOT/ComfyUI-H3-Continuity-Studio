@@ -1,18 +1,18 @@
 import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
-import * as model from './h3c_timeline_model.mjs?v=34a18558839a';
-import { MAX_SUBTITLE_BYTES, importSubtitles, isSubtitleFile, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=b61d7c725a93';
-import { TranscriptPanel } from './h3c_transcript_panel.mjs?v=712817e973e0';
+import * as model from './h3c_timeline_model.mjs?v=c4fd7db2ba65';
+import { MAX_SUBTITLE_BYTES, importSubtitles, isSubtitleFile, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=c5d5cd79dce0';
+import { TranscriptPanel } from './h3c_transcript_panel.mjs?v=fe13b8dfec6b';
 import { loadAudio, loaded, beatTimes, drawWave } from './h3c_waveform.mjs?v=162256e10b5b';
-import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=3c79ba6fab32';
+import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=8089371675ca';
 import {replaceChanged, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindSelectableGroup} from './h3c_a11y.mjs?v=07682f0adb7b';
 import {attachAccessibleSlider, formatFrameTime, preserveHandleFocus} from './h3c_accessible_handle.mjs?v=623d7a13445c';
-import {freeAudioSlot} from './h3c_voices.mjs?v=85685033f4e8';
-import {BeatEditControls} from './h3c_beat_edit.mjs?v=fcbc3d39e1e8';
-import {markCommittedNumberInput} from './h3c_history.mjs?v=ead33b8a4977';
-import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=cea7f19a3708';
-import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=6af519614a0a';
-import {formatUserError} from './h3c_copy.mjs?v=218bdaf7033c';
+import {freeAudioSlot} from './h3c_voices.mjs?v=8209fb770068';
+import {BeatEditControls} from './h3c_beat_edit.mjs?v=388db7b18a5d';
+import {markCommittedNumberInput} from './h3c_history.mjs?v=0ac935196d9c';
+import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=95b7c93e9aaf';
+import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=b3415ed43aaf';
+import {formatUserError} from './h3c_copy.mjs?v=152379ec0359';
 import {
   gainDbToPercent,
   percentToGainDb,
@@ -26,7 +26,7 @@ import {
   nudgeAudioClipGain,
   nudgeAudioClipFade,
   clearAudioClipKeyframes,
-} from './h3c_audio_mix_overlay.mjs?v=9a9828dc63c4';
+} from './h3c_audio_mix_overlay.mjs?v=027c8032555f';
 
 export {gainDbToPercent, percentToGainDb};
 
@@ -200,6 +200,9 @@ export class AudioLanes {
   // Whether clip edges snap: the box is ticked and some clip's beats are found.
   get snapping() { return this.snapInput.checked && this.beatFrames().length > 0; }
 
+  // Detected beat frames when snapping is enabled, or an empty list without scanning beats when unchecked.
+  snapBeatFrames() { return this.snapInput.checked ? this.beatFrames() : []; }
+
   // The file a clip plays from: its connected source, or its upload; null while a replacement has none.
   sourceFile(clip) {
     const reference = this.editor.host.connected().audios.find(ref => ref.name === clip?.slot);
@@ -214,12 +217,19 @@ export class AudioLanes {
   // Each enabled clip's found beats inside its window, as Timeline frames.
   beatFrames() {
     const frames = [];
+    let spans = null;
     for (const clip of this.clips) {
       const beats = this.beats.get(this.sourceUrl(clip));
-      if (!beats || !model.referenceEnabled(this.editor.state, clip.slot)) continue;
+      if (!beats?.length || !model.referenceEnabled(this.editor.state, clip.slot)) continue;
+      spans ??= model.audioBoxSpans(this.editor.state);
+      const windows = resolveWindows(clip, spans);
+      if (!windows.length) continue;
       for (const beat of beats) {
-        for(const window of resolveWindows(clip,model.audioBoxSpans(this.editor.state)))
-          if(beat>=window.source_start && beat<window.source_start+window.duration)frames.push((window.start+beat-window.source_start)*model.FPS);
+        for (const window of windows) {
+          if (beat >= window.source_start && beat < window.source_start + window.duration) {
+            frames.push((window.start + beat - window.source_start) * model.FPS);
+          }
+        }
       }
     }
     return frames;

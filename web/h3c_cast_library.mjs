@@ -2,7 +2,7 @@
 // Talks to /h3c/cast-assets* to save, browse, search, update, delete, and import
 // reusable characters, places, and props with copied reference pictures and voice clips.
 
-import {buildHttpError, readJsonResponseSafe} from './h3c_copy.mjs?v=218bdaf7033c';
+import {buildHttpError, readJsonResponseSafe} from './h3c_copy.mjs?v=152379ec0359';
 
 export const CAST_ASSETS_URL = '/h3c/cast-assets';
 export const CAST_ASSETS_IMPORT_URL = '/h3c/cast-assets/import';

@@ -2,7 +2,7 @@
 import { setAccessibleLabel } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
-import { CACHED_REF_COPY, OPTIONAL_SOCKET_COPY } from './h3c_copy.mjs?v=218bdaf7033c';
+import { CACHED_REF_COPY, OPTIONAL_SOCKET_COPY } from './h3c_copy.mjs?v=152379ec0359';
 import { REFERENCE_SOCKET_GROUPS } from './h3c_timeline_sockets.mjs?v=d4640a6e2a7b';
 
 const CSS = `

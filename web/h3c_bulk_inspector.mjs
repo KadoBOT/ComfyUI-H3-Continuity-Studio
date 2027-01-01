@@ -1,13 +1,13 @@
 // Multi-clip bulk inspector, attribute clipboard, and Paste Attributes modal.
 // Zero ComfyUI imports so Node DOM tests run directly with tests/web/fake_dom.mjs.
-import * as model from './h3c_timeline_model.mjs?v=34a18558839a';
-import * as videoLayers from './h3c_layers.mjs?v=34a18558839a';
+import * as model from './h3c_timeline_model.mjs?v=c4fd7db2ba65';
+import * as videoLayers from './h3c_layers.mjs?v=c4fd7db2ba65';
 import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
 import { setText, syncChildren, ensureFocusStyle } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { bindLabeledControl } from './h3c_a11y.mjs?v=07682f0adb7b';
-import { FLF_REFMODS_COPY } from './h3c_copy.mjs?v=218bdaf7033c';
+import { FLF_REFMODS_COPY } from './h3c_copy.mjs?v=152379ec0359';
 import { describeContinuityLoraBadge, findContinuityWeight } from './h3c_continuity_weights.mjs?v=24a5c4cbe455';
 import {
   buildLoraChoiceSet,
@@ -17,8 +17,8 @@ import {
   resolveLoraOptions,
   syncLoraSelectOptions,
 } from './h3c_lora_controls.mjs?v=54d8aa26e1c2';
-import { markCommittedNumberInput } from './h3c_history.mjs?v=ead33b8a4977';
-import { formatClipSpeedInputValue, parseCustomSpeedInput } from './h3c_retime_controls.mjs?v=dda191c8072b';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=0ac935196d9c';
+import { formatClipSpeedInputValue, parseCustomSpeedInput } from './h3c_retime_controls.mjs?v=6e11e435ea12';
 
 const STYLE_ID = 'h3ct-bulk-style';
 const MIXED_SENTINEL = '__h3c_mixed__';

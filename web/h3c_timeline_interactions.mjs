@@ -1,6 +1,6 @@
 // Shared timeline interaction, snap resolver, H3 frame-grid fitting, and view adapters.
 import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
-import * as model from './h3c_timeline_model.mjs?v=34a18558839a';
+import * as model from './h3c_timeline_model.mjs?v=c4fd7db2ba65';
 
 export const SNAP_BYPASS_KEY = 'Alt';
 
@@ -47,8 +47,11 @@ export function collectSnapPoints(
     points.push({ frame: Math.max(0, Math.round(playhead)), kind: 'playhead' });
   }
 
-  if (includeBeats && audioLanes?.snapping && typeof audioLanes.beatFrames === 'function') {
-    for (const beat of audioLanes.beatFrames() ?? []) {
+  if (includeBeats && audioLanes) {
+    const beats = typeof audioLanes.snapBeatFrames === 'function'
+      ? audioLanes.snapBeatFrames()
+      : (audioLanes.snapping && typeof audioLanes.beatFrames === 'function' ? audioLanes.beatFrames() : null);
+    for (const beat of beats ?? []) {
       if (Number.isFinite(beat)) points.push({ frame: Math.max(0, Math.round(beat)), kind: 'beat' });
     }
   }

@@ -2,8 +2,8 @@
 // Uses debounced event-driven writes (zero polling timers), serialized in-flight saves,
 // cross-project generation guards, and non-blocking revision mismatch checks.
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {canonicalJson} from './h3c_project_switch.mjs?v=569955732464';
-import {formatUserError, parseRetryAfterMs, readJsonResponseSafe} from './h3c_copy.mjs?v=218bdaf7033c';
+import {canonicalJson} from './h3c_project_switch.mjs?v=48dd0ae1f265';
+import {formatUserError, parseRetryAfterMs, readJsonResponseSafe} from './h3c_copy.mjs?v=152379ec0359';
 
 const MAX_ERROR_REASON_LEN = 160;
 // Fallback retry delays when no Retry-After header is present; when the server sends

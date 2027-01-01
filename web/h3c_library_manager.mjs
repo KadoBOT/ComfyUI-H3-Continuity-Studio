@@ -5,9 +5,9 @@ import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
 import {bindMenuPopover, bindTablist, createLiveAnnouncer} from './h3c_a11y.mjs?v=07682f0adb7b';
 import {createModalFocusManager, openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
-import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=8b5528b22003';
-import {formatUserError} from './h3c_copy.mjs?v=218bdaf7033c';
-import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=6af519614a0a';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=4d5b030afdc2';
+import {formatUserError} from './h3c_copy.mjs?v=152379ec0359';
+import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=b3415ed43aaf';
 import {
   CAST_ASSET_KINDS,
   castAssetMediaUrl,
@@ -17,7 +17,7 @@ import {
   formatTagsInput,
   parseTagsInput,
   updateCastAsset,
-} from './h3c_cast_library.mjs?v=f4e5f408b921';
+} from './h3c_cast_library.mjs?v=f15ecb8009a2';
 
 let nextLibraryId = 0;
 
@@ -3038,6 +3038,13 @@ export class LibraryManager {
     }, async () => {
       this._clearMutationErrorStatus();
       const currentId = this.adapter.currentId?.() ?? null;
+      if (currentId && id === currentId) {
+        const busy = this.adapter.busyReason?.('delete');
+        if (busy) {
+          this.showStatus(busy, true);
+          return;
+        }
+      }
       try {
         await this.post(`/h3c/library/projects/${encodeURIComponent(id)}/trash`, {});
         if (this._destroyed || sessionSeq !== this._sessionSeq) return;
@@ -3089,6 +3096,13 @@ export class LibraryManager {
     const run = async () => {
       this._clearMutationErrorStatus();
       const currentId = this.adapter.currentId?.() ?? null;
+      if (currentId && id === currentId) {
+        const busy = this.adapter.busyReason?.('delete');
+        if (busy) {
+          this.showStatus(busy, true);
+          return;
+        }
+      }
       const body = this.supportsDeleteMediaOption() ? {delete_media: Boolean(deleteMedia)} : {};
       try {
         await this.post(`/h3c/library/projects/${encodeURIComponent(id)}/delete`, body);
@@ -3124,6 +3138,13 @@ export class LibraryManager {
     const run = async () => {
       this._clearMutationErrorStatus();
       const currentId = this.adapter.currentId?.() ?? null;
+      if ((action === 'trash' || action === 'delete') && currentId && ids.includes(currentId)) {
+        const busy = this.adapter.busyReason?.('delete');
+        if (busy) {
+          this.showStatus(busy, true);
+          return;
+        }
+      }
       const body = {ids, action};
       if (action === 'move') body.folder = folder ?? '';
       if (action === 'delete' && this.supportsDeleteMediaOption()) {
