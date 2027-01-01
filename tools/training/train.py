@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import functools
 import gc
 import json
 import math
@@ -1318,6 +1319,35 @@ def _load_dit_lora_checkpoint(
     return lora_sd, state
 
 
+@functools.lru_cache(maxsize=1)
+def _get_lora_linear_sidecar_cls() -> type:
+    import torch
+    import torch.nn as nn
+
+    from tools.training.h3_standalone_models import _call_linear_safe
+
+    class _LoRALinearSidecar(nn.Module):
+        def __init__(self, base: nn.Linear, rank: int, alpha: float):
+            super().__init__()
+            self.base = base
+            self.rank = int(rank)
+            self.alpha = float(alpha)
+            self.scale = self.alpha / max(1, self.rank)
+            self.lora_down = nn.Linear(base.in_features, self.rank, bias=False, dtype=torch.float32)
+            self.lora_up = nn.Linear(self.rank, base.out_features, bias=False, dtype=torch.float32)
+            nn.init.kaiming_uniform_(self.lora_down.weight, a=math.sqrt(5))
+            nn.init.zeros_(self.lora_up.weight)
+            self.enabled = True
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            base_out = _call_linear_safe(self.base, x)
+            if not self.enabled:
+                return base_out
+            return base_out + (self.lora_up(self.lora_down(x.float())) * self.scale).to(base_out.dtype)
+
+    return _LoRALinearSidecar
+
+
 def train_dit_lora(
     recipe: TrainingRecipe,
     plan: RuntimePlan,
@@ -1341,30 +1371,7 @@ def train_dit_lora(
     from tools.training.h3_standalone_models import load_dit_from_runtime_plan
     from tools.training.package import format_comfyui_lora_state_dict
 
-    class _LoRALinearSidecar(nn.Module):
-        def __init__(self, base: nn.Linear, rank: int, alpha: float):
-            super().__init__()
-            self.base = base
-            self.rank = int(rank)
-            self.alpha = float(alpha)
-            self.scale = self.alpha / max(1, self.rank)
-            self.lora_down = nn.Linear(base.in_features, self.rank, bias=False, dtype=torch.float32)
-            self.lora_up = nn.Linear(self.rank, base.out_features, bias=False, dtype=torch.float32)
-            nn.init.kaiming_uniform_(self.lora_down.weight, a=math.sqrt(5))
-            nn.init.zeros_(self.lora_up.weight)
-            self.enabled = True
-
-        def forward(self, x: torch.Tensor) -> torch.Tensor:
-            w = self.base.weight
-            if w.dtype in (torch.float8_e4m3fn, torch.float8_e5m2):
-                b = self.base.bias.to(x.dtype) if self.base.bias is not None else None
-                base_out = F.linear(x, w.to(x.dtype), b)
-            else:
-                b = self.base.bias.to(w.dtype) if self.base.bias is not None else None
-                base_out = F.linear(x.to(w.dtype), w, b).to(x.dtype)
-            if not self.enabled:
-                return base_out
-            return base_out + (self.lora_up(self.lora_down(x.float())) * self.scale).to(base_out.dtype)
+    _LoRALinearSidecar = _get_lora_linear_sidecar_cls()
 
     device = torch.device(plan.device)
     t0 = time.time()
