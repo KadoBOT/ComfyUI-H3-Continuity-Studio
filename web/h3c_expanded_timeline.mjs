@@ -61,6 +61,11 @@ import {
   bindPointerDrag,
 } from './h3c_timeline_interactions.mjs?v=70fcbfd71340';
 import { placeClip } from './h3c_track_editor.mjs?v=b84d0e1bfc2e';
+import {
+  applyClipRetimeEdit,
+  commitCustomSpeedInput,
+  syncCommittedSpeedInput,
+} from './h3c_retime_controls.mjs?v=41cbcafcc5aa';
 
 function scheduleScrubRaf(cb) {
   if (typeof globalThis.requestAnimationFrame === 'function') {
@@ -10691,14 +10696,7 @@ export class ExpandedTimeline {
           btn.setAttribute('aria-pressed', String(active));
           btn.disabled = disabled;
         }
-        const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
-        const speedUncommitted = speedIn === activeEl
-          && speedIn.dataset.h3cCommittedValue !== undefined
-          && speedIn.value !== speedIn.dataset.h3cCommittedValue;
-        if (!speedUncommitted) {
-          speedIn.value = curSpeed.toFixed(2);
-          markCommittedNumberInput(speedIn);
-        }
+        syncCommittedSpeedInput(speedIn, curBox, { fixed: true, preserveUncommitted: true });
         speedIn.disabled = disabled;
         revIn.checked = curRev;
         revIn.disabled = disabled;
@@ -10728,15 +10726,14 @@ export class ExpandedTimeline {
       };
 
       const applyRetime = (patch) => {
-        const { curState, curIdx, curBox } = resolveClip();
-        const curReadOnly = (editor.readOnly?.length ?? 0) > 0;
-        if (!curBox || curReadOnly || curBox.freeze || editor.promptDraftsReady?.() === false) return;
-        editor.host?.undoStep?.();
-        const res = model.setClipRetime(curState, curIdx, patch);
-        if (!res) return;
-        editor.commit();
-        editor.host?.undoStep?.();
-        syncPopover();
+        const { curState, curIdx } = resolveClip();
+        return applyClipRetimeEdit({
+          editor,
+          state: curState,
+          index: curIdx,
+          patch,
+          onApplied: () => syncPopover(),
+        });
       };
 
       for (const rate of model.CLIP_SPEED_PRESETS) {
@@ -10760,23 +10757,12 @@ export class ExpandedTimeline {
         presetRow.append(btn);
       }
 
-      const commitCustomSpeed = () => {
-        const val = Number(speedIn.value);
-        if (!Number.isFinite(val) || val <= 0) {
-          const { curBox } = resolveClip();
-          if (curBox) {
-            speedIn.value = model.clipSpeed(curBox).toFixed(2);
-            markCommittedNumberInput(speedIn);
-          }
-          return;
-        }
-        applyRetime({ speed: val });
-        const { curBox } = resolveClip();
-        if (curBox) {
-          speedIn.value = model.clipSpeed(curBox).toFixed(2);
-          markCommittedNumberInput(speedIn);
-        }
-      };
+      const commitCustomSpeed = () => commitCustomSpeedInput({
+        input: speedIn,
+        resolveClip,
+        applyRetime,
+        fixed: true,
+      });
       speedIn.addEventListener('change', commitCustomSpeed);
       speedIn.addEventListener('keydown', (event) => {
         if (event.key === 'Enter') {
