@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import hashlib
 import importlib
 import json
 import os
 import sqlite3
 import stat
+import struct
 import sys
 import tempfile
 import threading
@@ -44,6 +46,35 @@ class _FakeFolderPaths:
             return os.path.commonpath([real_root, real_target]) == real_root
         except ValueError:
             return False
+
+
+def _make_safetensors_bytes(
+    entry: dict,
+    *,
+    tensor_payload: bytes = b"\x01\x02\x03\x04\x05\x06\x07\x08",
+    extra_meta: dict | None = None,
+) -> bytes:
+    """Build a valid minimal `.safetensors` binary with `__metadata__.h3c` without torch or safetensors."""
+    meta = dict(extra_meta or {})
+    meta["h3c"] = json.dumps(entry, ensure_ascii=False)
+    header = {
+        "__metadata__": meta,
+        "video": {
+            "dtype": "U8",
+            "shape": [len(tensor_payload)],
+            "data_offsets": [0, len(tensor_payload)],
+        },
+    }
+    header_bytes = json.dumps(header, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return struct.pack("<Q", len(header_bytes)) + header_bytes + tensor_payload
+
+
+def _read_safetensors_parts(path: Path) -> tuple[dict, bytes]:
+    raw = path.read_bytes()
+    header_len = struct.unpack("<Q", raw[:8])[0]
+    header = json.loads(raw[8 : 8 + header_len].decode("utf-8"))
+    payload = raw[8 + header_len :]
+    return header, payload
 
 
 class ProjectArchiveTest(unittest.TestCase):
@@ -957,6 +988,55 @@ class ProjectArchiveTest(unittest.TestCase):
             self.assertEqual(seq_manifest["takes"][0]["timeline"]["layout"], new_box_0_key)
             self.assertEqual(seq_manifest["layers"][0]["timeline"]["layout"], new_lyr_key)
             self.assertEqual(seq_manifest["takes"][1]["timeline"]["layout"], new_lyr_take_key)
+
+            # 3. Also verify _remap_manifest_layouts() rewrites restored takes/<folder>/*.safetensors
+            #    headers (including historical box seed) against real h3_continuity.timeline.
+            take_seq_dir = self.root / "real_tl_takes_seq"
+            take_folder = take_seq_dir / "takes" / "seg_0001_20261229-120000"
+            take_folder.mkdir(parents=True, exist_ok=True)
+            old_box_alt_seed = project_archive._parsed_with_box_seed(real_timeline, parsed_old, 0, 555)
+            new_box_alt_seed = project_archive._parsed_with_box_seed(real_timeline, parsed_new, 0, 555)
+            old_alt_key = real_timeline.layout_key(old_box_alt_seed, 0, 39)
+            new_alt_key = real_timeline.layout_key(new_box_alt_seed, 0, 39)
+            self.assertNotEqual(old_alt_key, new_alt_key)
+            st_payload = b"REAL-TIMELINE-TENSOR-BYTES"
+            st_path = take_folder / "seg_0001.safetensors"
+            st_path.write_bytes(
+                _make_safetensors_bytes(
+                    {
+                        "index": 1,
+                        "stem": "seg_0001",
+                        "created": "2026-12-29T12:00:00Z",
+                        "settings": {"context_frames": 39},
+                        "timeline": {
+                            "box": "b1",
+                            "seed": 555,
+                            "layout": old_alt_key,
+                            "memories": [{"box": "b1", "layout": old_box_0_key}],
+                        },
+                    },
+                    tensor_payload=st_payload,
+                )
+            )
+            lightweight_manifest = {
+                "name": "real_tl_takes_seq",
+                "segments": [],
+                "takes": [{"index": 1, "archived": "2026-12-29T12:00:00Z", "folder": "takes/seg_0001_20261229-120000"}],
+            }
+            changed_take = project_archive._remap_manifest_layouts(
+                lightweight_manifest,
+                old_tl,
+                new_tl,
+                seq_dir=str(take_seq_dir),
+                folder_paths_mod=self.fp,
+            )
+            self.assertTrue(changed_take)
+            st_header, st_bytes = _read_safetensors_parts(st_path)
+            self.assertEqual(st_bytes, st_payload)
+            st_entry = json.loads(st_header["__metadata__"]["h3c"])
+            self.assertEqual(st_entry["timeline"]["layout"], new_alt_key)
+            self.assertIn(st_entry["timeline"]["layout"], real_timeline.layout_keys(new_box_alt_seed, 0, 39))
+            self.assertEqual(st_entry["timeline"]["memories"][0]["layout"], new_box_0_key)
         finally:
             for k, prev in saved_modules.items():
                 if prev is None:
@@ -969,6 +1049,295 @@ class ProjectArchiveTest(unittest.TestCase):
                         delattr(pkg, attr)
                 else:
                     setattr(pkg, attr, prev)
+
+    def test_selective_archived_takes_bundling_for_all_active_reference_types(self):
+        payload, seq_dir = self._seed_sample_project("closure_seq")
+
+        # Remove the generic seeded archived take so we control every take folder explicitly.
+        old_take = seq_dir / "takes" / "seg_0001_20261229-120000"
+        for child in old_take.iterdir():
+            child.unlink()
+        old_take.rmdir()
+
+        # Create 4 referenced archived takes (split source_take, audio_source_take, freeze.source_take, patch.source_take)
+        # plus 1 unreferenced historical take.
+        takes_spec = [
+            ("seg_0001_20261229-100001", "2026-12-29T10:00:01Z", "seg_0001", True),
+            ("seg_0001_20261229-100002", "2026-12-29T10:00:02Z", "seg_0001", True),
+            ("seg_0001_20261229-100003", "2026-12-29T10:00:03Z", "seg_0001", True),
+            ("patch_p1_20261229-100004", "2026-12-29T10:00:04Z", "patch_p1", True),
+            ("seg_0001_20261229-090000", "2026-12-29T09:00:00Z", "seg_0001", False),
+        ]
+        manifest_takes = []
+        for folder_name, created_id, stem, _referenced in takes_spec:
+            tdir = seq_dir / "takes" / folder_name
+            tdir.mkdir(parents=True, exist_ok=True)
+            entry = {
+                "index": 1,
+                "stem": stem,
+                "created": created_id,
+                "timeline": {"box": "b1", "layout": "layout-placeholder"},
+            }
+            (tdir / f"{stem}.safetensors").write_bytes(_make_safetensors_bytes(entry))
+            (tdir / f"{stem}.mp4").write_bytes(f"mp4-{created_id}".encode("utf-8"))
+            manifest_takes.append(
+                {
+                    "index": 1,
+                    "archived": created_id,
+                    "folder": f"takes/{folder_name}",
+                }
+            )
+
+        # Active manifest also has an active segment with created="2026-12-29T12:00:00Z"
+        seq_manifest = json.loads((seq_dir / "manifest.json").read_text(encoding="utf-8"))
+        seq_manifest["segments"][0]["created"] = "2026-12-29T12:00:00Z"
+        seq_manifest["takes"] = manifest_takes
+        (seq_dir / "manifest.json").write_text(json.dumps(seq_manifest, indent=2), encoding="utf-8")
+
+        # Wire all four reference types + one reference to active manifest segment into timeline boxes.
+        payload["timeline"]["boxes"] = [
+            {
+                "id": "b1",
+                "frames": 22,
+                "prompt": "Split clip",
+                "source_take": "2026-12-29T10:00:01Z",
+                "audio_source_take": "2026-12-29T10:00:02Z",
+                "patches": [{"id": "p1", "source_take": "2026-12-29T10:00:04Z"}],
+            },
+            {
+                "id": "b2",
+                "frames": 22,
+                "prompt": "Freeze clip",
+                "freeze": {"source_take": "2026-12-29T10:00:03Z", "frame": 5},
+            },
+            {
+                "id": "b3",
+                "frames": 22,
+                "prompt": "Active segment ref",
+                "source_take": "2026-12-29T12:00:00Z",
+            },
+        ]
+
+        archive_path = self.root / "selective.h3c-archive.zip"
+        arch_manifest = project_archive.export_archive_to_path(
+            payload,
+            str(seq_dir),
+            str(archive_path),
+            folder_paths_mod=self.fp,
+            include_archived_takes=False,
+        )
+        self.assertFalse(arch_manifest["include_archived_takes"])
+        self.assertEqual(arch_manifest["missing_takes"], [])
+        self.assertEqual(arch_manifest["missing_assets"], [])
+
+        with zipfile.ZipFile(archive_path, "r") as zf:
+            names = set(zf.namelist())
+            for folder_name, _cid, stem, referenced in takes_spec:
+                st_member = f"sequence/takes/{folder_name}/{stem}.safetensors"
+                mp4_member = f"sequence/takes/{folder_name}/{stem}.mp4"
+                if referenced:
+                    self.assertIn(st_member, names)
+                    self.assertIn(mp4_member, names)
+                else:
+                    self.assertNotIn(st_member, names)
+                    self.assertNotIn(mp4_member, names)
+
+            bundled_manifest = json.loads(zf.read("sequence/manifest.json").decode("utf-8"))
+            kept_folders = {item["folder"] for item in bundled_manifest["takes"]}
+            self.assertEqual(
+                kept_folders,
+                {
+                    "takes/seg_0001_20261229-100001",
+                    "takes/seg_0001_20261229-100002",
+                    "takes/seg_0001_20261229-100003",
+                    "takes/patch_p1_20261229-100004",
+                },
+            )
+
+        # Verify clean round-trip restore unpacks all 4 referenced takes and omits the unreferenced take.
+        clean_root = self.root / "selective_restore"
+        clean_fp = _FakeFolderPaths(clean_root)
+        clean_seq_root = Path(clean_fp.dirs["output"]) / "h3_sequences"
+        clean_seq_root.mkdir(parents=True, exist_ok=True)
+        project_archive.import_archive_from_path(
+            str(archive_path),
+            sequences_root=str(clean_seq_root),
+            folder_paths_mod=clean_fp,
+            allocate_sequence=lambda base: base,
+            save_project=lambda new_id, **kw: {"id": new_id, **kw},
+        )
+        restored_takes = clean_seq_root / "closure_seq" / "takes"
+        self.assertTrue((restored_takes / "seg_0001_20261229-100001" / "seg_0001.mp4").is_file())
+        self.assertTrue((restored_takes / "seg_0001_20261229-100002" / "seg_0001.mp4").is_file())
+        self.assertTrue((restored_takes / "seg_0001_20261229-100003" / "seg_0001.mp4").is_file())
+        self.assertTrue((restored_takes / "patch_p1_20261229-100004" / "patch_p1.mp4").is_file())
+        self.assertFalse((restored_takes / "seg_0001_20261229-090000").exists())
+
+    def test_dangling_source_take_reported_in_archive_manifest(self):
+        payload, seq_dir = self._seed_sample_project("dangling_seq")
+        payload["timeline"]["boxes"][0]["source_take"] = "2026-12-29T00:00:01Z"
+        payload["timeline"]["boxes"][0]["audio_source_take"] = "2026-12-29T00:00:02Z"
+        payload["timeline"]["boxes"][1]["freeze"] = {"source_take": "2026-12-29T00:00:03Z", "frame": 0}
+        payload["timeline"]["boxes"][1]["patches"] = [{"id": "p_missing", "source_take": "2026-12-29T00:00:04Z"}]
+
+        expected_missing = [
+            "2026-12-29T00:00:01Z",
+            "2026-12-29T00:00:02Z",
+            "2026-12-29T00:00:03Z",
+            "2026-12-29T00:00:04Z",
+        ]
+
+        for include_all in (False, True):
+            archive_path = self.root / f"dangling_{int(include_all)}.h3c-archive.zip"
+            arch_manifest = project_archive.export_archive_to_path(
+                payload,
+                str(seq_dir),
+                str(archive_path),
+                folder_paths_mod=self.fp,
+                include_archived_takes=include_all,
+            )
+            self.assertEqual(arch_manifest["missing_takes"], expected_missing)
+            reported_take_assets = [
+                item["created"] for item in arch_manifest["missing_assets"] if item.get("type") == "take"
+            ]
+            self.assertEqual(reported_take_assets, expected_missing)
+            with zipfile.ZipFile(archive_path, "r") as zf:
+                written_manifest = json.loads(zf.read("archive_manifest.json").decode("utf-8"))
+                self.assertEqual(written_manifest["missing_takes"], expected_missing)
+
+    def test_restore_collision_remaps_archived_take_safetensors_and_json_sidecar_layouts(self):
+        payload, seq_dir = self._seed_sample_project("take_remap_seq")
+
+        def _fake_layout_keys(tl_dict, index, context):
+            digest = hashlib.sha256(
+                json.dumps(
+                    {
+                        "box": tl_dict["boxes"][index]["id"],
+                        "seed": tl_dict["boxes"][index].get("seed"),
+                        "context": context,
+                        "audio": tl_dict.get("audio_clips"),
+                        "pictures": tl_dict.get("pictures"),
+                    },
+                    sort_keys=True,
+                ).encode("utf-8")
+            ).hexdigest()
+            return (digest,)
+
+        payload["timeline"]["boxes"][0]["seed"] = 11
+        payload["timeline"]["boxes"][0]["source_take"] = "2026-12-29T11:11:11Z"
+
+        old_active_layout = _fake_layout_keys(payload["timeline"], 0, 39)[0]
+        # Archived take rendered with a distinct historical seed (77) and custom context_frames (19).
+        seeded_old_tl = copy.deepcopy(payload["timeline"])
+        seeded_old_tl["boxes"][0]["seed"] = 77
+        old_take_layout = _fake_layout_keys(seeded_old_tl, 0, 19)[0]
+        self.assertNotEqual(old_active_layout, old_take_layout)
+
+        take_dir = seq_dir / "takes" / "seg_0001_20261229-120000"
+        tensor_payload = b"\x10\x20\x30\x40\x50\x60\x70\x80" * 16
+        archived_entry = {
+            "index": 1,
+            "stem": "seg_0001",
+            "created": "2026-12-29T11:11:11Z",
+            "settings": {"context_frames": 19},
+            "timeline": {
+                "box": "b1",
+                "seed": 77,
+                "layout": old_take_layout,
+                "memories": [{"box": "b1", "layout": old_active_layout}],
+            },
+        }
+        (take_dir / "seg_0001.safetensors").write_bytes(
+            _make_safetensors_bytes(archived_entry, tensor_payload=tensor_payload, extra_meta={"format": "pt"})
+        )
+        sidecar_entry = {
+            "index": 1,
+            "stem": "seg_0001",
+            "created": "2026-12-29T11:11:11Z",
+            "settings": {"context_frames": 19},
+            "timeline": {
+                "box": "b1",
+                "seed": 77,
+                "layout": old_take_layout,
+                "memories": [{"box": "b1", "layout": old_active_layout}],
+            },
+        }
+        (take_dir / "seg_0001.json").write_text(json.dumps(sidecar_entry, indent=2), encoding="utf-8")
+
+        # Match store.py: manifest["takes"] contains ONLY lightweight folder pointers (no inline timeline dict).
+        seq_manifest = json.loads((seq_dir / "manifest.json").read_text(encoding="utf-8"))
+        seq_manifest["segments"][0]["timeline"] = {
+            "box": "b1",
+            "seed": 11,
+            "layout": old_active_layout,
+            "memories": [{"box": "b1", "layout": old_active_layout}],
+        }
+        seq_manifest["segments"][0]["settings"] = {"context_frames": 39}
+        seq_manifest["takes"] = [
+            {"index": 1, "archived": "2026-12-29T11:11:11Z", "folder": "takes/seg_0001_20261229-120000"}
+        ]
+        (seq_dir / "manifest.json").write_text(json.dumps(seq_manifest, indent=2), encoding="utf-8")
+
+        archive_path = self.root / "take_remap.h3c-archive.zip"
+        project_archive.export_archive_to_path(
+            payload,
+            str(seq_dir),
+            str(archive_path),
+            folder_paths_mod=self.fp,
+            include_archived_takes=False,
+        )
+
+        # Restore into a target workspace with a colliding external audio file.
+        collide_root = self.root / "take_remap_collide"
+        collide_fp = _FakeFolderPaths(collide_root)
+        collide_seq_root = Path(collide_fp.dirs["output"]) / "h3_sequences"
+        collide_seq_root.mkdir(parents=True, exist_ok=True)
+        (Path(collide_fp.dirs["input"]) / "audio").mkdir(parents=True, exist_ok=True)
+        (Path(collide_fp.dirs["input"]) / "audio" / "score.wav").write_bytes(b"colliding-audio-bytes")
+
+        result = project_archive.import_archive_from_path(
+            str(archive_path),
+            sequences_root=str(collide_seq_root),
+            folder_paths_mod=collide_fp,
+            allocate_sequence=lambda base: "take_remap_seq_import_1",
+            save_project=lambda new_id, **kw: {"id": new_id, **kw},
+            compute_layout_keys=_fake_layout_keys,
+        )
+
+        remapped_tl = result["project"]["timeline"]
+        self.assertEqual(
+            remapped_tl["audio_clips"][0]["file"]["subfolder"],
+            "h3c_imports/take_remap_seq_import_1/audio",
+        )
+        expected_new_active_layout = _fake_layout_keys(remapped_tl, 0, 39)[0]
+        seeded_new_tl = copy.deepcopy(remapped_tl)
+        seeded_new_tl["boxes"][0]["seed"] = 77
+        expected_new_take_layout = _fake_layout_keys(seeded_new_tl, 0, 19)[0]
+        self.assertNotEqual(expected_new_take_layout, old_take_layout)
+
+        restored_seq = collide_seq_root / "take_remap_seq_import_1"
+        restored_manifest = json.loads((restored_seq / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(restored_manifest["segments"][0]["timeline"]["layout"], expected_new_active_layout)
+        self.assertEqual(
+            restored_manifest["segments"][0]["timeline"]["memories"][0]["layout"],
+            expected_new_active_layout,
+        )
+
+        # Verify restored archived take .safetensors header was rewritten AND tensor payload bytes are untouched.
+        restored_st = restored_seq / "takes" / "seg_0001_20261229-120000" / "seg_0001.safetensors"
+        header, payload_bytes = _read_safetensors_parts(restored_st)
+        self.assertEqual(payload_bytes, tensor_payload)
+        self.assertEqual(header["__metadata__"]["format"], "pt")
+        restored_h3c = json.loads(header["__metadata__"]["h3c"])
+        self.assertEqual(restored_h3c["timeline"]["layout"], expected_new_take_layout)
+        self.assertEqual(restored_h3c["timeline"]["memories"][0]["layout"], expected_new_active_layout)
+
+        # Verify restored take .json sidecar was also updated.
+        restored_sidecar = json.loads(
+            (restored_seq / "takes" / "seg_0001_20261229-120000" / "seg_0001.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(restored_sidecar["timeline"]["layout"], expected_new_take_layout)
+        self.assertEqual(restored_sidecar["timeline"]["memories"][0]["layout"], expected_new_active_layout)
 
 
 class ProjectStoreAndRoutesArchiveTest(unittest.TestCase):
