@@ -6,8 +6,8 @@ import { bindActionButton, syncToggleButton } from './h3c_a11y.mjs?v=07682f0adb7
 import { decorateIcon, icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
 import { seedValue } from './h3c_project.mjs?v=e208a8947e2d';
-import * as model from './h3c_timeline_model.mjs?v=ab63d21bc2eb';
-import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
+import * as model from './h3c_timeline_model.mjs?v=09262289f44c';
+import * as tracks from './h3c_tracks.mjs?v=1d1ca8649681';
 
 const STYLE_ID = 'h3ccmp-style';
 export const DRIFT_THRESHOLD_SEC = 0.06;
