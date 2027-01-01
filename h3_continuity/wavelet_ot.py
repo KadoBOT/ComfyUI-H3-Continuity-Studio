@@ -398,6 +398,35 @@ def _interpolate_swd_targets(
     )
 
 
+def _batched_masked_quantiles(values: torch.Tensor, mask: torch.Tensor, q: torch.Tensor) -> torch.Tensor:
+    """Exact linear-interpolated masked quantiles across `G` groups without host syncs.
+
+    Supports 2D `values` `[G, N]` -> `[G, Q]` and 3D `values` `[G, S, N]` -> `[G, S, Q]` with boolean `mask` `[G, N]`
+    (every group must contain at least one valid entry).
+    """
+    q_f = q.to(device=values.device, dtype=torch.float32).reshape(-1)
+    count = mask.sum(dim=1).clamp_min(1)  # [G]
+    max_int = (count - 1).unsqueeze(1)  # [G, 1]
+    pos = max_int.to(dtype=torch.float32) * q_f.unsqueeze(0)  # [G, Q]
+    lo = torch.minimum(pos.floor().long(), max_int)
+    hi = torch.minimum(pos.ceil().long(), max_int)
+    frac = pos - lo.to(dtype=pos.dtype)
+
+    if values.ndim == 2:
+        sorted_vals = torch.sort(values.masked_fill(~mask, float('inf')), dim=-1).values
+        v_lo = sorted_vals.gather(1, lo)
+        v_hi = sorted_vals.gather(1, hi)
+        return v_lo + frac * (v_hi - v_lo)
+
+    s_dim = int(values.shape[1])
+    sorted_vals = torch.sort(values.masked_fill(~mask.unsqueeze(1), float('inf')), dim=-1).values
+    lo_3 = lo.unsqueeze(1).expand(-1, s_dim, -1)
+    hi_3 = hi.unsqueeze(1).expand(-1, s_dim, -1)
+    v_lo = sorted_vals.gather(2, lo_3)
+    v_hi = sorted_vals.gather(2, hi_3)
+    return v_lo + frac.unsqueeze(1) * (v_hi - v_lo)
+
+
 def _eval_swd_rgb_delta(
     x_pts: torch.Tensor,
     luma_pts: torch.Tensor,
@@ -413,6 +442,7 @@ def _eval_swd_rgb_delta(
     whiten_inv: torch.Tensor,
     alpha: float,
     max_rgb_step: float,
+    proj_all: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Vectorized 16-slice Opponent quantile interpolation for `G` groups (`x_pts` `[G, N, 3]`)."""
     g, n_pts, _ = x_pts.shape
@@ -420,7 +450,8 @@ def _eval_swd_rgb_delta(
     knots_y_g = knots_y.unsqueeze(0) if knots_y.ndim == 2 else knots_y
     d_knots = knots_y_g - knots_x  # [G, K, 16]
 
-    proj_all = torch.matmul(torch.matmul(x_pts, rgb2opp), theta.T)  # [G, N, 16]
+    if proj_all is None:
+        proj_all = torch.matmul(torch.matmul(x_pts, rgb2opp), theta.T)  # [G, N, 16]
     xk = knots_x.permute(0, 2, 1).reshape(g * SWD_NUM_DIRECTIONS, k_count).contiguous()
     dk = d_knots.permute(0, 2, 1).reshape(g * SWD_NUM_DIRECTIONS, k_count).contiguous()
     u = proj_all.permute(0, 2, 1).reshape(g * SWD_NUM_DIRECTIONS, n_pts).contiguous()
@@ -497,40 +528,31 @@ def apply_trimmed_swd_ot_ll2(
         luma_groups = luma_map.reshape(b, t * hw2)
 
     g_count = int(x_groups.shape[0])
-    knots_list = []
-    lp10_list = []
-    lp85_list = []
-    cut_list = []
-    anc_cut_pooled = anc_cut.mean() if anc_cut.ndim > 0 else anc_cut
-    s_hi_pooled = s_hi.mean() if s_hi.ndim > 0 else s_hi
-    for gi in range(g_count):
-        xg = x_groups[gi]
-        lg = luma_groups[gi]
-        cur_p50 = torch.quantile(lg, 0.50)
-        if (per_token and anc_cut.ndim > 0 and int(anc_cut.shape[0]) == t
-                and s_hi.ndim > 0 and int(s_hi.shape[0]) == t):
-            ti = gi % t
-            anc_cut_g = anc_cut[ti]
-            s_hi_g = s_hi[ti]
-        else:
-            anc_cut_g = anc_cut_pooled
-            s_hi_g = s_hi_pooled
-        dyn_cut = torch.maximum(anc_cut_g, cur_p50 + 1.25 * s_hi_g)
-        inlier = lg <= dyn_cut
-        has_in = int(inlier.sum().item()) >= 4
-        x_in = xg[inlier] if has_in else xg
-        l_in = lg[inlier] if has_in else lg
-        x_mid, lp10, lp85 = _extract_trimmed_midtone_pool(x_in, l_in)
-        proj_mid = (x_mid @ rgb2opp) @ theta.T
-        knots_list.append(torch.quantile(proj_mid, q_grid, dim=0))
-        lp10_list.append(lp10)
-        lp85_list.append(lp85)
-        cut_list.append(dyn_cut)
+    cur_p50 = torch.quantile(luma_groups, 0.50, dim=1)  # [G]
+    if (per_token and anc_cut.ndim > 0 and int(anc_cut.shape[0]) == t
+            and s_hi.ndim > 0 and int(s_hi.shape[0]) == t):
+        anc_cut_g = anc_cut.unsqueeze(0).expand(b, t).reshape(g_count)
+        s_hi_g = s_hi.unsqueeze(0).expand(b, t).reshape(g_count)
+    else:
+        anc_cut_pooled = anc_cut.mean() if anc_cut.ndim > 0 else anc_cut
+        s_hi_pooled = s_hi.mean() if s_hi.ndim > 0 else s_hi
+        anc_cut_g = anc_cut_pooled.expand(g_count)
+        s_hi_g = s_hi_pooled.expand(g_count)
+    cut_all = torch.maximum(anc_cut_g, cur_p50 + 1.25 * s_hi_g)  # [G]
 
-    knots_x = torch.stack(knots_list, dim=0)  # [G, K, 16]
-    l_p10_all = torch.stack(lp10_list, dim=0)  # [G]
-    l_p85_all = torch.stack(lp85_list, dim=0)  # [G]
-    cut_all = torch.stack(cut_list, dim=0)  # [G]
+    inlier = luma_groups <= cut_all.unsqueeze(1)  # [G, N]
+    eff_inlier = torch.where(inlier.sum(dim=1, keepdim=True) >= 4, inlier, True)  # [G, N]
+
+    q_bounds = torch.tensor([SWD_QUANTILE_LOW, SWD_QUANTILE_HIGH], device=ll2.device, dtype=torch.float32)
+    l_bounds = _batched_masked_quantiles(luma_groups, eff_inlier, q_bounds)  # [G, 2]
+    l_p10_all, l_p85_all = l_bounds[:, 0], l_bounds[:, 1]  # [G], [G]
+
+    mid_mask = eff_inlier & (luma_groups >= l_p10_all.unsqueeze(1)) & (luma_groups <= l_p85_all.unsqueeze(1))
+    use_mid = ((l_p85_all - l_p10_all) >= 1e-5) & (mid_mask.sum(dim=1) >= 4)
+    eff_mid = torch.where(use_mid.unsqueeze(1), mid_mask, eff_inlier)  # [G, N]
+
+    proj_all = torch.matmul(torch.matmul(x_groups, rgb2opp), theta.T)  # [G, N, 16]
+    knots_x = _batched_masked_quantiles(proj_all.permute(0, 2, 1), eff_mid, q_grid).permute(0, 2, 1)  # [G, K, 16]
 
     if per_token and temporal_smooth and t >= 2:
         k_count = int(knots_x.shape[1])
@@ -544,6 +566,7 @@ def apply_trimmed_swd_ot_ll2(
         if not per_token:
             x_groups = rgb_map.reshape(b * t, hw2, 3)
             luma_groups = luma_map.reshape(b * t, hw2)
+            proj_all = proj_all.reshape(b * t, hw2, SWD_NUM_DIRECTIONS)
             knots_x = knots_x.unsqueeze(1).expand(b, t, k_count, SWD_NUM_DIRECTIONS).reshape(
                 b * t, k_count, SWD_NUM_DIRECTIONS)
             l_p10_all = l_p10_all.unsqueeze(1).expand(b, t).reshape(b * t)
@@ -555,7 +578,7 @@ def apply_trimmed_swd_ot_ll2(
     delta_groups = _eval_swd_rgb_delta(
         x_groups, luma_groups, knots_x, knots_y_eval, l_p10_all, l_p85_all, cut_all,
         rgb2opp=rgb2opp, opp2rgb=opp2rgb, theta=theta, whiten_inv=whiten_inv,
-        alpha=alpha, max_rgb_step=max_rgb_step,
+        alpha=alpha, max_rgb_step=max_rgb_step, proj_all=proj_all,
     )
     delta_rgb_map = delta_groups.reshape(b, t, h2, w2, 3)
     if token_ramp is not None:
@@ -1118,12 +1141,10 @@ def stabilize_wavelet_ot(
                 elif seam_feather > 0 and ph_stats.swd is not None:
                     eff_feather = min(int(seam_feather), WAVELET_SEAM_FEATHER_MAX)
                     frac = (idx_t / float(eff_feather)).clamp(0.0, 1.0)
-                    w_root = (0.5 * (1.0 - torch.cos(math.pi * frac))).view(1, 1, -1, 1, 1)
-                    ll2_tail = apply_trimmed_swd_ot_ll2(
-                        ll2, tail_ph.swd, alpha=color_w, token_ramp=end_fade, temporal_smooth=smooth_t)
-                    ll2_root = apply_trimmed_swd_ot_ll2(
-                        ll2, ph_stats.swd, alpha=color_w, token_ramp=end_fade, temporal_smooth=smooth_t)
-                    ll2 = ll2_tail + w_root * (ll2_root - ll2_tail)
+                    w_root = 0.5 * (1.0 - torch.cos(math.pi * frac))
+                    swd_target = _interpolate_swd_targets(tail_ph.swd, ph_stats.swd, w_root)
+                    ll2 = apply_trimmed_swd_ot_ll2(
+                        ll2, swd_target, alpha=color_w, token_ramp=end_fade, temporal_smooth=smooth_t)
                 else:
                     ll2 = apply_trimmed_swd_ot_ll2(
                         ll2, ph_stats.swd, alpha=color_w, token_ramp=end_fade, temporal_smooth=smooth_t)
