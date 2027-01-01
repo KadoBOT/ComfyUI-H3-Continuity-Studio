@@ -97,7 +97,7 @@ class TrackLockBackendTests(unittest.TestCase):
         self.assertEqual(ctx.exception.code, "track_locked")
         self.assertEqual(ctx.exception.status, 409)
 
-        # 6. Unlocking track in the same update allows mutating its clips
+        # 6. Unlocking track with explicit locked=False in the same update allows mutating its clips
         unlocked_v1 = copy.deepcopy(current)
         unlocked_v1["tracks"][0]["locked"] = False
         unlocked_v1["boxes"][0]["start"] = 12
@@ -107,6 +107,21 @@ class TrackLockBackendTests(unittest.TestCase):
         svc._normalize_track_locks(unlocked_v1)
         self.assertNotIn("locked", unlocked_v1["tracks"][0])
         self.assertTrue(unlocked_v1["tracks"][2]["locked"])
+
+        # 8. Unlocking track by omitting `locked` (canonical full-document save representation
+        #    used by Studio UI and MCP set_track_lock(locked=False)) also allows mutating its clips
+        omitted_v1 = copy.deepcopy(current)
+        omitted_v1["tracks"][0].pop("locked", None)
+        omitted_v1["boxes"][0]["start"] = 24
+        svc._check_locked_track_mutations(current, omitted_v1)
+
+        # 9. Legacy timelines with no `locked` fields pass untouched
+        legacy = copy.deepcopy(current)
+        for track in legacy["tracks"]:
+            track.pop("locked", None)
+        legacy_mutated = copy.deepcopy(legacy)
+        legacy_mutated["boxes"][0]["start"] = 36
+        svc._check_locked_track_mutations(legacy, legacy_mutated)
 
 
 if __name__ == "__main__":

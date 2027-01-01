@@ -32,6 +32,7 @@ Plain-key shortcuts stay active across Studio whenever focus is outside text inp
 | ++alt+x++ | Clear the marked `[In, Out]` range. |
 | ++s++ | Non-destructive Razor Split at the playhead. |
 | ++m++ | Add or edit a Timeline Marker at the playhead (snapping target on the ruler). |
+| ++alt+l++ | Lock or unlock the selected video, audio, or text lane (see [Locking video, audio, and text lanes](timeline.md#locking-video-audio-and-text-lanes)). |
 | ++delete++ / ++backspace++ | Delete the selected patch (when inspecting a patch) or ripple-delete the selected clip(s). |
 | ++shift+delete++ | Lift-delete selected clip(s) in expanded track mode, leaving the gap in place. |
 | ++shift++ + click, ++ctrl++ / ++cmd++ + click, or marquee drag | Select multiple clips for grouped move or grouped delete. |

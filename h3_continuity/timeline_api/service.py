@@ -321,7 +321,10 @@ class TimelineAPI:
                     path="/timeline/tracks",
                     details={"track_id": tid, "track_name": track_name},
                 )
-            # Caller explicitly unlocked the track in this update; allow mutations.
+            # PUT /projects/{id} is a full-document replacement whose canonical unlocked
+            # representation omits `locked` (produced by Studio UI, MCP set_track_lock,
+            # and _normalize_track_locks). Both explicit `locked: false` and an omitted
+            # `locked` key therefore unlock the track in this update and allow mutations.
             if inc_track.get("locked") is not True:
                 continue
 
