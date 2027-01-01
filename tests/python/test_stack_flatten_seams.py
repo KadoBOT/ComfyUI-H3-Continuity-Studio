@@ -671,14 +671,14 @@ class StackAndFlattenSeamTests(unittest.TestCase):
         self.assertEqual(stack_b.get("audio_base_frames"), alt_fresh["frames"])
         self.assertEqual(stack_b.get("audio_base_offset_frames"), -ctx)
 
-        # Export audio must NOT dip into the zero-filled prefix for 60ms, and must de-click the cut.
+        # Isolate the legacy micro-declick: these constant signals are DC markers, not room tone.
         items = [
             (seg1, 0, f1, f1, store.load_waveform(self.folder, seg1), RATE, False),
             (stack_b, 0, f2, f2, store.load_waveform(self.folder, stack_b), RATE, False),
         ]
         join1 = timing.sample_at_frame(f1, RATE)
         with mock.patch.object(media, "_declick_cut", wraps=media._declick_cut) as spy_declick:
-            assembled, out_sr = media.assemble_entry_audio(items)
+            assembled, out_sr = media.assemble_entry_audio(items, room_tone_matching=False)
         self.assertEqual(out_sr, RATE)
         declick_starts = [call.args[1] for call in spy_declick.call_args_list]
         self.assertIn(join1, declick_starts)
@@ -865,13 +865,13 @@ class StackAndFlattenSeamTests(unittest.TestCase):
         e2 = {"context_frames": ctx, "frames": ctx + f2, "played": f2, "created": "t2", "carried_audio": False}
         e3 = {"context_frames": 0, "frames": head3 + f3, "played": head3 + f3, "created": "t3"}
 
-        # 1. Standard path (no cut_audio): suppresses 60ms pre-roll crossfade into zeros and calls _declick_cut.
+        # 1. Legacy micro-declick (no room tone or cut_audio): no 60ms pre-roll crossfade into zeros.
         join1 = timing.sample_at_frame(f1, RATE)
         with mock.patch.object(media, "_declick_cut", wraps=media._declick_cut) as spy_declick:
             out_std, _ = media.assemble_entry_audio([
                 (e1, 0, f1, f1, w1, RATE, False),
                 (e2, 0, f2, f2, w2, RATE, False),
-            ])
+            ], room_tone_matching=False)
         self.assertIn(join1, [c.args[1] for c in spy_declick.call_args_list])
         self.assertAlmostEqual(float(out_std[0, join1 - round(0.030 * RATE)]), 0.8, places=4)
         self.assertAlmostEqual(float(out_std[0, join1 + round(0.020 * RATE)]), 0.8, places=4)
