@@ -1,7 +1,7 @@
 // 180-degree Line-of-Action, Frustum Visibility, Screen-Direction & Eyeline-Match Cinematography Director.
 // Zero-dependency ES module mirroring `h3_continuity/cinematography_continuity.py` 1:1, plus the XSS-safe
 // `CinematographyDirectorBar` UI mounted in `SceneMapSection` and `SceneMapPage`.
-import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
 import * as maps from './h3c_scene_maps.mjs?v=5ed3abed3046';
 import * as tracks from './h3c_tracks.mjs?v=159367391c18';
 import {compilePromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
