@@ -463,6 +463,49 @@ def _stem_files(folder, stem):
     return [name for name in os.listdir(folder) if name.startswith((stem + ".", stem + "_"))]
 
 
+def remove_stem_files(folder, stem):
+    """Best-effort removal of every file belonging to `stem` in `folder`."""
+    if not stem or not os.path.isdir(folder):
+        return
+    for name in _stem_files(folder, stem):
+        try:
+            os.remove(os.path.join(folder, name))
+        except OSError:
+            pass
+
+
+def restore_takes(folder, relatives):
+    """Best-effort rollback of takes moved into `takes/` folders `relatives` during a failed commit."""
+    for relative in reversed(relatives):
+        if not relative:
+            continue
+        take_dir = os.path.join(folder, relative)
+        if not os.path.isdir(take_dir):
+            continue
+        try:
+            for name in list(os.listdir(take_dir)):
+                src = os.path.join(take_dir, name)
+                dst = os.path.join(folder, name)
+                if os.path.exists(dst):
+                    try:
+                        os.remove(src)
+                    except OSError:
+                        pass
+                else:
+                    shutil.move(src, dst)
+            if not os.listdir(take_dir):
+                os.rmdir(take_dir)
+        except OSError:
+            pass
+    takes_root = os.path.join(folder, "takes")
+    if os.path.isdir(takes_root):
+        try:
+            if not os.listdir(takes_root):
+                os.rmdir(takes_root)
+        except OSError:
+            pass
+
+
 def _take_folder(folder, stem, now):
     """Makes a new, empty folder under takes/ for the files of `stem`; returns it relative to `folder`."""
     stamp = now.strftime("%Y%m%d-%H%M%S")
