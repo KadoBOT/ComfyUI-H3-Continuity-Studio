@@ -63,7 +63,7 @@ const {applyRoughCutTrims} = await import('../../web/h3c_rough_cut_advisor.mjs')
 const {draftJoinBridgeWithAI, executeJoinRepair} = await import('../../web/h3c_join_repair.mjs');
 const {BeatEditControls} = await import('../../web/h3c_beat_edit.mjs');
 const {TranscriptPanel} = await import('../../web/h3c_transcript_panel.mjs');
-const {TakeCompareModal} = await import('../../web/h3c_take_compare.mjs');
+const {TakesPanel} = await import('../../web/h3c_takes.mjs');
 const {
   grabFrameToPictures,
   pinFrameToCastEntity,
@@ -555,7 +555,7 @@ test('Panel 6 (Transcript Panel): direct AI chunk, audio patch create/update, an
   assert.match(rec.toasts[0].message, /Split Clip 1 at f12/);
 });
 
-test('Panel 7 (Take Compare): direct sendRangeToComp emits 2 undoSteps + toast', () => {
+test('Panel 7 (Takes): addToComp emits 2 host.undoStep calls + showUndoToast', () => {
   const state = {
     version: 1,
     boxes: [
@@ -563,26 +563,22 @@ test('Panel 7 (Take Compare): direct sendRangeToComp emits 2 undoSteps + toast',
     ],
   };
   const rec = makeRecorder(state);
-  const modal = new TakeCompareModal({kind: 'box', takes: []}, {editor: rec.editor});
-  modal.scope = 'clip';
-  modal.boxId = 'c1';
-  modal.candidates = [
-    {take: {created: '2026-01-01T00:00:01Z', file: 't1.mp4', frames: 73}},
-    {take: {created: '2026-01-01T00:00:00Z', file: 't2.mp4', frames: 73}},
-  ];
-  modal.indexA = 0;
-  modal.indexB = 1;
-  modal._hasCustomModalRange = true;
-  modal._compDisabledReason = () => '';
-  modal.effectiveCompRange = () => ({inFrame: 10, outFrame: 40});
-  modal._setBanner = () => {};
+  rec.editor.activeRange = () => ({start: 10, end: 40});
+  rec.editor.classifyActiveRange = () => ({kind: 'clip', boxIndex: 0, localIn: 10, localOut: 40});
+  const panel = new TakesPanel(rec.editor);
+  panel.list = {box: 'c1'};
+  panel.setNote = () => {};
 
-  const patchId = modal.sendRangeToComp();
+  const patchId = panel.addToComp(panel.boxSection, {
+    created: '2026-01-01T00:00:00Z',
+    file: 't2.mp4',
+    frames: 73,
+  });
   assert.ok(patchId);
   assert.equal(rec.undoSteps, 2);
   assert.equal(rec.commits, 1);
   assert.equal(rec.toasts.length, 1);
-  assert.match(rec.toasts[0].message, /Take B to comp on Clip 1.*f10–f40/);
+  assert.match(rec.toasts[0].message, /Added take to comp on Clip 1.*f10–f40/);
 });
 
 test('Panel 8 (Frame Capture): all four direct mutation paths emit 2 host.undoStep calls and showUndoToast', async () => {
