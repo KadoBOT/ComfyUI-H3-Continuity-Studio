@@ -1739,7 +1739,7 @@ def _incoming_video_intact(main_entry, clip_id, trim_in, freeze, fast, visual_pa
     """True when clip frame 0 is untouched from a continuing base segment with `context_frames > 0`."""
     if int(main_entry.get("context_frames") or 0) <= 0:
         return False
-    if trim_in != 0 or freeze is not None or fast is not None or retimed:
+    if trim_in != 0 or freeze is not None or retimed:
         return False
     if _patch_origin_frame(main_entry) != 0:
         return False
@@ -1793,7 +1793,7 @@ def _incoming_audio_intact(
 
 def _video_tail_intact(main_entry, played, trim_end, freeze, fast, visual_patches, switch, *, retimed=False):
     """True when the clip video tail is untrimmed and unedited so outgoing clips keep video overlap lineage."""
-    if freeze is not None or fast is not None or trim_end != played or retimed:
+    if freeze is not None or trim_end != played or retimed:
         return False
     if _patch_origin_frame(main_entry) != 0:
         return False
