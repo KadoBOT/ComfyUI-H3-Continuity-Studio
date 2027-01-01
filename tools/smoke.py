@@ -84,8 +84,82 @@ def _selector_targets_base_checkpoint_loader(selector):
     return False
 
 
+_ROLE_TO_CLASS_TYPES = {
+    "timeline": ("H3C_Timeline",),
+}
+
+
+def _selector_class_types(selector):
+    """Return statically determinable ComfyUI ``class_type`` names from a selector string or dict."""
+    if isinstance(selector, str):
+        if not selector.startswith("$select:"):
+            return ()
+        try:
+            selector = _parse_selector_string(selector)
+        except GraphPatchError:
+            return ()
+    if not isinstance(selector, dict):
+        return ()
+
+    role = selector.get("role")
+    role_types = _ROLE_TO_CLASS_TYPES.get(role, ()) if isinstance(role, str) else ()
+
+    raw_ct = selector.get("class_type")
+    if isinstance(raw_ct, str):
+        ct_list = [raw_ct]
+    elif isinstance(raw_ct, (list, tuple, set)):
+        ct_list = [ct for ct in raw_ct if isinstance(ct, str)]
+    else:
+        ct_list = []
+
+    if ct_list:
+        if role_types:
+            ct_list = [ct for ct in ct_list if ct in role_types]
+        return tuple(dict.fromkeys(ct_list))
+    return role_types
+
+
+def _is_smoke_selector_link(value):
+    """Return True for unresolved smoke-spec link markers (``$link`` / ``$select``)."""
+    if isinstance(value, dict):
+        return ("$link" in value and len(value) == 1) or ("$select" in value and len(value) == 1)
+    if (
+        isinstance(value, list)
+        and len(value) == 2
+        and isinstance(value[0], dict)
+        and "$select" in value[0]
+        and len(value[0]) == 1
+        and isinstance(value[1], int)
+        and not isinstance(value[1], bool)
+    ):
+        return True
+    return False
+
+
+def _normalize_continuity_inputs(inputs, node_specs):
+    """Normalize static smoke-spec node inputs for ``resolve_node_bundled_weights``."""
+    normalized = dict(inputs) if isinstance(inputs, dict) else {}
+    timeline_fields = {}
+    for spec in node_specs:
+        if spec.timeline_json:
+            raw_tl = normalized.get("timeline")
+            if isinstance(raw_tl, dict):
+                normalized["timeline"] = json.dumps(raw_tl, default=str)
+            elif "timeline" not in normalized and spec.strength_input in normalized:
+                timeline_fields[spec.strength_input] = normalized[spec.strength_input]
+        if spec.requires_linked_input:
+            req = spec.requires_linked_input
+            if req not in normalized or _is_smoke_selector_link(normalized.get(req)):
+                normalized[req] = ["__smoke_placeholder__", 0]
+    if timeline_fields and "timeline" not in normalized:
+        normalized["timeline"] = json.dumps(timeline_fields, default=str)
+    return normalized
+
+
 def extract_typed_weight_references(spec, *, arms=None, root=ROOT):
     """Return sorted unique ``.safetensors`` filenames partitioned into ``managed`` and ``base_checkpoint``."""
+    from h3_continuity.continuity_resolution import NODE_WEIGHT_SPECS, resolve_node_bundled_weights
+
     managed = set()
     base_checkpoint = set()
     selected_arms = set(arms) if arms else None
@@ -96,6 +170,40 @@ def extract_typed_weight_references(spec, *, arms=None, root=ROOT):
             if cleaned.lower().endswith(".safetensors"):
                 target = base_checkpoint if is_base_checkpoint else managed
                 target.add(Path(cleaned.replace("\\", "/")).name)
+
+    def _scan_continuity_node(class_type, inputs):
+        node_specs = NODE_WEIGHT_SPECS.get(class_type or "")
+        if not node_specs:
+            return set()
+        normalized = _normalize_continuity_inputs(inputs, node_specs)
+        for resolved in resolve_node_bundled_weights(class_type, normalized, continues=True):
+            if resolved.name:
+                _add_weight(resolved.name, is_base_checkpoint=False)
+        return {spec_item.filename_input for spec_item in node_specs if spec_item.filename_input}
+
+    def _scan_timeline_config(timeline_cfg, settings_cfg):
+        timeline_dict = timeline_cfg if isinstance(timeline_cfg, dict) else {}
+        settings_dict = settings_cfg if isinstance(settings_cfg, dict) else {}
+        if not timeline_dict and not settings_dict:
+            return
+        effective_timeline = {}
+        raw_settings_tl = settings_dict.get("timeline")
+        if isinstance(raw_settings_tl, str) and raw_settings_tl.strip():
+            try:
+                parsed = json.loads(raw_settings_tl)
+                if isinstance(parsed, dict):
+                    effective_timeline.update(parsed)
+            except ValueError:
+                pass
+        elif isinstance(raw_settings_tl, dict):
+            effective_timeline.update(raw_settings_tl)
+        for key, val in settings_dict.items():
+            if key != "timeline":
+                effective_timeline[key] = val
+        effective_timeline = merge(effective_timeline, timeline_dict)
+        timeline_inputs = {k: v for k, v in settings_dict.items() if k != "timeline"}
+        timeline_inputs["timeline"] = json.dumps(effective_timeline, default=str)
+        _scan_continuity_node("H3C_Timeline", timeline_inputs)
 
     def _scan_lora_overrides(overrides):
         if not isinstance(overrides, (list, tuple)):
@@ -112,14 +220,18 @@ def extract_typed_weight_references(spec, *, arms=None, root=ROOT):
     scene = spec.get("scene") if isinstance(spec, dict) else None
     if isinstance(scene, str):
         scene = load_scene(spec, root=root)
-    if isinstance(scene, dict):
-        scene_timeline = scene.get("timeline")
-        if isinstance(scene_timeline, dict) and isinstance(scene_timeline.get("boxes"), list):
-            for box in scene_timeline["boxes"]:
-                if isinstance(box, dict):
-                    _scan_lora_overrides(box.get("lora_overrides"))
+    scene_timeline = scene.get("timeline") if isinstance(scene, dict) and isinstance(scene.get("timeline"), dict) else {}
+    scene_settings = scene.get("settings") if isinstance(scene, dict) and isinstance(scene.get("settings"), dict) else {}
+    if isinstance(scene_timeline.get("boxes"), list):
+        for box in scene_timeline["boxes"]:
+            if isinstance(box, dict):
+                _scan_lora_overrides(box.get("lora_overrides"))
 
-    for arm_name, arm in expand_arms(spec).items():
+    expanded_arms = expand_arms(spec)
+    if not expanded_arms and selected_arms is None:
+        _scan_timeline_config(scene_timeline, scene_settings)
+
+    for arm_name, arm in expanded_arms.items():
         if selected_arms is not None and arm_name not in selected_arms:
             continue
         if not isinstance(arm, dict):
@@ -128,12 +240,20 @@ def extract_typed_weight_references(spec, *, arms=None, root=ROOT):
             if not isinstance(node, dict):
                 continue
             inputs = node.get("inputs")
+            node_ct = node.get("class_type")
+            class_types = (node_ct,) if isinstance(node_ct, str) else _selector_class_types(node_key)
+            handled_filename_inputs = set()
+            if isinstance(inputs, dict) or isinstance(node_ct, str):
+                for ct in class_types:
+                    handled_filename_inputs.update(_scan_continuity_node(ct, inputs if isinstance(inputs, dict) else {}))
             if isinstance(inputs, dict):
                 node_is_loader = (
-                    node.get("class_type") in _BASE_CHECKPOINT_LOADER_CLASSES
+                    node_ct in _BASE_CHECKPOINT_LOADER_CLASSES
                     or _selector_targets_base_checkpoint_loader(node_key)
                 )
                 for inp_name, value in inputs.items():
+                    if inp_name in handled_filename_inputs:
+                        continue
                     is_base = (
                         inp_name != "lora_name"
                         and (node_is_loader or _is_base_checkpoint_input_key(inp_name))
@@ -142,13 +262,25 @@ def extract_typed_weight_references(spec, *, arms=None, root=ROOT):
         for op in arm.get("graph_patches") or ():
             if not isinstance(op, dict):
                 continue
+            op_kind = op.get("op")
             inputs = op.get("inputs")
+            op_ct = op.get("class_type")
+            handled_filename_inputs = set()
+            if op_kind not in ("delete_node", "rewire_output"):
+                class_types = (op_ct,) if isinstance(op_ct, str) else _selector_class_types(op.get("select"))
+                if isinstance(inputs, dict) or op_kind == "add_node":
+                    for ct in class_types:
+                        handled_filename_inputs.update(
+                            _scan_continuity_node(ct, inputs if isinstance(inputs, dict) else {})
+                        )
             if isinstance(inputs, dict):
                 op_is_loader = (
-                    op.get("class_type") in _BASE_CHECKPOINT_LOADER_CLASSES
+                    op_ct in _BASE_CHECKPOINT_LOADER_CLASSES
                     or _selector_targets_base_checkpoint_loader(op.get("select"))
                 )
                 for inp_name, value in inputs.items():
+                    if inp_name in handled_filename_inputs:
+                        continue
                     is_base = (
                         inp_name != "lora_name"
                         and (op_is_loader or _is_base_checkpoint_input_key(inp_name))
@@ -166,11 +298,15 @@ def extract_typed_weight_references(spec, *, arms=None, root=ROOT):
             for box_patch in boxes.values():
                 if isinstance(box_patch, dict):
                     _scan_lora_overrides(box_patch.get("lora_overrides"))
-        timeline = arm.get("timeline")
-        if isinstance(timeline, dict) and isinstance(timeline.get("boxes"), list):
-            for box in timeline["boxes"]:
+        arm_timeline = arm.get("timeline")
+        if isinstance(arm_timeline, dict) and isinstance(arm_timeline.get("boxes"), list):
+            for box in arm_timeline["boxes"]:
                 if isinstance(box, dict):
                     _scan_lora_overrides(box.get("lora_overrides"))
+        merged_timeline = merge(scene_timeline, arm_timeline if isinstance(arm_timeline, dict) else {})
+        arm_settings = arm.get("settings")
+        merged_settings = merge(scene_settings, arm_settings if isinstance(arm_settings, dict) else {})
+        _scan_timeline_config(merged_timeline, merged_settings)
     return {
         "managed": sorted(managed),
         "base_checkpoint": sorted(base_checkpoint),
