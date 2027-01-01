@@ -371,6 +371,24 @@ CREATE TABLE IF NOT EXISTS pending_media_deletes (
     created REAL NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS delivery_queue_jobs (
+    id TEXT PRIMARY KEY,
+    sequence TEXT NOT NULL,
+    state TEXT NOT NULL,                  -- queued | running | succeeded | failed | cancelled
+    quality TEXT NOT NULL DEFAULT 'master',
+    request_json TEXT NOT NULL,
+    delivery_spec_json TEXT NOT NULL,
+    output_json TEXT,
+    error TEXT NOT NULL DEFAULT '',
+    cancel_requested INTEGER NOT NULL DEFAULT 0,
+    created REAL NOT NULL,
+    updated REAL NOT NULL,
+    started REAL,
+    finished REAL
+);
+CREATE INDEX IF NOT EXISTS idx_delivery_queue_state ON delivery_queue_jobs(state, created ASC);
+CREATE INDEX IF NOT EXISTS idx_delivery_queue_sequence ON delivery_queue_jobs(sequence, created ASC);
+
 PRAGMA user_version = 1;
 """
 
