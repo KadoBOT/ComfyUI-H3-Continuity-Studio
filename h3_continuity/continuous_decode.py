@@ -1509,15 +1509,36 @@ def export_continuous_latent(
 
     # Determine output resolution from first active scene's latent geometry (even-padded for yuv420p)
     first_active_scene = active_scene_windows[0][1]
-    first_video, first_audio = store.load_segment_latents(folder, first_active_scene.entries[0])
+    first_entry = first_active_scene.entries[0]
+    first_video, first_audio = store.load_segment_latents(folder, first_entry)
     base_w, base_h = latents.pixel_size(first_video)
     out_width = base_w + (base_w % 2)
     out_height = base_h + (base_h % 2)
-    has_latent_audio = first_audio is not None and audio_vae is not None
+    has_latent_audio = False
+    first_audio_window_pos: int | None = None
+    if audio_vae is not None:
+        if first_audio is not None:
+            has_latent_audio = True
+            first_audio_window_pos = 0
+        else:
+            for _win_pos, (_s_idx, _scene, _drop_head, _keep_frames, _is_last) in enumerate(active_scene_windows):
+                for _entry in _scene.entries:
+                    if _entry is first_entry:
+                        continue
+                    if check_cancel is not None:
+                        check_cancel()
+                    _, _probe_audio = store.load_segment_latents(folder, _entry)
+                    if _probe_audio is not None:
+                        has_latent_audio = True
+                        first_audio_window_pos = _win_pos
+                        del _probe_audio
+                        break
+                if has_latent_audio:
+                    break
     del first_video, first_audio
 
     fallback_audio = None
-    if audio_vae is None:
+    if not has_latent_audio:
         fallback_audio = _assemble_fallback_audio(
             folder,
             entries,
@@ -1535,13 +1556,22 @@ def export_continuous_latent(
                 sliced = torch.cat([sliced, pad], dim=-1)
             fallback_audio = (sliced, int(fb_sr))
         if fallback_audio is not None:
-            if audio_normalize == "film_std5":
-                notes.append(
-                    "audio_vae not connected: reused saved segment waveforms "
-                    "(film_std5 skipped to avoid double normalization)."
-                )
+            if audio_vae is None:
+                if audio_normalize == "film_std5":
+                    notes.append(
+                        "audio_vae not connected: reused saved segment waveforms "
+                        "(film_std5 skipped to avoid double normalization)."
+                    )
+                else:
+                    notes.append("audio_vae not connected: reused saved segment waveforms.")
             else:
-                notes.append("audio_vae not connected: reused saved segment waveforms.")
+                if audio_normalize == "film_std5":
+                    notes.append(
+                        "no audio latents in active scenes: reused saved segment waveforms "
+                        "(film_std5 skipped to avoid double normalization)."
+                    )
+                else:
+                    notes.append("no audio latents in active scenes: reused saved segment waveforms.")
 
     safe_suffix = _sanitize_suffix(output_suffix)
     ext = spec["extension"]
@@ -1554,7 +1584,10 @@ def export_continuous_latent(
     total_exact = 0
     total_equalized_seams = 0
     decoder_modes: list[str] = []
-    scene_waves: list[torch.Tensor] = []
+    scene_waves: list[tuple] = []
+    silent_scene_labels: list[str] = []
+    fallback_scene_labels: list[str] = []
+    intra_silent_scene_labels: list[str] = []
     loop_extra_tail: torch.Tensor | None = None
     loudness_report: dict[str, Any] = {}
     stems_out: list[dict[str, Any]] = []
@@ -1598,6 +1631,41 @@ def export_continuous_latent(
                 )
                 high_bit_depth = media._is_high_bit_depth_pix_fmt(video_stream.pix_fmt)
 
+            predecoded_audio: dict[int, tuple[torch.Tensor, int]] = {}
+            if has_latent_audio and first_audio_window_pos is not None and first_audio_window_pos > 0:
+                pre_s_idx, pre_scene, _pre_drop, _pre_keep, _pre_last = active_scene_windows[first_audio_window_pos]
+                pre_parts = []
+                for pre_pos, pre_entry in enumerate(pre_scene.entries):
+                    if check_cancel is not None:
+                        check_cancel()
+                    pre_v, pre_a = store.load_segment_latents(folder, pre_entry)
+                    pre_ctx = int(pre_entry.get("context_frames") or 0) if pre_pos > 0 else 0
+                    pre_parts.append((pre_v, pre_a, pre_ctx))
+                _pre_vid, pre_scene_audio, _pre_stats = latents.stitch_scene_latents(pre_parts)
+                del pre_parts, _pre_vid
+                if pre_scene_audio is not None:
+                    if check_cancel is not None:
+                        check_cancel()
+                    pre_raw_wave, pre_wave_sr = vae_streaming_fusion.decode_audio_halo_streaming(
+                        audio_vae,
+                        pre_scene_audio,
+                        core_ticks=int(audio_core_ticks),
+                        halo_ticks=int(audio_halo_ticks),
+                        normalize="raw",
+                        check_cancel=check_cancel,
+                    )
+                    del pre_scene_audio
+                    stream_sr = int(pre_wave_sr)
+                    stream_audio_channels = min(2, max(1, int(pre_raw_wave.shape[0])))
+                    audio_stream = media._add_audio_stream(
+                        container_out,
+                        torch.zeros((stream_audio_channels, 1)),
+                        stream_sr,
+                        audio_format=target_audio_fmt,
+                        audio_bitrate=spec["audio_bitrate"],
+                    )
+                    predecoded_audio[pre_s_idx] = (pre_raw_wave, stream_sr)
+
             for s_idx, scene, drop_head, keep_frames, is_last_scene in active_scene_windows:
                 if check_cancel is not None:
                     check_cancel()
@@ -1623,14 +1691,17 @@ def export_continuous_latent(
                 if has_latent_audio and scene_audio is not None:
                     if check_cancel is not None:
                         check_cancel()
-                    raw_wave, wave_sr = vae_streaming_fusion.decode_audio_halo_streaming(
-                        audio_vae,
-                        scene_audio,
-                        core_ticks=int(audio_core_ticks),
-                        halo_ticks=int(audio_halo_ticks),
-                        normalize="raw",
-                        check_cancel=check_cancel,
-                    )
+                    if s_idx in predecoded_audio:
+                        raw_wave, wave_sr = predecoded_audio.pop(s_idx)
+                    else:
+                        raw_wave, wave_sr = vae_streaming_fusion.decode_audio_halo_streaming(
+                            audio_vae,
+                            scene_audio,
+                            core_ticks=int(audio_core_ticks),
+                            halo_ticks=int(audio_halo_ticks),
+                            normalize="raw",
+                            check_cancel=check_cancel,
+                        )
                     wave_sr = int(wave_sr)
                     if audio_stream is None:
                         stream_sr = wave_sr
@@ -1657,6 +1728,26 @@ def export_continuous_latent(
                     fitted_full = audio_halo.fit_audio_samples(
                         raw_wave, full_want_s, stream_sr, tolerance_samples=tol, check_cancel=check_cancel
                     )
+                    silent_spans = stats.get("silent_frame_spans") or ()
+                    if silent_spans:
+                        masked_any = False
+                        for span_start, span_end in silent_spans:
+                            adj_start = max(0, int(span_start) - int(scene.leading_skip_frames))
+                            adj_end = min(int(scene.played_frames), int(span_end) - int(scene.leading_skip_frames))
+                            if adj_end <= adj_start:
+                                continue
+                            s0 = timing.sample_at_frame(adj_start, stream_sr)
+                            s1 = min(int(fitted_full.shape[1]), timing.sample_at_frame(adj_end, stream_sr))
+                            if s1 > s0:
+                                fitted_full[:, s0:s1] = 0.0
+                                masked_any = True
+                        if masked_any:
+                            scene_range = (
+                                f"{scene.entries[0]['index']}"
+                                if len(scene.entries) == 1
+                                else f"{scene.entries[0]['index']}-{scene.entries[-1]['index']}"
+                            )
+                            intra_silent_scene_labels.append(scene_range)
                     rel_skip_frames = max(0, int(drop_head) - int(scene.leading_skip_frames))
                     rel_skip_s = timing.sample_at_frame(rel_skip_frames, stream_sr)
                     want_s = timing.sample_at_frame(keep_frames, stream_sr)
@@ -1673,8 +1764,36 @@ def export_continuous_latent(
                         if tail_slice.shape[1] >= 2:
                             loop_extra_tail = tail_slice.clone()
                     del fitted_full
-                    scene_waves.append(fitted)
+                    scene_waves.append(("wave", fitted))
                     del raw_wave
+                elif has_latent_audio:
+                    rel_skip_frames = max(0, int(drop_head) - int(scene.leading_skip_frames))
+                    scene_fb = _assemble_fallback_audio(
+                        folder,
+                        scene.entries,
+                        loop_trim=False,
+                        scene_start_indices=scene_start_indices,
+                    )
+                    scene_range = (
+                        f"{scene.entries[0]['index']}"
+                        if len(scene.entries) == 1
+                        else f"{scene.entries[0]['index']}-{scene.entries[-1]['index']}"
+                    )
+                    if scene_fb is not None:
+                        fb_wave, fb_sr = scene_fb
+                        scene_waves.append((
+                            "fallback",
+                            fb_wave,
+                            int(fb_sr),
+                            rel_skip_frames,
+                            int(keep_frames),
+                            bool(is_last_scene),
+                            int(scene.played_frames),
+                        ))
+                        fallback_scene_labels.append(scene_range)
+                    else:
+                        scene_waves.append(("silence", int(keep_frames)))
+                        silent_scene_labels.append(scene_range)
                 del scene_audio
 
                 dec_mode, chunk_iter = iter_video_vae_chunks(
@@ -1750,12 +1869,44 @@ def export_continuous_latent(
             container_out.mux(video_stream.encode(None))
 
             gen_audio: tuple[torch.Tensor, int] | None = None
-            if has_latent_audio and scene_waves:
-                assert stream_sr is not None
+            if has_latent_audio and scene_waves and stream_sr is not None:
                 max_ch = stream_audio_channels
+                materialized_waves: list[torch.Tensor] = []
+                for item in scene_waves:
+                    kind = item[0]
+                    if kind == "wave":
+                        w = item[1]
+                    elif kind == "fallback":
+                        _, fb_wave, fb_sr, rel_skip_frames, keep_f, is_last_sc, sc_played = item
+                        w_full = fb_wave.detach().float().cpu()
+                        if w_full.ndim == 1:
+                            w_full = w_full.unsqueeze(0)
+                        if fb_sr != stream_sr and w_full.shape[-1] > 1:
+                            target_len = max(2, round(int(w_full.shape[-1]) * stream_sr / fb_sr))
+                            w_full = audio_halo._sinc_resample(w_full, target_len, check_cancel=check_cancel)
+                        rel_skip_s = timing.sample_at_frame(rel_skip_frames, stream_sr)
+                        want_s = timing.sample_at_frame(keep_f, stream_sr)
+                        w = w_full[:, rel_skip_s : rel_skip_s + want_s]
+                        if w.shape[1] < want_s:
+                            pad = torch.zeros((w.shape[0], want_s - w.shape[1]), dtype=w.dtype)
+                            w = torch.cat([w, pad], dim=-1)
+                        if effective_loop_trim and is_last_sc and sc_played > keep_f and loop_extra_tail is None:
+                            extra_want = max(
+                                timing.sample_at_frame(1, stream_sr),
+                                round(media.LOOP_AUDIO_CROSSFADE_SECONDS * stream_sr),
+                            )
+                            tail_slice = w_full[:, rel_skip_s + want_s : rel_skip_s + want_s + extra_want]
+                            if tail_slice.shape[1] >= 2:
+                                loop_extra_tail = tail_slice.clone()
+                    else:
+                        _, keep_f = item
+                        want_s = timing.sample_at_frame(keep_f, stream_sr)
+                        w = torch.zeros((max_ch, want_s), dtype=torch.float32)
+                    materialized_waves.append(w)
+
                 norm_waves = [
                     w[:max_ch] if w.shape[0] >= max_ch else w.repeat(max_ch, 1)[:max_ch]
-                    for w in scene_waves
+                    for w in materialized_waves
                 ]
                 cut_positions: list[int] = []
                 pos_s = 0
@@ -1776,6 +1927,22 @@ def export_continuous_latent(
             elif fallback_audio is not None:
                 fallback_sr = stream_sr or int(fallback_audio[1])
                 gen_audio = (fallback_audio[0], fallback_sr)
+
+            if silent_scene_labels:
+                notes.append(
+                    f"Note: inserted exact-duration digital silence for audio-less scene(s) "
+                    f"({', '.join(silent_scene_labels)})."
+                )
+            if fallback_scene_labels:
+                notes.append(
+                    f"Note: reused saved segment waveforms for scene(s) without audio latents "
+                    f"({', '.join(fallback_scene_labels)})."
+                )
+            if intra_silent_scene_labels:
+                notes.append(
+                    f"Note: padded silent span(s) inside mixed-audio scene(s) "
+                    f"({', '.join(intra_silent_scene_labels)})."
+                )
 
             mixed_audio = None
             if gen_audio is not None:
