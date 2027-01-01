@@ -1,6 +1,6 @@
 // Pro NLE Match-Frame & 1-Click Playhead Continuity Frame Capture ("Grab to Pictures / Cast / Next Clip Guide / Fix Frame").
 // Zero ComfyUI imports: pure DOM + timeline/tracks/shot-preview helpers so it runs cleanly in both browsers and Node tests.
-import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
+import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {
   formatShortcutHint,
@@ -9,11 +9,11 @@ import {
   matchesCharacterShortcut,
   normalizeShortcutMode,
 } from './h3c_shortcuts.mjs?v=170573f7fdcc';
-import * as model from './h3c_timeline_model.mjs?v=5700b163df21';
+import * as model from './h3c_timeline_model.mjs?v=70cf752b5ccc';
 import * as tracks from './h3c_tracks.mjs?v=cb9837041661';
-import { addPictures, removePicture } from './h3c_pictures.mjs?v=cf4ef9fe77c6';
-import { picturesAt, withLook, withLookPicture, withPin } from './h3c_cast.mjs?v=2c626c3f926a';
-import { applyFrameGuide, frameTargets } from './h3c_shot_preview.mjs?v=5700b163df21';
+import { addPictures, removePicture } from './h3c_pictures.mjs?v=381e0b358c95';
+import { picturesAt, withLook, withLookPicture, withPin } from './h3c_cast.mjs?v=b88d87ee2f20';
+import { applyFrameGuide, frameTargets } from './h3c_shot_preview.mjs?v=70cf752b5ccc';
 import { acceptSceneAnchor } from './h3c_still_scene.mjs?v=0906bb5de9d7';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=f6b3f1bd27c2';
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
