@@ -46,18 +46,18 @@ import {
   queueAhead,
 } from './h3c_queue_feed.mjs?v=21397ccc972f';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=5130148a4442';
-import { studio } from './h3c_studio.mjs?v=8ac20c04c42b';
+import { studio } from './h3c_studio.mjs?v=a89910e7f7c5';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=c83ca0fbf31f';
 import { computeStudioCapabilities, optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=3663aac9052f';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=c5db66cafcf3';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=87827f8ccfa6';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=129820ac1642';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=86bc89e59b2c';
 import { pictureRefs } from './h3c_pictures.mjs?v=6bb62ff060a9';
 import { voiceRefs } from './h3c_voices.mjs?v=e59ae7f5a51b';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=827b2c80533c';
 import {StillBatchClient} from './h3c_still_batch.mjs?v=b4ded86b5182';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=710093132621';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=7fce0570e114';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=f9c276a1248d';
 import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=9871e7ff4f42';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
