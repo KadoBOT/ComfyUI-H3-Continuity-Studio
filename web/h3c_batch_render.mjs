@@ -93,6 +93,9 @@ const CSS = `
 .h3cb-badge-lock {
   border-color: rgba(143, 188, 255, 0.35); background: rgba(61, 107, 184, 0.18); color: #b7d2ff;
 }
+.h3cb-badge-extend {
+  border-color: rgba(82, 196, 138, 0.45); background: rgba(46, 132, 92, 0.2); color: #9ee6bf;
+}
 .h3cb-subrow {
   margin-left: 24px; font-size: 12px; color: #aab1bd;
   padding-left: 8px; border-left: 2px solid #2c313c;
@@ -968,6 +971,21 @@ export function openBatchRenderDialog({
       top.append(el('span', 'h3cb-item-label', item.label));
       if (item.deferred) {
         top.append(el('span', 'h3cb-badge', 'Overlap checked on run'));
+      }
+      const geMeta = item.kind === 'box' ? (boxMeta[item.id]?.generative_extend ?? null) : null;
+      if (geMeta) {
+        const geDir = geMeta.direction === 'head' ? 'Head' : 'Tail';
+        const geAdded = Number.isInteger(geMeta.generated_new_frames) ? geMeta.generated_new_frames : 0;
+        const geFallback = Boolean(geMeta.fallback_full_render);
+        const geText = geFallback
+          ? `Extend ${geDir} +${geAdded}f · full render`
+          : `Extend ${geDir} +${geAdded}f`;
+        const geBadge = el('span', 'h3cb-badge h3cb-badge-extend', geText);
+        geBadge.dataset.extendBadge = item.id;
+        geBadge.title = geFallback
+          ? `Pending generative ${geMeta.direction} extend (+${geAdded}f; prior latent unavailable, will run full render).`
+          : `Pending generative ${geMeta.direction} extend (+${geAdded}f, anchor ${geMeta.anchor_context_frames ?? 39}f).`;
+        top.append(geBadge);
       }
       if (isMutual) {
         const others = lock.mutual_group

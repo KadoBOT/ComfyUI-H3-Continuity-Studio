@@ -1,16 +1,16 @@
 import * as tracks from './h3c_tracks.mjs?v=1d1ca8649681';
-import * as model from './h3c_timeline_model.mjs?v=7b3f6cf6f30e';
-import { MAX_SUBTITLE_BYTES, importSubtitles, isSubtitleFile, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=45e026cd5d46';
-import { TranscriptPanel } from './h3c_transcript_panel.mjs?v=cc8daba652e5';
+import * as model from './h3c_timeline_model.mjs?v=ca8ea6ff0ed6';
+import { MAX_SUBTITLE_BYTES, importSubtitles, isSubtitleFile, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=07fa3a3ce077';
+import { TranscriptPanel } from './h3c_transcript_panel.mjs?v=42994626f4ca';
 import { loadAudio, loaded, beatTimes, drawWave } from './h3c_waveform.mjs?v=162256e10b5b';
 import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=49bd0359f011';
 import {replaceChanged, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindSelectableGroup} from './h3c_a11y.mjs?v=07682f0adb7b';
 import {attachAccessibleSlider, formatFrameTime, preserveHandleFocus} from './h3c_accessible_handle.mjs?v=623d7a13445c';
-import {freeAudioSlot} from './h3c_voices.mjs?v=6e0613ec7c7d';
-import {BeatEditControls} from './h3c_beat_edit.mjs?v=0d3a4379bf43';
-import {markCommittedNumberInput} from './h3c_history.mjs?v=079a4e9878aa';
-import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=5f0e2998ca33';
+import {freeAudioSlot} from './h3c_voices.mjs?v=7aeeb473d3e1';
+import {BeatEditControls} from './h3c_beat_edit.mjs?v=28db6b7f8fce';
+import {markCommittedNumberInput} from './h3c_history.mjs?v=423a8185bc05';
+import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=c167e56851f5';
 import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=7bc0fb5e60f4';
 import {formatUserError} from './h3c_copy.mjs?v=9dd0303fc119';
 import {
@@ -29,7 +29,7 @@ import {
   clearAudioClipKeyframes,
   commitAudioMixEdit,
   highlightAudioKeyframeNode,
-} from './h3c_audio_mix_overlay.mjs?v=73ce68b310f6';
+} from './h3c_audio_mix_overlay.mjs?v=13eba43b6e16';
 
 export {gainDbToPercent, percentToGainDb};
 
