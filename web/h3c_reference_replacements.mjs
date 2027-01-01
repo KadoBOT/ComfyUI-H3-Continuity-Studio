@@ -1,10 +1,10 @@
-import {referencePools, referenceType, referenceMediaType, setReferenceReplacement, restoreReferenceReplacement, switchReference, applyImageDescription, effectiveRefmods} from './h3c_timeline_model.mjs?v=0db17354231d';
+import {referencePools, referenceType, referenceMediaType, setReferenceReplacement, restoreReferenceReplacement, switchReference, applyImageDescription, effectiveRefmods} from './h3c_timeline_model.mjs?v=d119255843fe';
 import {stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {referenceChip} from './h3c_reference_pictures.mjs?v=65d1611bd9dc';
 import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
-import {CACHED_REF_COPY} from './h3c_copy.mjs?v=1834c3fca49d';
+import {CACHED_REF_COPY} from './h3c_copy.mjs?v=b1dadcc09190';
 
 const ACCEPT = {image:'image/*',video:'video/*,.mkv,.mov,.webm,.mp4',audio:'audio/*,.wav,.flac,.mp3,.ogg,.m4a',video_audio:'audio/*,video/*,.wav,.flac,.mp3,.mp4'};
 const element = (tag,text) => { const node=document.createElement(tag); if(text)node.textContent=text; return node; };

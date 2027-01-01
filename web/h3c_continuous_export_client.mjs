@@ -2,7 +2,7 @@
 // cancellation, project scoping, and safe preflight response parsing.
 // Zero DOM and zero ComfyUI imports so Node tests can exercise every transition offline.
 import {lookupRunState as defaultLookupRunState} from './h3c_queue_feed.mjs?v=21397ccc972f';
-import {CONTINUOUS_EXPORT_COPY} from './h3c_copy.mjs?v=1834c3fca49d';
+import {CONTINUOUS_EXPORT_COPY} from './h3c_copy.mjs?v=b1dadcc09190';
 
 export const CONTINUOUS_EXPORT_PHASES = Object.freeze([
   'idle',

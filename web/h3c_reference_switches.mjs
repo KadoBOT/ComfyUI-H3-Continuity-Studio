@@ -2,7 +2,7 @@
 import { setAccessibleLabel } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
-import { CACHED_REF_COPY } from './h3c_copy.mjs?v=1834c3fca49d';
+import { CACHED_REF_COPY } from './h3c_copy.mjs?v=b1dadcc09190';
 
 const CSS = `
 .h3cr-switches { min-width:0; padding:8px; border:1px solid var(--border-color,#343a46); border-radius:6px; }

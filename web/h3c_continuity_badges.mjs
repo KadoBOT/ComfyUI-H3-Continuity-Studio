@@ -2,9 +2,9 @@
 // Pure continuity health scoring, scene trajectory math, and crisp SVG/DOM HUD builders
 // over existing `/h3c/timeline/status` telemetry (`check` + `seam_warnings`).
 import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
-import * as model from './h3c_timeline_model.mjs?v=0db17354231d';
+import * as model from './h3c_timeline_model.mjs?v=d119255843fe';
 import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
-import { SEAM_METRIC_COPY } from './h3c_copy.mjs?v=1834c3fca49d';
+import { SEAM_METRIC_COPY } from './h3c_copy.mjs?v=b1dadcc09190';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 export const CONTINUITY_BADGES_STYLE_ID = 'h3c-continuity-badges-style';

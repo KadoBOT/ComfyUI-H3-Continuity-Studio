@@ -5,7 +5,7 @@ import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
 import * as maps from './h3c_scene_maps.mjs?v=d297eb3989e9';
 import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
 import {compilePromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
-import {CONTINUITY_PROMPT_COPY} from './h3c_copy.mjs?v=1834c3fca49d';
+import {CONTINUITY_PROMPT_COPY} from './h3c_copy.mjs?v=b1dadcc09190';
 
 export const EYELINE_AXIS_STYLE_ID = 'h3c-eyeline-axis-style';
 export const DEFAULT_WIDTH = 1600;
