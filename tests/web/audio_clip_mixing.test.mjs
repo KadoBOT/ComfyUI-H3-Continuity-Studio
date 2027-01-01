@@ -16,10 +16,17 @@ function enhanceDom() {
         const key = selector.slice(17, -2);
         return node.dataset?.mixInput === key;
       }
+      if (selector.startsWith('[data-handle-key=')) {
+        const key = selector.slice(18, -2);
+        return node.dataset?.handleKey === key;
+      }
       return node.tagName === selector.toUpperCase();
     };
     node.querySelectorAll = (selector) => findAll(node, (n) => n !== node && n.matches?.(selector));
     node.querySelector = (selector) => node.querySelectorAll(selector)[0] ?? null;
+    if (typeof node.focus !== 'function') {
+      node.focus = () => { document.activeElement = node; };
+    }
     if (tag === 'video' || tag === 'audio') {
       node.paused = true;
       node.ended = false;
@@ -47,6 +54,8 @@ enhanceDom();
 
 const model = await import('../../web/h3c_timeline_model.mjs');
 const {AudioLanes} = await import('../../web/h3c_audio_lanes.mjs');
+const {addAudioClipKeyframeAtPlayhead} = await import('../../web/h3c_audio_mix_overlay.mjs');
+const {ExpandedTimeline} = await import('../../web/h3c_expanded_timeline.mjs');
 const {closeHandleStepper, getActiveHandleStepper} = await import('../../web/h3c_accessible_handle.mjs');
 const {
   buildSequencePlaylist,
@@ -1527,3 +1536,440 @@ test('updateMixOverlay preserves keyframe and fade steppers across re-renders wh
     closeHandleStepper();
   }
 });
+
+test('Audio Inspector + Add keyframe button and lane header +◆ button insert clamped playhead keyframes, evaluate curve gain, and disable on read-only or max', async () => {
+  const {editor, lanes, state} = makeEditor([
+    {slot: 'audio4', title: 'Music', file: {type: 'input', filename: 'music.wav'}, start: 1.0, source_start: 0, duration: 4.0, source_duration: 12, in_full_video: true, gain_db: -4.5},
+  ]);
+  const clip = state.audio_clips[0];
+
+  // With kfCount === 0: + Add keyframe is enabled, hint is visible, Clear button is absent, and lane header +◆ is enabled
+  const addKfBtn0 = all(lanes.settings).find((n) => n.classList?.contains('h3ct-audio-kf-add-btn'));
+  const hint0 = all(lanes.settings).find((n) => n.classList?.contains('h3ct-audio-mix-hint'));
+  const clearBtn0 = all(lanes.settings).find((n) => n.tagName === 'BUTTON' && /^Clear \d+ kf$/.test(n.textContent ?? ''));
+  const laneKfBtn0 = all(lanes.lanes).find((n) => n.classList?.contains('h3ct-audio-kf-add') && n.dataset.audioSlot === 'audio4');
+  assert.ok(addKfBtn0, 'Audio Inspector renders + Add keyframe button when kfCount === 0');
+  assert.equal(addKfBtn0.textContent, '+ Add keyframe');
+  assert.equal(addKfBtn0.disabled, false);
+  assert.ok(hint0 && /Alt\/Option-click curve/i.test(hint0.textContent), 'Audio Inspector shows Alt/Option-click curve hint');
+  assert.equal(clearBtn0, undefined, 'Clear N kf button is hidden when kfCount === 0');
+  assert.ok(laneKfBtn0, 'Compact lane header renders +◆ keyframe button');
+  assert.equal(laneKfBtn0.disabled, false);
+  assert.match(laneKfBtn0.getAttribute('aria-label') ?? '', /Add volume keyframe at playhead/i);
+
+  // Playhead before clip.start (frame 0 -> 0s < start 1.0s) clamps cleanly to 0s and uses clip base gain_db (-4.5)
+  editor.playheadFrame = 0;
+  addKfBtn0.fire('click', {stopPropagation() {}});
+  assert.equal(clip.volume_keyframes.length, 1);
+  assert.equal(clip.volume_keyframes[0].t_sec, 0);
+  assert.equal(clip.volume_keyframes[0].gain_db, -4.5);
+  assert.equal(editor.commits, 1);
+  assert.equal(editor.undoSteps, 2, 'single undo step committed');
+
+  // Clear 1 kf button now appears and gainBar is hidden, while clip tooltip still preserves Alt/Option-click hint
+  const clearBtn1 = all(lanes.settings).find((n) => n.tagName === 'BUTTON' && n.textContent === 'Clear 1 kf');
+  assert.ok(clearBtn1, 'Clear 1 kf button revealed after adding first keyframe');
+  const clipEl = all(lanes.lanes).find((n) => n.classList?.contains('h3ct-audio-clip') && n.dataset.audioSlot === 'audio4');
+  assert.match(clipEl?.title ?? '', /Alt\/Option-click curve/i, 'clip tooltip keeps Alt/Option-click curve discoverable');
+  const gainBar1 = all(clipEl).find((n) => n.dataset?.mixHandle === 'gain');
+  assert.equal(gainBar1?.hidden, true, 'flat gainBar hidden when keyframes exist');
+
+  // Add second keyframe via lane header +◆ button with playhead past clip end (frame 240 -> 10s > 1+4=5s -> clamps to 4.0s)
+  model.setAudioClipMix(clip, {volume_keyframes: [{t_sec: 0, gain_db: -6}, {t_sec: 4, gain_db: 2}]});
+  lanes.renderLanes(800);
+  lanes.renderSettings();
+  // Playhead at 3.0s (frame 72) => local 2.0s => midpoint between -6 dB and +2 dB => -2 dB!
+  editor.playheadFrame = 72;
+  const laneKfBtnLive = all(lanes.lanes).find((n) => n.classList?.contains('h3ct-audio-kf-add') && n.dataset.audioSlot === 'audio4');
+  laneKfBtnLive.fire('click', {stopPropagation() {}});
+  assert.equal(clip.volume_keyframes.length, 3);
+  const midKf = clip.volume_keyframes.find((k) => Math.abs(k.t_sec - 2.0) < 1e-3);
+  assert.ok(midKf, 'keyframe inserted at local playhead time 2.0s');
+  assert.equal(midKf.gain_db, -2, 'uses evaluated curve gain (-2 dB) at playhead time');
+
+  // Playhead past clip end clamps cleanly to clip.duration (4.0s)
+  editor.playheadFrame = 240;
+  const addKfBtnAfter = all(lanes.settings).find((n) => n.classList?.contains('h3ct-audio-kf-add-btn'));
+  addKfBtnAfter.fire('click', {stopPropagation() {}});
+  assert.equal(clip.volume_keyframes.length, 4);
+  assert.ok(clip.volume_keyframes.some((k) => Math.abs(k.t_sec - 4.0) < 1e-3), 'clamps playhead past clip end to clip.duration');
+
+  // Disabled when editor is read-only
+  editor.readOnly = ['future-feature'];
+  lanes.renderLanes(800);
+  lanes.renderSettings();
+  const addKfReadOnly = all(lanes.settings).find((n) => n.classList?.contains('h3ct-audio-kf-add-btn'));
+  const laneKfReadOnly = all(lanes.lanes).find((n) => n.classList?.contains('h3ct-audio-kf-add'));
+  assert.equal(addKfReadOnly.disabled, true, 'inspector + Add keyframe disabled when read-only');
+  assert.equal(laneKfReadOnly.disabled, true, 'lane header +◆ disabled when read-only');
+  const countBeforeRo = clip.volume_keyframes.length;
+  assert.equal(lanes.addKeyframeAtPlayhead('audio4'), false);
+  assert.equal(clip.volume_keyframes.length, countBeforeRo);
+
+  // Disabled when clip reaches AUDIO_VOLUME_KEYFRAMES_MAX
+  editor.readOnly = [];
+  const maxKfs = Array.from({length: model.AUDIO_VOLUME_KEYFRAMES_MAX}, (_, i) => ({
+    t_sec: Number(((i / model.AUDIO_VOLUME_KEYFRAMES_MAX) * 4).toFixed(3)),
+    gain_db: 0,
+  }));
+  model.setAudioClipMix(clip, {volume_keyframes: maxKfs});
+  lanes.renderLanes(800);
+  lanes.renderSettings();
+  const addKfAtMax = all(lanes.settings).find((n) => n.classList?.contains('h3ct-audio-kf-add-btn'));
+  const laneKfAtMax = all(lanes.lanes).find((n) => n.classList?.contains('h3ct-audio-kf-add'));
+  assert.equal(addKfAtMax.disabled, true, 'inspector + Add keyframe disabled at AUDIO_VOLUME_KEYFRAMES_MAX');
+  assert.equal(laneKfAtMax.disabled, true, 'lane header +◆ disabled at AUDIO_VOLUME_KEYFRAMES_MAX');
+  assert.equal(lanes.addKeyframeAtPlayhead('audio4'), false);
+
+  // Clearing keyframes restores flat gainBar and re-enables both buttons
+  const clearBtnMax = all(lanes.settings).find((n) => n.tagName === 'BUTTON' && n.textContent === `Clear ${model.AUDIO_VOLUME_KEYFRAMES_MAX} kf`);
+  clearBtnMax.fire('click', {stopPropagation() {}});
+  assert.equal(clip.volume_keyframes, undefined);
+  const gainBarRestored = all(lanes.lanes).find((n) => n.dataset?.mixHandle === 'gain' && n.dataset.audioSlot === 'audio4');
+  assert.equal(gainBarRestored?.hidden, false, 'flat gainBar restored when keyframe count returns to 0');
+  const addKfReenabled = all(lanes.settings).find((n) => n.classList?.contains('h3ct-audio-kf-add-btn'));
+  assert.equal(addKfReenabled.disabled, false);
+});
+
+test('AudioLanes.renderSettings preserves keyboard focus on + Add keyframe and falls back when Clear N kf disappears', () => {
+  const {editor, lanes} = makeEditor([
+    {
+      slot: 'audio4',
+      title: 'Score',
+      file: {type: 'input', filename: 'score.wav'},
+      start: 0,
+      source_start: 0,
+      duration: 4,
+      source_duration: 10,
+      in_full_video: true,
+      gain_db: -2,
+    },
+  ]);
+  lanes.selected = 'audio4';
+  lanes.renderLanes(800);
+  lanes.renderSettings();
+
+  // Focus + Add keyframe and activate it -> rebuild preserves focus on the replacement + Add keyframe button
+  const addBtn0 = all(lanes.settings).find((n) => n.classList?.contains('h3ct-audio-kf-add-btn'));
+  assert.equal(addBtn0.dataset.handleKey, 'audio-settings-kf-add-audio4');
+  addBtn0.focus();
+  assert.equal(document.activeElement, addBtn0);
+  editor.playheadFrame = 24;
+  addBtn0.fire('click', {stopPropagation() {}});
+  const addBtn1 = all(lanes.settings).find((n) => n.classList?.contains('h3ct-audio-kf-add-btn'));
+  assert.notEqual(addBtn1, addBtn0, 'renderSettings rebuilt DOM');
+  assert.equal(document.activeElement, addBtn1, 'focus stays on + Add keyframe after rebuild');
+
+  // Focus Clear 1 kf and activate it -> Clear button disappears, focus falls back to + Add keyframe (not document.body)
+  const clearBtn1 = all(lanes.settings).find((n) => n.dataset?.handleKey === 'audio-settings-kf-clear-audio4');
+  assert.ok(clearBtn1, 'Clear 1 kf button has stable handleKey');
+  clearBtn1.focus();
+  assert.equal(document.activeElement, clearBtn1);
+  clearBtn1.fire('click', {stopPropagation() {}});
+  const addBtn2 = all(lanes.settings).find((n) => n.classList?.contains('h3ct-audio-kf-add-btn'));
+  assert.equal(document.activeElement, addBtn2, 'focus falls back to + Add keyframe when Clear N kf disappears');
+});
+
+test('addKeyframeAtPlayhead maps box_windows clips via resolveWindows segSpanStart and ExpandedTimeline clips after inserted bridges', () => {
+  // 1. box_windows clip bound only to box b2 (which starts at 96 frames = 4.0s), while raw clip.start is 0
+  const {editor, lanes} = makeEditor([
+    {
+      slot: 'audio4',
+      title: 'Bound Audio',
+      file: {type: 'input', filename: 'bound.wav'},
+      start: 0,
+      source_start: 0,
+      duration: 4,
+      source_duration: 10,
+      in_full_video: true,
+      gain_db: -3,
+      box_windows: {by_box: {b2: {offset: 0, source_start: 0, duration: 4}}},
+    },
+  ]);
+  const clip = editor.state.audio_clips[0];
+  lanes.selected = 'audio4';
+  lanes.renderLanes(800);
+  // Playhead at frame 120 (5.0s) => 1.0s into b2 (which starts at 4.0s), NOT 5.0s clamped to 4.0s!
+  editor.playheadFrame = 120;
+  assert.equal(lanes.addKeyframeAtPlayhead('audio4'), true);
+  assert.equal(clip.volume_keyframes.length, 1);
+  assert.ok(Math.abs(clip.volume_keyframes[0].t_sec - 1.0) < 1e-3, `expected t_sec=1.0s for box_windows clip, got ${clip.volume_keyframes[0].t_sec}`);
+
+  // Explicit playheadFrame highlights the matching keyframe node even when editor.playheadFrame differs
+  editor.playheadFrame = 96; // 0.0s local
+  assert.equal(lanes.addKeyframeAtPlayhead('audio4', {playheadFrame: 144}), true); // 6.0s => 2.0s local
+  const kfNodes = all(lanes.lanes).filter((n) => n.classList?.contains('h3ct-audio-kf-node') && n.dataset?.audioSlot === 'audio4');
+  const highlighted = kfNodes.find((n) => n.classList?.contains('is-highlight'));
+  assert.ok(highlighted, 'explicit playheadFrame highlights newly added keyframe node');
+  const highlightedKf = clip.volume_keyframes[Number(highlighted.dataset.kfIndex)];
+  assert.ok(Math.abs(highlightedKf.t_sec - 2.0) < 1e-3, `expected highlighted kf at 2.0s, got ${highlightedKf?.t_sec}`);
+
+  // 2. Direct addAudioClipKeyframeAtPlayhead with explicit clipStartSec and maxDuration
+  const directRes = addAudioClipKeyframeAtPlayhead(editor, 'audio4', {
+    playheadFrame: 168, // 7.0s
+    clipStartSec: 4.0,
+    maxDuration: 4.0,
+    onCommit: () => {},
+  });
+  assert.equal(directRes, true);
+  assert.ok(clip.volume_keyframes.some((k) => Math.abs(k.t_sec - 3.0) < 1e-3), 'explicit clipStartSec maps 7.0s - 4.0s = 3.0s');
+
+  // 3. ExpandedTimeline clip shifted after an inserted bridge (48 frames = 2.0s bridge before b2)
+  const bridgeState = model.parseState(JSON.stringify({
+    boxes: [
+      {id: 'b1', frames: 96, exact: true},
+      {id: 'b2', frames: 96, exact: true, cut: true},
+    ],
+    bridges: [
+      {before: 'b2', mode: 'insert', frames: 48, kept: true},
+    ],
+    audio_clips: [
+      {
+        slot: 'audio1',
+        title: 'After Bridge',
+        file: {type: 'input', filename: 'after.wav'},
+        start: 4.0, // raw start = 4.0s (frame 96), shifted by 2.0s bridge -> 6.0s in ExpandedTimeline!
+        source_start: 0,
+        duration: 4.0,
+        source_duration: 10.0,
+        in_full_video: true,
+        gain_db: -1.5,
+      },
+    ],
+  }));
+  const expEditor = {
+    state: bridgeState,
+    playheadFrame: 0,
+    readOnly: [],
+    selected: 0,
+    status: {ok: true, boxes: []},
+    host: {
+      connected: () => ({images: [], audios: [], videos: [], video_audios: []}),
+      viewUrl,
+      context: () => 39,
+      undoStep: () => {},
+      settings: () => ({width: 960, height: 540}),
+    },
+    commit() {
+      exp.render();
+    },
+    promptDraftsReady: () => true,
+  };
+  const exp = new ExpandedTimeline(expEditor, {onClose: () => {}});
+  exp.active = true;
+  exp.render();
+  // Position playhead at base frame 120 (5.0s base = 1.0s into b2).
+  // After 2.0s (48-frame) inserted bridge before b2, output frame is 168 (7.0s) and shifted clipStartSec is 6.0s => local t_sec = 1.0s.
+  exp.placePlayhead(120);
+  assert.equal(exp.addAudioKeyframeAtPlayhead('audio1'), true);
+  const expClip = bridgeState.audio_clips[0];
+  assert.equal(expClip.volume_keyframes.length, 1);
+  assert.ok(
+    Math.abs(expClip.volume_keyframes[0].t_sec - 1.0) < 1e-3,
+    `expected ExpandedTimeline shifted t_sec=1.0s after 2s bridge, got ${expClip.volume_keyframes[0].t_sec}`,
+  );
+  const expHighlighted = all(exp.audioTrack).find((n) => n.classList?.contains('h3ct-audio-kf-node') && n.classList?.contains('is-highlight'));
+  assert.ok(expHighlighted, 'ExpandedTimeline highlights newly added keyframe node');
+
+  // Verify null _playheadFrame falls through to editor.playheadFrame (not coerced to 0)
+  expClip.volume_keyframes = [];
+  exp._playheadFrame = null;
+  expEditor.playheadFrame = 144; // base 6.0s -> output 8.0s -> local 2.0s
+  assert.equal(exp.addAudioKeyframeAtPlayhead('audio1', {playheadFrame: null}), true);
+  assert.ok(
+    Math.abs(expClip.volume_keyframes[0].t_sec - 2.0) < 1e-3,
+    `expected null playheadFrame to fall through to editor.playheadFrame (t_sec=2.0s), got ${expClip.volume_keyframes[0].t_sec}`,
+  );
+
+  // Verify AudioLanes.addKeyframeAtPlayhead delegates to ExpandedTimeline when active
+  expClip.volume_keyframes = [];
+  exp.placePlayhead(120);
+  let delegated = null;
+  const fakeExpandedEditor = {
+    ...expEditor,
+    expandedTimeline: {
+      active: true,
+      addAudioKeyframeAtPlayhead(slot, opts) {
+        delegated = {slot, opts};
+        return exp.addAudioKeyframeAtPlayhead(slot, opts);
+      },
+    },
+  };
+  const delegatedLanes = new AudioLanes(fakeExpandedEditor);
+  assert.equal(delegatedLanes.addKeyframeAtPlayhead('audio1'), true);
+  assert.equal(delegated?.slot, 'audio1', 'AudioLanes delegates to active ExpandedTimeline');
+  assert.ok(
+    Math.abs(expClip.volume_keyframes[0].t_sec - 1.0) < 1e-3,
+    `expected delegated AudioLanes addKeyframeAtPlayhead to produce t_sec=1.0s, got ${expClip.volume_keyframes[0].t_sec}`,
+  );
+
+  // Verify _bridgeScrub inside an inserted bridge maps to exact output frame within the bridge
+  const spanState = model.parseState(JSON.stringify({
+    boxes: [
+      {id: 'b1', frames: 96, exact: true},
+      {id: 'b2', frames: 96, exact: true, cut: true},
+    ],
+    bridges: [
+      {before: 'b2', mode: 'insert', frames: 48, kept: true},
+    ],
+    audio_clips: [
+      {
+        slot: 'audio1',
+        title: 'Spanning Bridge',
+        file: {type: 'input', filename: 'span.wav'},
+        start: 2.0, // starts at 2.0s before bridge
+        source_start: 0,
+        duration: 6.0,
+        source_duration: 10.0,
+        in_full_video: true,
+        gain_db: 0,
+      },
+    ],
+  }));
+  const spanEditor = {
+    ...expEditor,
+    state: spanState,
+    commit() { spanExp.render(); },
+  };
+  const spanExp = new ExpandedTimeline(spanEditor, {onClose: () => {}});
+  spanExp.active = true;
+  spanExp.render();
+  // Scrubbing halfway (frac=0.5) through the 48-frame bridge starting at frame 96 => output frame 120 (5.0s) => local 5.0 - 2.0 = 3.0s
+  spanExp._bridgeScrub = {before: 'b2', frac: 0.5};
+  spanExp.placePlayhead(96);
+  assert.equal(spanExp.addAudioKeyframeAtPlayhead('audio1'), true);
+  assert.ok(
+    Math.abs(spanState.audio_clips[0].volume_keyframes[0].t_sec - 3.0) < 1e-3,
+    `expected bridge scrub midpoint to map to t_sec=3.0s, got ${spanState.audio_clips[0].volume_keyframes[0].t_sec}`,
+  );
+
+  // Verify null clipStartSec and null playheadFrame in addAudioClipKeyframeAtPlayhead fall back cleanly
+  const nullFallbackState = model.parseState(JSON.stringify({
+    boxes: [{id: 'b1', frames: 120, exact: true}],
+    audio_clips: [{
+      slot: 'audio1',
+      file: {type: 'input', filename: 'nf.wav'},
+      start: 1.0,
+      source_start: 0,
+      duration: 4.0,
+      source_duration: 10.0,
+      gain_db: -2,
+    }],
+  }));
+  const nullFallbackEditor = {
+    state: nullFallbackState,
+    playheadFrame: 72, // 3.0s
+    readOnly: [],
+    commit() {},
+  };
+  assert.equal(
+    addAudioClipKeyframeAtPlayhead(nullFallbackEditor, 'audio1', {
+      playheadFrame: null,
+      clipStartSec: null,
+      maxDuration: null,
+    }),
+    true,
+  );
+  assert.ok(
+    Math.abs(nullFallbackState.audio_clips[0].volume_keyframes[0].t_sec - 2.0) < 1e-3,
+    `expected null options to fall back to editor.playheadFrame (3s) - live.start (1s) = 2.0s, got ${nullFallbackState.audio_clips[0].volume_keyframes[0].t_sec}`,
+  );
+});
+
+test('AudioLanes.render and repeated renderLanes use read-only hasDrafts() without invoking promptDraftsReady() or canLeave()', () => {
+  const state = model.parseState(JSON.stringify({
+    boxes: [{id: 'b1', frames: 120, exact: true}],
+    audio_clips: [{
+      slot: 'audio1',
+      title: 'Score',
+      file: {type: 'input', filename: 'score.wav'},
+      start: 0,
+      source_start: 0,
+      duration: 5.0,
+      source_duration: 10.0,
+      in_full_video: true,
+      gain_db: 0,
+    }],
+  }));
+  let hasDraftsValue = false;
+  let canLeaveCalls = 0;
+  let promptDraftsReadyCalls = 0;
+  const editor = {
+    state,
+    readOnly: [],
+    playheadFrame: 48,
+    promptForm: {
+      hasDrafts: () => hasDraftsValue,
+      canLeave: () => {
+        canLeaveCalls += 1;
+        return !hasDraftsValue;
+      },
+    },
+    promptDraftsReady() {
+      promptDraftsReadyCalls += 1;
+      return this.promptForm.canLeave();
+    },
+    host: {
+      connected: () => ({audios: []}),
+      viewUrl: () => '',
+      undoStep() {},
+    },
+    commit() {
+      lanes.render(120);
+    },
+    inspect() {},
+  };
+  const lanes = new AudioLanes(editor);
+
+  // Initial render and repeated unchanged redraws must never invoke promptDraftsReady() / canLeave()
+  lanes.render(120);
+  const firstKfBtn = all(lanes.lanes).find((n) => n.classList?.contains('h3ct-audio-kf-add'));
+  assert.ok(firstKfBtn, 'renders +◆ button on initial render');
+  assert.equal(firstKfBtn.disabled, false, '+◆ button enabled when hasDrafts() is false');
+  assert.equal(canLeaveCalls, 0, 'initial render must not call promptForm.canLeave()');
+  assert.equal(promptDraftsReadyCalls, 0, 'initial render must not call promptDraftsReady()');
+
+  lanes.renderLanes();
+  lanes.render(120);
+  lanes.render(120);
+  const sameKfBtn = all(lanes.lanes).find((n) => n.classList?.contains('h3ct-audio-kf-add'));
+  assert.equal(sameKfBtn, firstKfBtn, 'unchanged repeated renders hit renderLanes cache key');
+  assert.equal(canLeaveCalls, 0, 'repeated unchanged renders must not call promptForm.canLeave()');
+  assert.equal(promptDraftsReadyCalls, 0, 'repeated unchanged renders must not call promptDraftsReady()');
+
+  // Toggling promptForm.hasDrafts() updates render cache key and disabled state without calling canLeave()
+  hasDraftsValue = true;
+  lanes.render(120);
+  const disabledLaneKfBtn = all(lanes.lanes).find((n) => n.classList?.contains('h3ct-audio-kf-add'));
+  const disabledInspectorAddBtn = all(lanes.settings).find((n) => n.classList?.contains('h3ct-audio-kf-add-btn'));
+  assert.equal(disabledLaneKfBtn?.disabled, true, '+◆ lane button disables when hasDrafts() is true');
+  assert.equal(disabledInspectorAddBtn?.disabled, true, '+ Add keyframe inspector button disables when hasDrafts() is true');
+  assert.equal(canLeaveCalls, 0, 'hasDrafts() transition must not call promptForm.canLeave()');
+  assert.equal(promptDraftsReadyCalls, 0, 'hasDrafts() transition must not call promptDraftsReady()');
+
+  // Toggling hasDrafts() back to false re-enables controls without calling canLeave()
+  hasDraftsValue = false;
+  lanes.render(120);
+  const reenabledLaneKfBtn = all(lanes.lanes).find((n) => n.classList?.contains('h3ct-audio-kf-add'));
+  const reenabledInspectorAddBtn = all(lanes.settings).find((n) => n.classList?.contains('h3ct-audio-kf-add-btn'));
+  assert.equal(reenabledLaneKfBtn?.disabled, false, '+◆ lane button re-enables when hasDrafts() returns to false');
+  assert.equal(reenabledInspectorAddBtn?.disabled, false, '+ Add keyframe inspector button re-enables when hasDrafts() returns to false');
+  assert.equal(canLeaveCalls, 0, 're-enabling render must not call promptForm.canLeave()');
+  assert.equal(promptDraftsReadyCalls, 0, 're-enabling render must not call promptDraftsReady()');
+
+  // Mutations still run promptDraftsReady()
+  assert.equal(lanes.addKeyframeAtPlayhead('audio1'), true);
+  assert.ok(promptDraftsReadyCalls >= 1, 'mutation runs promptDraftsReady()');
+  assert.ok(canLeaveCalls >= 1, 'mutation runs promptForm.canLeave()');
+  assert.equal(state.audio_clips[0].volume_keyframes.length, 1);
+
+  // Subsequent repeated renders after mutation still never call promptDraftsReady() / canLeave()
+  const callsAfterMutation = canLeaveCalls;
+  const readyCallsAfterMutation = promptDraftsReadyCalls;
+  lanes.render(120);
+  lanes.renderLanes();
+  assert.equal(canLeaveCalls, callsAfterMutation, 'post-mutation renders must not call promptForm.canLeave()');
+  assert.equal(promptDraftsReadyCalls, readyCallsAfterMutation, 'post-mutation renders must not call promptDraftsReady()');
+});
+
+

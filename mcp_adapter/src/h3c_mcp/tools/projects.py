@@ -406,6 +406,7 @@ class ProjectTools(ToolGroup):
         action: Literal['save', 'restore', 'diff', 'cherry_pick', 'delete'],
         project_id: str,
         name: str | None = None,
+        kind: Literal['manual', 'auto', 'pre_destructive'] = 'manual',
         checkpoint_id: str | None = None,
         target: Target | None = None,
         expected_revision: dict[str, StrictInt] | StrictInt | None = None,
@@ -417,7 +418,7 @@ class ProjectTools(ToolGroup):
         save: bool = True,
         client_id: str | None = None,
     ) -> dict[str, Any]:
-        """Save, atomically restore in-place (auto-saving a 'Before restore' safety checkpoint), diff against current state, selectively cherry-pick restore (clips/story/cast/bridges), or delete a checkpoint."""
+        """Save, atomically restore in-place (auto-saving a 'Before restore' pre_destructive safety checkpoint), diff against current state, selectively cherry-pick restore (clips/story/cast/bridges), or delete a checkpoint."""
         if not project_id.strip():
             raise StudioError('project_id must be non-empty.', code='invalid_arguments')
         if action == 'save':
@@ -437,7 +438,7 @@ class ProjectTools(ToolGroup):
                 tl, seq = proj.get('timeline') or {}, proj.get('sequence') or ''
             return self.post(
                 '/h3c/projects/' + quote(project_id, safe='') + '/checkpoints',
-                dict(name=name, timeline=tl, sequence=seq),
+                dict(name=name, kind=kind, timeline=tl, sequence=seq),
             )
         if not isinstance(checkpoint_id, str) or not checkpoint_id.strip():
             raise StudioError(f'Checkpoint {action} requires a non-empty checkpoint_id.', code='invalid_arguments')
@@ -481,3 +482,36 @@ class ProjectTools(ToolGroup):
                 body['client_id'] = client_id
             return self.post(cp_path + '/cherry-pick', body)
         return self.client.json(cp_path, method='DELETE')
+
+    @studio_tool(
+        'h3_backup_settings',
+        read_only=False,
+        destructive=False,
+        idempotent=True,
+        open_world=False,
+        routes=(
+            'GET /h3c/projects/backup-settings',
+            'POST /h3c/projects/backup-settings',
+        ),
+    )
+    def h3_backup_settings(
+        self,
+        action: Literal['get', 'update'] = 'get',
+        enabled: bool | None = None,
+        interval_minutes: Annotated[int | None, Field(ge=1, le=120)] = None,
+        max_auto_backups: Annotated[int | None, Field(ge=1, le=100)] = None,
+        pre_destructive_enabled: bool | None = None,
+    ) -> dict[str, Any]:
+        """Read or update global automatic project backup preferences (`enabled`, `interval_minutes`, `max_auto_backups`, `pre_destructive_enabled`)."""
+        if action == 'get':
+            return self.client.json('/h3c/projects/backup-settings')
+        updates: dict[str, Any] = {}
+        if enabled is not None:
+            updates['enabled'] = enabled
+        if interval_minutes is not None:
+            updates['interval_minutes'] = interval_minutes
+        if max_auto_backups is not None:
+            updates['max_auto_backups'] = max_auto_backups
+        if pre_destructive_enabled is not None:
+            updates['pre_destructive_enabled'] = pre_destructive_enabled
+        return self.post('/h3c/projects/backup-settings', updates)
