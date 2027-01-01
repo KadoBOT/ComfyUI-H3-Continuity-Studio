@@ -19,7 +19,7 @@ import torch
 import folder_paths
 from comfy_api.latest import io, ui
 
-from . import atomic_io, audio_tracks, bridges, continuity_resolution, disk_cache, latents, media, run_record, store, timing, validation
+from . import atomic_io, audio_tracks, bridges, continuity_resolution, disk_cache, engines, latents, media, run_record, store, timing, validation
 from .interrupt import check_interrupted
 
 CATEGORY = "H3 Continuity"
@@ -285,6 +285,10 @@ class SegmentPlan:
     soft_prefix: object = None
     freenoise_window: int = 0
     lora_overrides: list = field(default_factory=list)
+    # The video model of the run, see engines.py.
+    engine: str = engines.H3
+    # How a Magi-2 run was made, see magi2.Making.
+    making: object = None
 
     def get(self, key: str, default=None):
         """Read optional runtime/patch metadata from timeline, patch_meta, or dataclass attributes."""
@@ -1144,8 +1148,15 @@ class H3C_SaveSegment(io.ComfyNode):
         sequence = segment.sequence
         from .timeline_api.service import authorize_sequence, sequence_owner
         authorize_sequence(sequence.name, sequence_owner(cls), "save_segment")
-        video, audio_latent = latents.split_h3_latent(latent, "H3 Save Segment")
-        frames = timing.frames_for_tokens(video.shape[2])
+        made = None
+        if getattr(segment, "engine", engines.H3) == engines.MAGI2:
+            from . import magi2
+            made = magi2.finished(segment, latent, images, audio, fps, guide_frames)
+            video, audio_latent, images, audio, guide_frames = made.video, made.sound, made.images, made.audio, made.guide_frames
+            frames = segment.frames
+        else:
+            video, audio_latent = latents.split_h3_latent(latent, "H3 Save Segment")
+            frames = timing.frames_for_tokens(video.shape[2])
         if frames != segment.frames or tuple(video.shape[3:]) != segment.latent_size:
             raise ValueError(f"H3 Save Segment: this latent ({frames} frames) does not match the one H3 Continue or "
                              f"H3 Timeline prepared ({segment.frames} frames). Connect the output of the sampler that "
@@ -1219,7 +1230,8 @@ class H3C_SaveSegment(io.ComfyNode):
                     audio_pin_rec['source_start_tick'] = carried_audio_source_start
             else:
                 audio_pin_rec = None
-            carried_from_rec = (sequence.base or {}).get("created") if segment.carried_video is not None else None
+            continues = segment.carried_video is not None or (made is not None and context > 0)
+            carried_from_rec = (sequence.base or {}).get("created") if continues else None
             ge_applied_rec = None
             ge_active_stitch = None
             ext_run_frames = frames
@@ -1280,6 +1292,8 @@ class H3C_SaveSegment(io.ComfyNode):
                 "latent_width": width, "latent_height": height, "video": None, "audio_sample_rate": sample_rate,
                 "description": description or segment.description or "", "created": now.isoformat(timespec="seconds"),
             }
+            if made is not None:
+                entry.update(made.entry)
             if audio_pin_rec:
                 entry['audio_pin'] = audio_pin_rec
             if getattr(segment, "audio_continuation", "freeze") != "freeze" and carried_audio_flag:
@@ -1330,7 +1344,7 @@ class H3C_SaveSegment(io.ComfyNode):
                         elif (images.shape[0] >= entry["frames"] and images.shape[1] == height
                               and images.shape[2] == width and color_space not in color.HDR_SPACES):
                             store.save_memory_frames(folder, entry, images)
-                store.save_segment(folder, entry, video, audio_latent, waveform)
+                store.save_segment(folder, entry, video, audio_latent, waveform, **(made.tensors if made else {}))
                 if segment.regeneration:
                     manifest = regeneration.commit(folder, entry, segment.regeneration, now)
                     archived = [sequence.index, *(item["number"] for item in approved["affected"])]

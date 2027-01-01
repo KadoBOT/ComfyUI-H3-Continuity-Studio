@@ -4,7 +4,7 @@ import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {compilePromptSpec, validatePromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
-import {OWN_FEATURES, defaultStoryMeta, normalize, parseState, serialize, unknownFeatures} from './h3c_timeline_model.mjs?v=759e818babe7';
+import {ENGINE_FEATURE, OWN_FEATURES, defaultStoryMeta, isMagi2, normalize, parseState, serialize, unknownFeatures} from './h3c_timeline_model.mjs?v=90e3c8186d80';
 
 export const STYLE_ID = 'h3c-checkpoint-diff-style';
 export const FPS = 24;
@@ -1370,6 +1370,7 @@ function recomputeRequires(tl, boxes, metrics) {
   if (boxes.some((b) => isRecord(b.prompt_spec) || (b.layers ?? []).some((l) => isRecord(l) && isRecord(l.prompt_spec)))) {
     own.add('structured-prompts-1');
   }
+  if (isMagi2(tl)) own.add(ENGINE_FEATURE);
   const existingUnknown = (tl.requires ?? []).filter((r) => typeof r === 'string' && !OWN_FEATURES.includes(r));
   return [...new Set([...existingUnknown, ...own])].sort();
 }

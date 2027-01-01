@@ -340,7 +340,9 @@ _PROMPT_SPEC_SHOT_NESTED = frozenset({
     'environment_feedback', 'lighting', 'continuity',
 })
 _PROMPT_SPEC_SHOT_KEYS = frozenset({'number'}) | _PROMPT_SPEC_SHOT_SCALARS | _PROMPT_SPEC_SHOT_NESTED
+_ENGINE_FEATURE = 'magi2-engine-1'
 _CHAIN_SETTINGS_FIELDS = frozenset({
+    'engine',
     'context_noise',
     'continuation_guide',
     'audio_feather',
@@ -3049,7 +3051,15 @@ def apply_timeline_operations(
             if unknown:
                 raise StudioError(f"Unknown chain_settings field(s): {', '.join(unknown)}.", code='invalid_arguments')
             for key, value in item.chain_settings.items():
-                if key == 'context_noise':
+                if key == 'engine':
+                    if value is None or value == 'h3':
+                        tl.pop('engine', None)
+                    elif value == 'magi2':
+                        tl['engine'] = 'magi2'
+                    else:
+                        raise StudioError("chain_settings.engine must be 'h3' or 'magi2'.", code='invalid_arguments')
+                    _sync_engine_requires(tl)
+                elif key == 'context_noise':
                     if value is None or value is False:
                         tl.pop('context_noise', None)
                     elif value is True:
@@ -4646,6 +4656,17 @@ def _sync_box_audio_windows_requires(tl: dict[str, Any]) -> None:
             tl.pop('requires', None)
 
 
+def _sync_engine_requires(tl: dict[str, Any]) -> None:
+    if tl.get('engine') == 'magi2':
+        _ensure_requires(tl, _ENGINE_FEATURE)
+    elif isinstance(tl.get('requires'), list) and _ENGINE_FEATURE in tl['requires']:
+        remaining = [r for r in tl['requires'] if r != _ENGINE_FEATURE]
+        if remaining:
+            tl['requires'] = remaining
+        else:
+            tl.pop('requires', None)
+
+
 def _sync_clip_loras_requires(tl: dict[str, Any]) -> None:
     has_any = any(
         isinstance(b, dict) and isinstance(b.get('lora_overrides'), list) and len(b['lora_overrides']) > 0
@@ -4738,7 +4759,7 @@ class TimelineTools(ToolGroup):
         operations: list[TimelineOperation],
         ripple_markers: bool = True,
     ) -> dict[str, Any]:
-        """Revision-checked, uint64-safe NLE, Structured Prompt JSON (prompt_spec), Join Bridges, Cast/Bible & Story editor: boxes, seamless loop, long-chain settings (set_chain_settings), trims, bidirectional generative extend (extend_clip head/tail), non-destructive retiming (retime_box), splits, freezes, patches (including `visual_boxes` and `lock_to_boxes`, which auto-compiles `spatial_mask` via `/h3c/patches/mask-from-boxes`), markers (with automatic `ripple_markers=True` marker rippling and sequence-bounds clamping across clip edits), layers, bridges (insert/flf2va/edit with 1- or 2-axis bridge_camera including optional secondary_movement_id/secondary_variant_id/secondary_movement/secondary_direction), prompt_spec (set/patch/detach incl. shots[].camera_chain secondary_* — default for new/advanced-mode clips; keep all camera/framing/lens/focus/bokeh strictly inside shots[].composition + shots[].camera_chain), audio (auto-unlocking `box_windows` when changing source/placement and validating explicit `box_windows`), scene maps, Cast entities/style/links/schedules, and timeline.story. Every structural clip operation (`upsert_box`, `delete_box`, `trim_box`, `extend_clip`, `retime_box`, `split_box`, `freeze_frame`) automatically runs a unified post-mutation reconciliation pass (resolving same-track overlaps, clamping/dropping invalid `overlap_switches`, pruning orphaned/non-fresh `bridges` and `cut_transitions`, pruning stale `audio_clips[].box_windows.by_box`, reconciling Cast Memory pins/looks on `delete_box`, cleaning `loop_to_start`, and syncing `requires` including `box-audio-windows-1`) and surfaces an optional `reconciliation` summary (`overlap_switches.{clamped,dropped}`, `bridges.dropped`, `cut_transitions.dropped`, `audio_windows.{pruned_boxes,unlocked}`, `cast_memory.{pins_removed,looks_rebased,looks_dropped}`) whenever entries are reconciled. Native saves also surface `prompt_warnings` whenever structured clips have lint warnings."""
+        """Revision-checked, uint64-safe NLE, Structured Prompt JSON (prompt_spec), Join Bridges, Cast/Bible & Story editor: boxes, seamless loop, the video model (set_chain_settings engine 'h3' or 'magi2') and long-chain settings (set_chain_settings), trims, bidirectional generative extend (extend_clip head/tail), non-destructive retiming (retime_box), splits, freezes, patches (including `visual_boxes` and `lock_to_boxes`, which auto-compiles `spatial_mask` via `/h3c/patches/mask-from-boxes`), markers (with automatic `ripple_markers=True` marker rippling and sequence-bounds clamping across clip edits), layers, bridges (insert/flf2va/edit with 1- or 2-axis bridge_camera including optional secondary_movement_id/secondary_variant_id/secondary_movement/secondary_direction), prompt_spec (set/patch/detach incl. shots[].camera_chain secondary_* — default for new/advanced-mode clips; keep all camera/framing/lens/focus/bokeh strictly inside shots[].composition + shots[].camera_chain), audio (auto-unlocking `box_windows` when changing source/placement and validating explicit `box_windows`), scene maps, Cast entities/style/links/schedules, and timeline.story. Every structural clip operation (`upsert_box`, `delete_box`, `trim_box`, `extend_clip`, `retime_box`, `split_box`, `freeze_frame`) automatically runs a unified post-mutation reconciliation pass (resolving same-track overlaps, clamping/dropping invalid `overlap_switches`, pruning orphaned/non-fresh `bridges` and `cut_transitions`, pruning stale `audio_clips[].box_windows.by_box`, reconciling Cast Memory pins/looks on `delete_box`, cleaning `loop_to_start`, and syncing `requires` including `box-audio-windows-1`) and surfaces an optional `reconciliation` summary (`overlap_switches.{clamped,dropped}`, `bridges.dropped`, `cut_transitions.dropped`, `audio_windows.{pruned_boxes,unlocked}`, `cast_memory.{pins_removed,looks_rebased,looks_dropped}`) whenever entries are reconciled. Native saves also surface `prompt_warnings` whenever structured clips have lint warnings."""
         compile_mask = lambda payload: self.post('/h3c/patches/mask-from-boxes', payload)
         reconciliation: dict[str, Any] = {}
         if target.kind == 'managed':

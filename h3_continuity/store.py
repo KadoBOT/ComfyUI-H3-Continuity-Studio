@@ -260,8 +260,10 @@ def _replace_with_retry(src, dst, retries=8):
             time.sleep(0.015 * (attempt + 1))
 
 
-def save_segment(folder, entry, video, audio, waveform):
-    tensors = {"video": video.contiguous().cpu(), "audio": audio.contiguous().cpu()}
+def save_segment(folder, entry, video, audio, waveform, **extra):
+    """extra: tensors that this segment's model needs besides, by name."""
+    tensors = {"video": video.contiguous().cpu(), "audio": audio.contiguous().cpu(),
+               **{key: value.contiguous().cpu() for key, value in extra.items()}}
     if waveform is not None:
         tensors["waveform"] = waveform.float().contiguous().cpu()
     # A crash mid-write must not leave a truncated file where a finished segment is expected.

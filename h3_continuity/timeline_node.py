@@ -1,7 +1,9 @@
 """H3 Timeline: renders the next or selected box, carrying continuity from its saved neighbors."""
 
 import copy
+import dataclasses
 import datetime
+import functools
 import hashlib
 import json
 import logging
@@ -15,7 +17,7 @@ from comfy_execution.graph_utils import ExecutionBlocker
 from . import conditioning, latents, media, store, timing, shot_preview, refmods, audio_tracks, visual_memory, trajectory_carry
 from . import box_checks, bridges, dialogue, studio_pictures, voice_clips, reference_replacements, replacement_candidates
 from . import partial_video, patches, replacement, regeneration, layers, stacks, stills, track_output, tracks, imported_videos, sequence_mastering
-from . import continuity_resolution, disk_cache
+from . import continuity_resolution, disk_cache, engines, magi2
 from . import nodes as continuity
 from . import timeline as rules
 from . import validation
@@ -734,6 +736,14 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                         f"Box {prev_idx + 1}'s closing footage changed (trim or tail patch) since box {index + 1} "
                         f"continued it; keep as Cut, insert a Bridge, or re-render from box {index + 1}."
                     ),
+                })
+        for index in range(len(parsed.boxes)):
+            still = (placed.get(index + 1) or {}).get("still_frames")  # a Magi-2 clip's, see magi2.py
+            if still:
+                seam_warns.setdefault(index, []).append({
+                    "kind": "still_frames",
+                    "message": f"{still} frames of box {index + 1} repeat the one before them, so its movement isn't even. "
+                               "Render it again with another seed.",
                 })
         last_idx = rules.last_clip_index(parsed)
         loop_info = _resolve_loop_source(
@@ -4421,6 +4431,9 @@ class H3C_Timeline(io.ComfyNode):
         raw_timeline = json.loads(timeline or "{}")
         if not isinstance(raw_timeline, dict):
             raw_timeline = {}
+        on_magi2 = engines.is_magi2(parsed)
+        if on_magi2:
+            magi2.check_run(parsed, raw_timeline)
         render_flatten = raw_timeline.get("render_flatten")
         render_continuous_export = raw_timeline.get("render_continuous_export")
         render_patch = raw_timeline.get("render_patch")
@@ -4589,7 +4602,9 @@ class H3C_Timeline(io.ComfyNode):
                                defer_full_video=defer_full_video, pin_target_audio=bool(pin_target_audio),
                                trigger_words=norm_triggers)
         if clip is None or raw_vae is None:
-            raise ValueError("H3 Timeline video generation requires an H3 CLIP and VAE")
+            raise ValueError("H3 Timeline video generation requires an H3 CLIP and VAE" if not on_magi2 else
+                             "H3 Timeline: connect CLIP of 'MAGI-2 Home for KSampler' and the Wan2.2 VAE to render with Magi-2")
+        magi2.check_clip(parsed, clip)
         reference_replacements.refmods(parsed)
         if not parsed.boxes:
             raise ValueError("H3 Timeline: the timeline has no boxes; draw one in the editor")
@@ -4858,14 +4873,16 @@ class H3C_Timeline(io.ComfyNode):
         if parsed.video_slices and parsed.video_slices[0] in images:
             partial_video.keep_source(folder, name, parsed.video_slices[0], images, audios, width, height,
                                       MediaHashes(images, audios).digest)
+        if on_magi2:
+            magi2.check_box(parsed, next_index, context)
         box = plan(next_index)
         conflict = rules.carry_conflict(parsed, next_index, context)
         if conflict:
             raise ValueError(f"H3 Timeline: {conflict}")
         previous_index = rules.previous_index(parsed,next_index)
         previous = by_index.get(previous_index+1) if previous_index is not None else None
-        video = audio = tail_guide = None
-        carried_tail_digest = None
+        video = audio = tail_guide = before = None
+        tail_digest = carried_tail_digest = None
         prev_resolved = None
         prev_is_imported = False
         if not box.fresh:
@@ -4900,14 +4917,26 @@ class H3C_Timeline(io.ComfyNode):
                 if not references_match(previous_index, previous):
                     raise ValueError(f"H3 Timeline: references changed; render box {next_index} first, "
                                      f"or enable Cut on box {next_index + 1}")
-            video, audio, tail_guide = _resolve_tail_carry(
-                folder, parsed, previous_index, previous if prev_resolved is None else None,
-                context, effective_carry_audio, _resolve_cal_vae(), audio_vae, width=width, height=height,
+            if on_magi2:
+                before = magi2.ending(folder, parsed, previous_index, by_index, box.carried, width, height)
+            else:
+                if engines.is_magi2_entry(previous):
+                    raise ValueError(f"H3 Timeline: box {previous_index + 1} was rendered with Magi-2, and H3 can't continue "
+                                     f"its latent; render box {previous_index + 1} first, or enable Cut on box {next_index + 1}")
+                video, audio, tail_guide = _resolve_tail_carry(
+                    folder, parsed, previous_index, previous if prev_resolved is None else None,
+                    context, effective_carry_audio, _resolve_cal_vae(), audio_vae, width=width, height=height,
+                )
+            tail_digest = functools.partial(
+                _tail_carry_digest, folder, parsed, previous_index, previous if prev_resolved is None else None,
+                manifest, carried_audio=effective_carry_audio, take_index=take_index,
             )
-            carried_tail_digest = _tail_carry_digest(
-                folder, parsed, previous_index, previous if prev_resolved is None else None,
-                manifest, context, carried_audio=effective_carry_audio, take_index=take_index,
-            )
+            carried_tail_digest = tail_digest(context)
+        if on_magi2:
+            return cls.magi2_box(
+                box, parsed, name, folder, manifest, by_index, is_done, known, taken, refs(next_index), hashes[next_index],
+                clip, raw_vae, width, height, context, before, effective_carry_audio, previous, previous_index,
+                tail_digest, recovery, render_seed=render_seed, defer_full_video=defer_full_video)
         intact_base_carry = False
         if (
             previous is not None
@@ -5320,6 +5349,61 @@ class H3C_Timeline(io.ComfyNode):
         status["rendering"] = {"kind": "box", "id": box.box.id, "index": next_index + 1}
         return io.NodeOutput(positive, negative, latent, segment, effective_seed, box.prompt, info,
                              ui={"h3c_timeline": [status]})
+
+    @classmethod
+    def magi2_box(cls, box, parsed, name, folder, manifest, by_index, is_done, known, taken, images, hashes, clip, vae,
+                  width, height, context, before, carry_audio, previous, previous_index, tail_digest, recovery, *,
+                  render_seed=None, defer_full_video=False):
+        """Clip `box` for Magi-2, see magi2.py. Its record is H3's, so takes, statuses and the full video work as they do."""
+        index = box.index
+        first = magi2.first_image(parsed, index, context, images, box.slots) if box.fresh else None
+        latent, making = magi2.latent(box, vae=vae, width=width, height=height, before=before, carry_audio=carry_audio,
+                                      first_image=first)
+        carried = making.carried
+        box = dataclasses.replace(box, carried=carried, generated=carried + box.frames,
+                                  prompt=engines.magi2_prompt(box.prompt))
+        positive = clip.encode_from_tokens_scheduled(clip.tokenize(box.prompt))
+        sequence = continuity.SequenceRef(name, folder, index + 1, previous, None, None, cumulative_frames=0)
+        segment = magi2.segment(sequence, box, making, width, height,
+                                carry_audio and before is not None and before.sound is not None)
+        segment.preserve_following = True
+        segment.regeneration = recovery
+        after = rules.following_index(parsed, index)
+        if recovery:
+            box.notes.append("Affected clips will move to Takes only after this render saves successfully.")
+        elif after is not None and after + 1 in by_index and not rules.is_fresh(parsed, after):
+            box.notes.append(f"Box {after + 1} continued the earlier take; regenerate it to continue this one.")
+        if any(rules.active_audio_clips(parsed, index, context)):
+            box.notes.append("Magi-2 doesn't hear the Timeline's audio clips; they play in the full video.")
+        segment.box_order = [item.id for item in parsed.boxes]
+        edited = any(stacks.has_clip_edits(parsed, i) for i in range(len(parsed.boxes)))
+        segment.restack = (stacks.restacker(parsed, len(parsed.boxes))
+                           if parsed.tracks is not None or rules.has_disabled_clips(parsed) or edited else None)
+        segment.description = box.prompt
+        seed = render_seed if render_seed is not None else box.box.seed
+        layout = box.layout
+        if seed != box.box.seed:
+            seeded = copy.deepcopy(parsed)
+            seeded.boxes[index].seed = seed
+            layout = rules.layout_key(seeded, index, context)
+        segment.timeline = {"box": box.box.id, "layout": layout, "mode": box.slots.mode, "settings": box.settings,
+                            "media": hashes.of(box.slots), "references": hashes.of(box.slots, keyframes=False),
+                            "guide_chain": rules.guide_chain(parsed, index, context), "seed": seed}
+        if tail_digest is not None:
+            segment.timeline["carried_tail"] = tail_digest(carried)  # fewer frames than the setting, see magi2.latent()
+        if defer_full_video:
+            segment.timeline["defer_full_video"] = True
+        for key, chain in (("text_chain", rules.text_chain(parsed, index, context)),
+                           ("plate_chain", rules.plate_chain(parsed, index))):
+            if chain:
+                segment.timeline[key] = chain
+        segment.timeline_complete = recovery is None and all(i == index or i in taken for i in range(len(parsed.boxes)))
+        attach_soundtrack(segment.timeline, parsed, manifest)
+        info = "Magi-2. " + describe(box, len(parsed.boxes), index + 1 if index + 1 in by_index else 0, True)
+        status = _status(name, folder, parsed, manifest, is_done, known=known)
+        status["rendering"] = {"kind": "box", "id": box.box.id, "index": index + 1}
+        # Magi-2's sampling has no guidance, so the sampler's negative is never read.
+        return io.NodeOutput(positive, positive, latent, segment, seed, box.prompt, info, ui={"h3c_timeline": [status]})
 
     @classmethod
     def patch(cls, parsed, patch_id, *, name, folder, manifest, by_index, is_done, known, ref_image_size,

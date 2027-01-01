@@ -342,8 +342,8 @@ class WorkflowSchemaGuardrailTest(unittest.TestCase):
                     "(move non-workflow project JSON files into examples/projects/)",
                 )
         names = [path.name for path, _ in self.workflows]
-        self.assertEqual(len(names), 15, f"Expected 15 LiteGraph workflows in examples/, found: {names}")
-        self.assertEqual(len(top_level_json), 15, f"Expected all 15 top-level examples/*.json to be workflows")
+        self.assertEqual(len(names), 16, f"Expected 16 LiteGraph workflows in examples/, found: {names}")
+        self.assertEqual(len(top_level_json), 16, f"Expected all 16 top-level examples/*.json to be workflows")
         self.assertIn("h3c_first_sequence_starter.json", names)
         self.assertIn("default_workflow_v3.1.0_rc1_continuity.json", names)
         self.assertNotIn("memory_demo.json", names)

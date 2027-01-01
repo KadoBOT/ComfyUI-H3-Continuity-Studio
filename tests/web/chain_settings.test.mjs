@@ -222,3 +222,29 @@ test('vae calibrator health badge renders verified, unverified, and missing stat
   assert.match(panel.vaeCalibratorStatusEl.className, /is-verified/);
   assert.match(panel.vaeCalibratorStatusEl.title, /h3_vae_roundtrip_calibrator_v2\.safetensors/);
 });
+
+test('the video model is H3 until Magi-2 is chosen, which an older Studio then opens read-only', () => {
+  const target = editor({boxes: [{id: 'a', frames: 100, exact: true, prompt: 'One.', seed: 1}]});
+  const panel = new ChainSettings(target);
+  panel.render();
+  assert.equal(panel.modelInput.value, 'h3');
+  assert.equal(panel.root.hidden, false);
+  assert.equal(panel.modelNote.hidden, true);
+  assert.ok(model.droppedFrames(target.state, 0) > 0);
+  assert.equal('engine' in target.saved(), false);
+  panel.modelInput.value = 'magi2';
+  panel.modelInput.dispatchEvent({type: 'change'});
+  panel.render();
+  assert.equal(target.saved().engine, 'magi2');
+  assert.deepEqual(target.saved().requires, [model.ENGINE_FEATURE]);
+  assert.equal(panel.root.hidden, true);                             // H3's own settings
+  assert.equal(panel.modelNote.hidden, false);
+  assert.equal(model.droppedFrames(target.state, 0), 0);
+  const reopened = model.parseState(model.serialize(target.state));
+  assert.equal(model.isMagi2(reopened), true);
+  assert.deepEqual(model.unknownFeatures(reopened), []);
+  panel.modelInput.value = 'h3';
+  panel.modelInput.dispatchEvent({type: 'change'});
+  assert.equal('engine' in target.saved(), false);
+  assert.equal('requires' in target.saved(), false);
+});

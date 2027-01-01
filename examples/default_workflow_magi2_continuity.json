@@ -1,0 +1,1414 @@
+{
+  "id": "magi2-continuity-v1",
+  "revision": 0,
+  "last_node_id": 12,
+  "last_link_id": 19,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "MAGI2HomeLoadModel",
+      "pos": [
+        40,
+        80
+      ],
+      "size": [
+        340,
+        130
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "experts",
+          "type": "COMBO",
+          "widget": {
+            "name": "experts"
+          },
+          "link": null
+        },
+        {
+          "name": "trunk",
+          "type": "COMBO",
+          "widget": {
+            "name": "trunk"
+          },
+          "link": null
+        },
+        {
+          "name": "ram_gb",
+          "type": "INT",
+          "widget": {
+            "name": "ram_gb"
+          },
+          "link": null
+        },
+        {
+          "name": "trunk_layers",
+          "type": "INT",
+          "widget": {
+            "name": "trunk_layers"
+          },
+          "link": null
+        },
+        {
+          "name": "card_gb",
+          "type": "FLOAT",
+          "widget": {
+            "name": "card_gb"
+          },
+          "link": null
+        },
+        {
+          "name": "ssd_gb_s",
+          "type": "FLOAT",
+          "widget": {
+            "name": "ssd_gb_s"
+          },
+          "link": null
+        },
+        {
+          "name": "read_ahead",
+          "type": "COMBO",
+          "widget": {
+            "name": "read_ahead"
+          },
+          "link": null
+        },
+        {
+          "name": "retries",
+          "type": "INT",
+          "widget": {
+            "name": "retries"
+          },
+          "link": null
+        },
+        {
+          "name": "unload_models",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "unload_models"
+          },
+          "link": null
+        },
+        {
+          "name": "self_test",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "self_test"
+          },
+          "link": null
+        },
+        {
+          "name": "keep_timings",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "keep_timings"
+          },
+          "link": null
+        },
+        {
+          "name": "keep_free_gb",
+          "type": "FLOAT",
+          "widget": {
+            "name": "keep_free_gb"
+          },
+          "link": null
+        },
+        {
+          "name": "min_bits",
+          "type": "COMBO",
+          "widget": {
+            "name": "min_bits"
+          },
+          "link": null
+        },
+        {
+          "name": "piece_tokens",
+          "type": "INT",
+          "widget": {
+            "name": "piece_tokens"
+          },
+          "link": null
+        },
+        {
+          "name": "waiting_tokens",
+          "type": "INT",
+          "widget": {
+            "name": "waiting_tokens"
+          },
+          "link": null
+        },
+        {
+          "name": "trunk_from_ssd",
+          "type": "COMBO",
+          "widget": {
+            "name": "trunk_from_ssd"
+          },
+          "link": null
+        },
+        {
+          "name": "keep_ram",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "keep_ram"
+          },
+          "link": null
+        },
+        {
+          "name": "resume",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "resume"
+          },
+          "link": null
+        },
+        {
+          "name": "max_ram_gb",
+          "type": "INT",
+          "widget": {
+            "name": "max_ram_gb"
+          },
+          "link": null
+        },
+        {
+          "name": "keep_experts",
+          "type": "COMBO",
+          "widget": {
+            "name": "keep_experts"
+          },
+          "link": null
+        },
+        {
+          "name": "top_k",
+          "type": "COMBO",
+          "widget": {
+            "name": "top_k"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "model",
+          "type": "MAGI2_HOME_MODEL",
+          "links": [
+            1
+          ]
+        }
+      ],
+      "title": "1. Load Magi-2",
+      "properties": {
+        "Node name for S&R": "MAGI2HomeLoadModel"
+      },
+      "widgets_values": [
+        "entropack_mix_2.49b_sharded",
+        "auto",
+        0,
+        -1,
+        -1.0,
+        0.0,
+        "auto",
+        3,
+        true,
+        true,
+        true,
+        1.0,
+        "auto",
+        0,
+        -1,
+        "auto",
+        true,
+        true,
+        0,
+        "all",
+        "8"
+      ]
+    },
+    {
+      "id": 2,
+      "type": "MAGI2HomeForKSampler",
+      "pos": [
+        1180,
+        80
+      ],
+      "size": [
+        340,
+        150
+      ],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MAGI2_HOME_MODEL",
+          "link": 2
+        },
+        {
+          "name": "text_encoder",
+          "type": "COMBO",
+          "widget": {
+            "name": "text_encoder"
+          },
+          "link": null
+        },
+        {
+          "name": "quality",
+          "type": "COMBO",
+          "widget": {
+            "name": "quality"
+          },
+          "link": null
+        },
+        {
+          "name": "bits",
+          "type": "STRING",
+          "widget": {
+            "name": "bits"
+          },
+          "link": null
+        },
+        {
+          "name": "audio_shift",
+          "type": "FLOAT",
+          "widget": {
+            "name": "audio_shift"
+          },
+          "link": null
+        },
+        {
+          "name": "ref_latents",
+          "type": "MAGI2_REF_LATENTS",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            3
+          ]
+        },
+        {
+          "name": "CLIP",
+          "type": "CLIP",
+          "links": [
+            4
+          ]
+        },
+        {
+          "name": "audio_vae",
+          "type": "VAE",
+          "links": []
+        }
+      ],
+      "title": "2. Magi-2 for KSampler",
+      "properties": {
+        "Node name for S&R": "MAGI2HomeForKSampler"
+      },
+      "widgets_values": [
+        "qwen3.5_27b_w4a8_int.safetensors",
+        "balanced",
+        "auto",
+        3.0
+      ]
+    },
+    {
+      "id": 12,
+      "type": "MAGI2HomeAttention",
+      "pos": [
+        420,
+        80
+      ],
+      "size": [
+        340,
+        130
+      ],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MAGI2_HOME_MODEL",
+          "link": 1
+        },
+        {
+          "name": "method",
+          "type": "COMBO",
+          "widget": {
+            "name": "method"
+          },
+          "link": null
+        },
+        {
+          "name": "tau",
+          "type": "FLOAT",
+          "widget": {
+            "name": "tau"
+          },
+          "link": null
+        },
+        {
+          "name": "tau_noise",
+          "type": "FLOAT",
+          "widget": {
+            "name": "tau_noise"
+          },
+          "link": null
+        },
+        {
+          "name": "keep",
+          "type": "FLOAT",
+          "widget": {
+            "name": "keep"
+          },
+          "link": null
+        },
+        {
+          "name": "extra_tokens",
+          "type": "COMBO",
+          "widget": {
+            "name": "extra_tokens"
+          },
+          "link": null
+        },
+        {
+          "name": "first_step",
+          "type": "INT",
+          "widget": {
+            "name": "first_step"
+          },
+          "link": null
+        },
+        {
+          "name": "last_step",
+          "type": "INT",
+          "widget": {
+            "name": "last_step"
+          },
+          "link": null
+        },
+        {
+          "name": "full_layers",
+          "type": "STRING",
+          "widget": {
+            "name": "full_layers"
+          },
+          "link": null
+        },
+        {
+          "name": "nearby_seconds",
+          "type": "FLOAT",
+          "widget": {
+            "name": "nearby_seconds"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "model",
+          "type": "MAGI2_HOME_MODEL",
+          "links": [
+            2
+          ]
+        }
+      ],
+      "title": "Cheaper attention (RTX 50)",
+      "properties": {
+        "Node name for S&R": "MAGI2HomeAttention"
+      },
+      "widgets_values": [
+        "mamad 0.7",
+        0.0,
+        -1.0,
+        0.0,
+        "auto",
+        0,
+        10000,
+        "auto",
+        0.0
+      ]
+    },
+    {
+      "id": 3,
+      "type": "MAGI2HomeLoadLoRAModel",
+      "pos": [
+        1560,
+        80
+      ],
+      "size": [
+        360,
+        130
+      ],
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 3
+        },
+        {
+          "name": "lora_name",
+          "type": "COMBO",
+          "widget": {
+            "name": "lora_name"
+          },
+          "link": null
+        },
+        {
+          "name": "strength_model",
+          "type": "FLOAT",
+          "widget": {
+            "name": "strength_model"
+          },
+          "link": null
+        },
+        {
+          "name": "skip_layers",
+          "type": "STRING",
+          "widget": {
+            "name": "skip_layers"
+          },
+          "link": null
+        },
+        {
+          "name": "first_step",
+          "type": "INT",
+          "widget": {
+            "name": "first_step"
+          },
+          "link": null
+        },
+        {
+          "name": "last_step",
+          "type": "INT",
+          "widget": {
+            "name": "last_step"
+          },
+          "link": null
+        },
+        {
+          "name": "sound_strength",
+          "type": "STRING",
+          "widget": {
+            "name": "sound_strength"
+          },
+          "link": null
+        },
+        {
+          "name": "start_percent",
+          "type": "FLOAT",
+          "widget": {
+            "name": "start_percent"
+          },
+          "link": null
+        },
+        {
+          "name": "end_percent",
+          "type": "FLOAT",
+          "widget": {
+            "name": "end_percent"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            6
+          ]
+        }
+      ],
+      "title": "3. 8-step LoRA",
+      "properties": {
+        "Node name for S&R": "MAGI2HomeLoadLoRAModel"
+      },
+      "widgets_values": [
+        "magi2_dmd2_v3_4-6step_WIP_g0042.safetensors",
+        0.8,
+        "0,1",
+        1,
+        10000,
+        "same",
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "id": 4,
+      "type": "VAELoader",
+      "pos": [
+        40,
+        300
+      ],
+      "size": [
+        340,
+        58
+      ],
+      "flags": {},
+      "order": 4,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "vae_name",
+          "type": "COMBO",
+          "widget": {
+            "name": "vae_name"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "VAE",
+          "type": "VAE",
+          "links": [
+            5,
+            12
+          ]
+        }
+      ],
+      "title": "4. Load Wan2.2 VAE",
+      "properties": {
+        "Node name for S&R": "VAELoader"
+      },
+      "widgets_values": [
+        "Wan2.2_VAE.pth"
+      ]
+    },
+    {
+      "id": 5,
+      "type": "H3C_Timeline",
+      "pos": [
+        420,
+        320
+      ],
+      "size": [
+        460,
+        380
+      ],
+      "flags": {},
+      "order": 5,
+      "mode": 0,
+      "inputs": [
+        {
+          "localized_name": "clip",
+          "name": "clip",
+          "shape": 7,
+          "type": "CLIP",
+          "link": 4
+        },
+        {
+          "localized_name": "vae",
+          "name": "vae",
+          "shape": 7,
+          "type": "VAE",
+          "link": 5
+        },
+        {
+          "localized_name": "audio_vae",
+          "name": "audio_vae",
+          "shape": 7,
+          "type": "VAE",
+          "link": null
+        },
+        {
+          "localized_name": "negative",
+          "name": "negative",
+          "shape": 7,
+          "type": "CONDITIONING",
+          "link": null
+        },
+        {
+          "localized_name": "name",
+          "name": "name",
+          "type": "STRING",
+          "widget": {
+            "name": "name"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "width",
+          "name": "width",
+          "type": "INT",
+          "widget": {
+            "name": "width"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "height",
+          "name": "height",
+          "type": "INT",
+          "widget": {
+            "name": "height"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "context_frames",
+          "name": "context_frames",
+          "type": "COMBO",
+          "widget": {
+            "name": "context_frames"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "carry_audio",
+          "name": "carry_audio",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "carry_audio"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "ref_image_size",
+          "name": "ref_image_size",
+          "type": "COMBO",
+          "widget": {
+            "name": "ref_image_size"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "timeline",
+          "name": "timeline",
+          "type": "STRING",
+          "widget": {
+            "name": "timeline"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "audio_context_frames",
+          "name": "audio_context_frames",
+          "type": "INT",
+          "widget": {
+            "name": "audio_context_frames"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "project_id",
+          "name": "project_id",
+          "type": "STRING",
+          "widget": {
+            "name": "project_id"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "pin_target_audio",
+          "name": "pin_target_audio",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "pin_target_audio"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "positive",
+          "name": "positive",
+          "type": "CONDITIONING",
+          "links": [
+            7
+          ]
+        },
+        {
+          "localized_name": "negative",
+          "name": "negative",
+          "type": "CONDITIONING",
+          "links": [
+            8
+          ]
+        },
+        {
+          "localized_name": "latent",
+          "name": "latent",
+          "type": "LATENT",
+          "links": [
+            9
+          ]
+        },
+        {
+          "localized_name": "segment",
+          "name": "segment",
+          "type": "H3C_SEGMENT",
+          "links": [
+            13
+          ]
+        },
+        {
+          "localized_name": "seed",
+          "name": "seed",
+          "type": "INT",
+          "links": [
+            10
+          ]
+        },
+        {
+          "localized_name": "prompt",
+          "name": "prompt",
+          "type": "STRING",
+          "links": [
+            17
+          ]
+        },
+        {
+          "localized_name": "info",
+          "name": "info",
+          "type": "STRING",
+          "links": [
+            19
+          ]
+        }
+      ],
+      "title": "H3 Timeline (video model: Magi-2)",
+      "properties": {
+        "Node name for S&R": "H3C_Timeline"
+      },
+      "widgets_values": [
+        "magi2_continuity_demo",
+        1024,
+        576,
+        "39",
+        true,
+        "match",
+        "{\"version\":1,\"prompt\":\"\",\"boxes\":[{\"id\":\"clip_1\",\"frames\":90,\"prompt\":\"Wide cinematic shot along a quiet lantern-lit harbor pier at twilight. Warm amber paper lanterns sway gently in the evening breeze while golden reflections ripple across dark bay water. Smooth forward tracking shot, soft lapping water and faint harbor bell.\",\"seed\":4201,\"cut\":false,\"first\":\"\",\"last\":\"\"},{\"id\":\"clip_2\",\"frames\":85,\"prompt\":\"Continuing smoothly forward along the same lantern-lit wooden pier at twilight, a weathered wooden rowboat glides past the pilings toward the open bay, leaving shimmering amber ripples across the dark water. Gentle oar splashes and steady harbor ambience.\",\"seed\":4202,\"cut\":false,\"join\":{\"kind\":\"continue\",\"note\":\"Seamless continuation from Clip 1\"},\"first\":\"\",\"last\":\"\"}],\"engine\":\"magi2\",\"requires\":[\"magi2-engine-1\"]}",
+        0,
+        "",
+        false
+      ],
+      "widgets_values_named": {
+        "name": "magi2_continuity_demo",
+        "width": 1024,
+        "height": 576,
+        "context_frames": "39",
+        "carry_audio": true,
+        "ref_image_size": "match",
+        "timeline": "{\"version\":1,\"prompt\":\"\",\"boxes\":[{\"id\":\"clip_1\",\"frames\":90,\"prompt\":\"Wide cinematic shot along a quiet lantern-lit harbor pier at twilight. Warm amber paper lanterns sway gently in the evening breeze while golden reflections ripple across dark bay water. Smooth forward tracking shot, soft lapping water and faint harbor bell.\",\"seed\":4201,\"cut\":false,\"first\":\"\",\"last\":\"\"},{\"id\":\"clip_2\",\"frames\":85,\"prompt\":\"Continuing smoothly forward along the same lantern-lit wooden pier at twilight, a weathered wooden rowboat glides past the pilings toward the open bay, leaving shimmering amber ripples across the dark water. Gentle oar splashes and steady harbor ambience.\",\"seed\":4202,\"cut\":false,\"join\":{\"kind\":\"continue\",\"note\":\"Seamless continuation from Clip 1\"},\"first\":\"\",\"last\":\"\"}],\"engine\":\"magi2\",\"requires\":[\"magi2-engine-1\"]}",
+        "audio_context_frames": 0,
+        "project_id": "",
+        "pin_target_audio": false
+      }
+    },
+    {
+      "id": 6,
+      "type": "KSampler",
+      "pos": [
+        940,
+        320
+      ],
+      "size": [
+        300,
+        262
+      ],
+      "flags": {},
+      "order": 6,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 6
+        },
+        {
+          "name": "seed",
+          "type": "INT",
+          "widget": {
+            "name": "seed"
+          },
+          "link": 10
+        },
+        {
+          "name": "steps",
+          "type": "INT",
+          "widget": {
+            "name": "steps"
+          },
+          "link": null
+        },
+        {
+          "name": "cfg",
+          "type": "FLOAT",
+          "widget": {
+            "name": "cfg"
+          },
+          "link": null
+        },
+        {
+          "name": "sampler_name",
+          "type": "COMBO",
+          "widget": {
+            "name": "sampler_name"
+          },
+          "link": null
+        },
+        {
+          "name": "scheduler",
+          "type": "COMBO",
+          "widget": {
+            "name": "scheduler"
+          },
+          "link": null
+        },
+        {
+          "name": "positive",
+          "type": "CONDITIONING",
+          "link": 7
+        },
+        {
+          "name": "negative",
+          "type": "CONDITIONING",
+          "link": 8
+        },
+        {
+          "name": "latent_image",
+          "type": "LATENT",
+          "link": 9
+        },
+        {
+          "name": "denoise",
+          "type": "FLOAT",
+          "widget": {
+            "name": "denoise"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "LATENT",
+          "type": "LATENT",
+          "links": [
+            11,
+            14
+          ]
+        }
+      ],
+      "title": "5. Sample (cfg 1, 8 steps)",
+      "properties": {
+        "Node name for S&R": "KSampler"
+      },
+      "widgets_values": [
+        0,
+        "fixed",
+        8,
+        1.0,
+        "euler",
+        "simple",
+        1.0
+      ]
+    },
+    {
+      "id": 7,
+      "type": "MAGI2HomeDecode",
+      "pos": [
+        1280,
+        320
+      ],
+      "size": [
+        300,
+        150
+      ],
+      "flags": {},
+      "order": 7,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "samples",
+          "type": "MAGI2_SAMPLES,LATENT",
+          "link": 11
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 12
+        },
+        {
+          "name": "video",
+          "type": "COMBO",
+          "widget": {
+            "name": "video"
+          },
+          "link": null
+        },
+        {
+          "name": "drop_last_frames",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "drop_last_frames"
+          },
+          "link": null
+        },
+        {
+          "name": "treble_db",
+          "type": "FLOAT",
+          "widget": {
+            "name": "treble_db"
+          },
+          "link": null
+        },
+        {
+          "name": "even_loudness",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "even_loudness"
+          },
+          "link": null
+        },
+        {
+          "name": "decoding",
+          "type": "COMBO",
+          "widget": {
+            "name": "decoding"
+          },
+          "link": null
+        },
+        {
+          "name": "clean_cuts",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "clean_cuts"
+          },
+          "link": null
+        },
+        {
+          "name": "tile_size",
+          "type": "INT",
+          "widget": {
+            "name": "tile_size"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "links": [
+            15
+          ]
+        },
+        {
+          "name": "audio",
+          "type": "AUDIO",
+          "links": [
+            16
+          ]
+        },
+        {
+          "name": "fps",
+          "type": "FLOAT",
+          "links": []
+        }
+      ],
+      "title": "6. Decode picture and sound",
+      "properties": {
+        "Node name for S&R": "MAGI2HomeDecode"
+      },
+      "widgets_values": [
+        "all",
+        true,
+        0.0,
+        false,
+        "auto",
+        true,
+        0
+      ]
+    },
+    {
+      "id": 8,
+      "type": "H3C_SaveSegment",
+      "pos": [
+        1620,
+        320
+      ],
+      "size": [
+        340,
+        250
+      ],
+      "flags": {},
+      "order": 8,
+      "mode": 0,
+      "inputs": [
+        {
+          "localized_name": "segment",
+          "name": "segment",
+          "type": "H3C_SEGMENT",
+          "link": 13
+        },
+        {
+          "localized_name": "latent",
+          "name": "latent",
+          "type": "LATENT",
+          "link": 14
+        },
+        {
+          "localized_name": "fps",
+          "name": "fps",
+          "type": "FLOAT",
+          "widget": {
+            "name": "fps"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "write_full_video",
+          "name": "write_full_video",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "write_full_video"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "crf",
+          "name": "crf",
+          "type": "INT",
+          "widget": {
+            "name": "crf"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "images",
+          "name": "images",
+          "shape": 7,
+          "type": "IMAGE",
+          "link": 15
+        },
+        {
+          "localized_name": "audio",
+          "name": "audio",
+          "shape": 7,
+          "type": "AUDIO",
+          "link": 16
+        },
+        {
+          "localized_name": "description",
+          "name": "description",
+          "shape": 7,
+          "type": "STRING",
+          "link": 17
+        },
+        {
+          "localized_name": "color_space",
+          "name": "color_space",
+          "shape": 7,
+          "type": "COMBO",
+          "widget": {
+            "name": "color_space"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "codec",
+          "name": "codec",
+          "shape": 7,
+          "type": "COMBO",
+          "widget": {
+            "name": "codec"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "guide_frames",
+          "name": "guide_frames",
+          "shape": 7,
+          "type": "IMAGE",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "info",
+          "name": "info",
+          "type": "STRING",
+          "links": [
+            18
+          ]
+        }
+      ],
+      "title": "H3 Save Segment",
+      "properties": {
+        "Node name for S&R": "H3C_SaveSegment"
+      },
+      "widgets_values": [
+        24.0,
+        true,
+        16,
+        "sRGB",
+        "H.264"
+      ],
+      "widgets_values_named": {
+        "fps": 24.0,
+        "write_full_video": true,
+        "crf": 16,
+        "color_space": "sRGB",
+        "codec": "H.264"
+      }
+    },
+    {
+      "id": 9,
+      "type": "PreviewAny",
+      "pos": [
+        1620,
+        620
+      ],
+      "size": [
+        340,
+        140
+      ],
+      "flags": {},
+      "order": 9,
+      "mode": 0,
+      "inputs": [
+        {
+          "localized_name": "source",
+          "name": "source",
+          "type": "*",
+          "link": 18
+        }
+      ],
+      "outputs": [],
+      "title": "Saved clip",
+      "properties": {
+        "Node name for S&R": "PreviewAny"
+      },
+      "widgets_values": []
+    },
+    {
+      "id": 10,
+      "type": "PreviewAny",
+      "pos": [
+        940,
+        640
+      ],
+      "size": [
+        420,
+        160
+      ],
+      "flags": {},
+      "order": 10,
+      "mode": 0,
+      "inputs": [
+        {
+          "localized_name": "source",
+          "name": "source",
+          "type": "*",
+          "link": 19
+        }
+      ],
+      "outputs": [],
+      "title": "What renders",
+      "properties": {
+        "Node name for S&R": "PreviewAny"
+      },
+      "widgets_values": []
+    },
+    {
+      "id": 11,
+      "type": "MarkdownNote",
+      "pos": [
+        40,
+        420
+      ],
+      "size": [
+        340,
+        620
+      ],
+      "flags": {},
+      "order": 11,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "title": "Magi-2 continuity",
+      "properties": {},
+      "widgets_values": [
+        "# Magi-2 continuity: the v3.1.0-rc1 pier scene at 24 fps\n\nThe same two clips as `default_workflow_v3.1.0_rc1_continuity.json`, rendered with **Magi-2** instead of MiniMax H3.\n\n1. Queue once for clip 1, and again for clip 2. Clip 2 continues from the last 9 frames of clip 1 and its sound, whatever *context_frames* says: with more, a clip can run back to where it began.\n2. Every clip, its takes and the full video are in the Studio as with H3.\n\n**Needs** the node pack [ComfyUI-MAGI2-Mamad](https://github.com/mamad8c/ComfyUI-MAGI2-Mamad), a Magi-2 model, Qwen3.5-27B, `Wan2.2_VAE.pth` and the 8-step DMD2 v3 LoRA.\n\n**Time** on an RTX 5090 Laptop (24 GB) at 1024x576: 5 min 40 s for each of the two clips, 38 s per step. *Cheaper attention* changes the picture a little; `full` leaves nothing out. A smaller size helps most: 896x512 has a fifth less to compute. *Small Steps* of that pack is faster too, but leaves marks where a clip continues another one.\n\n**Memory:** leave `ram_gb` and `max_ram_gb` at 0. What Task Manager calls shared GPU memory is RAM that the card reads the model from, not a card that overflows.\n\n**Not here with Magi-2 yet:** references, visual memory, last frame, bridges, clip layers and edits inside a clip. A clip that uses one stops with a message that names it.\n\nMagi-2's license (MAGI Model Community License) is non-commercial and covers what it makes."
+      ],
+      "color": "#432",
+      "bgcolor": "#653"
+    }
+  ],
+  "links": [
+    [
+      1,
+      1,
+      0,
+      12,
+      0,
+      "MAGI2_HOME_MODEL"
+    ],
+    [
+      2,
+      12,
+      0,
+      2,
+      0,
+      "MAGI2_HOME_MODEL"
+    ],
+    [
+      3,
+      2,
+      0,
+      3,
+      0,
+      "MODEL"
+    ],
+    [
+      4,
+      2,
+      1,
+      5,
+      0,
+      "CLIP"
+    ],
+    [
+      5,
+      4,
+      0,
+      5,
+      1,
+      "VAE"
+    ],
+    [
+      6,
+      3,
+      0,
+      6,
+      0,
+      "MODEL"
+    ],
+    [
+      7,
+      5,
+      0,
+      6,
+      6,
+      "CONDITIONING"
+    ],
+    [
+      8,
+      5,
+      1,
+      6,
+      7,
+      "CONDITIONING"
+    ],
+    [
+      9,
+      5,
+      2,
+      6,
+      8,
+      "LATENT"
+    ],
+    [
+      10,
+      5,
+      4,
+      6,
+      1,
+      "INT"
+    ],
+    [
+      11,
+      6,
+      0,
+      7,
+      0,
+      "LATENT"
+    ],
+    [
+      12,
+      4,
+      0,
+      7,
+      1,
+      "VAE"
+    ],
+    [
+      13,
+      5,
+      3,
+      8,
+      0,
+      "H3C_SEGMENT"
+    ],
+    [
+      14,
+      6,
+      0,
+      8,
+      1,
+      "LATENT"
+    ],
+    [
+      15,
+      7,
+      0,
+      8,
+      5,
+      "IMAGE"
+    ],
+    [
+      16,
+      7,
+      1,
+      8,
+      6,
+      "AUDIO"
+    ],
+    [
+      17,
+      5,
+      5,
+      8,
+      7,
+      "STRING"
+    ],
+    [
+      18,
+      8,
+      0,
+      9,
+      0,
+      "STRING"
+    ],
+    [
+      19,
+      5,
+      6,
+      10,
+      0,
+      "STRING"
+    ]
+  ],
+  "groups": [],
+  "config": {},
+  "extra": {
+    "ds": {
+      "scale": 0.8,
+      "offset": [
+        20,
+        60
+      ]
+    }
+  },
+  "version": 0.4
+}

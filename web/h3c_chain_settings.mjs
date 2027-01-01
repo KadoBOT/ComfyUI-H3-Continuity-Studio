@@ -1,7 +1,8 @@
-// Timeline-wide settings for long continuing chains: the Timeline keys context_noise, continuation_guide,
+// Timeline-wide settings: the video model (engine), and those for long continuing chains: the Timeline keys context_noise, continuation_guide,
 // audio_feather, audio_continuation, vae_calibrator_strength and video_slices, as h3_continuity/timeline.py reads them.
 // A default is never written.
 import {CHAIN_GUIDE_COPY} from './h3c_copy.mjs?v=3663aac9052f';
+import {ENGINES, isMagi2} from './h3c_timeline_model.mjs?v=90e3c8186d80';
 import {describeVaeCalibratorStatus} from './h3c_continuity_weights.mjs?v=24a5c4cbe455';
 
 const MAX_FEATHER = 16;
@@ -43,6 +44,13 @@ export class ChainSettings {
   // editor: the Timeline editor; commit() saves its state, host.connected() lists the reference videos.
   constructor(editor) {
     this.editor = editor;
+    this.modelRoot = el('div');
+    this.modelInput = select(Object.entries(ENGINES), (engine) => this.set('engine', engine === 'h3' ? undefined : engine));
+    this.modelNote = el('p', 'h3ct-hint', 'Connect the Magi-2 loaders of ComfyUI-MAGI2-Mamad (examples/default_workflow_magi2_continuity.json). '
+      + 'Not with Magi-2 yet: references, visual memory, last frame, clip LoRAs, scene maps, Generative extend, bridges, clip layers, patches, '
+      + 'Flatten and Continuous Export. A clip that uses one says so when it renders.');
+    this.modelRoot.append(field('Video model', 'The model that renders every clip of this Timeline. Clips rendered with the other '
+      + 'model show as changed and keep their takes.', this.modelInput), this.modelNote);
     this.root = el('details', 'h3ct-advanced');
     this.noiseInput = checkbox((on) => this.set('context_noise', on || undefined));
     this.guideInput = select([
@@ -112,6 +120,9 @@ export class ChainSettings {
 
   render() {
     const state = this.editor.state;
+    this.modelInput.value = state.engine ?? 'h3';
+    this.modelNote.hidden = !isMagi2(state);
+    this.root.hidden = isMagi2(state);   // all of these work on H3's latents
     this.noiseInput.checked = state.context_noise === true;
     this.guideInput.value = state.continuation_guide === 'auto' ? 'auto' : state.continuation_guide === false ? 'off' : 'on';
     this.audioContinuationInput.value = state.audio_continuation === 'guide' ? 'guide' : 'freeze';

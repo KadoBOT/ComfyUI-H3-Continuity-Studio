@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=759e818babe7';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=90e3c8186d80';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=2b0a2a6bda5b';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=759e818babe7';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=90e3c8186d80';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=02e6ecbdfc3c';
 import {CACHED_REF_COPY} from './h3c_copy.mjs?v=3663aac9052f';
@@ -239,7 +239,7 @@ export function fitExact(frames, fresh, context, limit = MAX_FRAMES) {
 
 export function droppedFrames(state, index, trackIndex = null) {
   const box = state.boxes[index];
-  if (!box || box.imported === true) return 0;
+  if (!box || box.imported === true || isMagi2(state)) return 0;   // Magi-2 generates any length
   const ti = trackIndex?.trackIndex ?? trackIndex;
   return box.exact ? generatedFrames(box.frames, isFresh(state, index, ti)) - box.frames : 0;
 }
@@ -1784,6 +1784,7 @@ export function parseState(text) {
     ...(Array.isArray(data.tracks) ? {tracks:structuredClone(data.tracks).filter(record)} : {}),
     ...(Array.isArray(data.text_lanes) ? {text_lanes:structuredClone(data.text_lanes).filter(record)} : {}),
     ...(Array.isArray(data.overlap_switches) ? {overlap_switches:structuredClone(data.overlap_switches).filter(record)} : {}),
+    ...(data.engine !== undefined && data.engine !== 'h3' ? {engine: data.engine} : {}),
     prompt: typeof data.prompt === 'string' ? data.prompt : '',
     ...(record(data.reference_preparation) ? {reference_preparation:structuredClone(data.reference_preparation)} : {}),
     ...(record(data.still_prompt_preparation) ? {still_prompt_preparation:structuredClone(data.still_prompt_preparation)} : {}),
@@ -1875,6 +1876,7 @@ export function serialize(state) {
     ...(tracks.enabled(state) ? {tracks:state.tracks} : {}),
     ...(state.text_lanes ? {text_lanes:state.text_lanes} : {}),
     ...(state.overlap_switches ? {overlap_switches:state.overlap_switches} : {}),
+    ...(state.engine !== undefined && state.engine !== 'h3' ? {engine: state.engine} : {}),
     prompt: state.prompt,
     ...(state.reference_preparation ? {reference_preparation:state.reference_preparation} : {}),
     ...(state.still_prompt_preparation ? {still_prompt_preparation:state.still_prompt_preparation} : {}),
@@ -1970,12 +1972,16 @@ export const WIPE_DIRECTIONS = ['left', 'right', 'up', 'down'];
 export const CUT_TRANSITION_MAX_FRAMES = 72;
 export const CLIP_LORAS_FEATURE = 'clip-loras-1';
 export const AUDIO_MIX_FEATURE = 'audio-mix-1';
+// The video model that renders the Timeline, as h3_continuity/engines.py reads it. MiniMax H3 is never written.
+export const ENGINE_FEATURE = 'magi2-engine-1';
+export const ENGINES = Object.freeze({h3: 'MiniMax H3', magi2: 'Magi-2'});
+export const isMagi2 = (state) => state?.engine === 'magi2';
 export const AUDIO_GAIN_MIN_DB = -60;
 export const AUDIO_GAIN_MAX_DB = 24;
 export const AUDIO_VOLUME_KEYFRAMES_MAX = 256;
 // Reader features this editor writes into "requires" when the file depends on them, as timeline.REQUIRES lists them.
 export const OWN_FEATURES = ['dialogue-cues-1', 'replacement-bridges-1', JOIN_BRIDGES_FEATURE, AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, LAYERS_FEATURE, tracks.FEATURE,
-  SCENE_MAP_FEATURE, CLIP_EDITS_FEATURE, IMPORTED_VIDEOS_FEATURE, STRUCTURED_PROMPTS_FEATURE, CUT_TRANSITIONS_FEATURE, CLIP_LORAS_FEATURE, AUDIO_MIX_FEATURE];
+  SCENE_MAP_FEATURE, CLIP_EDITS_FEATURE, IMPORTED_VIDEOS_FEATURE, STRUCTURED_PROMPTS_FEATURE, CUT_TRANSITIONS_FEATURE, CLIP_LORAS_FEATURE, AUDIO_MIX_FEATURE, ENGINE_FEATURE];
 
 export function normalizeVolumeKeyframes(raw, durationSec = null) {
   if (!Array.isArray(raw) || raw.length === 0) return [];
@@ -2133,6 +2139,7 @@ export function requiredFeatures(state) {
   if (hasStructuredPrompts(state)) own.push(STRUCTURED_PROMPTS_FEATURE);
   if (keptCutTransitions(state).length) own.push(CUT_TRANSITIONS_FEATURE);
   if (hasClipLoras(state)) own.push(CLIP_LORAS_FEATURE);
+  if (isMagi2(state)) own.push(ENGINE_FEATURE);
   return [...new Set([...(state.requires ?? []).filter((item) => !OWN_FEATURES.includes(item)), ...own])].sort();
 }
 
@@ -4824,7 +4831,7 @@ export function lengthLabel(state, index, context) {
     const time = `${(visible / FPS).toFixed(2)} s`;
     const following = tracks.followingIndex(state, index);
     const hasContinuingFollower = following != null && !isFresh(state, following);
-    const trimDropped = (hasContinuingFollower || box.imported === true) ? 0 : generatedFrames(visible, fresh) - visible;
+    const trimDropped = (hasContinuingFollower || box.imported === true || isMagi2(state)) ? 0 : generatedFrames(visible, fresh) - visible;
     const generates = trimDropped ? ` · H3 generates ${visible + trimDropped}` : '';
     const trimmedNote = ` (trimmed from ${(rendered / FPS).toFixed(2)} s)`;
     if (fresh) return `${time} · ${visible} frame${visible === 1 ? '' : 's'}${generates}${trimmedNote}`;

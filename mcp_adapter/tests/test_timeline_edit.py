@@ -1537,6 +1537,19 @@ class TimelineEditTest(unittest.TestCase):
         self.assertIn('non_camera_field_camera_leak', self.tools.h3_prompt_fields.__doc__ or '')
         self.assertIn('prompt_spec', self.tools.h3_story_run.__doc__ or '')
 
+    def test_set_chain_settings_chooses_the_video_model(self):
+        def run(engine, revision):
+            return self.tools.h3_timeline_edit(self.target, {'project': revision, 'snapshot': 1}, [
+                TimelineOperation(op='set_chain_settings', chain_settings={'engine': engine})])
+        run('magi2', 1)
+        self.assertEqual(self.doc['timeline']['engine'], 'magi2')
+        self.assertIn('magi2-engine-1', self.doc['timeline']['requires'])
+        run('h3', 2)
+        self.assertNotIn('engine', self.doc['timeline'])
+        self.assertNotIn('magi2-engine-1', self.doc['timeline'].get('requires', []))
+        with self.assertRaises(StudioError):
+            run('sora', 3)
+
     def test_set_chain_settings_sparse_defaults_and_validation(self):
         ops = [
             TimelineOperation(

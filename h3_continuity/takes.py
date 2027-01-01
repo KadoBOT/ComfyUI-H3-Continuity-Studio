@@ -13,7 +13,7 @@ from collections import OrderedDict
 
 from safetensors import SafetensorError, safe_open
 
-from . import atomic_io, bridges, layers, replacement, store, timeline as rules, timeline_node
+from . import atomic_io, bridges, engines, layers, replacement, store, timeline as rules, timeline_node
 from . import nodes as continuity
 from . import timeline as rules
 from .timing import tokens_for_frames
@@ -390,10 +390,13 @@ def joins(sequence, index, directory, entry):
     if carried > 0 and entry_has_latents:
         prev_entry_index = prev_idx + 1 if prev_idx is not None else None
         before = sequence.entries.get(prev_entry_index) if prev_entry_index is not None else None
-        tokens = tokens_for_frames(carried)
         if before is None:
             return "the box before changed"
-        if store.has_segment_latents(sequence.folder, before):
+        if engines.is_magi2_entry(entry) or engines.is_magi2_entry(before):
+            if not _parent(entry, before):                           # it carried frames, so there is no latent to compare
+                return "the box before changed"
+        elif store.has_segment_latents(sequence.folder, before):
+            tokens = tokens_for_frames(carried)
             if not (_parent(entry, before)
                     or _same(_window(directory, entry, tokens, True),
                              neighbor_window(prev_entry_index, before, tokens, False) if neighbor_window is not None
@@ -405,6 +408,8 @@ def joins(sequence, index, directory, entry):
     after = sequence.entries.get(next_entry_index) if next_entry_index is not None else None
     following = (after or {}).get("context_frames") or 0
     if following > 0 and entry_has_latents and store.has_segment_latents(sequence.folder, after):
+        if engines.is_magi2_entry(after) or engines.is_magi2_entry(entry):
+            return "" if _parent(after, entry) else "the box after changed"
         tokens = tokens_for_frames(following)
         if not (_parent(after, entry)
                 or _same(_window(directory, entry, tokens, False),

@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 from jsonschema import Draft202012Validator
 
-from .. import h3_prompt_schema, prompt_spec, timing
+from .. import engines, h3_prompt_schema, prompt_spec, timing
 
 API_VERSION = 1
 
@@ -257,7 +257,7 @@ def _schemas():
                     "reference_descriptions": {"type": "object"}, "disabled_refs": _array(SLOT),
                     "reference_replacements": {"type": "object", "propertyNames": SLOT, "additionalProperties": {
                         "oneOf": [_object({"source": SLOT}, ("source",)), _object({"file": FILE}, ("file",))]}},
-                    "timed_text": {"type": ["object", "null"]}, "bible": {},
+                    "timed_text": {"type": ["object", "null"]}, "bible": {}, "engine": {"enum": list(engines.LABELS)},
                     "context_noise": BOOL, "continuation_guide": {"anyOf": [BOOL, {"const": "auto"}]},
                     "audio_feather": {"type": "integer", "minimum": 0, "maximum": 16},
                     "audio_continuation": {"enum": ["freeze", "guide"]},

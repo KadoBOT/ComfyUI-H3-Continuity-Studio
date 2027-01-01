@@ -7,7 +7,7 @@ import os
 import threading
 from collections import OrderedDict
 
-from . import atomic_io
+from . import atomic_io, engines
 
 FILE = "checks.json"
 VERSION = 1
@@ -214,6 +214,8 @@ def _cached_overlap_check(src_dir, previous, entry, ctx_tok, seam_checks, store,
     """Stat-keyed LRU cache for latent_overlap_mismatch using single-open edge reads."""
     if not store.has_segment_latents(src_dir, previous) or not store.has_segment_latents(src_dir, entry):
         return None
+    if engines.is_magi2_entry(previous) or engines.is_magi2_entry(entry):
+        return None
     prev_path = store._latent_path(src_dir, previous)
     curr_path = store._latent_path(src_dir, entry)
     try:
@@ -280,7 +282,8 @@ def stale_continuation_problem(folder, parsed, index, entry, entries_by_index, *
     carried_from = entry.get("carried_from")
     prev_ending = int((previous.get("timeline") or {}).get("ending_context_frames") or 0)
 
-    ctx_tok = timing.tokens_for_frames(context)
+    # Magi-2 carries frames, which its latent can't be compared by: the takes' times tell which one a clip continued.
+    ctx_tok = 0 if engines.is_magi2_entry(entry) else timing.tokens_for_frames(context)
     prev_start_tok = None
     carried_tail = (entry.get("timeline") or {}).get("carried_tail")
     if carried_tail and store.has_segment_latents(src_dir, previous) and store.has_segment_latents(src_dir, entry):

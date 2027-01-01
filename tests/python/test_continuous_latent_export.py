@@ -1982,7 +1982,8 @@ class ContinuousLatentExportTest(unittest.TestCase):
             if not isinstance(data, dict) or not isinstance(data.get("nodes"), list) or not isinstance(data.get("links"), list):
                 continue
             node_types = {n.get("type") for n in data["nodes"] if isinstance(n, dict)}
-            if "H3C_Timeline" in node_types and "H3C_SaveSegment" in node_types:
+            # Magi-2 clips have their own decoder, which also decodes what they continue.
+            if {"H3C_Timeline", "H3C_SaveSegment"} <= node_types and "MAGI2HomeDecode" not in node_types:
                 discovered.append((f"examples/{entry}", data))
 
         discovered_names = [rel for rel, _ in discovered]
@@ -1994,6 +1995,7 @@ class ContinuousLatentExportTest(unittest.TestCase):
         self.assertIn("examples/h3c_first_sequence_starter.json", discovered_names)
         self.assertNotIn("examples/minimax_h3_image_story_studio.json", discovered_names)
         self.assertNotIn("examples/qwen_story_studio.json", discovered_names)
+        self.assertNotIn("examples/default_workflow_magi2_continuity.json", discovered_names)
 
         for rel, data in discovered:
             nodes_list = data["nodes"]

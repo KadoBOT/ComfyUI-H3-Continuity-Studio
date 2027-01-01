@@ -39,6 +39,18 @@ Model names and paths in examples are illustrative; select files available in yo
 
 Avoid installing a second copy beside an existing H3 Continuity installation: both copies register the same nodes and routes. Back up projects before replacing an existing installation. Keep ComfyUI behind your usual authenticated access boundary if you expose it remotely.
 
+## Render with Magi-2 (experimental)
+
+A Timeline renders with MiniMax H3 unless you choose **Magi-2** as its **Video model** in Studio. Clips, takes, trims, joins and the full video work the same way; each Timeline keeps its own model.
+
+1. Install the node pack [ComfyUI-MAGI2-Mamad](https://github.com/mamad8c/ComfyUI-MAGI2-Mamad) and the model files that it names.
+2. Load `examples/default_workflow_magi2_continuity.json` and choose your files in its loaders.
+3. Queue once for each clip.
+
+Clips play at 24 frames per second. Magi-2 makes 25 and shows one of them twice, so Studio leaves that one out. With some seeds it repeats more; the clip then shows a warning, and another seed fixes it.
+
+References, visual memory, last frames, Join Bridges, clip layers and edits inside a clip still need MiniMax H3. A Magi-2 clip that uses one stops before rendering and names it. Magi-2's license is non-commercial and also covers the videos it makes.
+
 ## MCP for AI agents
 
 Codex and Claude Code can launch the standalone stdio adapter against a local or remote Studio. Update the node on the serving ComfyUI host first, then install the adapter with Python 3.11+ in its own environment, separate from ComfyUI:

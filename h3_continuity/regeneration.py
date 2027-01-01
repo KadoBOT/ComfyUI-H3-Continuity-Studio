@@ -9,7 +9,7 @@ import shutil
 
 from safetensors import SafetensorError
 
-from . import store, timing, timeline as rules
+from . import engines, store, timing, timeline as rules
 
 CHANGED = "H3 Timeline: saved renders or settings changed; confirm regeneration again."
 
@@ -32,6 +32,8 @@ def _reason(folder, parsed, known, index, following):
     if after is None or rules.is_fresh(parsed,after) or following is None:
         return ""
     number = after + 1
+    if engines.is_magi2(parsed) or engines.is_magi2_entry(following):
+        return f"Clip {number} continues this clip, and Magi-2 can't render a new clip that ends in a saved one."
     if not store.has_segment_latents(folder, following):
         return f"Clip {number}'s saved starting frames are missing."
     if (following.get("latent_width"), following.get("latent_height")) != (known["width"], known["height"]):

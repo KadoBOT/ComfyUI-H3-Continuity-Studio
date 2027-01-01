@@ -2,6 +2,12 @@
 
 All notable changes to H3 Continuity Studio are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **Magi-2 as a second video model (experimental).** A Timeline can render with Magi-2 through the separate node pack ComfyUI-MAGI2-Mamad: new and continuing clips with sound, takes, trims and the full video, at 24 frames per second. MiniMax H3 stays the default, and its projects and renders don't change. References, visual memory, last frames, Join Bridges, clip layers and edits inside a clip still need H3. Example: `examples/default_workflow_magi2_continuity.json`.
+
 ## [3.1.1] - 2026-12-30
 
 ### Changed

@@ -18,6 +18,7 @@ from . import patches
 from . import prompt_spec
 from . import scene_maps
 from . import cut_transitions
+from . import engines
 
 MAX_FRAMES = 362
 # A Timeline may raise its box limit to this with "max_frames"; boxes past MAX_FRAMES are sampled in context windows.
@@ -75,7 +76,7 @@ DEFAULT_CLIP_SPEED = 1.0
 REQUIRES = ("dialogue-cues-1", "replacement-bridges-1", audio_windows.FEATURE, audio_windows.THROUGH,
             layers.FEATURE, tracks.FEATURE, scene_maps.FEATURE, CLIP_EDITS_FEATURE, IMPORTED_VIDEOS_FEATURE,
             JOIN_BRIDGES_FEATURE, STRUCTURED_PROMPTS_FEATURE, CUT_TRANSITIONS_FEATURE, CLIP_LORAS_FEATURE,
-            AUDIO_MIX_FEATURE)
+            AUDIO_MIX_FEATURE, engines.FEATURE)
 
 
 def has_audio_mix(clip):
@@ -211,6 +212,8 @@ class Timeline:
     import_name: list = field(default_factory=list)
     # Deterministic CPU cut transitions and J/L split edits (`cut-transitions-1`), keyed by incoming box id; excluded from Box.
     cut_transitions: list = field(default_factory=list)
+    # The video model that renders it, see engines.py.
+    engine: str = engines.H3
 
     def __post_init__(self):
         object.__setattr__(self, "_cache", {})
@@ -360,6 +363,10 @@ def parse(text):
     if target is not None and (type(target) is not int or not 1 <= target <= len(boxes)):
         raise _error("render_box must be the number of a box in this timeline")
     parsed = Timeline(_text(data.get("prompt"), "the shared prompt"), [_box(raw, n, requires) for n, raw in enumerate(boxes, 1)], target)
+    try:
+        parsed.engine = engines.validate(data.get("engine"), requires)
+    except ValueError as err:
+        raise _error(str(err)) from None
     parsed.exact = [_exact(raw, n, box) for n, (raw, box) in enumerate(zip(boxes, parsed.boxes), 1)]
     parsed.imported = [_imported(raw, n, box) for n, (raw, box) in enumerate(zip(boxes, parsed.boxes), 1)]
     parsed.import_name = [_text(raw.get("import_name"), f"box {n} import_name") for n, raw in enumerate(boxes, 1)]
@@ -2220,8 +2227,8 @@ def _has_trim_out_or_patches(timeline, index):
 
 def dropped_frames(timeline, index):
     """The generated frames an exact box drops after its last played one; 0 for imported and every other box."""
-    if is_imported(timeline, index) or not is_exact(timeline, index):
-        return 0
+    if is_imported(timeline, index) or not is_exact(timeline, index) or engines.is_magi2(timeline):
+        return 0                                                     # Magi-2 generates any length
     frames = timeline.boxes[index].frames
     return generated_frames(frames, is_fresh(timeline, index)) - frames
 
@@ -2897,6 +2904,8 @@ def _layout_payload(timeline, index, context=39, *, round_audio_windows=True):
     slots = box_slots(timeline, index, context)
     value = {"prompt": assemble_prompt(timeline, index, context), "frames": played_frames(timeline, index),
              "seed": box.seed, "fresh": fresh, "first": slots.first, "last": slots.last}
+    if engines.is_magi2(timeline):
+        value["engine"] = timeline.engine
     if timeline.tracks is not None and not fresh:
         # Only what differs from the sequential layout joins the key, so converting a project to tracks
         # does not make saved media read as outdated (B3: raw track start is excluded unless locked cues shift).

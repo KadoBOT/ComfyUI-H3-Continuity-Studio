@@ -12,7 +12,7 @@ import math
 import re
 import zlib
 
-from . import prompt_spec
+from . import engines, prompt_spec
 
 FPS = 24
 GRID = 17
@@ -33,6 +33,7 @@ KNOWN_REQUIRES = frozenset((
     "imported-videos-1",
     "join-bridges-1",
     prompt_spec.FEATURE,
+    engines.FEATURE,
 ))
 
 _LAYER_ALLOWED_KEYS = frozenset((
@@ -1415,6 +1416,8 @@ def _recompute_requires(tl: dict, boxes: list[dict], metrics: list[dict]) -> lis
         for b in boxes
     ):
         own.add("structured-prompts-1")
+    if tl.get("engine") == engines.MAGI2:
+        own.add(engines.FEATURE)
 
     existing_unknown = [
         r for r in (tl.get("requires") or []) if isinstance(r, str) and r not in KNOWN_REQUIRES
