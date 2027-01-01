@@ -13,7 +13,7 @@ from .windows import H3C_ContextWindows, H3C_JoinChain
 from .disk_cache import H3C_DiskCache
 from .protection import H3C_ContinuityProtection
 from .scene_lora import H3C_SceneMemoryLoRA
-from .learned_continuity import H3C_LearnedContinuity, H3C_SeamLatentPolish
+from .learned_continuity import H3C_LearnedContinuity, H3C_SeamLatentPolish, install_comfy_unload_hook
 from .scene_map import H3C_SceneMap
 from .chunk_media_nodes import H3C_ChunkMediaSource
 from .continuous_decode import H3C_ContextAVDecode, H3C_ExportContinuousLatent
@@ -29,4 +29,5 @@ class H3ContinuityExtension(ComfyExtension):
 
 
 async def comfy_entrypoint() -> H3ContinuityExtension:
+    install_comfy_unload_hook()
     return H3ContinuityExtension()
