@@ -14,6 +14,7 @@ import {
   applyBulkExact,
   applyBulkRetime,
   applyBulkJoin,
+  applyBulkColor,
   applyPasteAttributes,
   describeAttributePreview,
   openPasteAttributesDialog,
@@ -2366,6 +2367,67 @@ test('Bulk Inspector quick-add preserves distinct stacks on mixed selection, ski
   assert.deepEqual(editor.state.boxes[2].lora_overrides, [{ name: 'style_a.safetensors', strength_model: 1.0, enabled: true }]);
   assert.equal(editor.state.boxes[3].lora_overrides, undefined);
   editor.destroy();
+});
+
+test('BulkInspector color label section supports bulk assign, mixed-state feedback, clear, Paste Attributes, and read-only locking', () => {
+  setupDom();
+  const doc = makeFiveClipDoc();
+  doc.boxes[0].color = '#4EA1F3';
+  doc.boxes[1].color = '#E0605A';
+
+  assert.ok(ATTRIBUTE_GROUPS.some((g) => g.id === 'color'), 'ATTRIBUTE_GROUPS must include color');
+  const attrs = extractClipAttributes(doc, 0);
+  assert.equal(attrs.color, '#4EA1F3');
+
+  // Paste Attributes applies color when 'color' group is selected
+  const pasteRes = applyPasteAttributes(doc, [2, 3], attrs, ['color'], 39);
+  assert.equal(pasteRes.changed, true);
+  assert.equal(doc.boxes[2].color, '#4EA1F3');
+  assert.equal(doc.boxes[3].color, '#4EA1F3');
+
+  // applyBulkColor sets and clears cleanly
+  const clearRes = applyBulkColor(doc, [2, 3], '');
+  assert.equal(clearRes.changed, true);
+  assert.equal(doc.boxes[2].color, undefined);
+  assert.equal(doc.boxes[3].color, undefined);
+
+  const { editor } = makeHistoryEditor(doc);
+  try {
+    // Mixed selection: b1 (#4EA1F3) + b2 (#E0605A)
+    editor.setSelectedIds(['b1', 'b2']);
+    const bi = editor.bulkInspector;
+    assert.equal(bi.colorStatusEl.textContent, 'Mixed colors');
+    assert.equal(bi.colorStatusEl.classList.contains('is-mixed'), true);
+    assert.equal(bi.colorSwatches.every((s) => s.getAttribute('aria-pressed') === 'false'), true);
+    assert.equal(bi.colorClearBtn.disabled, false);
+
+    // Click Green swatch -> both clips become Green, mixed state clears
+    const greenSwatch = bi.colorSwatches.find((s) => s.dataset.bulkColor === '#52C48A');
+    assert.ok(greenSwatch);
+    greenSwatch.click();
+    assert.equal(editor.state.boxes[0].color, '#52C48A');
+    assert.equal(editor.state.boxes[1].color, '#52C48A');
+    assert.equal(greenSwatch.getAttribute('aria-pressed'), 'true');
+    assert.equal(bi.colorStatusEl.textContent, 'Green');
+    assert.equal(bi.colorStatusEl.classList.contains('is-mixed'), false);
+
+    // Click Clear -> both clips clear color and Clear button disables
+    bi.colorClearBtn.click();
+    assert.equal(editor.state.boxes[0].color, undefined);
+    assert.equal(editor.state.boxes[1].color, undefined);
+    assert.equal(bi.colorStatusEl.textContent, 'None');
+    assert.equal(bi.colorClearBtn.disabled, true);
+
+    // Read-only mode disables all bulk color controls
+    editor.state.requires = ['future-feature-1'];
+    editor.render();
+    assert.equal(bi.colorSwatches.every((s) => s.disabled === true), true);
+    assert.equal(bi.colorClearBtn.disabled, true);
+    greenSwatch.click();
+    assert.equal(editor.state.boxes[0].color, undefined);
+  } finally {
+    editor.destroy();
+  }
 });
 
 test('Studio.renderNavigation() syncs inspectorTitle and focusContext for multi-clip selection and restores single-clip or non-clip target labels', () => {
