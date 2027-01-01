@@ -6,7 +6,6 @@ import json
 import math
 import os
 import tempfile
-import threading
 import time
 import uuid
 from fractions import Fraction
@@ -1131,122 +1130,68 @@ def _replace_with_retry(src, dst, attempts=5, delay=0.02):
             time.sleep(delay * (attempt + 1))
 
 
+def _unique_final_path(dest_path):
+    """Return a non-existent final path derived from `dest_path` with a timestamp and unique token."""
+    stem, ext = os.path.splitext(dest_path)
+    ext = ext or ".mp4"
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    while True:
+        candidate = f"{stem}_{stamp}_{uuid.uuid4().hex[:8]}{ext}"
+        if not os.path.lexists(candidate):
+            return candidate
+
+
 def _replace(temporary, path):
     try:
         os.replace(temporary, path)
         return path, ""
     except PermissionError:
-        alternative = "{}_{}.mp4".format(os.path.splitext(path)[0], datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
+        alternative = _unique_final_path(path)
         os.replace(temporary, alternative)
         return alternative, f"{os.path.basename(path)} is open in another program, so this version is {os.path.basename(alternative)}."
 
 
-def _unique_rollback_path(stem, ext):
-    pid = os.getpid()
-    tid = threading.get_ident()
-    while True:
-        candidate = f"{stem}.{pid}.{tid}.{uuid.uuid4().hex[:12]}.rollback.tmp{ext}"
-        if not os.path.exists(candidate):
-            return candidate
-
-
 @contextlib.contextmanager
 def staged_replace(staged, dest_path):
-    """Promote `staged` into `dest_path` while retaining a rollback copy of any existing `dest_path`.
+    """Publish `staged` to a final path without modifying any existing file at `dest_path`.
 
-    Yields `(written, replace_note)`. If the body completes (e.g. after the manifest commit succeeds),
-    the rollback copy is deleted. If an exception is raised before the body completes, any prior file
-    at `dest_path` is restored and any newly promoted file is removed so the previously committed
-    manifest continues to reference its original bytes. If restoring `dest_path` fails (for example,
-    another process opened the newly promoted file), the uniquely named rollback recovery copy is
-    preserved on disk rather than deleted so a later retry cannot overwrite or discard it.
+    When `dest_path` already exists, leaves it completely untouched and publishes `staged` to a
+    fresh unique final filename (`_unique_final_path(dest_path)`) so any previously committed
+    manifest continues to resolve to its exact original bytes if the manifest commit fails. When
+    `dest_path` does not exist, promotes `staged` directly to `dest_path` (falling back to a fresh
+    unique filename if `dest_path` is locked with `PermissionError`).
+
+    Yields `(written, replace_note)`. If an exception is raised before the body completes (e.g.
+    `store.write_manifest` fails), best-effort removes the uncommitted `written` file while the
+    old committed path remains untouched.
     """
-    stem, ext = os.path.splitext(dest_path)
-    backup = None
-    linked_backup = False
-    use_alternative = False
     written = None
-
-    if os.path.exists(dest_path):
-        backup_path = _unique_rollback_path(stem, ext)
+    replace_note = ""
+    if os.path.lexists(dest_path):
+        target = _unique_final_path(dest_path)
+        os.replace(staged, target)
+        written = target
+    else:
         try:
-            os.link(dest_path, backup_path)
-            backup = backup_path
-            linked_backup = True
-        except (OSError, AttributeError, NotImplementedError):
-            try:
-                os.replace(dest_path, backup_path)
-                backup = backup_path
-            except PermissionError:
-                # dest_path is locked (e.g. open in a Windows player). Keep dest_path untouched
-                # and publish to a timestamped alternative so dest_path is never overwritten
-                # without a rollback copy.
-                use_alternative = True
-
-    committed = False
-    try:
-        if use_alternative:
-            alternative = "{}_{}{}".format(
-                stem, datetime.datetime.now().strftime("%Y%m%d-%H%M%S"), ext or ".mp4"
-            )
-            os.replace(staged, alternative)
-            written = alternative
+            os.replace(staged, dest_path)
+            written = dest_path
+        except PermissionError:
+            target = _unique_final_path(dest_path)
+            os.replace(staged, target)
+            written = target
             replace_note = (
                 f"{os.path.basename(dest_path)} is open in another program, "
-                f"so this version is {os.path.basename(alternative)}."
+                f"so this version is {os.path.basename(target)}."
             )
-        else:
-            written, replace_note = _replace(staged, dest_path)
+    try:
         yield written, replace_note
-        committed = True
     except BaseException:
-        if backup is not None and os.path.exists(backup):
-            if written is not None and written != dest_path:
-                try:
-                    os.remove(written)
-                except OSError:
-                    pass
-                if linked_backup:
-                    try:
-                        os.remove(backup)
-                    except OSError:
-                        pass
-                else:
-                    try:
-                        _replace_with_retry(backup, dest_path)
-                    except OSError:
-                        pass
-            elif written is None and linked_backup:
-                # dest_path was never overwritten; unlink the extra hard link (POSIX rename of
-                # same-inode hard links is a no-op and would leave `backup` behind).
-                try:
-                    os.remove(backup)
-                except OSError:
-                    pass
-            else:
-                restored = False
-                try:
-                    _replace_with_retry(backup, dest_path)
-                    restored = True
-                except OSError:
-                    pass
-                if restored and os.path.exists(backup):
-                    try:
-                        os.remove(backup)
-                    except OSError:
-                        pass
-        elif written is not None and os.path.exists(written):
+        if written is not None and os.path.lexists(written):
             try:
                 os.remove(written)
             except OSError:
                 pass
         raise
-    finally:
-        if committed and backup is not None and os.path.exists(backup):
-            try:
-                os.remove(backup)
-            except OSError:
-                pass
 
 
 def _source_frames(path, start, frames):
