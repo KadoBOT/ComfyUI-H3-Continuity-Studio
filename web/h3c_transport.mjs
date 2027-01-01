@@ -2,9 +2,9 @@
 // Emits custom events (`h3c-range-set`, `h3c-split`, `h3c-branch`, `h3c-freeze`, `h3c-edit-chunk`, `h3c-toggle-loop`,
 // plus playback events) and exposes `registerAction()` for Milestone 2 surgical quick-create actions.
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
-import { decorateIcon, icon, setIconLabel } from './h3c_icons.mjs?v=e91c97b6efd3';
+import { decorateIcon, icon, setIconLabel } from './h3c_icons.mjs?v=f6b3f1bd27c2';
 import { bindActionButton, syncToggleButton } from './h3c_a11y.mjs?v=07682f0adb7b';
-import { FrameCaptureController } from './h3c_frame_capture.mjs?v=fd6d396583cc';
+import { FrameCaptureController } from './h3c_frame_capture.mjs?v=383f9ff14006';
 import { formatLabelWithShortcut, normalizeShortcutMode } from './h3c_shortcuts.mjs?v=170573f7fdcc';
 import { RANGE_EDIT_COPY } from './h3c_copy.mjs?v=9c6375399648';
 
