@@ -1,17 +1,17 @@
 import {readPromptFields,writePromptField,SECTION_TITLES,RETENTION_VISUAL,RETENTION_AUDIO,SUMMARY_TASKS,SHOT_FIELDS} from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import {promptSections,promptShots,replacePromptRanges} from './h3c_prompt_sections.mjs?v=1f35473e5668';
 import {SwitchSection} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
-import {MentionLayer} from './h3c_mentions.mjs?v=cfa6ea95a5d7';
-import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=5fb885e010a0';
+import {MentionLayer} from './h3c_mentions.mjs?v=f00129a28e81';
+import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=33cedf20c2f7';
 import {decorateIcon,icon,iconButton} from './h3c_icons.mjs?v=e91c97b6efd3';
-import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=08a66528884a';
-import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=2ea3cf769469';
+import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=1c0018e482f6';
+import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=e496538edf0a';
 import {compilePromptSpec,createEmptyPromptSpec,lintPromptSpec,normalizePromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
-import {renderContinuityPresenceBar} from './h3c_continuity_presence.mjs?v=fb7fc14e8f4f';
+import {renderContinuityPresenceBar} from './h3c_continuity_presence.mjs?v=c45c9485d249';
 import {setAccessibleLabel,setText,syncChildren} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindTablist} from './h3c_a11y.mjs?v=07682f0adb7b';
 import {formatTriggerWordsNotice} from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
-import {PROMPT_MODE_LABELS, formatUserError} from './h3c_copy.mjs?v=d89bc6b31170';
+import {PROMPT_MODE_LABELS, formatUserError} from './h3c_copy.mjs?v=3663aac9052f';
 
 let nextPromptFormId = 0;
 const el=(tag,cls,text)=>{const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node;};
