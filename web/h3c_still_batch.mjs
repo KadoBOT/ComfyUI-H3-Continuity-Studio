@@ -1,10 +1,10 @@
 // Batch still generation: chronological target planning, sequential ImageJobClient runner, and toolbar/dialog UI.
-import * as model from './h3c_timeline_model.mjs?v=6f800b646033';
+import * as model from './h3c_timeline_model.mjs?v=759e818babe7';
 import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
-import {frameTargets, endpointGuide, endpointReference, applyFrameGuide} from './h3c_shot_preview.mjs?v=6f800b646033';
+import {frameTargets, endpointGuide, endpointReference, applyFrameGuide} from './h3c_shot_preview.mjs?v=759e818babe7';
 import {preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=f9c276a1248d';
 import {acceptSceneAnchor} from './h3c_still_scene.mjs?v=0906bb5de9d7';
-import {preparationOf, requiredAssets} from './h3c_reference_preparation.mjs?v=c796e0d48419';
+import {preparationOf, requiredAssets} from './h3c_reference_preparation.mjs?v=d1d747b0b3da';
 import {decorateIcon, setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {hasActiveStillJob, hasStillData, hasStillImageCapability} from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -12,8 +12,8 @@ import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
 import {createLiveAnnouncer} from './h3c_a11y.mjs?v=07682f0adb7b';
 import {openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {stageLabel, formatDuration, estimateRemainingMs, watchStatus} from './h3c_render_watch.mjs?v=e592a2b8749a';
-import {OPTIONAL_SOCKET_COPY, formatUserError, missingSocketFromError, unwiredSocketError} from './h3c_copy.mjs?v=d89bc6b31170';
-import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=7a073b12620f';
+import {OPTIONAL_SOCKET_COPY, formatUserError, missingSocketFromError, unwiredSocketError} from './h3c_copy.mjs?v=3663aac9052f';
+import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=2ead2e4b939d';
 
 const TERMINAL_STATES = new Set(['complete', 'failed', 'cancelled']);
 const STYLE_ID = 'h3c-still-batch-style';
