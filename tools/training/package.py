@@ -19,7 +19,7 @@ from h3_continuity.weights_manifest import (
     verify_bundled_weight_entry,
     verify_external_weight_entry,
 )
-from tools.training import MANIFEST_PATH, REPO_ROOT, WEIGHTS_DIR
+from tools.training import MANIFEST_PATH, REPO_ROOT
 from tools.training.config import MAX_BUNDLED_BYTES, TrainingRecipe, load_recipe
 from tools.training.gates import evaluate_regression_gate, find_non_finite_metric_items
 
@@ -692,7 +692,7 @@ def package_artifact(
     artifact_path: str | Path,
     *,
     manifest_path: str | Path = MANIFEST_PATH,
-    weights_dir: str | Path = WEIGHTS_DIR,
+    weights_dir: str | Path | None = None,
     metrics: dict[str, Any] | None = None,
     copy_to_weights_dir: bool = False,
     root: str | Path = REPO_ROOT,
@@ -763,7 +763,7 @@ def package_artifact(
             )
 
     if copy_to_weights_dir and recipe.storage == "bundled":
-        w_dir_path = Path(weights_dir)
+        w_dir_path = Path(weights_dir) if weights_dir is not None else Path(manifest_path).parent
         w_dir_path.mkdir(parents=True, exist_ok=True)
         dst = w_dir_path / artifact_filename
         if dst.is_symlink():
@@ -959,7 +959,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional JSON file containing flat metrics or a full `evaluate` report with `manifest_metrics`",
     )
     parser.add_argument("--manifest", default=str(MANIFEST_PATH), help="Path to manifest.json")
-    parser.add_argument("--copy-bundled", action="store_true", help="Copy bundled artifacts into h3_continuity/weights/")
+    parser.add_argument(
+        "--weights-dir",
+        default=None,
+        help="Optional directory for bundled weight files (defaults to the directory containing --manifest)",
+    )
+    parser.add_argument(
+        "--copy-bundled",
+        action="store_true",
+        help="Copy bundled artifacts into the --manifest directory (or --weights-dir when specified)",
+    )
     parser.add_argument(
         "--require-metrics",
         "--strict-metrics",
@@ -983,6 +992,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             result = verify_manifest(
                 args.manifest,
+                weights_dir=args.weights_dir,
                 external_dir=args.external_dir,
                 strict_external=bool(args.strict_external),
             )
@@ -1002,6 +1012,7 @@ def main(argv: list[str] | None = None) -> int:
             recipe,
             args.artifact,
             manifest_path=args.manifest,
+            weights_dir=args.weights_dir,
             metrics=raw_metrics,
             copy_to_weights_dir=bool(args.copy_bundled),
             require_metrics=bool(args.require_metrics),

@@ -279,6 +279,203 @@ class DeterministicDatasetSplitTests(unittest.TestCase):
             for token in forbidden:
                 self.assertNotIn(token, text, f"Hardcoded sequence {token!r} found in {yaml_path.name}")
 
+    def test_load_raw_sequences_defers_splits_past_empty_drafts_and_missing_latents(self) -> None:
+        all_seqs = ["seq_alpha", "seq_beta", "seq_gamma"]
+        initial_splits = train_ds.assign_sequence_splits(all_seqs, test_fraction=0.25, seed=42)
+        sole_test_seq = [s for s, sp in initial_splits.items() if sp == "test"][0]
+        populated_seqs = sorted(s for s in all_seqs if s != sole_test_seq)
+
+        for empty_mode in ("empty_segments", "missing_safetensors"):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp) / "h3_sequences"
+                for seq_idx, seq_name in enumerate(all_seqs):
+                    seq_dir = root / seq_name
+                    seq_dir.mkdir(parents=True)
+                    if seq_name == sole_test_seq:
+                        if empty_mode == "empty_segments":
+                            manifest = {"segments": []}
+                        else:
+                            manifest = {
+                                "segments": [
+                                    {"index": 1, "stem": "seg_0001", "frames": 56, "context_frames": 0},
+                                ]
+                            }
+                        (seq_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+                    else:
+                        manifest = {
+                            "segments": [
+                                {"index": 1, "stem": "seg_0001", "frames": 56, "context_frames": 0},
+                                {"index": 2, "stem": "seg_0002", "frames": 56, "context_frames": 22},
+                            ]
+                        }
+                        (seq_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+                        torch.manual_seed(seq_idx + 10)
+                        save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(seq_dir / "seg_0001.safetensors"))
+                        save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(seq_dir / "seg_0002.safetensors"))
+
+                with self.assertLogs("tools.training.dataset", level="WARNING"):
+                    bundle = train_ds.build_dataset_bundle(root, test_fraction=0.25, split_seed=42)
+
+                meta = bundle["meta"]
+                self.assertEqual(meta["skipped_empty_sequences"], [sole_test_seq])
+                self.assertNotIn(sole_test_seq, meta["split_assignments"])
+                self.assertEqual(sorted(meta["split_assignments"].keys()), populated_seqs)
+                self.assertEqual(len(meta["train_sequences"]), 1)
+                self.assertEqual(len(meta["held_out_test_sequences"]), 1)
+                self.assertEqual(set(meta["train_sequences"]) & set(meta["held_out_test_sequences"]), set())
+                self.assertEqual(meta["num_train_clips"], 2)
+                self.assertEqual(meta["num_test_clips"], 2)
+                for clip in bundle["clips"]:
+                    self.assertEqual(clip["split"], meta["split_assignments"][clip["seq"]])
+                self.assertEqual(len(bundle["continuation_pairs"]), 2)
+                for pair in bundle["continuation_pairs"]:
+                    self.assertEqual(pair["split"], meta["split_assignments"][pair["seq"]])
+
+                tr_clips, te_clips, tr_pairs, te_pairs, summary = train_mod._load_dataset_splits(root)
+                self.assertEqual(summary["split_mode"], "sequence")
+                self.assertEqual(len(tr_clips), 2)
+                self.assertEqual(len(te_clips), 2)
+                self.assertEqual(len(tr_pairs), 1)
+                self.assertEqual(len(te_pairs), 1)
+                self.assertEqual(set(summary["train_sequences"]) & set(summary["held_out_test_sequences"]), set())
+
+    def test_resolve_bundle_splits_and_pruned_bundles_rebalance_single_class_exported_splits(self) -> None:
+        # 1. Direct _resolve_bundle_splits on 2 train-only sequences rebalances deterministically
+        exported = {"seq_a": "train", "seq_b": "train"}
+        with self.assertLogs("tools.training.dataset", level="WARNING") as cm:
+            splits, split_source = train_ds._resolve_bundle_splits(
+                ["seq_a", "seq_b"],
+                exported,
+                explicit_held_out=set(),
+                cross_bundle_conflicts=[],
+                test_fraction=0.25,
+                split_seed=42,
+            )
+        self.assertEqual(split_source, "exported_rebalanced")
+        self.assertEqual(sorted(splits.keys()), ["seq_a", "seq_b"])
+        self.assertEqual(sorted(splits.values()), ["test", "train"])
+        self.assertEqual(
+            splits,
+            train_ds.assign_sequence_splits(["seq_a", "seq_b"], test_fraction=0.25, seed=42),
+        )
+        self.assertTrue(any("rebalancing" in msg.lower() for msg in cm.output))
+
+        # 2. End-to-end h3c-dataset-v1 bundle whose exported test sequence fails to load (missing or corrupt latent)
+        for bad_mode in ("missing_file", "missing_video_key"):
+            with tempfile.TemporaryDirectory() as tmp:
+                bdir = Path(tmp) / f"bundle_{bad_mode}"
+                (bdir / "samples").mkdir(parents=True)
+                save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(bdir / "samples/train_a.safetensors"))
+                save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(bdir / "samples/train_b.safetensors"))
+                if bad_mode == "missing_video_key":
+                    save_file({"audio": torch.zeros(1, 4)}, str(bdir / "samples/test_c.safetensors"))
+
+                manifest_lines = [
+                    json.dumps({"sample_id": "train_a", "sequence": "seq_a", "split": "train", "files": {"latent": "samples/train_a.safetensors"}}),
+                    json.dumps({"sample_id": "train_b", "sequence": "seq_b", "split": "train", "files": {"latent": "samples/train_b.safetensors"}}),
+                    json.dumps({"sample_id": "test_c", "sequence": "seq_c", "split": "test", "files": {"latent": "samples/test_c.safetensors"}}),
+                ]
+                (bdir / "manifest.jsonl").write_text("\n".join(manifest_lines) + "\n", encoding="utf-8")
+                (bdir / "dataset.json").write_text(
+                    json.dumps(
+                        {
+                            "format": "h3c-dataset-v1",
+                            "version": 1,
+                            "project": {"id": None, "title": bad_mode, "sequence": None, "revision": None},
+                            "splits": {"sequence_splits": {"seq_a": "train", "seq_b": "train", "seq_c": "test"}},
+                            "manifest_file": "manifest.jsonl",
+                            "samples_dir": "samples",
+                        }
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+
+                with self.assertLogs("tools.training.dataset", level="WARNING"):
+                    tr_c, te_c, _, _, summary = train_mod._load_dataset_splits(bdir)
+                self.assertEqual(summary["split_source"], "exported_rebalanced")
+                self.assertEqual(summary["split_mode"], "sequence")
+                self.assertEqual(len(tr_c), 1)
+                self.assertEqual(len(te_c), 1)
+                self.assertNotIn("seq_c", summary["split_assignments"])
+                self.assertEqual(sorted(summary["split_assignments"].keys()), ["seq_a", "seq_b"])
+                self.assertEqual(set(summary["train_sequences"]) & set(summary["held_out_test_sequences"]), set())
+
+    def test_resolve_bundle_splits_and_bundles_preserve_all_test_exported_splits(self) -> None:
+        # 1. Direct _resolve_bundle_splits preserves explicit all-test assignments and warns about missing train split
+        exported = {"seq_a": "test", "seq_b": "test"}
+        with self.assertLogs("tools.training.dataset", level="WARNING") as cm:
+            splits, split_source = train_ds._resolve_bundle_splits(
+                ["seq_a", "seq_b"],
+                exported,
+                explicit_held_out=set(),
+                cross_bundle_conflicts=[],
+                test_fraction=0.25,
+                split_seed=42,
+            )
+        self.assertEqual(split_source, "exported")
+        self.assertEqual(splits, {"seq_a": "test", "seq_b": "test"})
+        self.assertTrue(any("no 'train' split" in msg.lower() for msg in cm.output))
+
+        # 2. Mixed labeled test + unlabeled sequence preserves the labeled test sequence and assigns only the unlabeled one
+        mixed_splits, mixed_source = train_ds._resolve_bundle_splits(
+            ["seq_a", "seq_b"],
+            {"seq_a": "test"},
+            explicit_held_out=set(),
+            cross_bundle_conflicts=[],
+            test_fraction=0.25,
+            split_seed=42,
+        )
+        self.assertEqual(mixed_source, "exported+assigned")
+        self.assertEqual(mixed_splits["seq_a"], "test")
+        self.assertEqual(mixed_splits["seq_b"], "train")
+
+        # 3. End-to-end held-out-only and pruned-to-all-test h3c-dataset-v1 bundles keep all labeled test sequences in test
+        for mode in ("held_out_only", "pruned_train_missing"):
+            with tempfile.TemporaryDirectory() as tmp:
+                bdir = Path(tmp) / f"bundle_{mode}"
+                (bdir / "samples").mkdir(parents=True)
+                save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(bdir / "samples/test_a.safetensors"))
+                save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(bdir / "samples/test_b.safetensors"))
+
+                manifest_lines = [
+                    json.dumps({"sample_id": "test_a", "sequence": "seq_a", "split": "test", "files": {"latent": "samples/test_a.safetensors"}}),
+                    json.dumps({"sample_id": "test_b", "sequence": "seq_b", "split": "test", "files": {"latent": "samples/test_b.safetensors"}}),
+                ]
+                seq_splits = {"seq_a": "test", "seq_b": "test"}
+                if mode == "pruned_train_missing":
+                    manifest_lines.append(
+                        json.dumps({"sample_id": "train_c", "sequence": "seq_c", "split": "train", "files": {"latent": "samples/train_c.safetensors"}})
+                    )
+                    seq_splits["seq_c"] = "train"
+
+                (bdir / "manifest.jsonl").write_text("\n".join(manifest_lines) + "\n", encoding="utf-8")
+                (bdir / "dataset.json").write_text(
+                    json.dumps(
+                        {
+                            "format": "h3c-dataset-v1",
+                            "version": 1,
+                            "project": {"id": None, "title": mode, "sequence": None, "revision": None},
+                            "splits": {"sequence_splits": seq_splits},
+                            "manifest_file": "manifest.jsonl",
+                            "samples_dir": "samples",
+                        }
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+
+                with self.assertLogs("tools.training.dataset", level="WARNING") as cm:
+                    tr_c, te_c, _, _, summary = train_mod._load_dataset_splits(bdir)
+                self.assertEqual(summary["split_source"], "exported")
+                self.assertEqual(summary["split_mode"], "sequence")
+                self.assertEqual(len(tr_c), 0)
+                self.assertEqual(len(te_c), 2)
+                self.assertEqual(summary["train_sequences"], [])
+                self.assertEqual(summary["held_out_test_sequences"], ["seq_a", "seq_b"])
+                self.assertEqual(summary["split_assignments"], {"seq_a": "test", "seq_b": "test"})
+                self.assertTrue(any("no 'train' split" in msg.lower() for msg in cm.output))
+
 
 def _write_h3c_bundle(
     bundle_dir: Path,
@@ -1961,6 +2158,202 @@ class H3CDatasetV1AndLineageTrainingTests(unittest.TestCase):
             self.assertEqual(bundle["continuation_pairs"][0]["prev_sample_id"], "take_0000_parent")
             self.assertEqual(bundle["continuation_pairs"][0]["curr_sample_id"], "active_0002_cont")
 
+    @staticmethod
+    def _make_h3c_containment_bundle(
+        bdir: Path,
+        *,
+        manifest_file: object = "manifest.jsonl",
+        include_manifest_key: bool = True,
+        write_decoy_manifest: bool = False,
+        manifest_rel_to_write: str | None = None,
+        seq_name: str = "safe_seq",
+    ) -> Path:
+        (bdir / "samples").mkdir(parents=True, exist_ok=True)
+        save_file(
+            {"video": torch.randn(1, 24, 17, 16, 24)},
+            str(bdir / "samples" / "s1.safetensors"),
+        )
+        rec_line = (
+            json.dumps(
+                {
+                    "sample_id": "s1",
+                    "sequence": seq_name,
+                    "index": 1,
+                    "frames": 56,
+                    "context_frames": 0,
+                    "files": {"latent": "samples/s1.safetensors"},
+                }
+            )
+            + "\n"
+        )
+        if write_decoy_manifest:
+            (bdir / "manifest.jsonl").write_text(rec_line, encoding="utf-8")
+        if manifest_rel_to_write is not None:
+            target = bdir / manifest_rel_to_write
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(rec_line, encoding="utf-8")
+        meta: dict[str, object] = {
+            "format": "h3c-dataset-v1",
+            "version": 1,
+            "project": {"id": "p1", "title": seq_name, "sequence": seq_name, "revision": 1},
+            "samples_dir": "samples",
+        }
+        if include_manifest_key:
+            meta["manifest_file"] = manifest_file
+        (bdir / "dataset.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+        return bdir
+
+    def test_h3c_bundle_manifest_file_containment_blocks_escapes_and_allows_contained_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            outside_secret = tmp_path / "outside_secret.txt"
+            outside_secret.write_text("NOT_JSON_OUTSIDE_SECRET\n", encoding="utf-8")
+
+            # 1. Valid contained relative manifest_file (nested subdirectory, no root manifest.jsonl)
+            custom_bundle = self._make_h3c_containment_bundle(
+                tmp_path / "valid_custom",
+                manifest_file="manifests/custom.jsonl",
+                manifest_rel_to_write="manifests/custom.jsonl",
+                seq_name="custom_seq",
+            )
+            self.assertTrue(train_ds.is_h3c_dataset_bundle(custom_bundle))
+            self.assertEqual(train_ds.discover_h3c_bundles(custom_bundle), [custom_bundle])
+            loaded_custom = train_ds.build_dataset_bundle(custom_bundle)
+            self.assertEqual(loaded_custom["meta"]["num_clips"], 1)
+            self.assertEqual(loaded_custom["clips"][0]["seq"], "custom_seq")
+
+            # 2. Valid default manifest.jsonl when manifest_file is omitted
+            omitted_bundle = self._make_h3c_containment_bundle(
+                tmp_path / "valid_omitted",
+                include_manifest_key=False,
+                manifest_rel_to_write="manifest.jsonl",
+                seq_name="omitted_seq",
+            )
+            self.assertTrue(train_ds.is_h3c_dataset_bundle(omitted_bundle))
+            loaded_omitted = train_ds.build_dataset_bundle(omitted_bundle)
+            self.assertEqual(loaded_omitted["meta"]["num_clips"], 1)
+
+            # 2b. Omitted manifest_file with missing default manifest.jsonl reports H3C_MANIFEST_FILENAME
+            omitted_missing_bundle = self._make_h3c_containment_bundle(
+                tmp_path / "missing_omitted",
+                include_manifest_key=False,
+                write_decoy_manifest=False,
+                seq_name="missing_omitted_seq",
+            )
+            self.assertFalse(train_ds.is_h3c_dataset_bundle(omitted_missing_bundle))
+            with self.assertRaises(ValueError) as ctx_omitted:
+                train_ds._load_h3c_bundles(
+                    [omitted_missing_bundle],
+                    crop_h=16,
+                    crop_w=24,
+                    max_tokens=22,
+                    held_out_sequences=None,
+                    test_fraction=0.25,
+                    split_seed=42,
+                    max_per_sequence=None,
+                )
+            self.assertIn(repr(train_ds.H3C_MANIFEST_FILENAME), str(ctx_omitted.exception))
+            self.assertNotIn("None", str(ctx_omitted.exception))
+
+            # 3. Relative traversal, absolute (outside & in-bundle), rooted/drive-relative, blank, and non-string
+            in_bundle_abs_dir = tmp_path / "bad_abs_in_bundle"
+            malicious_cases: list[tuple[str, object]] = [
+                ("rel_traversal", "../outside_secret.txt"),
+                ("abs_outside", str(outside_secret.resolve())),
+                ("abs_in_bundle", str((in_bundle_abs_dir / "manifest.jsonl").resolve())),
+                ("rooted_posix", "/manifest.jsonl"),
+                ("rooted_windows", "\\manifest.jsonl"),
+                ("drive_relative", "D:manifest.jsonl"),
+                ("drive_anchored_posix_sep", "C:/manifest.jsonl"),
+                ("drive_anchored_win_sep", "C:\\manifest.jsonl"),
+                ("blank_empty", ""),
+                ("blank_spaces", "   "),
+                ("non_string_int", 123),
+                ("non_string_list", ["manifest.jsonl"]),
+            ]
+            for name, bad_manifest in malicious_cases:
+                with self.subTest(case=name, manifest_file=bad_manifest):
+                    target_dir = in_bundle_abs_dir if name == "abs_in_bundle" else (tmp_path / f"bad_{name}")
+                    bdir = self._make_h3c_containment_bundle(
+                        target_dir,
+                        manifest_file=bad_manifest,
+                        write_decoy_manifest=True,
+                    )
+                    if name == "drive_relative" and os.name != "nt":
+                        # Even if a literal file with this name exists on POSIX, drive-relative paths must be rejected.
+                        try:
+                            (bdir / "D:manifest.jsonl").write_text((bdir / "manifest.jsonl").read_text(encoding="utf-8"), encoding="utf-8")
+                        except OSError:
+                            pass
+                    self.assertFalse(train_ds.is_h3c_dataset_bundle(bdir))
+                    self.assertEqual(train_ds.discover_h3c_bundles(bdir), [])
+                    with self.assertRaises(ValueError):
+                        train_ds.build_dataset_bundle(bdir)
+                    with self.assertRaises(ValueError):
+                        train_ds._load_h3c_bundles(
+                            [bdir],
+                            crop_h=16,
+                            crop_w=24,
+                            max_tokens=22,
+                            held_out_sequences=None,
+                            test_fraction=0.25,
+                            split_seed=42,
+                            max_per_sequence=None,
+                        )
+
+            # 4. Parent directory discovery skips escaping bundles and loads only valid bundles
+            mixed_root = tmp_path / "mixed_parent"
+            good_child = self._make_h3c_containment_bundle(
+                mixed_root / "a_good",
+                manifest_file="manifest.jsonl",
+                manifest_rel_to_write="manifest.jsonl",
+                seq_name="good_child_seq",
+            )
+            self._make_h3c_containment_bundle(
+                mixed_root / "b_escape",
+                manifest_file="../../outside_secret.txt",
+                write_decoy_manifest=True,
+                seq_name="bad_child_seq",
+            )
+            self.assertEqual(train_ds.discover_h3c_bundles(mixed_root), [good_child])
+            mixed_bundle = train_ds.build_dataset_bundle(mixed_root)
+            self.assertEqual(mixed_bundle["meta"]["bundle_count"], 1)
+            self.assertEqual(mixed_bundle["meta"]["num_clips"], 1)
+            self.assertEqual(mixed_bundle["clips"][0]["seq"], "good_child_seq")
+
+    def test_h3c_bundle_manifest_file_rejects_escaping_symlink(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            outside_secret = tmp_path / "outside_secret.txt"
+            outside_secret.write_text("NOT_JSON_OUTSIDE_SECRET\n", encoding="utf-8")
+
+            symlink_bundle = self._make_h3c_containment_bundle(
+                tmp_path / "bad_symlink",
+                manifest_file="manifest.jsonl",
+                write_decoy_manifest=False,
+            )
+            symlink_manifest = symlink_bundle / "manifest.jsonl"
+            try:
+                symlink_manifest.symlink_to(outside_secret)
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest(f"symlinks unavailable: {exc}")
+
+            self.assertFalse(train_ds.is_h3c_dataset_bundle(symlink_bundle))
+            self.assertEqual(train_ds.discover_h3c_bundles(symlink_bundle), [])
+            with self.assertRaises(ValueError):
+                train_ds.build_dataset_bundle(symlink_bundle)
+            with self.assertRaises(ValueError):
+                train_ds._load_h3c_bundles(
+                    [symlink_bundle],
+                    crop_h=16,
+                    crop_w=24,
+                    max_tokens=22,
+                    held_out_sequences=None,
+                    test_fraction=0.25,
+                    split_seed=42,
+                    max_per_sequence=None,
+                )
+
 
 class LoRAFormattingAndManifestTests(unittest.TestCase):
     def test_comfyui_lora_key_formatting_and_validation(self) -> None:
@@ -2048,6 +2441,181 @@ class LoRAFormattingAndManifestTests(unittest.TestCase):
             target.write_bytes(target.read_bytes() + b"\x00")
             with self.assertRaises(ValueError):
                 train_pkg.verify_manifest(m_path, root=REPO_ROOT, weights_dir=w_dir)
+
+    def test_package_artifact_defaults_weights_dir_from_manifest_path(self) -> None:
+        recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_continuity_lora.yaml")
+        tracked_weight = WEIGHTS_DIR / recipe.artifact_filename
+        tracked_sha_before = train_pkg.sha256_file(tracked_weight)
+        tracked_files_before = sorted(p.name for p in WEIGHTS_DIR.iterdir())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            staged_dir = tmp_dir / "staged"
+            m_path = staged_dir / "manifest.json"
+            src_lora = tmp_dir / "trained.safetensors"
+            modules = {
+                (b, p): (torch.randn(4, 16), torch.randn(16, 4), 4.0)
+                for b in recipe.model["target_blocks"]
+                for p in recipe.model["target_projections"]
+            }
+            save_file(train_pkg.format_comfyui_lora_state_dict(modules), str(src_lora))
+
+            # Omitting weights_dir must copy beside manifest_path, not into repo-global WEIGHTS_DIR
+            entry = train_pkg.package_artifact(
+                recipe,
+                src_lora,
+                manifest_path=m_path,
+                metrics={"val_rf_velocity_mse_after": 7.04},
+                copy_to_weights_dir=True,
+                root=REPO_ROOT,
+            )
+            copied = staged_dir / recipe.artifact_filename
+            self.assertTrue(copied.is_file())
+            self.assertEqual(entry["sha256"], train_pkg.sha256_file(copied))
+            self.assertEqual(train_pkg.sha256_file(tracked_weight), tracked_sha_before)
+            self.assertEqual(sorted(p.name for p in WEIGHTS_DIR.iterdir()), tracked_files_before)
+            self.assertTrue(train_pkg.verify_manifest(m_path, root=REPO_ROOT)["ok"])
+
+            # Symlink guard remains active in the derived manifest_path.parent directory
+            # (skip symlink creation on hosts without privilege, e.g. unprivileged Windows)
+            copied.unlink()
+            outside = tmp_dir / "outside.safetensors"
+            outside.write_bytes(src_lora.read_bytes())
+            try:
+                copied.symlink_to(outside)
+            except OSError:
+                pass
+            else:
+                with self.assertRaises(ValueError):
+                    train_pkg.package_artifact(
+                        recipe,
+                        src_lora,
+                        manifest_path=m_path,
+                        metrics={"val_rf_velocity_mse_after": 7.04},
+                        copy_to_weights_dir=True,
+                        root=REPO_ROOT,
+                    )
+
+            # Relative manifest path whose parent resolves to current working directory
+            rel_dir = tmp_dir / "rel_cwd"
+            rel_dir.mkdir()
+            prev_cwd = os.getcwd()
+            try:
+                os.chdir(rel_dir)
+                rel_entry = train_pkg.package_artifact(
+                    recipe,
+                    src_lora,
+                    manifest_path="manifest.json",
+                    metrics={"val_rf_velocity_mse_after": 7.04},
+                    copy_to_weights_dir=True,
+                    root=REPO_ROOT,
+                )
+                rel_copied = rel_dir / recipe.artifact_filename
+                self.assertTrue(rel_copied.is_file())
+                self.assertEqual(rel_entry["sha256"], train_pkg.sha256_file(rel_copied))
+                self.assertTrue(train_pkg.verify_manifest("manifest.json", root=REPO_ROOT)["ok"])
+            finally:
+                os.chdir(prev_cwd)
+
+    def test_package_cli_custom_manifest_and_weights_dir_flag(self) -> None:
+        recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_continuity_lora.yaml")
+        cfg_path = CONFIGS_DIR / "seam_continuity_lora.yaml"
+        tracked_weight = WEIGHTS_DIR / recipe.artifact_filename
+        tracked_sha_before = train_pkg.sha256_file(tracked_weight)
+        tracked_manifest_before = MANIFEST_PATH.read_text(encoding="utf-8")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            src_lora = tmp_dir / "trained.safetensors"
+            modules = {
+                (b, p): (torch.randn(4, 16), torch.randn(16, 4), 4.0)
+                for b in recipe.model["target_blocks"]
+                for p in recipe.model["target_projections"]
+            }
+            save_file(train_pkg.format_comfyui_lora_state_dict(modules), str(src_lora))
+            metrics_path = tmp_dir / "metrics.json"
+            metrics_path.write_text(json.dumps({"val_rf_velocity_mse_after": 7.04}), encoding="utf-8")
+
+            # 1. Custom --manifest with --copy-bundled stages beside the manifest and verifies cleanly
+            staged_dir = tmp_dir / "staged"
+            staged_manifest = staged_dir / "manifest.json"
+            with mock.patch("sys.stdout", new=io.StringIO()):
+                rc_pkg = train_pkg.main(
+                    [
+                        "--config",
+                        str(cfg_path),
+                        "--artifact",
+                        str(src_lora),
+                        "--metrics-json",
+                        str(metrics_path),
+                        "--manifest",
+                        str(staged_manifest),
+                        "--copy-bundled",
+                    ]
+                )
+            self.assertEqual(rc_pkg, 0)
+            self.assertTrue((staged_dir / recipe.artifact_filename).is_file())
+            self.assertEqual(
+                train_pkg.sha256_file(staged_dir / recipe.artifact_filename),
+                train_pkg.sha256_file(src_lora),
+            )
+            self.assertEqual(train_pkg.sha256_file(tracked_weight), tracked_sha_before)
+            self.assertEqual(MANIFEST_PATH.read_text(encoding="utf-8"), tracked_manifest_before)
+
+            with mock.patch("sys.stdout", new=io.StringIO()):
+                self.assertEqual(train_pkg.main(["--verify", "--manifest", str(staged_manifest)]), 0)
+                self.assertEqual(training_cli.main(["verify-manifest", "--manifest", str(staged_manifest)]), 0)
+
+            # 2. Explicit --weights-dir overrides both copy destination and verification directory
+            manifest_only_dir = tmp_dir / "manifest_only"
+            override_manifest = manifest_only_dir / "manifest.json"
+            override_weights_dir = tmp_dir / "override_weights"
+            with mock.patch("sys.stdout", new=io.StringIO()):
+                rc_override = train_pkg.main(
+                    [
+                        "--config",
+                        str(cfg_path),
+                        "--artifact",
+                        str(src_lora),
+                        "--metrics-json",
+                        str(metrics_path),
+                        "--manifest",
+                        str(override_manifest),
+                        "--weights-dir",
+                        str(override_weights_dir),
+                        "--copy-bundled",
+                    ]
+                )
+            self.assertEqual(rc_override, 0)
+            self.assertTrue((override_weights_dir / recipe.artifact_filename).is_file())
+            self.assertFalse((manifest_only_dir / recipe.artifact_filename).exists())
+
+            with mock.patch("sys.stdout", new=io.StringIO()), mock.patch("sys.stderr", new=io.StringIO()):
+                self.assertEqual(train_pkg.main(["--verify", "--manifest", str(override_manifest)]), 1)
+                self.assertEqual(
+                    train_pkg.main(
+                        [
+                            "--verify",
+                            "--manifest",
+                            str(override_manifest),
+                            "--weights-dir",
+                            str(override_weights_dir),
+                        ]
+                    ),
+                    0,
+                )
+                self.assertEqual(
+                    training_cli.main(
+                        [
+                            "verify-manifest",
+                            "--manifest",
+                            str(override_manifest),
+                            "--weights-dir",
+                            str(override_weights_dir),
+                        ]
+                    ),
+                    0,
+                )
 
     def test_package_artifact_validates_and_rejects_bad_artifacts_for_all_kinds(self) -> None:
         from h3_continuity import learned_continuity as lc
@@ -3150,6 +3718,115 @@ class LoRAFormattingAndManifestTests(unittest.TestCase):
                 weights_manifest.clear_caches()
                 self.assertFalse(lc._should_verify_weight_hash(weight_path, weight_path, None, entry=None))
 
+    def test_should_verify_weight_hash_verifies_external_paths_with_manifest_digest(self) -> None:
+        import hashlib
+        from h3_continuity import learned_continuity as lc
+        from h3_continuity import weights_manifest
+
+        lc.clear_weight_caches()
+        weights_manifest.clear_caches()
+        self.addCleanup(lc.clear_weight_caches)
+        self.addCleanup(weights_manifest.clear_caches)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            w_dir = root / "weights"
+            ext_dir = root / "models" / "loras"
+            w_dir.mkdir(parents=True)
+            ext_dir.mkdir(parents=True)
+
+            ext_published = ext_dir / "published_ext_lora.safetensors"
+            save_file({"diffusion_model.blocks.20.attn.qkv_proj.lora_down.weight": torch.zeros(4, 8)}, str(ext_published))
+            valid_digest = hashlib.sha256(ext_published.read_bytes()).hexdigest()
+
+            ext_unhashed = ext_dir / "unpublished_ext_lora.safetensors"
+            save_file({"diffusion_model.blocks.20.attn.qkv_proj.lora_down.weight": torch.ones(4, 8)}, str(ext_unhashed))
+
+            ext_custom = ext_dir / "custom_unmanifested_lora.safetensors"
+            save_file({"diffusion_model.blocks.20.attn.qkv_proj.lora_down.weight": torch.ones(4, 8)}, str(ext_custom))
+
+            # Bundled artifact inside WEIGHTS_DIR vs. freshly retrained external file sharing the bundled filename
+            bundled_in_weights = w_dir / lc.SEAM_LORA_FILENAME
+            save_file({"diffusion_model.blocks.20.attn.qkv_proj.lora_down.weight": torch.zeros(4, 8)}, str(bundled_in_weights))
+            bundled_digest = hashlib.sha256(bundled_in_weights.read_bytes()).hexdigest()
+
+            retrained_external_same_name = ext_dir / lc.SEAM_LORA_FILENAME
+            save_file({"diffusion_model.blocks.20.attn.qkv_proj.lora_down.weight": torch.full((4, 8), 2.5)}, str(retrained_external_same_name))
+
+            manifest = {
+                "manifest_version": 1,
+                "artifacts": {
+                    lc.SEAM_LORA_FILENAME: {
+                        "filename": lc.SEAM_LORA_FILENAME,
+                        "kind": "dit_lora",
+                        "storage": "bundled",
+                        "sha256": bundled_digest,
+                    },
+                    "published_ext_lora.safetensors": {
+                        "filename": "published_ext_lora.safetensors",
+                        "kind": "dit_lora",
+                        "storage": "external",
+                        "external_status": "published",
+                        "sha256": valid_digest,
+                    },
+                    "unpublished_ext_lora.safetensors": {
+                        "filename": "unpublished_ext_lora.safetensors",
+                        "kind": "dit_lora",
+                        "storage": "external",
+                        "external_status": "unpublished",
+                        "sha256": None,
+                    },
+                },
+            }
+            (w_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+            with mock.patch.object(lc, "WEIGHTS_DIR", w_dir):
+                # Bundled file inside WEIGHTS_DIR is verified against bundled sha256
+                self.assertTrue(lc._should_verify_weight_hash(bundled_in_weights, bundled_in_weights, None, entry=None))
+                self.assertIn(
+                    "diffusion_model.blocks.20.attn.qkv_proj.lora_down.weight",
+                    lc.load_seam_continuity_lora_tensors(path=bundled_in_weights, use_cache=False),
+                )
+
+                # Retrained external weight sharing a bundled filename MUST NOT be checked against bundled sha256
+                self.assertFalse(
+                    lc._should_verify_weight_hash(
+                        retrained_external_same_name, retrained_external_same_name, None, entry=None
+                    )
+                )
+                retrained_loaded = lc.load_seam_continuity_lora_tensors(
+                    path=retrained_external_same_name, use_cache=False
+                )
+                self.assertIn("diffusion_model.blocks.20.attn.qkv_proj.lora_down.weight", retrained_loaded)
+                self.assertAlmostEqual(
+                    float(retrained_loaded["diffusion_model.blocks.20.attn.qkv_proj.lora_down.weight"][0, 0].item()),
+                    2.5,
+                    places=5,
+                )
+
+                # External path matching a manifest artifact with storage="external" and a non-empty sha256 MUST be verified
+                self.assertTrue(lc._should_verify_weight_hash(ext_published, ext_published, None, entry=None))
+                loaded = lc.load_seam_continuity_lora_tensors(path=ext_published, use_cache=False)
+                self.assertIn("diffusion_model.blocks.20.attn.qkv_proj.lora_down.weight", loaded)
+
+                # Tampering with external file fails SHA-256 verification automatically
+                save_file({"diffusion_model.blocks.20.attn.qkv_proj.lora_down.weight": torch.ones(4, 8)}, str(ext_published))
+                with self.assertRaises(ValueError) as ctx:
+                    lc.load_seam_continuity_lora_tensors(path=ext_published, use_cache=False)
+                self.assertIn("SHA-256 mismatch", str(ctx.exception))
+
+                # External artifact with sha256=None and unmanifested custom files skip automatic hash checks
+                self.assertFalse(lc._should_verify_weight_hash(ext_unhashed, ext_unhashed, None, entry=None))
+                self.assertFalse(lc._should_verify_weight_hash(ext_custom, ext_custom, None, entry=None))
+                self.assertIn(
+                    "diffusion_model.blocks.20.attn.qkv_proj.lora_down.weight",
+                    lc.load_seam_continuity_lora_tensors(path=ext_unhashed, use_cache=False),
+                )
+                self.assertIn(
+                    "diffusion_model.blocks.20.attn.qkv_proj.lora_down.weight",
+                    lc.load_seam_continuity_lora_tensors(path=ext_custom, use_cache=False),
+                )
+
 
 class SmokeSpecsAndRequirementsIsolationTests(unittest.TestCase):
     def test_all_smoke_specs_resolve_weights_in_manifest_and_configs(self) -> None:
@@ -3455,6 +4132,84 @@ class SharedCalibrationAndEvaluationTests(unittest.TestCase):
             self.assertIn(metrics["calibrated_strength"], (0.35, 0.70))
             _, loaded_cal = load_vae_roundtrip_calibrator(out_path, use_cache=False)
             self.assertAlmostEqual(float(loaded_cal.calibrated_strength.item()), metrics["calibrated_strength"], places=4)
+
+    def test_train_vae_calibrator_and_photometric_eval_handle_empty_test_and_short_clips(self) -> None:
+        from h3_continuity.learned_continuity import PhasePhotometricProjector, load_vae_roundtrip_calibrator
+        from tools.training import h3_standalone_models
+        from tools.training import train as train_mod
+
+        # 1. evaluate_photometric_pairs returns None when test_pairs is empty
+        projector = PhasePhotometricProjector(hidden_dim=16)
+        self.assertIsNone(train_eval.evaluate_photometric_pairs(projector, [], torch.device("cpu")))
+
+        base_recipe = train_cfg.load_recipe(CONFIGS_DIR / "vae_roundtrip_calibrator.yaml")
+        fast_recipe = train_cfg.TrainingRecipe(
+            schema_version=base_recipe.schema_version,
+            name=base_recipe.name,
+            description=base_recipe.description,
+            kind=base_recipe.kind,
+            artifact=dict(base_recipe.artifact),
+            base_checkpoints=dict(base_recipe.base_checkpoints),
+            dataset=dict(base_recipe.dataset),
+            runtime=dict(base_recipe.runtime),
+            model={"projector_hidden_dim": 16, "calibrator_hidden_channels": 16, "ridge_lambda": 0.015},
+            training={
+                "stage_a1_steps": 2,
+                "stage_a1_max_train_clips": 2,
+                "stage_a2_round1_steps": 2,
+                "stage_a2_round2_steps": 2,
+                "stage_a2_max_rollout_clips": 2,
+                "stage_a2_closed_loop_clips": 2,
+                "candidate_strengths": [0.0, 0.35, 0.70],
+            },
+            evaluation={"eval_hops": [1, 2], "max_eval_clips": 2},
+        )
+        plan = train_cfg.resolve_runtime_plan(fast_recipe, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+        mock_vae = _MockVideoVAE(drift_scale=0.95)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # 2. Single-clip dataset (empty test_pairs & test_latents) completes without RuntimeError
+            single_clip_ds = self._make_dataset_bundle(Path(tmp) / "single.pt", num_train=1, num_test=0, tokens=7, num_pairs=0)
+            out_single = Path(tmp) / "out_single"
+            with (
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="/fake/vae.safetensors"),
+                mock.patch.object(
+                    h3_standalone_models.StandaloneMiniMaxH3VideoVAE,
+                    "from_safetensors",
+                    return_value=mock_vae,
+                ),
+            ):
+                out_path_single, metrics_single = train_mod.train_vae_calibrator(fast_recipe, plan, single_clip_ds, out_single)
+
+            self.assertTrue(out_path_single.is_file())
+            self.assertIsNone(metrics_single["stage_a1_psnr_db"])
+            self.assertIsNone(metrics_single["stage_a1_r2"])
+            self.assertIsNone(metrics_single["stage_a1_delta_e76"])
+            self.assertIsNone(metrics_single["stage_a2_hop2_psnr_db"])
+            loaded_proj_s, loaded_cal_s = load_vae_roundtrip_calibrator(out_path_single, use_cache=False)
+            self.assertTrue(torch.isfinite(loaded_proj_s.rgb_factors).all())
+            self.assertTrue(torch.isfinite(loaded_cal_s.calibrated_strength).all())
+
+            # 3. Short-clip dataset (< NUM_PHASES=5 tokens) falls back cleanly for missing phases
+            short_clip_ds = self._make_dataset_bundle(Path(tmp) / "short.pt", num_train=1, num_test=0, tokens=3, num_pairs=0)
+            out_short = Path(tmp) / "out_short"
+            with (
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="/fake/vae.safetensors"),
+                mock.patch.object(
+                    h3_standalone_models.StandaloneMiniMaxH3VideoVAE,
+                    "from_safetensors",
+                    return_value=mock_vae,
+                ),
+            ):
+                out_path_short, metrics_short = train_mod.train_vae_calibrator(fast_recipe, plan, short_clip_ds, out_short)
+
+            self.assertTrue(out_path_short.is_file())
+            self.assertIsNone(metrics_short["stage_a1_psnr_db"])
+            self.assertIsNone(metrics_short["stage_a1_r2"])
+            self.assertIsNone(metrics_short["stage_a1_delta_e76"])
+            loaded_proj_short, _ = load_vae_roundtrip_calibrator(out_path_short, use_cache=False)
+            self.assertTrue(torch.isfinite(loaded_proj_short.rgb_factors).all())
+            self.assertTrue(torch.isfinite(loaded_proj_short.rgb_bias).all())
 
     def test_train_seam_adapter_raises_clear_value_error_on_short_clips(self) -> None:
         from tools.training import train as train_mod
@@ -7747,6 +8502,245 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
                 )
             self.assertIsNone(none_best_metrics["_checkpoint_summary"]["best_step"])
             self.assertFalse(future_uncommitted.exists())
+
+    def test_earlier_step_resume_prunes_future_checkpoints_and_syncs_latest_before_interval(self) -> None:
+        import contextlib
+        import io
+        from tools.training import h3_standalone_models as h3m
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            ds_path = self._make_small_dataset_pt(tmp_dir / "ds.pt")
+            recipe_4 = self._make_fast_dit_recipe(steps=4, checkpoint_every=2, eval_every=2)
+            plan = train_cfg.resolve_runtime_plan(recipe_4, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+            target_blocks = [int(b) for b in recipe_4.model["target_blocks"]]
+            orig_check = train_mod._check_dit_lora_regression
+
+            eval_calls = {"n": 0}
+
+            def _improve_each(b, a):
+                eval_calls["n"] += 1
+                delta = 0.05 * eval_calls["n"]
+                for k in train_mod.DIT_LORA_REGRESSION_METRICS:
+                    a[k] = max(0.0, float(b[k]) - delta)
+                return orig_check(b, a)
+
+            # Produce step_0002 and step_0004 (with latest.json -> step 4 and best_step_0004)
+            out_dir = tmp_dir / "rewind_eq"
+            with (
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(train_mod, "_check_dit_lora_regression", side_effect=_improve_each),
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                train_mod.train_dit_lora(recipe_4, plan, ds_path, out_dir, checkpoint_every=2, eval_every=2)
+
+            ckpt_dir = out_dir / "checkpoints"
+            self.assertTrue((ckpt_dir / "step_0002.state.pt").is_file())
+            self.assertTrue((ckpt_dir / "step_0004.state.pt").is_file())
+            self.assertTrue((ckpt_dir / "best_step_0004.safetensors").is_file())
+            self.assertEqual(json.loads((ckpt_dir / "latest.json").read_text(encoding="utf-8"))["step"], 4)
+
+            # 1) Earlier-step resume with resumed_step == total_steps (0 steps run, no periodic checkpoint)
+            recipe_2 = self._make_fast_dit_recipe(steps=2, checkpoint_every=2, eval_every=2)
+            with (
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                _, metrics_eq = train_mod.train_dit_lora(
+                    recipe_2,
+                    plan,
+                    ds_path,
+                    out_dir,
+                    checkpoint_every=0,
+                    eval_every=2,
+                    resume=str(ckpt_dir / "step_0002.state.pt"),
+                )
+
+            self.assertEqual(metrics_eq["_checkpoint_summary"]["saved_steps"], [2])
+            self.assertFalse((ckpt_dir / "step_0004.state.pt").exists())
+            self.assertFalse((ckpt_dir / "step_0004.safetensors").exists())
+            self.assertFalse((ckpt_dir / "best_step_0004.safetensors").exists())
+            latest_after_eq = json.loads((ckpt_dir / "latest.json").read_text(encoding="utf-8"))
+            self.assertEqual(
+                latest_after_eq,
+                {"step": 2, "weights": "step_0002.safetensors", "state": "step_0002.state.pt"},
+            )
+            resolved_w, resolved_s = train_mod._resolve_resume_checkpoint("latest", ckpt_dir)
+            self.assertEqual(resolved_w.name, "step_0002.safetensors")
+            self.assertEqual(resolved_s.name, "step_0002.state.pt")
+
+            # 2) Earlier-step resume that crashes before the next checkpoint_every interval (and with best_step=None)
+            out_crash = tmp_dir / "rewind_crash"
+            def _regress_all(b, a):
+                for k in train_mod.DIT_LORA_REGRESSION_METRICS:
+                    a[k] = float(b[k]) + 0.5
+                return orig_check(b, a)
+
+            with (
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(train_mod, "_check_dit_lora_regression", side_effect=_regress_all),
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                train_mod.train_dit_lora(recipe_4, plan, ds_path, out_crash, checkpoint_every=2, eval_every=2)
+
+            crash_ckpt_dir = out_crash / "checkpoints"
+            (crash_ckpt_dir / "best_step_0004.safetensors").write_bytes(b"stale_future_best")
+            self.assertTrue((crash_ckpt_dir / "step_0004.state.pt").is_file())
+            self.assertEqual(json.loads((crash_ckpt_dir / "latest.json").read_text(encoding="utf-8"))["step"], 4)
+
+            def _crash_on_step(*args, **kwargs):
+                raise RuntimeError("simulated crash before checkpoint interval")
+
+            with (
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(train_mod, "_compute_seam_token_weights", side_effect=_crash_on_step),
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "simulated crash before checkpoint interval"):
+                    train_mod.train_dit_lora(
+                        recipe_4,
+                        plan,
+                        ds_path,
+                        out_crash,
+                        checkpoint_every=4,
+                        eval_every=4,
+                        resume=str(crash_ckpt_dir / "step_0002.state.pt"),
+                    )
+
+            self.assertFalse((crash_ckpt_dir / "step_0004.state.pt").exists())
+            self.assertFalse((crash_ckpt_dir / "step_0004.safetensors").exists())
+            self.assertFalse((crash_ckpt_dir / "best_step_0004.safetensors").exists())
+            latest_after_crash = json.loads((crash_ckpt_dir / "latest.json").read_text(encoding="utf-8"))
+            self.assertEqual(
+                latest_after_crash,
+                {"step": 2, "weights": "step_0002.safetensors", "state": "step_0002.state.pt"},
+            )
+            resolved_w, resolved_s = train_mod._resolve_resume_checkpoint("latest", crash_ckpt_dir)
+            self.assertEqual(resolved_w.name, "step_0002.safetensors")
+            self.assertEqual(resolved_s.name, "step_0002.state.pt")
+
+    def test_cross_dir_resume_prunes_stale_future_checkpoints_and_unlinks_stale_latest(self) -> None:
+        import contextlib
+        import io
+        from tools.training import h3_standalone_models as h3m
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            ds_path = self._make_small_dataset_pt(tmp_dir / "ds.pt")
+            recipe_2 = self._make_fast_dit_recipe(steps=2, checkpoint_every=2, eval_every=2)
+            recipe_4 = self._make_fast_dit_recipe(steps=4, checkpoint_every=2, eval_every=2)
+            plan = train_cfg.resolve_runtime_plan(recipe_2, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+            target_blocks = [int(b) for b in recipe_2.model["target_blocks"]]
+
+            # Create source checkpoint at step 2 in src_dir
+            src_dir = tmp_dir / "src_dir"
+            with (
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                train_mod.train_dit_lora(recipe_2, plan, ds_path, src_dir, checkpoint_every=2, eval_every=2)
+            src_state = src_dir / "checkpoints" / "step_0002.state.pt"
+            self.assertTrue(src_state.is_file())
+
+            # Create dst_dir with stale step_0004 checkpoints and latest.json -> step 4
+            dst_dir = tmp_dir / "dst_dir"
+            with (
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                train_mod.train_dit_lora(recipe_4, plan, ds_path, dst_dir, checkpoint_every=4, eval_every=4)
+            dst_ckpt_dir = dst_dir / "checkpoints"
+            (dst_ckpt_dir / "best_step_0004.safetensors").write_bytes(b"stale_dst_best")
+            self.assertTrue((dst_ckpt_dir / "step_0004.state.pt").is_file())
+            self.assertTrue((dst_ckpt_dir / "latest.json").is_file())
+
+            # Cross-dir resume from src_dir step 2 into dst_dir with resumed_step == total_steps (no save in dst_dir)
+            with (
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                _, dst_metrics = train_mod.train_dit_lora(
+                    recipe_2,
+                    plan,
+                    ds_path,
+                    dst_dir,
+                    checkpoint_every=0,
+                    eval_every=2,
+                    resume=str(src_state),
+                )
+
+            self.assertEqual(dst_metrics["_checkpoint_summary"]["saved_steps"], [])
+            self.assertFalse((dst_ckpt_dir / "step_0004.state.pt").exists())
+            self.assertFalse((dst_ckpt_dir / "step_0004.safetensors").exists())
+            self.assertFalse((dst_ckpt_dir / "best_step_0004.safetensors").exists())
+            # Stale latest.json was unlinked and NOT rewritten pointing to absent filenames
+            self.assertFalse((dst_ckpt_dir / "latest.json").exists())
+
+            # Also verify cross-dir resume unlinks a latest.json pointing to an existing custom file ahead of resumed_step
+            # or with a missing/boolean step field
+            custom_w = dst_ckpt_dir / "custom_future.safetensors"
+            custom_s = dst_ckpt_dir / "custom_future.state.pt"
+            custom_w.write_bytes(b"w")
+            custom_s.write_bytes(b"s")
+            for stale_step in (5, None, True):
+                (dst_ckpt_dir / "latest.json").write_text(
+                    json.dumps({"step": stale_step, "weights": custom_w.name, "state": custom_s.name}),
+                    encoding="utf-8",
+                )
+                with (
+                    contextlib.redirect_stderr(io.StringIO()),
+                    mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                    mock.patch.object(
+                        h3m.StandaloneMiniMaxH3DiT,
+                        "from_safetensors",
+                        side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                    ),
+                ):
+                    train_mod.train_dit_lora(
+                        recipe_2,
+                        plan,
+                        ds_path,
+                        dst_dir,
+                        checkpoint_every=0,
+                        eval_every=2,
+                        resume=str(src_state),
+                    )
+                self.assertFalse((dst_ckpt_dir / "latest.json").exists())
 
     def test_resume_eval_geometry_change_clears_incompatible_eval_history(self) -> None:
         import contextlib

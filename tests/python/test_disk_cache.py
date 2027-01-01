@@ -12,6 +12,7 @@ import types
 import unittest
 from unittest import mock
 
+import numpy as np
 import torch
 
 from tests.continuity_support import enable_comfy_cpu
@@ -225,6 +226,114 @@ class KeyTest(unittest.TestCase):
         self.assertIn("key0", why)
         self.assertIn("minimax_keyframes[0].image", why)
         self.assertNotIn("key1", why)
+
+    def test_unwrap_only_strips_comfy_lazy_dynamic_input_wrappers(self):
+        self.assertEqual(disk_cache._unwrap(None, lazy=True), {})
+        self.assertEqual(disk_cache._unwrap(["not", "a", "dict"], lazy=True), {})
+
+        # Raw 2-tuples must stay intact under both lazy=True and lazy=False.
+        raw = {"key0": (1280, 720), "key1": ("a", "b")}
+        self.assertEqual(disk_cache._unwrap(raw, lazy=True), raw)
+        self.assertEqual(disk_cache._unwrap(raw, lazy=False), raw)
+
+        # ComfyUI lazy-wrapped dynamic inputs (inner, "keys.<name>") unwrap once under lazy=True.
+        wrapped = {
+            "key0": (42, "keys.key0"),
+            "key1": ((1280, 720), "keys.key1"),
+            "key2": (("a", "b"), "keys.key2"),
+        }
+        self.assertEqual(
+            disk_cache._unwrap(wrapped, lazy=True),
+            {"key0": 42, "key1": (1280, 720), "key2": ("a", "b")},
+        )
+        # Under lazy=False, values are returned unchanged even if shaped like a wrapper.
+        self.assertEqual(disk_cache._unwrap(wrapped, lazy=False), wrapped)
+
+        # Mismatched dynamic paths or non-2-tuples must not be unwrapped under lazy=True.
+        mismatched = {
+            "key0": (42, "keys.key1"),
+            "key1": (1280, 720, "keys.key1"),
+            "key2": ("keys.key2",),
+        }
+        self.assertEqual(disk_cache._unwrap(mismatched, lazy=True), mismatched)
+
+    def test_unwrap_preserves_raw_2tuple_with_non_string_second_element(self):
+        arr = np.array([1, 2, 3])
+        raw_pair = ("meta", arr)
+
+        unwrapped_lazy = disk_cache._unwrap({"key0": raw_pair}, lazy=True)
+        self.assertIs(unwrapped_lazy["key0"], raw_pair)
+        self.assertIs(unwrapped_lazy["key0"][1], arr)
+
+        unwrapped_eager = disk_cache._unwrap({"key0": raw_pair}, lazy=False)
+        self.assertIs(unwrapped_eager["key0"], raw_pair)
+
+        wrapped_pair = (raw_pair, "keys.key0")
+        unwrapped_wrapped = disk_cache._unwrap({"key0": wrapped_pair}, lazy=True)
+        self.assertIs(unwrapped_wrapped["key0"], raw_pair)
+        self.assertIs(unwrapped_wrapped["key0"][1], arr)
+
+    def test_check_lazy_status_and_execute_compute_identical_keys_for_2tuple_inputs(self):
+        root = tempfile.mkdtemp(prefix="h3c-disk-cache-")
+        self.addCleanup(shutil.rmtree, root, True)
+        dynprompt = DynamicPrompt({
+            "1": {"class_type": "TestTimeline", "inputs": {}},
+            "2": {"class_type": "Sampler", "inputs": {"size": ["1", 0], "pair": ["1", 1]}},
+            "3": {"class_type": "H3C_DiskCache", "inputs": {
+                "result": ["2", 0], "keys.key0": ["1", 0], "keys.key1": ["1", 1],
+            }},
+        })
+        hidden = types.SimpleNamespace(dynprompt=dynprompt, unique_id="3", execution_list=None)
+        raw_keys = {"key0": (1280, 720), "key1": ("a", "b")}
+        wrapped_keys = {"key0": ((1280, 720), "keys.key0"), "key1": (("a", "b"), "keys.key1")}
+        changed_second_elem = {"key0": (1280, 721), "key1": ("a", "b")}
+        sample = latent_for(1)
+
+        with mock.patch.object(disk_cache, "node_class", lambda name: None), \
+                mock.patch.object(disk_cache, "cache_root", lambda: root), \
+                mock.patch.object(disk_cache.H3C_DiskCache, "hidden", hidden, create=True):
+            # Cache miss before saving.
+            self.assertEqual(
+                disk_cache.H3C_DiskCache.check_lazy_status(result=None, keys=raw_keys, mode="use", namespace="ns"),
+                ["result"],
+            )
+            # Save via execute (uses _unwrap(..., lazy=False)).
+            disk_cache.H3C_DiskCache.execute(result=sample, keys=raw_keys, mode="use", namespace="ns")
+
+            # Both raw 2-tuples and ComfyUI lazy-wrapped 2-tuples must hit the saved entry.
+            self.assertEqual(
+                disk_cache.H3C_DiskCache.check_lazy_status(result=None, keys=raw_keys, mode="use", namespace="ns"),
+                [],
+            )
+            self.assertEqual(
+                disk_cache.H3C_DiskCache.check_lazy_status(result=None, keys=wrapped_keys, mode="use", namespace="ns"),
+                [],
+            )
+            # Changing the second tuple element must still miss the cache.
+            self.assertEqual(
+                disk_cache.H3C_DiskCache.check_lazy_status(
+                    result=None, keys=changed_second_elem, mode="use", namespace="ns",
+                ),
+                ["result"],
+            )
+            # Execute with result=None loads the saved entry.
+            loaded_out = disk_cache.H3C_DiskCache.execute(result=None, keys=raw_keys, mode="use", namespace="ns")
+            self.assertIn("Loaded saved result", loaded_out.args[1])
+
+            # ExecutionBlocker detection still works for both wrapped and unwrapped values.
+            blocker = disk_cache.ExecutionBlocker(None)
+            self.assertEqual(
+                disk_cache.H3C_DiskCache.check_lazy_status(
+                    result=None, keys={"key0": (blocker, "keys.key0"), "key1": ("a", "b")}, mode="use", namespace="ns",
+                ),
+                [],
+            )
+            self.assertEqual(
+                disk_cache.H3C_DiskCache.check_lazy_status(
+                    result=None, keys={"key0": blocker, "key1": ("a", "b")}, mode="use", namespace="ns",
+                ),
+                [],
+            )
 
 
 class GuideFrameTest(unittest.TestCase):
@@ -1254,6 +1363,43 @@ class ClipLoraRouterTest(unittest.TestCase):
             with self.assertRaises(disk_cache.Uncacheable):
                 disk_cache.describe_key(self._graph(), "cache", "ns", {"key0": latent_for(1)},
                                         self._exec_list(object()))
+
+    def test_hashes_freenoise_window_and_active_stg_settings(self):
+        self._write_lora("stack_s1.safetensors", b"stack-s1" * 16)
+        cont_fn0 = types.SimpleNamespace(carried_video=torch.zeros(1), freenoise_window=0, lora_overrides=[])
+        cont_fn39 = types.SimpleNamespace(carried_video=torch.zeros(1), freenoise_window=39, lora_overrides=[])
+
+        def graph_with_stg(**stg_inputs):
+            g = self._graph()
+            g.get_node("router")["inputs"].update(stg_inputs)
+            return g
+
+        with mock.patch.object(disk_cache, "node_class", lambda name: None), \
+                mock.patch.object(disk_cache.folder_paths, "get_full_path", side_effect=self._resolve):
+            k_base = disk_cache.describe_key(
+                graph_with_stg(), "cache", "ns", {"key0": latent_for(1)}, self._exec_list(cont_fn0)
+            )[0]
+            k_stg_off = disk_cache.describe_key(
+                graph_with_stg(stg_scale=0.0, stg_mode="hybrid", stg_blocks="24-28"),
+                "cache", "ns", {"key0": latent_for(1)}, self._exec_list(cont_fn0),
+            )[0]
+            self.assertEqual(k_base, k_stg_off)
+
+            k_fn39 = disk_cache.describe_key(
+                graph_with_stg(), "cache", "ns", {"key0": latent_for(1)}, self._exec_list(cont_fn39)
+            )[0]
+            self.assertNotEqual(k_base, k_fn39)
+
+            k_stg_on = disk_cache.describe_key(
+                graph_with_stg(stg_scale=1.1, stg_mode="context_contrast", stg_blocks="28", stg_start=0.10, stg_end=0.38),
+                "cache", "ns", {"key0": latent_for(1)}, self._exec_list(cont_fn0),
+            )[0]
+            k_stg_hybrid = disk_cache.describe_key(
+                graph_with_stg(stg_scale=1.1, stg_mode="hybrid", stg_blocks="28", stg_start=0.10, stg_end=0.38),
+                "cache", "ns", {"key0": latent_for(1)}, self._exec_list(cont_fn0),
+            )[0]
+            self.assertNotEqual(k_base, k_stg_on)
+            self.assertNotEqual(k_stg_on, k_stg_hybrid)
 
 
 class ContinuitySchemaDriftTest(unittest.TestCase):

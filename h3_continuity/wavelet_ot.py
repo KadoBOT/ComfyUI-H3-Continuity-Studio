@@ -360,6 +360,73 @@ def _smooth_temporal_series(series: torch.Tensor) -> torch.Tensor:
     return smoothed.permute(0, 2, 1).reshape(b, t, *rest)
 
 
+def _interpolate_swd_targets(
+    swd_a: TrimmedSWDTarget,
+    swd_b: TrimmedSWDTarget,
+    weight: torch.Tensor,
+) -> TrimmedSWDTarget:
+    """Per-token 1D Wasserstein barycenter `(1 - w) * swd_a + w * swd_b` for `weight` `[T_sub]` in `[0, 1]`."""
+    w = weight.to(device=swd_a.knots_y.device, dtype=torch.float32).reshape(-1)
+    w3 = w.view(-1, 1, 1)
+    ka = swd_a.knots_y.to(device=w.device, dtype=torch.float32)
+    ka = ka.unsqueeze(0) if ka.ndim == 2 else ka
+    kb = swd_b.knots_y.to(device=w.device, dtype=torch.float32)
+    kb = kb.unsqueeze(0) if kb.ndim == 2 else kb
+    knots_y = ka + w3 * (kb - ka)
+
+    def _lerp_bound(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+        av = a.to(device=w.device, dtype=torch.float32)
+        av = av.reshape(-1) if av.ndim > 0 else av.view(1)
+        bv = b.to(device=w.device, dtype=torch.float32)
+        bv = bv.reshape(-1) if bv.ndim > 0 else bv.view(1)
+        return av + w * (bv - av)
+
+    lp10 = _lerp_bound(swd_a.luma_p10, swd_b.luma_p10)
+    lp50 = _lerp_bound(swd_a.luma_p50, swd_b.luma_p50)
+    lp85 = _lerp_bound(swd_a.luma_p85, swd_b.luma_p85)
+    lp88 = _lerp_bound(swd_a.luma_p88, swd_b.luma_p88)
+    lp95 = _lerp_bound(swd_a.luma_p95, swd_b.luma_p95)
+    outlier_cut = _compute_highlight_outlier_cut(lp50, lp85, lp88)
+    return TrimmedSWDTarget(
+        knots_y=knots_y,
+        luma_p10=lp10,
+        luma_p50=lp50,
+        luma_p85=lp85,
+        luma_p88=lp88,
+        luma_p95=lp95,
+        outlier_cut=outlier_cut,
+    )
+
+
+def _batched_masked_quantiles(values: torch.Tensor, mask: torch.Tensor, q: torch.Tensor) -> torch.Tensor:
+    """Exact linear-interpolated masked quantiles across `G` groups without host syncs.
+
+    Supports 2D `values` `[G, N]` -> `[G, Q]` and 3D `values` `[G, S, N]` -> `[G, S, Q]` with boolean `mask` `[G, N]`
+    (every group must contain at least one valid entry).
+    """
+    q_f = q.to(device=values.device, dtype=torch.float32).reshape(-1)
+    count = mask.sum(dim=1).clamp_min(1)  # [G]
+    max_int = (count - 1).unsqueeze(1)  # [G, 1]
+    pos = max_int.to(dtype=torch.float32) * q_f.unsqueeze(0)  # [G, Q]
+    lo = torch.minimum(pos.floor().long(), max_int)
+    hi = torch.minimum(pos.ceil().long(), max_int)
+    frac = pos - lo.to(dtype=pos.dtype)
+
+    if values.ndim == 2:
+        sorted_vals = torch.sort(values.masked_fill(~mask, float('inf')), dim=-1).values
+        v_lo = sorted_vals.gather(1, lo)
+        v_hi = sorted_vals.gather(1, hi)
+        return v_lo + frac * (v_hi - v_lo)
+
+    s_dim = int(values.shape[1])
+    sorted_vals = torch.sort(values.masked_fill(~mask.unsqueeze(1), float('inf')), dim=-1).values
+    lo_3 = lo.unsqueeze(1).expand(-1, s_dim, -1)
+    hi_3 = hi.unsqueeze(1).expand(-1, s_dim, -1)
+    v_lo = sorted_vals.gather(2, lo_3)
+    v_hi = sorted_vals.gather(2, hi_3)
+    return v_lo + frac.unsqueeze(1) * (v_hi - v_lo)
+
+
 def _eval_swd_rgb_delta(
     x_pts: torch.Tensor,
     luma_pts: torch.Tensor,
@@ -375,13 +442,16 @@ def _eval_swd_rgb_delta(
     whiten_inv: torch.Tensor,
     alpha: float,
     max_rgb_step: float,
+    proj_all: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Vectorized 16-slice Opponent quantile interpolation for `G` groups (`x_pts` `[G, N, 3]`)."""
     g, n_pts, _ = x_pts.shape
     k_count = int(knots_x.shape[1])
-    d_knots = knots_y.unsqueeze(0) - knots_x  # [G, K, 16]
+    knots_y_g = knots_y.unsqueeze(0) if knots_y.ndim == 2 else knots_y
+    d_knots = knots_y_g - knots_x  # [G, K, 16]
 
-    proj_all = torch.matmul(torch.matmul(x_pts, rgb2opp), theta.T)  # [G, N, 16]
+    if proj_all is None:
+        proj_all = torch.matmul(torch.matmul(x_pts, rgb2opp), theta.T)  # [G, N, 16]
     xk = knots_x.permute(0, 2, 1).reshape(g * SWD_NUM_DIRECTIONS, k_count).contiguous()
     dk = d_knots.permute(0, 2, 1).reshape(g * SWD_NUM_DIRECTIONS, k_count).contiguous()
     u = proj_all.permute(0, 2, 1).reshape(g * SWD_NUM_DIRECTIONS, n_pts).contiguous()
@@ -448,6 +518,7 @@ def apply_trimmed_swd_ot_ll2(
     q_grid = SWD_QUANTILE_GRID.to(device=ll2.device, dtype=torch.float32)
     knots_y = target.knots_y.to(device=ll2.device, dtype=torch.float32)
 
+    per_token_target = knots_y.ndim == 3
     per_token = (not pool_tokens) and (hw2 >= 16)
     if per_token:
         x_groups = rgb_map.reshape(b * t, hw2, 3)
@@ -457,40 +528,57 @@ def apply_trimmed_swd_ot_ll2(
         luma_groups = luma_map.reshape(b, t * hw2)
 
     g_count = int(x_groups.shape[0])
-    knots_list = []
-    lp10_list = []
-    lp85_list = []
-    cut_list = []
-    for gi in range(g_count):
-        xg = x_groups[gi]
-        lg = luma_groups[gi]
-        cur_p50 = torch.quantile(lg, 0.50)
-        dyn_cut = torch.maximum(anc_cut, cur_p50 + 1.25 * s_hi)
-        inlier = lg <= dyn_cut
-        has_in = int(inlier.sum().item()) >= 4
-        x_in = xg[inlier] if has_in else xg
-        l_in = lg[inlier] if has_in else lg
-        x_mid, lp10, lp85 = _extract_trimmed_midtone_pool(x_in, l_in)
-        proj_mid = (x_mid @ rgb2opp) @ theta.T
-        knots_list.append(torch.quantile(proj_mid, q_grid, dim=0))
-        lp10_list.append(lp10)
-        lp85_list.append(lp85)
-        cut_list.append(dyn_cut)
+    cur_p50 = torch.quantile(luma_groups, 0.50, dim=1)  # [G]
+    if (per_token and anc_cut.ndim > 0 and int(anc_cut.shape[0]) == t
+            and s_hi.ndim > 0 and int(s_hi.shape[0]) == t):
+        anc_cut_g = anc_cut.unsqueeze(0).expand(b, t).reshape(g_count)
+        s_hi_g = s_hi.unsqueeze(0).expand(b, t).reshape(g_count)
+    else:
+        anc_cut_pooled = anc_cut.mean() if anc_cut.ndim > 0 else anc_cut
+        s_hi_pooled = s_hi.mean() if s_hi.ndim > 0 else s_hi
+        anc_cut_g = anc_cut_pooled.expand(g_count)
+        s_hi_g = s_hi_pooled.expand(g_count)
+    cut_all = torch.maximum(anc_cut_g, cur_p50 + 1.25 * s_hi_g)  # [G]
 
-    knots_x = torch.stack(knots_list, dim=0)  # [G, K, 16]
-    l_p10_all = torch.stack(lp10_list, dim=0)  # [G]
-    l_p85_all = torch.stack(lp85_list, dim=0)  # [G]
-    cut_all = torch.stack(cut_list, dim=0)  # [G]
+    inlier = luma_groups <= cut_all.unsqueeze(1)  # [G, N]
+    eff_inlier = torch.where(inlier.sum(dim=1, keepdim=True) >= 4, inlier, True)  # [G, N]
+
+    q_bounds = torch.tensor([SWD_QUANTILE_LOW, SWD_QUANTILE_HIGH], device=ll2.device, dtype=torch.float32)
+    l_bounds = _batched_masked_quantiles(luma_groups, eff_inlier, q_bounds)  # [G, 2]
+    l_p10_all, l_p85_all = l_bounds[:, 0], l_bounds[:, 1]  # [G], [G]
+
+    mid_mask = eff_inlier & (luma_groups >= l_p10_all.unsqueeze(1)) & (luma_groups <= l_p85_all.unsqueeze(1))
+    use_mid = ((l_p85_all - l_p10_all) >= 1e-5) & (mid_mask.sum(dim=1) >= 4)
+    eff_mid = torch.where(use_mid.unsqueeze(1), mid_mask, eff_inlier)  # [G, N]
+
+    proj_all = torch.matmul(torch.matmul(x_groups, rgb2opp), theta.T)  # [G, N, 16]
+    knots_x = _batched_masked_quantiles(proj_all.permute(0, 2, 1), eff_mid, q_grid).permute(0, 2, 1)  # [G, K, 16]
 
     if per_token and temporal_smooth and t >= 2:
         k_count = int(knots_x.shape[1])
         knots_x = _smooth_temporal_series(knots_x.reshape(b, t, k_count, SWD_NUM_DIRECTIONS)).reshape(
             g_count, k_count, SWD_NUM_DIRECTIONS)
 
+    if per_token_target:
+        k_count = int(knots_x.shape[1])
+        knots_y_eval = knots_y.unsqueeze(0).expand(b, t, k_count, SWD_NUM_DIRECTIONS).reshape(
+            b * t, k_count, SWD_NUM_DIRECTIONS)
+        if not per_token:
+            x_groups = rgb_map.reshape(b * t, hw2, 3)
+            luma_groups = luma_map.reshape(b * t, hw2)
+            proj_all = proj_all.reshape(b * t, hw2, SWD_NUM_DIRECTIONS)
+            knots_x = knots_x.unsqueeze(1).expand(b, t, k_count, SWD_NUM_DIRECTIONS).reshape(
+                b * t, k_count, SWD_NUM_DIRECTIONS)
+            l_p10_all = l_p10_all.unsqueeze(1).expand(b, t).reshape(b * t)
+            l_p85_all = l_p85_all.unsqueeze(1).expand(b, t).reshape(b * t)
+            cut_all = cut_all.unsqueeze(1).expand(b, t).reshape(b * t)
+    else:
+        knots_y_eval = knots_y
+
     delta_groups = _eval_swd_rgb_delta(
-        x_groups, luma_groups, knots_x, knots_y, l_p10_all, l_p85_all, cut_all,
+        x_groups, luma_groups, knots_x, knots_y_eval, l_p10_all, l_p85_all, cut_all,
         rgb2opp=rgb2opp, opp2rgb=opp2rgb, theta=theta, whiten_inv=whiten_inv,
-        alpha=alpha, max_rgb_step=max_rgb_step,
+        alpha=alpha, max_rgb_step=max_rgb_step, proj_all=proj_all,
     )
     delta_rgb_map = delta_groups.reshape(b, t, h2, w2, 3)
     if token_ramp is not None:
@@ -724,11 +812,15 @@ def _guard_ortho_subspace(
     ph_stats: WaveletPhaseStats,
     *,
     tail_ph: WaveletPhaseStats | None,
+    end_ph: WaveletPhaseStats | None = None,
     same_shot: bool,
     seam_feather: int,
+    end_feather: int = 0,
+    t_total: int | None = None,
     idx_t: torch.Tensor,
     detail_w: float,
     color_w: float,
+    open_ramp: torch.Tensor | None = None,
     detail_ramp: torch.Tensor,
     end_fade: torch.Tensor,
     std_headroom: float = 1.0,
@@ -747,8 +839,20 @@ def _guard_ortho_subspace(
     anc_m = ph_stats.ortho_mean.to(device=cur.device, dtype=torch.float32)
     anc_s = ph_stats.ortho_std.to(device=cur.device, dtype=torch.float32)
 
+    t_span = int(t_total) if t_total is not None else int(idx_t.max().item()) + 1
+    tail_m = tail_ph.ortho_mean.to(device=cur.device, dtype=torch.float32) if (
+        tail_ph is not None and tail_ph.ortho_mean is not None
+    ) else None
+    end_m = end_ph.ortho_mean.to(device=cur.device, dtype=torch.float32) if (
+        end_ph is not None and end_ph.ortho_mean is not None
+    ) else None
+    has_end_blend = end_m is not None and (
+        (tail_m is not None and not same_shot) or end_feather > 0
+    )
+
     cur_m = proj.mean(dim=(2, 3, 4), keepdim=True)
-    centered = proj - cur_m
+    cur_m_ref = proj.mean(dim=(3, 4), keepdim=True) if has_end_blend else cur_m
+    centered = proj - cur_m_ref
     cur_s = centered.std(dim=(2, 3, 4), unbiased=False, keepdim=True).clamp_min(1e-5)
 
     # 1. One-sided variance upper-clamp (exact 0.0 when cur_s <= anc_s * std_headroom)
@@ -759,28 +863,51 @@ def _guard_ortho_subspace(
     e_fade5 = end_fade.view(1, 1, -1, 1, 1)
     delta_var = centered * (scale_s - 1.0) * (float(detail_w) * d_ramp5)
 
-    # 2. Seam-feathered mean anchor (exact 0.0 when cur_m == target_m)
+    # 2. Seam-feathered mean anchor (exact 0.0 when cur_m_ref == target_m)
     if color_w > 1e-6:
-        tail_m = tail_ph.ortho_mean.to(device=cur.device, dtype=torch.float32) if (
-            tail_ph is not None and tail_ph.ortho_mean is not None
-        ) else None
+        dist_end = float(t_span - 1) - idx_t
+        o_ramp5 = (open_ramp if open_ramp is not None else detail_ramp).view(1, 1, -1, 1, 1)
         if tail_m is not None:
-            if same_shot:
-                cap = (anc_s * ORTHO_ROOT_PULL_MAX_STD).clamp_min(1e-5)
-                far_m = tail_m + cap * torch.tanh((anc_m - tail_m) / cap)
-                if seam_feather > 0:
-                    frac = (idx_t / float(seam_feather)).clamp(0.0, 1.0)
-                    w_r = (0.5 * (1.0 - torch.cos(math.pi * frac))).view(1, 1, -1, 1, 1)
-                    target_m = tail_m + w_r * (far_m - tail_m)
+            if end_m is not None and (not same_shot or (end_feather > 0 and t_span < seam_feather + end_feather)):
+                if t_span <= 1:
+                    alpha_bridge = torch.full_like(idx_t, 0.5)
                 else:
-                    target_m = far_m
+                    frac_bridge = (idx_t / float(t_span - 1)).clamp(0.0, 1.0)
+                    alpha_bridge = 0.5 * (1.0 - torch.cos(math.pi * frac_bridge))
+                target_m = tail_m + alpha_bridge.view(1, 1, -1, 1, 1) * (end_m - tail_m)
+                m_ramp5 = torch.ones_like(d_ramp5)
             else:
-                target_m = tail_m
-            m_ramp5 = e_fade5
+                if same_shot:
+                    cap = (anc_s * ORTHO_ROOT_PULL_MAX_STD).clamp_min(1e-5)
+                    far_m = tail_m + cap * torch.tanh((anc_m - tail_m) / cap)
+                    if seam_feather > 0:
+                        frac = (idx_t / float(seam_feather)).clamp(0.0, 1.0)
+                        w_r = (0.5 * (1.0 - torch.cos(math.pi * frac))).view(1, 1, -1, 1, 1)
+                        target_m = tail_m + w_r * (far_m - tail_m)
+                    else:
+                        target_m = far_m
+                else:
+                    target_m = tail_m
+                if end_m is not None and end_feather > 0:
+                    frac_end = (dist_end / float(end_feather)).clamp(0.0, 1.0)
+                    alpha_end = (0.5 * (1.0 - torch.cos(math.pi * frac_end))).view(1, 1, -1, 1, 1)
+                    target_m = end_m + alpha_end * (target_m - end_m)
+                    m_ramp5 = torch.ones_like(d_ramp5)
+                else:
+                    m_ramp5 = e_fade5
+        elif end_m is not None and end_feather > 0:
+            eff_end_feather = min(int(end_feather), max(1, t_span - 1))
+            if t_span <= 1:
+                alpha_end = torch.full_like(idx_t, 0.5)
+            else:
+                frac_end = (dist_end / float(eff_end_feather)).clamp(0.0, 1.0)
+                alpha_end = 0.5 * (1.0 - torch.cos(math.pi * frac_end))
+            target_m = end_m + alpha_end.view(1, 1, -1, 1, 1) * (anc_m - end_m)
+            m_ramp5 = o_ramp5
         else:
             target_m = anc_m
             m_ramp5 = d_ramp5
-        delta_mean = (target_m - cur_m) * (float(color_w) * m_ramp5)
+        delta_mean = (target_m - cur_m_ref) * (float(color_w) * m_ramp5)
     else:
         delta_mean = torch.zeros_like(cur_m)
 
@@ -848,6 +975,31 @@ def compute_carried_tail_wavelet_stats(
     }
 
 
+def compute_ending_head_wavelet_stats(
+    ending_video: torch.Tensor,
+    abs_offset: int = 0,
+    *,
+    head_tokens: int = CARRIED_TAIL_TOKENS,
+) -> dict[int | str, WaveletPhaseStats]:
+    """Phase-0 / phase-1 wavelet OT stats at the immediate entry of `ending_video` (`[B, 24, T_end, H, W]`).
+
+    Uses the first token of each phase within the leading 5-token cycle (`CARRIED_TAIL_TOKENS`)
+    aligned to absolute offset `abs_offset` (`gen_end`) so closing generated tokens meet the exact
+    entry color/exposure distribution of the frozen ending.
+    """
+    z = ending_video[:1].float()
+    head = z[:, :, :int(head_tokens)]
+    t_head = int(head.shape[2])
+    p0 = [k for k in range(t_head) if (abs_offset + k) % 5 == 0]
+    p1 = [k for k in range(t_head) if (abs_offset + k) % 5 != 0]
+    first_stats = _tensor_wavelet_stats(head[:, :, :1])
+    return {
+        0: _tensor_wavelet_stats(head[:, :, p0[:1]]) if p0 else first_stats,
+        1: _tensor_wavelet_stats(head[:, :, p1[:1]]) if p1 else first_stats,
+        'all': _tensor_wavelet_stats(head),
+    }
+
+
 def _move_phase_stats(st: WaveletPhaseStats, device: torch.device) -> WaveletPhaseStats:
     swd = (
         TrimmedSWDTarget(*(t.to(device=device, dtype=torch.float32) for t in st.swd))
@@ -890,8 +1042,10 @@ def stabilize_wavelet_ot(
     strength: float = 1.0,
     color_strength: float | None = None,
     tail_stats: dict[int | str, WaveletPhaseStats] | None = None,
+    end_stats: dict[int | str, WaveletPhaseStats] | None = None,
     same_shot: bool = True,
     seam_feather: int = 0,
+    end_feather: int = 0,
     seam_ramp: int = 0,
     end_ramp: int = 0,
     phase1_structural_headroom: float = 1.05,
@@ -916,25 +1070,27 @@ def stabilize_wavelet_ot(
             continue
         ph_stats = stats[phase]
         tail_ph = tail_stats[phase] if tail_stats is not None else None
+        end_ph = end_stats[phase] if end_stats is not None else None
         cur = z[:, :, idx]
 
         idx_t = torch.tensor(idx, device=z.device, dtype=torch.float32)  # [T_sub]
-        detail_ramp = torch.ones_like(idx_t)
+        open_ramp = torch.ones_like(idx_t)
         if seam_ramp > 0:
-            detail_ramp = torch.minimum(detail_ramp, ((idx_t + 1.0) / float(seam_ramp + 1)).clamp(0.0, 1.0))
+            open_ramp = torch.minimum(open_ramp, ((idx_t + 1.0) / float(seam_ramp + 1)).clamp(0.0, 1.0))
+        dist_end = float(t - 1) - idx_t
         end_fade = torch.ones_like(idx_t)
         if end_ramp > 0:
-            dist_end = float(t - 1) - idx_t
             end_fade = ((dist_end + 1.0) / float(end_ramp + 1)).clamp(0.0, 1.0)
-            detail_ramp = torch.minimum(detail_ramp, end_fade)
+        detail_ramp = torch.minimum(open_ramp, end_fade)
 
         # 0. 21D orthogonal subspace excess variance & seam-feathered mean drift guard (0.0 when undrifted).
         ortho_headroom = ORTHO_PHASE1_STD_HEADROOM if phase == 1 else 1.0
         cur = _guard_ortho_subspace(
             cur, ph_stats,
-            tail_ph=tail_ph, same_shot=same_shot, seam_feather=seam_feather,
+            tail_ph=tail_ph, end_ph=end_ph, same_shot=same_shot,
+            seam_feather=seam_feather, end_feather=end_feather, t_total=t,
             idx_t=idx_t, detail_w=detail_w, color_w=color_w,
-            detail_ramp=detail_ramp, end_fade=end_fade, std_headroom=ortho_headroom,
+            open_ramp=open_ramp, detail_ramp=detail_ramp, end_fade=end_fade, std_headroom=ortho_headroom,
         )
 
         decomp = dwt2_haar_2level(cur)
@@ -949,23 +1105,63 @@ def stabilize_wavelet_ot(
         ll2 = decomp.ll2
         if color_w > 1e-6 and int(z.shape[1]) == 24:
             smooth_t = (phase == 1 and len(idx) >= 2)
+            end_swd = end_ph.swd if end_ph is not None else None
             if tail_ph is not None and tail_ph.swd is not None:
-                if not same_shot:
+                if end_swd is not None and (not same_shot or (end_feather > 0 and t < seam_feather + end_feather)):
+                    if t <= 1:
+                        alpha_bridge = torch.full_like(idx_t, 0.5)
+                    else:
+                        frac_bridge = (idx_t / float(t - 1)).clamp(0.0, 1.0)
+                        alpha_bridge = 0.5 * (1.0 - torch.cos(math.pi * frac_bridge))
+                    swd_target = _interpolate_swd_targets(tail_ph.swd, end_swd, alpha_bridge)
+                    ll2 = apply_trimmed_swd_ot_ll2(
+                        ll2, swd_target, alpha=color_w, token_ramp=torch.ones_like(idx_t),
+                        temporal_smooth=smooth_t)
+                elif end_swd is not None and end_feather > 0:
+                    if same_shot and ph_stats.swd is not None:
+                        if seam_feather > 0:
+                            eff_feather = min(int(seam_feather), WAVELET_SEAM_FEATHER_MAX)
+                            frac = (idx_t / float(eff_feather)).clamp(0.0, 1.0)
+                            w_root = 0.5 * (1.0 - torch.cos(math.pi * frac))
+                            base_swd = _interpolate_swd_targets(tail_ph.swd, ph_stats.swd, w_root)
+                        else:
+                            base_swd = ph_stats.swd
+                    else:
+                        base_swd = tail_ph.swd
+                    frac_end = (dist_end / float(end_feather)).clamp(0.0, 1.0)
+                    alpha_end = 0.5 * (1.0 - torch.cos(math.pi * frac_end))
+                    swd_target = _interpolate_swd_targets(end_swd, base_swd, alpha_end)
+                    ll2 = apply_trimmed_swd_ot_ll2(
+                        ll2, swd_target, alpha=color_w, token_ramp=torch.ones_like(idx_t),
+                        temporal_smooth=smooth_t)
+                elif not same_shot:
                     ll2 = apply_trimmed_swd_ot_ll2(
                         ll2, tail_ph.swd, alpha=color_w, token_ramp=end_fade,
                         temporal_smooth=smooth_t)
                 elif seam_feather > 0 and ph_stats.swd is not None:
                     eff_feather = min(int(seam_feather), WAVELET_SEAM_FEATHER_MAX)
                     frac = (idx_t / float(eff_feather)).clamp(0.0, 1.0)
-                    w_root = (0.5 * (1.0 - torch.cos(math.pi * frac))).view(1, 1, -1, 1, 1)
-                    ll2_tail = apply_trimmed_swd_ot_ll2(
-                        ll2, tail_ph.swd, alpha=color_w, token_ramp=end_fade, temporal_smooth=smooth_t)
-                    ll2_root = apply_trimmed_swd_ot_ll2(
-                        ll2, ph_stats.swd, alpha=color_w, token_ramp=end_fade, temporal_smooth=smooth_t)
-                    ll2 = ll2_tail + w_root * (ll2_root - ll2_tail)
+                    w_root = 0.5 * (1.0 - torch.cos(math.pi * frac))
+                    swd_target = _interpolate_swd_targets(tail_ph.swd, ph_stats.swd, w_root)
+                    ll2 = apply_trimmed_swd_ot_ll2(
+                        ll2, swd_target, alpha=color_w, token_ramp=end_fade, temporal_smooth=smooth_t)
                 else:
                     ll2 = apply_trimmed_swd_ot_ll2(
                         ll2, ph_stats.swd, alpha=color_w, token_ramp=end_fade, temporal_smooth=smooth_t)
+            elif end_swd is not None and end_feather > 0:
+                eff_end_feather = min(int(end_feather), max(1, t - 1))
+                if t <= 1:
+                    alpha_end = torch.full_like(idx_t, 0.5)
+                else:
+                    frac_end = (dist_end / float(eff_end_feather)).clamp(0.0, 1.0)
+                    alpha_end = 0.5 * (1.0 - torch.cos(math.pi * frac_end))
+                swd_target = (
+                    _interpolate_swd_targets(end_swd, ph_stats.swd, alpha_end)
+                    if ph_stats.swd is not None else end_swd
+                )
+                ll2 = apply_trimmed_swd_ot_ll2(
+                    ll2, swd_target, alpha=color_w, token_ramp=open_ramp,
+                    temporal_smooth=smooth_t)
             elif ph_stats.swd is not None:
                 # Fresh cut_memory clip (`same_shot=False`, no carried tail): pool across tokens with softer alpha
                 # so reverse close-ups do not overfit 63-pixel single-frame histograms onto a wide establishing shot.

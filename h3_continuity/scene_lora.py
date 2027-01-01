@@ -39,7 +39,7 @@ import torch.nn.functional as F
 from safetensors import safe_open
 from safetensors.torch import save_file
 
-from . import story_bible, store, timeline, timing
+from . import story_bible, store, timeline, timing, weights_manifest
 
 WHO = "H3 Scene Memory LoRA"
 METHOD = "h3c-scene-memory-lora-v1"
@@ -70,7 +70,7 @@ TARGET_PRESETS: dict[str, tuple[str, ...]] = {
 }
 
 _SAFE_ID_RE = re.compile(r"[^A-Za-z0-9_-]+")
-_MEM_CACHE: OrderedDict[tuple[str, int, int], "SceneLoRAAdapter"] = OrderedDict()
+_MEM_CACHE: OrderedDict[tuple[str, int | None, int | None, int | None, int | None], "SceneLoRAAdapter"] = OrderedDict()
 _MEM_CACHE_LOCK = threading.Lock()
 _MEM_CACHE_MAX = 8
 _TTT_AUTOGRAV_LOCK = threading.RLock()
@@ -354,8 +354,7 @@ def load_scene_lora(path: str | os.PathLike) -> SceneLoRAAdapter:
     src = os.fspath(path)
     if not os.path.isfile(src):
         raise FileNotFoundError(f"{WHO}: LoRA file not found: {src}")
-    st = os.stat(src)
-    cache_key = (os.path.normcase(os.path.abspath(src)), st.st_mtime_ns, st.st_size)
+    cache_key = weights_manifest.file_stat_key(src)
     with _MEM_CACHE_LOCK:
         cached = _MEM_CACHE.get(cache_key)
         if cached is not None:
@@ -1720,18 +1719,14 @@ def _prune_old_anchors(anchors_dir: str, safe_id: str, keep_path: str) -> None:
 
 
 def _resolve_explicit_lora_path(raw_path: str) -> str:
-    """Resolve an explicit ``lora_path`` via ComfyUI ``folder_paths`` when relative, matching ``execute()``."""
-    resolved = (raw_path or "").strip()
-    if resolved and not os.path.isabs(resolved):
-        try:
-            import folder_paths  # type: ignore[import-not-found]
+    """Resolve and confine an explicit ``lora_path`` to a canonical ``.safetensors`` file inside allowed ComfyUI dirs."""
+    from . import continuity_resolution
 
-            cand = folder_paths.get_full_path("loras", resolved)
-            if cand and os.path.isfile(cand):
-                resolved = cand
-        except Exception:
-            pass
-    return resolved
+    return continuity_resolution.confine_explicit_lora_path(
+        raw_path,
+        who=WHO,
+        anchors_dir=ANCHORS_DIR,
+    )
 
 
 def cache_descriptor(
@@ -1749,8 +1744,10 @@ def cache_descriptor(
     """Return a deterministic JSON-serializable descriptor for `H3C_DiskCache`, or `None` on passthrough."""
     if float(strength) == 0.0:
         return None
-    clean_override = _resolve_explicit_lora_path(lora_path)
-    if clean_override:
+    if lora_path is not None and not isinstance(lora_path, str):
+        raise ValueError(f"{WHO}: lora_path must be a string.")
+    if isinstance(lora_path, str) and ("\x00" in lora_path or lora_path.strip()):
+        clean_override = _resolve_explicit_lora_path(lora_path)
         st = os.stat(clean_override) if os.path.isfile(clean_override) else None
         return {
             "method": METHOD,
@@ -2019,7 +2016,30 @@ class H3C_SceneMemoryLoRA(io.ComfyNode):
             checks.append(validation.validate_callable(parse_blocks, blocks))
         if spatial_crop is not None and not isinstance(spatial_crop, bool) and isinstance(spatial_crop, int) and spatial_crop > 0 and spatial_crop % 2 != 0:
             checks.append(f"{WHO}: spatial_crop must be 0 or an even integer, got {spatial_crop}.")
+        if lora_path is not None:
+            if not isinstance(lora_path, str):
+                checks.append(f"{WHO}: lora_path must be a string.")
+            elif "\x00" in lora_path or lora_path.strip():
+                checks.append(validation.validate_callable(_resolve_explicit_lora_path, lora_path))
         return validation.first_error(*checks)
+
+    @classmethod
+    def fingerprint_inputs(
+        cls,
+        enabled=True,
+        strength=DEFAULT_STRENGTH,
+        lora_path="",
+        **kwargs,
+    ):
+        from . import continuity_resolution
+        return continuity_resolution.node_weights_fingerprint(
+            "H3C_SceneMemoryLoRA",
+            {
+                "enabled": enabled,
+                "strength": strength,
+                "lora_path": lora_path,
+            },
+        )
 
     @classmethod
     def execute(
@@ -2044,9 +2064,10 @@ class H3C_SceneMemoryLoRA(io.ComfyNode):
         if strength == 0.0:
             return io.NodeOutput(model.clone(), "", f"{WHO}: passed through. Strength is 0.0 (exact identity).")
 
-        explicit_path = (lora_path or "").strip()
-        if explicit_path:
-            resolved_path = _resolve_explicit_lora_path(explicit_path)
+        if lora_path is not None and not isinstance(lora_path, str):
+            raise ValueError(f"{WHO}: lora_path must be a string.")
+        if isinstance(lora_path, str) and ("\x00" in lora_path or lora_path.strip()):
+            resolved_path = _resolve_explicit_lora_path(lora_path)
             adapter = load_scene_lora(resolved_path)
             patched = patch_model_with_scene_lora(model, adapter, strength=strength)
             msg = (

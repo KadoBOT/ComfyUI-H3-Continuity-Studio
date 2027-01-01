@@ -1,3 +1,4 @@
+import copy
 import json
 import os
 import sys
@@ -1300,6 +1301,762 @@ class SmokeGateAndManifestParityTest(unittest.TestCase):
         }
         with self.assertRaisesRegex(ValueError, "unregistered_box_lora.safetensors"):
             smoke.validate_spec_weights(bad_spec)
+
+    def test_module_invocation_and_direct_script_help_succeed(self):
+        import subprocess
+
+        here = Path(__file__).resolve().parents[1]
+        for cmd in (
+            [sys.executable, "-m", "tools.smoke", "--help"],
+            [sys.executable, str(here / "tools" / "smoke.py"), "--help"],
+        ):
+            with self.subTest(cmd=cmd):
+                proc = subprocess.run(
+                    cmd,
+                    cwd=str(here),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+                self.assertIn("--spec", proc.stdout)
+                self.assertIn("--check-weights", proc.stdout)
+
+    def test_external_scene_string_paths_are_scanned_for_lora_overrides(self):
+        here = Path(__file__).resolve().parents[1]
+        manifest_path = here / "h3_continuity" / "weights" / "manifest.json"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            scenes_dir = tmp_dir / "scenes"
+            scenes_dir.mkdir()
+
+            rel_scene_path = scenes_dir / "rel_scene.json"
+            rel_scene_path.write_text(
+                json.dumps(
+                    {
+                        "timeline": {
+                            "boxes": [
+                                {
+                                    "id": "b1",
+                                    "lora_overrides": [
+                                        {
+                                            "name": "loras/rel_enabled_lora.safetensors",
+                                            "strength_model": 0.6,
+                                            "enabled": True,
+                                        },
+                                        {
+                                            "name": "rel_disabled_lora.safetensors",
+                                            "strength_model": 0.8,
+                                            "enabled": False,
+                                        },
+                                        {
+                                            "lora_name": "sub\\rel_alt_lora.SAFETENSORS",
+                                            "strength_model": 0.4,
+                                        },
+                                    ],
+                                },
+                                {
+                                    "id": "b2",
+                                    "lora_overrides": ["rel_string_lora.safetensors"],
+                                },
+                            ]
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            rel_spec = {"scene": "scenes/rel_scene.json", "arms": {"base": {}}}
+            typed_rel = smoke.extract_typed_weight_references(rel_spec, root=tmp_dir)
+            self.assertEqual(
+                typed_rel["managed"],
+                [
+                    "rel_alt_lora.SAFETENSORS",
+                    "rel_enabled_lora.safetensors",
+                    "rel_string_lora.safetensors",
+                ],
+            )
+            self.assertEqual(typed_rel["base_checkpoint"], [])
+            self.assertEqual(
+                smoke.extract_weight_references(rel_spec, root=tmp_dir),
+                [
+                    "rel_alt_lora.SAFETENSORS",
+                    "rel_enabled_lora.safetensors",
+                    "rel_string_lora.safetensors",
+                ],
+            )
+            with self.assertRaisesRegex(ValueError, "rel_alt_lora.SAFETENSORS"):
+                smoke.validate_spec_weights(rel_spec, manifest_path=manifest_path, root=tmp_dir)
+
+            abs_scene_path = tmp_dir / "abs_scene.json"
+            abs_scene_path.write_text(
+                json.dumps(
+                    {
+                        "timeline": {
+                            "boxes": [
+                                {
+                                    "id": "b1",
+                                    "lora_overrides": [
+                                        {
+                                            "name": "unregistered_abs_lora.safetensors",
+                                            "strength_model": 0.5,
+                                            "enabled": True,
+                                        },
+                                        {
+                                            "name": "disabled_abs_lora.safetensors",
+                                            "strength_model": 0.5,
+                                            "enabled": False,
+                                        },
+                                    ],
+                                }
+                            ]
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            abs_spec = {"scene": str(abs_scene_path), "arms": {"base": {}}}
+            self.assertEqual(
+                smoke.extract_typed_weight_references(abs_spec),
+                {"managed": ["unregistered_abs_lora.safetensors"], "base_checkpoint": []},
+            )
+            self.assertEqual(
+                smoke.extract_weight_references(abs_spec),
+                ["unregistered_abs_lora.safetensors"],
+            )
+            with self.assertRaisesRegex(ValueError, "unregistered_abs_lora.safetensors"):
+                smoke.validate_spec_weights(abs_spec, manifest_path=manifest_path, root=here)
+
+            disabled_scene_path = scenes_dir / "disabled_only.json"
+            disabled_scene_path.write_text(
+                json.dumps(
+                    {
+                        "timeline": {
+                            "boxes": [
+                                {
+                                    "id": "b1",
+                                    "lora_overrides": [
+                                        {
+                                            "name": "unregistered_disabled_scene_lora.safetensors",
+                                            "strength_model": 0.5,
+                                            "enabled": False,
+                                        }
+                                    ],
+                                }
+                            ]
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            disabled_spec = {"scene": "scenes/disabled_only.json", "arms": {"base": {}}}
+            self.assertEqual(
+                smoke.validate_spec_weights(disabled_spec, manifest_path=manifest_path, root=tmp_dir),
+                {"ok": True, "weights": []},
+            )
+
+            non_dict_scene_path = scenes_dir / "non_dict.json"
+            non_dict_scene_path.write_text(json.dumps(["not", "a", "dict"]), encoding="utf-8")
+            non_dict_spec = {"scene": "scenes/non_dict.json", "arms": {"base": {}}}
+            self.assertEqual(
+                smoke.extract_typed_weight_references(non_dict_spec, root=tmp_dir),
+                {"managed": [], "base_checkpoint": []},
+            )
+            self.assertEqual(
+                smoke.validate_spec_weights(non_dict_spec, manifest_path=manifest_path, root=tmp_dir),
+                {"ok": True, "weights": []},
+            )
+
+            missing_spec = {"scene": "scenes/does_not_exist.json", "arms": {"base": {}}}
+            with self.assertRaises(FileNotFoundError):
+                smoke.extract_typed_weight_references(missing_spec, root=tmp_dir)
+            with self.assertRaises(FileNotFoundError):
+                smoke.extract_weight_references(missing_spec, root=tmp_dir)
+            with self.assertRaises(FileNotFoundError):
+                smoke.validate_spec_weights(missing_spec, manifest_path=manifest_path, root=tmp_dir)
+
+            no_scene_spec = {"arms": {"base": {}}}
+            self.assertEqual(
+                smoke.extract_typed_weight_references(no_scene_spec, root=tmp_dir),
+                {"managed": [], "base_checkpoint": []},
+            )
+            self.assertEqual(
+                smoke.validate_spec_weights(no_scene_spec, manifest_path=manifest_path, root=tmp_dir),
+                {"ok": True, "weights": []},
+            )
+
+
+class ImplicitBundledWeightsTest(unittest.TestCase):
+    SEAM_LORA = "h3_seam_continuity_lora_v1.safetensors"
+    SEAM_ADAPTER = "h3_seam_transition_adapter_v1.safetensors"
+    VAE_CALIBRATOR = "h3_vae_roundtrip_calibrator_v1.safetensors"
+
+    def test_all_eight_continuity_nodes_resolve_three_default_bundled_weights(self):
+        spec = {
+            "scene": SCENE,
+            "arms": {
+                "all_eight": {
+                    "graph": {
+                        "cm": {
+                            "class_type": "H3C_ContinuationModel",
+                            "inputs": {"seam_lora_strength": 0.6},
+                        },
+                        "router": {
+                            "class_type": "H3C_ClipLoraRouter",
+                            "inputs": {"seam_lora_strength": 0.5},
+                        },
+                        "prot": {
+                            "class_type": "H3C_ContinuityProtection",
+                            "inputs": {"enabled": True, "seam_adapter_strength": 0.4},
+                        },
+                        "decode": {
+                            "class_type": "H3C_ContextAVDecode",
+                            "inputs": {"vae_calibrator_strength": 0.7},
+                        },
+                        "export": {
+                            "class_type": "H3C_ExportContinuousLatent",
+                            "inputs": {"vae_calibrator_strength": 0.8},
+                        },
+                        "tl": {
+                            "class_type": "H3C_Timeline",
+                            "inputs": {"timeline": json.dumps({"vae_calibrator_strength": 0.5})},
+                        },
+                        "learned": {
+                            "class_type": "H3C_LearnedContinuity",
+                            "inputs": {
+                                "enable_vae_calibrator": True,
+                                "enable_seam_lora": True,
+                            },
+                        },
+                        "polish": {
+                            "class_type": "H3C_SeamLatentPolish",
+                            "inputs": {"enable_seam_adapter": True},
+                        },
+                    }
+                }
+            },
+        }
+        typed = smoke.extract_typed_weight_references(spec)
+        self.assertEqual(
+            typed["managed"],
+            sorted([self.SEAM_LORA, self.SEAM_ADAPTER, self.VAE_CALIBRATOR]),
+        )
+        self.assertEqual(typed["base_checkpoint"], [])
+
+        # Passes against the real bundled manifest
+        report = smoke.validate_spec_weights(spec)
+        self.assertTrue(report["ok"])
+        self.assertEqual(
+            sorted(w["filename"] for w in report["weights"]),
+            sorted([self.SEAM_LORA, self.SEAM_ADAPTER, self.VAE_CALIBRATOR]),
+        )
+        self.assertTrue(all(w["status"] == "verified" for w in report["weights"]))
+
+    def test_each_continuity_node_resolves_across_graph_patches_and_selectors(self):
+        cases = [
+            (
+                "H3C_ContinuationModel graph",
+                {"graph": {"n": {"class_type": "H3C_ContinuationModel", "inputs": {"seam_lora_strength": 0.5}}}},
+                [self.SEAM_LORA],
+            ),
+            (
+                "H3C_ContinuationModel $select",
+                {"graph": {"$select:class_type=H3C_ContinuationModel": {"inputs": {"seam_lora_strength": 0.5}}}},
+                [self.SEAM_LORA],
+            ),
+            (
+                "H3C_ClipLoraRouter graph_patches set_inputs",
+                {
+                    "graph_patches": [
+                        {
+                            "op": "set_inputs",
+                            "select": {"class_type": "H3C_ClipLoraRouter"},
+                            "inputs": {"seam_lora_strength": 0.35},
+                        }
+                    ]
+                },
+                [self.SEAM_LORA],
+            ),
+            (
+                "H3C_ContinuityProtection graph_patches add_node",
+                {
+                    "graph_patches": [
+                        {
+                            "op": "add_node",
+                            "id": "p1",
+                            "class_type": "H3C_ContinuityProtection",
+                            "inputs": {"seam_adapter_strength": 0.5},
+                        }
+                    ]
+                },
+                [self.SEAM_ADAPTER],
+            ),
+            (
+                "H3C_ContextAVDecode graph_patches set_inputs",
+                {
+                    "graph_patches": [
+                        {
+                            "op": "set_inputs",
+                            "select": {"class_type": "H3C_ContextAVDecode"},
+                            "inputs": {"vae_calibrator_strength": 0.4},
+                        }
+                    ]
+                },
+                [self.VAE_CALIBRATOR],
+            ),
+            (
+                "H3C_ExportContinuousLatent $select",
+                {"graph": {"$select:class_type=H3C_ExportContinuousLatent": {"inputs": {"vae_calibrator_strength": 0.4}}}},
+                [self.VAE_CALIBRATOR],
+            ),
+            (
+                "H3C_Timeline $select:role=timeline json",
+                {
+                    "graph": {
+                        "$select:role=timeline": {
+                            "inputs": {"timeline": json.dumps({"vae_calibrator_strength": 0.4})}
+                        }
+                    }
+                },
+                [self.VAE_CALIBRATOR],
+            ),
+            (
+                "H3C_Timeline graph_patches role=timeline direct field",
+                {
+                    "graph_patches": [
+                        {
+                            "op": "set_inputs",
+                            "select": {"role": "timeline"},
+                            "inputs": {"vae_calibrator_strength": 0.4},
+                        }
+                    ]
+                },
+                [self.VAE_CALIBRATOR],
+            ),
+            (
+                "H3C_LearnedContinuity partial node without vae link",
+                {
+                    "graph": {
+                        "lc": {
+                            "class_type": "H3C_LearnedContinuity",
+                            "inputs": {"enable_vae_calibrator": True, "enable_seam_lora": False},
+                        }
+                    }
+                },
+                [self.VAE_CALIBRATOR],
+            ),
+            (
+                "H3C_LearnedContinuity with $link vae and seam_lora only",
+                {
+                    "graph": {
+                        "lc": {
+                            "class_type": "H3C_LearnedContinuity",
+                            "inputs": {
+                                "vae": {"$link": {"role": "video_vae", "input": "vae"}},
+                                "enable_vae_calibrator": False,
+                                "enable_seam_lora": True,
+                            },
+                        }
+                    }
+                },
+                [self.SEAM_LORA],
+            ),
+            (
+                "H3C_SeamLatentPolish add_node default inputs",
+                {
+                    "graph_patches": [
+                        {
+                            "op": "add_node",
+                            "id": "polish",
+                            "class_type": "H3C_SeamLatentPolish",
+                        }
+                    ]
+                },
+                [self.SEAM_ADAPTER],
+            ),
+        ]
+        for label, arm_patch, expected in cases:
+            with self.subTest(label=label):
+                spec = {"scene": SCENE, "arms": {"a": arm_patch}}
+                typed = smoke.extract_typed_weight_references(spec)
+                self.assertEqual(typed["managed"], expected)
+                self.assertEqual(typed["base_checkpoint"], [])
+
+    def test_timeline_and_settings_fields_resolve_through_h3c_timeline(self):
+        # scene["timeline"]
+        scene_tl = copy.deepcopy(SCENE)
+        scene_tl["timeline"]["vae_calibrator_strength"] = 0.5
+        self.assertEqual(
+            smoke.extract_typed_weight_references({"scene": scene_tl, "arms": {"a": {}}})["managed"],
+            [self.VAE_CALIBRATOR],
+        )
+        # arm overrides scene["timeline"] back to 0.0
+        self.assertEqual(
+            smoke.extract_typed_weight_references(
+                {
+                    "scene": scene_tl,
+                    "arms": {
+                        "off": {"timeline": {"vae_calibrator_strength": 0.0}},
+                        "on": {},
+                    },
+                },
+                arms=["off"],
+            )["managed"],
+            [],
+        )
+        self.assertEqual(
+            smoke.extract_typed_weight_references(
+                {
+                    "scene": scene_tl,
+                    "arms": {
+                        "off": {"timeline": {"vae_calibrator_strength": 0.0}},
+                        "on": {},
+                    },
+                },
+                arms=["on"],
+            )["managed"],
+            [self.VAE_CALIBRATOR],
+        )
+
+        # arm["timeline"]
+        self.assertEqual(
+            smoke.extract_typed_weight_references(
+                {"scene": SCENE, "arms": {"a": {"timeline": {"vae_calibrator_strength": 0.6}}}}
+            )["managed"],
+            [self.VAE_CALIBRATOR],
+        )
+
+        # scene["settings"]
+        scene_settings = copy.deepcopy(SCENE)
+        scene_settings["settings"]["vae_calibrator_strength"] = 0.4
+        self.assertEqual(
+            smoke.extract_typed_weight_references({"scene": scene_settings, "arms": {"a": {}}})["managed"],
+            [self.VAE_CALIBRATOR],
+        )
+
+        # arm["settings"]
+        self.assertEqual(
+            smoke.extract_typed_weight_references(
+                {"scene": SCENE, "arms": {"a": {"settings": {"vae_calibrator_strength": 0.3}}}}
+            )["managed"],
+            [self.VAE_CALIBRATOR],
+        )
+
+    def test_zero_negative_strengths_and_disabled_toggles_produce_no_weights(self):
+        spec = {
+            "scene": SCENE,
+            "arms": {
+                "inactive": {
+                    "timeline": {"vae_calibrator_strength": 0.0},
+                    "settings": {"vae_calibrator_strength": -0.2},
+                    "graph": {
+                        "cm_zero": {
+                            "class_type": "H3C_ContinuationModel",
+                            "inputs": {"seam_lora_strength": 0.0},
+                        },
+                        "cm_neg": {
+                            "class_type": "H3C_ContinuationModel",
+                            "inputs": {"seam_lora_strength": -0.5},
+                        },
+                        "router_zero": {
+                            "class_type": "H3C_ClipLoraRouter",
+                            "inputs": {"seam_lora_strength": 0.0},
+                        },
+                        "prot_disabled": {
+                            "class_type": "H3C_ContinuityProtection",
+                            "inputs": {"enabled": False, "seam_adapter_strength": 0.8},
+                        },
+                        "decode_zero": {
+                            "class_type": "H3C_ContextAVDecode",
+                            "inputs": {"vae_calibrator_strength": 0.0},
+                        },
+                        "export_neg": {
+                            "class_type": "H3C_ExportContinuousLatent",
+                            "inputs": {"vae_calibrator_strength": -0.1},
+                        },
+                        "learned_off": {
+                            "class_type": "H3C_LearnedContinuity",
+                            "inputs": {
+                                "enable_vae_calibrator": False,
+                                "calibrator_weights": "custom_disabled_cal.safetensors",
+                                "enable_seam_lora": False,
+                                "lora_weights": "custom_disabled_lora.safetensors",
+                            },
+                        },
+                        "learned_zero": {
+                            "class_type": "H3C_LearnedContinuity",
+                            "inputs": {
+                                "enable_vae_calibrator": True,
+                                "calibrator_blend": 0.0,
+                                "enable_seam_lora": True,
+                                "seam_lora_strength": 0.0,
+                            },
+                        },
+                        "polish_off": {
+                            "class_type": "H3C_SeamLatentPolish",
+                            "inputs": {
+                                "enable_seam_adapter": False,
+                                "adapter_weights": "custom_disabled_adapter.safetensors",
+                            },
+                        },
+                        "polish_zero": {
+                            "class_type": "H3C_SeamLatentPolish",
+                            "inputs": {
+                                "enable_seam_adapter": True,
+                                "seam_adapter_strength": 0.0,
+                            },
+                        },
+                    },
+                }
+            },
+        }
+        typed = smoke.extract_typed_weight_references(spec)
+        self.assertEqual(typed, {"managed": [], "base_checkpoint": []})
+        self.assertEqual(smoke.validate_spec_weights(spec), {"ok": True, "weights": []})
+
+    def test_selectable_weight_overrides_and_blank_fallbacks(self):
+        spec_custom = {
+            "scene": SCENE,
+            "arms": {
+                "custom": {
+                    "graph": {
+                        "lc": {
+                            "class_type": "H3C_LearnedContinuity",
+                            "inputs": {
+                                "enable_vae_calibrator": True,
+                                "calibrator_weights": "weights/custom_cal.safetensors",
+                                "enable_seam_lora": True,
+                                "lora_weights": "custom_lora.safetensors",
+                            },
+                        },
+                        "polish": {
+                            "class_type": "H3C_SeamLatentPolish",
+                            "inputs": {
+                                "enable_seam_adapter": True,
+                                "adapter_weights": "custom_adapter.safetensors",
+                            },
+                        },
+                    }
+                }
+            },
+        }
+        self.assertEqual(
+            smoke.extract_typed_weight_references(spec_custom)["managed"],
+            ["custom_adapter.safetensors", "custom_cal.safetensors", "custom_lora.safetensors"],
+        )
+
+        spec_blank = {
+            "scene": SCENE,
+            "arms": {
+                "blank": {
+                    "graph": {
+                        "lc": {
+                            "class_type": "H3C_LearnedContinuity",
+                            "inputs": {
+                                "enable_vae_calibrator": True,
+                                "calibrator_weights": "   ",
+                                "enable_seam_lora": True,
+                                "lora_weights": "",
+                            },
+                        },
+                        "polish": {
+                            "class_type": "H3C_SeamLatentPolish",
+                            "inputs": {
+                                "enable_seam_adapter": True,
+                                "adapter_weights": "",
+                            },
+                        },
+                    }
+                }
+            },
+        }
+        self.assertEqual(
+            smoke.extract_typed_weight_references(spec_blank)["managed"],
+            sorted([self.SEAM_LORA, self.SEAM_ADAPTER, self.VAE_CALIBRATOR]),
+        )
+
+    def test_validate_spec_weights_and_cli_fail_on_corrupt_manifest_missing_file_and_missing_recipe(self):
+        import subprocess
+
+        here = Path(__file__).resolve().parents[1]
+        base_manifest = json.loads((here / "h3_continuity" / "weights" / "manifest.json").read_text(encoding="utf-8"))
+        spec = {
+            "scene": SCENE,
+            "arms": {
+                "active": {
+                    "graph": {
+                        "cm": {
+                            "class_type": "H3C_ContinuationModel",
+                            "inputs": {"seam_lora_strength": 0.5},
+                        },
+                        "prot": {
+                            "class_type": "H3C_ContinuityProtection",
+                            "inputs": {"seam_adapter_strength": 0.5},
+                        },
+                        "decode": {
+                            "class_type": "H3C_ContextAVDecode",
+                            "inputs": {"vae_calibrator_strength": 0.5},
+                        },
+                    }
+                }
+            },
+        }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            # 1. Missing bundled weight files on disk (manifest in tmp_dir without .safetensors files)
+            mp_missing = tmp_dir / "manifest.json"
+            mp_missing.write_text(json.dumps(base_manifest), encoding="utf-8")
+            with self.assertRaises(FileNotFoundError):
+                smoke.validate_spec_weights(spec, manifest_path=mp_missing, root=here)
+
+            # 2. Corrupt SHA-256 hash when files exist
+            corrupt_dir = tmp_dir / "corrupt"
+            corrupt_dir.mkdir()
+            for fname in (self.SEAM_LORA, self.SEAM_ADAPTER, self.VAE_CALIBRATOR):
+                (corrupt_dir / fname).write_bytes(b"corrupt-payload")
+            corrupt_manifest = copy.deepcopy(base_manifest)
+            for fname in (self.SEAM_LORA, self.SEAM_ADAPTER, self.VAE_CALIBRATOR):
+                corrupt_manifest["artifacts"][fname]["size_bytes"] = len(b"corrupt-payload")
+                corrupt_manifest["artifacts"][fname]["sha256"] = "0" * 64
+            mp_corrupt = corrupt_dir / "manifest.json"
+            mp_corrupt.write_text(json.dumps(corrupt_manifest), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+                smoke.validate_spec_weights(spec, manifest_path=mp_corrupt, root=here)
+
+            # 3. Missing training recipe
+            bad_recipe_manifest = copy.deepcopy(base_manifest)
+            bad_recipe_manifest["artifacts"][self.SEAM_LORA]["recipe"] = "configs/training/does_not_exist.yaml"
+            mp_recipe = tmp_dir / "manifest_recipe.json"
+            mp_recipe.write_text(json.dumps(bad_recipe_manifest), encoding="utf-8")
+            with self.assertRaisesRegex(FileNotFoundError, "missing recipe"):
+                smoke.validate_spec_weights(spec, manifest_path=mp_recipe, root=here)
+
+            # 4. CLI --check-weights without --graph passes on real manifest and fails with exit code 1 when invalid
+            spec_path = tmp_dir / "implicit_spec.json"
+            spec_path.write_text(json.dumps(spec), encoding="utf-8")
+            proc_ok = subprocess.run(
+                [sys.executable, str(here / "tools" / "smoke.py"), "--check-weights", "--spec", str(spec_path)],
+                cwd=str(here),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_ok.returncode, 0, msg=proc_ok.stderr)
+            payload = json.loads(proc_ok.stdout)
+            self.assertTrue(payload["ok"])
+            self.assertEqual(
+                sorted(w["filename"] for w in payload["weights"]),
+                sorted([self.SEAM_LORA, self.SEAM_ADAPTER, self.VAE_CALIBRATOR]),
+            )
+
+            bad_spec_path = tmp_dir / "bad_override_spec.json"
+            bad_spec_path.write_text(
+                json.dumps(
+                    {
+                        "scene": SCENE,
+                        "arms": {
+                            "bad": {
+                                "graph": {
+                                    "lc": {
+                                        "class_type": "H3C_LearnedContinuity",
+                                        "inputs": {
+                                            "enable_vae_calibrator": True,
+                                            "calibrator_weights": "unregistered_calibrator.safetensors",
+                                        },
+                                    }
+                                }
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            proc_fail = subprocess.run(
+                [sys.executable, str(here / "tools" / "smoke.py"), "--check-weights", "--spec", str(bad_spec_path)],
+                cwd=str(here),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_fail.returncode, 1)
+
+    def test_existing_smoke_specs_do_not_falsely_flag_continuation_model(self):
+        here = Path(__file__).resolve().parents[1]
+        for spec_name in ("s1_phase2.json", "s1_antiburn03.json"):
+            with self.subTest(spec_name=spec_name):
+                spec_path = here / "examples" / "prefixstream_scenes" / "smoke" / spec_name
+                spec = json.loads(spec_path.read_text(encoding="utf-8"))
+                typed = smoke.extract_typed_weight_references(spec, root=here)
+                self.assertNotIn(self.SEAM_LORA, typed["managed"])
+                self.assertNotIn(self.SEAM_ADAPTER, typed["managed"])
+                self.assertNotIn(self.VAE_CALIBRATOR, typed["managed"])
+                self.assertEqual(typed["managed"], ["h3_antiburn_universal_v1.safetensors"])
+
+    def test_arm_filtering_scopes_implicit_bundled_weights(self):
+        spec = {
+            "scene": SCENE,
+            "arms": {
+                "base": {
+                    "graph": {
+                        "cm": {
+                            "class_type": "H3C_ContinuationModel",
+                            "inputs": {"seam_lora_strength": 0.0},
+                        }
+                    }
+                },
+                "lora_arm": {
+                    "graph": {
+                        "cm": {
+                            "class_type": "H3C_ContinuationModel",
+                            "inputs": {"seam_lora_strength": 0.5},
+                        }
+                    }
+                },
+                "cal_arm": {
+                    "timeline": {"vae_calibrator_strength": 0.5},
+                },
+            },
+        }
+        self.assertEqual(smoke.extract_typed_weight_references(spec, arms=["base"])["managed"], [])
+        self.assertEqual(smoke.extract_typed_weight_references(spec, arms=["lora_arm"])["managed"], [self.SEAM_LORA])
+        self.assertEqual(smoke.extract_typed_weight_references(spec, arms=["cal_arm"])["managed"], [self.VAE_CALIBRATOR])
+        self.assertEqual(
+            smoke.extract_typed_weight_references(spec)["managed"],
+            sorted([self.SEAM_LORA, self.VAE_CALIBRATOR]),
+        )
+
+    def test_new_node_weight_spec_automatically_extends_smoke_detection(self):
+        from unittest import mock
+        from h3_continuity import continuity_resolution
+
+        synthetic_spec = (
+            continuity_resolution.NodeWeightSpec(
+                kind="seam_adapter",
+                node_id="H3C_FutureContinuityNode",
+                strength_input="future_strength",
+                default_strength=0.0,
+            ),
+        )
+        spec = {
+            "scene": SCENE,
+            "arms": {
+                "future": {
+                    "graph": {
+                        "fn": {
+                            "class_type": "H3C_FutureContinuityNode",
+                            "inputs": {"future_strength": 0.4},
+                        }
+                    }
+                }
+            },
+        }
+        with mock.patch.dict(
+            continuity_resolution.NODE_WEIGHT_SPECS,
+            {"H3C_FutureContinuityNode": synthetic_spec},
+            clear=False,
+        ):
+            typed = smoke.extract_typed_weight_references(spec)
+        self.assertEqual(typed["managed"], [self.SEAM_ADAPTER])
 
 
 if __name__ == "__main__":

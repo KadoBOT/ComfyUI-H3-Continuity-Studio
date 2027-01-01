@@ -17,7 +17,7 @@ import json
 import logging
 import os
 import pickle
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Iterable
 
 logger = logging.getLogger(__name__)
@@ -86,18 +86,48 @@ def assign_sequence_splits(
     return {s: ("test" if s in test_set else "train") for s in unique}
 
 
+def _resolve_bundle_manifest_path(bundle_dir: Path, meta: dict[str, Any]) -> Path | None:
+    """Resolve ``meta['manifest_file']`` confined to ``bundle_dir``, or return ``None``."""
+    raw_manifest = meta.get("manifest_file")
+    if raw_manifest is None:
+        rel_path = Path(H3C_MANIFEST_FILENAME)
+    else:
+        if not isinstance(raw_manifest, str) or not raw_manifest.strip():
+            return None
+        rel = raw_manifest.strip()
+        rel_path = Path(rel)
+        win_path = PureWindowsPath(rel)
+        if (
+            rel_path.is_absolute()
+            or bool(rel_path.anchor)
+            or bool(rel_path.drive)
+            or win_path.is_absolute()
+            or bool(win_path.anchor)
+            or bool(win_path.drive)
+        ):
+            return None
+    try:
+        bundle_root = bundle_dir.resolve()
+        candidate = (bundle_root / rel_path).resolve()
+        candidate.relative_to(bundle_root)
+        return candidate if candidate.is_file() else None
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
 def is_h3c_dataset_bundle(path: str | Path) -> bool:
     """Return ``True`` if ``path`` is a valid ``h3c-dataset-v1`` bundle directory."""
     p = Path(path)
     meta_path = p / H3C_METADATA_FILENAME
-    manifest_path = p / H3C_MANIFEST_FILENAME
-    if not (p.is_dir() and meta_path.is_file() and manifest_path.is_file()):
+    if not (p.is_dir() and meta_path.is_file()):
         return False
     try:
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
-    return isinstance(meta, dict) and meta.get("format") == H3C_DATASET_FORMAT
+    if not (isinstance(meta, dict) and meta.get("format") == H3C_DATASET_FORMAT):
+        return False
+    return _resolve_bundle_manifest_path(p, meta) is not None
 
 
 def discover_h3c_bundles(root: str | Path) -> list[Path]:
@@ -415,7 +445,32 @@ def _resolve_bundle_splits(
                 for s in sorted_sequences
             }
             return splits, "exported+assigned"
-        return {s: exported_splits[s] for s in sorted_sequences}, "exported"
+        resolved = {s: exported_splits[s] for s in sorted_sequences}
+        unique_classes = set(resolved.values())
+        if len(sorted_sequences) >= 2 and unique_classes == {"train"}:
+            logger.warning(
+                "Exported splits are all 'train' across %d populated sequences %s; "
+                "rebalancing deterministically with assign_sequence_splits (seed=%d, test_fraction=%.3f).",
+                len(sorted_sequences),
+                sorted_sequences,
+                int(split_seed),
+                float(test_fraction),
+            )
+            splits = assign_sequence_splits(
+                sorted_sequences,
+                held_out_sequences=None,
+                test_fraction=test_fraction,
+                seed=split_seed,
+            )
+            return splits, "exported_rebalanced"
+        if unique_classes == {"test"}:
+            logger.warning(
+                "Exported splits are all 'test' across %d populated sequences %s with no 'train' split; "
+                "preserving explicit 'test' assignments to protect held-out evaluation sequences.",
+                len(sorted_sequences),
+                sorted_sequences,
+            )
+        return resolved, "exported"
 
     splits = assign_sequence_splits(
         sorted_sequences,
@@ -452,11 +507,16 @@ def _load_h3c_bundles(
             or _clean_label(proj.get("title"))
             or bdir.name
         )
-        manifest_name = str(meta.get("manifest_file") or H3C_MANIFEST_FILENAME)
         samples_dir = str(meta.get("samples_dir") or H3C_SAMPLES_DIRNAME)
-        manifest_path = bdir / manifest_name
-        if not manifest_path.is_file():
-            continue
+        manifest_path = _resolve_bundle_manifest_path(bdir, meta)
+        if manifest_path is None:
+            reported_manifest = meta.get("manifest_file")
+            if reported_manifest is None:
+                reported_manifest = H3C_MANIFEST_FILENAME
+            raise ValueError(
+                f"Invalid or out-of-bundle manifest_file {reported_manifest!r} "
+                f"in dataset bundle {bdir.name!r}."
+            )
 
         meta_splits_obj = meta.get("splits") if isinstance(meta.get("splits"), dict) else {}
         meta_seq_splits = (
@@ -774,27 +834,20 @@ def _load_raw_sequences(
     max_per_sequence: int,
 ) -> dict[str, Any]:
     seq_entries = discover_sequences(root, max_per_sequence=max_per_sequence)
-    seq_names = [name for name, _ in seq_entries]
     explicit_held_out = {
         cleaned for name in (held_out_sequences or ()) if (cleaned := _clean_label(name)) is not None
     }
-    split_source = "held_out_sequences" if any(name in explicit_held_out for name in seq_names) else "assigned"
-    splits = assign_sequence_splits(
-        seq_names,
-        held_out_sequences=explicit_held_out,
-        test_fraction=test_fraction,
-        seed=split_seed,
-    )
 
     clips: list[dict[str, Any]] = []
     continuation_pairs: list[dict[str, Any]] = []
+    populated_seq_names: list[str] = []
+    skipped_empty_sequences: list[str] = []
 
     for seq_name, limit in seq_entries:
         seq_dir = root / seq_name
         mpath = seq_dir / "manifest.json"
         manifest = json.loads(mpath.read_text(encoding="utf-8"))
         segs = sorted(manifest.get("segments", []), key=lambda s: int(s.get("index", 0)))[:limit]
-        split_label = splits.get(seq_name, "train")
 
         has_lineage_fields = any("carried_from" in s for s in segs if isinstance(s, dict))
         seq_samples: list[dict[str, Any]] = []
@@ -822,7 +875,7 @@ def _load_raw_sequences(
             clips.append(
                 {
                     "seq": seq_name,
-                    "split": split_label,
+                    "split": "train",
                     "sample_id": str(stem),
                     "index": idx_val,
                     "stem": stem,
@@ -857,6 +910,11 @@ def _load_raw_sequences(
             if created:
                 loaded_by_created[created] = sample_entry
 
+        if not seq_samples:
+            skipped_empty_sequences.append(seq_name)
+            continue
+        populated_seq_names.append(seq_name)
+
         for curr in seq_samples:
             if curr["context_frames"] <= 0:
                 continue
@@ -867,7 +925,7 @@ def _load_raw_sequences(
                     continue
                 pair = _build_continuation_pair(
                     seq_name=seq_name,
-                    split_label=split_label,
+                    split_label="train",
                     prev_sample=parent,
                     curr_sample=curr,
                     lineage_verified=True,
@@ -878,7 +936,7 @@ def _load_raw_sequences(
                     continue
                 pair = _build_continuation_pair(
                     seq_name=seq_name,
-                    split_label=split_label,
+                    split_label="train",
                     prev_sample=parent,
                     curr_sample=curr,
                     lineage_verified=False,
@@ -886,8 +944,37 @@ def _load_raw_sequences(
             if pair is not None:
                 continuation_pairs.append(pair)
 
+    skipped_empty_sequences = sorted(skipped_empty_sequences)
+    if skipped_empty_sequences:
+        logger.warning(
+            "Skipped %d empty raw sequence folder(s) with no loadable clips: %s.",
+            len(skipped_empty_sequences),
+            skipped_empty_sequences,
+        )
+
+    split_source = (
+        "held_out_sequences"
+        if any(name in explicit_held_out for name in populated_seq_names)
+        else "assigned"
+    )
+    splits = assign_sequence_splits(
+        populated_seq_names,
+        held_out_sequences=explicit_held_out,
+        test_fraction=test_fraction,
+        seed=split_seed,
+    )
+    for clip in clips:
+        clip["split"] = splits.get(clip["seq"], "train")
+    for pair in continuation_pairs:
+        pair["split"] = splits.get(pair["seq"], "train")
+
     train_seqs = sorted({c["seq"] for c in clips if c["split"] == "train"})
     test_seqs = sorted({c["seq"] for c in clips if c["split"] == "test"})
+    overlap = sorted(set(train_seqs) & set(test_seqs))
+    if overlap:
+        raise ValueError(
+            f"Resolved dataset splits have sequence overlap between train and test: {overlap}."
+        )
     return {
         "clips": clips,
         "continuation_pairs": continuation_pairs,
@@ -901,6 +988,7 @@ def _load_raw_sequences(
             "num_verified_continuation_pairs": sum(1 for p in continuation_pairs if p.get("lineage_verified")),
             "train_sequences": train_seqs,
             "held_out_test_sequences": test_seqs,
+            "skipped_empty_sequences": skipped_empty_sequences,
             "split_assignments": dict(splits),
             "split_seed": int(split_seed),
             "split_source": split_source,

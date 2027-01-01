@@ -1,43 +1,43 @@
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
-import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=c9165e7c5d62';
-import {LibraryManager} from './h3c_library_manager.mjs?v=0c61de4ec5f6';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=4fdd9ade0ea0';
+import {LibraryManager} from './h3c_library_manager.mjs?v=49ab37b8130f';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=e592a2b8749a';
-import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=6f3a2a304096';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=f340d62c8579';
+import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=549e77566148';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=ee5df241668f';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=0416a49f95e5';
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
-import { addBox, clipAudioPitchPreserve, clipReverse, clipSpeed, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, reconcileMarkers, removeBridge, renderedFrames, resolveSpatialMaskAtFrame, serialize, setAudioClipMix, snapFrames, snapshotClipPlacements, soundtrackLine, soundtrackSlots, sourceFrameToTimelineOffset, timelineOffsetToSourceFrame, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=6f800b646033';
-import { addPictures } from './h3c_pictures.mjs?v=53ec2dca1924';
+import { addBox, clipAudioPitchPreserve, clipReverse, clipSpeed, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, reconcileMarkers, removeBridge, renderedFrames, resolveSpatialMaskAtFrame, serialize, setAudioClipMix, snapFrames, snapshotClipPlacements, soundtrackLine, soundtrackSlots, sourceFrameToTimelineOffset, timelineOffsetToSourceFrame, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=759e818babe7';
+import { addPictures } from './h3c_pictures.mjs?v=34e3dc71e1de';
 import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
 
-import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame as partialTimelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=92d3d00667f0';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=cc9711c43a49';
+import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame as partialTimelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=205e7ed2c8d7';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=866c480de3df';
 import { ComparePlayer } from './h3c_compare_player.mjs?v=03ffd4931b14';
-import {historyShortcut} from './h3c_history.mjs?v=e2199d9c7b98';
+import {historyShortcut} from './h3c_history.mjs?v=586917da885d';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
 import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=6ff91d818c20';
 import {bindActionButton, bindLabeledControl, bindMenuPopover, bindSplitter, bindTablist, createLiveAnnouncer, wireRadioGroup} from './h3c_a11y.mjs?v=07682f0adb7b';
 import {createModalFocusManager, getActiveModalLayers, openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=68dd422a5a91';
-import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=7a073b12620f';
+import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=2ead2e4b939d';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=ea4973d533ce';
-import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=3a29701f51c7';
+import {StageTransport} from './h3c_transport.mjs?v=8872a8295523';
+import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=83ca7ccb4fd8';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=02e6ecbdfc3c';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=a3c51e946d28';
-import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=c1676b2f8510';
-import {NLE_EXPORT_URL, buildNleExportPayload} from './h3c_nle_export.mjs?v=75b685d2abc9';
-import {executeMatchFrame, resolveLivePlayheadMatch} from './h3c_frame_capture.mjs?v=4a7a0dbf353f';
-import {CACHED_REF_COPY, CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=d89bc6b31170';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=1910ea3b44b0';
+import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=305d43b7bc6f';
+import {NLE_EXPORT_URL, buildNleExportPayload} from './h3c_nle_export.mjs?v=03dfcd28e23e';
+import {executeMatchFrame, resolveLivePlayheadMatch} from './h3c_frame_capture.mjs?v=e7f8a0215e8a';
+import {CACHED_REF_COPY, CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=3663aac9052f';
 import {computeStudioCapabilities} from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=5130148a4442';
-import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=39a66f509891';
+import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=5a2e35d3fbef';
 import {
   SHORTCUT_MODE_OPTIONS,
   STUDIO_SHORTCUTS,
@@ -567,7 +567,13 @@ const CSS = `
 .h3cx-activity { flex:0 0 auto; display:flex; align-items:center; flex-wrap:wrap; gap:8px; min-height:32px; padding:6px 10px; background:rgba(22,26,34,.96); border:1px solid #353e4f; font-size:12px; color:#dfe6f2; }
 .h3cx-activity.is-error { background:#351f23; border-color:#8a454d; color:#ffd8d4; }
 .h3cx-export-status { display:flex; align-items:center; gap:8px; margin:0; padding:6px 10px; background:rgba(22,26,34,.96); border:1px solid #353e4f; font-size:12px; color:#dfe6f2; overflow-wrap:anywhere; }
+.h3cx-export-status[hidden] { display:none !important; }
 .h3cx-export-status.is-error { background:#351f23; border-color:#8a454d; color:#ffd8d4; }
+.h3cx-studio .h3cx-export-status .h3cx-export-toast-action { flex:0 0 auto; display:inline-flex; align-items:center; justify-content:center; min-height:max(var(--h3c-target-min,24px), 26px); padding:3px 10px; border:1px solid var(--h3c-border-control,#6b768c); border-radius:5px; background:rgba(255,255,255,.04); color:#adc6ff; font-size:12px; font-weight:600; line-height:1.2; text-decoration:none; white-space:nowrap; }
+.h3cx-studio .h3cx-export-status .h3cx-export-toast-action:hover:not(:disabled) { background:#282a2e; color:#d8e2ff; border-color:var(--h3c-state-active-border,#5b84c9); }
+.h3cx-studio .h3cx-export-status .h3cx-export-toast-action:focus-visible { outline:2px solid #8fbcff; outline-offset:-2px; }
+.h3cx-studio .h3cx-export-status.is-error .h3cx-export-toast-action { border-color:#a95d65; color:#ffd8d4; background:rgba(255,216,212,.12); }
+.h3cx-studio .h3cx-export-status.is-error .h3cx-export-toast-action:hover:not(:disabled) { background:rgba(255,216,212,.22); border-color:#d4868e; color:#fff2f0; }
 .h3cx-toast-dismiss { margin-left:auto; min-height:22px !important; min-width:22px !important; padding:0 6px !important; background:transparent !important; border-color:transparent !important; color:inherit !important; opacity:.82; }
 .h3cx-toast-dismiss:hover:not(:disabled) { background:#ffffff18 !important; opacity:1; }
 .h3cx-undo-toast { flex:0 0 auto; display:flex; align-items:center; gap:10px; flex-wrap:nowrap; padding:7px 12px; background:rgba(30,32,36,.97); color:#e2e2e8; border:1px solid #424754; font-size:12px; }
@@ -717,8 +723,6 @@ const CSS = `
 @media(max-width:480px) {
  .h3c-dialog-head.h3cx-shortcuts-header { padding:12px 12px 8px; }
  .h3c-dialog-body.h3cx-shortcuts-body { padding:10px 12px 14px; }
- .h3cx-shortcuts-list { grid-template-columns:minmax(0,1fr); }
- .h3cx-shortcuts-row { grid-column:auto; grid-template-columns:minmax(0,1fr); align-items:start; row-gap:4px; }
  .h3cx-shortcuts-desc { text-align:left; }
 }
 @media(max-height:500px) {
@@ -954,6 +958,19 @@ function link(className, text, title) {
   return node;
 }
 
+function deliveryFileSignature(dv) {
+  if (!dv?.file) return '';
+  return `${dv.file.subfolder || ''}|${dv.file.filename || ''}|${dv.file.v || ''}`;
+}
+
+function deliveryVideoSignature(dv) {
+  if (!dv) return '';
+  const stems = (dv.stems || []).map((s) => `${s?.role ?? ''}:${s?.file ?? ''}`).join(',');
+  const subs = (dv.subtitles || []).map((s) => `${s?.format ?? ''}:${s?.file ?? s?.filename ?? ''}`).join(',');
+  const lufs = dv.loudness?.output_lufs ?? '';
+  return `${Boolean(dv.building)}|${dv.error || ''}|${deliveryFileSignature(dv)}|${stems}|${subs}|${lufs}`;
+}
+
 function syncProgressControls(studio, host, watch, {batch, batchActive, batchPaused, batchPausedError = false, batchWarn, managed}) {
   const status = watchStatus(watch);
   const stillBatch = host?.stillBatch?.() ?? host?.editor?.host?.stillBatch?.() ?? null;
@@ -1120,6 +1137,14 @@ export class Studio {
     this._activityAutoMs = 0;
     this._dismissedExportError = '';
     this._lastExportError = '';
+    this._deliveryWasBuilding = false;
+    this._deliveryBuildBaseFileSig = '';
+    this._lastDeliveryFileSig = '';
+    this._lastDeliverySig = '';
+    this._deliveryCompletedSig = '';
+    this._dismissedDeliverySig = '';
+    this._activeDeliveryToastSig = '';
+    this._lastPrimaryExportToast = null;
     this._activityOverride = null;
     this._stillBatchActivity = false;
     this._userToggledBackend = null;
@@ -1930,13 +1955,35 @@ export class Studio {
     this.exportProgress = el('progress');
     this.exportProgress.setAttribute('aria-label', 'Assembling video');
     this.exportMessage = el('span');
+    this.exportDownloadLink = link('h3cx-export-toast-action h3cx-export-download', 'Download', 'Download delivery export');
+    this.exportDownloadLink.hidden = true;
+    this.exportReopenBtn = button('Reopen', 'Reopen export dialog on Video Delivery tab', () => {
+      this.openExportDialog?.({focusSection: 'video'});
+    }, 'h3cx-export-toast-action h3cx-export-reopen');
+    this.exportReopenBtn.setAttribute('aria-label', 'Reopen export dialog');
+    this.exportReopenBtn.hidden = true;
     this.exportDismissBtn = button('×', 'Dismiss export error', () => {
-      this._dismissedExportError = this._lastExportError || this.exportMessage.textContent || '';
+      if (this._activeDeliveryToastSig) {
+        this._dismissedDeliverySig = this._activeDeliveryToastSig;
+        if (this._deliveryCompletedSig === this._activeDeliveryToastSig) {
+          this._deliveryCompletedSig = '';
+        }
+        this._activeDeliveryToastSig = '';
+      } else {
+        this._dismissedExportError = this._lastExportError || this.exportMessage.textContent || '';
+      }
       this.exportStatus.hidden = true;
+      this._lastExportAnnouncement = '';
     }, 'h3cx-toast-dismiss h3cx-export-dismiss');
     this.exportDismissBtn.setAttribute('aria-label', 'Dismiss export error');
     this.exportDismissBtn.hidden = true;
-    this.exportStatus.append(this.exportProgress, this.exportMessage, this.exportDismissBtn);
+    this.exportStatus.append(
+      this.exportProgress,
+      this.exportMessage,
+      this.exportDownloadLink,
+      this.exportReopenBtn,
+      this.exportDismissBtn,
+    );
     this.exportStatus.hidden = true;
     this.continuousExportBar = el('div', 'h3cx-notice h3cx-continuous-bar');
     this.continuousExportBar.hidden = true;
@@ -3817,14 +3864,35 @@ export class Studio {
 
   _teardownExportUi() {
     this.closeExportMenu?.();
-    this.closeExportDialog?.({restoreFocus: false});
+    this.closeExportDialog?.({restoreFocus: false, resyncToast: false});
     this.closeExportConfirmDialog?.(false);
     this.datasetExportDialog?.close?.();
     this._continuousExportNotice = null;
     this._continuousExportChecking = false;
     this._dismissedExportError = '';
     this._lastExportError = '';
+    this._deliveryWasBuilding = false;
+    this._deliveryBuildBaseFileSig = '';
+    this._lastDeliveryFileSig = '';
+    this._lastDeliverySig = '';
+    this._deliveryCompletedSig = '';
+    this._dismissedDeliverySig = '';
+    this._activeDeliveryToastSig = '';
+    this._lastPrimaryExportToast = null;
     this._lastExportAnnouncement = '';
+    if (this.exportMessage) setText(this.exportMessage, '');
+    if (this.exportProgress) this.exportProgress.hidden = true;
+    if (this.exportDownloadLink) {
+      this.exportDownloadLink.removeAttribute('href');
+      this.exportDownloadLink.removeAttribute('download');
+      this.exportDownloadLink.hidden = true;
+    }
+    if (this.exportReopenBtn) this.exportReopenBtn.hidden = true;
+    if (this.exportDismissBtn) this.exportDismissBtn.hidden = true;
+    if (this.exportStatus) {
+      this.exportStatus.classList?.remove?.('is-error');
+      this.exportStatus.hidden = true;
+    }
   }
 
   onProjectSwitched() {
@@ -4202,7 +4270,7 @@ export class Studio {
             try {
               const [loaded, {openCheckpointDiffModal}] = await Promise.all([
                 host.projectStore.loadCheckpoint(cp.id),
-                import('./h3c_checkpoint_diff.mjs?v=3f9b48b1e376'),
+                import('./h3c_checkpoint_diff.mjs?v=c21742e94e77'),
               ]);
               if (!loaded) throw new Error('Checkpoint not found.');
               openCheckpointDiffModal({
@@ -4246,7 +4314,7 @@ export class Studio {
         const fileRow = el('div', 'h3ct-row');
         fileRow.append(button('Compare .h3c file…', 'Compare and cherry-pick from a local .h3c or .json snapshot export', async () => {
           try {
-            const {openCheckpointDiffModal, pickAndCompareSnapshotFile} = await import('./h3c_checkpoint_diff.mjs?v=3f9b48b1e376');
+            const {openCheckpointDiffModal, pickAndCompareSnapshotFile} = await import('./h3c_checkpoint_diff.mjs?v=c21742e94e77');
             pickAndCompareSnapshotFile({
               onLoaded: ({label, timeline, activeTakes}) => {
                 openCheckpointDiffModal({
@@ -5182,7 +5250,101 @@ export class Studio {
     return hasPlayableSequence(editor?.state ?? null, status);
   }
 
-  _syncExportToast({building = false, exportError = '', message = ''} = {}) {
+  _resolveDeliveryToast(status) {
+    const dv = status?.delivery_video ?? null;
+    if (!dv) {
+      this._deliveryWasBuilding = false;
+      this._deliveryBuildBaseFileSig = '';
+      this._lastDeliveryFileSig = '';
+      this._lastDeliverySig = '';
+      this._deliveryCompletedSig = '';
+      return null;
+    }
+    const sig = deliveryVideoSignature(dv);
+    const fileSig = deliveryFileSignature(dv);
+    if (dv.building) {
+      if (!this._deliveryWasBuilding) {
+        this._deliveryBuildBaseFileSig = fileSig || this._lastDeliveryFileSig || '';
+      } else if (!this._deliveryBuildBaseFileSig && fileSig) {
+        this._deliveryBuildBaseFileSig = fileSig;
+      }
+      this._deliveryWasBuilding = true;
+      this._lastDeliverySig = sig;
+      if (fileSig) this._lastDeliveryFileSig = fileSig;
+      this._deliveryCompletedSig = '';
+      this._dismissedDeliverySig = '';
+      return {
+        state: 'building',
+        signature: sig,
+        message: 'Encoding delivery video…',
+        downloadUrl: '',
+        downloadName: '',
+      };
+    }
+    if (dv.error) {
+      this._deliveryWasBuilding = false;
+      this._deliveryBuildBaseFileSig = '';
+      this._deliveryCompletedSig = '';
+      if (fileSig) this._lastDeliveryFileSig = fileSig;
+      if (sig !== this._lastDeliverySig) {
+        if (this._dismissedDeliverySig && this._dismissedDeliverySig !== sig) {
+          this._dismissedDeliverySig = '';
+        }
+        this._lastDeliverySig = sig;
+      }
+      return {
+        state: 'error',
+        signature: sig,
+        message: formatUserError(dv.error, 'Delivery export failed.'),
+        downloadUrl: '',
+        downloadName: '',
+      };
+    }
+    if (dv.file) {
+      if (this._deliveryWasBuilding) {
+        if (this._deliveryBuildBaseFileSig && fileSig === this._deliveryBuildBaseFileSig) {
+          return null;
+        }
+        this._deliveryWasBuilding = false;
+        this._deliveryBuildBaseFileSig = '';
+        this._deliveryCompletedSig = sig;
+        if (this._dismissedDeliverySig && this._dismissedDeliverySig !== sig) {
+          this._dismissedDeliverySig = '';
+        }
+      } else if (this._deliveryCompletedSig && this._deliveryCompletedSig !== sig) {
+        this._deliveryCompletedSig = '';
+      }
+      this._lastDeliverySig = sig;
+      this._lastDeliveryFileSig = fileSig;
+      if (this._deliveryCompletedSig === sig) {
+        const downloadUrl = this.host?.viewUrl?.(dv.file) ?? '';
+        const downloadName = dv.file.filename || '';
+        return {
+          state: 'completed',
+          signature: sig,
+          message: 'Delivery export ready.',
+          downloadUrl,
+          downloadName,
+        };
+      }
+      return null;
+    }
+    this._deliveryWasBuilding = false;
+    this._deliveryBuildBaseFileSig = '';
+    this._lastDeliveryFileSig = '';
+    this._lastDeliverySig = sig;
+    this._deliveryCompletedSig = '';
+    return null;
+  }
+
+  _resyncExportToast() {
+    if (!this.exportStatus || !this.exportMessage || !this.exportProgress) return;
+    const primary = this._lastPrimaryExportToast ?? {building: false, exportError: '', message: ''};
+    const delivery = this._resolveDeliveryToast(this.host?.editor?.status ?? null);
+    this._syncExportToast({...primary, delivery});
+  }
+
+  _syncExportToast({building = false, exportError = '', message = '', delivery = null} = {}) {
     const err = building ? '' : String(exportError || '');
     if (building) {
       this._dismissedExportError = '';
@@ -5194,11 +5356,78 @@ export class Studio {
       this._lastExportError = '';
     }
     const suppressed = Boolean(!building && err && err === this._dismissedExportError);
-    const visibleMessage = suppressed ? '' : message;
-    const isError = Boolean(!building && err && !suppressed);
+    const primaryMessage = suppressed ? '' : message;
+    const primaryIsError = Boolean(!building && err && !suppressed);
+
+    let visibleMessage = primaryMessage;
+    let showProgress = Boolean(building);
+    let isError = primaryIsError;
+    let showDismiss = Boolean(!building && err && !suppressed);
+    let showReopen = false;
+    let downloadUrl = '';
+    let downloadName = '';
+    let deliveryActive = false;
+    this._activeDeliveryToastSig = '';
+
+    if (!primaryMessage && delivery && !this.exportDialog) {
+      const deliverySig = String(delivery.signature || '');
+      const deliverySuppressed = Boolean(
+        delivery.state !== 'building'
+        && deliverySig
+        && deliverySig === this._dismissedDeliverySig,
+      );
+      if (!deliverySuppressed) {
+        deliveryActive = true;
+        this._activeDeliveryToastSig = deliverySig;
+        if (delivery.state === 'building') {
+          visibleMessage = delivery.message || 'Encoding delivery video…';
+          showProgress = true;
+          isError = false;
+          showReopen = true;
+          showDismiss = false;
+        } else if (delivery.state === 'completed') {
+          visibleMessage = delivery.message || 'Delivery export ready.';
+          showProgress = false;
+          isError = false;
+          showReopen = true;
+          showDismiss = true;
+          downloadUrl = delivery.downloadUrl || '';
+          downloadName = delivery.downloadName || '';
+        } else if (delivery.state === 'error') {
+          visibleMessage = delivery.message || 'Delivery export failed.';
+          showProgress = false;
+          isError = true;
+          showReopen = true;
+          showDismiss = true;
+        }
+      }
+    }
+
     setText(this.exportMessage, visibleMessage);
-    this.exportProgress.hidden = !building;
-    if (this.exportDismissBtn) this.exportDismissBtn.hidden = building || !err || suppressed;
+    this.exportProgress.hidden = !showProgress;
+    this.exportProgress.setAttribute?.('aria-label', deliveryActive && showProgress ? 'Encoding delivery video' : 'Assembling video');
+    if (this.exportDownloadLink) {
+      if (downloadUrl) {
+        this.exportDownloadLink.href = downloadUrl;
+        if (downloadName) this.exportDownloadLink.download = downloadName;
+        else this.exportDownloadLink.removeAttribute('download');
+        this.exportDownloadLink.setAttribute('aria-label', downloadName ? `Download ${downloadName}` : 'Download delivery export');
+        this.exportDownloadLink.hidden = false;
+      } else {
+        this.exportDownloadLink.removeAttribute('href');
+        this.exportDownloadLink.removeAttribute('download');
+        this.exportDownloadLink.hidden = true;
+      }
+    }
+    if (this.exportReopenBtn) {
+      this.exportReopenBtn.hidden = !showReopen;
+    }
+    if (this.exportDismissBtn) {
+      this.exportDismissBtn.hidden = !showDismiss;
+      const dismissLabel = isError ? 'Dismiss export error' : 'Dismiss export notice';
+      this.exportDismissBtn.title = dismissLabel;
+      this.exportDismissBtn.setAttribute('aria-label', dismissLabel);
+    }
     this.exportStatus.classList.toggle('is-error', isError);
     this.exportStatus.hidden = !this.exportMessage.textContent;
     if (visibleMessage) {
@@ -5210,6 +5439,7 @@ export class Studio {
     } else {
       this._lastExportAnnouncement = '';
     }
+    return primaryMessage;
   }
 
   openFullView() {
@@ -5653,7 +5883,7 @@ export class Studio {
     }
   }
 
-  closeExportDialog({restoreFocus = true} = {}) {
+  closeExportDialog({restoreFocus = true, resyncToast = true} = {}) {
     if (!this.exportDialog) return;
     const dlg = this.exportDialog;
     const focus = this._exportDialogFocus;
@@ -5666,6 +5896,7 @@ export class Studio {
     try { dlg.close?.(); } catch {}
     dlg.open = false;
     dlg.remove?.();
+    if (resyncToast) this._resyncExportToast?.();
     focus?.deactivate?.({restoreFocus: Boolean(restoreFocus)});
   }
 
@@ -5678,7 +5909,7 @@ export class Studio {
     const host = this.host;
     const editor = host?.editor;
     if (!editor || editor.host?.projectAttached === true) return null;
-    this.closeExportDialog();
+    this.closeExportDialog({resyncToast: false});
 
     const caps = editor.status?.delivery_capabilities ?? null;
     const defaultProfiles = {
@@ -6584,13 +6815,7 @@ export class Studio {
     let lastRenderedDeliverySig = '';
     let latestCueCounts = resolveSubtitleCueCounts(editor.status);
 
-    const deliverySignature = (dv) => {
-      if (!dv) return '';
-      const stems = (dv.stems || []).map((s) => `${s?.role ?? ''}:${s?.file ?? ''}`).join(',');
-      const subs = (dv.subtitles || []).map((s) => `${s?.format ?? ''}:${s?.file ?? s?.filename ?? ''}`).join(',');
-      const lufs = dv.loudness?.output_lufs ?? '';
-      return `${Boolean(dv.building)}|${dv.error || ''}|${dv.file?.filename || ''}|${stems}|${subs}|${lufs}`;
-    };
+    const deliverySignature = deliveryVideoSignature;
 
     let exportVideoBtn;
     let exportStemsBtn;
@@ -6840,6 +7065,7 @@ export class Studio {
       if (activeTab !== 'video') setActiveTab('video');
       const opts = collectOptions();
       const state = tabState.video;
+      const preBuildFileSig = deliveryFileSignature(editor.status?.delivery_video) || this._lastDeliveryFileSig || '';
       const controller = startTabRequest('video', 'Encoding delivery video');
       setTabStatus('video', 'Starting delivery export…', {error: false, links: []});
       updateBusyState();
@@ -6860,6 +7086,10 @@ export class Studio {
         const dv = res.delivery_video;
         if (dv?.building) {
           state.pending = true;
+          this._deliveryWasBuilding = true;
+          this._deliveryBuildBaseFileSig = deliveryFileSignature(dv) || preBuildFileSig;
+          this._deliveryCompletedSig = '';
+          this._dismissedDeliverySig = '';
           lastRenderedDeliverySig = deliverySignature(dv);
           setTabStatus('video', 'Encoding delivery video in background…', {
             error: false,
@@ -7262,6 +7492,7 @@ export class Studio {
       fallbackFocus: () => this.exportMenuButton ?? this.exportDialogButton ?? this.root,
     });
     this._exportDialogFocus = focusManager;
+    const previousFocus = typeof document !== 'undefined' ? document.activeElement ?? null : null;
     this.root?.append?.(dialog);
     if (typeof dialog.showModal === 'function') dialog.showModal();
     else dialog.open = true;
@@ -7269,7 +7500,8 @@ export class Studio {
     updateRangeReadiness();
     syncFromStatus(editor.status, {initial: true});
     updateBusyState();
-    focusManager.activate({initialFocus: initialFocusTarget});
+    focusManager.activate({previousFocus, initialFocus: initialFocusTarget});
+    this._resyncExportToast?.();
     return dialog;
   }
 
@@ -7861,8 +8093,6 @@ export class Studio {
     }
     this._pauseSyncNoticeTimer?.();
     this._pauseActivityTimer?.();
-    this._dismissedExportError = '';
-    this._lastExportError = '';
     this._stopReverseShuttle?.();
     this._clearRegionPlayback?.();
     this.closeToolsMenu?.();
@@ -11382,7 +11612,9 @@ export class Studio {
     const exportMsg = building ? `${fullUrl && !buildingMaster ? 'Updating' : buildingMaster ? 'Exporting' : 'Building'} the ${exportName}…`
       : contBusy ? CONTINUOUS_EXPORT_COPY.exportingNotice
       : exportError;
-    this._syncExportToast({building: building || contBusy, exportError, message: exportMsg});
+    this._lastPrimaryExportToast = {building: building || contBusy, exportError, message: exportMsg};
+    const deliveryToast = this._resolveDeliveryToast(editor.status);
+    const primaryExportMessage = this._syncExportToast({building: building || contBusy, exportError, message: exportMsg, delivery: deliveryToast});
     this.fullButton.setAttribute('aria-pressed', String(view === 'full'));
     this.takeButton.setAttribute('aria-pressed', String(view === 'take'));
     setText(this.takeButton, layer ? `Video ${editor.pickedLabel()} · take` : box?.layers?.length
@@ -11407,7 +11639,7 @@ export class Studio {
         : 'Play all rendered clips instantaneously in the browser')
       : fullUrl ? 'Play the whole Timeline'
       : canClickFull ? 'Build a fast preview and play the Timeline'
-      : this.exportMessage.textContent || 'No video yet: render the first clip to watch the video so far.';
+      : primaryExportMessage || 'No video yet: render the first clip to watch the video so far.';
     let masterExportBusy = false;
     if (this.exportMasterButton) {
       const isFullExport = exportState?.mode === 'full';
@@ -11642,7 +11874,7 @@ export class Studio {
           this.pendingFullPlay = false;
           this.pendingRegion = null;
         }
-        this.showMessage(view === 'full' ? (this.exportMessage.textContent
+        this.showMessage(view === 'full' ? (primaryExportMessage
           || (canClickFull ? 'Timeline changed — click Full video to build a fast preview.'
             : 'No video yet: render the first clip to watch the video so far.')) : 'Not rendered yet');
       }
