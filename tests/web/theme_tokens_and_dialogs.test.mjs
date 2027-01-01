@@ -602,6 +602,7 @@ test('all 16 RC.1 web modules migrate CSS to design tokens, call ensureThemeStyl
   const rc1Modules = [
     'h3c_beat_edit.mjs',
     'h3c_checkpoint_diff.mjs',
+    'h3c_compare_player.mjs',
     'h3c_continuity_badges.mjs',
     'h3c_continuity_preflight.mjs',
     'h3c_continuity_presence.mjs',
@@ -614,7 +615,6 @@ test('all 16 RC.1 web modules migrate CSS to design tokens, call ensureThemeStyl
     'h3c_rough_cut_advisor.mjs',
     'h3c_seam_inspector.mjs',
     'h3c_shortcuts_modal.mjs',
-    'h3c_take_compare.mjs',
     'h3c_transcript_panel.mjs',
   ];
 
@@ -626,7 +626,6 @@ test('all 16 RC.1 web modules migrate CSS to design tokens, call ensureThemeStyl
     'h3c_rough_cut_advisor.mjs',
     'h3c_seam_inspector.mjs',
     'h3c_shortcuts_modal.mjs',
-    'h3c_take_compare.mjs',
   ];
 
   const hexViolations = [];
