@@ -451,6 +451,21 @@ def _copy_file_atomic(src_path: str, dst_path: str) -> None:
                 pass
 
 
+def _cleanup_written_files(paths: list[str], *, remove_empty_dir: str | None = None) -> None:
+    for created in paths:
+        try:
+            if os.path.isfile(created):
+                os.unlink(created)
+        except OSError:
+            pass
+    if remove_empty_dir and os.path.isdir(remove_empty_dir):
+        try:
+            if not os.listdir(remove_empty_dir):
+                os.rmdir(remove_empty_dir)
+        except OSError:
+            pass
+
+
 def _stage_style_images(
     preset_id: str,
     style_images: Any,
@@ -475,6 +490,7 @@ def _stage_style_images(
             existing_by_name[item["filename"]] = item
 
     preset_dir = _preset_media_dir(preset_id, path=path)
+    dir_existed = os.path.isdir(preset_dir)
     records: list[dict[str, Any]] = []
     written: list[str] = []
 
@@ -537,12 +553,7 @@ def _stage_style_images(
                 rec["slot_hint"] = slot_hint
             records.append(rec)
     except BaseException:
-        for created in written:
-            try:
-                if os.path.isfile(created):
-                    os.unlink(created)
-            except OSError:
-                pass
+        _cleanup_written_files(written, remove_empty_dir=None if dir_existed else preset_dir)
         raise
 
     return records, written
@@ -654,6 +665,11 @@ def create_preset(
     clean_category = _normalize_category(category)
     clean_description = _normalize_description(description)
     clean_loras = normalize_clip_loras(clip_loras)
+    if style_images is not None:
+        if not isinstance(style_images, (list, tuple)):
+            raise ValueError("style_images must be a list of image descriptors.")
+        if len(style_images) > MAX_STYLE_IMAGES:
+            raise ValueError(f"At most {MAX_STYLE_IMAGES} style reference images are allowed per moodboard.")
     has_media_or_loras = bool(style_images) or bool(clean_loras)
     clean_fields = normalize_preset_fields(fields if fields is not None else {}, allow_empty=has_media_or_loras)
 
@@ -662,13 +678,17 @@ def create_preset(
     else:
         pid = f"preset_{uuid.uuid4().hex[:12]}"
 
-    staged_images, written_paths = _stage_style_images(pid, style_images, path=path)
-    if not clean_fields and not staged_images and not clean_loras:
-        raise ValueError(
-            "Preset must include at least one non-empty look field, style reference image, or clip LoRA."
-        )
+    preset_dir = _preset_media_dir(pid, path=path)
+    dir_existed = os.path.isdir(preset_dir)
+    written_paths: list[str] = []
 
     try:
+        staged_images, written_paths = _stage_style_images(pid, style_images, path=path)
+        if not clean_fields and not staged_images and not clean_loras:
+            raise ValueError(
+                "Preset must include at least one non-empty look field, style reference image, or clip LoRA."
+            )
+
         preset = studio_db.prompt_preset_insert(
             pid,
             title=clean_title,
@@ -680,19 +700,7 @@ def create_preset(
             path=path,
         )
     except BaseException:
-        for created in written_paths:
-            try:
-                if os.path.isfile(created):
-                    os.unlink(created)
-            except OSError:
-                pass
-        preset_dir = _preset_media_dir(pid, path=path)
-        if written_paths and os.path.isdir(preset_dir):
-            try:
-                if not os.listdir(preset_dir):
-                    os.rmdir(preset_dir)
-            except OSError:
-                pass
+        _cleanup_written_files(written_paths, remove_empty_dir=None if dir_existed else preset_dir)
         raise
 
     return {"ok": True, "preset": _decorate_preset(preset)}
@@ -719,50 +727,59 @@ def update_preset(
     next_description = None if description is None else _normalize_description(description)
     next_loras = None if clip_loras is None else normalize_clip_loras(clip_loras)
 
-    staged_images: list[dict[str, Any]] | None = None
-    written_paths: list[str] = []
     if style_images is not None:
-        staged_images, written_paths = _stage_style_images(
-            pid,
-            style_images,
-            existing_images=existing.get("style_images") or [],
-            path=path,
-        )
+        if not isinstance(style_images, (list, tuple)):
+            raise ValueError("style_images must be a list of image descriptors.")
+        if len(style_images) > MAX_STYLE_IMAGES:
+            raise ValueError(f"At most {MAX_STYLE_IMAGES} style reference images are allowed per moodboard.")
 
-    effective_images = existing.get("style_images") or [] if staged_images is None else staged_images
+    will_have_images = bool(style_images) if style_images is not None else bool(existing.get("style_images"))
     effective_loras = existing.get("clip_loras") or [] if next_loras is None else next_loras
     next_fields = (
         None
         if fields is None
-        else normalize_preset_fields(fields, allow_empty=bool(effective_images) or bool(effective_loras))
+        else normalize_preset_fields(fields, allow_empty=will_have_images or bool(effective_loras))
     )
+    effective_fields = existing.get("fields") or {} if next_fields is None else next_fields
+    if not effective_fields and not will_have_images and not effective_loras:
+        raise ValueError(
+            "Preset must include at least one non-empty look field, style reference image, or clip LoRA."
+        )
 
-    def _merge(current: dict[str, Any]) -> dict[str, Any]:
-        merged_fields = current["fields"] if next_fields is None else next_fields
-        merged_images = current.get("style_images", []) if staged_images is None else staged_images
-        merged_loras = current.get("clip_loras", []) if next_loras is None else next_loras
-        if not merged_fields and not merged_images and not merged_loras:
-            raise ValueError(
-                "Preset must include at least one non-empty look field, style reference image, or clip LoRA."
-            )
-        return {
-            "title": current["title"] if next_title is None else next_title,
-            "category": current["category"] if next_category is None else next_category,
-            "description": current["description"] if next_description is None else next_description,
-            "fields": merged_fields,
-            "style_images": merged_images,
-            "clip_loras": merged_loras,
-        }
+    preset_dir = _preset_media_dir(pid, path=path)
+    dir_existed = os.path.isdir(preset_dir)
+    staged_images: list[dict[str, Any]] | None = None
+    written_paths: list[str] = []
 
     try:
+        if style_images is not None:
+            staged_images, written_paths = _stage_style_images(
+                pid,
+                style_images,
+                existing_images=existing.get("style_images") or [],
+                path=path,
+            )
+
+        def _merge(current: dict[str, Any]) -> dict[str, Any]:
+            merged_fields = current["fields"] if next_fields is None else next_fields
+            merged_images = current.get("style_images", []) if staged_images is None else staged_images
+            merged_loras = current.get("clip_loras", []) if next_loras is None else next_loras
+            if not merged_fields and not merged_images and not merged_loras:
+                raise ValueError(
+                    "Preset must include at least one non-empty look field, style reference image, or clip LoRA."
+                )
+            return {
+                "title": current["title"] if next_title is None else next_title,
+                "category": current["category"] if next_category is None else next_category,
+                "description": current["description"] if next_description is None else next_description,
+                "fields": merged_fields,
+                "style_images": merged_images,
+                "clip_loras": merged_loras,
+            }
+
         preset = studio_db.prompt_preset_update(pid, _merge, path=path)
     except BaseException:
-        for created in written_paths:
-            try:
-                if os.path.isfile(created):
-                    os.unlink(created)
-            except OSError:
-                pass
+        _cleanup_written_files(written_paths, remove_empty_dir=None if dir_existed else preset_dir)
         raise
 
     # Clean up any removed workspace media files after DB commit succeeds.
@@ -962,6 +979,12 @@ def apply_preset(
     if preset is None:
         raise LookupError(f"Prompt preset not found: {preset_id}")
 
+    target_ids: set[str] | None = None
+    if box_ids is not None:
+        if not isinstance(box_ids, list) or not all(isinstance(b, str) and b.strip() for b in box_ids):
+            raise ValueError("box_ids must be a list of non-empty clip IDs.")
+        target_ids = {b.strip() for b in box_ids}
+
     tl = copy.deepcopy(cast_library._parse_timeline(timeline))
     pictures = copy.deepcopy(tl.get("pictures")) if isinstance(tl.get("pictures"), list) else []
     working_tl = copy.deepcopy(tl)
@@ -972,11 +995,27 @@ def apply_preset(
     slot_remap: dict[str, str] = {}
     used_pic_slots: set[str] = set()
     copied_paths: list[str] = []
+    import_dir: str | None = None
+    import_dir_existed = True
+
+    style_images = [
+        img for img in (preset.get("style_images") or [])
+        if isinstance(img, dict) and img.get("filename")
+    ]
+    if style_images:
+        import folder_paths
+
+        input_root = os.path.realpath(folder_paths.get_input_directory())
+        candidate_dir = os.path.realpath(os.path.join(input_root, IMPORT_SUBFOLDER))
+        try:
+            if os.path.commonpath([input_root, candidate_dir]) == input_root:
+                import_dir = candidate_dir
+                import_dir_existed = os.path.isdir(candidate_dir)
+        except ValueError:
+            pass
 
     try:
-        for idx, img in enumerate(preset.get("style_images") or []):
-            if not isinstance(img, dict) or not img.get("filename"):
-                continue
+        for idx, img in enumerate(style_images):
             src_img = resolve_preset_media_path(preset["id"], img["filename"], path=path)
             if src_img is None:
                 continue
@@ -997,59 +1036,54 @@ def apply_preset(
                 slot_remap[img["slot_hint"]] = slot
                 imported_entry["slot_hint"] = img["slot_hint"]
             imported_pictures.append(imported_entry)
+
+        remapped_fields = _remap_preset_fields(preset.get("fields") or {}, slot_remap)
+        clip_loras = copy.deepcopy(preset.get("clip_loras") or [])
+        missing_loras = _detect_missing_loras(clip_loras)
+
+        result: dict[str, Any] = {
+            "ok": True,
+            "preset": preset,
+            "fields": remapped_fields,
+            "pictures": pictures,
+            "imported_pictures": imported_pictures,
+            "assigned_slots": assigned_slots,
+            "slot_remap": slot_remap,
+            "clip_loras": clip_loras,
+            "missing_loras": missing_loras,
+        }
+
+        if target_ids is not None:
+            boxes = working_tl.get("boxes")
+            if not isinstance(boxes, list):
+                boxes = []
+                working_tl["boxes"] = boxes
+            applied_box_ids: list[str] = []
+            for box in boxes:
+                if not isinstance(box, dict) or box.get("id") not in target_ids:
+                    continue
+                if remapped_fields:
+                    if isinstance(box.get("prompt_spec"), dict) or not str(box.get("prompt") or "").strip():
+                        next_spec = _apply_fields_to_spec(box.get("prompt_spec"), remapped_fields)
+                        box["prompt_spec"] = next_spec
+                        box["prompt"] = prompt_spec.compile_prompt_spec(next_spec)
+                    else:
+                        # Legacy raw prompt: append/update only look cue lines without touching narrative lines.
+                        raw_prompt = str(box.get("prompt") or "")
+                        box["prompt"] = _apply_fields_to_legacy_prompt_text(raw_prompt, remapped_fields)
+                if clip_loras:
+                    box["lora_overrides"] = copy.deepcopy(clip_loras)
+                applied_box_ids.append(str(box["id"]))
+            result["timeline"] = working_tl
+            result["applied_box_ids"] = applied_box_ids
+
+        return result
     except BaseException:
-        for copied in copied_paths:
-            try:
-                if os.path.isfile(copied):
-                    os.unlink(copied)
-            except OSError:
-                pass
+        _cleanup_written_files(
+            copied_paths,
+            remove_empty_dir=None if import_dir_existed else import_dir,
+        )
         raise
-
-    remapped_fields = _remap_preset_fields(preset.get("fields") or {}, slot_remap)
-    clip_loras = copy.deepcopy(preset.get("clip_loras") or [])
-    missing_loras = _detect_missing_loras(clip_loras)
-
-    result: dict[str, Any] = {
-        "ok": True,
-        "preset": preset,
-        "fields": remapped_fields,
-        "pictures": pictures,
-        "imported_pictures": imported_pictures,
-        "assigned_slots": assigned_slots,
-        "slot_remap": slot_remap,
-        "clip_loras": clip_loras,
-        "missing_loras": missing_loras,
-    }
-
-    if box_ids is not None:
-        if not isinstance(box_ids, list) or not all(isinstance(b, str) and b.strip() for b in box_ids):
-            raise ValueError("box_ids must be a list of non-empty clip IDs.")
-        target_ids = {b.strip() for b in box_ids}
-        boxes = working_tl.get("boxes")
-        if not isinstance(boxes, list):
-            boxes = []
-            working_tl["boxes"] = boxes
-        applied_box_ids: list[str] = []
-        for box in boxes:
-            if not isinstance(box, dict) or box.get("id") not in target_ids:
-                continue
-            if remapped_fields:
-                if isinstance(box.get("prompt_spec"), dict) or not str(box.get("prompt") or "").strip():
-                    next_spec = _apply_fields_to_spec(box.get("prompt_spec"), remapped_fields)
-                    box["prompt_spec"] = next_spec
-                    box["prompt"] = prompt_spec.compile_prompt_spec(next_spec)
-                else:
-                    # Legacy raw prompt: append/update only look cue lines without touching narrative lines.
-                    raw_prompt = str(box.get("prompt") or "")
-                    box["prompt"] = _apply_fields_to_legacy_prompt_text(raw_prompt, remapped_fields)
-            if clip_loras:
-                box["lora_overrides"] = copy.deepcopy(clip_loras)
-            applied_box_ids.append(str(box["id"]))
-        result["timeline"] = working_tl
-        result["applied_box_ids"] = applied_box_ids
-
-    return result
 
 
 _LEGACY_CUE_LABELS: tuple[tuple[str, str, str | None], ...] = (
