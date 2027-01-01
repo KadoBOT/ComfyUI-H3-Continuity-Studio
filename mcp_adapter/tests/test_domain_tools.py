@@ -45,7 +45,7 @@ class DomainTest(unittest.TestCase):
 
     def test_registry_exposes_all_tools_annotations_and_routes(self):
         defs = get_tool_definitions()
-        self.assertEqual(len(defs), 83)
+        self.assertEqual(len(defs), 84)
         self.assertTrue(defs['h3_continuity_identity_matrix'].annotations.read_only_hint)
         self.assertFalse(defs['h3_continuity_identity_matrix'].annotations.destructive_hint)
         self.assertTrue(defs['h3_continuity_identity_matrix'].annotations.idempotent_hint)
@@ -55,6 +55,8 @@ class DomainTest(unittest.TestCase):
         self.assertTrue(defs['h3_list_prompt_presets'].annotations.read_only_hint)
         self.assertTrue(defs['h3_delete_prompt_preset'].annotations.destructive_hint)
         self.assertFalse(defs['h3_delete_prompt_preset'].annotations.idempotent_hint)
+        self.assertFalse(defs['h3_apply_prompt_preset'].annotations.read_only_hint)
+        self.assertFalse(defs['h3_apply_prompt_preset'].annotations.destructive_hint)
         self.assertTrue(defs['h3_list_loras'].annotations.read_only_hint)
         self.assertTrue(defs['h3_job_status'].annotations.read_only_hint)
         self.assertFalse(defs['h3_job_status'].annotations.destructive_hint)
@@ -77,6 +79,7 @@ class DomainTest(unittest.TestCase):
         self.assertIn('POST /h3c/prompts/convert', routes)
         self.assertIn('GET /h3c/prompt-presets', routes)
         self.assertIn('POST /h3c/prompt-presets', routes)
+        self.assertIn('POST /h3c/prompt-presets/apply', routes)
         self.assertIn('PUT /h3c/prompt-presets/{id}', routes)
         self.assertIn('DELETE /h3c/prompt-presets/{id}', routes)
         self.assertIn('POST /h3c/projects/{id}/export-dataset', routes)
@@ -653,4 +656,74 @@ class DomainTest(unittest.TestCase):
         with self.assertRaises(StudioError):
             self.tools.h3_save_prompt_preset(title=' ', fields={'style': 'film'})
         with self.assertRaises(StudioError):
+            self.tools.h3_save_prompt_preset(title='Empty Look')
+        with self.assertRaises(StudioError):
             self.tools.h3_delete_prompt_preset(' ')
+
+    def test_prompt_preset_moodboard_save_and_apply_native_and_managed(self):
+        self.route(
+            'POST',
+            '/h3c/prompt-presets',
+            {
+                'ok': True,
+                'preset': {
+                    'id': 'preset_mood_1',
+                    'title': 'Neon Moodboard',
+                    'style_images': [{'filename': 'img_01_ref.png', 'media_url': '/h3c/prompt-presets/preset_mood_1/media/img_01_ref.png'}],
+                    'clip_loras': [{'name': 'neon_style.safetensors', 'strength_model': 0.75, 'enabled': True}],
+                },
+            },
+        )
+        saved_mb = self.tools.h3_save_prompt_preset(
+            title='Neon Moodboard',
+            style_images=[{'file': {'filename': 'ref.png', 'subfolder': '', 'type': 'input'}, 'title': 'Neon Ref'}],
+            clip_loras=[{'name': 'neon_style.safetensors', 'strength_model': 0.75, 'enabled': True}],
+        )
+        self.assertEqual(saved_mb['preset']['id'], 'preset_mood_1')
+        post_body = json.loads(self.host.requests[-1]['body'])
+        self.assertEqual(len(post_body['style_images']), 1)
+        self.assertEqual(post_body['clip_loras'][0]['name'], 'neon_style.safetensors')
+
+        # Native target apply
+        native_doc = {
+            'timeline': {
+                'boxes': [{'id': 'b1', 'prompt': 'Mara stands by window.'}],
+                'pictures': [],
+            }
+        }
+        self.route('POST', '/h3c/agent/projects/read', {'revision': {'project': 3}, 'document_json': json.dumps(native_doc)})
+        self.route(
+            'POST',
+            '/h3c/prompt-presets/apply',
+            {
+                'ok': True,
+                'timeline': {
+                    'boxes': [{'id': 'b1', 'prompt': 'Mara stands by window.\nStyle: Neon', 'lora_overrides': [{'name': 'neon_style.safetensors', 'strength_model': 0.75, 'enabled': True}]}],
+                    'pictures': [{'slot': 'image17', 'file': {'filename': 'look_01_ref.png', 'subfolder': 'h3c_preset_imports', 'type': 'input'}, 'title': 'Neon Ref'}],
+                },
+                'applied_box_ids': ['b1'],
+                'assigned_slots': ['image17'],
+                'imported_pictures': [{'slot': 'image17', 'title': 'Neon Ref'}],
+                'missing_loras': ['neon_style.safetensors'],
+            },
+        )
+        self.route('POST', '/h3c/agent/projects/save', {'revision': {'project': 4}})
+        applied = self.tools.h3_apply_prompt_preset(
+            preset_id='preset_mood_1',
+            target=self.target,
+            expected_revision={'project': 3},
+            box_ids=['b1'],
+        )
+        self.assertTrue(applied['ok'])
+        self.assertEqual(applied['assigned_slots'], ['image17'])
+        self.assertEqual(applied['applied_box_ids'], ['b1'])
+        self.assertEqual(applied['missing_loras'], ['neon_style.safetensors'])
+
+        # Revision conflict check
+        with self.assertRaises(StudioError) as ctx:
+            self.tools.h3_apply_prompt_preset(
+                preset_id='preset_mood_1',
+                target=self.target,
+                expected_revision={'project': 99},
+            )
+        self.assertEqual(ctx.exception.code, 'revision_conflict')
