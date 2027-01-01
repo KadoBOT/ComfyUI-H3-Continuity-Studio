@@ -122,6 +122,8 @@ export function suggestInstalledModels(missingFilename, installedChoices, { maxS
   const missingBase = basenameOf(missingFilename);
   const missingTokens = new Set(tokenizeModelName(missingFilename));
   const contextTokens = new Set(tokenizeModelName(`${nodeTitle} ${inputName}`));
+  const missingHasAudio = missingTokens.has('audio') || (contextTokens.has('audio') && !missingTokens.has('video'));
+  const missingHasVideo = missingTokens.has('video') || (contextTokens.has('video') && !missingTokens.has('audio'));
 
   const scored = choices.map((choice, index) => {
     const norm = normalizeModelPath(choice);
@@ -130,18 +132,24 @@ export function suggestInstalledModels(missingFilename, installedChoices, { maxS
     if (norm === missingNorm) score += 1000;
     else if (base === missingBase) score += 500;
     const tokens = tokenizeModelName(choice);
+    const isCrossDomainMismatch = (
+      (missingHasAudio && tokens.includes('video') && !tokens.includes('audio'))
+      || (missingHasVideo && tokens.includes('audio') && !tokens.includes('video'))
+    );
     for (const token of tokens) {
       if (missingTokens.has(token)) score += 20;
       else if (contextTokens.has(token)) score += 8;
     }
-    if (missingTokens.has('audio') && tokens.includes('video') && !tokens.includes('audio')) score -= 15;
-    if (missingTokens.has('video') && tokens.includes('audio') && !tokens.includes('video')) score -= 15;
-    return { choice, score, index };
+    if (isCrossDomainMismatch) score -= 15;
+    return { choice, score, index, isCrossDomainMismatch };
   });
 
   scored.sort((a, b) => (b.score - a.score) || (a.index - b.index));
   return {
-    suggestions: scored.slice(0, maxSuggestions).map((entry) => entry.choice),
+    suggestions: scored
+      .filter((entry) => entry.score > 0 && !entry.isCrossDomainMismatch)
+      .slice(0, maxSuggestions)
+      .map((entry) => entry.choice),
     totalInstalled,
   };
 }
@@ -195,6 +203,20 @@ export function runModelPreflight({
         nodeTitle,
         inputName,
       });
+      const installedModels = [];
+      const seenInstalled = new Set();
+      for (const candidate of suggestions) {
+        if (typeof candidate === 'string' && candidate.trim() !== '' && !seenInstalled.has(candidate)) {
+          seenInstalled.add(candidate);
+          installedModels.push(candidate);
+        }
+      }
+      for (const candidate of installedChoices) {
+        if (typeof candidate === 'string' && candidate.trim() !== '' && !seenInstalled.has(candidate)) {
+          seenInstalled.add(candidate);
+          installedModels.push(candidate);
+        }
+      }
       missing.push({
         nodeId: String(nodeId),
         classType: String(classType),
@@ -202,6 +224,7 @@ export function runModelPreflight({
         inputName,
         missingFile: value,
         suggestions,
+        installedModels,
         totalInstalled,
       });
     }
