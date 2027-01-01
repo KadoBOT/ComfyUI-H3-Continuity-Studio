@@ -1,6 +1,6 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
-import {TrackEditor} from './h3c_track_editor.mjs?v=df0ba11e02e8';
+import {TrackEditor} from './h3c_track_editor.mjs?v=000179f592d5';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=605c9c356611';
 import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
@@ -13,7 +13,7 @@ import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=680da01961b7';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import * as model from './h3c_timeline_model.mjs?v=6f800b646033';
 import * as videoLayers from './h3c_layers.mjs?v=6f800b646033';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=e1ee4fa80f18';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=a7cf6bfbb75c';
 import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=6f800b646033';
 import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=9e6844e7936b';
 import {StillBatchControl} from './h3c_still_batch.mjs?v=f340d62c8579';
@@ -23,8 +23,8 @@ import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=7c5871
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=65d1611bd9dc';
 import { CastPage } from './h3c_cast.mjs?v=e566d677a7b0';
 import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=53ec2dca1924';
-import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=347a6be2f344';
-import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=d94c8c2c207a';
+import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=3ccbde53b621';
+import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=d37d05df305b';
 import { canInspectSeam } from './h3c_seam_inspector.mjs?v=b2784980dd53';
 import { DialoguePanel } from './h3c_dialogue.mjs?v=4f778a495b76';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=cddfbacbb473';
@@ -38,9 +38,10 @@ import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
 import { createContinuityBadge, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=fafac065d12a';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=a3c51e946d28';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=00edb492fe7c';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=746b2811bd58';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=9fa8b817448d';
 import { applyCutawayRecipe, cutawayBlockedReason, openCutawayAssistantDialog } from './h3c_cutaway_assistant.mjs?v=a35a68ad8a22';
-import { TimelineIndex } from './h3c_timeline_index.mjs?v=b5fc802fb25b';
+import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=e4ed43b0d918';
+import { TimelineIndex } from './h3c_timeline_index.mjs?v=93f3a2ed2dde';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=1e640b051fde';
 import { normalizeVisualBoxes } from './h3c_stage_annotations.mjs?v=02e6ecbdfc3c';
 import { formatTriggerWordsNotice, hasActiveStillJob, hasStillData, hasStillImageCapability } from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
@@ -2417,6 +2418,8 @@ export class TimelineEditor {
     this.cast.destroy();
     this.sceneMap?.destroy?.();
     this.bridges?.destroy?.();
+    this._closeRoughCutModal?.();
+    this._closeRoughCutModal = null;
     this.timelineIndex?.destroy?.();
     this.expandedTimeline?.destroy?.();
   }
@@ -8948,9 +8951,41 @@ export class TimelineEditor {
     this._videoPickCutawayBtn.disabled = !!cutawayBlocked || this.readOnly.length > 0;
   }
 
+  roughCutAdvisorDisabledReason() {
+    if (!(this.state?.boxes?.length > 0)) return 'Add at least one clip to analyze rough-cut pacing.';
+    return '';
+  }
+
+  openRoughCutAdvisor({ opener = null, dispatcher = null } = {}) {
+    if (this.roughCutAdvisorDisabledReason()) return null;
+    this._closeRoughCutModal?.();
+    this.expandedTimeline?._stopInlineVideo?.();
+    this.expandedTimeline?._closeSubPopover?.();
+    const resolvedDispatcher = dispatcher
+      ?? (this.expandedTimeline?.active ? this.expandedTimeline.root : null)
+      ?? this.root;
+    const promise = openRoughCutAdvisorModal({
+      editor: this,
+      dispatcher: resolvedDispatcher,
+      opener,
+      onOpen: (closeFn) => { this._closeRoughCutModal = closeFn; },
+    });
+    promise?.finally?.(() => {
+      this._closeRoughCutModal = null;
+    });
+    return promise;
+  }
+
+  cutawayAssistantDisabledReason(index = this.selected) {
+    if (!(this.state?.boxes?.length > 0)) return 'Add at least one clip to insert a cutaway layer.';
+    if (this.readOnly?.length) return 'Read-only timeline: cutaway layers cannot be added.';
+    const ctxFrames = this.host?.context?.() ?? 39;
+    return cutawayBlockedReason(this.state, index, ctxFrames) || '';
+  }
+
   openCutawayAssistant(index = this.selected) {
     const ctxFrames = this.host.context?.() ?? 39;
-    if (this.readOnly.length || cutawayBlockedReason(this.state, index, ctxFrames)) return null;
+    if (this.cutawayAssistantDisabledReason(index)) return null;
     const mount = this.panelEl?.closest?.('.h3cx-studio')
       ?? (this.panelEl?.isConnected ? (document.body ?? this.panelEl) : (document.body ?? this.root));
     return openCutawayAssistantDialog({
@@ -8967,6 +9002,101 @@ export class TimelineEditor {
         return applied;
       },
     });
+  }
+
+  continuitySheetDisabledReason() {
+    if (!(this.state?.boxes?.length > 0)) return 'Add at least one clip to open the continuity sheet.';
+    return '';
+  }
+
+  openContinuitySheet(opener = null) {
+    if (this.continuitySheetDisabledReason()) return null;
+    return this.checks?.continuitySheet?.open?.(opener ?? this.checks?.sheetButton ?? null) ?? null;
+  }
+
+  joinRepairDisabledReason() {
+    const boxes = this.state?.boxes ?? [];
+    if (boxes.length < 2) return 'Requires at least two clips with an incoming join.';
+    if (this.readOnly?.length) return 'Read-only timeline: join repairs are disabled.';
+    return '';
+  }
+
+  openJoinRepair() {
+    if (this.joinRepairDisabledReason()) return false;
+    const boxes = this.state?.boxes ?? [];
+    let targetIdx = this.selected;
+    if (!(targetIdx > 0 && targetIdx < boxes.length)) {
+      targetIdx = 1;
+      this.select(targetIdx);
+    }
+    const targetBox = boxes[targetIdx] ?? this.box();
+    this.inspect({ kind: 'clip', box: targetBox?.id ?? null, reveal: true });
+    if (this.continuityDetails) this.continuityDetails.open = true;
+    if (this.checks?.repairAssistant) {
+      this.checks.repairAssistant.setOpen(true, { force: true });
+      this.checks.render();
+      const focusEl = this.checks.repairAssistant.root?.querySelector?.('button:not(:disabled)')
+        ?? this.checks.fixJoinButton
+        ?? this.checks.repairAssistant.root;
+      focusEl?.focus?.({ preventScroll: true });
+    }
+    return true;
+  }
+
+  seamInspectorDisabledReason() {
+    const boxes = this.state?.boxes ?? [];
+    const overlaps = this.state?.overlaps ?? [];
+    if (boxes.length < 2 && overlaps.length === 0) {
+      return 'Requires at least two clips to inspect a seam.';
+    }
+    return '';
+  }
+
+  openSeamInspector({ index = null, overlap = null } = {}) {
+    if (this.seamInspectorDisabledReason()) return null;
+    const boxes = this.state?.boxes ?? [];
+    const resolvedIndex = Number.isInteger(index)
+      ? index
+      : (this.selected > 0 && this.selected < boxes.length ? this.selected : (boxes.length > 1 ? 1 : 0));
+    return this.bridges?.openSeamInspector?.({ index: resolvedIndex, overlap }) ?? null;
+  }
+
+  transcriptPanelDisabledReason() {
+    if (!this.audioLanes?.text) {
+      return 'Import timed text (SRT, WebVTT, or Whisper JSON) to use the Transcript Panel.';
+    }
+    return '';
+  }
+
+  openTranscriptPanel() {
+    if (this.transcriptPanelDisabledReason()) return false;
+    this.audioLanes.renderText();
+    this.audioLanes.selectText({ reveal: true });
+    const focusEl = this.audioLanes.transcriptPanel?.searchInput
+      ?? this.audioLanes.transcriptPanel?.root;
+    focusEl?.focus?.({ preventScroll: true });
+    return true;
+  }
+
+  beatEditDisabledReason() {
+    const clips = this.audioLanes?.clips?.length ? this.audioLanes.clips : (this.state?.audio_clips ?? []);
+    if (!clips.length) return 'Add an audio track to use Beat-Edit Controls.';
+    return '';
+  }
+
+  openBeatEditControls() {
+    if (this.beatEditDisabledReason()) return false;
+    const clips = this.audioLanes?.clips?.length ? this.audioLanes.clips : (this.state?.audio_clips ?? []);
+    const activeSlot = clips.find((c) => c.slot === this.audioLanes.selected)?.slot ?? clips[0]?.slot;
+    if (activeSlot != null) {
+      this.audioLanes.selectAudio(activeSlot, null, { reveal: true });
+    }
+    this.audioLanes.renderBeatControls();
+    const focusEl = this.audioLanes.beatEdit?.stampButton
+      ?? this.audioLanes.beatButton
+      ?? this.audioLanes.beatEdit?.root;
+    focusEl?.focus?.({ preventScroll: true });
+    return true;
   }
 
   // Settings for the clip's videos: each video with Remove, and the switch's swap frames, fade and sound.

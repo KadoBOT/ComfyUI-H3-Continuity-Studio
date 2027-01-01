@@ -8,8 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { findAll, installDom } from './fake_dom.mjs';
 import * as model from '../../web/h3c_timeline_model.mjs?v=6f800b646033';
 import { EditHistory } from '../../web/h3c_history.mjs?v=e2199d9c7b98';
-import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs?v=87127f565ba4';
-import { Studio } from '../../web/h3c_studio.mjs?v=8f55c80b427e';
+import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs?v=0b04fbea69e3';
+import { Studio } from '../../web/h3c_studio.mjs?v=6cdd46156297';
 import {
   STYLE_ID,
   analyzeSequencePacing,
@@ -432,12 +432,12 @@ test('Interactive Rough-Cut Advisor modal: KPIs, SVG rhythm chart, audition h3c-
   editor.statusById = new Map(editor.status.boxes.map((b) => [b.id, b]));
   editor.stale = false;
 
-  // Verify ExpandedTimeline top bar has our minimal 1-button mount!
+  // Verify ExpandedTimeline top bar no longer mounts the standalone Rough-Cut button (moved to shared Assistants menu)
   const et = editor.expandedTimeline;
   body.append(et.root);
   et.setActive(true);
   const toolbarBtn = findAll(et.controlBar, (n) => n.dataset?.action === 'open-rough-cut-advisor')[0];
-  assert.ok(toolbarBtn, 'ExpandedTimeline top controlBar mounts Rough-Cut toolbar button');
+  assert.equal(toolbarBtn, undefined, 'ExpandedTimeline controlBar omits standalone Rough-Cut button');
 
   const playEvents = [];
   body.addEventListener('h3c-play-region', (ev) => playEvents.push(ev.detail));

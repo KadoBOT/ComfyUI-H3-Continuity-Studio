@@ -31,7 +31,7 @@ import {StageTransport} from './h3c_transport.mjs?v=ea4973d533ce';
 import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=3a29701f51c7';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=02e6ecbdfc3c';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=a3c51e946d28';
-import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=2b8bf4e1e9f3';
+import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=7e936ba0872a';
 import {NLE_EXPORT_URL, buildNleExportPayload} from './h3c_nle_export.mjs?v=75b685d2abc9';
 import {executeMatchFrame, resolveLivePlayheadMatch} from './h3c_frame_capture.mjs?v=4a7a0dbf353f';
 import {CACHED_REF_COPY, CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=d89bc6b31170';
@@ -383,6 +383,43 @@ const CSS = `
 .h3cx-tools-item-hint { font-size:11px; color:#8b949e; line-height:1.2; }
 .h3cx-tools-item-badge { flex:none; font-size:10px; color:var(--h3c-text-muted, #9ca5b5); padding:1px 6px; border-radius:4px;
   background:#0d1117; border:1px solid var(--h3c-border-control, #6b768c); }
+.h3cx-assistants-wrap { position:relative; display:inline-flex; align-items:center; flex:0 0 auto; }
+.h3cx-studio .h3ct-button.h3cx-assistants-btn { min-height:28px; padding:3px 9px; font-size:12px; font-weight:500; white-space:nowrap;
+  display:inline-flex; align-items:center; gap:5px;
+  background:#1c212a; border:1px solid var(--h3c-border-control, #6b768c); border-radius:6px; color:#e6eaf2; }
+.h3cx-studio .h3ct-button.h3cx-assistants-btn svg { width:14px; height:14px; flex:0 0 14px; }
+.h3cx-studio .h3ct-button.h3cx-assistants-btn:hover:not(:disabled) { background:#272d3a; border-color:var(--h3c-text-subtle, #8e98ab); }
+.h3cx-studio .h3ct-button.h3cx-assistants-btn[aria-expanded="true"] { background:var(--h3b-pressed, #2a3a55);
+  border-color:var(--h3c-state-active-border, #5b84c9); color:#e3edff; }
+.h3cx-assistants-menu { position:absolute; top:0; left:0; z-index:56;
+  min-width:300px; max-width:min(360px, calc(100vw - 16px)); max-height:min(78vh, 620px); overflow-y:auto;
+  display:flex; flex-direction:column; gap:2px; padding:6px; border-radius:8px;
+  background:#161b22; border:1px solid #303848; box-shadow:0 16px 36px rgba(0,0,0,.62); }
+.h3cx-assistants-menu[hidden] { display:none !important; }
+.h3cx-assistants-group-label { flex:0 0 auto; font-size:11px; font-weight:600; letter-spacing:.05em; text-transform:uppercase;
+  color:var(--h3c-text-muted, #9ca5b5); padding:6px 10px 3px; user-select:none; }
+.h3cx-assistants-sep { height:1px; background:#2a3140; margin:4px 8px; flex:0 0 auto; }
+.h3cx-studio .h3cx-assistants-menu .h3cx-assistants-item { flex:0 0 auto; width:100%; display:flex; align-items:flex-start; justify-content:flex-start; gap:10px;
+  text-align:left; min-height:40px; padding:6px 10px; border:1px solid transparent; border-radius:6px;
+  background:transparent; color:#e6eaf2; box-shadow:none; }
+.h3cx-studio .h3cx-assistants-menu .h3cx-assistants-item:hover:not(:disabled) { background:#21262d; border-color:#303848; }
+.h3cx-studio .h3cx-assistants-menu .h3cx-assistants-item:focus-visible { outline:2px solid #8fbcff; outline-offset:-2px; }
+.h3cx-studio .h3cx-assistants-menu .h3cx-assistants-item:disabled { opacity:.62; cursor:not-allowed; }
+.h3cx-assistants-item-icon { flex:0 0 18px; width:18px; height:18px; margin-top:1px; color:#8fbcff;
+  display:inline-flex; align-items:center; justify-content:center; }
+.h3cx-assistants-item-icon svg { width:16px; height:16px; }
+.h3cx-assistants-item:disabled .h3cx-assistants-item-icon { color:var(--h3c-text-muted, #9ca5b5); }
+.h3cx-assistants-item-meta { flex:1 1 auto; display:flex; flex-direction:column; align-items:flex-start; text-align:left; gap:2px; min-width:0; }
+.h3cx-assistants-item-title { font-size:12px; font-weight:500; color:#e6edf3; line-height:1.25; }
+.h3cx-assistants-item-desc { font-size:11px; color:var(--h3c-text-muted, #9ca5b5); line-height:1.25; }
+.h3cx-assistants-item-reason { font-size:11px; color:var(--h3c-warning-text, #f5cf82); line-height:1.25; }
+.h3cx-assistants-footer { flex:0 0 auto; margin-top:4px; padding:6px 10px 4px; border-top:1px solid #2a3140;
+  font-size:11px; color:var(--h3c-text-muted, #9ca5b5); line-height:1.3; }
+@media (pointer:coarse) { .h3cx-studio .h3cx-assistants-menu .h3cx-assistants-item { min-height:44px; } }
+@media (forced-colors: active) {
+  .h3cx-assistants-menu { border:1px solid CanvasText; }
+  .h3cx-studio .h3cx-assistants-menu .h3cx-assistants-item:focus-visible { outline:2px solid Highlight; }
+}
 .h3cx-export-dialog { background:var(--h3c-surface,#1d2027); color:var(--h3c-text,#dfe3ea); border:1px solid var(--h3c-border-strong,#414754); border-radius:var(--h3c-dialog-radius,12px);
   padding:0; max-width:640px; width:min(640px, 92vw); box-shadow:var(--h3c-dialog-shadow,0 20px 60px rgba(0,0,0,.6)); overflow:hidden; }
 .h3cx-export-dialog.h3cx-export-modal { max-width:660px; width:min(660px, 92vw); }
@@ -2413,6 +2450,7 @@ export class Studio {
     );
     const toolbarActions = el('span', 'h3cx-slot');
     toolbarActions.append(this.storyQuickButton, this.actionsSlot);
+    this._buildAssistantsMenu();
     this.mobileEditClipBtn = button('Edit clip', 'Open the Clip inspector for the selected clip',
       () => this.setPage('box'), 'h3cx-mobile-edit-clip');
     this.minimizeTrackBtn = button('', 'Hide timeline', () => this.setTimelineMinimized(true), 'h3cx-minimize-track');
@@ -2423,7 +2461,7 @@ export class Studio {
     this.expandTrackBtn.setAttribute('aria-pressed', 'false');
     this.trackToolbar = toolbar;
     this.searchSlot = el('span', 'h3cx-slot h3cx-search-slot');
-    toolbar.append(el('h2', 'h3cx-title', 'Timeline'), toolbarActions, this.searchSlot, this.mobileEditClipBtn, zoom, this.minimizeTrackBtn, this.expandTrackBtn);
+    toolbar.append(el('h2', 'h3cx-title', 'Timeline'), toolbarActions, this.assistantsMenuWrap, this.searchSlot, this.mobileEditClipBtn, zoom, this.minimizeTrackBtn, this.expandTrackBtn);
     this.track.append(toolbar, this.transport.root);
     this._splitters = [];
     main.append(this.splitter('lib', 'v', 'Slots width'), this.splitter('insp', 'v', 'Inspector width'));
@@ -2433,7 +2471,7 @@ export class Studio {
     this.toasts.setAttribute('role', 'region');
     this.toasts.setAttribute('aria-label', 'Studio notifications');
     this.toasts.append(this.undoToast, this.statusToast, this.syncNoticeBanner, this.sizeMatchBanner, this.errorToast, activity, this.exportStatus);
-    root.append(bar, this.persistenceErrorBanner, this.conflictBanner, this.preflightBanner, this.notice, main, this.splitTrack, this.track, this.mobileNav, this.toasts, this.livePip, this.toolsMenu);
+    root.append(bar, this.persistenceErrorBanner, this.conflictBanner, this.preflightBanner, this.notice, main, this.splitTrack, this.track, this.mobileNav, this.toasts, this.livePip, this.toolsMenu, this.assistantsMenu);
     this.announcer = createLiveAnnouncer({container: root});
     this._lastExportAnnouncement = '';
     this.applyLayout();
@@ -2610,6 +2648,7 @@ export class Studio {
   }
 
   setTimelineExpanded(on) {
+    this.closeAssistantsMenu?.();
     const next = Boolean(on);
     this._stageMaskLayoutDirty = true;
     if (next) {
@@ -4257,6 +4296,7 @@ export class Studio {
         ? prefetched
         : ((await host.projectStore.loadProject(expectedPid, {bind: false}))?.checkpoints ?? []);
       if (host !== this.host || host.projectStore?.projectId !== expectedPid) return;
+      this._savedCheckpoints = list;
       const cpButtons = [];
       const renderInto = (container) => {
         container.replaceChildren();
@@ -4935,6 +4975,7 @@ export class Studio {
     if (referenceSection) page = 'assets';
     if (!FOCUS.includes(page)) return;
     this.closeToolsMenu?.();
+    this.closeAssistantsMenu?.();
     this.transport?.closeTimecodeInput?.();
     this.closeStageOverlays({restoreFocus: false});
     const active = typeof document !== 'undefined' ? document.activeElement : null;
@@ -4966,6 +5007,7 @@ export class Studio {
   backToViewer({keepExpanded = false, restoreFocus: shouldRestoreFocus = true} = {}) {
     const wasFocus = this.focusPage;
     this.closeToolsMenu?.();
+    this.closeAssistantsMenu?.();
     this.focusPage = null;
     this.page = 'box';
     this.libraryPage = 'references';
@@ -5594,6 +5636,417 @@ export class Studio {
   toggleToolsMenu() {
     if (this.toolsMenu?.hidden) this.openToolsMenu();
     else this.closeToolsMenu({ restoreFocus: true });
+  }
+
+  _buildAssistantsMenu() {
+    const ASSISTANT_GROUPS = [
+      {
+        label: 'Timeline & Cuts',
+        items: [
+          {
+            id: 'rough-cut',
+            icon: 'scissors',
+            title: 'Rough-Cut Advisor',
+            description: 'Analyze pacing, frozen seams & dead air',
+            run: () => this.openRoughCutAdvisor({ opener: this.assistantsMenuButton }),
+          },
+          {
+            id: 'cutaway',
+            icon: 'layers',
+            title: 'Cutaway / B-Roll Assistant',
+            description: 'Insert motivated reaction or prop layer',
+            run: () => this.openCutawayAssistant(),
+          },
+        ],
+      },
+      {
+        label: 'Continuity & Seams',
+        items: [
+          {
+            id: 'continuity-sheet',
+            icon: 'sections',
+            title: 'Continuity Sheet',
+            description: 'Contact sheet & storyboard report',
+            run: () => this.openContinuitySheet(this.assistantsMenuButton),
+          },
+          {
+            id: 'join-repair',
+            icon: 'wand',
+            title: 'AI Continuity Doctor',
+            description: 'Diagnose & repair clip join',
+            run: () => this.openJoinRepair(),
+          },
+          {
+            id: 'seam-inspector',
+            icon: 'eye',
+            title: 'Seam A/B Frame Inspector',
+            description: 'Compare outgoing & incoming seam frames',
+            run: () => this.openSeamInspector(),
+          },
+        ],
+      },
+      {
+        label: 'Audio & Text',
+        items: [
+          {
+            id: 'transcript-panel',
+            icon: 'text',
+            title: 'Transcript Panel',
+            description: 'Timed text & dialogue search',
+            run: () => this.openTranscriptPanel(),
+          },
+          {
+            id: 'beat-edit',
+            icon: 'audio',
+            title: 'Beat-Edit Controls',
+            description: 'Snap cuts to detected audio beats',
+            run: () => this.openBeatEditControls(),
+          },
+        ],
+      },
+      {
+        label: 'Snapshots',
+        items: [
+          {
+            id: 'checkpoint-diff',
+            icon: 'history',
+            title: 'Checkpoint Diff',
+            description: 'Compare & cherry-pick saved checkpoints',
+            run: () => this.openCheckpointDiff(),
+          },
+        ],
+      },
+    ];
+
+    this.assistantsMenuWrap = el('div', 'h3cx-assistants-wrap');
+    this.assistantsMenuButton = el('button', 'h3ct-button h3cx-assistants-btn');
+    this.assistantsMenuButton.type = 'button';
+    this.assistantsMenuButton.title = 'Open workflow assistants menu';
+    this.assistantsMenuButton.setAttribute('aria-haspopup', 'menu');
+    this.assistantsMenuButton.setAttribute('aria-expanded', 'false');
+    this.assistantsMenuButton.setAttribute('aria-controls', 'h3cx-assistants-menu');
+    this.assistantsMenuButton.append(icon('sparkles'), el('span', null, 'Assistants'), icon('chevron'));
+    this.assistantsMenuButton.addEventListener('click', (event) => {
+      event.stopPropagation?.();
+      this.toggleAssistantsMenu();
+    });
+    this.assistantsMenuButton.addEventListener('keydown', (event) => {
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        event.stopPropagation();
+        this.openAssistantsMenu({ initialFocus: 0 });
+      } else if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        event.stopPropagation();
+        this.openAssistantsMenu({ initialFocus: -1 });
+      } else if (event.key === 'Escape' && this.assistantsMenu && !this.assistantsMenu.hidden) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.closeAssistantsMenu({ restoreFocus: true });
+      }
+    });
+    this.assistantsMenuWrap.append(this.assistantsMenuButton);
+
+    this.assistantsMenu = el('div', 'h3cx-assistants-menu');
+    this.assistantsMenu.id = 'h3cx-assistants-menu';
+    this.assistantsMenu.setAttribute('role', 'menu');
+    this.assistantsMenu.setAttribute('aria-label', 'Workflow assistants');
+    this.assistantsMenu.hidden = true;
+    this.assistantsMenuItems = {};
+    this._assistantsMenuDefs = [];
+
+    ASSISTANT_GROUPS.forEach((group, groupIdx) => {
+      if (groupIdx > 0) {
+        const sep = el('div', 'h3cx-assistants-sep');
+        sep.setAttribute('role', 'presentation');
+        sep.setAttribute('aria-hidden', 'true');
+        this.assistantsMenu.append(sep);
+      }
+      const heading = el('div', 'h3cx-assistants-group-label', group.label);
+      heading.setAttribute('role', 'presentation');
+      this.assistantsMenu.append(heading);
+
+      for (const def of group.items) {
+        const item = el('button', 'h3ct-button h3cx-assistants-item');
+        item.type = 'button';
+        item.setAttribute('role', 'menuitem');
+        item.dataset.assistant = def.id;
+        const iconWrap = el('span', 'h3cx-assistants-item-icon');
+        iconWrap.setAttribute('aria-hidden', 'true');
+        iconWrap.append(icon(def.icon));
+        const meta = el('span', 'h3cx-assistants-item-meta');
+        const titleEl = el('span', 'h3cx-assistants-item-title', def.title);
+        const descEl = el('span', 'h3cx-assistants-item-desc', def.description);
+        const reasonEl = el('span', 'h3cx-assistants-item-reason', '');
+        reasonEl.hidden = true;
+        meta.append(titleEl, descEl, reasonEl);
+        item.append(iconWrap, meta);
+        item._descEl = descEl;
+        item._reasonEl = reasonEl;
+        item._def = def;
+        item.addEventListener('click', (event) => {
+          event.stopPropagation?.();
+          if (item.disabled) return;
+          this.closeAssistantsMenu({ restoreFocus: false });
+          def.run();
+        });
+        item.addEventListener('keydown', (event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault?.();
+            event.stopPropagation?.();
+            if (!item.disabled) item.click();
+          }
+        });
+        this.assistantsMenuItems[def.id] = item;
+        this._assistantsMenuDefs.push(def);
+        this.assistantsMenu.append(item);
+      }
+    });
+
+    const footer = el('div', 'h3cx-assistants-footer', 'Also searchable in Command Palette (Ctrl+/)');
+    footer.setAttribute('role', 'presentation');
+    this.assistantsMenu.append(footer);
+  }
+
+  assistantAvailability(id) {
+    const editor = this.host?.editor ?? null;
+    if (id === 'checkpoint-diff') {
+      if (!this.host) return { enabled: false, reason: 'Open a project to compare checkpoints.' };
+      return { enabled: true, reason: '' };
+    }
+    if (!editor) return { enabled: false, reason: 'Open a timeline to use this assistant.' };
+    let reason = '';
+    if (id === 'rough-cut') reason = editor.roughCutAdvisorDisabledReason?.() ?? (!(editor.state?.boxes?.length > 0) ? 'Add at least one clip to analyze rough-cut pacing.' : '');
+    else if (id === 'cutaway') reason = editor.cutawayAssistantDisabledReason?.() ?? '';
+    else if (id === 'continuity-sheet') reason = editor.continuitySheetDisabledReason?.() ?? (!(editor.state?.boxes?.length > 0) ? 'Add at least one clip to open the continuity sheet.' : '');
+    else if (id === 'join-repair') reason = editor.joinRepairDisabledReason?.() ?? '';
+    else if (id === 'seam-inspector') reason = editor.seamInspectorDisabledReason?.() ?? '';
+    else if (id === 'transcript-panel') reason = editor.transcriptPanelDisabledReason?.() ?? '';
+    else if (id === 'beat-edit') reason = editor.beatEditDisabledReason?.() ?? '';
+    return { enabled: !reason, reason };
+  }
+
+  openRoughCutAdvisor({ opener = null } = {}) {
+    const editor = this.host?.editor;
+    if (!editor) return null;
+    if (this.focusPage) this.backToViewer({ keepExpanded: Boolean(this.layout?.expanded), restoreFocus: false });
+    return editor.openRoughCutAdvisor?.({ opener: opener ?? this.assistantsMenuButton }) ?? null;
+  }
+
+  openCutawayAssistant(index) {
+    const editor = this.host?.editor;
+    if (!editor) return null;
+    if (this.focusPage) this.backToViewer({ keepExpanded: Boolean(this.layout?.expanded), restoreFocus: false });
+    return editor.openCutawayAssistant?.(index ?? editor.selected) ?? null;
+  }
+
+  openContinuitySheet(opener = null) {
+    const editor = this.host?.editor;
+    if (!editor) return null;
+    if (this.focusPage) this.backToViewer({ keepExpanded: Boolean(this.layout?.expanded), restoreFocus: false });
+    return editor.openContinuitySheet?.(opener ?? this.assistantsMenuButton) ?? null;
+  }
+
+  openJoinRepair() {
+    const editor = this.host?.editor;
+    if (!editor) return false;
+    if (this.focusPage) this.backToViewer({ keepExpanded: false, restoreFocus: false });
+    return editor.openJoinRepair?.() ?? false;
+  }
+
+  openSeamInspector(opts = {}) {
+    const editor = this.host?.editor;
+    if (!editor) return null;
+    if (this.focusPage) this.backToViewer({ keepExpanded: Boolean(this.layout?.expanded), restoreFocus: false });
+    return editor.openSeamInspector?.(opts) ?? null;
+  }
+
+  openTranscriptPanel() {
+    const editor = this.host?.editor;
+    if (!editor) return false;
+    if (this.focusPage) this.backToViewer({ keepExpanded: false, restoreFocus: false });
+    return editor.openTranscriptPanel?.() ?? false;
+  }
+
+  openBeatEditControls() {
+    const editor = this.host?.editor;
+    if (!editor) return false;
+    if (this.focusPage) this.backToViewer({ keepExpanded: false, restoreFocus: false });
+    return editor.openBeatEditControls?.() ?? false;
+  }
+
+  async openCheckpointDiff({ checkpointId = null } = {}) {
+    const host = this.host;
+    if (!host) return null;
+    try {
+      const { openCheckpointDiffModal, pickAndCompareSnapshotFile } = await import('./h3c_checkpoint_diff.mjs?v=3f9b48b1e376');
+      let targetId = checkpointId;
+      let targetCp = null;
+      if (!targetId && host.projectStore?.projectId) {
+        let list = Array.isArray(this._savedCheckpoints) ? this._savedCheckpoints : null;
+        if (!list && typeof host.projectStore.loadProject === 'function') {
+          list = (await host.projectStore.loadProject(host.projectStore.projectId, { bind: false }))?.checkpoints ?? [];
+          this._savedCheckpoints = list;
+        }
+        if (list?.length) {
+          targetCp = list[0];
+          targetId = targetCp.id;
+        }
+      }
+      if (targetId && typeof host.projectStore?.loadCheckpoint === 'function') {
+        const loaded = await host.projectStore.loadCheckpoint(targetId);
+        if (!loaded) throw new Error('Checkpoint not found.');
+        return openCheckpointDiffModal({
+          studio: this,
+          host,
+          snapshotLabel: loaded.name || targetCp?.name || 'Checkpoint',
+          snapshotTimeline: loaded.timeline || {},
+          snapshotActiveTakes: loaded.active_takes ?? targetCp?.active_takes ?? null,
+          checkpointId: targetId,
+        });
+      }
+      pickAndCompareSnapshotFile({
+        onLoaded: ({ label, timeline, activeTakes }) => {
+          openCheckpointDiffModal({
+            studio: this,
+            host,
+            snapshotLabel: label,
+            snapshotTimeline: timeline,
+            snapshotActiveTakes: activeTakes,
+            checkpointId: null,
+          });
+        },
+        onError: (err) => {
+          if (this.projectActionNote) this.projectActionNote.textContent = err?.message ?? String(err);
+        },
+      });
+      return true;
+    } catch (err) {
+      if (this.projectActionNote) this.projectActionNote.textContent = err?.message ?? String(err);
+      return null;
+    }
+  }
+
+  _syncAssistantsMenuItems() {
+    for (const def of this._assistantsMenuDefs ?? []) {
+      const item = this.assistantsMenuItems?.[def.id];
+      if (!item) continue;
+      const { enabled, reason } = this.assistantAvailability(def.id);
+      item.disabled = !enabled;
+      item.setAttribute('aria-disabled', String(!enabled));
+      item.title = enabled ? def.description : reason;
+      if (item._reasonEl) {
+        setText(item._reasonEl, enabled ? '' : reason);
+        item._reasonEl.hidden = enabled || !reason;
+      }
+    }
+  }
+
+  _positionAssistantsMenu() {
+    const menu = this.assistantsMenu;
+    const trigger = this.assistantsMenuButton;
+    if (!menu || !trigger || menu.hidden) return;
+    const triggerRect = trigger.getBoundingClientRect?.();
+    if (!triggerRect) return;
+    menu.style.maxHeight = '';
+    const rootRect = this.root?.getBoundingClientRect?.() ?? { left: 0, top: 0, width: 0, height: 0 };
+    const menuRect = menu.getBoundingClientRect?.();
+    const rootW = Number(rootRect.width) || Number(globalThis.window?.innerWidth) || 0;
+    const rootH = Number(rootRect.height) || Number(globalThis.window?.innerHeight) || 0;
+    const menuW = Math.max(menuRect?.width || 0, menu.offsetWidth || 0, 300);
+    const menuH = Math.max(menuRect?.height || 0, menu.offsetHeight || 0, 0);
+    const gap = 6;
+    const pad = 8;
+    let left = triggerRect.left - rootRect.left;
+    if (rootW > 0) {
+      left = Math.max(pad, Math.min(left, rootW - menuW - pad));
+    } else {
+      left = Math.max(0, left);
+    }
+    const belowTop = triggerRect.bottom - rootRect.top + gap;
+    const spaceBelow = rootH > 0 ? Math.max(0, rootH - belowTop - pad) : menuH;
+    const spaceAbove = Math.max(0, triggerRect.top - rootRect.top - gap - pad);
+    let top = belowTop;
+    if (rootH > 0 && menuH > 0 && belowTop + menuH > rootH - pad) {
+      if (spaceAbove >= spaceBelow && spaceAbove >= 160) {
+        const clampedH = Math.min(menuH, Math.floor(spaceAbove));
+        if (clampedH < menuH) menu.style.maxHeight = `${clampedH}px`;
+        top = Math.max(pad, triggerRect.top - rootRect.top - clampedH - gap);
+      } else if (spaceBelow >= 160) {
+        menu.style.maxHeight = `${Math.floor(spaceBelow)}px`;
+        top = belowTop;
+      } else {
+        top = Math.max(pad, rootH - menuH - pad);
+      }
+    } else {
+      top = Math.max(0, belowTop);
+    }
+    menu.style.left = `${Math.round(left)}px`;
+    menu.style.top = `${Math.round(top)}px`;
+    menu.style.right = 'auto';
+  }
+
+  openAssistantsMenu({ initialFocus = 0 } = {}) {
+    if (!this.assistantsMenu || !this.assistantsMenuButton) return;
+    this.closeToolsMenu?.();
+    this._assistantsMenuBinding?.destroy?.({ restoreFocus: false });
+    this._assistantsMenuBinding = null;
+    this._syncAssistantsMenuItems();
+    this.assistantsMenu.hidden = false;
+    this._positionAssistantsMenu();
+    const items = (this._assistantsMenuDefs ?? [])
+      .map((def) => this.assistantsMenuItems?.[def.id])
+      .filter((item) => item && !item.hidden);
+    const enabledItems = items.filter((item) => !item.disabled);
+    const resolvedInitial = initialFocus < 0 ? Math.max(0, enabledItems.length + initialFocus) : initialFocus;
+    this._assistantsMenuBinding = bindMenuPopover({
+      menu: this.assistantsMenu,
+      trigger: this.assistantsMenuButton,
+      items,
+      itemRole: 'menuitem',
+      label: 'Workflow assistants',
+      initialFocus: resolvedInitial,
+      onClose: ({ restoreFocus } = {}) => this.closeAssistantsMenu({ restoreFocus }),
+    });
+    if (!this._onAssistantsMenuOutside) {
+      this._onAssistantsMenuOutside = (event) => {
+        const target = event?.target;
+        if (target === this.assistantsMenuButton || this.assistantsMenuWrap?.contains?.(target)
+          || target === this.assistantsMenu || this.assistantsMenu?.contains?.(target)) return;
+        this.closeAssistantsMenu();
+      };
+      document.addEventListener?.('pointerdown', this._onAssistantsMenuOutside, true);
+    }
+    if (!this._onAssistantsMenuReposition) {
+      this._onAssistantsMenuReposition = () => {
+        if (!this.assistantsMenu || this.assistantsMenu.hidden) return;
+        this._positionAssistantsMenu();
+      };
+      this.trackToolbar?.addEventListener?.('scroll', this._onAssistantsMenuReposition, { passive: true });
+      globalThis.window?.addEventListener?.('resize', this._onAssistantsMenuReposition);
+    }
+  }
+
+  closeAssistantsMenu({ restoreFocus = false } = {}) {
+    if (this._onAssistantsMenuOutside) {
+      document.removeEventListener?.('pointerdown', this._onAssistantsMenuOutside, true);
+      this._onAssistantsMenuOutside = null;
+    }
+    if (this._onAssistantsMenuReposition) {
+      this.trackToolbar?.removeEventListener?.('scroll', this._onAssistantsMenuReposition);
+      globalThis.window?.removeEventListener?.('resize', this._onAssistantsMenuReposition);
+      this._onAssistantsMenuReposition = null;
+    }
+    this._assistantsMenuBinding?.destroy?.({ restoreFocus: false });
+    this._assistantsMenuBinding = null;
+    if (this.assistantsMenu) this.assistantsMenu.hidden = true;
+    this.assistantsMenuButton?.setAttribute?.('aria-expanded', 'false');
+    if (restoreFocus) this.assistantsMenuButton?.focus?.();
+  }
+
+  toggleAssistantsMenu() {
+    if (this.assistantsMenu?.hidden) this.openAssistantsMenu();
+    else this.closeAssistantsMenu({ restoreFocus: true });
   }
 
   capabilities() {
@@ -8096,6 +8549,7 @@ export class Studio {
     this._stopReverseShuttle?.();
     this._clearRegionPlayback?.();
     this.closeToolsMenu?.();
+    this.closeAssistantsMenu?.();
     this.transport?.closeTimecodeInput?.();
     this._resetLivePip?.();
     this._hideStageMaskPreview?.();
@@ -9568,6 +10022,8 @@ export class Studio {
         return;
       } else if (this.host?.editor?.cast?.activePopover) {
         this.host.editor.cast.closePopover?.({restoreFocus: true});
+      } else if (!this.assistantsMenu?.hidden) {
+        this.closeAssistantsMenu({ restoreFocus: true });
       } else if (!this.toolsMenu?.hidden) {
         this.closeToolsMenu({ restoreFocus: true });
       } else if (!this.exportMenu?.hidden) {
