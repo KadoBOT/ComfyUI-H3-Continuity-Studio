@@ -2449,6 +2449,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                 prefix_tokens=int(originals.shape[2]),
                 clean_prefix_tokens=clean_tok,
                 ending_tokens=end_tok_sp,
+                total_tokens=int(prepared['samples'].tensors[0].shape[2]),
             )
 
     expected_samples, expected_shapes = comfy.utils.pack_latents(prepared['samples'].tensors)
