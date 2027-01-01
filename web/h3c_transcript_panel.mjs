@@ -391,7 +391,7 @@ export class TranscriptPanel {
     selHead.append(this.selQuoteEl, this.selRangeEl, this.selClearBtn);
 
     this.actionsFieldset = el('fieldset', 'h3ctp-actions-fieldset');
-    this.actionsFieldset.disabled = this.isReadOnly();
+    this.actionsFieldset.disabled = this._isReadOnlyForRender();
     const actionsRow = el('div', 'h3ctp-actions');
     this.aiEditBtn = btn(
       RANGE_EDIT_COPY.buttonLabel,
@@ -470,6 +470,16 @@ export class TranscriptPanel {
 
   isReadOnly() {
     return (this.editor?.readOnly?.length ?? 0) > 0 || this.editor?.promptDraftsReady?.() === false;
+  }
+
+  _isReadOnlyForRender() {
+    if ((this.editor?.readOnly?.length ?? 0) > 0) return true;
+    if (this.editor?.promptForm?.hasDrafts?.()) return true;
+    if (typeof this.editor?.promptForm?.hasDrafts === 'function') return false;
+    if (typeof this.editor?.promptDraftsReady === 'function' && Object.hasOwn(this.editor, 'promptDraftsReady')) {
+      return this.editor.promptDraftsReady() === false;
+    }
+    return false;
   }
 
   showError(message) {
@@ -924,7 +934,7 @@ export class TranscriptPanel {
   }
 
   _applySearchAndSelection() {
-    if (this.actionsFieldset) this.actionsFieldset.disabled = this.isReadOnly();
+    if (this.actionsFieldset) this.actionsFieldset.disabled = this._isReadOnlyForRender();
     const conformed = this._conformed;
     const words = conformed?.words ?? [];
     const queryTrim = this.query.trim();
@@ -1050,7 +1060,7 @@ export class TranscriptPanel {
   render(value = null, audioClips = this._getClips()) {
     const state = this.editor?.state;
     this._lastValue = value;
-    if (this.actionsFieldset) this.actionsFieldset.disabled = this.isReadOnly();
+    if (this.actionsFieldset) this.actionsFieldset.disabled = this._isReadOnlyForRender();
 
     if (!value) {
       this._conformed = null;
