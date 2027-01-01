@@ -156,6 +156,40 @@ test('dragging a swap snaps to a beat', () => {
   assert.equal(byClass(byClass(editor.stackEl, 'h3ct-swap')[0], 'h3ct-swap-chip')[0].textContent, '30 · fade 6');
 });
 
+test('dragging a swap invokes beatFrames at most once per pointermove and zero times when unchecked or Alt-bypassed', () => {
+  const editor = open();
+  let beatFramesCalls = 0;
+  editor.audioLanes.beatFrames = () => {
+    beatFramesCalls += 1;
+    return [30];
+  };
+
+  // Unchecked: 0 calls
+  editor.audioLanes.snapInput.checked = false;
+  let [swap] = byClass(editor.stackEl, 'h3ct-swap');
+  swap.dispatchEvent(pointer('pointerdown', 270));
+  editor.stackEl.dispatchEvent(pointer('pointermove', 290));
+  editor.stackEl.dispatchEvent(pointer('pointerup', 290));
+  assert.equal(beatFramesCalls, 0, 'unchecked snapInput must not evaluate beatFrames');
+
+  // Checked + Alt bypass: 0 calls
+  editor.audioLanes.snapInput.checked = true;
+  [swap] = byClass(editor.stackEl, 'h3ct-swap');
+  swap.dispatchEvent(pointer('pointerdown', 290));
+  editor.stackEl.dispatchEvent({ ...pointer('pointermove', 280), altKey: true });
+  editor.stackEl.dispatchEvent(pointer('pointerup', 280));
+  assert.equal(beatFramesCalls, 0, 'Alt snap bypass must not evaluate beatFrames');
+
+  // Checked without Alt: exactly 1 call per pointermove
+  [swap] = byClass(editor.stackEl, 'h3ct-swap');
+  swap.dispatchEvent(pointer('pointerdown', 280));
+  editor.stackEl.dispatchEvent(pointer('pointermove', 290));
+  assert.equal(beatFramesCalls, 1, 'first pointermove must evaluate beatFrames once');
+  editor.stackEl.dispatchEvent(pointer('pointermove', 295));
+  assert.equal(beatFramesCalls, 2, 'second pointermove must evaluate beatFrames once');
+  editor.stackEl.dispatchEvent(pointer('pointerup', 295));
+});
+
 test('+ Video turns a following Continue into a Cut immediately and shows an Undo toast', () => {
   const doc = {version: 1, prompt: '', boxes: [{id: 'a', frames: 49, exact: true, prompt: 'Wide.', seed: 3, cut: false},
     {id: 'b', frames: 49, exact: true, prompt: 'On.', seed: 4, cut: false}]};

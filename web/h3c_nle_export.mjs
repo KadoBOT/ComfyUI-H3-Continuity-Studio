@@ -13,7 +13,7 @@ export const NLE_FORMATS = [
     id: 'fcpxml',
     ext: '.fcpxml',
     title: 'DaVinci Resolve / Final Cut Pro',
-    badge: 'FCPXML 1.10',
+    badge: 'FCPXML 1.11',
     description: 'Exact 1/24s rational source trims, multi-track video lanes, dissolves, audio windows, markers & captions.',
   },
   {
