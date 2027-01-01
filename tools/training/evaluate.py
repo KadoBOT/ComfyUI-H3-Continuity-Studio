@@ -243,12 +243,9 @@ def select_calibrator_strength(
             if score > best_any_score:
                 best_any_score = score
                 best_any_alpha = float(cand)
-            if cand > 0.0 and score > best_pos_score:
-                best_pos_score = score
-                best_pos_alpha = float(cand)
 
-        chosen_alpha = best_pos_alpha if best_pos_alpha is not None else best_any_alpha
-        chosen_score = best_pos_score if best_pos_alpha is not None else best_any_score
+        chosen_alpha = best_any_alpha
+        chosen_score = best_any_score
         calibrator.calibrated_strength.fill_(float(chosen_alpha))
 
     return {
@@ -296,54 +293,98 @@ def evaluate_vae_calibrator(
         z[:, :, : min(12, int(z.shape[2]))].to(device=dev, dtype=torch.float32)
         for z in test_list[: max(0, int(max_eval_clips))]
     ]
+    baseline_hop_rows: dict[int, list[dict[str, float]]] = {h: [] for h in hops}
     hop_rows: dict[int, list[dict[str, float]]] = {h: [] for h in hops}
+    is_identity_strength = float(calibrator.calibrated_strength.item()) == 0.0
+
+    def _rollout_clip(
+        z1_ref: torch.Tensor,
+        px_ref: torch.Tensor,
+        *,
+        apply_calibrator: bool,
+        target_rows: dict[int, list[dict[str, float]]],
+    ) -> None:
+        z_enc = z1_ref.clone()
+        for hop in range(1, hop_max + 1):
+            z_step = calibrator(z_enc) if apply_calibrator else z_enc
+            px_out = vae.decode_01(z_step)
+            if px_out.shape[2] != px_ref.shape[2]:
+                raise ValueError(
+                    f"VAE round-trip frame count mismatch in evaluate_vae_calibrator "
+                    f"(hop={hop}): decoded {px_out.shape[2]} frames "
+                    f"vs reference {px_ref.shape[2]} frames (latent tokens={z_enc.shape[2]})."
+                )
+            z_next_enc = vae.encode_01(px_out).float()
+            if hop in target_rows:
+                m = compute_video_metrics(px_out, px_ref)
+                m["latent_mse"] = round(float(F.mse_loss(z_next_enc, z1_ref).item()), 5)
+                target_rows[hop].append(m)
+            z_enc = z_next_enc
+
     with torch.no_grad():
         for z_orig in eval_clips:
             px_ref = vae.decode_01(z_orig)
             z1_ref = vae.encode_01(px_ref).float()
-            z_enc = z1_ref.clone()
-            for hop in range(1, hop_max + 1):
-                px_out = vae.decode_01(calibrator(z_enc))
-                if px_out.shape[2] != px_ref.shape[2]:
-                    raise ValueError(
-                        f"VAE round-trip frame count mismatch in evaluate_vae_calibrator "
-                        f"(hop={hop}): decoded {px_out.shape[2]} frames "
-                        f"vs reference {px_ref.shape[2]} frames (latent tokens={z_enc.shape[2]})."
-                    )
-                z_next_enc = vae.encode_01(px_out).float()
-                if hop in hop_rows:
-                    m = compute_video_metrics(px_out, px_ref)
-                    m["latent_mse"] = round(float(F.mse_loss(z_next_enc, z1_ref).item()), 5)
-                    hop_rows[hop].append(m)
-                z_enc = z_next_enc
+            _rollout_clip(z1_ref, px_ref, apply_calibrator=False, target_rows=baseline_hop_rows)
+            if is_identity_strength:
+                for hop in hops:
+                    hop_rows[hop].append(dict(baseline_hop_rows[hop][-1]))
+            else:
+                _rollout_clip(z1_ref, px_ref, apply_calibrator=True, target_rows=hop_rows)
 
-    if details_out is not None:
-        hops_summary: dict[str, dict[str, float]] = {}
+    def _summarize_hops(rows_by_hop: dict[int, list[dict[str, float]]]) -> dict[str, dict[str, float]]:
+        summary_by_hop: dict[str, dict[str, float]] = {}
         for hop in hops:
-            rows = hop_rows[hop]
+            rows = rows_by_hop[hop]
             if rows:
-                hops_summary[str(hop)] = {
+                summary_by_hop[str(hop)] = {
                     "psnr_db": round(float(np.mean([r["psnr_db"] for r in rows])), 4),
                     "ssim": round(float(np.mean([r["ssim"] for r in rows])), 4),
                     "delta_e76": round(float(np.mean([r["delta_e76"] for r in rows])), 4),
                     "latent_mse": round(float(np.mean([r["latent_mse"] for r in rows])), 4),
                     "hf_grad_ratio": round(float(np.mean([r["hf_grad_ratio"] for r in rows])), 4),
                 }
+        return summary_by_hop
+
+    if details_out is not None:
         details_out["clips_evaluated"] = len(eval_clips)
         details_out["stage_a1"] = a1_eval
-        details_out["hops"] = hops_summary
+        details_out["baseline_hops"] = _summarize_hops(baseline_hop_rows)
+        details_out["hops"] = _summarize_hops(hop_rows)
 
     a1_mlp = a1_eval["calibrated_phase_gated_mlp"] if a1_eval else None
     max_rows = hop_rows[hop_max]
+    base_max_rows = baseline_hop_rows[hop_max]
+
+    def _mean_metric(rows: list[dict[str, float]], key: str) -> float | None:
+        return round(float(np.mean([r[key] for r in rows])), 4) if rows else None
+
+    psnr_before = _mean_metric(base_max_rows, "psnr_db")
+    psnr_after = _mean_metric(max_rows, "psnr_db")
+    ssim_before = _mean_metric(base_max_rows, "ssim")
+    ssim_after = _mean_metric(max_rows, "ssim")
+    de76_before = _mean_metric(base_max_rows, "delta_e76")
+    de76_after = _mean_metric(max_rows, "delta_e76")
+    lmse_before = _mean_metric(base_max_rows, "latent_mse")
+    lmse_after = _mean_metric(max_rows, "latent_mse")
+
     return {
         "calibrated_strength": round(float(calibrator.calibrated_strength.item()), 4),
         "stage_a1_psnr_db": a1_mlp["psnr_db"] if a1_mlp else None,
         "stage_a1_r2": a1_mlp["r2"] if a1_mlp else None,
         "stage_a1_delta_e76": a1_mlp["delta_e76_overall"] if a1_mlp else None,
-        f"stage_a2_hop{hop_max}_psnr_db": round(float(np.mean([r["psnr_db"] for r in max_rows])), 4) if max_rows else None,
-        f"stage_a2_hop{hop_max}_ssim": round(float(np.mean([r["ssim"] for r in max_rows])), 4) if max_rows else None,
-        f"stage_a2_hop{hop_max}_delta_e76": round(float(np.mean([r["delta_e76"] for r in max_rows])), 4) if max_rows else None,
-        f"stage_a2_hop{hop_max}_latent_mse": round(float(np.mean([r["latent_mse"] for r in max_rows])), 4) if max_rows else None,
+        f"stage_a2_hop{hop_max}_psnr_db": psnr_after,
+        f"stage_a2_hop{hop_max}_ssim": ssim_after,
+        f"stage_a2_hop{hop_max}_delta_e76": de76_after,
+        f"stage_a2_hop{hop_max}_latent_mse": lmse_after,
+        f"stage_a2_hop{hop_max}_psnr_db_before": psnr_before,
+        f"stage_a2_hop{hop_max}_psnr_db_after": psnr_after,
+        f"stage_a2_hop{hop_max}_ssim_before": ssim_before,
+        f"stage_a2_hop{hop_max}_ssim_after": ssim_after,
+        f"stage_a2_hop{hop_max}_delta_e76_before": de76_before,
+        f"stage_a2_hop{hop_max}_delta_e76_after": de76_after,
+        f"stage_a2_hop{hop_max}_latent_mse_before": lmse_before,
+        f"stage_a2_hop{hop_max}_latent_mse_after": lmse_after,
     }
 
 
@@ -670,11 +711,7 @@ class _LoRALinearEvalSidecar(nn.Module):
         return base_out + delta.to(base_out.dtype)
 
 
-DIT_LORA_EULER_METRIC_KEYS = (
-    "val_euler_x0_mse",
-    "val_euler_cross_seam_velocity_l1",
-    "val_euler_hf_grad_ratio",
-)
+from tools.training.gates import DIT_LORA_EULER_METRIC_KEYS
 
 
 def valid_dit_ctx_tokens(t_len: int, ctx_choices: Sequence[int]) -> list[int]:
@@ -1386,6 +1423,7 @@ def evaluate_artifact(
         raw_summary = dataset_report.get("summary") or {}
         regression_gate = evaluate_regression_gate(
             raw_summary,
+            kind=recipe.kind,
             allow_regression=effective_allow_regression,
             used_train_split_fallback=used_train_split_fallback,
         )
