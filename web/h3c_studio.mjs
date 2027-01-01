@@ -7,16 +7,16 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { classifyRenderFailure, estimateRemainingMs, formatDuration, formatRenderFailureForCopy, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=778a7265822b';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=73fc8d0981b9';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=2ef61ce71899';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=b006a004ad29';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=0416a49f95e5';
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
-import { addBox, clipAudioPitchPreserve, clipReverse, clipSpeed, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, reconcileMarkers, removeBridge, renderedFrames, resolveSpatialMaskAtFrame, serialize, setAudioClipMix, snapFrames, snapshotClipPlacements, soundtrackLine, soundtrackSlots, sourceFrameToTimelineOffset, timelineOffsetToSourceFrame, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=129a16e7a544';
-import { addPictures } from './h3c_pictures.mjs?v=57dfd93ad527';
+import { addBox, clampMarkers, clipAudioPitchPreserve, clipReverse, clipSpeed, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, reconcileMarkers, removeBridge, renderedFrames, resolveSpatialMaskAtFrame, serialize, setAudioClipMix, snapFrames, snapshotClipPlacements, soundtrackLine, soundtrackSlots, sourceFrameToTimelineOffset, timelineOffsetToSourceFrame, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=ab63d21bc2eb';
+import { addPictures } from './h3c_pictures.mjs?v=c5187d3f8410';
 import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
 
-import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame as partialTimelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=5128c375c552';
-import { buildSequencePlaylist, hasPlayableSequence, normalizeViewerGuide, normalizeViewerZoom, SequencePlayer } from './h3c_sequence_player.mjs?v=4fa79f4940e8';
+import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame as partialTimelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=3d6f60d4d3cc';
+import { buildSequencePlaylist, hasPlayableSequence, normalizeViewerGuide, normalizeViewerZoom, SequencePlayer } from './h3c_sequence_player.mjs?v=cec1a39d268a';
 import { ComparePlayer } from './h3c_compare_player.mjs?v=03ffd4931b14';
 import {historyShortcut} from './h3c_history.mjs?v=9fd31c49c7ac';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -27,17 +27,17 @@ import {createModalFocusManager, getActiveModalLayers, openAccessibleModalDialog
 import {createConfirmDialog, createPromptDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=aeb8cd2731ed';
 import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=7bc0fb5e60f4';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=beede8fc3c27';
-import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=0585eb35c3df';
+import {StageTransport} from './h3c_transport.mjs?v=e4f6ced5cf81';
+import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=038960adc4d2';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=02e6ecbdfc3c';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=5264b3aca529';
-import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=f21421d80adb';
-import {NLE_EXPORT_URL, buildNleExportPayload} from './h3c_nle_export.mjs?v=72ca65d03cbf';
-import {executeMatchFrame, resolveLivePlayheadMatch} from './h3c_frame_capture.mjs?v=853d78f326aa';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=a4e2333bdb77';
+import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=3c46732cf8a8';
+import {NLE_EXPORT_URL, buildNleExportPayload} from './h3c_nle_export.mjs?v=d97f1d26c8ad';
+import {executeMatchFrame, resolveLivePlayheadMatch} from './h3c_frame_capture.mjs?v=d1336fe7e388';
 import {CACHED_REF_COPY, CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=9dd0303fc119';
 import {computeStudioCapabilities} from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=5130148a4442';
-import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=075426efc0e3';
+import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=c654c33913e6';
 import {
   SHORTCUT_MODE_OPTIONS,
   STUDIO_SHORTCUTS,
@@ -1067,7 +1067,13 @@ function syncProgressControls(studio, host, watch, {batch, batchActive, batchPau
     }
   }
   studio._syncProgressTick?.(Boolean(directRunning || batchActive || stillBatchRunning || status.state === 'reconnecting'));
+  const renderBatchBusy = Boolean(
+    studio._getRenderBatchLock
+      ? studio._getRenderBatchLock().busy
+      : (host?.renderBatchLock?.busy ?? studio._renderBatchLock?.busy),
+  );
   studio.stopButton.hidden = managed || !(batchActive || directRunning);
+  studio.stopButton.disabled = renderBatchBusy;
   studio.stopButton.title = (batchPaused && directRunning)
     ? 'Stop the active single-clip render without cancelling the paused batch'
     : 'Stop this workflow’s active render or batch without affecting other workflows';
@@ -1083,28 +1089,45 @@ function syncProgressControls(studio, host, watch, {batch, batchActive, batchPau
   if (studio.pauseButton) {
     studio.pauseButton.hidden = managed || !batchActive;
     const pausing = Boolean(batch?.pause_requested);
-    setText(studio.pauseButton, pausing ? 'Pausing…' : 'Pause');
-    studio.pauseButton.disabled = pausing;
+    if (!renderBatchBusy) {
+      setText(studio.pauseButton, pausing ? 'Pausing…' : 'Pause');
+    }
+    studio.pauseButton.disabled = renderBatchBusy || pausing;
     studio.pauseButton.title = pausing
       ? 'Waiting for the current clip to finish before pausing'
       : 'Pause after the current clip finishes';
   }
   if (studio.resumeButton) {
     studio.resumeButton.hidden = managed || !batchPaused;
-    setText(studio.resumeButton, batchPausedError ? 'Retry' : 'Resume');
+    if (!renderBatchBusy) {
+      setText(studio.resumeButton, batchPausedError ? 'Retry' : 'Resume');
+    }
+    studio.resumeButton.disabled = renderBatchBusy;
     studio.resumeButton.title = batchPausedError
       ? 'Retry the failed step and continue the batch'
       : 'Resume the paused server batch from where it stopped';
   }
-  if (studio.skipStepButton) studio.skipStepButton.hidden = managed || !batchPausedError;
+  if (studio.skipStepButton) {
+    studio.skipStepButton.hidden = managed || !batchPausedError;
+    studio.skipStepButton.disabled = renderBatchBusy;
+  }
   if (studio.cancelBatchButton) {
     studio.cancelBatchButton.hidden = managed || !batchPaused;
-    setText(studio.cancelBatchButton, batchPausedError ? 'Cancel' : 'Cancel batch');
+    if (!renderBatchBusy) {
+      setText(studio.cancelBatchButton, batchPausedError ? 'Cancel' : 'Cancel batch');
+    }
+    studio.cancelBatchButton.disabled = renderBatchBusy;
   }
   const hostBatchActive = Boolean(host.batchActive?.());
   const batchRecoverable = !managed && !batchActive && !hostBatchActive && isBatchRecoverable(batch);
-  if (studio.retryBatchButton) studio.retryBatchButton.hidden = !batchRecoverable;
-  if (studio.continueBatchButton) studio.continueBatchButton.hidden = !batchRecoverable;
+  if (studio.retryBatchButton) {
+    studio.retryBatchButton.hidden = !batchRecoverable;
+    studio.retryBatchButton.disabled = renderBatchBusy;
+  }
+  if (studio.continueBatchButton) {
+    studio.continueBatchButton.hidden = !batchRecoverable;
+    studio.continueBatchButton.disabled = renderBatchBusy;
+  }
   if (studio.dismissBatchButton) studio.dismissBatchButton.hidden = !batchRecoverable;
   const singleClipFailed = !managed && !batchActive && !batchPaused && !batchRecoverable && !hostBatchActive && Boolean(watch.failure);
   const canRetryClip = singleClipFailed && (host.canRetrySingleClipFailure ? Boolean(host.canRetrySingleClipFailure()) : true);
@@ -1452,30 +1475,70 @@ export class Studio {
     this.progressBar.hidden = true;
     this.progressBarFill = el('div', 'h3cx-progress-bar-fill');
     this.progressBar.append(this.progressBarFill);
+    this._renderBatchLock = createAsyncLock();
+    this._boundRenderBatchLock = null;
+    this._unbindRenderBatchLock = null;
+    this._bindRenderBatchLock(this._renderBatchLock);
     this.stopButton = button('Stop', 'Stop this workflow’s active render or batch without affecting other workflows',
-      () => this._stopActiveRender(), 'h3cx-stop');
+      () => this._stopActiveRender({ button: this.stopButton }), 'h3cx-stop');
     this.stopButton.hidden = true;
     this.livePipButton = button('PiP', 'Pin a floating live render preview across all Studio screens',
       () => this.setLivePipPinned(!this._livePipPinned), 'h3cx-live-pip-trigger');
     this.livePipButton.hidden = true;
     this.livePipButton.setAttribute('aria-pressed', 'false');
-    this.pauseButton = button('Pause', 'Pause after the current clip finishes',
-      () => this.host?.pauseBatch?.()?.catch?.(() => {}), 'h3cx-pause');
+    this.pauseButton = button('Pause', 'Pause after the current clip finishes', () => (
+      this._runRenderBatchAction({
+        button: this.pauseButton,
+        busyLabel: 'Pausing…',
+        errorPrefix: 'Could not pause batch',
+        action: () => this.host?.pauseBatch?.(),
+      })
+    ), 'h3cx-pause');
     this.pauseButton.hidden = true;
-    this.resumeButton = button('Resume', 'Resume the paused server batch from where it stopped',
-      () => this.host?.resumeBatch?.()?.catch?.(() => {}), 'h3ct-primary h3cx-resume');
+    this.resumeButton = button('Resume', 'Resume the paused server batch from where it stopped', () => (
+      this._runRenderBatchAction({
+        button: this.resumeButton,
+        busyLabel: 'Resuming…',
+        errorPrefix: 'Could not resume batch',
+        action: () => this.host?.resumeBatch?.(),
+      })
+    ), 'h3ct-primary h3cx-resume');
     this.resumeButton.hidden = true;
-    this.skipStepButton = button('Skip step', 'Skip the failed step and continue with the remaining steps',
-      () => this.host?.resumeBatch?.({skipFailed: true})?.catch?.(() => {}), 'h3cx-skip-step');
+    this.skipStepButton = button('Skip step', 'Skip the failed step and continue with the remaining steps', () => (
+      this._runRenderBatchAction({
+        button: this.skipStepButton,
+        busyLabel: 'Skipping…',
+        errorPrefix: 'Could not skip failed step',
+        action: () => this.host?.resumeBatch?.({skipFailed: true}),
+      })
+    ), 'h3cx-skip-step');
     this.skipStepButton.hidden = true;
-    this.cancelBatchButton = button('Cancel batch', 'Cancel this server batch without affecting other workflows',
-      () => this.host?.stop?.({directOnly: false})?.catch?.(() => {}), 'h3cx-cancel-batch');
+    this.cancelBatchButton = button('Cancel batch', 'Cancel this server batch without affecting other workflows', () => (
+      this._runRenderBatchAction({
+        button: this.cancelBatchButton,
+        busyLabel: 'Cancelling…',
+        errorPrefix: 'Could not cancel batch',
+        action: () => this.host?.stop?.({directOnly: false}),
+      })
+    ), 'h3cx-cancel-batch');
     this.cancelBatchButton.hidden = true;
-    this.retryBatchButton = button('Retry failed', 'Requeue this batch starting from the failed step',
-      () => this.host?.retryFailedBatch?.()?.catch?.(() => {}), 'h3ct-primary h3cx-retry-batch');
+    this.retryBatchButton = button('Retry failed', 'Requeue this batch starting from the failed step', () => (
+      this._runRenderBatchAction({
+        button: this.retryBatchButton,
+        busyLabel: 'Retrying…',
+        errorPrefix: 'Could not retry batch',
+        action: () => this.host?.retryFailedBatch?.(),
+      })
+    ), 'h3ct-primary h3cx-retry-batch');
     this.retryBatchButton.hidden = true;
-    this.continueBatchButton = button('Continue remaining', 'Run a fresh batch preflight for remaining clips and layers',
-      () => this.host?.continueRemainingBatch?.()?.catch?.(() => {}), 'h3cx-continue-batch');
+    this.continueBatchButton = button('Continue remaining', 'Run a fresh batch preflight for remaining clips and layers', () => (
+      this._runRenderBatchAction({
+        button: this.continueBatchButton,
+        busyLabel: 'Continuing…',
+        errorPrefix: 'Could not continue batch',
+        action: () => this.host?.continueRemainingBatch?.(),
+      })
+    ), 'h3cx-continue-batch');
     this.continueBatchButton.hidden = true;
     this.dismissBatchButton = button('Dismiss', 'Dismiss this batch warning',
       () => this.host?.dismissBatchNotice?.(), 'h3cx-dismiss-batch');
@@ -4705,7 +4768,7 @@ export class Studio {
               try {
                 const [loaded, {openCheckpointDiffModal}] = await Promise.all([
                   host.projectStore.loadCheckpoint(cp.id),
-                  import('./h3c_checkpoint_diff.mjs?v=0a9c39693d10'),
+                  import('./h3c_checkpoint_diff.mjs?v=503431b8e99e'),
                 ]);
                 if (!loaded) throw new Error('Checkpoint not found.');
                 return {loaded, openCheckpointDiffModal};
@@ -4764,7 +4827,7 @@ export class Studio {
             const loaded = await runAsyncAction({button: compareFileBtn, busyLabel: 'Loading…', lock: projectLock}, async () => {
               try {
                 const [{openCheckpointDiffModal, extractTimelinePayload}, rawText] = await Promise.all([
-                  import('./h3c_checkpoint_diff.mjs?v=0a9c39693d10'),
+                  import('./h3c_checkpoint_diff.mjs?v=503431b8e99e'),
                   file.text(),
                 ]);
                 const extracted = extractTimelinePayload(rawText);
@@ -4901,6 +4964,7 @@ export class Studio {
       this.giveBack();
       this.invalidateSequencePlaylist();
       this.host = host;
+      this._getRenderBatchLock();
       this.historySignature = null;
       this.libraryPage = 'references';
       this.focusPage = null;
@@ -8011,8 +8075,82 @@ export class Studio {
     }
   }
 
-  _stopActiveRender() {
-    this.host?.stop?.({directOnly: isBatchPaused(this.host?.batchState?.())})?.catch?.(() => {});
+  _renderBatchButtons() {
+    return [
+      this.stopButton,
+      this.livePipStopBtn,
+      this.pauseButton,
+      this.resumeButton,
+      this.skipStepButton,
+      this.cancelBatchButton,
+      this.retryBatchButton,
+      this.continueBatchButton,
+    ];
+  }
+
+  _syncRenderBatchBusy(busy = Boolean(this._boundRenderBatchLock?.busy ?? this._renderBatchLock?.busy)) {
+    const pausing = !busy && Boolean(this.host?.batchState?.()?.pause_requested);
+    for (const btn of this._renderBatchButtons()) {
+      if (!btn) continue;
+      btn.disabled = busy || (btn === this.pauseButton && pausing);
+    }
+  }
+
+  _bindRenderBatchLock(lock) {
+    if (!lock) return null;
+    if (this._boundRenderBatchLock === lock) return lock;
+    this._unbindRenderBatchLock?.();
+    this._boundRenderBatchLock = lock;
+    this._unbindRenderBatchLock = typeof lock.subscribe === 'function'
+      ? lock.subscribe((busy) => this._syncRenderBatchBusy(busy))
+      : null;
+    this._syncRenderBatchBusy(Boolean(lock.busy));
+    return lock;
+  }
+
+  _getRenderBatchLock() {
+    const hostLock = this.host?.renderBatchLock ?? this.host?.editor?.host?.renderBatchLock ?? null;
+    if (hostLock) return this._bindRenderBatchLock(hostLock);
+    this._renderBatchLock ??= createAsyncLock();
+    return this._bindRenderBatchLock(this._renderBatchLock);
+  }
+
+  _runRenderBatchAction({ button = null, busyLabel = null, errorPrefix = 'Batch action failed', action } = {}) {
+    const lock = this._getRenderBatchLock();
+    return runAsyncAction(
+      {
+        button,
+        busyLabel,
+        lock,
+        onBusyChange: (busy) => {
+          if (!busy) this.refreshProgress?.();
+        },
+      },
+      async () => {
+        const actionHost = this.host;
+        this.hideErrorNotice?.();
+        try {
+          return await action?.();
+        } catch (error) {
+          if (!this.root?.hidden && (!actionHost || this.host === actionHost)) {
+            this._showRecoveryError(errorPrefix, error);
+          } else if (typeof actionHost?.face?._showActionError === 'function') {
+            actionHost.face._showActionError(errorPrefix, error);
+          }
+          return undefined;
+        }
+      },
+    );
+  }
+
+  _stopActiveRender({ button = null } = {}) {
+    const btn = button ?? (!this.stopButton?.hidden ? this.stopButton : (!this.livePipStopBtn?.hidden ? this.livePipStopBtn : null));
+    return this._runRenderBatchAction({
+      button: btn,
+      busyLabel: 'Stopping…',
+      errorPrefix: 'Could not stop render',
+      action: () => this.host?.stop?.({directOnly: isBatchPaused(this.host?.batchState?.())}),
+    });
   }
 
   buildLivePip() {
@@ -8029,7 +8167,7 @@ export class Studio {
     this.livePipViewerBtn = button('Viewer', 'Jump to this render in Viewer',
       () => this._jumpLivePipToViewer(), 'h3cx-live-pip-viewer');
     this.livePipStopBtn = button('Stop', 'Stop this workflow’s active render or batch',
-      () => this._stopActiveRender(), 'h3cx-live-pip-stop');
+      () => this._stopActiveRender({ button: this.livePipStopBtn }), 'h3cx-live-pip-stop');
     this.livePipCloseBtn = button('×', 'Close live PiP',
       () => this.setLivePipPinned(false), 'h3cx-live-pip-close');
     this.livePipCloseBtn.setAttribute('aria-label', 'Close live PiP');
@@ -8400,6 +8538,9 @@ export class Studio {
         setText(this.livePipEmptyPill, batchActive ? 'Waiting for next render…' : 'No active render');
         this.livePipEmpty.hidden = false;
       }
+    }
+    if (this.livePipStopBtn) {
+      this.livePipStopBtn.disabled = Boolean(this._getRenderBatchLock?.()?.busy);
     }
     if (this._livePipPos) {
       this._applyLivePipPosition(this._livePipPos.left, this._livePipPos.top);
@@ -9632,11 +9773,13 @@ export class Studio {
         return nextBox.id;
       });
     } else {
-      const beforeMarkers = state.markers?.length ? snapshotClipPlacements(state) : null;
+      const ripple = editor.rippleMarkers !== false;
+      const beforeMarkers = ripple && state.markers?.length ? snapshotClipPlacements(state) : null;
       const addedIdx = addBox(state, context);
       const [added] = state.boxes.splice(addedIdx, 1);
       state.boxes.splice(index + 1, 0, added);
-      if (beforeMarkers) reconcileMarkers(state, beforeMarkers, { ripple: editor.rippleMarkers !== false });
+      if (beforeMarkers) reconcileMarkers(state, beforeMarkers, { ripple });
+      else if (state.markers?.length) clampMarkers(state);
       editor.select(index + 1);
       editor.commit(true);
     }
