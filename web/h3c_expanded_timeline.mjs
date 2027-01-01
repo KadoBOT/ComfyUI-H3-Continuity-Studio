@@ -1,18 +1,18 @@
 // Pure model, routing helpers, and high-performance Full-Screen Expanded Timeline + Floating Composer.
 // Zero DOM dependencies in exported pure helpers; projects strictly existing Timeline schema fields.
-import * as model from './h3c_timeline_model.mjs?v=a21ab40671c4';
+import * as model from './h3c_timeline_model.mjs?v=7587920bb776';
 import * as tracks from './h3c_tracks.mjs?v=61fed9a9414f';
 import {
   applyVideoPitchPreserve,
   clampPlaybackRate,
   createReverseVideoStepper,
   sourceSecondsToTimelineFrame,
-} from './h3c_partial_video.mjs?v=e0076d212a2c';
-import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=a21ab40671c4';
-import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=1468892ee4d3';
-import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=2b0a2a6bda5b';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=ca84bc66613a';
-import { isSubtitleFile } from './h3c_timed_text.mjs?v=d24a4d4650f6';
+} from './h3c_partial_video.mjs?v=23d616ead77d';
+import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=7587920bb776';
+import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=2818c2e335c6';
+import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=49bd0359f011';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=12eaf162747d';
+import { isSubtitleFile } from './h3c_timed_text.mjs?v=fbbd26da249d';
 import {
   applyAudioLaneMixClasses,
   attachAudioMixOverlay,
@@ -23,24 +23,24 @@ import {
   syncAudioMixInspectorInput,
   toggleAudioClipMute,
   toggleAudioClipSolo,
-} from './h3c_audio_mix_overlay.mjs?v=353320a07e83';
+} from './h3c_audio_mix_overlay.mjs?v=cc5652004f30';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
-import { shotTiming } from './h3c_prompt_shots.mjs?v=cd6e9167f5fa';
-import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=e496538edf0a';
+import { shotTiming } from './h3c_prompt_shots.mjs?v=14936dbde2c9';
+import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=a2c2e43d1261';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=7c69dad2ab07';
+import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=835ffd48d158';
 import { ensureFocusStyle, ensureSrOnlyStyle, replaceChanged, setAccessibleLabel, setText, showImages } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=623d7a13445c';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { bindLabeledControl, bindMenuPopover, bindSelectableGroup } from './h3c_a11y.mjs?v=07682f0adb7b';
-import { createContinuityBadge, decorateJoinPillContinuity, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=b0ba9cb14073';
-import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=a21ab40671c4';
+import { createContinuityBadge, decorateJoinPillContinuity, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=30177def69d5';
+import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=7587920bb776';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
-import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=99d56ee4dcf6';
-import { markCommittedNumberInput } from './h3c_history.mjs?v=586917da885d';
-import { BRIDGE_COPY, FLF_REFMODS_COPY, PROMPT_MODE_LABELS, describeBridgeBadge, describeBridgeMode } from './h3c_copy.mjs?v=3663aac9052f';
+import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=00377a08e861';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=9fd31c49c7ac';
+import { BRIDGE_COPY, FLATTEN_COPY, FLF_REFMODS_COPY, PROMPT_MODE_LABELS, RANGE_EDIT_COPY, describeBridgeBadge, describeBridgeMode } from './h3c_copy.mjs?v=9dd0303fc119';
 import {
   MEMORY_MODES,
   MEMORY_MODE_MAP,
@@ -50,22 +50,22 @@ import {
   fitSvgPillLabel,
   measureSvgPillWidth,
 } from './h3c_visual_memory_diagrams.mjs?v=63e24e9f83d2';
-import { renderContinuityPresenceBar } from './h3c_continuity_presence.mjs?v=4fdad63f605f';
-import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=db5e53f20c8a';
+import { renderContinuityPresenceBar } from './h3c_continuity_presence.mjs?v=4cb64c2c0ab6';
+import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=98469d19b675';
 import {
   resolveSnap,
   resolveSnapFrame,
   isSnapBypass,
   createPixelTrackAdapter,
   bindPointerDrag,
-} from './h3c_timeline_interactions.mjs?v=3c2b1780f4ec';
-import { placeClip } from './h3c_track_editor.mjs?v=c76e995d6674';
+} from './h3c_timeline_interactions.mjs?v=98e917298296';
+import { placeClip } from './h3c_track_editor.mjs?v=b60eacbde337';
 import { formatLabelWithShortcut, normalizeShortcutMode } from './h3c_shortcuts.mjs?v=170573f7fdcc';
 import {
   applyClipRetimeEdit,
   commitCustomSpeedInput,
   syncCommittedSpeedInput,
-} from './h3c_retime_controls.mjs?v=262230b7c61f';
+} from './h3c_retime_controls.mjs?v=439f4ed4c38b';
 
 function scheduleScrubRaf(cb) {
   if (typeof globalThis.requestAnimationFrame === 'function') {
@@ -2762,10 +2762,10 @@ export class ExpandedTimeline {
       bakeBtn.disabled = readOnly || queuing || flattening || Boolean(elig?.blocked);
       if (flattening) {
         bakeBtn.setAttribute('aria-busy', 'true');
-        bakeBtn.textContent = 'Baking edits…';
+        bakeBtn.textContent = FLATTEN_COPY.busyButtonLabel;
       } else {
         bakeBtn.removeAttribute('aria-busy');
-        if (elig) bakeBtn.textContent = elig.mode === 'instant' ? 'Bake edits (instant)' : 'Bake edits';
+        if (elig) bakeBtn.textContent = FLATTEN_COPY.buttonLabelFor(elig.mode);
       }
     }
   }
@@ -4282,7 +4282,7 @@ export class ExpandedTimeline {
           bracket.style.left = `${leftX}px`;
           bracket.style.width = `${rightX - leftX}px`;
           if (cls.kind === 'seam') {
-            bracket.title = `Cross-cut selection across seam (Clip ${cls.beforeIndex + 1} → Clip ${cls.afterIndex + 1}) · Edit Chunk opens Bridge settings`;
+            bracket.title = RANGE_EDIT_COPY.crossCutBracketTooltip(cls.beforeIndex + 1, cls.afterIndex + 1);
           } else if (cls.kind === 'clip') {
             bracket.title = `Clip ${cls.boxIndex + 1} chunk [f${cls.localIn}–f${cls.localOut}]`;
           }
@@ -6309,12 +6309,16 @@ export class ExpandedTimeline {
     }
     if (elig) {
       const flattening = Boolean(editor.flattening);
-      const bakeBtn = el('button', 'h3cet-btn is-primary', flattening ? 'Baking edits…' : (elig.mode === 'instant' ? 'Bake edits (instant)' : 'Bake edits'));
+      const bakeBtn = el('button', 'h3cet-btn is-primary', FLATTEN_COPY.buttonLabelFor(elig.mode, { flattening }));
       bakeBtn.type = 'button';
       bakeBtn.dataset.action = 'bake-edits';
       bakeBtn.disabled = readOnly || Boolean(editor.queuing) || flattening || Boolean(elig.blocked);
       if (flattening) bakeBtn.setAttribute('aria-busy', 'true');
-      bakeBtn.title = elig.reason || 'Bake layered edits permanently into this clip';
+      bakeBtn.title = elig.blocked
+        ? (elig.reason || FLATTEN_COPY.defaultTooltip)
+        : elig.mode === 'instant'
+          ? FLATTEN_COPY.instantTooltip(selIdx + 1, elig.reason)
+          : FLATTEN_COPY.gpuTooltip(selIdx + 1, elig.reason);
       bakeBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         editor.flattenClip?.(selIdx);

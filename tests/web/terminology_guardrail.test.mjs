@@ -19,17 +19,18 @@ import {
   FLF_REFMODS_COPY,
   H3_MODE_LABELS,
   PROMPT_MODE_LABELS,
+  RANGE_EDIT_COPY,
   describeBridgeBadge,
   describeBridgeMode,
   describeH3Mode,
   formatCameraBadge,
   formatUserError,
   sanitizeUserCopy,
-} from '../../web/h3c_copy.mjs?v=3663aac9052f';
+} from '../../web/h3c_copy.mjs?v=9dd0303fc119';
 import {
   H3_MODE_LABELS as EDITOR_H3_MODE_LABELS,
   describeH3Mode as editorDescribeH3Mode,
-} from '../../web/h3c_timeline_editor.mjs?v=56469531690b';
+} from '../../web/h3c_timeline_editor.mjs?v=14d5ad0d28c4';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const readWeb = (name) => fs.readFileSync(path.join(ROOT, 'web', name), 'utf8');
@@ -67,6 +68,26 @@ test('h3c_copy exports plain labels and timeline_editor re-exports H3_MODE_LABEL
   assert.doesNotMatch(DIALOGUE_CUE_COPY.outsideWindow('Checked'), /\bbox\b/i);
   assert.equal(FLATTEN_MODE_LABELS.instant, 'Instant flatten');
   assert.equal(FLATTEN_MODE_LABELS.gpu, 'Full GPU flatten');
+  assert.equal(FLATTEN_COPY.buttonLabel, 'Flatten clip');
+  assert.equal(FLATTEN_COPY.instantButtonLabel, 'Flatten clip (instant)');
+  assert.equal(FLATTEN_COPY.busyButtonLabel, 'Flattening clip…');
+  assert.equal(FLATTEN_COPY.buttonLabelFor('gpu'), 'Flatten clip');
+  assert.equal(FLATTEN_COPY.buttonLabelFor('instant'), 'Flatten clip (instant)');
+  assert.equal(FLATTEN_COPY.buttonLabelFor('instant', { flattening: true }), 'Flattening clip…');
+  assert.equal(FLATTEN_COPY.busyNote(2), 'Flattening Clip 2…');
+  assert.equal(FLATTEN_COPY.completedNote(2), 'Flattened Clip 2.');
+  assert.equal(FLATTEN_COPY.completedInstantNote(2), 'Flattened Clip 2 instantaneously on CPU.');
+  assert.equal(FLATTEN_COPY.completedGpuNote(2), 'Flattened Clip 2 on GPU.');
+  assert.doesNotMatch(FLATTEN_COPY.defaultTooltip, /\bBake\b/i);
+  assert.doesNotMatch(FLATTEN_COPY.instantTooltip(1, FLATTEN_COPY.allOnGridInstant), /\bBake\b/i);
+  assert.doesNotMatch(FLATTEN_COPY.gpuTooltip(1, FLATTEN_COPY.legacyLayers), /\bBake\b/i);
+  assert.equal(RANGE_EDIT_COPY.buttonLabel, 'Edit range');
+  assert.match(RANGE_EDIT_COPY.transcriptWordsTooltip, /selected words/i);
+  assert.equal(
+    RANGE_EDIT_COPY.crossCutBracketTooltip(1, 2),
+    'Cross-cut selection across seam (Clip 1 → Clip 2) · Edit range opens Bridge settings',
+  );
+  assert.match(CONTINUOUS_EXPORT_COPY.cancelledNotice('Clip 1'), /flatten clips first or use Export master/i);
   assert.doesNotMatch(FLF_REFMODS_COPY.label, /FLF2VA|RefMods/);
   assert.doesNotMatch(FLATTEN_COPY.legacyLayers, /VAE|latent/i);
   assert.doesNotMatch(FLATTEN_COPY.offGridPatch(1), /VAE|latent/i);
@@ -281,6 +302,10 @@ test('targeted UI modules contain no banned internal jargon or raw schema labels
     /AI Backend & Settings/,
     /OpenAI-compatible API endpoint/,
     /HTTP API endpoint/,
+    /\bBake edits\b/i,
+    /\bBaking edits\b/i,
+    /\bEdit Chunk\b/i,
+    /\bAI Edit Words\b/i,
   ];
   const bannedTransportJargon = [
     /requires a live Studio backend/,
@@ -308,6 +333,8 @@ test('targeted UI modules contain no banned internal jargon or raw schema labels
     'h3c_reference_switches.mjs',
     'h3c_reference_replacements.mjs',
     'h3c_history.mjs',
+    'h3c_transport.mjs',
+    'h3c_transcript_panel.mjs',
   ];
   for (const file of files) {
     const codeOnly = readWeb(file)
