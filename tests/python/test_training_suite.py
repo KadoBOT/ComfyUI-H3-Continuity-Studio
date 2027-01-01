@@ -4075,7 +4075,9 @@ class SharedCalibrationAndEvaluationTests(unittest.TestCase):
             )
 
         self.assertEqual([c["strength"] for c in result["candidates"]], list(candidates))
-        self.assertIn(result["calibrated_strength"], [c for c in candidates if c > 0.0])
+        self.assertIn(result["calibrated_strength"], candidates)
+        best_cand = max(result["candidates"], key=lambda c: c["score"])
+        self.assertEqual(result["calibrated_strength"], best_cand["strength"])
         self.assertAlmostEqual(float(calibrator.calibrated_strength.item()), result["calibrated_strength"], places=4)
         # Every positive candidate must have been invoked through calibrator.forward
         for pos_cand in (0.35, 0.50, 0.65, 0.80, 0.95):
@@ -5311,6 +5313,7 @@ class SharedCalibrationAndEvaluationTests(unittest.TestCase):
                         str(Path(tmp) / "hf_cache"),
                         "--precision",
                         "fp32",
+                        "--allow-regression",
                         "--output",
                         str(out_ds),
                     ]
@@ -6703,9 +6706,11 @@ class EvaluateRecipeAndBenchmarkModesTests(unittest.TestCase):
                 CONFIGS_DIR / "vae_roundtrip_calibrator.yaml",
                 WEIGHTS_DIR / "h3_vae_roundtrip_calibrator_v1.safetensors",
                 dataset_path=bundle_path,
+                allow_regression=True,
                 vae=_TinyVAE(),
             )
             self.assertTrue(report["passed"])
+            self.assertTrue(report["regression_gate"]["checked"])
             ds_ev = report["dataset_evaluation"]
             self.assertEqual(ds_ev["evaluation_config"]["eval_hops"], [1, 5, 10, 20])
             self.assertEqual(ds_ev["clips_evaluated"], 6)
@@ -6745,9 +6750,11 @@ class EvaluateRecipeAndBenchmarkModesTests(unittest.TestCase):
                 CONFIGS_DIR / "seam_transition_adapter.yaml",
                 WEIGHTS_DIR / "h3_seam_transition_adapter_v1.safetensors",
                 dataset_path=bundle_path,
+                allow_regression=True,
                 vae=_MockVideoVAE(),
             )
             self.assertTrue(report["passed"])
+            self.assertTrue(report["regression_gate"]["checked"])
             ds_ev = report["dataset_evaluation"]
             self.assertEqual(ds_ev["clips_evaluated"], 6)
             self.assertEqual(ds_ev["real_pairs_evaluated"], 8)
@@ -10914,6 +10921,309 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
                     ),
                     good_summary,
                 )
+
+    def test_per_kind_gate_profiles_euler_seam_calibrator_and_flat_payloads(self) -> None:
+        from h3_continuity.learned_continuity import H3LatentRoundtripCalibrator, PhasePhotometricProjector
+        from tools.training import gates as gates_mod
+
+        # 1. DiT LoRA Euler rollout metrics (including bounded ratio check for val_euler_hf_grad_ratio)
+        dit_improved = {
+            "val_post_seam_x0_mse_before": 0.40,
+            "val_post_seam_x0_mse_after": 0.25,
+            "val_cross_seam_velocity_l1_before": 0.30,
+            "val_cross_seam_velocity_l1_after": 0.20,
+            "val_rf_velocity_mse_before": 0.50,
+            "val_rf_velocity_mse_after": 0.35,
+            "val_euler_x0_mse_before": 0.45,
+            "val_euler_x0_mse_after": 0.30,
+            "val_euler_cross_seam_velocity_l1_before": 0.28,
+            "val_euler_cross_seam_velocity_l1_after": 0.21,
+            "val_euler_hf_grad_ratio_before": 1.02,
+            "val_euler_hf_grad_ratio_after": 1.01,
+        }
+        gate_dit_ok = gates_mod.evaluate_regression_gate(
+            dit_improved, kind="dit_lora", packaging_requested=True
+        )
+        self.assertTrue(gate_dit_ok["checked"])
+        self.assertTrue(gate_dit_ok["passed"])
+        self.assertFalse(gate_dit_ok["blocked_packaging"])
+
+        # Small jitter within [0.85, 1.15] band does not spuriously fail when other metrics improved
+        dit_band_ok = {
+            **dit_improved,
+            "val_euler_hf_grad_ratio_before": 1.00,
+            "val_euler_hf_grad_ratio_after": 1.04,
+        }
+        gate_band_ok = gates_mod.evaluate_regression_gate(dit_band_ok, kind="dit_lora")
+        self.assertTrue(gate_band_ok["checked"])
+        self.assertTrue(gate_band_ok["passed"])
+
+        # Out-of-band baseline improving toward 1.0 counts as improvement, not regression
+        dit_oob_improved = {
+            **dit_improved,
+            "val_euler_hf_grad_ratio_before": 1.40,
+            "val_euler_hf_grad_ratio_after": 1.18,
+        }
+        self.assertTrue(gates_mod.evaluate_regression_gate(dit_oob_improved, kind="dit_lora")["passed"])
+
+        # Regressed Euler rollouts block packaging even when single-step losses improved
+        for label, bad_dit in (
+            ("euler_x0_regressed", {**dit_improved, "val_euler_x0_mse_after": 22.5}),
+            ("euler_vel_regressed", {**dit_improved, "val_euler_cross_seam_velocity_l1_after": 1.50}),
+            ("euler_hf_overshoot", {**dit_improved, "val_euler_hf_grad_ratio_after": 50.0}),
+            ("euler_hf_undershoot", {**dit_improved, "val_euler_hf_grad_ratio_after": 0.60}),
+        ):
+            for passed_kind in ("dit_lora", None):
+                with self.subTest(case=label, kind=passed_kind):
+                    gate = gates_mod.evaluate_regression_gate(
+                        bad_dit, kind=passed_kind, packaging_requested=True
+                    )
+                    self.assertTrue(gate["checked"])
+                    self.assertFalse(gate["passed"])
+                    self.assertTrue(gate["blocked_packaging"])
+
+        # 2. Seam adapter profile: directional pairs, optional None real pairs, and non-overridable max_carry_err
+        seam_improved = {
+            "max_carry_err": 0.0,
+            "perturbed_seam_psnr_db_before": 30.5,
+            "perturbed_seam_psnr_db_after": 33.3,
+            "real_pairs_seam_pop_ratio_before": 2.53,
+            "real_pairs_seam_pop_ratio_after": 1.70,
+            "real_pairs_luma_step_u8_before": 4.67,
+            "real_pairs_luma_step_u8_after": 2.57,
+        }
+        for passed_kind in ("seam_adapter", None):
+            gate = gates_mod.evaluate_regression_gate(
+                seam_improved, kind=passed_kind, packaging_requested=True
+            )
+            self.assertTrue(gate["checked"])
+            self.assertTrue(gate["passed"])
+            self.assertFalse(gate["blocked_packaging"])
+
+        # Missing real pairs (both before/after None) still passes when perturbed PSNR improved
+        seam_clips_only = {
+            "max_carry_err": 0.0,
+            "perturbed_seam_psnr_db_before": 30.5,
+            "perturbed_seam_psnr_db_after": 32.0,
+            "real_pairs_seam_pop_ratio_before": None,
+            "real_pairs_seam_pop_ratio_after": None,
+            "real_pairs_luma_step_u8_before": None,
+            "real_pairs_luma_step_u8_after": None,
+        }
+        self.assertTrue(
+            gates_mod.evaluate_regression_gate(seam_clips_only, kind="seam_adapter")["passed"]
+        )
+
+        # Regressed seam adapter metrics block packaging
+        for label, bad_seam in (
+            ("psnr_regressed", {**seam_improved, "perturbed_seam_psnr_db_after": 28.0}),
+            ("pop_ratio_regressed", {**seam_improved, "real_pairs_seam_pop_ratio_after": 3.10}),
+            ("luma_step_regressed", {**seam_improved, "real_pairs_luma_step_u8_after": 6.20}),
+        ):
+            for passed_kind in ("seam_adapter", None):
+                with self.subTest(case=label, kind=passed_kind):
+                    gate = gates_mod.evaluate_regression_gate(
+                        bad_seam, kind=passed_kind, packaging_requested=True
+                    )
+                    self.assertTrue(gate["checked"])
+                    self.assertFalse(gate["passed"])
+                    self.assertTrue(gate["blocked_packaging"])
+
+        # max_carry_err > 0.0 is a hard non-overridable invariant failure even with allow_regression=True
+        for passed_kind in ("seam_adapter", None):
+            carry_bad = {**seam_improved, "max_carry_err": 1e-4}
+            gate_carry = gates_mod.evaluate_regression_gate(
+                carry_bad,
+                kind=passed_kind,
+                allow_regression=True,
+                packaging_requested=True,
+            )
+            self.assertTrue(gate_carry["checked"])
+            self.assertFalse(gate_carry["passed"])
+            self.assertFalse(gate_carry["overridden"])
+            self.assertTrue(gate_carry["blocked_packaging"])
+            self.assertTrue(any("max_carry_err" in r for r in gate_carry["reasons"]))
+
+        # 3. VAE calibrator profile: dynamic hop keys, directionality, and identity equality rejection
+        vae_improved = {
+            "calibrated_strength": 0.65,
+            "stage_a2_hop20_psnr_db": 22.0,
+            "stage_a2_hop20_ssim": 0.77,
+            "stage_a2_hop20_delta_e76": 8.30,
+            "stage_a2_hop20_latent_mse": 0.33,
+            "stage_a2_hop20_psnr_db_before": 20.9,
+            "stage_a2_hop20_psnr_db_after": 22.0,
+            "stage_a2_hop20_ssim_before": 0.75,
+            "stage_a2_hop20_ssim_after": 0.77,
+            "stage_a2_hop20_delta_e76_before": 9.49,
+            "stage_a2_hop20_delta_e76_after": 8.30,
+            "stage_a2_hop20_latent_mse_before": 0.38,
+            "stage_a2_hop20_latent_mse_after": 0.33,
+        }
+        for passed_kind in ("vae_calibrator", None):
+            gate = gates_mod.evaluate_regression_gate(
+                vae_improved, kind=passed_kind, packaging_requested=True
+            )
+            self.assertTrue(gate["checked"])
+            self.assertTrue(gate["passed"])
+            self.assertFalse(gate["blocked_packaging"])
+
+        for label, bad_vae in (
+            ("psnr_regressed", {**vae_improved, "stage_a2_hop20_psnr_db_after": 19.5}),
+            ("ssim_regressed", {**vae_improved, "stage_a2_hop20_ssim_after": 0.70}),
+            ("delta_e76_regressed", {**vae_improved, "stage_a2_hop20_delta_e76_after": 11.2}),
+            ("latent_mse_regressed", {**vae_improved, "stage_a2_hop20_latent_mse_after": 0.55}),
+            (
+                "identity_no_improvement",
+                {
+                    "stage_a2_hop20_psnr_db_before": 20.9,
+                    "stage_a2_hop20_psnr_db_after": 20.9,
+                    "stage_a2_hop20_ssim_before": 0.75,
+                    "stage_a2_hop20_ssim_after": 0.75,
+                    "stage_a2_hop20_delta_e76_before": 9.49,
+                    "stage_a2_hop20_delta_e76_after": 9.49,
+                    "stage_a2_hop20_latent_mse_before": 0.38,
+                    "stage_a2_hop20_latent_mse_after": 0.38,
+                },
+            ),
+        ):
+            for passed_kind in ("vae_calibrator", None):
+                with self.subTest(case=label, kind=passed_kind):
+                    gate = gates_mod.evaluate_regression_gate(
+                        bad_vae, kind=passed_kind, packaging_requested=True
+                    )
+                    self.assertTrue(gate["checked"])
+                    self.assertFalse(gate["passed"])
+                    self.assertTrue(gate["blocked_packaging"])
+
+        # 4. select_calibrator_strength keeps identity 0.0 when all positive strengths regress
+        degraded_cal = H3LatentRoundtripCalibrator(hidden_channels=16)
+        with torch.no_grad():
+            degraded_cal.phase_bias.fill_(3.0)
+        vae_mock = _MockVideoVAE(drift_scale=0.98)
+        torch.manual_seed(11)
+        cal_clips = [torch.randn(1, 24, 7, 4, 4) * 0.25 for _ in range(2)]
+        sweep = train_eval.select_calibrator_strength(
+            degraded_cal,
+            vae_mock,
+            cal_clips,
+            candidate_strengths=(0.0, 0.35, 0.65, 0.95),
+            sweep_hops=(1, 2),
+            max_clips=2,
+            device="cpu",
+        )
+        self.assertEqual(sweep["calibrated_strength"], 0.0)
+        self.assertAlmostEqual(float(degraded_cal.calibrated_strength.item()), 0.0, places=5)
+
+        # 5. evaluate_vae_calibrator emits finite *_before/*_after pairs while retaining existing summary keys
+        projector = PhasePhotometricProjector(hidden_dim=16)
+        eval_cal = H3LatentRoundtripCalibrator(hidden_channels=16)
+        with torch.no_grad():
+            eval_cal.phase_bias.fill_(0.05)
+            eval_cal.calibrated_strength.fill_(0.5)
+        eval_details: dict[str, object] = {}
+        cal_metrics = train_eval.evaluate_vae_calibrator(
+            projector,
+            eval_cal,
+            vae_mock,
+            cal_clips,
+            eval_hops=(1, 2),
+            max_eval_clips=2,
+            device="cpu",
+            details_out=eval_details,
+        )
+        for existing_key in (
+            "calibrated_strength",
+            "stage_a1_psnr_db",
+            "stage_a1_r2",
+            "stage_a1_delta_e76",
+            "stage_a2_hop2_psnr_db",
+            "stage_a2_hop2_ssim",
+            "stage_a2_hop2_delta_e76",
+            "stage_a2_hop2_latent_mse",
+        ):
+            self.assertIn(existing_key, cal_metrics)
+        for metric_suffix in ("psnr_db", "ssim", "delta_e76", "latent_mse"):
+            b_val = cal_metrics[f"stage_a2_hop2_{metric_suffix}_before"]
+            a_val = cal_metrics[f"stage_a2_hop2_{metric_suffix}_after"]
+            self.assertIsInstance(b_val, float)
+            self.assertIsInstance(a_val, float)
+            self.assertTrue(math.isfinite(b_val))
+            self.assertTrue(math.isfinite(a_val))
+            self.assertEqual(a_val, cal_metrics[f"stage_a2_hop2_{metric_suffix}"])
+        self.assertIn("baseline_hops", eval_details)
+
+        # When calibrated_strength == 0.0, before and after pairs match identically
+        id_metrics = train_eval.evaluate_vae_calibrator(
+            projector,
+            degraded_cal,
+            vae_mock,
+            cal_clips,
+            eval_hops=(1, 2),
+            max_eval_clips=2,
+            device="cpu",
+        )
+        for metric_suffix in ("psnr_db", "ssim", "delta_e76", "latent_mse"):
+            self.assertEqual(
+                id_metrics[f"stage_a2_hop2_{metric_suffix}_before"],
+                id_metrics[f"stage_a2_hop2_{metric_suffix}_after"],
+            )
+
+        # 6. Flat metrics payloads in extract_metrics_payload are gated for all kinds and zero-window payloads
+        for label, bad_flat, expected_kind in (
+            ("flat_dit_regressed", {**dit_improved, "val_post_seam_x0_mse_after": 2.0}, "dit_lora"),
+            ("flat_dit_euler_regressed", {**dit_improved, "val_euler_hf_grad_ratio_after": 50.0}, "dit_lora"),
+            ("flat_seam_regressed", {**seam_improved, "perturbed_seam_psnr_db_after": 25.0}, "seam_adapter"),
+            ("flat_seam_carry_err", {**seam_improved, "max_carry_err": 1e-3}, "seam_adapter"),
+            ("flat_vae_regressed", {**vae_improved, "stage_a2_hop20_psnr_db_after": 15.0}, "vae_calibrator"),
+            ("flat_zero_val_windows", {"val_eval_windows": 0}, None),
+            ("flat_zero_val_windows_after_only", {"val_eval_windows": 0, "val_rf_velocity_mse_after": 7.04}, "dit_lora"),
+            ("flat_inferred_seam_regressed", {**seam_improved, "real_pairs_luma_step_u8_after": 9.0}, None),
+            ("flat_after_only_nan", {"val_rf_velocity_mse_after": float("nan")}, "dit_lora"),
+            ("flat_after_only_inf", {"val_rf_velocity_mse_after": float("inf")}, "dit_lora"),
+            ("flat_after_only_non_numeric", {"val_rf_velocity_mse_after": "bad"}, "dit_lora"),
+            ("flat_after_only_bool", {"val_rf_velocity_mse_after": True}, "dit_lora"),
+            ("flat_after_only_carry_err", {"max_carry_err": 1e-4, "perturbed_seam_psnr_db_after": 33.3}, "seam_adapter"),
+            ("flat_before_only", {"val_rf_velocity_mse_before": 7.28}, "dit_lora"),
+            (
+                "flat_mixed_paired_and_incomplete",
+                {
+                    "val_rf_velocity_mse_before": 7.28,
+                    "val_rf_velocity_mse_after": 7.04,
+                    "val_post_seam_x0_mse_after": 2.32,
+                },
+                "dit_lora",
+            ),
+        ):
+            with self.subTest(flat_case=label):
+                with self.assertRaises(ValueError):
+                    train_pkg.extract_metrics_payload(bad_flat, expected_kind=expected_kind)
+
+        # Structured dataset summary reports still reject after-only incomplete pairs
+        with self.assertRaisesRegex(ValueError, "incomplete pair"):
+            train_pkg.extract_metrics_payload(
+                {
+                    "kind": "dit_lora",
+                    "dataset": "/tmp/ds.pt",
+                    "evaluation_config": {"used_train_split_fallback": False},
+                    "summary": {"val_rf_velocity_mse_after": 7.04},
+                },
+                expected_kind="dit_lora",
+            )
+
+        # Improved paired flat dicts and finite legacy after-only flat summaries succeed across all three kinds
+        for ok_flat, ok_kind in (
+            (dit_improved, "dit_lora"),
+            (seam_improved, "seam_adapter"),
+            (vae_improved, "vae_calibrator"),
+            ({"val_rf_velocity_mse_after": 7.04}, "dit_lora"),
+            ({"perturbed_seam_psnr_db_after": 33.3, "max_carry_err": 0.0}, "seam_adapter"),
+            ({"stage_a2_hop20_psnr_db_after": 22.0}, "vae_calibrator"),
+        ):
+            self.assertEqual(
+                train_pkg.extract_metrics_payload(ok_flat, expected_kind=ok_kind),
+                ok_flat,
+            )
 
 
 class SafetensorsDirectSlicingTests(unittest.TestCase):
