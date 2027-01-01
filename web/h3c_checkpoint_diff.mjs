@@ -1,10 +1,11 @@
 // 1:1 pure ES module mirror of h3_continuity/checkpoint_diff.py plus the Studio Checkpoint & Snapshot
 // Visual Diff + Selective Cherry-Pick Restore <dialog> inspector.
-import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=b350e23a78be';
-import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
+import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
 import {compilePromptSpec, validatePromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
-import {OWN_FEATURES, defaultStoryMeta, normalize, parseState, serialize, unknownFeatures} from './h3c_timeline_model.mjs?v=177f694f0ed8';
+import {OWN_FEATURES, defaultStoryMeta, normalize, parseState, serialize, unknownFeatures} from './h3c_timeline_model.mjs?v=70cf752b5ccc';
+import {CHECKPOINT_DIFF_COPY} from './h3c_copy.mjs?v=9c6375399648';
 
 export const STYLE_ID = 'h3c-checkpoint-diff-style';
 export const FPS = 24;
@@ -2961,11 +2962,7 @@ export class CheckpointDiffInspector {
 
     const head = domEl('div', 'h3ccd-card-head');
     const canPick = clip.status === 'modified' || clip.status === 'removed';
-    const posText = clip.status === 'removed'
-      ? `Snapshot clip #${clip.snapshot_index + 1} (${clip.box_id})`
-      : clip.snapshot_index !== null && clip.snapshot_index !== clip.current_index
-        ? `Clip #${clip.current_index + 1} (was #${clip.snapshot_index + 1} · ${clip.box_id})`
-        : `Clip #${(clip.current_index ?? 0) + 1} (${clip.box_id})`;
+    const posText = CHECKPOINT_DIFF_COPY.clipTitle(clip);
 
     if (canPick) {
       const label = domEl('label', 'h3ccd-check-label');

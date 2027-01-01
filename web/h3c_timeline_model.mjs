@@ -1,16 +1,16 @@
-import * as tracks from './h3c_tracks.mjs?v=1d1ca8649681';
-import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=393480022407';
+import * as tracks from './h3c_tracks.mjs?v=cb9837041661';
+import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=e9700a4fe044';
 import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // H3 Timeline editor model: the timeline JSON, lengths on the H3 frame grid, edits, and the rules that
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
-import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
+import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=13b1a5354f5a';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=177f694f0ed8';
-import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=49bd0359f011';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=177f694f0ed8';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=70cf752b5ccc';
+import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=902bbd746f22';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=70cf752b5ccc';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
-import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=58d3d64301fd';
-import {CACHED_REF_COPY} from './h3c_copy.mjs?v=9dd0303fc119';
+import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=abeb0719d3de';
+import {CACHED_REF_COPY, CONTINUITY_PROMPT_COPY} from './h3c_copy.mjs?v=9c6375399648';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
 export const MAX_FRAMES = 362;
@@ -1739,6 +1739,7 @@ function parseClipEdits(box) {
     ...(box.audio_pitch_preserve === false ? { audio_pitch_preserve: false } : {}),
     ...(box.disabled === true ? { disabled: true } : {}),
     ...(patches.length ? { patches } : {}),
+    ...(record(box.generative_extend) ? { generative_extend: structuredClone(box.generative_extend) } : {}),
   };
 }
 
@@ -1759,6 +1760,7 @@ function serializeClipEdits(box) {
     ...(box.audio_pitch_preserve === false ? { audio_pitch_preserve: false } : {}),
     ...(box.disabled === true ? { disabled: true } : {}),
     ...(patches.length ? { patches } : {}),
+    ...(record(box.generative_extend) ? { generative_extend: structuredClone(box.generative_extend) } : {}),
   };
 }
 
@@ -2152,7 +2154,8 @@ export function hasClipEdits(state) {
     || isClipRetimed(box)
     || box?.audio_pitch_preserve === false
     || box?.disabled === true
-    || (Array.isArray(box?.patches) && box.patches.length > 0));
+    || (Array.isArray(box?.patches) && box.patches.length > 0)
+    || record(box?.generative_extend));
 }
 
 // What the Timeline needs a reader to understand: this editor's features in use, and any newer one it was given.
@@ -4458,7 +4461,7 @@ function lintScreenFxWithAllowed(texts, allowed) {
         code: 'unsolicited_screen_fx',
         token,
         match: matched,
-        message: `Unsolicited screen-FX trigger '${matched}' (${token}); under CFG=1 without a negative prompt this can introduce spontaneous vignette, grain, crackle, or overlays.`,
+        message: CONTINUITY_PROMPT_COPY.unsolicitedScreenFxMessage(matched, token),
       });
     }
     return warnings;
@@ -4475,7 +4478,7 @@ function lintScreenFxWithAllowed(texts, allowed) {
         code: 'unsolicited_screen_fx',
         token,
         match: matched,
-        message: `Unsolicited screen-FX trigger '${matched}' (${token}); under CFG=1 without a negative prompt this can introduce spontaneous vignette, grain, crackle, or overlays.`,
+        message: CONTINUITY_PROMPT_COPY.unsolicitedScreenFxMessage(matched, token),
       });
     }
   }
@@ -5148,6 +5151,34 @@ export function sourceFrameToTimelineOffset(state, index, sourceFrame, { inclusi
   const dist = rev ? (upperSrc - clampedSrc) : (clampedSrc - tIn);
   const scaled = spd === DEFAULT_CLIP_SPEED ? dist : Math.floor(dist / spd + 0.5);
   return Math.max(0, Math.min(upperVis, scaled));
+}
+
+// Shared clip-frame projection between timeline visible offsets, raw source frames, and stacked output frames.
+// Stacked media already bakes trims and retiming so output lookups stay linear in [0, visible - 1].
+export function projectClipFrame(
+  state,
+  index,
+  { mediaFrame = null, visibleOffset = null, stacked = false, inclusive = true } = {},
+) {
+  const box = state?.boxes?.[index];
+  if (!box) return { sourceFrame: 0, visibleFrame: 0, outputFrame: 0 };
+  const visible = Math.max(1, visibleFrames(state, index));
+  const rendered = Math.max(1, renderedFrames(state, index));
+  if (Number.isFinite(mediaFrame)) {
+    const mf = Math.max(0, Math.round(mediaFrame));
+    if (stacked) {
+      const visibleFrame = Math.max(0, Math.min(visible - 1, mf));
+      const sourceFrame = timelineOffsetToSourceFrame(state, index, visibleFrame, { inclusive });
+      return { sourceFrame, visibleFrame, outputFrame: visibleFrame };
+    }
+    const sourceFrame = Math.max(0, Math.min(rendered - 1, mf));
+    const visibleFrame = sourceFrameToTimelineOffset(state, index, sourceFrame, { inclusive });
+    return { sourceFrame, visibleFrame, outputFrame: sourceFrame };
+  }
+  const rawVis = Number.isFinite(visibleOffset) ? Math.round(visibleOffset) : 0;
+  const visibleFrame = Math.max(0, Math.min(visible - 1, rawVis));
+  const sourceFrame = timelineOffsetToSourceFrame(state, index, visibleFrame, { inclusive });
+  return { sourceFrame, visibleFrame, outputFrame: stacked ? visibleFrame : sourceFrame };
 }
 
 export function sourceSpanToTimelineRange(state, index, inFrame, outFrame) {

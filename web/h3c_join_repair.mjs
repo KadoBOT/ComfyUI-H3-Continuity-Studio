@@ -1,15 +1,16 @@
 // Deterministic Join Disconnection Classifier & 1-Click Non-Destructive Repair Assistant for CheckPanel.
 // Plain DOM without ComfyUI imports; prepares exact undo-safe timeline state and focuses the target editor/inspector
 // without ever auto-queuing GPU renders.
-import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
-import * as model from './h3c_timeline_model.mjs?v=177f694f0ed8';
-import * as tracks from './h3c_tracks.mjs?v=1d1ca8649681';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
+import * as model from './h3c_timeline_model.mjs?v=70cf752b5ccc';
+import * as tracks from './h3c_tracks.mjs?v=cb9837041661';
 import {
   compilePromptSpec,
   createEmptyPromptSpec,
   normalizePromptSpec,
 } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
+import {CONTINUITY_PROMPT_COPY} from './h3c_copy.mjs?v=9c6375399648';
 
 const STYLE_ID = 'h3jr-style';
 const CSS = `
@@ -1110,7 +1111,7 @@ export function diagnoseClipJoin(timeline, statusBox, prevStatusBox, boxIndex) {
       disabledReason: anchorAvailable ? '' : 'Prompt & visual memory anchoring is unavailable on imported or freeze clips.',
       title: 'Anchor Memory, Place & Shot-1 Continuity',
       badge: `Memory → ${recommendedMemoryMode}${prevPlaceName && (placeDropped || placeChanged) ? ` · ${prevPlaceName}` : ''}`,
-      rationale: `Sets visual memory to "${recommendedMemoryMode}", carries Clip ${prevNum}'s on-set place/cast schedule, and injects a positive CFG=1 Shot 1 continuity anchor for the next take.`,
+      rationale: CONTINUITY_PROMPT_COPY.anchorRationale(recommendedMemoryMode, prevNum),
       params: {
         targetMemory: recommendedMemoryMode,
         syncPlaceId: prevPlaceId,
