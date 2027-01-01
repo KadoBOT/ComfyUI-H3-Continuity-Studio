@@ -593,7 +593,7 @@ def project_subspace_residual(
     return parallel.reshape(orig_shape), perp.reshape(orig_shape)
 
 
-def damp_orthogonal_residual(
+def _damp_orthogonal_residual_with_parts(
     delta_h: torch.Tensor,
     subspace: AnchorSubspace,
     *,
@@ -603,23 +603,13 @@ def damp_orthogonal_residual(
     lf_ratio: float = DEFAULT_SUBSPACE_LF_RATIO,
     envelope_sigma: float = DEFAULT_SUBSPACE_ENVELOPE_SIGMA,
     h_in_gen: torch.Tensor | None = None,
-) -> torch.Tensor:
-    """Softly damp out-of-subspace residual spikes `P_{U_r^perp} delta_h` in FP32.
-
-    - Leaves `P_{U_r} delta_h` at 100% full rank (`(delta_damped - delta_h) @ U_r == 0` to machine precision).
-    - When spatial grid `(hp, wp)` (`hp >= 2, wp >= 2`) divides `M`, separates `delta_perp` into
-      3x3 spatial low-frequency (`LF`) and high-frequency (`HF`) bands. Because the 3x3 spatial average
-      uses channel-uniform scalar weights across `(h, w)`, both `LF` and `HF` remain strictly inside
-      `U_r^perp` (`LF @ U_r == 0` and `HF @ U_r == 0`)!
-    - Boosts per-token scalar damping toward `min(0.95, 1.35 * damping)` on tokens whose standardized
-      out-of-subspace deviation exceeds `envelope_sigma * subspace.std` (keeping a per-token scalar
-      multiplier so orthogonality to `U_r` stays exact).
-    """
+) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
+    """Internal helper returning `(delta_damped, perp, damped_perp)` in FP32."""
     damp = float(damping)
     if not math.isfinite(damp) or not (0.0 <= damp <= 1.0):
         raise ValueError(f"{WHO}: damping must be between 0.0 and 1.0, got {damping!r}.")
     if damp == 0.0:
-        return delta_h.to(torch.float32)
+        return delta_h.to(torch.float32), None, None
 
     lf_r = max(0.0, min(1.0, float(lf_ratio)))
     env_k = max(0.5, float(envelope_sigma))
@@ -629,7 +619,7 @@ def damp_orthogonal_residual(
     flat = delta_h.to(torch.float32).reshape(-1, d_dim)
     m_tokens = int(flat.shape[0])
     if m_tokens == 0:
-        return flat.reshape(orig_shape)
+        return flat.reshape(orig_shape), None, None
 
     parallel, perp = project_subspace_residual(flat, subspace)
 
@@ -664,7 +654,42 @@ def damp_orthogonal_residual(
     else:
         damped_perp = (1.0 - hf_alpha) * perp
 
-    return (parallel + damped_perp).reshape(orig_shape)
+    return (parallel + damped_perp).reshape(orig_shape), perp, damped_perp
+
+
+def damp_orthogonal_residual(
+    delta_h: torch.Tensor,
+    subspace: AnchorSubspace,
+    *,
+    damping: float = DEFAULT_SUBSPACE_DAMPING,
+    hp: int | None = None,
+    wp: int | None = None,
+    lf_ratio: float = DEFAULT_SUBSPACE_LF_RATIO,
+    envelope_sigma: float = DEFAULT_SUBSPACE_ENVELOPE_SIGMA,
+    h_in_gen: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Softly damp out-of-subspace residual spikes `P_{U_r^perp} delta_h` in FP32.
+
+    - Leaves `P_{U_r} delta_h` at 100% full rank (`(delta_damped - delta_h) @ U_r == 0` to machine precision).
+    - When spatial grid `(hp, wp)` (`hp >= 2, wp >= 2`) divides `M`, separates `delta_perp` into
+      3x3 spatial low-frequency (`LF`) and high-frequency (`HF`) bands. Because the 3x3 spatial average
+      uses channel-uniform scalar weights across `(h, w)`, both `LF` and `HF` remain strictly inside
+      `U_r^perp` (`LF @ U_r == 0` and `HF @ U_r == 0`)!
+    - Boosts per-token scalar damping toward `min(0.95, 1.35 * damping)` on tokens whose standardized
+      out-of-subspace deviation exceeds `envelope_sigma * subspace.std` (keeping a per-token scalar
+      multiplier so orthogonality to `U_r` stays exact).
+    """
+    delta_damped, _, _ = _damp_orthogonal_residual_with_parts(
+        delta_h,
+        subspace,
+        damping=damping,
+        hp=hp,
+        wp=wp,
+        lf_ratio=lf_ratio,
+        envelope_sigma=envelope_sigma,
+        h_in_gen=h_in_gen,
+    )
+    return delta_damped
 
 
 def _infer_video_spans_from_mod_segments(
@@ -714,10 +739,10 @@ def _infer_video_spans_from_mod_segments(
 def _anchor_probe(tokens_2d: torch.Tensor) -> tuple[int, int, float, float, float]:
     """Fast O(1) probe fingerprint detecting whether anchor inputs changed across standalone forward calls."""
     n, d = int(tokens_2d.shape[0]), int(tokens_2d.shape[1])
-    first = float(tokens_2d[0, 0].detach().float().item())
-    mid = float(tokens_2d[n // 2, d // 2].detach().float().item())
-    last = float(tokens_2d[-1, -1].detach().float().item())
-    return (n, d, round(first, 5), round(mid, 5), round(last, 5))
+    probe = torch.stack(
+        (tokens_2d[0, 0], tokens_2d[n // 2, d // 2], tokens_2d[-1, -1])
+    ).detach().float().cpu().tolist()
+    return (n, d, round(float(probe[0]), 5), round(float(probe[1]), 5), round(float(probe[2]), 5))
 
 
 class SubspaceDriftDamper:
@@ -744,6 +769,7 @@ class SubspaceDriftDamper:
         lf_ratio: float = DEFAULT_SUBSPACE_LF_RATIO,
         envelope_sigma: float = DEFAULT_SUBSPACE_ENVELOPE_SIGMA,
         cache_across_steps: bool = True,
+        collect_diagnostics: bool = False,
         receipt: SubspaceDamperReceipt | None = None,
         previous=None,
         _mask_state: _ForwardMaskState | None = None,
@@ -762,6 +788,7 @@ class SubspaceDriftDamper:
         self.lf_ratio = float(lf_ratio)
         self.envelope_sigma = float(envelope_sigma)
         self.cache_across_steps = bool(cache_across_steps)
+        self.collect_diagnostics = bool(collect_diagnostics)
         self.receipt = receipt if receipt is not None else SubspaceDamperReceipt()
         self.previous = previous
         self._mask_state = _mask_state
@@ -855,11 +882,27 @@ class SubspaceDriftDamper:
         sig, hp, wp, _ft, _va, _vb, s_gen0, s_gen1, anchor_ranges = spans
 
         # CRITICAL (#82): `DiTBlock.forward` (`_mod_gate`) mutates `args["img"]` IN PLACE via `addcmul_`.
-        # Snapshot pre-block `gen_in` (and `anc_in` probe) BEFORE calling `_call_inner`!
+        # Snapshot pre-block `gen_in` (and `anc_in` probe when needed) BEFORE calling `_call_inner`!
+        cur_sigma = self._mask_state.sigma if (self._mask_state is not None and self._mask_state.active) else None
+        cur_epoch = self._mask_state.run_epoch if self._mask_state is not None else 0
+        cache_prefix = (cur_epoch, tuple(sig), tuple(anchor_ranges))
+        skip_probe = (
+            self.cache_across_steps
+            and self._cached_subspace is not None
+            and cur_sigma is not None
+            and self._last_sigma is not None
+            and cur_sigma < self._last_sigma - 1e-7
+            and self._cached_key is not None
+            and self._cached_key[:3] == cache_prefix
+        )
+
         h_view_in = h_in[0] if is_3d else h_in
         gen_in = h_view_in[s_gen0:s_gen1].detach().clone()
-        first_anc_a, first_anc_b = anchor_ranges[0]
-        pre_probe = _anchor_probe(h_view_in[first_anc_a:first_anc_b])
+        if skip_probe:
+            pre_probe = None
+        else:
+            first_anc_a, first_anc_b = anchor_ranges[0]
+            pre_probe = _anchor_probe(h_view_in[first_anc_a:first_anc_b])
 
         res = self._call_inner(args, extra_args)
         h_out = res.get("img")
@@ -868,29 +911,30 @@ class SubspaceDriftDamper:
 
         with torch.no_grad():
             h_view_out = h_out[0] if is_3d else h_out
-            cur_sigma = self._mask_state.sigma if (self._mask_state is not None and self._mask_state.active) else None
-            cur_epoch = self._mask_state.run_epoch if self._mask_state is not None else 0
 
             # Refresh subspace on Step 0, on new run/epoch, on non-decreasing sigma, or on changed anchor signature.
-            need_rebuild = (not self.cache_across_steps) or (self._cached_subspace is None)
-            if not need_rebuild:
-                if cur_sigma is not None and self._last_sigma is not None and cur_sigma >= self._last_sigma - 1e-7:
-                    # Same or higher sigma -> new step-0 run (unless part of identical multi-branch eval with same probe)
-                    if self._cached_key != (cur_epoch, tuple(sig), tuple(anchor_ranges), pre_probe):
+            if skip_probe:
+                need_rebuild = False
+            else:
+                need_rebuild = (not self.cache_across_steps) or (self._cached_subspace is None)
+                if not need_rebuild:
+                    if cur_sigma is not None and self._last_sigma is not None and cur_sigma >= self._last_sigma - 1e-7:
+                        # Same or higher sigma -> new step-0 run (unless part of identical multi-branch eval with same probe)
+                        if self._cached_key != (*cache_prefix, pre_probe):
+                            need_rebuild = True
+                    elif cur_sigma is None:
+                        # Direct diffusion_model.forward without active sigma schedule: key by exact pre-block probe
+                        if self._cached_key != (*cache_prefix, pre_probe):
+                            need_rebuild = True
+                    elif self._cached_key is None or self._cached_key[:3] != cache_prefix:
                         need_rebuild = True
-                elif cur_sigma is None:
-                    # Direct diffusion_model.forward without active sigma schedule: key by exact pre-block probe
-                    if self._cached_key != (cur_epoch, tuple(sig), tuple(anchor_ranges), pre_probe):
-                        need_rebuild = True
-                elif self._cached_key is None or self._cached_key[:3] != (cur_epoch, tuple(sig), tuple(anchor_ranges)):
-                    need_rebuild = True
 
             if need_rebuild:
                 anc_chunks = [h_view_out[a:b].detach() for a, b in anchor_ranges]
                 anc_tokens = anc_chunks[0] if len(anc_chunks) == 1 else torch.cat(anc_chunks, dim=0)
                 subspace = compute_anchor_subspace(anc_tokens, rank=self.rank)
                 self._cached_subspace = subspace
-                self._cached_key = (cur_epoch, tuple(sig), tuple(anchor_ranges), pre_probe)
+                self._cached_key = (*cache_prefix, pre_probe)
                 if subspace is not None:
                     self.receipt.subspace_builds += 1
                     self.receipt.captured_ranks[self.block_index] = subspace.rank
@@ -916,26 +960,40 @@ class SubspaceDriftDamper:
             gen_in_f = gen_in.to(torch.float32)
             delta_gen = gen_out_f - gen_in_f
 
-            delta_damped = damp_orthogonal_residual(
-                delta_gen,
-                subspace,
-                damping=self.damping,
-                hp=hp,
-                wp=wp,
-                lf_ratio=self.lf_ratio,
-                envelope_sigma=self.envelope_sigma,
-                h_in_gen=gen_in_f,
-            )
+            if self.collect_diagnostics:
+                delta_damped, perp_before, perp_after = _damp_orthogonal_residual_with_parts(
+                    delta_gen,
+                    subspace,
+                    damping=self.damping,
+                    hp=hp,
+                    wp=wp,
+                    lf_ratio=self.lf_ratio,
+                    envelope_sigma=self.envelope_sigma,
+                    h_in_gen=gen_in_f,
+                )
+                # Opt-in telemetry: reuse `perp` & `damped_perp` intermediates without re-projecting.
+                u_r = subspace.basis
+                in_err = float(((delta_damped - delta_gen) @ u_r).abs().max().item())
+                if perp_before is not None and perp_after is not None:
+                    norm_before = float(perp_before.norm().item())
+                    norm_after = float(perp_after.norm().item())
+                    perp_ratio = (norm_after / norm_before) if norm_before > 1e-8 else 1.0
+                else:
+                    perp_ratio = 1.0
+                self.receipt.last_in_subspace_error = in_err
+                self.receipt.last_perp_ratio = perp_ratio
+            else:
+                delta_damped = damp_orthogonal_residual(
+                    delta_gen,
+                    subspace,
+                    damping=self.damping,
+                    hp=hp,
+                    wp=wp,
+                    lf_ratio=self.lf_ratio,
+                    envelope_sigma=self.envelope_sigma,
+                    h_in_gen=gen_in_f,
+                )
 
-            # Telemetry: verify in-subspace preservation & out-of-subspace energy reduction
-            u_r = subspace.basis
-            in_err = float(((delta_damped - delta_gen) @ u_r).abs().max().item())
-            _, perp_before = project_subspace_residual(delta_gen, subspace)
-            _, perp_after = project_subspace_residual(delta_damped, subspace)
-            norm_before = float(perp_before.norm().item())
-            norm_after = float(perp_after.norm().item())
-            self.receipt.last_in_subspace_error = in_err
-            self.receipt.last_perp_ratio = (norm_after / norm_before) if norm_before > 1e-8 else 1.0
             self.receipt.block_calls += 1
             self.receipt.damped_blocks.add(self.block_index)
 
@@ -1000,6 +1058,7 @@ def apply_subspace_drift_damper(
     lf_ratio: float = DEFAULT_SUBSPACE_LF_RATIO,
     envelope_sigma: float = DEFAULT_SUBSPACE_ENVELOPE_SIGMA,
     cache_across_steps: bool = True,
+    collect_diagnostics: bool = False,
     carried_video: torch.Tensor | None = None,
     carried_audio: torch.Tensor | None = None,
     audio_start: int = 0,
@@ -1073,6 +1132,7 @@ def apply_subspace_drift_damper(
                 lf_ratio=lf_ratio,
                 envelope_sigma=envelope_sigma,
                 cache_across_steps=cache_across_steps,
+                collect_diagnostics=collect_diagnostics,
                 receipt=receipt,
                 previous=prev,
                 _mask_state=mask_state,
