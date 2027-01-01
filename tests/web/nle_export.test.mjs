@@ -180,6 +180,7 @@ test('NleExportModal opens, switches all 4 formats, downloads 1-click payload, i
 
   assert.ok(document.getElementById(STYLE_ID), 'unique style sheet injected');
   assert.equal(NLE_FORMATS.length, 4);
+  assert.equal(NLE_FORMATS.find((f) => f.id === 'fcpxml')?.badge, 'FCPXML 1.11');
 
   // Trigger open via header button click
   modal.button.click();
