@@ -11,7 +11,7 @@ import {
 import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=08fc42cd3ca2';
 import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=6c6d461edd3f';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=2b0a2a6bda5b';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=0993b1c0543e';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=fd7985e0de77';
 import { isSubtitleFile } from './h3c_timed_text.mjs?v=c61b7379d117';
 import {
   applyAudioLaneMixClasses,
