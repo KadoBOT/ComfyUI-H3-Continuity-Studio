@@ -14,7 +14,7 @@ from safetensors.torch import save_file
 
 from . import atomic_io, audio_tracks, delivery, media, sequence_mastering, store, timing
 from . import timeline as rules
-from .nodes import _notify, _prune_video_files, sequence_lock
+from .nodes import _kept_manifest_videos, _notify, _prune_video_files, sequence_lock
 
 SOURCE_CRF = 18
 NO_FRAMES = "Partial video skipped: a rendered clip's video or audio file is missing."
@@ -345,20 +345,26 @@ def build(folder, name, parsed, manifest, done, soundtrack, crf, *, blend_seams=
             return None, note
         staged = os.path.join(folder, record["file"])
         dest_path = os.path.join(folder, f"{name}_partial.mp4")
-        with media.staged_replace(staged, dest_path) as (written, _):
-            staged = None
-            record["file"] = os.path.basename(written)
-            updated = dict(manifest)
-            updated["partial_video"] = record
-            store.write_manifest(folder, updated)
-        manifest["partial_video"] = record
+        with sequence_lock(folder):
+            latest = store.load_manifest(folder) if os.path.exists(os.path.join(folder, store.MANIFEST)) else None
+            with media.staged_replace(staged, dest_path) as (written, _):
+                staged = None
+                record["file"] = os.path.basename(written)
+                updated = dict(latest) if latest is not None else dict(manifest)
+                updated["partial_video"] = record
+                store.write_manifest(folder, updated)
+            manifest["partial_video"] = record
+            _prune_video_files(
+                folder, name, "_partial.mp4",
+                keep_file=record["file"],
+                keep_files=_kept_manifest_videos(updated),
+            )
     finally:
         if staged and os.path.exists(staged):
             try:
                 os.remove(staged)
             except OSError:
                 pass
-    _prune_video_files(folder, name, "_partial.mp4", keep_file=record["file"])
     return record, ""
 
 
@@ -420,10 +426,13 @@ def start_build(folder, name, parsed, manifest, done, soundtrack, crf, *, blend_
                                 built["file"] = os.path.basename(written)
                                 latest["partial_video"] = built
                                 store.write_manifest(folder, latest)
+                            _prune_video_files(
+                                folder, name, "_partial.mp4",
+                                keep_file=built["file"],
+                                keep_files=_kept_manifest_videos(latest),
+                            )
                         else:
                             discard = True
-                    if not discard:
-                        _prune_video_files(folder, name, "_partial.mp4", keep_file=built["file"])
             except Exception as failure:
                 error = f"Partial video could not be saved: {failure}"
             finally:

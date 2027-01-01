@@ -747,6 +747,110 @@ class FullVideoStagedConcurrencyTest(unittest.TestCase):
         self.assertFalse(os.path.exists(live_full))
         self._assert_no_temps()
 
+    def test_concurrent_two_build_interleaving_preserves_final_manifest_clip(self):
+        seg_a = self._seg("seg_0001_a.mp4", "seg_0001_a")
+        live_full = os.path.join(self.root, f"{self.name}_full.mp4")
+        Path(live_full).write_bytes(b"committed-full-mp4-v0")
+
+        manifest = {
+            "name": self.name,
+            "segments": [seg_a],
+            "full_video": {
+                "file": f"{self.name}_full.mp4",
+                "sources": "fp-old-v0",
+            },
+        }
+        store.write_manifest(self.root, manifest)
+        fp_a = store.full_video_fingerprint(self.root, manifest, [], (), blend_seams=True)
+
+        a_in_prune = threading.Event()
+        release_a_prune = threading.Event()
+        b_encoded = threading.Event()
+        b_wrote_manifest = threading.Event()
+        committed_files = []
+        b_result = {}
+
+        real_prune = nodes._prune_video_files
+        real_write_manifest = store.write_manifest
+        real_build_full_video = media.build_full_video
+        lock_state = threading.Lock()
+        first_prune_seen = {"done": False}
+        b_tid = {"id": None}
+
+        def tracked_build(*args, **kwargs):
+            result = real_build_full_video(*args, **kwargs)
+            if threading.get_ident() == b_tid["id"]:
+                b_encoded.set()
+            return result
+
+        def tracked_write_manifest(folder, data, *args, **kwargs):
+            res = real_write_manifest(folder, data, *args, **kwargs)
+            file_name = (data.get("full_video") or {}).get("file")
+            if file_name:
+                with lock_state:
+                    committed_files.append(file_name)
+            if threading.get_ident() == b_tid["id"]:
+                b_wrote_manifest.set()
+            return res
+
+        def paused_first_prune(*args, **kwargs):
+            should_pause = False
+            with lock_state:
+                if not first_prune_seen["done"]:
+                    first_prune_seen["done"] = True
+                    should_pause = True
+            if should_pause:
+                a_in_prune.set()
+                self.assertTrue(release_a_prune.wait(timeout=5))
+            return real_prune(*args, **kwargs)
+
+        def run_sync_b():
+            b_tid["id"] = threading.get_ident()
+            try:
+                plan_b = self._make_plan(seg_a, fp_a)
+                b_result["note"] = nodes._finish_full_video(plan_b)
+            except BaseException as exc:
+                b_result["error"] = exc
+
+        with mock.patch.object(media, "build_full_video", side_effect=tracked_build), \
+                mock.patch.object(store, "write_manifest", side_effect=tracked_write_manifest), \
+                mock.patch.object(nodes, "_prune_video_files", side_effect=paused_first_prune):
+            status = nodes._start_full_video(self._make_plan(seg_a, fp_a))
+            self.assertEqual(status, nodes.BUILDING)
+            self.assertTrue(a_in_prune.wait(timeout=5))
+
+            # Build B runs on the synchronous path (bypassing _BUILDS) while Build A is between
+            # manifest commit and pruning. Because publication and pruning are serialized under
+            # sequence_lock, Build B must wait until Build A finishes pruning before committing.
+            thread_b = threading.Thread(target=run_sync_b)
+            thread_b.start()
+            self.assertTrue(b_encoded.wait(timeout=5))
+            self.assertFalse(b_wrote_manifest.wait(timeout=0.15))
+
+            release_a_prune.set()
+            nodes.wait_full_video(self.root, timeout=5)
+            thread_b.join(timeout=5)
+            self.assertFalse(thread_b.is_alive())
+
+        self.assertNotIn("error", b_result)
+        self.assertTrue(b_result["note"].startswith("Full video:"), b_result)
+        self.assertEqual(len(committed_files), 2)
+        self.assertNotEqual(committed_files[0], committed_files[1])
+
+        latest = store.load_manifest(self.root)
+        final_file = latest["full_video"]["file"]
+        self.assertEqual(final_file, committed_files[1])
+        final_path = os.path.join(self.root, final_file)
+        self.assertTrue(os.path.isfile(final_path))
+        self.assertGreater(os.path.getsize(final_path), 0)
+
+        matching_full = [
+            f for f in os.listdir(self.root)
+            if f == f"{self.name}_full.mp4" or (f.startswith(f"{self.name}_full_") and f.endswith(".mp4"))
+        ]
+        self.assertEqual(matching_full, [final_file])
+        self._assert_no_temps()
+
 
 class PartialVideoStagedConcurrencyTest(unittest.TestCase):
     def setUp(self):
@@ -928,6 +1032,112 @@ class PartialVideoStagedConcurrencyTest(unittest.TestCase):
         self.assertEqual(latest["partial_video"]["file"], f"{self.name}_partial.mp4")
         self.assertEqual(latest["partial_video"]["sources"], "partial-fp-old-committed")
         self.assertEqual(manifest_a["partial_video"]["sources"], "partial-fp-old-committed")
+        self._assert_no_temps()
+
+    def test_concurrent_partial_two_build_interleaving_preserves_final_manifest_clip(self):
+        manifest_a = self._manifest(self.seg_a_file, "seg_0001_a")
+        live_partial = os.path.join(self.root, f"{self.name}_partial.mp4")
+        Path(live_partial).write_bytes(b"committed-partial-mp4-v0")
+        manifest_a["partial_video"] = {
+            "file": f"{self.name}_partial.mp4",
+            "sources": "partial-fp-old-v0",
+            "rendered": 1,
+            "boxes": 2,
+        }
+        store.write_manifest(self.root, manifest_a)
+
+        a_in_prune = threading.Event()
+        release_a_prune = threading.Event()
+        b_encoded = threading.Event()
+        b_wrote_manifest = threading.Event()
+        committed_files = []
+        b_result = {}
+
+        real_prune = partial_video._prune_video_files
+        real_write_manifest = store.write_manifest
+        real_build_full_video = media.build_full_video
+        lock_state = threading.Lock()
+        first_prune_seen = {"done": False}
+        b_tid = {"id": None}
+
+        def tracked_build(*args, **kwargs):
+            result = real_build_full_video(*args, **kwargs)
+            if threading.get_ident() == b_tid["id"]:
+                b_encoded.set()
+            return result
+
+        def tracked_write_manifest(folder, data, *args, **kwargs):
+            res = real_write_manifest(folder, data, *args, **kwargs)
+            file_name = (data.get("partial_video") or {}).get("file")
+            if file_name:
+                with lock_state:
+                    committed_files.append(file_name)
+            if threading.get_ident() == b_tid["id"]:
+                b_wrote_manifest.set()
+            return res
+
+        def paused_first_prune(*args, **kwargs):
+            should_pause = False
+            with lock_state:
+                if not first_prune_seen["done"]:
+                    first_prune_seen["done"] = True
+                    should_pause = True
+            if should_pause:
+                a_in_prune.set()
+                self.assertTrue(release_a_prune.wait(timeout=5))
+            return real_prune(*args, **kwargs)
+
+        def run_sync_b():
+            b_tid["id"] = threading.get_ident()
+            try:
+                manifest_b = self._manifest(self.seg_a_file, "seg_0001_a")
+                manifest_b["partial_video"] = dict(manifest_a["partial_video"])
+                b_result["rec"], b_result["note"] = partial_video.build(
+                    self.root, self.name, self.parsed, manifest_b, {0}, (), 18
+                )
+            except BaseException as exc:
+                b_result["error"] = exc
+
+        with mock.patch.object(partial_video.rules, "visible_frames", return_value=4), \
+                mock.patch.object(media, "build_full_video", side_effect=tracked_build), \
+                mock.patch.object(store, "write_manifest", side_effect=tracked_write_manifest), \
+                mock.patch.object(partial_video, "_prune_video_files", side_effect=paused_first_prune):
+            rec, building, note = partial_video.start_build(
+                self.root, self.name, self.parsed, manifest_a, {0}, (), 18
+            )
+            self.assertIsNone(rec)
+            self.assertTrue(building)
+            self.assertEqual(note, "")
+            self.assertTrue(a_in_prune.wait(timeout=5))
+
+            thread_b = threading.Thread(target=run_sync_b)
+            thread_b.start()
+            self.assertTrue(b_encoded.wait(timeout=5))
+            self.assertFalse(b_wrote_manifest.wait(timeout=0.15))
+
+            release_a_prune.set()
+            partial_video.wait(self.root, timeout=5)
+            thread_b.join(timeout=5)
+            self.assertFalse(thread_b.is_alive())
+
+        self.assertNotIn("error", b_result)
+        self.assertIsNotNone(b_result["rec"])
+        self.assertEqual(b_result["note"], "")
+        self.assertEqual(len(committed_files), 2)
+        self.assertNotEqual(committed_files[0], committed_files[1])
+
+        latest = store.load_manifest(self.root)
+        final_file = latest["partial_video"]["file"]
+        self.assertEqual(final_file, committed_files[1])
+        final_path = os.path.join(self.root, final_file)
+        self.assertTrue(os.path.isfile(final_path))
+        self.assertGreater(os.path.getsize(final_path), 0)
+
+        matching_partial = [
+            f for f in os.listdir(self.root)
+            if f == f"{self.name}_partial.mp4" or (f.startswith(f"{self.name}_partial_") and f.endswith(".mp4"))
+        ]
+        self.assertEqual(matching_partial, [final_file])
         self._assert_no_temps()
 
 

@@ -3671,6 +3671,15 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
             "crf": crf, "heard": audio_tracks.named(soundtrack) if soundtrack else ""}, ""
 
 
+def _kept_manifest_videos(manifest):
+    """Return the set of video filenames currently referenced by manifest records."""
+    kept = set()
+    for record in (manifest or {}).values():
+        if isinstance(record, dict) and isinstance(record.get("file"), str) and record["file"]:
+            kept.add(record["file"])
+    return kept
+
+
 def _kept_manifest_stems(manifest):
     """Return the set of stem filenames currently referenced by manifest video records."""
     kept = set()
@@ -3725,17 +3734,35 @@ def _prune_video_subtitle_files(folder, name, keep_files=()):
                 pass
 
 
-def _prune_video_files(folder, name, suffix, keep_file=None):
-    """Remove superseded `{name}{suffix}` and dated `{name}{stem}_*.mp4` files except `keep_file`."""
+def _prune_video_files(folder, name, suffix, keep_file=None, keep_files=()):
+    """Remove superseded `{name}{suffix}` and dated `{name}{stem}_*.mp4` files except kept files."""
     stem = f"{name}{suffix.removesuffix('.mp4')}"
+    keep = set(keep_files)
+    if keep_file:
+        keep.add(keep_file)
     try:
         entries = os.listdir(folder)
     except OSError:
         return
     for file in entries:
-        if file != keep_file and (file == f"{stem}.mp4" or (file.startswith(f"{stem}_") and file.endswith(".mp4"))):
+        if file not in keep and (file == f"{stem}.mp4" or (file.startswith(f"{stem}_") and file.endswith(".mp4"))):
             try:
                 os.remove(os.path.join(folder, file))
+            except OSError:
+                pass
+
+
+def _remove_unreferenced_sidecars(folder, stems, kept_stems, subtitles_out, kept_subtitles):
+    for s in stems:
+        if isinstance(s, dict) and s.get("file") and s["file"] not in kept_stems:
+            try:
+                os.remove(os.path.join(folder, s["file"]))
+            except OSError:
+                pass
+    for s in subtitles_out:
+        if isinstance(s, dict) and s.get("file") and s["file"] not in kept_subtitles:
+            try:
+                os.remove(os.path.join(folder, s["file"]))
             except OSError:
                 pass
 
@@ -3893,6 +3920,7 @@ def _finish_full_video(plan):
                 discarded_written = True
                 kept_stems = _kept_manifest_stems(latest)
                 kept_subtitles = _kept_manifest_subtitles(latest)
+                _remove_unreferenced_sidecars(folder, stems, kept_stems, subtitles_out, kept_subtitles)
             elif kind == "draft" and store.current_full_video(
                     folder, {**view, "segments": joined}, plan["bridges"], plan["sources"],
                     key="full_video", blend_seams=True, loop_trim=loop_trim,
@@ -3900,6 +3928,7 @@ def _finish_full_video(plan):
                 superseded_existing = latest["full_video"]["file"]
                 kept_stems = _kept_manifest_stems(latest)
                 kept_subtitles = _kept_manifest_subtitles(latest)
+                _remove_unreferenced_sidecars(folder, stems, kept_stems, subtitles_out, kept_subtitles)
             else:
                 dest_path = os.path.join(folder, f"{name}{target_suffix}")
                 with media.staged_replace(staged, dest_path) as (written, replace_note):
@@ -3935,38 +3964,27 @@ def _finish_full_video(plan):
                 elif pruned_superseded_master:
                     plan["manifest"].pop("full_video", None)
                 plan["manifest"][key] = record
+                kept_videos = _kept_manifest_videos(latest)
                 kept_stems = _kept_manifest_stems(latest)
                 kept_subtitles = _kept_manifest_subtitles(latest)
+                if kind != "delivery":
+                    _prune_video_files(folder, name, suffix, keep_file=record["file"], keep_files=kept_videos)
+                if key == "full_video":
+                    _prune_video_files(folder, name, VIDEO_KINDS["draft"][1], keep_file=None, keep_files=kept_videos)
+                elif pruned_superseded_master:
+                    _prune_video_files(folder, name, VIDEO_KINDS["full"][1], keep_file=None, keep_files=kept_videos)
+                _prune_video_stem_files(folder, name, keep_files=kept_stems)
+                _prune_video_subtitle_files(folder, name, keep_files=kept_subtitles)
     finally:
         if staged and os.path.exists(staged):
             try:
                 os.remove(staged)
             except OSError:
                 pass
-    if discarded_written or superseded_existing is not None:
-        for s in stems:
-            if isinstance(s, dict) and s.get("file") and s["file"] not in kept_stems:
-                try:
-                    os.remove(os.path.join(folder, s["file"]))
-                except OSError:
-                    pass
-        for s in subtitles_out:
-            if isinstance(s, dict) and s.get("file") and s["file"] not in kept_subtitles:
-                try:
-                    os.remove(os.path.join(folder, s["file"]))
-                except OSError:
-                    pass
-        if superseded_existing is not None:
-            return f"Full video: {os.path.join(folder, superseded_existing)}."
+    if superseded_existing is not None:
+        return f"Full video: {os.path.join(folder, superseded_existing)}."
+    if discarded_written:
         return _STALE_FULL_VIDEO
-    if kind != "delivery":
-        _prune_video_files(folder, name, suffix, keep_file=record["file"])
-    if key == "full_video":
-        _prune_video_files(folder, name, VIDEO_KINDS["draft"][1], keep_file=None)
-    elif pruned_superseded_master:
-        _prune_video_files(folder, name, VIDEO_KINDS["full"][1], keep_file=None)
-    _prune_video_stem_files(folder, name, keep_files=kept_stems)
-    _prune_video_subtitle_files(folder, name, keep_files=kept_subtitles)
     seam_boundaries = plan.get("seam_boundaries") or []
     if seam_boundaries:
         from . import export_seams
