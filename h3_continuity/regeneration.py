@@ -223,7 +223,7 @@ def commit(folder, entry, recovery, now):
 def _commit(folder, entry, recovery, now):
     """Install already-written replacement media; roll back archived files if commit fails.
 
-    Caller holds SEQUENCE_LOCK. Existing media stays active until all replacement files exist.
+    Caller holds sequence_lock(folder). Existing media stays active until all replacement files exist.
     """
     parsed = rules.parse(json.dumps(recovery["timeline"]))
     result = validate(folder, parsed, recovery["settings"], recovery["box"], recovery["receipt"])

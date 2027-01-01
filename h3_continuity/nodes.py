@@ -2032,6 +2032,8 @@ class H3C_SaveSegment(io.ComfyNode):
             staged_last_rgb = None
             overlap_src = flatten_meta.get("overlap_source")
             overlap_meta = flatten_meta.get("overlap_meta")
+            new_stem = None
+            takes_before = None
             try:
                 if images is None and isinstance(stack_video, dict) and stack_video.get("file"):
                     src_mp4 = os.path.join(stack_dir, stack_video["file"])
@@ -2050,20 +2052,6 @@ class H3C_SaveSegment(io.ComfyNode):
                     ofd, staged_overlap = tempfile.mkstemp(dir=folder, prefix=".h3c_flatten_overlap_", suffix=".tmp.mp4")
                     os.close(ofd)
                     shutil.copy2(overlap_src, staged_overlap)
-
-                archived = store.archive_box(folder, manifest, box_id, now)
-                patch_ids = set(record.get("patch_ids") or [])
-                if patch_ids and manifest.get("patches"):
-                    kept_patches = []
-                    for p_entry in manifest["patches"]:
-                        if p_entry.get("patch") in patch_ids:
-                            rel = store.move_take(folder, p_entry["stem"], now)
-                            manifest.setdefault("takes", []).append(
-                                {"patch": p_entry["patch"], "archived": created, "folder": rel}
-                            )
-                        else:
-                            kept_patches.append(p_entry)
-                    manifest["patches"] = kept_patches
 
                 new_stem = store.free_stem(folder, manifest, sequence.index)
                 width, height = latents.pixel_size(video)
@@ -2118,9 +2106,36 @@ class H3C_SaveSegment(io.ComfyNode):
                         }
 
                 store.save_segment(folder, entry, video, audio_latent, waveform)
+
+                takes_before = len(manifest.get("takes") or [])
+                archived = store.archive_box(folder, manifest, box_id, now)
+                patch_ids = set(record.get("patch_ids") or [])
+                if patch_ids and manifest.get("patches"):
+                    kept_patches = []
+                    for p_entry in manifest["patches"]:
+                        if p_entry.get("patch") in patch_ids:
+                            rel = store.move_take(folder, p_entry["stem"], now)
+                            manifest.setdefault("takes", []).append(
+                                {"patch": p_entry["patch"], "archived": created, "folder": rel}
+                            )
+                        else:
+                            kept_patches.append(p_entry)
+                    manifest["patches"] = kept_patches
+
                 manifest["segments"].append(entry)
                 manifest["segments"].sort(key=lambda e: e["index"])
                 store.write_manifest(folder, manifest)
+            except BaseException:
+                if takes_before is not None:
+                    archived_relatives = [
+                        t["folder"] for t in (manifest.get("takes") or [])[takes_before:]
+                        if isinstance(t, dict) and t.get("folder")
+                    ]
+                    if archived_relatives:
+                        store.restore_takes(folder, archived_relatives)
+                if new_stem:
+                    store.remove_stem_files(folder, new_stem)
+                raise
             finally:
                 if staged_mp4 and os.path.exists(staged_mp4):
                     os.remove(staged_mp4)
