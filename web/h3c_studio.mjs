@@ -1,6 +1,6 @@
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=4fdd9ade0ea0';
-import {LibraryManager} from './h3c_library_manager.mjs?v=284e1bd0a7e0';
+import {LibraryManager} from './h3c_library_manager.mjs?v=72a3510aa52a';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
@@ -4059,6 +4059,7 @@ export class Studio {
           }
         },
         onCurrentRemoved: async (ids, action) => { await this.host?.handleCurrentProjectRemoved?.(ids, action); },
+        busyReason: (action = 'delete') => this.host?.newProjectBusy?.(action) ?? null,
         exportArchive: async (proj, opts = {}) => {
           const host = this.host;
           if (!host?.projectStore) throw new Error('Project store unavailable.');
@@ -4154,7 +4155,6 @@ export class Studio {
     this.closeExportMenu?.();
     this.closeExportDialog?.({restoreFocus: false, resyncToast: false});
     this.closeExportConfirmDialog?.(false);
-    this.datasetExportDialog?.close?.();
     this._continuousExportNotice = null;
     this._continuousExportChecking = false;
     this._dismissedExportError = '';
@@ -4183,23 +4183,39 @@ export class Studio {
     }
   }
 
+  _teardownTransientUi() {
+    this.closeStageOverlays?.({restoreFocus: false});
+    this.transport?.frameCapture?.close?.({restoreFocus: false});
+    this.closeToolsMenu?.();
+    this._stopReverseShuttle?.();
+    this._clearRegionPlayback?.();
+    this.datasetExportDialog?.close?.();
+    this._savePromptDialog?.close?.(null);
+    this._savePromptDialog = null;
+    this.host?.editor?.closeMarkerPopover?.({restoreFocus: false});
+    this.closeHistory?.({restoreFocus: false});
+    this.hideConflictBanner?.();
+    this.hidePersistenceErrorBanner?.();
+    this.hideModelPreflightBanner?.();
+    this.hideSyncNotice?.();
+    this.hideUndoToast?.();
+    this.hideStatusToast?.();
+    this.hideErrorNotice?.();
+    this.hideActivity?.();
+    this._cancelComparePromotion?.();
+    this._resetLivePip?.();
+    this._clearStageMaskImageCache?.();
+    this.invalidateSequencePlaylist?.();
+  }
+
   onProjectSwitched() {
     const host = this.host;
     if (!host) return;
     this._projectSwitchToken = (this._projectSwitchToken ?? 0) + 1;
-    this.closeStageOverlays({restoreFocus: false});
+    this._teardownTransientUi();
     this._teardownExportUi();
     host.editor?.clearReviseBoxes?.();
-    this.hideConflictBanner();
-    this.hidePersistenceErrorBanner();
-    this.hideModelPreflightBanner();
-    this.hideSyncNotice();
-    this.hideErrorNotice();
-    this.hideStatusToast();
-    this.hideActivity();
-    this._resetLivePip?.();
     this._hideStageMaskPreview?.();
-    this._clearStageMaskImageCache?.();
     this.setScreen();
     this.view = this.chosen = this.candidate = this.bridgeBox = this.resumeAt = this.remembered = this.inUseSeen = null;
     this.historySignature = null;
@@ -4401,7 +4417,11 @@ export class Studio {
     const dupBtn = button('Duplicate project', 'Create an independent copy with its own sequence folder', () => {
       return runAsyncAction({button: dupBtn, busyLabel: 'Duplicating…', lock: projectLock}, async () => {
         try {
+          const busy = host.newProjectBusy?.('switch');
+          if (busy) { this.projectActionNote.textContent = busy; return; }
           await host.saved.flush();
+          const busyAfterFlush = host.newProjectBusy?.('switch');
+          if (busyAfterFlush) { this.projectActionNote.textContent = busyAfterFlush; return; }
           const res = await host.projectStore.duplicate();
           if (res?.project) {
             host.applyLoadedProject(res.project);
@@ -4428,12 +4448,16 @@ export class Studio {
     });
     const importArchiveBtn = button('Import archive', 'Restore a self-contained .h3c-archive.zip backup as a new project', () => {
       if (projectLock.busy) return;
+      const busy = host.newProjectBusy?.('switch');
+      if (busy) { this.projectActionNote.textContent = busy; return; }
       const picker = Object.assign(document.createElement('input'), {type: 'file', accept: '.zip,.h3c-archive.zip,application/zip'});
       picker.onchange = () => {
         const file = picker.files?.[0];
         if (!file) return;
         return runAsyncAction({button: importArchiveBtn, busyLabel: 'Importing…', lock: projectLock}, async () => {
           try {
+            const busyAfterPick = host.newProjectBusy?.('switch');
+            if (busyAfterPick) { this.projectActionNote.textContent = busyAfterPick; return; }
             const res = await host.projectStore.importArchive(file);
             if (res?.project) {
               host.applyLoadedProject(res.project);
@@ -4472,12 +4496,16 @@ export class Studio {
     });
     const importBtn = button('Import JSON', 'Import a project JSON archive as a new project', () => {
       if (projectLock.busy) return;
+      const busy = host.newProjectBusy?.('switch');
+      if (busy) { this.projectActionNote.textContent = busy; return; }
       const picker = Object.assign(document.createElement('input'), {type: 'file', accept: '.json,application/json'});
       picker.onchange = () => {
         const file = picker.files?.[0];
         if (!file) return;
         return runAsyncAction({button: importBtn, busyLabel: 'Importing…', lock: projectLock}, async () => {
           try {
+            const busyAfterPick = host.newProjectBusy?.('switch');
+            if (busyAfterPick) { this.projectActionNote.textContent = busyAfterPick; return; }
             const parsed = parseJSON(await file.text());
             const res = await host.projectStore.importJson(parsed);
             if (res?.project) {
@@ -4504,7 +4532,7 @@ export class Studio {
     const deleteStoryBtn = button('Delete story', 'Delete the current saved story from Studio (media renders are kept)', async () => {
       if (projectLock.busy) return;
       if (host.project) return;
-      const busy = host.newProjectBusy?.();
+      const busy = host.newProjectBusy?.('delete');
       if (busy) { this.projectActionNote.textContent = busy; return; }
       const currentId = host.projectStore.projectId;
       if (!currentId) return;
@@ -4519,6 +4547,8 @@ export class Studio {
         fallbackFocus: () => deleteStoryBtn,
       });
       if (!confirmed || projectLock.busy) return;
+      const busyAfterConfirm = host.newProjectBusy?.('delete');
+      if (busyAfterConfirm) { this.projectActionNote.textContent = busyAfterConfirm; return; }
       return runAsyncAction({button: deleteStoryBtn, busyLabel: 'Deleting…', lock: projectLock}, async () => {
         try {
           host.saved?.cancelPending?.();
@@ -5073,35 +5103,17 @@ export class Studio {
     if (this.root.hidden) return;
     const closingHost = this.host;
     this.closeShortcutsDialog({ restoreFocus: false });
-    this.transport?.frameCapture?.close?.({ restoreFocus: false });
-    this.closeStageOverlays({restoreFocus: false});
     this.libraryManager?.close();
-    this.datasetExportDialog?.close?.();
-    this._savePromptDialog?.close?.(null);
-    this._savePromptDialog = null;
-    this.host?.editor?.closeMarkerPopover?.({ restoreFocus: false });
-    this.closeHistory({ restoreFocus: false });
     this._newProjectController?.close({ restoreFocus: false });
     this.host?.history.endGroup();
-    this.hideConflictBanner();
-    this.hidePersistenceErrorBanner();
-    this.hideModelPreflightBanner();
-    this.hideSyncNotice();
-    this.hideUndoToast();
-    this.hideStatusToast();
-    this.hideErrorNotice();
-    this.hideActivity();
-    this._cancelComparePromotion?.();
+    this._teardownTransientUi();
     this.announcer?.clear?.();
     this._lastExportAnnouncement = '';
     this._clearProgressTick?.();
-    this._resetLivePip?.();
     this.trimmingPointer = null;
     this.focusedField = null;
     this.remembered = {host:this.host, snapshot:this.snapshot()};
     this.giveBack();
-    this._clearStageMaskImageCache?.();
-    this.invalidateSequencePlaylist();
     this.root.hidden = true;
     closingHost?.saved?.syncPolling?.();
     this.cover?.(false);

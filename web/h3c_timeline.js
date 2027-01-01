@@ -10,8 +10,8 @@ import {
   bindPersistenceUnloadGuard,
   formatPersistenceError,
   isProjectNotFoundError,
-} from './h3c_project_store.mjs?v=38f7484d5ae9';
-import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject, resetHostProjectClients, abortHostStoryJobs } from './h3c_project_switch.mjs?v=569955732464';
+} from './h3c_project_store.mjs?v=642c2e466b79';
+import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject, resetHostProjectClients, abortHostStoryJobs } from './h3c_project_switch.mjs?v=48dd0ae1f265';
 import { StoryClient } from './h3c_story_client.mjs?v=04c9216e258e';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import { freezeContinuityWeights } from './h3c_continuity_weights.mjs?v=24a5c4cbe455';
@@ -46,7 +46,7 @@ import {
   queueAhead,
 } from './h3c_queue_feed.mjs?v=21397ccc972f';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=5130148a4442';
-import { studio } from './h3c_studio.mjs?v=90cfeb490665';
+import { studio } from './h3c_studio.mjs?v=67ea8e73713b';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=02f5fb93dc27';
 import { computeStudioCapabilities, optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=3663aac9052f';
@@ -2207,12 +2207,14 @@ export class TimelineHost {
     if (project.timeline && typeof project.timeline === 'object') {
       this.writeTimeline(stringifyJSON(project.timeline), resetHistory, true);
     }
-    if (this.editor?.takes) {
+    if (switchedProject) {
+      resetEditorForProject(this.editor);
+    } else if (this.editor?.takes) {
       this.editor.takes.ticket = (this.editor.takes.ticket ?? 0) + 1;
       this.editor.takes.list = null;
       this.editor.takes.asked = null;
     }
-    if (prevSelectedId && this.editor) {
+    if (!switchedProject && prevSelectedId && this.editor) {
       const boxes = Array.isArray(project.timeline?.boxes) ? project.timeline.boxes : [];
       const nextIdx = boxes.findIndex((b) => b?.id === prevSelectedId);
       if (nextIdx >= 0) this.editor.selected = nextIdx;
@@ -2236,7 +2238,7 @@ export class TimelineHost {
     this.node.setDirtyCanvas?.(true, true);
     const shown = studio();
     if (shown.host === this) {
-      if (preserveSelection && typeof shown.onExternalProjectSynced === 'function') {
+      if (!switchedProject && preserveSelection && typeof shown.onExternalProjectSynced === 'function') {
         shown.onExternalProjectSynced(note, checkpoints);
       } else {
         shown.onProjectSwitched?.();
@@ -2337,19 +2339,36 @@ export class TimelineHost {
     return changed || hasStoryContent || hasRefs || hasBeats || hasAi;
   }
 
-  newProjectBusy() {
+  newProjectBusy(action = 'create') {
     const graph = app.rootGraph ?? app.graph;
+    const status = this.editor?.status;
+    const videoBuilding = Boolean(
+      status?.video_export?.building
+      || status?.delivery_video?.building
+      || status?.full_video_building
+      || status?.partial_video_building
+      || status?.preview_video_building,
+    );
     const busy = this.project?.busy || this.project?.project?.active_job || this.project?.project?.active_operation
       || Boolean(this.storyJob) || Boolean(this.checkJob) || Boolean(this.editor?.queuing)
-      || Boolean(this.editor?.queueBatch) || Boolean(this.submitting) || Boolean(this.feed)
+      || Boolean(this.editor?.queueBatch) || Boolean(this.editor?.batchBusy)
+      || Boolean(this.editor?.flattening) || Boolean(this.editor?.importingVideos)
+      || Boolean(this.submitting) || Boolean(this.feeding?.()) || Boolean(this.feed)
       || (this.directPromptIds?.size ?? 0) > 0
+      || videoBuilding
       || Boolean(this.continuousExportClient?.busy)
       || Boolean(this.referenceClient?.busy) || Boolean(this.stillBatchClient?.busy)
       || Boolean(this.stillClient?.active?.size) || Boolean(this.stillClient?.recovering)
       || Boolean(this.editor?.frameImages?.generating)
       || Boolean(this.editor?.pictures?.busy) || Boolean(this.editor?.cast?.busy)
       || (graph?._nodes ?? []).some((node) => node.h3cTimeline?.storyJob || node.h3cTimeline?.checkJob);
-    return busy ? 'Finish or cancel Story writing/checking, or stop this workflow’s active render or Continuous Export, before creating a project.' : null;
+    if (!busy) return null;
+    const verb = action === 'switch'
+      ? 'switching projects'
+      : action === 'delete'
+        ? 'deleting a project'
+        : 'creating a project';
+    return `Finish or cancel Story writing/checking, or stop this workflow’s active render, video export, or Continuous Export, before ${verb}.`;
   }
 
   async newProject(options = {}) {
@@ -2361,7 +2380,7 @@ export class TimelineHost {
     const createFolder = Boolean(typeof options === 'object' && options && options.createFolder);
     const starterTemplateId = (typeof options === 'object' && options ? String(options.starterTemplateId ?? '') : '').trim();
     const check = () => {
-      const reason = this.newProjectBusy();
+      const reason = this.newProjectBusy('create');
       if (reason) throw new Error(reason);
       if ((app.rootGraph ?? app.graph) !== graph || this.removed) throw new Error('The open workflow changed. Open its Studio and try again.');
     };
