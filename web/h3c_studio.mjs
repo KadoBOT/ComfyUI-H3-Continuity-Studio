@@ -1,43 +1,43 @@
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
-import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=4fdd9ade0ea0';
-import {LibraryManager} from './h3c_library_manager.mjs?v=284e1bd0a7e0';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=dda89e891f8f';
+import {LibraryManager} from './h3c_library_manager.mjs?v=d30f718cd12b';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { classifyRenderFailure, estimateRemainingMs, formatDuration, formatRenderFailureForCopy, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=778a7265822b';
-import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=a8f39613f159';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=cf10f39487e4';
+import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=73fc8d0981b9';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=090a1c0b61e9';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=0416a49f95e5';
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
-import { addBox, clipAudioPitchPreserve, clipReverse, clipSpeed, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, reconcileMarkers, removeBridge, renderedFrames, resolveSpatialMaskAtFrame, serialize, setAudioClipMix, snapFrames, snapshotClipPlacements, soundtrackLine, soundtrackSlots, sourceFrameToTimelineOffset, timelineOffsetToSourceFrame, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=84257e6db340';
-import { addPictures } from './h3c_pictures.mjs?v=3cac690d17c9';
+import { addBox, clipAudioPitchPreserve, clipReverse, clipSpeed, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, reconcileMarkers, removeBridge, renderedFrames, resolveSpatialMaskAtFrame, serialize, setAudioClipMix, snapFrames, snapshotClipPlacements, soundtrackLine, soundtrackSlots, sourceFrameToTimelineOffset, timelineOffsetToSourceFrame, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=9eaece9545c2';
+import { addPictures } from './h3c_pictures.mjs?v=3878510beb9d';
 import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
 
-import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame as partialTimelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=a16b8198e123';
-import { buildSequencePlaylist, hasPlayableSequence, normalizeViewerGuide, normalizeViewerZoom, SequencePlayer } from './h3c_sequence_player.mjs?v=49d49cfff4b3';
+import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame as partialTimelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=9f2baf7b978a';
+import { buildSequencePlaylist, hasPlayableSequence, normalizeViewerGuide, normalizeViewerZoom, SequencePlayer } from './h3c_sequence_player.mjs?v=e96315bc3f39';
 import { ComparePlayer } from './h3c_compare_player.mjs?v=03ffd4931b14';
-import {historyShortcut} from './h3c_history.mjs?v=586917da885d';
+import {historyShortcut} from './h3c_history.mjs?v=9fd31c49c7ac';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
 import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=6ff91d818c20';
 import {bindActionButton, bindLabeledControl, bindMenuPopover, bindSplitter, bindTablist, createLiveAnnouncer, wireRadioGroup} from './h3c_a11y.mjs?v=07682f0adb7b';
 import {createModalFocusManager, getActiveModalLayers, openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {createConfirmDialog, createPromptDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=aeb8cd2731ed';
-import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=2ead2e4b939d';
+import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=7bc0fb5e60f4';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=5c141014b3e8';
-import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=11ceac20796e';
+import {StageTransport} from './h3c_transport.mjs?v=168b364b4522';
+import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=2bb137b73c12';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=02e6ecbdfc3c';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=b5cdbb6fdc32';
-import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=ca4a2ecdf536';
-import {NLE_EXPORT_URL, buildNleExportPayload} from './h3c_nle_export.mjs?v=dbaab92055f0';
-import {executeMatchFrame, resolveLivePlayheadMatch} from './h3c_frame_capture.mjs?v=40d812ade436';
-import {CACHED_REF_COPY, CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=3663aac9052f';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=5baaa77ad5ca';
+import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=9f1c04747263';
+import {NLE_EXPORT_URL, buildNleExportPayload} from './h3c_nle_export.mjs?v=b20c19ceacfc';
+import {executeMatchFrame, resolveLivePlayheadMatch} from './h3c_frame_capture.mjs?v=b784c38907ac';
+import {CACHED_REF_COPY, CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=9dd0303fc119';
 import {computeStudioCapabilities} from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=5130148a4442';
-import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=ef6f63c6460a';
+import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=cc6ebf699089';
 import {
   SHORTCUT_MODE_OPTIONS,
   STUDIO_SHORTCUTS,
@@ -4059,6 +4059,7 @@ export class Studio {
           }
         },
         onCurrentRemoved: async (ids, action) => { await this.host?.handleCurrentProjectRemoved?.(ids, action); },
+        busyReason: (action = 'delete') => this.host?.newProjectBusy?.(action) ?? null,
         exportArchive: async (proj, opts = {}) => {
           const host = this.host;
           if (!host?.projectStore) throw new Error('Project store unavailable.');
@@ -4154,7 +4155,6 @@ export class Studio {
     this.closeExportMenu?.();
     this.closeExportDialog?.({restoreFocus: false, resyncToast: false});
     this.closeExportConfirmDialog?.(false);
-    this.datasetExportDialog?.close?.();
     this._continuousExportNotice = null;
     this._continuousExportChecking = false;
     this._dismissedExportError = '';
@@ -4183,23 +4183,39 @@ export class Studio {
     }
   }
 
+  _teardownTransientUi() {
+    this.closeStageOverlays?.({restoreFocus: false});
+    this.transport?.frameCapture?.close?.({restoreFocus: false});
+    this.closeToolsMenu?.();
+    this._stopReverseShuttle?.();
+    this._clearRegionPlayback?.();
+    this.datasetExportDialog?.close?.();
+    this._savePromptDialog?.close?.(null);
+    this._savePromptDialog = null;
+    this.host?.editor?.closeMarkerPopover?.({restoreFocus: false});
+    this.closeHistory?.({restoreFocus: false});
+    this.hideConflictBanner?.();
+    this.hidePersistenceErrorBanner?.();
+    this.hideModelPreflightBanner?.();
+    this.hideSyncNotice?.();
+    this.hideUndoToast?.();
+    this.hideStatusToast?.();
+    this.hideErrorNotice?.();
+    this.hideActivity?.();
+    this._cancelComparePromotion?.();
+    this._resetLivePip?.();
+    this._clearStageMaskImageCache?.();
+    this.invalidateSequencePlaylist?.();
+  }
+
   onProjectSwitched() {
     const host = this.host;
     if (!host) return;
     this._projectSwitchToken = (this._projectSwitchToken ?? 0) + 1;
-    this.closeStageOverlays({restoreFocus: false});
+    this._teardownTransientUi();
     this._teardownExportUi();
     host.editor?.clearReviseBoxes?.();
-    this.hideConflictBanner();
-    this.hidePersistenceErrorBanner();
-    this.hideModelPreflightBanner();
-    this.hideSyncNotice();
-    this.hideErrorNotice();
-    this.hideStatusToast();
-    this.hideActivity();
-    this._resetLivePip?.();
     this._hideStageMaskPreview?.();
-    this._clearStageMaskImageCache?.();
     this.setScreen();
     this.view = this.chosen = this.candidate = this.bridgeBox = this.resumeAt = this.remembered = this.inUseSeen = null;
     this.historySignature = null;
@@ -4401,7 +4417,11 @@ export class Studio {
     const dupBtn = button('Duplicate project', 'Create an independent copy with its own sequence folder', () => {
       return runAsyncAction({button: dupBtn, busyLabel: 'Duplicating…', lock: projectLock}, async () => {
         try {
+          const busy = host.newProjectBusy?.('switch');
+          if (busy) { this.projectActionNote.textContent = busy; return; }
           await host.saved.flush();
+          const busyAfterFlush = host.newProjectBusy?.('switch');
+          if (busyAfterFlush) { this.projectActionNote.textContent = busyAfterFlush; return; }
           const res = await host.projectStore.duplicate();
           if (res?.project) {
             host.applyLoadedProject(res.project);
@@ -4428,12 +4448,16 @@ export class Studio {
     });
     const importArchiveBtn = button('Import archive', 'Restore a self-contained .h3c-archive.zip backup as a new project', () => {
       if (projectLock.busy) return;
+      const busy = host.newProjectBusy?.('switch');
+      if (busy) { this.projectActionNote.textContent = busy; return; }
       const picker = Object.assign(document.createElement('input'), {type: 'file', accept: '.zip,.h3c-archive.zip,application/zip'});
       picker.onchange = () => {
         const file = picker.files?.[0];
         if (!file) return;
         return runAsyncAction({button: importArchiveBtn, busyLabel: 'Importing…', lock: projectLock}, async () => {
           try {
+            const busyAfterPick = host.newProjectBusy?.('switch');
+            if (busyAfterPick) { this.projectActionNote.textContent = busyAfterPick; return; }
             const res = await host.projectStore.importArchive(file);
             if (res?.project) {
               host.applyLoadedProject(res.project);
@@ -4472,12 +4496,16 @@ export class Studio {
     });
     const importBtn = button('Import JSON', 'Import a project JSON archive as a new project', () => {
       if (projectLock.busy) return;
+      const busy = host.newProjectBusy?.('switch');
+      if (busy) { this.projectActionNote.textContent = busy; return; }
       const picker = Object.assign(document.createElement('input'), {type: 'file', accept: '.json,application/json'});
       picker.onchange = () => {
         const file = picker.files?.[0];
         if (!file) return;
         return runAsyncAction({button: importBtn, busyLabel: 'Importing…', lock: projectLock}, async () => {
           try {
+            const busyAfterPick = host.newProjectBusy?.('switch');
+            if (busyAfterPick) { this.projectActionNote.textContent = busyAfterPick; return; }
             const parsed = parseJSON(await file.text());
             const res = await host.projectStore.importJson(parsed);
             if (res?.project) {
@@ -4504,7 +4532,7 @@ export class Studio {
     const deleteStoryBtn = button('Delete story', 'Delete the current saved story from Studio (media renders are kept)', async () => {
       if (projectLock.busy) return;
       if (host.project) return;
-      const busy = host.newProjectBusy?.();
+      const busy = host.newProjectBusy?.('delete');
       if (busy) { this.projectActionNote.textContent = busy; return; }
       const currentId = host.projectStore.projectId;
       if (!currentId) return;
@@ -4519,6 +4547,8 @@ export class Studio {
         fallbackFocus: () => deleteStoryBtn,
       });
       if (!confirmed || projectLock.busy) return;
+      const busyAfterConfirm = host.newProjectBusy?.('delete');
+      if (busyAfterConfirm) { this.projectActionNote.textContent = busyAfterConfirm; return; }
       return runAsyncAction({button: deleteStoryBtn, busyLabel: 'Deleting…', lock: projectLock}, async () => {
         try {
           host.saved?.cancelPending?.();
@@ -4588,7 +4618,7 @@ export class Studio {
               try {
                 const [loaded, {openCheckpointDiffModal}] = await Promise.all([
                   host.projectStore.loadCheckpoint(cp.id),
-                  import('./h3c_checkpoint_diff.mjs?v=f0fcafe85704'),
+                  import('./h3c_checkpoint_diff.mjs?v=e5485ccbd2a2'),
                 ]);
                 if (!loaded) throw new Error('Checkpoint not found.');
                 return {loaded, openCheckpointDiffModal};
@@ -4647,7 +4677,7 @@ export class Studio {
             const loaded = await runAsyncAction({button: compareFileBtn, busyLabel: 'Loading…', lock: projectLock}, async () => {
               try {
                 const [{openCheckpointDiffModal, extractTimelinePayload}, rawText] = await Promise.all([
-                  import('./h3c_checkpoint_diff.mjs?v=f0fcafe85704'),
+                  import('./h3c_checkpoint_diff.mjs?v=e5485ccbd2a2'),
                   file.text(),
                 ]);
                 const extracted = extractTimelinePayload(rawText);
@@ -5073,35 +5103,17 @@ export class Studio {
     if (this.root.hidden) return;
     const closingHost = this.host;
     this.closeShortcutsDialog({ restoreFocus: false });
-    this.transport?.frameCapture?.close?.({ restoreFocus: false });
-    this.closeStageOverlays({restoreFocus: false});
     this.libraryManager?.close();
-    this.datasetExportDialog?.close?.();
-    this._savePromptDialog?.close?.(null);
-    this._savePromptDialog = null;
-    this.host?.editor?.closeMarkerPopover?.({ restoreFocus: false });
-    this.closeHistory({ restoreFocus: false });
     this._newProjectController?.close({ restoreFocus: false });
     this.host?.history.endGroup();
-    this.hideConflictBanner();
-    this.hidePersistenceErrorBanner();
-    this.hideModelPreflightBanner();
-    this.hideSyncNotice();
-    this.hideUndoToast();
-    this.hideStatusToast();
-    this.hideErrorNotice();
-    this.hideActivity();
-    this._cancelComparePromotion?.();
+    this._teardownTransientUi();
     this.announcer?.clear?.();
     this._lastExportAnnouncement = '';
     this._clearProgressTick?.();
-    this._resetLivePip?.();
     this.trimmingPointer = null;
     this.focusedField = null;
     this.remembered = {host:this.host, snapshot:this.snapshot()};
     this.giveBack();
-    this._clearStageMaskImageCache?.();
-    this.invalidateSequencePlaylist();
     this.root.hidden = true;
     closingHost?.saved?.syncPolling?.();
     this.cover?.(false);
@@ -6174,7 +6186,7 @@ export class Studio {
           if (!client.isGenerationCurrent(generation)) return {...preflight, cancelled: true};
           if (!proceed) {
             client.finishCancelled(
-              `Continuous Export cancelled (skipped edits: ${skipped}; flatten clips first or use Export master).`,
+              CONTINUOUS_EXPORT_COPY.cancelledNotice(skipped),
               generation,
             );
             return {...preflight, cancelled: true};
@@ -6219,7 +6231,7 @@ export class Studio {
           ? await this.confirmAction(msg, preflight)
           : await this.openContinuousExportConfirmDialog(msg, preflight);
         if (!proceed) {
-          this._continuousExportNotice = `Continuous Export cancelled (skipped edits: ${skipped}; flatten clips first or use Export master).`;
+          this._continuousExportNotice = CONTINUOUS_EXPORT_COPY.cancelledNotice(skipped);
           return { ...preflight, cancelled: true };
         }
         queueOpts = {allow_ignored_edits: true};

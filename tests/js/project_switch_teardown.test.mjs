@@ -6,12 +6,15 @@ import * as model from '../../web/h3c_timeline_model.mjs';
 import {
   abortHostStoryJobs,
   bindProjectState,
+  createTimelineProject,
+  resetEditorForProject,
   resetToBlankDraft,
   switchTimelineProject,
   handleCurrentProjectRemoved,
 } from '../../web/h3c_project_switch.mjs';
 import {StillBatchClient, StillBatchControl} from '../../web/h3c_still_batch.mjs';
 import {ContinuousExportClient} from '../../web/h3c_continuous_export_client.mjs';
+import {LibraryManager} from '../../web/h3c_library_manager.mjs';
 import {Studio} from '../../web/h3c_studio.mjs';
 
 installDom();
@@ -783,4 +786,350 @@ test('End-to-end switchTimelineProject, cross-project applyLoadedProject, and ne
   assert.equal(contResetCalls, 1);
   assert.equal(resetBatchCalls, 1);
   assert.equal(syncServerBatchCalls, 1);
+});
+
+test('TimelineHost.newProjectBusy blocks on queued/running/paused serverBatch and video/delivery builds with action-specific copy', async () => {
+  const TimelineHost = await loadTimelineHost();
+
+  const makeGuardedHost = (overrides = {}) => {
+    const {host: baseHost, findWidget} = makeSwitchHost();
+    let resetBatchCalls = 0;
+    const host = Object.assign(Object.create(TimelineHost.prototype), baseHost, {
+      serverBatch: null,
+      feed: null,
+      directPromptIds: new Set(),
+      storyJob: null,
+      checkJob: null,
+      submitting: false,
+      _resetBatchState: () => { resetBatchCalls += 1; },
+      syncServerBatch: async () => {},
+      ...overrides,
+    });
+    return {host, findWidget, getResetBatchCalls: () => resetBatchCalls};
+  };
+
+  // 1) Server batches in queued, running, and paused states block switch and create and leave serverBatch intact.
+  for (const state of ['queued', 'running', 'paused']) {
+    const batch = {id: `batch-${state}`, sequence: 'seq_a', state};
+    const {host, findWidget, getResetBatchCalls} = makeGuardedHost({serverBatch: batch});
+
+    assert.match(host.newProjectBusy('switch') ?? '', /before switching projects\./i);
+    assert.match(host.newProjectBusy('create') ?? '', /before creating a project\./i);
+    assert.match(host.newProjectBusy() ?? '', /before creating a project\./i);
+
+    await assert.rejects(
+      switchTimelineProject(host, 'proj-B', {findWidget}),
+      /before switching projects\./i,
+    );
+    await assert.rejects(
+      createTimelineProject(host, 'Story B', {findWidget}),
+      /before creating a project\./i,
+    );
+    assert.deepEqual(host.serverBatch, batch, `serverBatch (${state}) must remain intact when switch/create is blocked`);
+    assert.equal(getResetBatchCalls(), 0, 'blocked switch/create must not clear host batch state');
+  }
+
+  // Non-blocking terminal batch states do not block.
+  for (const state of ['done', 'failed', 'cancelled']) {
+    const {host} = makeGuardedHost({serverBatch: {id: `batch-${state}`, sequence: 'seq_a', state}});
+    assert.equal(host.newProjectBusy('switch'), null);
+    assert.equal(host.newProjectBusy('create'), null);
+  }
+
+  // 2) Active background video and delivery builds block switch and create before clearing host state.
+  const buildStatusCases = [
+    {label: 'video_export.building', status: {video_export: {building: true}}},
+    {label: 'delivery_video.building', status: {delivery_video: {building: true}}},
+    {label: 'full_video_building', status: {full_video_building: true}},
+    {label: 'partial_video_building', status: {partial_video_building: true}},
+    {label: 'preview_video_building', status: {preview_video_building: true}},
+  ];
+  for (const {label, status} of buildStatusCases) {
+    let clientResetCalls = 0;
+    const {host, findWidget} = makeGuardedHost({
+      continuousExportClient: {busy: false, reset: () => { clientResetCalls += 1; }},
+    });
+    host.editor.status = status;
+
+    assert.match(host.newProjectBusy('switch') ?? '', /video export.*before switching projects\./i, `${label} must block switch`);
+    assert.match(host.newProjectBusy('create') ?? '', /video export.*before creating a project\./i, `${label} must block create`);
+
+    await assert.rejects(
+      switchTimelineProject(host, 'proj-B', {findWidget}),
+      /before switching projects\./i,
+    );
+    await assert.rejects(
+      createTimelineProject(host, 'Story B', {findWidget}),
+      /before creating a project\./i,
+    );
+    assert.equal(clientResetCalls, 0, `${label} rejection must occur before resetting host clients`);
+  }
+
+  // 3) Editor busy flags (batchBusy, flattening, importingVideos) also block switch/create/delete.
+  for (const flag of ['batchBusy', 'flattening', 'importingVideos']) {
+    const {host} = makeGuardedHost();
+    host.editor[flag] = true;
+    assert.match(host.newProjectBusy('switch') ?? '', /before switching projects\./i, `editor.${flag} must block switch`);
+    assert.match(host.newProjectBusy('create') ?? '', /before creating a project\./i, `editor.${flag} must block create`);
+    assert.match(host.newProjectBusy('delete') ?? '', /before deleting a project\./i, `editor.${flag} must block delete`);
+  }
+});
+
+test('resetEditorForProject clears selectedIds, selectionAnchor, _loraOpenForBox, loraError, pendingGpuFlattens, and rangeIn/rangeOut/loopRange before syncSelectedIds runs', () => {
+  const editor = {
+    typingTimer: null,
+    selected: 1,
+    selectedIds: new Set(['b1', 'b2']),
+    selectionAnchor: 1,
+    selectedShot: 3,
+    picked: 'take-9',
+    lastGoodStatus: {ok: true},
+    followNote: 'stale note',
+    _loraOpenForBox: 'b2',
+    loraError: 'HTTP 503 LoRA service down',
+    pendingGpuFlattens: new Map([['b1', {promptId: 'p1'}]]),
+    rangeIn: 12,
+    rangeOut: 72,
+    loopRange: true,
+    state: {boxes: [{id: 'b1'}, {id: 'b2'}, {id: 'b3'}]},
+    status: {ok: true},
+    setStatus(next) { this.status = next; },
+    syncSelectedIds() {
+      const valid = new Set(this.state.boxes.map((b) => b.id));
+      for (const id of [...this.selectedIds]) {
+        if (!valid.has(id)) this.selectedIds.delete(id);
+      }
+      if (this.state.boxes.length) {
+        this.selected = Math.max(0, Math.min(this.selected, this.state.boxes.length - 1));
+        const cur = this.state.boxes[this.selected];
+        if (cur && !this.selectedIds.size) this.selectedIds.add(cur.id);
+      } else {
+        this.selected = 0;
+        this.selectedIds.clear();
+      }
+    },
+    load() {
+      // Simulate loading Project B which also uses sequential IDs b1, b2
+      this.state = {boxes: [{id: 'b1'}, {id: 'b2'}]};
+      this.syncSelectedIds();
+    },
+  };
+
+  resetEditorForProject(editor);
+  assert.equal(editor.selected, 0);
+  assert.equal(editor.selectedIds.size, 0);
+  assert.equal(editor.selectionAnchor, 0);
+  assert.equal(editor._loraOpenForBox, null);
+  assert.equal(editor.loraError, '');
+  assert.equal(editor.pendingGpuFlattens.size, 0);
+  assert.equal(editor.rangeIn, null);
+  assert.equal(editor.rangeOut, null);
+  assert.equal(editor.loopRange, false);
+  assert.equal(editor.status, null);
+
+  editor.load();
+  assert.deepEqual([...editor.selectedIds], ['b1'], 'only Project B first clip should be selected after load()');
+});
+
+test('Studio.onProjectSwitched shares _teardownTransientUi with Studio.close and closes all transient overlays, toasts, and caches', () => {
+  const {studio, events} = makeStudioFixture();
+  studio.host.editor.closeMarkerPopover = (opts) => { events.push(`closeMarkerPopover:${Boolean(opts?.restoreFocus)}`); };
+  studio.closeHistory = (opts) => { events.push(`closeHistory:${Boolean(opts?.restoreFocus)}`); };
+  studio.hideUndoToast = () => { events.push('hideUndoToast'); };
+  studio._cancelComparePromotion = () => { events.push('_cancelComparePromotion'); };
+  studio.invalidateSequencePlaylist = () => { events.push('invalidateSequencePlaylist'); };
+  studio.transport = {frameCapture: {close: (opts) => { events.push(`frameCapture.close:${Boolean(opts?.restoreFocus)}`); }}};
+  studio.closeToolsMenu = () => { events.push('closeToolsMenu'); };
+  studio._stopReverseShuttle = () => { events.push('_stopReverseShuttle'); };
+  studio._clearRegionPlayback = () => { events.push('_clearRegionPlayback'); };
+
+  studio.onProjectSwitched();
+
+  assert.ok(events.includes('invalidateSequencePlaylist'));
+  assert.ok(events.includes('hideUndoToast'));
+  assert.ok(events.includes('_cancelComparePromotion'));
+  assert.ok(events.includes('closeMarkerPopover:false'));
+  assert.ok(events.includes('closeHistory:false'));
+  assert.ok(events.includes('datasetExportDialog.close'));
+  assert.equal(events.filter((e) => e === 'datasetExportDialog.close').length, 1, 'datasetExportDialog.close should not be duplicated');
+  assert.ok(events.includes('frameCapture.close:false'));
+  assert.ok(events.includes('closeToolsMenu'));
+  assert.ok(events.includes('_stopReverseShuttle'));
+  assert.ok(events.includes('_clearRegionPlayback'));
+});
+
+test('Cross-project applyLoadedProject runs resetEditorForProject before load() and clears stale selection and LoRA state', async () => {
+  const TimelineHost = await loadTimelineHost();
+  const {host: baseHost} = makeSwitchHost();
+  const loadOrder = [];
+  const editor = {
+    ...baseHost.editor,
+    selected: 1,
+    selectedIds: new Set(['b1', 'b2']),
+    selectionAnchor: 1,
+    _loraOpenForBox: 'b2',
+    loraError: 'Stale Project A LoRA error',
+    takes: {ticket: 1, list: ['t1'], asked: 'b1', shownBox: 'b1'},
+    box: () => ({id: 'b2'}),
+    setStatus(v) { loadOrder.push(`setStatus:${v}`); },
+    load() {
+      loadOrder.push(`load:selectedIds=${[...this.selectedIds].join(',')}:loraErr=${this.loraError}:loraOpen=${this._loraOpenForBox}`);
+    },
+  };
+  const fakeHost = Object.assign(Object.create(TimelineHost.prototype), baseHost, {
+    editor,
+    _resetBatchState() {},
+    syncServerBatch: async () => {},
+  });
+
+  // Cross-project load (different id) even with preserveSelection: true must reset editor state before load()
+  fakeHost.applyLoadedProject({
+    id: 'proj-B',
+    sequence: 'seq_b',
+    revision: 1,
+    timeline: {version: 1, prompt: 'B', boxes: [{id: 'b1'}, {id: 'b2'}]},
+  }, {preserveSelection: true});
+
+  assert.equal(editor.selected, 0);
+  assert.equal(editor.selectedIds.size, 0);
+  assert.equal(editor.selectionAnchor, 0);
+  assert.equal(editor._loraOpenForBox, null);
+  assert.equal(editor.loraError, '');
+  assert.deepEqual(loadOrder, [
+    'setStatus:null',
+    'load:selectedIds=:loraErr=:loraOpen=null',
+  ]);
+});
+
+test('handleCurrentProjectRemoved clears paused serverBatch and video_export.building before switching with real TimelineHost.prototype.newProjectBusy', async () => {
+  const TimelineHost = await loadTimelineHost();
+  const {host: baseHost, findWidget} = makeSwitchHost();
+  const host = Object.assign(Object.create(TimelineHost.prototype), baseHost, {
+    serverBatch: {id: 'batch-paused', sequence: 'seq_a', state: 'paused'},
+    feed: null,
+    directPromptIds: new Set(),
+    sequencePromptIds: new Set(),
+    storyJob: null,
+    checkJob: null,
+    submitting: false,
+    syncServerBatch: async () => {},
+  });
+  host.editor.status = {video_export: {building: true}};
+  host.editor.setStatus = (next) => { host.editor.status = next; };
+
+  // Confirm real TimelineHost.prototype.newProjectBusy blocks before removal cleanup
+  assert.match(host.newProjectBusy('switch') ?? '', /before switching projects\./i);
+
+  const result = await handleCurrentProjectRemoved(host, ['proj-A'], 'delete', {
+    findWidget,
+    listActiveProjects: async () => ({projects: [{id: 'proj-A'}, {id: 'proj-B'}]}),
+  });
+
+  assert.equal(result.action, 'switched');
+  assert.equal(result.projectId, 'proj-B');
+  assert.equal(host.serverBatch, null);
+  assert.equal(host.editor.status, null);
+  assert.equal(host.projectStore.projectId, 'proj-B');
+});
+
+test('switchTimelineProject and createTimelineProject re-check newProjectBusy after async awaits (TOCTOU protection)', async () => {
+  // 1) switchTimelineProject becomes busy during saved.flush()
+  {
+    let busy = null;
+    let loadCalls = 0;
+    const {host, findWidget} = makeSwitchHost({
+      newProjectBusy: () => busy,
+    });
+    host.saved.flush = async () => { busy = 'Busy started during flush'; };
+    host.projectStore.loadProject = async () => { loadCalls += 1; return {project: {id: 'proj-B'}}; };
+
+    await assert.rejects(
+      switchTimelineProject(host, 'proj-B', {findWidget}),
+      /Busy started during flush/,
+    );
+    assert.equal(loadCalls, 0, 'loadProject must not run if host became busy during flush');
+    assert.equal(host.projectStore.projectId, 'proj-A');
+  }
+
+  // 2) switchTimelineProject becomes busy during projectStore.loadProject()
+  {
+    let busy = null;
+    let writeCalls = 0;
+    const {host, findWidget} = makeSwitchHost({
+      newProjectBusy: () => busy,
+      writeTimeline: () => { writeCalls += 1; },
+    });
+    host.projectStore.loadProject = async (id) => {
+      busy = 'Busy started during loadProject';
+      return {project: {id, sequence: 'seq_b', revision: 1, timeline: {version: 1, prompt: '', boxes: []}}};
+    };
+
+    await assert.rejects(
+      switchTimelineProject(host, 'proj-B', {findWidget}),
+      /Busy started during loadProject/,
+    );
+    assert.equal(writeCalls, 0, 'bindProjectState must not run if host became busy during loadProject');
+    assert.equal(host.projectStore.projectId, 'proj-A');
+  }
+
+  // 3) createTimelineProject becomes busy during saved.flush()
+  {
+    let busy = null;
+    let saveCalls = 0;
+    const {host, findWidget} = makeSwitchHost({
+      newProjectBusy: () => busy,
+    });
+    host.saved.flush = async () => { busy = 'Busy started during create flush'; };
+    host.projectStore.saveNow = async () => { saveCalls += 1; return {revision: 1}; };
+
+    await assert.rejects(
+      createTimelineProject(host, 'New Story', {findWidget}),
+      /Busy started during create flush/,
+    );
+    assert.equal(saveCalls, 0, 'saveNow must not run if host became busy during flush');
+    assert.equal(host.projectStore.projectId, 'proj-A');
+  }
+});
+
+test('LibraryManager blocks trashing and deleting currentId when adapter.busyReason("delete") is non-null', async () => {
+  const posted = [];
+  const statuses = [];
+  const lm = Object.create(LibraryManager.prototype);
+  lm._destroyed = false;
+  lm._sessionSeq = 1;
+  lm.mutationLock = {busy: false, run: (fn) => fn()};
+  lm.menuOpenId = null;
+  lm._activeMenuContext = null;
+  lm.selected = new Set(['proj-A', 'proj-B']);
+  lm._isFocusInActiveMenu = () => false;
+  lm._isActiveSession = () => true;
+  lm._clearMutationErrorStatus = () => {};
+  lm.supportsDeleteMediaOption = () => true;
+  lm.showStatus = (msg, isErr) => { statuses.push({msg, isErr}); };
+  lm.clearStatus = () => {};
+  lm.refresh = async () => {};
+  lm.post = async (path, body) => {
+    posted.push({path, body});
+    return {ok: true, succeeded: body?.ids ?? [], failed: []};
+  };
+  lm.adapter = {
+    currentId: () => 'proj-A',
+    busyReason: (action) => (action === 'delete' ? 'Stop active render before deleting a project.' : null),
+    onCurrentRemoved: async () => {},
+    onMutated: () => {},
+  };
+
+  await lm.trashProject('proj-A');
+  await lm.deleteSingle('proj-A', false, {useLock: false});
+  await lm.runBulk(['proj-A', 'proj-B'], 'trash', {useLock: false});
+  await lm.runBulk(['proj-A'], 'delete', {useLock: false});
+
+  assert.equal(posted.length, 0, 'none of the current-project trash/delete requests should be sent while busy');
+  assert.equal(statuses.length, 4);
+  assert.ok(statuses.every((s) => s.isErr && /before deleting a project\./.test(s.msg)));
+
+  // Non-current project deletion is still allowed
+  await lm.deleteSingle('proj-B', false, {useLock: false});
+  assert.equal(posted.length, 1);
+  assert.match(posted[0].path, /\/proj-B\/delete$/);
 });
