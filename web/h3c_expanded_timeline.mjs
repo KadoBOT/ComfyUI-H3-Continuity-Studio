@@ -4121,7 +4121,7 @@ export class ExpandedTimeline {
 
   _openClipContextMenu(idx, card, event) {
     const editor = this.editor;
-    const state = editor.state;
+    const state = editor?.state;
     const box = state?.boxes?.[idx];
     if (!box) return;
     if (!editor.selectedIds?.has(box.id)) {
@@ -4130,6 +4130,11 @@ export class ExpandedTimeline {
     const targetIndices = (editor.selectedIds?.size > 1 && editor.selectedIds.has(box.id))
       ? state.boxes.map((_, i) => i).filter((i) => editor.selectedIds.has(state.boxes[i].id))
       : [idx];
+    const readOnly = (editor.readOnly?.length ?? 0) > 0;
+    const status = editor.statusOf?.(box) ?? null;
+    const stName = status?.status ?? 'pending';
+    const isRendered = editor.isClipRendered ? editor.isClipRendered(idx) : (stName === 'done' || stName === 'outdated');
+    const menuItems = [];
     this._openAnchoredPopover(`clip-ctx:${box.id}`, card, (pop) => {
       pop.dataset.clipCtxMenu = '1';
       pop.dataset.clipIndex = String(idx);
@@ -4137,11 +4142,91 @@ export class ExpandedTimeline {
         onApplied: () => this._closeSubPopover({ restoreFocus: true }),
       });
       pop.append(colorControls.block);
+
+      if (!readOnly && isRendered) {
+        const ctxFrames = editor.host?.context?.() ?? 39;
+        const headElig = canGenerativeExtend(state, idx, 'head', { contextFrames: ctxFrames });
+        const tailElig = canGenerativeExtend(state, idx, 'tail', { contextFrames: ctxFrames });
+        const addItem = (label, action, { disabled = false, title = '', danger = false, sepBefore = false, run }) => {
+          if (sepBefore) {
+            const sep = el('div', 'h3cet-ctx-more-sep');
+            sep.setAttribute('role', 'separator');
+            pop.append(sep);
+          }
+          const row = el('button', `h3cet-menu-row${danger ? ' is-danger' : ''}`, label);
+          row.type = 'button';
+          row.setAttribute('role', 'menuitem');
+          row.dataset.action = action;
+          row.disabled = disabled;
+          if (title) row.title = title;
+          row.addEventListener('click', (e) => {
+            e.stopPropagation();
+            if (row.disabled) return;
+            run();
+          });
+          menuItems.push(row);
+          pop.append(row);
+        };
+
+        addItem('Extend Head…', 'extend-head', {
+          sepBefore: true,
+          disabled: !headElig.allowed,
+          title: headElig.allowed
+            ? (headElig.handleFrames > 0 ? `Reveal ${headElig.handleFrames}f handle or pre-extend before frame 0` : 'Pre-extend before frame 0')
+            : headElig.reason,
+          run: () => {
+            this._closeSubPopover();
+            this._openExtendPopover(idx, 'head', card);
+          },
+        });
+        addItem('Extend Tail…', 'extend-tail', {
+          disabled: !tailElig.allowed,
+          title: tailElig.allowed
+            ? (tailElig.handleFrames > 0 ? `Reveal ${tailElig.handleFrames}f handle or extend clip end` : 'Extend clip end in place')
+            : tailElig.reason,
+          run: () => {
+            this._closeSubPopover();
+            this._openExtendPopover(idx, 'tail', card);
+          },
+        });
+        addItem('Edit clip', 'edit-clip', {
+          sepBefore: true,
+          run: () => {
+            this._closeSubPopover();
+            this.openClipComposer(idx, null, this._promptNodes.get(box.id)?.cell ?? card);
+          },
+        });
+        addItem('Duplicate clip', 'duplicate-clip', {
+          run: () => {
+            this._closeSubPopover({ restoreFocus: true });
+            editor.select(idx);
+            editor.duplicate();
+          },
+        });
+        addItem('Delete clip', 'delete-clip', {
+          danger: true,
+          run: () => {
+            this._closeSubPopover({ restoreFocus: true });
+            editor.select(idx);
+            editor.remove();
+          },
+        });
+      }
     }, {
       className: 'h3cet-sec-menu h3cet-clip-ctx-menu',
       align: 'left',
       role: 'menu',
-      ariaLabel: `Clip ${idx + 1} color label`,
+      ariaLabel: `Clip ${idx + 1} actions`,
+      onMount: (pop) => (menuItems.length
+        ? bindMenuPopover({
+            menu: pop,
+            trigger: card,
+            items: menuItems,
+            itemRole: 'menuitem',
+            label: `Clip ${idx + 1} actions`,
+            onClose: ({ restoreFocus } = {}) => this._closeSubPopover({ restoreFocus }),
+          })
+        : null),
     });
   }
 
@@ -5178,14 +5263,6 @@ export class ExpandedTimeline {
         if (event.target?.closest?.('button, .h3cet-edge-handle, .h3cet-mem-port')) return;
         onSelectMain(event);
       });
-      if (!readOnly && isRendered) {
-        card.addEventListener('contextmenu', (event) => {
-          event.preventDefault();
-          event.stopPropagation();
-          if (editor.selected !== idx) editor.select(idx);
-          this._openClipContextMenu(idx, card, event);
-        });
-      }
       col.append(card);
 
       const sublayers = [];
@@ -11327,97 +11404,6 @@ export class ExpandedTimeline {
         ?? presetBtns.find(({ btn }) => !btn.disabled)?.btn
         ?? null,
       sync: () => syncPopover(),
-    });
-  }
-
-  _openClipContextMenu(idx, anchorEl) {
-    const editor = this.editor;
-    const state = editor?.state;
-    const box = state?.boxes?.[idx];
-    if (!box) return;
-    const readOnly = (editor.readOnly?.length ?? 0) > 0;
-    if (readOnly) return;
-    const ctxFrames = editor.host?.context?.() ?? 39;
-    const headElig = canGenerativeExtend(state, idx, 'head', { contextFrames: ctxFrames });
-    const tailElig = canGenerativeExtend(state, idx, 'tail', { contextFrames: ctxFrames });
-    const menuItems = [];
-    this._openAnchoredPopover(`clip-ctx:${box.id}`, anchorEl, (pop) => {
-      const addItem = (label, action, { disabled = false, title = '', danger = false, sepBefore = false, run }) => {
-        if (sepBefore) {
-          const sep = el('div', 'h3cet-ctx-more-sep');
-          sep.setAttribute('role', 'separator');
-          pop.append(sep);
-        }
-        const row = el('button', `h3cet-menu-row${danger ? ' is-danger' : ''}`, label);
-        row.type = 'button';
-        row.setAttribute('role', 'menuitem');
-        row.dataset.action = action;
-        row.disabled = disabled;
-        if (title) row.title = title;
-        row.addEventListener('click', (e) => {
-          e.stopPropagation();
-          if (row.disabled) return;
-          run();
-        });
-        menuItems.push(row);
-        pop.append(row);
-      };
-
-      addItem('Extend Head…', 'extend-head', {
-        disabled: !headElig.allowed,
-        title: headElig.allowed
-          ? (headElig.handleFrames > 0 ? `Reveal ${headElig.handleFrames}f handle or pre-extend before frame 0` : 'Pre-extend before frame 0')
-          : headElig.reason,
-        run: () => {
-          this._closeSubPopover();
-          this._openExtendPopover(idx, 'head', anchorEl);
-        },
-      });
-      addItem('Extend Tail…', 'extend-tail', {
-        disabled: !tailElig.allowed,
-        title: tailElig.allowed
-          ? (tailElig.handleFrames > 0 ? `Reveal ${tailElig.handleFrames}f handle or extend clip end` : 'Extend clip end in place')
-          : tailElig.reason,
-        run: () => {
-          this._closeSubPopover();
-          this._openExtendPopover(idx, 'tail', anchorEl);
-        },
-      });
-      addItem('Edit clip', 'edit-clip', {
-        sepBefore: true,
-        run: () => {
-          this._closeSubPopover();
-          this.openClipComposer(idx, null, this._promptNodes.get(box.id)?.cell ?? anchorEl);
-        },
-      });
-      addItem('Duplicate clip', 'duplicate-clip', {
-        run: () => {
-          this._closeSubPopover({ restoreFocus: true });
-          editor.select(idx);
-          editor.duplicate();
-        },
-      });
-      addItem('Delete clip', 'delete-clip', {
-        danger: true,
-        run: () => {
-          this._closeSubPopover({ restoreFocus: true });
-          editor.select(idx);
-          editor.remove();
-        },
-      });
-    }, {
-      className: 'h3cet-sec-menu h3cet-clip-ctx-menu',
-      align: 'center',
-      role: 'menu',
-      ariaLabel: `Clip ${idx + 1} actions`,
-      onMount: (pop) => bindMenuPopover({
-        menu: pop,
-        trigger: anchorEl,
-        items: menuItems,
-        itemRole: 'menuitem',
-        label: `Clip ${idx + 1} actions`,
-        onClose: ({ restoreFocus } = {}) => this._closeSubPopover({ restoreFocus }),
-      }),
     });
   }
 
