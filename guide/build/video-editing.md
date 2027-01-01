@@ -14,9 +14,25 @@ A persistent SVG transport and editing bar sits inside the Timeline dock at the 
 [![Timeline dock showing the SVG transport bar, 24 fps ruler, video clips, and the collapsible Edits on Clip 2 tray](../assets/screens/video-editing-transport-tray.png)](../assets/screens/video-editing-transport-tray.png)
 
 - **Playhead scrubber:** The `24px` ruler carries a draggable playhead handle whose line spans the ruler, video clips (including expanded lanes), and audio lanes. Click or drag anywhere on the ruler to scrub frame by frame.
-- **Timecode readout:** Displays the playhead position on the 24 fps Timeline clock (`MM:SS.ff · fN`).
+- **Timecode readout:** Displays the playhead position on the 24 fps Timeline clock (`MM:SS.ff · fN`). Click the readout button (or press ++shift+t++) to open inline timecode jump—see [Jumping to a timecode or frame](#jumping-to-a-timecode-or-frame).
 - **Transport and range tools:** Rewind, Previous frame, Play/Pause, Next frame, Fast forward, Mark In, Mark Out, the active `[In, Out]` badge (with a one-click `×` clear button), and Loop marked range.
 - **Editing actions:** **Split clip**, **Branch clip**, **Freeze frame**, **Edit range** (Visual AI), **Audio**, and **Fix frame**.
+
+### Jumping to a timecode or frame
+
+Click or focus and activate the **timecode readout button** (`MM:SS.ff · fN`) in the Timeline transport bar—or press ++shift+t++—to switch the readout into an inline jump field prefilled with the current playhead position. The button tooltip updates to match your active shortcut mode.
+
+Press ++enter++ to seek to the entered position (values outside the Timeline are clamped to the first or last frame), or press ++esc++ (or click away) to cancel and return to the readout.
+
+| Format | Examples | How Studio interprets it (at 24 fps) |
+| --- | --- | --- |
+| **Dot-frame timecode** (`MM:SS.FF`, `HH:MM:SS.FF`) | `01:02.03`, `00:02.12`, `01:02:03.04` | Matches the readout format. Digits after `.` are **frames** (`00`–`23`), not fractional seconds—`01:02.03` jumps to 1 min 2 s + 3 frames. |
+| **Colon timecode** (`MM:SS:FF`, `HH:MM:SS:FF`, `MM:SS`) | `01:02:03`, `00:02:12`, `01:02` | Colon-separated equivalent—`01:02:03` matches `01:02.03` (1 min 2 s + 3 frames), and `01:02` jumps to 1 min 2 s (`00` frames). |
+| **Bare seconds** (`SS.ms`, `.ms`, `SSs`) | `2.5`, `.5`, `62s`, `62.03` | A decimal **without** colons (or any number ending in `s`) is parsed as **seconds**, not frames, and rounded to the nearest frame. Compare `01:02.03` (1 min 2 s + **3 frames**) with `62.03` or `62.03s` (62.03 **seconds**). |
+| **Raw frame index** (`fN`, `Nf`, `N`) | `f120`, `120f`, `120` | Jumps directly to that 0-based Timeline frame. |
+| **Relative offset** (`+` / `-`) | `+17`, `-24`, `+f17`, `+2s`, `-1.5s` | Steps forward or backward from the current playhead in frames or seconds. |
+
+**When a value fails validation:** If an entry cannot be parsed or a field is out of range (for example, seconds `>= 60`, minutes `>= 60` in `HH:MM:SS`, or a frame count `>= 24` at 24 fps such as `00:01.24`), pressing ++enter++ leaves the playhead unchanged, keeps the jump field open and focused with an invalid border, shows the inline hint **`Use MM:SS.FF, f120, or +17`**, and announces the error for assistive technology. Edit the value directly—typing clears the error immediately—and press ++enter++ again, or press ++esc++ (or click outside the field) to cancel and return focus to the timecode readout.
 
 ### Keyboard shortcuts and mouse gestures
 
@@ -28,6 +44,7 @@ Plain-key shortcuts stay active across Studio whenever focus is outside text inp
 | ++j++ / ++k++ / ++l++ | Shuttle reverse / pause / forward (`1×`, `2×`). |
 | ++arrow-left++ / ++arrow-right++ | Step `−1` or `+1` frame (`±1/24 s`, pausing playback). |
 | ++shift+arrow-left++ / ++shift+arrow-right++ | Step `−17` or `+17` frames (one H3 latent-grid stride). |
+| ++shift+t++ | Open inline jump on the transport timecode readout (`MM:SS.FF`, `MM:SS:FF`, seconds, `fN`, or `±` offsets). |
 | ++i++ / ++o++ | Set the **In** or **Out** point at the current playhead. |
 | ++alt+x++ | Clear the marked `[In, Out]` range. |
 | ++s++ | Non-destructive Razor Split at the playhead. |
