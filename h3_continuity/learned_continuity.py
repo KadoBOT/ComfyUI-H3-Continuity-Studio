@@ -2449,6 +2449,97 @@ if _comfy_io is not None:
                 )
             end_ticks = max(0, min(total_ticks - ctx_ticks, int(end_ticks)))
 
+            from . import latents, soft_prefix_subspace
+
+            def _measure_carry_err(vid_t: torch.Tensor, aud_t: torch.Tensor, ref_vid: torch.Tensor, ref_aud: torch.Tensor) -> float:
+                if segment is not None:
+                    c_vid = getattr(segment, "carried_video", None)
+                    c_aud = getattr(segment, "carried_audio", None)
+                    c_a_start = int(getattr(segment, "carried_audio_start", 0) or 0)
+                    e_vid = getattr(segment, "ending_video", None)
+                    e_aud = getattr(segment, "ending_audio", None)
+                    err = 0.0
+                    if (
+                        torch.is_tensor(c_vid)
+                        and c_vid.ndim == 5
+                        and int(c_vid.shape[2]) <= int(vid_t.shape[2])
+                        and tuple(c_vid.shape[3:]) == tuple(vid_t.shape[3:])
+                    ):
+                        aud_for_diff = (
+                            c_aud
+                            if (
+                                torch.is_tensor(c_aud)
+                                and c_a_start >= 0
+                                and c_a_start + int(c_aud.shape[-1]) <= int(aud_t.shape[-1])
+                            )
+                            else None
+                        )
+                        err = max(
+                            err,
+                            float(latents.carried_difference(vid_t, aud_t, c_vid, aud_for_diff, audio_start=c_a_start)),
+                        )
+                    if (
+                        torch.is_tensor(e_vid)
+                        and e_vid.ndim == 5
+                        and int(e_vid.shape[2]) <= int(vid_t.shape[2])
+                        and tuple(e_vid.shape[3:]) == tuple(vid_t.shape[3:])
+                    ):
+                        err = max(
+                            err,
+                            float(latents.carried_difference(vid_t, aud_t, e_vid, e_aud, at_end=True)),
+                        )
+                    return err
+
+                carried_ref = latent.get(soft_prefix_subspace.SOFT_PREFIX_CARRIED_KEY)
+                if (
+                    torch.is_tensor(carried_ref)
+                    and carried_ref.ndim == 5
+                    and int(carried_ref.shape[2]) <= int(vid_t.shape[2])
+                    and tuple(carried_ref.shape[3:]) == tuple(vid_t.shape[3:])
+                ):
+                    return float(latents.carried_difference(vid_t, aud_t, carried_ref, None))
+
+                err = 0.0
+                if ctx_tok > 0:
+                    err = max(err, float((vid_t[:, :, :ctx_tok] - ref_vid[:, :, :ctx_tok]).abs().max().item()))
+                if end_tok > 0:
+                    err = max(err, float((vid_t[:, :, t_tok - end_tok :] - ref_vid[:, :, t_tok - end_tok :]).abs().max().item()))
+                if audio_pin_ticks > 0:
+                    err = max(
+                        err,
+                        float(
+                            (
+                                aud_t[..., audio_pin_start : audio_pin_start + audio_pin_ticks]
+                                - ref_aud[..., audio_pin_start : audio_pin_start + audio_pin_ticks]
+                            )
+                            .abs()
+                            .max()
+                            .item()
+                        ),
+                    )
+                elif ctx_ticks > 0:
+                    err = max(err, float((aud_t[..., :ctx_ticks] - ref_aud[..., :ctx_ticks]).abs().max().item()))
+                if end_ticks > 0:
+                    err = max(
+                        err,
+                        float((aud_t[..., total_ticks - end_ticks :] - ref_aud[..., total_ticks - end_ticks :]).abs().max().item()),
+                    )
+                return err
+
+            pre_restore_drift = _measure_carry_err(video, audio, video, audio)
+            restored_prefix = False
+            if segment is not None and getattr(segment, "soft_prefix", None) is not None:
+                restored_samples = soft_prefix_subspace.restore_exact_carried_prefix(
+                    samples,
+                    getattr(segment, "carried_video", None),
+                    getattr(segment, "carried_audio", None),
+                    audio_start=int(getattr(segment, "carried_audio_start", 0) or 0),
+                    ending_video=getattr(segment, "ending_video", None),
+                    ending_audio=getattr(segment, "ending_audio", None),
+                )
+                video, audio = restored_samples.tensors[0], restored_samples.tensors[1]
+                restored_prefix = True
+
             video_out = video.clone()
             audio_out = audio.clone()
             notes: list[str] = []
@@ -2553,8 +2644,15 @@ if _comfy_io is not None:
                 except Exception:
                     pass
 
+            carry_err = _measure_carry_err(video_out, audio_out, video, audio)
+            carry_err_str = "0.0" if carry_err == 0.0 else f"{carry_err:.3g}"
+            drift_detail = (
+                f"carryErr={carry_err_str}, preRestoreDrift={pre_restore_drift:.3g}"
+                if (restored_prefix and pre_restore_drift > 0.0)
+                else f"carryErr={carry_err_str}"
+            )
             summary = "; ".join(notes) if notes else "no active polish stages"
-            info = f"{SEAM_POLISH_WHO}: {summary} (carryErr=0.0)."
+            info = f"{SEAM_POLISH_WHO}: {summary} ({drift_detail})."
             return _comfy_io.NodeOutput(out_latent, info)
 
 
