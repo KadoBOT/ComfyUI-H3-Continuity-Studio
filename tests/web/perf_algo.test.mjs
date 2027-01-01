@@ -2206,4 +2206,126 @@ test('tracks.visibleClipAt and tracks.isBridgeOccluded with visibleSpans match u
   }
 });
 
+test('snapshotClipPlacements matches unindexed placement calculations and scales near-linearly with reconcileMarkers from 100 to 400 multi-track clips', () => {
+  const makeMarkerBenchState = (clipCount, markerCount = clipCount) => {
+    const boxes = [];
+    let cursor = 0;
+    for (let i = 0; i < clipCount; i++) {
+      const track = i % 3 === 2 ? 'v2' : 'v1';
+      const cut = i === 0;
+      const frames = cut ? 39 : 34;
+      const start = track === 'v1' ? cursor : Math.max(0, cursor - 20);
+      if (track === 'v1') cursor += frames + (i % 10 === 0 ? 6 : 0);
+      boxes.push({
+        id: `b${i + 1}`,
+        track,
+        start,
+        frames,
+        cut,
+        prompt: 'Shot',
+        seed: i + 1,
+        first: '',
+        last: '',
+        ...(i % 7 === 0 ? { trim_in: 3, trim_out: frames - 3 } : {}),
+      });
+    }
+    const total = cursor;
+    const markers = [];
+    for (let m = 0; m < markerCount; m++) {
+      markers.push({
+        id: `m${m + 1}`,
+        frame: Math.floor((m * total) / Math.max(1, markerCount)),
+        label: `M${m + 1}`,
+        color: '#f0b84a',
+      });
+    }
+    return model.parseState(JSON.stringify({
+      version: 1,
+      prompt: 'Marker bench',
+      tracks: [
+        { id: 'v1', type: 'video', name: 'Video 1' },
+        { id: 'v2', type: 'video', name: 'Video 2' },
+      ],
+      boxes,
+      markers,
+    }));
+  };
+
+  // Parity check: indexed snapshotClipPlacements matches unindexed reference on multi-track and linear states
+  for (const state of [makeMarkerBenchState(30, 30), richState({ withTracks: false, count: 20 })]) {
+    const snap = model.snapshotClipPlacements(state);
+    const dur = (_, i) => model.visibleFrames(state, i);
+    const rawRef = tracks.placements(state, dur);
+    assert.equal(snap.placements.length, rawRef.length);
+    for (let i = 0; i < rawRef.length; i++) {
+      assert.equal(snap.placements[i].id, rawRef[i].id);
+      assert.equal(snap.placements[i].start, rawRef[i].start);
+      assert.equal(snap.placements[i].end, rawRef[i].end);
+      assert.equal(snap.placements[i].rendered, model.renderedFrames(state, i));
+      assert.equal(snap.byId.get(rawRef[i].id), snap.placements[i]);
+    }
+    assert.equal(snap.isTracks, tracks.enabled(state));
+    if (snap.isTracks) {
+      assert.deepEqual(snap.visibleSpans, tracks.visibleSpans(state, dur));
+    } else {
+      assert.equal(snap.visibleSpans, null);
+    }
+    assert.equal(snap.total, tracks.durationFrames(state, dur));
+  }
+
+  // Ripple-off short-circuit check: captureMarkersBefore skips snapshotClipPlacements (avoids both visibleSpans passes)
+  const countOverlapSwitchReads = (rippleEnabled) => {
+    const s = makeMarkerBenchState(40, 20);
+    model.setMarkerRipple(s, rippleEnabled);
+    let reads = 0;
+    Object.defineProperty(s, 'overlap_switches', {
+      configurable: true,
+      get() {
+        reads += 1;
+        return undefined;
+      },
+    });
+    model.removeBox(s, 10, 39);
+    return reads;
+  };
+  const readsRippleOff = countOverlapSwitchReads(false);
+  const readsRippleOn = countOverlapSwitchReads(true);
+  assert.ok(
+    readsRippleOn >= readsRippleOff + 2,
+    `ripple-off removeBox must skip both snapshotClipPlacements/visibleSpans passes (off=${readsRippleOff}, on=${readsRippleOn})`,
+  );
+
+  // Scaling benchmark across 100, 200, and 400 multi-track clips
+  const states = {
+    100: makeMarkerBenchState(100, 100),
+    200: makeMarkerBenchState(200, 200),
+    400: makeMarkerBenchState(400, 400),
+  };
+  for (const s of Object.values(states)) {
+    for (let w = 0; w < 5; w++) {
+      const b = model.snapshotClipPlacements(s);
+      model.reconcileMarkers(s, b);
+    }
+  }
+  const measureMedian = (s, runs = 15) => {
+    const times = [];
+    for (let r = 0; r < runs; r++) {
+      const t0 = performance.now();
+      const b = model.snapshotClipPlacements(s);
+      model.reconcileMarkers(s, b);
+      times.push(performance.now() - t0);
+    }
+    times.sort((a, b) => a - b);
+    return times[Math.floor(times.length / 2)];
+  };
+
+  const t100 = measureMedian(states[100]);
+  const t200 = measureMedian(states[200]);
+  const t400 = measureMedian(states[400]);
+  const ratio = t400 / Math.max(t100, 0.1);
+  // 4x clip & marker count: quadratic would grow ~16x; indexed + binary search stays near-linear (< 10x) and well below 8.753ms baseline
+  assert.ok(ratio < 10, `snapshot+reconcile scaling 100->400 should be sub-quadratic, got ${ratio.toFixed(2)}x (${t100.toFixed(3)}ms -> ${t200.toFixed(3)}ms -> ${t400.toFixed(3)}ms)`);
+  assert.ok(t400 < 8.753, `400-clip snapshot+reconcile should beat 8.753ms baseline, got ${t400.toFixed(3)}ms`);
+});
+
 
