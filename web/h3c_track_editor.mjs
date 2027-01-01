@@ -1,13 +1,13 @@
-import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=9271ad34ff7c';
-import {hasCheckIssue} from './h3c_check.mjs?v=ae20effb0448';
-import * as tracks from './h3c_tracks.mjs?v=159367391c18';
-import * as model from './h3c_timeline_model.mjs?v=f72afd8a8bb2';
-import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=f72afd8a8bb2';
-import {icon,iconButton} from './h3c_icons.mjs?v=f6b3f1bd27c2';
+import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=02767c9b7d09';
+import {hasCheckIssue} from './h3c_check.mjs?v=10ebb8c91969';
+import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
+import * as model from './h3c_timeline_model.mjs?v=a8d94bf08c82';
+import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=a8d94bf08c82';
+import {icon,iconButton} from './h3c_icons.mjs?v=614983894ecd';
 import {replaceChanged} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {attachAccessibleSlider,formatFrameTime,preserveHandleFocus} from './h3c_accessible_handle.mjs?v=623d7a13445c';
-import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=1210cb913705';
-import {resolveSnap,resolveSnapFrame,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=38e35c46d41e';
+import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=2bba31bcee72';
+import {resolveSnap,resolveSnapFrame,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=6417426bb14a';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
 // A lane's type as an icon and its number, with the full name for screen readers and as a tooltip.
 function laneLabel(track) {
@@ -23,6 +23,10 @@ export function snapPlacement(state,{id,track,start,end,tolerance=4,bypass=false
  return resolveSnap(state,{id,track,start,end,tolerance,bypass,playhead,audioLanes,edge,excludeIds,grid});
 }
 export function placeClip(state,id,track,start) {
+ const existing=state.boxes.find(b=>b.id===id);
+ if(!existing)throw Error('This clip no longer exists.');
+ if(tracks.isTrackLocked(state,existing.track))throw Error(tracks.trackLockedMessage(state,existing.track));
+ if(track&&tracks.isTrackLocked(state,track))throw Error(tracks.trackLockedMessage(state,track));
  const trial=structuredClone(state),box=trial.boxes.find(b=>b.id===id);
  if(!box)throw Error('This clip no longer exists.');Object.assign(box,{track,start:Math.max(0,Math.round(start))});
  const summary=tracks.reconcileOverlapSwitches(trial,{duration:(_,i)=>model.visibleFrames(trial,i)});
@@ -87,6 +91,14 @@ const CSS=`
 .h3ct-lane .h3ci-button.h3ct-lane-action{min-width:var(--h3c-target-min,24px);min-height:var(--h3c-target-min,24px);padding:3px!important;color:#8b93a1;background:transparent;border-color:transparent}
 .h3ct-lane .h3ci-button.h3ct-lane-action:hover:not(:disabled){color:#e8ecf2;background:#ffffff14;filter:none}.h3ct-lane-action svg{width:14px;height:14px}
 .h3ct-lane-action.h3ct-lane-delete{opacity:0}.h3ct-track-head:hover .h3ct-lane-delete,.h3ct-lane-header:hover .h3ct-lane-delete,.h3ct-lane-delete:focus-visible{opacity:1}
+.h3ct-lane-action.h3ct-lane-lock{opacity:.65}.h3ct-track-head:hover .h3ct-lane-lock,.h3ct-lane-action.h3ct-lane-lock:focus-visible,.h3ct-lane-action.h3ct-lane-lock.is-active{opacity:1}
+.h3ct-lane .h3ci-button.h3ct-lane-action.h3ct-lane-lock.is-active{color:#f0c674;background:rgba(240,198,116,.14);border-color:rgba(240,198,116,.4)}
+.h3ct-track-row.is-locked>.h3ct-track-head{background:#21252e;color:#7f8794}.h3ct-track-row.is-locked>.h3ct-track-head .h3ct-track-name,.h3ct-track-row.is-locked>.h3ct-track-head .h3ct-lane-delete{opacity:.5}
+.h3ct-track-row.is-locked>.h3ct-track-body::after,.h3ct-audio-lane.is-locked::after{content:"";position:absolute;inset:0;pointer-events:none;z-index:6;background:repeating-linear-gradient(-45deg,rgba(240,198,116,.07) 0,rgba(240,198,116,.07) 6px,transparent 6px,transparent 14px)}
+.h3ct-track-row.is-locked .h3ct-track-clip{cursor:not-allowed}
+.h3ct-audio-lane-btn.h3ct-audio-lock svg{width:12px;height:12px;display:block}
+.h3ct-audio-lane-btn.h3ct-audio-lock.is-active{color:#f0c674;background:rgba(240,198,116,.16);border-color:rgba(240,198,116,.45)}
+.h3ct-audio-lane-head.is-locked .h3ct-audio-lane-slot,.h3ct-audio-lane-head.is-locked .h3ct-track-name{opacity:.55}
 .h3ct-track-row.selected>.h3ct-track-head{background:#30405a}.h3ct-track-clip{position:absolute;top:4px;bottom:4px;background:#263c36;border:1px solid #4c6f66;border-radius:4px;overflow:hidden;color:#eef3f8;cursor:grab;touch-action:none;padding:3px 6px;text-align:left;font:12px/1.3 system-ui;transition:border-color .12s ease,background-color .12s ease}
 .h3ct-track-clip:hover{border-color:#749e93;background:#2c463f}
 .h3ct-track-row:nth-child(even) .h3ct-track-clip{background:#473e25;border-color:#847445}
@@ -148,11 +160,11 @@ const CSS=`
 .h3ct-lane.h3ct-independent>.h3ct-stills,.h3ct-lane.h3ct-independent>.h3ct-ruler,.h3ct-lane>.h3ct-track-editor{width:calc(100% * var(--h3ct-zoom,1))}
 .h3ct-independent>.h3ct-audio .h3ct-audio-lanes>.h3ct-audio-lane{margin-left:var(--h3ct-track-head,68px);width:calc(100% - var(--h3ct-track-head,68px));overflow:visible}
 .h3ct-independent .h3ct-lane-header{position:sticky;left:0;margin-left:calc(-1 * var(--h3ct-track-head,68px));width:var(--h3ct-track-head,68px);height:100%;display:flex;align-items:center;gap:var(--h3c-target-gap,4px);background:#242932;border-right:1px solid #2c313c;padding:0 2px 0 8px;z-index:7;overflow:hidden;font-size:12px;color:#aab1bd}
-.h3ct-lane.h3ct-independent{--h3ct-track-head:92px;--h3ct-playhead-offset:var(--h3ct-track-head)}
+.h3ct-lane.h3ct-independent{--h3ct-track-head:116px;--h3ct-playhead-offset:var(--h3ct-track-head)}
 .h3ct-independent .h3ct-audio>.h3ct-row,.h3ct-independent .h3ct-text-lane{display:none!important}
 .h3ct-independent .h3ct-audio .h3ct-audio-lanes>.h3ct-row{display:none!important}
 .h3cx-track{flex-direction:column}.h3cx-track>.h3ct-lane{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;border-radius:3px}.h3cx-track>.h3ct-lane>*{flex-shrink:0}.h3cx-track>.h3ct-lane>.h3ct-track-editor{flex:0 0 auto;min-height:0}.h3cx-track>.h3ct-hint{margin-bottom:0}.h3ct-track-editor .h3ct-text-cue{position:absolute;top:8px;bottom:8px;background:#4b405e;color:#f0e7fc;border:1px solid #847297;padding:3px;overflow:hidden;font:12px system-ui}
-@media(pointer:coarse){.h3ci-button{min-height:var(--h3c-target-coarse,44px);min-width:var(--h3c-target-coarse,44px)}.h3ct-lane .h3ci-button.h3ct-lane-action{min-height:32px;min-width:32px;padding:4px!important}.h3ct-lane,.h3ct-lane.h3ct-independent{--h3ct-track-head:112px}.h3ct-track-row,.h3ct-track-body{min-height:56px}.h3ct-lane-action.h3ct-lane-delete{opacity:1}.h3ct-track-clip .h3ct-handle::after{opacity:.7}}
+@media(pointer:coarse){.h3ci-button{min-height:var(--h3c-target-coarse,44px);min-width:var(--h3c-target-coarse,44px)}.h3ct-lane .h3ci-button.h3ct-lane-action{min-height:32px;min-width:32px;padding:4px!important}.h3ct-lane,.h3ct-lane.h3ct-independent{--h3ct-track-head:136px}.h3ct-track-row,.h3ct-track-body{min-height:56px}.h3ct-lane-action.h3ct-lane-delete{opacity:1}.h3ct-track-clip .h3ct-handle::after{opacity:.7}}
 `;
 export class TrackEditor {
  constructor(editor) {
@@ -184,14 +196,32 @@ export class TrackEditor {
   if(type==='audio'){this.editor.audioLanes.pendingTrack=id;this.editor.audioLanes.upload.click();}
   if(type==='text'){this.editor.audioLanes.selectedTextTrack=id;this.editor.audioLanes.textUpload.click();}
  }
+ notifyLocked(trackId) {
+  const msg=tracks.trackLockedMessage(this.editor.state,trackId);
+  this.message.textContent=msg;
+  this.editor.host?.showToast?.(msg);
+  return false;
+ }
+ toggleTrackLock(id) {
+  if(this.editor.readOnly.length)return false;
+  const track=tracks.findTrack(this.editor.state,id);
+  if(!track)return false;
+  const nextLocked=!tracks.isTrackLocked(this.editor.state,id);
+  const ok=this.mutate(state=>{tracks.setTrackLocked(state,id,nextLocked);});
+  if(ok)this.editor.host?.showToast?.(nextLocked?`Locked ${track.name}`:`Unlocked ${track.name}`);
+  return ok;
+ }
  removeLane(id) {
   if(this.editor.readOnly.length)return;
+  if(tracks.isTrackLocked(this.editor.state,id))return this.notifyLocked(id);
   const state=this.editor.state,track=state.tracks.find(t=>t.id===id),contents=tracks.trackContents(state,id);
   const hadContents=Object.values(contents).some(Boolean);
   const ok=this.mutate(state=>{const gone=state.boxes.filter(b=>b.track===id).map(b=>b.id);tracks.removeTrack(state,id);model.forgetBoxes(state,gone);});
   if(ok&&track)this.editor.host?.showUndoToast?.(hadContents?`Deleted ${track.name} and its contents`:`Deleted ${track.name}`);
  }
  addClip() {
+  const targetTrack=this.editor.state.tracks?.find(t=>t.id===this.selectedTrack&&t.type==='video')??this.editor.state.tracks?.find(t=>t.type==='video');
+  if(targetTrack&&tracks.isTrackLocked(this.editor.state,targetTrack.id))return this.notifyLocked(targetTrack.id);
   this.mutate(state=>{
    const track=state.tracks.find(t=>t.id===this.selectedTrack&&t.type==='video')??state.tracks.find(t=>t.type==='video');
    const id=track?.id??tracks.addTrack(state,'video');this.selectedTrack=id;
@@ -222,6 +252,8 @@ export class TrackEditor {
    ?new Set(this.editor.selectedIds)
    :(activeBox?new Set([activeBox.id]):new Set());
   if(!selectedIds.size)return;
+  const lockedBox=this.editor.state.boxes.find(b=>selectedIds.has(b.id)&&tracks.isBoxOnLockedTrack(this.editor.state,b));
+  if(lockedBox)return this.notifyLocked(lockedBox.track);
   const selIndices=this.editor.state.boxes.map((b,i)=>selectedIds.has(b.id)?i:-1).filter(i=>i>=0);
   const bounds=tracks.moveBounds(this.editor.state,selIndices);
   if((step<0&&!bounds.canMoveEarlier)||(step>0&&!bounds.canMoveLater))return;
@@ -274,6 +306,8 @@ export class TrackEditor {
   return this.mutate(state=>{
    const chosen=state.boxes.filter(b=>targets.has(b.id));
    if(!chosen.length)return;
+   const lockedBox=chosen.find(b=>tracks.isBoxOnLockedTrack(state,b));
+   if(lockedBox)throw Error(tracks.trackLockedMessage(state,lockedBox.track));
    const minStart=Math.min(...chosen.map(b=>b.start));
    const clamped=Math.max(-minStart,delta);
    for(const b of chosen)b.start=Math.max(0,b.start+clamped);
@@ -283,56 +317,60 @@ export class TrackEditor {
  duplicate() {
   this.editor.syncSelectedIds?.();
   const targetIds=this.editor.selectedIds?.size>1?[...this.editor.selectedIds]:null;
-  if(targetIds){
-   let createdIds=[];
-   const ok=this.mutate(state=>{
-    const targetSet=new Set(targetIds);
-    const chosen=state.boxes
-     .map((b,i)=>({box:b,index:i}))
-     .filter(({box})=>targetSet.has(box.id))
-     .sort((a,b)=>a.box.start-b.box.start||a.index-b.index);
-    if(!chosen.length)return;
-    const context=this.editor.host.context();
-    const byTrack=new Map();
-    for(const item of chosen){
-     const list=byTrack.get(item.box.track)??[];
-     list.push(item.box);
-     byTrack.set(item.box.track,list);
-    }
-    const trackBounds=new Map();
-    for(const [trackId,list] of byTrack.entries()){
-     const minStart=Math.min(...list.map(b=>b.start));
-     const maxEnd=Math.max(...list.map(b=>b.start+tracks.visibleLength(b)));
-     trackBounds.set(trackId,{minStart,maxEnd});
-    }
-    createdIds=[];
-    for(const {box:orig} of chosen){
-     const origIdx=state.boxes.indexOf(orig);
-     const copyIdx=model.duplicateBox(state,origIdx,context);
-     const copy=state.boxes[copyIdx];
-     copy.cut=true;
-     copy.frames=model.playedFrames(copy.frames,copy.exact||copy.imported===true,true);
-     const bounds=trackBounds.get(orig.track);
-     copy.start=bounds.maxEnd+(orig.start-bounds.minStart);
-     const copyLen=tracks.visibleLength(copy);
-     for(const p of tracks.placements(state,(_,i)=>model.visibleFrames(state,i)).filter(p=>p.track===copy.track&&p.id!==copy.id).sort((a,b)=>a.start-b.start)){
-      if(p.end>copy.start&&p.start<copy.start+copyLen)copy.start=p.end;
+   if(targetIds){
+    let createdIds=[];
+    const ok=this.mutate(state=>{
+     const targetSet=new Set(targetIds);
+     const chosen=state.boxes
+      .map((b,i)=>({box:b,index:i}))
+      .filter(({box})=>targetSet.has(box.id))
+      .sort((a,b)=>a.box.start-b.box.start||a.index-b.index);
+     if(!chosen.length)return;
+     const lockedItem=chosen.find(({box})=>tracks.isBoxOnLockedTrack(state,box));
+     if(lockedItem)throw Error(tracks.trackLockedMessage(state,lockedItem.box.track));
+     const context=this.editor.host.context();
+     const byTrack=new Map();
+     for(const item of chosen){
+      const list=byTrack.get(item.box.track)??[];
+      list.push(item.box);
+      byTrack.set(item.box.track,list);
      }
-     createdIds.push(copy.id);
+     const trackBounds=new Map();
+     for(const [trackId,list] of byTrack.entries()){
+      const minStart=Math.min(...list.map(b=>b.start));
+      const maxEnd=Math.max(...list.map(b=>b.start+tracks.visibleLength(b)));
+      trackBounds.set(trackId,{minStart,maxEnd});
+     }
+     createdIds=[];
+     for(const {box:orig} of chosen){
+      const origIdx=state.boxes.indexOf(orig);
+      const copyIdx=model.duplicateBox(state,origIdx,context);
+      const copy=state.boxes[copyIdx];
+      copy.cut=true;
+      copy.frames=model.playedFrames(copy.frames,copy.exact||copy.imported===true,true);
+      const bounds=trackBounds.get(orig.track);
+      copy.start=bounds.maxEnd+(orig.start-bounds.minStart);
+      const copyLen=tracks.visibleLength(copy);
+      for(const p of tracks.placements(state,(_,i)=>model.visibleFrames(state,i)).filter(p=>p.track===copy.track&&p.id!==copy.id).sort((a,b)=>a.start-b.start)){
+       if(p.end>copy.start&&p.start<copy.start+copyLen)copy.start=p.end;
+      }
+      createdIds.push(copy.id);
+     }
+     return createdIds[0];
+    });
+    if(ok&&createdIds.length){
+     this.editor.selectedIds=new Set(createdIds);
+     this.editor.selectionAnchor=this.editor.selected;
+     this.editor.renderTrack();
+     this.editor.renderPanel();
+     this.editor.inspectClip();
     }
-    return createdIds[0];
-   });
-   if(ok&&createdIds.length){
-    this.editor.selectedIds=new Set(createdIds);
-    this.editor.selectionAnchor=this.editor.selected;
-    this.editor.renderTrack();
-    this.editor.renderPanel();
-    this.editor.inspectClip();
+    return;
    }
-   return;
-  }
-  this.mutate(state=>{
-   const original=state.boxes[this.editor.selected],index=model.duplicateBox(state,this.editor.selected,this.editor.host.context()),copy=state.boxes[index];
+   this.mutate(state=>{
+    const original=state.boxes[this.editor.selected];
+    if(tracks.isBoxOnLockedTrack(state,original))throw Error(tracks.trackLockedMessage(state,original?.track));
+    const index=model.duplicateBox(state,this.editor.selected,this.editor.host.context()),copy=state.boxes[index];
    copy.cut=true;
    copy.frames=model.playedFrames(copy.frames,copy.exact||copy.imported===true,true);
    copy.start=original.start+tracks.visibleLength(original);
@@ -348,6 +386,8 @@ export class TrackEditor {
   const targetIds=ids?.length?[...ids]:(this.editor.selectedIds?.size?[...this.editor.selectedIds]:(this.editor.box()?[this.editor.box().id]:[]));
   if(!targetIds.length)return false;
   const gone=new Set(targetIds);
+  const lockedTarget=this.editor.state.boxes.find(b=>gone.has(b.id)&&tracks.isBoxOnLockedTrack(this.editor.state,b));
+  if(lockedTarget)return this.notifyLocked(lockedTarget.track);
   const ok=this.mutate(state=>{
    const removedByTrack=new Map();
    for(const box of state.boxes){
@@ -387,18 +427,21 @@ export class TrackEditor {
   for(const [index,lane] of lanes.entries()){
    const recording=audio.clips[index];if(!recording)continue;
    const track=state.tracks?.find(t=>t.id===recording.track);
+   const locked=track?.locked===true;
    // Taking a header out and putting a new one in restyles the whole ComfyUI page, so one that already says the same stays.
-   const signature=JSON.stringify([recording.slot,recording.track,track?.name??index,tracks.enabled(state)]);
+   const signature=JSON.stringify([recording.slot,recording.track,track?.name??index,tracks.enabled(state),locked]);
    const host=tracks.enabled(state)&&lane._audioHeadTop?lane._audioHeadTop:lane;
    if(lane._trackHeader?.parentNode===host&&lane._trackSignature===signature)continue;
    lane._trackHeader?.remove();
    const header=el('div','h3ct-lane-header');
    header.append(laneLabel({type:'audio',name:track?.name??`Audio ${index+1}`}));
    const remove=laneAction('trash',`Delete ${track?.name??'audio lane'}`,()=>{
-    if(this.editor.readOnly.length)return;
+    if(this.editor.readOnly?.length)return;
+    if(track&&tracks.isTrackLocked(this.editor.state,track.id))return this.notifyLocked(track.id);
     const ok=this.mutate(state=>{tracks.enableTracks(state);const clip=state.audio_clips.find(c=>c.slot===recording.slot);if(clip)tracks.removeTrack(state,clip.track);});
     if(ok)this.editor.host?.showUndoToast?.(`Deleted ${track?.name??'audio lane'}`);
    });
+   remove.disabled=(this.editor.readOnly?.length??0)>0||locked;
    remove.classList.add('h3ct-lane-delete');header.append(remove);
    if(tracks.enabled(state)&&lane._audioHeadTop){
     header.classList.add('in-audio-head');
@@ -504,11 +547,12 @@ export class TrackEditor {
    const tailStart=trackBoxes.length?placements[trackBoxes[trackBoxes.length-1]].end:0;
    if(!trackBoxes.length){
     const empty=el('div','h3ct-empty');
-    const add=iconButton('plus',`Add clip to ${track.name}`,()=>{this.selectedTrack=track.id;this.addClip();});
+    const add=iconButton('plus',`Add clip to ${track.name}`,()=>{if(tracks.isTrackLocked(this.editor.state,track.id))return this.notifyLocked(track.id);this.selectedTrack=track.id;this.addClip();});
+    add.disabled=this.editor.readOnly.length>0||track.locked===true;
     empty.append(add);
-    if(canImport)empty.append(this.videoDropSlot(track,0,{isEmpty:true,inEmptyWrap:true,body:row.body}));
+    if(canImport&&track.locked!==true)empty.append(this.videoDropSlot(track,0,{isEmpty:true,inEmptyWrap:true,body:row.body}));
     row.body.append(empty);
-   }else if(canImport){
+   }else if(canImport&&track.locked!==true){
     row.body.append(this.videoDropSlot(track,tailStart,{isEmpty:false,inEmptyWrap:false,body:row.body}));
    }
    rows.push(row.root);
@@ -518,9 +562,9 @@ export class TrackEditor {
    const row=this.row(track),attachment=state.text_lanes?.find(t=>t.track===track.id)?.attachment;
    row.head.addEventListener('click',()=>{this.editor.audioLanes.selectedTextTrack=track.id;this.editor.audioLanes.renderText();this.editor.audioLanes.selectText();});
    if(attachment)for(const cue of attachment.cues??[]){const mark=el('button','h3ct-text-cue',cue.text);mark.title=cue.text;const clock=attachment.sync_audio?state.audio_clips?.find(c=>c.slot===attachment.audio_slot):attachment;if(!clock)continue;const start=(clock.start+cue.start-clock.source_start)*24;mark.style.left=`${100*start/this.span}%`;mark.style.width=`${100*(cue.end-cue.start)*24/this.span}%`;mark.addEventListener('click',()=>row.head.click());row.body.append(mark);}
-   else{const upload=iconButton('upload',`Import timed text into ${track.name}`,()=>{if(this.editor.readOnly.length||this.editor.promptDraftsReady?.()===false)return;this.editor.audioLanes.selectedTextTrack=track.id;this.editor.audioLanes.textUpload.click();});upload.disabled=readOnly;row.body.append(upload);}rows.push(row.root);
+   else {const uploadBtn=iconButton('upload',`Import timed text into ${track.name}`,()=>{if(this.editor.readOnly.length||this.editor.promptDraftsReady?.()===false)return;if(tracks.isTrackLocked(this.editor.state,track.id))return this.notifyLocked(track.id);this.editor.audioLanes.selectedTextTrack=track.id;this.editor.audioLanes.textUpload.click();});uploadBtn.disabled=readOnly||track.locked===true;row.body.append(uploadBtn);}rows.push(row.root);
   }
-  for(const track of state.tracks.filter(t=>t.type==='audio'&&!state.audio_clips?.some(c=>c.track===t.id))){const row=this.row(track);const upload=iconButton('upload',`Add audio to ${track.name}`,()=>{if(this.editor.readOnly.length||this.editor.promptDraftsReady?.()===false)return;this.editor.audioLanes.pendingTrack=track.id;this.editor.audioLanes.upload.click();});upload.disabled=readOnly;row.body.append(upload);rows.push(row.root);}
+  for(const track of state.tracks.filter(t=>t.type==='audio'&&!state.audio_clips?.some(c=>c.track===t.id))){const row=this.row(track);const uploadBtn=iconButton('upload',`Add audio to ${track.name}`,()=>{if(this.editor.readOnly.length||this.editor.promptDraftsReady?.()===false)return;if(tracks.isTrackLocked(this.editor.state,track.id))return this.notifyLocked(track.id);this.editor.audioLanes.pendingTrack=track.id;this.editor.audioLanes.upload.click();});uploadBtn.disabled=readOnly||track.locked===true;row.body.append(uploadBtn);rows.push(row.root);}
   preserveHandleFocus(this.rows,()=>{replaceChanged(this.rows,rows,row=>row.dataset.track);});
  }
  videoDropSlot(track,tailStart,{isEmpty=false,inEmptyWrap=false,body=null}={}) {
@@ -578,6 +622,7 @@ export class TrackEditor {
  attachVideoDrop(body,trackId) {
   body.addEventListener('dragover',event=>{
    if(this.editor.readOnly.length||this.editor.importingVideos||typeof this.editor.host?.importVideo!=='function')return;
+   if(trackId&&tracks.isTrackLocked(this.editor.state,trackId))return;
    if(!hasVideoDragFiles(event.dataTransfer))return;
    event.preventDefault();
    if(event.dataTransfer)event.dataTransfer.dropEffect='copy';
@@ -595,13 +640,30 @@ export class TrackEditor {
    event._h3cVideoDropHandled=true;
    event.preventDefault();
    event.stopPropagation();
+   if(trackId&&tracks.isTrackLocked(this.editor.state,trackId))return this.notifyLocked(trackId);
    if(trackId)this.selectedTrack=trackId;
    this.editor.importVideoFiles?.(videoFiles,{trackId});
   });
  }
  row(track,deletable=true) {
-  const root=el('div','h3ct-track-row'),head=el('div','h3ct-track-head'),body=el('div','h3ct-track-body');root.dataset.track=track.id;
-  head.append(laneLabel(track));if(deletable){const remove=laneAction('trash',`Delete ${track.name}`,()=>this.removeLane(track.id));remove.classList.add('h3ct-lane-delete');remove.disabled=this.editor.readOnly.length>0;head.append(remove);}
+  const locked=track?.locked===true;
+  const root=el('div','h3ct-track-row'),head=el('div','h3ct-track-head'),body=el('div','h3ct-track-body');
+  root.dataset.track=track.id;
+  root.classList.toggle('is-locked',locked);
+  head.append(laneLabel(track));
+  if(deletable){
+   const lockBtn=laneAction(locked?'lock':'unlock',locked?`Unlock ${track.name}`:`Lock ${track.name}`,event=>{event?.stopPropagation?.();this.toggleTrackLock(track.id);});
+   lockBtn.classList.add('h3ct-lane-lock');
+   lockBtn.classList.toggle('is-active',locked);
+   lockBtn.dataset.trackLock=track.id;
+   lockBtn.setAttribute('aria-pressed',String(locked));
+   lockBtn.disabled=this.editor.readOnly.length>0;
+   head.append(lockBtn);
+   const remove=laneAction('trash',`Delete ${track.name}`,event=>{event?.stopPropagation?.();this.removeLane(track.id);});
+   remove.classList.add('h3ct-lane-delete');
+   remove.disabled=this.editor.readOnly.length>0||locked;
+   head.append(remove);
+  }
   root.append(head,body);return {root,head,body};
  }
  clip(body,index,start,end,editable,ctx=null) {
@@ -797,6 +859,8 @@ export class TrackEditor {
  }
  trimDrag(event,index,item,body,edge) {
   if(event.button!==0||this.editor.readOnly.length||this.editor.promptDraftsReady?.()===false)return;
+  const targetBox=this.editor.state.boxes[index];
+  if(targetBox&&tracks.isBoxOnLockedTrack(this.editor.state,targetBox))return this.notifyLocked(targetBox.track);
   if(event.shiftKey){
    const neighbor=edge==='right'?tracks.followingIndex(this.editor.state,index):tracks.previousIndex(this.editor.state,index,true);
    if(neighbor!=null&&this.editor.isClipRendered?.(neighbor)){
@@ -867,6 +931,7 @@ export class TrackEditor {
  slipDrag(event,index,item,body) {
   if(event.button!==0||this.editor.readOnly.length||this.editor.promptDraftsReady?.()===false)return;
   const box=this.editor.state.boxes[index];if(!box)return;
+  if(tracks.isBoxOnLockedTrack(this.editor.state,box))return this.notifyLocked(box.track);
   event.stopPropagation();
   const rect=body.getBoundingClientRect();
   const adapter=createPercentTrackAdapter({span:this.span,widthPx:rect.width});
@@ -912,6 +977,8 @@ export class TrackEditor {
   if(event.button!==0||this.editor.readOnly.length||this.editor.promptDraftsReady?.()===false)return;
   const left=this.editor.state.boxes[leftIndex],right=this.editor.state.boxes[rightIndex];
   if(!left||!right)return;
+  if(tracks.isBoxOnLockedTrack(this.editor.state,left))return this.notifyLocked(left.track);
+  if(tracks.isBoxOnLockedTrack(this.editor.state,right))return this.notifyLocked(right.track);
   event.preventDefault();event.stopPropagation();
   const rect=body.getBoundingClientRect();
   const adapter=createPercentTrackAdapter({span:this.span,widthPx:rect.width});
@@ -975,6 +1042,8 @@ export class TrackEditor {
  }
  drag(event,index,item,body,resize=false) {
   if(event.button!==0||this.editor.readOnly.length||this.editor.promptDraftsReady?.()===false)return;
+  const boxCheck=this.editor.state.boxes[index];
+  if(boxCheck&&tracks.isBoxOnLockedTrack(this.editor.state,boxCheck)){this.notifyLocked(boxCheck.track);return;}
   event.stopPropagation();
   if(resize)event.preventDefault();
   const box=this.editor.state.boxes[index],initial={...box},initVisible=tracks.visibleLength(initial),rect=body.getBoundingClientRect();

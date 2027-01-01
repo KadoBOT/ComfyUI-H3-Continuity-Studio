@@ -26,7 +26,7 @@ While **synced**, the chosen lane's live placement and source window drive the t
 
 The panel prints the clock it resolved, for example *Movie 0 s · source 0–23.5 s; Clip 1 source 0–5.875 s · replay 0 ms; 600–2400 ms: The book closes softly.* It shows the selected clip's source window, local cue milliseconds, carried replay, and continuing and replay-only phrases at 24 fps.
 
-A cue that continues past the end of a clip keeps its lettering through the final generated frame. Under the **Prompt** tab, **Effective H3 prompt and text window** shows the final prompt and projected window. Editing text refreshes render status and saved state; it **does not start Story writers**. Clips whose effective text changes become out of date.
+A cue that continues past the end of a clip keeps its lettering through the final generated frame. Under the **Prompt** tab, **Effective H3 prompt and text window** shows the final prompt and projected window. Editing text refreshes render status and saved state; it **does not start Story writers**. Clips whose effective text changes become out of date. To protect a finalized transcript lane from accidental edits or deletion while keeping selection and playback available, click the **padlock** button in its lane header or press ++alt+l++ (see [Locking video, audio, and text lanes](../build/timeline.md#locking-video-audio-and-text-lanes)).
 
 ## Guides and lettering contracts
 

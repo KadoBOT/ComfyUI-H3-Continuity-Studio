@@ -1015,9 +1015,10 @@
       "source": "guide/build/video-editing.md"
     },
     "video_layers_and_tracks": {
-      "exposure": "data",
+      "exposure": "tools",
       "skills": [
-        "h3-continuity-video"
+        "h3-continuity-video",
+        "h3-continuity-editing"
       ],
       "tools": [
         "h3_get_project",

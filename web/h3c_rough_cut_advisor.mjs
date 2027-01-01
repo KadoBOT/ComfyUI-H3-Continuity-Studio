@@ -2,9 +2,9 @@
 // Pure rules aligned 1:1 with `h3_continuity/pacing_rough_cut.py`; zero top-level DOM side effects.
 import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
-import * as model from './h3c_timeline_model.mjs?v=f72afd8a8bb2';
-import { icon } from './h3c_icons.mjs?v=f6b3f1bd27c2';
-import { commitWithUndoToast } from './h3c_history.mjs?v=94eea440a321';
+import * as model from './h3c_timeline_model.mjs?v=a8d94bf08c82';
+import { icon } from './h3c_icons.mjs?v=614983894ecd';
+import { commitWithUndoToast } from './h3c_history.mjs?v=26664ff47d41';
 
 export const STYLE_ID = 'h3c-rough-cut-advisor-style';
 export const DEFAULT_FPS = 24;
