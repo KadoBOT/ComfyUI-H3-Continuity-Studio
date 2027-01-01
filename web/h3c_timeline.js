@@ -16,7 +16,7 @@ import { StoryClient } from './h3c_story_client.mjs?v=db42e5830af3';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import { freezeContinuityWeights } from './h3c_continuity_weights.mjs?v=24a5c4cbe455';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
-import { WATCH_EVENTS, estimateRemainingMs, formatDuration, idleWatch, progressText, stageLabel, statusRetryDelay, watchEvent, watchForPrompt, watchStatus } from './h3c_render_watch.mjs?v=e592a2b8749a';
+import { WATCH_EVENTS, estimateRemainingMs, formatDuration, idleWatch, progressText, stageLabel, statusRetryDelay, watchEvent, watchForPrompt, watchStatus } from './h3c_render_watch.mjs?v=778a7265822b';
 import {
   batchProgressText,
   createBatch,
@@ -33,7 +33,7 @@ import {
   pauseBatch as pauseServerBatch,
   resumeBatch as resumeServerBatch,
   stopScopedRuns,
-} from './h3c_batch_client.mjs?v=549e77566148';
+} from './h3c_batch_client.mjs?v=a8f39613f159';
 import {
   DEFAULT_AHEAD,
   DirectRunMonitor,
@@ -46,18 +46,18 @@ import {
   queueAhead,
 } from './h3c_queue_feed.mjs?v=21397ccc972f';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=5130148a4442';
-import { studio } from './h3c_studio.mjs?v=8a8d986b1391';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=1cbfce9563d6';
+import { studio } from './h3c_studio.mjs?v=02a1cf944f58';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=0fabf7c89408';
 import { computeStudioCapabilities, optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=3663aac9052f';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=02507cc3a768';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=65dfff5fd3d5';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=a49a94b0ccf6';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=d21b9ed7eeed';
 import { pictureRefs } from './h3c_pictures.mjs?v=bb2a04f81bfb';
 import { voiceRefs } from './h3c_voices.mjs?v=b675e74a4f2e';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=484d42e99041';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=7edc903cc3c4';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=466b5ddc05ca';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=19ce3f934381';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=9c7d26d7e22b';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=f9c276a1248d';
 import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=5633c72f3ac0';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
@@ -387,6 +387,7 @@ export class TimelineHost {
     this._lastObjectInfoMeta = null;
     this.modelPreflight = null;
     this._pendingPreflightAction = null;
+    this._preflightResetToken = 0;
     this._lastDirectRender = null;
     this.history = new TimelineHistory({
       read: () => this.historyState(),
@@ -495,7 +496,9 @@ export class TimelineHost {
       retrySingleClipFailure: () => this.retrySingleClipFailure(),
       dismissSingleClipFailure: () => this.dismissSingleClipFailure(),
       canRetrySingleClipFailure: () => this.canRetrySingleClipFailure(),
+      failedSingleClipBox: () => this.failedSingleClipBox(),
       modelPreflightState: () => this.modelPreflight,
+      hasPendingPreflightAction: () => this.hasPendingPreflightAction(),
       recheckModelPreflight: (opts) => this.recheckModelPreflight(opts),
       proceedWithoutModelPreflight: () => this.proceedWithoutModelPreflight(),
       dismissModelPreflight: () => this.dismissModelPreflight(),
@@ -861,6 +864,10 @@ export class TimelineHost {
     this.directPromptIds?.clear?.();
     this.sequencePromptIds?.clear?.();
     this.lastEndedPromptId = null;
+    this._lastDirectRender = null;
+    this.modelPreflight = null;
+    this._pendingPreflightAction = null;
+    this._preflightResetToken = (this._preflightResetToken || 0) + 1;
     this.serverBatch = null;
     this._batchDismissedAt = 0;
   }
@@ -1013,6 +1020,58 @@ export class TimelineHost {
     return Boolean(this.watch()?.failure && this._lastDirectRender);
   }
 
+  failedSingleClipBox() {
+    const saved = this._lastDirectRender;
+    if (!saved) return null;
+    const boxes = Array.isArray(this.editor?.state?.boxes) ? this.editor.state.boxes : [];
+    if (saved.kind === 'steps') {
+      const step = Array.isArray(saved.steps) ? saved.steps[0] : null;
+      if (!step) return null;
+      if (step.kind === 'box' || step.kind === 'bridge') {
+        return typeof step.id === 'string' && step.id.trim() ? step.id.trim() : null;
+      }
+      if (step.kind === 'layer') {
+        return typeof step.box_id === 'string' && step.box_id.trim() ? step.box_id.trim() : null;
+      }
+      return null;
+    }
+    if (saved.kind === 'queue' && Array.isArray(saved.args)) {
+      const [, box, bridge, , layer, patch, options] = saved.args;
+      if (typeof box === 'number' && Number.isInteger(box) && box >= 1) {
+        return boxes[box - 1]?.id ?? null;
+      }
+      if (typeof box === 'string' && box.trim()) {
+        const trimmed = box.trim();
+        const directMatch = boxes.find((item) => item?.id === trimmed);
+        if (directMatch) return directMatch.id;
+        const parsed = Number(trimmed);
+        if (Number.isInteger(parsed) && parsed >= 1 && boxes[parsed - 1]?.id) {
+          return boxes[parsed - 1].id;
+        }
+        return trimmed;
+      }
+      if (typeof bridge === 'string' && bridge.trim()) {
+        return bridge.trim();
+      }
+      if (typeof layer === 'string' && layer.trim()) {
+        const owner = boxes.find((item) => item?.layers?.some?.((entry) => entry?.id === layer));
+        return owner?.id ?? null;
+      }
+      if (patch != null) {
+        if (typeof patch?.boxId === 'string' && patch.boxId.trim()) return patch.boxId.trim();
+        const patchId = typeof patch === 'string' ? patch : patch?.id;
+        if (patchId) {
+          const owner = boxes.find((item) => item?.patches?.some?.((entry) => entry?.id === patchId));
+          return owner?.id ?? null;
+        }
+      }
+      if (typeof options?.flatten === 'string' && options.flatten.trim()) {
+        return options.flatten.trim();
+      }
+    }
+    return null;
+  }
+
   dismissSingleClipFailure() {
     if (this.lastEndedPromptId) this.lastEndedPromptId = null;
     this.feedMessage = null;
@@ -1052,6 +1111,10 @@ export class TimelineHost {
     return this.modelPreflight;
   }
 
+  hasPendingPreflightAction() {
+    return typeof this._pendingPreflightAction === 'function';
+  }
+
   _setModelPreflight(report, pendingAction = null) {
     this.modelPreflight = report;
     this._pendingPreflightAction = report ? pendingAction : null;
@@ -1071,11 +1134,31 @@ export class TimelineHost {
   }
 
   async recheckModelPreflight({ retry = false } = {}) {
-    const pendingAction = this._pendingPreflightAction;
+    const token = this._preflightResetToken;
+    let pendingAction = this._pendingPreflightAction;
+    if (typeof pendingAction !== 'function' && this.canRetrySingleClipFailure()) {
+      const saved = this._lastDirectRender;
+      if (saved?.kind === 'steps') {
+        const steps = cloneJSON(saved.steps);
+        pendingAction = (override = {}) => this.queueSteps(cloneJSON(steps), {
+          skipPreflight: Boolean(override.skipPreflight),
+          skipIfUnavailable: Boolean(override.skipIfUnavailable),
+        });
+      } else if (saved?.kind === 'queue' && Array.isArray(saved.args)) {
+        const [count, box, bridge, receipt, layer, patch, options] = saved.args;
+        pendingAction = (override = {}) => this.queue(count, box, bridge, receipt, layer, patch, {
+          ...(options || {}),
+          _skipPreflight: Boolean(override.skipPreflight),
+          _skipIfUnavailable: Boolean(override.skipIfUnavailable),
+        });
+      }
+    }
     let report;
     try {
       const meta = await this.loadObjectInfoMetadata({ force: true });
+      if (this.removed || token !== this._preflightResetToken) return null;
       const snapshot = await app.graphToPrompt();
+      if (this.removed || token !== this._preflightResetToken) return null;
       const id = captureTimelineId(snapshot, this.node.id, {root: this.node.graph === (app.rootGraph ?? app.graph)});
       const outputs = videoOutputs(snapshot, id, meta.outputNodes);
       const prompt = isolateVideoPrompt(snapshot, id, outputs);
@@ -1086,10 +1169,12 @@ export class TimelineHost {
         titleOf: (nodeId) => this.titleOf(nodeId),
       });
     } catch (error) {
+      if (this.removed || token !== this._preflightResetToken) return null;
       const unavailable = createUnavailablePreflight(formatUserError(error, 'Could not run model preflight check.'));
       this._setModelPreflight(unavailable, pendingAction);
       return unavailable;
     }
+    if (this.removed || token !== this._preflightResetToken) return null;
     if (!report.ok) {
       this._setModelPreflight(report, pendingAction);
       return report;
@@ -1100,6 +1185,7 @@ export class TimelineHost {
       try {
         await pendingAction({ skipPreflight: true });
       } catch (error) {
+        if (this.removed || token !== this._preflightResetToken) return null;
         this.feedMessage = `Could not queue render: ${formatUserError(error, 'Try again.')}`;
         this.showProgress();
         throw error;

@@ -397,7 +397,7 @@ class H3FreeNoiseMathAndStatsTests(unittest.TestCase):
             )
 
             lat = {"samples": NestedTensor((torch.zeros(1, 24, 37, 4, 4), torch.zeros(1, 32, 2, 207)))}
-            _, _, _, plan_zero, _ = nodes.H3C_Continue.execute(seq_zero[0], lat, "39", True).args
+            _, _, _, plan_zero, _, _ = nodes.H3C_Continue.execute(seq_zero[0], lat, "39", True).args
             self.assertEqual(plan_zero.freenoise_window, 0)
             picked = nodes.H3C_ContinuationModel.execute(base_model, plan_zero).args[0]
             self.assertIs(picked, base_model)
@@ -405,7 +405,7 @@ class H3FreeNoiseMathAndStatsTests(unittest.TestCase):
             # Non-zero freenoise_window on H3C_Sequence propagates through H3C_Continue -> H3C_ContinuationModel!
             seq_fn = nodes.H3C_Sequence.execute("demo", -1, freenoise_window=102).args[0]
             self.assertEqual(seq_fn.freenoise_window, 102)
-            _, _, _, plan_fn, _ = nodes.H3C_Continue.execute(seq_fn, lat, "39", True).args
+            _, _, _, plan_fn, _, _ = nodes.H3C_Continue.execute(seq_fn, lat, "39", True).args
             self.assertEqual(plan_fn.freenoise_window, 102)
             patched = nodes.H3C_ContinuationModel.execute(base_model, plan_fn).args[0]
             self.assertIsNot(patched, base_model)

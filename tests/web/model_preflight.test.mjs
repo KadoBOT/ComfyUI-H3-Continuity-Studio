@@ -12,6 +12,7 @@ import {
 } from '../../web/h3c_model_preflight.mjs';
 import {
   classifyRenderFailure,
+  formatRenderFailureForCopy,
   idleWatch,
   progressText,
   watchEvent,
@@ -522,6 +523,7 @@ test('TimelineHost end-to-end preflight blocks missing starter models, refreshes
     },
   };
   const comfyApi = {
+    emit(type, detail) { mock.emit(type, detail); },
     addEventListener(type, fn) {
       if (!mock.listeners.has(type)) mock.listeners.set(type, new Set());
       mock.listeners.get(type).add(fn);
@@ -718,6 +720,7 @@ test('TimelineHost end-to-end preflight blocks missing starter models, refreshes
   };
   try {
     mock.objectInfoFail = false;
+    assert.equal(host.failedSingleClipBox(), host.editor.state.boxes[0].id, 'failedSingleClipBox must resolve the queued clip box id');
     await assert.rejects(() => host.retrySingleClipFailure(), /Queue backend overloaded|500/);
     assert.equal(host.lastEndedPromptId, 'p-9', 'lastEndedPromptId must be preserved when retry queuing fails');
     assert.equal(host.canRetrySingleClipFailure(), true, 'retry context must remain available after queue failure');
@@ -943,4 +946,897 @@ test('Studio _showRecoveryError surfaces dismissible error toast even when host.
   assert.match(studio.errorToastText.textContent, /Could not queue render: Queue full/);
 
   studio.close();
+});
+
+test('classifyRenderFailure returns structured recovery actions and formatRenderFailureForCopy formats clipboard text', () => {
+  const oomWithNode = classifyRenderFailure({
+    node: '7',
+    type: 'KSampler',
+    message: 'CUDA out of memory. Tried to allocate 4.00 GiB',
+  });
+  assert.deepEqual(
+    oomWithNode.actions,
+    [
+      { id: 'edit_clip', label: 'Edit clip' },
+      { id: 'jump_node', label: 'Jump to failing node' },
+      { id: 'copy_error', label: 'Copy error' },
+      { id: 'diagnostics', label: 'Diagnostics' },
+    ],
+  );
+
+  const oomNoNode = classifyRenderFailure({
+    node: '',
+    type: 'KSampler',
+    message: 'CUDA out of memory',
+  });
+  assert.deepEqual(
+    oomNoNode.actions.map((a) => a.id),
+    ['edit_clip', 'copy_error', 'diagnostics'],
+  );
+
+  const missingWithNode = classifyRenderFailure({
+    node: '1',
+    type: 'UNETLoader',
+    message: "Value not in list: unet_name: 'missing.safetensors'",
+  });
+  assert.deepEqual(
+    missingWithNode.actions,
+    [
+      { id: 'check_models', label: 'Check models' },
+      { id: 'jump_node', label: 'Jump to failing node' },
+      { id: 'copy_error', label: 'Copy error' },
+      { id: 'diagnostics', label: 'Diagnostics' },
+    ],
+  );
+
+  const missingNoNode = classifyRenderFailure({
+    node: '   ',
+    type: 'UNETLoader',
+    message: 'File not found: missing.safetensors',
+  });
+  assert.deepEqual(
+    missingNoNode.actions.map((a) => a.id),
+    ['check_models', 'copy_error', 'diagnostics'],
+  );
+
+  const nodeErrWithNode = classifyRenderFailure({
+    node: '12',
+    type: 'CustomNode',
+    message: 'RuntimeError: shape mismatch',
+  });
+  assert.deepEqual(
+    nodeErrWithNode.actions,
+    [
+      { id: 'jump_node', label: 'Jump to failing node' },
+      { id: 'copy_error', label: 'Copy error' },
+      { id: 'diagnostics', label: 'Diagnostics' },
+    ],
+  );
+
+  const nullFailure = classifyRenderFailure(null);
+  assert.deepEqual(
+    nullFailure.actions.map((a) => a.id),
+    ['copy_error', 'diagnostics'],
+  );
+
+  const formatted = formatRenderFailureForCopy(
+    { node: '7', type: 'KSampler', message: 'CUDA out of memory' },
+    { titleOf: () => 'Main Sampler', box: 2 },
+  );
+  assert.match(formatted, /^Render failed \(CUDA out of memory\)/);
+  assert.match(formatted, /Clip: 2/);
+  assert.match(formatted, /Node: Main Sampler \(KSampler\) \[#7\]/);
+  assert.match(formatted, /Error: CUDA out of memory/);
+  assert.match(formatted, /Hint: Lower resolution/);
+  assert.equal(formatRenderFailureForCopy(null), '');
+});
+
+test('Studio activity bar wires structured single-clip render failure recovery actions and preserves batch exclusivity', async () => {
+  setupStudioDom();
+  const studio = new Studio();
+  studio.root.hidden = false;
+  studio.refreshHistory = () => {};
+  studio.showStory = () => {};
+  studio.syncSaveStatus = () => {};
+  studio.refreshProjectTrigger = () => {};
+  studio.renderNavigation = () => {};
+  studio.refreshPlayer = () => {};
+  studio.giveBack = () => {};
+
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  let currentWatch = idleWatch();
+  let currentBatch = null;
+  let failedBoxId = 'clip-b';
+  let activeBox = { id: 'clip-active' };
+  const focusedNodes = [];
+  const recheckCalls = [];
+  const inspected = [];
+  const selectedIndices = [];
+  const diagnosticsCalls = [];
+  const toasts = [];
+  let rejectRecheck = null;
+
+  studio.inspect = (target) => { inspected.push(target); };
+  studio.downloadDiagnostics = async (opts) => { diagnosticsCalls.push(opts); return { ok: true }; };
+  studio.showStatusToast = (msg) => { toasts.push(msg); };
+
+  const host = {
+    feedNote: null,
+    feedMessage: null,
+    watch: () => currentWatch,
+    batchState: () => currentBatch,
+    batchActive: () => false,
+    runningBox: () => 2,
+    titleOf: (id) => (id === '9' ? 'H3 Sampler' : id === '1' ? '1. Load H3 Diffusion Model' : ''),
+    nodeTypeOf: () => '',
+    history: { endGroup() {} },
+    modelPreflightState: () => null,
+    canRetrySingleClipFailure: () => Boolean(currentWatch.failure && !currentBatch),
+    failedSingleClipBox: () => failedBoxId,
+    focusWorkflowNode: (id) => { focusedNodes.push(id); return true; },
+    recheckModelPreflight: (opts) => {
+      recheckCalls.push(opts);
+      return new Promise((resolve, reject) => {
+        if (rejectRecheck) {
+          const err = rejectRecheck;
+          rejectRecheck = null;
+          reject(err);
+        } else {
+          resolve({ ok: true });
+        }
+      });
+    },
+    retrySingleClipFailure: async () => {},
+    dismissSingleClipFailure: () => { currentWatch = idleWatch(); studio.refresh(); },
+    editor: {
+      host: { projectAttached: false },
+      selected: 0,
+      state: { boxes: [{ id: 'clip-active' }, { id: 'clip-b' }] },
+      select: (idx) => { selectedIndices.push(idx); host.editor.selected = idx; },
+      box: () => activeBox,
+      fullLink: { hidden: true, getAttribute: () => null },
+      fullDownloadLink: { download: '' },
+      partialVideo: null,
+      previewVideo: null,
+      status: null,
+    },
+  };
+  studio.host = host;
+
+  // 1) CUDA OOM shows Edit clip, Jump to failing node, Copy error, Diagnostics (and hides Check models).
+  currentWatch = watchEvent(idleWatch(), 'execution_error', {
+    prompt_id: 'p-oom-1',
+    node_id: '9',
+    node_type: 'KSampler',
+    exception_message: 'CUDA out of memory. Tried to allocate 2.00 GiB',
+  });
+  studio.refresh();
+  assert.equal(studio.editFailedClipButton.hidden, false);
+  assert.equal(studio.checkFailedModelsButton.hidden, true);
+  assert.equal(studio.jumpFailedNodeButton.hidden, false);
+  assert.equal(studio.copyFailureButton.hidden, false);
+  assert.equal(studio.failureDiagnosticsButton.hidden, false);
+
+  // Jump to failing node calls host.focusWorkflowNode(failure.node).
+  studio.jumpFailedNodeButton.click();
+  assert.deepEqual(focusedNodes, ['9']);
+
+  // Edit clip selects failed box from failedSingleClipBox() and inspects it.
+  studio.editFailedClipButton.click();
+  assert.deepEqual(selectedIndices, [1]);
+  assert.deepEqual(inspected[0], { kind: 'clip', box: 'clip-b', reveal: true });
+
+  // Edit clip falls back to active editor clip when failedSingleClipBox() returns null.
+  failedBoxId = null;
+  studio.editFailedClipButton.click();
+  assert.deepEqual(inspected[1], { kind: 'clip', box: 'clip-active', reveal: true });
+
+  // Diagnostics calls downloadDiagnostics with buttonEl.
+  studio.failureDiagnosticsButton.click();
+  await flush();
+  assert.equal(diagnosticsCalls.length, 1);
+  assert.equal(diagnosticsCalls[0].buttonEl, studio.failureDiagnosticsButton);
+
+  // Copy error writes formatted summary to navigator.clipboard.writeText and shows toast.
+  const origNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const copied = [];
+  const setNavigator = (val) => Object.defineProperty(globalThis, 'navigator', {
+    value: val,
+    configurable: true,
+    writable: true,
+  });
+  try {
+    setNavigator({
+      clipboard: {
+        writeText: async (text) => { copied.push(text); },
+      },
+    });
+    studio.copyFailureButton.click();
+    await flush();
+    assert.equal(copied.length, 1);
+    assert.match(copied[0], /CUDA out of memory/);
+    assert.match(copied[0], /H3 Sampler \(KSampler\) \[#9\]/);
+    assert.ok(toasts.some((t) => /copied/i.test(t)));
+
+    // Missing clipboard surfaces _showRecoveryError.
+    studio.hideErrorNotice();
+    setNavigator({});
+    studio.copyFailureButton.click();
+    await flush();
+    assert.equal(studio.errorToast.hidden, false);
+    assert.match(studio.errorToastText.textContent, /Could not copy error/i);
+
+    // Rejected clipboard surfaces _showRecoveryError.
+    studio.hideErrorNotice();
+    setNavigator({
+      clipboard: {
+        writeText: async () => { throw new Error('Permission denied'); },
+      },
+    });
+    studio.copyFailureButton.click();
+    await flush();
+    assert.equal(studio.errorToast.hidden, false);
+    assert.match(studio.errorToastText.textContent, /Could not copy error: Permission denied/);
+  } finally {
+    if (origNavigatorDesc) {
+      Object.defineProperty(globalThis, 'navigator', origNavigatorDesc);
+    } else {
+      delete globalThis.navigator;
+    }
+  }
+
+  // 2) Missing model shows Check models, Jump to failing node, Copy error, Diagnostics (hides Edit clip).
+  currentWatch = watchEvent(idleWatch(), 'execution_error', {
+    prompt_id: 'p-miss-1',
+    node_id: '1',
+    node_type: 'UNETLoader',
+    exception_message: "Value not in list: unet_name: 'missing.safetensors'",
+  });
+  studio.refresh();
+  assert.equal(studio.editFailedClipButton.hidden, true);
+  assert.equal(studio.checkFailedModelsButton.hidden, false);
+  assert.equal(studio.jumpFailedNodeButton.hidden, false);
+  assert.equal(studio.copyFailureButton.hidden, false);
+  assert.equal(studio.failureDiagnosticsButton.hidden, false);
+
+  // Check models calls recheckModelPreflight({ retry: false }).
+  studio.checkFailedModelsButton.click();
+  await flush();
+  assert.deepEqual(recheckCalls, [{ retry: false }]);
+
+  // Check models rejection surfaces _showRecoveryError.
+  studio.hideErrorNotice();
+  rejectRecheck = new Error('Server offline');
+  studio.checkFailedModelsButton.click();
+  await flush();
+  assert.equal(studio.errorToast.hidden, false);
+  assert.match(studio.errorToastText.textContent, /Could not check models: Server offline/);
+
+  // 3) Generic node_error shows Jump to failing node, Copy error, Diagnostics (hides Edit clip & Check models).
+  currentWatch = watchEvent(idleWatch(), 'execution_error', {
+    prompt_id: 'p-node-1',
+    node_id: '12',
+    node_type: 'CustomNode',
+    exception_message: 'RuntimeError: shape mismatch',
+  });
+  studio.refresh();
+  assert.equal(studio.editFailedClipButton.hidden, true);
+  assert.equal(studio.checkFailedModelsButton.hidden, true);
+  assert.equal(studio.jumpFailedNodeButton.hidden, false);
+  assert.equal(studio.copyFailureButton.hidden, false);
+  assert.equal(studio.failureDiagnosticsButton.hidden, false);
+
+  // 4) Empty failure.node or absent focusWorkflowNode hides Jump to failing node.
+  currentWatch = watchEvent(idleWatch(), 'execution_error', {
+    prompt_id: 'p-nonode',
+    node_id: '',
+    node_type: 'CustomNode',
+    exception_message: 'RuntimeError: failed',
+  });
+  studio.refresh();
+  assert.equal(studio.jumpFailedNodeButton.hidden, true);
+  assert.equal(studio.copyFailureButton.hidden, false);
+
+  currentWatch = watchEvent(idleWatch(), 'execution_error', {
+    prompt_id: 'p-nofocus',
+    node_id: '12',
+    node_type: 'CustomNode',
+    exception_message: 'RuntimeError: failed',
+  });
+  const savedFocus = host.focusWorkflowNode;
+  delete host.focusWorkflowNode;
+  studio.refresh();
+  assert.equal(studio.jumpFailedNodeButton.hidden, true);
+  host.focusWorkflowNode = savedFocus;
+
+  // 5) Batch recovery exclusivity hides all single-clip recovery buttons.
+  currentBatch = {
+    id: 'b-fail-2',
+    state: 'failed',
+    mode: 'steps',
+    total_steps: 2,
+    current_index: 0,
+    completed_steps: 0,
+    error: { code: 'execution_error', message: 'CUDA OOM' },
+  };
+  currentWatch = watchEvent(idleWatch(), 'execution_error', {
+    prompt_id: 'bp-99',
+    node_id: '9',
+    node_type: 'KSampler',
+    exception_message: 'CUDA out of memory',
+  });
+  studio.refresh();
+  assert.equal(studio.retryBatchButton.hidden, false);
+  assert.equal(studio.editFailedClipButton.hidden, true);
+  assert.equal(studio.checkFailedModelsButton.hidden, true);
+  assert.equal(studio.jumpFailedNodeButton.hidden, true);
+  assert.equal(studio.copyFailureButton.hidden, true);
+  assert.equal(studio.failureDiagnosticsButton.hidden, true);
+  assert.equal(studio.retryClipButton.hidden, true);
+  assert.equal(studio.dismissClipButton.hidden, true);
+
+  studio.close();
+});
+
+test('TimelineHost.failedSingleClipBox resolves steps (box/bridge/layer) and queue (box/bridge/layer/patch/flatten)', async () => {
+  const { TimelineHost } = await import('../../web/h3c_timeline.js');
+  const fakeHost = Object.create(TimelineHost.prototype);
+  fakeHost.editor = {
+    state: {
+      boxes: [
+        { id: 'box-1', layers: [{ id: 'layer-a' }], patches: [{ id: 'patch-a' }] },
+        { id: 'box-2', layers: [{ id: 'layer-b' }], patches: [{ id: 'patch-b' }] },
+      ],
+    },
+  };
+
+  fakeHost._lastDirectRender = null;
+  assert.equal(fakeHost.failedSingleClipBox(), null);
+
+  // steps: box, bridge, layer
+  fakeHost._lastDirectRender = { kind: 'steps', steps: [{ kind: 'box', id: ' box-2 ' }] };
+  assert.equal(fakeHost.failedSingleClipBox(), 'box-2');
+  fakeHost._lastDirectRender = { kind: 'steps', steps: [{ kind: 'bridge', id: 'bridge-1' }] };
+  assert.equal(fakeHost.failedSingleClipBox(), 'bridge-1');
+  fakeHost._lastDirectRender = { kind: 'steps', steps: [{ kind: 'layer', box_id: 'box-1' }] };
+  assert.equal(fakeHost.failedSingleClipBox(), 'box-1');
+
+  // queue: box (integer, box id, numeric string)
+  fakeHost._lastDirectRender = { kind: 'queue', args: [1, 2, null, null, null, null, {}] };
+  assert.equal(fakeHost.failedSingleClipBox(), 'box-2');
+  fakeHost._lastDirectRender = { kind: 'queue', args: [1, 'box-1', null, null, null, null, {}] };
+  assert.equal(fakeHost.failedSingleClipBox(), 'box-1');
+  fakeHost._lastDirectRender = { kind: 'queue', args: [1, '2', null, null, null, null, {}] };
+  assert.equal(fakeHost.failedSingleClipBox(), 'box-2');
+
+  // queue: bridge
+  fakeHost._lastDirectRender = { kind: 'queue', args: [1, null, 'bridge-2', null, null, null, {}] };
+  assert.equal(fakeHost.failedSingleClipBox(), 'bridge-2');
+
+  // queue: layer
+  fakeHost._lastDirectRender = { kind: 'queue', args: [1, null, null, null, 'layer-b', null, {}] };
+  assert.equal(fakeHost.failedSingleClipBox(), 'box-2');
+
+  // queue: patch (object with boxId, object with id, string patchId)
+  fakeHost._lastDirectRender = { kind: 'queue', args: [1, null, null, null, null, { boxId: 'box-1' }, {}] };
+  assert.equal(fakeHost.failedSingleClipBox(), 'box-1');
+  fakeHost._lastDirectRender = { kind: 'queue', args: [1, null, null, null, null, { id: 'patch-b' }, {}] };
+  assert.equal(fakeHost.failedSingleClipBox(), 'box-2');
+  fakeHost._lastDirectRender = { kind: 'queue', args: [1, null, null, null, null, 'patch-a', {}] };
+  assert.equal(fakeHost.failedSingleClipBox(), 'box-1');
+
+  // queue: flatten (options.flatten)
+  fakeHost._lastDirectRender = { kind: 'queue', args: [1, null, null, null, null, null, { flatten: ' box-2 ' }] };
+  assert.equal(fakeHost.failedSingleClipBox(), 'box-2');
+});
+
+test('TimelineHost + Studio integration: _copyRenderFailure copies failed clip after execution_error, recheck supplies fallback retry action, and project switch clears stale state', async () => {
+  setupStudioDom();
+  const { workflow, output: starterOutput } = loadStarterWorkflowPrompt({ mismatchLoaders: false });
+  const liveOutput = structuredClone(starterOutput);
+  // Two clips in the timeline so clip 1 is nextBox() while clip 2 fails.
+  const twoClipTimeline = JSON.parse(liveOutput['5'].inputs.timeline);
+  const clip1 = twoClipTimeline.boxes[0];
+  const clip2 = { ...structuredClone(clip1), id: 'clip-two-id', prompt: 'Second clip prompt' };
+  twoClipTimeline.boxes = [clip1, clip2];
+  liveOutput['5'].inputs.timeline = JSON.stringify(twoClipTimeline);
+
+  let promptCounter = 0;
+  const promptCalls = [];
+  const graphNodes = new Map(workflow.nodes.map((n) => [n.id, { id: n.id, type: n.type, title: n.title }]));
+  const rootGraph = {
+    id: 'g-copy-test',
+    getNodeById(id) { return graphNodes.get(Number(id)) ?? graphNodes.get(id) ?? null; },
+  };
+  const sharedApp = globalThis.__H3C_TEST_APP__;
+  const sharedApi = globalThis.__H3C_TEST_API__;
+  const origApp = {
+    rootGraph: sharedApp.rootGraph,
+    graph: sharedApp.graph,
+    graphToPrompt: sharedApp.graphToPrompt,
+  };
+  const origFetchApi = sharedApi.fetchApi;
+
+  sharedApp.rootGraph = rootGraph;
+  sharedApp.graph = rootGraph;
+  sharedApp.graphToPrompt = async () => ({
+    output: structuredClone(liveOutput),
+    workflow: structuredClone(workflow),
+  });
+  sharedApi.fetchApi = async (url, init = {}) => {
+    if (url === '/object_info') return { ok: true, status: 200, json: async () => STARTER_OBJECT_INFO_INSTALLED };
+    if (url === '/prompt') {
+      promptCounter += 1;
+      promptCalls.push(JSON.parse(init.body));
+      return { ok: true, status: 200, text: async () => JSON.stringify({ prompt_id: `cp-${promptCounter}` }), json: async () => ({ prompt_id: `cp-${promptCounter}` }) };
+    }
+    if (url.startsWith('/h3c/timeline/batches')) {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, batches: [], active_batch_id: null }), json: async () => ({ ok: true, batches: [], active_batch_id: null }) };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }), json: async () => ({ ok: true }) };
+  };
+  const emit = (type, detail) => sharedApi.emit(type, detail);
+
+  const { TimelineHost } = await import('../../web/h3c_timeline.js');
+  const tlWidget = { name: 'timeline', value: liveOutput['5'].inputs.timeline, computeSize: () => [200, 20] };
+  const node = {
+    id: 5,
+    graph: rootGraph,
+    properties: {},
+    widgets: [tlWidget, { name: 'name', value: 'two_clip_seq' }, { name: 'context_frames', value: 39 }],
+    inputs: [],
+    outputs: [],
+    size: [440, 320],
+    addDOMWidget: () => ({ serialize: false, options: {} }),
+    addWidget: () => ({ serialize: false, options: {} }),
+    setDirtyCanvas() {},
+  };
+
+  const host = new TimelineHost(node);
+  host.saved = { ready: Promise.resolve(), flush: async () => {}, changed() {}, destroy() {} };
+  const studio = new Studio();
+  try {
+    // Queue clip 2 specifically, then fail it via execution_error.
+    await host.queue(1, 2);
+    emit('execution_start', { prompt_id: 'cp-1' });
+    emit('execution_error', {
+      prompt_id: 'cp-1',
+      node_id: '10',
+      node_type: 'KSampler',
+      exception_message: 'CUDA out of memory',
+    });
+    // After execution_error, activeRendering is cleared so runningBox() falls back to nextBox() (1),
+    // whereas failedSingleClipBox() resolves clip 2's ID.
+    assert.equal(host.runningBox(), 1);
+    assert.equal(host.failedSingleClipBox(), 'clip-two-id');
+
+    studio.root.hidden = false;
+    studio.refreshHistory = () => {};
+    studio.showStory = () => {};
+    studio.syncSaveStatus = () => {};
+    studio.refreshProjectTrigger = () => {};
+    studio.renderNavigation = () => {};
+    studio.refreshPlayer = () => {};
+    studio.giveBack = () => {};
+    studio.refreshNativeStory = () => {};
+    studio.refreshCheckpoints = () => {};
+    studio.host = host;
+
+    const copied = [];
+    const origNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    try {
+      Object.defineProperty(globalThis, 'navigator', {
+        value: { clipboard: { writeText: async (text) => { copied.push(text); } } },
+        configurable: true,
+        writable: true,
+      });
+      await studio._copyRenderFailure();
+      assert.equal(copied.length, 1);
+      assert.match(copied[0], /Clip: 2/);
+    } finally {
+      if (origNavigatorDesc) Object.defineProperty(globalThis, 'navigator', origNavigatorDesc);
+      else delete globalThis.navigator;
+    }
+
+    // Simulate missing model after single-clip failure when _pendingPreflightAction is null:
+    // recheckModelPreflight({ retry: false }) must supply a fallback retry action from _lastDirectRender.
+    host._pendingPreflightAction = null;
+    liveOutput['1'].inputs.unet_name = 'missing_model.safetensors';
+    const missingReport = await host.recheckModelPreflight({ retry: false });
+    assert.equal(missingReport.ok, false);
+    assert.equal(host.hasPendingPreflightAction(), true);
+    studio.syncModelPreflight(missingReport);
+    assert.equal(studio.preflightBanner.hidden, false);
+    assert.equal(studio.preflightRetryBtn.hidden, false);
+
+    // Fix model and click Re-check & Render -> re-queues clip 2.
+    liveOutput['1'].inputs.unet_name = 'minimax-h3/fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors';
+    const okReport = await host.recheckModelPreflight({ retry: true });
+    assert.equal(okReport.ok, true);
+    assert.equal(promptCalls.length, 2);
+    assert.equal(JSON.parse(promptCalls[1].prompt['5'].inputs.timeline).render_box, 2);
+
+    // Without a pending action or failed single clip, preflight banner hides Retry / Proceed buttons.
+    host._resetBatchState();
+    assert.equal(host._lastDirectRender, null);
+    assert.equal(host.modelPreflight, null);
+    assert.equal(host._pendingPreflightAction, null);
+    liveOutput['1'].inputs.unet_name = 'missing_model.safetensors';
+    const noActionReport = await host.recheckModelPreflight({ retry: false });
+    assert.equal(noActionReport.ok, false);
+    assert.equal(host.hasPendingPreflightAction(), false);
+    studio.syncModelPreflight(noActionReport);
+    assert.equal(studio.preflightBanner.hidden, false);
+    assert.equal(studio.preflightRetryBtn.hidden, true);
+    assert.equal(studio.preflightProceedBtn.hidden, true);
+
+    // Project-switch teardown clears host preflight state and Studio.onProjectSwitched() hides the preflight banner.
+    host._resetBatchState();
+    studio.onProjectSwitched();
+    assert.equal(studio.preflightBanner.hidden, true);
+  } finally {
+    studio.close();
+    sharedApp.rootGraph = origApp.rootGraph;
+    sharedApp.graph = origApp.graph;
+    sharedApp.graphToPrompt = origApp.graphToPrompt;
+    sharedApi.fetchApi = origFetchApi;
+    host.removed = true;
+    clearTimeout(host.timer);
+    clearTimeout(host.stillTimer);
+    clearTimeout(host.referenceTimer);
+  }
+});
+
+test('Studio failure actions guard stale project/close toasts, confirm ok model checks, notify missing node, lock copy & share _preflightLock', async () => {
+  setupStudioDom();
+  const studio = new Studio();
+  studio.root.hidden = false;
+  studio.refreshHistory = () => {};
+  studio.showStory = () => {};
+  studio.syncSaveStatus = () => {};
+  studio.refreshProjectTrigger = () => {};
+  studio.renderNavigation = () => {};
+  studio.refreshPlayer = () => {};
+  studio.giveBack = () => {};
+  studio.refreshNativeStory = () => {};
+  studio.refreshCheckpoints = () => {};
+
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const toasts = [];
+  studio.showStatusToast = (msg) => { toasts.push(msg); };
+
+  let currentProjectId = 'proj-a';
+  let focusResult = false;
+  const recheckResolvers = [];
+  const recheckCalls = [];
+  const host = {
+    projectId: () => currentProjectId,
+    feedNote: null,
+    feedMessage: null,
+    watch: () => watchEvent(idleWatch(), 'execution_error', {
+      prompt_id: 'p-1',
+      node_id: '99',
+      node_type: 'UNETLoader',
+      exception_message: "Value not in list: unet_name: 'missing.safetensors'",
+    }),
+    batchState: () => null,
+    batchActive: () => false,
+    runningBox: () => 1,
+    failedSingleClipBox: () => 'box-1',
+    titleOf: () => 'Loader',
+    nodeTypeOf: () => 'UNETLoader',
+    history: { endGroup() {} },
+    modelPreflightState: () => createUnavailablePreflight('503'),
+    hasPendingPreflightAction: () => true,
+    canRetrySingleClipFailure: () => true,
+    focusWorkflowNode: () => focusResult,
+    recheckModelPreflight: (opts) => new Promise((resolve, reject) => {
+      recheckCalls.push(opts);
+      recheckResolvers.push({ resolve, reject });
+    }),
+    proceedWithoutModelPreflight: () => new Promise(() => {}),
+    editor: {
+      host: { projectAttached: false },
+      state: { boxes: [{ id: 'box-1' }] },
+      box: () => ({ id: 'box-1' }),
+      fullLink: { hidden: true, getAttribute: () => null },
+      fullDownloadLink: { download: '' },
+      partialVideo: null,
+      previewVideo: null,
+      status: null,
+    },
+  };
+  studio.host = host;
+  studio.refresh();
+
+  // 1) _jumpToFailedNode shows notice when focusWorkflowNode returns false.
+  assert.equal(studio._jumpToFailedNode(), false);
+  assert.ok(toasts.some((t) => /could not find the failing node/i.test(t)));
+
+  // 2) checkFailedModelsButton shares _preflightLock with preflight banner buttons and shows ok toast.
+  toasts.length = 0;
+  studio.checkFailedModelsButton.click();
+  studio.checkFailedModelsButton.click();
+  studio.preflightRetryBtn.click();
+  studio.preflightRefreshBtn.click();
+  studio.preflightProceedBtn.click();
+  assert.equal(recheckCalls.length, 1);
+  assert.equal(studio.checkFailedModelsButton.disabled, true);
+  assert.equal(studio.preflightRetryBtn.disabled, true);
+  assert.equal(studio.preflightRefreshBtn.disabled, true);
+  assert.equal(studio.preflightProceedBtn.disabled, true);
+  recheckResolvers.shift().resolve({ ok: true });
+  await flush();
+  assert.equal(studio.checkFailedModelsButton.disabled, false);
+  assert.equal(studio.preflightRetryBtn.disabled, false);
+  assert.ok(toasts.some((t) => /All workflow models look installed\. You can retry the render\./.test(t)));
+
+  // 3) Stale in-flight _checkFailedModels does NOT toast after project switch.
+  toasts.length = 0;
+  studio.hideErrorNotice();
+  studio.checkFailedModelsButton.click();
+  currentProjectId = 'proj-b';
+  studio.onProjectSwitched();
+  recheckResolvers.shift().resolve({ ok: true });
+  await flush();
+  assert.equal(toasts.length, 0, 'stale model check must not toast on switched project');
+  assert.equal(studio.errorToast.hidden, true);
+
+  // 4) _copyRenderFailure locks with runAsyncAction and bails cleanly if Studio closes while awaiting clipboard.
+  const origNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  let resolveClipboard;
+  let clipboardCalls = 0;
+  try {
+    Object.defineProperty(globalThis, 'navigator', {
+      value: {
+        clipboard: {
+          writeText: () => new Promise((resolve) => {
+            clipboardCalls += 1;
+            resolveClipboard = resolve;
+          }),
+        },
+      },
+      configurable: true,
+      writable: true,
+    });
+    studio.copyFailureButton.click();
+    studio.copyFailureButton.click();
+    assert.equal(clipboardCalls, 1, 'runAsyncAction must prevent overlapping clipboard copies');
+    assert.equal(studio.copyFailureButton.disabled, true);
+    assert.equal(studio.copyFailureButton.getAttribute('aria-busy'), 'true');
+    assert.equal(studio.copyFailureButton.textContent, 'Copying…');
+
+    studio.close();
+    resolveClipboard();
+    await flush();
+    assert.equal(toasts.length, 0, 'stale copy must not toast after Studio closes');
+    assert.equal(studio.errorToast.hidden, true);
+  } finally {
+    if (origNavigatorDesc) Object.defineProperty(globalThis, 'navigator', origNavigatorDesc);
+    else delete globalThis.navigator;
+  }
+});
+
+test('TimelineHost.recheckModelPreflight fallback queue() action honors proceedWithoutModelPreflight under 503 without leaking option keys', async () => {
+  setupStudioDom();
+  const { workflow, output: starterOutput } = loadStarterWorkflowPrompt({ mismatchLoaders: false });
+  const liveOutput = structuredClone(starterOutput);
+  let promptCounter = 0;
+  let objectInfoStatus = 200;
+  const promptCalls = [];
+  const graphNodes = new Map(workflow.nodes.map((n) => [n.id, { id: n.id, type: n.type, title: n.title }]));
+  const rootGraph = {
+    id: 'g-proceed-503-test',
+    getNodeById(id) { return graphNodes.get(Number(id)) ?? graphNodes.get(id) ?? null; },
+  };
+  const sharedApp = globalThis.__H3C_TEST_APP__;
+  const sharedApi = globalThis.__H3C_TEST_API__;
+  const origApp = {
+    rootGraph: sharedApp.rootGraph,
+    graph: sharedApp.graph,
+    graphToPrompt: sharedApp.graphToPrompt,
+  };
+  const origFetchApi = sharedApi.fetchApi;
+
+  sharedApp.rootGraph = rootGraph;
+  sharedApp.graph = rootGraph;
+  sharedApp.graphToPrompt = async () => ({
+    output: structuredClone(liveOutput),
+    workflow: structuredClone(workflow),
+  });
+  sharedApi.fetchApi = async (url, init = {}) => {
+    if (url === '/object_info') {
+      if (objectInfoStatus !== 200) {
+        return {
+          ok: false,
+          status: objectInfoStatus,
+          text: async () => 'Service Unavailable',
+          json: async () => ({ error: 'Service Unavailable' }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => STARTER_OBJECT_INFO_INSTALLED };
+    }
+    if (url === '/prompt') {
+      promptCounter += 1;
+      promptCalls.push(JSON.parse(init.body));
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ prompt_id: `p503-${promptCounter}` }),
+        json: async () => ({ prompt_id: `p503-${promptCounter}` }),
+      };
+    }
+    if (url.startsWith('/h3c/timeline/batches')) {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, batches: [], active_batch_id: null }), json: async () => ({ ok: true, batches: [], active_batch_id: null }) };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }), json: async () => ({ ok: true }) };
+  };
+
+  const { TimelineHost } = await import('../../web/h3c_timeline.js');
+  const tlWidget = { name: 'timeline', value: liveOutput['5'].inputs.timeline, computeSize: () => [200, 20] };
+  const node = {
+    id: 5,
+    graph: rootGraph,
+    properties: {},
+    widgets: [tlWidget, { name: 'name', value: 'proceed_503_seq' }, { name: 'context_frames', value: 39 }],
+    inputs: [],
+    outputs: [],
+    size: [440, 320],
+    addDOMWidget: () => ({ serialize: false, options: {} }),
+    addWidget: () => ({ serialize: false, options: {} }),
+    setDirtyCanvas() {},
+  };
+
+  const host = new TimelineHost(node);
+  host.saved = { ready: Promise.resolve(), flush: async () => {}, changed() {}, destroy() {} };
+  try {
+    // 1) Queue clip 1 via queue(), then fail it with execution_error so _pendingPreflightAction is null.
+    await host.queue(1, 1);
+    assert.equal(promptCalls.length, 1);
+    sharedApi.emit('execution_start', { prompt_id: 'p503-1' });
+    sharedApi.emit('execution_error', {
+      prompt_id: 'p503-1',
+      node_id: '1',
+      node_type: 'UNETLoader',
+      exception_message: "Value not in list: unet_name: 'missing.safetensors'",
+    });
+    assert.equal(host.canRetrySingleClipFailure(), true);
+    assert.equal(host.hasPendingPreflightAction(), false);
+
+    // 2) Now /object_info returns 503; clicking Check models (recheckModelPreflight) produces an
+    //    unavailable preflight report with the fallback queue() pendingAction.
+    objectInfoStatus = 503;
+    const report = await host.recheckModelPreflight({ retry: false });
+    assert.equal(report.unavailable, true);
+    assert.equal(host.hasPendingPreflightAction(), true);
+
+    // 3) Clicking Proceed anyway must queue /prompt (not re-block on 503) and must not leak
+    //    skipPreflight / skipIfUnavailable into _lastDirectRender.args[6].
+    await host.proceedWithoutModelPreflight();
+    assert.equal(promptCalls.length, 2, 'proceedWithoutModelPreflight must queue failed clip while /object_info returns 503');
+    assert.equal(host.modelPreflight, null);
+    assert.equal(host.hasPendingPreflightAction(), false);
+    const savedOpts = host._lastDirectRender?.args?.[6] ?? {};
+    assert.equal('skipPreflight' in savedOpts, false, 'unprefixed skipPreflight must not leak into _lastDirectRender.args[6]');
+    assert.equal('skipIfUnavailable' in savedOpts, false, 'unprefixed skipIfUnavailable must not leak into _lastDirectRender.args[6]');
+    assert.equal('_skipPreflight' in savedOpts, false, '_skipPreflight must be stripped from _lastDirectRender.args[6]');
+    assert.equal('_skipIfUnavailable' in savedOpts, false, '_skipIfUnavailable must be stripped from _lastDirectRender.args[6]');
+  } finally {
+    sharedApp.rootGraph = origApp.rootGraph;
+    sharedApp.graph = origApp.graph;
+    sharedApp.graphToPrompt = origApp.graphToPrompt;
+    sharedApi.fetchApi = origFetchApi;
+    host.removed = true;
+    clearTimeout(host.timer);
+    clearTimeout(host.stillTimer);
+    clearTimeout(host.referenceTimer);
+  }
+});
+
+test('TimelineHost.recheckModelPreflight bails without resurrecting stale banner or pendingAction after _resetBatchState', async () => {
+  setupStudioDom();
+  const { workflow, output: starterOutput } = loadStarterWorkflowPrompt({ mismatchLoaders: true });
+  const liveOutput = structuredClone(starterOutput);
+  const graphNodes = new Map(workflow.nodes.map((n) => [n.id, { id: n.id, type: n.type, title: n.title }]));
+  const rootGraph = {
+    id: 'g-stale-recheck-test',
+    getNodeById(id) { return graphNodes.get(Number(id)) ?? graphNodes.get(id) ?? null; },
+  };
+  const sharedApp = globalThis.__H3C_TEST_APP__;
+  const sharedApi = globalThis.__H3C_TEST_API__;
+  const origApp = {
+    rootGraph: sharedApp.rootGraph,
+    graph: sharedApp.graph,
+    graphToPrompt: sharedApp.graphToPrompt,
+  };
+  const origFetchApi = sharedApi.fetchApi;
+
+  const objectInfoDeferreds = [];
+  sharedApp.rootGraph = rootGraph;
+  sharedApp.graph = rootGraph;
+  sharedApp.graphToPrompt = async () => ({
+    output: structuredClone(liveOutput),
+    workflow: structuredClone(workflow),
+  });
+  sharedApi.fetchApi = (url) => {
+    if (url === '/object_info') {
+      return new Promise((resolve, reject) => {
+        objectInfoDeferreds.push({ resolve, reject });
+      });
+    }
+    if (url.startsWith('/h3c/timeline/batches')) {
+      return Promise.resolve({ ok: true, status: 200, text: async () => JSON.stringify({ ok: true, batches: [], active_batch_id: null }), json: async () => ({ ok: true, batches: [], active_batch_id: null }) });
+    }
+    return Promise.resolve({ ok: true, status: 200, text: async () => JSON.stringify({ ok: true }), json: async () => ({ ok: true }) });
+  };
+
+  const { TimelineHost } = await import('../../web/h3c_timeline.js');
+  const tlWidget = { name: 'timeline', value: liveOutput['5'].inputs.timeline, computeSize: () => [200, 20] };
+  const node = {
+    id: 5,
+    graph: rootGraph,
+    properties: {},
+    widgets: [tlWidget, { name: 'name', value: 'stale_recheck_seq' }, { name: 'context_frames', value: 39 }],
+    inputs: [],
+    outputs: [],
+    size: [440, 320],
+    addDOMWidget: () => ({ serialize: false, options: {} }),
+    addWidget: () => ({ serialize: false, options: {} }),
+    setDirtyCanvas() {},
+  };
+
+  const host = new TimelineHost(node);
+  host.saved = { ready: Promise.resolve(), flush: async () => {}, changed() {}, destroy() {} };
+  try {
+    // 1) In-flight recheck resolves with missing models after _resetBatchState() (project switch):
+    //    must bail (return null) and NOT set modelPreflight or _pendingPreflightAction.
+    let projectACalls = 0;
+    host._pendingPreflightAction = async () => { projectACalls += 1; };
+    const staleMissingPromise = host.recheckModelPreflight({ retry: false });
+    assert.equal(objectInfoDeferreds.length, 1);
+    host._resetBatchState();
+    objectInfoDeferreds.shift().resolve({ ok: true, status: 200, json: async () => STARTER_OBJECT_INFO_INSTALLED });
+    const staleMissingResult = await staleMissingPromise;
+    assert.equal(staleMissingResult, null);
+    assert.equal(host.modelPreflight, null);
+    assert.equal(host.hasPendingPreflightAction(), false);
+
+    // 2) In-flight recheck with retry:true resolves ok after _resetBatchState():
+    //    must bail and NOT invoke Project A's pendingAction.
+    liveOutput['1'].inputs.unet_name = 'minimax-h3/fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors';
+    liveOutput['2'].inputs.clip_name = 'minimax-h3/qwen3vl_32b_minimax_h3_int8_convrot.safetensors';
+    liveOutput['3'].inputs.vae_name = 'minimax-h3/minimax_h3_video_vae_int8_convrot.safetensors';
+    liveOutput['4'].inputs.vae_name = 'minimax-h3/minimax_h3_audio_vae_fp32.safetensors';
+    host._pendingPreflightAction = async () => { projectACalls += 1; };
+    const staleRetryPromise = host.recheckModelPreflight({ retry: true });
+    assert.equal(objectInfoDeferreds.length, 1);
+    host._resetBatchState();
+    objectInfoDeferreds.shift().resolve({ ok: true, status: 200, json: async () => STARTER_OBJECT_INFO_INSTALLED });
+    const staleRetryResult = await staleRetryPromise;
+    assert.equal(staleRetryResult, null);
+    assert.equal(projectACalls, 0, 'stale recheckModelPreflight must not execute Project A pendingAction after project switch');
+    assert.equal(host.modelPreflight, null);
+    assert.equal(host.hasPendingPreflightAction(), false);
+
+    // 3) In-flight recheck rejects (/object_info error) after _resetBatchState():
+    //    must bail and NOT resurrect an unavailable preflight banner onto Project B.
+    host._pendingPreflightAction = async () => { projectACalls += 1; };
+    const staleErrorPromise = host.recheckModelPreflight({ retry: false });
+    assert.equal(objectInfoDeferreds.length, 1);
+    host._resetBatchState();
+    objectInfoDeferreds.shift().reject(new Error('503 Service Unavailable'));
+    const staleErrorResult = await staleErrorPromise;
+    assert.equal(staleErrorResult, null);
+    assert.equal(host.modelPreflight, null);
+    assert.equal(host.hasPendingPreflightAction(), false);
+  } finally {
+    sharedApp.rootGraph = origApp.rootGraph;
+    sharedApp.graph = origApp.graph;
+    sharedApp.graphToPrompt = origApp.graphToPrompt;
+    sharedApi.fetchApi = origFetchApi;
+    host.removed = true;
+    clearTimeout(host.timer);
+    clearTimeout(host.stillTimer);
+    clearTimeout(host.referenceTimer);
+  }
 });
