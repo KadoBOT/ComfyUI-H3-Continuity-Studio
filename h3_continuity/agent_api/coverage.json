@@ -166,6 +166,12 @@
         "h3_list_projects"
       ]
     },
+    "GET /h3c/projects/backup-settings": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_backup_settings"
+      ]
+    },
     "GET /h3c/projects/by-sequence/{sequence}": {
       "status": "mcp_covered",
       "tools": [
@@ -446,6 +452,12 @@
       "status": "mcp_covered",
       "tools": [
         "h3_upload_media"
+      ]
+    },
+    "POST /h3c/projects/backup-settings": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_backup_settings"
       ]
     },
     "POST /h3c/projects/import": {
@@ -935,7 +947,8 @@
         "h3_project_import_json",
         "h3_project_import_archive",
         "h3_project_manage",
-        "h3_checkpoints"
+        "h3_checkpoints",
+        "h3_backup_settings"
       ],
       "source": "docs/MCP.md"
     },

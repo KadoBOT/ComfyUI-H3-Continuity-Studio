@@ -2353,6 +2353,40 @@ async def project_snapshot(request):
         return web.json_response({"error": str(error)}, status=400)
 
 
+async def project_backup_settings_get(request):
+    try:
+        settings = await _run(_FAST_EXECUTOR, project_store.load_backup_settings)
+        return web.json_response({"ok": True, "settings": settings})
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="project_backup_settings_get")
+    except (ValueError, OSError, KeyError, TypeError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
+async def project_backup_settings_save(request):
+    try:
+        body = await _object(request)
+        if body is None:
+            raise ValueError("Backup settings request must be a JSON object.")
+        if "settings" in body:
+            nested = body.get("settings")
+            if not isinstance(nested, dict):
+                raise ValueError("Backup settings must be a JSON object.")
+            updates = nested
+        else:
+            updates = {
+                key: body[key]
+                for key in project_store.DEFAULT_BACKUP_SETTINGS
+                if key in body
+            }
+        settings = await _run(_FAST_EXECUTOR, project_store.save_backup_settings, updates)
+        return web.json_response({"ok": True, "settings": settings})
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="project_backup_settings_save")
+    except (ValueError, OSError, KeyError, TypeError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
 async def project_checkpoint_save(request):
     try:
         pid = request.match_info["id"]
@@ -2375,8 +2409,12 @@ async def project_checkpoint_save(request):
             body.get("name"),
             timeline=timeline,
             sequence=sequence,
+            kind=body.get("kind", "manual"),
         )
-        return web.json_response({"checkpoint": checkpoint})
+        return web.json_response({
+            "checkpoint": checkpoint,
+            "skipped": bool(checkpoint.get("skipped", False)),
+        })
     except (studio_db.StudioStorageError, sqlite3.Error) as error:
         return _storage_error_response(error, route="project_checkpoint_save")
     except (ValueError, OSError, KeyError, TypeError) as error:
@@ -3501,6 +3539,8 @@ def register():
     routes.delete(CAST_ASSET_ITEM_ROUTE)(cast_assets_delete)
     routes.get(CAST_ASSET_MEDIA_ROUTE)(cast_assets_media)
     routes.get("/h3c/projects")(projects_list)
+    routes.get("/h3c/projects/backup-settings")(project_backup_settings_get)
+    routes.post("/h3c/projects/backup-settings")(project_backup_settings_save)
     routes.get("/h3c/projects/by-sequence/{sequence}")(project_by_sequence)
     routes.post("/h3c/projects/import")(project_import)
     routes.post("/h3c/projects/import-archive")(project_import_archive)
