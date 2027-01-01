@@ -1836,7 +1836,7 @@ export function buildStudioCommands(studio) {
       shortcuts: [],
       keywords: 'diagnostics bundle support logs bug report troubleshoot',
       isEnabled: () => Boolean(studio?.downloadDiagnostics),
-      run: (s) => s.downloadDiagnostics?.({ buttonEl: s.shortcutsDiagnosticsBtn }),
+      run: (s) => s.downloadDiagnostics?.(),
     },
     {
       id: 'toggle-shortcuts',
@@ -1991,14 +1991,7 @@ export class ShortcutsModal {
     title.id = 'h3cx-shortcuts-title';
 
     const headActions = el('div', 'h3cx-shortcuts-head-actions');
-    const diagnosticsBtn = this.diagnosticsButton = el('button', 'h3ct-button h3cx-diagnostics-btn', 'Download diagnostics');
-    diagnosticsBtn.type = 'button';
-    diagnosticsBtn.title = 'Download a redacted diagnostics bundle for troubleshooting';
-    diagnosticsBtn.addEventListener('click', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      this.studio?.downloadDiagnostics?.({ buttonEl: diagnosticsBtn });
-    });
+    this.diagnosticsButton = null;
 
     const closeBtn = this.closeButton = el('button', 'h3c-dialog-close h3c-sc-close', '×');
     closeBtn.type = 'button';
@@ -2010,7 +2003,7 @@ export class ShortcutsModal {
       this.close();
     });
 
-    headActions.append(diagnosticsBtn, closeBtn);
+    headActions.append(closeBtn);
     titleRow.append(title, headActions);
 
     const diagStatus = this.diagnosticsStatus = el('p', 'h3cx-shortcuts-diagnostics-status');
