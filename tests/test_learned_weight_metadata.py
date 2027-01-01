@@ -58,7 +58,7 @@ def _discover_h3c_classes() -> dict[str, tuple[Path, ast.ClassDef, list[str]]]:
     return found
 
 
-def _patch_fake_models(sizes_by_name: dict[str, int]):
+def _patch_fake_models(sizes_by_name: dict[str, int], *, lora_roots: list[str] | tuple[str, ...] | None = None):
     fake_fp = types.ModuleType("folder_paths")
 
     def fake_get_full_path(folder, filename):
@@ -69,6 +69,9 @@ def _patch_fake_models(sizes_by_name: dict[str, int]):
         return None
 
     fake_fp.get_full_path = fake_get_full_path
+    if lora_roots is not None:
+        roots = [str(r) for r in lora_roots]
+        fake_fp.get_folder_paths = lambda folder: list(roots) if folder == "loras" else []
     real_getsize = os.path.getsize
 
     def fake_getsize(path):
@@ -300,49 +303,62 @@ class NodeWeightsFingerprintTest(unittest.TestCase):
 
     def test_scene_memory_lora_fingerprint_invalidates_on_external_lora_change(self):
         with tempfile.TemporaryDirectory() as tmp:
-            ext_lora = Path(tmp) / "scene_a.safetensors"
+            loras_dir = Path(tmp) / "loras"
+            loras_dir.mkdir()
+            ext_lora = loras_dir / "scene_a.safetensors"
             ext_lora.write_bytes(b"scene-v1" * 64)
             inputs = {"enabled": True, "strength": 0.85, "lora_path": str(ext_lora)}
 
-            fp1 = continuity_resolution.node_weights_fingerprint("H3C_SceneMemoryLoRA", inputs)
-            self._bump_file(ext_lora, b"scene-v2" * 64)
-            fp2 = continuity_resolution.node_weights_fingerprint("H3C_SceneMemoryLoRA", inputs)
-            self.assertNotEqual(fp1, fp2)
-
-            # Online mode (blank lora_path) emits deterministic online sentinel.
-            fp_online = continuity_resolution.node_weights_fingerprint(
-                "H3C_SceneMemoryLoRA", {"enabled": True, "strength": 0.85, "lora_path": ""}
+            fake_fp = types.ModuleType("folder_paths")
+            fake_fp.get_folder_paths = lambda cat: [str(loras_dir)] if cat == "loras" else []
+            fake_fp.get_full_path = (
+                lambda cat, name: str(loras_dir / name)
+                if cat == "loras" and (loras_dir / name).is_file()
+                else None
             )
-            self.assertEqual(fp_online, ("scene_lora", "online"))
+            with mock.patch.dict(sys.modules, {"folder_paths": fake_fp}):
+                fp1 = continuity_resolution.node_weights_fingerprint("H3C_SceneMemoryLoRA", inputs)
+                self._bump_file(ext_lora, b"scene-v2" * 64)
+                fp2 = continuity_resolution.node_weights_fingerprint("H3C_SceneMemoryLoRA", inputs)
+                self.assertNotEqual(fp1, fp2)
 
-            # Disabled / zero strength emits deterministic off sentinel.
-            self.assertEqual(
-                continuity_resolution.node_weights_fingerprint(
-                    "H3C_SceneMemoryLoRA", {"enabled": False, "strength": 0.85, "lora_path": str(ext_lora)}
-                ),
-                ("scene_lora", "off"),
-            )
-            self.assertEqual(
-                continuity_resolution.node_weights_fingerprint(
-                    "H3C_SceneMemoryLoRA", {"enabled": True, "strength": 0.0, "lora_path": str(ext_lora)}
-                ),
-                ("scene_lora", "off"),
-            )
+                # Online mode (blank lora_path) emits deterministic online sentinel.
+                fp_online = continuity_resolution.node_weights_fingerprint(
+                    "H3C_SceneMemoryLoRA", {"enabled": True, "strength": 0.85, "lora_path": ""}
+                )
+                self.assertEqual(fp_online, ("scene_lora", "online"))
 
-            # Linked lora_path fails closed with NaN.
-            self.assertTrue(math.isnan(continuity_resolution.node_weights_fingerprint(
-                "H3C_SceneMemoryLoRA", {"enabled": True, "strength": 0.85, "lora_path": None}
-            )))
+                # Disabled / zero strength emits deterministic off sentinel.
+                self.assertEqual(
+                    continuity_resolution.node_weights_fingerprint(
+                        "H3C_SceneMemoryLoRA", {"enabled": False, "strength": 0.85, "lora_path": str(ext_lora)}
+                    ),
+                    ("scene_lora", "off"),
+                )
+                self.assertEqual(
+                    continuity_resolution.node_weights_fingerprint(
+                        "H3C_SceneMemoryLoRA", {"enabled": True, "strength": 0.0, "lora_path": str(ext_lora)}
+                    ),
+                    ("scene_lora", "off"),
+                )
+
+                # Linked lora_path fails closed with NaN.
+                self.assertTrue(math.isnan(continuity_resolution.node_weights_fingerprint(
+                    "H3C_SceneMemoryLoRA", {"enabled": True, "strength": 0.85, "lora_path": None}
+                )))
 
 
 class RunRecordLearnedWeightsTest(unittest.TestCase):
     def test_generation_records_all_three_learned_weight_nodes_and_fingerprints(self):
         with tempfile.TemporaryDirectory() as tmp:
-            wdir = Path(tmp)
+            wdir = Path(tmp) / "weights"
+            loras_dir = Path(tmp) / "loras"
+            wdir.mkdir()
+            loras_dir.mkdir()
             cal_file = wdir / "my_cal.safetensors"
             lora_file = wdir / "my_seam_lora.safetensors"
             adapter_file = wdir / "my_adapter.safetensors"
-            ext_lora = Path(tmp) / "external_scene_lora.safetensors"
+            ext_lora = loras_dir / "external_scene_lora.safetensors"
             for f, payload in (
                 (cal_file, b"cal-data" * 32),
                 (lora_file, b"lora-data" * 32),
@@ -388,7 +404,15 @@ class RunRecordLearnedWeightsTest(unittest.TestCase):
                 },
             }
 
-            with mock.patch.object(continuity_resolution, "WEIGHTS_DIR", wdir):
+            fake_fp = types.ModuleType("folder_paths")
+            fake_fp.get_folder_paths = lambda cat: [str(loras_dir)] if cat == "loras" else []
+            fake_fp.get_full_path = (
+                lambda cat, name: str(loras_dir / name)
+                if cat == "loras" and (loras_dir / name).is_file()
+                else None
+            )
+            with mock.patch.dict(sys.modules, {"folder_paths": fake_fp}), \
+                    mock.patch.object(continuity_resolution, "WEIGHTS_DIR", wdir):
                 gen = run_record.generation(prompt, "4", continues=False, protection_active=False)
 
             self.assertEqual(gen["models"], ["base_h3.safetensors"])
@@ -491,13 +515,15 @@ class RunRecordLearnedWeightsTest(unittest.TestCase):
 class VramFitLearnedWeightsTest(unittest.TestCase):
     def test_external_50mib_scene_memory_lora_adds_exact_delta_bytes(self):
         with tempfile.TemporaryDirectory() as tmp:
-            ext_lora = Path(tmp) / "scene_50mb.safetensors"
+            loras_dir = Path(tmp) / "loras"
+            loras_dir.mkdir()
+            ext_lora = loras_dir / "scene_50mb.safetensors"
             ext_size = 50 * MIB
             with open(ext_lora, "wb") as fh:
                 fh.truncate(ext_size)
 
             sizes = {"vid_unet.safetensors": 100 * MIB}
-            p_fp, p_size = _patch_fake_models(sizes)
+            p_fp, p_size = _patch_fake_models(sizes, lora_roots=[str(loras_dir)])
             with p_fp, p_size:
                 base_graph = {
                     "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "vid_unet.safetensors"}},
@@ -806,6 +832,185 @@ class VramFitLearnedWeightsTest(unittest.TestCase):
             }
             est_missing = vram_fit.estimate_prompt_vram(missing_path)
             self.assertTrue(est_missing.unknown)
+
+
+class ExplicitLoraPathConfinementSecurityTest(unittest.TestCase):
+    """Negative security tests verifying unconfined lora_path inputs fail closed across
+    fingerprint_inputs (node_weights_fingerprint), vram_fit, and run_record without
+    touching the filesystem or network.
+    """
+
+    def test_unconfined_lora_path_fails_closed_across_fingerprint_vram_and_run_record(self):
+        import builtins
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            loras_dir = root / "loras"
+            outside_dir = root / "outside"
+            loras_dir.mkdir()
+            outside_dir.mkdir()
+
+            outside_lora = outside_dir / "canary_outside.safetensors"
+            outside_lora.write_bytes(b"secret-outside-bytes" * 64)
+            non_safetensors = loras_dir / "notes.txt"
+            non_safetensors.write_text("not a safetensors file", encoding="utf-8")
+
+            escape_link = loras_dir / "escape_link.safetensors"
+            try:
+                os.symlink(str(outside_lora), str(escape_link))
+                has_symlink = True
+            except OSError:
+                has_symlink = False
+
+            rejected_paths = [
+                str(outside_lora),
+                "../outside/canary_outside.safetensors",
+                r"..\outside\canary_outside.safetensors",
+                str(non_safetensors),
+                "notes.txt",
+                "/etc/passwd.safetensors",
+                r"\outside\canary_outside.safetensors",
+                "scene.safetensors\x00.txt",
+            ]
+            if has_symlink:
+                rejected_paths.extend([str(escape_link), "escape_link.safetensors"])
+
+            unc_and_device_paths = [
+                r"\\attacker\share\evil.safetensors",
+                r"\\attacker\\share\evil.safetensors",
+                r"\\\attacker\share\evil.safetensors",
+                r"\\attacker.safetensors",
+                "//attacker/share/evil.safetensors",
+                r"\\.\PhysicalDrive0.safetensors",
+                r"\\?\C:\evil.safetensors",
+                "//./PhysicalDrive0.safetensors",
+                "//?/C:/evil.safetensors",
+            ]
+
+            sizes = {"vid_unet.safetensors": 100 * MIB}
+            p_fp, p_size = _patch_fake_models(sizes, lora_roots=[str(loras_dir)])
+
+            outside_norm = os.path.normcase(os.path.realpath(str(outside_lora)))
+            real_stat = os.stat
+            real_getsize = os.path.getsize
+            real_isfile = os.path.isfile
+            real_isdir = os.path.isdir
+            real_open = builtins.open
+            real_realpath = os.path.realpath
+
+            def _is_forbidden_target(target) -> bool:
+                try:
+                    raw = os.fspath(target)
+                except TypeError:
+                    return False
+                if not isinstance(raw, str):
+                    return False
+                if "attacker" in raw.lower() or "physicaldrive0" in raw.lower() or raw.startswith(("\\\\?\\", "//?/")):
+                    return True
+                return os.path.normcase(real_realpath(raw)) == outside_norm or "canary_outside" in raw
+
+            def _guard(fn, name):
+                def _wrapped(path, *args, **kwargs):
+                    if _is_forbidden_target(path):
+                        raise AssertionError(f"Unconfined lora_path reached {name}({path!r})")
+                    return fn(path, *args, **kwargs)
+                return _wrapped
+
+            with p_fp, p_size:
+                for bad_path in rejected_paths:
+                    with (
+                        mock.patch("os.stat", side_effect=_guard(real_stat, "os.stat")),
+                        mock.patch("os.path.getsize", side_effect=_guard(real_getsize, "os.path.getsize")),
+                        mock.patch("os.path.isfile", side_effect=_guard(real_isfile, "os.path.isfile")),
+                        mock.patch("os.path.isdir", side_effect=_guard(real_isdir, "os.path.isdir")),
+                        mock.patch("builtins.open", side_effect=_guard(real_open, "open")),
+                    ):
+                        # 1. fingerprint_inputs -> node_weights_fingerprint returns NaN
+                        fp = continuity_resolution.node_weights_fingerprint(
+                            "H3C_SceneMemoryLoRA",
+                            {"enabled": True, "strength": 0.85, "lora_path": bad_path},
+                        )
+                        self.assertTrue(
+                            isinstance(fp, float) and math.isnan(fp),
+                            f"Expected NaN fingerprint for rejected lora_path={bad_path!r}, got {fp!r}",
+                        )
+
+                        graph = {
+                            "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "vid_unet.safetensors"}},
+                            "2": {
+                                "class_type": "H3C_SceneMemoryLoRA",
+                                "inputs": {
+                                    "model": ["1", 0],
+                                    "enabled": True,
+                                    "strength": 0.85,
+                                    "lora_path": bad_path,
+                                },
+                            },
+                        }
+
+                        # 2. vram_fit returns unknown=True
+                        est = vram_fit.estimate_prompt_vram(graph)
+                        self.assertTrue(
+                            est.unknown,
+                            f"Expected unknown=True in vram_fit for rejected lora_path={bad_path!r}",
+                        )
+
+                        # 3. run_record omits the rejected lora_path and records no fingerprint for it
+                        gen = run_record.generation(graph, "2", continues=False)
+                        self.assertEqual(
+                            gen["loras"],
+                            [],
+                            f"Expected run_record to omit rejected lora_path={bad_path!r}",
+                        )
+                        self.assertNotIn("fingerprints", gen)
+
+                for bad_unc in unc_and_device_paths:
+                    def _realpath_spy(p):
+                        if isinstance(p, str) and (
+                            "attacker" in p.lower()
+                            or "physicaldrive0" in p.lower()
+                            or p.startswith(("\\\\?\\", "//?/", "\\\\.\\", "//./"))
+                        ):
+                            raise AssertionError(f"UNC/device lora_path reached os.path.realpath({p!r})")
+                        return real_realpath(p)
+
+                    with (
+                        mock.patch("os.path.realpath", side_effect=_realpath_spy),
+                        mock.patch("os.stat", side_effect=_guard(real_stat, "os.stat")),
+                        mock.patch("os.path.getsize", side_effect=_guard(real_getsize, "os.path.getsize")),
+                        mock.patch("os.path.isfile", side_effect=_guard(real_isfile, "os.path.isfile")),
+                        mock.patch("os.path.isdir", side_effect=_guard(real_isdir, "os.path.isdir")),
+                        mock.patch("builtins.open", side_effect=_guard(real_open, "open")),
+                    ):
+                        fp = continuity_resolution.node_weights_fingerprint(
+                            "H3C_SceneMemoryLoRA",
+                            {"enabled": True, "strength": 0.85, "lora_path": bad_unc},
+                        )
+                        self.assertTrue(
+                            isinstance(fp, float) and math.isnan(fp),
+                            f"Expected NaN fingerprint for UNC/device lora_path={bad_unc!r}",
+                        )
+
+                        graph = {
+                            "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "vid_unet.safetensors"}},
+                            "2": {
+                                "class_type": "H3C_SceneMemoryLoRA",
+                                "inputs": {
+                                    "model": ["1", 0],
+                                    "enabled": True,
+                                    "strength": 0.85,
+                                    "lora_path": bad_unc,
+                                },
+                            },
+                        }
+                        est = vram_fit.estimate_prompt_vram(graph)
+                        self.assertTrue(
+                            est.unknown,
+                            f"Expected unknown=True in vram_fit for UNC/device lora_path={bad_unc!r}",
+                        )
+                        gen = run_record.generation(graph, "2", continues=False)
+                        self.assertEqual(gen["loras"], [])
+                        self.assertNotIn("fingerprints", gen)
 
 
 if __name__ == "__main__":

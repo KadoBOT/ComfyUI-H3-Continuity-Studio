@@ -11,7 +11,7 @@ A script or agent can author and render a native Timeline over **HTTP alone**. T
 
 1. **Capabilities.** `GET /h3c/api/v1/capabilities` returns schemas, limits and profile readiness. Keep the reported **profile digest** with your production. The `native-turbo4` profile contains the complete native four-step graph and its exact configured models.
 2. **Instructions.** `GET /h3c/timeline/instructions` returns the `timeline-api`, prompt, text, audio and transition guides and the stdlib client.
-3. **Upload assets.** `POST /h3c/api/v1/assets` (multipart `kind`, `file`, optional `expected_sha256`; kinds `picture`, `guide`, `audio`, `whisper`) returns an ID and hash for the original bytes.
+3. **Upload assets.** `POST /h3c/api/v1/assets` (multipart `kind`, `file`, optional `expected_sha256`; kinds `picture`, `guide`, `audio`, `video`, `whisper`) returns an ID and hash for the original bytes. `GET /h3c/api/v1/assets/{asset_id}` returns stored asset metadata (or streams the verified original bytes with `?download=1`).
 4. **Create a project.** `POST /h3c/api/v1/projects` with a saved `Idempotency-Key` and the authored body.
 5. **Plan.** `POST /projects/{id}/plan` is read-only: it reports dependencies, reuse, native frame ranges, final frames and a `plan_sha256`.
 6. **Render.** `POST /projects/{id}/jobs` with the plan hash and another saved `Idempotency-Key`.
@@ -47,7 +47,9 @@ The three clips and the 29-frame bridge splice to exactly 277 frames. Native out
 
 ## Revisions, plans and idempotency
 
-- `GET /projects/{id}` returns the authored fields, current revision, normalised inspection and read-only native status. The status lists each dialogue cue's place on the Timeline's clock (`dialogue.cues`, without bridge time) and `timing_conflicts`, the messages for a [locked recording](../sound/dialogue.md#lock-a-recording) that a bridge would interrupt or a setting leaves out of the full video; they warn, and do not block a plan. `PUT` replaces the authored body with `expected_revision`; a stale revision is `409 revision_conflict`, and an active render or take lease is `409 project_busy`.
+- `GET /h3c/api/v1/projects` lists managed projects with `cursor` and `limit` (1–100, default 50) pagination.
+- `GET /projects/{id}` returns the authored fields, current revision, normalised inspection and read-only native status. The status lists each dialogue cue's place on the Timeline's clock (`dialogue.cues`, without bridge time) and `timing_conflicts`, the messages for a [locked recording](../sound/dialogue.md#lock-a-recording) that a bridge would interrupt or a setting leaves out of the full video; they warn, and do not block a plan. `PUT /projects/{id}` replaces the authored body with `expected_revision`; a stale revision is `409 revision_conflict`, and an active render or take lease is `409 project_busy`.
+- `POST /h3c/api/v1/projects/{project_id}/clips/{clip_id}/extend` extends a clip under `expected_revision` (if `body.box_id` is supplied it must match the path `clip_id`), advancing the revision and returning the updated project with `extend_plan`.
 - Keys are permanently scoped to project creation or that project's job creation. Retrying a key with the same request returns the original accepted result, even after the job completes. A changed body with the same key is `409 idempotency_conflict`.
 - Jobs advance through `accepted`, `queued`, `running`, `succeeded`, `failed` or `needs_reconciliation`. After a disconnect, poll the known job ID; if the acceptance response was lost, retry the **same body and key**. Never create another production to hide uncertainty.
 - `POST /jobs/{id}/resume` reconciles existing evidence. It does not rerun a failed job or repeat an uncertain native submission.
@@ -66,7 +68,7 @@ A job whose outcome can't be attributed is **held** (`needs_reconciliation`). Be
 
 ## Artifacts, takes and the Studio
 
-Successful jobs expose immutable artifacts (ID, identity, SHA-256, size, frames, fps, geometry). `GET /artifacts/{id}` reads metadata and `…/download` the bytes; old bytes stay identical after re-renders and take switches. `GET /projects/{id}/takes` lists saved takes and `POST /projects/{id}/takes/use` switches one under the revision guard.
+Successful jobs expose immutable artifacts (ID, identity, SHA-256, size, frames, fps, geometry). `GET /artifacts/{id}` reads metadata and `GET /h3c/api/v1/artifacts/{artifact_id}/download` downloads the bytes; old bytes stay identical after re-renders and take switches. `GET /projects/{id}/takes` lists saved takes and `POST /projects/{id}/takes/use` switches one under the revision guard. `POST /h3c/api/v1/projects/{project_id}/export` exports immutable snapshot artifact(s) under `expected_revision` for `kind`: `video`, `stems`, `interchange`, or `subtitles`.
 
 `GET /projects/{id}/workflow` exports an editable workflow, defaulting to `mode=fork` (a new unmanaged sequence). `?mode=attached` shares API revisions with the Studio so it saves through the API, preserves local edits after a 409 and follows existing jobs. While attached, the Studio hides ComfyUI's global queue-clearing Stop control.
 
