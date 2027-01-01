@@ -148,6 +148,168 @@ class StackTest(Takes):
         self.assertEqual(note, "")
         self.assertEqual(written, path)
 
+    def test_freeze_frame_closes_decoder_generator_and_pyav_container(self):
+        main = self.saved("seg_0001", coded(30, 0, SIZE), 0.1, index=1, timeline={"box": "b"})
+        clip = box(
+            "b",
+            12,
+            "Freeze hold.",
+            cut=True,
+            exact=True,
+            freeze={"source_take": main["created"], "source_frame": 5, "frames": 12},
+        )
+        parsed = rules.parse(json.dumps(document([clip], requires=["clip-edits-1"])))
+
+        tracked_gens = []
+        real_frames = stacks._frames
+
+        def _tracked_frames(*args, **kwargs):
+            state = {"closed": False}
+            tracked_gens.append(state)
+            gen = real_frames(*args, **kwargs)
+
+            def _wrapped():
+                try:
+                    yield from gen
+                finally:
+                    gen.close()
+                    state["closed"] = True
+
+            return _wrapped()
+
+        open_read_containers = 0
+        entered_read_containers = 0
+        read_open_at_write_start = []
+        real_av_open = stacks.av.open
+
+        class _TrackedReadContainer:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def __enter__(self):
+                nonlocal open_read_containers, entered_read_containers
+                open_read_containers += 1
+                entered_read_containers += 1
+                return self._inner.__enter__()
+
+            def __exit__(self, exc_type, exc, tb):
+                nonlocal open_read_containers
+                try:
+                    return self._inner.__exit__(exc_type, exc, tb)
+                finally:
+                    open_read_containers -= 1
+
+        def _tracked_av_open(path, mode="r", *args, **kwargs):
+            if mode == "w":
+                read_open_at_write_start.append(open_read_containers)
+                return real_av_open(path, mode=mode, *args, **kwargs)
+            return _TrackedReadContainer(real_av_open(path, mode=mode, *args, **kwargs))
+
+        with mock.patch.object(stacks, "_frames", side_effect=_tracked_frames), \
+             mock.patch.object(stacks.av, "open", side_effect=_tracked_av_open):
+            entry = self.build(parsed, main, {})
+
+        self.assertEqual(len(tracked_gens), 1)
+        self.assertTrue(tracked_gens[0]["closed"])
+        self.assertGreaterEqual(entered_read_containers, 1)
+        self.assertEqual(open_read_containers, 0)
+        self.assertEqual(read_open_at_write_start, [0])
+        found = self.frames(entry)
+        self.assertEqual(len(found), 12)
+        self.assertEqual(label(found[0]), (0, 5))
+        self.assertEqual(label(found[11]), (0, 5))
+
+    def test_mid_encode_exception_closes_all_stream_and_patch_decoders(self):
+        parsed = parse()
+        main, layer_entries = self.videos()
+        patch_entry = self.saved(
+            "patch_p1",
+            coded(12, 2, SIZE),
+            0.2,
+            timeline={"box": "b", "patch": "p1"},
+        )
+        active_patches = [
+            (
+                {
+                    "id": "p1",
+                    "kind": "ai_chunk",
+                    "in_frame": 0,
+                    "out_frame": 12,
+                    "fade_in": 0,
+                    "fade_out": 0,
+                },
+                self.folder,
+                patch_entry,
+            )
+        ]
+
+        tracked_gens = []
+        real_frames = stacks._frames
+
+        def _tracked_frames(*args, **kwargs):
+            state = {"closed": False}
+            tracked_gens.append(state)
+            gen = real_frames(*args, **kwargs)
+
+            def _wrapped():
+                try:
+                    yield from gen
+                finally:
+                    gen.close()
+                    state["closed"] = True
+
+            return _wrapped()
+
+        open_read_containers = 0
+        entered_read_containers = 0
+        real_av_open = stacks.av.open
+
+        class _TrackedReadContainer:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def __enter__(self):
+                nonlocal open_read_containers, entered_read_containers
+                open_read_containers += 1
+                entered_read_containers += 1
+                return self._inner.__enter__()
+
+            def __exit__(self, exc_type, exc, tb):
+                nonlocal open_read_containers
+                try:
+                    return self._inner.__exit__(exc_type, exc, tb)
+                finally:
+                    open_read_containers -= 1
+
+        def _tracked_av_open(path, mode="r", *args, **kwargs):
+            if mode == "w":
+                return real_av_open(path, mode=mode, *args, **kwargs)
+            return _TrackedReadContainer(real_av_open(path, mode=mode, *args, **kwargs))
+
+        encode_calls = 0
+        real_set_color = stacks.set_video_color_properties
+
+        def _fail_mid_encode(frame, space):
+            nonlocal encode_calls
+            encode_calls += 1
+            if encode_calls == 3:
+                raise RuntimeError("simulated mid-encode failure")
+            return real_set_color(frame, space)
+
+        with mock.patch.object(stacks, "_frames", side_effect=_tracked_frames), \
+             mock.patch.object(stacks.av, "open", side_effect=_tracked_av_open), \
+             mock.patch.object(stacks, "set_video_color_properties", side_effect=_fail_mid_encode):
+            with self.assertRaisesRegex(RuntimeError, "simulated mid-encode failure"):
+                self.build(parsed, main, layer_entries, active_patches=active_patches)
+
+        # main stream, layer b2 stream, and patch p1 stream must all be closed
+        self.assertEqual(len(tracked_gens), 3)
+        self.assertTrue(all(g["closed"] for g in tracked_gens))
+        self.assertGreaterEqual(entered_read_containers, 3)
+        self.assertEqual(open_read_containers, 0)
+        leftover_tmps = [f for f in os.listdir(self.folder) if f.endswith(".tmp.mp4")]
+        self.assertEqual(leftover_tmps, [])
+
 
 class StackOutputTest(Takes):
     def setUp(self):
