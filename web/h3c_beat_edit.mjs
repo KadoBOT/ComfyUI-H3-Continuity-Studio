@@ -3,11 +3,11 @@
 // 2. Auto-conform or subdivide unrendered/selected clips to detected beat/bar intervals (H3 17k+5/17k grid or exact: true).
 // 3. 1-click J-Cut & L-Cut split-edit presets (±0.25s / 6f, ±0.5s / 12f, ±1.0s / 24f) across multi-track overlaps & adjacent cuts.
 import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
-import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
-import * as model from './h3c_timeline_model.mjs?v=ab63d21bc2eb';
+import * as tracks from './h3c_tracks.mjs?v=1d1ca8649681';
+import * as model from './h3c_timeline_model.mjs?v=177f694f0ed8';
 import {pruneWindows, resolveWindows} from './h3c_audio_windows.mjs?v=49bd0359f011';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {commitWithUndoToast, isEditorReadOnly} from './h3c_history.mjs?v=0ba32b0562f1';
+import {commitWithUndoToast, isEditorReadOnly} from './h3c_history.mjs?v=0a05d94a769c';
 
 export const STYLE_ID = 'h3c-beat-edit-style';
 export const BEAT_MARKER_PREFIX = 'm_beat_';
@@ -1346,6 +1346,16 @@ export class BeatEditControls {
     return isEditorReadOnly(this.editor);
   }
 
+  isReadOnlyForRender() {
+    if (this.editor?.readOnly?.length) return true;
+    if (this.editor?.promptForm?.hasDrafts?.()) return true;
+    if (typeof this.editor?.promptForm?.hasDrafts === 'function') return false;
+    if (typeof this.editor?.promptDraftsReady === 'function' && Object.hasOwn(this.editor, 'promptDraftsReady')) {
+      return this.editor.promptDraftsReady() === false;
+    }
+    return false;
+  }
+
   runUndoable(mutator, options = {}) {
     const outcome = commitWithUndoToast(this.editor, (state) => mutator(state), options);
     if (outcome.readOnly || !this.editor) return false;
@@ -1508,7 +1518,7 @@ export class BeatEditControls {
   }
 
   render(clip = this.selectedAudioClip()) {
-    const readOnly = this.isReadOnly();
+    const readOnly = this.isReadOnlyForRender();
     const busy = Boolean(this.audioLanes.findingBeats);
     const hasClip = Boolean(clip);
     const beatMarkerCount = countBeatMarkers(this.editor?.state);
