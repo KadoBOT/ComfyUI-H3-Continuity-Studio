@@ -88,30 +88,49 @@ class _RefCountedLock:
 
 _ANCHOR_LOCKS: dict[str, _RefCountedLock] = {}
 _ANCHOR_LOCKS_GUARD = threading.Lock()
+_ANCHOR_ROOT_LOCKS: dict[tuple[str, str], _RefCountedLock] = {}
+_ANCHOR_ROOT_LOCKS_GUARD = threading.Lock()
 
 
 def _normalize_anchor_lock_key(cache_path: str | os.PathLike) -> str:
     return os.path.normcase(os.path.abspath(os.fspath(cache_path)))
 
 
+def _normalize_anchor_root_lock_key(anchors_dir: str | os.PathLike, safe_id: str) -> tuple[str, str]:
+    return (os.path.normcase(os.path.abspath(os.fspath(anchors_dir))), str(safe_id))
+
+
 @contextlib.contextmanager
-def _anchor_lock(cache_path: str | os.PathLike):
-    """Acquire an exclusive per-anchor lock keyed by normalized `cache_path`, cleaning up when unreferenced."""
-    key = _normalize_anchor_lock_key(cache_path)
-    with _ANCHOR_LOCKS_GUARD:
-        entry = _ANCHOR_LOCKS.get(key)
+def _ref_counted_lock(registry: dict, guard: threading.Lock, key):
+    with guard:
+        entry = registry.get(key)
         if entry is None:
             entry = _RefCountedLock()
-            _ANCHOR_LOCKS[key] = entry
+            registry[key] = entry
         entry.refs += 1
     try:
         with entry.lock:
             yield
     finally:
-        with _ANCHOR_LOCKS_GUARD:
+        with guard:
             entry.refs -= 1
-            if entry.refs <= 0 and _ANCHOR_LOCKS.get(key) is entry:
-                _ANCHOR_LOCKS.pop(key, None)
+            if entry.refs <= 0 and registry.get(key) is entry:
+                registry.pop(key, None)
+
+
+@contextlib.contextmanager
+def _anchor_lock(cache_path: str | os.PathLike):
+    """Acquire an exclusive per-anchor lock keyed by normalized `cache_path`, cleaning up when unreferenced."""
+    with _ref_counted_lock(_ANCHOR_LOCKS, _ANCHOR_LOCKS_GUARD, _normalize_anchor_lock_key(cache_path)):
+        yield
+
+
+@contextlib.contextmanager
+def _anchor_root_lock(anchors_dir: str | os.PathLike, safe_id: str):
+    """Acquire a brief per-root cache I/O lock coordinating reads, saves, and pruning without serializing training."""
+    key = _normalize_anchor_root_lock_key(anchors_dir, safe_id)
+    with _ref_counted_lock(_ANCHOR_ROOT_LOCKS, _ANCHOR_ROOT_LOCKS_GUARD, key):
+        yield
 
 
 def parse_blocks(text: str | Sequence[int]) -> tuple[int, ...]:
@@ -1747,9 +1766,18 @@ def _prune_old_anchors(anchors_dir: str, safe_id: str, keep_path: str) -> None:
     if len(entries) <= MAX_ANCHOR_FILES_PER_ROOT:
         return
     keep_norm = os.path.normcase(os.path.abspath(keep_path))
-    others = [p for p in entries if os.path.normcase(os.path.abspath(p)) != keep_norm]
-    others.sort(key=lambda p: os.path.getmtime(p) if os.path.exists(p) else 0.0, reverse=True)
-    for stale in others[MAX_ANCHOR_FILES_PER_ROOT - 1 :]:
+    others: list[tuple[float, str]] = []
+    for p in entries:
+        if os.path.normcase(os.path.abspath(p)) == keep_norm:
+            continue
+        try:
+            others.append((os.path.getmtime(p), p))
+        except OSError:
+            continue
+    if len(others) <= MAX_ANCHOR_FILES_PER_ROOT - 1:
+        return
+    others.sort(key=lambda item: item[0], reverse=True)
+    for _, stale in others[MAX_ANCHOR_FILES_PER_ROOT - 1 :]:
         try:
             os.remove(stale)
         except OSError:
@@ -1858,18 +1886,29 @@ def get_or_adapt_scene_lora(
             max_tokens=max_tokens,
         )
 
+    def _try_load_cached(path: str, r_id: str) -> SceneLoRAAdapter | None:
+        with _anchor_root_lock(os.path.dirname(path), _sanitize_root_id(r_id)):
+            if not os.path.isfile(path):
+                return None
+            try:
+                return load_scene_lora(path)
+            except FileNotFoundError:
+                return None
+
     with sequence_read_lock(seq_folder):
         root_entry, stamp, src_dir, root_id = _resolve_root_entry(segment)
         seq_folder = segment.sequence.folder
     cache_path, stamp_tag = _compute_cache_key(seq_folder, root_id, stamp)
 
     while True:
-        if os.path.isfile(cache_path):
-            return load_scene_lora(cache_path), cache_path, True
+        cached = _try_load_cached(cache_path, root_id)
+        if cached is not None:
+            return cached, cache_path, True
 
         with _anchor_lock(cache_path):
-            if os.path.isfile(cache_path):
-                return load_scene_lora(cache_path), cache_path, True
+            cached = _try_load_cached(cache_path, root_id)
+            if cached is not None:
+                return cached, cache_path, True
 
             core = getattr(model, "model", None)
             diffusion_model = getattr(core, "diffusion_model", None)
@@ -1946,10 +1985,13 @@ def get_or_adapt_scene_lora(
                         cmm.soft_empty_cache()
                     except Exception:
                         pass
-            save_scene_lora(adapter, cache_path)
-            _prune_old_anchors(os.path.dirname(cache_path), _sanitize_root_id(root_id), cache_path)
-            # Warm in-memory cache with the freshly saved file stamp
-            load_scene_lora(cache_path)
+            anchors_dir = os.path.dirname(cache_path)
+            safe_id = _sanitize_root_id(root_id)
+            with _anchor_root_lock(anchors_dir, safe_id):
+                save_scene_lora(adapter, cache_path)
+                _prune_old_anchors(anchors_dir, safe_id, cache_path)
+                # Warm in-memory cache with the freshly saved file stamp
+                load_scene_lora(cache_path)
             return adapter, cache_path, False
 
 

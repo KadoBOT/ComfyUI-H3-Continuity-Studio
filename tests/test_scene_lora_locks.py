@@ -262,6 +262,8 @@ class SceneLoRAPerAnchorLockTests(unittest.TestCase):
             scene_lora._MEM_CACHE.clear()
         with scene_lora._ANCHOR_LOCKS_GUARD:
             scene_lora._ANCHOR_LOCKS.clear()
+        with scene_lora._ANCHOR_ROOT_LOCKS_GUARD:
+            scene_lora._ANCHOR_ROOT_LOCKS.clear()
 
     def tearDown(self):
         shutil.rmtree(self.tmpdir, ignore_errors=True)
@@ -269,6 +271,8 @@ class SceneLoRAPerAnchorLockTests(unittest.TestCase):
             scene_lora._MEM_CACHE.clear()
         with scene_lora._ANCHOR_LOCKS_GUARD:
             scene_lora._ANCHOR_LOCKS.clear()
+        with scene_lora._ANCHOR_ROOT_LOCKS_GUARD:
+            scene_lora._ANCHOR_ROOT_LOCKS.clear()
 
     def test_sequence_read_and_write_locks_do_not_block_during_adaptation(self):
         seq_dir = os.path.join(self.tmpdir, "seq_nonblocking")
@@ -853,6 +857,206 @@ class SceneLoRAPerAnchorLockTests(unittest.TestCase):
         self.assertTrue(torch.allclose(down, torch.full_like(down, 0.875)))
         with scene_lora._ANCHOR_LOCKS_GUARD:
             self.assertEqual(scene_lora._ANCHOR_LOCKS, {})
+
+    def test_two_keys_same_root_concurrent_training_and_synchronized_pruning_no_race(self):
+        seq_dir = os.path.join(self.tmpdir, "seq_two_keys_prune")
+        _, seg = _write_root_segment(seq_dir, box_id="b1")
+        model = _make_dummy_model()
+
+        anchors_dir = os.path.join(seq_dir, scene_lora.ANCHORS_DIR)
+        os.makedirs(anchors_dir, exist_ok=True)
+        base_ns = 1_700_000_000_000_000_000
+        for i in range(scene_lora.MAX_ANCHOR_FILES_PER_ROOT):
+            old_path = os.path.join(anchors_dir, f"scene_b1_old{i:09d}_r2.safetensors")
+            scene_lora.save_scene_lora(_make_dummy_adapter(rank=2, value=0.1 * (i + 1)), old_path)
+            ts = base_ns + i * 1_000_000_000
+            os.utime(old_path, ns=(ts, ts))
+
+        both_in_training = threading.Barrier(2, timeout=3.0)
+        root_locks_during_training: list[int] = []
+        state_lock = threading.Lock()
+        active_pruners = 0
+        max_concurrent_pruners = 0
+        orig_prune = scene_lora._prune_old_anchors
+
+        def fake_adapt(*args, **kwargs):
+            with scene_lora._ANCHOR_ROOT_LOCKS_GUARD:
+                held = len(scene_lora._ANCHOR_ROOT_LOCKS)
+            with state_lock:
+                root_locks_during_training.append(held)
+            both_in_training.wait()
+            return _make_dummy_adapter(rank=kwargs.get("rank", 4), metadata=kwargs.get("metadata"))
+
+        def wrapped_prune(a_dir: str, safe_id: str, keep_path: str) -> None:
+            nonlocal active_pruners, max_concurrent_pruners
+            with state_lock:
+                active_pruners += 1
+                max_concurrent_pruners = max(max_concurrent_pruners, active_pruners)
+            try:
+                threading.Event().wait(0.02)
+                orig_prune(a_dir, safe_id, keep_path)
+            finally:
+                with state_lock:
+                    active_pruners -= 1
+
+        results: dict[int, tuple] = {}
+        errors: list[BaseException] = []
+
+        def run_rank(r: int):
+            try:
+                results[r] = scene_lora.get_or_adapt_scene_lora(model, seg, rank=r, steps=2, blocks="24")
+            except BaseException as exc:
+                errors.append(exc)
+
+        with (
+            mock.patch.object(scene_lora, "adapt_scene_lora", side_effect=fake_adapt),
+            mock.patch.object(scene_lora, "_prune_old_anchors", side_effect=wrapped_prune),
+        ):
+            t1 = threading.Thread(target=run_rank, args=(4,))
+            t2 = threading.Thread(target=run_rank, args=(6,))
+            t1.start()
+            t2.start()
+            t1.join(timeout=5.0)
+            t2.join(timeout=5.0)
+
+        self.assertEqual(errors, [])
+        self.assertEqual(sorted(results.keys()), [4, 6])
+        self.assertEqual(root_locks_during_training, [0, 0])
+        self.assertEqual(max_concurrent_pruners, 1)
+        self.assertTrue(os.path.isfile(results[4][1]))
+        self.assertTrue(os.path.isfile(results[6][1]))
+        remaining = [f for f in os.listdir(anchors_dir) if f.startswith("scene_b1_") and f.endswith(".safetensors")]
+        self.assertEqual(len(remaining), scene_lora.MAX_ANCHOR_FILES_PER_ROOT)
+        with scene_lora._ANCHOR_LOCKS_GUARD:
+            self.assertEqual(scene_lora._ANCHOR_LOCKS, {})
+        with scene_lora._ANCHOR_ROOT_LOCKS_GUARD:
+            self.assertEqual(scene_lora._ANCHOR_ROOT_LOCKS, {})
+
+    def test_cache_hit_and_sibling_pruning_coordinated_without_file_not_found(self):
+        seq_dir = os.path.join(self.tmpdir, "seq_cache_hit_vs_prune")
+        entry, seg = _write_root_segment(seq_dir, box_id="b1")
+        stamp = store.latent_stamp(seq_dir, entry)
+        model = _make_dummy_model()
+
+        cache_path_r4, _ = scene_lora.scene_anchor_path(seq_dir, "b1", stamp, rank=4, steps=2, blocks="24")
+        anchors_dir = os.path.dirname(cache_path_r4)
+        os.makedirs(anchors_dir, exist_ok=True)
+
+        # Make rank=4 the oldest anchor file among MAX_ANCHOR_FILES_PER_ROOT so sibling pruning deletes it.
+        base_ns = 1_700_000_000_000_000_000
+        scene_lora.save_scene_lora(_make_dummy_adapter(rank=4, value=0.25), cache_path_r4)
+        os.utime(cache_path_r4, ns=(base_ns, base_ns))
+        for i in range(1, scene_lora.MAX_ANCHOR_FILES_PER_ROOT):
+            sibling = os.path.join(anchors_dir, f"scene_b1_sib{i:09d}_r2.safetensors")
+            scene_lora.save_scene_lora(_make_dummy_adapter(rank=2, value=0.1 * i), sibling)
+            ts = base_ns + i * 1_000_000_000
+            os.utime(sibling, ns=(ts, ts))
+
+        prune_entered = threading.Event()
+        allow_prune = threading.Event()
+        orig_prune = scene_lora._prune_old_anchors
+        prune_calls: list[str] = []
+
+        def synchronized_prune(a_dir: str, safe_id: str, keep_path: str) -> None:
+            prune_calls.append(keep_path)
+            if len(prune_calls) == 1:
+                prune_entered.set()
+                self.assertTrue(allow_prune.wait(timeout=5.0), "Timed out waiting for reader on root lock")
+            orig_prune(a_dir, safe_id, keep_path)
+
+        adapted_ranks: list[int] = []
+        adapt_lock = threading.Lock()
+
+        def fake_adapt(*args, **kwargs):
+            r = int(kwargs.get("rank", 4))
+            with adapt_lock:
+                adapted_ranks.append(r)
+            return _make_dummy_adapter(rank=r, value=0.5 if r == 4 else 0.75, metadata=kwargs.get("metadata"))
+
+        results: dict[int, tuple] = {}
+        errors: list[BaseException] = []
+
+        def run_rank(r: int):
+            try:
+                results[r] = scene_lora.get_or_adapt_scene_lora(model, seg, rank=r, steps=2, blocks="24")
+            except BaseException as exc:
+                errors.append(exc)
+
+        root_key = scene_lora._normalize_anchor_root_lock_key(anchors_dir, "b1")
+        with (
+            mock.patch.object(scene_lora, "adapt_scene_lora", side_effect=fake_adapt),
+            mock.patch.object(scene_lora, "_prune_old_anchors", side_effect=synchronized_prune),
+        ):
+            t_pruner = threading.Thread(target=run_rank, args=(6,))
+            t_pruner.start()
+            self.assertTrue(prune_entered.wait(timeout=3.0), "Pruner never entered _prune_old_anchors")
+
+            # Start rank=4 reader while rank=6 holds the per-root cache lock and is about to prune rank=4's file.
+            t_reader = threading.Thread(target=run_rank, args=(4,))
+            t_reader.start()
+
+            wait_ev = threading.Event()
+            for _ in range(200):
+                with scene_lora._ANCHOR_ROOT_LOCKS_GUARD:
+                    lock_entry = scene_lora._ANCHOR_ROOT_LOCKS.get(root_key)
+                    if lock_entry is not None and lock_entry.refs >= 2:
+                        break
+                wait_ev.wait(0.005)
+            else:
+                allow_prune.set()
+                self.fail("Reader never queued on _anchor_root_lock while sibling was pruning")
+
+            allow_prune.set()
+            t_pruner.join(timeout=5.0)
+            t_reader.join(timeout=5.0)
+
+        self.assertEqual(errors, [])
+        self.assertEqual(sorted(results.keys()), [4, 6])
+        self.assertEqual(sorted(adapted_ranks), [4, 6])
+        adapter_r4, path_r4, was_cached_r4 = results[4]
+        self.assertFalse(was_cached_r4)
+        self.assertEqual(path_r4, cache_path_r4)
+        self.assertTrue(os.path.isfile(cache_path_r4))
+        down, _ = adapter_r4.layers["blocks.24.attn.out_proj"]
+        self.assertTrue(torch.allclose(down, torch.full_like(down, 0.5)))
+        with scene_lora._ANCHOR_LOCKS_GUARD:
+            self.assertEqual(scene_lora._ANCHOR_LOCKS, {})
+        with scene_lora._ANCHOR_ROOT_LOCKS_GUARD:
+            self.assertEqual(scene_lora._ANCHOR_ROOT_LOCKS, {})
+
+    def test_prune_old_anchors_tolerates_externally_vanished_file(self):
+        anchors_dir = os.path.join(self.tmpdir, "anchors_vanished")
+        os.makedirs(anchors_dir, exist_ok=True)
+        keep_path = os.path.join(anchors_dir, "scene_b1_keep00000000_r4.safetensors")
+        paths = [keep_path] + [
+            os.path.join(anchors_dir, f"scene_b1_old{i:09d}_r4.safetensors")
+            for i in range(scene_lora.MAX_ANCHOR_FILES_PER_ROOT + 1)
+        ]
+        base_ns = 1_700_000_000_000_000_000
+        for idx, p in enumerate(paths):
+            with open(p, "wb") as fh:
+                fh.write(b"stub")
+            ts = base_ns + idx * 1_000_000_000
+            os.utime(p, ns=(ts, ts))
+
+        vanish_target = os.path.normcase(os.path.abspath(paths[1]))
+        orig_getmtime = os.path.getmtime
+        vanished_once = False
+
+        def racing_getmtime(path):
+            nonlocal vanished_once
+            if not vanished_once and os.path.normcase(os.path.abspath(path)) == vanish_target:
+                vanished_once = True
+                os.remove(path)
+            return orig_getmtime(path)
+
+        with mock.patch("os.path.getmtime", side_effect=racing_getmtime):
+            scene_lora._prune_old_anchors(anchors_dir, "b1", keep_path)
+
+        self.assertTrue(vanished_once)
+        self.assertTrue(os.path.isfile(keep_path))
+        remaining = [f for f in os.listdir(anchors_dir) if f.startswith("scene_b1_") and f.endswith(".safetensors")]
+        self.assertLessEqual(len(remaining), scene_lora.MAX_ANCHOR_FILES_PER_ROOT)
 
 
 if __name__ == "__main__":
