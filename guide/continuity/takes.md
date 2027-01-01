@@ -48,7 +48,7 @@ Using a take can put other renders out of date, so **Use** lists them first and 
 
 When the clip gets a new take, the player goes back to the take in use, so a finished render is what you see: this holds while the Studio is open and when you render from the Timeline node (**Generate clip N**) and open the Studio afterwards.
 
-Click **Add to Comp** on any saved clip take to overlay that take over the marked `[In, Out]` range (or the full clip) as a non-destructive `kind: "take"` patch lane—with zero GPU render and zero file duplication. Comped take lanes appear in the collapsible **Edits on Clip N** tray with an eye bypass toggle and remain active across base-take switches. See [Comping takes, the edit tray, and Baking / Flattening](../build/video-editing.md#comping-takes-the-edit-tray-and-baking-flattening).
+Click **Add to Comp** on any saved clip take to overlay that take over the marked `[In, Out]` range (or the full clip) as a non-destructive `kind: "take"` patch lane—with zero GPU render and zero file duplication. Comped take lanes appear in the collapsible **Edits on Clip N** tray with an eye bypass toggle and remain active across base-take switches. See [Comping takes, the edit tray, and Flattening](../build/video-editing.md#comping-takes-the-edit-tray-and-flattening).
 
 Rendered surgical patches (`Visual AI`, `Audio` AI regeneration, and `Fix frame`) keep their own take history in the Patch Inspector's **Takes** tab, where you can play, switch, rate, and prune patch takes independently of the host clip.
 
