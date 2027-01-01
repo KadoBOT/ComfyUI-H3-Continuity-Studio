@@ -7,7 +7,7 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { classifyRenderFailure, estimateRemainingMs, formatDuration, formatRenderFailureForCopy, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=778a7265822b';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=73fc8d0981b9';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=5587d65f52d1';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=1e63f5d83570';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=62c0e42cdf0b';
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
@@ -1921,14 +1921,17 @@ export class Studio {
     });
     this.activityStopBtn.hidden = true;
     this._stillBatchLock = createAsyncLock();
-    const syncStillBatchBusy = (busy) => {
+    this._activeStillBatchLock = null;
+    this._unsubStillBatchLock = null;
+    this._syncStillBatchBusy = (busy) => {
       for (const btn of [this.stillBatchRetryBtn, this.stillBatchSkipBtn, this.stillBatchCancelBtn]) {
-        if (btn) btn.disabled = busy;
+        if (btn) btn.disabled = Boolean(busy);
       }
     };
-    this._stillBatchLock.subscribe(syncStillBatchBusy);
+    this._activeStillBatchLock = this._stillBatchLock;
+    this._unsubStillBatchLock = this._stillBatchLock.subscribe(this._syncStillBatchBusy);
     this.stillBatchRetryBtn = button('Retry', 'Retry the failed still and resume batch generation', () => (
-      runAsyncAction({ button: this.stillBatchRetryBtn, busyLabel: 'Retrying…', lock: this._stillBatchLock }, async () => {
+      runAsyncAction({ button: this.stillBatchRetryBtn, busyLabel: 'Retrying…', lock: this._resolveStillBatchLock() }, async () => {
         this.hideErrorNotice();
         const target = this.host?.retryStillBatch ? this.host : this.host?.editor?.host;
         try {
@@ -1940,7 +1943,7 @@ export class Studio {
     ), 'h3ct-primary h3cx-still-retry');
     this.stillBatchRetryBtn.hidden = true;
     this.stillBatchSkipBtn = button('Skip', 'Skip the failed still and continue to the next queued still', () => (
-      runAsyncAction({ button: this.stillBatchSkipBtn, busyLabel: 'Skipping…', lock: this._stillBatchLock }, async () => {
+      runAsyncAction({ button: this.stillBatchSkipBtn, busyLabel: 'Skipping…', lock: this._resolveStillBatchLock() }, async () => {
         this.hideErrorNotice();
         const target = this.host?.skipStillBatchItem ? this.host : this.host?.editor?.host;
         try {
@@ -1952,6 +1955,7 @@ export class Studio {
     ), 'h3cx-still-skip');
     this.stillBatchSkipBtn.hidden = true;
     this.stillBatchCancelBtn = button('Cancel', 'Cancel the paused still batch and keep completed candidates', () => {
+      if (this._resolveStillBatchLock()?.busy) return;
       this.hideErrorNotice();
       const target = this.host?.cancelStillBatch ? this.host : this.host?.editor?.host;
       target?.cancelStillBatch?.();
@@ -3890,10 +3894,32 @@ export class Studio {
     }
   }
 
+  _resolveStillBatchLock(host = this.host) {
+    const hostLock = typeof host?.stillBatchLock === 'function'
+      ? host.stillBatchLock()
+      : (host?.stillBatchLock?.run ? host.stillBatchLock : null);
+    const editorHost = host?.editor?.host;
+    const editorHostLock = typeof editorHost?.stillBatchLock === 'function'
+      ? editorHost.stillBatchLock()
+      : (editorHost?.stillBatchLock?.run ? editorHost.stillBatchLock : null);
+    const controlLock = host?.editor?.stillBatch?.recoveryLock ?? null;
+    const lock = hostLock ?? editorHostLock ?? controlLock ?? this._stillBatchLock ?? null;
+    if (lock && lock !== this._activeStillBatchLock) {
+      this._unsubStillBatchLock?.();
+      this._activeStillBatchLock = lock;
+      this._unsubStillBatchLock = typeof lock.subscribe === 'function' && typeof this._syncStillBatchBusy === 'function'
+        ? lock.subscribe(this._syncStillBatchBusy)
+        : null;
+      this._syncStillBatchBusy?.(Boolean(lock.busy));
+    }
+    return lock;
+  }
+
   _syncStillBatchActivity(host, watch = null) {
     const batch = host?.stillBatch?.() ?? host?.editor?.host?.stillBatch?.() ?? null;
     if (batch) {
       if (this._activityOverride && !this._stillBatchActivity) return;
+      const lock = this._resolveStillBatchLock(host);
       const scopedWatch = watch ?? host?.watch?.() ?? host?.editor?.host?.watch?.() ?? null;
       const titleOf = (id) => host?.titleOf?.(id) ?? host?.editor?.host?.titleOf?.(id) ?? '';
       const nodeTypeOf = (id) => host?.nodeTypeOf?.(id) ?? host?.editor?.host?.nodeTypeOf?.(id) ?? '';
@@ -3921,13 +3947,16 @@ export class Studio {
         if (this.stillBatchRetryBtn) this.stillBatchRetryBtn.hidden = false;
         if (this.stillBatchSkipBtn) this.stillBatchSkipBtn.hidden = false;
         if (this.stillBatchCancelBtn) this.stillBatchCancelBtn.hidden = false;
+        this._syncStillBatchBusy?.(Boolean(lock?.busy));
         this._stillBatchActivity = true;
         this._syncActivityVisibility?.();
       } else {
+        const hasInterruptError = Boolean(batch.interruptError);
         const text = stillBatchProgressText(batch, scopedWatch, {
           titleOf,
           nodeTypeOf,
           includeStatus: !this.connectionPill,
+          includeError: hasInterruptError,
         });
         const cancel = host?.cancelStillBatch ? () => host.cancelStillBatch()
           : host?.editor?.host?.cancelStillBatch ? () => host.editor.host.cancelStillBatch()
@@ -3935,7 +3964,7 @@ export class Studio {
         const stop = host?.stopStillBatch ? () => host.stopStillBatch()
           : host?.editor?.host?.stopStillBatch ? () => host.editor.host.stopStillBatch()
           : null;
-        this.showActivity({text, onStop: cancel ?? stop});
+        this.showActivity({text, onStop: cancel ?? stop, error: hasInterruptError});
         if (this.stillBatchRetryBtn) this.stillBatchRetryBtn.hidden = true;
         if (this.stillBatchSkipBtn) this.stillBatchSkipBtn.hidden = true;
         if (this.stillBatchCancelBtn) this.stillBatchCancelBtn.hidden = true;
@@ -5248,6 +5277,14 @@ export class Studio {
     this._newProjectController?.close({ restoreFocus: false });
     this.host?.history.endGroup();
     this._teardownTransientUi();
+    if (this._activeStillBatchLock && this._activeStillBatchLock !== this._stillBatchLock) {
+      this._unsubStillBatchLock?.();
+      this._activeStillBatchLock = this._stillBatchLock ?? null;
+      this._unsubStillBatchLock = this._stillBatchLock && typeof this._syncStillBatchBusy === 'function'
+        ? this._stillBatchLock.subscribe(this._syncStillBatchBusy)
+        : null;
+      this._syncStillBatchBusy?.(Boolean(this._stillBatchLock?.busy));
+    }
     this.announcer?.clear?.();
     this._lastExportAnnouncement = '';
     this._clearProgressTick?.();
