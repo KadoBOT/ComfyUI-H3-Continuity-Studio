@@ -1,7 +1,7 @@
 // Multi-clip bulk inspector, attribute clipboard, and Paste Attributes modal.
 // Zero ComfyUI imports so Node DOM tests run directly with tests/web/fake_dom.mjs.
-import * as model from './h3c_timeline_model.mjs?v=ffe5d5766883';
-import * as videoLayers from './h3c_layers.mjs?v=ffe5d5766883';
+import * as model from './h3c_timeline_model.mjs?v=0a073bd2a9b6';
+import * as videoLayers from './h3c_layers.mjs?v=0a073bd2a9b6';
 import * as tracks from './h3c_tracks.mjs?v=1d1ca8649681';
 import { setText, syncChildren, ensureFocusStyle } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
@@ -18,8 +18,8 @@ import {
   syncLoraSelectOptions,
 } from './h3c_lora_controls.mjs?v=54d8aa26e1c2';
 import { PromptPresetsBar } from './h3c_prompt_presets_bar.mjs?v=6fbce09f366f';
-import { markCommittedNumberInput } from './h3c_history.mjs?v=4e2950dd72e3';
-import { formatClipSpeedInputValue, parseCustomSpeedInput } from './h3c_retime_controls.mjs?v=e8c3ee432041';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=d3aeb8b22891';
+import { formatClipSpeedInputValue, parseCustomSpeedInput } from './h3c_retime_controls.mjs?v=493647524d6a';
 
 const STYLE_ID = 'h3ct-bulk-style';
 const MIXED_SENTINEL = '__h3c_mixed__';
