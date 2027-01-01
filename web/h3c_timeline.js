@@ -1,17 +1,17 @@
-import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=d1d747b0b3da';
+import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=5f9c0f4d1446';
 // Mounts the H3 Timeline face on H3C_Timeline nodes, edits the Timeline in the Studio, and keeps its status in sync
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
-import { freshProject } from './h3c_new_project.mjs?v=9cdc78c780e8';
+import { freshProject } from './h3c_new_project.mjs?v=8ed3a7f301b3';
 import { app } from '../../scripts/app.js';
-import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=5353d955fe57';
+import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=233f282bc817';
 import { api } from '../../scripts/api.js';
 import {
   ProjectStoreClient,
   bindPersistenceUnloadGuard,
   formatPersistenceError,
   isProjectNotFoundError,
-} from './h3c_project_store.mjs?v=38f7484d5ae9';
-import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject, resetHostProjectClients, abortHostStoryJobs } from './h3c_project_switch.mjs?v=569955732464';
+} from './h3c_project_store.mjs?v=00338d99a537';
+import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject, resetHostProjectClients, abortHostStoryJobs } from './h3c_project_switch.mjs?v=48dd0ae1f265';
 import { StoryClient } from './h3c_story_client.mjs?v=04c9216e258e';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import { freezeContinuityWeights } from './h3c_continuity_weights.mjs?v=24a5c4cbe455';
@@ -33,7 +33,7 @@ import {
   pauseBatch as pauseServerBatch,
   resumeBatch as resumeServerBatch,
   stopScopedRuns,
-} from './h3c_batch_client.mjs?v=a8f39613f159';
+} from './h3c_batch_client.mjs?v=73fc8d0981b9';
 import {
   DEFAULT_AHEAD,
   DirectRunMonitor,
@@ -46,23 +46,23 @@ import {
   queueAhead,
 } from './h3c_queue_feed.mjs?v=21397ccc972f';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=5130148a4442';
-import { studio } from './h3c_studio.mjs?v=0d9ce6506c4b';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=8f1052e25e12';
+import { studio } from './h3c_studio.mjs?v=1fe23dc3db0c';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=2a114de6d000';
 import { computeStudioCapabilities, optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
-import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=3663aac9052f';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=fe7fdd361455';
-import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=08fc42cd3ca2';
-import {referenceImageFile} from './h3c_reference_sources.mjs?v=51f3df6b1060';
-import { pictureRefs } from './h3c_pictures.mjs?v=61abbab59574';
-import { voiceRefs } from './h3c_voices.mjs?v=70b3068ec004';
+import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=9dd0303fc119';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=407cd6b02fc6';
+import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=ab63d21bc2eb';
+import {referenceImageFile} from './h3c_reference_sources.mjs?v=ed6bfeb852ce';
+import { pictureRefs } from './h3c_pictures.mjs?v=c5187d3f8410';
+import { voiceRefs } from './h3c_voices.mjs?v=0c6691567f6c';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=827b2c80533c';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=3528aef40024';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=5bbb5e69c135';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=b006a004ad29';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=c32486715d26';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=f9c276a1248d';
-import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=ac303740e72c';
+import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=014f593bc668';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {registerProjectAssets} from './h3c_project_assets.mjs?v=b80d1379c7bb';
-import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=586917da885d';
+import {registerProjectAssets} from './h3c_project_assets.mjs?v=c18253240303';
+import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=9fd31c49c7ac';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
 import {openConfirmDialog} from './h3c_confirm_dialog.mjs?v=aeb8cd2731ed';
 import {findClipLoraRouter, compiledClipLoraRouter, wireClipLoraRouterGraph} from './h3c_lora_router.mjs?v=8ffbbc5ce28e';
@@ -2207,12 +2207,14 @@ export class TimelineHost {
     if (project.timeline && typeof project.timeline === 'object') {
       this.writeTimeline(stringifyJSON(project.timeline), resetHistory, true);
     }
-    if (this.editor?.takes) {
+    if (switchedProject) {
+      resetEditorForProject(this.editor);
+    } else if (this.editor?.takes) {
       this.editor.takes.ticket = (this.editor.takes.ticket ?? 0) + 1;
       this.editor.takes.list = null;
       this.editor.takes.asked = null;
     }
-    if (prevSelectedId && this.editor) {
+    if (!switchedProject && prevSelectedId && this.editor) {
       const boxes = Array.isArray(project.timeline?.boxes) ? project.timeline.boxes : [];
       const nextIdx = boxes.findIndex((b) => b?.id === prevSelectedId);
       if (nextIdx >= 0) this.editor.selected = nextIdx;
@@ -2236,7 +2238,7 @@ export class TimelineHost {
     this.node.setDirtyCanvas?.(true, true);
     const shown = studio();
     if (shown.host === this) {
-      if (preserveSelection && typeof shown.onExternalProjectSynced === 'function') {
+      if (!switchedProject && preserveSelection && typeof shown.onExternalProjectSynced === 'function') {
         shown.onExternalProjectSynced(note, checkpoints);
       } else {
         shown.onProjectSwitched?.();
@@ -2337,19 +2339,36 @@ export class TimelineHost {
     return changed || hasStoryContent || hasRefs || hasBeats || hasAi;
   }
 
-  newProjectBusy() {
+  newProjectBusy(action = 'create') {
     const graph = app.rootGraph ?? app.graph;
+    const status = this.editor?.status;
+    const videoBuilding = Boolean(
+      status?.video_export?.building
+      || status?.delivery_video?.building
+      || status?.full_video_building
+      || status?.partial_video_building
+      || status?.preview_video_building,
+    );
     const busy = this.project?.busy || this.project?.project?.active_job || this.project?.project?.active_operation
       || Boolean(this.storyJob) || Boolean(this.checkJob) || Boolean(this.editor?.queuing)
-      || Boolean(this.editor?.queueBatch) || Boolean(this.submitting) || Boolean(this.feed)
+      || Boolean(this.editor?.queueBatch) || Boolean(this.editor?.batchBusy)
+      || Boolean(this.editor?.flattening) || Boolean(this.editor?.importingVideos)
+      || Boolean(this.submitting) || Boolean(this.feeding?.()) || Boolean(this.feed)
       || (this.directPromptIds?.size ?? 0) > 0
+      || videoBuilding
       || Boolean(this.continuousExportClient?.busy)
       || Boolean(this.referenceClient?.busy) || Boolean(this.stillBatchClient?.busy)
       || Boolean(this.stillClient?.active?.size) || Boolean(this.stillClient?.recovering)
       || Boolean(this.editor?.frameImages?.generating)
       || Boolean(this.editor?.pictures?.busy) || Boolean(this.editor?.cast?.busy)
       || (graph?._nodes ?? []).some((node) => node.h3cTimeline?.storyJob || node.h3cTimeline?.checkJob);
-    return busy ? 'Finish or cancel Story writing/checking, or stop this workflow’s active render or Continuous Export, before creating a project.' : null;
+    if (!busy) return null;
+    const verb = action === 'switch'
+      ? 'switching projects'
+      : action === 'delete'
+        ? 'deleting a project'
+        : 'creating a project';
+    return `Finish or cancel Story writing/checking, or stop this workflow’s active render, video export, or Continuous Export, before ${verb}.`;
   }
 
   async newProject(options = {}) {
@@ -2361,7 +2380,7 @@ export class TimelineHost {
     const createFolder = Boolean(typeof options === 'object' && options && options.createFolder);
     const starterTemplateId = (typeof options === 'object' && options ? String(options.starterTemplateId ?? '') : '').trim();
     const check = () => {
-      const reason = this.newProjectBusy();
+      const reason = this.newProjectBusy('create');
       if (reason) throw new Error(reason);
       if ((app.rootGraph ?? app.graph) !== graph || this.removed) throw new Error('The open workflow changed. Open its Studio and try again.');
     };
