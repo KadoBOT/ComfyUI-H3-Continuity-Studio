@@ -3038,6 +3038,13 @@ export class LibraryManager {
     }, async () => {
       this._clearMutationErrorStatus();
       const currentId = this.adapter.currentId?.() ?? null;
+      if (currentId && id === currentId) {
+        const busy = this.adapter.busyReason?.('delete');
+        if (busy) {
+          this.showStatus(busy, true);
+          return;
+        }
+      }
       try {
         await this.post(`/h3c/library/projects/${encodeURIComponent(id)}/trash`, {});
         if (this._destroyed || sessionSeq !== this._sessionSeq) return;
@@ -3089,6 +3096,13 @@ export class LibraryManager {
     const run = async () => {
       this._clearMutationErrorStatus();
       const currentId = this.adapter.currentId?.() ?? null;
+      if (currentId && id === currentId) {
+        const busy = this.adapter.busyReason?.('delete');
+        if (busy) {
+          this.showStatus(busy, true);
+          return;
+        }
+      }
       const body = this.supportsDeleteMediaOption() ? {delete_media: Boolean(deleteMedia)} : {};
       try {
         await this.post(`/h3c/library/projects/${encodeURIComponent(id)}/delete`, body);
@@ -3124,6 +3138,13 @@ export class LibraryManager {
     const run = async () => {
       this._clearMutationErrorStatus();
       const currentId = this.adapter.currentId?.() ?? null;
+      if ((action === 'trash' || action === 'delete') && currentId && ids.includes(currentId)) {
+        const busy = this.adapter.busyReason?.('delete');
+        if (busy) {
+          this.showStatus(busy, true);
+          return;
+        }
+      }
       const body = {ids, action};
       if (action === 'move') body.folder = folder ?? '';
       if (action === 'delete' && this.supportsDeleteMediaOption()) {
