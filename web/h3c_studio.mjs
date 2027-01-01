@@ -16,7 +16,7 @@ import { addPictures } from './h3c_pictures.mjs?v=57dfd93ad527';
 import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
 
 import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame as partialTimelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=5128c375c552';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=be70cf53382b';
+import { buildSequencePlaylist, hasPlayableSequence, normalizeViewerGuide, normalizeViewerZoom, SequencePlayer } from './h3c_sequence_player.mjs?v=4ae4e27c159c';
 import { ComparePlayer } from './h3c_compare_player.mjs?v=03ffd4931b14';
 import {historyShortcut} from './h3c_history.mjs?v=9fd31c49c7ac';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -2502,6 +2502,8 @@ export class Studio {
       expandedZoom: number(saved.expandedZoom, 1, ZOOM_MAX),
       expanded,
       minimized,
+      viewerZoom: normalizeViewerZoom(saved.viewerZoom),
+      viewerGuide: normalizeViewerGuide(saved.viewerGuide),
     };
   }
 
@@ -11224,8 +11226,15 @@ export class Studio {
     }
   }
 
+  _hasActiveStageOverlay() {
+    return Boolean(this.patchInspector?._maskOpen || this._stageAnnotations?.isOpen?.());
+  }
+
   setForceBaseTake(enabled) {
     const next = Boolean(enabled);
+    if (next) {
+      this.sequencePlayer?.resetViewerZoom?.({ emit: false });
+    }
     if (next === this._forceBaseTake) return;
     if (next) {
       if (!this._savedStageForBaseTake) {
@@ -11251,6 +11260,7 @@ export class Studio {
 
   openStageBoxOverlay(config = {}) {
     if (!this.stage) return false;
+    this.sequencePlayer?.resetViewerZoom?.({ emit: false });
     if (this.patchInspector?._maskOpen) {
       this.patchInspector.closeMaskEditor({ restoreFocus: false, keepBaseTake: Boolean(config.forceBaseTake) });
     }
@@ -12568,6 +12578,14 @@ export class Studio {
     if (this.view === 'chosen' && (this.chosen?.bridge || this.chosen?.patch)) {
       return false;
     }
+    if (this._isSequenceMounted?.() && this.sequencePlayer) {
+      const z = this.sequencePlayer.viewerZoom;
+      const px = Number(this.sequencePlayer.panX) || 0;
+      const py = Number(this.sequencePlayer.panY) || 0;
+      if ((z != null && z !== 'fit') || px !== 0 || py !== 0) {
+        return false;
+      }
+    }
     return true;
   }
 
@@ -12769,6 +12787,9 @@ export class Studio {
   }
 
   syncStageMaskPreview() {
+    if (this._hasActiveStageOverlay()) {
+      this.sequencePlayer?.resetViewerZoom?.({ emit: false });
+    }
     const canvas = this.stageMaskPreview;
     if (!canvas) return;
     if (!this._canShowStageMaskPreview()) {
@@ -13051,6 +13072,7 @@ export class Studio {
     const mountedFresh = !player;
     if (player) {
       player.updatePlaylist(playlist);
+      if (this._hasActiveStageOverlay()) player.resetViewerZoom?.({emit: false});
     } else {
       const editor = this.host?.editor;
       const tlSize = this.host?.timelineSize?.() ?? editor?.host?.timelineSize?.() ?? null;
@@ -13061,6 +13083,19 @@ export class Studio {
         height,
         loop: this.effectiveLoopPlayback('full'),
         playbackRate: this._effectivePlaybackRate(),
+        viewerZoom: this._hasActiveStageOverlay() ? 'fit' : (this.layout?.viewerZoom ?? 'fit'),
+        viewerGuide: this.layout?.viewerGuide ?? 'off',
+        isViewerInteractionBlocked: () => this._hasActiveStageOverlay(),
+        onViewerTransformChange: () => {
+          this.syncStageMaskPreview?.();
+        },
+        onViewerPrefsChange: ({viewerZoom, viewerGuide}) => {
+          if (this.layout) {
+            this.layout.viewerZoom = normalizeViewerZoom(viewerZoom);
+            this.layout.viewerGuide = normalizeViewerGuide(viewerGuide);
+            this._scheduleSaveLayout();
+          }
+        },
         onTimeUpdate: () => {
           if (!player._region && this._clearRegionPlayback) this._clearRegionPlayback();
           this.syncPlayhead(player);

@@ -32,10 +32,23 @@ Top tabs switch the centre workspace while the Timeline dock and its transport b
 
 | View | Use it to |
 | --- | --- |
-| **Viewer** | Watch the **Full video** (or **Video so far**), the selected **Clip take**, a rendered **Bridge** (`Bridge → Clip N`), **Compare with active take**, or live denoising previews (with **Stop** and a **PiP** pop-out button to keep watching while editing other tabs), plus **Open in new tab**, **Download**, and **Pin moment for…**. |
+| **Viewer** | Watch the **Full video** (or **Video so far**), the selected **Clip take**, a rendered **Bridge** (`Bridge → Clip N`), **Compare with active take**, or live denoising previews (with **Stop** and a **PiP** pop-out button to keep watching while editing other tabs), plus viewer zoom/pan and framing guides (full-sequence player), **Open in new tab**, **Download**, and **Pin moment for…**. |
 | **Story** | Write a full timed story with AI (**Write Full Story**) or work stage-by-stage with duration/pacing controls, creative brief, synced visual style, idea images, editable [Outline beats, continuity notes, and checkpoints](../story/writer.md) (`Brief | Outline | Continuity | Checkpoints`), and configure the AI provider (**ComfyUI Generate Text node** vs **External AI service**), **Thinking** effort, and **Chunk AI media mode**. |
 | **Cast** | Generate, extract, or sync Cast entries with the **AI Cast Director** and edit the [Cast Entity Registry](../story/cast.md): characters, places, props, visual style, looks, voice clips, and AI field assist, with a **Prepare references** shortcut to the **References** workspace. |
 | **References** | Unified reference workspace with sub-tabs for **Prepare** (reusable reference image preparation), **Pictures** (uploaded Timeline pictures), and **Cached references** (`Prepare | Pictures | Cached references`), plus a **Graph Slots** toggle for the left sidebar. |
+
+### Viewer zoom, pan, and framing guides
+
+When the **Viewer** is showing the sequential **Full video** (or **Video so far**), two local-only view selectors appear in the player control bar alongside playback and frame capture. They affect only your on-screen preview and never crop, scale, or burn guides into rendered clips or exported videos:
+
+- **Fit and numeric zoom:** Pick **Fit (100%)**, **50%**, **150%**, **200%**, or **400%** from the **Viewer zoom** selector, or scroll the mouse wheel over the viewer stage for continuous zoom between **50%** (`0.5×`) and **400%** (`4×`) (intermediate values appear as a rounded percentage in the selector). **Fit (100%)** fits the entire video inside the stage (`object-fit: contain`), and numeric percentages scale relative to that fitted frame rather than 1:1 source pixels (`100%` normalizes to **Fit (100%)**). Zooming to **Fit (100%)** or below (`<= 100%`) re-centers pan automatically.
+- **Pan and reset gestures:** While zoomed above **Fit (100%)**, drag on the viewer stage with the primary pointer button to pan within the scaled video's rendered bounds (panning stays clamped across letterboxed/pillarboxed aspect ratios, stage resizes, and clip swaps). Drags of `4px` or more suppress the stage click-to-play/pause toggle so panning does not accidentally start or pause playback. **Double-click** the viewer stage—or choose **Fit (100%)**—to reset zoom and pan.
+- **Framing guides:** Pick **Guides: Off**, **Rule of Thirds** (3×3 grid), **Safe 90/80** (90% Action Safe + 80% Title Safe boxes), or **Crosshair** (center axes and reticle) from the **Framing guides** selector. The non-blocking SVG overlay tracks the rendered video's `object-fit: contain` frame across aspect-ratio changes, stage resizes, and fullscreen transitions, and transforms with the video when zoomed or panned.
+- **Saved layout:** Studio saves your **Viewer zoom** and **Framing guides** choices locally in browser `localStorage` (`h3cx-layout`, alongside panel layout preferences) and restores them when you reopen Studio. Pan position is session-only and resets to center when reopening. If browser storage is unavailable or contains invalid values, Studio falls back to **Fit (100%)** and **Guides: Off**.
+- **Scope and overlay limits:**
+    - Zoom, pan, and framing guides are available in the sequential **Full video / Video so far** player only—not in single **Clip take**, **Bridge**, **Compare with active take**, or live denoising previews.
+    - Opening an interactive stage overlay (the Patch spatial mask editor or stage box annotations) resets viewer zoom to **Fit (100%)** and temporarily blocks zoom, pan, and double-click reset so drawn coordinates stay aligned with the frame.
+    - Passive stage mask previews hide automatically while the viewer is zoomed or panned away from **Fit (100%)** and reappear as soon as you reset to **Fit (100%)**.
 
 ## Right: Contextual Inspector
 
