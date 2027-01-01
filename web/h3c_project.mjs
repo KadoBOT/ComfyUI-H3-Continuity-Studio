@@ -277,5 +277,31 @@ export class ProjectSession {
       kind:body.bridge?'bridge':'box',box:body.box,take_id:body.take_id??body.take}});
     this.install(selected,before);return {ok:true,project:selected};
   });}
+  extendClip(clipId, options = {}) {return this.serial(async()=>{
+    if(!clipId || typeof clipId !== 'string') throw new Error('extendClip requires a clip id.');
+    if(!this.project) await this._load();
+    if(this.conflict) throw new Error('Resolve the project conflict before extending.');
+    await this._save();
+    const before=this.value();
+    const body={expected_revision:this.project.revision};
+    for(const key of ['direction','delta_frames','snap_mode','context_frames','ripple','carry_audio',
+      'audio_continuation','audio_feather','halo_ticks','extend_prompt','seed']) {
+      if(options[key]!==undefined) body[key]=options[key];
+    }
+    if(body.extend_prompt===undefined && options.prompt!==undefined) body.extend_prompt=options.prompt;
+    try {
+      const result=await this.request(this.path(`/clips/${encodeURIComponent(clipId)}/extend`),{method:'POST',body});
+      const {extend_plan:extendPlan,...projectDto}=result;
+      this.install(projectDto,before);
+      return {...result,extend_plan:extendPlan??null};
+    } catch(error) {
+      if(error.status===409) {
+        this.conflict=await this.request(this.path());
+        this.status(error.code==='project_busy'?'Project busy; local edits are preserved. Resume its job, then resolve this conflict.'
+          :'Project changed in another editor; local edits are preserved. Choose which edits to keep.',true);
+      } else this.status(`Clip extend failed: ${error.message}`);
+      throw error;
+    }
+  });}
   destroy() {this.gone=true;}
 }

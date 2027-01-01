@@ -1,9 +1,9 @@
 // Timeline-wide settings: the video model (engine), and those for long continuing chains: the Timeline keys context_noise, continuation_guide,
 // audio_feather, audio_continuation, vae_calibrator_strength and video_slices, as h3_continuity/timeline.py reads them.
 // A default is never written.
-import {CHAIN_GUIDE_COPY} from './h3c_copy.mjs?v=3663aac9052f';
-import {ENGINES, isMagi2} from './h3c_timeline_model.mjs?v=90e3c8186d80';
-import {describeVaeCalibratorStatus} from './h3c_continuity_weights.mjs?v=24a5c4cbe455';
+import {CHAIN_GUIDE_COPY} from './h3c_copy.mjs?v=9c6375399648';
+import {ENGINES, isMagi2} from './h3c_timeline_model.mjs?v=0a122e3e2d3d';
+import {describeVaeCalibratorStatus} from './h3c_continuity_weights.mjs?v=83d56831e039';
 
 const MAX_FEATHER = 16;
 const slotNumber = (slot) => Number(slot.slice('video'.length));

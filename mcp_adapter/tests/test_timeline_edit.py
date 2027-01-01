@@ -307,6 +307,88 @@ class TimelineEditTest(unittest.TestCase):
             )
         self.assertEqual(err_dis_type.exception.code, 'invalid_arguments')
 
+    def test_upsert_box_color_round_trip_and_validation(self):
+        # Enrich b1 with authored fields that must survive setting and clearing box.color untouched.
+        self.doc['timeline']['boxes'][0].update({
+            'beat': 'Opening beat',
+            'memory': 'scene',
+            'cut': True,
+            'x_custom': {'keep': True},
+        })
+        before_box = dict(self.doc['timeline']['boxes'][0])
+
+        # 1. Set lowercase/padded #RRGGBB -> normalized to uppercase #RRGGBB; other fields & requires unchanged.
+        set_res = self.tools.h3_timeline_edit(
+            self.target, {'project': 1, 'snapshot': 1},
+            [TimelineOperation(op='upsert_box', box_id='b1', box={'color': ' #4ea1f3 '})],
+        )
+        saved_set = json.loads(set_res['document_json'])['timeline']
+        self.assertEqual(saved_set['boxes'][0]['color'], '#4EA1F3')
+        self.assertEqual({k: v for k, v in saved_set['boxes'][0].items() if k != 'color'}, before_box)
+        self.assertNotIn('clip-edits-1', saved_set.get('requires') or [])
+
+        # 2. Updating another field without mentioning color preserves existing box.color.
+        self.doc['timeline'] = saved_set
+        keep_res = self.tools.h3_timeline_edit(
+            self.target, {'project': 2, 'snapshot': 1},
+            [TimelineOperation(op='upsert_box', box_id='b1', box={'beat': 'Revised beat'})],
+        )
+        saved_keep = json.loads(keep_res['document_json'])['timeline']
+        self.assertEqual(saved_keep['boxes'][0]['color'], '#4EA1F3')
+        self.assertEqual(saved_keep['boxes'][0]['beat'], 'Revised beat')
+        before_box['beat'] = 'Revised beat'
+
+        # 3. Clear with empty string -> strips color key without disturbing other fields.
+        self.doc['timeline'] = saved_keep
+        clear_empty = self.tools.h3_timeline_edit(
+            self.target, {'project': 3, 'snapshot': 1},
+            [TimelineOperation(op='upsert_box', box_id='b1', box={'color': ''})],
+        )
+        saved_empty = json.loads(clear_empty['document_json'])['timeline']
+        self.assertNotIn('color', saved_empty['boxes'][0])
+        self.assertEqual(saved_empty['boxes'][0], before_box)
+
+        # 4. Set again and clear with null -> strips color key without disturbing other fields.
+        self.doc['timeline'] = saved_empty
+        set_again = self.tools.h3_timeline_edit(
+            self.target, {'project': 4, 'snapshot': 1},
+            [TimelineOperation(op='upsert_box', box_id='b1', box={'color': '#e0605a'})],
+        )
+        self.doc['timeline'] = json.loads(set_again['document_json'])['timeline']
+        self.assertEqual(self.doc['timeline']['boxes'][0]['color'], '#E0605A')
+
+        clear_null = self.tools.h3_timeline_edit(
+            self.target, {'project': 5, 'snapshot': 1},
+            [TimelineOperation(op='upsert_box', box_id='b1', box={'color': None})],
+        )
+        saved_null = json.loads(clear_null['document_json'])['timeline']
+        self.assertNotIn('color', saved_null['boxes'][0])
+        self.assertEqual(saved_null['boxes'][0], before_box)
+
+        # 5. Insert a new box with valid color and another with blank color.
+        self.doc['timeline'] = saved_null
+        ins_res = self.tools.h3_timeline_edit(
+            self.target, {'project': 6, 'snapshot': 1},
+            [
+                TimelineOperation(op='upsert_box', box_id='b2', box={'frames': 48, 'prompt': 'Second', 'color': '#52c48a'}),
+                TimelineOperation(op='upsert_box', box_id='b3', box={'frames': 48, 'prompt': 'Third', 'color': '   '}),
+            ],
+        )
+        saved_ins = json.loads(ins_res['document_json'])['timeline']
+        self.assertEqual(saved_ins['boxes'][1]['color'], '#52C48A')
+        self.assertNotIn('color', saved_ins['boxes'][2])
+
+        # 6. Invalid color values fail with invalid_arguments before saving.
+        self.doc['timeline'] = saved_ins
+        for bad in ('red', '#4ea', '#4EA1F3FF', '#GGGGGG', '4EA1F3', 123, True):
+            with self.subTest(bad=bad):
+                with self.assertRaises(StudioError) as err:
+                    self.tools.h3_timeline_edit(
+                        self.target, {'project': 7, 'snapshot': 1},
+                        [TimelineOperation(op='upsert_box', box_id='b1', box={'color': bad})],
+                    )
+                self.assertEqual(err.exception.code, 'invalid_arguments')
+
     def test_retime_box_manages_clip_edits_and_validates(self):
         # Set speed, reverse, and audio_pitch_preserve
         res = self.tools.h3_timeline_edit(

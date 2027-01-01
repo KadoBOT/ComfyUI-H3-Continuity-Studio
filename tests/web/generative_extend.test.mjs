@@ -1,0 +1,682 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { findAll, installDom } from './fake_dom.mjs';
+import {
+  applyExtendClipToTimeline,
+  canGenerativeExtend,
+  planGenerativeExtend,
+  ticksForFrames,
+  toBoxSpec,
+  tokensForFrames,
+} from '../../web/h3c_generative_extend.mjs';
+import { ProjectSession } from '../../web/h3c_project.mjs';
+import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs';
+import { Studio } from '../../web/h3c_studio.mjs';
+import { openBatchRenderDialog } from '../../web/h3c_batch_render.mjs';
+
+function setupFullDom() {
+  installDom();
+  const body = document.createElement('body');
+  const docEl = document.createElement('html');
+  document.body = body;
+  document.documentElement = docEl;
+  const proto = Object.getPrototypeOf(document.createElement('div'));
+  Object.defineProperty(proto, 'isConnected', {
+    configurable: true,
+    get() {
+      let cur = this;
+      while (cur) {
+        if (cur === document.body || cur === document.head) return true;
+        cur = cur.parentNode;
+      }
+      return false;
+    },
+  });
+  proto.getBoundingClientRect ??= () => ({ left: 0, top: 0, right: 1200, bottom: 700, width: 1200, height: 700 });
+  proto.getClientRects ??= () => [proto.getBoundingClientRect()];
+  proto.setCustomValidity ??= () => {};
+  proto.checkValidity ??= () => true;
+  if (!('validity' in proto)) Object.defineProperty(proto, 'validity', { get: () => ({ valid: true }) });
+  proto.focus ??= function focus() { document.activeElement = this; };
+  proto.blur ??= function blur() { if (document.activeElement === this) document.activeElement = null; };
+  proto.showModal ??= function showModal() { this.open = true; };
+  proto.close ??= function close(value) {
+    if (value !== undefined) this.returnValue = String(value);
+    if (!this.open) return;
+    this.open = false;
+    this.dispatchEvent({ type: 'close', bubbles: false, preventDefault() {}, stopPropagation() {} });
+  };
+  proto.insertBefore ??= function insertBefore(node, ref) {
+    node.remove();
+    const at = ref ? this.childNodes.indexOf(ref) : -1;
+    if (at >= 0) this.childNodes.splice(at, 0, node);
+    else this.childNodes.push(node);
+    node.parentNode = this;
+    return node;
+  };
+  proto.click = function click() {
+    if (!this.disabled) {
+      this.dispatchEvent({ type: 'click', target: this, bubbles: true, button: 0, preventDefault() {}, stopPropagation() {} });
+    }
+  };
+  proto.matches ??= function matches(selector) {
+    const tag = this.tagName?.toLowerCase() ?? '';
+    return selector.split(',').some((raw) => {
+      const s = raw.trim();
+      if (!s) return false;
+      let rest = s;
+      const attrs = [];
+      rest = rest.replace(/\[([^\]=]+)(?:=(?:"([^"]*)"|'([^']*)'|([^\]]*)))?\]/g, (_, name, v1, v2, v3) => {
+        attrs.push([name.trim(), v1 ?? v2 ?? v3 ?? null]);
+        return '';
+      });
+      const classes = [];
+      rest = rest.replace(/\.([a-zA-Z0-9_-]+)/g, (_, cls) => {
+        classes.push(cls);
+        return '';
+      });
+      const wantTag = rest.trim().toLowerCase();
+      if (wantTag && wantTag !== '*' && wantTag !== tag) return false;
+      for (const cls of classes) {
+        if (!this.classList?.contains(cls)) return false;
+      }
+      for (const [name, expected] of attrs) {
+        const actual = this.getAttribute?.(name);
+        if (actual == null) return false;
+        if (expected !== null && actual !== expected) return false;
+      }
+      return Boolean(wantTag || classes.length || attrs.length);
+    });
+  };
+  proto.closest ??= function closest(selector) {
+    let cur = this;
+    while (cur) {
+      if (typeof cur.matches === 'function' && cur.matches(selector)) return cur;
+      cur = cur.parentNode;
+    }
+    return null;
+  };
+  proto.querySelectorAll ??= function querySelectorAll(selector) {
+    return findAll(this, (n) => n !== this && typeof n.matches === 'function' && n.matches(selector));
+  };
+  proto.querySelector ??= function querySelector(selector) {
+    return this.querySelectorAll(selector)[0] ?? null;
+  };
+  proto.pause ??= () => {};
+  proto.load ??= () => {};
+  proto.play ??= () => Promise.resolve();
+  const origCreate = document.createElement.bind(document);
+  document.createElement = function (...args) {
+    const el = origCreate(...args);
+    if (el.style && typeof el.style.removeProperty !== 'function') {
+      el.style.removeProperty = (k) => { delete el.style[k]; };
+      el.style.setProperty ??= (k, v) => { el.style[k] = v; };
+    }
+    return el;
+  };
+  const docListeners = new Map();
+  document.addEventListener = (type, fn) => {
+    if (!docListeners.has(type)) docListeners.set(type, new Set());
+    docListeners.get(type).add(fn);
+  };
+  document.removeEventListener = (type, fn) => {
+    docListeners.get(type)?.delete(fn);
+  };
+  document.dispatchEvent = (evt) => {
+    for (const fn of [...(docListeners.get(evt.type) ?? [])]) fn(evt);
+  };
+  globalThis.window = globalThis.window ?? {};
+  const winListeners = new Map();
+  globalThis.window.addEventListener = (type, fn) => {
+    if (!winListeners.has(type)) winListeners.set(type, new Set());
+    winListeners.get(type).add(fn);
+  };
+  globalThis.window.removeEventListener = (type, fn) => {
+    winListeners.get(type)?.delete(fn);
+  };
+  globalThis.window.dispatchEvent = (evt) => {
+    for (const fn of [...(winListeners.get(evt.type) ?? [])]) fn(evt);
+  };
+  globalThis.window.innerWidth = 1280;
+  globalThis.window.innerHeight = 800;
+  globalThis.innerWidth = 1280;
+  globalThis.innerHeight = 800;
+  globalThis.addEventListener = globalThis.window.addEventListener;
+  globalThis.removeEventListener = globalThis.window.removeEventListener;
+  const mm = () => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
+  globalThis.matchMedia = mm;
+  globalThis.window.matchMedia = mm;
+  globalThis.MutationObserver = class { observe() {} disconnect() {} takeRecords() { return []; } };
+  globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+  globalThis.getComputedStyle ??= () => ({ getPropertyValue: () => '' });
+  return body;
+}
+
+function makeStudioFixture(doc, { statusById = {}, hostOverrides = {} } = {}) {
+  setupFullDom();
+  let stored = JSON.stringify(doc);
+  const calls = { writes: 0, undo: 0, queueSelected: 0, extendClip: [], renderProjectClip: [] };
+  const host = {
+    read: () => stored,
+    write: (text) => { stored = text; calls.writes += 1; },
+    context: () => 39,
+    connected: () => ({ images: [], audios: [] }),
+    viewUrl: (file) => `/view?filename=${file?.filename ?? 'clip.mp4'}`,
+    changed: () => {},
+    hasVideo: () => true,
+    feeding: () => false,
+    undoStep: () => { calls.undo += 1; },
+    refresh: async () => {},
+    queue: async () => {},
+    queueSteps: async () => {},
+    batchPreflight: async () => ({
+      plan: {
+        ok: true,
+        order: (JSON.parse(stored).boxes ?? []).map((b) => b.id),
+        box_meta: Object.fromEntries((JSON.parse(stored).boxes ?? []).map((b, i) => [
+          b.id,
+          { id: b.id, number: i + 1, frames: b.frames, status: 'outdated', reason: '' },
+        ])),
+        outdated_items: (JSON.parse(stored).boxes ?? []).map((b, i) => ({
+          key: `box:${b.id}`,
+          kind: 'box',
+          id: b.id,
+          number: i + 1,
+          label: `Clip ${i + 1}`,
+          reason: '',
+        })),
+        rendered_items: [],
+        bridges_meta: [],
+        layers_meta: [],
+        unrendered_count: 0,
+      },
+      isUnchanged: () => true,
+    }),
+    ...hostOverrides,
+  };
+  const editor = new TimelineEditor(host);
+  editor.setStatus({
+    ok: true,
+    boxes: (doc.boxes ?? []).map((b, i) => ({
+      id: b.id,
+      index: i,
+      status: statusById[b.id] ?? 'done',
+      frames: b.frames,
+      thumb: { filename: `${b.id}.png` },
+    })),
+  });
+  const et = editor.expandedTimeline;
+  document.body.append(et.root);
+  et.setActive(true);
+  et.render();
+  return { editor, et, host, calls, readDoc: () => JSON.parse(stored) };
+}
+
+test('planGenerativeExtend matches H3 timing grid, handle reveal, head shift, and guardrails', () => {
+  assert.equal(tokensForFrames(39), 12);
+  assert.equal(tokensForFrames(73), 22);
+  assert.equal(ticksForFrames(39), 65);
+  assert.equal(ticksForFrames(73), 122);
+
+  // 1. Handle reveal only (never triggers GPU generation when frames fit inside trim_out)
+  const reveal = planGenerativeExtend({
+    renderedFrames: 90,
+    direction: 'tail',
+    deltaFrames: 10,
+    trimIn: 0,
+    trimOut: 70,
+    fresh: true,
+  });
+  assert.equal(reveal.mode, 'handle_reveal');
+  assert.equal(reveal.needs_generation, false);
+  assert.equal(reveal.revealed_handle_frames, 10);
+  assert.equal(reveal.new_trim_out, 80);
+  assert.equal(toBoxSpec(reveal), null);
+
+  // 2. Tail continuation on fresh clip (17k+5 grid)
+  const tail = planGenerativeExtend({
+    renderedFrames: 90,
+    direction: 'tail',
+    deltaFrames: 34,
+    fresh: true,
+    contextFrames: 39,
+    prompt: 'camera pushes slowly forward',
+  });
+  assert.equal(tail.mode, 'tail_continuation');
+  assert.equal(tail.needs_generation, true);
+  assert.equal(tail.generated_new_frames, 34);
+  assert.equal(tail.generated_new_tokens, 10);
+  assert.equal(tail.new_box_frames, 124); // 90 + 34 = 124 (17*7 + 5)
+  assert.equal(tail.anchor_context_frames, 39);
+  assert.equal(tail.run_total_frames, 73);
+  assert.equal(tail.run_total_tokens, 22);
+  assert.equal(tail.run_audio_ticks, 122);
+  const spec = toBoxSpec(tail);
+  assert.equal(spec.direction, 'tail');
+  assert.equal(spec.prompt, 'camera pushes slowly forward');
+
+  // 3. Head precursor on fresh clip + exact snap mode
+  const head = planGenerativeExtend({
+    renderedFrames: 90,
+    direction: 'head',
+    deltaFrames: 20,
+    trimIn: 0,
+    trimOut: 85,
+    fresh: true,
+    snapMode: 'exact',
+  });
+  assert.equal(head.mode, 'head_precursor');
+  assert.equal(head.needs_generation, true);
+  assert.equal(head.generated_new_frames, 34);
+  assert.equal(head.new_box_frames, 124);
+  assert.equal(head.head_frame_shift, 34);
+  assert.equal(head.new_trim_in, 14);
+  assert.equal(head.new_trim_out, 119);
+
+  // 4. Continuing clip blocks generative head pre-extend before frame 0
+  assert.throws(() => planGenerativeExtend({
+    renderedFrames: 68,
+    direction: 'head',
+    deltaFrames: 17,
+    fresh: false,
+  }), /requires a fresh clip/i);
+
+  // 5. Imported / freeze clips block generative extend beyond media
+  assert.throws(() => planGenerativeExtend({
+    renderedFrames: 90,
+    direction: 'tail',
+    deltaFrames: 17,
+    imported: true,
+  }), /imported or freeze-frame/i);
+
+  // 6. Respects 362 default limit and allows 991 with H3C_ContextWindows max_frames
+  assert.throws(() => planGenerativeExtend({
+    renderedFrames: 345,
+    direction: 'tail',
+    deltaFrames: 34,
+    fresh: true,
+    maxFrames: 362,
+  }), /exceeds H3 clip limit/i);
+
+  const longPlan = planGenerativeExtend({
+    renderedFrames: 345,
+    direction: 'tail',
+    deltaFrames: 34,
+    fresh: true,
+    maxFrames: 991,
+  });
+  assert.equal(longPlan.new_box_frames, 379);
+});
+
+test('applyExtendClipToTimeline shifts head coordinates, ripples tracks/markers, and adds clip-edits-1', () => {
+  const tl = {
+    version: 1,
+    tracks: [{ id: 'v1', name: 'V1' }],
+    markers: [{ id: 'm1', frame: 90, label: 'Beat' }],
+    boxes: [
+      {
+        id: 'c1',
+        track: 'v1',
+        start: 0,
+        frames: 90,
+        prompt: 'Opening shot',
+        patches: [{ id: 'p1', in_frame: 10, out_frame: 27, snapped_start: 5, snapped_end: 22, guide_frame: 12 }],
+        plate_changes: [{ frame: 20, plate: 'a.png' }],
+        previews: [
+          { shot: 1, frame: 0, target: { kind: 'first' } },
+          { shot: 2, frame: 40, target: { kind: 'shot' } },
+        ],
+      },
+      {
+        id: 'c2',
+        track: 'v1',
+        start: 90,
+        frames: 68,
+        prompt: 'Second shot',
+        memories: [{ box: 'c1', frame: 30 }],
+      },
+    ],
+  };
+
+  const { plan, spec } = applyExtendClipToTimeline(tl, {
+    boxId: 'c1',
+    direction: 'head',
+    deltaFrames: 34,
+    ripple: true,
+  });
+
+  assert.equal(plan.mode, 'head_precursor');
+  assert.equal(tl.boxes[0].frames, 124);
+  assert.deepEqual(tl.boxes[0].generative_extend, spec);
+  assert.equal(tl.boxes[0].patches[0].in_frame, 44);
+  assert.equal(tl.boxes[0].patches[0].out_frame, 61);
+  assert.equal(tl.boxes[0].patches[0].guide_frame, 46);
+  assert.equal(tl.boxes[0].plate_changes[0].frame, 54);
+  assert.equal(tl.boxes[0].previews[0].frame, 0); // first-frame preview stays at 0
+  assert.equal(tl.boxes[0].previews[1].frame, 74);
+  assert.equal(tl.boxes[1].memories[0].frame, 64);
+  assert.equal(tl.boxes[1].start, 124); // rippled by +34
+  assert.equal(tl.markers[0].frame, 124); // marker rippled by +34
+  assert.ok(tl.requires.includes('clip-edits-1'));
+});
+
+test('ProjectSession.extendClip saves pending edits, sends expected_revision, installs update, and handles 409 conflict', async () => {
+  const server = {
+    id: 'proj1',
+    profile_sha256: 'prof1',
+    revision: 3,
+    sequence: 'api_proj1',
+    name: 'Film',
+    timeline: { boxes: [{ id: 'c1', prompt: 'Original', frames: 90 }] },
+    settings: { width: 512 },
+    assets: [],
+  };
+  let local = structuredClone(server);
+  const calls = [];
+  const statuses = [];
+  let forceConflict = false;
+
+  const session = new ProjectSession({
+    metadata: { mode: 'attached', id: 'proj1', profile_sha256: 'prof1', revision: 3 },
+    read: () => local,
+    apply: (val) => { local = structuredClone(val); },
+    status: (msg, isConflict) => statuses.push({ msg, isConflict }),
+    request: async (path, options = {}) => {
+      calls.push({ path, ...options });
+      if (options.method === 'PUT') {
+        Object.assign(server, structuredClone(options.body), { revision: server.revision + 1 });
+        return structuredClone(server);
+      }
+      if (options.method === 'POST' && path.endsWith('/clips/c1/extend')) {
+        if (forceConflict) {
+          const err = new Error('Project revision has changed.');
+          err.status = 409;
+          err.code = 'revision_conflict';
+          throw err;
+        }
+        server.revision += 1;
+        server.timeline.boxes[0].frames = 124;
+        server.timeline.boxes[0].generative_extend = { direction: 'tail', generated_new_frames: 34 };
+        return {
+          ...structuredClone(server),
+          extend_plan: { direction: 'tail', mode: 'tail_continuation', generated_new_frames: 34, needs_generation: true },
+        };
+      }
+      return structuredClone(server);
+    },
+  });
+
+  await session.load();
+  // Make a local edit first so extendClip must save before extending
+  local.timeline.boxes[0].prompt = 'Edited locally';
+
+  const res = await session.extendClip('c1', {
+    direction: 'tail',
+    delta_frames: 34,
+    snap_mode: 'grid',
+    carry_audio: true,
+    audio_continuation: 'freeze',
+  });
+
+  assert.equal(calls.length, 3); // GET load, PUT save, POST extend
+  assert.equal(calls[1].method, 'PUT');
+  assert.equal(calls[2].method, 'POST');
+  assert.equal(calls[2].path, '/h3c/api/v1/projects/proj1/clips/c1/extend');
+  assert.equal(calls[2].body.expected_revision, 4);
+  assert.equal(calls[2].body.direction, 'tail');
+  assert.equal(calls[2].body.delta_frames, 34);
+  assert.equal(res.extend_plan.generated_new_frames, 34);
+  assert.equal(session.project.revision, 5);
+  assert.equal(local.timeline.boxes[0].frames, 124);
+
+  // Now simulate 409 conflict
+  forceConflict = true;
+  await assert.rejects(
+    session.extendClip('c1', { direction: 'tail', delta_frames: 17 }),
+    /revision has changed/i,
+  );
+  assert.ok(session.conflict !== null);
+  assert.equal(statuses.at(-1).isConflict, true);
+});
+
+test('Clip inspector +Head/+Tail controls, continuing/imported guardrails, and Extend & Render handoff', async () => {
+  const doc = {
+    version: 1,
+    boxes: [
+      { id: 'c1', frames: 90, prompt: 'Opening shot' },
+      { id: 'c2', frames: 68, prompt: 'Continuing shot' }, // cut: false (continuing)
+      { id: 'c3', frames: 90, cut: true, imported: true, prompt: 'Imported clip' },
+      { id: 'c4', frames: 68, trim_in: 12, prompt: 'Continuing with trim_in handle' },
+    ],
+  };
+  let batchOpened = 0;
+  const { editor, et, readDoc } = makeStudioFixture(doc);
+  const origQueueSelected = editor.queueSelected.bind(editor);
+  editor.queueSelected = async () => {
+    batchOpened += 1;
+    return origQueueSelected();
+  };
+
+  // 1. Fresh rendered clip c1: both +Head and +Tail enabled
+  et.openClipComposer(0, null, et.root);
+  const headBtn1 = et._composerEl.querySelector('[data-extend-head="c1"]');
+  const tailBtn1 = et._composerEl.querySelector('[data-extend-tail="c1"]');
+  assert.ok(headBtn1 && !headBtn1.disabled, '+Head should be enabled on fresh rendered clip');
+  assert.ok(tailBtn1 && !tailBtn1.disabled, '+Tail should be enabled on fresh rendered clip');
+
+  // 2. Continuing clip c2 with trim_in === 0: +Head disabled with clear tooltip, +Tail enabled
+  et.openClipComposer(1, null, et.root);
+  const headBtn2 = et._composerEl.querySelector('[data-extend-head="c2"]');
+  const tailBtn2 = et._composerEl.querySelector('[data-extend-tail="c2"]');
+  assert.ok(headBtn2 && headBtn2.disabled, '+Head must be disabled on continuing clip without trim_in');
+  assert.match(headBtn2.title, /preceding clip/i);
+  assert.ok(tailBtn2 && !tailBtn2.disabled, '+Tail should be enabled on continuing clip');
+
+  // 3. Imported clip c3 with no hidden handles: both +Head and +Tail disabled with clear tooltip
+  et.openClipComposer(2, null, et.root);
+  const headBtn3 = et._composerEl.querySelector('[data-extend-head="c3"]');
+  const tailBtn3 = et._composerEl.querySelector('[data-extend-tail="c3"]');
+  assert.ok(headBtn3 && headBtn3.disabled);
+  assert.ok(tailBtn3 && tailBtn3.disabled);
+  assert.match(headBtn3.title, /imported|source media/i);
+
+  // 4. Continuing clip c4 WITH trim_in = 12: +Head enabled for handle reveal only
+  et.openClipComposer(3, null, et.root);
+  const headBtn4 = et._composerEl.querySelector('[data-extend-head="c4"]');
+  assert.ok(headBtn4 && !headBtn4.disabled, '+Head should allow handle reveal when trim_in > 0');
+
+  // 5. Open popover from +Head on c1 and click Extend & Render
+  et.openClipComposer(0, null, et.root);
+  et._composerEl.querySelector('[data-extend-head="c1"]').click();
+  const pop = et.root.querySelector('[data-popover="generative-extend"]');
+  assert.ok(pop, 'Generative Extend popover should open');
+  assert.ok(pop.querySelector('[data-extend-dir="head"]').classList.contains('is-active'));
+  pop.querySelector('[data-extend-preset="17"]').click();
+  const promptArea = pop.querySelector('[data-extend-prompt="c1"]');
+  promptArea.value = 'lead in motion';
+  promptArea.dispatchEvent({ type: 'input' });
+
+  // Confirm Extend (without render first)
+  pop.querySelector('[data-extend-confirm="c1"]').click();
+  await new Promise((r) => setTimeout(r, 10));
+
+  const updated = readDoc();
+  assert.equal(updated.boxes[0].frames, 107); // 90 + 17
+  assert.equal(updated.boxes[0].generative_extend.direction, 'head');
+  assert.equal(updated.boxes[0].generative_extend.generated_new_frames, 17);
+  assert.equal(updated.boxes[0].generative_extend.prompt, 'lead in motion');
+
+  // Verify pending extend badge renders on clip card when clip status is outdated
+  editor.setStatus({
+    ok: true,
+    boxes: updated.boxes.map((b, i) => ({
+      id: b.id,
+      index: i,
+      status: i === 0 ? 'outdated' : 'done',
+      frames: b.frames,
+    })),
+  });
+  et.render();
+  const cardBadge = et.root.querySelector('[data-extend-badge="c1"]');
+  assert.ok(cardBadge, 'Pending extend badge should appear on clip card');
+  assert.match(cardBadge.textContent, /Extend Head \+17f/);
+
+  // Verify Extend & Render hands off to queueSelected() and opens batch render dialog with clip pre-selected
+  const extPromise = editor.extendClip('c1', { direction: 'tail', deltaFrames: 17, andRender: true });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(batchOpened, 1, 'Extend & Render should hand off to queueSelected()');
+  const dialog = document.body.querySelector('dialog.h3cb-batch-dialog');
+  assert.ok(dialog, 'Batch render dialog should open on Extend & Render');
+  const c1Box = dialog.querySelector('input[data-key="box:c1"]');
+  assert.ok(c1Box && c1Box.checked, 'Extended clip should be pre-selected in batch render dialog');
+  const cancelBtn = findAll(dialog, (n) => n.tagName === 'BUTTON' && n.textContent === 'Cancel')[0];
+  cancelBtn.click();
+  const res = await extPromise;
+  assert.equal(res.ok, true);
+});
+
+test('Edge drag trims within rendered bounds and opens Generative Extend popover when dragged past boundary', () => {
+  const doc = {
+    version: 1,
+    boxes: [
+      { id: 'c1', frames: 90, trim_out: 70, prompt: 'Opening shot' },
+    ],
+  };
+  const { et, readDoc } = makeStudioFixture(doc);
+  const card = et.root.querySelector('[data-clip-id="c1"]');
+  assert.ok(card);
+  const rightHandle = card.querySelector('[data-trim-edge="right"]');
+  assert.ok(rightHandle);
+
+  // 1. Drag inward slightly (-10px): performs non-destructive trim without mutating box.frames
+  rightHandle.dispatchEvent({
+    type: 'pointerdown',
+    button: 0,
+    clientX: 200,
+    clientY: 50,
+    pointerId: 1,
+    currentTarget: rightHandle,
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  globalThis.window.dispatchEvent({ type: 'pointermove', clientX: 180, clientY: 50, pointerId: 1 });
+  globalThis.window.dispatchEvent({ type: 'pointerup', clientX: 180, clientY: 50, pointerId: 1 });
+
+  const afterTrim = readDoc();
+  assert.equal(afterTrim.boxes[0].frames, 90, 'Inward trim must not mutate box.frames');
+  assert.ok(afterTrim.boxes[0].trim_out < 70, 'Inward trim must reduce trim_out');
+  assert.equal(et.root.querySelector('[data-popover="generative-extend"]'), null);
+
+  // 2. Drag far right past rendered boundary: enters Generative Extend preview zone and opens popover on release
+  const card2 = et.root.querySelector('[data-clip-id="c1"]');
+  const rightHandle2 = card2.querySelector('[data-trim-edge="right"]');
+  rightHandle2.dispatchEvent({
+    type: 'pointerdown',
+    button: 0,
+    clientX: 200,
+    clientY: 50,
+    pointerId: 2,
+    currentTarget: rightHandle2,
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  globalThis.window.dispatchEvent({ type: 'pointermove', clientX: 900, clientY: 50, pointerId: 2 });
+  const previewZone = et.root.querySelector('[data-extend-preview="tail"]');
+  assert.ok(previewZone, 'Dragging past rendered tail should display Generative Extend preview zone');
+  globalThis.window.dispatchEvent({ type: 'pointerup', clientX: 900, clientY: 50, pointerId: 2 });
+
+  const pop = et.root.querySelector('[data-popover="generative-extend"]');
+  assert.ok(pop, 'Releasing in Generative Extend preview zone should open Extend popover');
+  assert.ok(pop.querySelector('[data-extend-dir="tail"]').classList.contains('is-active'));
+  assert.equal(readDoc().boxes[0].frames, 90, 'Releasing drag should not mutate box.frames before user confirms popover');
+});
+
+test('Rendered clip context menu and end-cap popover offer Extend actions', () => {
+  const doc = {
+    version: 1,
+    boxes: [
+      { id: 'c1', frames: 90, prompt: 'Opening shot' },
+    ],
+  };
+  const { et } = makeStudioFixture(doc);
+  const card = et.root.querySelector('[data-clip-id="c1"]');
+  card.dispatchEvent({ type: 'contextmenu', preventDefault() {}, stopPropagation() {} });
+
+  const extHeadItem = et.root.querySelector('[data-action="extend-head"]');
+  const extTailItem = et.root.querySelector('[data-action="extend-tail"]');
+  assert.ok(extHeadItem && !extHeadItem.disabled, 'Context menu should offer Extend Head');
+  assert.ok(extTailItem && !extTailItem.disabled, 'Context menu should offer Extend Tail');
+  extTailItem.click();
+  assert.ok(et.root.querySelector('[data-popover="generative-extend"]'), 'Clicking Extend Tail should open Extend popover');
+
+  // End-cap popover should also offer Extend last clip alongside adding a new clip
+  et._closeSubPopover();
+  const endCapAnchor = document.createElement('button');
+  et.root.append(endCapAnchor);
+  et._openEndCapPopover(endCapAnchor);
+  const extLastBtn = et.root.querySelector('[data-action="extend-last-clip"]');
+  assert.ok(extLastBtn, 'End-cap popover should offer Extend last clip for rendered final clip');
+  assert.ok(et.root.querySelector('[data-add-join="continue"]'), 'End-cap popover should keep + Continue action');
+});
+
+test('openBatchRenderDialog renders generative extend badges from box_meta[id].generative_extend', async () => {
+  const body = setupFullDom();
+  const plan = {
+    ok: true,
+    fps: 24,
+    order: ['c1', 'c2'],
+    box_meta: {
+      c1: {
+        id: 'c1',
+        number: 1,
+        frames: 124,
+        status: 'outdated',
+        reason: 'Generative tail extend (+34f)',
+        generative_extend: {
+          direction: 'tail',
+          mode: 'tail_continuation',
+          generated_new_frames: 34,
+          anchor_context_frames: 39,
+          has_prior_latent: true,
+          fallback_full_render: false,
+        },
+      },
+      c2: {
+        id: 'c2',
+        number: 2,
+        frames: 107,
+        status: 'outdated',
+        reason: 'Generative head extend (+17f; full render fallback)',
+        generative_extend: {
+          direction: 'head',
+          mode: 'head_precursor',
+          generated_new_frames: 17,
+          anchor_context_frames: 39,
+          has_prior_latent: false,
+          fallback_full_render: true,
+        },
+      },
+    },
+    outdated_items: [
+      { key: 'box:c1', kind: 'box', id: 'c1', number: 1, label: 'Clip 1', reason: 'Generative tail extend (+34f)' },
+      { key: 'box:c2', kind: 'box', id: 'c2', number: 2, label: 'Clip 2', reason: 'Generative head extend (+17f; full render fallback)' },
+    ],
+    rendered_items: [],
+    bridges_meta: [],
+    layers_meta: [],
+    unrendered_count: 0,
+  };
+
+  const promise = openBatchRenderDialog({ plan, mode: 'outdated', mount: body });
+  const badge1 = body.querySelector('[data-extend-badge="c1"]');
+  const badge2 = body.querySelector('[data-extend-badge="c2"]');
+  assert.ok(badge1, 'Batch render dialog should show generative extend badge for c1');
+  assert.equal(badge1.textContent, 'Extend Tail +34f');
+  assert.ok(badge2, 'Batch render dialog should show generative extend badge for c2');
+  assert.equal(badge2.textContent, 'Extend Head +17f · full render');
+
+  const cancelBtn = findAll(body, (n) => n.tagName === 'BUTTON' && n.textContent === 'Cancel')[0];
+  cancelBtn.click();
+  const result = await promise;
+  assert.equal(result.action, 'cancel');
+});

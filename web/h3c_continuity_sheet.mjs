@@ -1,12 +1,13 @@
 // Multi-scene visual continuity contact sheet, pinned scene-root drift comparison rail,
 // and self-contained printable HTML/PDF storyboard & continuity audit report.
 // Plain DOM without ComfyUI imports or innerHTML so Node tests run directly with fake_dom.mjs.
-import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
+import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
-import * as model from './h3c_timeline_model.mjs?v=90e3c8186d80';
-import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
+import * as model from './h3c_timeline_model.mjs?v=0a122e3e2d3d';
+import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
 import { promptSections, promptShots } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import { endpointGuide, endpointReference } from './h3c_shot_preview.mjs?v=90e3c8186d80';
+import { endpointGuide, endpointReference } from './h3c_shot_preview.mjs?v=0a122e3e2d3d';
+import { CONTINUITY_SHEET_COPY } from './h3c_copy.mjs?v=9c6375399648';
 
 export const STYLE_ID = 'h3c-continuity-sheet-style';
 export const FILTER_MODES = ['all', 'flagged', 'current_scene'];
@@ -1311,7 +1312,20 @@ function bytesToBase64(bytes) {
   return btoa(binary);
 }
 
-async function resolveExportImageMap(sheetModel, { fetchImpl = globalThis.fetch, embedImages = true, origin = '' } = {}) {
+const DEFAULT_EXPORT_IMAGE_CONCURRENCY = 6;
+
+function normalizeExportConcurrency(value, fallback = DEFAULT_EXPORT_IMAGE_CONCURRENCY) {
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed < 1) return fallback;
+  return Math.floor(parsed);
+}
+
+async function resolveExportImageMap(sheetModel, {
+  fetchImpl = globalThis.fetch,
+  embedImages = true,
+  origin = '',
+  concurrency = DEFAULT_EXPORT_IMAGE_CONCURRENCY,
+} = {}) {
   const urls = new Set();
   for (const clip of sheetModel?.clips ?? []) {
     if (clip.incomingThumb?.url) urls.add(clip.incomingThumb.url);
@@ -1321,6 +1335,7 @@ async function resolveExportImageMap(sheetModel, { fetchImpl = globalThis.fetch,
     ? globalThis.location.origin
     : '');
   const map = new Map();
+  const pending = [];
 
   for (const rawUrl of urls) {
     if (rawUrl.startsWith('data:image/')) {
@@ -1332,22 +1347,38 @@ async function resolveExportImageMap(sheetModel, { fetchImpl = globalThis.fetch,
       resolvedUrl = `${baseOrigin}${rawUrl}`;
     }
     if (embedImages && typeof fetchImpl === 'function') {
-      try {
-        const resp = await fetchImpl(resolvedUrl);
-        if (resp?.ok && typeof resp.arrayBuffer === 'function') {
-          const buf = new Uint8Array(await resp.arrayBuffer());
-          const rawType = String(resp.headers?.get?.('content-type') || 'image/png').split(';')[0].trim().toLowerCase();
-          const mime = /^image\/(?:png|jpeg|jpg|webp|gif|avif)$/.test(rawType) ? rawType : 'image/png';
-          if (buf.byteLength > 0) {
-            map.set(rawUrl, `data:${mime};base64,${bytesToBase64(buf)}`);
-            continue;
-          }
-        }
-      } catch {
-        // Fall through cleanly to resolved URL when offline or running in unit tests without live HTTP.
-      }
+      pending.push({ rawUrl, resolvedUrl });
+    } else {
+      map.set(rawUrl, resolvedUrl);
     }
-    map.set(rawUrl, resolvedUrl);
+  }
+
+  const workerCount = Math.min(normalizeExportConcurrency(concurrency), pending.length);
+  if (workerCount > 0) {
+    let nextIndex = 0;
+    const worker = async () => {
+      while (nextIndex < pending.length) {
+        const currentIndex = nextIndex;
+        nextIndex += 1;
+        const { rawUrl, resolvedUrl } = pending[currentIndex];
+        let resolvedValue = resolvedUrl;
+        try {
+          const resp = await fetchImpl(resolvedUrl);
+          if (resp?.ok && typeof resp.arrayBuffer === 'function') {
+            const buf = new Uint8Array(await resp.arrayBuffer());
+            const rawType = String(resp.headers?.get?.('content-type') || 'image/png').split(';')[0].trim().toLowerCase();
+            const mime = /^image\/(?:png|jpeg|jpg|webp|gif|avif)$/.test(rawType) ? rawType : 'image/png';
+            if (buf.byteLength > 0) {
+              resolvedValue = `data:${mime};base64,${bytesToBase64(buf)}`;
+            }
+          }
+        } catch {
+          // Fall through cleanly to resolved URL when offline or running in unit tests without live HTTP.
+        }
+        map.set(rawUrl, resolvedValue);
+      }
+    };
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
   }
   return map;
 }
@@ -1367,11 +1398,16 @@ export async function exportStoryboardReportHtml(editorOrModel, {
   fetchImpl = globalThis.fetch,
   download = true,
   generatedAt = null,
+  concurrency = DEFAULT_EXPORT_IMAGE_CONCURRENCY,
 } = {}) {
   const sheetModel = editorOrModel?.scenes && Array.isArray(editorOrModel.clips)
     ? editorOrModel
     : buildContinuitySheetModel(editorOrModel);
-  const imageMap = await resolveExportImageMap(sheetModel, { fetchImpl, embedImages });
+  const imageMap = await resolveExportImageMap(sheetModel, {
+    fetchImpl,
+    embedImages,
+    concurrency: normalizeExportConcurrency(concurrency),
+  });
   let embeddedCount = 0;
   for (const val of imageMap.values()) {
     if (String(val).startsWith('data:image/')) embeddedCount += 1;
@@ -1584,7 +1620,7 @@ export class ContinuitySheetModal {
     this.matrixTabBtn = el('button', 'h3ccs-pill h3ccs-matrix-toggle', 'Identity Matrix');
     this.matrixTabBtn.type = 'button';
     this.matrixTabBtn.dataset.view = 'matrix';
-    this.matrixTabBtn.title = 'Inspect cast & location identity drift scores, CUSUM drift onset clips, and 1-click visual memory anchor pins';
+    this.matrixTabBtn.title = CONTINUITY_SHEET_COPY.matrixTabTooltip;
     this.matrixTabBtn.setAttribute('aria-pressed', String(this.viewMode === 'matrix'));
     this.matrixTabBtn.addEventListener('click', (event) => {
       event.preventDefault?.();
@@ -2113,7 +2149,7 @@ export class ContinuitySheetModal {
     const headLeft = el('div', 'h3ccs-head-main');
     headLeft.append(
       el('h3', 'h3ccs-scene-title', 'Identity Consistency Matrix'),
-      el('p', 'h3ccs-subtitle', 'Cast & location perceptual fidelity, CUSUM drift onset detection, and 1-click visual memory anchor pinning.'),
+      el('p', 'h3ccs-subtitle', CONTINUITY_SHEET_COPY.matrixSubtitle),
     );
     const refreshBtn = el('button', 'h3ccs-btn', this.identityMatrixLoading ? 'Analyzing…' : 'Refresh Matrix');
     refreshBtn.type = 'button';
@@ -2177,7 +2213,7 @@ export class ContinuitySheetModal {
       kpis.append(box);
     };
     addKpi('Sequence Identity', drifted ? 'Drift detected' : 'Consistent', drifted ? 'is-warn' : 'is-ok');
-    addKpi('CUSUM Drift Onset', onsetIdx != null ? `Clip ${onsetIdx + 1}` : 'None', onsetIdx != null ? 'is-warn' : 'is-ok');
+    addKpi(CONTINUITY_SHEET_COPY.driftOnsetKpiLabel, onsetIdx != null ? `Clip ${onsetIdx + 1}` : 'None', onsetIdx != null ? 'is-warn' : 'is-ok');
     addKpi('Flagged Clips', String(flaggedCount), flaggedCount > 0 ? 'is-warn' : 'is-ok');
     addKpi('Pin Recommendations', String(rawRecs.length));
     wrap.append(kpis);
@@ -2253,7 +2289,7 @@ export class ContinuitySheetModal {
       );
       if (cluster.drifted) {
         const onsetLabel = Number.isInteger(cluster.drift_onset_index)
-          ? `CUSUM onset · Clip ${cluster.drift_onset_index + 1}`
+          ? CONTINUITY_SHEET_COPY.driftOnsetBadge(cluster.drift_onset_index + 1)
           : 'Drift detected';
         titleWrap.append(el('span', 'h3ccs-badge h3ccs-badge-warn', onsetLabel));
       } else {
@@ -2273,7 +2309,7 @@ export class ContinuitySheetModal {
         const table = el('table', 'h3ccs-matrix-table');
         const thead = el('thead');
         const trHead = el('tr');
-        for (const col of ['Clip', 'Root Fidelity', 'Adjacent', 'Quality', 'CUSUM', 'Status']) {
+        for (const col of ['Clip', 'Root Fidelity', 'Adjacent', 'Quality', CONTINUITY_SHEET_COPY.driftScoreColumnLabel, 'Status']) {
           trHead.append(el('th', '', col));
         }
         thead.append(trHead);
@@ -2288,7 +2324,7 @@ export class ContinuitySheetModal {
             el('td', '', formatPct(adjFid[pos])),
             el('td', '', formatPct(qual[pos])),
             el('td', '', formatNum(cusum[pos])),
-            el('td', '', isOnset ? 'CUSUM drift onset' : (isFlagged ? 'Flagged' : 'Clean')),
+            el('td', '', isOnset ? CONTINUITY_SHEET_COPY.driftOnsetStatus : (isFlagged ? 'Flagged' : 'Clean')),
           );
           tbody.append(tr);
         });

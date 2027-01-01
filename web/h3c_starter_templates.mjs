@@ -7,7 +7,7 @@ import {
   createEmptyPromptSpec,
   normalizePromptSpec,
 } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
-import {newSeed} from './h3c_timeline_model.mjs?v=90e3c8186d80';
+import {newSeed} from './h3c_timeline_model.mjs?v=0a122e3e2d3d';
 
 export const STARTER_TEMPLATES = Object.freeze([
   Object.freeze({
