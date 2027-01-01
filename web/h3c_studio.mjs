@@ -36,7 +36,7 @@ import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
 import {StageTransport} from './h3c_transport.mjs?v=3c402c155e0b';
 import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=7025859b68e5';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=abeb0719d3de';
-import {StoryboardView} from './h3c_storyboard_view.mjs?v=be022663576d';
+import {StoryboardView} from './h3c_storyboard_view.mjs?v=5308e78f1d48';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=1210cb913705';
 import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=1f45abc4e96f';
 import {NLE_EXPORT_URL, buildNleExportPayload} from './h3c_nle_export.mjs?v=7a8710a0a87e';
@@ -962,6 +962,24 @@ const CSS = `
 .h3cx-sync-notice-text { flex:1 1 auto; min-width:0; }
 .h3cx-sync-notice-dismiss { margin-left:auto; min-width:var(--h3c-target-min, 24px); min-height:var(--h3c-target-min, 24px); padding:2px 6px; }
 .h3cx-autosave-row, .h3cx-ai-check { display:inline-flex; align-items:center; gap:6px; font-size:12px; color:#c9d1dd; cursor:pointer; }
+.h3cx-backup-settings { display:flex; align-items:center; gap:8px 12px; flex-wrap:wrap; padding:6px 8px;
+  border:1px solid #2b3240; border-radius:6px; background:#141821; font-size:12px; color:#c9d1dd; }
+.h3cx-backup-field { display:inline-flex; align-items:center; gap:4px; font-size:12px; color:#c9d1dd; }
+.h3cx-backup-num { width:52px; min-height:24px; padding:2px 6px; border:1px solid #394254; border-radius:4px;
+  background:#0f131b; color:#edf1f7; font-size:12px; }
+.h3cx-backup-num:disabled { opacity:.5; cursor:not-allowed; }
+.h3cx-cp-filters { display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:6px; }
+.h3cx-cp-filter { min-height:24px; padding:2px 8px; border:1px solid #333c4d; border-radius:999px;
+  background:#171c26; color:#c9d1dd; font-size:11px; font-weight:600; cursor:pointer; }
+.h3cx-cp-filter[aria-pressed="true"] { background:#274472; border-color:#5a8be0; color:#f3f7ff; }
+.h3cx-cp-row { align-items:center; flex-wrap:wrap; gap:6px; }
+.h3cx-cp-meta { display:inline-flex; align-items:center; gap:6px; min-width:0; flex:1 1 auto; }
+.h3cx-cp-badge { display:inline-flex; align-items:center; padding:1px 7px; border-radius:999px;
+  font-size:11px; font-weight:600; letter-spacing:.02em; border:1px solid transparent; flex:0 0 auto; }
+.h3cx-cp-badge--manual { background:#1f2b3d; color:#b7d3ff; border-color:#35507a; }
+.h3cx-cp-badge--auto { background:#163029; color:#8ee6c8; border-color:#276351; }
+.h3cx-cp-badge--safety { background:#3a2614; color:#ffd18c; border-color:#7c4d1f; }
+.h3cx-cp-time { font-size:11px; color:#9ba6ba; flex:0 0 auto; }
 .h3cx-key-meta { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
 .h3cx-ai-options { display:flex; align-items:flex-end; gap:10px 16px; flex-wrap:wrap; }
 .h3cx-ai-options > .h3cx-ai-check { min-height:30px; }
@@ -2577,13 +2595,77 @@ export class Studio {
     this.archiveIncludeTakesInput.setAttribute('aria-label', 'Include archived takes');
     this.archiveIncludeTakesRow = el('label', 'h3cx-autosave-row');
     this.archiveIncludeTakesRow.append(this.archiveIncludeTakesInput, el('span', null, 'Include archived takes'));
+    this.backupEnabledInput = Object.assign(el('input'), {type: 'checkbox', checked: true});
+    this.backupEnabledInput.setAttribute('aria-label', 'Automatic backups');
+    this.backupIntervalInput = Object.assign(el('input', 'h3cx-backup-num'), {
+      type: 'number', min: '1', max: '120', step: '1', value: '5',
+    });
+    this.backupIntervalInput.setAttribute('aria-label', 'Backup interval in minutes');
+    this.backupMaxInput = Object.assign(el('input', 'h3cx-backup-num'), {
+      type: 'number', min: '1', max: '100', step: '1', value: '10',
+    });
+    this.backupMaxInput.setAttribute('aria-label', 'Maximum automatic backups');
+    this.backupPreDestructiveInput = Object.assign(el('input'), {type: 'checkbox', checked: true});
+    this.backupPreDestructiveInput.setAttribute('aria-label', 'Pre-destructive safety snapshots');
+    const saveBackupPrefs = async () => {
+      const store = this.host?.projectStore;
+      if (!store) return;
+      const enabled = Boolean(this.backupEnabledInput.checked);
+      const interval = Math.max(1, Math.min(120, Math.round(Number(this.backupIntervalInput.value) || 5)));
+      const maxAuto = Math.max(1, Math.min(100, Math.round(Number(this.backupMaxInput.value) || 10)));
+      const preDestructive = Boolean(this.backupPreDestructiveInput.checked);
+      this.backupIntervalInput.value = String(interval);
+      this.backupMaxInput.value = String(maxAuto);
+      this.backupIntervalInput.disabled = !enabled;
+      this.backupMaxInput.disabled = !enabled;
+      const payload = {
+        enabled,
+        interval_minutes: interval,
+        max_auto_backups: maxAuto,
+        pre_destructive_enabled: preDestructive,
+      };
+      try {
+        if (typeof store.updateBackupSettings === 'function') {
+          const updated = await store.updateBackupSettings(payload);
+          this.syncBackupSettingsUI(updated);
+        } else if (typeof store.configureAutoBackup === 'function') {
+          store.configureAutoBackup({settings: payload});
+        }
+      } catch (err) {
+        if (this.projectActionNote) {
+          this.projectActionNote.textContent = formatUserError(err, 'Could not update backup settings.');
+        }
+      }
+    };
+    this.backupEnabledInput.addEventListener('change', saveBackupPrefs);
+    this.backupIntervalInput.addEventListener('change', saveBackupPrefs);
+    this.backupMaxInput.addEventListener('change', saveBackupPrefs);
+    this.backupPreDestructiveInput.addEventListener('change', saveBackupPrefs);
+    const backupEnabledLabel = el('label', 'h3cx-autosave-row');
+    backupEnabledLabel.append(this.backupEnabledInput, el('span', null, 'Auto backups'));
+    const backupIntervalLabel = el('label', 'h3cx-backup-field');
+    backupIntervalLabel.append(el('span', null, 'Every'), this.backupIntervalInput, el('span', null, 'min'));
+    const backupMaxLabel = el('label', 'h3cx-backup-field');
+    backupMaxLabel.append(el('span', null, 'Keep'), this.backupMaxInput);
+    const backupSafetyLabel = el('label', 'h3cx-autosave-row');
+    backupSafetyLabel.append(this.backupPreDestructiveInput, el('span', null, 'Safety snapshots'));
+    this.backupSettingsRow = el('div', 'h3cx-backup-settings');
+    this.backupSettingsRow.setAttribute('role', 'group');
+    this.backupSettingsRow.setAttribute('aria-label', 'Automatic backup settings');
+    this.backupSettingsRow.append(backupEnabledLabel, backupIntervalLabel, backupMaxLabel, backupSafetyLabel);
+    this._checkpointFilter = 'all';
+    this._lastCheckpoints = [];
+    this.checkpointFilterBar = el('div', 'h3cx-cp-filters');
+    this.checkpointFilterBar.setAttribute('role', 'group');
+    this.checkpointFilterBar.setAttribute('aria-label', 'Filter checkpoints by kind');
+    this.checkpointFilterBar.hidden = true;
     this.checkpointList = el('div');
     this.projectActionNote = el('p', 'h3cx-note');
     this.projectActionNote.setAttribute('aria-live', 'polite');
     this.projectStill = el('div');
     const projectHead = el('div', 'h3cx-project-section-head');
     projectHead.append(el('h3', 'h3cx-title', 'Project & Checkpoints'), this.autosaveRow);
-    this.projectFiles.append(this.checkpointList);
+    this.projectFiles.append(this.checkpointFilterBar, this.checkpointList);
     const notes = el('ul', 'h3cx-project-notes');
     for (const note of ['Each Clip is one generated shot on the timeline.',
       formatUnwiredSocketGuidance('text_generator', 'projectGraphSettings'),
@@ -2594,7 +2676,7 @@ export class Studio {
     this.pages.project.append(
       section('Shared prompt', el('p', 'h3cx-note', 'Applies to every clip.'), this.projectPrompt),
       section(null, this.projectChain),
-      section(null, projectHead, this.projectFiles, this.projectActionNote),
+      section(null, projectHead, this.backupSettingsRow, this.projectFiles, this.projectActionNote),
       section(null, this.projectStill),
       section('Graph settings', notes, this.projectTextGeneratorBanner, back));
     this.focus.append(focusHead, this.focusBody);
@@ -4619,11 +4701,47 @@ export class Studio {
     }
   }
 
+  syncBackupSettingsUI(settings) {
+    if (!settings || typeof settings !== 'object') return;
+    if (this.backupEnabledInput && typeof settings.enabled === 'boolean') {
+      this.backupEnabledInput.checked = settings.enabled;
+    }
+    if (this.backupIntervalInput && Number.isFinite(Number(settings.interval_minutes))) {
+      this.backupIntervalInput.value = String(Math.max(1, Math.min(120, Math.round(Number(settings.interval_minutes)))));
+    }
+    if (this.backupMaxInput && Number.isFinite(Number(settings.max_auto_backups))) {
+      this.backupMaxInput.value = String(Math.max(1, Math.min(100, Math.round(Number(settings.max_auto_backups)))));
+    }
+    if (this.backupPreDestructiveInput && typeof settings.pre_destructive_enabled === 'boolean') {
+      this.backupPreDestructiveInput.checked = settings.pre_destructive_enabled;
+    }
+    const enabled = this.backupEnabledInput ? Boolean(this.backupEnabledInput.checked) : true;
+    if (this.backupIntervalInput) this.backupIntervalInput.disabled = !enabled;
+    if (this.backupMaxInput) this.backupMaxInput.disabled = !enabled;
+  }
+
+  async refreshBackupSettings() {
+    const store = this.host?.projectStore;
+    if (!store) return null;
+    if (typeof store.getCachedBackupSettings === 'function') {
+      this.syncBackupSettingsUI(store.getCachedBackupSettings());
+    }
+    if (typeof store.getBackupSettings !== 'function') return null;
+    try {
+      const settings = await store.getBackupSettings();
+      this.syncBackupSettingsUI(settings);
+      return settings;
+    } catch {
+      return null;
+    }
+  }
+
   async refreshProjectActions() {
     this._savePromptDialog?.close?.(null);
     this._savePromptDialog = null;
     const host = this.host;
     if (!host?.projectStore) return;
+    this.refreshBackupSettings().catch(() => {});
     const projectLock = this._projectBusyLock();
     this.projectFiles.replaceChildren();
     const attached = Boolean(host.project || host.editor?.host?.projectAttached === true);
@@ -4857,6 +4975,7 @@ export class Studio {
     dangerZone.append(dangerHead, deleteStoryBtn);
 
     const children = [routineGroup];
+    if (this.checkpointFilterBar) children.push(this.checkpointFilterBar);
     if (this.checkpointList) children.push(this.checkpointList);
     children.push(backupsGroup, advancedDetails, dangerZone);
     this.projectFiles.append(...children);
@@ -4891,128 +5010,193 @@ export class Studio {
     });
   }
 
+  _checkpointKindMeta(kind) {
+    const normalized = typeof kind === 'string' ? kind.trim().toLowerCase() : 'manual';
+    if (normalized === 'auto') {
+      return {kind: 'auto', label: 'Auto', cls: 'h3cx-cp-badge--auto', title: 'Automatic timed backup'};
+    }
+    if (normalized === 'pre_destructive') {
+      return {kind: 'pre_destructive', label: 'Safety', cls: 'h3cx-cp-badge--safety', title: 'Pre-destructive safety snapshot'};
+    }
+    return {kind: 'manual', label: 'Manual', cls: 'h3cx-cp-badge--manual', title: 'Manual checkpoint'};
+  }
+
+  _renderCheckpointsLists(list) {
+    const host = this.host;
+    if (!host) return;
+    const expectedPid = host.projectStore?.projectId;
+    const projectLock = this._projectBusyLock();
+    const activeFilter = this._checkpointFilter || 'all';
+    const counts = {all: list.length, manual: 0, auto: 0, pre_destructive: 0};
+    for (const cp of list) {
+      const meta = this._checkpointKindMeta(cp?.kind);
+      counts[meta.kind] = (counts[meta.kind] || 0) + 1;
+    }
+    const filtered = activeFilter === 'all'
+      ? list
+      : list.filter((cp) => this._checkpointKindMeta(cp?.kind).kind === activeFilter);
+    const cpButtons = [];
+    const filterDefs = [
+      ['all', `All (${counts.all})`],
+      ['manual', `Manual (${counts.manual})`],
+      ['auto', `Auto (${counts.auto})`],
+      ['pre_destructive', `Safety (${counts.pre_destructive})`],
+    ];
+    if (this.checkpointFilterBar) {
+      this.checkpointFilterBar.replaceChildren();
+      this.checkpointFilterBar.hidden = list.length === 0;
+      if (list.length > 0) {
+        for (const [id, label] of filterDefs) {
+          const pill = button(label, `Show ${label} checkpoints`, () => {
+            this._checkpointFilter = id;
+            this._renderCheckpointsLists(this._lastCheckpoints);
+          }, 'h3cx-cp-filter');
+          pill.dataset.checkpointFilter = id;
+          pill.setAttribute('aria-pressed', activeFilter === id ? 'true' : 'false');
+          this.checkpointFilterBar.append(pill);
+        }
+      }
+    }
+    const renderInto = (container) => {
+      container.replaceChildren();
+      if (!list.length) {
+        container.append(el('p', 'h3cx-note', 'No checkpoints saved yet.'));
+      } else if (!filtered.length) {
+        container.append(el('p', 'h3cx-note', 'No checkpoints match the selected filter.'));
+      }
+      for (const cp of filtered) {
+        const meta = this._checkpointKindMeta(cp?.kind);
+        const row = el('div', 'h3ct-row h3cx-cp-row');
+        row.dataset.checkpointKind = meta.kind;
+        const badge = el('span', `h3cx-cp-badge ${meta.cls}`, meta.label);
+        badge.dataset.checkpointKind = meta.kind;
+        badge.title = meta.title;
+        const metaWrap = el('span', 'h3cx-cp-meta');
+        metaWrap.append(badge, el('span', null, `${cp.name} (${cp.boxes} clips)`));
+        if (typeof cp.created === 'string' && cp.created) {
+          const shortTs = cp.created.replace('T', ' ').slice(0, 16);
+          const timeEl = el('span', 'h3cx-cp-time', shortTs);
+          timeEl.title = cp.created;
+          metaWrap.append(timeEl);
+        }
+        row.append(metaWrap);
+        const compareBtn = button('Compare…', 'Inspect differences and cherry-pick clips, prompts, Cast, or Story from this checkpoint', async () => {
+          const result = await runAsyncAction({button: compareBtn, busyLabel: 'Loading…', lock: projectLock}, async () => {
+            try {
+              const [loaded, {openCheckpointDiffModal}] = await Promise.all([
+                host.projectStore.loadCheckpoint(cp.id),
+                import('./h3c_checkpoint_diff.mjs?v=1c9cf5288c3b'),
+              ]);
+              if (!loaded) throw new Error('Checkpoint not found.');
+              return {loaded, openCheckpointDiffModal};
+            } catch (err) {
+              if (this.projectActionNote) {
+                this.projectActionNote.textContent = formatUserError(err, 'Could not load checkpoint to compare. Try again.');
+              }
+              return null;
+            }
+          });
+          if (!result) return;
+          if (host !== this.host || host.projectStore?.projectId !== expectedPid) return;
+          const {loaded, openCheckpointDiffModal} = result;
+          openCheckpointDiffModal({
+            studio: this,
+            host,
+            snapshotLabel: loaded.name || cp.name || 'Checkpoint',
+            snapshotTimeline: loaded.timeline || {},
+            snapshotActiveTakes: loaded.active_takes ?? cp.active_takes ?? null,
+            snapshotKind: loaded.kind || cp.kind || 'manual',
+            checkpointId: cp.id,
+          });
+        });
+        const restoreBtn = button('Restore', 'Restore this checkpoint (auto-saves a safety checkpoint first)', () => {
+          return runAsyncAction({button: restoreBtn, busyLabel: 'Restoring…', lock: projectLock}, async () => {
+            try {
+              host.saved?.cancelPending?.();
+              const res = await host.projectStore.restoreCheckpoint(cp.id);
+              if (res?.project) host.applyLoadedProject(res.project);
+              this.projectActionNote.textContent = `Restored “${cp.name}” (safety checkpoint saved).`;
+              await this.refreshCheckpoints();
+            } catch (err) { this.projectActionNote.textContent = formatUserError(err, 'Could not restore checkpoint. Try again.'); }
+          });
+        });
+        const deleteBtn = button('Delete', 'Delete this checkpoint', () => {
+          return runAsyncAction({button: deleteBtn, busyLabel: 'Deleting…', lock: projectLock}, async () => {
+            try {
+              await host.projectStore.deleteCheckpoint(cp.id);
+              await this.refreshCheckpoints();
+            } catch (err) { this.projectActionNote.textContent = formatUserError(err, 'Could not delete checkpoint. Try again.'); }
+          });
+        });
+        compareBtn.disabled = projectLock.busy;
+        restoreBtn.disabled = projectLock.busy;
+        deleteBtn.disabled = projectLock.busy;
+        cpButtons.push(compareBtn, restoreBtn, deleteBtn);
+        row.append(compareBtn, restoreBtn, deleteBtn);
+        container.append(row);
+      }
+      const fileRow = el('div', 'h3ct-row');
+      const compareFileBtn = button('Compare .h3c file…', 'Compare and cherry-pick from a local .h3c or .json snapshot export', () => {
+        if (projectLock.busy) return;
+        const picker = Object.assign(document.createElement('input'), {type: 'file', accept: '.h3c,.json,application/json'});
+        picker.onchange = async () => {
+          const file = picker.files?.[0];
+          if (!file) return;
+          const loaded = await runAsyncAction({button: compareFileBtn, busyLabel: 'Loading…', lock: projectLock}, async () => {
+            try {
+              const [{openCheckpointDiffModal, extractTimelinePayload}, rawText] = await Promise.all([
+                import('./h3c_checkpoint_diff.mjs?v=1c9cf5288c3b'),
+                file.text(),
+              ]);
+              const extracted = extractTimelinePayload(rawText);
+              const label = file.name ? `${extracted.label} (${file.name})` : extracted.label;
+              return {
+                openCheckpointDiffModal,
+                label,
+                timeline: extracted.timeline,
+                activeTakes: extracted.active_takes,
+              };
+            } catch (err) {
+              if (this.projectActionNote) {
+                this.projectActionNote.textContent = formatUserError(err, 'Could not read snapshot file. Try again.');
+              }
+              return null;
+            }
+          });
+          if (!loaded) return;
+          if (host !== this.host || host.projectStore?.projectId !== expectedPid) return;
+          loaded.openCheckpointDiffModal({
+            studio: this,
+            host,
+            snapshotLabel: loaded.label,
+            snapshotTimeline: loaded.timeline,
+            snapshotActiveTakes: loaded.activeTakes,
+            checkpointId: null,
+          });
+        };
+        picker.click();
+      });
+      compareFileBtn.disabled = projectLock.busy;
+      cpButtons.push(compareFileBtn);
+      fileRow.append(compareFileBtn);
+      container.append(fileRow);
+    };
+    renderInto(this.checkpointList);
+    if (this.storySavedList) renderInto(this.storySavedList);
+    this._checkpointMutationButtons = cpButtons;
+  }
+
   async refreshCheckpoints(prefetched = null) {
     const host = this.host;
     const expectedPid = host?.projectStore?.projectId;
     if (!expectedPid) return;
-    const projectLock = this._projectBusyLock();
     try {
       const list = Array.isArray(prefetched)
         ? prefetched
         : ((await host.projectStore.loadProject(expectedPid, {bind: false}))?.checkpoints ?? []);
       if (host !== this.host || host.projectStore?.projectId !== expectedPid) return;
-      const cpButtons = [];
-      const renderInto = (container) => {
-        container.replaceChildren();
-        if (!list.length) {
-          container.append(el('p', 'h3cx-note', 'No checkpoints saved yet.'));
-        }
-        for (const cp of list) {
-          const row = el('div', 'h3ct-row');
-          row.append(el('span', null, `${cp.name} (${cp.boxes} clips)`));
-          const compareBtn = button('Compare…', 'Inspect differences and cherry-pick clips, prompts, Cast, or Story from this checkpoint', async () => {
-            const result = await runAsyncAction({button: compareBtn, busyLabel: 'Loading…', lock: projectLock}, async () => {
-              try {
-                const [loaded, {openCheckpointDiffModal}] = await Promise.all([
-                  host.projectStore.loadCheckpoint(cp.id),
-                  import('./h3c_checkpoint_diff.mjs?v=3495e684b07c'),
-                ]);
-                if (!loaded) throw new Error('Checkpoint not found.');
-                return {loaded, openCheckpointDiffModal};
-              } catch (err) {
-                if (this.projectActionNote) {
-                  this.projectActionNote.textContent = formatUserError(err, 'Could not load checkpoint to compare. Try again.');
-                }
-                return null;
-              }
-            });
-            if (!result) return;
-            if (host !== this.host || host.projectStore?.projectId !== expectedPid) return;
-            const {loaded, openCheckpointDiffModal} = result;
-            openCheckpointDiffModal({
-              studio: this,
-              host,
-              snapshotLabel: loaded.name || cp.name || 'Checkpoint',
-              snapshotTimeline: loaded.timeline || {},
-              snapshotActiveTakes: loaded.active_takes ?? cp.active_takes ?? null,
-              checkpointId: cp.id,
-            });
-          });
-          const restoreBtn = button('Restore', 'Restore this checkpoint (auto-saves a safety checkpoint first)', () => {
-            return runAsyncAction({button: restoreBtn, busyLabel: 'Restoring…', lock: projectLock}, async () => {
-              try {
-                host.saved?.cancelPending?.();
-                const res = await host.projectStore.restoreCheckpoint(cp.id);
-                if (res?.project) host.applyLoadedProject(res.project);
-                this.projectActionNote.textContent = `Restored “${cp.name}” (safety checkpoint saved).`;
-                await this.refreshCheckpoints();
-              } catch (err) { this.projectActionNote.textContent = formatUserError(err, 'Could not restore checkpoint. Try again.'); }
-            });
-          });
-          const deleteBtn = button('Delete', 'Delete this checkpoint', () => {
-            return runAsyncAction({button: deleteBtn, busyLabel: 'Deleting…', lock: projectLock}, async () => {
-              try {
-                await host.projectStore.deleteCheckpoint(cp.id);
-                await this.refreshCheckpoints();
-              } catch (err) { this.projectActionNote.textContent = formatUserError(err, 'Could not delete checkpoint. Try again.'); }
-            });
-          });
-          compareBtn.disabled = projectLock.busy;
-          restoreBtn.disabled = projectLock.busy;
-          deleteBtn.disabled = projectLock.busy;
-          cpButtons.push(compareBtn, restoreBtn, deleteBtn);
-          row.append(compareBtn, restoreBtn, deleteBtn);
-          container.append(row);
-        }
-        const fileRow = el('div', 'h3ct-row');
-        const compareFileBtn = button('Compare .h3c file…', 'Compare and cherry-pick from a local .h3c or .json snapshot export', () => {
-          if (projectLock.busy) return;
-          const picker = Object.assign(document.createElement('input'), {type: 'file', accept: '.h3c,.json,application/json'});
-          picker.onchange = async () => {
-            const file = picker.files?.[0];
-            if (!file) return;
-            const loaded = await runAsyncAction({button: compareFileBtn, busyLabel: 'Loading…', lock: projectLock}, async () => {
-              try {
-                const [{openCheckpointDiffModal, extractTimelinePayload}, rawText] = await Promise.all([
-                  import('./h3c_checkpoint_diff.mjs?v=3495e684b07c'),
-                  file.text(),
-                ]);
-                const extracted = extractTimelinePayload(rawText);
-                const label = file.name ? `${extracted.label} (${file.name})` : extracted.label;
-                return {
-                  openCheckpointDiffModal,
-                  label,
-                  timeline: extracted.timeline,
-                  activeTakes: extracted.active_takes,
-                };
-              } catch (err) {
-                if (this.projectActionNote) {
-                  this.projectActionNote.textContent = formatUserError(err, 'Could not read snapshot file. Try again.');
-                }
-                return null;
-              }
-            });
-            if (!loaded) return;
-            if (host !== this.host || host.projectStore?.projectId !== expectedPid) return;
-            loaded.openCheckpointDiffModal({
-              studio: this,
-              host,
-              snapshotLabel: loaded.label,
-              snapshotTimeline: loaded.timeline,
-              snapshotActiveTakes: loaded.activeTakes,
-              checkpointId: null,
-            });
-          };
-          picker.click();
-        });
-        compareFileBtn.disabled = projectLock.busy;
-        cpButtons.push(compareFileBtn);
-        fileRow.append(compareFileBtn);
-        container.append(fileRow);
-      };
-      renderInto(this.checkpointList);
-      if (this.storySavedList) renderInto(this.storySavedList);
-      this._checkpointMutationButtons = cpButtons;
+      this._lastCheckpoints = list;
+      this._renderCheckpointsLists(list);
     } catch (err) {
       if (host !== this.host || host.projectStore?.projectId !== expectedPid) return;
       this._checkpointMutationButtons = [];

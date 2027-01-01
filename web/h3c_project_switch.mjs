@@ -85,6 +85,7 @@ export function resetEditorForProject(editor) {
   editor.picked = null;
   editor.lastGoodStatus = null;
   editor.followNote = '';
+  editor._pendingSafetyDeleteToken = null;
   editor._loraOpenForBox = null;
   editor.loraError = '';
   editor.pendingGpuFlattens?.clear?.();
