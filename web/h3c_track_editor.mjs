@@ -557,13 +557,14 @@ export class TrackEditor {
    }
    rows.push(row.root);
   }
+  const readOnly=this.editor.readOnly.length>0||this.editor.promptDraftsReady?.()===false;
   for(const track of state.tracks.filter(t=>t.type==='text')){
    const row=this.row(track),attachment=state.text_lanes?.find(t=>t.track===track.id)?.attachment;
    row.head.addEventListener('click',()=>{this.editor.audioLanes.selectedTextTrack=track.id;this.editor.audioLanes.renderText();this.editor.audioLanes.selectText();});
    if(attachment)for(const cue of attachment.cues??[]){const mark=el('button','h3ct-text-cue',cue.text);mark.title=cue.text;const clock=attachment.sync_audio?state.audio_clips?.find(c=>c.slot===attachment.audio_slot):attachment;if(!clock)continue;const start=(clock.start+cue.start-clock.source_start)*24;mark.style.left=`${100*start/this.span}%`;mark.style.width=`${100*(cue.end-cue.start)*24/this.span}%`;mark.addEventListener('click',()=>row.head.click());row.body.append(mark);}
-   else {const uploadBtn=iconButton('upload',`Import timed text into ${track.name}`,()=>{if(tracks.isTrackLocked(this.editor.state,track.id))return this.notifyLocked(track.id);this.editor.audioLanes.selectedTextTrack=track.id;this.editor.audioLanes.textUpload.click();});uploadBtn.disabled=this.editor.readOnly.length>0||track.locked===true;row.body.append(uploadBtn);}rows.push(row.root);
+   else {const uploadBtn=iconButton('upload',`Import timed text into ${track.name}`,()=>{if(this.editor.readOnly.length||this.editor.promptDraftsReady?.()===false)return;if(tracks.isTrackLocked(this.editor.state,track.id))return this.notifyLocked(track.id);this.editor.audioLanes.selectedTextTrack=track.id;this.editor.audioLanes.textUpload.click();});uploadBtn.disabled=readOnly||track.locked===true;row.body.append(uploadBtn);}rows.push(row.root);
   }
-  for(const track of state.tracks.filter(t=>t.type==='audio'&&!state.audio_clips?.some(c=>c.track===t.id))){const row=this.row(track);const uploadBtn=iconButton('upload',`Add audio to ${track.name}`,()=>{if(tracks.isTrackLocked(this.editor.state,track.id))return this.notifyLocked(track.id);this.editor.audioLanes.pendingTrack=track.id;this.editor.audioLanes.upload.click();});uploadBtn.disabled=this.editor.readOnly.length>0||track.locked===true;row.body.append(uploadBtn);rows.push(row.root);}
+  for(const track of state.tracks.filter(t=>t.type==='audio'&&!state.audio_clips?.some(c=>c.track===t.id))){const row=this.row(track);const uploadBtn=iconButton('upload',`Add audio to ${track.name}`,()=>{if(this.editor.readOnly.length||this.editor.promptDraftsReady?.()===false)return;if(tracks.isTrackLocked(this.editor.state,track.id))return this.notifyLocked(track.id);this.editor.audioLanes.pendingTrack=track.id;this.editor.audioLanes.upload.click();});uploadBtn.disabled=readOnly||track.locked===true;row.body.append(uploadBtn);rows.push(row.root);}
   preserveHandleFocus(this.rows,()=>{replaceChanged(this.rows,rows,row=>row.dataset.track);});
  }
  videoDropSlot(track,tailStart,{isEmpty=false,inEmptyWrap=false,body=null}={}) {

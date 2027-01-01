@@ -51,7 +51,7 @@ import { studio } from './h3c_studio.mjs?v=e9c88af783b2';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=beb18619efc3';
 import { computeStudioCapabilities, optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=9c6375399648';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=55fe19f7ffda';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=ceff193d7a7b';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=faec79b5e855';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=c7bb3cc3d79b';
 import { pictureRefs } from './h3c_pictures.mjs?v=8cf1a22aa22c';
@@ -480,7 +480,7 @@ export class TimelineHost {
       hasClipLoraRouter: () => this.hasClipLoraRouter(),
       wireClipLoraRouter: () => this.wireClipLoraRouter(),
       readBoundary: (boxId, options) => this.readBoundary(boxId, options),
-      uploadWhisper: (file, hash) => this.project ? this.uploadProjectAsset(file, 'whisper', hash) : Promise.resolve(),
+      uploadWhisper: (file, hash) => this.uploadWhisper(file, hash),
       audioInfo: (file) => this.audioInfo(file),
       listLoras: () => this.loadLoras(),
       continuityWeights: () => this.continuityWeights ?? null,
@@ -3501,7 +3501,12 @@ export class TimelineHost {
     return result;
   }
 
+  readOnlyError() {
+    return new Error(readOnlyNote(unknownFeatures(this.readState())));
+  }
+
   async uploadAudio(file) {
+    if (this.hasUnknownFeatures()) throw this.readOnlyError();
     if (this.project) return this.uploadProjectAsset(file, 'audio');
     const body = new FormData();
     body.append('image', file);
@@ -3512,6 +3517,11 @@ export class TimelineHost {
     const result = await response.json();
     const mediaFile = {filename: result.name, subfolder: result.subfolder, type: result.type};
     return {file: mediaFile, title: file.name, ...await this.audioInfo(mediaFile)};
+  }
+
+  async uploadWhisper(file, hash) {
+    if (this.hasUnknownFeatures()) throw this.readOnlyError();
+    return this.project ? this.uploadProjectAsset(file, 'whisper', hash) : undefined;
   }
 
   async importVideo(file, { boxId, seed } = {}) {
@@ -4180,7 +4190,8 @@ export class TimelineHost {
     return shown?.host === this && shown?.root?.isConnected ? shown.root : document.body;
   }
 
-  confirmAudioUnlock() {
+  async confirmAudioUnlock() {
+    if (this.hasUnknownFeatures()) return false;
     const options={title:'Return to continuous audio?',message:'Clip-specific gaps and audio ordering will be removed.'};
     return app.extensionManager?.dialog?.confirm?.(options) ?? openConfirmDialog({
       title: options.title,
@@ -5159,7 +5170,7 @@ export class TimelineHost {
     if (reopen) this.openStudio(page, {link: false});
   }
 
-  async uploadProjectAsset(file, kind, expectedHash, {probeAudio = true} = {}) {
+  async _uploadProjectAsset(file, kind, expectedHash, {probeAudio = true} = {}) {
     const body = new FormData(); body.append('kind', kind); body.append('file', file);
     if (expectedHash) body.append('expected_sha256', expectedHash);
     const response = await api.fetchApi('/h3c/api/v1/assets', {method: 'POST', body});
@@ -5171,6 +5182,11 @@ export class TimelineHost {
       ...(kind === 'audio' && probeAudio ? await this.audioInfo(sourceFile) : {})};
   }
 
+  async uploadProjectAsset(file, kind, expectedHash, {probeAudio = true} = {}) {
+    if (this.hasUnknownFeatures()) throw this.readOnlyError();
+    return this._uploadProjectAsset(file, kind, expectedHash, {probeAudio});
+  }
+
   async registerProjectFiles(body) {
     let bindings = cloneJSON(body.assets ?? []);
     await registerProjectAssets(body, {
@@ -5178,7 +5194,7 @@ export class TimelineHost {
       priorTimeline: this.project.project?.inspection?.timeline ?? this.project.project?.timeline ?? {},
       uploadedAssets: this.node.properties.h3c_uploaded_assets,
       fetchFile: file => api.fetchApi(`/view?${new URLSearchParams(file)}`),
-      uploadAsset: (file, role) => this.uploadProjectAsset(file, role, undefined, {probeAudio: false}),
+      uploadAsset: (file, role) => this._uploadProjectAsset(file, role, undefined, {probeAudio: false}),
     });
   }
 }
