@@ -11,7 +11,7 @@ import {
 import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=dea0626920ce';
 import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=6b13a1a4c94b';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=902bbd746f22';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=a4976fefe0b4';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=44486efec078';
 import { isSubtitleFile } from './h3c_timed_text.mjs?v=3d6c11ca7901';
 import {
   applyAudioLaneMixClasses,
@@ -23,7 +23,7 @@ import {
   syncAudioMixInspectorInput,
   toggleAudioClipMute,
   toggleAudioClipSolo,
-} from './h3c_audio_mix_overlay.mjs?v=91a6e3d7cea8';
+} from './h3c_audio_mix_overlay.mjs?v=3d9c7c2883c4';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import { shotTiming } from './h3c_prompt_shots.mjs?v=ebaae946dbe3';
@@ -58,8 +58,8 @@ import {
   isSnapBypass,
   createPixelTrackAdapter,
   bindPointerDrag,
-} from './h3c_timeline_interactions.mjs?v=89aa8fa06f2d';
-import { placeClip } from './h3c_track_editor.mjs?v=bf78214154af';
+} from './h3c_timeline_interactions.mjs?v=2489a717fc2c';
+import { placeClip } from './h3c_track_editor.mjs?v=1f82ece31692';
 import { formatLabelWithShortcut, normalizeShortcutMode } from './h3c_shortcuts.mjs?v=170573f7fdcc';
 import {
   applyClipRetimeEdit,

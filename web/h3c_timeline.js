@@ -46,11 +46,12 @@ import {
   queueAhead,
 } from './h3c_queue_feed.mjs?v=21397ccc972f';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=47a24a90c256';
-import { studio } from './h3c_studio.mjs?v=8e785d6c77a8';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=6877a71c2cb9';
+import { createAsyncLock } from './h3c_async.mjs?v=436057b1a295';
+import { studio } from './h3c_studio.mjs?v=309a8f94d8b3';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=5240e7198b40';
 import { computeStudioCapabilities, optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=9c6375399648';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=8740a570026d';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=c17fb6dd3e66';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=dea0626920ce';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=01a4e5b0ef80';
 import { pictureRefs } from './h3c_pictures.mjs?v=e9ea20fdebef';
@@ -323,6 +324,7 @@ export class TimelineHost {
     this.lastEndedPromptId = null;
     this._batchDismissedAt = 0;
     this._batchSyncToken = 0;
+    this.renderBatchLock = createAsyncLock();
     this.directMonitor = new DirectRunMonitor({
       lookup: (id) => this.runOutcome(id),
       listen: (type, handler) => {
@@ -661,12 +663,21 @@ export class TimelineHost {
       showStory: computeStudioCapabilities(this, editor.state).showStoryTab,
       renderNext: () => editor.queueNext(),
       renderAll: () => editor.queue(),
-      pauseBatch: () => this.pauseBatch().catch(() => {}),
-      resumeBatch: (opts) => this.resumeBatch(opts).catch(() => {}),
-      stopBatch: (opts) => this.stop(opts).catch(() => {}),
-      retryFailedBatch: () => this.retryFailedBatch().catch(() => {}),
-      continueRemainingBatch: () => this.continueRemainingBatch().catch(() => {}),
+      pauseBatch: () => this.pauseBatch(),
+      resumeBatch: (opts) => this.resumeBatch(opts),
+      stopBatch: (opts) => this.stop(opts),
+      retryFailedBatch: () => this.retryFailedBatch(),
+      continueRemainingBatch: () => this.continueRemainingBatch(),
       dismissBatchNotice: () => this.dismissBatchNotice(),
+      batchLock: this.renderBatchLock,
+      onBatchError: (prefix, error) => {
+        const shown = studio();
+        if (shown?.host === this && !shown.root?.hidden && typeof shown._showRecoveryError === 'function') {
+          shown._showRecoveryError(prefix, error);
+          return true;
+        }
+        return false;
+      },
       optionalSockets: () => optionalSocketsExpanded(node),
       onToggleOptionalSockets: (expanded) => this.setOptionalSockets(expanded),
     });
@@ -1009,6 +1020,7 @@ export class TimelineHost {
   dismissBatchNotice() {
     this._dismissBatchNotice();
     this.feedMessage = null;
+    this.face?.clearActionError?.();
     this._refreshBatchUi();
   }
 
