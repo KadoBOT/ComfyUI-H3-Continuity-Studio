@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { installDom, findAll } from './fake_dom.mjs';
-import * as model from '../../web/h3c_timeline_model.mjs?v=7882dccf2d94';
+import * as model from '../../web/h3c_timeline_model.mjs?v=1f435e7afdd8';
 import * as tracks from '../../web/h3c_tracks.mjs?v=1d1ca8649681';
-import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs?v=c509b89588ea';
-import { ExpandedTimeline } from '../../web/h3c_expanded_timeline.mjs?v=280f9619fe04';
-import { Studio } from '../../web/h3c_studio.mjs?v=90038b668784';
-import { splitBox } from '../../web/h3c_shot_split.mjs?v=f3eaff225311';
-import { importVideoBatch } from '../../web/h3c_video_import.mjs?v=d9fb76b191a5';
-import { applyPasteAttributes, applyBulkFrames, applyBulkExact, applyBulkJoin } from '../../web/h3c_bulk_inspector.mjs?v=a195d7846587';
-import { buildMarkerIndexEntries } from '../../web/h3c_timeline_index.mjs?v=05f2ae94c720';
+import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs?v=8bb05f21f0dd';
+import { ExpandedTimeline } from '../../web/h3c_expanded_timeline.mjs?v=b94727770ec5';
+import { Studio } from '../../web/h3c_studio.mjs?v=4ad90c0cd38e';
+import { splitBox } from '../../web/h3c_shot_split.mjs?v=2cb1137da543';
+import { importVideoBatch } from '../../web/h3c_video_import.mjs?v=2f66a5ddd1c7';
+import { applyPasteAttributes, applyBulkFrames, applyBulkExact, applyBulkJoin } from '../../web/h3c_bulk_inspector.mjs?v=d9dd1b183eec';
+import { buildMarkerIndexEntries } from '../../web/h3c_timeline_index.mjs?v=31336912e770';
 import { StillPromptPreparation } from '../../web/h3c_still_prompt_preparation.mjs?v=122c7ed509a9';
 
 function setupDom() {
