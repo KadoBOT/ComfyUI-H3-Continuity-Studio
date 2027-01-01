@@ -497,6 +497,8 @@ test('flattenClip guards double-clicks during slow CPU flatten and reflects busy
   assert.ok(bakeBtn, 'expanded bakeBtn should exist');
   assert.equal(flattenBtn.disabled, false);
   assert.equal(bakeBtn.disabled, false);
+  assert.match(flattenBtn.textContent, /^Flatten clip(?: \(instant\))?$/);
+  assert.match(bakeBtn.textContent, /^Flatten clip(?: \(instant\))?$/);
 
   // Double-click compact flattenBtn and also click expanded bakeBtn while in flight
   flattenBtn.click();
@@ -508,9 +510,11 @@ test('flattenClip guards double-clicks during slow CPU flatten and reflects busy
   assert.equal(editor.flattening, true);
   assert.equal(flattenBtn.disabled, true);
   assert.equal(flattenBtn.getAttribute('aria-busy'), 'true');
+  assert.equal(flattenBtn.textContent, 'Flattening clip…');
   assert.equal(bakeBtn.disabled, true);
   assert.equal(bakeBtn.getAttribute('aria-busy'), 'true');
-  assert.match(editor.followNote, /Baking edits for Clip 1/);
+  assert.equal(bakeBtn.textContent, 'Flattening clip…');
+  assert.match(editor.followNote, /Flattening Clip 1/);
 
   // Resolve with error so patches remain and buttons re-enable cleanly
   flattenGate.resolve({ok: false, error: 'ffmpeg failed'});
@@ -520,8 +524,10 @@ test('flattenClip guards double-clicks during slow CPU flatten and reflects busy
   assert.equal(editor.flattening, false);
   assert.equal(flattenBtn.disabled, false);
   assert.equal(flattenBtn.getAttribute('aria-busy'), null);
+  assert.match(flattenBtn.textContent, /^Flatten clip(?: \(instant\))?$/);
   assert.equal(bakeBtn.disabled, false);
   assert.equal(bakeBtn.getAttribute('aria-busy'), null);
+  assert.match(bakeBtn.textContent, /^Flatten clip(?: \(instant\))?$/);
   assert.match(editor.followNote, /ffmpeg failed/);
 });
 
