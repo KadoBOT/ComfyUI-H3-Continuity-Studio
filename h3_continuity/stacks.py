@@ -1904,6 +1904,9 @@ def _apply_continuity_metadata(
         offset_frames = (base_ctx - out_ctx) + int(trim_in or 0)
         if offset_frames > 0:
             out_entry["base_offset_frames"] = offset_frames
+        v_aliases = store.collect_video_lineage_aliases(main_entry, exclude_created=main_entry["created"])
+        if v_aliases:
+            out_entry["lineage_aliases"] = v_aliases
     if a_tail_intact and eff_audio.get("created") and eff_audio.get("frames"):
         out_entry["audio_base_created"] = eff_audio["created"]
         out_entry["audio_base_frames"] = int(eff_audio["frames"])
@@ -1911,6 +1914,13 @@ def _apply_continuity_metadata(
         audio_offset_frames = (audio_base_ctx - out_ctx) + int(trim_in or 0)
         if audio_offset_frames != 0:
             out_entry["audio_base_offset_frames"] = audio_offset_frames
+        a_aliases = store.collect_audio_lineage_aliases(
+            eff_audio,
+            offset_delta=audio_offset_frames,
+            exclude_created=eff_audio["created"],
+        )
+        if a_aliases:
+            out_entry["audio_lineage_aliases"] = a_aliases
     elif v_tail_intact:
         out_entry["audio_tail_intact"] = False
 

@@ -142,6 +142,81 @@ def resolve_flatten_continuity(
     )
 
 
+def resolve_flatten_outgoing_lineage(
+    base_entry: dict | None,
+    audio_entry: dict | None,
+    played: int,
+    trim_in: int,
+    trim_end: int,
+    out_ctx: int,
+    active,
+    *,
+    freeze=None,
+    retimed: bool = False,
+    switch=None,
+    clip_id: str | None = None,
+    exclude_created: str | None = None,
+) -> tuple[list[str], list[dict]]:
+    """Evaluate outgoing video/audio tail intactness and return `(video_aliases, audio_aliases)` for flatten.
+
+    Keeps video and audio tail intactness independent (matching `stacks._video_tail_intact` and
+    `stacks._audio_tail_intact`) and computes cumulative 40 Hz audio frame-offset metadata across `trim_in`
+    and repeated flattens. Omits the affected aliases whenever the outgoing tail is modified.
+    """
+    if not isinstance(base_entry, dict):
+        return [], []
+    base_ctx = int(base_entry.get("context_frames") or 0)
+    eff_audio = audio_entry if isinstance(audio_entry, dict) else base_entry
+    active_list = list(active or ())
+    visual_patches = [
+        (p, pd, pe)
+        for p, pd, pe in active_list
+        if p.get("kind") in ("ai_chunk", "keyframe_chunk", "take")
+    ]
+    video_tail_intact = stacks._video_tail_intact(
+        base_entry,
+        played,
+        trim_end,
+        freeze,
+        None,
+        visual_patches,
+        switch,
+        retimed=retimed,
+    )
+    if video_tail_intact and switch is not None and clip_id:
+        shift = (switch.get("align") or {}).get(clip_id)
+        if shift is not None and (shift.get("x", 0), shift.get("y", 0), shift.get("scale", 1)) != (0, 0, 1):
+            video_tail_intact = False
+
+    audio_tail_intact = stacks._audio_tail_intact(
+        eff_audio,
+        clip_id,
+        played,
+        trim_end,
+        freeze,
+        active_list,
+        switch,
+        retimed=retimed,
+        base_context_frames=base_ctx,
+    )
+
+    video_aliases = (
+        store.collect_video_lineage_aliases(base_entry, exclude_created=exclude_created)
+        if video_tail_intact
+        else []
+    )
+    audio_aliases = []
+    if audio_tail_intact:
+        audio_base_ctx = int(eff_audio.get("context_frames") or 0)
+        audio_offset_delta = (audio_base_ctx - int(out_ctx or 0)) + int(trim_in or 0)
+        audio_aliases = store.collect_audio_lineage_aliases(
+            eff_audio,
+            offset_delta=audio_offset_delta,
+            exclude_created=exclude_created,
+        )
+    return video_aliases, audio_aliases
+
+
 def slice_audio_latent_window(
     audio_latent: torch.Tensor,
     audio_entry: dict,
@@ -603,6 +678,20 @@ def flatten_instant_cpu(
             clip_id=box.id,
             out_ctx_override=out_ctx,
         )
+        video_aliases, audio_aliases = resolve_flatten_outgoing_lineage(
+            base_entry,
+            audio_entry,
+            rendered,
+            trim_in,
+            trim_end,
+            out_ctx,
+            active,
+            freeze=stacks._box_freeze(timeline, index),
+            retimed=stacks._is_retimed(timeline, index),
+            switch=stacks._switch(timeline, index, None),
+            clip_id=box.id,
+            exclude_created=created,
+        )
 
         src_mp4 = os.path.join(stack_dir, stack_entry["video"]["file"])
         if not os.path.isfile(src_mp4):
@@ -730,6 +819,10 @@ def flatten_instant_cpu(
                 entry["audio_carried_from"] = cont.audio_carried_from
             if cont.audio_pin is not None:
                 entry["audio_pin"] = copy.deepcopy(cont.audio_pin)
+            if video_aliases:
+                entry["lineage_aliases"] = video_aliases
+            if audio_aliases:
+                entry["audio_lineage_aliases"] = audio_aliases
             if out_frames > out_ctx + out_played:
                 entry["played"] = out_played
 

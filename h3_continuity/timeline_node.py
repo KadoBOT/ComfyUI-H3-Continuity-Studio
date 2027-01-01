@@ -6463,7 +6463,7 @@ class H3C_Timeline(io.ComfyNode):
         base_dir, base_entry = base_pair if base_pair is not None else (folder, None)
         audio_pair = stacks._resolve_audio_base_entry(folder, parsed, manifest, index, base_pair=base_pair)
         audio_dir, audio_entry = audio_pair if audio_pair is not None else (base_dir, base_entry)
-        trim_in, _, _ = stacks._box_trim(parsed, index)
+        trim_in, trim_end, base_played = stacks._box_trim(parsed, index)
         active = stacks._active_patches(folder, parsed, manifest, index, base_entry) if base_entry is not None else []
         cont = flatten_mod.resolve_flatten_continuity(
             base_dir,
@@ -6528,6 +6528,19 @@ class H3C_Timeline(io.ComfyNode):
                 ctx_frames_t = None
 
         grid_frames = flatten_mod._grid_frames_for(out_ctx + visible)
+        video_aliases, audio_aliases = flatten_mod.resolve_flatten_outgoing_lineage(
+            base_entry,
+            audio_entry,
+            base_played,
+            trim_in,
+            trim_end,
+            out_ctx,
+            active,
+            freeze=stacks._box_freeze(parsed, index),
+            retimed=stacks._is_retimed(parsed, index),
+            switch=stacks._switch(parsed, index, None),
+            clip_id=box.id,
+        )
 
         video_path = os.path.join(stack_dir, stack_entry["video"]["file"])
         video_latent, _ = chunked_encode.encode_video_file(
@@ -6709,6 +6722,8 @@ class H3C_Timeline(io.ComfyNode):
                     "stack_dir": stack_dir,
                     "audio_dir": audio_dir,
                     "audio_entry": copy.deepcopy(audio_entry) if isinstance(audio_entry, dict) else None,
+                    "lineage_aliases": video_aliases,
+                    "audio_lineage_aliases": audio_aliases,
                 },
                 "skip_video_decode": True,
                 "use_raw_audio_vae": True,

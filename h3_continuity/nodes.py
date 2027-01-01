@@ -2064,6 +2064,23 @@ class H3C_SaveSegment(io.ComfyNode):
                     entry["audio_carried_from"] = flatten_meta["audio_carried_from"]
                 if out_ctx > 0 and flatten_meta.get("audio_pin") is not None:
                     entry["audio_pin"] = copy.deepcopy(flatten_meta["audio_pin"])
+                raw_v_aliases = flatten_meta.get("lineage_aliases")
+                if isinstance(raw_v_aliases, list):
+                    v_aliases = [a for a in raw_v_aliases if isinstance(a, str) and a and a != created]
+                    if v_aliases:
+                        entry["lineage_aliases"] = v_aliases
+                raw_a_aliases = flatten_meta.get("audio_lineage_aliases")
+                if isinstance(raw_a_aliases, list):
+                    a_aliases = [
+                        copy.deepcopy(a)
+                        for a in raw_a_aliases
+                        if isinstance(a, dict)
+                        and isinstance(a.get("created"), str)
+                        and a["created"]
+                        and a["created"] != created
+                    ]
+                    if a_aliases:
+                        entry["audio_lineage_aliases"] = a_aliases
                 if "played" in record and record["played"] is not None:
                     entry["played"] = int(record["played"])
 
