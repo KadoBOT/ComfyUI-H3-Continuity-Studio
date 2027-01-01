@@ -114,8 +114,10 @@ def evaluate_photometric_pairs(
     projector: PhasePhotometricProjector,
     test_pairs: list[tuple[torch.Tensor, torch.Tensor]],
     device: torch.device,
-) -> dict[str, dict[str, float]]:
+) -> dict[str, dict[str, float]] | None:
     """Benchmark static ComfyUI factors vs calibrated phase linear vs gated MLP on held-out pairs."""
+    if not test_pairs:
+        return None
 
     def _eval(mode: str) -> dict[str, float]:
         w_static = STATIC_H3_RGB_FACTORS.to(device)

@@ -499,7 +499,9 @@ class SubspaceDriftDamperTests(unittest.TestCase):
         self.assertEqual(work_base.model_options["transformer_options"].get("wrappers", {}), work_wrappers_before)
 
         # Re-applying apply_subspace_drift_damper unwraps prior _h3c_subspace_damper without stacking duplicates.
-        repatched, receipt2 = sps.apply_subspace_drift_damper(patched, rank=10, damping=0.65, blocks=(1, 2))
+        repatched, receipt2 = sps.apply_subspace_drift_damper(
+            patched, rank=10, damping=0.65, blocks=(1, 2), collect_diagnostics=True
+        )
         dit_rep = repatched.model_options["transformer_options"]["patches_replace"]["dit"]
         self.assertIs(dit_rep[("double_block", 1)].previous, third_party_patch)
         self.assertIsNone(dit_rep[("double_block", 2)].previous)
@@ -785,7 +787,7 @@ class SubspaceDriftDamperTests(unittest.TestCase):
 
         bf16_rec = sps.SubspaceDamperReceipt()
         bf16_damper = sps.SubspaceDriftDamper(
-            0, rank=6, damping=0.65, prefix_tokens=2, ending_tokens=1, receipt=bf16_rec
+            0, rank=6, damping=0.65, prefix_tokens=2, ending_tokens=1, receipt=bf16_rec, collect_diagnostics=True
         )
         res_bf16 = bf16_damper({"img": h_bf16.clone(), "layout": layout}, {"original_block": inplace_bf16_block})
         ref_bf16 = inplace_bf16_block({"img": h_orig_bf16.clone()})["img"]
@@ -964,6 +966,178 @@ class SubspaceDriftDamperTests(unittest.TestCase):
             c_ticks = int(prot_seg.carried_audio.shape[-1])
             self.assertEqual(float((saved_a[..., c_start : c_start + c_ticks] - prot_seg.carried_audio).abs().max().item()), 0.0)
             self.assertEqual((entry2.get("timeline") or {}).get("degradation_protection", {}).get("soft_prefix_sigma"), 0.05)
+
+    def test_default_matches_collect_diagnostics_bit_identically(self):
+        """Default `collect_diagnostics=False` must produce bit-identical outputs to `collect_diagnostics=True`
+        across multi-step decreasing-sigma schedules and standalone calls in both float32 and bfloat16.
+        """
+        layout = PackedLayout(4, 6, 4, 6, 6)
+        for dtype in (torch.float32, torch.bfloat16):
+            torch.manual_seed(123 if dtype == torch.float32 else 456)
+            step_inputs = [torch.randn(layout.seq_len, 128, dtype=dtype) for _ in range(6)]
+            step_deltas = [torch.randn(layout.seq_len, 128, dtype=dtype) * 0.25 for _ in range(6)]
+
+            def make_inplace_block(delta):
+                def _block(args):
+                    x = args["img"]
+                    x.add_(delta)
+                    return {"img": x}
+                return _block
+
+            # 1. Multi-step decreasing-sigma schedule (including a same-sigma CFG branch pair)
+            state_def = sps._ForwardMaskState(active=True, sigma=1.0, ctx_tok=2, clean_ctx_tok=2, end_tok=1, run_epoch=1)
+            state_diag = sps._ForwardMaskState(active=True, sigma=1.0, ctx_tok=2, clean_ctx_tok=2, end_tok=1, run_epoch=1)
+            rec_def = sps.SubspaceDamperReceipt()
+            rec_diag = sps.SubspaceDamperReceipt()
+            damper_def = sps.SubspaceDriftDamper(
+                3, rank=8, damping=0.55, prefix_tokens=2, ending_tokens=1, receipt=rec_def, _mask_state=state_def
+            )
+            damper_diag = sps.SubspaceDriftDamper(
+                3,
+                rank=8,
+                damping=0.55,
+                prefix_tokens=2,
+                ending_tokens=1,
+                collect_diagnostics=True,
+                receipt=rec_diag,
+                _mask_state=state_diag,
+            )
+
+            sigmas = [1.0, 1.0, 0.8, 0.6, 0.4, 0.2]
+            for h_step, d_step, s_val in zip(step_inputs, step_deltas, sigmas):
+                state_def.sigma = s_val
+                state_diag.sigma = s_val
+                out_def = damper_def({"img": h_step.clone(), "layout": layout}, {"original_block": make_inplace_block(d_step)})["img"]
+                out_diag = damper_diag({"img": h_step.clone(), "layout": layout}, {"original_block": make_inplace_block(d_step)})["img"]
+                self.assertTrue(torch.equal(out_def, out_diag))
+
+            self.assertEqual(rec_def.block_calls, 6)
+            self.assertEqual(rec_def.block_calls, rec_diag.block_calls)
+            self.assertEqual(rec_def.damped_blocks, rec_diag.damped_blocks)
+            self.assertEqual(rec_def.subspace_builds, rec_diag.subspace_builds)
+            self.assertEqual(rec_def.captured_ranks, rec_diag.captured_ranks)
+            self.assertEqual(rec_def.last_in_subspace_error, 0.0)
+            self.assertEqual(rec_def.last_perp_ratio, 1.0)
+            self.assertLess(rec_diag.last_in_subspace_error, 1e-5)
+            self.assertLess(rec_diag.last_perp_ratio, 1.0)
+
+            # 2. Standalone calls without `_mask_state` (`cur_sigma is None`)
+            s_rec_def = sps.SubspaceDamperReceipt()
+            s_rec_diag = sps.SubspaceDamperReceipt()
+            s_def = sps.SubspaceDriftDamper(
+                4, rank=8, damping=0.55, prefix_tokens=2, ending_tokens=1, receipt=s_rec_def
+            )
+            s_diag = sps.SubspaceDriftDamper(
+                4, rank=8, damping=0.55, prefix_tokens=2, ending_tokens=1, collect_diagnostics=True, receipt=s_rec_diag
+            )
+            for h_step, d_step in zip(step_inputs[:3], step_deltas[:3]):
+                out_def = s_def({"img": h_step.clone(), "layout": layout}, {"original_block": make_inplace_block(d_step)})["img"]
+                out_diag = s_diag({"img": h_step.clone(), "layout": layout}, {"original_block": make_inplace_block(d_step)})["img"]
+                self.assertTrue(torch.equal(out_def, out_diag))
+            self.assertEqual(s_rec_def.subspace_builds, s_rec_diag.subspace_builds)
+            self.assertEqual(s_rec_def.block_calls, 3)
+
+    def test_regression_zero_diagnostic_projections_and_deferred_anchor_probe(self):
+        """Instrument `project_subspace_residual`, `_anchor_probe`, and `.item()` across a 30-step 2-branch CFG
+        simulation to verify zero diagnostic projections on every step, zero `_anchor_probe` calls on
+        decreasing-sigma steps, single batched CPU transfer in `_anchor_probe`, and preserved cache invalidation.
+        """
+        torch.manual_seed(77)
+        layout = PackedLayout(4, 6, 4, 6, 6)
+        h_base = torch.randn(layout.seq_len, 128, dtype=torch.float32)
+        delta_base = torch.randn(layout.seq_len, 128, dtype=torch.float32) * 0.2
+
+        def inplace_block(args):
+            x = args["img"]
+            x.add_(delta_base)
+            return {"img": x}
+
+        # Verify `_anchor_probe` uses a single batched transfer with zero `.item()` calls.
+        orig_item = torch.Tensor.item
+        item_calls = 0
+
+        def count_item(self_t):
+            nonlocal item_calls
+            item_calls += 1
+            return orig_item(self_t)
+
+        sample_2d = h_base[:12]
+        with mock.patch.object(torch.Tensor, "item", count_item):
+            probe = sps._anchor_probe(sample_2d)
+        self.assertEqual(item_calls, 0)
+        self.assertEqual(
+            probe,
+            (
+                12,
+                128,
+                round(float(sample_2d[0, 0]), 5),
+                round(float(sample_2d[6, 64]), 5),
+                round(float(sample_2d[-1, -1]), 5),
+            ),
+        )
+
+        # 30-step 2-branch CFG simulation with default `collect_diagnostics=False`
+        mask_state = sps._ForwardMaskState(active=True, sigma=1.0, ctx_tok=2, clean_ctx_tok=2, end_tok=1, run_epoch=1)
+        rec = sps.SubspaceDamperReceipt()
+        damper = sps.SubspaceDriftDamper(
+            5, rank=8, damping=0.50, prefix_tokens=2, ending_tokens=1, receipt=rec, _mask_state=mask_state
+        )
+
+        sigmas = torch.linspace(1.0, 0.05, 30).tolist()
+        proj_per_call: list[int] = []
+        probe_on_decreasing: list[int] = []
+
+        with mock.patch.object(sps, "project_subspace_residual", wraps=sps.project_subspace_residual) as m_proj, \
+             mock.patch.object(sps, "_anchor_probe", wraps=sps._anchor_probe) as m_probe:
+            for step_idx, s_val in enumerate(sigmas):
+                mask_state.sigma = s_val
+                for branch_idx in range(2):
+                    proj_before = m_proj.call_count
+                    probe_before = m_probe.call_count
+                    damper({"img": h_base.clone(), "layout": layout}, {"original_block": inplace_block})
+                    proj_per_call.append(m_proj.call_count - proj_before)
+                    if step_idx > 0 and branch_idx == 0:
+                        probe_on_decreasing.append(m_probe.call_count - probe_before)
+
+        # Every single block call runs exactly 1 core projection (0 diagnostic projections).
+        self.assertEqual(len(proj_per_call), 60)
+        self.assertTrue(all(c == 1 for c in proj_per_call))
+        # Every decreasing-sigma step (steps 1..29, branch 0) skips `_anchor_probe` completely.
+        self.assertEqual(len(probe_on_decreasing), 29)
+        self.assertEqual(sum(probe_on_decreasing), 0)
+        self.assertEqual(rec.block_calls, 60)
+        self.assertEqual(rec.subspace_builds, 1)
+
+        # Even with `collect_diagnostics=True`, `project_subspace_residual` is called only once per block call
+        # (reusing `perp` and `damped_perp` intermediates instead of projecting twice more).
+        diag_rec = sps.SubspaceDamperReceipt()
+        diag_state = sps._ForwardMaskState(active=True, sigma=1.0, ctx_tok=2, clean_ctx_tok=2, end_tok=1, run_epoch=1)
+        diag_damper = sps.SubspaceDriftDamper(
+            6,
+            rank=8,
+            damping=0.50,
+            prefix_tokens=2,
+            ending_tokens=1,
+            collect_diagnostics=True,
+            receipt=diag_rec,
+            _mask_state=diag_state,
+        )
+        with mock.patch.object(sps, "project_subspace_residual", wraps=sps.project_subspace_residual) as m_proj:
+            diag_damper({"img": h_base.clone(), "layout": layout}, {"original_block": inplace_block})
+            self.assertEqual(m_proj.call_count, 1)
+        self.assertLess(diag_rec.last_in_subspace_error, 1e-5)
+        self.assertLess(diag_rec.last_perp_ratio, 1.0)
+
+        # Cache invalidation guardrails: new run_epoch and restarted/non-decreasing sigma with changed anchors rebuild.
+        h_changed = h_base + 1.5
+        mask_state.run_epoch = 2
+        mask_state.sigma = 0.01  # decreasing sigma, but run_epoch changed -> must probe & rebuild
+        damper({"img": h_changed.clone(), "layout": layout}, {"original_block": inplace_block})
+        self.assertEqual(rec.subspace_builds, 2)
+
+        mask_state.sigma = 1.0  # restarted sampling (non-decreasing sigma) with different anchor -> must probe & rebuild
+        damper({"img": h_base.clone(), "layout": layout}, {"original_block": inplace_block})
+        self.assertEqual(rec.subspace_builds, 3)
 
 
 if __name__ == "__main__":
