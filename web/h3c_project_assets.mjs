@@ -1,6 +1,6 @@
 // Indexed binding reconciliation and bounded concurrent asset registration for managed project saves.
 import {cloneJSON, stringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
-import {referenceType as defaultReferenceType} from './h3c_timeline_model.mjs?v=6a18d55389ec';
+import {referenceType as defaultReferenceType} from './h3c_timeline_model.mjs?v=c44325ce1544';
 
 export const DEFAULT_ASSET_UPLOAD_CONCURRENCY = 6;
 
