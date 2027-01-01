@@ -410,33 +410,49 @@ def register(target, workflow_ui, workflow_api, expected_revision=None):
     target = _target(target)
     pid = target['project_id']
     tid = target['timeline_node']
-    with nodes.SEQUENCE_LOCK, project_store.LOCK:
-        name = _guard(target, workflow_ui)
-        if name and takes.busy(os.path.join(nodes.sequences_root(), name)):
-            raise APIError('project_busy', 'Native sequence is busy; finish rendering before replacing its snapshot.', status=409)
-        existing_current = project_store.load_current(pid)
-        existing_snapshot = project_store.load_workflow_snapshot(pid)
-        if existing_current is not None or existing_snapshot is not None:
-            current_view = read(target)
-            _check_revision(expected_revision, current_view['revision'])
-        captured_ui, captured_api, name = _capture(target, workflow_ui, workflow_api)
-        fields = _fields(captured_ui)
-        tl = fields.get((tid, 'timeline'), {})
-        if not isinstance(tl, dict):
-            tl = {}
-        seq = name or (existing_current.get('sequence') if isinstance(existing_current, dict) else None) or 'timeline'
-        title = (
-            (tl.get('story') or {}).get('title')
-            or (existing_current.get('title') if isinstance(existing_current, dict) else None)
-            or seq
-        )
-        story_settings = (existing_current.get('story_settings') if isinstance(existing_current, dict) else None) or {}
-        project_store.save_current(pid, title=title, sequence=seq, timeline=tl, story_settings=story_settings)
-        snap_extra = {'timeline_node': tid}
-        if isinstance(existing_snapshot, dict) and existing_snapshot.get('document_extra'):
-            snap_extra['document_extra'] = existing_snapshot['document_extra']
-        project_store.save_workflow_snapshot(pid, captured_ui, captured_api, extra=snap_extra)
-        return read(target)
+    while True:
+        peek_name = _guard(target, workflow_ui)
+        peek_seq = peek_name
+        if not peek_seq:
+            with project_store.LOCK:
+                peek_current = project_store.load_current(pid)
+            if isinstance(peek_current, dict):
+                peek_seq = _guard_sequence(peek_current.get('sequence') or '')
+        seq_folder = store.sequence_dir(nodes.sequences_root(), peek_seq) if peek_seq else ''
+        with nodes.sequence_lock(seq_folder), project_store.LOCK:
+            name = _guard(target, workflow_ui)
+            existing_current = project_store.load_current(pid)
+            resolved_seq = name or (
+                _guard_sequence(existing_current.get('sequence') or '')
+                if isinstance(existing_current, dict)
+                else None
+            )
+            if resolved_seq != peek_seq:
+                continue
+            if name and takes.busy(seq_folder):
+                raise APIError('project_busy', 'Native sequence is busy; finish rendering before replacing its snapshot.', status=409)
+            existing_snapshot = project_store.load_workflow_snapshot(pid)
+            if existing_current is not None or existing_snapshot is not None:
+                current_view = read(target)
+                _check_revision(expected_revision, current_view['revision'])
+            captured_ui, captured_api, name = _capture(target, workflow_ui, workflow_api)
+            fields = _fields(captured_ui)
+            tl = fields.get((tid, 'timeline'), {})
+            if not isinstance(tl, dict):
+                tl = {}
+            seq = name or (existing_current.get('sequence') if isinstance(existing_current, dict) else None) or 'timeline'
+            title = (
+                (tl.get('story') or {}).get('title')
+                or (existing_current.get('title') if isinstance(existing_current, dict) else None)
+                or seq
+            )
+            story_settings = (existing_current.get('story_settings') if isinstance(existing_current, dict) else None) or {}
+            project_store.save_current(pid, title=title, sequence=seq, timeline=tl, story_settings=story_settings)
+            snap_extra = {'timeline_node': tid}
+            if isinstance(existing_snapshot, dict) and existing_snapshot.get('document_extra'):
+                snap_extra['document_extra'] = existing_snapshot['document_extra']
+            project_store.save_workflow_snapshot(pid, captured_ui, captured_api, extra=snap_extra)
+            return read(target)
 
 
 def _sync_controls(snapshot, ui, api):
@@ -529,66 +545,73 @@ def _lint_timeline_prompt_specs(line):
 
 
 def save(target, expected_revision, document, folder=None):
-    with nodes.SEQUENCE_LOCK, project_store.LOCK:
-        target, current, snapshot, ui, revision = _current(target)
-        _check_revision(expected_revision, revision)
-        pid = target['project_id']
-        tid = target['timeline_node']
-        existing_seq = _guard(target, ui) if ui is not None else _guard_sequence((current or {}).get('sequence') or '')
-        if existing_seq and takes.busy(os.path.join(nodes.sequences_root(), existing_seq)):
-            raise APIError('project_busy', 'Native sequence is busy; finish rendering before saving.', status=409)
-        _json(document)
-        if not isinstance(document, dict) or not isinstance(document.get('timeline'), dict):
-            raise APIError('invalid_document', 'Provide the complete authored native document.')
-        if folder is not None:
+    while True:
+        with project_store.LOCK:
+            peek_target, peek_current, _, peek_ui, _ = _current(target)
+            peek_seq = _guard(peek_target, peek_ui) if peek_ui is not None else _guard_sequence((peek_current or {}).get('sequence') or '')
+        seq_folder = store.sequence_dir(nodes.sequences_root(), peek_seq) if peek_seq else ''
+        with nodes.sequence_lock(seq_folder), project_store.LOCK:
+            target, current, snapshot, ui, revision = _current(target)
+            existing_seq = _guard(target, ui) if ui is not None else _guard_sequence((current or {}).get('sequence') or '')
+            if existing_seq != peek_seq:
+                continue
+            _check_revision(expected_revision, revision)
+            pid = target['project_id']
+            tid = target['timeline_node']
+            if existing_seq and takes.busy(seq_folder):
+                raise APIError('project_busy', 'Native sequence is busy; finish rendering before saving.', status=409)
+            _json(document)
+            if not isinstance(document, dict) or not isinstance(document.get('timeline'), dict):
+                raise APIError('invalid_document', 'Provide the complete authored native document.')
+            if folder is not None:
+                try:
+                    folder = studio_db._validate_mandatory_folder(folder)
+                except ValueError as error:
+                    raise APIError('invalid_arguments', str(error), status=400) from error
             try:
-                folder = studio_db._validate_mandatory_folder(folder)
+                prompt_spec.sync_timeline_prompts(document['timeline'])
             except ValueError as error:
-                raise APIError('invalid_arguments', str(error), status=400) from error
-        try:
-            prompt_spec.sync_timeline_prompts(document['timeline'])
-        except ValueError as error:
-            raise APIError('invalid_document', str(error), status=400) from error
-        timeline.parse(_json(document['timeline']))
-        prompt_warnings = _lint_timeline_prompt_specs(document['timeline'])
-        title = document.get('title') if isinstance(document.get('title'), str) else ((current or {}).get('title') or 'Untitled project')
-        sequence = document.get('sequence') if isinstance(document.get('sequence'), str) and document['sequence'].strip() else (existing_seq or 'timeline')
-        sequence = _guard_sequence(sequence) or 'timeline'
-        story_settings = document.get('story_settings') if isinstance(document.get('story_settings'), dict) else ((current or {}).get('story_settings') or {})
-        doc_extra = {key: value for key, value in document.items() if key not in _DOCUMENT_KNOWN}
+                raise APIError('invalid_document', str(error), status=400) from error
+            timeline.parse(_json(document['timeline']))
+            prompt_warnings = _lint_timeline_prompt_specs(document['timeline'])
+            title = document.get('title') if isinstance(document.get('title'), str) else ((current or {}).get('title') or 'Untitled project')
+            sequence = document.get('sequence') if isinstance(document.get('sequence'), str) and document['sequence'].strip() else (existing_seq or 'timeline')
+            sequence = _guard_sequence(sequence) or 'timeline'
+            story_settings = document.get('story_settings') if isinstance(document.get('story_settings'), dict) else ((current or {}).get('story_settings') or {})
+            doc_extra = {key: value for key, value in document.items() if key not in _DOCUMENT_KNOWN}
 
-        if ui is not None:
-            changes = dict(document.get('extra_widgets') or {})
-            widgets = _widgets(ui)
-            for key, (_, _, field) in widgets.items():
-                identity = key.split('/', 1)[0]
-                if identity == tid:
-                    if field == 'timeline':
-                        changes[key] = _json(document['timeline'])
-                    elif field == 'name':
-                        changes[key] = sequence
-                    elif field == 'project_id':
-                        changes[key] = pid
-                    elif field in SETTINGS and field in (document.get('settings') or {}):
-                        changes[key] = document['settings'][field]
-            if any(key not in widgets or not isinstance(value, (str, int, float, bool, type(None))) for key, value in changes.items()):
-                raise APIError('invalid_document', 'Native document widget bindings must remain valid scalar values.')
-            updated_ui = _overlay(ui, changes)
-            sequence = _guard(target, updated_ui) or sequence
-            api, reason = _execution(snapshot, updated_ui)
-            if api is not None:
-                _sync_controls(snapshot, updated_ui, api)
-            project_store.save_current(pid, title=title, sequence=sequence, timeline=document['timeline'], story_settings=story_settings, folder=folder)
-            extra = {'timeline_node': tid, 'document_extra': doc_extra}
-            if reason:
-                extra['execution_error'] = reason
-            project_store.save_workflow_snapshot(pid, updated_ui, api, extra=extra)
-        else:
-            project_store.save_current(pid, title=title, sequence=sequence, timeline=document['timeline'], story_settings=story_settings, folder=folder)
-        result = read(target)
-        if prompt_warnings:
-            result['prompt_warnings'] = prompt_warnings
-        return result
+            if ui is not None:
+                changes = dict(document.get('extra_widgets') or {})
+                widgets = _widgets(ui)
+                for key, (_, _, field) in widgets.items():
+                    identity = key.split('/', 1)[0]
+                    if identity == tid:
+                        if field == 'timeline':
+                            changes[key] = _json(document['timeline'])
+                        elif field == 'name':
+                            changes[key] = sequence
+                        elif field == 'project_id':
+                            changes[key] = pid
+                        elif field in SETTINGS and field in (document.get('settings') or {}):
+                            changes[key] = document['settings'][field]
+                if any(key not in widgets or not isinstance(value, (str, int, float, bool, type(None))) for key, value in changes.items()):
+                    raise APIError('invalid_document', 'Native document widget bindings must remain valid scalar values.')
+                updated_ui = _overlay(ui, changes)
+                sequence = _guard(target, updated_ui) or sequence
+                api, reason = _execution(snapshot, updated_ui)
+                if api is not None:
+                    _sync_controls(snapshot, updated_ui, api)
+                project_store.save_current(pid, title=title, sequence=sequence, timeline=document['timeline'], story_settings=story_settings, folder=folder)
+                extra = {'timeline_node': tid, 'document_extra': doc_extra}
+                if reason:
+                    extra['execution_error'] = reason
+                project_store.save_workflow_snapshot(pid, updated_ui, api, extra=extra)
+            else:
+                project_store.save_current(pid, title=title, sequence=sequence, timeline=document['timeline'], story_settings=story_settings, folder=folder)
+            result = read(target)
+            if prompt_warnings:
+                result['prompt_warnings'] = prompt_warnings
+            return result
 
 
 def context(target, expected_revision, operation):

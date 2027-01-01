@@ -11,6 +11,7 @@ import json
 import logging
 import math
 import socket
+import sys
 import threading
 import time
 import uuid
@@ -335,6 +336,20 @@ class Turn:
         self._lock = threading.Lock()
 
 
+def _clear_learned_continuity_device_caches() -> None:
+    """Flush learned-continuity GPU device caches when the module is loaded without forcing heavy imports."""
+    candidates = (f"{__package__}.learned_continuity", "h3_continuity.learned_continuity") if __package__ else ("h3_continuity.learned_continuity",)
+    seen_ids: set[int] = set()
+    for mod_name in candidates:
+        mod = sys.modules.get(mod_name)
+        if mod is None or id(mod) in seen_ids:
+            continue
+        seen_ids.add(id(mod))
+        clear_fn = getattr(mod, "clear_device_caches", None)
+        if callable(clear_fn):
+            clear_fn()
+
+
 async def hold(write_id):
     """Runs as ComfyUI's current prompt for Write `write_id`: moves ComfyUI's models out of VRAM, then keeps later
     prompts waiting until the Write's turn is over. Cancelling the prompt interrupts it."""
@@ -342,7 +357,10 @@ async def hold(write_id):
     turn = TURNS.get(write_id)
     if turn is None:
         return
-    model_management.unload_all_models()
+    try:
+        model_management.unload_all_models()
+    finally:
+        _clear_learned_continuity_device_caches()
     model_management.soft_empty_cache()
     with turn._lock:
         turn.owns_gpu.set()
