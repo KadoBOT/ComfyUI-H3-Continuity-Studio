@@ -667,3 +667,325 @@ test('loop_to_start 1f trim, native Blob <a download>, clip header jump, full-cl
     document.createElement = origCreate;
   }
 });
+
+test('TranscriptPanel.render invalidates _renderSig on speed, reverse, and disabled changes', () => {
+  const editor = makeEditor({
+    requires: ['clip-edits-1'],
+    boxes: [
+      {id: 'a', frames: 96, exact: true, cut: true, prompt: 'Clip A'},
+    ],
+    timed_text: makeTimedText({
+      duration: 4,
+      cues: [
+        {id: 'c1', start: 0.0, end: 2.0, text: 'First half'},
+        {id: 'c2', start: 2.0, end: 4.0, text: 'Second half'},
+      ],
+      words: [
+        {id: 'w1', start: 0.0, end: 2.0, text: 'First'},
+        {id: 'w2', start: 2.0, end: 4.0, text: 'Second'},
+      ],
+    }),
+  });
+
+  const panel = new TranscriptPanel(editor);
+  const wordEls = () => findAll(panel.root, (n) => n.classList?.contains('h3ctp-word'));
+
+  panel.render(editor.state.timed_text);
+  assert.deepEqual(wordEls().map((n) => [n.textContent, n.dataset.inFrame, n.dataset.outFrame]), [
+    ['First', '0', '48'],
+    ['Second', '48', '96'],
+  ]);
+
+  // Changing speed to 2.0x immediately invalidates _renderSig and halves visible frame durations
+  editor.state.boxes[0].speed = 2.0;
+  panel.render(editor.state.timed_text);
+  assert.deepEqual(wordEls().map((n) => [n.textContent, n.dataset.inFrame, n.dataset.outFrame]), [
+    ['First', '0', '24'],
+    ['Second', '24', '48'],
+  ]);
+
+  // Enabling reverse immediately invalidates _renderSig and inverts word order
+  editor.state.boxes[0].reverse = true;
+  panel.render(editor.state.timed_text);
+  assert.deepEqual(wordEls().map((n) => [n.textContent, n.dataset.inFrame, n.dataset.outFrame]), [
+    ['Second', '0', '24'],
+    ['First', '24', '48'],
+  ]);
+
+  // Disabling the clip immediately invalidates _renderSig and clears displayed words
+  editor.state.boxes[0].disabled = true;
+  panel.render(editor.state.timed_text);
+  assert.equal(wordEls().length, 0);
+  assert.equal(panel.exportSrtBtn.disabled, true);
+  assert.equal(panel.exportVttBtn.disabled, true);
+});
+
+test('Disabled clips in single-track and multi-track modes produce zero words and zero .srt/.vtt cues', () => {
+  const tt = makeTimedText({
+    duration: 8,
+    cues: [
+      {id: 'c1', start: 0.5, end: 2.5, text: 'Muted dialogue'},
+      {id: 'c2', start: 4.5, end: 6.5, text: 'Active dialogue'},
+    ],
+    words: [
+      {id: 'w1', start: 0.5, end: 1.5, text: 'Muted'},
+      {id: 'w2', start: 1.5, end: 2.5, text: 'dialogue'},
+      {id: 'w3', start: 4.5, end: 5.5, text: 'Active'},
+      {id: 'w4', start: 5.5, end: 6.5, text: 'dialogue'},
+    ],
+  });
+
+  // Single-track: disabled clip A is excluded completely; clip B remains
+  const singleState = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: '',
+    requires: ['clip-edits-1'],
+    boxes: [
+      {id: 'a', frames: 96, exact: true, cut: true, disabled: true, prompt: 'Disabled A'},
+      {id: 'b', frames: 96, exact: true, cut: true, prompt: 'Enabled B'},
+    ],
+    timed_text: tt,
+  }));
+  const singleConf = conformTimedText(singleState);
+  assert.deepEqual(singleConf.words.map((w) => w.text), ['Active', 'dialogue']);
+  assert.deepEqual(singleConf.cues.map((c) => c.id), ['c2']);
+  assert.ok(!formatSrt(singleState).includes('Muted dialogue'));
+  assert.ok(!formatVtt(singleState).includes('Muted dialogue'));
+
+  // Single-track with all clips disabled produces zero words and empty SRT/VTT
+  singleState.boxes[1].disabled = true;
+  const allDisabledSingle = conformTimedText(singleState);
+  assert.equal(allDisabledSingle.words.length, 0);
+  assert.equal(allDisabledSingle.cues.length, 0);
+  assert.equal(formatSrt(singleState), '');
+  assert.equal(formatVtt(singleState), 'WEBVTT\n');
+
+  // Multi-track with disabled clip produces zero words and empty SRT/VTT
+  const multiState = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: '',
+    requires: ['tracks-1', 'clip-edits-1'],
+    tracks: [{id: 'v1', type: 'video', name: 'V1'}],
+    boxes: [
+      {id: 'a', frames: 96, exact: true, cut: true, track: 'v1', start: 0, disabled: true, prompt: 'Disabled V1'},
+    ],
+    timed_text: tt,
+  }));
+  const multiConf = conformTimedText(multiState);
+  assert.equal(multiConf.words.length, 0);
+  assert.equal(multiConf.cues.length, 0);
+  assert.equal(formatSrt(multiState), '');
+  assert.equal(formatVtt(multiState), 'WEBVTT\n');
+});
+
+test('Unsynced and sync_audio conformance preserve trim_in, scale speed (0.5x/2.0x), invert reverse, and project local frames', () => {
+  // 1. Unsynced: Clip A trimmed [24..72) (source 1..3s) at 0.5x -> output [0..4s);
+  //    Clip B full [0..96) (source 4..8s) at 2.0x -> output [4..6s);
+  //    Clip C full [0..96) (source 8..12s) reversed at 1.0x -> output [6..10s).
+  const unsyncedState = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: '',
+    requires: ['clip-edits-1'],
+    boxes: [
+      {id: 'a', frames: 96, exact: true, cut: true, trim_in: 24, trim_out: 72, speed: 0.5, prompt: 'Slow trim'},
+      {id: 'b', frames: 96, exact: true, cut: true, speed: 2.0, prompt: 'Fast'},
+      {id: 'c', frames: 96, exact: true, cut: true, reverse: true, prompt: 'Rev'},
+    ],
+    timed_text: makeTimedText({
+      duration: 12,
+      cues: [
+        {id: 'c_head', start: 0.2, end: 0.8, text: 'Trimmed head'},
+        {id: 'c_slow', start: 1.5, end: 2.5, text: 'Slowed kept'},
+        {id: 'c_tail', start: 3.2, end: 3.8, text: 'Trimmed tail'},
+        {id: 'c_fast1', start: 4.0, end: 6.0, text: 'Fast one'},
+        {id: 'c_fast2', start: 6.0, end: 8.0, text: 'Fast two'},
+        {id: 'c_rev1', start: 8.5, end: 9.5, text: 'Rev early'},
+        {id: 'c_rev2', start: 10.5, end: 11.5, text: 'Rev late'},
+      ],
+      words: [
+        {id: 'w_slow', start: 1.5, end: 2.5, text: 'Slowed'},
+        {id: 'w_fast2', start: 6.0, end: 8.0, text: 'FastTwo'},
+        {id: 'w_rev1', start: 8.5, end: 9.5, text: 'RevEarly'},
+      ],
+    }),
+  }));
+
+  const unsynced = conformTimedText(unsyncedState);
+  assert.deepEqual(
+    unsynced.cues.map((c) => [c.id, Number(c.outputStartSec.toFixed(3)), Number(c.outputEndSec.toFixed(3))]),
+    [
+      ['c_slow', 1.0, 3.0],   // (1.5-1.0)/0.5 = 1.0, (2.5-1.0)/0.5 = 3.0
+      ['c_fast1', 4.0, 5.0],  // 4.0 + 0/2 = 4.0, 4.0 + 2/2 = 5.0
+      ['c_fast2', 5.0, 6.0],  // 4.0 + 2/2 = 5.0, 4.0 + 4/2 = 6.0
+      ['c_rev2', 6.5, 7.5],   // 6.0 + (12.0-11.5) = 6.5, 6.0 + (12.0-10.5) = 7.5
+      ['c_rev1', 8.5, 9.5],   // 6.0 + (12.0-9.5) = 8.5, 6.0 + (12.0-8.5) = 9.5
+    ],
+  );
+  // Local source frames projected via timelineOffsetToSourceFrame
+  assert.deepEqual(
+    unsynced.words.map((w) => [w.id, w.inFrame, w.outFrame, w.localInFrame, w.localOutFrame]),
+    [
+      ['w_slow', 24, 72, 36, 60],   // trim_in 24 + [24, 72)*0.5 = [36, 60)
+      ['w_fast2', 120, 144, 48, 96], // offset [24, 48)*2.0 = [48, 96)
+      ['w_rev1', 204, 228, 12, 36],  // offset [60, 84) reversed from 96 -> [12, 36)
+    ],
+  );
+
+  // 2. sync_audio: true with locked box_windows on trimmed 0.5x, 2.0x, and reversed 2.0x clips
+  const baseSpans = [
+    {id: 'a', start: 0, duration: 4},
+    {id: 'b', start: 4, duration: 4},
+    {id: 'c', start: 8, duration: 4},
+  ];
+  const audioClip = {slot: 'audio1', file: AUDIO_FILE, start: 0, source_start: 0, duration: 12, in_full_video: true};
+  audioClip.box_windows = captureWindows(audioClip, baseSpans, {file: AUDIO_FILE});
+
+  const syncedState = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: '',
+    requires: ['clip-edits-1', 'box-audio-windows-1'],
+    boxes: [
+      {id: 'a', frames: 96, exact: true, cut: true, trim_in: 24, trim_out: 72, speed: 0.5, prompt: 'Slow trim'},
+      {id: 'b', frames: 96, exact: true, cut: true, speed: 2.0, prompt: 'Fast'},
+      {id: 'c', frames: 96, exact: true, cut: true, speed: 2.0, reverse: true, prompt: 'Fast rev'},
+    ],
+    audio_clips: [audioClip],
+    timed_text: makeTimedText({
+      sync_audio: true,
+      audio_slot: 'audio1',
+      duration: 12,
+      cues: [
+        {id: 's_head', start: 0.2, end: 0.8, text: 'Trimmed head'},
+        {id: 's_slow', start: 1.5, end: 2.5, text: 'Slowed kept'},
+        {id: 's_fast1', start: 4.0, end: 6.0, text: 'Fast one'},
+        {id: 's_fast2', start: 6.0, end: 8.0, text: 'Fast two'},
+        {id: 's_rev1', start: 8.0, end: 9.0, text: 'Rev early'},
+        {id: 's_rev2', start: 11.0, end: 12.0, text: 'Rev late'},
+      ],
+    }),
+  }));
+
+  const synced = conformTimedText(syncedState);
+  assert.deepEqual(
+    synced.cues.map((c) => [c.id, Number(c.outputStartSec.toFixed(3)), Number(c.outputEndSec.toFixed(3))]),
+    [
+      ['s_slow', 1.0, 3.0],
+      ['s_fast1', 4.0, 5.0],
+      ['s_fast2', 5.0, 6.0],
+      ['s_rev2', 6.0, 6.5],
+      ['s_rev1', 7.5, 8.0],
+    ],
+  );
+});
+
+test('splitAtSelection ignores disabled and occluded clips and splits retimed/reversed clips at exact timelineOffsetToSourceFrame', () => {
+  // 1. Retimed (2.0x) and reversed clips split at exact source frames
+  const retimedEditor = makeEditor({
+    requires: ['clip-edits-1'],
+    boxes: [
+      // Clip 1: 96f trimmed [12..84) (72f source) at 2.0x -> 36f visible (f0..f36)
+      {id: 'a', frames: 96, exact: true, cut: true, trim_in: 12, trim_out: 84, speed: 2.0, source_take: 'T1', prompt: 'Fast'},
+      // Clip 2: 96f reversed at 1.0x -> 96f visible (f36..f132)
+      {id: 'b', frames: 96, exact: true, cut: true, reverse: true, source_take: 'T2', prompt: 'Rev'},
+    ],
+    timed_text: makeTimedText({
+      duration: 8,
+      cues: [
+        {id: 'c1', start: 0.5, end: 3.5, text: 'Alpha bravo'},
+        {id: 'c2', start: 4.0, end: 8.0, text: 'Charlie delta'},
+      ],
+      words: [
+        {id: 'w1', start: 0.5, end: 2.0, text: 'Alpha'},
+        {id: 'w2', start: 2.0, end: 3.5, text: 'bravo'},
+        {id: 'w3', start: 4.0, end: 6.0, text: 'Charlie'},
+        {id: 'w4', start: 6.0, end: 8.0, text: 'delta'},
+      ],
+    }),
+  });
+  const panel = new TranscriptPanel(retimedEditor);
+  panel.render(retimedEditor.state.timed_text);
+
+  // Select 'bravo' (inFrame = 18 on Clip 1) -> expected source frame = timelineOffsetToSourceFrame(state, 0, 18) = 12 + 36 = 48
+  const expectedFastLocal = model.timelineOffsetToSourceFrame(retimedEditor.state, 0, 18);
+  assert.equal(expectedFastLocal, 48);
+  panel.selectWordRange(1, 1);
+  const fastSplit = panel.splitAtSelection('start');
+  assert.ok(fastSplit && fastSplit.rightId);
+  assert.equal(retimedEditor.state.boxes[0].trim_out, expectedFastLocal);
+  assert.equal(retimedEditor.state.boxes[1].trim_in, expectedFastLocal);
+
+  // Re-render after split and split reversed Clip 'b' (now at index 2, placement [36..132))
+  panel.render(retimedEditor.state.timed_text);
+  const wordsAfter = panel.conformed().words;
+  const charlieIdx = wordsAfter.findIndex((w) => w.text === 'Charlie');
+  assert.ok(charlieIdx >= 0);
+  const charlieWord = wordsAfter[charlieIdx];
+  const expectedRevLocal = model.timelineOffsetToSourceFrame(retimedEditor.state, 2, charlieWord.inFrame - 36);
+  assert.equal(expectedRevLocal, 48);
+  panel.selectWordRange(charlieIdx, charlieIdx);
+  const revSplit = panel.splitAtSelection('start');
+  assert.ok(revSplit && revSplit.rightId);
+  // For reversed clip split at source frame 48: left plays [48..96) (reversed), right plays [0..48) (reversed)
+  assert.equal(retimedEditor.state.boxes[2].trim_in, 48);
+  assert.equal(retimedEditor.state.boxes[3].trim_out, 48);
+
+  // 2. Multi-track occlusion: V3 disabled clip is ignored, V2 cutaway occludes V1; splitAtSelection targets top visible enabled V2 clip
+  const multiEditor = makeEditor({
+    requires: ['tracks-1', 'clip-edits-1'],
+    tracks: [
+      {id: 'v1', type: 'video', name: 'V1'},
+      {id: 'v2', type: 'video', name: 'V2'},
+      {id: 'v3', type: 'video', name: 'V3'},
+    ],
+    boxes: [
+      {id: 'v1_clip', frames: 96, exact: true, cut: true, track: 'v1', start: 0, source_take: 'T1', prompt: 'V1 base'},
+      {id: 'v3_disabled', frames: 48, exact: true, cut: true, track: 'v3', start: 24, disabled: true, source_take: 'T2', prompt: 'V3 disabled'},
+      {id: 'v2_cut', frames: 48, exact: true, cut: true, track: 'v2', start: 24, speed: 2.0, source_take: 'T3', prompt: 'V2 active'},
+    ],
+    timed_text: makeTimedText({
+      duration: 4,
+      cues: [{id: 'c1', start: 1.0, end: 3.0, text: 'Cutaway line'}],
+      words: [
+        {id: 'w1', start: 1.0, end: 2.0, text: 'Cutaway'},
+        {id: 'w2', start: 2.0, end: 3.0, text: 'line'},
+      ],
+    }),
+  });
+  const multiPanel = new TranscriptPanel(multiEditor);
+  multiPanel.render(multiEditor.state.timed_text);
+  // 'line' starts at f36 inside v2_cut (placement [24..48), speed 2.0x -> local offset 12 * 2 = 24)
+  const lineIdx = multiPanel.conformed().words.findIndex((w) => w.text === 'line');
+  assert.ok(lineIdx >= 0);
+  multiPanel.selectWordRange(lineIdx, lineIdx);
+  const multiSplit = multiPanel.splitAtSelection('start');
+  assert.ok(multiSplit && multiSplit.rightId);
+  assert.equal(multiEditor.state.boxes[0].id, 'v1_clip', 'occluded V1 clip must not be split');
+  assert.equal(multiEditor.state.boxes[0].trim_out, undefined);
+  assert.equal(multiEditor.state.boxes[1].id, 'v3_disabled', 'disabled V3 clip must not be split');
+  assert.equal(multiEditor.state.boxes[2].id, 'v2_cut');
+  assert.equal(multiEditor.state.boxes[2].trim_out, 24);
+  assert.equal(multiEditor.state.boxes[3].trim_in, 24);
+
+  // 3. Single-track disabled clip cannot be split even if a stale word selection falls inside its placement
+  const disabledEditor = makeEditor({
+    requires: ['clip-edits-1'],
+    boxes: [
+      {id: 'd1', frames: 96, exact: true, cut: true, source_take: 'T1', prompt: 'Disabled'},
+    ],
+    timed_text: makeTimedText({
+      duration: 4,
+      cues: [{id: 'c1', start: 0.0, end: 4.0, text: 'Silent line'}],
+      words: [
+        {id: 'w1', start: 0.0, end: 1.0, text: 'Silent'},
+        {id: 'w2', start: 1.0, end: 2.0, text: 'line'},
+      ],
+    }),
+  });
+  const disabledPanel = new TranscriptPanel(disabledEditor);
+  disabledPanel.render(disabledEditor.state.timed_text);
+  disabledPanel.selectWordRange(1, 1); // inFrame = 24, outFrame = 48
+  disabledEditor.state.boxes[0].disabled = true;
+  const noSplit = disabledPanel.splitAtSelection('start');
+  assert.deepEqual(noSplit, {split: false, positionedFrame: 24});
+  assert.equal(disabledEditor.state.boxes.length, 1);
+});

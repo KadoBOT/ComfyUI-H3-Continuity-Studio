@@ -139,4 +139,42 @@ test('audioBoxSpans and outputWindows handle slowed, sped-up, reversed, trimmed,
   const revParts = [{ frames: 96, coverage: [{ box: 'rev', first: 0, frames: 96, speed: 1.0, reverse: true, source_start: 0, source_end: 96, visible_frames: 96 }] }];
   const revOut = outputWindows(revClip, revWindows, revParts);
   assert.deepEqual(revOut, [{ box: 'rev', offset: 0.5, start: 2.5, source_start: 10.0, duration: 1.0, reverse: true }]);
+
+  // Speed-retimed locked clips scale source intervals by speed and preserve trim_in/trim_out
+  const speedClip = {
+    slot: 'audio1', start: 0, source_start: 0, duration: 8,
+    box_windows: {
+      version: 1,
+      source: { source: 'audio1' },
+      placement: { start: 0, source_start: 0, duration: 8 },
+      by_box: {
+        slow: { offset: 0, source_start: 0, duration: 4 },
+        fast: { offset: 0, source_start: 4, duration: 4 },
+      },
+    },
+  };
+  const speedWindows = resolveWindows(speedClip, [
+    { id: 'slow', start: 0, duration: 4 },
+    { id: 'fast', start: 4, duration: 4 },
+  ]);
+  // slow: trim_in=24 (1s), trim_out=72 (3s), speed=0.5 -> visible 96f (4s) playing source [1..3s)
+  // fast: full 96f (4s), speed=2.0, reverse=true -> visible 48f (2s) playing source [4..8s) in reverse
+  const speedParts = [
+    { frames: 96, coverage: [{ box: 'slow', first: 0, frames: 96, speed: 0.5, reverse: false, source_start: 24, source_end: 72, visible_frames: 96 }] },
+    { frames: 48, coverage: [{ box: 'fast', first: 0, frames: 48, speed: 2.0, reverse: true, source_start: 0, source_end: 96, visible_frames: 48 }] },
+  ];
+  const speedOut = outputWindows(speedClip, speedWindows, speedParts);
+  assert.deepEqual(speedOut, [
+    { box: 'slow', offset: 1.0, start: 0, source_start: 1.0, duration: 4.0, speed: 0.5 },
+    { box: 'fast', offset: 0, start: 4.0, source_start: 4.0, duration: 2.0, reverse: true, speed: 2.0 },
+  ]);
+
+  // Callers omitting speed/reverse on coverage items default to speed=1.0, reverse=false
+  const plainParts = [
+    { frames: 48, coverage: [{ box: 'slow', first: 24, frames: 48 }] },
+  ];
+  const plainOut = outputWindows(speedClip, speedWindows, plainParts);
+  assert.deepEqual(plainOut, [
+    { box: 'slow', offset: 1.0, start: 0, source_start: 1.0, duration: 2.0 },
+  ]);
 });

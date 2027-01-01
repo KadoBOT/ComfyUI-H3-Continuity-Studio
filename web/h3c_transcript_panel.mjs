@@ -1,7 +1,7 @@
 // Descript-style Interactive Transcript & Paper-Edit Panel for H3 Continuity Studio.
 // Pure client-side DOM over existing `timed_text` / `text_lanes`, `TimelineEditor`, and `h3c_timed_text.mjs`.
 import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
-import * as model from './h3c_timeline_model.mjs?v=6f800b646033';
+import * as model from './h3c_timeline_model.mjs?v=8dd2450432cd';
 import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
 import {
   conformTimedText,
@@ -9,7 +9,7 @@ import {
   formatVtt,
   textClock,
   validateTimedText,
-} from './h3c_timed_text.mjs?v=8aefd58eab35';
+} from './h3c_timed_text.mjs?v=f96875d9d7ba';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 
 const STYLE_ID = 'h3c-transcript-panel-style';
@@ -785,7 +785,10 @@ export class TranscriptPanel {
     }
 
     const duration = (b, i) => model.visibleFrames(editor.state, i);
-    const placements = tracks.placements(editor.state, duration);
+    const trackIndex = tracks.buildIndex(editor.state, duration);
+    const placements = trackIndex.placements;
+    const isMultiTrack = tracks.enabled(editor.state);
+    const visible = isMultiTrack ? tracks.visibleSpans(editor.state, trackIndex) : null;
     const candidates = edge === 'end'
       ? [range.outFrame, range.inFrame]
       : edge === 'start'
@@ -794,14 +797,25 @@ export class TranscriptPanel {
 
     let splitTarget = null;
     for (const candidate of candidates) {
-      const idx = placements.findIndex((p) => p.start < candidate && candidate < p.end);
+      let idx = -1;
+      if (isMultiTrack) {
+        const visHit = visible.find((s) => s.id != null && s.start <= candidate && candidate < s.end);
+        if (visHit) {
+          const candIdx = trackIndex.indexById.get(visHit.id) ?? -1;
+          const p = candIdx >= 0 ? placements[candIdx] : null;
+          const box = candIdx >= 0 ? editor.state.boxes[candIdx] : null;
+          if (p && box?.disabled !== true && p.start < candidate && candidate < p.end) {
+            idx = candIdx;
+          }
+        }
+      } else {
+        idx = placements.findIndex((p, i) => editor.state.boxes[i]?.disabled !== true && p.start < candidate && candidate < p.end);
+      }
       if (idx >= 0) {
-        const box = editor.state.boxes[idx];
-        const tIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
         splitTarget = {
           frame: candidate,
           boxIndex: idx,
-          localFrame: tIn + (candidate - placements[idx].start),
+          localFrame: model.timelineOffsetToSourceFrame(editor.state, idx, candidate - placements[idx].start),
         };
         break;
       }
@@ -1103,7 +1117,11 @@ export class TranscriptPanel {
     const sig = JSON.stringify([
       value,
       audioClips,
-      (state?.boxes ?? []).map((b) => [b.id, b.frames, b.exact, b.cut, b.trim_in, b.trim_out, b.track, b.start, b.source_box, b.freeze, b.loop_to_start]),
+      (state?.boxes ?? []).map((b) => [
+        b.id, b.frames, b.exact, b.cut, b.trim_in, b.trim_out,
+        b.track, b.start, b.source_box, b.freeze, b.loop_to_start,
+        b.speed, b.reverse, b.disabled,
+      ]),
       state?.bridges ?? [],
       state?.tracks ?? null,
       state?.overlap_switches ?? null,
