@@ -619,15 +619,53 @@ def _mux_audio_chunked(
     container.mux(stream.encode(None))
 
 
+def _entry_join_mode(
+    entry: dict,
+    *,
+    parsed_timeline=None,
+    box_by_id: dict[str, Any] | None = None,
+) -> str:
+    """Resolve `"new_scene"` vs `"cut"` / `"continue"` for a manifest segment entry."""
+    tl_meta = entry.get("timeline") if isinstance(entry, dict) else None
+    if parsed_timeline is not None and getattr(parsed_timeline, "boxes", None):
+        box = None
+        box_id = tl_meta.get("box") if isinstance(tl_meta, dict) else None
+        if isinstance(box_id, str) and box_by_id is not None and box_id in box_by_id:
+            box = box_by_id[box_id]
+        elif "index" in entry:
+            raw_idx = int(entry["index"]) - 1
+            if 0 <= raw_idx < len(parsed_timeline.boxes):
+                box = parsed_timeline.boxes[raw_idx]
+        if box is not None:
+            if bool(getattr(box, "new_scene", False)):
+                return "new_scene"
+            return "cut" if bool(getattr(box, "cut", False)) else "continue"
+    if isinstance(entry, dict):
+        if entry.get("new_scene") or (isinstance(tl_meta, dict) and tl_meta.get("new_scene")):
+            return "new_scene"
+        raw_join = entry.get("join") or (tl_meta.get("join") if isinstance(tl_meta, dict) else None)
+        if isinstance(raw_join, str) and raw_join.strip().lower() == "new_scene":
+            return "new_scene"
+    return "cut"
+
+
 def _assemble_fallback_audio(
     folder: str,
     entries: list[dict],
     *,
     loop_trim: bool,
     scene_start_indices: set[int] | None = None,
+    parsed_timeline=None,
+    room_tone_matching: bool = True,
 ) -> tuple[torch.Tensor, int] | None:
     """Reuse saved segment waveforms via `media.assemble_entry_audio` when `audio_vae` is not connected."""
+    box_by_id = (
+        {box.id: box for box in parsed_timeline.boxes}
+        if (parsed_timeline is not None and getattr(parsed_timeline, "boxes", None))
+        else None
+    )
     items = []
+    joins = []
     for idx, entry in enumerate(entries):
         sr = entry.get("audio_sample_rate")
         wave = store.load_waveform(folder, entry) if sr else None
@@ -639,7 +677,13 @@ def _assemble_fallback_audio(
             and not (scene_start_indices is not None and entry.get("index") in scene_start_indices)
         )
         items.append((entry, 0, count, played, wave, sr, False, continues_prev))
-    return media.assemble_entry_audio(items, loop_wrap=loop_trim)
+        joins.append(_entry_join_mode(entry, parsed_timeline=parsed_timeline, box_by_id=box_by_id))
+    return media.assemble_entry_audio(
+        items,
+        loop_wrap=loop_trim,
+        joins=joins,
+        room_tone_matching=room_tone_matching,
+    )
 
 
 _NON_LATENT_CONSTRUCT_KEYS = (
@@ -959,6 +1003,7 @@ def _build_delivery_params(
     generated_gain_db: float | None = None,
     soundtrack_gain_db: float | None = None,
     audio_clip_protection: bool | None = None,
+    room_tone_matching: bool | None = None,
     loudness_preset: str | None = None,
     loudness_target_lufs: float | None = None,
     export_stems: bool | None = None,
@@ -988,6 +1033,8 @@ def _build_delivery_params(
         params["soundtrack_gain_db"] = soundtrack_gain_db
     if audio_clip_protection is not None:
         params["audio_clip_protection"] = audio_clip_protection
+    if room_tone_matching is not None:
+        params["room_tone_matching"] = room_tone_matching
     if loudness_preset is not None:
         params["loudness_preset"] = loudness_preset
     if loudness_target_lufs is not None:
@@ -1093,6 +1140,7 @@ def preflight_continuous_export(
     generated_gain_db: float | None = None,
     soundtrack_gain_db: float | None = None,
     audio_clip_protection: bool | None = None,
+    room_tone_matching: bool | None = None,
     loudness_preset: str | None = None,
     loudness_target_lufs: float | None = None,
     export_stems: bool | None = None,
@@ -1121,6 +1169,7 @@ def preflight_continuous_export(
                 generated_gain_db=generated_gain_db,
                 soundtrack_gain_db=soundtrack_gain_db,
                 audio_clip_protection=audio_clip_protection,
+                room_tone_matching=room_tone_matching,
                 loudness_preset=loudness_preset,
                 loudness_target_lufs=loudness_target_lufs,
                 export_stems=export_stems,
@@ -1331,6 +1380,7 @@ def export_continuous_latent(
     generated_gain_db: float = 0.0,
     soundtrack_gain_db: float = 0.0,
     audio_clip_protection: bool = True,
+    room_tone_matching: bool = True,
     loudness_preset: str = "off",
     loudness_target_lufs: float | None = None,
     export_stems: bool = False,
@@ -1382,6 +1432,7 @@ def export_continuous_latent(
             generated_gain_db=generated_gain_db,
             soundtrack_gain_db=soundtrack_gain_db,
             audio_clip_protection=audio_clip_protection,
+            room_tone_matching=room_tone_matching,
             loudness_preset=loudness_preset,
             loudness_target_lufs=loudness_target_lufs,
             export_stems=export_stems,
@@ -1544,6 +1595,8 @@ def export_continuous_latent(
             entries,
             loop_trim=effective_loop_trim,
             scene_start_indices=scene_start_indices,
+            parsed_timeline=parsed_timeline,
+            room_tone_matching=bool(spec.get("room_tone_matching", True)),
         )
         if fallback_audio is not None and has_range:
             assert range_in is not None and effective_out is not None
@@ -1585,6 +1638,12 @@ def export_continuous_latent(
     total_equalized_seams = 0
     decoder_modes: list[str] = []
     scene_waves: list[tuple] = []
+    scene_joins: list[str] = []
+    box_by_id = (
+        {box.id: box for box in parsed_timeline.boxes}
+        if (parsed_timeline is not None and getattr(parsed_timeline, "boxes", None))
+        else None
+    )
     silent_scene_labels: list[str] = []
     fallback_scene_labels: list[str] = []
     intra_silent_scene_labels: list[str] = []
@@ -1765,6 +1824,10 @@ def export_continuous_latent(
                             loop_extra_tail = tail_slice.clone()
                     del fitted_full
                     scene_waves.append(("wave", fitted))
+                    first_scene_entry = scene.entries[0] if scene.entries else {}
+                    scene_joins.append(
+                        _entry_join_mode(first_scene_entry, parsed_timeline=parsed_timeline, box_by_id=box_by_id)
+                    )
                     del raw_wave
                 elif has_latent_audio:
                     rel_skip_frames = max(0, int(drop_head) - int(scene.leading_skip_frames))
@@ -1773,11 +1836,17 @@ def export_continuous_latent(
                         scene.entries,
                         loop_trim=False,
                         scene_start_indices=scene_start_indices,
+                        parsed_timeline=parsed_timeline,
+                        room_tone_matching=bool(spec.get("room_tone_matching", True)),
                     )
                     scene_range = (
                         f"{scene.entries[0]['index']}"
                         if len(scene.entries) == 1
                         else f"{scene.entries[0]['index']}-{scene.entries[-1]['index']}"
+                    )
+                    first_scene_entry = scene.entries[0] if scene.entries else {}
+                    scene_joins.append(
+                        _entry_join_mode(first_scene_entry, parsed_timeline=parsed_timeline, box_by_id=box_by_id)
                     )
                     if scene_fb is not None:
                         fb_wave, fb_sr = scene_fb
@@ -1908,17 +1977,31 @@ def export_continuous_latent(
                     w[:max_ch] if w.shape[0] >= max_ch else w.repeat(max_ch, 1)[:max_ch]
                     for w in materialized_waves
                 ]
-                cut_positions: list[int] = []
-                pos_s = 0
-                for idx_w, w in enumerate(norm_waves):
-                    if idx_w > 0:
-                        cut_positions.append(pos_s)
-                    pos_s += int(w.shape[1])
-                full_wave = torch.cat(norm_waves, dim=-1)
-                total_s = int(full_wave.shape[1])
-                for idx_c, cut_pos in enumerate(cut_positions):
-                    seg_len = int(norm_waves[idx_c + 1].shape[1])
-                    media._declick_cut(full_wave, cut_pos, seg_len, total_s, stream_sr)
+                if bool(spec.get("room_tone_matching", True)) and len(norm_waves) > 1:
+                    effective_joins: list[str] = []
+                    prev_was_silence = False
+                    for item, raw_join in zip(scene_waves, scene_joins):
+                        is_silence = item[0] == "silence"
+                        effective_joins.append("new_scene" if (is_silence or prev_was_silence) else raw_join)
+                        prev_was_silence = is_silence
+                    full_wave = audio_halo.crossbed_cut_audio_waveforms(
+                        norm_waves,
+                        stream_sr,
+                        joins=effective_joins,
+                        preserve_length=True,
+                    )
+                else:
+                    cut_positions: list[int] = []
+                    pos_s = 0
+                    for idx_w, w in enumerate(norm_waves):
+                        if idx_w > 0:
+                            cut_positions.append(pos_s)
+                        pos_s += int(w.shape[1])
+                    full_wave = torch.cat(norm_waves, dim=-1)
+                    total_s = int(full_wave.shape[1])
+                    for idx_c, cut_pos in enumerate(cut_positions):
+                        seg_len = int(norm_waves[idx_c + 1].shape[1])
+                        media._declick_cut(full_wave, cut_pos, seg_len, total_s, stream_sr)
                 if effective_loop_trim:
                     full_wave = media.apply_loop_audio_crossfade(full_wave, stream_sr, extra_tail=loop_extra_tail)
                 if audio_normalize == "film_std5":

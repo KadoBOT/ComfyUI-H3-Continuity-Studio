@@ -5,9 +5,9 @@ import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
 import {bindMenuPopover, bindTablist, createLiveAnnouncer} from './h3c_a11y.mjs?v=07682f0adb7b';
 import {createModalFocusManager, openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
-import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=4fdd9ade0ea0';
-import {formatUserError} from './h3c_copy.mjs?v=3663aac9052f';
-import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=2ead2e4b939d';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=dda89e891f8f';
+import {formatUserError} from './h3c_copy.mjs?v=9dd0303fc119';
+import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=7bc0fb5e60f4';
 import {
   CAST_ASSET_KINDS,
   castAssetMediaUrl,
@@ -17,7 +17,7 @@ import {
   formatTagsInput,
   parseTagsInput,
   updateCastAsset,
-} from './h3c_cast_library.mjs?v=0743bfd656c2';
+} from './h3c_cast_library.mjs?v=ad5d2c00e6b7';
 
 let nextLibraryId = 0;
 
@@ -1950,11 +1950,21 @@ export class LibraryManager {
       let thumb;
       if (thumbUrl) {
         thumb = el('img', 'h3cl-cast-thumb');
-        thumb.src = thumbUrl;
         thumb.alt = '';
         thumb.loading = 'lazy';
+        let failed = false;
+        thumb.addEventListener('error', () => {
+          if (failed || !thumb.parentNode) return;
+          failed = true;
+          const fallback = el('span', 'h3cl-cast-mark', '◇');
+          fallback.setAttribute('aria-hidden', 'true');
+          if (typeof thumb.replaceWith === 'function') thumb.replaceWith(fallback);
+          else thumb.parentNode.replaceChild(fallback, thumb);
+        }, {once: true});
+        thumb.src = thumbUrl;
       } else {
         thumb = el('span', 'h3cl-cast-mark', '◇');
+        thumb.setAttribute('aria-hidden', 'true');
       }
 
       const main = el('div', 'h3cl-cast-main');
@@ -3028,6 +3038,13 @@ export class LibraryManager {
     }, async () => {
       this._clearMutationErrorStatus();
       const currentId = this.adapter.currentId?.() ?? null;
+      if (currentId && id === currentId) {
+        const busy = this.adapter.busyReason?.('delete');
+        if (busy) {
+          this.showStatus(busy, true);
+          return;
+        }
+      }
       try {
         await this.post(`/h3c/library/projects/${encodeURIComponent(id)}/trash`, {});
         if (this._destroyed || sessionSeq !== this._sessionSeq) return;
@@ -3079,6 +3096,13 @@ export class LibraryManager {
     const run = async () => {
       this._clearMutationErrorStatus();
       const currentId = this.adapter.currentId?.() ?? null;
+      if (currentId && id === currentId) {
+        const busy = this.adapter.busyReason?.('delete');
+        if (busy) {
+          this.showStatus(busy, true);
+          return;
+        }
+      }
       const body = this.supportsDeleteMediaOption() ? {delete_media: Boolean(deleteMedia)} : {};
       try {
         await this.post(`/h3c/library/projects/${encodeURIComponent(id)}/delete`, body);
@@ -3114,6 +3138,13 @@ export class LibraryManager {
     const run = async () => {
       this._clearMutationErrorStatus();
       const currentId = this.adapter.currentId?.() ?? null;
+      if ((action === 'trash' || action === 'delete') && currentId && ids.includes(currentId)) {
+        const busy = this.adapter.busyReason?.('delete');
+        if (busy) {
+          this.showStatus(busy, true);
+          return;
+        }
+      }
       const body = {ids, action};
       if (action === 'move') body.folder = folder ?? '';
       if (action === 'delete' && this.supportsDeleteMediaOption()) {

@@ -1,22 +1,22 @@
-import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=d1d747b0b3da';
+import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=5f9c0f4d1446';
 // Mounts the H3 Timeline face on H3C_Timeline nodes, edits the Timeline in the Studio, and keeps its status in sync
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
-import { freshProject } from './h3c_new_project.mjs?v=79a68694c121';
+import { freshProject } from './h3c_new_project.mjs?v=8ed3a7f301b3';
 import { app } from '../../scripts/app.js';
-import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=ea63056225ec';
+import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=233f282bc817';
 import { api } from '../../scripts/api.js';
 import {
   ProjectStoreClient,
   bindPersistenceUnloadGuard,
   formatPersistenceError,
   isProjectNotFoundError,
-} from './h3c_project_store.mjs?v=38f7484d5ae9';
-import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject, resetHostProjectClients, abortHostStoryJobs } from './h3c_project_switch.mjs?v=569955732464';
+} from './h3c_project_store.mjs?v=00338d99a537';
+import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject, resetHostProjectClients, abortHostStoryJobs } from './h3c_project_switch.mjs?v=48dd0ae1f265';
 import { StoryClient } from './h3c_story_client.mjs?v=04c9216e258e';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import { freezeContinuityWeights } from './h3c_continuity_weights.mjs?v=24a5c4cbe455';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
-import { WATCH_EVENTS, estimateRemainingMs, formatDuration, idleWatch, progressText, stageLabel, statusRetryDelay, watchEvent, watchForPrompt, watchStatus } from './h3c_render_watch.mjs?v=e592a2b8749a';
+import { WATCH_EVENTS, estimateRemainingMs, formatDuration, idleWatch, progressText, stageLabel, statusRetryDelay, watchEvent, watchForPrompt, watchStatus } from './h3c_render_watch.mjs?v=778a7265822b';
 import {
   batchProgressText,
   createBatch,
@@ -33,7 +33,7 @@ import {
   pauseBatch as pauseServerBatch,
   resumeBatch as resumeServerBatch,
   stopScopedRuns,
-} from './h3c_batch_client.mjs?v=549e77566148';
+} from './h3c_batch_client.mjs?v=73fc8d0981b9';
 import {
   DEFAULT_AHEAD,
   DirectRunMonitor,
@@ -46,25 +46,26 @@ import {
   queueAhead,
 } from './h3c_queue_feed.mjs?v=21397ccc972f';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=5130148a4442';
-import { studio } from './h3c_studio.mjs?v=2ee3987b286a';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=e43022242269';
+import { createAsyncLock } from './h3c_async.mjs?v=7bc0fb5e60f4';
+import { studio } from './h3c_studio.mjs?v=5dca79a88cb2';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=8fea09abf2e4';
 import { computeStudioCapabilities, optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
-import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=3663aac9052f';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=035d16dd8b6f';
-import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=759e818babe7';
-import {referenceImageFile} from './h3c_reference_sources.mjs?v=da89334dd055';
-import { pictureRefs } from './h3c_pictures.mjs?v=34e3dc71e1de';
-import { voiceRefs } from './h3c_voices.mjs?v=255f9611a8e0';
+import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=9dd0303fc119';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=c091e34b46a1';
+import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=ab63d21bc2eb';
+import {referenceImageFile} from './h3c_reference_sources.mjs?v=ed6bfeb852ce';
+import { pictureRefs } from './h3c_pictures.mjs?v=c5187d3f8410';
+import { voiceRefs } from './h3c_voices.mjs?v=0c6691567f6c';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=827b2c80533c';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=ee5df241668f';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=515905beeeea';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=b006a004ad29';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=c32486715d26';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=f9c276a1248d';
-import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=7c0d3480f1da';
+import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=014f593bc668';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {registerProjectAssets} from './h3c_project_assets.mjs?v=be7834c18b2a';
-import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=586917da885d';
+import {registerProjectAssets} from './h3c_project_assets.mjs?v=c18253240303';
+import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=9fd31c49c7ac';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
-import {openConfirmDialog} from './h3c_confirm_dialog.mjs?v=68dd422a5a91';
+import {openConfirmDialog} from './h3c_confirm_dialog.mjs?v=aeb8cd2731ed';
 import {findClipLoraRouter, compiledClipLoraRouter, wireClipLoraRouterGraph} from './h3c_lora_router.mjs?v=8ffbbc5ce28e';
 import {
   createUnavailablePreflight,
@@ -72,7 +73,7 @@ import {
   fallbackOutputNodeDefinitions,
   formatPreflightSummary,
   runModelPreflight,
-} from './h3c_model_preflight.mjs?v=4bf7eebe9098';
+} from './h3c_model_preflight.mjs?v=f100c297e55d';
 
 const AUTOSAVE_SETTING = 'H3Continuity.Autosave';
 const LEGACY_AUTOSAVE_SETTING = 'H3C.Autosave';
@@ -323,6 +324,7 @@ export class TimelineHost {
     this.lastEndedPromptId = null;
     this._batchDismissedAt = 0;
     this._batchSyncToken = 0;
+    this.renderBatchLock = createAsyncLock();
     this.directMonitor = new DirectRunMonitor({
       lookup: (id) => this.runOutcome(id),
       listen: (type, handler) => {
@@ -387,6 +389,7 @@ export class TimelineHost {
     this._lastObjectInfoMeta = null;
     this.modelPreflight = null;
     this._pendingPreflightAction = null;
+    this._preflightResetToken = 0;
     this._lastDirectRender = null;
     this.history = new TimelineHistory({
       read: () => this.historyState(),
@@ -493,10 +496,13 @@ export class TimelineHost {
       retrySingleClipFailure: () => this.retrySingleClipFailure(),
       dismissSingleClipFailure: () => this.dismissSingleClipFailure(),
       canRetrySingleClipFailure: () => this.canRetrySingleClipFailure(),
+      failedSingleClipBox: () => this.failedSingleClipBox(),
       modelPreflightState: () => this.modelPreflight,
+      hasPendingPreflightAction: () => this.hasPendingPreflightAction(),
       recheckModelPreflight: (opts) => this.recheckModelPreflight(opts),
       proceedWithoutModelPreflight: () => this.proceedWithoutModelPreflight(),
       dismissModelPreflight: () => this.dismissModelPreflight(),
+      relinkWorkflowModels: (updates) => this.relinkWorkflowModels(updates),
       focusWorkflowNode: (nodeId) => this.focusWorkflowNode(nodeId),
       batchPreflight: (opts) => this.batchPreflight(opts),
       queueSteps: (steps) => this.queueSteps(steps),
@@ -657,12 +663,21 @@ export class TimelineHost {
       showStory: computeStudioCapabilities(this, editor.state).showStoryTab,
       renderNext: () => editor.queueNext(),
       renderAll: () => editor.queue(),
-      pauseBatch: () => this.pauseBatch().catch(() => {}),
-      resumeBatch: (opts) => this.resumeBatch(opts).catch(() => {}),
-      stopBatch: (opts) => this.stop(opts).catch(() => {}),
-      retryFailedBatch: () => this.retryFailedBatch().catch(() => {}),
-      continueRemainingBatch: () => this.continueRemainingBatch().catch(() => {}),
+      pauseBatch: () => this.pauseBatch(),
+      resumeBatch: (opts) => this.resumeBatch(opts),
+      stopBatch: (opts) => this.stop(opts),
+      retryFailedBatch: () => this.retryFailedBatch(),
+      continueRemainingBatch: () => this.continueRemainingBatch(),
       dismissBatchNotice: () => this.dismissBatchNotice(),
+      batchLock: this.renderBatchLock,
+      onBatchError: (prefix, error) => {
+        const shown = studio();
+        if (shown?.host === this && !shown.root?.hidden && typeof shown._showRecoveryError === 'function') {
+          shown._showRecoveryError(prefix, error);
+          return true;
+        }
+        return false;
+      },
       optionalSockets: () => optionalSocketsExpanded(node),
       onToggleOptionalSockets: (expanded) => this.setOptionalSockets(expanded),
     });
@@ -859,6 +874,10 @@ export class TimelineHost {
     this.directPromptIds?.clear?.();
     this.sequencePromptIds?.clear?.();
     this.lastEndedPromptId = null;
+    this._lastDirectRender = null;
+    this.modelPreflight = null;
+    this._pendingPreflightAction = null;
+    this._preflightResetToken = (this._preflightResetToken || 0) + 1;
     this.serverBatch = null;
     this._batchDismissedAt = 0;
   }
@@ -1001,6 +1020,7 @@ export class TimelineHost {
   dismissBatchNotice() {
     this._dismissBatchNotice();
     this.feedMessage = null;
+    this.face?.clearActionError?.();
     this._refreshBatchUi();
   }
 
@@ -1009,6 +1029,58 @@ export class TimelineHost {
       return false;
     }
     return Boolean(this.watch()?.failure && this._lastDirectRender);
+  }
+
+  failedSingleClipBox() {
+    const saved = this._lastDirectRender;
+    if (!saved) return null;
+    const boxes = Array.isArray(this.editor?.state?.boxes) ? this.editor.state.boxes : [];
+    if (saved.kind === 'steps') {
+      const step = Array.isArray(saved.steps) ? saved.steps[0] : null;
+      if (!step) return null;
+      if (step.kind === 'box' || step.kind === 'bridge') {
+        return typeof step.id === 'string' && step.id.trim() ? step.id.trim() : null;
+      }
+      if (step.kind === 'layer') {
+        return typeof step.box_id === 'string' && step.box_id.trim() ? step.box_id.trim() : null;
+      }
+      return null;
+    }
+    if (saved.kind === 'queue' && Array.isArray(saved.args)) {
+      const [, box, bridge, , layer, patch, options] = saved.args;
+      if (typeof box === 'number' && Number.isInteger(box) && box >= 1) {
+        return boxes[box - 1]?.id ?? null;
+      }
+      if (typeof box === 'string' && box.trim()) {
+        const trimmed = box.trim();
+        const directMatch = boxes.find((item) => item?.id === trimmed);
+        if (directMatch) return directMatch.id;
+        const parsed = Number(trimmed);
+        if (Number.isInteger(parsed) && parsed >= 1 && boxes[parsed - 1]?.id) {
+          return boxes[parsed - 1].id;
+        }
+        return trimmed;
+      }
+      if (typeof bridge === 'string' && bridge.trim()) {
+        return bridge.trim();
+      }
+      if (typeof layer === 'string' && layer.trim()) {
+        const owner = boxes.find((item) => item?.layers?.some?.((entry) => entry?.id === layer));
+        return owner?.id ?? null;
+      }
+      if (patch != null) {
+        if (typeof patch?.boxId === 'string' && patch.boxId.trim()) return patch.boxId.trim();
+        const patchId = typeof patch === 'string' ? patch : patch?.id;
+        if (patchId) {
+          const owner = boxes.find((item) => item?.patches?.some?.((entry) => entry?.id === patchId));
+          return owner?.id ?? null;
+        }
+      }
+      if (typeof options?.flatten === 'string' && options.flatten.trim()) {
+        return options.flatten.trim();
+      }
+    }
+    return null;
   }
 
   dismissSingleClipFailure() {
@@ -1050,12 +1122,16 @@ export class TimelineHost {
     return this.modelPreflight;
   }
 
-  _setModelPreflight(report, pendingAction = null) {
+  hasPendingPreflightAction() {
+    return typeof this._pendingPreflightAction === 'function';
+  }
+
+  _setModelPreflight(report, pendingAction = null, { reason = null } = {}) {
     this.modelPreflight = report;
     this._pendingPreflightAction = report ? pendingAction : null;
     const shown = studio();
     if (shown.host === this) {
-      shown.syncModelPreflight?.();
+      shown.syncModelPreflight?.(undefined, { reason });
     }
     if (report && !report.ok && (shown.host !== this || shown.root?.hidden)) {
       this.feedMessage = formatPreflightSummary(report);
@@ -1065,15 +1141,35 @@ export class TimelineHost {
 
   dismissModelPreflight() {
     this.feedMessage = null;
-    this._setModelPreflight(null, null);
+    this._setModelPreflight(null, null, { reason: 'dismissed' });
   }
 
   async recheckModelPreflight({ retry = false } = {}) {
-    const pendingAction = this._pendingPreflightAction;
+    const token = this._preflightResetToken;
+    let pendingAction = this._pendingPreflightAction;
+    if (typeof pendingAction !== 'function' && this.canRetrySingleClipFailure()) {
+      const saved = this._lastDirectRender;
+      if (saved?.kind === 'steps') {
+        const steps = cloneJSON(saved.steps);
+        pendingAction = (override = {}) => this.queueSteps(cloneJSON(steps), {
+          skipPreflight: Boolean(override.skipPreflight),
+          skipIfUnavailable: Boolean(override.skipIfUnavailable),
+        });
+      } else if (saved?.kind === 'queue' && Array.isArray(saved.args)) {
+        const [count, box, bridge, receipt, layer, patch, options] = saved.args;
+        pendingAction = (override = {}) => this.queue(count, box, bridge, receipt, layer, patch, {
+          ...(options || {}),
+          _skipPreflight: Boolean(override.skipPreflight),
+          _skipIfUnavailable: Boolean(override.skipIfUnavailable),
+        });
+      }
+    }
     let report;
     try {
       const meta = await this.loadObjectInfoMetadata({ force: true });
+      if (this.removed || token !== this._preflightResetToken) return null;
       const snapshot = await app.graphToPrompt();
+      if (this.removed || token !== this._preflightResetToken) return null;
       const id = captureTimelineId(snapshot, this.node.id, {root: this.node.graph === (app.rootGraph ?? app.graph)});
       const outputs = videoOutputs(snapshot, id, meta.outputNodes);
       const prompt = isolateVideoPrompt(snapshot, id, outputs);
@@ -1084,20 +1180,23 @@ export class TimelineHost {
         titleOf: (nodeId) => this.titleOf(nodeId),
       });
     } catch (error) {
+      if (this.removed || token !== this._preflightResetToken) return null;
       const unavailable = createUnavailablePreflight(formatUserError(error, 'Could not run model preflight check.'));
       this._setModelPreflight(unavailable, pendingAction);
       return unavailable;
     }
+    if (this.removed || token !== this._preflightResetToken) return null;
     if (!report.ok) {
       this._setModelPreflight(report, pendingAction);
       return report;
     }
     this.feedMessage = null;
-    this._setModelPreflight(null, null);
+    this._setModelPreflight(null, null, { reason: 'resolved' });
     if (retry && typeof pendingAction === 'function') {
       try {
         await pendingAction({ skipPreflight: true });
       } catch (error) {
+        if (this.removed || token !== this._preflightResetToken) return null;
         this.feedMessage = `Could not queue render: ${formatUserError(error, 'Try again.')}`;
         this.showProgress();
         throw error;
@@ -1120,6 +1219,119 @@ export class TimelineHost {
       }
     }
     return null;
+  }
+
+  _resolveWorkflowNode(nodeId) {
+    const root = app.rootGraph ?? app.graph;
+    const parts = String(nodeId ?? '').split(':').filter(Boolean);
+    if (!root || !parts.length) return { node: null, graph: root ?? null };
+    let graph = root;
+    for (let i = 0; i < parts.length; i += 1) {
+      const part = parts[i];
+      const numericId = Number(part);
+      const found = (Number.isFinite(numericId) ? graph.getNodeById?.(numericId) : null)
+        ?? graph.getNodeById?.(part)
+        ?? null;
+      if (!found) return { node: null, graph };
+      if (i === parts.length - 1) return { node: found, graph };
+      const nextGraph = found.subgraph ?? found.innerGraph ?? null;
+      if (!nextGraph || typeof nextGraph.getNodeById !== 'function') {
+        return { node: null, graph };
+      }
+      graph = nextGraph;
+    }
+    return { node: null, graph };
+  }
+
+  async relinkWorkflowModels(updates) {
+    const list = Array.isArray(updates) ? updates : (updates ? [updates] : []);
+    const pendingAction = this._pendingPreflightAction;
+    const root = app.rootGraph ?? app.graph;
+    const dirtyGraphs = new Set();
+    const failures = [];
+    let updatedCount = 0;
+
+    for (const item of list) {
+      const nodeId = String(item?.nodeId ?? '').trim();
+      const inputName = String(item?.inputName ?? '').trim();
+      const value = item?.value;
+      if (!nodeId || !inputName || typeof value !== 'string' || !value.trim()) {
+        failures.push(`Invalid model relink update for node ${nodeId || 'unknown'}.`);
+        continue;
+      }
+      const { node, graph } = this._resolveWorkflowNode(nodeId);
+      if (!node) {
+        failures.push(`Could not find node ${nodeId} in the current workflow. Use "Jump to node" to update it on the ComfyUI canvas.`);
+        continue;
+      }
+      const widgets = Array.isArray(node.widgets) ? node.widgets : [];
+      const widget = widgets.find((w) => w?.name === inputName);
+      if (!widget) {
+        const label = node.title || node.type || `Node ${nodeId}`;
+        failures.push(`Could not find widget "${inputName}" on ${label}. Use "Jump to node" to update it on the ComfyUI canvas.`);
+        continue;
+      }
+      const prevValue = widget.value;
+      widget.value = value;
+      if (typeof widget.callback === 'function') {
+        try {
+          widget.callback(value, app.canvas, node, [0, 0], null);
+        } catch (error) {
+          widget.value = prevValue;
+          const label = node.title || node.type || `Node ${nodeId}`;
+          failures.push(`Could not apply "${value}" to ${label} (${inputName}): ${formatUserError(error, 'Widget callback failed.')}`);
+          continue;
+        }
+      }
+      node.setDirtyCanvas?.(true, true);
+      if (graph) dirtyGraphs.add(graph);
+      updatedCount += 1;
+    }
+
+    if (updatedCount > 0) {
+      for (const g of dirtyGraphs) {
+        g.setDirtyCanvas?.(true, true);
+      }
+      if (root && !dirtyGraphs.has(root)) {
+        root.setDirtyCanvas?.(true, true);
+      }
+      app.canvas?.setDirty?.(true, true);
+    }
+
+    let report = null;
+    if (updatedCount > 0) {
+      try {
+        const meta = this._lastObjectInfoMeta ?? await this.loadObjectInfoMetadata();
+        const snapshot = await app.graphToPrompt();
+        const id = captureTimelineId(snapshot, this.node.id, {root: this.node.graph === (app.rootGraph ?? app.graph)});
+        const outputs = videoOutputs(snapshot, id, meta.outputNodes);
+        const prompt = isolateVideoPrompt(snapshot, id, outputs);
+        report = runModelPreflight({
+          promptOutput: prompt.output,
+          workflow: prompt.workflow,
+          objectInfoMeta: meta,
+          titleOf: (nodeId) => this.titleOf(nodeId),
+        });
+      } catch (error) {
+        const unavailable = createUnavailablePreflight(formatUserError(error, 'Could not run model preflight check.'));
+        this._setModelPreflight(unavailable, pendingAction);
+        if (failures.length > 0) {
+          throw new Error(failures[0]);
+        }
+        return { updatedCount, report: unavailable };
+      }
+      if (!report.ok) {
+        this._setModelPreflight(report, pendingAction);
+      } else {
+        this.feedMessage = null;
+        this._setModelPreflight(null, null, { reason: 'resolved' });
+      }
+    }
+
+    if (failures.length > 0) {
+      throw new Error(failures[0]);
+    }
+    return { updatedCount, report };
   }
 
   focusWorkflowNode(nodeId) {
@@ -2007,12 +2219,14 @@ export class TimelineHost {
     if (project.timeline && typeof project.timeline === 'object') {
       this.writeTimeline(stringifyJSON(project.timeline), resetHistory, true);
     }
-    if (this.editor?.takes) {
+    if (switchedProject) {
+      resetEditorForProject(this.editor);
+    } else if (this.editor?.takes) {
       this.editor.takes.ticket = (this.editor.takes.ticket ?? 0) + 1;
       this.editor.takes.list = null;
       this.editor.takes.asked = null;
     }
-    if (prevSelectedId && this.editor) {
+    if (!switchedProject && prevSelectedId && this.editor) {
       const boxes = Array.isArray(project.timeline?.boxes) ? project.timeline.boxes : [];
       const nextIdx = boxes.findIndex((b) => b?.id === prevSelectedId);
       if (nextIdx >= 0) this.editor.selected = nextIdx;
@@ -2036,7 +2250,7 @@ export class TimelineHost {
     this.node.setDirtyCanvas?.(true, true);
     const shown = studio();
     if (shown.host === this) {
-      if (preserveSelection && typeof shown.onExternalProjectSynced === 'function') {
+      if (!switchedProject && preserveSelection && typeof shown.onExternalProjectSynced === 'function') {
         shown.onExternalProjectSynced(note, checkpoints);
       } else {
         shown.onProjectSwitched?.();
@@ -2137,19 +2351,36 @@ export class TimelineHost {
     return changed || hasStoryContent || hasRefs || hasBeats || hasAi;
   }
 
-  newProjectBusy() {
+  newProjectBusy(action = 'create') {
     const graph = app.rootGraph ?? app.graph;
+    const status = this.editor?.status;
+    const videoBuilding = Boolean(
+      status?.video_export?.building
+      || status?.delivery_video?.building
+      || status?.full_video_building
+      || status?.partial_video_building
+      || status?.preview_video_building,
+    );
     const busy = this.project?.busy || this.project?.project?.active_job || this.project?.project?.active_operation
       || Boolean(this.storyJob) || Boolean(this.checkJob) || Boolean(this.editor?.queuing)
-      || Boolean(this.editor?.queueBatch) || Boolean(this.submitting) || Boolean(this.feed)
+      || Boolean(this.editor?.queueBatch) || Boolean(this.editor?.batchBusy)
+      || Boolean(this.editor?.flattening) || Boolean(this.editor?.importingVideos)
+      || Boolean(this.submitting) || Boolean(this.feeding?.()) || Boolean(this.feed)
       || (this.directPromptIds?.size ?? 0) > 0
+      || videoBuilding
       || Boolean(this.continuousExportClient?.busy)
       || Boolean(this.referenceClient?.busy) || Boolean(this.stillBatchClient?.busy)
       || Boolean(this.stillClient?.active?.size) || Boolean(this.stillClient?.recovering)
       || Boolean(this.editor?.frameImages?.generating)
       || Boolean(this.editor?.pictures?.busy) || Boolean(this.editor?.cast?.busy)
       || (graph?._nodes ?? []).some((node) => node.h3cTimeline?.storyJob || node.h3cTimeline?.checkJob);
-    return busy ? 'Finish or cancel Story writing/checking, or stop this workflow’s active render or Continuous Export, before creating a project.' : null;
+    if (!busy) return null;
+    const verb = action === 'switch'
+      ? 'switching projects'
+      : action === 'delete'
+        ? 'deleting a project'
+        : 'creating a project';
+    return `Finish or cancel Story writing/checking, or stop this workflow’s active render, video export, or Continuous Export, before ${verb}.`;
   }
 
   async newProject(options = {}) {
@@ -2161,7 +2392,7 @@ export class TimelineHost {
     const createFolder = Boolean(typeof options === 'object' && options && options.createFolder);
     const starterTemplateId = (typeof options === 'object' && options ? String(options.starterTemplateId ?? '') : '').trim();
     const check = () => {
-      const reason = this.newProjectBusy();
+      const reason = this.newProjectBusy('create');
       if (reason) throw new Error(reason);
       if ((app.rootGraph ?? app.graph) !== graph || this.removed) throw new Error('The open workflow changed. Open its Studio and try again.');
     };
@@ -4103,7 +4334,9 @@ export class TimelineHost {
         return { blocked: true };
       }
     }
-    if (this.modelPreflight) this._setModelPreflight(null, null);
+    if (this.modelPreflight) {
+      this._setModelPreflight(null, null, { reason: meta && !skipPreflight ? 'resolved' : null });
+    }
     return { blocked: false, snapshot, id, definitions, outputs, prompt };
   }
 
