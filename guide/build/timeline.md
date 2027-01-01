@@ -37,6 +37,26 @@ The **Overlaps** row identifies pairs by clip number. Select a pair to open its 
 
 The trash icon in a lane header deletes it immediately when empty. A lane with clips, audio or text asks for confirmation. **Undo** restores its contents, placement and switches. Deleting a lane keeps its media files.
 
+### Locking video, audio, and text lanes
+
+Lock any video, audio, or timed-text lane to protect finalized cuts, music, or transcripts from accidental edits while you work on other lanes. Lock state persists in the project (`tracks[].locked: true`, omitted when unlocked) across saves, checkpoints, and reloads.
+
+- **Where to lock and unlock:**
+    - **Classic Track Editor (`Expand video lanes`):** Click the **padlock** button in any video, audio, or text lane header.
+    - **Classic Audio Lanes:** Click the **padlock** button next to **M** (Mute) and **S** (Solo) in the audio lane header.
+    - **Expanded Timeline:** Click the **padlock** button in any **Video** lane header or in the `68px` **Audio** rail header beside **M** and **S** (and on text lane headers when shown).
+    - **Keyboard shortcut:** Press ++alt+l++ (active in every shortcut mode; ++alt+shift+l++ also works in **Single key** and **Off** modes, while **Require Alt+Shift** keeps ++alt+shift+l++ for shuttle forward) to toggle lock on the currently selected video, audio, or text lane.
+- **Visual cue:** Locked lanes show an amber padlock, dimmed header controls with disabled add/delete buttons, and a subtle diagonal hatch overlay across the lane body.
+- **Blocked edit actions:** While a lane is locked, Studio blocks mutations on that lane with a toast notice (and the [Timeline HTTP API](../automation/api.md#revisions-plans-and-idempotency) / [MCP](../automation/mcp.md) return `409 track_locked`):
+    - *Video lanes:* moving or dragging clips onto or off the lane, trimming, slipping, sliding, resizing, splitting, duplicating, retiming, deleting clips, adding clips or dropping video files onto the lane, and deleting the lane.
+    - *Audio lanes:* dragging/moving, trimming/resizing, replacing or dropping audio files, editing gain/fade/timing settings, deleting audio clips, and deleting the lane.
+    - *Text lanes:* editing timed-text cues/settings on the lane and deleting the lane.
+- **Actions that remain available:**
+    - **Selection and inspection:** Click any clip, audio clip, or text lane on a locked track to inspect its settings.
+    - **Playback and scrubbing:** Play, shuttle, step frames, and scrub the playhead across locked lanes normally.
+    - **Audio auditioning:** **M** (Mute) and **S** (Solo) stay interactive on locked audio lanes so you can isolate or silence protected soundtracks while editing other lanes.
+    - **Independent sequence-clock lock:** Persistent lane locking (`tracks[].locked`) is separate from an uploaded recording's per-clip [Locked to the sequence clock](../sound/audio.md#locked-to-the-sequence-clock) setting (`audio_clips[].locked`).
+
 Existing projects keep their old layout until you add a typed lane. That edit converts their clips to one video lane at the same times and retains existing layers, audio and text. Simply opening a project does not migrate it.
 
 Clip placement, audio and text use the Timeline clock. An insertion bridge pauses that clock globally while its extra movie frames play; every track resumes at the same authored time. An audio lane set to [play through bridges](../sound/audio.md#plays-through-bridges) is the exception: it keeps running, so the clips after the bridge hear it later. Output length is the latest clip end plus inserted bridges. A missing visible take prevents a complete export; the partial preview labels missing footage.
@@ -74,6 +94,16 @@ A **bridge** is a generated move between two rendered clips; see [Joins and brid
 
 **Still shots tab (First & last frame, Timed shots & Scene map)**
 :   Pick or upload [First and last frames](frame-guides.md), manage timed-shot guides and shot splits, **Scene maps** ([Scene maps](scene-maps.md)), and accepted appearance plates.
+
+## Clip color labels, Bulk Inspector, and Edit Index
+
+You can tag clips with optional `#RRGGBB` color labels (`Blue`, `Cyan`, `Green`, `Yellow`, `Red`, `Pink`, `Purple`, or `Sand`) to organize scenes, B-roll, or review passes. Color labels are visual-only metadata: assigning, changing, or clearing a color never changes `layout_key()` or invalidates rendered takes, and split or duplicated clips inherit the source clip's color.
+
+- **Single-clip color labels:** Open a clip in the Right Inspector and pick a swatch in the **Color label** row—or click **Clear** to remove it. You can also right-click any clip on the Timeline strip, in an expanded video lane, or in [Expanded Timeline](expanded-timeline.md) (or open the contextual **More** menu in Expanded Timeline) to assign or clear its color label directly. Labeled clips display a 3 px top color stripe while preserving cut, new-scene, trim, and check-issue border indicators.
+- **Bulk color labels:** Select multiple clips (`Shift+Click`, `Ctrl/Cmd+Click`, or marquee drag) to open the **Bulk Inspector**. Its **Color label** section displays the shared color name, `None`, or `Mixed colors`, and lets you apply or clear a color label across every selected clip in one undoable edit.
+- **Paste Attributes:** Click **Copy Attributes** (`Ctrl/Cmd+Shift+C`) on a source clip, select one or more target clips, and click **Paste Attributes** (`Ctrl/Cmd+Shift+V`). Tick or untick **Color label** in the **Paste Attributes** dialog to copy and paste a clip's color label (or clear it when the source clip has none) alongside or independently of other clip attributes without overwriting prompts, beats, or frame uploads.
+- **Edit Index color filtering:** Click **Index** in the Timeline toolbar (or press `Cmd/Ctrl+F`) to open the **Edit Index** drawer in Classic or Expanded Timeline. Labeled clips show a matching color dot in their index row, and the **Color** filter chip row lets you filter clips by one or more color labels (combinable with search text, status, join kind, and `@` mention filters; click **Clear filters** to reset). Typing a preset color name such as `Blue` or `Red` in the search box also matches labeled clips.
+- **Read-only timelines:** On read-only timelines, single-clip, right-click, Bulk Inspector, and Paste Attributes color controls are disabled while existing color stripes and Edit Index filtering remain visible.
 
 ## Rendering
 

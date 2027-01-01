@@ -19,7 +19,7 @@ export const SHORTCUT_MODE_OPTIONS = Object.freeze([
   Object.freeze({
     id: 'off',
     label: 'Off',
-    description: 'Disable single-character shortcuts; Space, Arrows, Home/End, Delete, Ctrl/Cmd, Alt+X, Alt+M, and Esc stay active.',
+    description: 'Disable single-character shortcuts; Space, Arrows, Home/End, Delete, Ctrl/Cmd, Alt+X, Alt+M, Alt+L, and Esc stay active.',
   }),
 ]);
 
@@ -93,6 +93,7 @@ export const STUDIO_SHORTCUTS = Object.freeze([
       Object.freeze({ keys: Object.freeze(['Alt', 'X']), description: 'Clear marked In / Out range' }),
       Object.freeze({ keys: Object.freeze(['S']), characterKey: true, action: 'split', description: 'Split clip at playhead' }),
       Object.freeze({ keys: Object.freeze(['D']), characterKey: true, action: 'toggleDisable', description: 'Enable or disable selected clip, audio clip, bridge, or patch' }),
+      Object.freeze({ keys: Object.freeze(['Alt', 'L']), altKeys: Object.freeze(['Alt', 'Shift', 'L']), description: 'Lock or unlock selected track' }),
       Object.freeze({ keys: Object.freeze(['M']), characterKey: true, action: 'marker', description: 'Add or edit marker at playhead' }),
       Object.freeze({ keys: Object.freeze(['Shift', 'M']), modifierKeys: Object.freeze(['Alt', 'Shift', 'P']), characterKey: true, action: 'prevMarker', description: 'Jump to previous marker' }),
       Object.freeze({ keys: Object.freeze(['Alt', 'M']), description: 'Jump to next marker' }),
@@ -298,6 +299,18 @@ export function matchesAltShortcut(event, key, code = '') {
   return false;
 }
 
+export function matchesTrackLockShortcut(event, mode = 'single') {
+  if (!event || event.repeat) return false;
+  if (!event.altKey || event.ctrlKey || event.metaKey) return false;
+  if (!event.shiftKey) return matchesAltShortcut(event, 'l', 'KeyL');
+  // In 'modifier' mode, Alt+Shift+L is reserved for shuttleForward (L).
+  if (normalizeShortcutMode(mode) === 'modifier') return false;
+  const lower = String(event.key ?? '').toLowerCase();
+  if (lower === 'l') return true;
+  if (event.code === 'KeyL' && !PRINTABLE_ASCII_KEY_RE.test(lower)) return true;
+  return false;
+}
+
 export function formatShortcutItemKeys(item, mode = 'single') {
   const normalizedMode = normalizeShortcutMode(mode);
   if (!item?.characterKey) {
@@ -362,7 +375,7 @@ export function shortcutsDialogNote(mode = 'single') {
     return 'Character shortcuts require Alt+Shift outside text inputs and modal dialogs. Open or close with Alt+Shift+?, Ctrl+/, or Esc.';
   }
   if (normalizedMode === 'off') {
-    return 'Single-character shortcuts are off. Space, Arrow keys, Home/End, Delete, Ctrl/Cmd, Alt+X, Alt+M, and Esc stay active. Press Ctrl+/ or Esc to close.';
+    return 'Single-character shortcuts are off. Space, Arrow keys, Home/End, Delete, Ctrl/Cmd, Alt+X, Alt+M, Alt+L, and Esc stay active. Press Ctrl+/ or Esc to close.';
   }
   return 'Shortcuts are active outside text inputs and modal dialogs. Open or close anytime with ?, Ctrl+/, or Esc.';
 }
