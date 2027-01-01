@@ -10,6 +10,7 @@ import {formatUserError} from './h3c_copy.mjs?v=9c6375399648';
 import {createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=436057b1a295';
 import {compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {formatMissingLorasMessage} from './h3c_lora_controls.mjs?v=a14c7870aa13';
+import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
 import {
   BUILTIN_PROMPT_PRESETS,
   PRESET_CATEGORIES,
@@ -598,19 +599,74 @@ export class PromptPresetsBar {
     this._renderPopover();
   }
 
+  _targetLockState(targetBoxes = null) {
+    const state = this.editor?.state;
+    const candidates = Array.isArray(targetBoxes)
+      ? targetBoxes.filter(Boolean)
+      : (this._bulk
+        ? this._selectedBoxes()
+        : [this._activeBox() || this.editor?.video?.()].filter(Boolean));
+    const lockedBoxes = [];
+    const unlockedBoxes = [];
+    const trackIds = new Set();
+    const trackNames = new Set();
+    for (const box of candidates) {
+      if (state && tracks.isBoxOnLockedTrack(state, box)) {
+        lockedBoxes.push(box);
+        const track = tracks.trackForBox(state, box);
+        if (track?.id) trackIds.add(track.id);
+        trackNames.add(track?.name || box.track || 'Locked track');
+      } else {
+        unlockedBoxes.push(box);
+      }
+    }
+    const lockedTrackIds = [...trackIds];
+    const lockedTrackNames = [...trackNames];
+    const allLocked = lockedBoxes.length > 0 && unlockedBoxes.length === 0;
+    const message = lockedTrackIds.length === 1
+      ? tracks.trackLockedMessage(state, lockedTrackIds[0])
+      : (lockedBoxes.length > 0 ? `Tracks (${lockedTrackNames.join(', ')}) are locked. Unlock them to edit.` : '');
+    const skippedMessage = lockedBoxes.length > 0 && unlockedBoxes.length > 0
+      ? `Skipped ${lockedBoxes.length} clip${lockedBoxes.length === 1 ? '' : 's'} on ${lockedTrackNames.length === 1 ? `locked track (${lockedTrackNames[0]})` : `locked tracks (${lockedTrackNames.join(', ')})`}.`
+      : '';
+    return {
+      lockedBoxes,
+      unlockedBoxes,
+      allLocked,
+      hasLocked: lockedBoxes.length > 0,
+      lockedTrackIds,
+      lockedTrackNames,
+      message,
+      skippedMessage,
+    };
+  }
+
   _renderPopover() {
     if (this._destroyed) return;
     const bar = this.els;
     const readOnly = this._isReadOnly();
+    const lockState = this._targetLockState();
     if ((readOnly || this._bulk) && this._mode === 'save') {
       this._mode = 'browse';
       this._saveSession++;
     }
     const isSave = this._open && this._mode === 'save' && !readOnly && !this._bulk;
     const isBrowse = this._open && !isSave;
-    const selCount = this._bulk ? this._selectedBoxes().length : 1;
-    const defaultLabel = this._bulk ? `Apply Moodboard (${selCount} clips)` : 'Presets';
-    setText(bar.triggerLabel, this._lastPresetTitle ? `${this._bulk ? 'Moodboard' : 'Presets'}: ${this._lastPresetTitle}` : defaultLabel);
+    const selCount = this._bulk ? lockState.unlockedBoxes.length : 1;
+    const defaultLabel = this._bulk
+      ? (lockState.allLocked ? 'Moodboard (Locked)' : `Apply Moodboard (${selCount} clips)`)
+      : (lockState.allLocked ? 'Presets (Locked)' : 'Presets');
+    setText(bar.triggerLabel, this._lastPresetTitle && !lockState.allLocked ? `${this._bulk ? 'Moodboard' : 'Presets'}: ${this._lastPresetTitle}` : defaultLabel);
+    bar.trigger.disabled = lockState.allLocked;
+    if (lockState.allLocked) {
+      bar.trigger.title = lockState.message;
+      bar.trigger.dataset.trackLocked = '1';
+    } else {
+      bar.trigger.title = this._bulk
+        ? 'Apply a saved visual moodboard or prompt preset to selected clips'
+        : 'Browse and apply prompt presets or visual moodboards';
+      delete bar.trigger.dataset.trackLocked;
+    }
     bar.trigger.setAttribute('aria-expanded', String(isBrowse));
     bar.saveBtn.setAttribute('aria-expanded', String(isSave));
     bar.saveBtn.disabled = readOnly;
@@ -643,11 +699,14 @@ export class PromptPresetsBar {
   _renderList() {
     const bar = this.els;
     const readOnly = this._isReadOnly();
-    const selCount = this._bulk ? this._selectedBoxes().length : 1;
+    const lockState = this._targetLockState();
+    const selCount = this._bulk ? lockState.unlockedBoxes.length : 1;
     const installedLoras = Array.isArray(this.editor?.loraChoices) ? this.editor.loraChoices : null;
     const items = filterPresets(this._presets, {q: this._query, scope: this._scope});
     const sig = JSON.stringify([
       readOnly,
+      lockState.allLocked,
+      lockState.lockedBoxes.length,
       Boolean(this._loading),
       Boolean(this._applying),
       selCount,
@@ -731,13 +790,15 @@ export class PromptPresetsBar {
         const viaKeyboard = !(Number(event?.detail) > 0);
         this.applyPreset(livePreset(), {restoreFocus: viaKeyboard});
       });
-      applyBtn.disabled = readOnly || this._applying;
+      applyBtn.disabled = readOnly || lockState.allLocked || this._applying;
       applyBtn.setAttribute('aria-label', `Apply ${presetName}`);
       applyBtn.title = readOnly
         ? 'Timeline is read-only'
-        : (this._bulk
-          ? `Apply "${preset.title}" moodboard to ${selCount} selected clips`
-          : `Apply "${preset.title}" look fields to this clip`);
+        : lockState.allLocked
+          ? lockState.message
+          : (this._bulk
+            ? `Apply "${preset.title}" moodboard to ${selCount} selected clips`
+            : `Apply "${preset.title}" look fields to this clip`);
       actions.append(applyBtn);
 
       if (!preset.builtin && !this._bulk) {
@@ -777,11 +838,20 @@ export class PromptPresetsBar {
     // Multi-clip apply path (BulkInspector or explicit targetBoxes)
     if (boxesToUpdate) {
       if (!boxesToUpdate.length) return false;
+      const lockState = this._targetLockState(boxesToUpdate);
+      if (lockState.allLocked) {
+        this._setWarning(lockState.message);
+        this.editor?.notifyTrackLocked?.(lockState.message);
+        this.editor?.bulkInspector?.setNotice?.(lockState.message, true);
+        return false;
+      }
+      const unlockedTargets = lockState.unlockedBoxes;
+      if (!unlockedTargets.length) return false;
       this.editor.host?.undoStep?.();
       if (hasPictures && this.editor?.state) {
         this.editor.state.pictures = importedPictures;
       }
-      for (const box of boxesToUpdate) {
+      for (const box of unlockedTargets) {
         if (hasFields) {
           const useSpec = this._hasSpec(box) || (!this.editor?.rawPrompt && !String(box.prompt ?? '').trim());
           if (useSpec) {
@@ -808,7 +878,13 @@ export class PromptPresetsBar {
       const missing = Array.isArray(serverMissingLoras) && serverMissingLoras.length
         ? serverMissingLoras
         : (installedLoras ? findMissingPresetLoras(clipLoras, installedLoras) : []);
-      this._setWarning(formatMissingLorasMessage(missing));
+      const warnings = [formatMissingLorasMessage(missing), lockState.skippedMessage].filter(Boolean);
+      const warningText = warnings.join(' ');
+      this._setWarning(warningText);
+      if (lockState.skippedMessage) {
+        this.editor?.bulkInspector?.setNotice?.(warningText, true);
+        this.editor?.host?.showStatusToast?.(lockState.skippedMessage, {error: true});
+      }
       return true;
     }
 
@@ -816,6 +892,12 @@ export class PromptPresetsBar {
     const video = this.editor?.video?.();
     const activeBox = this._activeBox();
     if (!video) return false;
+    const singleLock = this._targetLockState([activeBox || video]);
+    if (singleLock.allLocked) {
+      this._setWarning(singleLock.message);
+      this.editor?.notifyTrackLocked?.(singleLock.message);
+      return false;
+    }
 
     const needsDirectCommit = hasPictures || hasLoras;
     let ok = false;
@@ -915,6 +997,13 @@ export class PromptPresetsBar {
   applyPreset(preset, {shotIndex = 0, restoreFocus = false, targetBoxes = null} = {}) {
     if (this._destroyed || this._applying) return false;
     if (this._isReadOnly() || !preset) return false;
+    const lockState = this._targetLockState(targetBoxes);
+    if (lockState.allLocked) {
+      this._setWarning(lockState.message);
+      this.editor?.notifyTrackLocked?.(lockState.message);
+      this.editor?.bulkInspector?.setNotice?.(lockState.message, true);
+      return false;
+    }
     if (!this._bulk && !targetBoxes) {
       const video = this.editor?.video?.();
       if (!video) return false;

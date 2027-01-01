@@ -1520,4 +1520,40 @@ test('test_cancelPendingSaves_during_503_backoff_clears_inflight_and_allows_futu
   client.dispose();
 });
 
+test('test_save_handles_http_409_track_locked_conflict_distinctly', async () => {
+  const statuses = [];
+  const {fetchImpl, calls} = mockFetch(() => ({
+    status: 409,
+    data: {
+      error: "Track 'Video 1' (v1) is locked and its clips cannot be modified. Unlock it first.",
+      error_code: 'track_locked',
+      code: 'track_locked',
+      conflict: true,
+      track_id: 'v1',
+      track_name: 'Video 1',
+      details: {track_id: 'v1', track_name: 'Video 1'},
+    },
+  }));
+  const client = new ProjectStoreClient({
+    fetchImpl,
+    onStatus: (label) => statuses.push(label),
+  });
+  client.bind('proj-locked', 2);
+
+  const res = await client.saveNow({
+    title: 'Locked Film',
+    sequence: 'seq-locked',
+    timeline: {version: 1, tracks: [{id: 'v1', type: 'video', name: 'Video 1', locked: true}], boxes: [{id: 'b1', track: 'v1'}]},
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(res.conflict, true);
+  assert.equal(res.trackLocked, true);
+  assert.equal(res.error_code, 'track_locked');
+  assert.equal(res.track_name, 'Video 1');
+  assert.equal(statuses.at(-1), 'Track locked');
+  assert.equal(client.revision, 2, 'revision stays unchanged after rejected locked save');
+  client.dispose();
+});
+
+
 

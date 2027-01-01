@@ -10,7 +10,7 @@ import {
   bindPersistenceUnloadGuard,
   formatPersistenceError,
   isProjectNotFoundError,
-} from './h3c_project_store.mjs?v=455e3f104761';
+} from './h3c_project_store.mjs?v=f01d0d3674af';
 import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject, resetHostProjectClients, abortHostStoryJobs } from './h3c_project_switch.mjs?v=383dac9b8715';
 import { StoryClient } from './h3c_story_client.mjs?v=db42e5830af3';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -47,11 +47,11 @@ import {
 } from './h3c_queue_feed.mjs?v=21397ccc972f';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=47a24a90c256';
 import { createAsyncLock } from './h3c_async.mjs?v=436057b1a295';
-import { studio } from './h3c_studio.mjs?v=67d653d84417';
+import { studio } from './h3c_studio.mjs?v=bc74225dce28';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=bf982f69e0e0';
 import { computeStudioCapabilities, optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=9c6375399648';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=5a0ebdec89b3';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=eb196cf97a95';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=a8d94bf08c82';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=b42bbe845d4e';
 import { pictureRefs } from './h3c_pictures.mjs?v=62ec91db3677';
@@ -1677,6 +1677,10 @@ export class TimelineHost {
       const shown = studio();
       if (shown.host === this) shown.hideConflictBanner();
       this.projectStore.saveNow({ ...this.projectPayload(), force: true }).then((res) => {
+        if (isTrackLockedSaveResult(res)) {
+          showTrackLockedSaveNotice(res);
+          return;
+        }
         if (typeof res?.revision === 'number') {
           this.node.properties ??= {};
           this.node.properties.h3c_project_revision = res.revision;
@@ -1692,6 +1696,30 @@ export class TimelineHost {
       });
     };
     choices.append(keepBtn, loadBtn);
+
+    const isTrackLockedSaveResult = (res) => Boolean(
+      res && (res.trackLocked || res.error_code === 'track_locked' || res.code === 'track_locked'),
+    );
+
+    const showTrackLockedSaveNotice = (res) => {
+      const trackName = res?.track_name
+        || res?.details?.track_name
+        || res?.track_id
+        || res?.details?.track_id
+        || 'a locked track';
+      const detail = `Save blocked: "${trackName}" is locked. Unlock the track or reload the project to continue.`;
+      setStatusLabel('Track locked');
+      if (typeof this.showStatusToast === 'function') {
+        this.showStatusToast(detail, { error: true });
+      } else {
+        this.showToast?.(detail);
+      }
+      const shown = studio();
+      if (shown.host === this && typeof shown.showStatusToast === 'function') {
+        shown.showStatusToast(detail, { error: true });
+      }
+      return detail;
+    };
 
     const notifyStudioConflict = () => {
       const shown = studio();
@@ -1909,7 +1937,10 @@ export class TimelineHost {
         if (!this.removed) setPersistenceError('save', err);
         throw err;
       }
-      if (res?.conflict && res.project && sameExternalProjectState(this, res.project)) {
+      if (isTrackLockedSaveResult(res)) {
+        const msg = showTrackLockedSaveNotice(res);
+        if (throwOnConflict) throw new Error(msg);
+      } else if (res?.conflict && res.project && sameExternalProjectState(this, res.project)) {
         const appliedId = res.project.id || pidNow;
         this.projectStore.bind(appliedId, res.project.revision, res.project.disk_sig);
         this.projectStore.lastLoaded = res.project;
@@ -2089,7 +2120,9 @@ export class TimelineHost {
           this.projectStore.bind(pidNow, typeof revNow === 'number' ? revNow : undefined);
         }
         this.projectStore.scheduleSave(payload).then((res) => {
-          if (res?.conflict && res.project && sameExternalProjectState(this, res.project)) {
+          if (isTrackLockedSaveResult(res)) {
+            showTrackLockedSaveNotice(res);
+          } else if (res?.conflict && res.project && sameExternalProjectState(this, res.project)) {
             const appliedId = res.project.id || pidNow;
             this.projectStore.bind(appliedId, res.project.revision, res.project.disk_sig);
             this.projectStore.lastLoaded = res.project;

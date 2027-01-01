@@ -375,6 +375,124 @@ def locked_track_ids(data):
     }
 
 
+def strip_audio_audition_fields(clip):
+    if not isinstance(clip, dict):
+        return clip
+    return {k: v for k, v in clip.items() if k not in ("muted", "solo")}
+
+
+def find_locked_track_violation(current_timeline, incoming_timeline):
+    """Compare incoming_timeline against locked tracks in current_timeline.
+
+    Preserves canonical unlock semantics: omitting `locked` or setting `locked: false`
+    on a track in incoming_timeline unlocks that track and permits mutations in the same save.
+    Returns None if valid, or a dict describing the first track_locked violation.
+    """
+    if not isinstance(current_timeline, dict) or not isinstance(incoming_timeline, dict):
+        return None
+    cur_tracks_raw = current_timeline.get("tracks")
+    if not isinstance(cur_tracks_raw, list) or not cur_tracks_raw:
+        return None
+    cur_locked = {
+        t["id"]: t
+        for t in cur_tracks_raw
+        if isinstance(t, dict) and t.get("locked") is True and isinstance(t.get("id"), str)
+    }
+    if not cur_locked:
+        return None
+    inc_tracks_raw = incoming_timeline.get("tracks")
+    inc_tracks = {
+        t["id"]: t
+        for t in (inc_tracks_raw if isinstance(inc_tracks_raw, list) else ())
+        if isinstance(t, dict) and isinstance(t.get("id"), str)
+    }
+
+    for tid, cur_track in cur_locked.items():
+        track_name = cur_track.get("name") or tid
+        inc_track = inc_tracks.get(tid)
+        if inc_track is None:
+            return {
+                "code": "track_locked",
+                "message": f"Track '{track_name}' ({tid}) is locked and cannot be deleted. Unlock it first.",
+                "path": "/timeline/tracks",
+                "track_id": tid,
+                "track_name": track_name,
+                "details": {"track_id": tid, "track_name": track_name},
+            }
+        # Canonical unlocked representation omits `locked` (produced by Studio UI,
+        # MCP set_track_lock, and normalize_track_locks). Both explicit `locked: false`
+        # and an omitted `locked` key therefore unlock the track in this update.
+        if inc_track.get("locked") is not True:
+            continue
+
+        track_type = cur_track.get("type")
+        if track_type == "video":
+            cur_boxes = [
+                b for b in (current_timeline.get("boxes") or ())
+                if isinstance(b, dict) and b.get("track") == tid
+            ]
+            inc_boxes = [
+                b for b in (incoming_timeline.get("boxes") or ())
+                if isinstance(b, dict) and b.get("track") == tid
+            ]
+            if cur_boxes != inc_boxes:
+                return {
+                    "code": "track_locked",
+                    "message": f"Track '{track_name}' ({tid}) is locked and its clips cannot be modified. Unlock it first.",
+                    "path": "/timeline/boxes",
+                    "track_id": tid,
+                    "track_name": track_name,
+                    "details": {"track_id": tid, "track_name": track_name},
+                }
+        elif track_type == "audio":
+            cur_audio = [
+                strip_audio_audition_fields(c)
+                for c in (current_timeline.get("audio_clips") or ())
+                if isinstance(c, dict) and c.get("track") == tid
+            ]
+            inc_audio = [
+                strip_audio_audition_fields(c)
+                for c in (incoming_timeline.get("audio_clips") or ())
+                if isinstance(c, dict) and c.get("track") == tid
+            ]
+            if cur_audio != inc_audio:
+                return {
+                    "code": "track_locked",
+                    "message": f"Track '{track_name}' ({tid}) is locked and its audio clips cannot be modified. Unlock it first.",
+                    "path": "/timeline/audio_clips",
+                    "track_id": tid,
+                    "track_name": track_name,
+                    "details": {"track_id": tid, "track_name": track_name},
+                }
+        elif track_type == "text":
+            cur_text = [
+                t for t in (current_timeline.get("text_lanes") or ())
+                if isinstance(t, dict) and t.get("track") == tid
+            ]
+            inc_text = [
+                t for t in (incoming_timeline.get("text_lanes") or ())
+                if isinstance(t, dict) and t.get("track") == tid
+            ]
+            if cur_text != inc_text:
+                return {
+                    "code": "track_locked",
+                    "message": f"Track '{track_name}' ({tid}) is locked and its text lane cannot be modified. Unlock it first.",
+                    "path": "/timeline/text_lanes",
+                    "track_id": tid,
+                    "track_name": track_name,
+                    "details": {"track_id": tid, "track_name": track_name},
+                }
+    return None
+
+
+def normalize_track_locks(timeline):
+    if not isinstance(timeline, dict):
+        return
+    for track in timeline.get("tracks") or ():
+        if isinstance(track, dict) and track.get("locked") is False:
+            track.pop("locked", None)
+
+
 def validate(parsed, data, duration=None):
     parsed.tracks = copy.deepcopy(data.get("tracks"))
     parsed.placements = {b.id: dict(id=b.id, track=raw.get('track'), start=raw.get('start',0), end=raw.get('start',0)+b.frames)

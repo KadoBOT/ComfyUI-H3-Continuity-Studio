@@ -158,6 +158,7 @@ export class PromptFormPanel {
   _commitSpec(nextSpec,{structural=false}={}) {
     const video=this.editor.video?.();
     if(!video||this.editor.readOnly?.length)return false;
+    if(this.editor.isSelectedClipOnLockedTrack?.()){this.editor.notifyTrackLocked?.(this.editor.selectedClipLockMessage?.());return false;}
     const prevSpec=video.prompt_spec;
     this._invalidateSpecCache(prevSpec);
     this._invalidateSpecCache(nextSpec);
@@ -178,6 +179,7 @@ export class PromptFormPanel {
   _mutateSpec(mutator,{structural=false,rerender=false}={}) {
     const video=this.editor.video?.();
     if(!video||this.editor.readOnly?.length)return false;
+    if(this.editor.isSelectedClipOnLockedTrack?.()){this.editor.notifyTrackLocked?.(this.editor.selectedClipLockMessage?.());return false;}
     const draft=this._currentSpec(video,{mutable:true});
     mutator(draft);
     if(this._commitSpec(draft,{structural})===false)return false;

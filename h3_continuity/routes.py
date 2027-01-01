@@ -49,6 +49,7 @@ from . import (
     studio_db,
     takes,
     timeline_prepare as preparation,
+    tracks,
     visual_boxes,
     weights_manifest,
 )
@@ -2311,16 +2312,44 @@ async def project_save(request):
         if body is None:
             raise ValueError("Project save request must be a JSON object.")
         sequence = body.get("sequence")
-        if sequence is None:
+        raw_timeline = body.get("timeline")
+        existing = None
+        if sequence is None or raw_timeline is not None:
             existing = await _run(_FAST_EXECUTOR, project_store.load_current, pid)
+        if sequence is None:
             sequence = (existing.get("sequence") if existing else None) or "timeline"
+        incoming_timeline = raw_timeline
+        if isinstance(raw_timeline, str) and raw_timeline.strip():
+            try:
+                parsed_tl = json.loads(raw_timeline)
+                if isinstance(parsed_tl, dict):
+                    incoming_timeline = parsed_tl
+            except ValueError:
+                pass
+        if isinstance(existing, dict) and isinstance(incoming_timeline, dict):
+            violation = tracks.find_locked_track_violation(existing.get("timeline"), incoming_timeline)
+            if violation is not None:
+                return web.json_response(
+                    {
+                        "error": violation["message"],
+                        "error_code": violation["code"],
+                        "code": violation["code"],
+                        "conflict": True,
+                        "path": violation["path"],
+                        "track_id": violation["track_id"],
+                        "track_name": violation["track_name"],
+                        "details": violation["details"],
+                    },
+                    status=409,
+                )
+            tracks.normalize_track_locks(incoming_timeline)
         result = await _run(
             _FAST_EXECUTOR,
             project_store.save_current,
             pid,
             title=body.get("title"),
             sequence=sequence,
-            timeline=body.get("timeline"),
+            timeline=incoming_timeline,
             story_settings=body.get("story_settings"),
             expected_revision=body.get("expected_revision"),
             client_id=str(body.get("client_id") or ""),

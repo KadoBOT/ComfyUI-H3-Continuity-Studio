@@ -43,6 +43,9 @@ export function applyClipRetimeEdit({ editor, state, index, patch, onApplied } =
   if (!editor || !curState || !curBox || curReadOnly || curBox.freeze || editor.promptDraftsReady?.() === false) {
     return null;
   }
+  if (typeof editor.guardTrackLock === 'function' && !editor.guardTrackLock(curBox)) {
+    return null;
+  }
   editor.flushTyping?.();
   editor.host?.undoStep?.();
   const res = model.setClipRetime(curState, curIdx, patch);

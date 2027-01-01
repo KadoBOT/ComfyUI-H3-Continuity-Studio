@@ -75,7 +75,7 @@ import {
   applyClipRetimeEdit,
   commitCustomSpeedInput,
   syncCommittedSpeedInput,
-} from './h3c_retime_controls.mjs?v=0a6cf643124e';
+} from './h3c_retime_controls.mjs?v=9e1c30001008';
 
 function scheduleScrubRaf(cb) {
   if (typeof globalThis.requestAnimationFrame === 'function') {
@@ -9277,6 +9277,8 @@ export class ExpandedTimeline {
       const ctxFrames = editor.host?.context?.() ?? 39;
       const headElig = canGenerativeExtend(state, idx, 'head', { contextFrames: ctxFrames });
       const tailElig = canGenerativeExtend(state, idx, 'tail', { contextFrames: ctxFrames });
+      const trackLocked = tracks.isBoxOnLockedTrack(state, box);
+      const trackLockMsg = trackLocked ? tracks.trackLockedMessage(state, box.track) : '';
 
       const headPopOpen = this._activePopover?.key === `extend:${box.id}`;
       const headBtn = el('button', `h3cet-chip h3cet-chip-extend${headPopOpen && this._extendPopoverDir === 'head' ? ' is-open' : ''}`, '+Head');
@@ -9285,16 +9287,18 @@ export class ExpandedTimeline {
       headBtn.setAttribute('aria-haspopup', 'dialog');
       headBtn.setAttribute('aria-expanded', String(headPopOpen && this._extendPopoverDir === 'head'));
       headBtn.setAttribute('aria-label', `Extend head of Clip ${idx + 1}`);
-      headBtn.disabled = readOnly || !headElig.allowed;
+      headBtn.disabled = readOnly || trackLocked || !headElig.allowed;
       headBtn.title = readOnly
         ? 'Timeline is read-only — extend is disabled.'
-        : !headElig.allowed
-          ? headElig.reason
-          : headElig.canGenerate
-            ? (headElig.handleFrames > 0
-              ? `Reveal ${headElig.handleFrames}f trimmed head handle or generatively pre-extend before frame 0.`
-              : 'Generatively pre-extend before frame 0 (reverse-anchored H3 precursor).')
-            : headElig.reason;
+        : trackLocked
+          ? trackLockMsg
+          : !headElig.allowed
+            ? headElig.reason
+            : headElig.canGenerate
+              ? (headElig.handleFrames > 0
+                ? `Reveal ${headElig.handleFrames}f trimmed head handle or generatively pre-extend before frame 0.`
+                : 'Generatively pre-extend before frame 0 (reverse-anchored H3 precursor).')
+              : headElig.reason;
       headBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         this._openExtendPopover(idx, 'head', headBtn);
@@ -9306,16 +9310,18 @@ export class ExpandedTimeline {
       tailBtn.setAttribute('aria-haspopup', 'dialog');
       tailBtn.setAttribute('aria-expanded', String(headPopOpen && this._extendPopoverDir === 'tail'));
       tailBtn.setAttribute('aria-label', `Extend tail of Clip ${idx + 1}`);
-      tailBtn.disabled = readOnly || !tailElig.allowed;
+      tailBtn.disabled = readOnly || trackLocked || !tailElig.allowed;
       tailBtn.title = readOnly
         ? 'Timeline is read-only — extend is disabled.'
-        : !tailElig.allowed
-          ? tailElig.reason
-          : tailElig.canGenerate
-            ? (tailElig.handleFrames > 0
-              ? `Reveal ${tailElig.handleFrames}f trimmed tail handle or generatively extend clip end.`
-              : 'Generatively extend clip end in place on the H3 frame grid.')
-            : tailElig.reason;
+        : trackLocked
+          ? trackLockMsg
+          : !tailElig.allowed
+            ? tailElig.reason
+            : tailElig.canGenerate
+              ? (tailElig.handleFrames > 0
+                ? `Reveal ${tailElig.handleFrames}f trimmed tail handle or generatively extend clip end.`
+                : 'Generatively extend clip end in place on the H3 frame grid.')
+              : tailElig.reason;
       tailBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         this._openExtendPopover(idx, 'tail', tailBtn);
@@ -11559,6 +11565,11 @@ export class ExpandedTimeline {
     if (!box) return;
     const readOnly = (editor.readOnly?.length ?? 0) > 0;
     if (readOnly) return;
+    if (tracks.isBoxOnLockedTrack(state, box)) {
+      if (typeof editor.notifyTrackLocked === 'function') editor.notifyTrackLocked(box.track);
+      else editor.host?.showToast?.(tracks.trackLockedMessage(state, box.track));
+      return;
+    }
     const boxId = box.id;
     const key = `extend:${boxId}`;
     const ctxFrames = editor.host?.context?.() ?? 39;

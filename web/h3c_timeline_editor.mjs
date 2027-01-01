@@ -8,8 +8,8 @@ import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
 import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=362aef240a07';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=418c98569781';
-import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=5d33dc3d70f5';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=68901e457dac';
+import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=f4182389662c';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import * as model from './h3c_timeline_model.mjs?v=a8d94bf08c82';
 import * as videoLayers from './h3c_layers.mjs?v=a8d94bf08c82';
@@ -38,7 +38,7 @@ import { formatCastChanges } from './h3c_story_client.mjs?v=db42e5830af3';
 import { createContinuityBadge, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=7cdb79cebb32';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=2bba31bcee72';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=0a220fd6149e';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=bc106a590147';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=1433f23cea06';
 import { applyCutawayRecipe, cutawayBlockedReason, openCutawayAssistantDialog } from './h3c_cutaway_assistant.mjs?v=81176a644c16';
 import { TimelineIndex } from './h3c_timeline_index.mjs?v=1192f15a77a8';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=6417426bb14a';
@@ -118,12 +118,12 @@ import {
   extractClipAttributes,
   openPasteAttributesDialog,
   selectedBoxIndices,
-} from './h3c_bulk_inspector.mjs?v=15927e926f0e';
+} from './h3c_bulk_inspector.mjs?v=0e5129ab19ac';
 import {
   applyClipRetimeEdit,
   commitCustomSpeedInput,
   syncCommittedSpeedInput,
-} from './h3c_retime_controls.mjs?v=0a6cf643124e';
+} from './h3c_retime_controls.mjs?v=9e1c30001008';
 
 export { MAX_TAKES, H3_MODE_LABELS, describeH3Mode };
 
@@ -908,6 +908,9 @@ const CSS = `
 .h3ct-tabpanel { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
 .h3ct-tabpanel[hidden] { display: none; }
 .h3ct-title { font-weight: 600; }
+.h3ct-lock-badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 999px;
+  font-size: 11px; font-weight: 600; color: #f6c453; background: rgba(246, 196, 83, 0.14);
+  border: 1px solid rgba(246, 196, 83, 0.35); white-space: nowrap; }
 .h3ct-text { width: 100%; padding: 4px 6px; font: inherit; color: inherit; resize: vertical;
   background: var(--comfy-input-bg, #14161a); border: 1px solid var(--h3c-border-control, #6b768c); border-radius: 4px; }
 .h3ct-select, .h3ct-number, .h3ct-note { padding: 1px 4px; font: inherit; color: inherit;
@@ -1477,6 +1480,9 @@ export class TimelineEditor {
     this.panelEl = el('div', 'h3ct-panel');
     const panelHead = this._panelHeadEl = el('div', 'h3ct-panelhead');
     this.titleEl = el('span', 'h3ct-title');
+    this.trackLockBadge = el('span', 'h3ct-lock-badge');
+    this.trackLockBadge.dataset.trackLockBadge = '1';
+    this.trackLockBadge.hidden = true;
     this.leftButton = button('◀', 'Move the clip earlier', () => this.move(-1));
     this.rightButton = button('▶', 'Move the clip later', () => this.move(1));
     this.duplicateButton = button('Duplicate', 'Copy the clip after itself, with a new seed', () => this.duplicate());
@@ -1522,7 +1528,7 @@ export class TimelineEditor {
     const actions = el('div', 'h3ct-row');
     actions.append(this.playJoinButton, this.leftButton, this.rightButton, this.duplicateButton, this.deleteButton);
     this.clipActions.append(actions);
-    panelHead.append(this.titleEl, el('span', 'h3ct-grow'), this.clipActions, render);
+    panelHead.append(this.titleEl, this.trackLockBadge, el('span', 'h3ct-grow'), this.clipActions, render);
     this.panelTabsEl = el('div', 'h3ct-panel-tabs');
     this.panelTabsEl.setAttribute('role', 'tablist');
     this.tabButtons = {};
@@ -1565,6 +1571,10 @@ export class TimelineEditor {
     this.promptEl.placeholder = 'What happens in this clip. Mention references as @image1 or @audio1.';
     this.promptEl.addEventListener('input', () => {
       if (this.video()?.prompt_spec) return;
+      if (!this.guardTrackLock(this.selected)) {
+        this.promptEl.value = this.video()?.prompt ?? '';
+        return;
+      }
       this.video().prompt = this.promptEl.value;
       this.sectionsButton.disabled = false;
       this.typed();
@@ -1617,6 +1627,10 @@ export class TimelineEditor {
     this.dialogueSelect = el('select', 'h3ct-select');
     this.dialogueSelect.append(option('cues', 'From the cues'), option('manual', 'Typed in the prompt'));
     this.dialogueSelect.addEventListener('change', () => {
+      if (this.readOnly.length || !this.guardTrackLock(this.selected)) {
+        this.renderPanel();
+        return;
+      }
       const layer = this.pickedLayer();
       if (layer) layer.dialogue = this.dialogueSelect.value === 'manual' ? 'manual' : 'cues';
       else model.setBoxDialogue(this.state, this.selected, this.dialogueSelect.value);
@@ -1630,12 +1644,20 @@ export class TimelineEditor {
     this.cutInput = el('input');
     this.cutInput.type = 'checkbox';
     this.cutInput.addEventListener('change', () => {
+      if (this.readOnly.length || !this.guardTrackLock(this.selected)) {
+        this.renderPanel();
+        return;
+      }
       model.setCut(this.state, this.selected, this.cutInput.checked, this.host.context());
       this.commit();
     });
     this.sceneInput = el('input');
     this.sceneInput.type = 'checkbox';
     this.sceneInput.addEventListener('change', () => {
+      if (this.readOnly.length || !this.guardTrackLock(this.selected)) {
+        this.renderPanel();
+        return;
+      }
       if (this.sceneInput.checked) this.box().new_scene = true;
       else delete this.box().new_scene;
       this.commit();
@@ -1644,6 +1666,10 @@ export class TimelineEditor {
     this.refmodFramesInput.type = 'checkbox';
     this.refmodFramesInput.setAttribute('aria-label', FLF_REFMODS_COPY.label);
     this.refmodFramesInput.addEventListener('change', () => {
+      if (this.readOnly.length || !this.guardTrackLock(this.selected)) {
+        this.renderPanel();
+        return;
+      }
       this.setFlfRefmods(this.refmodFramesInput.checked);
     });
     this.refmodFramesField = field(FLF_REFMODS_COPY.label, this.refmodFramesInput);
@@ -1651,6 +1677,10 @@ export class TimelineEditor {
     this.exactInput = el('input');
     this.exactInput.type = 'checkbox';
     this.exactInput.addEventListener('change', () => {
+      if (this.readOnly.length || !this.guardTrackLock(this.selected)) {
+        this.renderPanel();
+        return;
+      }
       const controls = model.clipControlState(this.state, this.selected, {
         readOnly: this.readOnly,
         context: this.host.context(),
@@ -1665,6 +1695,10 @@ export class TimelineEditor {
     this.framesInput.step = '1';
     this.framesInput.dataset.h3cUndoWhenCommitted = '1';
     this.framesInput.addEventListener('change', () => {
+      if (this.readOnly.length || !this.guardTrackLock(this.selected)) {
+        this.renderPanel();
+        return;
+      }
       const controls = model.clipControlState(this.state, this.selected, {
         readOnly: this.readOnly,
         context: this.host.context(),
@@ -1680,6 +1714,10 @@ export class TimelineEditor {
     this.seedInput.setAttribute('aria-label', 'Clip seed');
     this.seedInput.placeholder = 'auto';
     this.seedInput.addEventListener('change', () => {
+      if (this.readOnly.length || !this.guardTrackLock(this.selected)) {
+        this.renderPanel();
+        return;
+      }
       const parsed = model.parseState(`{"boxes":[{"seed":${JSON.stringify(this.seedInput.value)}}]}`).boxes[0].seed;
       if (this.seedInput.value && parsed === undefined) {
         this.seedInput.setCustomValidity('Use an unsigned 64-bit integer.');
@@ -1696,11 +1734,16 @@ export class TimelineEditor {
     this.seedMode.setAttribute('aria-label', 'Clip seed mode');
     this.seedMode.append(option('fixed', 'Fixed'), option('randomize', 'Randomize'));
     this.seedMode.addEventListener('change', () => {
+      if (this.readOnly.length || !this.guardTrackLock(this.selected)) {
+        this.renderPanel();
+        return;
+      }
       if (this.seedMode.value === 'randomize') this.box().seed_mode = 'randomize';
       else delete this.box().seed_mode;
       this.commit();
     });
     const roll = this.rollSeedButton = decorateIcon(button('', '', () => {
+      if (this.readOnly.length || !this.guardTrackLock(this.selected)) return;
       this.video().seed = model.newSeed();
       this.commit();
     }), 'shuffle', 'Choose a new seed for the next render');
@@ -1726,6 +1769,10 @@ export class TimelineEditor {
     this.joinNote.placeholder = 'Note (optional)';
     this.joinNote.setAttribute('aria-label', 'Join note');
     const join = () => {
+      if (this.readOnly.length || !this.guardTrackLock(this.selected)) {
+        this.renderPanel();
+        return;
+      }
       model.setJoin(this.state, this.selected, this.joinSelect.value, this.joinNote.value, this.host.context());
       this.commit();
     };
@@ -1749,7 +1796,15 @@ export class TimelineEditor {
       return details;
     };
     const section = (title, onToggle, ...roots) => {
-      const block = new SwitchSection(title, {onToggle: (on) => { if (!this.readOnly.length) onToggle(on); }});
+      const block = new SwitchSection(title, {
+        onToggle: (on) => {
+          if (this.readOnly.length || !this.guardTrackLock(this.selected)) {
+            this.renderPanel();
+            return;
+          }
+          onToggle(on);
+        },
+      });
       block.body.append(...roots);
       return block;
     };
@@ -2054,14 +2109,20 @@ export class TimelineEditor {
     this.beatInput.placeholder = 'Short beat describing what happens in this clip (editing marks downstream clips)…';
     this.beatInput.addEventListener('input', () => {
       const box = this.box();
-      if (!box || this.readOnly.length) return;
+      if (!box || this.readOnly.length || !this.guardTrackLock(box)) {
+        if (box) this.beatInput.value = box.beat ?? '';
+        return;
+      }
       box.beat = this.beatInput.value;
       model.markDownstreamOutdated(this.state, box.id);
       this.typed();
     });
     this.beatInput.addEventListener('change', () => {
       const box = this.box();
-      if (!box || this.readOnly.length) return;
+      if (!box || this.readOnly.length || !this.guardTrackLock(box)) {
+        if (box) this.beatInput.value = box.beat ?? '';
+        return;
+      }
       if (box.beat !== this.beatInput.value) {
         box.beat = this.beatInput.value;
         model.markDownstreamOutdated(this.state, box.id);
@@ -2728,7 +2789,7 @@ export class TimelineEditor {
   // Upload… beside a frame picker: the new picture becomes the `end` frame of the box chosen when it was pressed.
   uploadFrame(end) {
     const box = this.box();
-    if (!box) return;
+    if (!box || this.readOnly.length || !this.guardTrackLock(box)) return;
     const blocked = end === 'last' && !this.pickedLayer() ? this.disabledLastMessage(this.selected) : '';
     if (blocked) {
       this.frameImages.open(box.id, {kind: 'last'}, {active: this.activeTab === 'still'});
@@ -2742,7 +2803,7 @@ export class TimelineEditor {
   // A dropped image becomes the selected clip's guide for `target` (a First, Last or Shot marker), like Upload guide….
   dropGuide(file, target) {
     const box = this.box();
-    if (!box) return;
+    if (!box || this.readOnly.length || !this.guardTrackLock(box)) return;
     target = typeof target === 'string' ? {kind: target} : target;
     const blocked = target?.kind === 'last' && !this.pickedLayer() ? this.disabledLastMessage(this.selected) : '';
     if (blocked) {
@@ -2922,6 +2983,7 @@ export class TimelineEditor {
   applyPrompt(source,next,{structural=false}={}) {
     const video=this.video?.();
     if(this.readOnly.length||!video||(video.prompt??'')!==source)return false;
+    if(!this.guardTrackLock(this.box()))return false;
     if(next===source)return true;
     video.prompt=next;
     if(this.promptEl)this.promptEl.value=next;
@@ -2932,6 +2994,7 @@ export class TimelineEditor {
   applyPromptSpec(nextSpec, { structural = false } = {}) {
     const video = this.video?.();
     if (this.readOnly.length || !video) return false;
+    if (!this.guardTrackLock(this.box())) return false;
     const norm = normalizePromptSpec(nextSpec);
     const compiled = compilePromptSpec(norm);
     const sameSpec = video.prompt_spec && JSON.stringify(video.prompt_spec) === JSON.stringify(norm);
@@ -2960,6 +3023,7 @@ export class TimelineEditor {
     const video = this.video?.();
     if (this.readOnly.length || !video?.prompt_spec) return false;
     if (this.promptDraftsReady?.() === false) return false;
+    if (!this.guardTrackLock(this.box())) return false;
     video.prompt = compilePromptSpec(video.prompt_spec, { carryMs: this.promptCarryMs() });
     delete video.prompt_spec;
     this.host?.undoStep?.();
@@ -2974,6 +3038,7 @@ export class TimelineEditor {
     const video = this.video?.();
     if (this.readOnly.length || !video) return null;
     if (this.promptDraftsReady?.() === false) return null;
+    if (!this.guardTrackLock(this.box())) return null;
     const videoId = video.id;
     const source = String(video.prompt ?? '');
     const carryMs = this.promptCarryMs();
@@ -3185,17 +3250,11 @@ export class TimelineEditor {
           ?? null)
         : null);
     if (isRelink && tracks.isBoxOnLockedTrack(this.state, this.state.boxes[relinkIndex])) {
-      const msg = tracks.trackLockedMessage(this.state, this.state.boxes[relinkIndex].track);
-      this.followNote = msg;
-      this.renderHint();
-      this.host?.showToast?.(msg);
+      this.notifyTrackLocked(this.state.boxes[relinkIndex].track);
       return null;
     }
     if (!isRelink && targetTrack && tracks.isTrackLocked(this.state, targetTrack)) {
-      const msg = tracks.trackLockedMessage(this.state, targetTrack);
-      this.followNote = msg;
-      this.renderHint();
-      this.host?.showToast?.(msg);
+      this.notifyTrackLocked(targetTrack);
       return null;
     }
     this.importingVideos = true;
@@ -3572,15 +3631,143 @@ export class TimelineEditor {
     this.select(this.selected);
   }
 
+  inspectTrackLocks(target = this.selected) {
+    const boxes = this.state?.boxes ?? [];
+    const resolveIndex = (item) => {
+      if (Number.isInteger(item)) return item >= 0 && item < boxes.length ? item : -1;
+      if (typeof item === 'string') return boxes.findIndex((b) => b?.id === item);
+      if (item && typeof item === 'object') {
+        if (Number.isInteger(item.index) && item.index >= 0 && item.index < boxes.length) return item.index;
+        if (item.box) return resolveIndex(item.box);
+        if (item.id) return boxes.findIndex((b) => b?.id === item.id);
+      }
+      return -1;
+    };
+
+    if (target && typeof target === 'object' && !Array.isArray(target) && target.trackId && !target.box && !target.id) {
+      const locked = tracks.isTrackLocked(this.state, target.trackId);
+      const track = tracks.findTrack(this.state, target.trackId);
+      const name = track?.name || target.trackId;
+      const message = locked ? tracks.trackLockedMessage(this.state, target.trackId) : '';
+      return {
+        locked,
+        allLocked: locked,
+        lockedIndices: [],
+        unlockedIndices: [],
+        lockedTrackIds: locked ? [target.trackId] : [],
+        lockedTrackNames: locked ? [name] : [],
+        message,
+        skippedMessage: '',
+      };
+    }
+
+    const rawList = Array.isArray(target) ? target : (target == null ? [] : [target]);
+    const seen = new Set();
+    const lockedIndices = [];
+    const unlockedIndices = [];
+    const lockedTrackIdSet = new Set();
+    const lockedTrackNameSet = new Set();
+
+    for (const item of rawList) {
+      const idx = resolveIndex(item);
+      if (idx < 0 || seen.has(idx)) continue;
+      seen.add(idx);
+      const box = boxes[idx];
+      if (tracks.isBoxOnLockedTrack(this.state, box)) {
+        lockedIndices.push(idx);
+        const track = tracks.trackForBox(this.state, box);
+        if (track?.id) lockedTrackIdSet.add(track.id);
+        lockedTrackNameSet.add(track?.name || box?.track || 'Locked track');
+      } else {
+        unlockedIndices.push(idx);
+      }
+    }
+
+    const lockedTrackIds = [...lockedTrackIdSet];
+    const lockedTrackNames = [...lockedTrackNameSet];
+    const locked = lockedIndices.length > 0;
+    const allLocked = lockedIndices.length > 0 && unlockedIndices.length === 0;
+    let message = '';
+    if (locked) {
+      if (lockedTrackIds.length === 1) {
+        message = tracks.trackLockedMessage(this.state, lockedTrackIds[0]);
+      } else {
+        message = `Tracks (${lockedTrackNames.join(', ')}) are locked. Unlock them to edit.`;
+      }
+    }
+    let skippedMessage = '';
+    if (lockedIndices.length > 0 && unlockedIndices.length > 0) {
+      const clipLabel = `${lockedIndices.length} clip${lockedIndices.length === 1 ? '' : 's'}`;
+      const trackLabel = lockedTrackNames.length === 1
+        ? `locked track (${lockedTrackNames[0]})`
+        : `locked tracks (${lockedTrackNames.join(', ')})`;
+      skippedMessage = `Skipped ${clipLabel} on ${trackLabel}.`;
+    }
+    return {
+      locked,
+      allLocked,
+      lockedIndices,
+      unlockedIndices,
+      lockedTrackIds,
+      lockedTrackNames,
+      message,
+      skippedMessage,
+    };
+  }
+
+  isSelectedClipOnLockedTrack() {
+    const box = this.box?.();
+    return Boolean(box && tracks.isBoxOnLockedTrack(this.state, box));
+  }
+
+  selectedClipLockMessage() {
+    const box = this.box?.();
+    if (!box || !tracks.isBoxOnLockedTrack(this.state, box)) return '';
+    return tracks.trackLockedMessage(this.state, box.track);
+  }
+
+  notifyTrackLocked(trackIdOrMessage, { statusToast = false } = {}) {
+    const raw = String(trackIdOrMessage ?? '').trim();
+    const isTrackId = raw && tracks.findTrack(this.state, raw) != null;
+    const msg = isTrackId
+      ? tracks.trackLockedMessage(this.state, raw)
+      : (raw || tracks.trackLockedMessage(this.state, null));
+    this.followNote = msg;
+    this.renderHint?.();
+    if (statusToast) {
+      this.host?.showStatusToast?.(msg, { error: true });
+    } else if (typeof this.host?.showToast === 'function') {
+      this.host.showToast(msg);
+    } else {
+      this.host?.showStatusToast?.(msg, { error: true });
+    }
+    return msg;
+  }
+
+  guardTrackLock(target = this.selected, { notify = true } = {}) {
+    const info = this.inspectTrackLocks(target);
+    if (!info.locked) return true;
+    if (notify) this.notifyTrackLocked(info.message);
+    return false;
+  }
+
   applyBulkMutation(mutator) {
     if (this.readOnly.length || this.promptDraftsReady?.() === false) return false;
     this.flushTyping?.();
     this.syncSelectedIds();
     const indices = selectedBoxIndices(this.state, this.selectedIds);
     if (!indices.length) return false;
+    const lockInfo = this.inspectTrackLocks(indices);
+    if (lockInfo.allLocked) {
+      this.notifyTrackLocked(lockInfo.message);
+      this.bulkInspector?.setNotice?.(lockInfo.message, true);
+      return false;
+    }
+    const targetIndices = lockInfo.unlockedIndices;
+    if (!targetIndices.length) return false;
     const before = model.serialize(this.state);
     try {
-      mutator(indices);
+      mutator(targetIndices, lockInfo);
     } catch {
       this.state = model.parseState(before);
       this.syncSelectedIds();
@@ -3600,6 +3787,14 @@ export class TimelineEditor {
       this.host.undoStep?.();
     } else {
       this.renderPanel();
+    }
+    if (lockInfo.skippedMessage) {
+      const existingNotice = String(this.bulkInspector?.noticeText ?? '').trim();
+      const combined = existingNotice && !existingNotice.includes(lockInfo.skippedMessage)
+        ? `${existingNotice} ${lockInfo.skippedMessage}`
+        : lockInfo.skippedMessage;
+      this.bulkInspector?.setNotice?.(combined, true);
+      this.host?.showStatusToast?.(lockInfo.skippedMessage, { error: true });
     }
     return changed;
   }
@@ -3628,11 +3823,17 @@ export class TimelineEditor {
     this.syncSelectedIds();
     const indices = selectedBoxIndices(this.state, this.selectedIds);
     if (!indices.length) return false;
+    const initialLock = this.inspectTrackLocks(indices);
+    if (initialLock.allLocked) {
+      this.notifyTrackLocked(initialLock.message);
+      this.bulkInspector?.setNotice?.(initialLock.message, true);
+      return false;
+    }
     let chosenGroups = groups;
     if (!skipDialog && !chosenGroups) {
       const result = await openPasteAttributesDialog({
         clipboard: this.attributeClipboard,
-        targetCount: indices.length,
+        targetCount: initialLock.unlockedIndices.length,
         opener: opener ?? (typeof document !== 'undefined' && document.activeElement?.tagName === 'BUTTON' ? document.activeElement : null),
       });
       if (!result || result.action !== 'paste' || !result.groups?.length) return false;
@@ -3640,6 +3841,13 @@ export class TimelineEditor {
       if (this.readOnly.length || this.promptDraftsReady?.() === false) return false;
     }
     if (!chosenGroups?.length) return false;
+    const liveIndices = selectedBoxIndices(this.state, this.selectedIds);
+    const liveLock = this.inspectTrackLocks(liveIndices);
+    if (liveLock.allLocked) {
+      this.notifyTrackLocked(liveLock.message);
+      this.bulkInspector?.setNotice?.(liveLock.message, true);
+      return false;
+    }
     let notes = [];
     let appliedCount = 0;
     const changed = this.applyBulkMutation((targetIndices) => {
@@ -3648,7 +3856,10 @@ export class TimelineEditor {
       notes = res.notes ?? [];
       return res.changed;
     });
-    const count = appliedCount || indices.length;
+    if (liveLock.skippedMessage && !notes.includes(liveLock.skippedMessage)) {
+      notes = [...notes, liveLock.skippedMessage];
+    }
+    const count = appliedCount || liveLock.unlockedIndices.length;
     const summary = `Pasted attributes onto ${count} clip${count === 1 ? '' : 's'}.`;
     if (changed) {
       const hadNotes = notes.length > 0;
@@ -4006,13 +4217,7 @@ export class TimelineEditor {
       this.renderHint();
       return null;
     }
-    if (tracks.isBoxOnLockedTrack(this.state, target.box)) {
-      const msg = tracks.trackLockedMessage(this.state, target.box.track);
-      this.followNote = msg;
-      this.renderHint();
-      this.host?.showToast?.(msg);
-      return null;
-    }
+    if (!this.guardTrackLock(target.box)) return null;
     try {
       const activeTake = this.activeTakeCreatedFor(target.index);
       const patchMap = this.patchCreatedMapFor(target.index);
@@ -4040,6 +4245,7 @@ export class TimelineEditor {
       this.renderHint();
       return null;
     }
+    if (!this.guardTrackLock(target.box)) return null;
     try {
       const activeTake = this.activeTakeCreatedFor(target.index);
       const patchMap = this.patchCreatedMapFor(target.index);
@@ -4071,6 +4277,7 @@ export class TimelineEditor {
       this.renderHint();
       return null;
     }
+    if (!this.guardTrackLock(target.box)) return null;
     try {
       const activeTake = this.activeTakeCreatedFor(target.index);
       const patchMap = this.patchCreatedMapFor(target.index);
@@ -4455,8 +4662,19 @@ export class TimelineEditor {
     const valid = (Array.isArray(indices) ? indices : [indices])
       .filter((idx) => Number.isInteger(idx) && idx >= 0 && idx < (this.state?.boxes?.length ?? 0));
     if (!valid.length) return false;
+    const lockInfo = this.inspectTrackLocks(valid);
+    if (lockInfo.allLocked) {
+      this.notifyTrackLocked(lockInfo.message);
+      this.bulkInspector?.setNotice?.(lockInfo.message, true);
+      return false;
+    }
+    const unlocked = lockInfo.unlockedIndices;
     this.host.undoStep?.();
-    const res = model.setClipDisabled(this.state, valid, disabled);
+    const res = model.setClipDisabled(this.state, unlocked, disabled);
+    if (lockInfo.skippedMessage) {
+      this.bulkInspector?.setNotice?.(lockInfo.skippedMessage, true);
+      this.host?.showStatusToast?.(lockInfo.skippedMessage, { error: true });
+    }
     if (!res.changed) return false;
     this.commit();
     this.host.undoStep?.();
@@ -4468,8 +4686,19 @@ export class TimelineEditor {
     const valid = (Array.isArray(indices) ? indices : [indices])
       .filter((idx) => Number.isInteger(idx) && idx >= 0 && idx < (this.state?.boxes?.length ?? 0));
     if (!valid.length) return false;
+    const lockInfo = this.inspectTrackLocks(valid);
+    if (lockInfo.allLocked) {
+      this.notifyTrackLocked(lockInfo.message);
+      this.bulkInspector?.setNotice?.(lockInfo.message, true);
+      return false;
+    }
+    const unlocked = lockInfo.unlockedIndices;
     this.host.undoStep?.();
-    const res = model.setClipColor(this.state, valid, color);
+    const res = model.setClipColor(this.state, unlocked, color);
+    if (lockInfo.skippedMessage) {
+      this.bulkInspector?.setNotice?.(lockInfo.skippedMessage, true);
+      this.host?.showStatusToast?.(lockInfo.skippedMessage, { error: true });
+    }
     if (!res.changed) return false;
     this.commit();
     this.host.undoStep?.();
@@ -4484,7 +4713,13 @@ export class TimelineEditor {
       ? boxes.map((_, i) => i).filter((i) => this.selectedIds.has(boxes[i].id))
       : (this.selected >= 0 && this.selected < boxes.length ? [this.selected] : []);
     if (!indices.length) return false;
-    const allDisabled = indices.every((i) => model.clipDisabled(boxes[i]));
+    const lockInfo = this.inspectTrackLocks(indices);
+    if (lockInfo.allLocked) {
+      this.notifyTrackLocked(lockInfo.message);
+      this.bulkInspector?.setNotice?.(lockInfo.message, true);
+      return false;
+    }
+    const allDisabled = lockInfo.unlockedIndices.every((i) => model.clipDisabled(boxes[i]));
     return this.setClipsDisabled(indices, !allDisabled);
   }
 
@@ -5575,6 +5810,7 @@ export class TimelineEditor {
       : boxes.findIndex((b) => b?.id === indexOrId);
     if (idx < 0 || idx >= boxes.length) throw new Error('Clip not found.');
     const box = boxes[idx];
+    if (!this.guardTrackLock(box)) return null;
     const direction = options.direction;
     const deltaFrames = Number(options.deltaFrames ?? options.delta_frames);
     const snapMode = options.snapMode ?? options.snap_mode ?? 'grid';
@@ -8626,7 +8862,7 @@ export class TimelineEditor {
 
   setFlfRefmods(on) {
     const box = this.box();
-    if (!box || this.readOnly.length) return;
+    if (!box || this.readOnly.length || !this.guardTrackLock(box)) return;
     const next = !!on;
     if (!!box.flf_refmods === next) return;
     this.host.undoStep?.();
@@ -8843,7 +9079,20 @@ export class TimelineEditor {
     }
     if (this._panelHeadEl) this._panelHeadEl.hidden = isBulk;
     if (this.panelTabsEl) this.panelTabsEl.hidden = isBulk;
-    const locked = this.readOnly.length > 0;
+    const trackLocked = Boolean(box && !isBulk && tracks.isBoxOnLockedTrack(this.state, box));
+    const lockMsg = trackLocked ? tracks.trackLockedMessage(this.state, box.track) : '';
+    const locked = this.readOnly.length > 0 || trackLocked;
+    if (this.trackLockBadge) {
+      this.trackLockBadge.hidden = !trackLocked;
+      if (trackLocked) {
+        const trackName = tracks.trackForBox(this.state, box)?.name || box.track || 'Track';
+        setText(this.trackLockBadge, `Locked · ${trackName}`);
+        this.trackLockBadge.title = lockMsg;
+      } else {
+        setText(this.trackLockBadge, '');
+        this.trackLockBadge.title = '';
+      }
+    }
     const selIndices = box
       ? this.state.boxes.map((b, i) => (this.selectedIds.has(b.id) ? i : -1)).filter((i) => i >= 0)
       : [];
@@ -8853,6 +9102,17 @@ export class TimelineEditor {
     this.rightButton.disabled = locked || !moveBounds.canMoveLater;
     this.duplicateButton.disabled = locked || !box;
     this.deleteButton.disabled = locked || !box;
+    if (trackLocked) {
+      this.leftButton.title = lockMsg;
+      this.rightButton.title = lockMsg;
+      this.duplicateButton.title = lockMsg;
+      this.deleteButton.title = lockMsg;
+    } else {
+      this.leftButton.title = 'Move the clip earlier';
+      this.rightButton.title = 'Move the clip later';
+      this.duplicateButton.title = 'Copy the clip after itself, with a new seed';
+      this.deleteButton.title = 'Delete the clip';
+    }
     if (isBulk) {
       this.promptPresetsBar?.close?.();
       this.importMetaEl.hidden = true;
@@ -8893,12 +9153,17 @@ export class TimelineEditor {
     const { renderIndex } = panelCache;
     const trackIndex = renderIndex.trackIndex;
     const video = this.video();
+    const trackLocked = tracks.isBoxOnLockedTrack(this.state, box);
     const controls = model.clipControlState(this.state, this.selected, {
-      readOnly: this.readOnly,
+      readOnly: this.readOnly.length > 0 || trackLocked,
       context: this.host.context(),
       trackIndex,
     });
     const bible = !!this.state.bible, locked = controls.locked, kind = controls.join.value;
+    if (this.dialogueSelect) {
+      this.dialogueSelect.disabled = locked;
+      if (trackLocked) this.dialogueSelect.title = tracks.trackLockedMessage(this.state, box.track);
+    }
     const sharedChanged = this.sharedEl.value !== this.state.prompt;
     if (sharedChanged) this.sharedEl.value = this.state.prompt;
     if (sharedChanged || (!sharedSynced && this.sharedRoot?.parentNode === this.tabPanels?.prompt)) {
@@ -9254,18 +9519,22 @@ export class TimelineEditor {
     const { connected, renderIndex } = panelCache;
     const trackIndex = renderIndex.trackIndex;
     const video = this.video(), layer = this.pickedLayer();
-    const locked = this.readOnly.length > 0;
+    const trackLocked = tracks.isBoxOnLockedTrack(this.state, box);
+    const locked = this.readOnly.length > 0 || trackLocked;
     this.renderMemory();
     const frames = connected.images.filter(ref => !ref.refmod);
     fillPicturePicker(this.firstPicker, {value: video.first, refs: frames, label: 'First frame'}, (value) => {
+      if (this.readOnly.length || !this.guardTrackLock(this.box())) return;
       this.video().first = value;
       this.commit();
     });
+    for (const btn of this.firstPicker.querySelectorAll('button')) btn.disabled = locked;
     const continuousNext = !layer ? model.continuingFollower(this.state, this.selected, trackIndex) : null;
     const loopClosing = !layer && continuousNext === null && model.isLoopClosing(this.state, this.selected, trackIndex);
     const loopFirstNum = loopClosing ? (model.firstClipIndex(this.state, trackIndex) ?? 0) + 1 : null;
     const lastDisabled = continuousNext !== null || loopClosing;
     fillPicturePicker(this.lastPicker, {value: video.last, refs: frames, label: 'Last frame'}, (value) => {
+      if (this.readOnly.length || !this.guardTrackLock(this.box())) return;
       if (!this.pickedLayer() && model.isLastFrameDisabled(this.state, this.selected)) return;
       this.video().last = value;
       this.commit();
@@ -9288,7 +9557,7 @@ export class TimelineEditor {
         loopClosing && `↻ Clip ${loopFirstNum} First`,
       ].filter(Boolean).join(' · ')});
     const controls = model.clipControlState(this.state, this.selected, {
-      readOnly: this.readOnly,
+      readOnly: this.readOnly.length > 0 || trackLocked,
       context: this.host.context(),
       trackIndex,
     });
@@ -9320,7 +9589,8 @@ export class TimelineEditor {
   syncStoryBeat() {
     if (!this.beatWrap || !this.beatInput || !this.beatOutdatedBadge) return;
     const box = this.box(), layer = this.pickedLayer();
-    const locked = this.readOnly.length > 0;
+    const locked = this.readOnly.length > 0 || tracks.isBoxOnLockedTrack(this.state, box);
+    if (this.beatInput) this.beatInput.disabled = locked;
     const hasBeat = Boolean(box && String(box.beat ?? '').trim());
     const hasStory = Boolean(this.state?.story && typeof this.state.story === 'object' && Object.keys(this.state.story).length > 0);
     const hasTextAi = Boolean(this.host?.hasTextAi?.());
@@ -9992,7 +10262,9 @@ export class TimelineEditor {
     this.structureEl.hidden = !structured;
     if (this.rawPromptEl) this.rawPromptEl.hidden = structured;
     else this.promptMarks.root.hidden = structured;
-    this.promptEl.readOnly = hasSpec || Boolean(this.readOnly.length);
+    const trackLocked = tracks.isBoxOnLockedTrack(this.state, this.box());
+    this.promptEl.readOnly = hasSpec || Boolean(this.readOnly.length) || trackLocked;
+    this.promptEl.title = trackLocked ? tracks.trackLockedMessage(this.state, this.box()?.track) : '';
     this._syncRawBanner(box, structured);
     this.promptPresetsBar?.render();
     if (!structured) {
