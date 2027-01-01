@@ -1,7 +1,7 @@
 // Shared timeline search bar and collapsible Edit Index drawer for Compact & Expanded Timelines.
 // Zero ComfyUI imports so Node DOM tests run offline via `node --test tests/js/*.test.mjs tests/web/*.test.mjs`.
-import * as model from './h3c_timeline_model.mjs?v=03fa2a3cc5b2';
-import { hasCheckIssue } from './h3c_check.mjs?v=7d298ea38bbf';
+import * as model from './h3c_timeline_model.mjs?v=999c72c7a684';
+import { hasCheckIssue } from './h3c_check.mjs?v=6a76912d0e8d';
 import { compilePromptSpec } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import { icon } from './h3c_icons.mjs?v=191a65ea3000';
 import { setText, ensureFocusStyle } from './h3c_dom.mjs?v=59dbfd6fe908';
