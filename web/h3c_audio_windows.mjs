@@ -1,5 +1,5 @@
 // Mirrors audio_windows.py; source ownership never depends on current box order.
-import { CACHED_REF_COPY } from './h3c_copy.mjs?v=152379ec0359';
+import { CACHED_REF_COPY } from './h3c_copy.mjs?v=12de037bc4ca';
 export const AUDIO_WINDOWS_FEATURE = 'box-audio-windows-1';
 // A clip with "through_bridges" keeps running while an inserted bridge plays, as audio_windows.THROUGH names it.
 export const THROUGH_BRIDGES_FEATURE = 'audio-through-bridges-1';
@@ -123,16 +123,118 @@ function coverVisibleFrames(cover, speed) {
   return cover.first + cover.frames;
 }
 
+export function indexAudioParts(parts) {
+  const n = parts.length;
+  const byBox = new Map();
+  const empty = [];
+  const movie = new Float64Array(n + 1);
+  const output = new Float64Array(n + 1);
+  let movieFrames = 0;
+  let outputFrames = 0;
+  let outputSec = 0;
+  let order = 0;
+  let monotonic = true;
+
+  for (let i = 0; i < n; i++) {
+    const part = parts[i];
+    const frames = part.frames;
+    if (!(frames >= 0)) monotonic = false;
+    const coverage = part.coverage;
+    let cursor = 0;
+    for (let j = 0; j < coverage.length; j++) {
+      const cover = coverage[j];
+      let list = byBox.get(cover.box);
+      if (!list) {
+        list = [];
+        byBox.set(cover.box, list);
+      }
+      list.push({ output: outputSec, cursor, cover, order: order++ });
+      cursor += cover.frames;
+    }
+    if (!coverage.length && frames) empty.push([outputSec, frames / 24]);
+    outputSec += frames / 24;
+    if (!(part.inserted ?? !coverage.length)) movieFrames += frames;
+    outputFrames += frames;
+    movie[i + 1] = movieFrames;
+    output[i + 1] = outputFrames;
+  }
+
+  return { parts, byBox, empty, movie, output, monotonic };
+}
+
+function appendCoverWindows(result, output, cursor, cover, boxWindowsList, isLocked) {
+  const speed = typeof cover.speed === 'number' && Number.isFinite(cover.speed) && cover.speed > 0 ? cover.speed : 1.0;
+  const reverse = cover.reverse === true;
+  const first = cover.first / 24, last = (cover.first + cover.frames) / 24;
+  if (reverse && isLocked) {
+    const visTotal = coverVisibleFrames(cover, speed) / 24;
+    const invFirst = visTotal - last, invLast = visTotal - first;
+    for (let i = 0; i < boxWindowsList.length; i++) {
+      const window = boxWindowsList[i];
+      const left = Math.max(invFirst, window.offset), right = Math.min(invLast, window.offset + window.duration);
+      if (right > left) {
+        result.push({
+          box: window.box,
+          offset: left,
+          start: output + cursor / 24 + (invLast - right),
+          source_start: window.source_start + left - window.offset,
+          duration: right - left,
+          reverse: true,
+        });
+      }
+    }
+  } else {
+    for (let i = 0; i < boxWindowsList.length; i++) {
+      const window = boxWindowsList[i];
+      const left = Math.max(first, window.offset), right = Math.min(last, window.offset + window.duration);
+      if (right > left) result.push({box: window.box, offset: left, start: output + cursor / 24 + left - first, source_start: window.source_start + left - window.offset, duration: right - left});
+    }
+  }
+}
+
 // Where `clip` plays in the full video, whose `parts` ({frames, coverage[, inserted]}) are its boxes and inserted
 // bridges in order, as audio_windows.on_output places it. A part with no coverage is an inserted bridge, unless
 // `inserted` says it is Timeline time with no picture. A clip plays over the Timeline time it lies over: it stops
 // where an inserted bridge plays and goes on after it from where it stopped, and it is cut at the last frame. A clip
 // that plays through bridges plays on over a part with no coverage it plays on both sides of, with the source that
 // leads into what it plays next.
-export function outputWindows(clip, windows, parts) {
+export function outputWindows(clip, windows, parts, partsIndex = null) {
+  const hasIndex = Boolean(partsIndex && partsIndex.byBox && partsIndex.movie && partsIndex.output);
   if (!Object.hasOwn(clip,'box_windows') && !Object.hasOwn(clip,'windows') && windows.every(window=>window.box===null)) {
     // `movie` counts the Timeline's frames, `output` the bridges' as well. `began` is where in the clip the window
     // still playing started, null once a bridge has stopped it.
+    if (hasIndex && partsIndex.monotonic) {
+      const movieArr = partsIndex.movie;
+      const outputArr = partsIndex.output;
+      const n = movieArr.length - 1;
+      if (n <= 0 || !(clip.duration > 0) || movieArr[n] / 24 - clip.start <= 0) return [];
+      let lo = 0, hi = n;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (movieArr[mid + 1] / 24 - clip.start <= 0) lo = mid + 1;
+        else hi = mid;
+      }
+      const result = [];
+      let began = null;
+      for (let i = lo; i < n; i++) {
+        const m0 = movieArr[i], m1 = movieArr[i + 1];
+        if (m1 > m0) {
+          const begin = Math.max(0, m0 / 24 - clip.start);
+          if (begin >= clip.duration) break;
+          const stop = Math.min(clip.duration, m1 / 24 - clip.start);
+          if (stop > begin && began === null) {
+            began = begin;
+            const out0 = outputArr[i];
+            result.push({box:null,offset:0,start:begin?out0/24:clip.start+(out0-m0)/24,source_start:clip.source_start+begin,duration:stop-begin});
+          } else if (stop > begin) {
+            result[result.length - 1].duration = stop - began;
+          }
+        } else if (outputArr[i + 1] > outputArr[i]) {
+          began = null;
+        }
+      }
+      return result;
+    }
     const result=[];let movie=0,output=0,began=null;
     for(const part of parts) {
       const frames=part.frames;
@@ -149,7 +251,8 @@ export function outputWindows(clip, windows, parts) {
     return result;
   }
   const windowsByBox = new Map();
-  for (const window of windows) {
+  for (let i = 0; i < windows.length; i++) {
+    const window = windows[i];
     let list = windowsByBox.get(window.box);
     if (!list) {
       list = [];
@@ -160,42 +263,65 @@ export function outputWindows(clip, windows, parts) {
   const isLocked = Object.hasOwn(clip, 'box_windows')
     || clip.box_locked === true
     || (Object.hasOwn(clip, 'windows') && clip.through_bridges !== true);
-  const result = [], empty = []; let output = 0;
-  for (const part of parts) {
-    let cursor = 0;
-    for (const cover of part.coverage) {
-      const speed = typeof cover.speed === 'number' && Number.isFinite(cover.speed) && cover.speed > 0 ? cover.speed : 1.0;
-      const reverse = cover.reverse === true;
-      const first = cover.first / 24, last = (cover.first + cover.frames) / 24;
-      const boxWindowsList = windowsByBox.get(cover.box);
-      if (boxWindowsList) {
-        if (reverse && isLocked) {
-          const visTotal = coverVisibleFrames(cover, speed) / 24;
-          const invFirst = visTotal - last, invLast = visTotal - first;
-          for (const window of boxWindowsList) {
-            const left = Math.max(invFirst, window.offset), right = Math.min(invLast, window.offset + window.duration);
-            if (right > left) {
-              result.push({
-                box: window.box,
-                offset: left,
-                start: output + cursor / 24 + (invLast - right),
-                source_start: window.source_start + left - window.offset,
-                duration: right - left,
-                reverse: true,
-              });
-            }
-          }
-        } else {
-          for (const window of boxWindowsList) {
-            const left = Math.max(first, window.offset), right = Math.min(last, window.offset + window.duration);
-            if (right > left) result.push({box: window.box, offset: left, start: output + cursor / 24 + left - first, source_start: window.source_start + left - window.offset, duration: right - left});
+  const result = [];
+  let empty;
+  if (hasIndex) {
+    empty = partsIndex.empty;
+    const byBox = partsIndex.byBox;
+    if (windowsByBox.size === 1) {
+      for (const [boxId, boxWindowsList] of windowsByBox) {
+        const recs = byBox.get(boxId);
+        if (recs) {
+          for (let i = 0; i < recs.length; i++) {
+            const rec = recs[i];
+            appendCoverWindows(result, rec.output, rec.cursor, rec.cover, boxWindowsList, isLocked);
           }
         }
       }
-      cursor += cover.frames;
+    } else if (windowsByBox.size > 1) {
+      const matched = [];
+      let inOrder = true;
+      let prevOrder = -1;
+      for (const [boxId, boxWindowsList] of windowsByBox) {
+        const recs = byBox.get(boxId);
+        if (!recs) continue;
+        for (let i = 0; i < recs.length; i++) {
+          const rec = recs[i];
+          if (rec.order < prevOrder) inOrder = false;
+          prevOrder = rec.order;
+          matched.push(rec, boxWindowsList);
+        }
+      }
+      if (!inOrder) {
+        const pairs = new Array(matched.length >> 1);
+        for (let i = 0, p = 0; i < matched.length; i += 2, p++) {
+          pairs[p] = { rec: matched[i], list: matched[i + 1] };
+        }
+        pairs.sort((a, b) => a.rec.order - b.rec.order);
+        for (let i = 0; i < pairs.length; i++) {
+          const { rec, list } = pairs[i];
+          appendCoverWindows(result, rec.output, rec.cursor, rec.cover, list, isLocked);
+        }
+      } else {
+        for (let i = 0; i < matched.length; i += 2) {
+          const rec = matched[i];
+          appendCoverWindows(result, rec.output, rec.cursor, rec.cover, matched[i + 1], isLocked);
+        }
+      }
     }
-    if (!part.coverage.length && part.frames) empty.push([output, part.frames / 24]);
-    output += part.frames / 24;
+  } else {
+    empty = [];
+    let output = 0;
+    for (const part of parts) {
+      let cursor = 0;
+      for (const cover of part.coverage) {
+        const boxWindowsList = windowsByBox.get(cover.box);
+        if (boxWindowsList) appendCoverWindows(result, output, cursor, cover, boxWindowsList, isLocked);
+        cursor += cover.frames;
+      }
+      if (!part.coverage.length && part.frames) empty.push([output, part.frames / 24]);
+      output += part.frames / 24;
+    }
   }
   if (clip.through_bridges === true) {
     if (empty.length && result.length) {
@@ -211,9 +337,25 @@ export function outputWindows(clip, windows, parts) {
         ? null
         : result.map(w => w.start + w.duration).sort((a, b) => a - b);
       const len = result.length;
+      const minEnd = endSorted ? result[0].start + result[0].duration : byEnd[0];
+      const maxEnd = endSorted ? result[len - 1].start + result[len - 1].duration : byEnd[len - 1];
       let startPtr = 0, endPtr = 0;
+      let eStart = 0;
+      const emptyMonotonic = !hasIndex || partsIndex.monotonic;
+      if (emptyMonotonic && empty.length > 8) {
+        let lo = 0, hi = empty.length;
+        const limit = minEnd - 2e-9;
+        while (lo < hi) {
+          const mid = (lo + hi) >>> 1;
+          if (empty[mid][0] < limit) lo = mid + 1;
+          else hi = mid;
+        }
+        eStart = lo;
+      }
       const added = [];
-      for (const [start, duration] of empty) {
+      for (let e = eStart; e < empty.length; e++) {
+        const [start, duration] = empty[e];
+        if (emptyMonotonic && start > maxEnd + 2e-9) break;
         const targetAfter = start + duration;
         let after = null;
         if (startSorted) {

@@ -412,7 +412,7 @@ def main() -> None:
         pitch_cb = page.get_by_role("checkbox", name="Preserve pitch", exact=True)
         assert pitch_cb.count() == 1, f"expected 1 'Preserve pitch' checkbox, got {pitch_cb.count()}"
         assert pitch_cb.get_attribute("aria-label") is None
-        assert "FFmpeg atempo" in (pitch_cb.get_attribute("aria-description") or "")
+        assert "Preserve audio pitch" in (pitch_cb.get_attribute("aria-description") or "")
         clip_enabled_cb = page.get_by_role("checkbox", name="Clip enabled", exact=True)
         assert clip_enabled_cb.count() == 1, f"expected 1 'Clip enabled' checkbox, got {clip_enabled_cb.count()}"
         assert clip_enabled_cb.get_attribute("aria-label") is None

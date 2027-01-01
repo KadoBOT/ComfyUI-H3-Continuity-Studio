@@ -5,22 +5,22 @@
 // Add/Duplicate/Delete actions, inline <video> preview, and Studio Inspector sync.
 // Zero-dependency ES module safe in browsers and Node fake_dom tests.
 
-import * as model from './h3c_timeline_model.mjs?v=7351c52ff24d';
-import * as tracks from './h3c_tracks.mjs?v=1d1ca8649681';
-import * as videoLayers from './h3c_layers.mjs?v=7351c52ff24d';
+import * as model from './h3c_timeline_model.mjs?v=09cf22bbb296';
+import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
+import * as videoLayers from './h3c_layers.mjs?v=09cf22bbb296';
 import {
   buildContinuitySheetModel,
   sanitizeReportImageSrc,
-} from './h3c_continuity_sheet.mjs?v=af7a8f62ea1c';
+} from './h3c_continuity_sheet.mjs?v=438830e7649f';
 import {
   applyVideoPitchPreserve,
   clampPlaybackRate,
   createReverseVideoStepper,
-} from './h3c_partial_video.mjs?v=633a9656abe6';
-import { openConfirmDialog } from './h3c_confirm_dialog.mjs?v=aeb8cd2731ed';
-import { PROMPT_MODE_LABELS } from './h3c_copy.mjs?v=152379ec0359';
-import { decorateIcon, icon } from './h3c_icons.mjs?v=f6b3f1bd27c2';
-import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
+} from './h3c_partial_video.mjs?v=3210c53c3768';
+import { openConfirmDialog } from './h3c_confirm_dialog.mjs?v=5497b187c813';
+import { PROMPT_MODE_LABELS } from './h3c_copy.mjs?v=12de037bc4ca';
+import { decorateIcon, icon } from './h3c_icons.mjs?v=614983894ecd';
+import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 
 export const STYLE_ID = 'h3c-storyboard-view-style';
 
@@ -929,6 +929,12 @@ export class StoryboardView {
     editor.selectedIds = new Set([boxId]);
     editor.selectionAnchor = index;
     const ok = editor.deleteSelected({ lift: false });
+    if (ok && typeof ok.then === 'function') {
+      return ok.then((deleted) => {
+        this.render();
+        return Boolean(deleted);
+      });
+    }
     this.render();
     return ok;
   }

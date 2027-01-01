@@ -1,20 +1,20 @@
-import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=1da6c62fec65';
+import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=0c396aae518f';
 // Mounts the H3 Timeline face on H3C_Timeline nodes, edits the Timeline in the Studio, and keeps its status in sync
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
-import { freshProject } from './h3c_new_project.mjs?v=a7923ae4229d';
+import { freshProject } from './h3c_new_project.mjs?v=7cb9bc867547';
 import { app } from '../../scripts/app.js';
-import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=cd6e4b35c18f';
+import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=e0d23f404e9b';
 import { api } from '../../scripts/api.js';
 import {
   ProjectStoreClient,
   bindPersistenceUnloadGuard,
   formatPersistenceError,
   isProjectNotFoundError,
-} from './h3c_project_store.mjs?v=d1336d788d57';
-import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject, resetHostProjectClients, abortHostStoryJobs } from './h3c_project_switch.mjs?v=48dd0ae1f265';
-import { StoryClient } from './h3c_story_client.mjs?v=04c9216e258e';
+} from './h3c_project_store.mjs?v=663b000d4396';
+import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject, resetHostProjectClients, abortHostStoryJobs } from './h3c_project_switch.mjs?v=383dac9b8715';
+import { StoryClient } from './h3c_story_client.mjs?v=db42e5830af3';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import { freezeContinuityWeights } from './h3c_continuity_weights.mjs?v=24a5c4cbe455';
+import { freezeContinuityWeights } from './h3c_continuity_weights.mjs?v=83d56831e039';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, estimateRemainingMs, formatDuration, idleWatch, progressText, stageLabel, statusRetryDelay, watchEvent, watchForPrompt, watchStatus } from './h3c_render_watch.mjs?v=778a7265822b';
 import {
@@ -33,7 +33,7 @@ import {
   pauseBatch as pauseServerBatch,
   resumeBatch as resumeServerBatch,
   stopScopedRuns,
-} from './h3c_batch_client.mjs?v=902185a2a9a9';
+} from './h3c_batch_client.mjs?v=e86e88f98370';
 import {
   DEFAULT_AHEAD,
   DirectRunMonitor,
@@ -45,27 +45,27 @@ import {
   lookupRunStates,
   queueAhead,
 } from './h3c_queue_feed.mjs?v=21397ccc972f';
-import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=5130148a4442';
-import { createAsyncLock } from './h3c_async.mjs?v=b3415ed43aaf';
-import { studio } from './h3c_studio.mjs?v=1ed902f18bba';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=26940b2bf41d';
+import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=2bebdc5b2b9f';
+import { createAsyncLock } from './h3c_async.mjs?v=b43543a630ba';
+import { studio } from './h3c_studio.mjs?v=fa0825a1918e';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=1966848a45a5';
 import { computeStudioCapabilities, optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=d4640a6e2a7b';
-import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=152379ec0359';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=81ad65189696';
-import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=7351c52ff24d';
-import {referenceImageFile} from './h3c_reference_sources.mjs?v=b4c62fd28020';
-import { pictureRefs } from './h3c_pictures.mjs?v=52083f15ca92';
-import { voiceRefs } from './h3c_voices.mjs?v=59f2c08f522b';
-import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=827b2c80533c';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=5eb3c3c1e0fe';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=a7c0ca2e946d';
-import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=a8ef8846cd32';
-import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=9867c40a7393';
-import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {registerProjectAssets} from './h3c_project_assets.mjs?v=469811e8c277';
-import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=2ee3c141121b';
+import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=12de037bc4ca';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=4c5e676d3c19';
+import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=09cf22bbb296';
+import {referenceImageFile} from './h3c_reference_sources.mjs?v=e8352916f8fb';
+import { pictureRefs } from './h3c_pictures.mjs?v=35d50751b8fe';
+import { voiceRefs } from './h3c_voices.mjs?v=ad96bf631d78';
+import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=484d42e99041';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=cc5ed1d3a7d1';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=5d577de987e0';
+import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=6000d7216897';
+import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=991d057e9966';
+import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
+import {registerProjectAssets} from './h3c_project_assets.mjs?v=17b403a3d8ff';
+import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=2d1307cf3207';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
-import {openConfirmDialog} from './h3c_confirm_dialog.mjs?v=aeb8cd2731ed';
+import {openConfirmDialog} from './h3c_confirm_dialog.mjs?v=5497b187c813';
 import {findClipLoraRouter, compiledClipLoraRouter, wireClipLoraRouterGraph} from './h3c_lora_router.mjs?v=8ffbbc5ce28e';
 import {
   createUnavailablePreflight,
@@ -464,6 +464,7 @@ export class TimelineHost {
       stillBatch: () => this.stillBatch(),
       stillBatchOutcome: () => this.stillBatchOutcome(),
       stillBatchBusy: () => this.stillBatchBusy(),
+      stillBatchLock: () => this.stillBatchLock(),
       startStillBatch: (items, options) => this.startStillBatch(items, options),
       stopStillBatch: () => this.stopStillBatch(),
       retryStillBatch: () => this.retryStillBatch(),
@@ -479,12 +480,14 @@ export class TimelineHost {
       hasClipLoraRouter: () => this.hasClipLoraRouter(),
       wireClipLoraRouter: () => this.wireClipLoraRouter(),
       readBoundary: (boxId, options) => this.readBoundary(boxId, options),
-      uploadWhisper: (file, hash) => this.project ? this.uploadProjectAsset(file, 'whisper', hash) : Promise.resolve(),
+      uploadWhisper: (file, hash) => this.uploadWhisper(file, hash),
       audioInfo: (file) => this.audioInfo(file),
       listLoras: () => this.loadLoras(),
       continuityWeights: () => this.continuityWeights ?? null,
       confirmAudioUnlock: () => this.confirmAudioUnlock(),
       isManaged: () => Boolean(this.project),
+      extendClip: (clipId, options) => this.project ? this.project.extendClip(clipId, options) : null,
+      renderProjectClip: (boxId) => this.project ? this.project.render({count: 1, boxId}) : null,
       feeding: () => this.feeding(),
       batchActive: () => this.batchActive(),
       batchState: () => this.batchState(),
@@ -3498,7 +3501,12 @@ export class TimelineHost {
     return result;
   }
 
+  readOnlyError() {
+    return new Error(readOnlyNote(unknownFeatures(this.readState())));
+  }
+
   async uploadAudio(file) {
+    if (this.hasUnknownFeatures()) throw this.readOnlyError();
     if (this.project) return this.uploadProjectAsset(file, 'audio');
     const body = new FormData();
     body.append('image', file);
@@ -3509,6 +3517,11 @@ export class TimelineHost {
     const result = await response.json();
     const mediaFile = {filename: result.name, subfolder: result.subfolder, type: result.type};
     return {file: mediaFile, title: file.name, ...await this.audioInfo(mediaFile)};
+  }
+
+  async uploadWhisper(file, hash) {
+    if (this.hasUnknownFeatures()) throw this.readOnlyError();
+    return this.project ? this.uploadProjectAsset(file, 'whisper', hash) : undefined;
   }
 
   async importVideo(file, { boxId, seed } = {}) {
@@ -3892,6 +3905,7 @@ export class TimelineHost {
   stillBatch() { return this.stillBatchClient?.batch ?? null; }
   stillBatchOutcome() { return this.stillBatchClient?.lastOutcome ?? null; }
   stillBatchBusy() { return Boolean(this.stillBatchClient?.busy); }
+  stillBatchLock() { return this.stillBatchClient?.recoveryLock ?? null; }
   startStillBatch(items, options) { return this.stillBatchClient.run(items, options); }
   stopStillBatch() { this.stillBatchClient?.stopAfterCurrent(); }
   retryStillBatch() { return this.stillBatchClient?.retry(); }
@@ -4176,7 +4190,8 @@ export class TimelineHost {
     return shown?.host === this && shown?.root?.isConnected ? shown.root : document.body;
   }
 
-  confirmAudioUnlock() {
+  async confirmAudioUnlock() {
+    if (this.hasUnknownFeatures()) return false;
     const options={title:'Return to continuous audio?',message:'Clip-specific gaps and audio ordering will be removed.'};
     return app.extensionManager?.dialog?.confirm?.(options) ?? openConfirmDialog({
       title: options.title,
@@ -5155,7 +5170,7 @@ export class TimelineHost {
     if (reopen) this.openStudio(page, {link: false});
   }
 
-  async uploadProjectAsset(file, kind, expectedHash, {probeAudio = true} = {}) {
+  async _uploadProjectAsset(file, kind, expectedHash, {probeAudio = true} = {}) {
     const body = new FormData(); body.append('kind', kind); body.append('file', file);
     if (expectedHash) body.append('expected_sha256', expectedHash);
     const response = await api.fetchApi('/h3c/api/v1/assets', {method: 'POST', body});
@@ -5167,6 +5182,11 @@ export class TimelineHost {
       ...(kind === 'audio' && probeAudio ? await this.audioInfo(sourceFile) : {})};
   }
 
+  async uploadProjectAsset(file, kind, expectedHash, {probeAudio = true} = {}) {
+    if (this.hasUnknownFeatures()) throw this.readOnlyError();
+    return this._uploadProjectAsset(file, kind, expectedHash, {probeAudio});
+  }
+
   async registerProjectFiles(body) {
     let bindings = cloneJSON(body.assets ?? []);
     await registerProjectAssets(body, {
@@ -5174,7 +5194,7 @@ export class TimelineHost {
       priorTimeline: this.project.project?.inspection?.timeline ?? this.project.project?.timeline ?? {},
       uploadedAssets: this.node.properties.h3c_uploaded_assets,
       fetchFile: file => api.fetchApi(`/view?${new URLSearchParams(file)}`),
-      uploadAsset: (file, role) => this.uploadProjectAsset(file, role, undefined, {probeAudio: false}),
+      uploadAsset: (file, role) => this._uploadProjectAsset(file, role, undefined, {probeAudio: false}),
     });
   }
 }

@@ -1,8 +1,8 @@
 // Shared controls; the linked Timeline owns the saved reference selection.
 import { setAccessibleLabel } from './h3c_dom.mjs?v=59dbfd6fe908';
-import { decorateIcon, icon } from './h3c_icons.mjs?v=f6b3f1bd27c2';
-import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
-import { CACHED_REF_COPY, OPTIONAL_SOCKET_COPY } from './h3c_copy.mjs?v=152379ec0359';
+import { decorateIcon, icon } from './h3c_icons.mjs?v=614983894ecd';
+import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
+import { CACHED_REF_COPY, OPTIONAL_SOCKET_COPY } from './h3c_copy.mjs?v=12de037bc4ca';
 import { REFERENCE_SOCKET_GROUPS } from './h3c_timeline_sockets.mjs?v=d4640a6e2a7b';
 
 const CSS = `
@@ -11,9 +11,9 @@ const CSS = `
 .h3cx-library .h3cr-switches > summary { display:none; }
 .h3cr-hint { margin:6px 0; font-size:11px; color:#aab1bd; }
 .h3cr-actions { display:flex; gap:6px; margin:8px 0; flex-wrap:wrap; }
-.h3cr-actions button { padding:3px 8px; font:inherit; color:inherit; background:var(--comfy-input-bg,#252a33); border:1px solid var(--border-color,#3a414d); border-radius:5px; cursor:pointer; }
-.h3cr-actions button:hover { border-color:#5b84c9; }
-.h3cr-reveal-more { margin-top:8px; padding-top:8px; border-top:1px solid #262b36; }
+.h3cr-actions button { min-height:var(--h3c-target-min,24px); padding:3px 8px; font:inherit; color:var(--h3b-text); background:var(--comfy-input-bg,var(--h3b-bg)); border:1px solid var(--border-color,var(--h3b-line)); border-radius:5px; cursor:pointer; }
+.h3cr-actions button:hover { border-color:var(--h3c-state-active-border); }
+.h3cr-reveal-more { margin-top:8px; padding-top:8px; border-top:1px solid var(--h3c-border-subtle); }
 .h3cr-reveal-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px; margin:6px 0 2px; }
 .h3cr-reveal-socket { min-width:0; min-height:var(--h3c-target-min,24px); padding:4px 8px; font-size:11px; line-height:1.25; text-align:center; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .h3cr-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,104px),1fr)); gap:6px; }
@@ -50,8 +50,7 @@ const CSS = `
 .h3cx-studio .h3cr-card-actions .h3cr-card-act.h3ci-button:not([role=tab]):has(>.h3ci-sr):hover:not(:disabled) { background:#3d6bb8; border-color:#6b97e0; color:#fff; }
 .h3cr-card-act:disabled { opacity:.35; cursor:default; }
 .h3cr-group-head { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; margin:8px 0 5px; }
-.h3cr-group-head h3 { margin:0; font-size:12px; color:#dfe3ea; }
-.h3cr-group-head button { border:0; padding:0; background:transparent; color:#9dbef1; text-decoration:underline; font-size:11px; cursor:pointer; }
+.h3cr-group-head h3 { margin:0; font-size:12px; color:var(--h3c-text); }
 .h3cr-slot { position:absolute; bottom:4px; left:4px; max-width:calc(100% - 8px); padding:1px 5px; border-radius:4px;
   background:rgba(10,13,19,.86); color:#e7edfa; font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
   font-size:10px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; pointer-events:none; }
@@ -134,6 +133,7 @@ export function fillReferenceSwitches(root, refs, disabled, changed, {replace, r
     const group = element('section'); group.className = 'h3cr-group'; group.dataset.group = name;
     const heading = element('div'); heading.className = 'h3cr-group-head h3cr-actions';
     const button = element('button', name === 'enabled' ? 'Disable all' : 'Enable all'); button.type = 'button';
+    button.className = 'h3ct-button';
     button.addEventListener('click', () => changed(unique.map(ref => ref.name), name === 'disabled'));
     heading.append(element('h3', name === 'enabled' ? 'Enabled' : 'Disabled'), button); group.append(heading);
     const grid = element('div'); grid.className = 'h3cr-grid'; group.append(grid);

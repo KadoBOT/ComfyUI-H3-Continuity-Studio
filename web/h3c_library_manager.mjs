@@ -1,13 +1,13 @@
 // Minimal Projects-only Library Manager modal (<dialog class="h3cl-dialog">).
 // Talks to /h3c/library/* via an injected host adapter so both `main` and RC share one UI.
-import {icon} from './h3c_icons.mjs?v=f6b3f1bd27c2';
+import {icon} from './h3c_icons.mjs?v=614983894ecd';
 import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
 import {bindMenuPopover, bindTablist, createLiveAnnouncer} from './h3c_a11y.mjs?v=07682f0adb7b';
 import {createModalFocusManager, openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
-import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=4d5b030afdc2';
-import {formatUserError} from './h3c_copy.mjs?v=152379ec0359';
-import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=b3415ed43aaf';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=8f4381ac5ade';
+import {formatUserError} from './h3c_copy.mjs?v=12de037bc4ca';
+import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=b43543a630ba';
 import {
   CAST_ASSET_KINDS,
   castAssetMediaUrl,
@@ -17,7 +17,7 @@ import {
   formatTagsInput,
   parseTagsInput,
   updateCastAsset,
-} from './h3c_cast_library.mjs?v=f15ecb8009a2';
+} from './h3c_cast_library.mjs?v=a55840f9a0e5';
 
 let nextLibraryId = 0;
 

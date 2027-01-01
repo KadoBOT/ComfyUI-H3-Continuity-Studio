@@ -1,12 +1,13 @@
 // Client-side Seam A/B Frame Inspector: pure RGBA continuity metrics, 4 comparison modes
 // (Split-Wipe, 50/50 Onion-Skin, Pixel-Diff Heatmap, Side-by-Side), boundary frame resolution
 // across clips, bridges, and multi-track overlap switches, and quick seam loop / bridge actions.
-import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
+import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 import { openAccessibleModalDialog } from './h3c_focus_trap.mjs?v=b350e23a78be';
-import * as model from './h3c_timeline_model.mjs?v=7351c52ff24d';
-import * as tracks from './h3c_tracks.mjs?v=1d1ca8649681';
-import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=633a9656abe6';
-import { decorateIcon, icon } from './h3c_icons.mjs?v=f6b3f1bd27c2';
+import * as model from './h3c_timeline_model.mjs?v=09cf22bbb296';
+import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
+import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=3210c53c3768';
+import { decorateIcon, icon } from './h3c_icons.mjs?v=614983894ecd';
+import { SEAM_METRIC_COPY } from './h3c_copy.mjs?v=12de037bc4ca';
 
 const STYLE_ID = 'h3csi-style';
 
@@ -1645,7 +1646,7 @@ export class SeamInspectorModal {
       const sign = (n, digits = 1) => `${n >= 0 ? '+' : '−'}${Math.abs(n).toFixed(digits)}`;
       this.metricsEl.append(
         chip(
-          'Mean ΔLuma',
+          SEAM_METRIC_COPY.meanBrightnessShiftLabel,
           `${sign(m.meanDeltaLuma)} (|Δ| ${m.absDeltaLuma.toFixed(1)})`,
           m.severities.luma,
           `Outgoing Y=${m.meanLumaA.toFixed(1)} → Incoming Y=${m.meanLumaB.toFixed(1)} (BT.709 0–255)`,
