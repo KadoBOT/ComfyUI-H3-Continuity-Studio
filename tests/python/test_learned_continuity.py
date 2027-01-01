@@ -1306,7 +1306,7 @@ class LearnedContinuityTests(unittest.TestCase):
             )
             runner = hooked._sidecar
             self.assertEqual(len(runner._targets), 16)
-            tracked_ids = {id(t[3]) for t in runner._targets} | {id(t[4]) for t in runner._targets}
+            tracked_ids = {id(t[2]) for t in runner._targets} | {id(t[3]) for t in runner._targets}
 
             orig_to = torch.Tensor.to
             orig_extract = lc._extract_leading_frozen_tokens
@@ -1376,12 +1376,12 @@ class LearnedContinuityTests(unittest.TestCase):
                 self.assertEqual(set(hooked_meta._sidecar._dev_cache.keys()), {"meta"})
 
                 # Source CPU tensors remain immutable on CPU
-                for _, _, _, down_cpu, up_cpu, _ in hooked_meta._sidecar._targets:
+                for _, _, down_cpu, up_cpu, _ in hooked_meta._sidecar._targets:
                     self.assertEqual(down_cpu.device, torch.device("cpu"))
                     self.assertEqual(up_cpu.device, torch.device("cpu"))
 
                 # Eviction on same runner when device changes cpu -> meta -> meta
-                meta_tracked = {id(t[3]) for t in hooked_meta._sidecar._targets} | {id(t[4]) for t in hooked_meta._sidecar._targets}
+                meta_tracked = {id(t[2]) for t in hooked_meta._sidecar._targets} | {id(t[3]) for t in hooked_meta._sidecar._targets}
                 tracked_ids.update(meta_tracked)
                 transfers_before_meta_repeat = counts["transfers"]
                 _ = hooked_meta(
@@ -1476,7 +1476,7 @@ class LearnedContinuityTests(unittest.TestCase):
             hooked = lc.apply_seam_continuity_lora(
                 dm, strength=1.0, path=lora_path, seam_scoped=True, seam_window_tokens=8
             )
-            tracked_ids = {id(t[3]) for t in hooked._sidecar._targets} | {id(t[4]) for t in hooked._sidecar._targets}
+            tracked_ids = {id(t[2]) for t in hooked._sidecar._targets} | {id(t[3]) for t in hooked._sidecar._targets}
             orig_to = torch.Tensor.to
             orig_build = lc._build_seam_weights
             after_counts = {"weight_transfers": 0, "mask_builds": 0}
@@ -2148,6 +2148,314 @@ class LearnedContinuityTests(unittest.TestCase):
                 self.assertNotEqual(lc_desc_before["cal_stamp"], lc_desc_after["cal_stamp"])
                 self.assertEqual(lc_desc_before["lora_stamp"], lc_desc_after["lora_stamp"])
                 self.assertNotEqual(sp_desc_before["ad_stamp"], sp_desc_after["ad_stamp"])
+
+    @staticmethod
+    def _make_mock_attn_mlp_model(num_blocks: int = 26, hidden_dim: int = 16, ffn_dim: int = 24, seed: int = 42) -> nn.Module:
+        class _Attn(nn.Module):
+            def __init__(self, d: int):
+                super().__init__()
+                self.qkv_proj = nn.Linear(d, d, bias=False)
+                self.out_proj = nn.Linear(d, d, bias=False)
+
+        class _MLP(nn.Module):
+            def __init__(self, d: int, ffn: int):
+                super().__init__()
+                self.fc1 = nn.Linear(d, ffn, bias=False)
+                self.fc2 = nn.Linear(ffn, d, bias=False)
+
+        class _Block(nn.Module):
+            def __init__(self, d: int, ffn: int):
+                super().__init__()
+                self.attn = _Attn(d)
+                self.mlp = _MLP(d, ffn)
+
+        class _AttnMLPDM(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.blocks = nn.ModuleList([_Block(hidden_dim, ffn_dim) for _ in range(num_blocks)])
+
+            def forward(
+                self,
+                x: torch.Tensor,
+                timestep: torch.Tensor,
+                context: torch.Tensor,
+                transformer_options: dict | None = None,
+                *,
+                block_indices: tuple[int, ...] = (20, 24),
+                t_tok: int = 12,
+                frame_rows: int = 4,
+                chunk_size: int | None = None,
+                **kwargs,
+            ) -> torch.Tensor:
+                va = 2
+                vb = va + t_tok * frame_rows
+                if transformer_options is not None and "minimax_h3_layout" not in transformer_options:
+                    transformer_options["minimax_h3_layout"] = SimpleNamespace(
+                        segments=((0, va, "text"), (va, vb, "video")),
+                        signature=(1, t_tok, 2, 2),
+                        seq_len=int(x.shape[0]),
+                    )
+                h = x
+                for b_idx in block_indices:
+                    blk = self.blocks[b_idx]
+                    if chunk_size is None:
+                        qkv = blk.attn.qkv_proj(h)
+                    else:
+                        qkv = torch.cat([blk.attn.qkv_proj(h[i : i + chunk_size]) for i in range(0, h.shape[0], chunk_size)], dim=0)
+                    h = h + blk.attn.out_proj(qkv)
+                    if chunk_size is None:
+                        m1 = torch.nn.functional.silu(blk.mlp.fc1(h))
+                    else:
+                        m1 = torch.cat(
+                            [torch.nn.functional.silu(blk.mlp.fc1(h[i : i + chunk_size])) for i in range(0, h.shape[0], chunk_size)],
+                            dim=0,
+                        )
+                    h = h + blk.mlp.fc2(m1)
+                return h
+
+        torch.manual_seed(seed)
+        dm = _AttnMLPDM()
+        for p in dm.parameters():
+            nn.init.normal_(p, mean=0.0, std=0.05)
+        dm.requires_grad_(False)
+        dm.eval()
+        return dm
+
+    def test_sidecar_lora_applies_attn_mlp_exported_by_scene_lora_strictly_inside_seam(self) -> None:
+        from collections import OrderedDict
+
+        dm = self._make_mock_attn_mlp_model(num_blocks=26, hidden_dim=16, ffn_dim=24, seed=55)
+        torch.manual_seed(56)
+        layers: OrderedDict[str, tuple[torch.Tensor, torch.Tensor]] = OrderedDict()
+        for b_idx in (20, 24):
+            layers[f"blocks.{b_idx}.attn.qkv_proj"] = (torch.randn(4, 16) * 0.25, torch.randn(16, 4) * 0.25)
+            layers[f"blocks.{b_idx}.attn.out_proj"] = (torch.randn(4, 16) * 0.25, torch.randn(16, 4) * 0.25)
+            layers[f"blocks.{b_idx}.mlp.fc1"] = (torch.randn(4, 16) * 0.25, torch.randn(24, 4) * 0.25)
+            layers[f"blocks.{b_idx}.mlp.fc2"] = (torch.randn(4, 24) * 0.25, torch.randn(16, 4) * 0.25)
+
+        try:
+            from h3_continuity import scene_lora
+
+            adapter = scene_lora.SceneLoRAAdapter(layers=layers, rank=4, alpha=4.0)
+            comfy_sd = adapter.to_comfy_state_dict()
+        except ImportError:
+            comfy_sd = {}
+            for key, (a_cpu, b_cpu) in layers.items():
+                comfy_sd[f"diffusion_model.{key}.lora_down.weight"] = a_cpu.clone()
+                comfy_sd[f"diffusion_model.{key}.lora_up.weight"] = b_cpu.clone()
+                comfy_sd[f"diffusion_model.{key}.alpha"] = torch.tensor(4.0, dtype=torch.float32)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            lora_path = Path(tmp) / "scene_attn_mlp.safetensors"
+            save_file(comfy_sd, str(lora_path))
+
+            hooked = lc.apply_seam_continuity_lora(
+                dm, strength=0.85, path=lora_path, seam_scoped=True, seam_window_tokens=4
+            )
+            self.assertEqual(hooked._sidecar.matched_count, 8)
+            self.assertEqual(hooked._sidecar.skipped_count, 0)
+            self.assertEqual(set(hooked._sidecar.matched_keys), set(layers.keys()))
+
+            t_tok, frame_rows = 12, 4
+            va = 2
+            seq_len = va + t_tok * frame_rows
+            x = torch.randn(seq_len, 16)
+            t_step = torch.tensor([500.0])
+            ctx = torch.randn(1, 2, 16)
+            dmask = torch.ones(1, 1, t_tok, 2, 2)
+            dmask[:, :, :4] = 0.0  # c_tok = 4, seam window covers tokens [2..7]; tokens [0..1] and [8..11] have weight 0
+
+            with torch.no_grad():
+                clean_out = dm(x, t_step, ctx, transformer_options={}, t_tok=t_tok, frame_rows=frame_rows)
+
+                # Clip 1 (denoise_mask=None and all-1s) remains bit-identical
+                for clip1_mask in (None, torch.ones(1, 1, t_tok, 2, 2)):
+                    out_c1 = hooked(x, t_step, ctx, transformer_options={}, denoise_mask=clip1_mask, t_tok=t_tok, frame_rows=frame_rows)
+                    self.assertTrue(torch.equal(out_c1, clean_out))
+
+                out_full = hooked(x, t_step, ctx, transformer_options={}, denoise_mask=dmask, t_tok=t_tok, frame_rows=frame_rows)
+                # Chunked execution (both attn.qkv_proj and mlp.fc1) matches dense bit-closely
+                out_chunked = hooked(
+                    x, t_step, ctx, transformer_options={}, denoise_mask=dmask, t_tok=t_tok, frame_rows=frame_rows, chunk_size=13
+                )
+                self.assertTrue(torch.allclose(out_chunked, out_full, rtol=1e-4, atol=1e-5))
+
+                # Text rows [:va], early frozen tokens [0..1], and late post-window tokens [8..11] have zero delta
+                seam_start = va + 2 * frame_rows
+                seam_end = va + 8 * frame_rows
+                self.assertTrue(torch.equal(out_full[:seam_start], clean_out[:seam_start]))
+                self.assertTrue(torch.equal(out_full[seam_end:], clean_out[seam_end:]))
+                self.assertGreater(float((out_full[seam_start:seam_end] - clean_out[seam_start:seam_end]).abs().max().item()), 1e-4)
+
+                # Prove MLP layers alone actively modify output in seam window (and leave outside seam untouched)
+                mlp_only_sd = {k: v for k, v in comfy_sd.items() if ".mlp." in k}
+                mlp_path = Path(tmp) / "mlp_only.safetensors"
+                save_file(mlp_only_sd, str(mlp_path))
+                hooked_mlp = lc.apply_seam_continuity_lora(
+                    dm, strength=0.85, path=mlp_path, seam_scoped=True, seam_window_tokens=4
+                )
+                self.assertEqual(hooked_mlp._sidecar.matched_count, 4)
+                out_mlp = hooked_mlp(x, t_step, ctx, transformer_options={}, denoise_mask=dmask, t_tok=t_tok, frame_rows=frame_rows)
+                self.assertTrue(torch.equal(out_mlp[:seam_start], clean_out[:seam_start]))
+                self.assertTrue(torch.equal(out_mlp[seam_end:], clean_out[seam_end:]))
+                self.assertGreater(float((out_mlp[seam_start:seam_end] - clean_out[seam_start:seam_end]).abs().max().item()), 1e-4)
+
+                # Prove Attn-only differs from Attn+MLP (so MLP layers truly contribute alongside Attn)
+                attn_only_sd = {k: v for k, v in comfy_sd.items() if ".attn." in k}
+                attn_path = Path(tmp) / "attn_only.safetensors"
+                save_file(attn_only_sd, str(attn_path))
+                hooked_attn = lc.apply_seam_continuity_lora(
+                    dm, strength=0.85, path=attn_path, seam_scoped=True, seam_window_tokens=4
+                )
+                out_attn = hooked_attn(x, t_step, ctx, transformer_options={}, denoise_mask=dmask, t_tok=t_tok, frame_rows=frame_rows)
+                self.assertGreater(float((out_full[seam_start:seam_end] - out_attn[seam_start:seam_end]).abs().max().item()), 1e-4)
+
+    def test_sidecar_lora_peft_suffixes_prefixes_and_heterogeneous_rank_alpha(self) -> None:
+        dm = self._make_mock_attn_mlp_model(num_blocks=26, hidden_dim=16, ffn_dim=24, seed=71)
+        torch.manual_seed(72)
+        base_specs = [
+            ("blocks.20.attn.qkv_proj", 2, 6.0, 16, 16),   # scale = 3.0
+            ("blocks.20.attn.out_proj", 4, None, 16, 16),  # default alpha=4.0 -> scale = 1.0
+            ("blocks.20.mlp.fc1", 6, 3.0, 16, 24),         # scale = 0.5
+            ("blocks.24.mlp.fc2", 3, 9.0, 24, 16),         # scale = 3.0
+        ]
+        tensors_by_key = {
+            key: (torch.randn(r, in_d) * 0.2, torch.randn(out_d, r) * 0.2, alpha)
+            for key, r, alpha, in_d, out_d in base_specs
+        }
+
+        t_tok, frame_rows = 10, 4
+        seq_len = 2 + t_tok * frame_rows
+        x = torch.randn(seq_len, 16)
+        t_step = torch.tensor([500.0])
+        ctx = torch.randn(1, 2, 16)
+        dmask = torch.ones(1, 1, t_tok, 2, 2)
+        dmask[:, :, :3] = 0.0
+
+        variants = [
+            ("comfy", "diffusion_model.", ".lora_down.weight", ".lora_up.weight"),
+            ("peft_base_model", "base_model.model.", ".lora_A.weight", ".lora_B.weight"),
+            ("peft_transformer_bare", "transformer.", ".lora_A", ".lora_B"),
+            ("peft_unet_dot", "unet.", ".lora.down.weight", ".lora.up.weight"),
+            ("unprefixed_underscore", "", "_lora.down.weight", "_lora.up.weight"),
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            outputs: dict[str, torch.Tensor] = {}
+            for name, prefix, d_sfx, u_sfx in variants:
+                sd: dict[str, torch.Tensor] = {}
+                for key, (d_w, u_w, alpha) in tensors_by_key.items():
+                    sd[f"{prefix}{key}{d_sfx}"] = d_w
+                    sd[f"{prefix}{key}{u_sfx}"] = u_w
+                    if alpha is not None:
+                        sd[f"{prefix}{key}.alpha"] = torch.tensor(float(alpha))
+                p = Path(tmp) / f"{name}.safetensors"
+                save_file(sd, str(p))
+                hooked = lc.apply_seam_continuity_lora(dm, strength=0.75, path=p, seam_scoped=True, seam_window_tokens=4)
+                self.assertEqual(hooked._sidecar.matched_count, 4)
+                self.assertEqual(hooked._sidecar.skipped_count, 0)
+                with torch.no_grad():
+                    outputs[name] = hooked(x, t_step, ctx, transformer_options={}, denoise_mask=dmask, t_tok=t_tok, frame_rows=frame_rows)
+
+            ref_out = outputs["comfy"]
+            for name, out in outputs.items():
+                self.assertTrue(
+                    torch.allclose(out, ref_out, atol=1e-6),
+                    f"PEFT/prefix variant {name!r} diverged from ComfyUI reference: max diff={(out - ref_out).abs().max().item()}",
+                )
+
+            # Verify heterogeneous per-layer alpha/rank scaling numerically on a single isolated layer
+            d_w, u_w, _ = tensors_by_key["blocks.20.mlp.fc1"]
+            sd_scaled = {
+                "base_model.model.blocks.20.mlp.fc1.lora_A.weight": d_w,
+                "base_model.model.blocks.20.mlp.fc1.lora_B.weight": u_w,
+                "base_model.model.blocks.20.mlp.fc1.alpha": torch.tensor(12.0),  # rank=6 -> scale=2.0
+            }
+            p_scaled = Path(tmp) / "hetero_scale.safetensors"
+            save_file(sd_scaled, str(p_scaled))
+            hooked_unscoped = lc.apply_seam_continuity_lora(dm, strength=0.5, path=p_scaled, seam_scoped=False)
+            # Effective scale = 0.5 * (12.0 / 6) = 1.0
+            self.assertAlmostEqual(hooked_unscoped._sidecar._targets[0][4], 1.0, places=6)
+
+    def test_sidecar_lora_zero_match_raises_and_partial_match_warns_and_reports_info(self) -> None:
+        dm = self._make_mock_attn_mlp_model(num_blocks=26, hidden_dim=16, ffn_dim=24, seed=81)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. Empty / non-LoRA safetensors -> ValueError naming file
+            empty_path = Path(tmp) / "empty_bad.safetensors"
+            save_file({"unrelated.tensor": torch.zeros(2, 2)}, str(empty_path))
+            with self.assertRaises(ValueError) as ctx_empty:
+                lc.apply_seam_continuity_lora(dm, strength=1.0, path=empty_path, seam_scoped=True)
+            self.assertIn("empty_bad.safetensors", str(ctx_empty.exception))
+            self.assertIn("zero", str(ctx_empty.exception).lower())
+
+            # 2. Valid LoRA pairs that match zero submodules on dm -> ValueError naming file
+            unmatched_path = Path(tmp) / "wrong_blocks.safetensors"
+            save_file(
+                {
+                    "diffusion_model.blocks.99.attn.qkv_proj.lora_down.weight": torch.randn(4, 16),
+                    "diffusion_model.blocks.99.attn.qkv_proj.lora_up.weight": torch.randn(16, 4),
+                },
+                str(unmatched_path),
+            )
+            with self.assertRaises(ValueError) as ctx_unmatched:
+                lc.apply_seam_continuity_lora(dm, strength=1.0, path=unmatched_path, seam_scoped=True)
+            self.assertIn("wrong_blocks.safetensors", str(ctx_unmatched.exception))
+            self.assertIn("zero target layers", str(ctx_unmatched.exception).lower())
+
+            # 3. Partial match -> logs a warning and exposes matched/skipped counts
+            partial_path = Path(tmp) / "partial_lora.safetensors"
+            save_file(
+                {
+                    "base_model.model.blocks.20.mlp.fc1.lora_A.weight": torch.randn(4, 16) * 0.1,
+                    "base_model.model.blocks.20.mlp.fc1.lora_B.weight": torch.randn(24, 4) * 0.1,
+                    "base_model.model.blocks.99.mlp.fc1.lora_A.weight": torch.randn(4, 16) * 0.1,
+                    "base_model.model.blocks.99.mlp.fc1.lora_B.weight": torch.randn(24, 4) * 0.1,
+                    "orphan.unpaired.lora_A.weight": torch.randn(4, 16) * 0.1,
+                },
+                str(partial_path),
+            )
+            with self.assertLogs(lc._LOGGER, level="WARNING") as log_cm:
+                hooked_partial = lc.apply_seam_continuity_lora(dm, strength=0.8, path=partial_path, seam_scoped=True)
+            self.assertEqual(hooked_partial._sidecar.matched_count, 1)
+            self.assertEqual(hooked_partial._sidecar.skipped_count, 2)
+            self.assertEqual(lc._get_seam_lora_stats(hooked_partial), {"matched": 1, "skipped": 2})
+            self.assertTrue(any("partial_lora.safetensors" in msg and "skipped 2" in msg for msg in log_cm.output))
+
+            # 4. If H3C_LearnedContinuity node is registered, verify info includes matched/skipped counts
+            if hasattr(lc, "H3C_LearnedContinuity"):
+                w_dir = Path(tmp) / "weights"
+                w_dir.mkdir(parents=True)
+                custom_partial = w_dir / "custom_partial.safetensors"
+                custom_partial.write_bytes(partial_path.read_bytes())
+                custom_bad = w_dir / "custom_bad.safetensors"
+                custom_bad.write_bytes(unmatched_path.read_bytes())
+                with mock.patch.object(lc, "WEIGHTS_DIR", w_dir):
+                    with self.assertLogs(lc._LOGGER, level="WARNING"):
+                        out_partial = lc.H3C_LearnedContinuity.execute(
+                            dm,
+                            vae=None,
+                            enable_vae_calibrator=False,
+                            enable_seam_lora=True,
+                            lora_weights="custom_partial.safetensors",
+                            seam_lora_strength=0.65,
+                            seam_scoped=True,
+                        )
+                    info_str = out_partial.result[2]
+                    self.assertIn("matched=1", info_str)
+                    self.assertIn("skipped=2", info_str)
+
+                    with self.assertRaises(ValueError) as ctx_node:
+                        lc.H3C_LearnedContinuity.execute(
+                            dm,
+                            vae=None,
+                            enable_vae_calibrator=False,
+                            enable_seam_lora=True,
+                            lora_weights="custom_bad.safetensors",
+                            seam_lora_strength=0.65,
+                            seam_scoped=True,
+                        )
+                    self.assertIn("custom_bad.safetensors", str(ctx_node.exception))
 
 
 if __name__ == "__main__":

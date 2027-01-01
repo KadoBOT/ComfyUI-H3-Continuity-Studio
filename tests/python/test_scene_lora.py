@@ -1351,6 +1351,46 @@ class SceneMemoryLoRATests(unittest.TestCase):
         self.assertTrue(torch.equal(loaded_v2.layers["blocks.24.attn.qkv_proj"][1], torch.full((24, 4), 2.0)))
         self.assertEqual(loaded_v2.metadata.get("tag"), "v2")
 
+    def test_from_comfy_state_dict_supports_peft_prefixes_attn_mlp_and_enforces_single_rank(self):
+        from h3_continuity import lora_keys
+
+        torch.manual_seed(91)
+        d_qkv, u_qkv = torch.randn(4, 16), torch.randn(48, 4)
+        d_fc1, u_fc1 = torch.randn(4, 16), torch.randn(32, 4)
+        d_fc2, u_fc2 = torch.randn(4, 32), torch.randn(16, 4)
+
+        peft_sd = {
+            "base_model.model.blocks.24.attn.qkv_proj.lora_A.weight": d_qkv,
+            "base_model.model.blocks.24.attn.qkv_proj.lora_B.weight": u_qkv,
+            "transformer.blocks.24.mlp.fc1.lora_A": d_fc1,
+            "transformer.blocks.24.mlp.fc1.lora_B": u_fc1,
+            "unet.blocks.24.mlp.fc2_lora.down.weight": d_fc2,
+            "unet.blocks.24.mlp.fc2_lora.up.weight": u_fc2,
+            "blocks.24.mlp.fc2.alpha": torch.tensor(8.0),
+        }
+        adapter = scene_lora.SceneLoRAAdapter.from_comfy_state_dict(peft_sd)
+        self.assertEqual(adapter.rank, 4)
+        self.assertAlmostEqual(adapter.alpha, 8.0, places=6)
+        self.assertEqual(
+            set(adapter.layers.keys()),
+            {"blocks.24.attn.qkv_proj", "blocks.24.mlp.fc1", "blocks.24.mlp.fc2"},
+        )
+        self.assertTrue(torch.equal(adapter.layers["blocks.24.attn.qkv_proj"][0], d_qkv))
+        self.assertTrue(torch.equal(adapter.layers["blocks.24.mlp.fc1"][1], u_fc1))
+
+        # Shared parser allows heterogeneous ranks across layers, while SceneLoRAAdapter enforces single rank
+        hetero_sd = {
+            "blocks.24.attn.qkv_proj.lora_A.weight": torch.randn(4, 16),
+            "blocks.24.attn.qkv_proj.lora_B.weight": torch.randn(48, 4),
+            "blocks.24.mlp.fc1.lora_A.weight": torch.randn(8, 16),
+            "blocks.24.mlp.fc1.lora_B.weight": torch.randn(32, 8),
+        }
+        parsed = lora_keys.parse_lora_state_dict(hetero_sd)
+        self.assertEqual(parsed.layers["blocks.24.attn.qkv_proj"].rank, 4)
+        self.assertEqual(parsed.layers["blocks.24.mlp.fc1"].rank, 8)
+        with self.assertRaises(ValueError):
+            scene_lora.SceneLoRAAdapter.from_comfy_state_dict(hetero_sd)
+
 
 if __name__ == "__main__":
     unittest.main()

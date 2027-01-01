@@ -39,7 +39,7 @@ import torch.nn.functional as F
 from safetensors import safe_open
 from safetensors.torch import save_file
 
-from . import story_bible, store, timeline, timing, weights_manifest
+from . import lora_keys, story_bible, store, timeline, timing, weights_manifest
 
 WHO = "H3 Scene Memory LoRA"
 METHOD = "h3c-scene-memory-lora-v1"
@@ -119,18 +119,7 @@ def normalize_targets(targets: str | Sequence[str] = "attn") -> tuple[str, ...]:
 
 
 def _get_submodule(root: nn.Module, path: str) -> nn.Module | None:
-    cur: object = root
-    for part in path.split("."):
-        if part.isdigit():
-            try:
-                cur = cur[int(part)]  # type: ignore[index]
-            except (IndexError, KeyError, TypeError):
-                return None
-        else:
-            cur = getattr(cur, part, None)
-            if cur is None:
-                return None
-    return cur if isinstance(cur, nn.Module) else None
+    return lora_keys.get_submodule(root, path)
 
 
 def _linear_dims(mod: nn.Module) -> tuple[int, int] | None:
@@ -236,58 +225,34 @@ class SceneLoRAAdapter:
         default_alpha: float | None = None,
     ) -> "SceneLoRAAdapter":
         """Parse a ComfyUI-compatible LoRA state dict (`lora_down`/`lora_up` or `lora_A`/`lora_B`) into an adapter."""
-        downs: dict[str, torch.Tensor] = {}
-        ups: dict[str, torch.Tensor] = {}
-        alphas: dict[str, float] = {}
-        down_suffixes = (".lora_down.weight", ".lora_A.weight", ".lora.down.weight", "_lora.down.weight", ".lora_A")
-        up_suffixes = (".lora_up.weight", ".lora_B.weight", ".lora.up.weight", "_lora.up.weight", ".lora_B")
+        try:
+            parsed = lora_keys.parse_lora_state_dict(state_dict, default_alpha=default_alpha)
+        except ValueError as exc:
+            raise ValueError(f"{WHO}: {exc}") from exc
 
-        for raw_key, tensor in state_dict.items():
-            if not torch.is_tensor(tensor):
-                continue
-            if raw_key.endswith(".alpha"):
-                base = _normalize_layer_key(raw_key[: -len(".alpha")])
-                alphas[base] = float(tensor.detach().float().cpu().item())
-                continue
-            matched = False
-            for sfx in down_suffixes:
-                if raw_key.endswith(sfx):
-                    downs[_normalize_layer_key(raw_key[: -len(sfx)])] = tensor
-                    matched = True
-                    break
-            if matched:
-                continue
-            for sfx in up_suffixes:
-                if raw_key.endswith(sfx):
-                    ups[_normalize_layer_key(raw_key[: -len(sfx)])] = tensor
-                    break
-
-        shared_keys = sorted(set(downs.keys()) & set(ups.keys()))
-        if not shared_keys:
+        if not parsed.layers:
             raise ValueError(f"{WHO}: state_dict contains no matching LoRA down/up weight pairs.")
 
-        first_down = downs[shared_keys[0]]
-        if first_down.ndim != 2 or first_down.shape[0] < 1:
-            raise ValueError(f"{WHO}: invalid LoRA down tensor shape {tuple(first_down.shape)}.")
-        rank = int(first_down.shape[0])
+        first_layer = next(iter(parsed.layers.values()))
+        rank = first_layer.rank
         meta = copy.deepcopy(metadata) if isinstance(metadata, dict) else {}
+        explicit_alpha = next((layer.alpha for layer in parsed.layers.values() if layer.has_explicit_alpha), None)
         if "alpha" in meta and meta["alpha"] is not None:
             alpha = float(meta["alpha"])
-        elif alphas:
-            alpha = float(next(iter(alphas.values())))
+        elif explicit_alpha is not None:
+            alpha = float(explicit_alpha)
         elif default_alpha is not None:
             alpha = float(default_alpha)
         else:
             alpha = float(rank)
 
         layers: OrderedDict[str, tuple[torch.Tensor, torch.Tensor]] = OrderedDict()
-        for key in shared_keys:
-            d_t, u_t = downs[key], ups[key]
-            if d_t.ndim != 2 or u_t.ndim != 2 or int(d_t.shape[0]) != rank or int(u_t.shape[1]) != rank:
+        for key, layer in parsed.layers.items():
+            if layer.rank != rank:
                 raise ValueError(
-                    f"{WHO}: inconsistent rank in LoRA key {key!r}: down={tuple(d_t.shape)}, up={tuple(u_t.shape)}."
+                    f"{WHO}: inconsistent rank in LoRA key {key!r}: down={tuple(layer.down.shape)}, up={tuple(layer.up.shape)}."
                 )
-            layers[key] = (d_t, u_t)
+            layers[key] = (layer.down, layer.up)
         return cls(layers=layers, rank=rank, alpha=alpha, metadata=meta)
 
     def save_safetensors(self, path: str | os.PathLike) -> str:
@@ -301,14 +266,7 @@ class SceneLoRAAdapter:
 
 
 def _normalize_layer_key(raw_key: str) -> str:
-    key = str(raw_key).strip()
-    for prefix in ("diffusion_model.", "transformer.", "base_model.model.", "unet."):
-        if key.startswith(prefix):
-            key = key[len(prefix) :]
-            break
-    if key.endswith(".weight"):
-        key = key[: -len(".weight")]
-    return key
+    return lora_keys.normalize_lora_layer_key(raw_key)
 
 
 def _replace_with_retry(src: str, dst: str, retries: int = 6) -> None:
