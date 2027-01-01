@@ -20,6 +20,8 @@ Use the serving ComfyUI origin, including its reverse-proxy prefix.
    `kind`, `file` and optional `expected_sha256`. Kinds are `picture`, `guide`,
    `audio`, `video`, `whisper`. The returned ID/hash describes the original. Bind uploaded
    IDs to logical reference slots; retain source clocks and source hashes.
+   GET `/h3c/api/v1/assets/{asset_id}` reads stored asset metadata, permitted uses
+   and `download_url`; append `?download=1` to stream the verified original bytes.
 4. POST `/h3c/api/v1/projects` with a saved `Idempotency-Key` and authored body.
    Keep the returned project ID, revision, sequence and profile digest.
 5. POST `/projects/{id}/plan` under the same API prefix, then POST
@@ -72,13 +74,24 @@ their uploaded binding; caller filesystem paths and arbitrary graphs are rejecte
 
 ## Revisions, plans and timing
 
+GET `/h3c/api/v1/projects` lists managed projects using cursor pagination
+(`limit` 1–100, default 50; pass the returned `next_cursor` as `cursor`).
 GET `/projects/{id}` returns authored fields, current revision, normalized
-`inspection`, read-only native status and active job/operation IDs. PUT replaces
-the authored creative body with `expected_revision`. Omit `profile` on PUT; its
-snapshot is pinned at creation. Preserve fields you still want to keep. A stale
-revision yields 409 `revision_conflict`; an active render/take lease yields 409
-`project_busy`. Fetch the current document and explicitly choose how to reconcile
-local edits. The server never expires a lease just because its process disappeared.
+`inspection`, read-only native status and active job/operation IDs. PUT
+`/projects/{id}` replaces the authored creative body with `expected_revision`.
+Omit `profile` on PUT; its snapshot is pinned at creation. Preserve fields you
+still want to keep. A stale revision yields 409 `revision_conflict`; an active
+render/take lease yields 409 `project_busy`. Fetch the current document and
+explicitly choose how to reconcile local edits. The server never expires a
+lease just because its process disappeared.
+
+POST `/h3c/api/v1/projects/{project_id}/clips/{clip_id}/extend` extends a clip
+under the same `expected_revision` and lease guard (`direction`, `delta_frames`,
+optional `snap_mode`, `context_frames`, `ripple`, `carry_audio`,
+`audio_continuation`, `audio_feather`, `halo_ticks`, `extend_prompt`, `seed`).
+If `box_id` is included in the JSON body it must match the path `clip_id` (a
+mismatch returns 400); success advances the revision and returns the updated
+project alongside `extend_plan`.
 
 Plan body: `{"expected_revision":1,"selection":{"kind":"all"}}`.
 For a box use `{"kind":"boxes","ids":["opening"],"rerender":true}`. The plan
@@ -205,6 +218,13 @@ fit reasons and matching immutable previews where verified. POST
 and `take_id`; a compatible switch advances the revision. A crash between native
 file switching and revision commit retains a mutation lease and reconciles exactly
 once when evidence is sufficient. Unsafe partial evidence remains reserved.
+
+POST `/h3c/api/v1/projects/{project_id}/export` exports a managed project under
+the `expected_revision` and lease guard (409 `revision_conflict` or
+`project_busy`), returning immutable snapshot artifact(s). Set `kind` to `video`
+(default; delivery MP4/MOV options, mastering and optional stems/subtitles),
+`stems` (separated audio stem artifacts), `interchange` (NLE timeline export) or
+`subtitles` (SRT/VTT caption export).
 
 GET `/projects/{id}/workflow` exports a complete editable workflow, defaulting to
 `mode=fork`. Import assigns a new unmanaged sequence once. For shared editing,
