@@ -392,7 +392,7 @@ class SceneLoRAPerAnchorLockTests(unittest.TestCase):
 
         fake_cmm = types.ModuleType("comfy.model_management")
 
-        def fake_load_models_gpu(models):
+        def fake_load_models_gpu(models, **kwargs):
             record_state("load_models_gpu")
 
         fake_cmm.load_models_gpu = fake_load_models_gpu

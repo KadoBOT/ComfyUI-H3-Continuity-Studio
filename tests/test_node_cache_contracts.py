@@ -2388,6 +2388,53 @@ class NodeFingerprintAndNotIdempotentBehaviorTest(unittest.TestCase):
             self.assertIsNone(scene_lora.base_model_identity_key(offloaded_model, blocks="0-3", targets="attn"))
             self.assertIsNotNone(scene_lora.base_model_identity_key(meta_with_ckpt, blocks="0-3", targets="attn"))
 
+            # 4c. Hosted ComfyUI loaders put the source path in ModelPatcher.cached_patcher_init (comfy/sd.py),
+            # which must be checked before falling back to unknown-model mode (even with meta/unreadable weights).
+            ckpt_a = Path(self.tmp) / "hosted_h3_a.safetensors"
+            ckpt_b = Path(self.tmp) / "hosted_h3_b.safetensors"
+            ckpt_a.write_bytes(b"CKPT-A-PAYLOAD-0001!")
+            ckpt_b.write_bytes(b"CKPT-B-PAYLOAD-0002!")
+
+            meta_init_a = _make_model(hidden=32, seed_val=1.0, ckpt_name=None, is_meta=True)
+            meta_init_a.cached_patcher_init = (lambda *a: None, (str(ckpt_a), {}))
+            meta_init_b = _make_model(hidden=32, seed_val=1.0, ckpt_name=None, is_meta=True)
+            meta_init_b.cached_patcher_init = (lambda *a: None, (str(ckpt_b), {}))
+            meta_init_empty = _make_model(hidden=32, seed_val=1.0, ckpt_name=None, is_meta=True)
+            meta_init_empty.cached_patcher_init = (lambda *a: None, (None, {}))
+
+            key_init_a1 = scene_lora.base_model_identity_key(meta_init_a, blocks="0-3", targets="attn")
+            key_init_b = scene_lora.base_model_identity_key(meta_init_b, blocks="0-3", targets="attn")
+            self.assertIsNotNone(key_init_a1)
+            self.assertIsNotNone(key_init_b)
+            self.assertNotEqual(key_init_a1, key_init_b)
+            self.assertIsNone(scene_lora.base_model_identity_key(meta_init_empty, blocks="0-3", targets="attn"))
+
+            # Same-size, mtime-preserving overwrite of the on-disk checkpoint referenced by cached_patcher_init
+            # changes base_model_identity_key via weight_fingerprint_for_path.
+            ckpt_st = os.stat(ckpt_a)
+            tmp_ckpt = Path(self.tmp) / "hosted_h3_a.tmp"
+            tmp_ckpt.write_bytes(b"CKPT-A-REPLACED-999!")
+            self.assertEqual(os.path.getsize(tmp_ckpt), ckpt_st.st_size)
+            os.utime(tmp_ckpt, ns=(ckpt_st.st_atime_ns, ckpt_st.st_mtime_ns))
+            os.replace(tmp_ckpt, ckpt_a)
+            key_init_a2 = scene_lora.base_model_identity_key(meta_init_a, blocks="0-3", targets="attn")
+            self.assertIsNotNone(key_init_a2)
+            self.assertNotEqual(key_init_a1, key_init_a2)
+
+            # With cached_patcher_init provenance, get_or_adapt_scene_lora persists & reuses a cached anchor.
+            ad_init_1, saved_init_1, cached_init_1 = scene_lora.get_or_adapt_scene_lora(
+                meta_init_a, seg, rank=4, blocks="0-3"
+            )
+            ad_init_2, saved_init_2, cached_init_2 = scene_lora.get_or_adapt_scene_lora(
+                meta_init_a, seg, rank=4, blocks="0-3"
+            )
+            self.assertFalse(cached_init_1)
+            self.assertTrue(cached_init_2)
+            self.assertTrue(bool(saved_init_1))
+            self.assertEqual(saved_init_1, saved_init_2)
+            self.assertIs(ad_init_1, ad_init_2)
+            self.assertEqual(ad_init_1.metadata.get("model_identity"), key_init_a2)
+
             ok_unreliable, _ = scene_lora.validate_adapter_for_model(
                 good_adapter, meta_model_1.model.diffusion_model, expected_model_key=None, require_model_key=True
             )

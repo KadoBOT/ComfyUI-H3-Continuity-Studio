@@ -62,6 +62,7 @@ DEFAULT_SIGMA_MAX = 0.75
 DEFAULT_NUM_STRATA = 2
 DEFAULT_MAX_TOKENS = 5
 DEFAULT_SPATIAL_CROP = 24
+DEFAULT_TTT_MLP_CHUNK_TOKENS = 4096
 MAX_ANCHOR_FILES_PER_ROOT = 4
 
 TARGET_PRESETS: dict[str, tuple[str, ...]] = {
@@ -546,10 +547,8 @@ def _ttt_autograd_context():
         if mm_mod is not None:
             orig_ss = mm_mod._mod_scale_shift
             orig_mg = mm_mod._mod_gate
-            orig_chunk = mm_mod.MLP_CHUNK_TOKENS
             saved["ss"] = orig_ss
             saved["mg"] = orig_mg
-            saved["chunk"] = orig_chunk
 
             def _safe_mod_scale_shift(h, shift, scale, segments):
                 if not (h.requires_grad or shift.requires_grad or scale.requires_grad):
@@ -582,7 +581,26 @@ def _ttt_autograd_context():
 
             mm_mod._mod_scale_shift = _safe_mod_scale_shift
             mm_mod._mod_gate = _safe_mod_gate
-            mm_mod.MLP_CHUNK_TOKENS = 1 << 30
+
+            mlp_cls = getattr(mm_mod, "MLP", None)
+            orig_mlp_forward = getattr(mlp_cls, "forward", None) if mlp_cls is not None else None
+            if callable(orig_mlp_forward):
+                saved["mlp_forward"] = orig_mlp_forward
+                raw_chunk = getattr(mm_mod, "MLP_CHUNK_TOKENS", DEFAULT_TTT_MLP_CHUNK_TOKENS)
+                try:
+                    chunk_limit = max(1, min(int(raw_chunk), DEFAULT_TTT_MLP_CHUNK_TOKENS))
+                except (TypeError, ValueError):
+                    chunk_limit = DEFAULT_TTT_MLP_CHUNK_TOKENS
+
+                def _safe_mlp_forward(mlp_self, x):
+                    if not torch.is_tensor(x) or x.ndim < 2 or x.shape[0] <= chunk_limit:
+                        return orig_mlp_forward(mlp_self, x)
+                    return torch.cat(
+                        [orig_mlp_forward(mlp_self, chunk) for chunk in x.split(chunk_limit, dim=0)],
+                        dim=0,
+                    )
+
+                mlp_cls.forward = _safe_mlp_forward
 
         if cmm is not None:
             saved["in_training"] = getattr(cmm, "in_training", False)
@@ -600,7 +618,8 @@ def _ttt_autograd_context():
             if mm_mod is not None and "ss" in saved:
                 mm_mod._mod_scale_shift = saved["ss"]
                 mm_mod._mod_gate = saved["mg"]
-                mm_mod.MLP_CHUNK_TOKENS = saved["chunk"]
+            if mm_mod is not None and "mlp_forward" in saved:
+                mm_mod.MLP.forward = saved["mlp_forward"]
             if cmm is not None and "in_training" in saved:
                 cmm.in_training = saved["in_training"]
             if cqo is not None and "rope" in saved:
@@ -1195,7 +1214,7 @@ def adapt_scene_lora(
     }
     meta_out["blocks"] = sorted({int(k.split(".")[1]) for k in trainable_layers})
     frozen_layers: OrderedDict[str, tuple[torch.Tensor, torch.Tensor]] = OrderedDict(
-        (k, (a_p.detach(), b_p.detach())) for k, (a_p, b_p) in trainable_layers.items()
+        (k, (a_p.detach().cpu(), b_p.detach().cpu())) for k, (a_p, b_p) in trainable_layers.items()
     )
     return SceneLoRAAdapter(layers=frozen_layers, rank=rank, alpha=eff_alpha, metadata=meta_out)
 
@@ -1235,19 +1254,45 @@ def patch_model_with_scene_lora(
 
     try:
         import comfy.patcher_extension as pe  # type: ignore[import-not-found]
-        if hasattr(pe, "remove_wrappers_with_key"):
-            pe.remove_wrappers_with_key(pe.WrappersMP.DIFFUSION_MODEL, METHOD, cloned.model_options, is_model_options=True)
+        t_opts = cloned.model_options.get("transformer_options")
+        if isinstance(t_opts, dict):
+            wrappers_map = t_opts.get("wrappers")
+            if isinstance(wrappers_map, dict):
+                for w_type in (pe.WrappersMP.DIFFUSION_MODEL, pe.WrappersMP.OUTER_SAMPLE):
+                    bucket = wrappers_map.get(w_type)
+                    if isinstance(bucket, dict):
+                        bucket.pop(METHOD, None)
+
+        def _outer_sample_wrapper(executor, *args, **kwargs):
+            prev_depth = getattr(tls, "sample_depth", 0)
+            tls.sample_depth = prev_depth + 1
+            try:
+                return executor(*args, **kwargs)
+            finally:
+                tls.sample_depth = prev_depth
+                if prev_depth == 0:
+                    device_cache.clear()
 
         def _diffusion_wrapper(executor, *args, **kwargs):
             if getattr(tls, "active", False):
                 return executor(*args, **kwargs)
+            in_sample = getattr(tls, "sample_depth", 0) > 0
             tls.active = True
             try:
                 with _enter_hooks():
                     return executor(*args, **kwargs)
             finally:
                 tls.active = False
+                if not in_sample:
+                    device_cache.clear()
 
+        pe.add_wrapper_with_key(
+            pe.WrappersMP.OUTER_SAMPLE,
+            METHOD,
+            _outer_sample_wrapper,
+            cloned.model_options,
+            is_model_options=True,
+        )
         pe.add_wrapper_with_key(
             pe.WrappersMP.DIFFUSION_MODEL,
             METHOD,
@@ -1267,6 +1312,7 @@ def patch_model_with_scene_lora(
             if prev_unet_wrapper is not None:
                 return prev_unet_wrapper(apply_model, args)
             return apply_model(args["input"], args["timestep"], **args["c"])
+        in_sample = getattr(tls, "sample_depth", 0) > 0
         tls.active = True
         try:
             with _enter_hooks():
@@ -1275,6 +1321,8 @@ def patch_model_with_scene_lora(
                 return apply_model(args["input"], args["timestep"], **args["c"])
         finally:
             tls.active = False
+            if not in_sample:
+                device_cache.clear()
 
     _unet_wrapper._h3c_scene_lora = True  # type: ignore[attr-defined]
     _unet_wrapper._previous = prev_unet_wrapper  # type: ignore[attr-defined]
@@ -1708,6 +1756,26 @@ _MODEL_IDENTITY_KEYS: tuple[str, ...] = (
     "checkpoint_id",
 )
 
+_CACHED_INIT_KWARG_KEYS: tuple[str, ...] = _MODEL_IDENTITY_KEYS + (
+    "ckpt_path",
+    "unet_path",
+    "path",
+    "config_path",
+)
+
+_MODEL_FILE_EXTS: frozenset[str] = frozenset({
+    ".safetensors",
+    ".sft",
+    ".ckpt",
+    ".pt",
+    ".pth",
+    ".bin",
+    ".gguf",
+    ".yaml",
+    ".yml",
+    ".json",
+})
+
 
 def _extract_diffusion_model(model_or_dm) -> tuple[object | None, object | None, nn.Module | None]:
     """Return `(model_patcher_or_none, core_or_none, diffusion_model_or_none)`."""
@@ -1742,11 +1810,114 @@ def _json_safe_config(value, *, depth: int = 0):
     return None
 
 
+def _append_identity_path(
+    entries: list[list[object]],
+    src_label: str,
+    key: str,
+    val: object,
+    *,
+    continuity_resolution,
+) -> None:
+    if isinstance(val, os.PathLike):
+        val = os.fspath(val)
+    if not isinstance(val, str):
+        return
+    cleaned = val.strip()
+    if not cleaned:
+        return
+    if os.path.isfile(cleaned):
+        norm_path = os.path.normcase(os.path.abspath(cleaned))
+        fp = continuity_resolution.weight_fingerprint_for_path(cleaned)
+        entries.append([src_label, key, norm_path, fp])
+    else:
+        entries.append([src_label, key, cleaned, None])
+
+
+def _cached_patcher_init_entries(
+    src_label: str,
+    obj: object,
+    *,
+    continuity_resolution,
+) -> list[list[object]]:
+    """Extract concrete checkpoint/diffusion source paths from ComfyUI's ModelPatcher.cached_patcher_init."""
+    init = getattr(obj, "cached_patcher_init", None)
+    if not isinstance(init, (tuple, list)) or len(init) < 2:
+        return []
+
+    entries: list[list[object]] = []
+    args = init[1]
+    if isinstance(args, (str, os.PathLike)):
+        _append_identity_path(
+            entries,
+            src_label,
+            "cached_patcher_init.args[0]",
+            args,
+            continuity_resolution=continuity_resolution,
+        )
+    elif isinstance(args, (tuple, list)):
+        for idx, arg in enumerate(args[:8]):
+            if isinstance(arg, (str, os.PathLike)):
+                raw = os.fspath(arg) if isinstance(arg, os.PathLike) else arg
+                cleaned = raw.strip() if isinstance(raw, str) else ""
+                if not cleaned:
+                    continue
+                if (
+                    idx == 0
+                    or os.path.isfile(cleaned)
+                    or "/" in cleaned
+                    or "\\" in cleaned
+                    or os.path.splitext(cleaned)[1].lower() in _MODEL_FILE_EXTS
+                ):
+                    _append_identity_path(
+                        entries,
+                        src_label,
+                        f"cached_patcher_init.args[{idx}]",
+                        cleaned,
+                        continuity_resolution=continuity_resolution,
+                    )
+            elif isinstance(arg, Mapping):
+                for key in _MODEL_IDENTITY_KEYS:
+                    if key in arg:
+                        _append_identity_path(
+                            entries,
+                            src_label,
+                            f"cached_patcher_init.args[{idx}].{key}",
+                            arg.get(key),
+                            continuity_resolution=continuity_resolution,
+                        )
+
+    if len(init) >= 3 and isinstance(init[2], Mapping):
+        kwargs = init[2]
+        for key in _CACHED_INIT_KWARG_KEYS:
+            if key in kwargs:
+                _append_identity_path(
+                    entries,
+                    src_label,
+                    f"cached_patcher_init.kwargs.{key}",
+                    kwargs.get(key),
+                    continuity_resolution=continuity_resolution,
+                )
+
+    return entries
+
+
 def _checkpoint_identity_entries(model_obj, core, diffusion_model) -> list[list[object]]:
     """Collect lightweight checkpoint identifiers and O(1) file fingerprints when paths exist."""
     from . import continuity_resolution
 
     entries: list[list[object]] = []
+    if model_obj is not None:
+        entries.extend(
+            _cached_patcher_init_entries("model", model_obj, continuity_resolution=continuity_resolution)
+        )
+    current_patcher = getattr(core, "current_patcher", None) if core is not None else None
+    if current_patcher is not None and current_patcher is not model_obj:
+        entries.extend(
+            _cached_patcher_init_entries(
+                "current_patcher", current_patcher, continuity_resolution=continuity_resolution
+            )
+        )
+
     sources: list[tuple[str, object]] = [
         ("model", model_obj),
         ("model_options", getattr(model_obj, "model_options", None) if model_obj is not None else None),
@@ -1760,19 +1931,7 @@ def _checkpoint_identity_entries(model_obj, core, diffusion_model) -> list[list[
         is_map = isinstance(obj, Mapping)
         for key in _MODEL_IDENTITY_KEYS:
             val = obj.get(key) if is_map else getattr(obj, key, None)
-            if isinstance(val, os.PathLike):
-                val = os.fspath(val)
-            if not isinstance(val, str):
-                continue
-            cleaned = val.strip()
-            if not cleaned:
-                continue
-            if os.path.isfile(cleaned):
-                norm_path = os.path.normcase(os.path.abspath(cleaned))
-                fp = continuity_resolution.weight_fingerprint_for_path(cleaned)
-                entries.append([src_label, key, norm_path, fp])
-            else:
-                entries.append([src_label, key, cleaned, None])
+            _append_identity_path(entries, src_label, key, val, continuity_resolution=continuity_resolution)
     return entries
 
 
@@ -2171,6 +2330,63 @@ def _try_load_valid_cached_anchor(
     return adapter if ok else None
 
 
+def _estimate_ttt_memory_required(
+    diffusion_model: nn.Module,
+    *,
+    blocks: str | Sequence[int] = DEFAULT_BLOCKS,
+    targets: str | Sequence[str] = "attn",
+    rank: int = DEFAULT_RANK,
+    spatial_crop: int = DEFAULT_SPATIAL_CROP,
+    max_tokens: int = DEFAULT_MAX_TOKENS,
+) -> int:
+    """Conservatively estimate GPU bytes needed for online TTT activations, LoRA weights, and AdamW states."""
+    patch_size = getattr(diffusion_model, "patch_size", (1, 2, 2))
+    try:
+        pt, ph, pw = max(1, int(patch_size[0])), max(1, int(patch_size[1])), max(1, int(patch_size[2]))
+    except (TypeError, ValueError, IndexError):
+        pt, ph, pw = 1, 2, 2
+
+    t_tokens = max(1, int(max_tokens)) if int(max_tokens) > 0 else 15
+    if int(spatial_crop) > 0:
+        crop_h = max(ph, (int(spatial_crop) // ph) * ph)
+        crop_w = max(pw, (int(spatial_crop) // pw) * pw)
+    else:
+        crop_h, crop_w = max(ph, 48), max(pw, 80)
+    n_tokens = max(1, t_tokens // pt) * max(1, crop_h // ph) * max(1, crop_w // pw)
+
+    hidden = int(getattr(diffusion_model, "hidden_size", 0) or 3072)
+    dm_blocks = getattr(diffusion_model, "blocks", None)
+    total_blocks = len(dm_blocks) if (dm_blocks is not None and hasattr(dm_blocks, "__len__")) else 50
+
+    adapted_blocks = 0
+    min_block = total_blocks
+    lora_elems = 0
+    eff_rank = max(1, int(rank))
+    try:
+        resolved = resolve_target_modules(diffusion_model, blocks, targets)
+        block_ids = {int(k.split(".")[1]) for k in resolved}
+        adapted_blocks = len(block_ids)
+        if block_ids:
+            min_block = min(block_ids)
+        lora_elems = sum(eff_rank * (in_d + out_d) for _mod, in_d, out_d in resolved.values())
+    except Exception:
+        try:
+            block_ids = [b for b in parse_blocks(blocks) if 0 <= b < total_blocks]
+        except Exception:
+            block_ids = []
+        adapted_blocks = max(1, len(block_ids))
+        min_block = min(block_ids) if block_ids else max(0, total_blocks - adapted_blocks)
+        n_targets = len(normalize_targets(targets)) if targets else 2
+        lora_elems = adapted_blocks * n_targets * eff_rank * (4 * hidden)
+
+    adapted_blocks = max(1, adapted_blocks)
+    grad_blocks = max(adapted_blocks, total_blocks - min_block) if total_blocks > min_block else adapted_blocks
+    act_bytes = n_tokens * hidden * (grad_blocks * 40 + adapted_blocks * 8)
+    lora_bytes = lora_elems * 24
+    workspace_bytes = min(256 * 1024 * 1024, max(4 * 1024 * 1024, hidden * 65536))
+    return int(act_bytes + lora_bytes + workspace_bytes)
+
+
 def get_or_adapt_scene_lora(
     model,
     segment,
@@ -2209,7 +2425,15 @@ def get_or_adapt_scene_lora(
             if load_dev is not None and getattr(load_dev, "type", "cpu") != "cpu":
                 try:
                     import comfy.model_management as cmm  # type: ignore[import-not-found]
-                    cmm.load_models_gpu([model])
+                    ttt_mem_required = _estimate_ttt_memory_required(
+                        diffusion_model,
+                        blocks=blocks,
+                        targets=targets,
+                        rank=rank,
+                        spatial_crop=spatial_crop,
+                        max_tokens=max_tokens,
+                    )
+                    cmm.load_models_gpu([model], memory_required=ttt_mem_required)
                 except Exception:
                     cmm = None
 
@@ -2332,9 +2556,9 @@ def get_or_adapt_scene_lora(
             with _anchor_root_lock(anchors_dir, safe_id):
                 save_scene_lora(adapter, cache_path)
                 _prune_old_anchors(anchors_dir, safe_id, cache_path)
-                # Warm in-memory cache with the freshly saved file stamp
-                load_scene_lora(cache_path)
-            return adapter, cache_path, False
+                # Warm in-memory cache with the freshly saved file stamp and return the CPU-backed adapter
+                cached_adapter = load_scene_lora(cache_path)
+            return cached_adapter, cache_path, False
 
 
 from comfy_api.latest import io  # noqa: E402
