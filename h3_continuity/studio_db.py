@@ -266,6 +266,7 @@ CREATE TABLE IF NOT EXISTS project_checkpoints (
     name TEXT NOT NULL,
     kind TEXT NOT NULL DEFAULT 'manual',
     sequence TEXT NOT NULL,
+    box_count INTEGER NOT NULL DEFAULT 0,
     timeline_json TEXT NOT NULL,
     active_takes_json TEXT NOT NULL DEFAULT '{}',
     created REAL NOT NULL
@@ -415,6 +416,19 @@ def _open_raw(target: str, *, wal: bool | None = None) -> sqlite3.Connection:
     return conn
 
 
+def _count_timeline_boxes(raw_timeline_json) -> int:
+    if not isinstance(raw_timeline_json, str) or not raw_timeline_json:
+        return 0
+    try:
+        parsed = json.loads(raw_timeline_json)
+    except (ValueError, TypeError):
+        return 0
+    if not isinstance(parsed, dict):
+        return 0
+    boxes = parsed.get("boxes")
+    return len(boxes) if isinstance(boxes, list) else 0
+
+
 def _ensure_schema(target: str, real_path: str) -> None:
     if real_path in _SCHEMA_READY and os.path.isfile(real_path):
         return
@@ -442,13 +456,62 @@ def _ensure_schema(target: str, real_path: str) -> None:
                 conn.execute(
                     "ALTER TABLE project_checkpoints ADD COLUMN kind TEXT NOT NULL DEFAULT 'manual'"
                 )
+            if "box_count" not in checkpoint_cols:
+                conn.execute(
+                    "ALTER TABLE project_checkpoints ADD COLUMN box_count INTEGER NOT NULL DEFAULT 0"
+                )
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_checkpoints_project_kind ON project_checkpoints(project_id, kind, created DESC)"
+            )
+            list_idx_cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA index_info(idx_checkpoints_project_list)").fetchall()
+            }
+            if list_idx_cols and "kind" not in list_idx_cols:
+                conn.execute("DROP INDEX IF EXISTS idx_checkpoints_project_list")
+            conn.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_checkpoints_project_list
+                ON project_checkpoints(project_id, created DESC, id DESC, name, kind, sequence, box_count, active_takes_json)
+                """
             )
             conn.execute(
                 "INSERT OR IGNORE INTO library_folders (name, created) VALUES (?, ?)",
                 (DEFAULT_FOLDER, time.time()),
             )
+            cp_box_count_flag = conn.execute(
+                "SELECT value FROM studio_meta WHERE key = 'project_checkpoints_box_count_v1'"
+            ).fetchone()
+            if cp_box_count_flag is None or cp_box_count_flag["value"] != "1":
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    cp_box_count_flag = conn.execute(
+                        "SELECT value FROM studio_meta WHERE key = 'project_checkpoints_box_count_v1'"
+                    ).fetchone()
+                    if cp_box_count_flag is None or cp_box_count_flag["value"] != "1":
+                        cp_rows = conn.execute(
+                            "SELECT id, timeline_json FROM project_checkpoints"
+                        ).fetchall()
+                        updates = [
+                            (_count_timeline_boxes(row["timeline_json"]), row["id"])
+                            for row in cp_rows
+                        ]
+                        if updates:
+                            conn.executemany(
+                                "UPDATE project_checkpoints SET box_count = ? WHERE id = ?",
+                                updates,
+                            )
+                        conn.execute(
+                            "INSERT OR REPLACE INTO studio_meta (key, value) VALUES ('project_checkpoints_box_count_v1', '1')"
+                        )
+                    conn.execute("COMMIT")
+                except BaseException:
+                    try:
+                        if conn.in_transaction:
+                            conn.execute("ROLLBACK")
+                    except sqlite3.Error:
+                        pass
+                    raise
             fts_map_flag = conn.execute(
                 "SELECT value FROM studio_meta WHERE key = 'projects_fts_map_v1'"
             ).fetchone()
