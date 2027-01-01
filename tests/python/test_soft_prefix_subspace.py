@@ -1009,13 +1009,16 @@ class SubspaceDriftDamperTests(unittest.TestCase):
             sigmas = torch.tensor([1.0, 0.5, 0.0], dtype=torch.float32)
 
             class _Noise:
+                def __init__(self, seed: int):
+                    self.seed = seed
+
                 def generate_noise(self, input_latent):
                     s = input_latent["samples"]
-                    gen = torch.Generator("cpu").manual_seed(91)
+                    gen = torch.Generator("cpu").manual_seed(self.seed)
                     return NestedTensor(tuple(torch.randn(t.shape, generator=gen, dtype=t.dtype) for t in s.tensors))
 
             sampled_out = SamplerCustomAdvanced.execute(
-                _Noise(), guider, sampler, sigmas, soft_lat
+                _Noise(91), guider, sampler, sigmas, soft_lat
             ).args[0]
             out_v, out_a = latents.split_h3_latent(sampled_out, "test")
             drift = latents.carried_difference(
