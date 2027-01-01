@@ -1567,6 +1567,107 @@ class SqliteBackedModulesTest(unittest.TestCase):
         )
         self.assertEqual(studio_db.meta_get(imp_meta["id"])["folder"], "From Metadata")
 
+    def test_legacy_db_adds_and_backfills_project_checkpoints_box_count(self):
+        target = studio_db.db_path()
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        raw = sqlite3.connect(target)
+        try:
+            raw.executescript(
+                """
+                CREATE TABLE studio_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE projects (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    sequence TEXT NOT NULL,
+                    revision INTEGER NOT NULL DEFAULT 1,
+                    disk_sig TEXT NOT NULL DEFAULT '',
+                    box_count INTEGER NOT NULL DEFAULT 0,
+                    duration_s REAL NOT NULL DEFAULT 0.0,
+                    checkpoint_name TEXT NOT NULL DEFAULT '',
+                    timeline_json TEXT NOT NULL DEFAULT '{}',
+                    story_settings_json TEXT NOT NULL DEFAULT '{}',
+                    workflow_snapshot_json TEXT,
+                    created REAL NOT NULL,
+                    updated REAL NOT NULL
+                );
+                CREATE TABLE project_checkpoints (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    name TEXT NOT NULL,
+                    sequence TEXT NOT NULL,
+                    timeline_json TEXT NOT NULL,
+                    active_takes_json TEXT NOT NULL DEFAULT '{}',
+                    created REAL NOT NULL
+                );
+                INSERT INTO studio_meta (key, value) VALUES ('h3c_state_migrated_v1', '1');
+                INSERT INTO studio_meta (key, value) VALUES ('h3c_agent_migrated_v1', '1');
+                INSERT INTO studio_meta (key, value) VALUES ('h3c_projects_migrated_v1', '1');
+                INSERT INTO studio_meta (key, value) VALUES ('mandatory_folders_v1', '1');
+                INSERT INTO projects (id, title, sequence, created, updated)
+                VALUES ('proj_legacy', 'Legacy', 'seq_legacy', 1700000000.0, 1700000000.0);
+                INSERT INTO project_checkpoints (id, project_id, name, sequence, timeline_json, active_takes_json, created)
+                VALUES
+                    ('cp_normal', 'proj_legacy', 'Normal', 'seq_legacy', '{"version":1,"boxes":[{"id":"b1"},{"id":"b2"},{"id":"b3"}]}', '{}', 1700000005.0),
+                    ('cp_empty', 'proj_legacy', 'Empty', 'seq_legacy', '{"version":1,"boxes":[]}', '{}', 1700000004.0),
+                    ('cp_nonlist', 'proj_legacy', 'NonList', 'seq_legacy', '{"version":1,"boxes":"not-a-list"}', '{}', 1700000003.0),
+                    ('cp_nondict', 'proj_legacy', 'NonDict', 'seq_legacy', '["not-a-dict"]', '{}', 1700000002.0),
+                    ('cp_malformed', 'proj_legacy', 'Malformed', 'seq_legacy', '{bad json', '{}', 1700000001.0);
+                PRAGMA user_version = 1;
+                """
+            )
+            raw.commit()
+        finally:
+            raw.close()
+
+        studio_db._SCHEMA_READY.clear()
+        studio_db._MIGRATED_PATHS.clear()
+
+        with studio_db.connect() as db:
+            cols = {row["name"] for row in db.execute("PRAGMA table_info(project_checkpoints)").fetchall()}
+            self.assertIn("box_count", cols)
+            flag = db.execute(
+                "SELECT value FROM studio_meta WHERE key = 'project_checkpoints_box_count_v1'"
+            ).fetchone()
+            self.assertIsNotNone(flag)
+            self.assertEqual(flag["value"], "1")
+            counts = {
+                row["id"]: row["box_count"]
+                for row in db.execute("SELECT id, box_count FROM project_checkpoints").fetchall()
+            }
+            self.assertEqual(
+                counts,
+                {
+                    "cp_normal": 3,
+                    "cp_empty": 0,
+                    "cp_nonlist": 0,
+                    "cp_nondict": 0,
+                    "cp_malformed": 0,
+                },
+            )
+            plan = [
+                row["detail"]
+                for row in db.execute(
+                    "EXPLAIN QUERY PLAN SELECT id, project_id, name, sequence, box_count, active_takes_json, created "
+                    "FROM project_checkpoints WHERE project_id = ? ORDER BY created DESC, id DESC",
+                    ("proj_legacy",),
+                ).fetchall()
+            ]
+            self.assertTrue(
+                any("COVERING INDEX idx_checkpoints_project_list" in detail for detail in plan),
+                f"Expected covering index in query plan, got: {plan}",
+            )
+
+        # Guard key prevents backfill from re-running on subsequent opens.
+        with studio_db.transaction() as db:
+            db.execute("UPDATE project_checkpoints SET box_count = 99 WHERE id = 'cp_normal'")
+        studio_db._SCHEMA_READY.clear()
+        studio_db._MIGRATED_PATHS.clear()
+        with studio_db.connect() as db:
+            val = db.execute(
+                "SELECT box_count FROM project_checkpoints WHERE id = 'cp_normal'"
+            ).fetchone()["box_count"]
+            self.assertEqual(val, 99)
+
 
 if __name__ == "__main__":
     unittest.main()
