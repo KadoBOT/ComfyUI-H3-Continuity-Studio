@@ -5,7 +5,7 @@ import {stringifyJSON,seedValue} from './h3c_project.mjs?v=13b1a5354f5a';
 import {ImageJobClient} from './h3c_image_jobs.mjs?v=b531747fc1d8';
 import {setAccessibleLabel} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindTablist,wireRadioGroup} from './h3c_a11y.mjs?v=07682f0adb7b';
-import {OPTIONAL_SOCKET_COPY, missingSocketFromError} from './h3c_copy.mjs?v=9dd0303fc119';
+import {OPTIONAL_SOCKET_COPY, missingSocketFromError} from './h3c_copy.mjs?v=9c6375399648';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
 
 let nextRefPrepId = 0;

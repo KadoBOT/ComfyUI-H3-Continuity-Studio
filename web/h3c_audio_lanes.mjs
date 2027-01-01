@@ -1,18 +1,18 @@
 import * as tracks from './h3c_tracks.mjs?v=eda290d84150';
-import * as model from './h3c_timeline_model.mjs?v=bf466d716ab6';
-import { MAX_SUBTITLE_BYTES, importSubtitles, isSubtitleFile, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=37dfe5743b08';
-import { TranscriptPanel } from './h3c_transcript_panel.mjs?v=06cffff225f6';
+import * as model from './h3c_timeline_model.mjs?v=a0ba26695203';
+import { MAX_SUBTITLE_BYTES, importSubtitles, isSubtitleFile, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=b04141828c87';
+import { TranscriptPanel } from './h3c_transcript_panel.mjs?v=283b909877c9';
 import { loadAudio, loaded, beatTimes, drawWave } from './h3c_waveform.mjs?v=162256e10b5b';
-import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=49bd0359f011';
+import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=902bbd746f22';
 import {replaceChanged, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindSelectableGroup} from './h3c_a11y.mjs?v=07682f0adb7b';
 import {attachAccessibleSlider, formatFrameTime, preserveHandleFocus} from './h3c_accessible_handle.mjs?v=623d7a13445c';
-import {freeAudioSlot} from './h3c_voices.mjs?v=970d59af0858';
-import {BeatEditControls} from './h3c_beat_edit.mjs?v=490bb9b7cd29';
-import {markCommittedNumberInput} from './h3c_history.mjs?v=6f2c66a4093b';
-import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=7b4440e3727d';
-import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=7bc0fb5e60f4';
-import {formatUserError} from './h3c_copy.mjs?v=9dd0303fc119';
+import {freeAudioSlot} from './h3c_voices.mjs?v=eee791269a10';
+import {BeatEditControls} from './h3c_beat_edit.mjs?v=4d0038c1dd0f';
+import {markCommittedNumberInput} from './h3c_history.mjs?v=9c75308b99d7';
+import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=261dd76555b6';
+import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=436057b1a295';
+import {formatUserError} from './h3c_copy.mjs?v=9c6375399648';
 import {
   gainDbToPercent,
   percentToGainDb,
@@ -30,7 +30,7 @@ import {
   clearAudioClipKeyframes,
   commitAudioMixEdit,
   highlightAudioKeyframeNode,
-} from './h3c_audio_mix_overlay.mjs?v=c851a8c0d6d8';
+} from './h3c_audio_mix_overlay.mjs?v=77a107c8fde8';
 
 export {gainDbToPercent, percentToGainDb};
 

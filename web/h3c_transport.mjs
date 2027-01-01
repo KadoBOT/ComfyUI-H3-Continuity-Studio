@@ -4,9 +4,9 @@
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { decorateIcon, icon, setIconLabel } from './h3c_icons.mjs?v=614983894ecd';
 import { bindActionButton, syncToggleButton } from './h3c_a11y.mjs?v=07682f0adb7b';
-import { FrameCaptureController } from './h3c_frame_capture.mjs?v=1c642ce4627b';
+import { FrameCaptureController } from './h3c_frame_capture.mjs?v=132a85952dc8';
 import { formatLabelWithShortcut, normalizeShortcutMode } from './h3c_shortcuts.mjs?v=62b097868bb8';
-import { RANGE_EDIT_COPY } from './h3c_copy.mjs?v=9dd0303fc119';
+import { RANGE_EDIT_COPY } from './h3c_copy.mjs?v=9c6375399648';
 
 const STYLE_ID = 'h3c-transport-style';
 const FPS = 24;
