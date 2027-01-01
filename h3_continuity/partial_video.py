@@ -335,12 +335,29 @@ def build(folder, name, parsed, manifest, done, soundtrack, crf, *, blend_seams=
             and os.path.isfile(os.path.join(folder, record["file"]))
             and sequence_mastering.options_match(record.get("mastering"), opts)):
         return record, ""
-    record, note = _encode_partial(folder, name, parsed, source, found, rendered_count, fingerprint, soundtrack, crf,
-                                   blend_seams=blend_seams, preset=preset, mastering=opts)
-    if record is None:
-        return None, note
-    manifest["partial_video"] = record
-    store.write_manifest(folder, manifest)
+    temporary = os.path.join(folder, f"{name}_partial.{threading.get_ident()}.tmp.mp4")
+    staged = None
+    try:
+        record, note = _encode_partial(folder, name, parsed, source, found, rendered_count, fingerprint, soundtrack, crf,
+                                       blend_seams=blend_seams, preset=preset, temporary=temporary, mastering=opts,
+                                       stage_only=True)
+        if record is None:
+            return None, note
+        staged = os.path.join(folder, record["file"])
+        dest_path = os.path.join(folder, f"{name}_partial.mp4")
+        with media.staged_replace(staged, dest_path) as (written, _):
+            staged = None
+            record["file"] = os.path.basename(written)
+            updated = dict(manifest)
+            updated["partial_video"] = record
+            store.write_manifest(folder, updated)
+        manifest["partial_video"] = record
+    finally:
+        if staged and os.path.exists(staged):
+            try:
+                os.remove(staged)
+            except OSError:
+                pass
     _prune_video_files(folder, name, "_partial.mp4", keep_file=record["file"])
     return record, ""
 
@@ -397,11 +414,12 @@ def start_build(folder, name, parsed, manifest, done, soundtrack, crf, *, blend_
                         _, _, _, current_fp, _ = _prepare(folder, parsed, check_manifest, snap_done, snap_soundtrack,
                                                           blend_seams=blend_seams)
                         if current_fp == fingerprint:
-                            written, _ = media._replace(staged, os.path.join(folder, f"{name}_partial.mp4"))
-                            staged = None
-                            built["file"] = os.path.basename(written)
-                            latest["partial_video"] = built
-                            store.write_manifest(folder, latest)
+                            dest_path = os.path.join(folder, f"{name}_partial.mp4")
+                            with media.staged_replace(staged, dest_path) as (written, _):
+                                staged = None
+                                built["file"] = os.path.basename(written)
+                                latest["partial_video"] = built
+                                store.write_manifest(folder, latest)
                         else:
                             discard = True
                     if not discard:

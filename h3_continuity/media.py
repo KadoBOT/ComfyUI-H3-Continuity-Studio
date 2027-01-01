@@ -1,10 +1,12 @@
 """Segment videos and full-movie assembly with PyAV."""
 
+import contextlib
 import datetime
 import json
 import math
 import os
 import tempfile
+import threading
 import time
 from fractions import Fraction
 
@@ -1136,6 +1138,106 @@ def _replace(temporary, path):
         alternative = "{}_{}.mp4".format(os.path.splitext(path)[0], datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
         os.replace(temporary, alternative)
         return alternative, f"{os.path.basename(path)} is open in another program, so this version is {os.path.basename(alternative)}."
+
+
+@contextlib.contextmanager
+def staged_replace(staged, dest_path):
+    """Promote `staged` into `dest_path` while retaining a rollback copy of any existing `dest_path`.
+
+    Yields `(written, replace_note)`. If the body completes (e.g. after the manifest commit succeeds),
+    the rollback copy is deleted. If an exception is raised before the body completes, any prior file
+    at `dest_path` is restored and any newly promoted file is removed so the previously committed
+    manifest continues to reference its original bytes.
+    """
+    stem, ext = os.path.splitext(dest_path)
+    backup_path = f"{stem}.{os.getpid()}.{threading.get_ident()}.rollback.tmp{ext}"
+    backup = None
+    linked_backup = False
+    use_alternative = False
+    written = None
+
+    if os.path.exists(dest_path):
+        try:
+            if os.path.exists(backup_path):
+                os.remove(backup_path)
+        except OSError:
+            pass
+        try:
+            os.link(dest_path, backup_path)
+            backup = backup_path
+            linked_backup = True
+        except (OSError, AttributeError, NotImplementedError):
+            try:
+                os.replace(dest_path, backup_path)
+                backup = backup_path
+            except PermissionError:
+                # dest_path is locked (e.g. open in a Windows player). Keep dest_path untouched
+                # and publish to a timestamped alternative so dest_path is never overwritten
+                # without a rollback copy.
+                use_alternative = True
+
+    committed = False
+    try:
+        if use_alternative:
+            alternative = "{}_{}{}".format(
+                stem, datetime.datetime.now().strftime("%Y%m%d-%H%M%S"), ext or ".mp4"
+            )
+            os.replace(staged, alternative)
+            written = alternative
+            replace_note = (
+                f"{os.path.basename(dest_path)} is open in another program, "
+                f"so this version is {os.path.basename(alternative)}."
+            )
+        else:
+            written, replace_note = _replace(staged, dest_path)
+        yield written, replace_note
+        committed = True
+    except BaseException:
+        if backup is not None and os.path.exists(backup):
+            if written is not None and written != dest_path:
+                try:
+                    os.remove(written)
+                except OSError:
+                    pass
+                if linked_backup:
+                    try:
+                        os.remove(backup)
+                    except OSError:
+                        pass
+                else:
+                    try:
+                        _replace_with_retry(backup, dest_path)
+                    except OSError:
+                        pass
+            elif written is None and linked_backup:
+                # dest_path was never overwritten; unlink the extra hard link (POSIX rename of
+                # same-inode hard links is a no-op and would leave `backup` behind).
+                try:
+                    os.remove(backup)
+                except OSError:
+                    pass
+            else:
+                try:
+                    _replace_with_retry(backup, dest_path)
+                except OSError:
+                    pass
+                if os.path.exists(backup):
+                    try:
+                        os.remove(backup)
+                    except OSError:
+                        pass
+        elif written is not None and os.path.exists(written):
+            try:
+                os.remove(written)
+            except OSError:
+                pass
+        raise
+    finally:
+        if committed and backup is not None and os.path.exists(backup):
+            try:
+                os.remove(backup)
+            except OSError:
+                pass
 
 
 def _source_frames(path, start, frames):

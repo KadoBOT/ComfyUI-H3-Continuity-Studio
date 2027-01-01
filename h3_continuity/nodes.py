@@ -3902,36 +3902,38 @@ def _finish_full_video(plan):
                 kept_subtitles = _kept_manifest_subtitles(latest)
             else:
                 dest_path = os.path.join(folder, f"{name}{target_suffix}")
-                written, replace_note = media._replace(staged, dest_path)
-                staged = None
-                if replace_note:
-                    note = (note + " " + replace_note).strip()
-                key, suffix = target_key, target_suffix
-                record = {"file": os.path.basename(written), "sources": expected_fp}
-                if sequence_mastering.is_active(mastering_opts):
-                    record["mastering"] = mastering_opts
-                if isinstance(report.get("frames"), int) and report["frames"] > 0:
-                    record["output_frames"] = int(report["frames"])
-                if key == "preview_video":
-                    record["boxes"] = len(plan["segments"])
-                if not spec.get("is_default_mp4", True):
-                    record["delivery"] = {k: v for k, v in spec.items() if k != "is_default_mp4"}
-                if loudness_report:
-                    record["loudness"] = dict(loudness_report)
-                if stems:
-                    record["stems"] = [{k: v for k, v in s.items() if k != "path"} for s in stems]
-                if subtitles_out:
-                    record["subtitles"] = [{k: v for k, v in s.items() if k != "path"} for s in subtitles_out]
-                latest[key] = record
+                with media.staged_replace(staged, dest_path) as (written, replace_note):
+                    staged = None
+                    if replace_note:
+                        note = (note + " " + replace_note).strip()
+                    key, suffix = target_key, target_suffix
+                    record = {"file": os.path.basename(written), "sources": expected_fp}
+                    if sequence_mastering.is_active(mastering_opts):
+                        record["mastering"] = mastering_opts
+                    if isinstance(report.get("frames"), int) and report["frames"] > 0:
+                        record["output_frames"] = int(report["frames"])
+                    if key == "preview_video":
+                        record["boxes"] = len(plan["segments"])
+                    if not spec.get("is_default_mp4", True):
+                        record["delivery"] = {k: v for k, v in spec.items() if k != "is_default_mp4"}
+                    if loudness_report:
+                        record["loudness"] = dict(loudness_report)
+                    if stems:
+                        record["stems"] = [{k: v for k, v in s.items() if k != "path"} for s in stems]
+                    if subtitles_out:
+                        record["subtitles"] = [{k: v for k, v in s.items() if k != "path"} for s in subtitles_out]
+                    latest[key] = record
+                    if key == "full_video":
+                        latest.pop("draft_video", None)
+                    elif key == "draft_video" and isinstance(latest.get("full_video"), dict):
+                        if not sequence_mastering.options_match(latest["full_video"].get("mastering"), mastering_opts):
+                            latest.pop("full_video", None)
+                            pruned_superseded_master = True
+                    store.write_manifest(folder, latest)
                 if key == "full_video":
-                    latest.pop("draft_video", None)
                     plan["manifest"].pop("draft_video", None)
-                elif key == "draft_video" and isinstance(latest.get("full_video"), dict):
-                    if not sequence_mastering.options_match(latest["full_video"].get("mastering"), mastering_opts):
-                        latest.pop("full_video", None)
-                        plan["manifest"].pop("full_video", None)
-                        pruned_superseded_master = True
-                store.write_manifest(folder, latest)
+                elif pruned_superseded_master:
+                    plan["manifest"].pop("full_video", None)
                 plan["manifest"][key] = record
                 kept_stems = _kept_manifest_stems(latest)
                 kept_subtitles = _kept_manifest_subtitles(latest)

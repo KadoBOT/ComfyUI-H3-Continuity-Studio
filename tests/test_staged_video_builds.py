@@ -313,6 +313,77 @@ class MediaStageOnlyTest(unittest.TestCase):
         self.assertFalse(os.path.exists(tmp))
         self.assertEqual(Path(dst).read_bytes(), b"live-destination-bytes")
 
+    def test_staged_replace_restores_existing_file_on_commit_failure(self):
+        for disable_link in (False, True):
+            with self.subTest(disable_link=disable_link):
+                dst = os.path.join(self.root, f"seq_full_{int(disable_link)}.mp4")
+                tmp = os.path.join(self.root, f"seq_full_{int(disable_link)}.tmp.mp4")
+                Path(dst).write_bytes(b"committed-v1")
+                Path(tmp).write_bytes(b"staged-v2")
+
+                link_patch = mock.patch.object(os, "link", side_effect=OSError("unsupported")) if disable_link else None
+                if link_patch is not None:
+                    link_patch.start()
+                try:
+                    with self.assertRaisesRegex(OSError, "manifest write failed"):
+                        with media.staged_replace(tmp, dst) as (written, note):
+                            self.assertEqual(written, dst)
+                            self.assertEqual(note, "")
+                            self.assertEqual(Path(dst).read_bytes(), b"staged-v2")
+                            raise OSError("manifest write failed")
+                finally:
+                    if link_patch is not None:
+                        link_patch.stop()
+
+                self.assertEqual(Path(dst).read_bytes(), b"committed-v1")
+                self.assertFalse(os.path.exists(tmp))
+                leftovers = [f for f in os.listdir(self.root) if ".tmp" in f]
+                self.assertEqual(leftovers, [])
+
+    def test_staged_replace_removes_new_file_when_no_prior_file_and_commit_fails(self):
+        dst = os.path.join(self.root, "seq_brand_new.mp4")
+        tmp = os.path.join(self.root, "seq_brand_new.tmp.mp4")
+        Path(tmp).write_bytes(b"staged-new")
+
+        with self.assertRaisesRegex(OSError, "disk full"):
+            with media.staged_replace(tmp, dst) as (written, _):
+                self.assertEqual(written, dst)
+                self.assertTrue(os.path.isfile(dst))
+                raise OSError("disk full")
+
+        self.assertFalse(os.path.exists(dst))
+        self.assertFalse(os.path.exists(tmp))
+        leftovers = [f for f in os.listdir(self.root) if ".tmp" in f]
+        self.assertEqual(leftovers, [])
+
+    def test_staged_replace_preserves_locked_destination_on_permission_error_and_commit_failure(self):
+        dst = os.path.join(self.root, "seq_locked.mp4")
+        tmp = os.path.join(self.root, "seq_locked.tmp.mp4")
+        Path(dst).write_bytes(b"locked-committed-v1")
+        Path(tmp).write_bytes(b"staged-v2")
+        real_replace = os.replace
+
+        def fail_on_dst(src, target):
+            if src == dst or target == dst:
+                raise PermissionError("file in use")
+            return real_replace(src, target)
+
+        written_paths = []
+        with mock.patch.object(os, "link", side_effect=OSError("unsupported")), \
+                mock.patch.object(os, "replace", side_effect=fail_on_dst):
+            with self.assertRaisesRegex(OSError, "manifest write failed"):
+                with media.staged_replace(tmp, dst) as (written, note):
+                    written_paths.append(written)
+                    self.assertNotEqual(written, dst)
+                    self.assertIn("open in another program", note)
+                    raise OSError("manifest write failed")
+
+        self.assertEqual(Path(dst).read_bytes(), b"locked-committed-v1")
+        self.assertEqual(len(written_paths), 1)
+        self.assertFalse(os.path.exists(written_paths[0]))
+        leftovers = [f for f in os.listdir(self.root) if ".tmp" in f]
+        self.assertEqual(leftovers, [])
+
 
 class FullVideoStagedConcurrencyTest(unittest.TestCase):
     def setUp(self):
@@ -542,6 +613,37 @@ class FullVideoStagedConcurrencyTest(unittest.TestCase):
         self.assertEqual(Path(live_full).read_bytes(), b"live-master-mp4")
         self._assert_no_temps()
 
+    def test_manifest_write_failure_restores_existing_recorded_full_mp4(self):
+        seg_a = self._seg("seg_0001_a.mp4", "seg_0001_a")
+        live_full = os.path.join(self.root, f"{self.name}_full.mp4")
+        Path(live_full).write_bytes(b"committed-full-mp4-v1")
+
+        manifest = {
+            "name": self.name,
+            "segments": [seg_a],
+            "full_video": {
+                "file": f"{self.name}_full.mp4",
+                "sources": "fp-old-committed",
+            },
+        }
+        store.write_manifest(self.root, manifest)
+        fp_a = store.full_video_fingerprint(self.root, manifest, [], (), blend_seams=True)
+        plan_a = self._make_plan(seg_a, fp_a)
+        plan_a["manifest"]["full_video"] = dict(manifest["full_video"])
+
+        with mock.patch.object(store, "write_manifest", side_effect=OSError("manifest write failed")):
+            with self.assertRaisesRegex(OSError, "manifest write failed"):
+                nodes._finish_full_video(plan_a)
+
+        # Previous committed MP4 bytes and manifest record must remain intact.
+        self.assertTrue(os.path.isfile(live_full))
+        self.assertEqual(Path(live_full).read_bytes(), b"committed-full-mp4-v1")
+        latest = store.load_manifest(self.root)
+        self.assertEqual(latest["full_video"]["file"], f"{self.name}_full.mp4")
+        self.assertEqual(latest["full_video"]["sources"], "fp-old-committed")
+        self.assertEqual(plan_a["manifest"]["full_video"]["sources"], "fp-old-committed")
+        self._assert_no_temps()
+
 
 class PartialVideoStagedConcurrencyTest(unittest.TestCase):
     def setUp(self):
@@ -667,6 +769,62 @@ class PartialVideoStagedConcurrencyTest(unittest.TestCase):
         self.assertEqual(latest["partial_video"]["file"], f"{self.name}_partial.mp4")
         self.assertEqual(latest["partial_video"]["rendered"], 1)
         self.assertEqual(latest["partial_video"]["boxes"], 2)
+        self._assert_no_temps()
+
+    def test_manifest_write_failure_restores_existing_recorded_partial_mp4_start_build(self):
+        manifest_a = self._manifest(self.seg_a_file, "seg_0001_a")
+        live_partial = os.path.join(self.root, f"{self.name}_partial.mp4")
+        Path(live_partial).write_bytes(b"committed-partial-mp4-v1")
+        manifest_a["partial_video"] = {
+            "file": f"{self.name}_partial.mp4",
+            "sources": "partial-fp-old-committed",
+            "rendered": 1,
+            "boxes": 2,
+        }
+        store.write_manifest(self.root, manifest_a)
+
+        with mock.patch.object(partial_video.rules, "visible_frames", return_value=4), \
+                mock.patch.object(store, "write_manifest", side_effect=OSError("manifest write failed")):
+            rec, building, note = partial_video.start_build(
+                self.root, self.name, self.parsed, manifest_a, {0}, (), 18
+            )
+            self.assertIsNone(rec)
+            self.assertTrue(building)
+            self.assertEqual(note, "")
+            partial_video.wait(self.root, timeout=5)
+
+        # Previous committed partial MP4 bytes and manifest record must remain intact.
+        self.assertTrue(os.path.isfile(live_partial))
+        self.assertEqual(Path(live_partial).read_bytes(), b"committed-partial-mp4-v1")
+        latest = store.load_manifest(self.root)
+        self.assertEqual(latest["partial_video"]["file"], f"{self.name}_partial.mp4")
+        self.assertEqual(latest["partial_video"]["sources"], "partial-fp-old-committed")
+        self.assertIn("manifest write failed", partial_video.state(self.root)["error"])
+        self._assert_no_temps()
+
+    def test_manifest_write_failure_restores_existing_recorded_partial_mp4_sync_build(self):
+        manifest_a = self._manifest(self.seg_a_file, "seg_0001_a")
+        live_partial = os.path.join(self.root, f"{self.name}_partial.mp4")
+        Path(live_partial).write_bytes(b"committed-partial-mp4-v1")
+        manifest_a["partial_video"] = {
+            "file": f"{self.name}_partial.mp4",
+            "sources": "partial-fp-old-committed",
+            "rendered": 1,
+            "boxes": 2,
+        }
+        store.write_manifest(self.root, manifest_a)
+
+        with mock.patch.object(partial_video.rules, "visible_frames", return_value=4), \
+                mock.patch.object(store, "write_manifest", side_effect=OSError("manifest write failed")):
+            with self.assertRaisesRegex(OSError, "manifest write failed"):
+                partial_video.build(self.root, self.name, self.parsed, manifest_a, {0}, (), 18)
+
+        self.assertTrue(os.path.isfile(live_partial))
+        self.assertEqual(Path(live_partial).read_bytes(), b"committed-partial-mp4-v1")
+        latest = store.load_manifest(self.root)
+        self.assertEqual(latest["partial_video"]["file"], f"{self.name}_partial.mp4")
+        self.assertEqual(latest["partial_video"]["sources"], "partial-fp-old-committed")
+        self.assertEqual(manifest_a["partial_video"]["sources"], "partial-fp-old-committed")
         self._assert_no_temps()
 
 
