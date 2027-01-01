@@ -6,6 +6,7 @@ import {installDom} from './fake_dom.mjs';
 import {captureWindows, resolveWindows, boxWindows, outputWindows, coalesceWindows, lockEligibility, timelineAudioParts,
   THROUGH_BRIDGES_FEATURE} from '../../web/h3c_audio_windows.mjs';
 import * as model from '../../web/h3c_timeline_model.mjs';
+import {buildSequencePlaylist} from '../../web/h3c_sequence_player.mjs';
 import {projectTimedText, setTextSync, textClock} from '../../web/h3c_timed_text.mjs';
 import {AudioLanes} from '../../web/h3c_audio_lanes.mjs';
 
@@ -90,11 +91,14 @@ test('the full video plays the recording unbroken over the longer video', () => 
   assert.deepEqual(heard(outputWindows(short, resolveWindows(short, BRIDGED), PARTS)), [['a', 0, 0, 4]]);
   const late = {slot: 'audio1', file: FILE, start: 8, source_start: 0, duration: 4, through_bridges: true};
   assert.deepEqual(heard(outputWindows(late, resolveWindows(late, BRIDGED), PARTS)), [['c', 9, 0, 4]]);
-  // A stretch with no picture is played through too.
+  // A stretch with no picture marked inserted: false (e.g. disabled-clip gap) is not backfilled by through_bridges.
   const spans = [SPANS[0], {id: 'b', start: 4.5, duration: 4}], gap = [box('a'), {frames: 12, coverage: [], inserted: false}, box('b')];
   const recording = {slot: 'audio1', file: FILE, start: 0, source_start: 0, duration: 8.5, through_bridges: true};
   recording.box_windows = captureWindows(recording, spans, {file: FILE});
-  assert.deepEqual(coalesceWindows(outputWindows(recording, resolveWindows(recording, spans), gap)).map(w => [w.start, w.source_start, w.duration]), [[0, 0, 8.5]]);
+  assert.deepEqual(
+    coalesceWindows(outputWindows(recording, resolveWindows(recording, spans), gap)).map(w => [w.start, w.source_start, w.duration]),
+    [[0, 0, 4], [4.5, 4.5, 4]],
+  );
   delete recording.through_bridges;
   assert.equal(coalesceWindows(outputWindows(recording, resolveWindows(recording, spans), gap)).length, 2);
 });
@@ -241,4 +245,148 @@ test('timelineAudioParts indexes active inserting bridges while honoring bypass,
     {frames: 84, coverage: [{box: 'd', first: 6, frames: 84}]},
     {frames: 96, coverage: [{box: 'e', first: 0, frames: 96}]},
   ]);
+});
+
+test('disabled-adjacent bridges are excluded from audioBoxSpans, baseAudioBoxSpans, buildSequencePlaylist, outputWindows, and lockEligibility', () => {
+  const state = model.parseState(JSON.stringify({
+    version: 1,
+    requires: ['clip-edits-1', 'audio-through-bridges-1', 'join-bridges-1'],
+    prompt: 'Test',
+    boxes: [
+      {id: 'b1', frames: 72, exact: true, prompt: 'One', seed: 1},
+      {id: 'b2', frames: 72, exact: true, cut: true, disabled: true, prompt: 'Two', seed: 2},
+      {id: 'b3', frames: 72, exact: true, cut: true, prompt: 'Three', seed: 3},
+    ],
+    bridges: [{before: 'b2', mode: 'flf2va', frames: 48, seed: 1, prompt: ''}],
+    audio_clips: [
+      {slot: 'audio1', file: FILE, start: 0, source_start: 0, duration: 9, through_bridges: true, in_full_video: true},
+    ],
+  }));
+
+  const spans = model.audioBoxSpans(state);
+  const baseSpans = model.baseAudioBoxSpans(state);
+  assert.deepEqual(spans, [
+    {id: 'b1', start: 0, duration: 3},
+    {id: 'b2', start: 3, duration: 3},
+    {id: 'b3', start: 6, duration: 3},
+  ]);
+  assert.deepEqual(baseSpans, spans);
+  assert.equal(spans[2].inserted, undefined);
+
+  // Locked + through_bridges resolves b3 at unshifted source_start 6.0s and does not backfill the disabled gap.
+  const clip = {
+    ...state.audio_clips[0],
+    box_windows: captureWindows(state.audio_clips[0], spans, {file: FILE}),
+  };
+  const resolved = resolveWindows(clip, spans);
+  const b3Win = resolved.find((w) => w.box === 'b3');
+  assert.equal(b3Win.source_start, 6);
+  const parts = [
+    {frames: 72, coverage: [{box: 'b1', first: 0, frames: 72}], inserted: false},
+    {frames: 72, coverage: [], inserted: false},
+    {frames: 72, coverage: [{box: 'b3', first: 0, frames: 72}], inserted: false},
+  ];
+  const out = coalesceWindows(outputWindows(clip, resolved, parts));
+  assert.deepEqual(
+    out.map((w) => [w.box, w.start, w.source_start, w.duration]),
+    [['b1', 0, 0, 3], ['b3', 6, 6, 3]],
+  );
+
+  // timelineAudioParts and lockEligibility ignore the disabled-adjacent bridge.
+  assert.equal(timelineAudioParts(state).some((p) => !p.coverage.length), false);
+  assert.deepEqual(lockEligibility(state, state.audio_clips[0]), {ok: true, conflicts: []});
+
+  // Sequence player buildAudioBoxSpans excludes the disabled-adjacent bridge so b3 resumes at sourceStartSec 6.0s.
+  const status = {
+    boxes: [
+      {id: 'b1', status: 'done', video: {file: 'b1.mp4', frames: 72}},
+      {id: 'b2', status: 'done', video: {file: 'b2.mp4', frames: 72}},
+      {id: 'b3', status: 'done', video: {file: 'b3.mp4', frames: 72}},
+    ],
+    bridges: [
+      {before: 'b2', status: 'done', video: {file: 'br.mp4', frames: 48}},
+    ],
+  };
+  const playlist = buildSequencePlaylist(state, status, (f) => `/view/${f.file ?? f}`);
+  assert.equal(playlist.audioTracks.length, 1);
+  // Unlocked through_bridges with no active bridges resolves as one unshifted [0, 9s) window (source 6.0s at t=6.0s).
+  assert.deepEqual(
+    playlist.audioTracks[0].windows.map((w) => [w.outputStartSec, w.outputEndSec, w.sourceStartSec]),
+    [[0, 9, 0]],
+  );
+  // Locked through_bridges also keeps b3 unshifted at sourceStartSec 6.0s without backfilling across disabled b2.
+  const lockedState = structuredClone(state);
+  lockedState.audio_clips[0].box_windows = captureWindows(lockedState.audio_clips[0], spans, {file: FILE});
+  const lockedPlaylist = buildSequencePlaylist(lockedState, status, (f) => `/view/${f.file ?? f}`);
+  assert.deepEqual(
+    lockedPlaylist.audioTracks[0].windows.map((w) => [w.outputStartSec, w.outputEndSec, w.sourceStartSec]),
+    [[0, 3, 0], [6, 9, 6]],
+  );
+
+  // Disabled predecessor (b1 disabled, bridge before b2) is also excluded.
+  const predDisabled = model.parseState(JSON.stringify({
+    version: 1,
+    requires: ['clip-edits-1', 'audio-through-bridges-1'],
+    prompt: 'Test',
+    boxes: [
+      {id: 'b1', frames: 72, exact: true, disabled: true, prompt: 'One', seed: 1},
+      {id: 'b2', frames: 72, exact: true, cut: true, prompt: 'Two', seed: 2},
+      {id: 'b3', frames: 72, exact: true, cut: true, prompt: 'Three', seed: 3},
+    ],
+    bridges: [{before: 'b2', frames: 29, seed: 1, prompt: ''}],
+    audio_clips: [
+      {slot: 'audio1', file: FILE, start: 0, source_start: 0, duration: 9, through_bridges: true, in_full_video: true},
+    ],
+  }));
+  assert.deepEqual(model.audioBoxSpans(predDisabled).map((s) => s.inserted), [undefined, undefined, undefined]);
+  assert.deepEqual(model.baseAudioBoxSpans(predDisabled).map((s) => s.inserted), [undefined, undefined, undefined]);
+  assert.deepEqual(lockEligibility(predDisabled, predDisabled.audio_clips[0]), {ok: true, conflicts: []});
+});
+
+test('multi-track timeline keeps active bridge shift while excluding disabled-adjacent bridge', () => {
+  const state = model.parseState(JSON.stringify({
+    version: 1,
+    requires: ['timeline-tracks-1', 'clip-edits-1', 'audio-through-bridges-1'],
+    tracks: [
+      {id: 'v1', type: 'video', name: 'V1'},
+      {id: 'a1', type: 'audio', name: 'A1'},
+    ],
+    boxes: [
+      {id: 'b1', track: 'v1', start: 0, frames: 72, exact: true, prompt: 'One', seed: 1},
+      {id: 'b2', track: 'v1', start: 72, frames: 72, exact: true, cut: true, prompt: 'Two', seed: 2},
+      {id: 'b3', track: 'v1', start: 144, frames: 72, exact: true, cut: true, disabled: true, prompt: 'Three', seed: 3},
+      {id: 'b4', track: 'v1', start: 216, frames: 72, exact: true, cut: true, prompt: 'Four', seed: 4},
+    ],
+    bridges: [
+      {before: 'b2', frames: 12, seed: 1, prompt: ''},
+      {before: 'b3', frames: 29, seed: 2, prompt: ''},
+    ],
+    audio_clips: [
+      {slot: 'audio1', track: 'a1', file: FILE, start: 0, source_start: 0, duration: 12, through_bridges: true, in_full_video: true},
+    ],
+  }));
+
+  const spans = model.audioBoxSpans(state);
+  // Active bridge before b2 (12f = 0.5s) shifts b2, b3, b4 by 0.5s; disabled-adjacent bridge before b3 (29f) is ignored.
+  assert.deepEqual(spans.map((s) => s.inserted), [undefined, 0.5, 0.5, 0.5]);
+  assert.deepEqual(model.baseAudioBoxSpans(state).map((s) => s.inserted), [undefined, 0.5, 0.5, 0.5]);
+
+  const resolved = resolveWindows(state.audio_clips[0], spans);
+  assert.deepEqual(
+    resolved.map((w) => [w.box, w.source_start]),
+    [['b1', 0], ['b2', 3.5], ['b3', 6.5], ['b4', 9.5]],
+  );
+  const parts = [
+    {frames: 72, coverage: [{box: 'b1', first: 0, frames: 72}], inserted: false},
+    {frames: 12, coverage: [], inserted: true},
+    {frames: 72, coverage: [{box: 'b2', first: 0, frames: 72}], inserted: false},
+    {frames: 72, coverage: [], inserted: false},
+    {frames: 72, coverage: [{box: 'b4', first: 0, frames: 72}], inserted: false},
+  ];
+  const out = coalesceWindows(outputWindows(state.audio_clips[0], resolved, parts));
+  // Active bridge (0.5s) is backfilled continuously across b1 + bridge + b2 (6.5s); disabled b3 gap (inserted: false) is silent; b4 resumes at 9.5s.
+  assert.deepEqual(
+    out.map((w) => [w.start, w.source_start, w.duration]),
+    [[0, 0, 6.5], [9.5, 9.5, 3]],
+  );
 });

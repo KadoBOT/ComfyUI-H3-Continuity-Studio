@@ -752,12 +752,28 @@ def _is_clip_retimed(timeline, index):
 def _attach_inserted_bridges(timeline, spans):
     if timeline.bridges:
         at = {box.id: round(box_start(timeline, index) * FPS) for index, box in enumerate(timeline.boxes)}
+        disabled_ids = {box.id for index, box in enumerate(timeline.boxes) if clip_disabled(timeline, index)}
+        index_by_id = {box.id: index for index, box in enumerate(timeline.boxes)} if disabled_ids else {}
+
+        def _bridge_adjacent_disabled(bridge):
+            if not disabled_ids:
+                return False
+            bid = bridge["before"]
+            if bid in disabled_ids:
+                return True
+            idx = index_by_id.get(bid)
+            if idx is None:
+                return False
+            prev_idx = previous_index(timeline, idx)
+            return prev_idx is not None and timeline.boxes[prev_idx].id in disabled_ids
+
         bridges = [
             (at[bridge["before"]], bridge["frames"])
             for bridge in timeline.bridges
             if bridge["before"] in at
             and bridge.get("mode", "insert") not in ("edit", "replace")
             and bridge.get("bypass") is not True
+            and not _bridge_adjacent_disabled(bridge)
         ]
         for span in spans:
             frames = sum(count for start, count in bridges if start <= at[span["id"]])

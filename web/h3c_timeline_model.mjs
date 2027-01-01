@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=6f800b646033';
-import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=f5d57cea93c3';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=6f800b646033';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=f022756c18fb';
+import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=88f2c29dbe1b';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=f022756c18fb';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=02e6ecbdfc3c';
 import {CACHED_REF_COPY} from './h3c_copy.mjs?v=d89bc6b31170';
@@ -3024,13 +3024,40 @@ export function activeAudioClips(state, index, context = 0, renderIndex = null) 
   return result;
 }
 
+function activeInsertedAudioBridges(state, trackIndex = null) {
+  if (!(state.bridges ?? []).length) return [];
+  const disabledIds = new Set();
+  for (let i = 0; i < state.boxes.length; i++) {
+    if (state.boxes[i]?.disabled === true) disabledIds.add(state.boxes[i].id);
+  }
+  const indexById = trackIndex?.indexById ?? null;
+  const bridgeAdjacentDisabled = (bridge) => {
+    if (!disabledIds.size) return false;
+    const bid = bridge?.before;
+    if (disabledIds.has(bid)) return true;
+    const afterIdx = indexById ? indexById.get(bid) : state.boxes.findIndex((box) => box.id === bid);
+    if (afterIdx == null || afterIdx < 0) return false;
+    const prevIdx = tracks.enabled(state)
+      ? tracks.previousIndex(state, afterIdx, true, trackIndex)
+      : (afterIdx > 0 ? afterIdx - 1 : null);
+    return prevIdx != null && disabledIds.has(state.boxes[prevIdx]?.id);
+  };
+  return keptBridges(state).filter(
+    (bridge) => !isReplacement(bridge)
+      && !isEditBridge(bridge)
+      && bridge.bypass !== true
+      && !bridgeAdjacentDisabled(bridge),
+  );
+}
+
 // Un-retimed base-take spans `{id, start, duration[, inserted]}` in seconds for base generation callers,
 // matching `timeline.base_audio_box_spans`.
 export function baseAudioBoxSpans(state, index = null) {
   if (index?.baseSpans) return index.baseSpans;
-  const list = index?.placements ?? index?.trackIndex?.placements ?? tracks.placements(state);
+  const trackIndex = index?.trackIndex ?? (index?.indexById ? index : null);
+  const list = index?.placements ?? trackIndex?.placements ?? tracks.placements(state);
   const isTracks = tracks.enabled(state);
-  const bridges = (state.bridges ?? []).length ? keptBridges(state).filter((bridge) => !isReplacement(bridge)) : [];
+  const bridges = activeInsertedAudioBridges(state, trackIndex);
   const at = new Map(bridges.length ? list.map((p) => [p.id, p.start]) : []);
   return list.map((p, i) => {
     const box = state.boxes[i];
@@ -3045,9 +3072,10 @@ export function baseAudioBoxSpans(state, index = null) {
 // inserted bridge `inserted`, the seconds of bridge the full video plays before the box.
 export function audioBoxSpans(state, index = null) {
   if (index?.spans) return index.spans;
-  const list = index?.placements ?? index?.trackIndex?.placements ?? tracks.placements(state);
+  const trackIndex = index?.trackIndex ?? (index?.indexById ? index : null);
+  const list = index?.placements ?? trackIndex?.placements ?? tracks.placements(state);
   const isTracks = tracks.enabled(state);
-  const bridges = (state.bridges ?? []).length ? keptBridges(state).filter((bridge) => !isReplacement(bridge)) : [];
+  const bridges = activeInsertedAudioBridges(state, trackIndex);
   const at = new Map(bridges.length ? list.map((p) => [p.id, p.start]) : []);
   return list.map((p, i) => {
     const box = state.boxes[i];

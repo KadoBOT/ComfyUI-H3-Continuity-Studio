@@ -182,7 +182,7 @@ class FullVideoTest(unittest.TestCase):
         bridge = slice(4 * RATE + 60, round(4.5 * RATE) - 60)
         self.assertTrue(torch.equal(both[0, bridge], alone[0, bridge]))
 
-    def test_a_stretch_with_no_picture_is_played_through_too(self):
+    def test_a_non_inserted_gap_is_not_backfilled_by_through_bridges(self):
         gap = [dict(frames=96, coverage=[dict(box='a', first=0, frames=96)]), dict(frames=12, coverage=[], inserted=False),
                dict(frames=96, coverage=[dict(box='b', first=0, frames=96)])]
         spans = [SPANS[0], dict(id='b', start=4.5, duration=4)]
@@ -190,9 +190,40 @@ class FullVideoTest(unittest.TestCase):
         recording['box_windows'] = audio_windows.capture(recording, spans, {'file': recording['file']})
         windows = audio_windows.on_output(recording, audio_windows.resolve(recording, spans), gap)
         self.assertEqual([(w['start'], w['source_start'], w['duration']) for w in audio_windows.coalesce(windows)],
-                         [(0, 0, 8.5)])
+                         [(0, 0, 4), (4.5, 4.5, 4)])
         recording.pop('through_bridges')
         self.assertEqual(len(audio_windows.coalesce(audio_windows.on_output(recording, audio_windows.resolve(recording, spans), gap))), 2)
+
+    def test_disabled_adjacent_bridges_are_excluded_from_spans_and_output(self):
+        parsed = parse(
+            [
+                box('b1', 72, exact=True),
+                box('b2', 72, cut=True, exact=True, disabled=True),
+                box('b3', 72, cut=True, exact=True),
+            ],
+            audio_clips=[clip(start=0, source_start=0, duration=9, through_bridges=True, in_full_video=True)],
+            requires=['clip-edits-1', THROUGH, 'join-bridges-1'],
+            bridges=[dict(before='b2', mode='flf2va', frames=48)],
+        )
+        spans = timeline.audio_box_spans(parsed)
+        self.assertEqual(spans, [
+            dict(id='b1', start=0, duration=3.0),
+            dict(id='b2', start=3.0, duration=3.0),
+            dict(id='b3', start=6.0, duration=3.0),
+        ])
+        self.assertEqual(timeline.base_audio_box_spans(parsed), spans)
+        locked = dict(parsed.audio_clips[0], box_windows=audio_windows.capture(parsed.audio_clips[0], spans, {'file': parsed.audio_clips[0]['file']}))
+        resolved = audio_windows.resolve(locked, spans)
+        b3 = next(w for w in resolved if w['box'] == 'b3')
+        self.assertEqual(b3['source_start'], 6.0)
+        disabled_gap_parts = [
+            dict(frames=72, coverage=[dict(box='b1', first=0, frames=72)], inserted=False),
+            dict(frames=72, coverage=[], inserted=False),
+            dict(frames=72, coverage=[dict(box='b3', first=0, frames=72)], inserted=False),
+        ]
+        out = audio_windows.coalesce(audio_windows.on_output(locked, resolved, disabled_gap_parts))
+        self.assertEqual([(w['box'], w['start'], w['source_start'], w['duration']) for w in out],
+                         [('b1', 0.0, 0.0, 3.0), ('b3', 6.0, 6.0, 3.0)])
 
     def test_a_locked_recording_that_plays_through_is_not_broken_by_the_bridge(self):
         self.assertEqual(len([problem for problem in dialogue.lock_conflicts(film(song(in_full_video=True, locked=True)))

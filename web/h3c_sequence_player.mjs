@@ -9,14 +9,14 @@ import {
   AUDIO_VOLUME_KEYFRAMES_MAX,
   keptCutTransitions,
   isCutTransitionAudioActive,
-} from './h3c_timeline_model.mjs?v=6f800b646033';
-import {applyVideoPitchPreserve} from './h3c_partial_video.mjs?v=92d3d00667f0';
+} from './h3c_timeline_model.mjs?v=f022756c18fb';
+import {applyVideoPitchPreserve} from './h3c_partial_video.mjs?v=92d131ad44a7';
 import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
-import {timelineAudioParts, resolveWindows, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=f5d57cea93c3';
+import {timelineAudioParts, resolveWindows, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=88f2c29dbe1b';
 import {icon} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindActionButton, syncToggleButton} from './h3c_a11y.mjs?v=07682f0adb7b';
-import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=4a7a0dbf353f';
+import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=6f32c1132468';
 
 const STYLE_ID = 'h3csp-style';
 const PRELOAD_REMAINING_SEC = 2.5;
@@ -378,13 +378,24 @@ function resolveSoundtrackFile(state, status, clip) {
 
 function buildAudioBoxSpans(state, trackIndex) {
   const beforePos = new Map();
+  const disabledIds = new Set();
   for (let i = 0; i < state.boxes.length; i++) {
     const box = state.boxes[i];
+    if (box?.disabled === true) disabledIds.add(box.id);
     if (box?.cut) beforePos.set(box.id, trackIndex.placements[i].start);
   }
+  const bridgeAdjacentDisabled = (bid) => {
+    if (!disabledIds.size) return false;
+    if (disabledIds.has(bid)) return true;
+    const afterIdx = trackIndex.indexById?.get(bid);
+    if (afterIdx == null) return false;
+    const prevIdx = tracks.previousIndex(state, afterIdx, true, trackIndex);
+    return prevIdx != null && disabledIds.has(state.boxes[prevIdx]?.id);
+  };
   const cutBridges = [];
   for (const br of state.bridges ?? []) {
     if (!br || !br.before || br.bypass === true || br.mode === 'replace' || br.mode === 'edit') continue;
+    if (bridgeAdjacentDisabled(br.before)) continue;
     const frames = Number(br.frames);
     if (!Number.isFinite(frames) || frames <= 0) continue;
     const cutAt = beforePos.get(br.before);
