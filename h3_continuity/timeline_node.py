@@ -6386,12 +6386,28 @@ class H3C_Timeline(io.ComfyNode):
     def _load_gpu_flatten_context_frames(
         folder, parsed, manifest, index, base_entry, base_video, out_ctx, width, height, vae
     ):
-        """Return `(out_ctx, height, width, 3)` float RGB context frames from predecessor tail or `vae.decode`, or None."""
+        """Return `(out_ctx, height, width, 3)` float RGB context frames from `vae.decode(base_video)` or clean predecessor tail, or None."""
         from fractions import Fraction
         import av
         import numpy as np
         import torch
         from . import color as color_mod, media as media_mod
+
+        if out_ctx <= 0:
+            return None
+
+        if base_video is not None and vae is not None and callable(getattr(vae, "decode", None)):
+            ctx_tokens = timing.tokens_for_frames(out_ctx)
+            if base_video.ndim == 5 and base_video.shape[2] >= ctx_tokens:
+                with torch.no_grad():
+                    decoded_px = vae.decode(base_video[:1, :, :ctx_tokens])
+                ctx_t = decoded_px.reshape(-1, *decoded_px.shape[-3:])[..., :3].float().cpu()
+                if ctx_t.shape[0] > 0:
+                    if ctx_t.shape[1] != height or ctx_t.shape[2] != width:
+                        ctx_t = torch.nn.functional.interpolate(
+                            ctx_t.movedim(-1, 1), size=(height, width), mode="bilinear", align_corners=False
+                        ).movedim(1, -1)
+                    return media_mod.fit_frame_count(ctx_t, out_ctx)
 
         carried_from = base_entry.get("carried_from") if isinstance(base_entry, dict) else None
         pred_dir, pred = None, None
@@ -6406,7 +6422,13 @@ class H3C_Timeline(io.ComfyNode):
                 if found is not None:
                     pred_dir, pred = found
 
-        if pred_dir and isinstance(pred, dict) and isinstance(pred.get("video"), dict) and pred["video"].get("file"):
+        if (
+            pred_dir
+            and isinstance(pred, dict)
+            and isinstance(pred.get("video"), dict)
+            and pred["video"].get("file")
+            and not box_checks.is_post_processed_video(pred)
+        ):
             pred_path = os.path.join(pred_dir, pred["video"]["file"])
             if os.path.isfile(pred_path):
                 _, _, _, _, pred_rate, pred_space = media_mod._signature(pred_path)
@@ -6434,16 +6456,6 @@ class H3C_Timeline(io.ComfyNode):
                         pos += 1
                     if len(decoded_ctx) == out_ctx:
                         return torch.from_numpy(np.stack(decoded_ctx, axis=0)).float()
-
-        if base_video is not None and vae is not None and hasattr(vae, "decode"):
-            ctx_tokens = timing.tokens_for_frames(out_ctx)
-            decoded_px = vae.decode(base_video[:1, :, :ctx_tokens])
-            ctx_t = decoded_px.reshape(-1, *decoded_px.shape[-3:])[..., :3].float().cpu()
-            if ctx_t.shape[1] != height or ctx_t.shape[2] != width:
-                ctx_t = torch.nn.functional.interpolate(
-                    ctx_t.movedim(-1, 1), size=(height, width), mode="bilinear", align_corners=False
-                ).movedim(1, -1)
-            return media_mod.fit_frame_count(ctx_t, out_ctx)
         return None
 
     @classmethod

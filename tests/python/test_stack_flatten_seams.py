@@ -1162,6 +1162,7 @@ class _FakeVideoVAE:
         self.calls = 0
         self.decode_calls = 0
         self.last_frames = None
+        self.last_decode_shape = None
 
     def encode(self, pixels):
         self.calls += 1
@@ -1173,6 +1174,7 @@ class _FakeVideoVAE:
 
     def decode(self, latents):
         self.decode_calls += 1
+        self.last_decode_shape = tuple(latents.shape)
         tokens = int(latents.shape[2])
         frames = 1 if tokens <= 1 else (tokens - 1) * 4 + 1
         h = int(latents.shape[3]) * 16
@@ -1778,16 +1780,40 @@ class GpuFlattenContinuityAndAudioOffsetTests(unittest.TestCase):
             [box("a", 56, "First.", cut=True, exact=True), box("b", 34, "Second.", cut=False, exact=True)],
             requires=[patches.FEATURE],
         )))
-        fake_vae = _FakeVideoVAE(fill=0.77, decode_fill=0.42)
-        ctx_archived = timeline_node.H3C_Timeline._load_gpu_flatten_context_frames(
-            self.folder, tl_single, manifest, 1, seg2, v2, 22, SIZE, SIZE, fake_vae
-        )
-        self.assertEqual(fake_vae.decode_calls, 0)
-        self.assertEqual(tuple(ctx_archived.shape), (22, SIZE, SIZE, 3))
-        self.assertGreater(float(ctx_archived[..., 0].mean()), 0.7)
-        self.assertLess(float(ctx_archived[..., 2].mean()), 0.3)
+        ctx_tokens = timing.tokens_for_frames(22)
 
-        # 2. Missing carried_from falls straight through to vae.decode (must NOT decode seg1_new at index 1).
+        # 1a. base_video + vae.decode available: decodes base_video[:1, :, :ctx_tokens] first and never opens pred MP4.
+        fake_vae = _FakeVideoVAE(fill=0.77, decode_fill=0.42)
+        with mock.patch("av.open", side_effect=AssertionError("predecessor MP4 must not be read when vae.decode is available")):
+            ctx_from_latent = timeline_node.H3C_Timeline._load_gpu_flatten_context_frames(
+                self.folder, tl_single, manifest, 1, seg2, v2, 22, SIZE, SIZE, fake_vae
+            )
+        self.assertEqual(fake_vae.decode_calls, 1)
+        self.assertEqual(fake_vae.last_decode_shape, (1, 24, ctx_tokens, SIZE // 16, SIZE // 16))
+        self.assertEqual(tuple(ctx_from_latent.shape), (22, SIZE, SIZE, 3))
+        self.assertTrue(torch.allclose(ctx_from_latent, torch.full_like(ctx_from_latent, 0.42)))
+
+        # Resizes decoded prefix frames when requested (height, width) differs from decoded size.
+        fake_vae_resize = _FakeVideoVAE(fill=0.77, decode_fill=0.33)
+        ctx_resized = timeline_node.H3C_Timeline._load_gpu_flatten_context_frames(
+            self.folder, tl_single, manifest, 1, seg2, v2, 22, SIZE * 2, SIZE * 2, fake_vae_resize
+        )
+        self.assertEqual(fake_vae_resize.decode_calls, 1)
+        self.assertEqual(tuple(ctx_resized.shape), (22, SIZE * 2, SIZE * 2, 3))
+        self.assertTrue(torch.allclose(ctx_resized, torch.full_like(ctx_resized, 0.33)))
+
+        # 1b. Archived carried_from fallback when base_video is None or vae lacks decode:
+        # must decode archived take (red), NOT the newly re-rendered active take (blue).
+        encode_only_vae = type("EncodeOnlyVAE", (), {"encode": lambda self, px: None})()
+        for base_v_arg, vae_arg in ((None, fake_vae), (v2, encode_only_vae)):
+            ctx_archived = timeline_node.H3C_Timeline._load_gpu_flatten_context_frames(
+                self.folder, tl_single, manifest, 1, seg2, base_v_arg, 22, SIZE, SIZE, vae_arg
+            )
+            self.assertEqual(tuple(ctx_archived.shape), (22, SIZE, SIZE, 3))
+            self.assertGreater(float(ctx_archived[..., 0].mean()), 0.7)
+            self.assertLess(float(ctx_archived[..., 2].mean()), 0.3)
+
+        # 2. Missing carried_from: decodes base_video when available, or returns None when falling back (must NOT decode seg1_new).
         seg2_missing = {**seg2, "carried_from": "2099-01-01T00:00:00"}
         fake_vae_missing = _FakeVideoVAE(fill=0.77, decode_fill=0.42)
         ctx_missing = timeline_node.H3C_Timeline._load_gpu_flatten_context_frames(
@@ -1795,8 +1821,13 @@ class GpuFlattenContinuityAndAudioOffsetTests(unittest.TestCase):
         )
         self.assertEqual(fake_vae_missing.decode_calls, 1)
         self.assertTrue(torch.allclose(ctx_missing, torch.full_like(ctx_missing, 0.42)))
+        self.assertIsNone(
+            timeline_node.H3C_Timeline._load_gpu_flatten_context_frames(
+                self.folder, tl_single, manifest, 1, seg2_missing, None, 22, SIZE, SIZE, fake_vae_missing
+            )
+        )
 
-        # 3. Multi-track timeline without carried_from: uses rules.previous_index(parsed, index, adjacent=True).
+        # 3. Multi-track timeline without carried_from: fallback uses rules.previous_index(parsed, index, adjacent=True).
         # boxes = [a (v1: 0..56, red), c (v2: 0..56, blue), b (v1: 56..90, green)]
         seg_a = _write_segment(
             self.folder, "seg_mt_a", _solid_frames(56, (0.9, 0.1, 0.1)), w56,
@@ -1824,22 +1855,50 @@ class GpuFlattenContinuityAndAudioOffsetTests(unittest.TestCase):
                 {"id": "b", "frames": 34, "prompt": "B.", "cut": False, "exact": True, "track": "v1", "start": 56},
             ],
         }))
-        # Clip b (index 2 on v1) must resolve same-track adjacent predecessor a (red), NOT flat-array index 2 (c, blue).
-        fake_vae_b = _FakeVideoVAE(fill=0.77, decode_fill=0.42)
+        # Clip b (index 2 on v1) falls back to same-track adjacent predecessor a (red), NOT flat-array index 2 (c, blue).
         ctx_b = timeline_node.H3C_Timeline._load_gpu_flatten_context_frames(
-            self.folder, tl_mt, mt_manifest, 2, seg_b, v2, 22, SIZE, SIZE, fake_vae_b
+            self.folder, tl_mt, mt_manifest, 2, seg_b, None, 22, SIZE, SIZE, encode_only_vae
         )
-        self.assertEqual(fake_vae_b.decode_calls, 0)
         self.assertGreater(float(ctx_b[..., 0].mean()), 0.7)
         self.assertLess(float(ctx_b[..., 2].mean()), 0.3)
 
-        # Clip c (index 1 on v2, first clip on its track) has no adjacent same-track predecessor -> falls through to vae.decode.
+        # Clip c (index 1 on v2, first clip on its track) has no adjacent same-track predecessor -> returns None on fallback,
+        # and decodes base_video when vae.decode is available.
+        self.assertIsNone(
+            timeline_node.H3C_Timeline._load_gpu_flatten_context_frames(
+                self.folder, tl_mt, mt_manifest, 1, seg_c, None, 22, SIZE, SIZE, encode_only_vae
+            )
+        )
         fake_vae_c = _FakeVideoVAE(fill=0.77, decode_fill=0.42)
         ctx_c = timeline_node.H3C_Timeline._load_gpu_flatten_context_frames(
             self.folder, tl_mt, mt_manifest, 1, seg_c, v2, 22, SIZE, SIZE, fake_vae_c
         )
         self.assertEqual(fake_vae_c.decode_calls, 1)
         self.assertTrue(torch.allclose(ctx_c, torch.full_like(ctx_c, 0.42)))
+
+        # 4. Post-processed predecessor MP4s (interpolated fps != 24 or resized vs latent_width/height) are rejected on fallback.
+        seg_interp = copy.deepcopy(seg_a)
+        seg_interp["video"]["fps"] = 48
+        mt_interp = {"version": 1, "name": "seq_gpu", "segments": [seg_interp, seg_c, seg_b], "patches": [], "takes": []}
+        with mock.patch("av.open", side_effect=AssertionError("post-processed MP4 must not be opened")):
+            self.assertIsNone(
+                timeline_node.H3C_Timeline._load_gpu_flatten_context_frames(
+                    self.folder, tl_mt, mt_interp, 2, seg_b, None, 22, SIZE, SIZE, encode_only_vae
+                )
+            )
+
+        seg_resized = copy.deepcopy(seg_a)
+        seg_resized["latent_width"] = SIZE
+        seg_resized["latent_height"] = SIZE
+        seg_resized["video"]["width"] = SIZE * 2
+        seg_resized["video"]["height"] = SIZE * 2
+        mt_resized = {"version": 1, "name": "seq_gpu", "segments": [seg_resized, seg_c, seg_b], "patches": [], "takes": []}
+        with mock.patch("av.open", side_effect=AssertionError("resized MP4 must not be opened")):
+            self.assertIsNone(
+                timeline_node.H3C_Timeline._load_gpu_flatten_context_frames(
+                    self.folder, tl_mt, mt_resized, 2, seg_b, v2, 22, SIZE, SIZE, encode_only_vae
+                )
+            )
 
     def test_gpu_flatten_on_grid_trim_out_ctx_zero_fallback_zero_pads_audio_tail(self):
         # On-grid trim_out=34 on clip2_played=51 (ctx=22 -> clip_end_l=56 on 17k+5 grid) with visual-only spatial_mask
