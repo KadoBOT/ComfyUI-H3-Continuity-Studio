@@ -542,12 +542,37 @@ class NleExportFormatsTest(unittest.TestCase):
             "boxes": [{"id": "b1", "frames": 48, "exact": True, "cut": True, "seed": 1, "prompt": "Shot"}],
         }
 
-        # Missing manifest.json on an unrendered sequence still succeeds with offline media
+        # Missing manifest.json on an unrendered sequence still succeeds with offline media,
+        # including when a clip requires compositing and materialize_stacks=True
         unrendered_dir = self.seq_root / "unrendered_seq"
         unrendered_dir.mkdir()
         ok_res = nle_export.export_timeline(simple_tl, format="otio", folder=str(unrendered_dir))
         self.assertTrue(ok_res["ok"])
         self.assertEqual(ok_res["summary"]["online_assets"], 0)
+
+        offline_comp_tl = {
+            "version": 1,
+            "requires": ["clip-edits-1"],
+            "boxes": [
+                {
+                    "id": "b1",
+                    "frames": 48,
+                    "exact": True,
+                    "cut": True,
+                    "seed": 1,
+                    "prompt": "Offline composited shot",
+                    "patches": [{"id": "p1", "kind": "audio_patch", "audio_mode": "mute", "in_frame": 0, "out_frame": 24}],
+                }
+            ],
+        }
+        (unrendered_dir / "stack@b1.mp4").write_bytes(b"STALE_OFFLINE_STACK")
+        with mock.patch("h3_continuity.stacks.substitute", side_effect=AssertionError("should not materialize offline clip")):
+            offline_comp_res = nle_export.export_timeline(
+                offline_comp_tl, format="otio", folder=str(unrendered_dir), materialize_stacks=True
+            )
+        self.assertTrue(offline_comp_res["ok"])
+        self.assertEqual(offline_comp_res["summary"]["online_assets"], 0)
+        self.assertNotIn("stack@b1.mp4", offline_comp_res["content"])
 
         # Invalid JSON in manifest.json fails fast with manifest path in error
         bad_json_dir = self.seq_root / "bad_json_seq"
@@ -626,6 +651,103 @@ class NleExportFormatsTest(unittest.TestCase):
             pure_res = nle_export.export_timeline(comp_tl, format="fcpxml", folder=str(comp_dir), materialize_stacks=False)
             self.assertNotIn("stack@c1.mp4", pure_res["content"])
             self.assertIn("seg_0001.mp4", pure_res["content"])
+
+        # 3. Out-of-range composited clip is ignored under In/Out range export even when its stack fails,
+        #    while an in-range rendered composited clip still fails fast
+        range_dir = self.seq_root / "range_comp_seq"
+        range_dir.mkdir()
+        (range_dir / "seg_0001.mp4").write_bytes(b"CLIP_ONE")
+        (range_dir / "seg_0002.mp4").write_bytes(b"CLIP_TWO_NEEDS_STACK")
+        range_manifest = {
+            "version": 1,
+            "name": "range_comp_seq",
+            "segments": [
+                {
+                    "index": 1,
+                    "stem": "seg_0001",
+                    "frames": 48,
+                    "context_frames": 0,
+                    "audio_sample_rate": 48000,
+                    "timeline": {"box": "r1", "seed": 1},
+                    "video": {"file": "seg_0001.mp4", "played_frames": 48, "width": 1280, "height": 720, "fps": 24},
+                },
+                {
+                    "index": 2,
+                    "stem": "seg_0002",
+                    "frames": 48,
+                    "context_frames": 0,
+                    "audio_sample_rate": 48000,
+                    "timeline": {"box": "r2", "seed": 2},
+                    "video": {"file": "seg_0002.mp4", "played_frames": 48, "width": 1280, "height": 720, "fps": 24},
+                },
+            ],
+            "bridges": [],
+            "patches": [],
+        }
+        (range_dir / "manifest.json").write_text(json.dumps(range_manifest), encoding="utf-8")
+        range_tl = {
+            "version": 1,
+            "requires": ["clip-edits-1"],
+            "boxes": [
+                {"id": "r1", "frames": 48, "exact": True, "cut": True, "seed": 1, "prompt": "Clean in-range shot"},
+                {
+                    "id": "r2",
+                    "frames": 48,
+                    "exact": True,
+                    "cut": True,
+                    "seed": 2,
+                    "prompt": "Out-of-range draft stack shot",
+                    "patches": [{"id": "p2", "kind": "audio_patch", "audio_mode": "mute", "in_frame": 0, "out_frame": 24}],
+                },
+            ],
+        }
+        with mock.patch("h3_continuity.stacks.substitute", side_effect=RuntimeError("out-of-range stack boom")) as mock_sub:
+            in_range_ok = nle_export.export_timeline(
+                range_tl,
+                format="otio",
+                folder=str(range_dir),
+                materialize_stacks=True,
+                in_frame=0,
+                out_frame=48,
+            )
+            self.assertTrue(in_range_ok["ok"])
+            self.assertEqual(in_range_ok["summary"]["clips"], 1)
+            self.assertEqual(in_range_ok["summary"]["online_assets"], 1)
+            mock_sub.assert_not_called()
+
+            # Including r2 in the requested range still fails fast
+            with self.assertRaisesRegex(RuntimeError, "out-of-range stack boom"):
+                nle_export.export_timeline(
+                    range_tl,
+                    format="otio",
+                    folder=str(range_dir),
+                    materialize_stacks=True,
+                    in_frame=48,
+                    out_frame=96,
+                )
+
+        # 4. Unrendered clip with a patch alongside a rendered plain clip preserves offline placeholder
+        draft_dir = self.seq_root / "draft_comp_seq"
+        draft_dir.mkdir()
+        (draft_dir / "seg_0001.mp4").write_bytes(b"CLIP_ONE")
+        draft_manifest = {
+            "version": 1,
+            "name": "draft_comp_seq",
+            "segments": [range_manifest["segments"][0]],
+            "bridges": [],
+            "patches": [],
+        }
+        (draft_dir / "manifest.json").write_text(json.dumps(draft_manifest), encoding="utf-8")
+        with mock.patch("h3_continuity.stacks.substitute", side_effect=AssertionError("should not materialize unrendered clip")):
+            draft_ok = nle_export.export_timeline(
+                range_tl,
+                format="otio",
+                folder=str(draft_dir),
+                materialize_stacks=True,
+            )
+        self.assertTrue(draft_ok["ok"])
+        self.assertEqual(draft_ok["summary"]["clips"], 2)
+        self.assertEqual(draft_ok["summary"]["online_assets"], 1)
 
     def test_standalone_otio_honors_relative_vs_absolute_media_path_mode_and_preserves_zip(self) -> None:
         def _collect_target_urls(otio_doc: dict) -> list[str]:
@@ -859,6 +981,114 @@ class NleExportRouteIntegrationTest(unittest.IsolatedAsyncioTestCase):
         rel_otio = json.loads(json.loads(resp_rel.body.decode("utf-8"))["content"])
         v1_ref = rel_otio["tracks"]["children"][0]["children"][0]["media_reference"]
         self.assertEqual(v1_ref["target_url"], "seg_0001.mp4")
+
+        # 8. HTTP route (handle_export_request, materialize_stacks=True) preserves offline placeholder
+        #    for an unrendered timeline whose clip requires compositing
+        offline_comp_dir = self.seq_root / "offline_comp_route_seq"
+        offline_comp_dir.mkdir(parents=True)
+        offline_comp_tl = {
+            "version": 1,
+            "requires": ["clip-edits-1"],
+            "boxes": [
+                {
+                    "id": "oc1",
+                    "frames": 48,
+                    "exact": True,
+                    "cut": True,
+                    "seed": 1,
+                    "prompt": "Offline comp shot",
+                    "patches": [{"id": "p1", "kind": "audio_patch", "audio_mode": "mute", "in_frame": 0, "out_frame": 24}],
+                }
+            ],
+        }
+        with mock.patch("h3_continuity.stacks.substitute", side_effect=AssertionError("offline route should not build stack")):
+            resp_offline_comp = await routes.timeline_export_nle(
+                _FakeJsonRequest({
+                    "name": "offline_comp_route_seq",
+                    "timeline": offline_comp_tl,
+                    "format": "otio",
+                })
+            )
+        self.assertEqual(resp_offline_comp.status, 200)
+        offline_payload = json.loads(resp_offline_comp.body.decode("utf-8"))
+        self.assertTrue(offline_payload["ok"])
+        self.assertEqual(offline_payload["summary"]["online_assets"], 0)
+
+        # 9. HTTP route In/Out range export ignores an out-of-range clip with a missing/failing stack,
+        #    while failing fast (HTTP 400) when the rendered failing stack is in-range
+        range_route_dir = self.seq_root / "range_route_seq"
+        range_route_dir.mkdir(parents=True)
+        (range_route_dir / "seg_0001.mp4").write_bytes(b"ROUTE_CLIP_1")
+        (range_route_dir / "seg_0002.mp4").write_bytes(b"ROUTE_CLIP_2")
+        range_route_manifest = {
+            "version": 1,
+            "name": "range_route_seq",
+            "segments": [
+                {
+                    "index": 1,
+                    "frames": 48,
+                    "context_frames": 0,
+                    "timeline": {"box": "rc1"},
+                    "video": {"file": "seg_0001.mp4", "played_frames": 48, "width": 1280, "height": 720, "fps": 24},
+                },
+                {
+                    "index": 2,
+                    "frames": 48,
+                    "context_frames": 0,
+                    "timeline": {"box": "rc2"},
+                    "video": {"file": "seg_0002.mp4", "played_frames": 48, "width": 1280, "height": 720, "fps": 24},
+                },
+            ],
+            "bridges": [],
+        }
+        (range_route_dir / "manifest.json").write_text(json.dumps(range_route_manifest), encoding="utf-8")
+        range_route_tl = {
+            "version": 1,
+            "requires": ["clip-edits-1"],
+            "boxes": [
+                {"id": "rc1", "frames": 48, "exact": True, "cut": True, "seed": 1, "prompt": "In-range clip"},
+                {
+                    "id": "rc2",
+                    "frames": 48,
+                    "exact": True,
+                    "cut": True,
+                    "seed": 2,
+                    "prompt": "Out-of-range composited clip",
+                    "patches": [{"id": "p2", "kind": "audio_patch", "audio_mode": "mute", "in_frame": 0, "out_frame": 24}],
+                },
+            ],
+        }
+        with mock.patch("h3_continuity.stacks.substitute", return_value=(range_route_manifest, [])) as mock_route_sub:
+            resp_excl = await routes.timeline_export_nle(
+                _FakeJsonRequest({
+                    "name": "range_route_seq",
+                    "timeline": range_route_tl,
+                    "format": "otio",
+                    "in_frame": 0,
+                    "out_frame": 48,
+                })
+            )
+            self.assertEqual(resp_excl.status, 200)
+            excl_payload = json.loads(resp_excl.body.decode("utf-8"))
+            self.assertTrue(excl_payload["ok"])
+            self.assertEqual(excl_payload["summary"]["clips"], 1)
+            mock_route_sub.assert_not_called()
+
+            resp_incl = await routes.timeline_export_nle(
+                _FakeJsonRequest({
+                    "name": "range_route_seq",
+                    "timeline": range_route_tl,
+                    "format": "otio",
+                    "in_frame": 48,
+                    "out_frame": 96,
+                })
+            )
+            self.assertEqual(resp_incl.status, 400)
+            incl_payload = json.loads(resp_incl.body.decode("utf-8"))
+            self.assertFalse(incl_payload["ok"])
+            self.assertIn("rc2", incl_payload["error"])
+            mock_route_sub.assert_called_once()
+            self.assertEqual(mock_route_sub.call_args.kwargs.get("indices"), {1})
 
 
 if __name__ == "__main__":

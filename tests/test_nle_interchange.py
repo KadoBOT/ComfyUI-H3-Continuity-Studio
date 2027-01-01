@@ -3678,6 +3678,103 @@ class NleExportFailFastAndOtioPathModeTests(unittest.TestCase):
                 )
                 self.assertEqual(resolved_manifest["segments"][0]["video"]["file"], "seg_0001.mp4")
 
+    def test_prepare_manifest_preserves_offline_composited_clips_and_ignores_out_of_range_stacks(self):
+        from unittest import mock
+
+        nle_export = self.nle_export
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            # 1. Offline composited clip (no manifest.json, stale stack@ on disk) succeeds with materialize_stacks=True
+            offline_dir = tmp / "offline"
+            offline_dir.mkdir()
+            _touch_media(offline_dir, "stack@c1.mp4")
+            offline_tl = self._make_timeline(
+                [SimpleNamespace(id="c1", frames=48, cut=True)],
+                patches=[[{"id": "p1", "kind": "audio_patch", "audio_mode": "mute", "in_frame": 0, "out_frame": 24}]],
+            )
+            fake_boom = SimpleNamespace(substitute=mock.Mock(side_effect=AssertionError("must not call substitute")))
+            with mock.patch.dict(sys.modules, {"h3_continuity.stacks": fake_boom}):
+                res = nle_export.export_timeline(
+                    offline_tl, format="otio", folder=str(offline_dir), materialize_stacks=True
+                )
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["summary"]["online_assets"], 0)
+            self.assertNotIn("stack@c1.mp4", res["content"])
+
+            # 2. Single-track In/Out range excludes out-of-range rendered composited clip while failing fast in-range
+            st_dir = tmp / "single_track"
+            st_dir.mkdir()
+            _touch_media(st_dir, "seg_0001.mp4")
+            _touch_media(st_dir, "seg_0002.mp4")
+            st_manifest = {
+                "version": 1,
+                "name": "single_track",
+                "segments": [
+                    {
+                        "index": 1,
+                        "frames": 48,
+                        "context_frames": 0,
+                        "audio_sample_rate": 48000,
+                        "timeline": {"box": "c1"},
+                        "video": {"file": "seg_0001.mp4", "played_frames": 48, "width": 1280, "height": 720, "fps": 24},
+                    },
+                    {
+                        "index": 2,
+                        "frames": 48,
+                        "context_frames": 0,
+                        "audio_sample_rate": 48000,
+                        "timeline": {"box": "c2"},
+                        "video": {"file": "seg_0002.mp4", "played_frames": 48, "width": 1280, "height": 720, "fps": 24},
+                    },
+                ],
+                "bridges": [],
+                "patches": [],
+            }
+            (st_dir / "manifest.json").write_text(json.dumps(st_manifest), encoding="utf-8")
+            st_tl = self._make_timeline(
+                [SimpleNamespace(id="c1", frames=48, cut=True), SimpleNamespace(id="c2", frames=48, cut=True)],
+                patches=[[], [{"id": "p2", "kind": "audio_patch", "audio_mode": "mute", "in_frame": 0, "out_frame": 24}]],
+            )
+            fake_omit = SimpleNamespace(substitute=mock.Mock(return_value=(st_manifest, [])))
+            with mock.patch.dict(sys.modules, {"h3_continuity.stacks": fake_omit}):
+                ok_range = nle_export.export_timeline(
+                    st_tl, format="otio", folder=str(st_dir), materialize_stacks=True, in_frame=0, out_frame=48
+                )
+                self.assertTrue(ok_range["ok"])
+                self.assertEqual(ok_range["summary"]["clips"], 1)
+                fake_omit.substitute.assert_not_called()
+
+                with self.assertRaisesRegex(ValueError, "c2"):
+                    nle_export.export_timeline(
+                        st_tl, format="otio", folder=str(st_dir), materialize_stacks=True, in_frame=48, out_frame=96
+                    )
+                fake_omit.substitute.assert_called_once()
+                self.assertEqual(fake_omit.substitute.call_args.kwargs.get("indices"), {1})
+
+            # 3. Multi-track In/Out range excludes out-of-range composited clip on another track
+            mt_tl = self._make_timeline(
+                [SimpleNamespace(id="c1", frames=48, cut=True), SimpleNamespace(id="c2", frames=48, cut=True)],
+                patches=[[], [{"id": "p2", "kind": "audio_patch", "audio_mode": "mute", "in_frame": 0, "out_frame": 24}]],
+                tracks=[{"id": "v1", "type": "video", "name": "V1"}, {"id": "v2", "type": "video", "name": "V2"}],
+                placements={
+                    "c1": {"id": "c1", "track": "v1", "start": 0, "end": 48},
+                    "c2": {"id": "c2", "track": "v2", "start": 48, "end": 96},
+                },
+            )
+            fake_mt_omit = SimpleNamespace(substitute=mock.Mock(return_value=(st_manifest, [])))
+            with mock.patch.dict(sys.modules, {"h3_continuity.stacks": fake_mt_omit}):
+                mt_ok = nle_export.export_timeline(
+                    mt_tl, format="otio", folder=str(st_dir), materialize_stacks=True, in_frame=0, out_frame=48
+                )
+                self.assertTrue(mt_ok["ok"])
+                fake_mt_omit.substitute.assert_not_called()
+
+                with self.assertRaisesRegex(ValueError, "c2"):
+                    nle_export.export_timeline(
+                        mt_tl, format="otio", folder=str(st_dir), materialize_stacks=True, in_frame=48, out_frame=96
+                    )
+                self.assertEqual(fake_mt_omit.substitute.call_args.kwargs.get("indices"), {1})
+
     def test_otio_target_url_and_export_timeline_honor_media_path_mode(self):
         nle_export = self.nle_export
         with tempfile.TemporaryDirectory() as td:

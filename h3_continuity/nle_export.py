@@ -286,6 +286,131 @@ def _parse_input_timeline(timeline: dict[str, Any] | str | rules.Timeline) -> tu
     return rules.parse(raw_str), raw_dict
 
 
+def _has_rendered_video(entry_dir: str | None, entry: dict[str, Any] | None) -> bool:
+    if not entry_dir or not isinstance(entry, dict):
+        return False
+    vid = entry.get("video")
+    v_file = vid.get("file") if isinstance(vid, dict) else None
+    if not isinstance(v_file, str) or not v_file:
+        return False
+    return os.path.isfile(os.path.join(entry_dir, v_file))
+
+
+def _resolve_base_box_entry(
+    folder: str | None,
+    base_manifest: dict[str, Any],
+    base_seg_by_box: dict[str, dict[str, Any]],
+    idx: int,
+    box_id: str,
+    freeze_cfg: Any,
+    pinned_take: Any,
+) -> tuple[str | None, dict[str, Any] | None]:
+    if isinstance(freeze_cfg, dict) and freeze_cfg.get("source_take"):
+        found = _find_take_by_created_pure(folder, base_manifest, freeze_cfg.get("source_take"))
+        if found is not None:
+            return found[0], copy.deepcopy(found[1])
+    elif pinned_take:
+        found = _find_take_by_created_pure(folder, base_manifest, pinned_take)
+        if found is not None:
+            return found[0], copy.deepcopy(found[1])
+    found_base = base_seg_by_box.get(box_id)
+    if found_base is None:
+        found_base = next(
+            (
+                e
+                for e in (base_manifest.get("segments") or ())
+                if isinstance(e, dict) and e.get("index") == idx + 1
+            ),
+            None,
+        )
+    if found_base is not None:
+        return folder, copy.deepcopy(found_base)
+    return folder, None
+
+
+def _range_box_indices(
+    parsed: rules.Timeline,
+    base_manifest: dict[str, Any],
+    in_frame: int,
+    out_frame: int,
+) -> set[int]:
+    """Return 0-based box indices overlapping `[in_frame, out_frame)` on the projected export timeline."""
+    if getattr(parsed, "tracks", None) is not None:
+        _, range_boxes = nle_interchange.multitrack_range_scope(
+            parsed, base_manifest, None, in_frame, out_frame
+        )
+        return range_boxes
+
+    boxes = list(getattr(parsed, "boxes", None) or ())
+    seg_map, bridge_map = nle_interchange._manifest_entries(base_manifest)
+    active_brs = nle_interchange._active_bridges_list(parsed, None)
+    disabled_list = getattr(parsed, "disabled", None) or ()
+    box_index_by_id = {b.id: idx for idx, b in enumerate(boxes)}
+
+    def _is_disabled(index: int) -> bool:
+        return index < len(disabled_list) and bool(disabled_list[index])
+
+    bridge_info: dict[str, dict[str, Any]] = {}
+    for br in active_brs:
+        bid = br["before"]
+        b_mode = br.get("mode", "insert")
+        is_zero_time = b_mode in ("edit", "replace")
+        after_idx = box_index_by_id.get(bid)
+        if after_idx is None or _is_disabled(after_idx):
+            continue
+        if after_idx > 0 and _is_disabled(after_idx - 1):
+            continue
+        if is_zero_time and after_idx <= 0:
+            continue
+        b_entry = bridge_map.get(bid)
+        b_played = nle_interchange._entry_played_frames(b_entry) if b_entry else 0
+        if is_zero_time:
+            b_frames = int(br.get("left") or 0) + int(br.get("right") or 0)
+            if b_frames <= 0:
+                b_frames = int(br.get("frames") or b_played or 1)
+        else:
+            b_frames = int(br.get("frames") or b_played or 1)
+        bridge_info[bid] = {
+            "mode": b_mode,
+            "frames": b_frames,
+            "left": int(br.get("left") or 0),
+            "right": int(br.get("right") or 0),
+        }
+
+    edit_right_trim: dict[str, int] = {}
+    edit_left_trim: dict[str, int] = {}
+    for idx, box in enumerate(boxes):
+        br = bridge_info.get(box.id)
+        if br and br["mode"] in ("edit", "replace") and idx > 0:
+            edit_right_trim[boxes[idx - 1].id] = br["left"]
+            edit_left_trim[box.id] = br["right"]
+
+    cursor = 0
+    in_range: set[int] = set()
+    for idx, box in enumerate(boxes):
+        br = bridge_info.get(box.id)
+        if br and (br["mode"] in ("insert", "flf2va") or (br["mode"] in ("edit", "replace") and idx > 0)):
+            cursor += br["frames"]
+        entry = seg_map.get(box.id) or seg_map.get(f"__idx_{idx}")
+        played = nle_interchange._entry_played_frames(entry) if entry else 0
+        if entry and entry.get("stack"):
+            _, _, fallback_vis, _, _, _ = nle_interchange._trim_bounds(parsed, idx, int(getattr(box, "frames", 0) or 0))
+            vis = played if played > 0 else fallback_vis
+        else:
+            played = played or int(getattr(box, "frames", 0) or 0)
+            _, _, vis, _, _, _ = nle_interchange._trim_bounds(
+                parsed, idx, int(getattr(box, "frames", played) or played)
+            )
+        dur_tl = max(1, vis - edit_left_trim.get(box.id, 0) - edit_right_trim.get(box.id, 0))
+        if cursor < out_frame and cursor + dur_tl > in_frame:
+            in_range.add(idx)
+        cursor += dur_tl
+
+    if out_frame > cursor:
+        return set()
+    return in_range
+
+
 def _prepare_manifest_and_audio(
     parsed: rules.Timeline,
     *,
@@ -293,15 +418,48 @@ def _prepare_manifest_and_audio(
     manifest: dict[str, Any] | None,
     materialize_stacks: bool,
     audio_roots: dict[str, str] | None,
+    in_frame: int | None = None,
+    out_frame: int | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Resolve active stacks, archived `source_take` / `freeze` takes, and `audio_clips` paths for canonical projection."""
+    resolved_in, resolved_out = nle_interchange.resolve_range_bounds(in_frame, out_frame)
     box_ids = [b.id for b in parsed.boxes]
     base_manifest = copy.deepcopy(manifest) if isinstance(manifest, dict) else _load_manifest_pure(folder, box_ids)
     view_manifest = base_manifest
 
-    if folder and os.path.isdir(folder) and (
-        parsed.layers or any(_box_needs_composited_stack(parsed, i) for i in range(len(parsed.boxes)))
-    ):
+    base_seg_by_box = {
+        (e.get("timeline") or {}).get("box"): e
+        for e in (base_manifest.get("segments") or ())
+        if isinstance(e, dict) and (e.get("timeline") or {}).get("box")
+    }
+
+    st_list = getattr(parsed, "source_take", None) or []
+    freeze_list = getattr(parsed, "freeze", None) or []
+    disabled_list = getattr(parsed, "disabled", None) or []
+
+    in_range_indices: set[int] | None = (
+        _range_box_indices(parsed, base_manifest, resolved_in, resolved_out)
+        if (resolved_in is not None and resolved_out is not None)
+        else None
+    )
+
+    pre_resolved: list[tuple[str | None, dict[str, Any] | None]] = []
+    expected_stack_indices: set[int] = set()
+    for idx, box in enumerate(parsed.boxes):
+        freeze_cfg = freeze_list[idx] if idx < len(freeze_list) else None
+        pinned_take = st_list[idx] if idx < len(st_list) else None
+        base_dir, base_entry = _resolve_base_box_entry(
+            folder, base_manifest, base_seg_by_box, idx, box.id, freeze_cfg, pinned_take
+        )
+        pre_resolved.append((base_dir, base_entry))
+        if in_range_indices is not None and idx not in in_range_indices:
+            continue
+        if idx < len(disabled_list) and disabled_list[idx]:
+            continue
+        if _box_needs_composited_stack(parsed, idx) and _has_rendered_video(base_dir, base_entry):
+            expected_stack_indices.add(idx)
+
+    if folder and os.path.isdir(folder) and expected_stack_indices:
         try:
             from . import stacks as host_stacks
             substituted, _ = host_stacks.substitute(
@@ -312,6 +470,7 @@ def _prepare_manifest_and_audio(
                 16,
                 partial=True,
                 make=bool(materialize_stacks),
+                indices=expected_stack_indices,
             )
             if isinstance(substituted, dict):
                 view_manifest = substituted
@@ -320,36 +479,26 @@ def _prepare_manifest_and_audio(
                 raise
             view_manifest = base_manifest
 
-    base_seg_by_box = {
-        (e.get("timeline") or {}).get("box"): e
-        for e in (base_manifest.get("segments") or ())
-        if isinstance(e, dict) and (e.get("timeline") or {}).get("box")
-    }
     view_seg_by_box = {
         (e.get("timeline") or {}).get("box"): e
         for e in (view_manifest.get("segments") or ())
         if isinstance(e, dict) and (e.get("timeline") or {}).get("box")
     }
 
-    st_list = getattr(parsed, "source_take", None) or []
-    freeze_list = getattr(parsed, "freeze", None) or []
-
     resolved_segments: list[dict[str, Any]] = []
     for idx, box in enumerate(parsed.boxes):
-        needs_comp = _box_needs_composited_stack(parsed, idx)
-        freeze_cfg = freeze_list[idx] if idx < len(freeze_list) else None
-        pinned_take = st_list[idx] if idx < len(st_list) else None
-
+        base_dir, base_entry = pre_resolved[idx]
         chosen_entry: dict[str, Any] | None = None
-        entry_dir: str | None = folder
+        entry_dir: str | None = base_dir
 
-        if needs_comp:
+        if idx in expected_stack_indices:
             v_entry = view_seg_by_box.get(box.id)
             if isinstance(v_entry, dict) and bool(v_entry.get("stack")) and isinstance(v_entry.get("video"), dict):
                 v_file = v_entry["video"].get("file")
                 cand = os.path.join(folder, v_file) if (folder and isinstance(v_file, str) and v_file) else None
                 if cand and os.path.isfile(cand):
                     chosen_entry = copy.deepcopy(v_entry)
+                    entry_dir = folder
             if chosen_entry is None and materialize_stacks:
                 raise ValueError(
                     f"Clip {box.id!r} requires a composited stack for NLE export, "
@@ -357,28 +506,7 @@ def _prepare_manifest_and_audio(
                 )
 
         if chosen_entry is None:
-            if isinstance(freeze_cfg, dict) and freeze_cfg.get("source_take"):
-                found = _find_take_by_created_pure(folder, base_manifest, freeze_cfg.get("source_take"))
-                if found is not None:
-                    entry_dir, found_entry = found
-                    chosen_entry = copy.deepcopy(found_entry)
-            elif pinned_take:
-                found = _find_take_by_created_pure(folder, base_manifest, pinned_take)
-                if found is not None:
-                    entry_dir, found_entry = found
-                    chosen_entry = copy.deepcopy(found_entry)
-            if chosen_entry is None:
-                found_base = base_seg_by_box.get(box.id)
-                if found_base is None:
-                    found_base = next(
-                        (
-                            e for e in (base_manifest.get("segments") or ())
-                            if isinstance(e, dict) and e.get("index") == idx + 1
-                        ),
-                        None,
-                    )
-                if found_base is not None:
-                    chosen_entry = copy.deepcopy(found_base)
+            chosen_entry = base_entry
 
         if chosen_entry is not None:
             tl_meta = dict(chosen_entry.get("timeline") or {})
@@ -452,6 +580,8 @@ def build_nle_sequence(
         manifest=manifest,
         materialize_stacks=materialize_stacks,
         audio_roots=audio_roots,
+        in_frame=in_frame,
+        out_frame=out_frame,
     )
 
     width = int(known.get("width") or 0) or None
