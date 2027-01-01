@@ -1345,7 +1345,7 @@ test('editor render gating distinguishes paused batch (feeding only) from runnin
   assert.equal(calls.queue.length, 2);
 });
 
-test('TimelineFace renders Pause / Resume / Stop actions for active and paused batches and hides them when idle', () => {
+test('TimelineFace renders Pause / Resume / Stop actions for active and paused batches and hides them when idle', async () => {
   setupDialogDom();
   const doc = {version: 1, boxes: [{id: 'b1', frames: 39, prompt: 'One', seed: 10}]};
   const {editor} = makeEditor(doc);
@@ -1399,7 +1399,9 @@ test('TimelineFace renders Pause / Resume / Stop actions for active and paused b
   assert.equal(face.cancelBatchButton.hidden, true);
   assert.equal(face.stopButton.hidden, false);
   face.pauseButton.click();
+  await flushMicrotasks();
   face.stopButton.click();
+  await flushMicrotasks();
   assert.equal(paused, 1);
   assert.deepEqual(stopCalls.at(-1), {directOnly: false});
 
@@ -1435,6 +1437,7 @@ test('TimelineFace renders Pause / Resume / Stop actions for active and paused b
   assert.equal(face.stopButton.hidden, true);
   assert.equal(face.progressEl.classList.contains('h3ct-face-warn'), true);
   face.resumeButton.click();
+  await flushMicrotasks();
   assert.deepEqual(resumeCalls.at(-1), null);
 
   // Paused on step_failed -> Retry, Skip step, and Cancel controls shown and wired.
@@ -1454,10 +1457,13 @@ test('TimelineFace renders Pause / Resume / Stop actions for active and paused b
   assert.equal(face.cancelBatchButton.textContent, 'Cancel');
   assert.equal(face.progressEl.classList.contains('h3ct-face-warn'), true);
   face.resumeButton.click();
+  await flushMicrotasks();
   assert.deepEqual(resumeCalls.at(-1), null);
   face.skipStepButton.click();
+  await flushMicrotasks();
   assert.deepEqual(resumeCalls.at(-1), {skipFailed: true});
   face.cancelBatchButton.click();
+  await flushMicrotasks();
   assert.deepEqual(stopCalls.at(-1), {directOnly: false});
 
   // Paused on step_interrupted -> Retry, Skip step, and Cancel controls shown.
@@ -1501,8 +1507,10 @@ test('TimelineFace renders Pause / Resume / Stop actions for active and paused b
   assert.equal(face.cancelBatchButton.hidden, false);
   assert.equal(face.stopButton.hidden, false);
   face.stopButton.click();
+  await flushMicrotasks();
   assert.deepEqual(stopCalls.at(-1), {directOnly: true});
   face.cancelBatchButton.click();
+  await flushMicrotasks();
   assert.deepEqual(stopCalls.at(-1), {directOnly: false});
 });
 
@@ -2311,7 +2319,7 @@ test('batch dialog displays per-item cost and updates aggregate workload summary
   await p;
 });
 
-test('TimelineFace shows Retry failed, Continue remaining, and Dismiss on recoverable failures and hides them when managed or active', () => {
+test('TimelineFace shows Retry failed, Continue remaining, and Dismiss on recoverable failures and hides them when managed or active', async () => {
   setupDialogDom();
   const {editor} = makeEditor({version: 1, boxes: [{id: 'b1', frames: 39, prompt: 'One', seed: 1}]});
   let retried = 0;
@@ -2346,7 +2354,9 @@ test('TimelineFace shows Retry failed, Continue remaining, and Dismiss on recove
   assert.equal(face.dismissBatchButton.hidden, false);
   assert.equal(face.progressEl.classList.contains('h3ct-face-warn'), true);
   face.retryBatchButton.click();
+  await flushMicrotasks();
   face.continueBatchButton.click();
+  await flushMicrotasks();
   face.dismissBatchButton.click();
   assert.equal(retried, 1);
   assert.equal(continued, 1);
