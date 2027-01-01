@@ -1,4 +1,4 @@
-import {renderOverlapSplitPresets,clearSplitEditPatches} from './h3c_beat_edit.mjs?v=0cce4acead42';
+import {renderOverlapSplitPresets,clearSplitEditPatches} from './h3c_beat_edit.mjs?v=d382fed177a7';
 import * as tracks from './h3c_tracks.mjs?v=cb9837041661';
 import {iconButton} from './h3c_icons.mjs?v=f6b3f1bd27c2';
 import {SeamInspectorModal} from './h3c_seam_inspector.mjs?v=3e9851ff7533';
