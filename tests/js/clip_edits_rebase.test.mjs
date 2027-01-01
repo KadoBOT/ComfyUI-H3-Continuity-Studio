@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { commitClipEditsForRender, rebaseAfterLengthChange } from '../../web/h3c_timeline_model.mjs?v=0a073bd2a9b6';
+import { commitClipEditsForRender, rebaseAfterLengthChange } from '../../web/h3c_timeline_model.mjs?v=70cf752b5ccc';
 
 function makeBox(overrides = {}) {
   const baseFile = { filename: 'mask_base.png', subfolder: 'h3_previews', type: 'output' };

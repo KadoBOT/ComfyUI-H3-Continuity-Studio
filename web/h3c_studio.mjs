@@ -1,44 +1,44 @@
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=f6b3f1bd27c2';
-import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=07ba928a6b71';
-import {LibraryManager} from './h3c_library_manager.mjs?v=41fdd1f925f5';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=a2643f8628f2';
+import {LibraryManager} from './h3c_library_manager.mjs?v=58cced4f0399';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { classifyRenderFailure, estimateRemainingMs, formatDuration, formatRenderFailureForCopy, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=778a7265822b';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=9c57b8fd1a7e';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=c3691457b005';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=a224d019ddd5';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
-import { ideaImagesRow } from './h3c_idea_images.mjs?v=62c0e42cdf0b';
+import { ideaImagesRow } from './h3c_idea_images.mjs?v=2bfe80fa49cc';
 import { formatCastChanges } from './h3c_story_client.mjs?v=db42e5830af3';
-import { addBox, clampMarkers, clipAudioPitchPreserve, clipReverse, clipSpeed, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, reconcileMarkers, removeBridge, renderedFrames, resolveSpatialMaskAtFrame, serialize, setAudioClipMix, snapFrames, snapshotClipPlacements, soundtrackLine, soundtrackSlots, sourceFrameToTimelineOffset, timelineOffsetToSourceFrame, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=0a073bd2a9b6';
-import { addPictures } from './h3c_pictures.mjs?v=07394bd3954b';
-import * as tracks from './h3c_tracks.mjs?v=1d1ca8649681';
+import { addBox, clampMarkers, clipAudioPitchPreserve, clipReverse, clipSpeed, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, reconcileMarkers, removeBridge, renderedFrames, resolveSpatialMaskAtFrame, serialize, setAudioClipMix, snapFrames, snapshotClipPlacements, soundtrackLine, soundtrackSlots, sourceFrameToTimelineOffset, timelineOffsetToSourceFrame, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=70cf752b5ccc';
+import { addPictures } from './h3c_pictures.mjs?v=381e0b358c95';
+import * as tracks from './h3c_tracks.mjs?v=cb9837041661';
 
-import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame as partialTimelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=fcb2b472244b';
-import { buildSequencePlaylist, hasPlayableSequence, normalizeViewerGuide, normalizeViewerZoom, SequencePlayer } from './h3c_sequence_player.mjs?v=48d19d016c9b';
-import { ComparePlayer } from './h3c_compare_player.mjs?v=91cc72754777';
-import {historyShortcut} from './h3c_history.mjs?v=d3aeb8b22891';
+import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame as partialTimelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=d5fd500758ba';
+import { buildSequencePlaylist, hasPlayableSequence, normalizeViewerGuide, normalizeViewerZoom, SequencePlayer } from './h3c_sequence_player.mjs?v=78f15bcb64f4';
+import { ComparePlayer } from './h3c_compare_player.mjs?v=99ce0a152e0a';
+import {historyShortcut} from './h3c_history.mjs?v=18841db663a1';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
 import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=6ff91d818c20';
 import {bindActionButton, bindLabeledControl, bindMenuPopover, bindSplitter, bindTablist, createLiveAnnouncer, wireRadioGroup} from './h3c_a11y.mjs?v=07682f0adb7b';
 import {createModalFocusManager, getActiveModalLayers, openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
-import {createConfirmDialog, createPromptDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=aeb8cd2731ed';
+import {createConfirmDialog, createPromptDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=5497b187c813';
 import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=436057b1a295';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
-import {StageTransport} from './h3c_transport.mjs?v=3da86a138721';
-import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=59332768b176';
-import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=58d3d64301fd';
-import {StoryboardView} from './h3c_storyboard_view.mjs?v=df9bbbe9a459';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=446ba25884ec';
-import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=234e9302d1ee';
-import {NLE_EXPORT_URL, buildNleExportPayload} from './h3c_nle_export.mjs?v=1f7ca71e8493';
-import {executeMatchFrame, resolveLivePlayheadMatch} from './h3c_frame_capture.mjs?v=a00f4bf7bc57';
+import {StageTransport} from './h3c_transport.mjs?v=4aaa3c3f911e';
+import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=0b66eafe0668';
+import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=abeb0719d3de';
+import {StoryboardView} from './h3c_storyboard_view.mjs?v=c18e2e2aaa31';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=71418e8e953d';
+import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=21cf50279344';
+import {NLE_EXPORT_URL, buildNleExportPayload} from './h3c_nle_export.mjs?v=8d6e265b717b';
+import {executeMatchFrame, resolveLivePlayheadMatch} from './h3c_frame_capture.mjs?v=f2680cbfdeb4';
 import {CACHED_REF_COPY, CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=9c6375399648';
 import {computeStudioCapabilities} from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=47a24a90c256';
-import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=845a84b02d58';
+import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=05efc85ae365';
 import {
   SHORTCUT_MODE_OPTIONS,
   STUDIO_SHORTCUTS,
@@ -590,36 +590,36 @@ const CSS = `
 .h3cx-toasts { position:absolute; bottom:14px; left:50%; transform:translateX(-50%); z-index:46; display:flex; flex-direction:column-reverse; align-items:center; gap:6px; max-width:min(520px, calc(100vw - 400px)); pointer-events:none; }
 .h3cx-studio.h3cx-timeline-expanded > .h3cx-toasts { bottom:42px; }
 .h3cx-toasts > * { pointer-events:auto; max-width:100%; border-radius:8px; box-shadow:0 10px 28px rgba(0,0,0,.48); }
-.h3cx-activity { flex:0 0 auto; display:flex; align-items:center; flex-wrap:wrap; gap:8px; min-height:32px; padding:6px 10px; background:rgba(22,26,34,.96); border:1px solid #353e4f; font-size:12px; color:#dfe6f2; }
-.h3cx-activity.is-error { background:#351f23; border-color:#8a454d; color:#ffd8d4; }
-.h3cx-export-status { display:flex; align-items:center; gap:8px; margin:0; padding:6px 10px; background:rgba(22,26,34,.96); border:1px solid #353e4f; font-size:12px; color:#dfe6f2; overflow-wrap:anywhere; }
+.h3cx-activity { flex:0 0 auto; display:flex; align-items:center; flex-wrap:wrap; gap:8px; min-height:32px; padding:6px 10px; background:var(--h3c-surface-overlay); border:1px solid var(--h3c-border-strong); font-size:12px; color:var(--h3c-text); }
+.h3cx-activity.is-error { background:var(--h3c-danger-toast-surface); border-color:var(--h3c-danger-toast-border); color:var(--h3c-danger-toast-text); }
+.h3cx-export-status { display:flex; align-items:center; gap:8px; margin:0; padding:6px 10px; background:var(--h3c-surface-overlay); border:1px solid var(--h3c-border-strong); font-size:12px; color:var(--h3c-text); overflow-wrap:anywhere; }
 .h3cx-export-status[hidden] { display:none !important; }
-.h3cx-export-status.is-error { background:#351f23; border-color:#8a454d; color:#ffd8d4; }
-.h3cx-studio .h3cx-export-status .h3cx-export-toast-action { flex:0 0 auto; display:inline-flex; align-items:center; justify-content:center; min-height:max(var(--h3c-target-min,24px), 26px); padding:3px 10px; border:1px solid var(--h3c-border-control,#6b768c); border-radius:5px; background:rgba(255,255,255,.04); color:#adc6ff; font-size:12px; font-weight:600; line-height:1.2; text-decoration:none; white-space:nowrap; }
-.h3cx-studio .h3cx-export-status .h3cx-export-toast-action:hover:not(:disabled) { background:#282a2e; color:#d8e2ff; border-color:var(--h3c-state-active-border,#5b84c9); }
-.h3cx-studio .h3cx-export-status .h3cx-export-toast-action:focus-visible { outline:2px solid #8fbcff; outline-offset:-2px; }
-.h3cx-studio .h3cx-export-status.is-error .h3cx-export-toast-action { border-color:#a95d65; color:#ffd8d4; background:rgba(255,216,212,.12); }
-.h3cx-studio .h3cx-export-status.is-error .h3cx-export-toast-action:hover:not(:disabled) { background:rgba(255,216,212,.22); border-color:#d4868e; color:#fff2f0; }
+.h3cx-export-status.is-error { background:var(--h3c-danger-toast-surface); border-color:var(--h3c-danger-toast-border); color:var(--h3c-danger-toast-text); }
+.h3cx-studio .h3cx-export-status .h3cx-export-toast-action { flex:0 0 auto; display:inline-flex; align-items:center; justify-content:center; min-height:max(var(--h3c-target-min,24px), 26px); padding:3px 10px; border:1px solid var(--h3c-border-control); border-radius:5px; background:rgba(255,255,255,.04); color:var(--h3c-accent-muted); font-size:12px; font-weight:600; line-height:1.2; text-decoration:none; white-space:nowrap; }
+.h3cx-studio .h3cx-export-status .h3cx-export-toast-action:hover:not(:disabled) { background:var(--h3c-surface-hover); color:var(--h3c-accent-text); border-color:var(--h3c-state-active-border); }
+.h3cx-studio .h3cx-export-status .h3cx-export-toast-action:focus-visible { outline:var(--h3c-focus-width) solid var(--h3c-focus-color); outline-offset:var(--h3c-focus-offset); }
+.h3cx-studio .h3cx-export-status.is-error .h3cx-export-toast-action { border-color:var(--h3c-danger-toast-border); color:var(--h3c-danger-toast-text); background:var(--h3c-danger-toast-action-bg); }
+.h3cx-studio .h3cx-export-status.is-error .h3cx-export-toast-action:hover:not(:disabled) { background:var(--h3c-danger-toast-action-hover-bg); border-color:var(--h3c-danger-toast-action-hover-border); color:var(--h3c-danger-toast-action-hover-text); }
 .h3cx-toast-dismiss { margin-left:auto; min-height:22px !important; min-width:22px !important; padding:0 6px !important; background:transparent !important; border-color:transparent !important; color:inherit !important; opacity:.82; }
-.h3cx-toast-dismiss:hover:not(:disabled) { background:#ffffff18 !important; opacity:1; }
-.h3cx-undo-toast { flex:0 0 auto; display:flex; align-items:center; gap:10px; flex-wrap:nowrap; padding:7px 12px; background:rgba(30,32,36,.97); color:#e2e2e8; border:1px solid #424754; font-size:12px; }
+.h3cx-toast-dismiss:hover:not(:disabled) { background:var(--h3c-surface-hover) !important; opacity:1; }
+.h3cx-undo-toast { flex:0 0 auto; display:flex; align-items:center; gap:10px; flex-wrap:nowrap; padding:7px 12px; background:var(--h3c-surface-overlay); color:var(--h3c-text); border:1px solid var(--h3c-border-strong); font-size:12px; }
 .h3cx-undo-toast[hidden] { display:none !important; }
-.h3cx-undo-toast-text { flex:1 1 auto; min-width:0; color:#e2e2e8; }
-.h3cx-studio .h3cx-undo-toast-action { min-height:24px; padding:2px 8px; border:1px solid transparent; border-radius:4px; background:transparent; color:#adc6ff; font-size:12px; font-weight:600; }
-.h3cx-studio .h3cx-undo-toast-action:hover:not(:disabled) { background:#282a2e; color:#d8e2ff; border-color:#424754; }
-.h3cx-studio .h3cx-undo-toast-action:focus-visible { outline:2px solid #8fbcff; outline-offset:1px; }
+.h3cx-undo-toast-text { flex:1 1 auto; min-width:0; color:var(--h3c-text); }
+.h3cx-studio .h3cx-undo-toast-action { min-height:24px; padding:2px 8px; border:1px solid transparent; border-radius:4px; background:transparent; color:var(--h3c-accent-muted); font-size:12px; font-weight:600; }
+.h3cx-studio .h3cx-undo-toast-action:hover:not(:disabled) { background:var(--h3c-surface-hover); color:var(--h3c-accent-text); border-color:var(--h3c-border-strong); }
+.h3cx-studio .h3cx-undo-toast-action:focus-visible { outline:var(--h3c-focus-width) solid var(--h3c-focus-color); outline-offset:var(--h3c-focus-offset); }
 .h3cx-undo-toast-dismiss { margin-left:0; }
-.h3cx-status-toast { flex:0 0 auto; display:flex; align-items:center; gap:10px; flex-wrap:nowrap; padding:7px 12px; background:rgba(22,26,34,.96); color:#dfe6f2; border:1px solid #353e4f; font-size:12px; }
+.h3cx-status-toast { flex:0 0 auto; display:flex; align-items:center; gap:10px; flex-wrap:nowrap; padding:7px 12px; background:var(--h3c-surface-overlay); color:var(--h3c-text); border:1px solid var(--h3c-border-strong); font-size:12px; }
 .h3cx-status-toast[hidden] { display:none !important; }
-.h3cx-status-toast.is-error { background:#351f23; border-color:#8a454d; color:#ffd8d4; }
+.h3cx-status-toast.is-error { background:var(--h3c-danger-toast-surface); border-color:var(--h3c-danger-toast-border); color:var(--h3c-danger-toast-text); }
 .h3cx-status-toast-text { flex:1 1 auto; min-width:0; overflow-wrap:anywhere; }
 .h3cx-status-toast-dismiss { margin-left:0; }
-.h3cx-error-toast { flex:0 0 auto; display:flex; align-items:center; gap:10px; flex-wrap:nowrap; padding:7px 12px; background:#351f23; color:#ffd8d4; border:1px solid #8a454d; font-size:12px; }
+.h3cx-error-toast { flex:0 0 auto; display:flex; align-items:center; gap:10px; flex-wrap:nowrap; padding:7px 12px; background:var(--h3c-danger-toast-surface); color:var(--h3c-danger-toast-text); border:1px solid var(--h3c-danger-toast-border); font-size:12px; }
 .h3cx-error-toast[hidden] { display:none !important; }
-.h3cx-error-toast-text { flex:1 1 auto; min-width:0; color:#ffd8d4; overflow-wrap:anywhere; }
-.h3cx-studio .h3cx-error-toast-diagnostics { flex:0 0 auto; min-height:var(--h3c-target-min,24px); padding:2px 8px; border:1px solid #a95d65; border-radius:4px; background:rgba(255,216,212,.12); color:#ffd8d4; font-size:11px; font-weight:600; white-space:nowrap; }
-.h3cx-studio .h3cx-error-toast-diagnostics:hover:not(:disabled) { background:rgba(255,216,212,.22); border-color:#d4868e; color:#fff2f0; }
-.h3cx-studio .h3cx-error-toast-diagnostics:focus-visible { outline:2px solid #8fbcff; outline-offset:1px; }
+.h3cx-error-toast-text { flex:1 1 auto; min-width:0; color:var(--h3c-danger-toast-text); overflow-wrap:anywhere; }
+.h3cx-studio .h3cx-error-toast-diagnostics { flex:0 0 auto; min-height:var(--h3c-target-min,24px); padding:2px 8px; border:1px solid var(--h3c-danger-toast-border); border-radius:4px; background:var(--h3c-danger-toast-action-bg); color:var(--h3c-danger-toast-text); font-size:11px; font-weight:600; white-space:nowrap; }
+.h3cx-studio .h3cx-error-toast-diagnostics:hover:not(:disabled) { background:var(--h3c-danger-toast-action-hover-bg); border-color:var(--h3c-danger-toast-action-hover-border); color:var(--h3c-danger-toast-action-hover-text); }
+.h3cx-studio .h3cx-error-toast-diagnostics:focus-visible { outline:var(--h3c-focus-width) solid var(--h3c-focus-color); outline-offset:var(--h3c-focus-offset); }
 .h3cx-error-toast-dismiss { margin-left:0; }
 .h3cx-notice { flex:0 0 auto; padding:0 10px; }
 .h3cx-notice > .h3ct-hint { margin:6px 0; }
@@ -4868,7 +4868,7 @@ export class Studio {
               try {
                 const [loaded, {openCheckpointDiffModal}] = await Promise.all([
                   host.projectStore.loadCheckpoint(cp.id),
-                  import('./h3c_checkpoint_diff.mjs?v=99d5261e03ec'),
+                  import('./h3c_checkpoint_diff.mjs?v=7b9f8e8ba9ea'),
                 ]);
                 if (!loaded) throw new Error('Checkpoint not found.');
                 return {loaded, openCheckpointDiffModal};
@@ -4927,7 +4927,7 @@ export class Studio {
             const loaded = await runAsyncAction({button: compareFileBtn, busyLabel: 'Loading…', lock: projectLock}, async () => {
               try {
                 const [{openCheckpointDiffModal, extractTimelinePayload}, rawText] = await Promise.all([
-                  import('./h3c_checkpoint_diff.mjs?v=99d5261e03ec'),
+                  import('./h3c_checkpoint_diff.mjs?v=7b9f8e8ba9ea'),
                   file.text(),
                 ]);
                 const extracted = extractTimelinePayload(rawText);
@@ -11004,6 +11004,9 @@ export class Studio {
     }
     const next = (this.shuttleSpeed ?? 0) <= -1 ? Math.max(-4, this.shuttleSpeed * 2) : -1;
     this.shuttleSpeed = next;
+    const shuttleMag = Math.abs(next);
+    const framesPerTick = shuttleMag >= 4 ? 2 : 1;
+    const intervalMs = Math.max(16, Math.round((1000 * framesPerTick) / (FPS * shuttleMag)));
     const stepReverse = () => {
       const cur = this.activePlayer();
       const curMedia = this._mediaOf(cur);
@@ -11012,11 +11015,24 @@ export class Studio {
         this.syncTransport?.();
         return;
       }
-      const nextTime = Math.max(0, (Number(curMedia.currentTime) || 0) - 1 / FPS);
+      const durMax = Number.isFinite(curMedia.duration) && curMedia.duration > 0 ? curMedia.duration : Infinity;
+      const retime = cur.kind === 'video' ? this._videoRetimeFor(curMedia) : null;
+      let nextTime;
+      let atBoundary;
+      if (retime?.box && !retime.trimmed) {
+        const minTime = retime.trimIn / FPS;
+        const maxTime = Number.isFinite(retime.trimOut) ? Math.min(durMax, retime.trimOut / FPS) : durMax;
+        const stepSec = (retime.reverse ? 1 : -1) * retime.speed * framesPerTick / FPS;
+        nextTime = Math.max(minTime, Math.min(maxTime, (Number(curMedia.currentTime) || 0) + stepSec));
+        atBoundary = retime.reverse ? (nextTime >= maxTime - 1e-6) : (nextTime <= minTime + 1e-6);
+      } else {
+        nextTime = Math.max(0, Math.min(durMax, (Number(curMedia.currentTime) || 0) - framesPerTick / FPS));
+        atBoundary = nextTime <= 1e-6;
+      }
       if (cur.kind === 'sequence' || cur.kind === 'compare') curMedia.seek(nextTime);
       else curMedia.currentTime = nextTime;
       this.syncPlayhead(curMedia);
-      if (nextTime <= 0) {
+      if (atBoundary) {
         this._stopReverseShuttle();
         this.syncTransport?.();
       }
@@ -11025,8 +11041,8 @@ export class Studio {
     media.pause();
     media.playbackRate = active?.kind === 'video' ? this._videoPlaybackRate(media, baseRate) : baseRate;
     stepReverse();
-    if (this.shuttleSpeed < 0 && (media.currentTime || 0) > 0) {
-      this._reverseTimer = setInterval(stepReverse, Math.max(16, Math.round(1000 / (FPS * Math.abs(next)))));
+    if (this.shuttleSpeed < 0) {
+      this._reverseTimer = setInterval(stepReverse, intervalMs);
       this._reverseTimer.unref?.();
     }
     this.syncTransport?.();
@@ -13586,7 +13602,12 @@ export class Studio {
     } else {
       const globalFrame = this.currentPlayheadFrame();
       const {clipStart, visible} = span;
-      if (!Number.isFinite(globalFrame) || globalFrame < clipStart || globalFrame >= clipStart + visible) {
+      if (
+        !Number.isFinite(globalFrame)
+        || globalFrame < clipStart
+        || globalFrame >= clipStart + visible
+        || (videoView === 'full' && !tracks.isClipVisibleAtFrame(editor.state, boxId, globalFrame, (_item, i) => visibleFrames(editor.state, i)))
+      ) {
         this._hideStageMaskPreview();
         return;
       }
