@@ -340,26 +340,25 @@ class DeterministicDatasetSplitTests(unittest.TestCase):
                 self.assertEqual(set(summary["train_sequences"]) & set(summary["held_out_test_sequences"]), set())
 
     def test_resolve_bundle_splits_and_pruned_bundles_rebalance_single_class_exported_splits(self) -> None:
-        # 1. Direct _resolve_bundle_splits on 2 train-only or 2 test-only sequences rebalances deterministically
-        for sole_class in ("train", "test"):
-            exported = {"seq_a": sole_class, "seq_b": sole_class}
-            with self.assertLogs("tools.training.dataset", level="WARNING") as cm:
-                splits, split_source = train_ds._resolve_bundle_splits(
-                    ["seq_a", "seq_b"],
-                    exported,
-                    explicit_held_out=set(),
-                    cross_bundle_conflicts=[],
-                    test_fraction=0.25,
-                    split_seed=42,
-                )
-            self.assertEqual(split_source, "exported_rebalanced")
-            self.assertEqual(sorted(splits.keys()), ["seq_a", "seq_b"])
-            self.assertEqual(sorted(splits.values()), ["test", "train"])
-            self.assertEqual(
-                splits,
-                train_ds.assign_sequence_splits(["seq_a", "seq_b"], test_fraction=0.25, seed=42),
+        # 1. Direct _resolve_bundle_splits on 2 train-only sequences rebalances deterministically
+        exported = {"seq_a": "train", "seq_b": "train"}
+        with self.assertLogs("tools.training.dataset", level="WARNING") as cm:
+            splits, split_source = train_ds._resolve_bundle_splits(
+                ["seq_a", "seq_b"],
+                exported,
+                explicit_held_out=set(),
+                cross_bundle_conflicts=[],
+                test_fraction=0.25,
+                split_seed=42,
             )
-            self.assertTrue(any("rebalancing" in msg.lower() for msg in cm.output))
+        self.assertEqual(split_source, "exported_rebalanced")
+        self.assertEqual(sorted(splits.keys()), ["seq_a", "seq_b"])
+        self.assertEqual(sorted(splits.values()), ["test", "train"])
+        self.assertEqual(
+            splits,
+            train_ds.assign_sequence_splits(["seq_a", "seq_b"], test_fraction=0.25, seed=42),
+        )
+        self.assertTrue(any("rebalancing" in msg.lower() for msg in cm.output))
 
         # 2. End-to-end h3c-dataset-v1 bundle whose exported test sequence fails to load (missing or corrupt latent)
         for bad_mode in ("missing_file", "missing_video_key"):
@@ -401,6 +400,81 @@ class DeterministicDatasetSplitTests(unittest.TestCase):
                 self.assertNotIn("seq_c", summary["split_assignments"])
                 self.assertEqual(sorted(summary["split_assignments"].keys()), ["seq_a", "seq_b"])
                 self.assertEqual(set(summary["train_sequences"]) & set(summary["held_out_test_sequences"]), set())
+
+    def test_resolve_bundle_splits_and_bundles_preserve_all_test_exported_splits(self) -> None:
+        # 1. Direct _resolve_bundle_splits preserves explicit all-test assignments and warns about missing train split
+        exported = {"seq_a": "test", "seq_b": "test"}
+        with self.assertLogs("tools.training.dataset", level="WARNING") as cm:
+            splits, split_source = train_ds._resolve_bundle_splits(
+                ["seq_a", "seq_b"],
+                exported,
+                explicit_held_out=set(),
+                cross_bundle_conflicts=[],
+                test_fraction=0.25,
+                split_seed=42,
+            )
+        self.assertEqual(split_source, "exported")
+        self.assertEqual(splits, {"seq_a": "test", "seq_b": "test"})
+        self.assertTrue(any("no 'train' split" in msg.lower() for msg in cm.output))
+
+        # 2. Mixed labeled test + unlabeled sequence preserves the labeled test sequence and assigns only the unlabeled one
+        mixed_splits, mixed_source = train_ds._resolve_bundle_splits(
+            ["seq_a", "seq_b"],
+            {"seq_a": "test"},
+            explicit_held_out=set(),
+            cross_bundle_conflicts=[],
+            test_fraction=0.25,
+            split_seed=42,
+        )
+        self.assertEqual(mixed_source, "exported+assigned")
+        self.assertEqual(mixed_splits["seq_a"], "test")
+        self.assertEqual(mixed_splits["seq_b"], "train")
+
+        # 3. End-to-end held-out-only and pruned-to-all-test h3c-dataset-v1 bundles keep all labeled test sequences in test
+        for mode in ("held_out_only", "pruned_train_missing"):
+            with tempfile.TemporaryDirectory() as tmp:
+                bdir = Path(tmp) / f"bundle_{mode}"
+                (bdir / "samples").mkdir(parents=True)
+                save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(bdir / "samples/test_a.safetensors"))
+                save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(bdir / "samples/test_b.safetensors"))
+
+                manifest_lines = [
+                    json.dumps({"sample_id": "test_a", "sequence": "seq_a", "split": "test", "files": {"latent": "samples/test_a.safetensors"}}),
+                    json.dumps({"sample_id": "test_b", "sequence": "seq_b", "split": "test", "files": {"latent": "samples/test_b.safetensors"}}),
+                ]
+                seq_splits = {"seq_a": "test", "seq_b": "test"}
+                if mode == "pruned_train_missing":
+                    manifest_lines.append(
+                        json.dumps({"sample_id": "train_c", "sequence": "seq_c", "split": "train", "files": {"latent": "samples/train_c.safetensors"}})
+                    )
+                    seq_splits["seq_c"] = "train"
+
+                (bdir / "manifest.jsonl").write_text("\n".join(manifest_lines) + "\n", encoding="utf-8")
+                (bdir / "dataset.json").write_text(
+                    json.dumps(
+                        {
+                            "format": "h3c-dataset-v1",
+                            "version": 1,
+                            "project": {"id": None, "title": mode, "sequence": None, "revision": None},
+                            "splits": {"sequence_splits": seq_splits},
+                            "manifest_file": "manifest.jsonl",
+                            "samples_dir": "samples",
+                        }
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+
+                with self.assertLogs("tools.training.dataset", level="WARNING") as cm:
+                    tr_c, te_c, _, _, summary = train_mod._load_dataset_splits(bdir)
+                self.assertEqual(summary["split_source"], "exported")
+                self.assertEqual(summary["split_mode"], "sequence")
+                self.assertEqual(len(tr_c), 0)
+                self.assertEqual(len(te_c), 2)
+                self.assertEqual(summary["train_sequences"], [])
+                self.assertEqual(summary["held_out_test_sequences"], ["seq_a", "seq_b"])
+                self.assertEqual(summary["split_assignments"], {"seq_a": "test", "seq_b": "test"})
+                self.assertTrue(any("no 'train' split" in msg.lower() for msg in cm.output))
 
 
 def _write_h3c_bundle(

@@ -447,12 +447,10 @@ def _resolve_bundle_splits(
             return splits, "exported+assigned"
         resolved = {s: exported_splits[s] for s in sorted_sequences}
         unique_classes = set(resolved.values())
-        if len(sorted_sequences) >= 2 and len(unique_classes) < 2:
-            sole_class = next(iter(unique_classes))
+        if len(sorted_sequences) >= 2 and unique_classes == {"train"}:
             logger.warning(
-                "Exported splits are single-class (%r) across %d populated sequences %s; "
+                "Exported splits are all 'train' across %d populated sequences %s; "
                 "rebalancing deterministically with assign_sequence_splits (seed=%d, test_fraction=%.3f).",
-                sole_class,
                 len(sorted_sequences),
                 sorted_sequences,
                 int(split_seed),
@@ -465,6 +463,13 @@ def _resolve_bundle_splits(
                 seed=split_seed,
             )
             return splits, "exported_rebalanced"
+        if unique_classes == {"test"}:
+            logger.warning(
+                "Exported splits are all 'test' across %d populated sequences %s with no 'train' split; "
+                "preserving explicit 'test' assignments to protect held-out evaluation sequences.",
+                len(sorted_sequences),
+                sorted_sequences,
+            )
         return resolved, "exported"
 
     splits = assign_sequence_splits(
