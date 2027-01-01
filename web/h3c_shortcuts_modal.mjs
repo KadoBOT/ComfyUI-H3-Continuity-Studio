@@ -4,11 +4,11 @@ import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { wireRadioGroup } from './h3c_a11y.mjs?v=07682f0adb7b';
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
-import { icon } from './h3c_icons.mjs?v=f6b3f1bd27c2';
-import { exportedVideo, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=7d5c497e0570';
-import { AUDIO_VOLUME_KEYFRAMES_MAX, FPS, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=f72afd8a8bb2';
-import { addAudioClipKeyframeAtPlayhead, commitAudioMixEdit, highlightAudioKeyframeNode } from './h3c_audio_mix_overlay.mjs?v=639a2f620304';
-import * as tracks from './h3c_tracks.mjs?v=159367391c18';
+import { icon } from './h3c_icons.mjs?v=614983894ecd';
+import { exportedVideo, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=5811a77080bc';
+import { AUDIO_VOLUME_KEYFRAMES_MAX, FPS, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=a8d94bf08c82';
+import { addAudioClipKeyframeAtPlayhead, commitAudioMixEdit, highlightAudioKeyframeNode } from './h3c_audio_mix_overlay.mjs?v=e729441e6822';
+import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
 import {
   DEFAULT_KEYMAP,
   KEYMAP_PRESETS,
@@ -32,7 +32,7 @@ import {
   resolvePrefsInput,
   saveShortcutPrefs,
   shortcutsDialogNote,
-} from './h3c_shortcuts.mjs?v=981b2cac0d6e';
+} from './h3c_shortcuts.mjs?v=9e81e0271cea';
 
 const STYLE_ID = 'h3c-shortcuts-modal-style';
 export const DEFAULT_SEAM_LOOP_LEAD_SEC = 1.5;
@@ -1933,6 +1933,7 @@ export function buildStudioCommands(studio) {
         if (!clips.length) return false;
         const selectedSlot = editor?.audioLanes?.selected;
         const target = clips.find((c) => c.slot === selectedSlot) ?? clips[0];
+        if (target && tracks.isAudioClipOnLockedTrack(editor?.state, target)) return false;
         const kfCount = Array.isArray(target?.volume_keyframes) ? target.volume_keyframes.length : 0;
         return kfCount < AUDIO_VOLUME_KEYFRAMES_MAX;
       },
