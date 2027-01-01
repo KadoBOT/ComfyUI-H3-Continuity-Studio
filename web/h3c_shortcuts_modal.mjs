@@ -4,10 +4,11 @@ import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { wireRadioGroup } from './h3c_a11y.mjs?v=07682f0adb7b';
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
-import { icon } from './h3c_icons.mjs?v=e91c97b6efd3';
-import { exportedVideo, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=3d6f60d4d3cc';
-import { FPS, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=ab63d21bc2eb';
-import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
+import { icon } from './h3c_icons.mjs?v=f6b3f1bd27c2';
+import { exportedVideo, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=ce568c928f49';
+import { AUDIO_VOLUME_KEYFRAMES_MAX, FPS, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=177f694f0ed8';
+import { addAudioClipKeyframeAtPlayhead, commitAudioMixEdit, highlightAudioKeyframeNode } from './h3c_audio_mix_overlay.mjs?v=9242818b9c41';
+import * as tracks from './h3c_tracks.mjs?v=1d1ca8649681';
 import {
   DEFAULT_KEYMAP,
   KEYMAP_PRESETS,
@@ -1912,6 +1913,60 @@ export function buildStudioCommands(studio) {
       run: (s) => {
         ensureViewerActive(s);
         s.createAudioPatchFromRange?.({ range: s.host?.editor?.activeRange?.() ?? null });
+      },
+    },
+    {
+      id: 'add-audio-volume-keyframe',
+      category: 'Editing & Patches',
+      label: 'Add volume keyframe at playhead',
+      description: 'Insert a volume automation keyframe on the selected audio clip at the playhead (or Alt/Option+click curve)',
+      shortcuts: [['Alt', 'Click']],
+      keywords: 'audio volume keyframe automation duck fade gain curve playhead alt option',
+      isEnabled: () => {
+        if (!isWritable()) return false;
+        const editor = studio?.host?.editor;
+        if (editor?.promptForm?.hasDrafts?.()) return false;
+        if (typeof editor?.promptDraftsReady === 'function' && Object.hasOwn(editor, 'promptDraftsReady')) {
+          if (editor.promptDraftsReady() === false) return false;
+        }
+        const clips = Array.isArray(editor?.state?.audio_clips) ? editor.state.audio_clips : [];
+        if (!clips.length) return false;
+        const selectedSlot = editor?.audioLanes?.selected;
+        const target = clips.find((c) => c.slot === selectedSlot) ?? clips[0];
+        const kfCount = Array.isArray(target?.volume_keyframes) ? target.volume_keyframes.length : 0;
+        return kfCount < AUDIO_VOLUME_KEYFRAMES_MAX;
+      },
+      run: (s) => {
+        ensureViewerActive(s);
+        const editor = s.host?.editor;
+        if (editor?.promptDraftsReady?.() === false) return;
+        const clips = Array.isArray(editor?.state?.audio_clips) ? editor.state.audio_clips : [];
+        if (!clips.length) return;
+        const selectedSlot = editor?.audioLanes?.selected;
+        const target = clips.find((c) => c.slot === selectedSlot) ?? clips[0];
+        if (!target) return;
+        const playheadFrame = s.currentPlayheadFrame?.() ?? editor?.playheadFrame ?? 0;
+        if (editor?.expandedTimeline?.active) {
+          if (typeof editor.expandedTimeline.addAudioKeyframeAtPlayhead === 'function') {
+            editor.expandedTimeline.addAudioKeyframeAtPlayhead(target.slot, { playheadFrame });
+          } else {
+            const added = addAudioClipKeyframeAtPlayhead(editor, target.slot, {
+              playheadFrame,
+              onCommit: () => commitAudioMixEdit(editor),
+            });
+            if (added && editor.expandedTimeline.audioTrack) {
+              const live = (editor.state?.audio_clips ?? []).find((c) => c.slot === target.slot);
+              highlightAudioKeyframeNode(editor.expandedTimeline.audioTrack, live, target.slot, { playheadFrame });
+            }
+          }
+        } else if (typeof editor?.audioLanes?.addKeyframeAtPlayhead === 'function') {
+          editor.audioLanes.addKeyframeAtPlayhead(target.slot, { playheadFrame });
+        } else {
+          addAudioClipKeyframeAtPlayhead(editor, target.slot, {
+            playheadFrame,
+            onCommit: () => commitAudioMixEdit(editor),
+          });
+        }
       },
     },
     {

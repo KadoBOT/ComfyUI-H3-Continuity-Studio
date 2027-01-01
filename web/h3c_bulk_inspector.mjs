@@ -1,8 +1,8 @@
 // Multi-clip bulk inspector, attribute clipboard, and Paste Attributes modal.
 // Zero ComfyUI imports so Node DOM tests run directly with tests/web/fake_dom.mjs.
-import * as model from './h3c_timeline_model.mjs?v=ab63d21bc2eb';
-import * as videoLayers from './h3c_layers.mjs?v=ab63d21bc2eb';
-import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
+import * as model from './h3c_timeline_model.mjs?v=177f694f0ed8';
+import * as videoLayers from './h3c_layers.mjs?v=177f694f0ed8';
+import * as tracks from './h3c_tracks.mjs?v=1d1ca8649681';
 import { setText, syncChildren, ensureFocusStyle } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
@@ -17,8 +17,9 @@ import {
   resolveLoraOptions,
   syncLoraSelectOptions,
 } from './h3c_lora_controls.mjs?v=54d8aa26e1c2';
-import { markCommittedNumberInput } from './h3c_history.mjs?v=9fd31c49c7ac';
-import { formatClipSpeedInputValue, parseCustomSpeedInput } from './h3c_retime_controls.mjs?v=3e4ec4ca155f';
+import { PromptPresetsBar } from './h3c_prompt_presets_bar.mjs?v=74baaeb31163';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=17357de87d13';
+import { formatClipSpeedInputValue, parseCustomSpeedInput } from './h3c_retime_controls.mjs?v=88f49075859b';
 
 const STYLE_ID = 'h3ct-bulk-style';
 const MIXED_SENTINEL = '__h3c_mixed__';
@@ -31,6 +32,7 @@ export const ATTRIBUTE_GROUPS = [
   { id: 'seed_mode', label: 'Seed mode' },
   { id: 'memory', label: 'Visual memory' },
   { id: 'flf_refmods', label: FLF_REFMODS_COPY.label },
+  { id: 'color', label: 'Color label' },
   { id: 'lora_overrides', label: 'Clip LoRAs' },
 ];
 
@@ -57,6 +59,22 @@ const CSS = `
   display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
   padding-bottom: 8px; border-bottom: 1px solid #2c313c;
 }
+.h3ct-bulk-title-row {
+  display: inline-flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.h3ct-bulk-close {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 24px; height: 24px; padding: 0; border-radius: 4px;
+  border: 1px solid transparent; background: transparent; color: #9aa4b4;
+  font-size: 16px; line-height: 1; cursor: pointer;
+}
+.h3ct-bulk-close:hover { background: #262c38; color: #e8ecf2; border-color: #3a4254; }
+.h3ct-bulk-close:focus-visible { outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color); outline-offset: var(--h3c-focus-offset, 1px); }
+.h3ct-bulk-panel.is-drawer { flex: 1 1 auto; min-height: 0; gap: 8px; }
+.h3ct-bulk-panel.is-drawer .h3ct-bulk-head { flex-direction: column; align-items: stretch; gap: 8px; }
+.h3ct-bulk-panel.is-drawer .h3ct-bulk-title-row { display: flex; width: 100%; }
+.h3ct-bulk-panel.is-drawer .h3ct-bulk-actions { gap: 5px; }
+.h3ct-bulk-panel.is-drawer .h3ct-bulk-grid { overflow-y: auto; flex: 1 1 auto; min-height: 0; padding-right: 2px; }
 .h3ct-bulk-title {
   font-size: 13px; font-weight: 600; color: #e8ecf2;
   display: inline-flex; align-items: center; gap: 6px;
@@ -99,6 +117,20 @@ const CSS = `
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
   font-size: 12px; color: #f0c47a;
 }
+.h3ct-bulk-color-swatches { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.h3ct-bulk-color-swatch {
+  width: 24px; height: 24px; padding: 0; border: 2px solid transparent; border-radius: 999px;
+  background: transparent; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+}
+.h3ct-bulk-color-swatch::before {
+  content: ''; width: 14px; height: 14px; border-radius: 999px; background: var(--swatch-color, #4EA1F3);
+  border: 1px solid rgba(0, 0, 0, 0.45); forced-color-adjust: none;
+}
+.h3ct-bulk-color-swatch[aria-pressed="true"] { border-color: #ffffff; background: rgba(255, 255, 255, 0.12); }
+.h3ct-bulk-color-swatch:focus-visible { outline: 2px solid #7aa2f7; outline-offset: 1px; }
+.h3ct-bulk-color-swatch:disabled { opacity: 0.45; cursor: default; }
+.h3ct-bulk-color-status { font-size: 11px; color: #9aa4b4; }
+.h3ct-bulk-color-status.is-mixed { color: #f0c47a; }
 
 .h3cb-paste-dialog[open] {
   width: min(480px, calc(100vw - 32px));
@@ -228,6 +260,7 @@ export function extractClipAttributes(state, index) {
     seed_mode: box.seed_mode === 'randomize' ? 'randomize' : 'fixed',
     memory: box.memory ?? 'off',
     flf_refmods: Boolean(box.flf_refmods),
+    color: model.clipColor(box),
     lora_overrides: structuredClone(loras),
   };
 }
@@ -317,6 +350,7 @@ export function summarizeBulkSelection(state, indices) {
   const memorySummary = commonOrMixed(valid.map((idx) => state.boxes[idx].memory ?? 'off'));
   const flfSummary = commonOrMixed(valid.map((idx) => Boolean(state.boxes[idx].flf_refmods)));
   const disabledSummary = commonOrMixed(valid.map((idx) => model.clipDisabled(state.boxes[idx])));
+  const colorSummary = commonOrMixed(valid.map((idx) => model.clipColor(state.boxes[idx])));
   const loraSigSummary = commonOrMixed(loraEligible.map((idx) => loraSignature(state.boxes[idx].lora_overrides)));
   const commonLoras = !loraSigSummary.mixed && loraEligible.length
     ? normalizeLoras(state.boxes[loraEligible[0]].lora_overrides)
@@ -351,6 +385,7 @@ export function summarizeBulkSelection(state, indices) {
     memory: memorySummary,
     flf_refmods: flfSummary,
     disabled: disabledSummary,
+    color: colorSummary,
     lora_overrides: {
       mixed: loraSigSummary.mixed,
       value: commonLoras,
@@ -372,6 +407,10 @@ function finalizeMultiTrackIfNeeded(state, context) {
 
 export function applyBulkDisabled(state, indices, disabled) {
   return model.setClipDisabled(state, indices, disabled);
+}
+
+export function applyBulkColor(state, indices, color) {
+  return model.setClipColor(state, indices, color);
 }
 
 export function applyBulkRetime(state, indices, patch = {}) {
@@ -806,6 +845,10 @@ export function applyPasteAttributes(state, indices, clipboard, selectedGroups, 
     const flfRes = applyBulkFlfRefmods(state, indices, clipboard.flf_refmods);
     if (flfRes.changed) changed = true;
   }
+  if (groups.has('color')) {
+    const colorRes = applyBulkColor(state, indices, clipboard.color ?? '');
+    if (colorRes.changed) changed = true;
+  }
   if (groups.has('lora_overrides')) {
     const loraRes = applyBulkLoras(state, indices, clipboard.lora_overrides);
     if (loraRes.changed) changed = true;
@@ -848,6 +891,10 @@ export function describeAttributePreview(groupId, clipboard) {
   }
   if (groupId === 'flf_refmods') {
     return clipboard.flf_refmods ? 'Enabled' : 'Off';
+  }
+  if (groupId === 'color') {
+    const norm = model.normalizeClipColor(clipboard.color);
+    return norm ? model.clipColorName(norm) : 'None (clear color)';
   }
   if (groupId === 'lora_overrides') {
     const count = clipboard.lora_overrides?.length ?? 0;
@@ -999,6 +1046,8 @@ export function openPasteAttributesDialog({
   });
 }
 
+let nextBulkInspectorId = 0;
+
 export class BulkInspector {
   constructor(editor) {
     ensureStyle();
@@ -1008,15 +1057,34 @@ export class BulkInspector {
     this._loraRowPool = [];
     this._loraOverrideDraft = false;
 
+    this.panelId = `h3ct-bulk-inspector-${++nextBulkInspectorId}`;
     this.root = el('div', 'h3ct-bulk-panel');
+    this.root.id = this.panelId;
     this.root.dataset.role = 'bulk-inspector';
+    this.root.setAttribute('role', 'region');
+    this.root.setAttribute('aria-label', 'Bulk Inspector');
     this.root.hidden = true;
+    this.compactHost = null;
+    this._hostEl = null;
+    this.onClose = null;
 
     const head = el('div', 'h3ct-bulk-head');
+    const titleRow = el('div', 'h3ct-bulk-title-row');
     this.titleEl = el('div', 'h3ct-bulk-title');
     this.countBadge = el('span', 'h3ct-bulk-badge');
     this.titleLabel = el('span');
     this.titleEl.append(this.countBadge, this.titleLabel);
+    this.closeBtn = el('button', 'h3ct-bulk-close', '×');
+    this.closeBtn.type = 'button';
+    this.closeBtn.dataset.action = 'bulk-close';
+    this.closeBtn.setAttribute('aria-label', 'Close bulk inspector');
+    this.closeBtn.title = 'Close bulk inspector drawer';
+    this.closeBtn.hidden = true;
+    this.closeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.onClose?.();
+    });
+    titleRow.append(this.titleEl, this.closeBtn);
 
     this.copyBtn = btn('Copy Attributes', 'Copy attributes from the primary selected clip (Ctrl/Cmd+Shift+C)', () => {
       this.editor.copyAttributes();
@@ -1041,7 +1109,7 @@ export class BulkInspector {
 
     const actions = el('div', 'h3ct-bulk-actions');
     actions.append(this.copyBtn, this.pasteBtn, this.duplicateBtn, this.renderBtn, this.clearBtn);
-    head.append(this.titleEl, actions);
+    head.append(titleRow, actions);
 
     this.noticeEl = el('p', 'h3ct-bulk-notice');
     this.noticeEl.setAttribute('role', 'status');
@@ -1344,6 +1412,46 @@ export class BulkInspector {
     contRow.append(memoryField, flfField, enabledField);
     contSec.append(contRow);
 
+    // 4b. Color label
+    const colorSec = el('section', 'h3ct-bulk-section');
+    colorSec.dataset.bulkSection = 'color';
+    colorSec.append(el('div', 'h3ct-bulk-section-title', 'Color label'));
+    const colorRow = el('div', 'h3ct-bulk-row');
+    this.colorSwatchesEl = el('div', 'h3ct-bulk-color-swatches');
+    this.colorSwatchesEl.setAttribute('role', 'group');
+    this.colorSwatchesEl.setAttribute('aria-label', 'Bulk clip color label');
+    this.colorSwatches = [];
+    for (const preset of model.MARKER_COLORS) {
+      const swatch = el('button', 'h3ct-bulk-color-swatch');
+      swatch.type = 'button';
+      swatch.dataset.bulkColor = preset.color;
+      swatch.title = preset.name;
+      swatch.setAttribute('aria-label', preset.name);
+      swatch.setAttribute('aria-pressed', 'false');
+      if (typeof swatch.style?.setProperty === 'function') swatch.style.setProperty('--swatch-color', preset.color);
+      else swatch.style['--swatch-color'] = preset.color;
+      swatch.addEventListener('click', () => {
+        if (this._isBlocked()) return;
+        this.editor.applyBulkMutation((indices) => {
+          this.clearNotice();
+          return applyBulkColor(this.editor.state, indices, preset.color).changed;
+        });
+      });
+      this.colorSwatches.push(swatch);
+      this.colorSwatchesEl.append(swatch);
+    }
+    this.colorClearBtn = btn('Clear', 'Clear color label on all selected clips', () => {
+      if (this._isBlocked()) return;
+      this.editor.applyBulkMutation((indices) => {
+        this.clearNotice();
+        return applyBulkColor(this.editor.state, indices, '').changed;
+      });
+    });
+    this.colorClearBtn.dataset.action = 'bulk-clear-color';
+    this.colorStatusEl = el('span', 'h3ct-bulk-color-status', '');
+    colorRow.append(this.colorSwatchesEl, this.colorClearBtn, this.colorStatusEl);
+    colorSec.append(colorRow);
+
     // 5. Clip LoRAs
     this._loraAddPending = false;
     const loraSec = el('section', 'h3ct-bulk-section');
@@ -1397,12 +1505,48 @@ export class BulkInspector {
       this.loraRouterWrap,
     );
 
-    grid.append(lengthSec, retimeSec, joinSec, seedSec, contSec, loraSec);
+    // 7. Visual Look / Moodboards
+    const moodboardSec = el('section', 'h3ct-bulk-section');
+    moodboardSec.append(el('div', 'h3ct-bulk-section-title', 'Visual look / Moodboards'));
+    this.moodboardBar = new PromptPresetsBar(this.editor, { bulk: true });
+    moodboardSec.append(
+      this.moodboardBar.root,
+      el('p', 'h3ct-bulk-hint', 'Applies style, lighting, framing, camera, reference images, and clip LoRAs without overwriting subject state, actions, or dialogue.'),
+    );
+
+    grid.append(lengthSec, retimeSec, joinSec, seedSec, contSec, colorSec, loraSec, moodboardSec);
 
     this.excludedNote = el('p', 'h3ct-bulk-hint',
       'Prompt text, story beats, and First/Last frame uploads are edited per clip to prevent accidental overwrites.');
 
     this.root.append(head, this.noticeEl, grid, this.excludedNote);
+  }
+
+  mountDrawer(hostEl, { open = false } = {}) {
+    if (!hostEl) return;
+    const isCompact = hostEl === this.compactHost;
+    if (this._hostEl && this._hostEl !== hostEl && this._hostEl !== this.compactHost) {
+      this._hostEl.hidden = true;
+    }
+    this._hostEl = hostEl;
+    if (this.root.parentNode !== hostEl) {
+      if (isCompact) {
+        if (typeof hostEl.prepend === 'function') hostEl.prepend(this.root);
+        else hostEl.insertBefore?.(this.root, hostEl.firstChild ?? null);
+      } else {
+        hostEl.append(this.root);
+      }
+    }
+    this.root.classList.toggle('is-drawer', !isCompact);
+    if (this.closeBtn) this.closeBtn.hidden = isCompact;
+    if (isCompact) {
+      const isBulk = Boolean(this.editor?.box?.()) && (this.editor?.selectedIds?.size ?? 0) > 1;
+      this.root.hidden = !isBulk;
+    } else {
+      const visible = Boolean(open);
+      hostEl.hidden = !visible;
+      this.root.hidden = !visible;
+    }
   }
 
   _isBlocked() {
@@ -1800,6 +1944,28 @@ export class BulkInspector {
     this.enabledInput.indeterminate = summary.disabled.mixed;
     this.enabledInput.checked = !summary.disabled.mixed && !summary.disabled.value;
 
+    // Color label
+    const colorMixed = summary.color.mixed;
+    const commonColor = colorMixed ? '' : (summary.color.value || '');
+    const anyHasColor = colorMixed || Boolean(commonColor);
+    for (const swatch of this.colorSwatches ?? []) {
+      const active = !colorMixed && Boolean(commonColor) && swatch.dataset.bulkColor?.toUpperCase() === commonColor;
+      swatch.setAttribute('aria-pressed', String(active));
+      swatch.disabled = blocked;
+    }
+    if (this.colorClearBtn) {
+      this.colorClearBtn.disabled = blocked || !anyHasColor;
+    }
+    if (this.colorStatusEl) {
+      this.colorStatusEl.classList.toggle('is-mixed', colorMixed);
+      setText(
+        this.colorStatusEl,
+        colorMixed
+          ? 'Mixed colors'
+          : (commonColor ? model.clipColorName(commonColor) : 'None'),
+      );
+    }
+
     // Clip LoRAs
     const noLoraEligible = summary.loraEligible.length === 0;
     const commonLoras = summary.lora_overrides.mixed ? [] : summary.lora_overrides.value;
@@ -1917,5 +2083,10 @@ export class BulkInspector {
       this.loraRouterWrap.hidden = true;
       syncChildren(this.loraRouterWrap, []);
     }
+    this.moodboardBar?.render?.();
+  }
+
+  destroy() {
+    this.moodboardBar?.destroy?.();
   }
 }
