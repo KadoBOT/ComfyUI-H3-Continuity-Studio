@@ -801,40 +801,32 @@ def _continuity_metrics(ctx, index, entry, frames):
                 pct = round((1.0 - float(v_join["contrast_drop_ratio"])) * 100)
                 add_issue("video", "contrast_flash", f"contrast flash (-{pct}% std) at join from {prev_label}")
 
-            if v_join.get("status") == "ok":
-                reset_flag = bool(v_join.get("post_guide_reset"))
-                jump_ratio = v_join.get("post_seam_jump_ratio")
-                reset_frame = v_join.get("post_reset_frame")
-                pop_flag = bool(v_join.get("localized_pop"))
-                pop_ratio = v_join.get("localized_pop_ratio")
-                pop_cell = v_join.get("pop_cell")
-            else:
-                fallback_reset = check_frames.post_guide_reset(
-                    before_tail, after_head, before_fps=fps_b, after_fps=fps_a
-                )
-                reset_flag = bool(fallback_reset["post_guide_reset"])
-                jump_ratio = fallback_reset["post_seam_jump_ratio"]
-                reset_frame = fallback_reset["post_reset_frame"]
-                pop_flag = False
-                pop_ratio = None
-                pop_cell = None
+            reconciled = check_frames.reconcile_post_guide_reset(
+                v_join, before_tail, after_head, before_fps=fps_b, after_fps=fps_a
+            )
+            reset_flag = reconciled["post_guide_reset"]
+            jump_ratio = reconciled["post_seam_jump_ratio"]
+            reset_frame = reconciled["post_reset_frame"]
+            pop_flag = reconciled["localized_pop"]
+            pop_ratio = reconciled["localized_pop_ratio"]
+            pop_cell = reconciled["pop_cell"]
 
             metrics["post_guide_reset"] = reset_flag
             raw_stage["post_guide_reset"] = reset_flag
             if jump_ratio is not None:
-                metrics["post_seam_jump_ratio"] = round(float(jump_ratio), 3)
-                raw_stage["post_seam_jump_ratio"] = metrics["post_seam_jump_ratio"]
+                metrics["post_seam_jump_ratio"] = jump_ratio
+                raw_stage["post_seam_jump_ratio"] = jump_ratio
             if reset_frame is not None:
-                metrics["post_reset_frame"] = int(reset_frame)
-                raw_stage["post_reset_frame"] = int(reset_frame)
+                metrics["post_reset_frame"] = reset_frame
+                raw_stage["post_reset_frame"] = reset_frame
             metrics["localized_pop"] = pop_flag
             raw_stage["localized_pop"] = pop_flag
             if pop_ratio is not None:
-                metrics["localized_pop_ratio"] = round(float(pop_ratio), 3)
-                raw_stage["localized_pop_ratio"] = metrics["localized_pop_ratio"]
+                metrics["localized_pop_ratio"] = pop_ratio
+                raw_stage["localized_pop_ratio"] = pop_ratio
             if pop_cell is not None:
-                metrics["pop_cell"] = [int(pop_cell[0]), int(pop_cell[1])]
-                raw_stage["pop_cell"] = list(metrics["pop_cell"])
+                metrics["pop_cell"] = list(pop_cell)
+                raw_stage["pop_cell"] = list(pop_cell)
 
             if reset_flag:
                 rf = int(reset_frame or 1)

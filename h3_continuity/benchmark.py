@@ -554,6 +554,7 @@ def _unavailable_seam_block(reason: str) -> dict[str, Any]:
         "adjacent_chroma_step": None,
         "seam_freeze": None,
         "motion_speed_ratio": None,
+        "post_guide_reset": None,
         "video_join": (
             seam_checks._unavailable_video(reason)
             if seam_checks is not None
@@ -598,6 +599,10 @@ def _summarize_segments(segments: list[dict[str, Any]], slopes: dict[str, float 
             "max_motion_speed_ratio": None,
             "min_motion_speed_ratio": None,
             "motion_speed_flag_count": 0,
+            "post_guide_reset_count": 0,
+            "max_post_seam_jump_ratio": None,
+            "localized_pop_count": 0,
+            "max_localized_pop_ratio": None,
             "slopes": slopes,
         }
 
@@ -618,6 +623,8 @@ def _summarize_segments(segments: list[dict[str, Any]], slopes: dict[str, float 
     stale_count = 0
     chroma_flag_count = 0
     motion_flag_count = 0
+    post_guide_reset_count = 0
+    localized_pop_count = 0
     bmaes: list[float] = []
     lsteps: list[float] = []
     mads: list[float] = []
@@ -631,6 +638,8 @@ def _summarize_segments(segments: list[dict[str, Any]], slopes: dict[str, float 
     phase_mean_deltas: list[float] = []
     phase_spread_deltas: list[float] = []
     motion_ratios: list[float] = []
+    post_seam_jump_ratios: list[float] = []
+    localized_pop_ratios: list[float] = []
 
     for s in segments:
         if "joined" in s:
@@ -651,6 +660,29 @@ def _summarize_segments(segments: list[dict[str, Any]], slopes: dict[str, float 
             bmae = _finite_float(vj.get("boundary_frame_mae"))
             if bmae is not None:
                 bmaes.append(bmae)
+        pgr = seam.get("post_guide_reset")
+        if isinstance(pgr, dict):
+            if pgr.get("post_guide_reset"):
+                post_guide_reset_count += 1
+            jr = _finite_float(pgr.get("post_seam_jump_ratio"))
+            if jr is not None:
+                post_seam_jump_ratios.append(jr)
+            if pgr.get("localized_pop"):
+                localized_pop_count += 1
+            pr = _finite_float(pgr.get("localized_pop_ratio"))
+            if pr is not None:
+                localized_pop_ratios.append(pr)
+        elif vj.get("status") == "ok":
+            if vj.get("post_guide_reset"):
+                post_guide_reset_count += 1
+            jr = _finite_float(vj.get("post_seam_jump_ratio"))
+            if jr is not None:
+                post_seam_jump_ratios.append(jr)
+            if vj.get("localized_pop"):
+                localized_pop_count += 1
+            pr = _finite_float(vj.get("localized_pop_ratio"))
+            if pr is not None:
+                localized_pop_ratios.append(pr)
         adj = _finite_float(seam.get("adjacent_luma_step"))
         if adj is not None:
             lsteps.append(abs(adj))
@@ -739,6 +771,10 @@ def _summarize_segments(segments: list[dict[str, Any]], slopes: dict[str, float 
         "max_motion_speed_ratio": round(max(motion_ratios), 4) if motion_ratios else None,
         "min_motion_speed_ratio": round(min(motion_ratios), 4) if motion_ratios else None,
         "motion_speed_flag_count": int(motion_flag_count),
+        "post_guide_reset_count": int(post_guide_reset_count),
+        "max_post_seam_jump_ratio": round(max(post_seam_jump_ratios), 4) if post_seam_jump_ratios else None,
+        "localized_pop_count": int(localized_pop_count),
+        "max_localized_pop_ratio": round(max(localized_pop_ratios), 4) if localized_pop_ratios else None,
         "slopes": slopes,
     }
 
@@ -902,6 +938,9 @@ def evaluate_sequence(
                 v_join = seam_checks.video_join(prev_tail, curr_head, fps=sampled_fps)
             else:
                 v_join = {"status": "unavailable", "reason": "seam_checks module unavailable."}
+            p_reset = check_frames.reconcile_post_guide_reset(
+                v_join, prev_tail, curr_head, before_fps=prev_fps, after_fps=sampled_fps
+            )
             a_join, o_lag = _evaluate_audio_seams(folder_path, prev_entry, entry)
             p_drift, l_mismatch = _evaluate_latent_seams(folder_path, prev_entry, entry)
             seam_block = {
@@ -910,6 +949,7 @@ def evaluate_sequence(
                 "adjacent_chroma_step": c_step,
                 "seam_freeze": s_freeze,
                 "motion_speed_ratio": m_ratio,
+                "post_guide_reset": p_reset,
                 "video_join": v_join,
                 "audio_join": a_join,
                 "overlap_lag": o_lag,
@@ -1031,6 +1071,10 @@ _ABSOLUTE_GATE_SPECS: dict[str, tuple[str, str, str, str, bool]] = {
     "max_total_holds": ("summary", "total_holds", "<=", "Total holds", False),
     "max_seam_freezes": ("summary", "seam_freeze_count", "<=", "Seam freezes", False),
     "max_seam_flashes": ("summary", "seam_flash_count", "<=", "Seam flashes", False),
+    "max_post_guide_resets": ("summary", "post_guide_reset_count", "<=", "Post-guide resets", False),
+    "max_post_seam_jump_ratio": ("summary", "max_post_seam_jump_ratio", "<=", "Max post-seam jump ratio", False),
+    "max_localized_pops": ("summary", "localized_pop_count", "<=", "Localized pops", False),
+    "max_localized_pop_ratio": ("summary", "max_localized_pop_ratio", "<=", "Max localized pop ratio", False),
     "max_stale_overlaps": ("summary", "stale_overlap_count", "<=", "Stale overlaps", False),
     "max_vignette": ("summary", "mean_vignette", "<=", "Mean vignette", False),
     # Core lower-bound gates
@@ -1073,6 +1117,10 @@ _SUMMARY_METRIC_INFO: dict[str, tuple[str, bool]] = {
     "max_motion_speed_ratio": ("Max motion speed ratio", False),
     "min_motion_speed_ratio": ("Min motion speed ratio", True),
     "motion_speed_flag_count": ("Motion speed flags", False),
+    "post_guide_reset_count": ("Post-guide resets", False),
+    "max_post_seam_jump_ratio": ("Max post-seam jump ratio", False),
+    "localized_pop_count": ("Localized pops", False),
+    "max_localized_pop_ratio": ("Max localized pop ratio", False),
 }
 
 _PLUGIN_HIGHER_IS_BETTER: dict[str, bool] = {
@@ -1485,6 +1533,10 @@ def compare_reports(
         "max_motion_speed_ratio",
         "min_motion_speed_ratio",
         "motion_speed_flag_count",
+        "post_guide_reset_count",
+        "max_post_seam_jump_ratio",
+        "localized_pop_count",
+        "max_localized_pop_ratio",
     )
     six_digit_keys = {"mean_crackle", "max_overlap_mad", "max_audio_sample_jump", "max_phase_mean_delta", "max_phase_spread_delta"}
     five_digit_keys = {"max_abs_vignette_step"}
@@ -1575,6 +1627,9 @@ def format_markdown(report: dict[str, Any], *, comparison: dict[str, Any] | None
         f"| Mean Vignette | {_fmt(summary.get('mean_vignette'), '.4f')} |",
         f"| Total Holds | {summary.get('total_holds', 0)} |",
         f"| Seam Freezes / Flashes | {summary.get('seam_freeze_count', 0)} / {summary.get('seam_flash_count', 0)} |",
+        f"| Post-Guide Resets / Localized Pops | {summary.get('post_guide_reset_count', 0)} / {summary.get('localized_pop_count', 0)} |",
+        f"| Max Post-Seam Jump Ratio | {_fmt(summary.get('max_post_seam_jump_ratio'), '.3f')} |",
+        f"| Max Localized Pop Ratio | {_fmt(summary.get('max_localized_pop_ratio'), '.3f')} |",
         f"| Max Boundary MAE | {_fmt(summary.get('max_boundary_frame_mae'), '.2f')} |",
         f"| Max \\|Seam L* Step\\| | {_fmt(summary.get('max_abs_luma_step'), '.2f')} |",
         f"| Max Chroma Step (Δa*b*) | {_fmt(summary.get('max_chroma_step'), '.2f')} |",
@@ -1672,6 +1727,10 @@ def format_markdown(report: dict[str, Any], *, comparison: dict[str, Any] | None
             f"| Max Audio \\|Overlap Lag\\| (ms) | {_fmt(sd.get('max_audio_overlap_lag_ms'), '.2f', signed=True)} |",
             f"| Max Phase Drift (mean) | {_fmt(sd.get('max_phase_mean_delta'), '.5f', signed=True)} |",
             f"| Max Motion Speed Ratio | {_fmt(sd.get('max_motion_speed_ratio'), '.3f', signed=True)} |",
+            f"| Post-Guide Resets | {_fmt(sd.get('post_guide_reset_count'), '.0f', signed=True)} |",
+            f"| Max Post-Seam Jump Ratio | {_fmt(sd.get('max_post_seam_jump_ratio'), '.3f', signed=True)} |",
+            f"| Localized Pops | {_fmt(sd.get('localized_pop_count'), '.0f', signed=True)} |",
+            f"| Max Localized Pop Ratio | {_fmt(sd.get('max_localized_pop_ratio'), '.3f', signed=True)} |",
             f"| ΔE76 Slope | {_fmt(sld.get('delta_e76'), '.4f', signed=True)} |",
             f"| L* Slope | {_fmt(sld.get('lightness'), '.4f', signed=True)} |",
             f"| Crackle Slope | {_fmt(sld.get('crackle'), '.6f', signed=True)} |",
@@ -1717,14 +1776,14 @@ def format_arms_markdown(
         "",
         "## Arm Summary",
         "",
-        "| Arm | Mean ΔE76 | Max ΔE76 | Mean L* | Sat | Crush16 | Crk×10³ | ΔE76 Slope | L* Slope | Holds | Freezes | Max bMAE |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "| Arm | Mean ΔE76 | Max ΔE76 | Mean L* | Sat | Crush16 | Crk×10³ | ΔE76 Slope | L* Slope | Holds | Freezes | Resets | Max Jump | Pops | Max Pop | Max bMAE |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
 
     for name in arm_names:
         rep = arm_reports.get(name)
         if not rep:
-            lines.append(f"| `{name}` | — | — | — | — | — | — | — | — | — | — | — |")
+            lines.append(f"| `{name}` | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — |")
             continue
         s = rep.get("summary") or {}
         sl = rep.get("slopes") or {}
@@ -1735,6 +1794,8 @@ def format_arms_markdown(
             f"| {_fmt_pct(s.get('mean_crush16'))} | {_fmt(crk, '.3f')} "
             f"| {_fmt(sl.get('delta_e76'), '.4f', signed=True)} | {_fmt(sl.get('lightness'), '.4f', signed=True)} "
             f"| {s.get('total_holds', 0)} | {s.get('seam_freeze_count', 0)} "
+            f"| {s.get('post_guide_reset_count', 0)} | {_fmt(s.get('max_post_seam_jump_ratio'), '.3f')} "
+            f"| {s.get('localized_pop_count', 0)} | {_fmt(s.get('max_localized_pop_ratio'), '.3f')} "
             f"| {_fmt(s.get('max_boundary_frame_mae'), '.2f')} |"
         )
 
@@ -1743,15 +1804,15 @@ def format_arms_markdown(
             "",
             f"## Deltas vs `{base_name}` (`arm - {base_name}`)",
             "",
-            "| Arm | Δ Mean ΔE76 | Δ Max ΔE76 | Δ L* | Δ Sat | Δ Crush16 | Δ Crk×10³ | Δ ΔE76 Slope | Δ L* Slope |",
-            "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+            "| Arm | Δ Mean ΔE76 | Δ Max ΔE76 | Δ L* | Δ Sat | Δ Crush16 | Δ Crk×10³ | Δ ΔE76 Slope | Δ L* Slope | Δ Resets | Δ Max Jump | Δ Pops | Δ Max Pop |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         ])
         for name in arm_names:
             if name == base_name:
                 continue
             rep = arm_reports.get(name)
             if not rep:
-                lines.append(f"| `{name}` | — | — | — | — | — | — | — | — |")
+                lines.append(f"| `{name}` | — | — | — | — | — | — | — | — | — | — | — | — |")
                 continue
             diff = compare_reports(base_report, rep, baseline_name=base_name, candidate_name=name)
             sd = diff["summary_deltas"]
@@ -1765,7 +1826,11 @@ def format_arms_markdown(
                 f"| {_fmt_pct(sd.get('mean_crush16'), signed=True)} "
                 f"| {_fmt(d_crk, '.3f', signed=True)} "
                 f"| {_fmt(sld.get('delta_e76'), '.4f', signed=True)} "
-                f"| {_fmt(sld.get('lightness'), '.4f', signed=True)} |"
+                f"| {_fmt(sld.get('lightness'), '.4f', signed=True)} "
+                f"| {_fmt(sd.get('post_guide_reset_count'), '.0f', signed=True)} "
+                f"| {_fmt(sd.get('max_post_seam_jump_ratio'), '.3f', signed=True)} "
+                f"| {_fmt(sd.get('localized_pop_count'), '.0f', signed=True)} "
+                f"| {_fmt(sd.get('max_localized_pop_ratio'), '.3f', signed=True)} |"
             )
 
         all_plugins = list(

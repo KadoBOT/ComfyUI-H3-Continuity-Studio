@@ -939,7 +939,7 @@ class GateEvaluatorTest(unittest.TestCase):
         parser = argparse.ArgumentParser()
         benchmark.add_gate_arguments(parser)
 
-        self.assertEqual(len(benchmark._CLI_GATE_FLAGS), 20)
+        self.assertEqual(len(benchmark._CLI_GATE_FLAGS), 24)
         for flag, dest, _help in benchmark._CLI_GATE_FLAGS:
             for argv in ([flag, "inf"], [f"{flag}=-inf"], [flag, "nan"]):
                 args = parser.parse_args(argv)
@@ -1730,6 +1730,225 @@ class SmokeBenchmarkIntegrationTest(unittest.TestCase):
             smoke.main(["--spec", str(spec_path), "--no-measure", "--regression-gate", "max_delta_e=1.0"])
         self.assertNotEqual(ctx.exception.code, 0)
         self.assertIn("--no-measure", err.getvalue())
+
+
+class ResetAndLocalizedPopParityTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="h3c-reset-pop-bench-"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    @staticmethod
+    def _build_orbit_reset_clips(h: int = 180, w: int = 320) -> tuple[list[np.ndarray], list[np.ndarray]]:
+        """Synthetic delayed post-guide camera reset at after[1] (frame 0 pinned to before[-1])."""
+        yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+        before = []
+        for i in range(14):
+            shift = i * 2.2
+            dark_scope = 42.0 + 28.0 * np.sin((xx + shift) / 14.0) + 18.0 * np.cos(yy / 18.0)
+            rgb = np.stack([dark_scope * 0.9, dark_scope, dark_scope * 1.1], axis=-1)
+            before.append(np.clip(rgb, 0, 255).astype(np.uint8))
+
+        rng = np.random.default_rng(7)
+        after_0 = np.clip(before[-1].astype(np.float32) + rng.uniform(-5.0, 5.0, before[-1].shape), 0, 255).astype(
+            np.uint8
+        )
+        after = [after_0]
+        for k in range(13):
+            drift = k * 2.1
+            arch = ((np.hypot(xx - w * 0.5, yy - h * 0.45) < min(h, w) * 0.34).astype(np.float32)) * 95.0
+            frontal = 118.0 + arch + 26.0 * np.cos((xx - drift) / 15.0) + 15.0 * np.sin(yy / 16.0)
+            rgb = np.stack([frontal * 1.05, frontal * 0.98, frontal * 0.88], axis=-1)
+            after.append(np.clip(rgb, 0, 255).astype(np.uint8))
+        return before, after
+
+    @staticmethod
+    def _build_localized_pop_clips(h: int = 360, w: int = 640) -> tuple[list[np.ndarray], list[np.ndarray], list[np.ndarray]]:
+        """Synthetic clean camera pan and matching pan with a localized subject pop-in."""
+        canvas_h, canvas_w = h + 80, w + 260
+        rng = np.random.default_rng(19)
+        yy, xx = np.mgrid[0:canvas_h, 0:canvas_w].astype(np.float32)
+        wall_r = 105.0 + 35.0 * np.sin(xx / 55.0) + 22.0 * np.cos(yy / 42.0)
+        wall_g = 98.0 + 30.0 * np.sin(xx / 55.0 + 0.4) + 25.0 * np.cos(yy / 48.0)
+        wall_b = 92.0 + 28.0 * np.cos(xx / 62.0) + 20.0 * np.sin(yy / 36.0)
+        pillars = ((xx.astype(np.int32) % 180) < 24).astype(np.float32) * (-38.0)
+        fine = rng.normal(0.0, 4.0, (canvas_h, canvas_w, 1)).astype(np.float32)
+        canvas = np.clip(np.stack([wall_r + pillars, wall_g + pillars, wall_b + pillars], axis=-1) + fine, 10, 245).astype(
+            np.uint8
+        )
+
+        full_pan = [
+            canvas[20 + i * 2 : 20 + i * 2 + h, 20 + i * 8 : 20 + i * 8 + w].copy()
+            for i in range(28)
+        ]
+        before = full_pan[:14]
+        after_clean = full_pan[14:]
+        after_pop = [f.copy() for f in after_clean]
+        for idx, frame in enumerate(after_pop):
+            px0 = max(10, 430 - idx * 8)
+            py0 = max(10, 140 - idx * 2)
+            frame[py0 : py0 + 96, px0 : px0 + 64] = np.array([25, 30, 45], dtype=np.uint8)
+        return before, after_clean, after_pop
+
+    @staticmethod
+    def _write_two_seg_sequence(
+        folder: Path,
+        name: str,
+        seg1_frames: list[np.ndarray],
+        seg2_frames: list[np.ndarray],
+        fps: int = 24,
+    ) -> Path:
+        folder.mkdir(parents=True, exist_ok=True)
+        entries = []
+        for idx, frames in enumerate((seg1_frames, seg2_frames), start=1):
+            st = store.stem(idx)
+            vid = f"{st}.mp4"
+            _write_rgb_mp4(folder / vid, frames, fps=fps)
+            h, w, _ = frames[0].shape
+            ctx = 0 if idx == 1 else 5
+            entries.append({
+                "index": idx,
+                "stem": st,
+                "frames": len(frames) + ctx,
+                "played": len(frames),
+                "context_frames": ctx,
+                "carried_audio": False,
+                "audio_sample_rate": None,
+                "video": {"file": vid, "fps": fps, "frames": len(frames), "width": w, "height": h},
+                "timeline": {"box": f"b{idx:03d}", "new_scene": idx == 1},
+            })
+        store.write_manifest(folder, {"version": 1, "name": name, "segments": entries, "takes": []})
+        return folder
+
+    def test_reconcile_helper_matches_video_join_and_falls_back_on_mixed_resolution(self):
+        from h3_continuity import check_frames, seam_checks
+
+        before, after = self._build_orbit_reset_clips(h=180, w=320)
+        vj_ok = seam_checks.video_join(before, after, fps=24.0)
+        self.assertEqual(vj_ok["status"], "ok")
+        rec_ok = check_frames.reconcile_post_guide_reset(vj_ok, before, after, before_fps=24.0, after_fps=24.0)
+        self.assertEqual(rec_ok["source"], "video_join")
+        self.assertTrue(rec_ok["post_guide_reset"])
+        self.assertEqual(rec_ok["post_reset_frame"], 1)
+        self.assertGreater(rec_ok["post_seam_jump_ratio"], 8.0)
+
+        before_2x = [f.repeat(2, axis=0).repeat(2, axis=1) for f in before]
+        vj_unavail = seam_checks.video_join(before_2x, after, fps=24.0)
+        self.assertEqual(vj_unavail["status"], "unavailable")
+        rec_fb = check_frames.reconcile_post_guide_reset(vj_unavail, before_2x, after, before_fps=24.0, after_fps=24.0)
+        self.assertEqual(rec_fb["source"], "check_frames")
+        self.assertTrue(rec_fb["post_guide_reset"])
+        self.assertEqual(rec_fb["post_reset_frame"], 1)
+        self.assertGreater(rec_fb["post_seam_jump_ratio"], 8.0)
+        self.assertFalse(rec_fb["localized_pop"])
+        self.assertIsNone(rec_fb["localized_pop_ratio"])
+        self.assertIsNone(rec_fb["pop_cell"])
+
+    def test_evaluate_sequence_detects_matching_and_mixed_res_post_guide_reset_and_gates_fail_closed(self):
+        before, after = self._build_orbit_reset_clips(h=180, w=320)
+        before_2x = [f.repeat(2, axis=0).repeat(2, axis=1) for f in before]
+
+        match_dir = self._write_two_seg_sequence(self.tmp / "reset_match", "reset-match", before, after)
+        mixed_dir = self._write_two_seg_sequence(self.tmp / "reset_mixed", "reset-mixed", before_2x, after)
+
+        rep_match = benchmark.evaluate_sequence(match_dir, every=4)
+        self.assertIsNone(rep_match["segments"][0]["seam"]["post_guide_reset"])
+        pgr_match = rep_match["segments"][1]["seam"]["post_guide_reset"]
+        self.assertEqual(pgr_match["source"], "video_join")
+        self.assertTrue(pgr_match["post_guide_reset"])
+        self.assertEqual(rep_match["summary"]["post_guide_reset_count"], 1)
+        self.assertGreater(rep_match["summary"]["max_post_seam_jump_ratio"], 8.0)
+
+        rep_mixed = benchmark.evaluate_sequence(mixed_dir, every=4)
+        self.assertEqual(rep_mixed["segments"][1]["seam"]["video_join"]["status"], "unavailable")
+        pgr_mixed = rep_mixed["segments"][1]["seam"]["post_guide_reset"]
+        self.assertEqual(pgr_mixed["source"], "check_frames")
+        self.assertTrue(pgr_mixed["post_guide_reset"])
+        self.assertEqual(rep_mixed["summary"]["post_guide_reset_count"], 1)
+        self.assertGreater(rep_mixed["summary"]["max_post_seam_jump_ratio"], 8.0)
+        self.assertEqual(rep_mixed["summary"]["localized_pop_count"], 0)
+        self.assertIsNone(rep_mixed["summary"]["max_localized_pop_ratio"])
+
+        # Absolute gates fail closed when reset count / jump ratio exceed limits
+        g_fail = benchmark.evaluate_gates(
+            rep_mixed,
+            {"max_post_guide_resets": 0, "max_post_seam_jump_ratio": 3.0},
+        )
+        self.assertFalse(g_fail["passed"])
+        self.assertEqual(len(g_fail["failures"]), 2)
+
+        # Mixed-res has max_localized_pop_ratio=None -> fails closed unless allow_missing=True
+        g_missing = benchmark.evaluate_gates(rep_mixed, {"max_localized_pop_ratio": 4.0})
+        self.assertFalse(g_missing["passed"])
+        g_allowed = benchmark.evaluate_gates(rep_mixed, {"max_localized_pop_ratio": 4.0}, allow_missing=True)
+        self.assertTrue(g_allowed["passed"])
+
+        # CLI gate flags via measure_cli exit non-zero on reset failure
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = measure_cli.main([str(mixed_dir), "--max-post-guide-resets", "0"])
+        self.assertEqual(rc, 1)
+
+    def test_evaluate_sequence_detects_localized_pop_and_reports_deltas_and_regression_gates(self):
+        before, after_clean, after_pop = self._build_localized_pop_clips(h=360, w=640)
+        clean_dir = self._write_two_seg_sequence(self.tmp / "pan_clean", "pan-clean", before, after_clean)
+        pop_dir = self._write_two_seg_sequence(self.tmp / "pan_pop", "pan-pop", before, after_pop)
+
+        base_rep = benchmark.evaluate_sequence(clean_dir, every=4)
+        cand_rep = benchmark.evaluate_sequence(pop_dir, every=4)
+
+        self.assertEqual(base_rep["summary"]["localized_pop_count"], 0)
+        self.assertEqual(cand_rep["summary"]["localized_pop_count"], 1)
+        self.assertIsNotNone(cand_rep["summary"]["max_localized_pop_ratio"])
+        self.assertGreater(cand_rep["summary"]["max_localized_pop_ratio"], 4.0)
+
+        # Absolute and regression gates fail closed on localized pop regression
+        g_abs = benchmark.evaluate_gates(
+            cand_rep,
+            {"max_localized_pops": 0, "max_localized_pop_ratio": 3.5},
+        )
+        self.assertFalse(g_abs["passed"])
+        self.assertEqual(len(g_abs["failures"]), 2)
+
+        g_reg = benchmark.evaluate_gates(
+            cand_rep,
+            None,
+            baseline=base_rep,
+            regression_thresholds={"max_localized_pops": 0.0, "max_localized_pop_ratio": 0.5},
+        )
+        self.assertFalse(g_reg["passed"])
+        self.assertEqual(len(g_reg["failures"]), 2)
+
+        # compare_reports, format_markdown, and format_arms_markdown include reset & pop metrics and deltas
+        diff = benchmark.compare_reports(base_rep, cand_rep)
+        for key in (
+            "post_guide_reset_count",
+            "max_post_seam_jump_ratio",
+            "localized_pop_count",
+            "max_localized_pop_ratio",
+        ):
+            self.assertIn(key, diff["summary_deltas"])
+            self.assertIsNotNone(diff["summary_deltas"][key])
+        self.assertEqual(diff["summary_deltas"]["localized_pop_count"], 1)
+        self.assertGreater(diff["summary_deltas"]["max_localized_pop_ratio"], 1.0)
+
+        md = benchmark.format_markdown(cand_rep, comparison=diff)
+        self.assertIn("Post-Guide Resets / Localized Pops", md)
+        self.assertIn("Max Post-Seam Jump Ratio", md)
+        self.assertIn("Max Localized Pop Ratio", md)
+        self.assertIn("| Localized Pops | +1 |", md)
+
+        arms_md = benchmark.format_arms_markdown({"base": base_rep, "cand": cand_rep}, scenario="pop-check", baseline="base")
+        self.assertIn("| Resets | Max Jump | Pops | Max Pop |", arms_md)
+        self.assertIn("| Δ Resets | Δ Max Jump | Δ Pops | Δ Max Pop |", arms_md)
+
+        # Empty segments default summary keys
+        empty_summary = benchmark._summarize_segments([], {})
+        self.assertEqual(empty_summary["post_guide_reset_count"], 0)
+        self.assertIsNone(empty_summary["max_post_seam_jump_ratio"])
+        self.assertEqual(empty_summary["localized_pop_count"], 0)
+        self.assertIsNone(empty_summary["max_localized_pop_ratio"])
 
 
 if __name__ == "__main__":
