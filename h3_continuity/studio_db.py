@@ -295,6 +295,8 @@ CREATE TABLE IF NOT EXISTS prompt_presets (
     category TEXT NOT NULL DEFAULT 'look',
     description TEXT NOT NULL DEFAULT '',
     fields_json TEXT NOT NULL,
+    style_images_json TEXT NOT NULL DEFAULT '[]',
+    clip_loras_json TEXT NOT NULL DEFAULT '[]',
     created REAL NOT NULL,
     updated REAL NOT NULL
 );
@@ -447,6 +449,17 @@ def _ensure_schema(target: str, real_path: str) -> None:
             if "checkpoint_name" not in project_cols:
                 conn.execute(
                     "ALTER TABLE projects ADD COLUMN checkpoint_name TEXT NOT NULL DEFAULT ''"
+                )
+            preset_cols = {
+                row["name"] for row in conn.execute("PRAGMA table_info(prompt_presets)").fetchall()
+            }
+            if "style_images_json" not in preset_cols:
+                conn.execute(
+                    "ALTER TABLE prompt_presets ADD COLUMN style_images_json TEXT NOT NULL DEFAULT '[]'"
+                )
+            if "clip_loras_json" not in preset_cols:
+                conn.execute(
+                    "ALTER TABLE prompt_presets ADD COLUMN clip_loras_json TEXT NOT NULL DEFAULT '[]'"
                 )
             checkpoint_cols = {
                 row["name"] for row in conn.execute("PRAGMA table_info(project_checkpoints)").fetchall()
@@ -1837,12 +1850,16 @@ def setting_set(key: str, value: Any, *, path: str | None = None) -> None:
 # ---------------------------------------------------------------------------
 
 def _prompt_preset_row(row: sqlite3.Row) -> dict[str, Any]:
+    style_images_raw = json.loads(row["style_images_json"] or "[]")
+    clip_loras_raw = json.loads(row["clip_loras_json"] or "[]")
     return {
         "id": row["id"],
         "title": row["title"],
         "category": row["category"],
         "description": row["description"],
         "fields": json.loads(row["fields_json"] or "{}"),
+        "style_images": style_images_raw if isinstance(style_images_raw, list) else [],
+        "clip_loras": clip_loras_raw if isinstance(clip_loras_raw, list) else [],
         "builtin": False,
         "created": float(row["created"]),
         "updated": float(row["updated"]),
@@ -1853,7 +1870,7 @@ def prompt_preset_list(*, path: str | None = None) -> list[dict[str, Any]]:
     with connect(path) as db:
         rows = db.execute(
             """
-            SELECT id, title, category, description, fields_json, created, updated
+            SELECT id, title, category, description, fields_json, style_images_json, clip_loras_json, created, updated
             FROM prompt_presets
             ORDER BY updated DESC, LOWER(title) ASC, id ASC
             """
@@ -1865,7 +1882,7 @@ def prompt_preset_get(preset_id: str, *, path: str | None = None) -> dict[str, A
     with connect(path) as db:
         row = db.execute(
             """
-            SELECT id, title, category, description, fields_json, created, updated
+            SELECT id, title, category, description, fields_json, style_images_json, clip_loras_json, created, updated
             FROM prompt_presets
             WHERE id = ?
             """,
@@ -1881,6 +1898,8 @@ def prompt_preset_insert(
     category: str,
     description: str,
     fields: dict[str, Any],
+    style_images: list[dict[str, Any]] | None = None,
+    clip_loras: list[dict[str, Any]] | None = None,
     created: float | None = None,
     updated: float | None = None,
     path: str | None = None,
@@ -1889,14 +1908,28 @@ def prompt_preset_insert(
     ts_updated = float(now if updated is None else updated)
     ts_created = float(ts_updated if created is None else created)
     encoded = _encode_json(fields)
+    encoded_images = _encode_json(list(style_images or []))
+    encoded_loras = _encode_json(list(clip_loras or []))
     with transaction(path) as db:
         try:
             db.execute(
                 """
-                INSERT INTO prompt_presets (id, title, category, description, fields_json, created, updated)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO prompt_presets (
+                    id, title, category, description, fields_json, style_images_json, clip_loras_json, created, updated
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (preset_id, title, category, description, encoded, ts_created, ts_updated),
+                (
+                    preset_id,
+                    title,
+                    category,
+                    description,
+                    encoded,
+                    encoded_images,
+                    encoded_loras,
+                    ts_created,
+                    ts_updated,
+                ),
             )
         except sqlite3.IntegrityError as exc:
             raise FileExistsError(f"Prompt preset already exists: {preset_id}") from exc
@@ -1906,6 +1939,8 @@ def prompt_preset_insert(
         "category": category,
         "description": description,
         "fields": json.loads(encoded),
+        "style_images": json.loads(encoded_images),
+        "clip_loras": json.loads(encoded_loras),
         "builtin": False,
         "created": ts_created,
         "updated": ts_updated,
@@ -1923,7 +1958,7 @@ def prompt_preset_update(
     with transaction(path) as db:
         row = db.execute(
             """
-            SELECT id, title, category, description, fields_json, created, updated
+            SELECT id, title, category, description, fields_json, style_images_json, clip_loras_json, created, updated
             FROM prompt_presets
             WHERE id = ?
             """,
@@ -1937,14 +1972,17 @@ def prompt_preset_update(
         category = merged["category"]
         description = merged["description"]
         encoded = _encode_json(merged["fields"])
+        encoded_images = _encode_json(list(merged.get("style_images", existing.get("style_images", [])) or []))
+        encoded_loras = _encode_json(list(merged.get("clip_loras", existing.get("clip_loras", [])) or []))
         ts_created = float(existing["created"])
         db.execute(
             """
             UPDATE prompt_presets
-            SET title = ?, category = ?, description = ?, fields_json = ?, updated = ?
+            SET title = ?, category = ?, description = ?, fields_json = ?,
+                style_images_json = ?, clip_loras_json = ?, updated = ?
             WHERE id = ?
             """,
-            (title, category, description, encoded, ts_updated, preset_id),
+            (title, category, description, encoded, encoded_images, encoded_loras, ts_updated, preset_id),
         )
     return {
         "id": preset_id,
@@ -1952,6 +1990,8 @@ def prompt_preset_update(
         "category": category,
         "description": description,
         "fields": json.loads(encoded),
+        "style_images": json.loads(encoded_images),
+        "clip_loras": json.loads(encoded_loras),
         "builtin": False,
         "created": ts_created,
         "updated": ts_updated,
@@ -1965,6 +2005,8 @@ def prompt_preset_upsert(
     category: str,
     description: str,
     fields: dict[str, Any],
+    style_images: list[dict[str, Any]] | None = None,
+    clip_loras: list[dict[str, Any]] | None = None,
     created: float | None = None,
     updated: float | None = None,
     path: str | None = None,
@@ -1973,6 +2015,8 @@ def prompt_preset_upsert(
     ts_updated = float(now if updated is None else updated)
     ts_created = float(ts_updated if created is None else created)
     encoded = _encode_json(fields)
+    encoded_images = _encode_json(list(style_images or []))
+    encoded_loras = _encode_json(list(clip_loras or []))
     with transaction(path) as db:
         existing = db.execute(
             "SELECT created FROM prompt_presets WHERE id = ?",
@@ -1982,16 +2026,30 @@ def prompt_preset_upsert(
             ts_created = float(existing["created"])
         db.execute(
             """
-            INSERT INTO prompt_presets (id, title, category, description, fields_json, created, updated)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO prompt_presets (
+                id, title, category, description, fields_json, style_images_json, clip_loras_json, created, updated
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 title = excluded.title,
                 category = excluded.category,
                 description = excluded.description,
                 fields_json = excluded.fields_json,
+                style_images_json = excluded.style_images_json,
+                clip_loras_json = excluded.clip_loras_json,
                 updated = excluded.updated
             """,
-            (preset_id, title, category, description, encoded, ts_created, ts_updated),
+            (
+                preset_id,
+                title,
+                category,
+                description,
+                encoded,
+                encoded_images,
+                encoded_loras,
+                ts_created,
+                ts_updated,
+            ),
         )
     return {
         "id": preset_id,
@@ -1999,6 +2057,8 @@ def prompt_preset_upsert(
         "category": category,
         "description": description,
         "fields": json.loads(encoded),
+        "style_images": json.loads(encoded_images),
+        "clip_loras": json.loads(encoded_loras),
         "builtin": False,
         "created": ts_created,
         "updated": ts_updated,

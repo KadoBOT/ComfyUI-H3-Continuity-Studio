@@ -51,6 +51,40 @@ Curated creative fields (**Style**, **Composition**, **Camera movement**, **Ligh
 - **Multi-pick fields** (such as **Soundscape** and **Style**) append comma-separated tags without duplicating existing ones.
 - **Never on narrative fields:** Free-text fields (**Beat**, **Clip prompt**, **Action**, **Scene sound**, **Dialogue words**, **Premise**, **Entity description**) intentionally stay plain text areas.
 
+## Visual style moodboards and prompt presets
+
+Workspace prompt presets act as reusable **visual style moodboards** that bundle a clip's look prompt fields (`style`, `lighting`, `camera_chain`, `composition`), up to **16** workspace-stored style reference images, and up to **16** per-clip LoRA overrides so you can reuse a complete visual look across clips and across projects without touching narrative content.
+
+### Where to open Moodboards
+
+- **Single clip (`Clip` tab):** Directly below the clip prompt header sits the **Presets** and **Save Look from Clip** bar. Open **Presets** to search or filter (**All**, **Workspace**, **Built-in**) across read-only built-in presets and saved workspace moodboards, preview style image thumbnail strips and LoRA pills, and click **Apply** (or **Delete** on workspace moodboards). Click **Save Look from Clip** to capture the current clip's look.
+- **Multiple clips (`Bulk Inspector`):** Select two or more clips on the Timeline to open the **Bulk Inspector**, scroll to **Visual look / Moodboards**, and click **Apply Moodboard** → **Apply to N** to apply a preset or moodboard across every selected clip in a single undo step.
+
+### Saving a look (`Save Look from Clip`)
+
+Click **Save Look from Clip** on any clip to open the save form, enter a **Moodboard / preset name**, pick a **Category** (`Look`, `Lighting`, `Camera`, or `Framing`), and optionally add a short description:
+
+- **Prompt look fields:** Choose any combination of **Style**, **Lighting**, **Camera**, and **Framing**. Narrative fields (`subject_state`, `action_chain`, `dialogue`) are never captured.
+- **Style reference images (up to 16):** Tick the project pictures to bundle under **Style reference images** (pictures already mentioned with `@imageN` in the clip's prompt or used as the clip's first/last frame are pre-checked). Only allowlisted image formats (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.bmp`) are accepted.
+- **Clip LoRAs (up to 16):** Tick **Include clip LoRAs** to bundle the clip's per-clip `lora_overrides` (LoRA filename, `strength_model`, optional `strength_clip`, and `enabled` state).
+
+You can save any non-empty combination of look fields, style reference images, and/or clip LoRAs—text-only presets continue to work as before.
+
+### Applying a moodboard
+
+- **Prompt fields (narrative-safe):** Applying a moodboard writes only the look fields populated in the preset (`style`, `composition`, `camera_chain`, `lighting`) and never overwrites `subject_state`, `action_chain`, or `dialogue`. On structured (`prompt_spec`) or blank clips, fields merge into `prompt_spec` and recompile clean H3 prose; on legacy raw-text clips, matching look cue lines (`Style:`, `Lighting:`, `Camera movement:`, etc.) are updated or appended while leaving narrative prose intact.
+- **Style reference images & `@imageN` remapping:** Each bundled style image is imported into the target Timeline's next unused `@image17+` picture slot—never colliding with wired `image1`–`image16` inputs or existing project pictures. Any `@imageN` mention inside the moodboard's look fields that matched the saved image's original slot hint is automatically remapped to the newly assigned `@image17+` slot.
+- **Installed LoRA overrides & missing-LoRA warnings:** Studio checks bundled `clip_loras` against your locally installed `ComfyUI/models/loras/` folder. Installed LoRAs appear as standard pills; missing LoRAs show a `(missing)` badge in the browse popover and display a non-blocking warning banner when applied. The rest of the moodboard still applies normally, and the `lora_overrides` entries are written to the target clip(s) so you can install or relink the missing LoRA later.
+
+### Copy and replace behavior
+
+- **Workspace copy on save:** Saving a moodboard copies the selected style images into persistent workspace storage (`prompt_presets/<preset_id>/` alongside the Studio workspace database). Deleting the original source project or its files later does not break the saved moodboard.
+- **Project copy on apply:** Applying a moodboard copies its stored style images into ComfyUI's `input/h3c_preset_imports/` directory and appends new `@image17+` entries to the target Timeline's picture list without overwriting or removing existing Timeline pictures. Deleting a workspace moodboard removes its workspace media folder without affecting any project that already applied copies.
+- **Replace vs. preserve on target clips:**
+  - **Look prompt fields:** Only look fields present in the moodboard replace the corresponding fields on the target clip(s) (overriding framing clears a stale `framing_id` when unset, and overriding camera movement resets stale camera motion sub-keys); omitted look groups and all narrative fields (`subject_state`, `action_chain`, `dialogue`) are preserved.
+  - **Clip LoRAs (`lora_overrides`):** When a moodboard includes `clip_loras`, applying it **replaces** each target clip's `lora_overrides` list with the moodboard's LoRAs. When a preset has no `clip_loras` (such as text-only or built-in presets), existing clip LoRAs are left unchanged.
+  - **Undo & rollback safety:** Single-clip and bulk moodboard applies each commit as one **Undo** step (`Ctrl+Z` / `Cmd+Z`). If a save, update, or apply request fails validation on the server, staged or copied image files are rolled back cleanly so neither workspace media nor `input/h3c_preset_imports/` retains partial files.
+
 !!! tip "Native H3 prompt structure"
     The demo project's prompts are written in H3's structured style: an `integrated_multimodal_description:` or `detailed_description:` with one or more `[Shot N]` stages, then `overall_soundscape:` and `non_diegetic_music:`. Dialogue goes in `<d>…</d>`. If the optional MiniMax guides are installed, the Timeline's instruction bundle carries them; otherwise follow the official MiniMax H3 documentation.
 
