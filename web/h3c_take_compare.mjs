@@ -7,10 +7,10 @@ import {createModalFocusManager} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {
   isEditableTarget,
   loadShortcutPrefs,
-  matchesAltShortcut,
-  matchesCharacterShortcut,
+  matchesActionShortcut,
   normalizeShortcutMode,
-} from './h3c_shortcuts.mjs?v=170573f7fdcc';
+  resolvePrefsInput,
+} from './h3c_shortcuts.mjs?v=981b2cac0d6e';
 import * as model from './h3c_timeline_model.mjs?v=6f800b646033';
 import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -1923,6 +1923,18 @@ export class TakeCompareModal {
     return loadShortcutPrefs().mode;
   }
 
+  _shortcutPrefs() {
+    const studioRoot = this.section?.root?.closest?.('.h3cx-studio')
+      ?? this.editor?.root?.closest?.('.h3cx-studio')
+      ?? (typeof document !== 'undefined' ? document.querySelector?.('.h3cx-studio') : null);
+    if (studioRoot?._shortcutPrefs) {
+      return resolvePrefsInput(studioRoot._shortcutPrefs);
+    }
+    const saved = loadShortcutPrefs();
+    const mode = this._shortcutMode();
+    return resolvePrefsInput({ ...saved, mode });
+  }
+
   _onKeydown(event, {fromDocument = false} = {}) {
     // NEVER hijack Tab — allow native / createModalFocusManager Tab focus navigation (WCAG 2.1.1 / 2.1.2).
     if (event.key === 'Tab') return;
@@ -1945,80 +1957,68 @@ export class TakeCompareModal {
     }
     if (inEditable) return;
 
-    // Play / Pause via Space (non-character shortcut: active in all shortcut modes)
-    if ((event.key === ' ' || event.code === 'Space') && !event.ctrlKey && !event.altKey && !event.metaKey && !inSelect) {
+    const prefs = this._shortcutPrefs();
+
+    // Play / Pause (default Space: non-character shortcut active in all shortcut modes)
+    if (!inSelect && matchesActionShortcut(event, 'tcTogglePlay', prefs, 'takeCompare')) {
       event.preventDefault?.();
       this.togglePlay();
       return;
     }
 
-    // Clear range via Alt+X (modifier shortcut: active in all shortcut modes)
-    if (matchesAltShortcut(event, 'x', 'KeyX')) {
+    // Clear range (default Alt+X: modifier shortcut active in all shortcut modes)
+    if (matchesActionShortcut(event, 'tcClearRange', prefs, 'takeCompare')) {
       event.preventDefault?.();
       this.clearRange();
       return;
     }
 
-    // Non-character Arrow stepping (active in all shortcut modes outside sliders/selects)
-    if (!event.ctrlKey && !event.metaKey && !event.altKey && !inSelect && !inRange && !isSliderHandle) {
-      if (event.key === 'ArrowLeft') {
-        event.preventDefault?.();
-        this.stepFrames(event.shiftKey ? -17 : -1);
-        return;
-      }
-      if (event.key === 'ArrowRight') {
-        event.preventDefault?.();
-        this.stepFrames(event.shiftKey ? 17 : 1);
-        return;
-      }
-    }
-
     if (inSelect) return;
 
-    // Character shortcuts respect WCAG 2.2 SC 2.1.4 shortcutMode ('single' | 'modifier' | 'off')
-    const mode = this._shortcutMode();
-    if (mode === 'off') return;
+    // Step actions (respect slider/curtain guards for ArrowLeft/ArrowRight)
+    const isArrowKey = event.key === 'ArrowLeft' || event.key === 'ArrowRight';
+    const allowStep = !(isArrowKey && (inRange || isSliderHandle));
 
-    if (matchesCharacterShortcut(event, {key: 'f', code: 'KeyF', allowShiftInSingle: false}, mode)) {
+    if (matchesActionShortcut(event, 'tcFlipAB', prefs, 'takeCompare')) {
       event.preventDefault?.();
       this.flipAB();
-    } else if (matchesCharacterShortcut(event, {key: ',', altKeyChar: '<', code: 'Comma', allowShiftInSingle: false}, mode)) {
-      event.preventDefault?.();
-      this.stepFrames(-1);
-    } else if (matchesCharacterShortcut(event, {key: '.', altKeyChar: '>', code: 'Period', allowShiftInSingle: false}, mode)) {
-      event.preventDefault?.();
-      this.stepFrames(1);
-    } else if (matchesCharacterShortcut(event, {key: '<', altKeyChar: ',', code: 'Comma', requireShiftInSingle: true, allowUnshiftedExactKey: true, singleOnly: true}, mode)) {
+    } else if (allowStep && matchesActionShortcut(event, 'tcStepPrevGrid', prefs, 'takeCompare')) {
       event.preventDefault?.();
       this.stepFrames(-17);
-    } else if (matchesCharacterShortcut(event, {key: '>', altKeyChar: '.', code: 'Period', requireShiftInSingle: true, allowUnshiftedExactKey: true, singleOnly: true}, mode)) {
+    } else if (allowStep && matchesActionShortcut(event, 'tcStepNextGrid', prefs, 'takeCompare')) {
       event.preventDefault?.();
       this.stepFrames(17);
-    } else if (matchesCharacterShortcut(event, {key: '1', code: 'Digit1', allowShiftInSingle: false}, mode)) {
+    } else if (allowStep && matchesActionShortcut(event, 'tcStepPrevFrame', prefs, 'takeCompare')) {
+      event.preventDefault?.();
+      this.stepFrames(-1);
+    } else if (allowStep && matchesActionShortcut(event, 'tcStepNextFrame', prefs, 'takeCompare')) {
+      event.preventDefault?.();
+      this.stepFrames(1);
+    } else if (matchesActionShortcut(event, 'tcModeSide', prefs, 'takeCompare')) {
       event.preventDefault?.();
       this.setMode('side');
-    } else if (matchesCharacterShortcut(event, {key: '2', code: 'Digit2', allowShiftInSingle: false}, mode)) {
+    } else if (matchesActionShortcut(event, 'tcModeWipe', prefs, 'takeCompare')) {
       event.preventDefault?.();
       this.setMode('wipe');
-    } else if (matchesCharacterShortcut(event, {key: '3', code: 'Digit3', allowShiftInSingle: false}, mode)) {
+    } else if (matchesActionShortcut(event, 'tcModeFlip', prefs, 'takeCompare')) {
       event.preventDefault?.();
       this.setMode('flip');
-    } else if (matchesCharacterShortcut(event, {key: 's', code: 'KeyS', allowShiftInSingle: false}, mode)) {
+    } else if (matchesActionShortcut(event, 'tcSwapAB', prefs, 'takeCompare')) {
       event.preventDefault?.();
       this.swapAB();
-    } else if (matchesCharacterShortcut(event, {key: 'l', code: 'KeyL', allowShiftInSingle: false}, mode)) {
+    } else if (matchesActionShortcut(event, 'tcToggleLoop', prefs, 'takeCompare')) {
       event.preventDefault?.();
       this.toggleLoop();
-    } else if (matchesCharacterShortcut(event, {key: 'p', code: 'KeyP', allowShiftInSingle: false, modifierKey: 'a', modifierCode: 'KeyA'}, mode)) {
+    } else if (matchesActionShortcut(event, 'tcToggleLeadIn', prefs, 'takeCompare')) {
       event.preventDefault?.();
       this.toggleLeadIn();
-    } else if (matchesCharacterShortcut(event, {key: 'm', code: 'KeyM', allowShiftInSingle: false}, mode)) {
+    } else if (matchesActionShortcut(event, 'tcToggleMute', prefs, 'takeCompare')) {
       event.preventDefault?.();
       this.setAudioMode(this.audioMode === 'mute' ? 'a' : 'mute');
-    } else if (matchesCharacterShortcut(event, {key: 'i', code: 'KeyI', allowShiftInSingle: false}, mode)) {
+    } else if (matchesActionShortcut(event, 'tcMarkIn', prefs, 'takeCompare')) {
       event.preventDefault?.();
       this.markIn();
-    } else if (matchesCharacterShortcut(event, {key: 'o', code: 'KeyO', allowShiftInSingle: false}, mode)) {
+    } else if (matchesActionShortcut(event, 'tcMarkOut', prefs, 'takeCompare')) {
       event.preventDefault?.();
       this.markOut();
     }

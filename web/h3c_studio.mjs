@@ -16,7 +16,7 @@ import { addPictures } from './h3c_pictures.mjs?v=53ec2dca1924';
 import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
 
 import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame as partialTimelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=92d3d00667f0';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=cc9711c43a49';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=91752a0ef50b';
 import { ComparePlayer } from './h3c_compare_player.mjs?v=03ffd4931b14';
 import {historyShortcut} from './h3c_history.mjs?v=e2199d9c7b98';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -27,18 +27,19 @@ import {createModalFocusManager, getActiveModalLayers, openAccessibleModalDialog
 import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=68dd422a5a91';
 import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=7a073b12620f';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=ea4973d533ce';
-import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=3a29701f51c7';
+import {StageTransport} from './h3c_transport.mjs?v=6e77b64ed21d';
+import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=50a01565ac93';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=02e6ecbdfc3c';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=a3c51e946d28';
-import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=2b8bf4e1e9f3';
+import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=1dd73c3860cb';
 import {NLE_EXPORT_URL, buildNleExportPayload} from './h3c_nle_export.mjs?v=75b685d2abc9';
-import {executeMatchFrame, resolveLivePlayheadMatch} from './h3c_frame_capture.mjs?v=4a7a0dbf353f';
+import {executeMatchFrame, resolveLivePlayheadMatch} from './h3c_frame_capture.mjs?v=bc210d2cd55f';
 import {CACHED_REF_COPY, CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=d89bc6b31170';
 import {computeStudioCapabilities} from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=5130148a4442';
 import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=39a66f509891';
 import {
+  KEYMAP_PRESETS,
   SHORTCUT_MODE_OPTIONS,
   STUDIO_SHORTCUTS,
   formatLabelWithShortcut,
@@ -47,15 +48,19 @@ import {
   isEditableTarget,
   isPlaybackScrubber,
   loadShortcutPrefs,
+  matchesActionShortcut,
   matchesAltShortcut,
   matchesCharacterShortcut,
+  normalizePresetId,
   normalizeShortcutMode,
+  normalizeShortcutPrefs,
+  resolvePrefsInput,
   saveShortcutPrefs,
   shortcutModeAnnouncement,
   shortcutsButtonLabel,
   shortcutsDialogNote,
   shouldNativeSpacePassThrough,
-} from './h3c_shortcuts.mjs?v=170573f7fdcc';
+} from './h3c_shortcuts.mjs?v=981b2cac0d6e';
 
 export { STUDIO_SHORTCUTS, isEditableTarget, isPlaybackScrubber, shouldNativeSpacePassThrough };
 
@@ -1170,7 +1175,9 @@ export class Studio {
 
   build() {
     const root = this.root = el('div', 'h3cx-studio');
+    root._shortcutPrefs = this.getShortcutPrefs();
     root.dataset.shortcutMode = this.shortcutMode();
+    root.dataset.shortcutPreset = this.shortcutPrefs.presetId;
     root.tabIndex = -1;
     root.hidden = true;
     root.setAttribute('role', 'dialog');
@@ -1464,7 +1471,7 @@ export class Studio {
       const download = this.host?.editor.regions().download;
       if (!this.downloadVideo.disabled) download?.click();
     }, 'h3cx-download-video');
-    const shortcutsLabel = shortcutsButtonLabel(this.shortcutMode());
+    const shortcutsLabel = shortcutsButtonLabel(this.shortcutPrefs ?? this.shortcutMode());
     this.shortcutsButton = button('Keyboard shortcuts', shortcutsLabel, () => this.toggleShortcutsDialog(), 'h3cx-shortcuts-button');
     this.shortcutsButton.setAttribute('aria-haspopup', 'dialog');
     this.referencesVisible = false;
@@ -2027,7 +2034,7 @@ export class Studio {
     this.stagePipButton.hidden = true;
     this.stagePipButton.setAttribute('aria-pressed', 'false');
     stage.append(this.screen, this.stageMaskPreview, this.badge, this.stagePipButton);
-    this.transport = new StageTransport({ fps: FPS, shortcutMode: this.shortcutMode() });
+    this.transport = new StageTransport({ fps: FPS, shortcutMode: this.shortcutMode(), shortcutPrefs: this.shortcutPrefs });
     this.transport.registerAction({
       id: 'audio-patch',
       label: 'Audio',
@@ -2052,12 +2059,12 @@ export class Studio {
       id: 'audition-seam',
       label: 'Seam loop',
       icon: 'loop',
-      title: formatLabelWithShortcut('Audition incoming seam loop (±1.5s around cut without changing In/Out)', 'auditionSeam', this.shortcutMode()),
+      title: formatLabelWithShortcut('Audition incoming seam loop (±1.5s around cut without changing In/Out)', 'auditionSeam', this.shortcutPrefs ?? this.shortcutMode()),
       className: 'h3c-tr-audition-seam',
       event: 'h3c-audition-seam',
       onClick: () => auditionIncomingSeam(this),
       isEnabled: () => canAuditionIncomingSeam(this),
-      getTitle: () => formatLabelWithShortcut('Audition incoming seam loop (±1.5s around cut without changing In/Out)', 'auditionSeam', this.shortcutMode()),
+      getTitle: () => formatLabelWithShortcut('Audition incoming seam loop (±1.5s around cut without changing In/Out)', 'auditionSeam', this.shortcutPrefs ?? this.shortcutMode()),
     });
     this._grabFrameBusy = false;
     this._grabFrameToken = 0;
@@ -2397,7 +2404,7 @@ export class Studio {
     zoom.append(this.zoomOut, this.zoomText, this.zoomIn, this.zoomFit);
     this.markerButton = el('button', 'h3ct-button h3cx-marker-btn');
     this.markerButton.type = 'button';
-    const markerLabel = formatLabelWithShortcut('Add marker', 'marker', this.shortcutMode());
+    const markerLabel = formatLabelWithShortcut('Add marker', 'marker', this.shortcutPrefs ?? this.shortcutMode());
     this.markerButton.title = markerLabel;
     bindActionButton(this.markerButton, () => {
       this.addOrEditMarkerAtPlayhead();
@@ -4604,28 +4611,101 @@ export class Studio {
     return normalizeShortcutMode(this.shortcutPrefs?.mode);
   }
 
+  getShortcutPrefs() {
+    this.shortcutPrefs = normalizeShortcutPrefs(this.shortcutPrefs);
+    return this.shortcutPrefs;
+  }
+
+  _syncShortcutConsumers() {
+    const prefs = this.getShortcutPrefs();
+    if (this.root) {
+      this.root._shortcutPrefs = prefs;
+      if (this.root.dataset) {
+        this.root.dataset.shortcutMode = prefs.mode;
+        this.root.dataset.shortcutPreset = prefs.presetId;
+      }
+    }
+    this.shortcutsModal?.syncShortcutPrefs?.(prefs);
+    if (this.shortcutsButton) {
+      setIconLabel(this.shortcutsButton, shortcutsButtonLabel(prefs));
+    }
+    if (this.markerButton) {
+      setIconLabel(this.markerButton, formatLabelWithShortcut('Add marker', 'marker', prefs));
+    }
+    this.transport?.setShortcutPrefs?.(prefs);
+    this._syncGrabFrameMenuItems?.();
+    this.syncTransport?.();
+    return prefs;
+  }
+
+  setShortcutPrefs(nextPrefs, { announce = false, announcement = '' } = {}) {
+    const merged = normalizeShortcutPrefs(nextPrefs);
+    this.shortcutPrefs = saveShortcutPrefs(merged);
+    this._syncShortcutConsumers();
+    if (announce && announcement) {
+      this.announcer?.announce?.(announcement);
+    }
+    return this.shortcutPrefs;
+  }
+
   setShortcutMode(mode, { announce = true } = {}) {
     const prev = this.shortcutMode();
     const next = normalizeShortcutMode(mode);
-    this.shortcutPrefs = saveShortcutPrefs({ mode: next });
-    if (this.root?.dataset) this.root.dataset.shortcutMode = next;
-    this.shortcutsModal?.syncShortcutMode?.(next);
-    if (this.shortcutsButton) {
-      setIconLabel(this.shortcutsButton, shortcutsButtonLabel(next));
-    }
-    if (this.markerButton) {
-      setIconLabel(this.markerButton, formatLabelWithShortcut('Add marker', 'marker', next));
-    }
-    this.transport?.setShortcutMode?.(next);
-    this.syncTransport?.();
+    const current = this.getShortcutPrefs();
+    this.shortcutPrefs = saveShortcutPrefs({ ...current, mode: next });
+    this._syncShortcutConsumers();
     if (announce && next !== prev) {
       this.announcer?.announce?.(shortcutModeAnnouncement(next));
     }
     return next;
   }
 
+  setShortcutPreset(presetId, { announce = true, clearOverrides = true } = {}) {
+    const nextPreset = normalizePresetId(presetId);
+    const current = this.getShortcutPrefs();
+    const nextOverrides = clearOverrides ? {} : { ...current.overrides };
+    this.shortcutPrefs = saveShortcutPrefs({
+      ...current,
+      presetId: nextPreset,
+      overrides: nextOverrides,
+    });
+    this._syncShortcutConsumers();
+    if (announce) {
+      const label = KEYMAP_PRESETS[nextPreset]?.label ?? nextPreset;
+      this.announcer?.announce?.(`Keymap preset set to ${label}.`);
+    }
+    return this.shortcutPrefs;
+  }
+
+  setShortcutOverride(actionId, binding, { announce = false, announcement = '' } = {}) {
+    const current = this.getShortcutPrefs();
+    const nextOverrides = { ...current.overrides };
+    if (binding === undefined) delete nextOverrides[actionId];
+    else nextOverrides[actionId] = binding;
+    return this.setShortcutPrefs({ ...current, overrides: nextOverrides }, { announce, announcement });
+  }
+
+  resetShortcutOverride(actionId, { announce = true } = {}) {
+    const current = this.getShortcutPrefs();
+    const nextOverrides = { ...current.overrides };
+    delete nextOverrides[actionId];
+    return this.setShortcutPrefs(
+      { ...current, overrides: nextOverrides },
+      { announce, announcement: 'Shortcut restored to active preset.' },
+    );
+  }
+
+  resetShortcutsToPreset({ announce = true } = {}) {
+    const current = this.getShortcutPrefs();
+    const label = KEYMAP_PRESETS[current.presetId]?.label ?? current.presetId;
+    return this.setShortcutPrefs(
+      { ...current, overrides: {} },
+      { announce, announcement: `All shortcuts reset to ${label} preset.` },
+    );
+  }
+
   _renderShortcutsDialogContent() {
-    this.shortcutsModal?.syncShortcutMode?.(this.shortcutMode());
+    this.shortcutsModal?.syncShortcutPrefs?.(this.getShortcutPrefs());
   }
 
   buildShortcutsDialog() {
@@ -9448,12 +9528,14 @@ export class Studio {
   }
 
   key(event) {
-    const shortcutMode = typeof this.shortcutMode === 'function'
-      ? this.shortcutMode()
-      : normalizeShortcutMode(this.shortcutPrefs?.mode);
+    const shortcutPrefs = typeof this.getShortcutPrefs === 'function'
+      ? this.getShortcutPrefs()
+      : resolvePrefsInput(this.shortcutPrefs);
+    const shortcutMode = shortcutPrefs.mode;
     if (this.shortcutsDialog?.open || this.shortcutsModal?.isOpen) {
       event.stopPropagation();
-      if (event.key === 'Escape' || (event.target !== this.shortcutsModal?.searchInput && matchesCharacterShortcut(event, 'help', shortcutMode))) {
+      if (this.shortcutsModal?.isCapturing?.()) return;
+      if (event.key === 'Escape' || (event.target !== this.shortcutsModal?.searchInput && matchesActionShortcut(event, 'help', shortcutPrefs, 'studio'))) {
         event.preventDefault();
         this.closeShortcutsDialog();
       }
@@ -9526,7 +9608,7 @@ export class Studio {
       || hasOpenOverlayModal(this, event),
     );
     const lower = String(event.key ?? '').toLowerCase();
-    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && lower === 'f') {
+    if (matchesActionShortcut(event, 'searchTimeline', shortcutPrefs, 'studio')) {
       const onHiddenMobileTab = Boolean(this.mobileMedia?.matches && this.mobilePage !== 'timeline');
       if (!inModal && !this.focusPage && !onHiddenMobileTab && this.host?.editor?.timelineIndex) {
         event.preventDefault();
@@ -9536,7 +9618,7 @@ export class Studio {
         return;
       }
     }
-    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && lower === 'k') {
+    if (matchesActionShortcut(event, 'openProjectLibrary', shortcutPrefs, 'studio')) {
       if (!editable && !inModal && this.host && !this.host.project && this.host.editor?.host?.projectAttached !== true) {
         event.preventDefault();
         event.stopPropagation();
@@ -9608,7 +9690,13 @@ export class Studio {
       else this.close();
       return;
     }
-    const action = historyShortcut(event);
+    const hasCustomUndo = Object.prototype.hasOwnProperty.call(shortcutPrefs.overrides, 'undo');
+    const hasCustomRedo = Object.prototype.hasOwnProperty.call(shortcutPrefs.overrides, 'redo');
+    let action = (!hasCustomUndo && !hasCustomRedo) ? historyShortcut(event) : null;
+    if (!action && !editable && !inModal) {
+      if (hasCustomUndo && matchesActionShortcut(event, 'undo', shortcutPrefs, 'studio')) action = 'undo';
+      else if (hasCustomRedo && matchesActionShortcut(event, 'redo', shortcutPrefs, 'studio')) action = 'redo';
+    }
     if (action) {
       event.preventDefault();
       event.stopPropagation();
@@ -9620,38 +9708,42 @@ export class Studio {
       event.stopPropagation();
       return;
     }
-    if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && (lower === 'c' || lower === 'v')) {
-      if (!editable && !inModal && this.host?.editor) {
+    if (!editable && !inModal && this.host?.editor) {
+      if (matchesActionShortcut(event, 'copyAttributes', shortcutPrefs, 'studio')) {
         event.preventDefault();
         event.stopPropagation();
-        if (lower === 'c') this.host.editor.copyAttributes?.();
-        else this.host.editor.pasteAttributes?.();
+        this.host.editor.copyAttributes?.();
+        return;
+      }
+      if (matchesActionShortcut(event, 'pasteAttributes', shortcutPrefs, 'studio')) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.host.editor.pasteAttributes?.();
         return;
       }
     }
 
     if ((!editable || onPlaybackScrubber) && !inModal && !event.defaultPrevented && !event.isComposing && !this.focusPage) {
-      if (!event.ctrlKey && !event.metaKey && !event.altKey
-        && (event.key === ' ' || event.code === 'Space') && !event.shiftKey && !event.repeat
+      if (matchesActionShortcut(event, 'togglePlayback', shortcutPrefs, 'studio')
         && !shouldNativeSpacePassThrough(event.target) && !shouldNativeSpacePassThrough(activeEl)) {
         event.preventDefault();
         event.stopPropagation();
         this.togglePlayback();
         return;
       }
-      if (matchesCharacterShortcut(event, 'shuttleBack', shortcutMode)) {
+      if (matchesActionShortcut(event, 'shuttleBack', shortcutPrefs, 'studio')) {
         event.preventDefault();
         event.stopPropagation();
         this.shuttle(-1);
         return;
       }
-      if (matchesCharacterShortcut(event, 'shuttleStop', shortcutMode)) {
+      if (matchesActionShortcut(event, 'shuttleStop', shortcutPrefs, 'studio')) {
         event.preventDefault();
         event.stopPropagation();
         this.shuttle(0);
         return;
       }
-      if (matchesCharacterShortcut(event, 'shuttleForward', shortcutMode)) {
+      if (matchesActionShortcut(event, 'shuttleForward', shortcutPrefs, 'studio')) {
         event.preventDefault();
         event.stopPropagation();
         this.shuttle(1);
@@ -9660,7 +9752,7 @@ export class Studio {
     }
 
     if (!editable && !inModal && !event.defaultPrevented && !event.isComposing) {
-      if (matchesCharacterShortcut(event, 'help', shortcutMode)) {
+      if (matchesActionShortcut(event, 'help', shortcutPrefs, 'studio')) {
         event.preventDefault();
         event.stopPropagation();
         this.toggleShortcutsDialog();
@@ -9668,8 +9760,7 @@ export class Studio {
       }
       if (handleExtraStudioKey(this, event, {editable, inModal})) return;
       if (!this.focusPage) {
-        // Alt+X (or macOS Option+X / KeyX) clears active [In, Out] range
-        if (matchesAltShortcut(event, 'x', 'KeyX')) {
+        if (matchesActionShortcut(event, 'clearRange', shortcutPrefs, 'studio')) {
           event.preventDefault();
           event.stopPropagation();
           this.host?.editor?.clearRange?.();
@@ -9677,7 +9768,7 @@ export class Studio {
           this.syncTransport?.();
           return;
         }
-        if (matchesCharacterShortcut(event, 'markIn', shortcutMode)) {
+        if (matchesActionShortcut(event, 'markIn', shortcutPrefs, 'studio')) {
           event.preventDefault();
           event.stopPropagation();
           this.host?.editor?.setRangeIn?.(this.currentPlayheadFrame());
@@ -9685,7 +9776,7 @@ export class Studio {
           this.syncTransport?.();
           return;
         }
-        if (matchesCharacterShortcut(event, 'markOut', shortcutMode)) {
+        if (matchesActionShortcut(event, 'markOut', shortcutPrefs, 'studio')) {
           event.preventDefault();
           event.stopPropagation();
           this.host?.editor?.setRangeOut?.(this.currentPlayheadFrame());
@@ -9693,44 +9784,44 @@ export class Studio {
           this.syncTransport?.();
           return;
         }
-        if (matchesCharacterShortcut(event, 'split', shortcutMode)) {
+        if (matchesActionShortcut(event, 'split', shortcutPrefs, 'studio')) {
           event.preventDefault();
           event.stopPropagation();
           this.splitAtPlayhead();
           return;
         }
-        if (matchesCharacterShortcut(event, 'toggleDisable', shortcutMode) && !event.repeat) {
+        if (matchesActionShortcut(event, 'toggleDisable', shortcutPrefs, 'studio')) {
           event.preventDefault();
           event.stopPropagation();
           this.toggleSelectedDisabled();
           return;
         }
-        if (matchesCharacterShortcut(event, 'marker', shortcutMode)) {
+        if (matchesActionShortcut(event, 'marker', shortcutPrefs, 'studio')) {
           event.preventDefault();
           event.stopPropagation();
           this.addOrEditMarkerAtPlayhead();
           return;
         }
-        if (matchesCharacterShortcut(event, 'prevMarker', shortcutMode)) {
+        if (matchesActionShortcut(event, 'prevMarker', shortcutPrefs, 'studio')) {
           event.preventDefault();
           event.stopPropagation();
           this.jumpToMarker(-1);
           return;
         }
-        if (matchesCharacterShortcut(event, 'grabFrame', shortcutMode)) {
+        if (matchesActionShortcut(event, 'grabFrame', shortcutPrefs, 'studio')) {
           event.preventDefault();
           event.stopPropagation();
           this.grabCurrentFrame({ mode: 'download' });
           return;
         }
-        if (matchesCharacterShortcut(event, 'matchFrame', shortcutMode)) {
+        if (matchesActionShortcut(event, 'matchFrame', shortcutPrefs, 'studio')) {
           if (this.runMatchFrame()) {
             event.preventDefault();
             event.stopPropagation();
             return;
           }
         }
-        if (matchesCharacterShortcut(event, 'frameCapture', shortcutMode)) {
+        if (matchesActionShortcut(event, 'frameCapture', shortcutPrefs, 'studio')) {
           const btn = this.transport?.frameCaptureButton;
           if (btn && !btn.disabled) {
             event.preventDefault();
@@ -9739,8 +9830,7 @@ export class Studio {
             return;
           }
         }
-        if (matchesCharacterShortcut(event, 'jumpTimecode', shortcutMode)
-          || (shortcutMode === 'single' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.repeat && event.key === '=')) {
+        if (matchesActionShortcut(event, 'jumpTimecode', shortcutPrefs, 'studio')) {
           const onHiddenMobileTab = Boolean(this.mobileMedia?.matches && this.mobilePage !== 'timeline');
           if (!onHiddenMobileTab && this.transport) {
             event.preventDefault();
@@ -9750,48 +9840,40 @@ export class Studio {
             return;
           }
         }
-        // Alt+M (or macOS Option+M / KeyM) jumps to next marker
-        if (matchesAltShortcut(event, 'm', 'KeyM')) {
+        if (matchesActionShortcut(event, 'nextMarker', shortcutPrefs, 'studio')) {
           event.preventDefault();
           event.stopPropagation();
           this.jumpToMarker(1);
           return;
         }
-        if (!event.ctrlKey && !event.metaKey && !event.altKey) {
-          if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-            event.preventDefault();
-            event.stopPropagation();
-            const dir = event.key === 'ArrowRight' ? 1 : -1;
-            this.stepFrames(dir * (event.shiftKey ? 17 : 1));
-            return;
-          }
-          if ((event.key === 'Delete' || event.key === 'Backspace') && !event.repeat) {
-            event.preventDefault();
-            event.stopPropagation();
-            const editor = this.host?.editor;
-            if (this.isTimelineExpanded?.()) {
-              const et = editor?.expandedTimeline;
-              if (et?.isCalmDeselected?.()) return;
-              const bridgeBefore = et?.selectedBridgeBefore?.();
-              if (bridgeBefore && editor && !editor.readOnly?.length && editor.promptDraftsReady?.() !== false) {
-                const idx = editor.state.boxes.findIndex((b) => b.id === bridgeBefore);
-                if (idx >= 0 && removeBridge(editor.state, idx)) {
-                  this.host?.undoStep?.();
-                  editor.commit();
-                  this.host?.undoStep?.();
-                }
-                return;
+        const isLiftDelete = matchesActionShortcut(event, 'liftDeleteSelected', shortcutPrefs, 'studio');
+        const isRippleDelete = !isLiftDelete && matchesActionShortcut(event, 'deleteSelected', shortcutPrefs, 'studio');
+        if (isLiftDelete || isRippleDelete) {
+          event.preventDefault();
+          event.stopPropagation();
+          const editor = this.host?.editor;
+          if (this.isTimelineExpanded?.()) {
+            const et = editor?.expandedTimeline;
+            if (et?.isCalmDeselected?.()) return;
+            const bridgeBefore = et?.selectedBridgeBefore?.();
+            if (bridgeBefore && editor && !editor.readOnly?.length && editor.promptDraftsReady?.() !== false) {
+              const idx = editor.state.boxes.findIndex((b) => b.id === bridgeBefore);
+              if (idx >= 0 && removeBridge(editor.state, idx)) {
+                this.host?.undoStep?.();
+                editor.commit();
+                this.host?.undoStep?.();
               }
-              editor?.deleteSelected?.({ lift: Boolean(event.shiftKey) });
               return;
             }
-            if (this.inspectorTarget?.kind === 'patch' && this.inspectorTarget.boxId && this.inspectorTarget.patchId) {
-              editor?.removePatch?.(this.inspectorTarget.boxId, this.inspectorTarget.patchId);
-            } else if (this.inspectorTarget?.kind === 'clip' || !this.inspectorTarget?.kind) {
-              editor?.deleteSelected?.({ lift: Boolean(event.shiftKey) });
-            }
+            editor?.deleteSelected?.({ lift: isLiftDelete });
             return;
           }
+          if (!isLiftDelete && this.inspectorTarget?.kind === 'patch' && this.inspectorTarget.boxId && this.inspectorTarget.patchId) {
+            editor?.removePatch?.(this.inspectorTarget.boxId, this.inspectorTarget.patchId);
+          } else if (this.inspectorTarget?.kind === 'clip' || !this.inspectorTarget?.kind) {
+            editor?.deleteSelected?.({ lift: isLiftDelete });
+          }
+          return;
         }
       }
     }
@@ -10578,12 +10660,12 @@ export class Studio {
   }
 
   _grabFrameShortcutLabel() {
-    return formatShortcutHint('grabFrame', this.shortcutMode?.() ?? 'single');
+    return formatShortcutHint('grabFrame', this.shortcutPrefs ?? (this.shortcutMode?.() ?? 'single'));
   }
 
   _syncGrabFrameMenuItems() {
     const shortcut = this._grabFrameShortcutLabel();
-    const captureShortcut = formatShortcutHint('frameCapture', this.shortcutMode?.() ?? 'single');
+    const captureShortcut = formatShortcutHint('frameCapture', this.shortcutPrefs ?? (this.shortcutMode?.() ?? 'single'));
     if (this.grabFrameDownloadItem) {
       this.grabFrameDownloadItem.title = shortcut
         ? `Download the current frame as a PNG file (${shortcut})`
