@@ -1,7 +1,7 @@
 // Session-only edit snapshots. Files and running jobs are deliberately not part of an edit.
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {preparationOf} from './h3c_reference_preparation.mjs?v=c796e0d48419';
-import {CACHED_REF_COPY} from './h3c_copy.mjs?v=d89bc6b31170';
+import {preparationOf} from './h3c_reference_preparation.mjs?v=d1d747b0b3da';
+import {CACHED_REF_COPY} from './h3c_copy.mjs?v=3663aac9052f';
 
 export function editingSnapshot(timeline) {
   return dropReceipts(structuredClone(timeline));

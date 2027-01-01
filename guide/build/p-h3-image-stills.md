@@ -28,7 +28,7 @@
 
 ## Connect it
 
-Load `examples/ph3_image_story_studio.json` (Story, Timeline and the P-H3-Image Still node, already wired), or add the node yourself:
+Load `examples/ph3_image_story_studio.json` (**H3 Timeline** and **P-H3-Image Still**, already wired, with Studio's built-in Story workspace), or add the node yourself:
 
 1. Add **P-H3-Image Still**. Select the installed `diffusion_model`, `text_encoder` and `vae`. The lists show only files whose names start with `p-h3-image`, found through ComfyUI's normal model folders.
 2. Connect its **still_recipe** output to the Timeline's `still_recipe` input. There are no bindings to edit.
