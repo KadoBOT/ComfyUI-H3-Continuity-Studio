@@ -1,11 +1,11 @@
 // The Box page's Join Bridge panel into the selected cut clip: unified support for In-Place Replace (0s) (`edit`),
 // FLF2VA Insert (`flf2va`), and Latent Insert (`insert`), plus read-only migration for legacy `replace` records.
 // Plain DOM without ComfyUI imports; the editor's host queues the run, and Play asks the Studio to show a take or join.
-import * as model from './h3c_timeline_model.mjs?v=faec79b5e855';
-import * as tracks from './h3c_tracks.mjs?v=aef24d2a5f64';
+import * as model from './h3c_timeline_model.mjs?v=4a25679faa1b';
+import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
 import {decorateIcon} from './h3c_icons.mjs?v=614983894ecd';
 import {CameraPickerModal} from './h3c_camera_picker.mjs?v=fadc83b0b4fc';
-import {SeamInspectorModal, canInspectSeam} from './h3c_seam_inspector.mjs?v=f7ed2156b183';
+import {SeamInspectorModal, canInspectSeam} from './h3c_seam_inspector.mjs?v=211eea8fa4bf';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {markCommittedNumberInput} from './h3c_history.mjs?v=74751a8609f1';
 import {BRIDGE_COPY, BRIDGE_MODE_LABELS} from './h3c_copy.mjs?v=9c6375399648';
