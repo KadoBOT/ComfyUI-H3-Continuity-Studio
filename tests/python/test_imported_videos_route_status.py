@@ -56,8 +56,12 @@ class _MockMultipartField:
         self._offset = 0
         self._chunk_size = chunk_size
         self.read_chunk_calls = 0
+        self.text_calls = 0
+        self.bytes_read = 0
 
     async def text(self) -> str:
+        self.text_calls += 1
+        self.bytes_read += len(self._data)
         return self._data.decode("utf-8")
 
     async def read(self) -> bytes:
@@ -70,6 +74,7 @@ class _MockMultipartField:
         step = min(size, self._chunk_size)
         chunk = self._data[self._offset : self._offset + step]
         self._offset += len(chunk)
+        self.bytes_read += len(chunk)
         return chunk
 
 
@@ -140,7 +145,7 @@ class ImportedVideosRouteStatusTests(unittest.TestCase):
         self.assertEqual(payload["thumb"]["subfolder"], f"h3_sequences/{self.seq_name}")
         self.assertEqual(payload["entry"]["timeline"]["seed"], 1337)
 
-        # Oversized upload must fail cleanly with HTTP 400 and leave zero temp files behind.
+        # Oversized upload must fail cleanly with HTTP 413 and leave zero temp files behind.
         oversized_field = _MockMultipartField("video", raw_bytes, filename="too_big.mp4", chunk_size=2048)
         bad_req = _MockMultipartRequest(
             [
@@ -154,7 +159,7 @@ class ImportedVideosRouteStatusTests(unittest.TestCase):
             mock.patch.object(imported_videos, "IMPORT_MAX_BYTES", 1024),
         ):
             bad_resp = asyncio.run(routes.timeline_import_video(bad_req))
-        self.assertEqual(bad_resp.status, 400)
+        self.assertEqual(bad_resp.status, 413)
         bad_payload = json.loads(bad_resp.text)
         self.assertFalse(bad_payload["ok"])
         self.assertIn("error", bad_payload)
@@ -679,6 +684,76 @@ class ImportedVideosRouteStatusTests(unittest.TestCase):
                 routes._open_import_upload_temp(self.seq_root)
 
         self.assertEqual(len(closed_fds), 1)
+        self._assert_no_import_temp_files()
+
+    def test_import_video_bounds_text_fields_without_unbounded_text_call(self):
+        oversized_bytes = b"A" * (2 * 1024 * 1024)
+        for field_name in ("sequence", "box_id", "filename", "seed"):
+            with self.subTest(field=field_name):
+                part = _MockMultipartField(field_name, oversized_bytes, chunk_size=4096)
+                req = _MockMultipartRequest([part])
+                with mock.patch.object(continuity, "sequences_root", return_value=self.seq_root):
+                    resp = asyncio.run(routes.timeline_import_video(req))
+                self.assertEqual(resp.status, 413)
+                self.assertEqual(part.text_calls, 0)
+                self.assertLessEqual(part.bytes_read, 65536)
+                payload = json.loads(resp.text)
+                self.assertFalse(payload["ok"])
+                self.assertIn("exceeds maximum size", payload["error"])
+                self._assert_no_import_temp_files()
+
+    def test_import_video_rejects_invalid_utf8_in_text_fields(self):
+        for field_name in ("sequence", "box_id", "filename", "seed"):
+            with self.subTest(field=field_name):
+                part = _MockMultipartField(field_name, b"\xff\xfeinvalid", chunk_size=64)
+                req = _MockMultipartRequest([part])
+                with mock.patch.object(continuity, "sequences_root", return_value=self.seq_root):
+                    resp = asyncio.run(routes.timeline_import_video(req))
+                self.assertEqual(resp.status, 400)
+                self.assertEqual(part.text_calls, 0)
+                payload = json.loads(resp.text)
+                self.assertFalse(payload["ok"])
+                self.assertIn("UTF-8", payload["error"])
+                self._assert_no_import_temp_files()
+
+    def test_import_video_bounds_unknown_fields_and_cleans_up_temp_file_on_cumulative_overflow(self):
+        # Case 1: Single oversized unknown multipart field aborts early with HTTP 413.
+        unknown_part = _MockMultipartField("unknown_extra", b"B" * (256 * 1024), chunk_size=16384)
+        req = _MockMultipartRequest([unknown_part])
+        with (
+            mock.patch.object(continuity, "sequences_root", return_value=self.seq_root),
+            mock.patch.object(imported_videos, "IMPORT_MAX_BYTES", 65536),
+        ):
+            resp = asyncio.run(routes.timeline_import_video(req))
+        self.assertEqual(resp.status, 413)
+        self.assertLessEqual(unknown_part.bytes_read, 65536 + 65536)
+        payload = json.loads(resp.text)
+        self.assertFalse(payload["ok"])
+        self.assertIn("exceeds maximum size", payload["error"])
+        self._assert_no_import_temp_files()
+
+        # Case 2: Valid video chunk followed by a trailing unknown field pushing cumulative bytes
+        # past IMPORT_MAX_BYTES must return HTTP 413 and delete the staged temp file.
+        video_part = _MockMultipartField("video", b"V" * 40000, filename="clip.mp4", chunk_size=16384)
+        trailing_part = _MockMultipartField("extra_trailer", b"X" * 40000, chunk_size=16384)
+        req_cum = _MockMultipartRequest(
+            [
+                _MockMultipartField("sequence", self.seq_name.encode("utf-8")),
+                _MockMultipartField("box_id", b"imp_cum_1"),
+                video_part,
+                trailing_part,
+            ]
+        )
+        with (
+            mock.patch.object(continuity, "sequences_root", return_value=self.seq_root),
+            mock.patch.object(imported_videos, "IMPORT_MAX_BYTES", 65536),
+        ):
+            resp_cum = asyncio.run(routes.timeline_import_video(req_cum))
+        self.assertEqual(resp_cum.status, 413)
+        self.assertLessEqual(trailing_part.bytes_read, 65536)
+        payload_cum = json.loads(resp_cum.text)
+        self.assertFalse(payload_cum["ok"])
+        self.assertIn("exceeds maximum size", payload_cum["error"])
         self._assert_no_import_temp_files()
 
 
