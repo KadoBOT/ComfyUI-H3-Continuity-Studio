@@ -599,29 +599,250 @@ def _resolve_bundled_weight_location(kind: str) -> tuple[str, Path]:
     return filename, path
 
 
+_BUILTIN_KINDS_BY_FILENAME: dict[str, str] = {
+    VAE_CALIBRATOR_FILENAME: "vae_calibrator",
+    SEAM_LORA_FILENAME: "dit_lora",
+    SEAM_ADAPTER_FILENAME: "seam_adapter",
+}
+_COMFY_WEIGHT_FOLDER_NAMES: tuple[str, ...] = (
+    "loras",
+    "vae",
+    "checkpoints",
+    "diffusion_models",
+    "unet",
+    "vae_approx",
+)
+
+
+def _normalize_weight_kind(kind: str | None) -> str | None:
+    if not isinstance(kind, str) or not kind.strip():
+        return None
+    cleaned = kind.strip()
+    return weights_manifest._KIND_ALIASES.get(cleaned, cleaned)
+
+
+def _manifest_artifact_kinds(*, weights_dir: Path | None = None) -> dict[str, str]:
+    """Return ``{filename: normalized_kind}`` from ``manifest.json``, falling back to built-in defaults."""
+    kinds = dict(_BUILTIN_KINDS_BY_FILENAME)
+    active_dir = Path(weights_dir) if weights_dir is not None else _active_weights_dir()
+    lc = sys.modules.get("h3_continuity.learned_continuity")
+    try:
+        if (
+            lc is not None
+            and callable(getattr(lc, "load_weights_manifest", None))
+            and hasattr(lc, "WEIGHTS_DIR")
+            and Path(lc.WEIGHTS_DIR) == active_dir
+        ):
+            manifest = lc.load_weights_manifest()
+        else:
+            manifest = weights_manifest.load_weights_manifest(
+                path=active_dir / weights_manifest.MANIFEST_FILENAME
+            )
+    except (OSError, ValueError, TypeError):
+        return kinds
+    artifacts = manifest.get("artifacts") if isinstance(manifest, dict) else None
+    if not isinstance(artifacts, dict):
+        return kinds
+    for key, entry in artifacts.items():
+        if not isinstance(entry, dict):
+            continue
+        norm_kind = _normalize_weight_kind(entry.get("kind"))
+        if not norm_kind:
+            continue
+        if isinstance(key, str) and key.strip():
+            kinds[key.strip()] = norm_kind
+        fname = entry.get("filename")
+        if isinstance(fname, str) and fname.strip():
+            kinds[fname.strip()] = norm_kind
+    return kinds
+
+
+def _allowed_weight_roots(*, weights_dir: Path | None = None) -> list[Path]:
+    """Return allowed canonical root directories for node-selected continuity weights."""
+    active_dir = Path(weights_dir) if weights_dir is not None else _active_weights_dir()
+    raw_roots: list[Path] = [active_dir]
+    try:
+        import folder_paths  # type: ignore[import-not-found]
+    except ImportError:
+        folder_paths = None
+
+    if folder_paths is not None:
+        get_folder_paths = getattr(folder_paths, "get_folder_paths", None)
+        folder_map = getattr(folder_paths, "folder_names_and_paths", None)
+        if isinstance(folder_map, dict):
+            for name in _COMFY_WEIGHT_FOLDER_NAMES:
+                spec = folder_map.get(name)
+                if isinstance(spec, (tuple, list)) and spec and isinstance(spec[0], (list, tuple)):
+                    for dir_entry in spec[0]:
+                        if isinstance(dir_entry, (str, os.PathLike)) and str(dir_entry).strip():
+                            raw_roots.append(Path(dir_entry))
+        if callable(get_folder_paths):
+            for name in _COMFY_WEIGHT_FOLDER_NAMES:
+                try:
+                    dirs = get_folder_paths(name)
+                except Exception:
+                    continue
+                if isinstance(dirs, (list, tuple)):
+                    for dir_entry in dirs:
+                        if isinstance(dir_entry, (str, os.PathLike)) and str(dir_entry).strip():
+                            raw_roots.append(Path(dir_entry))
+        models_dir = getattr(folder_paths, "models_dir", None)
+        if isinstance(models_dir, (str, os.PathLike)) and str(models_dir).strip():
+            raw_roots.append(Path(models_dir))
+
+    deduped: list[Path] = []
+    seen: set[str] = set()
+    for root in raw_roots:
+        try:
+            canon = os.path.normcase(os.path.realpath(root))
+        except OSError:
+            continue
+        if canon not in seen:
+            seen.add(canon)
+            deduped.append(root)
+    return deduped
+
+
+def confine_selectable_weight_path(
+    selected: str | os.PathLike[str],
+    *,
+    expected_kind: str | None = None,
+    require_exists: bool = False,
+    weights_dir: Path | None = None,
+) -> Path:
+    """Resolve and confine a selectable continuity weight to a canonical ``.safetensors`` file inside allowed roots.
+
+    Enforces null-byte, traversal, plain-filename, Windows drive/device/UNC, ``.safetensors`` extension,
+    allowed-root containment, symlink/NTFS-junction, and manifest kind checks before any file open or stat.
+    """
+    raw_str = os.fspath(selected) if isinstance(selected, os.PathLike) else selected
+    if not isinstance(raw_str, str):
+        raise ValueError(f"H3 continuity weight selection must be a string, got {type(selected).__name__}.")
+    if "\x00" in raw_str:
+        raise ValueError("H3 continuity weight path must not contain null bytes.")
+    raw = raw_str.strip()
+    if not raw:
+        raise ValueError("H3 continuity weight selection must not be empty.")
+    if _has_win32_device_prefix(raw):
+        raise ValueError(f"H3 continuity weight path must not use a Windows device path prefix: {raw!r}")
+
+    cand = Path(raw)
+    if ".." in cand.parts or ".." in re.split(r"[/\\]+", raw):
+        raise ValueError(f"H3 continuity weight path must not contain '..' segments: {raw!r}")
+
+    active_dir = Path(weights_dir) if weights_dir is not None else _active_weights_dir()
+    allowed_roots = _allowed_weight_roots(weights_dir=active_dir)
+
+    if cand.is_absolute():
+        drive = ntpath.splitdrive(raw)[0]
+        if _is_unc_share(raw) or _is_unc_share(drive):
+            if not _is_unc_share(drive):
+                raise ValueError(f"H3 continuity weight path escapes allowed weight directories: {raw!r}")
+            cand_share = _normalize_unc_share(drive)
+            allowed_shares = {
+                _normalize_unc_share(root_drive)
+                for root in allowed_roots
+                for root_drive in (ntpath.splitdrive(os.fspath(root))[0],)
+                if _is_unc_share(root_drive)
+            }
+            if cand_share not in allowed_shares:
+                raise ValueError(f"H3 continuity weight path escapes allowed weight directories: {raw!r}")
+        target = cand
+    else:
+        has_win_drive = bool(cand.drive) or (len(raw) >= 2 and raw[1] == ":" and raw[0].isalpha())
+        if len(cand.parts) != 1 or "/" in raw or "\\" in raw or has_win_drive:
+            raise ValueError(f"Relative H3 continuity weight selection must be a plain filename: {raw!r}")
+        target = active_dir / cand.parts[0]
+
+    if target.suffix.lower() != ".safetensors":
+        raise ValueError(f"H3 continuity weight file must have a .safetensors extension: {raw!r}")
+
+    canon_target = os.path.normcase(os.path.realpath(target))
+    matched_root: Path | None = None
+    for root in allowed_roots:
+        canon_root = os.path.normcase(os.path.realpath(root))
+        try:
+            contained = os.path.commonpath([canon_root, canon_target]) == canon_root
+        except ValueError:
+            contained = False
+        if contained and canon_target != canon_root:
+            matched_root = root
+            break
+    if matched_root is None:
+        raise ValueError(f"H3 continuity weight path escapes allowed weight directories: {target}")
+
+    # Reject symlinks or NTFS junctions on intermediate components and leaf below the matched root.
+    abs_target = Path(os.path.abspath(target))
+    base_root: Path | None = None
+    rel_parts: tuple[str, ...] = ()
+    for candidate_root in (Path(os.path.abspath(matched_root)), Path(os.path.realpath(matched_root))):
+        try:
+            rel_parts = abs_target.relative_to(candidate_root).parts
+            base_root = candidate_root
+            break
+        except ValueError:
+            continue
+    if base_root is None:
+        raise ValueError(f"H3 continuity weight path escapes allowed weight directories: {target}")
+    cur = base_root
+    for part in rel_parts:
+        cur = cur / part
+        if weights_manifest._is_link_or_junction(cur):
+            raise ValueError(f"H3 continuity weight file must not be a symlink or junction: {cur}")
+    if weights_manifest._is_link_or_junction(target):
+        raise ValueError(f"H3 continuity weight file must not be a symlink or junction: {target}")
+
+    resolved = Path(os.path.realpath(target))
+    if resolved.suffix.lower() != ".safetensors":
+        raise ValueError(f"H3 continuity weight file must have a .safetensors extension: {resolved}")
+
+    norm_expected = _normalize_weight_kind(expected_kind)
+    if norm_expected is not None:
+        declared_kind = _manifest_artifact_kinds(weights_dir=active_dir).get(resolved.name)
+        if declared_kind is not None and declared_kind != norm_expected:
+            raise ValueError(
+                f"Weight file {resolved.name!r} has manifest kind {declared_kind!r}, expected {norm_expected!r}."
+            )
+
+    if require_exists and not resolved.is_file():
+        raise FileNotFoundError(f"Trained H3 continuity weights not found: {resolved}")
+
+    return resolved
+
+
 def resolve_selectable_weight_location(kind: str, selected: str | os.PathLike[str] | None) -> tuple[str, Path | None]:
     """Resolve a selectable bundled/custom weight filename (e.g. ``calibrator_weights``, ``lora_weights``, ``adapter_weights``).
 
     Empty or ``None`` selections fall back to the default bundled weight for ``kind``.
-    Relative filenames are constrained to ``_active_weights_dir()`` (matching ``learned_continuity._resolve_weight_file``).
+    All non-empty selections are confined via :func:`confine_selectable_weight_path` (with ``require_exists=False``),
+    raising ``ValueError`` on any confinement, extension, symlink/junction, or manifest-kind violation.
     """
     default_name = bundled_weight_filename(kind)
     default_path = bundled_weight_path(kind)
     if selected is None:
         return default_name, default_path
-    raw = str(selected).strip()
+    raw_str = os.fspath(selected) if isinstance(selected, os.PathLike) else selected
+    if not isinstance(raw_str, str):
+        raise ValueError(f"H3 continuity weight selection must be a string, got {type(selected).__name__}.")
+    if "\x00" in raw_str:
+        raise ValueError("H3 continuity weight path must not contain null bytes.")
+    raw = raw_str.strip()
     if not raw:
         return default_name, default_path
     spec = BUNDLED_WEIGHT_SPECS.get(kind)
     if raw == default_name or (spec is not None and raw == spec.default_filename):
-        return default_name, default_path
-    cand = Path(raw)
-    if cand.is_absolute():
-        return cand.name or raw, cand
-    safe_name = cand.name
-    if not safe_name or safe_name in (".", ".."):
-        return raw, None
-    return safe_name, _active_weights_dir() / safe_name
+        resolved = confine_selectable_weight_path(
+            default_name,
+            expected_kind=kind,
+            require_exists=False,
+        )
+        return resolved.name, resolved
+    resolved = confine_selectable_weight_path(
+        raw,
+        expected_kind=kind,
+        require_exists=False,
+    )
+    return resolved.name, resolved
 
 
 def _is_within_root(real_root: str, real_candidate: str) -> bool:
@@ -1275,7 +1496,24 @@ def resolve_node_weight(
                 provenance_bucket=spec.provenance_bucket,
                 vram_stage=spec.vram_stage,
             )
-        name, path = resolve_selectable_weight_location(spec.kind, raw_filename)
+        try:
+            name, path = resolve_selectable_weight_location(spec.kind, raw_filename)
+        except ValueError:
+            if not include_invalid:
+                return None
+            return ActiveBundledWeight(
+                kind=spec.kind,
+                name="",
+                path=None,
+                strength=strength,
+                scoped=scoped,
+                strength_is_link=strength_is_link,
+                scoped_is_link=scoped_is_link,
+                enabled_is_link=enabled_is_link,
+                invalid_input=spec.filename_input,
+                provenance_bucket=spec.provenance_bucket,
+                vram_stage=spec.vram_stage,
+            )
     else:
         name = bundled_weight_filename(spec.kind)
         path = bundled_weight_path(spec.kind)

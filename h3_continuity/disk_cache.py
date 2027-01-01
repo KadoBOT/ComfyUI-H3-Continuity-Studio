@@ -931,11 +931,17 @@ class GraphHasher:
                 if needs_continues
                 else False
             )
+            bundled_weights = continuity_resolution.resolve_node_bundled_weights(
+                class_type, inputs, continues=continues, include_invalid=True
+            )
+            for bw in bundled_weights:
+                if bw.invalid_input is not None:
+                    raise Uncacheable(
+                        f"{self.label(node_id)} has invalid weight input {bw.invalid_input!r}"
+                    )
             resolved = continuity_resolution.ResolvedContinuityNode(
                 inputs=inputs,
-                bundled_weights=continuity_resolution.resolve_node_bundled_weights(
-                    class_type, inputs, continues=continues
-                ),
+                bundled_weights=bundled_weights,
             )
         h = hashlib.sha256(b"class" + class_type.encode())
         if scene_lora_desc is not None:
@@ -966,6 +972,10 @@ class GraphHasher:
             if not bundled and resolved.seam_lora is not None:
                 bundled = (resolved.seam_lora,)
             for bw in bundled:
+                if getattr(bw, "invalid_input", None) is not None:
+                    raise Uncacheable(
+                        f"{self.label(node_id)} has invalid weight input {bw.invalid_input!r}"
+                    )
                 fp = weight_fingerprint_for_path(bw.path)
                 kind = getattr(bw, "kind", "seam_lora")
                 if kind == "seam_lora":

@@ -1013,5 +1013,251 @@ class ExplicitLoraPathConfinementSecurityTest(unittest.TestCase):
                         self.assertNotIn("fingerprints", gen)
 
 
+class SelectableWeightConfinementSecurityTest(unittest.TestCase):
+    """Host-only security and parity tests for shared selectable weight confinement across
+    continuity_resolution, node_weights_fingerprint, run_record, and vram_fit.
+    """
+
+    def test_reproduction_outside_txt_fails_closed_without_stat_or_open(self):
+        import builtins
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wdir = root / "weights"
+            outside_dir = root / "outside"
+            wdir.mkdir()
+            outside_dir.mkdir()
+
+            outside_txt = outside_dir / "outside.txt"
+            outside_txt.write_bytes(b"A" * 510)
+            outside_norm = os.path.normcase(os.path.realpath(str(outside_txt)))
+
+            real_stat = os.stat
+            real_getsize = os.path.getsize
+            real_open = builtins.open
+            real_realpath = os.path.realpath
+
+            def _guard(fn, name):
+                def _wrapped(path, *args, **kwargs):
+                    try:
+                        raw = os.fspath(path)
+                    except TypeError:
+                        return fn(path, *args, **kwargs)
+                    if isinstance(raw, str) and (
+                        "outside.txt" in raw or os.path.normcase(real_realpath(raw)) == outside_norm
+                    ):
+                        raise AssertionError(f"Unconfined selectable weight reached {name}({path!r})")
+                    return fn(path, *args, **kwargs)
+                return _wrapped
+
+            with (
+                mock.patch.object(continuity_resolution, "WEIGHTS_DIR", wdir),
+                mock.patch.dict(sys.modules, {"folder_paths": None}),
+                mock.patch("os.stat", side_effect=_guard(real_stat, "os.stat")),
+                mock.patch("os.path.getsize", side_effect=_guard(real_getsize, "os.path.getsize")),
+                mock.patch("builtins.open", side_effect=_guard(real_open, "open")),
+            ):
+                # 1. resolve_selectable_weight_location raises ValueError
+                with self.assertRaises(ValueError):
+                    continuity_resolution.resolve_selectable_weight_location("seam_lora", str(outside_txt))
+
+                # 2. node_weights_fingerprint returns NaN on H3C_LearnedContinuity & H3C_SeamLatentPolish
+                lc_inputs = {
+                    "enable_vae_calibrator": False,
+                    "enable_seam_lora": True,
+                    "lora_weights": str(outside_txt),
+                    "seam_lora_strength": 0.65,
+                }
+                fp_lc = continuity_resolution.node_weights_fingerprint("H3C_LearnedContinuity", lc_inputs)
+                self.assertTrue(isinstance(fp_lc, float) and math.isnan(fp_lc), f"Expected NaN, got {fp_lc!r}")
+
+                polish_inputs = {
+                    "enable_seam_adapter": True,
+                    "adapter_weights": str(outside_txt),
+                    "seam_adapter_strength": 0.60,
+                }
+                fp_pol = continuity_resolution.node_weights_fingerprint("H3C_SeamLatentPolish", polish_inputs)
+                self.assertTrue(isinstance(fp_pol, float) and math.isnan(fp_pol), f"Expected NaN, got {fp_pol!r}")
+
+                # 3. vram_fit._resolve_registered_node_weights_vram returns (0, 0, 0, "invalid ...")
+                lora_b, vae_b, other_b, err = vram_fit._resolve_registered_node_weights_vram(
+                    lc_inputs, "H3C_LearnedContinuity"
+                )
+                self.assertEqual((lora_b, vae_b, other_b), (0, 0, 0))
+                self.assertIsInstance(err, str)
+                self.assertTrue(err.startswith("invalid "), f"Expected 'invalid ...' error, got {err!r}")
+
+                lora_p, vae_p, other_p, err_p = vram_fit._resolve_registered_node_weights_vram(
+                    polish_inputs, "H3C_SeamLatentPolish"
+                )
+                self.assertEqual((lora_p, vae_p, other_p), (0, 0, 0))
+                self.assertIsInstance(err_p, str)
+                self.assertTrue(err_p.startswith("invalid "), f"Expected 'invalid ...' error, got {err_p!r}")
+
+                # 4. run_record.generation omits the invalid weight and its digest
+                graph = {
+                    "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "base_h3.safetensors"}},
+                    "2": {"class_type": "H3C_LearnedContinuity", "inputs": {"model": ["1", 0], **lc_inputs}},
+                    "3": {"class_type": "H3C_SeamLatentPolish", "inputs": {"latent": ["2", 0], **polish_inputs}},
+                }
+                gen = run_record.generation(graph, "3", continues=True)
+                self.assertEqual(gen["loras"], [])
+                self.assertNotIn("bundled_weights", gen)
+                self.assertNotIn("fingerprints", gen)
+
+    def test_selectable_weight_confinement_rules_symlinks_junctions_and_manifest_kind(self):
+        from h3_continuity import weights_manifest
+
+        weights_manifest.clear_caches()
+        self.addCleanup(weights_manifest.clear_caches)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wdir = root / "weights"
+            models_loras = root / "comfy_models" / "loras"
+            custom_nodes = root / "comfy_custom_nodes"
+            outside_dir = root / "outside"
+            for d in (wdir, models_loras, custom_nodes, outside_dir):
+                d.mkdir(parents=True)
+
+            (wdir / continuity_resolution.VAE_CALIBRATOR_FILENAME).write_bytes(b"cal")
+            (wdir / continuity_resolution.SEAM_LORA_FILENAME).write_bytes(b"lora")
+            (wdir / continuity_resolution.SEAM_ADAPTER_FILENAME).write_bytes(b"adapter")
+            custom_in_weights = wdir / "custom_cal.safetensors"
+            custom_in_weights.write_bytes(b"custom-cal")
+            custom_in_loras = models_loras / "custom_lora.safetensors"
+            custom_in_loras.write_bytes(b"custom-lora-bytes" * 4)
+            outside_sf = outside_dir / "escape.safetensors"
+            outside_sf.write_bytes(b"escape")
+            sneaky_custom_node = custom_nodes / "sneaky.safetensors"
+            sneaky_custom_node.write_bytes(b"sneaky")
+
+            fake_fp = types.ModuleType("folder_paths")
+            fake_fp.get_folder_paths = (
+                lambda name: [str(models_loras)]
+                if name == "loras"
+                else ([str(custom_nodes)] if name == "custom_nodes" else [])
+            )
+            fake_fp.folder_names_and_paths = {
+                "loras": ([str(models_loras)], {".safetensors"}),
+                "custom_nodes": ([str(custom_nodes)], set()),
+            }
+
+            with mock.patch.object(continuity_resolution, "WEIGHTS_DIR", wdir):
+                with mock.patch.dict(sys.modules, {"folder_paths": None}):
+                    # Traversal, separators, Windows drive/device/UNC, null byte, non-.safetensors rejected
+                    for bad in (
+                        "../h3_seam_continuity_lora_v1.safetensors",
+                        "../outside/escape.safetensors",
+                        r"..\outside\escape.safetensors",
+                        "sub/custom_cal.safetensors",
+                        r"sub\custom_cal.safetensors",
+                        "C:custom_cal.safetensors",
+                        r"C:\weights\custom_cal.safetensors",
+                        r"\\.\PhysicalDrive0.safetensors",
+                        r"\\?\C:\evil.safetensors",
+                        "//attacker/share/evil.safetensors",
+                        "custom_cal.safetensors\x00.txt",
+                        "not_weights.txt",
+                        str(outside_sf),
+                        str(custom_in_loras),
+                        f"{wdir}/sub/../custom_cal.safetensors",
+                    ):
+                        with self.assertRaises(ValueError, msg=f"Expected ValueError for {bad!r}"):
+                            continuity_resolution.resolve_selectable_weight_location("seam_lora", bad)
+
+                    # Manifest kind mismatches rejected
+                    with self.assertRaises(ValueError):
+                        continuity_resolution.resolve_selectable_weight_location(
+                            "seam_lora", continuity_resolution.VAE_CALIBRATOR_FILENAME
+                        )
+                    with self.assertRaises(ValueError):
+                        continuity_resolution.resolve_selectable_weight_location(
+                            "vae_calibrator", continuity_resolution.SEAM_LORA_FILENAME
+                        )
+                    with self.assertRaises(ValueError):
+                        continuity_resolution.resolve_selectable_weight_location(
+                            "seam_adapter", continuity_resolution.SEAM_LORA_FILENAME
+                        )
+
+                    # Valid missing file in allowed directory returns (filename, path) for vram_fit unresolved reporting,
+                    # whereas require_exists=True raises FileNotFoundError.
+                    missing_name, missing_path = continuity_resolution.resolve_selectable_weight_location(
+                        "seam_lora", "missing_custom.safetensors"
+                    )
+                    self.assertEqual(missing_name, "missing_custom.safetensors")
+                    self.assertEqual(missing_path, Path(os.path.realpath(wdir / "missing_custom.safetensors")))
+                    with self.assertRaises(FileNotFoundError):
+                        continuity_resolution.confine_selectable_weight_path(
+                            "missing_custom.safetensors", expected_kind="seam_lora", require_exists=True
+                        )
+                    _lb, _vb, _ob, missing_err = vram_fit._resolve_registered_node_weights_vram(
+                        {
+                            "enable_vae_calibrator": False,
+                            "enable_seam_lora": True,
+                            "lora_weights": "missing_custom.safetensors",
+                            "seam_lora_strength": 0.65,
+                        },
+                        "H3C_LearnedContinuity",
+                    )
+                    self.assertIsInstance(missing_err, str)
+                    self.assertTrue(missing_err.startswith("unresolved "), f"Expected unresolved error, got {missing_err!r}")
+
+                    # Symlinks (escape & intra-root) rejected
+                    try:
+                        escape_link = wdir / "escape_link.safetensors"
+                        os.symlink(outside_sf, escape_link)
+                        intra_link = wdir / "intra_link.safetensors"
+                        os.symlink(custom_in_weights, intra_link)
+                    except OSError:
+                        escape_link = None
+                        intra_link = None
+                    if escape_link is not None and intra_link is not None:
+                        with self.assertRaises(ValueError):
+                            continuity_resolution.resolve_selectable_weight_location("vae_calibrator", "escape_link.safetensors")
+                        with self.assertRaises(ValueError):
+                            continuity_resolution.resolve_selectable_weight_location("vae_calibrator", "intra_link.safetensors")
+
+                # With ComfyUI folder_paths: models/loras allowed, custom_nodes & outside rejected
+                with mock.patch.dict(sys.modules, {"folder_paths": fake_fp}):
+                    name_ext, path_ext = continuity_resolution.resolve_selectable_weight_location(
+                        "seam_lora", str(custom_in_loras)
+                    )
+                    self.assertEqual(name_ext, "custom_lora.safetensors")
+                    self.assertEqual(path_ext, Path(os.path.realpath(custom_in_loras)))
+
+                    with self.assertRaises(ValueError):
+                        continuity_resolution.resolve_selectable_weight_location("seam_lora", str(sneaky_custom_node))
+                    with self.assertRaises(ValueError):
+                        continuity_resolution.resolve_selectable_weight_location("seam_lora", str(outside_sf))
+
+                    # Intermediate NTFS junction mocked via _is_link_or_junction rejected
+                    real_sub = models_loras / "real_sub"
+                    real_sub.mkdir()
+                    nested = real_sub / "nested.safetensors"
+                    nested.write_bytes(b"nested")
+                    real_is_link = weights_manifest._is_link_or_junction
+                    with mock.patch.object(
+                        weights_manifest,
+                        "_is_link_or_junction",
+                        side_effect=lambda p: Path(p) == Path(os.path.abspath(real_sub)) or real_is_link(p),
+                    ):
+                        with self.assertRaises(ValueError):
+                            continuity_resolution.resolve_selectable_weight_location("seam_lora", str(nested))
+
+                # Live module-level monkeypatch to SEAM_LORA_FILENAME continues to work
+                patched_file = wdir / "patched_seam_lora.safetensors"
+                patched_file.write_bytes(b"patched-lora")
+                with (
+                    mock.patch.dict(sys.modules, {"folder_paths": None}),
+                    mock.patch.object(continuity_resolution, "SEAM_LORA_FILENAME", "patched_seam_lora.safetensors"),
+                ):
+                    p_name, p_path = continuity_resolution.resolve_selectable_weight_location(
+                        "seam_lora", continuity_resolution.BUNDLED_WEIGHT_SPECS["seam_lora"].default_filename
+                    )
+                    self.assertEqual(p_name, "patched_seam_lora.safetensors")
+                    self.assertEqual(p_path, Path(os.path.realpath(patched_file)))
+
+
 if __name__ == "__main__":
     unittest.main()

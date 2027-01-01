@@ -1462,95 +1462,22 @@ LEARNED_CONTINUITY_WHO = "H3 Learned Continuity (Colab Weights)"
 SEAM_POLISH_WHO = "H3 Seam Latent Polish"
 
 
-_BUILTIN_KINDS_BY_FILENAME: dict[str, str] = {
-    VAE_CALIBRATOR_FILENAME: "vae_calibrator",
-    SEAM_LORA_FILENAME: "dit_lora",
-    SEAM_ADAPTER_FILENAME: "seam_adapter",
-}
-_COMFY_WEIGHT_FOLDER_NAMES: tuple[str, ...] = (
-    "loras",
-    "vae",
-    "checkpoints",
-    "diffusion_models",
-    "unet",
-    "vae_approx",
-)
+_BUILTIN_KINDS_BY_FILENAME = continuity_resolution._BUILTIN_KINDS_BY_FILENAME
+_COMFY_WEIGHT_FOLDER_NAMES = continuity_resolution._COMFY_WEIGHT_FOLDER_NAMES
 
 
 def _normalize_weight_kind(kind: str | None) -> str | None:
-    if not isinstance(kind, str) or not kind.strip():
-        return None
-    cleaned = kind.strip()
-    return weights_manifest._KIND_ALIASES.get(cleaned, cleaned)
+    return continuity_resolution._normalize_weight_kind(kind)
 
 
 def _manifest_artifact_kinds() -> dict[str, str]:
     """Return ``{filename: normalized_kind}`` from ``manifest.json``, falling back to built-in defaults."""
-    kinds = dict(_BUILTIN_KINDS_BY_FILENAME)
-    try:
-        manifest = load_weights_manifest()
-    except (OSError, ValueError, TypeError):
-        return kinds
-    artifacts = manifest.get("artifacts") if isinstance(manifest, dict) else None
-    if not isinstance(artifacts, dict):
-        return kinds
-    for key, entry in artifacts.items():
-        if not isinstance(entry, dict):
-            continue
-        norm_kind = _normalize_weight_kind(entry.get("kind"))
-        if not norm_kind:
-            continue
-        if isinstance(key, str) and key.strip():
-            kinds[key.strip()] = norm_kind
-        fname = entry.get("filename")
-        if isinstance(fname, str) and fname.strip():
-            kinds[fname.strip()] = norm_kind
-    return kinds
+    return continuity_resolution._manifest_artifact_kinds(weights_dir=Path(WEIGHTS_DIR))
 
 
 def _allowed_weight_roots() -> list[Path]:
     """Return allowed canonical root directories for node-selected continuity weights."""
-    raw_roots: list[Path] = [Path(WEIGHTS_DIR)]
-    try:
-        import folder_paths  # type: ignore[import-not-found]
-    except ImportError:
-        folder_paths = None
-
-    if folder_paths is not None:
-        get_folder_paths = getattr(folder_paths, "get_folder_paths", None)
-        folder_map = getattr(folder_paths, "folder_names_and_paths", None)
-        if isinstance(folder_map, dict):
-            for name in _COMFY_WEIGHT_FOLDER_NAMES:
-                spec = folder_map.get(name)
-                if isinstance(spec, (tuple, list)) and spec and isinstance(spec[0], (list, tuple)):
-                    for dir_entry in spec[0]:
-                        if isinstance(dir_entry, (str, os.PathLike)) and str(dir_entry).strip():
-                            raw_roots.append(Path(dir_entry))
-        if callable(get_folder_paths):
-            for name in _COMFY_WEIGHT_FOLDER_NAMES:
-                try:
-                    dirs = get_folder_paths(name)
-                except Exception:
-                    continue
-                if isinstance(dirs, (list, tuple)):
-                    for dir_entry in dirs:
-                        if isinstance(dir_entry, (str, os.PathLike)) and str(dir_entry).strip():
-                            raw_roots.append(Path(dir_entry))
-        models_dir = getattr(folder_paths, "models_dir", None)
-        if isinstance(models_dir, (str, os.PathLike)) and str(models_dir).strip():
-            raw_roots.append(Path(models_dir))
-
-    deduped: list[Path] = []
-    seen: set[str] = set()
-    for root in raw_roots:
-        try:
-            canon = os.path.normcase(os.path.realpath(root))
-        except OSError:
-            continue
-        if canon not in seen:
-            seen.add(canon)
-            deduped.append(root)
-    return deduped
+    return continuity_resolution._allowed_weight_roots(weights_dir=Path(WEIGHTS_DIR))
 
 
 def list_bundled_safetensors(
@@ -1613,72 +1540,14 @@ def _resolve_weight_file(
 ) -> tuple[Path | None, str]:
     """Resolve a combo/path weight selection to `(optional_custom_path_or_None_for_default_cache, display_name)`."""
     default_path = Path(os.path.realpath(WEIGHTS_DIR / default_filename))
-    if selected is None or str(selected).strip() == "":
+    if selected is None or (isinstance(selected, str) and "\x00" not in selected and selected.strip() == ""):
         return None, default_filename
-    raw = str(selected).strip()
-    cand = Path(raw)
-    if ".." in cand.parts:
-        raise ValueError(f"H3 continuity weight path must not contain '..' segments: {raw!r}")
-    if cand.is_absolute():
-        target = cand
-    else:
-        has_win_drive = bool(cand.drive) or (len(raw) >= 2 and raw[1] == ":" and raw[0].isalpha())
-        if len(cand.parts) != 1 or "/" in raw or "\\" in raw or has_win_drive:
-            raise ValueError(f"Relative H3 continuity weight selection must be a plain filename: {raw!r}")
-        target = WEIGHTS_DIR / cand.parts[0]
-
-    if target.suffix.lower() != ".safetensors":
-        raise ValueError(f"H3 continuity weight file must have a .safetensors extension: {raw!r}")
-    if weights_manifest._is_link_or_junction(target):
-        raise ValueError(f"H3 continuity weight file must not be a symlink or junction: {target}")
-
-    canon_target = os.path.normcase(os.path.realpath(target))
-    matched_root: Path | None = None
-    for root in _allowed_weight_roots():
-        canon_root = os.path.normcase(os.path.realpath(root))
-        try:
-            contained = os.path.commonpath([canon_root, canon_target]) == canon_root
-        except ValueError:
-            contained = False
-        if contained and canon_target != canon_root:
-            matched_root = root
-            break
-    if matched_root is None:
-        raise ValueError(f"H3 continuity weight path escapes allowed weight directories: {target}")
-
-    # Reject symlinks or NTFS junctions on intermediate components below the matched root.
-    abs_target = Path(os.path.abspath(target))
-    base_root: Path | None = None
-    rel_parts: tuple[str, ...] = ()
-    for candidate_root in (Path(os.path.abspath(matched_root)), Path(os.path.realpath(matched_root))):
-        try:
-            rel_parts = abs_target.relative_to(candidate_root).parts
-            base_root = candidate_root
-            break
-        except ValueError:
-            continue
-    if base_root is None:
-        raise ValueError(f"H3 continuity weight path escapes allowed weight directories: {target}")
-    cur = base_root
-    for part in rel_parts:
-        cur = cur / part
-        if weights_manifest._is_link_or_junction(cur):
-            raise ValueError(f"H3 continuity weight file must not be a symlink or junction: {cur}")
-
-    resolved = Path(os.path.realpath(target))
-    if resolved.suffix.lower() != ".safetensors":
-        raise ValueError(f"H3 continuity weight file must have a .safetensors extension: {resolved}")
-    if not resolved.is_file():
-        raise FileNotFoundError(f"Trained H3 continuity weights not found: {resolved}")
-
-    norm_expected = _normalize_weight_kind(expected_kind)
-    if norm_expected is not None:
-        declared_kind = _manifest_artifact_kinds().get(resolved.name)
-        if declared_kind is not None and declared_kind != norm_expected:
-            raise ValueError(
-                f"Weight file {resolved.name!r} has manifest kind {declared_kind!r}, expected {norm_expected!r}."
-            )
-
+    resolved = continuity_resolution.confine_selectable_weight_path(
+        selected,
+        expected_kind=expected_kind,
+        require_exists=True,
+        weights_dir=Path(WEIGHTS_DIR),
+    )
     if os.path.normcase(str(resolved)) == os.path.normcase(str(default_path)):
         return None, resolved.name
     return resolved, resolved.name
