@@ -38,6 +38,7 @@ Plain-key shortcuts stay active across Studio whenever focus is outside text inp
 | Drag clip left or right edge | Non-destructive source trim (`trim_in` / `trim_out`) on rendered clips; resizes `frames` on unrendered clips. |
 | ++shift++ + drag | Bypass snap; on a trimmed clip's body, **Slip** its source window; on a shared trimmed cut seam, **Slide** the cut point. |
 | ++ctrl+z++ / ++ctrl+y++ (++cmd+z++ / ++cmd+shift+z++) | Undo / Redo (covers trims, splits, patches, bypass, comping, promote, flatten, and markers). |
+| ++alt++ + click on audio curve *(or **Editing & Patches → Add volume keyframe at playhead** in the Shortcuts modal)* | Insert a clip-local [volume automation keyframe](../sound/audio.md#volume-keyframe-automation) on an audio lane without leaving the Timeline. |
 | ++ctrl++ + wheel | Zoom the Timeline (up to 16×). |
 
 When the Stage bounding-box overlay (**Draw boxes on Stage**) is open, focus-aware keyboard and single-pointer controls adjust boxes without dragging:
