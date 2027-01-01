@@ -628,5 +628,299 @@ class SceneRoomToneAndCrossbedTest(unittest.TestCase):
         self.assertGreater(_rms(cb_plosive[:, 16150:17400]), 0.45)
 
 
+class SceneScopedRoomToneExportWiringTest(unittest.TestCase):
+    def test_crossbed_cut_audio_waveforms_10_clip_linear_once_per_clip(self):
+        import time
+        from unittest import mock
+
+        sr = 32000
+        clip_len = 16000  # 0.5 s per clip
+        clips = [
+            _make_colored_noise(clip_len, sr, exponent=1.0, target_rms=0.02, seed=100 + i)
+            if (i % 2 == 0)
+            else torch.zeros((2, clip_len), dtype=torch.float32)
+            for i in range(10)
+        ]
+        joins = ["continue"] + ["cut"] * 9
+
+        with mock.patch.object(
+            audio_continuity, "match_scene_room_tone", wraps=audio_continuity.match_scene_room_tone
+        ) as match_spy, mock.patch.object(
+            audio_continuity,
+            "crossbed_same_scene_cut_audio",
+            wraps=audio_continuity.crossbed_same_scene_cut_audio,
+        ) as crossbed_spy:
+            t0 = time.perf_counter()
+            out_10 = audio_halo.crossbed_cut_audio_waveforms(clips, sr, joins=joins, seed=7)
+            dt_10 = time.perf_counter() - t0
+
+        # Exact total sample length preserved
+        self.assertEqual(tuple(out_10.shape), (2, 10 * clip_len))
+        # Each clip passes through match_scene_room_tone at most once (<= 10 calls, not O(N^2))
+        self.assertLessEqual(match_spy.call_count, 10)
+        self.assertEqual(match_spy.call_count, 10)
+        # Every seam call uses match_room_tone=False on bounded boundary slices (not full growing acc)
+        self.assertEqual(crossbed_spy.call_count, 9)
+        for call in crossbed_spy.call_args_list:
+            self.assertFalse(call.kwargs.get("match_room_tone", True))
+            prev_arg, next_arg = call.args[0], call.args[1]
+            self.assertLessEqual(int(prev_arg.shape[-1]), 4096)
+            self.assertLessEqual(int(next_arg.shape[-1]), 4096)
+
+        # Silent odd clips are filled with continuous room tone
+        for i in range(1, 10, 2):
+            seg = out_10[:, i * clip_len + 2000 : (i + 1) * clip_len - 2000]
+            self.assertGreater(_rms(seg), 0.012)
+
+        # Linear scaling sanity check vs 5 clips (O(N), not O(N^2))
+        t1 = time.perf_counter()
+        out_5 = audio_halo.crossbed_cut_audio_waveforms(clips[:5], sr, joins=joins[:5], seed=7)
+        dt_5 = max(1e-4, time.perf_counter() - t1)
+        self.assertEqual(tuple(out_5.shape), (2, 5 * clip_len))
+        self.assertLess(dt_10, max(5.0, dt_5 * 4.0))
+
+    def test_crossbed_cut_audio_waveforms_two_scene_isolation_and_new_scene_declick(self):
+        sr = 32000
+        clip_len = 16000
+        s1_a = _make_colored_noise(clip_len, sr, exponent=1.0, target_rms=0.015, seed=21)
+        s1_b = torch.zeros((2, clip_len), dtype=torch.float32)
+        s2_a = _make_colored_noise(clip_len, sr, exponent=0.0, target_rms=0.12, seed=22)
+        s2_b = torch.zeros((2, clip_len), dtype=torch.float32)
+
+        # Taper the exact boundary sample to 0 to verify 100% bit-identical Scene 1 isolation
+        s1_b_clean = s1_b.clone()
+        s2_a_clean = s2_a.clone()
+        s2_a_clean[:, :4] = 0.0
+
+        s1_only = audio_halo.crossbed_cut_audio_waveforms([s1_a, s1_b_clean], sr, joins=["continue", "cut"], seed=5)
+        two_scene = audio_halo.crossbed_cut_audio_waveforms(
+            [s1_a, s1_b_clean, s2_a_clean, s2_b],
+            sr,
+            joins=["continue", "cut", "new_scene", "cut"],
+            seed=5,
+        )
+        self.assertEqual(tuple(two_scene.shape), (2, 4 * clip_len))
+        # S1_a is 100% bit-identical to Scene-1-only run; S1_b body is bit-identical (except <= 2.5ms micro-declick if jump > 1e-4)
+        half_declick = round(0.0025 * sr)
+        self.assertTrue(torch.equal(two_scene[:, : 2 * clip_len - half_declick], s1_only[:, : 2 * clip_len - half_declick]))
+        # Scene 2's silent clip gets Scene 2's loud room tone (~0.12 RMS), never Scene 1's quiet tone
+        self.assertGreater(_rms(two_scene[:, 3 * clip_len + 2000 : 4 * clip_len - 2000]), 0.07)
+        # Scene 1's silent clip stays at Scene 1's quiet room tone (~0.015 RMS), never polluted by Scene 2
+        self.assertLess(_rms(two_scene[:, clip_len + 2000 : 2 * clip_len - 2000]), 0.03)
+
+        # Hard step discontinuity across new_scene boundary triggers _micro_declick_seam without bleeding room tone
+        s1_step = s1_b.clone()
+        s1_step[:, -512:] = 0.5
+        s2_step = s2_a.clone()
+        s2_step[:, :512] = -0.5
+        s1_step_only = audio_halo.crossbed_cut_audio_waveforms([s1_a, s1_step], sr, joins=["continue", "cut"], seed=5)
+        two_step = audio_halo.crossbed_cut_audio_waveforms(
+            [s1_a, s1_step, s2_step, s2_b],
+            sr,
+            joins=["continue", "cut", "new_scene", "cut"],
+            seed=5,
+        )
+        cut_idx = 2 * clip_len
+        self.assertLess(float(two_step[:, cut_idx - 10 : cut_idx + 10].diff(dim=-1).abs().max()), 0.05)
+        self.assertTrue(torch.equal(two_step[:, : cut_idx - half_declick], s1_step_only[:, : cut_idx - half_declick]))
+
+    def test_export_continuous_latent_room_tone_continuity_scene_isolation_and_toggle(self):
+        import os
+        import tempfile
+        import wave as wave_mod
+        import numpy as np
+        from h3_continuity import continuous_decode, store, timing
+
+        class _MinimalVideoVAE:
+            def decode(self, z):
+                tokens = int(z.shape[2])
+                frames = timing.frames_for_tokens(tokens)
+                return torch.full((1, frames, 32, 32, 3), 0.25, dtype=torch.float32)
+
+        class _PatternAudioVAE:
+            audio_sample_rate_output = 32000
+            upscale_ratio = 800
+
+            def decode(self, z):
+                # Channel 0 mean encodes mode: >= 0.5 -> pink room tone, else silence
+                ticks = int(z.shape[-1])
+                n_samples = ticks * self.upscale_ratio
+                level = float(z[0, 0, 0].mean().item())
+                if level >= 0.5:
+                    w = _make_colored_noise(n_samples, 32000, exponent=1.0, target_rms=0.025, channels=2, seed=42)
+                else:
+                    w = torch.zeros((2, n_samples), dtype=torch.float32)
+                return w.movedim(0, -1).unsqueeze(0)  # [1, L, 2]
+
+        def _read_wav(path):
+            with wave_mod.open(path, "rb") as wf:
+                sr_w = wf.getframerate()
+                ch = wf.getnchannels()
+                sw = wf.getsampwidth()
+                raw = wf.readframes(wf.getnframes())
+            if sw == 3:
+                arr = np.frombuffer(raw, dtype=np.uint8).reshape(-1, 3)
+                vals = (arr[:, 0].astype(np.int32) | (arr[:, 1].astype(np.int32) << 8) | (arr[:, 2].astype(np.int32) << 16))
+                vals = np.where(vals >= 0x800000, vals - 0x1000000, vals)
+                f = vals.astype(np.float32) / 8388608.0
+            else:
+                f = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+            return torch.from_numpy(f.reshape(-1, ch).T.copy()), sr_w
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = os.path.join(tmp, "rt_demo")
+            os.makedirs(folder, exist_ok=True)
+            f_cnt = 22
+            toks = timing.tokens_for_frames(f_cnt)
+            ticks = timing.ticks_for_frames(f_cnt)
+            v = torch.zeros((1, 24, toks, 2, 2), dtype=torch.float32)
+            a_room = torch.ones((1, 32, 2, ticks), dtype=torch.float32)
+            a_silent = torch.zeros((1, 32, 2, ticks), dtype=torch.float32)
+            w_dummy = torch.zeros((2, timing.sample_at_frame(f_cnt, 32000)), dtype=torch.float32)
+
+            entries = [
+                {
+                    "index": 1, "stem": "seg_0001", "frames": f_cnt, "context_frames": 0,
+                    "carried_audio": False, "latent_width": 32, "latent_height": 32,
+                    "audio_sample_rate": 32000, "created": "2026-12-30T10:00:01",
+                },
+                {
+                    "index": 2, "stem": "seg_0002", "frames": f_cnt, "context_frames": 0,
+                    "carried_audio": False, "latent_width": 32, "latent_height": 32,
+                    "audio_sample_rate": 32000, "created": "2026-12-30T10:00:02",
+                    "new_scene": False,
+                },
+                {
+                    "index": 3, "stem": "seg_0003", "frames": f_cnt, "context_frames": 0,
+                    "carried_audio": False, "latent_width": 32, "latent_height": 32,
+                    "audio_sample_rate": 32000, "created": "2026-12-30T10:00:03",
+                    "new_scene": True,
+                },
+            ]
+            for e, a in zip(entries, (a_room, a_silent, a_silent)):
+                store.save_segment(folder, e, v, a, w_dummy)
+            store.write_manifest(folder, {"segments": entries})
+
+            seg_s = timing.sample_at_frame(f_cnt, 32000)
+            expected_samples = 3 * seg_s
+
+            # Default: room_tone_matching=True fills seg 2 (same-scene cut), isolates seg 3 (new_scene)
+            artifacts_on = {}
+            continuous_decode.export_continuous_latent(
+                folder,
+                "rt_demo",
+                _MinimalVideoVAE(),
+                audio_vae=_PatternAudioVAE(),
+                output_suffix="_rt_on",
+                export_stems=True,
+                stem_format="wav",
+                artifacts=artifacts_on,
+            )
+            gen_stem_on = next(s["path"] for s in artifacts_on["stems"] if s["role"] == "generated")
+            wav_on, sr_on = _read_wav(gen_stem_on)
+            self.assertEqual(sr_on, 32000)
+            self.assertEqual(int(wav_on.shape[-1]), expected_samples)
+            self.assertGreater(_rms(wav_on[:, seg_s + 2000 : 2 * seg_s - 2000]), 0.015)
+            self.assertLess(_rms(wav_on[:, 2 * seg_s + 2000 : 3 * seg_s - 2000]), 1e-4)
+
+            # Toggle off: room_tone_matching=False keeps seg 2 silent for raw diagnostic export
+            artifacts_off = {}
+            continuous_decode.export_continuous_latent(
+                folder,
+                "rt_demo",
+                _MinimalVideoVAE(),
+                audio_vae=_PatternAudioVAE(),
+                output_suffix="_rt_off",
+                export_stems=True,
+                stem_format="wav",
+                room_tone_matching=False,
+                artifacts=artifacts_off,
+            )
+            gen_stem_off = next(s["path"] for s in artifacts_off["stems"] if s["role"] == "generated")
+            wav_off, sr_off = _read_wav(gen_stem_off)
+            self.assertEqual(sr_off, 32000)
+            self.assertEqual(int(wav_off.shape[-1]), expected_samples)
+            self.assertLess(_rms(wav_off[:, seg_s + 2000 : 2 * seg_s - 2000]), 1e-4)
+
+    def test_media_assemble_audio_room_tone_continuity_scene_isolation_and_toggle(self):
+        from unittest import mock
+        from h3_continuity import media, timing
+
+        sr = 32000
+        f_cnt = 24  # 1.0 s -> 32000 samples
+        n_s = timing.sample_at_frame(f_cnt, sr)
+        s1_a = _make_colored_noise(n_s, sr, exponent=1.0, target_rms=0.02, seed=31)
+        s1_b = torch.zeros((2, n_s), dtype=torch.float32)
+        s2_a = _make_colored_noise(n_s, sr, exponent=0.0, target_rms=0.11, seed=32)
+        s2_b = torch.zeros((2, n_s), dtype=torch.float32)
+
+        parts = [(f_cnt, 0, s1_a, sr), (f_cnt, 0, s1_b, sr), (f_cnt, 0, s2_a, sr), (f_cnt, 0, s2_b, sr)]
+        joins = ["continue", "cut", "new_scene", "cut"]
+
+        with mock.patch.object(
+            audio_continuity, "match_scene_room_tone", wraps=audio_continuity.match_scene_room_tone
+        ) as match_spy:
+            out_on, out_sr = media.assemble_audio(parts, joins=joins)
+
+        self.assertEqual(out_sr, sr)
+        self.assertEqual(tuple(out_on.shape), (2, 4 * n_s))
+        # At most once per clip (<= 4 calls)
+        self.assertLessEqual(match_spy.call_count, 4)
+        # Same-scene cut in Scene 1 filled with Scene 1 room tone (~0.02)
+        self.assertGreater(_rms(out_on[:, n_s + 2000 : 2 * n_s - 2000]), 0.012)
+        self.assertLess(_rms(out_on[:, n_s + 2000 : 2 * n_s - 2000]), 0.04)
+        # Same-scene cut in Scene 2 filled with Scene 2 room tone (~0.11)
+        self.assertGreater(_rms(out_on[:, 3 * n_s + 2000 : 4 * n_s - 2000]), 0.065)
+
+        # Toggle off: raw diagnostic export leaves silent cuts untouched
+        out_off, _ = media.assemble_audio(parts, joins=joins, room_tone_matching=False)
+        self.assertEqual(tuple(out_off.shape), (2, 4 * n_s))
+        self.assertLess(_rms(out_off[:, n_s + 2000 : 2 * n_s - 2000]), 1e-4)
+        self.assertLess(_rms(out_off[:, 3 * n_s + 2000 : 4 * n_s - 2000]), 1e-4)
+
+    def test_decode_raw_audio_latent_forwards_room_tone_profile_and_join_and_delivery_toggle(self):
+        from h3_continuity import delivery, nodes
+
+        sr = 32000
+
+        class _ZeroAudioVAE:
+            audio_sample_rate_output = sr
+            upscale_ratio = 800
+
+            def decode(self, z):
+                return torch.zeros((1, int(z.shape[-1]) * self.upscale_ratio, 2), dtype=torch.float32)
+
+        room_ref = _make_colored_noise(32000, sr, exponent=1.0, target_rms=0.02, seed=55)
+        prof = audio_continuity.extract_room_tone_profile(room_ref, sr)
+        z = torch.zeros((1, 32, 2, 40), dtype=torch.float32)
+
+        filled, out_sr = nodes.decode_raw_audio_latent(
+            _ZeroAudioVAE(), z, room_tone_profile=prof, room_tone_join="cut"
+        )
+        self.assertEqual(out_sr, sr)
+        self.assertGreater(_rms(filled), 0.012)
+
+        isolated, _ = nodes.decode_raw_audio_latent(
+            _ZeroAudioVAE(), z, room_tone_profile=prof, room_tone_join="new_scene"
+        )
+        self.assertEqual(_rms(isolated), 0.0)
+
+        # Delivery spec toggle: enabled by default, False disables & changes fingerprint, non-bool raises
+        spec_default = delivery.resolve_delivery_spec({}, check_available=False)
+        self.assertTrue(spec_default["room_tone_matching"])
+        self.assertTrue(spec_default["is_default_mp4"])
+        self.assertIsNone(delivery.delivery_fingerprint_key(spec_default))
+
+        spec_off = delivery.resolve_delivery_spec({"room_tone_matching": False}, check_available=False)
+        self.assertFalse(spec_off["room_tone_matching"])
+        self.assertFalse(spec_off["is_default_mp4"])
+        fp_off = delivery.delivery_fingerprint_key(spec_off)
+        self.assertIsNotNone(fp_off)
+        self.assertFalse(fp_off["room_tone_matching"])
+
+        with self.assertRaises(ValueError):
+            delivery.resolve_delivery_spec({"room_tone_matching": "no"}, check_available=False)
+
+
 if __name__ == "__main__":
     unittest.main()
