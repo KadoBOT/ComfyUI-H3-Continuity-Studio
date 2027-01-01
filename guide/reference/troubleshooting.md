@@ -34,6 +34,16 @@ A clip is current only while its prompt, seed, length, join, pictures, cached re
 
 A bridge, a memory moment or a continuing clip needs a rendered neighbour or source. Render the named clip first.
 
+## A single-clip render fails in the Studio
+
+When a direct single-clip render fails, the Studio **Activity** bar classifies the error (`CUDA out of memory`, `Missing model file`, or `Node error`) and shows recovery actions alongside **Retry** and **Dismiss**:
+
+- **Edit clip** (on CUDA out-of-memory errors): selects the failed clip and opens it in the right Inspector so you can shorten the clip or adjust settings before retrying.
+- **Check models** (on missing-model errors): re-runs the workflow model preflight check to highlight missing model files or confirm they are now installed.
+- **Jump to failing node** (when ComfyUI reports a node ID): closes the Studio overlay and focuses the failing node on the ComfyUI graph.
+- **Copy error**: copies a structured summary (category, clip number, node, error message, and hint) to the clipboard.
+- **Diagnostics**: downloads a redacted diagnostics bundle for troubleshooting or bug reports.
+
 ## A long Render fails with "Unable to allocate" or "Cannot allocate memory"
 
 ComfyUI ran out of memory on the PC: RAM and the Windows page file together, not the GPU. The failing node is usually one that loads or decodes a whole finished video after H3 Timeline, such as a refinement or upscale step. Back-to-back runs raise the peak, and ComfyUI recovers once it idles. Render stops at the first failed run and keeps the rest unqueued, so press **Render** again after the PC has been idle for a minute. If the same clip fails twice, shorten the clip, lower the size that step works at, or make the page file larger.
