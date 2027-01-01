@@ -11,7 +11,7 @@ import {
   isZeroTimeBridge,
   isBypassedBridge,
   isLoopTrimActive,
-} from './h3c_timeline_model.mjs?v=5700b163df21';
+} from './h3c_timeline_model.mjs?v=70cf752b5ccc';
 import {coalesceWindows, outputWindows, resolveWindows} from './h3c_audio_windows.mjs?v=902bbd746f22';
 
 function error(field, message) {

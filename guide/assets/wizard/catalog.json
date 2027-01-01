@@ -3995,6 +3995,59 @@
       "description": "Delete a user-created workspace prompt preset by id (built-in presets are read-only and cannot be deleted)."
     },
     {
+      "name": "h3_delivery_queue",
+      "category": "timeline",
+      "category_label": "Timeline & render",
+      "routes": [
+        "POST /h3c/timeline/delivery-queue/jobs",
+        "GET /h3c/timeline/delivery-queue/jobs",
+        "POST /h3c/timeline/delivery-queue/start",
+        "POST /h3c/timeline/delivery-queue/jobs/{id}/cancel",
+        "POST /h3c/timeline/delivery-queue/jobs/{id}/retry"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": false,
+      "open_world": false,
+      "parameters": [
+        "action",
+        "target",
+        "expected_revision",
+        "job_id",
+        "sequence",
+        "state",
+        "auto_start",
+        "jobs",
+        "quality",
+        "color_match",
+        "loudness_preset",
+        "declick_seams",
+        "balance_clips",
+        "profile",
+        "container",
+        "video_codec",
+        "crf",
+        "video_bitrate",
+        "audio_format",
+        "audio_bitrate",
+        "audio_routing",
+        "generated_gain_db",
+        "soundtrack_gain_db",
+        "audio_clip_protection",
+        "loudness_target_lufs",
+        "export_stems",
+        "stem_format",
+        "export_subtitles",
+        "subtitle_format",
+        "subtitle_source",
+        "subtitle_include_speakers",
+        "burn_in_captions",
+        "in_frame",
+        "out_frame"
+      ],
+      "description": "Manage the persistent server-side sequential delivery render queue: enqueue one or more delivery presets, list jobs and finished outputs, start sequential Render All processing, cancel a queued or active job, or retry a failed/cancelled job."
+    },
+    {
       "name": "h3_download_media",
       "category": "media",
       "category_label": "Media & visual review",
@@ -5751,6 +5804,7 @@
         ],
         "tools": [
           "h3_timeline_build_video",
+          "h3_delivery_queue",
           "h3_timeline_status"
         ],
         "source": "guide/output/full-video-and-projects.md"
@@ -6174,7 +6228,7 @@
         "source": "docs/research/2026-11-08-mcp-capability-audit.md"
       }
     },
-    "route_count": 138
+    "route_count": 143
   },
   "guided": {
     "goals": [
