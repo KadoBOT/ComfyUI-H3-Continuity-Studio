@@ -2,12 +2,12 @@
 // 1. Stamp / clear musical beat & bar markers on the Timeline ruler (preserving manual user markers).
 // 2. Auto-conform or subdivide unrendered/selected clips to detected beat/bar intervals (H3 17k+5/17k grid or exact: true).
 // 3. 1-click J-Cut & L-Cut split-edit presets (±0.25s / 6f, ±0.5s / 12f, ±1.0s / 24f) across multi-track overlaps & adjacent cuts.
-import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
-import * as tracks from './h3c_tracks.mjs?v=1d1ca8649681';
-import * as model from './h3c_timeline_model.mjs?v=177f694f0ed8';
-import {pruneWindows, resolveWindows} from './h3c_audio_windows.mjs?v=49bd0359f011';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
+import * as tracks from './h3c_tracks.mjs?v=cb9837041661';
+import * as model from './h3c_timeline_model.mjs?v=70cf752b5ccc';
+import {pruneWindows, resolveWindows} from './h3c_audio_windows.mjs?v=902bbd746f22';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {commitWithUndoToast, isEditorReadOnly} from './h3c_history.mjs?v=0a05d94a769c';
+import {commitWithUndoToast, isEditorReadOnly} from './h3c_history.mjs?v=94eea440a321';
 
 export const STYLE_ID = 'h3c-beat-edit-style';
 export const BEAT_MARKER_PREFIX = 'm_beat_';

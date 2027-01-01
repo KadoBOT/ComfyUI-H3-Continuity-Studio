@@ -1,14 +1,14 @@
 // NLE Pro Shuttle, Cut-Jump, Incoming Seam-Loop (`P`), and Unified Keyboard Shortcuts & Command Palette (`?` / `Ctrl+/`).
 // Pure DOM + timeline model helpers with capture-phase dialog keyboard isolation so `Escape` never closes Studio underneath.
-import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
+import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { wireRadioGroup } from './h3c_a11y.mjs?v=07682f0adb7b';
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { icon } from './h3c_icons.mjs?v=f6b3f1bd27c2';
-import { exportedVideo, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=ce568c928f49';
-import { AUDIO_VOLUME_KEYFRAMES_MAX, FPS, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=177f694f0ed8';
-import { addAudioClipKeyframeAtPlayhead, commitAudioMixEdit, highlightAudioKeyframeNode } from './h3c_audio_mix_overlay.mjs?v=9242818b9c41';
-import * as tracks from './h3c_tracks.mjs?v=1d1ca8649681';
+import { exportedVideo, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=d5fd500758ba';
+import { AUDIO_VOLUME_KEYFRAMES_MAX, FPS, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=70cf752b5ccc';
+import { addAudioClipKeyframeAtPlayhead, commitAudioMixEdit, highlightAudioKeyframeNode } from './h3c_audio_mix_overlay.mjs?v=4ad3ba20f320';
+import * as tracks from './h3c_tracks.mjs?v=cb9837041661';
 import {
   SHORTCUT_MODE_OPTIONS,
   formatShortcutItemKeys,
@@ -1836,7 +1836,7 @@ export function buildStudioCommands(studio) {
       shortcuts: [],
       keywords: 'diagnostics bundle support logs bug report troubleshoot',
       isEnabled: () => Boolean(studio?.downloadDiagnostics),
-      run: (s) => s.downloadDiagnostics?.({ buttonEl: s.shortcutsDiagnosticsBtn }),
+      run: (s) => s.downloadDiagnostics?.(),
     },
     {
       id: 'toggle-shortcuts',
@@ -1991,14 +1991,7 @@ export class ShortcutsModal {
     title.id = 'h3cx-shortcuts-title';
 
     const headActions = el('div', 'h3cx-shortcuts-head-actions');
-    const diagnosticsBtn = this.diagnosticsButton = el('button', 'h3ct-button h3cx-diagnostics-btn', 'Download diagnostics');
-    diagnosticsBtn.type = 'button';
-    diagnosticsBtn.title = 'Download a redacted diagnostics bundle for troubleshooting';
-    diagnosticsBtn.addEventListener('click', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      this.studio?.downloadDiagnostics?.({ buttonEl: diagnosticsBtn });
-    });
+    this.diagnosticsButton = null;
 
     const closeBtn = this.closeButton = el('button', 'h3c-dialog-close h3c-sc-close', '×');
     closeBtn.type = 'button';
@@ -2010,7 +2003,7 @@ export class ShortcutsModal {
       this.close();
     });
 
-    headActions.append(diagnosticsBtn, closeBtn);
+    headActions.append(closeBtn);
     titleRow.append(title, headActions);
 
     const diagStatus = this.diagnosticsStatus = el('p', 'h3cx-shortcuts-diagnostics-status');
