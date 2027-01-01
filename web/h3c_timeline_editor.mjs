@@ -107,7 +107,7 @@ import {
   extractClipAttributes,
   openPasteAttributesDialog,
   selectedBoxIndices,
-} from './h3c_bulk_inspector.mjs?v=49d64d82712f';
+} from './h3c_bulk_inspector.mjs?v=7ff78f7d570f';
 import {
   applyClipRetimeEdit,
   commitCustomSpeedInput,

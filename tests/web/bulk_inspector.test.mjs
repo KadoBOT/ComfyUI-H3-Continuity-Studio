@@ -2376,6 +2376,69 @@ test('Copy Attributes and Paste Attributes include Speed & reverse preview, appl
   assert.equal(editor.state.boxes[1].speed, undefined);
 });
 
+test('BulkInspector clears or rejects focused Custom speed draft when selection changes', () => {
+  const doc = {
+    version: 1,
+    requires: ['clip-edits-1'],
+    boxes: [
+      { id: 'b1', frames: 73, exact: true, prompt: 'Clip 1' },
+      { id: 'b2', frames: 73, exact: true, cut: true, prompt: 'Clip 2' },
+      { id: 'b3', frames: 73, exact: true, cut: true, speed: 2, prompt: 'Clip 3' },
+      { id: 'b4', frames: 73, exact: true, cut: true, speed: 2, prompt: 'Clip 4' },
+    ],
+  };
+  const { editor, history } = makeHistoryEditor(doc);
+  const input = editor.bulkInspector.retimeSpeedInput;
+
+  // 1. Focused dirty draft is preserved on same-selection rerender
+  editor.setSelectedIds(['b1', 'b2']);
+  input.focus();
+  assert.equal(document.activeElement, input);
+  input.value = '1.75';
+  editor.bulkInspector.render();
+  assert.equal(input.value, '1.75', 'Same-selection rerender preserves focused dirty draft');
+
+  // 2. Selection changes while input remains focused -> rerender clears stale draft
+  const entriesBeforeSwitch = history.entries.length;
+  editor.setSelectedIds(['b3', 'b4']);
+  assert.equal(document.activeElement, input, 'Input remained focused across selection change');
+  assert.equal(input.value, '2', 'Selection change clears stale 1.75 draft and syncs new selection speed');
+  assert.equal(input.dataset.h3cCommittedSelectionIds, JSON.stringify(['b3', 'b4']));
+  input.fire('change');
+  assert.equal(editor.state.boxes[2].speed, 2, 'b3 must not receive stale 1.75 draft');
+  assert.equal(editor.state.boxes[3].speed, 2, 'b4 must not receive stale 1.75 draft');
+  assert.equal(history.entries.length, entriesBeforeSwitch, 'No undo entry written for cleared stale draft');
+
+  // 3. Selection mutates before rerender while input has a dirty draft -> commit rejects stale draft
+  input.value = '0.5';
+  editor.selectedIds = new Set(['b1', 'b2']);
+  input.dispatchEvent({
+    type: 'keydown',
+    key: 'Enter',
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  assert.equal(editor.state.boxes[0].speed, undefined, 'b1 must not receive draft entered for b3/b4');
+  assert.equal(editor.state.boxes[1].speed, undefined, 'b2 must not receive draft entered for b3/b4');
+  assert.equal(input.value, '1', 'Rejected commit resets input to current selection committed speed');
+  assert.equal(input.dataset.h3cCommittedSelectionIds, JSON.stringify(['b1', 'b2']));
+  assert.equal(history.entries.length, entriesBeforeSwitch, 'Rejected cross-selection commit adds no undo entry');
+
+  // 4. Typing a fresh draft for the current selection commits normally
+  input.value = '1.25';
+  input.dispatchEvent({
+    type: 'keydown',
+    key: 'Enter',
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  assert.equal(editor.state.boxes[0].speed, 1.25);
+  assert.equal(editor.state.boxes[1].speed, 1.25);
+  assert.equal(editor.state.boxes[2].speed, 2);
+  assert.equal(editor.state.boxes[3].speed, 2);
+});
+
+
 
 
 

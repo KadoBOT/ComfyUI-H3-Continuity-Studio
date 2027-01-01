@@ -1124,6 +1124,12 @@ export class BulkInspector {
         this._syncBulkRetimeSpeedInput();
         return;
       }
+      const currentKey = this._selectionKey();
+      const committedKey = this.retimeSpeedInput.dataset?.h3cCommittedSelectionIds;
+      if (committedKey !== undefined && committedKey !== currentKey) {
+        this._syncBulkRetimeSpeedInput();
+        return;
+      }
       const val = parseCustomSpeedInput(this.retimeSpeedInput.value);
       if (val === null) {
         this._syncBulkRetimeSpeedInput();
@@ -1423,15 +1429,22 @@ export class BulkInspector {
     });
   }
 
-  _syncBulkRetimeSpeedInput(summary = null, { preserveUncommitted = false } = {}) {
-    const resolved = summary ?? summarizeBulkSelection(
-      this.editor.state,
-      selectedBoxIndices(this.editor.state, this.editor.selectedIds),
-    );
+  _selectionKey(indices = null) {
+    const boxes = this.editor.state?.boxes ?? [];
+    const resolvedIndices = indices ?? selectedBoxIndices(this.editor.state, this.editor.selectedIds);
+    return JSON.stringify(resolvedIndices.map((idx) => boxes[idx]?.id ?? '').sort());
+  }
+
+  _syncBulkRetimeSpeedInput(summary = null, { preserveUncommitted = false, selectionKey = null } = {}) {
+    const indices = summary ? null : selectedBoxIndices(this.editor.state, this.editor.selectedIds);
+    const resolved = summary ?? summarizeBulkSelection(this.editor.state, indices);
+    const currentKey = selectionKey ?? this._selectionKey(indices);
     const noRetimeEligible = resolved.retimeEligible.length === 0;
     if (preserveUncommitted) {
       const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+      const sameSelection = this.retimeSpeedInput.dataset?.h3cCommittedSelectionIds === currentKey;
       const uncommitted = this.retimeSpeedInput === activeEl
+        && sameSelection
         && this.retimeSpeedInput.dataset?.h3cCommittedValue !== undefined
         && this.retimeSpeedInput.value !== this.retimeSpeedInput.dataset.h3cCommittedValue;
       if (uncommitted) return;
@@ -1447,6 +1460,9 @@ export class BulkInspector {
       this.retimeSpeedInput.value = formatClipSpeedInputValue(resolved.speed.value);
     }
     markCommittedNumberInput(this.retimeSpeedInput);
+    if (this.retimeSpeedInput.dataset) {
+      this.retimeSpeedInput.dataset.h3cCommittedSelectionIds = currentKey;
+    }
   }
 
   _applyLoras(nextList) {
@@ -1692,7 +1708,10 @@ export class BulkInspector {
       this.retimeSpeedSelect.value = matchedPreset !== undefined ? String(matchedPreset) : 'custom';
     }
     this.retimeSpeedInput.disabled = retimeDisabled;
-    this._syncBulkRetimeSpeedInput(summary, { preserveUncommitted: true });
+    this._syncBulkRetimeSpeedInput(summary, {
+      preserveUncommitted: true,
+      selectionKey: this._selectionKey(indices),
+    });
     this.retimeReverseInput.disabled = retimeDisabled;
     this.retimeReverseInput.indeterminate = !noRetimeEligible && summary.reverse.mixed;
     this.retimeReverseInput.checked = !noRetimeEligible && !summary.reverse.mixed && Boolean(summary.reverse.value);
