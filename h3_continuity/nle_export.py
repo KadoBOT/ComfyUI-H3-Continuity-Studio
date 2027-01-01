@@ -604,6 +604,27 @@ def _hash_file_chunks(path: str | Path, chunk_size: int = _ZIP_STREAM_CHUNK_BYTE
     return total_size, hasher.hexdigest()
 
 
+def _hash_and_publish_file_chunks(
+    src_path: str | Path,
+    dest_path: Path,
+    chunk_size: int = _ZIP_STREAM_CHUNK_BYTES,
+) -> tuple[int, str]:
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    hasher = hashlib.sha256()
+    total_size = 0
+    with atomic_io.atomic_write_path(str(dest_path)) as tmp_path:
+        with open(src_path, "rb") as src_stream, open(tmp_path, "wb") as dst_stream:
+            while True:
+                chunk = src_stream.read(chunk_size)
+                if not chunk:
+                    break
+                total_size += len(chunk)
+                hasher.update(chunk)
+                dst_stream.write(chunk)
+            dst_stream.flush()
+    return total_size, hasher.hexdigest()
+
+
 def _resolve_zip_stage_dir(temp_dir: str | Path | None = None) -> str:
     if temp_dir is not None:
         stage_dir = str(temp_dir)
@@ -721,38 +742,23 @@ def export_timeline(
         return res
 
     # ZIP bundle export:
-    # 1. Disk-staged streaming mode (stream_to_file=True): write directly to dest_path or a temp file under sequences_root()
+    # 1. Disk-staged streaming mode (stream_to_file=True): always stage to a private per-request temp file
+    #    under sequences_root() and publish output_path independently so concurrent same-destination exports
+    #    cannot mutate the bytes being hashed or streamed by this request.
     if stream_to_file:
-        if dest_path is not None:
-            dest_path.parent.mkdir(parents=True, exist_ok=True)
-            with atomic_io.atomic_write_path(str(dest_path)) as tmp_path:
-                with zipfile.ZipFile(tmp_path, mode="w") as zf:
-                    archive_files, reloc = _write_zip_archive(zf, model, include_media=include_media, slug=file_slug)
-            total_size, sha256_hex = _hash_file_chunks(dest_path)
-            return {
-                "ok": True,
-                "format": "zip",
-                "filename": filename,
-                "mime_type": mime_type,
-                "size": total_size,
-                "sha256": sha256_hex,
-                "summary": {**summary, "bundled_media_files": reloc["bundled_media_files"]},
-                "archive_files": archive_files,
-                "saved_path": str(dest_path),
-                "archive_path": str(dest_path),
-                "cleanup_temp": False,
-            }
-
         stage_dir = _resolve_zip_stage_dir(temp_dir)
         staged_path = _create_temp_zip_path(stage_dir)
         try:
             with zipfile.ZipFile(staged_path, mode="w") as zf:
                 archive_files, reloc = _write_zip_archive(zf, model, include_media=include_media, slug=file_slug)
-            total_size, sha256_hex = _hash_file_chunks(staged_path)
+            if dest_path is not None:
+                total_size, sha256_hex = _hash_and_publish_file_chunks(staged_path, dest_path)
+            else:
+                total_size, sha256_hex = _hash_file_chunks(staged_path)
         except BaseException:
             _unlink_quietly(staged_path)
             raise
-        return {
+        zip_res: dict[str, Any] = {
             "ok": True,
             "format": "zip",
             "filename": filename,
@@ -764,6 +770,9 @@ def export_timeline(
             "archive_path": staged_path,
             "cleanup_temp": True,
         }
+        if dest_path is not None:
+            zip_res["saved_path"] = str(dest_path)
+        return zip_res
 
     # 2. Direct-to-disk save (output_path given and return_bytes=False)
     if dest_path is not None and not return_bytes:
@@ -771,7 +780,7 @@ def export_timeline(
         with atomic_io.atomic_write_path(str(dest_path)) as tmp_path:
             with zipfile.ZipFile(tmp_path, mode="w") as zf:
                 archive_files, reloc = _write_zip_archive(zf, model, include_media=include_media, slug=file_slug)
-        total_size, sha256_hex = _hash_file_chunks(dest_path)
+            total_size, sha256_hex = _hash_file_chunks(tmp_path)
         return {
             "ok": True,
             "format": "zip",

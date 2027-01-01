@@ -570,7 +570,8 @@ class NleExportFormatsTest(unittest.TestCase):
         finally:
             archive_path.unlink(missing_ok=True)
 
-        # 2. stream_to_file=True with explicit output_path writes directly to dest_path with cleanup_temp=False
+        # 2. stream_to_file=True with explicit output_path stages a private per-request archive
+        #    (cleanup_temp=True) independently of publishing dest_path.
         explicit_zip = self.root / "exports" / "explicit_stream.zip"
         staged_explicit = nle_export.export_timeline(
             self.timeline,
@@ -583,11 +584,20 @@ class NleExportFormatsTest(unittest.TestCase):
             temp_dir=self.seq_root,
         )
         self.assertNotIn("raw_bytes", staged_explicit)
-        self.assertFalse(staged_explicit["cleanup_temp"])
-        self.assertEqual(staged_explicit["archive_path"], str(explicit_zip))
-        self.assertEqual(staged_explicit["saved_path"], str(explicit_zip))
-        self.assertEqual(staged_explicit["sha256"], ref["sha256"])
-        self.assertTrue(explicit_zip.is_file())
+        self.assertTrue(staged_explicit["cleanup_temp"])
+        explicit_archive_path = Path(staged_explicit["archive_path"])
+        try:
+            self.assertNotEqual(explicit_archive_path.resolve(), explicit_zip.resolve())
+            self.assertEqual(explicit_archive_path.parent, self.seq_root)
+            self.assertTrue(explicit_archive_path.is_file())
+            self.assertEqual(staged_explicit["saved_path"], str(explicit_zip))
+            self.assertEqual(staged_explicit["sha256"], ref["sha256"])
+            self.assertEqual(staged_explicit["size"], ref["size"])
+            self.assertTrue(explicit_zip.is_file())
+            self.assertEqual(explicit_archive_path.read_bytes(), ref["raw_bytes"])
+            self.assertEqual(explicit_zip.read_bytes(), ref["raw_bytes"])
+        finally:
+            explicit_archive_path.unlink(missing_ok=True)
 
         # 3. Non-download JSON metadata call (return_bytes=False, output_path=None) stages to disk,
         # includes content_base64 when <= threshold, omits it when > threshold, and cleans up temp files.
@@ -846,7 +856,7 @@ class NleExportRouteIntegrationTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(resp_reset.prepared)
         self.assertEqual(list(self.seq_root.glob(".nle_export_*.zip")), [])
 
-        # 3. Client cancellation WITH explicit output_path preserves output_path (cleanup_temp=False)
+        # 3. Client cancellation WITH explicit output_path cleans the private staged temp file and preserves output_path
         kept_zip = self.out_dir / "exports" / "kept_on_cancel.zip"
         with mock.patch("folder_paths.get_output_directory", return_value=str(self.out_dir)), mock.patch.object(
             routes.web,
@@ -859,6 +869,87 @@ class NleExportRouteIntegrationTest(unittest.IsolatedAsyncioTestCase):
         with zipfile.ZipFile(kept_zip, "r") as zf:
             self.assertIn("media/seg_0001.mp4", zf.namelist())
         self.assertEqual(list(self.seq_root.glob(".nle_export_*.zip")), [])
+
+    async def test_route_zip_download_interleaved_same_output_path_streams_request_local_bytes(self) -> None:
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient, TestServer
+
+        media_a = b"FIRST_EXPORT_BYTES_" * 4096
+        media_b = b"SECOND_EXPORT_DIFFERENT_LENGTH_" * 8192
+        shared_zip = self.out_dir / "exports" / "shared_destination.zip"
+
+        body_a = {
+            **self._seed_media_sequence("interleave_a", media_a),
+            "title": "First Export",
+            "slug": "First_Export",
+            "output_path": str(shared_zip),
+        }
+        body_b = {
+            **self._seed_media_sequence("interleave_b", media_b),
+            "title": "Second Export",
+            "slug": "Second_Export",
+            "output_path": str(shared_zip),
+        }
+
+        first_prepared = asyncio.Event()
+        second_published = asyncio.Event()
+        orig_stream_response = routes.web.StreamResponse
+        call_index = 0
+
+        class _InterleavingStreamResponse(orig_stream_response):
+            def __init__(self, *args, **kwargs):
+                nonlocal call_index
+                super().__init__(*args, **kwargs)
+                call_index += 1
+                self._req_index = call_index
+
+            async def prepare(self, request):
+                prepared_resp = await super().prepare(request)
+                if self._req_index == 1:
+                    first_prepared.set()
+                    await asyncio.wait_for(second_published.wait(), timeout=10.0)
+                else:
+                    second_published.set()
+                return prepared_resp
+
+        app = web.Application()
+        app.router.add_post("/h3c/timeline/export-nle", routes.timeline_export_nle)
+
+        async def _post_and_read(client: TestClient, payload: dict) -> tuple[int, dict[str, str], bytes]:
+            async with client.post("/h3c/timeline/export-nle", json=payload) as resp:
+                raw = await resp.read()
+                return resp.status, dict(resp.headers), raw
+
+        with mock.patch("folder_paths.get_output_directory", return_value=str(self.out_dir)), mock.patch.object(
+            routes.web, "StreamResponse", _InterleavingStreamResponse
+        ):
+            async with TestClient(TestServer(app)) as client:
+                task_a = asyncio.create_task(_post_and_read(client, body_a))
+                await asyncio.wait_for(first_prepared.wait(), timeout=10.0)
+                task_b = asyncio.create_task(_post_and_read(client, body_b))
+                (status_a, headers_a, raw_a), (status_b, headers_b, raw_b) = await asyncio.gather(task_a, task_b)
+
+        self.assertEqual(status_a, 200)
+        self.assertEqual(status_b, 200)
+        self.assertEqual(headers_a.get("Content-Length"), str(len(raw_a)))
+        self.assertEqual(headers_b.get("Content-Length"), str(len(raw_b)))
+        self.assertEqual(headers_a.get("X-H3C-Export-SHA256"), hashlib.sha256(raw_a).hexdigest())
+        self.assertEqual(headers_b.get("X-H3C-Export-SHA256"), hashlib.sha256(raw_b).hexdigest())
+        self.assertNotEqual(len(raw_a), len(raw_b))
+        self.assertNotEqual(headers_a.get("X-H3C-Export-SHA256"), headers_b.get("X-H3C-Export-SHA256"))
+
+        with zipfile.ZipFile(io.BytesIO(raw_a), "r") as zf_a:
+            self.assertIn("First_Export.fcpxml", zf_a.namelist())
+            self.assertEqual(zf_a.read("media/seg_0001.mp4"), media_a)
+        with zipfile.ZipFile(io.BytesIO(raw_b), "r") as zf_b:
+            self.assertIn("Second_Export.fcpxml", zf_b.namelist())
+            self.assertEqual(zf_b.read("media/seg_0001.mp4"), media_b)
+
+        # Shared destination holds the second export's valid ZIP, and all private staged temp files are cleaned up.
+        self.assertTrue(shared_zip.is_file())
+        self.assertEqual(shared_zip.read_bytes(), raw_b)
+        self.assertEqual(list(self.seq_root.glob(".nle_export_*.zip")), [])
+        self.assertEqual(list(shared_zip.parent.glob("*.tmp*")), [])
 
     async def test_route_zip_non_download_omits_internal_keys_and_cleans_up_temp(self) -> None:
         zip_body = {**self._seed_media_sequence("meta_seq", b"META_MEDIA_" * 512), "download": False}
