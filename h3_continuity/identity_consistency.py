@@ -2459,17 +2459,66 @@ def _load_clip_sample_from_disk(
     if video_path:
         try:
             import av  # type: ignore[import-not-found]
+            first_rgb: np.ndarray | None = None
+            mid_rgb: np.ndarray | None = None
+            last_rgb: np.ndarray | None = None
+            captured_mid_idx: int | None = None
+            actual_n = 0
+
             with av.open(video_path) as container:
                 stream = next((s for s in container.streams if s.type == "video"), None)
                 if stream is not None:
-                    decoded: list[np.ndarray] = []
-                    for frame in container.decode(stream):
-                        decoded.append(frame.to_ndarray(format="rgb24"))
-                    if decoded:
-                        n_f = len(decoded)
-                        picks = [decoded[0], decoded[n_f // 2], decoded[n_f - 1]]
-                        resized = [_resize_frame_rgb(f, max_side=max_side) for f in picks]
-                        return np.stack(resized, axis=0), "video"
+                    hint_n = int(getattr(stream, "frames", 0) or 0)
+                    hint_mid = (hint_n // 2) if hint_n > 2 else None
+                    last_frame = None
+                    for idx, frame in enumerate(container.decode(stream)):
+                        actual_n = idx + 1
+                        last_frame = frame
+                        if idx == 0:
+                            first_rgb = _resize_frame_rgb(
+                                frame.to_ndarray(format="rgb24"),
+                                max_side=max_side,
+                            )
+                        elif hint_mid is not None and idx == hint_mid:
+                            mid_rgb = _resize_frame_rgb(
+                                frame.to_ndarray(format="rgb24"),
+                                max_side=max_side,
+                            )
+                            captured_mid_idx = idx
+                    if actual_n > 0 and last_frame is not None:
+                        last_idx = actual_n - 1
+                        if last_idx == 0:
+                            last_rgb = first_rgb
+                        elif last_idx == captured_mid_idx:
+                            last_rgb = mid_rgb
+                        else:
+                            last_rgb = _resize_frame_rgb(
+                                last_frame.to_ndarray(format="rgb24"),
+                                max_side=max_side,
+                            )
+                    last_frame = None
+
+            if actual_n > 0 and first_rgb is not None and last_rgb is not None:
+                actual_mid = actual_n // 2
+                if actual_mid == 0:
+                    mid_rgb = first_rgb
+                elif actual_mid == actual_n - 1:
+                    mid_rgb = last_rgb
+                elif captured_mid_idx != actual_mid:
+                    mid_rgb = None
+                    with av.open(video_path) as container2:
+                        stream2 = next((s for s in container2.streams if s.type == "video"), None)
+                        if stream2 is not None:
+                            for idx, frame in enumerate(container2.decode(stream2)):
+                                if idx == actual_mid:
+                                    mid_rgb = _resize_frame_rgb(
+                                        frame.to_ndarray(format="rgb24"),
+                                        max_side=max_side,
+                                    )
+                                    break
+                    if mid_rgb is None:
+                        mid_rgb = last_rgb
+                return np.stack([first_rgb, mid_rgb, last_rgb], axis=0), "video"
         except Exception:
             pass
 

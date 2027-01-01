@@ -253,6 +253,8 @@ def train_vae_calibrator(
         LATENT_CHANNELS,
         NUM_PHASES,
         PHOTO_RIDGE_LAMBDA,
+        STATIC_H3_RGB_BIAS,
+        STATIC_H3_RGB_FACTORS,
         H3LatentRoundtripCalibrator,
         PhasePhotometricProjector,
         save_vae_calibrator_bundle,
@@ -299,6 +301,16 @@ def train_vae_calibrator(
         ridge_lambda=ridge_lambda,
     ).to(device)
     with torch.no_grad():
+        def _solve_phase_rgb(x_all: torch.Tensor, y_all: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+            x_aug = torch.cat([x_all, torch.ones((x_all.shape[0], 1), device=device, dtype=x_all.dtype)], dim=1)
+            reg = 1e-2 * torch.eye(LATENT_CHANNELS + 1, device=device, dtype=x_all.dtype)
+            reg[-1, -1] = 0.0
+            sol = torch.linalg.solve(x_aug.T @ x_aug + reg * (x_all.shape[0] / 1000.0), x_aug.T @ y_all)
+            return sol[:LATENT_CHANNELS], sol[LATENT_CHANNELS]
+
+        pooled_fallback: tuple[torch.Tensor, torch.Tensor] | None = None
+        pooled_computed = False
+
         for p in range(NUM_PHASES):
             xs_list, ys_list = [], []
             for z_t, gt_t in train_pairs:
@@ -308,14 +320,34 @@ def train_vae_calibrator(
                     continue
                 xs_list.append(z_t[:, :, idx].permute(0, 2, 3, 4, 1).reshape(-1, LATENT_CHANNELS))
                 ys_list.append((gt_t[:, :, idx] * 2.0 - 1.0).permute(0, 2, 3, 4, 1).reshape(-1, 3))
-            x_all = torch.cat(xs_list, dim=0)
-            y_all = torch.cat(ys_list, dim=0)
-            x_aug = torch.cat([x_all, torch.ones((x_all.shape[0], 1), device=device)], dim=1)
-            reg = 1e-2 * torch.eye(LATENT_CHANNELS + 1, device=device)
-            reg[-1, -1] = 0.0
-            sol = torch.linalg.solve(x_aug.T @ x_aug + reg * (x_all.shape[0] / 1000.0), x_aug.T @ y_all)
-            projector.rgb_factors.data[p].copy_(sol[:LATENT_CHANNELS])
-            projector.rgb_bias.data[p].copy_(sol[LATENT_CHANNELS])
+            if xs_list:
+                x_all = torch.cat(xs_list, dim=0)
+                y_all = torch.cat(ys_list, dim=0)
+                factors_p, bias_p = _solve_phase_rgb(x_all, y_all)
+            else:
+                if not pooled_computed:
+                    all_xs = [
+                        z_t.permute(0, 2, 3, 4, 1).reshape(-1, LATENT_CHANNELS)
+                        for z_t, _ in train_pairs
+                        if int(z_t.shape[2]) > 0
+                    ]
+                    all_ys = [
+                        (gt_t * 2.0 - 1.0).permute(0, 2, 3, 4, 1).reshape(-1, 3)
+                        for _, gt_t in train_pairs
+                        if int(gt_t.shape[2]) > 0
+                    ]
+                    if all_xs:
+                        pooled_fallback = _solve_phase_rgb(torch.cat(all_xs, dim=0), torch.cat(all_ys, dim=0))
+                    else:
+                        pooled_fallback = (
+                            STATIC_H3_RGB_FACTORS.to(device=device, dtype=projector.rgb_factors.dtype),
+                            STATIC_H3_RGB_BIAS.to(device=device, dtype=projector.rgb_bias.dtype),
+                        )
+                    pooled_computed = True
+                assert pooled_fallback is not None
+                factors_p, bias_p = pooled_fallback
+            projector.rgb_factors.data[p].copy_(factors_p)
+            projector.rgb_bias.data[p].copy_(bias_p)
         projector.refresh_pinv(ridge_lambda=ridge_lambda)
 
     a1_steps = int(tr.get("stage_a1_steps", 400))
@@ -340,7 +372,7 @@ def train_vae_calibrator(
         sched.step()
     projector.refresh_pinv(ridge_lambda=ridge_lambda)
     projector.eval()
-    a1_eval = evaluate_photometric_pairs(projector, test_pairs, device)
+    a1_eval = evaluate_photometric_pairs(projector, test_pairs, device) if test_pairs else None
 
     # Stage A2: H3LatentRoundtripCalibrator
     rollouts_train = []
