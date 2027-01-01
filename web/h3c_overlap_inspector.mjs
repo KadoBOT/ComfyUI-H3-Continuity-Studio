@@ -1,7 +1,7 @@
-import {renderOverlapSplitPresets,clearSplitEditPatches} from './h3c_beat_edit.mjs?v=fb5934457759';
+import {renderOverlapSplitPresets,clearSplitEditPatches} from './h3c_beat_edit.mjs?v=f1360e6ea339';
 import * as tracks from './h3c_tracks.mjs?v=1d1ca8649681';
 import {iconButton} from './h3c_icons.mjs?v=f6b3f1bd27c2';
-import {SeamInspectorModal} from './h3c_seam_inspector.mjs?v=b8830a8fb745';
+import {SeamInspectorModal} from './h3c_seam_inspector.mjs?v=9727229e00f0';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
 const matches=(s,a,b)=>[a,b].includes(s.from)&&[a,b].includes(s.to);
 export function overlapDraft(state,from,to) {
