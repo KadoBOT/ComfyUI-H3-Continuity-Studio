@@ -1,7 +1,7 @@
 // Pure JS Bidirectional Generative Extend planner and timeline mutator.
 // Mirrors h3_continuity/generative_extend.py (L168-L417, L604-L775) and h3_continuity/timing.py
 // with zero ComfyUI dependencies so Node unit tests and unattached H3C_Timeline sessions work offline.
-import * as model from './h3c_timeline_model.mjs?v=8840dc3fe83d';
+import * as model from './h3c_timeline_model.mjs?v=419190bbd561';
 import * as tracks from './h3c_tracks.mjs?v=45d9e51396df';
 
 export const FPS = model.FPS;
@@ -599,7 +599,7 @@ export function applyExtendClipToTimeline(state, {
 
   let idx = -1;
   if (boxId !== null && boxId !== undefined) {
-    if (typeof boxId !== 'string' || !boxId.trim()) throw new Error('box_id must be a non-empty string.');
+    if (typeof boxId !== 'string' || !boxId.trim()) throw new Error('Clip ID must be a non-empty string.');
     idx = boxes.findIndex((b) => b && b.id === boxId);
     if (idx < 0) throw new Error(`Timeline clip ${JSON.stringify(boxId)} not found.`);
   } else if (boxIndex !== null && boxIndex !== undefined) {

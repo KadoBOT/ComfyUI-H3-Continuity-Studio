@@ -18,7 +18,7 @@ import {
   watchEvent,
 } from '../../web/h3c_render_watch.mjs';
 import { isolateVideoPrompt, videoOutputs } from '../../web/h3c_stills.mjs';
-import { Studio } from '../../web/h3c_studio.mjs?v=fc7f0b7f6542';
+import { Studio } from '../../web/h3c_studio.mjs?v=8534fea5c865';
 
 function setupStudioDom() {
   installDom();

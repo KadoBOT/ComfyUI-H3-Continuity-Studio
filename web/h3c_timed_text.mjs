@@ -11,8 +11,8 @@ import {
   isZeroTimeBridge,
   isBypassedBridge,
   isLoopTrimActive,
-} from './h3c_timeline_model.mjs?v=8840dc3fe83d';
-import {coalesceWindows, outputWindows, resolveWindows} from './h3c_audio_windows.mjs?v=f20cbe5c94b7';
+} from './h3c_timeline_model.mjs?v=419190bbd561';
+import {coalesceWindows, outputWindows, resolveWindows} from './h3c_audio_windows.mjs?v=79c2a7cb0963';
 
 function error(field, message) {
   return new Error(`timed_text.${field} ${message}`);
