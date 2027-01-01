@@ -1,6 +1,6 @@
 # The Studio tour
 
-Press **Open Studio** on the Timeline node. The Studio fills the window in a classic 3-column layout (**Slots** on the left, Viewer / Story / Cast / References in the centre, Contextual Inspector on the right) above a full-width Timeline dock. The close icon at the top left returns to the graph, and **Esc** leaves open popovers, fields, or focus views before closing the Studio.
+Press **Open Studio** on the Timeline node. The Studio fills the window in a classic 3-column layout (**Slots** on the left, Viewer / Storyboard / Story / Cast / References in the centre, Contextual Inspector on the right) above a full-width Timeline dock. The close icon at the top left returns to the graph, and **Esc** leaves open popovers, fields, or focus views before closing the Studio.
 
 [![The Studio](../assets/screens/studio-overview.png)](../assets/screens/studio-overview.png)
 
@@ -26,16 +26,29 @@ Lists connected and uploaded [Pictures](../build/references.md), audio reference
 !!! note "Cached references (RefMods)"
     **Cached references** (RefMods) are references stored as encoded H3 conditioning instead of pixels. The **References** view lists them and needs the companion **ComfyUI-MiniMaxH3Mod** node pack (its numbered RefMod encoder); without it the view says to install it. They share the Timeline's reference slots, and a Timeline picture cannot take a cached reference's slot. This guide does not cover cached references in depth.
 
-## Centre: Viewer, Story, Cast, and References
+## Centre: Viewer, Storyboard, Story, Cast, and References
 
-Top tabs switch the centre workspace while the Timeline dock and its transport bar remain visible along the bottom. **Viewer** is always visible; **Story**, **Cast**, and **References** start tucked inside the compact **+ Tools** popover on unwired starter workflows and promote automatically to the main tab bar when their sockets connect (or External AI is configured for **Story**) or when saved data is present:
+Top tabs switch the centre workspace while the Timeline dock and its transport bar remain visible along the bottom. **Viewer** and **Storyboard** are always visible; **Story**, **Cast**, and **References** start tucked inside the compact **+ Tools** popover on unwired starter workflows and promote automatically to the main tab bar when their sockets connect (or External AI is configured for **Story**) or when saved data is present:
 
 | View | Use it to |
 | --- | --- |
 | **Viewer** | Watch the **Full video** (or **Video so far**), the selected **Clip take**, a rendered **Bridge** (`Bridge → Clip N`), **Compare with active take**, or live denoising previews (with **Stop** and a **PiP** pop-out button to keep watching while editing other tabs), plus viewer zoom/pan and framing guides (full-sequence player), **Open in new tab**, **Download**, and **Pin moment for…**. |
+| **Storyboard** | Review and arrange every clip in a scene-grouped shot-card grid with incoming/outgoing thumbnails, join controls, drag or button reordering, inline prompt editing, and click-to-play video previews while keeping the right Inspector synced. |
 | **Story** | Write a full timed story with AI (**Write Full Story**) or work stage-by-stage with duration/pacing controls, creative brief, synced visual style, idea images, editable [Outline beats, continuity notes, and checkpoints](../story/writer.md) (`Brief | Outline | Continuity | Checkpoints`), and configure the AI provider (**ComfyUI Generate Text node** vs **External AI service**), **Thinking** effort, and **Chunk AI media mode**. |
 | **Cast** | Generate, extract, or sync Cast entries with the **AI Cast Director** and edit the [Cast Entity Registry](../story/cast.md): characters, places, props, visual style, looks, voice clips, and AI field assist, with a **Prepare references** shortcut to the **References** workspace. |
 | **References** | Unified reference workspace with sub-tabs for **Prepare** (reusable reference image preparation), **Pictures** (uploaded Timeline pictures), and **Cached references** (`Prepare | Pictures | Cached references`), plus a **Graph Slots** toggle for the left sidebar. |
+
+### Storyboard view
+
+Open **Storyboard** from the **Storyboard** tab in the top workspace bar or the **Storyboard view** (2×2 grid) icon button beside **Expand timeline** in the bottom Timeline toolbar. Click **Viewer** (or toggle **Storyboard view** off) to return to the player. Cards are grouped by scene chapters and stay synced with both the right **Contextual Inspector** and the bottom Timeline strip.
+
+- **Filter and add clips:** Filter the grid by **All**, **Flagged**, or **Unrendered** in the Storyboard header, or click **+ Add Clip** to append a new shot.
+- **Select and inline preview:** Click a shot card to select it in the Inspector and Timeline. On rendered clips, click the play control over the incoming/outgoing frame thumbnails to play an inline video preview (respecting non-destructive trim, speed, reverse, and stacked video rules; playback stops automatically when you play another card, leave Storyboard view, switch projects, or close Studio).
+- **Join mode selector:** Change a clip's join between **Continue**, **Cut**, and **New Scene** (or keep **Transition** when already configured); **Continue** is disabled on Clip 1 and after multi-video stacks, and downstream clips are marked outdated when affected.
+- **Reorder shots:** Drag and drop cards—or click **Move Clip N earlier** / **Move Clip N later**—to reorder clips with full Undo/Redo history, marker reconciliation, and stack-to-Cut safety.
+- **Insert, duplicate, and delete:** Use **Add clip after Clip N** (`+`), **Duplicate Clip N**, and **Delete Clip N** on any card to insert a following shot, copy a shot with a new seed, or remove it.
+- **Inline prompt editing & structured prompt protection:** Edit raw-text clip prompts directly inside the card. Clips using structured prompts (`prompt_spec`) show a **Structured Prompt** badge and read-only summary with **Edit in Inspector** (to edit structured fields in the right Inspector) and **Flatten to Raw Text**, which asks for explicit confirmation (**Flatten to Raw Text** / **Keep Structured**) before compiling structured sections into raw text and removing structured fields, so structured prompts are never overwritten silently.
+- **Read-only and draft guards:** Card editing controls disable automatically with a status banner when the Timeline is read-only, prompt drafts have not been applied, or a render lock is active.
 
 ### Viewer zoom, pan, and framing guides
 
@@ -79,8 +92,8 @@ The bottom Timeline dock stays visible across every workspace tab and combines f
 - **Persistent SVG transport & editing bar:** Playback and shuttle (**Rewind**, **−1f**, **Play/Pause**, **+1f**, **Fast forward**), tabular 24 fps timecode readout, **Mark In / Out** + range badge + **Loop**, and one-click editing tools (**Split clip**, **Branch clip**, **Freeze frame**, **Edit range**, **Audio**, **Fix frame**).
 - **`24px` ruler with draggable playhead scrubber:** Click or drag anywhere on the ruler or playhead handle to scrub frame by frame across the unified playhead line; press **M** to place Timeline markers.
 - **Video, Audio, and Timed text tracks:** Drag rendered clip edges to trim non-destructively (`Shift+Drag` to Slip or Slide), drag unrendered clip edges to resize, click **Seam** badges or diamonds to edit joins and bridges, or expand independent video lanes.
-- **Collapsible `Edits on Clip N` tray:** Appears full-width below the Timeline whenever the selected clip has patches or comped takes, showing **Original clip**, colour-coded range bars with **SVG eye bypass toggles**, **+ Layer take**, and **Bake edits** / **Bake edits (instant)**. See [Editing clips, patches, and audio](../build/video-editing.md) for the full shortcut table and editing workflows.
-- **Expanded Timeline & Floating Composer:** Click the **Expand timeline** icon button beside Zoom to switch to a full-screen multi-lane workspace with visual Memory wires, a nested `↳ Bridges` lane, inline playback, addable tracks, and live denoising PiP. Click any **Prompt** card to edit shots, references, camera, and memory inside the Floating Composer—see [Expanded timeline and Composer](../build/expanded-timeline.md).
+- **Collapsible `Edits on Clip N` tray:** Appears full-width below the Timeline whenever the selected clip has patches or comped takes, showing **Original clip**, colour-coded range bars with **SVG eye bypass toggles**, **+ Layer take**, and **Flatten clip** / **Flatten clip (instant)**. See [Editing clips, patches, and audio](../build/video-editing.md) for the full shortcut table and editing workflows.
+- **Storyboard view & Expanded Timeline:** Click the **Storyboard view** icon button beside **Expand timeline** to switch the centre stage to the scene-grouped [Storyboard view](#storyboard-view) shot-card grid, or click **Expand timeline** to switch to a full-screen multi-lane workspace with visual Memory wires, a nested `↳ Bridges` lane, inline playback, addable tracks, and live denoising PiP. Click any **Prompt** card in Expanded Timeline to edit shots, references, camera, and memory inside the Floating Composer—see [Expanded timeline and Composer](../build/expanded-timeline.md).
 
 ## Mobile layout
 

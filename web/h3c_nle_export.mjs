@@ -1,9 +1,9 @@
 import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=b350e23a78be';
-import {decorateIcon} from './h3c_icons.mjs?v=e91c97b6efd3';
+import {decorateIcon} from './h3c_icons.mjs?v=f6b3f1bd27c2';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {visibleFrames} from './h3c_timeline_model.mjs?v=759e818babe7';
+import {visibleFrames} from './h3c_timeline_model.mjs?v=cd65f871a3d6';
 
 export const NLE_EXPORT_URL = '/h3c/timeline/export-nle';
 export const STYLE_ID = 'h3c-nle-export-style';
@@ -13,7 +13,7 @@ export const NLE_FORMATS = [
     id: 'fcpxml',
     ext: '.fcpxml',
     title: 'DaVinci Resolve / Final Cut Pro',
-    badge: 'FCPXML 1.10',
+    badge: 'FCPXML 1.11',
     description: 'Exact 1/24s rational source trims, multi-track video lanes, dissolves, audio windows, markers & captions.',
   },
   {
