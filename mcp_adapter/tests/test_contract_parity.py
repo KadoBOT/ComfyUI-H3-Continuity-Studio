@@ -105,12 +105,18 @@ class ExportAndJobContractParityTest(unittest.TestCase):
 
         build_props = tools_by_name['h3_timeline_build_video'].input_schema['properties']
         self.assertIn('audio_clip_protection', build_props)
+        self.assertIn('room_tone_matching', build_props)
         profile_schema_json = json.dumps(build_props['profile'])
         self.assertIn('dnxhr_mov', profile_schema_json)
         self.assertIn('dnxhr_hq_mov', profile_schema_json)
 
         stems_props = tools_by_name['h3_export_stems'].input_schema['properties']
         self.assertIn('audio_clip_protection', stems_props)
+        self.assertIn('room_tone_matching', stems_props)
+
+        interchange_props = tools_by_name['h3_export_interchange'].input_schema['properties']
+        self.assertIn('audio_clip_protection', interchange_props)
+        self.assertIn('room_tone_matching', interchange_props)
 
         resume_props = tools_by_name['h3_resume_job'].input_schema['properties']
         self.assertIn('skip_failed', resume_props)
