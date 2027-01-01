@@ -133,7 +133,7 @@ Every continuity weight artifact is defined by a recipe under `configs/training/
     ComfyUI/models/loras/h3_antiburn_universal_v1.safetensors
     ```
 
-3. Restart or refresh Studio. `GET /h3c/loras` automatically detects external LoRAs in `ComfyUI/models/loras/` and reports `external_status: "local_installed"` (shown as **`Local · Router`** in Clip Settings and Bulk Inspector, or **`Verified · Router`** if packaged into `manifest.json` with its SHA-256). See [Continuity weight status badges in Studio](long-chains.md#continuity-weight-status-badges-in-studio).
+3. Restart or refresh Studio. `GET /h3c/loras` automatically detects external LoRAs in `ComfyUI/models/loras/` and reports `external_status: "local_installed"` (shown as **`Local · Router`** in the Clip **Continuity** tab and Bulk Inspector, or **`Verified · Router`** if packaged into `manifest.json` with its SHA-256). See [Continuity weight status badges in Studio](long-chains.md#continuity-weight-status-badges-in-studio).
 
 ## Verifying weights with `tools/smoke.py`
 
@@ -170,6 +170,6 @@ python tools/smoke.py \
 ## Related pages
 
 - [Long continuing chains](long-chains.md) — `H3C_LearnedContinuity`, `H3C_SeamLatentPolish`, and [Studio weight status badges](long-chains.md#continuity-weight-status-badges-in-studio).
-- [The Studio tour](../getting-started/studio-tour.md) — where weight status badges appear across Project settings, Clip Settings, and Bulk Inspector.
+- [The Studio tour](../getting-started/studio-tour.md) — where weight status badges appear across Project settings, the Clip **Continuity** tab, and Bulk Inspector.
 - [Nodes reference](../reference/nodes.md#h3-learned-continuity-colab-weights) — inputs and outputs for `H3C_LearnedContinuity` and `H3C_SeamLatentPolish`.
 - [`tools/training/README.md`](https://github.com/KadoBOT/ComfyUI-H3-Continuity-Studio/blob/main/tools/training/README.md) — complete CLI flag tables and fail-closed provenance gate reference.

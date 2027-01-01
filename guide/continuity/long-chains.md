@@ -162,7 +162,7 @@ They apply to every continuing clip; a split video applies to every clip that me
 When Studio loads the LoRA library via `GET /h3c/loras`, the server attaches a `continuity_weights` array from `h3_continuity/weights/manifest.json` reporting on-disk availability, SHA-256 verification (`sha256_verified`), `compatible_nodes`, and `external_status` (including `"local_installed"` when an external LoRA without a manifest SHA-256 is detected locally in `ComfyUI/models/loras/`). Studio displays these status badges in three places:
 
 - **Project settings → Long continuing chains:** Shows a status badge beside **VAE round-trip calibrator** for `h3_vae_roundtrip_calibrator_v1.safetensors`: **`Verified`** (installed in `h3_continuity/weights/` and SHA-256 matched), **`Unverified`** (present on disk, SHA-256 mismatch), or **`Missing`**.
-- **Clip Settings → LoRA overrides:** Each matching continuity LoRA row displays an inline badge, and a **`Continuity weights:`** chip strip below the list summarizes the `dit_lora` catalog (`Seam LoRA` and `Anti-burn LoRA`) with hover tooltips showing file size, SHA-256 / `local_sha256`, and `compatible_nodes`.
+- **Clip Continuity → LoRA overrides:** Each matching continuity LoRA row displays an inline badge, and a **`Continuity weights:`** chip strip below the list summarizes the `dit_lora` catalog (`Seam LoRA` and `Anti-burn LoRA`) with hover tooltips showing file size, SHA-256 / `local_sha256`, and `compatible_nodes`.
 - **Bulk Inspector → Shared LoRAs:** Displays the same inline continuity LoRA verification badges on shared LoRA rows across multi-selected clips.
 
 | Badge | Meaning |

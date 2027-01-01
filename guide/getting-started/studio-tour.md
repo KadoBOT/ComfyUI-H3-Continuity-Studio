@@ -41,21 +41,21 @@ Top tabs switch the centre workspace while the Timeline dock and its transport b
 
 The Right Inspector follows whatever you select on the Timeline — a **Clip**, a **Patch**, an **Audio** lane clip, a **Timed text** lane, or a multi-track **Overlap**:
 
-[![Prompt tab](../assets/screens/clip-prompt.png){ width=240 }](../assets/screens/clip-prompt.png)
-[![Settings tab](../assets/screens/clip-settings.png){ width=240 }](../assets/screens/clip-settings.png)
+[![Clip tab](../assets/screens/clip-prompt.png){ width=240 }](../assets/screens/clip-prompt.png)
+[![Continuity tab](../assets/screens/clip-settings.png){ width=240 }](../assets/screens/clip-settings.png)
 
 When inspecting a **Clip**, four tabs organize its controls:
 
 | Tab | Contents |
 | --- | --- |
-| **Prompt** | Compact editable **Story Beat**, Sections or raw-text [clip prompt](../build/prompts.md), **Revise clip with AI** (with **Allow AI to create/update Cast**), shared reference chips, and **Takes (1–6)** + **Render clip N** in the clip header (plus **Play join** on continuing/cut joins). |
-| **Shots / Still shots** | First, Last, and timed-shot [frame guides](../build/frame-guides.md), plus **Scene maps** ([Scene maps](../build/scene-maps.md)) and shot splitting. Hidden alongside the Stills toolbar controls when `still_image` is unwired and no stills exist, and promotes automatically when `still_image` connects, a still job is running, still data exists, or you jump directly into a frame guide (for example from Loop to start or the Expanded Composer). |
+| **Clip** | Compact editable **Story Beat**, Sections or raw-text [clip prompt](../build/prompts.md), **Revise clip with AI** (with **Allow AI to create/update Cast**), shared reference chips, and **Takes (1–6)** + **Render clip N** in the clip header (plus **Play join** on continuing/cut joins). |
+| **Continuity** | Length, **Exact length**, Seed, Join with previous clip, **Bridge** controls (**Insert bridge** + **AI Draft Bridge**), [Visual memory](../continuity/visual-memory.md), **LoRA overrides** (with per-row continuity weight badges and the **`Continuity weights:`** catalog chip strip), **+ Video** layers, and **First & Last Frame + Cached References**. |
 | **Takes** | Saved [takes](../continuity/takes.md) with ratings, tags, **Add to Comp** (`kind: "take"`), take switching, delete protection, and the [continuity check](../continuity/check.md). |
-| **Settings** | Length, **Exact length**, Seed, Join with previous clip, **Bridge** controls (**Insert bridge** + **AI Draft Bridge**), [Visual memory](../continuity/visual-memory.md), **LoRA overrides** (with per-row continuity weight badges and the **`Continuity weights:`** catalog chip strip), **+ Video** layers, and **First & Last Frame + Cached References**. |
+| **Still shots** | First, Last, and timed-shot [frame guides](../build/frame-guides.md), plus **Scene maps** ([Scene maps](../build/scene-maps.md)) and shot splitting. Hidden alongside the Stills toolbar controls when `still_image` is unwired and no stills exist, and promotes automatically when `still_image` connects, a still job is running, still data exists, or you jump directly into a frame guide (for example from Loop to start or the Expanded Composer). |
 
 When inspecting a **Patch** (after clicking **Edit range**, **Audio**, **Fix frame**, or a patch bar in the edit tray), the Right Inspector switches to the tabbed **Patch Inspector** (`Edit | Settings | Takes`) with header actions (**← Clip N**, **Bypass**, **Promote to Clip**, **Delete Patch**), patch mode switcher (**Visual AI | Audio | Fix frame**), multi-turn **AI Assist**, and a sticky **Render patch** footer. See [Editing clips, patches, and audio](../build/video-editing.md).
 
-When multiple clips are selected, the Right Inspector switches to the **Bulk Inspector**, where **Shared LoRAs** displays the same per-row continuity LoRA verification badges (`Verified`, `Local`, `Unverified`, `External · Not installed`, `Missing`) as Clip Settings. Continuity weight status badges from `GET /h3c/loras` appear in three Studio surfaces: **Project settings → Long continuing chains** (VAE calibrator badge), **Clip Settings → LoRA overrides** (per-row badges and the **`Continuity weights:`** chip strip for Seam LoRA and Anti-burn LoRA), and **Bulk Inspector → Shared LoRAs**. See [Continuity weight status badges in Studio](../continuity/long-chains.md#continuity-weight-status-badges-in-studio) and [Training and continuity weights](../continuity/training-and-weights.md).
+When multiple clips are selected, the Right Inspector switches to the **Bulk Inspector**, where **Shared LoRAs** displays the same per-row continuity LoRA verification badges (`Verified`, `Local`, `Unverified`, `External · Not installed`, `Missing`) as the Clip **Continuity** tab. Continuity weight status badges from `GET /h3c/loras` appear in three Studio surfaces: **Project settings → Long continuing chains** (VAE calibrator badge), **Clip Continuity → LoRA overrides** (per-row badges and the **`Continuity weights:`** chip strip for Seam LoRA and Anti-burn LoRA), and **Bulk Inspector → Shared LoRAs**. See [Continuity weight status badges in Studio](../continuity/long-chains.md#continuity-weight-status-badges-in-studio) and [Training and continuity weights](../continuity/training-and-weights.md).
 
 ## Bottom: Timeline dock, transport bar, and edit tray
 
