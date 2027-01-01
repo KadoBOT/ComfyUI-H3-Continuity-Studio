@@ -1,16 +1,16 @@
-import {ReferencePreparationPanel} from './h3c_reference_preparation.mjs?v=0a20522b780a';
+import {ReferencePreparationPanel} from './h3c_reference_preparation.mjs?v=3f7816fc4852';
 // The Studio's Cast page: a pure Entity Registry of characters, places and props, their reference pictures,
 // looks over time, voice clips, and pinned frames. Cast edits update the registry without rewriting clip prompts.
-import * as model from './h3c_timeline_model.mjs?v=cd65f871a3d6';
-import * as tracks from './h3c_tracks.mjs?v=1d1ca8649681';
-import { fillPicturePicker, openImageLightbox, referenceChip } from './h3c_reference_pictures.mjs?v=930935229f1d';
-import { LONG_CLIP_SECONDS, dropVoiceClip, freeVoiceSlot, setVoiceClip, voiceClipOf } from './h3c_voices.mjs?v=23f6624df3e2';
+import * as model from './h3c_timeline_model.mjs?v=f72afd8a8bb2';
+import * as tracks from './h3c_tracks.mjs?v=159367391c18';
+import { fillPicturePicker, openImageLightbox, referenceChip } from './h3c_reference_pictures.mjs?v=e99fe37305ae';
+import { LONG_CLIP_SECONDS, dropVoiceClip, freeVoiceSlot, setVoiceClip, voiceClipOf } from './h3c_voices.mjs?v=e43e13170658';
 import { drawsSame, ensureFocusStyle, setAccessibleLabel, setText } from './h3c_dom.mjs?v=59dbfd6fe908';
-import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
+import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=f6b3f1bd27c2';
-import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
-import { formatUserError } from './h3c_copy.mjs?v=9dd0303fc119';
+import { formatCastChanges } from './h3c_story_client.mjs?v=db42e5830af3';
+import { formatUserError } from './h3c_copy.mjs?v=9c6375399648';
 import {
   castAssetMediaUrl,
   fetchCastAssets,
@@ -18,7 +18,7 @@ import {
   formatImportSummary,
   importCastAssets,
   saveCastAsset,
-} from './h3c_cast_library.mjs?v=ad5d2c00e6b7';
+} from './h3c_cast_library.mjs?v=3a780bfeb970';
 
 const EMPTY_CAST = 'Cast holds characters, places, and props with their reference pictures, looks, voice clips, and pinned frames.';
 const STALE = 'The Timeline changed while Cast was updating; try again.';

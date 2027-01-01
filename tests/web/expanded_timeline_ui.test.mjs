@@ -3490,6 +3490,88 @@ test('Expanded timeline opens Visual Camera Picker when editor.promptForm has no
   }
 });
 
+test('Clip color serialization, malformed hex fallback, split inheritance, Expanded Timeline card styling, and menu pickers', () => {
+  setupStudioDom();
+
+  // 1. Model serialization, malformed hex fallback, and split inheritance
+  const raw = JSON.stringify({
+    version: 1,
+    prompt: '',
+    boxes: [
+      { id: 'c1', frames: 49, prompt: 'First', seed: 1, cut: false, color: '#4ea1f3' },
+      { id: 'c2', frames: 25, prompt: 'Second', seed: 2, cut: true, color: 'not-a-color' },
+    ],
+  });
+  const parsed = model.parseState(raw);
+  assert.equal(parsed.boxes[0].color, '#4EA1F3');
+  assert.equal(parsed.boxes[1].color, undefined, 'Malformed hex must fall back to no color without crashing');
+  const roundTripped = JSON.parse(model.serialize(parsed));
+  assert.equal(roundTripped.boxes[0].color, '#4EA1F3');
+  assert.equal(Object.hasOwn(roundTripped.boxes[1], 'color'), false);
+
+  // Split inherits clip color via cloneClipMeta
+  const splitRes = model.splitClipAt(parsed, 0, 24);
+  assert.ok(splitRes, 'splitClipAt should succeed');
+  assert.equal(parsed.boxes[0].color, '#4EA1F3');
+  assert.equal(parsed.boxes[1].color, '#4EA1F3', 'Split right clip must inherit clip color');
+
+  // 2. Expanded Timeline card attributes, _openCtxMoreMenu swatch row, and card contextmenu
+  const boxes = [
+    { id: 'c1', frames: 25, prompt: 'First', seed: 1, cut: false, color: '#4EA1F3', memory: 'scene' },
+    { id: 'c2', frames: 25, prompt: 'Second', seed: 2, cut: true, disabled: true, color: '#E0605A' },
+  ];
+  const host = makeStudioHost(boxes);
+  const editor = host.editor;
+  const studio = new Studio();
+  studio.host = host;
+  studio.borrow();
+  studio.setTimelineExpanded(true);
+  const et = editor.expandedTimeline;
+  try {
+    const cards = findAll(et.root, (n) => n.classList?.contains('h3cet-clip-card'));
+    assert.equal(cards.length, 2);
+    assert.equal(cards[0].dataset.clipColor, '#4EA1F3');
+    assert.equal(cards[0].style['--h3c-clip-color'] || cards[0].style.getPropertyValue?.('--h3c-clip-color'), '#4EA1F3');
+    assert.equal(cards[1].dataset.clipColor, '#E0605A');
+    assert.equal(cards[1].classList.contains('is-disabled'), true);
+
+    // _openCtxMoreMenu renders compact Color label swatch row and applies color
+    editor.select(0);
+    et._openCtxMoreMenu();
+    const morePop = et._activePopover?.el;
+    assert.ok(morePop, '_openCtxMoreMenu should mount popover');
+    const yellowBtn = findAll(morePop, (n) => n.dataset?.clipColor === '#F0C674')[0];
+    assert.ok(yellowBtn, 'Color swatch should render in _openCtxMoreMenu');
+    yellowBtn.click();
+    assert.equal(editor.state.boxes[0].color, '#F0C674');
+
+    // Clip card contextmenu opens color picker and clears color
+    const updatedCards = findAll(et.root, (n) => n.classList?.contains('h3cet-clip-card'));
+    assert.equal(updatedCards[0].dataset.clipColor, '#F0C674');
+    updatedCards[0].dispatchEvent({ type: 'contextmenu', clientX: 80, clientY: 90, preventDefault() {}, stopPropagation() {} });
+    const ctxPop = et._activePopover?.el;
+    assert.ok(ctxPop && ctxPop.dataset?.clipCtxMenu === '1', 'Card contextmenu should open clip color menu');
+    const clearBtn = findAll(ctxPop, (n) => n.dataset?.action === 'clear-clip-color')[0];
+    assert.ok(clearBtn && !clearBtn.disabled);
+    clearBtn.click();
+    assert.equal(editor.state.boxes[0].color, undefined);
+
+    // Read-only disables all swatches in contextmenu
+    editor.state.requires = ['future-feature-1'];
+    editor.render();
+    const roCards = findAll(et.root, (n) => n.classList?.contains('h3cet-clip-card'));
+    roCards[1].dispatchEvent({ type: 'contextmenu', clientX: 80, clientY: 90, preventDefault() {}, stopPropagation() {} });
+    const roPop = et._activePopover?.el;
+    assert.ok(roPop);
+    const roSwatches = findAll(roPop, (n) => n.dataset?.clipColor);
+    assert.equal(roSwatches.every((s) => s.disabled === true), true);
+  } finally {
+    et._closeSubPopover?.({ restoreFocus: false });
+    studio.root.hidden = true;
+    editor.destroy();
+  }
+});
+
 test('Composer splits parameter chips from action bar, standardizes 28px chips, 24px targets, and separates empty lane hints', () => {
   setupStudioDom();
   const studio = new Studio();

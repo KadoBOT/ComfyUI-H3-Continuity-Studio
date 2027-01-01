@@ -1,20 +1,20 @@
-import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=0a20522b780a';
+import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=3f7816fc4852';
 // Mounts the H3 Timeline face on H3C_Timeline nodes, edits the Timeline in the Studio, and keeps its status in sync
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
-import { freshProject } from './h3c_new_project.mjs?v=e5a432a81416';
+import { freshProject } from './h3c_new_project.mjs?v=10139146dd9e';
 import { app } from '../../scripts/app.js';
-import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=e86c61a03f5b';
+import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=1ff76b9f0dbe';
 import { api } from '../../scripts/api.js';
 import {
   ProjectStoreClient,
   bindPersistenceUnloadGuard,
   formatPersistenceError,
   isProjectNotFoundError,
-} from './h3c_project_store.mjs?v=00338d99a537';
-import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject, resetHostProjectClients, abortHostStoryJobs } from './h3c_project_switch.mjs?v=48dd0ae1f265';
-import { StoryClient } from './h3c_story_client.mjs?v=04c9216e258e';
+} from './h3c_project_store.mjs?v=455e3f104761';
+import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject, resetHostProjectClients, abortHostStoryJobs } from './h3c_project_switch.mjs?v=383dac9b8715';
+import { StoryClient } from './h3c_story_client.mjs?v=db42e5830af3';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import { freezeContinuityWeights } from './h3c_continuity_weights.mjs?v=24a5c4cbe455';
+import { freezeContinuityWeights } from './h3c_continuity_weights.mjs?v=83d56831e039';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, estimateRemainingMs, formatDuration, idleWatch, progressText, stageLabel, statusRetryDelay, watchEvent, watchForPrompt, watchStatus } from './h3c_render_watch.mjs?v=778a7265822b';
 import {
@@ -33,7 +33,7 @@ import {
   pauseBatch as pauseServerBatch,
   resumeBatch as resumeServerBatch,
   stopScopedRuns,
-} from './h3c_batch_client.mjs?v=73fc8d0981b9';
+} from './h3c_batch_client.mjs?v=9c57b8fd1a7e';
 import {
   DEFAULT_AHEAD,
   DirectRunMonitor,
@@ -45,27 +45,27 @@ import {
   lookupRunStates,
   queueAhead,
 } from './h3c_queue_feed.mjs?v=21397ccc972f';
-import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=5130148a4442';
-import { createAsyncLock } from './h3c_async.mjs?v=7bc0fb5e60f4';
-import { studio } from './h3c_studio.mjs?v=8d0d8b61c9d5';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=989886235029';
+import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=47a24a90c256';
+import { createAsyncLock } from './h3c_async.mjs?v=436057b1a295';
+import { studio } from './h3c_studio.mjs?v=f6a8191b9d5a';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=0ac56a5ba6e1';
 import { computeStudioCapabilities, optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
-import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=9dd0303fc119';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=4592e2ebfe2d';
-import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=cd65f871a3d6';
-import {referenceImageFile} from './h3c_reference_sources.mjs?v=1cef3aa06194';
-import { pictureRefs } from './h3c_pictures.mjs?v=f0b11a87757c';
-import { voiceRefs } from './h3c_voices.mjs?v=23f6624df3e2';
-import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=827b2c80533c';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=2d4346969f5d';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=25ffc5884987';
+import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=9c6375399648';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=332717d205ac';
+import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=f72afd8a8bb2';
+import {referenceImageFile} from './h3c_reference_sources.mjs?v=bc4228e83503';
+import { pictureRefs } from './h3c_pictures.mjs?v=155344b08721';
+import { voiceRefs } from './h3c_voices.mjs?v=e43e13170658';
+import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=484d42e99041';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=49cd73cc7ef2';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=cb02069fd98d';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=122c7ed509a9';
-import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=69250a285be2';
-import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {registerProjectAssets} from './h3c_project_assets.mjs?v=9ecf5686dd74';
-import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=17357de87d13';
+import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=91262c192e5f';
+import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
+import {registerProjectAssets} from './h3c_project_assets.mjs?v=904de7b7f9e4';
+import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=18841db663a1';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
-import {openConfirmDialog} from './h3c_confirm_dialog.mjs?v=aeb8cd2731ed';
+import {openConfirmDialog} from './h3c_confirm_dialog.mjs?v=5497b187c813';
 import {findClipLoraRouter, compiledClipLoraRouter, wireClipLoraRouterGraph} from './h3c_lora_router.mjs?v=8ffbbc5ce28e';
 import {
   createUnavailablePreflight,
@@ -129,6 +129,8 @@ function setTimelineControl(control, value) {
 const NODE_TYPE = 'H3C_Timeline';
 const STATUS_URL = '/h3c/timeline/status';
 const VIDEO_BUILD_URL = '/h3c/timeline/video/build';
+const DELIVERY_QUEUE_JOBS_URL = '/h3c/timeline/delivery-queue/jobs';
+const DELIVERY_QUEUE_START_URL = '/h3c/timeline/delivery-queue/start';
 const CONTINUOUS_EXPORT_PREFLIGHT_URL = '/h3c/timeline/continuous-export/preflight';
 const EXPORT_STEMS_URL = '/h3c/timeline/export/stems';
 const EXPORT_INTERCHANGE_URL = '/h3c/timeline/export/interchange';
@@ -344,6 +346,17 @@ export class TimelineHost {
       fetchImpl: (url, init) => api.fetchApi(url, init),
       onStatus: (status) => { this._projectStatus?.(status); },
     });
+    this.projectStore.configureAutoBackup({
+      getPayload: () => this.projectPayload(),
+      onBackupCreated: (res) => {
+        if (res && !res.skipped && this.studio?.isOpen) {
+          this.studio.refreshCheckpoints?.();
+        }
+      },
+    });
+    this.projectStore.getBackupSettings().then((settings) => {
+      this.studio?.syncBackupSettingsUI?.(settings);
+    }).catch(() => {});
     const rawLoadProject = this.projectStore.loadProject.bind(this.projectStore);
     const inFlightProjectLoads = new Map();
     this.projectStore.loadProject = (id = this.projectStore.projectId, opts = {}) => {
@@ -464,6 +477,7 @@ export class TimelineHost {
       stillBatch: () => this.stillBatch(),
       stillBatchOutcome: () => this.stillBatchOutcome(),
       stillBatchBusy: () => this.stillBatchBusy(),
+      stillBatchLock: () => this.stillBatchLock(),
       startStillBatch: (items, options) => this.startStillBatch(items, options),
       stopStillBatch: () => this.stopStillBatch(),
       retryStillBatch: () => this.retryStillBatch(),
@@ -479,12 +493,14 @@ export class TimelineHost {
       hasClipLoraRouter: () => this.hasClipLoraRouter(),
       wireClipLoraRouter: () => this.wireClipLoraRouter(),
       readBoundary: (boxId, options) => this.readBoundary(boxId, options),
-      uploadWhisper: (file, hash) => this.project ? this.uploadProjectAsset(file, 'whisper', hash) : Promise.resolve(),
+      uploadWhisper: (file, hash) => this.uploadWhisper(file, hash),
       audioInfo: (file) => this.audioInfo(file),
       listLoras: () => this.loadLoras(),
       continuityWeights: () => this.continuityWeights ?? null,
       confirmAudioUnlock: () => this.confirmAudioUnlock(),
       isManaged: () => Boolean(this.project),
+      extendClip: (clipId, options) => this.project ? this.project.extendClip(clipId, options) : null,
+      renderProjectClip: (boxId) => this.project ? this.project.render({count: 1, boxId}) : null,
       feeding: () => this.feeding(),
       batchActive: () => this.batchActive(),
       batchState: () => this.batchState(),
@@ -3498,7 +3514,12 @@ export class TimelineHost {
     return result;
   }
 
+  readOnlyError() {
+    return new Error(readOnlyNote(unknownFeatures(this.readState())));
+  }
+
   async uploadAudio(file) {
+    if (this.hasUnknownFeatures()) throw this.readOnlyError();
     if (this.project) return this.uploadProjectAsset(file, 'audio');
     const body = new FormData();
     body.append('image', file);
@@ -3509,6 +3530,11 @@ export class TimelineHost {
     const result = await response.json();
     const mediaFile = {filename: result.name, subfolder: result.subfolder, type: result.type};
     return {file: mediaFile, title: file.name, ...await this.audioInfo(mediaFile)};
+  }
+
+  async uploadWhisper(file, hash) {
+    if (this.hasUnknownFeatures()) throw this.readOnlyError();
+    return this.project ? this.uploadProjectAsset(file, 'whisper', hash) : undefined;
   }
 
   async importVideo(file, { boxId, seed } = {}) {
@@ -3892,6 +3918,7 @@ export class TimelineHost {
   stillBatch() { return this.stillBatchClient?.batch ?? null; }
   stillBatchOutcome() { return this.stillBatchClient?.lastOutcome ?? null; }
   stillBatchBusy() { return Boolean(this.stillBatchClient?.busy); }
+  stillBatchLock() { return this.stillBatchClient?.recoveryLock ?? null; }
   startStillBatch(items, options) { return this.stillBatchClient.run(items, options); }
   stopStillBatch() { this.stillBatchClient?.stopAfterCurrent(); }
   retryStillBatch() { return this.stillBatchClient?.retry(); }
@@ -4176,7 +4203,8 @@ export class TimelineHost {
     return shown?.host === this && shown?.root?.isConnected ? shown.root : document.body;
   }
 
-  confirmAudioUnlock() {
+  async confirmAudioUnlock() {
+    if (this.hasUnknownFeatures()) return false;
     const options={title:'Return to continuous audio?',message:'Clip-specific gaps and audio ordering will be removed.'};
     return app.extensionManager?.dialog?.confirm?.(options) ?? openConfirmDialog({
       title: options.title,
@@ -4940,6 +4968,120 @@ export class TimelineHost {
     }
   }
 
+  async listDeliveryQueue(sequence = null, {signal} = {}) {
+    if (this.projectAttached || this.project) return {ok: true, jobs: [], running: false};
+    const seq = sequence || widgetValue(this.node, 'name') || '';
+    const url = seq
+      ? `${DELIVERY_QUEUE_JOBS_URL}?sequence=${encodeURIComponent(seq)}`
+      : DELIVERY_QUEUE_JOBS_URL;
+    try {
+      const response = await api.fetchApi(url, {
+        method: 'GET',
+        ...(signal ? {signal} : {}),
+      });
+      return await parseExportResponse(response, 'Could not load delivery render queue', {
+        signal,
+        cancelMessage: 'Delivery queue request cancelled.',
+      });
+    } catch (error) {
+      if (isAbortError(error, signal)) {
+        return {ok: false, aborted: true, error: 'Delivery queue request cancelled.'};
+      }
+      return {ok: false, error: `Could not load delivery render queue: ${formatUserError(error, 'Try again.')}`};
+    }
+  }
+
+  async enqueueDeliveryJob(options = null, {signal} = {}) {
+    if (this.projectAttached || this.project) return null;
+    const name = widgetValue(this.node, 'name');
+    if (!name) return {ok: false, error: 'Sequence name is required to queue a delivery job.'};
+    const body = this.requestBody();
+    const payload = options && typeof options === 'object'
+      ? {...body, ...options, quality: options.quality || 'master'}
+      : {...body, quality: 'master'};
+    try {
+      const response = await api.fetchApi(DELIVERY_QUEUE_JOBS_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        ...(signal ? {signal} : {}),
+        body: stringifyJSON(payload),
+      });
+      return await parseExportResponse(response, 'Could not add job to delivery queue', {
+        signal,
+        cancelMessage: 'Delivery queue request cancelled.',
+      });
+    } catch (error) {
+      if (isAbortError(error, signal)) {
+        return {ok: false, aborted: true, error: 'Delivery queue request cancelled.'};
+      }
+      return {ok: false, error: `Could not add job to delivery queue: ${formatUserError(error, 'Try again.')}`};
+    }
+  }
+
+  async startDeliveryQueue({sequence = null, signal} = {}) {
+    if (this.projectAttached || this.project) return null;
+    const seq = sequence || widgetValue(this.node, 'name') || null;
+    try {
+      const response = await api.fetchApi(DELIVERY_QUEUE_START_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        ...(signal ? {signal} : {}),
+        body: stringifyJSON(seq ? {sequence: seq} : {}),
+      });
+      return await parseExportResponse(response, 'Could not start delivery render queue', {
+        signal,
+        cancelMessage: 'Delivery queue request cancelled.',
+      });
+    } catch (error) {
+      if (isAbortError(error, signal)) {
+        return {ok: false, aborted: true, error: 'Delivery queue request cancelled.'};
+      }
+      return {ok: false, error: `Could not start delivery render queue: ${formatUserError(error, 'Try again.')}`};
+    }
+  }
+
+  async cancelDeliveryJob(jobId, {signal} = {}) {
+    if (!jobId) return {ok: false, error: 'Job ID is required.'};
+    try {
+      const response = await api.fetchApi(`${DELIVERY_QUEUE_JOBS_URL}/${encodeURIComponent(jobId)}/cancel`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        ...(signal ? {signal} : {}),
+        body: '{}',
+      });
+      return await parseExportResponse(response, 'Could not cancel delivery job', {
+        signal,
+        cancelMessage: 'Delivery queue request cancelled.',
+      });
+    } catch (error) {
+      if (isAbortError(error, signal)) {
+        return {ok: false, aborted: true, error: 'Delivery queue request cancelled.'};
+      }
+      return {ok: false, error: `Could not cancel delivery job: ${formatUserError(error, 'Try again.')}`};
+    }
+  }
+
+  async retryDeliveryJob(jobId, {start = true, signal} = {}) {
+    if (!jobId) return {ok: false, error: 'Job ID is required.'};
+    try {
+      const response = await api.fetchApi(`${DELIVERY_QUEUE_JOBS_URL}/${encodeURIComponent(jobId)}/retry`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        ...(signal ? {signal} : {}),
+        body: stringifyJSON({start: Boolean(start)}),
+      });
+      return await parseExportResponse(response, 'Could not retry delivery job', {
+        signal,
+        cancelMessage: 'Delivery queue request cancelled.',
+      });
+    } catch (error) {
+      if (isAbortError(error, signal)) {
+        return {ok: false, aborted: true, error: 'Delivery queue request cancelled.'};
+      }
+      return {ok: false, error: `Could not retry delivery job: ${formatUserError(error, 'Try again.')}`};
+    }
+  }
+
   async exportStems(options = {}, {signal} = {}) {
     if (this.projectAttached || this.project) return {ok: false, error: 'Stem export is unavailable on attached API projects.'};
     const name = widgetValue(this.node, 'name');
@@ -5155,7 +5297,7 @@ export class TimelineHost {
     if (reopen) this.openStudio(page, {link: false});
   }
 
-  async uploadProjectAsset(file, kind, expectedHash, {probeAudio = true} = {}) {
+  async _uploadProjectAsset(file, kind, expectedHash, {probeAudio = true} = {}) {
     const body = new FormData(); body.append('kind', kind); body.append('file', file);
     if (expectedHash) body.append('expected_sha256', expectedHash);
     const response = await api.fetchApi('/h3c/api/v1/assets', {method: 'POST', body});
@@ -5167,6 +5309,11 @@ export class TimelineHost {
       ...(kind === 'audio' && probeAudio ? await this.audioInfo(sourceFile) : {})};
   }
 
+  async uploadProjectAsset(file, kind, expectedHash, {probeAudio = true} = {}) {
+    if (this.hasUnknownFeatures()) throw this.readOnlyError();
+    return this._uploadProjectAsset(file, kind, expectedHash, {probeAudio});
+  }
+
   async registerProjectFiles(body) {
     let bindings = cloneJSON(body.assets ?? []);
     await registerProjectAssets(body, {
@@ -5174,7 +5321,7 @@ export class TimelineHost {
       priorTimeline: this.project.project?.inspection?.timeline ?? this.project.project?.timeline ?? {},
       uploadedAssets: this.node.properties.h3c_uploaded_assets,
       fetchFile: file => api.fetchApi(`/view?${new URLSearchParams(file)}`),
-      uploadAsset: (file, role) => this.uploadProjectAsset(file, role, undefined, {probeAudio: false}),
+      uploadAsset: (file, role) => this._uploadProjectAsset(file, role, undefined, {probeAudio: false}),
     });
   }
 }
@@ -5283,6 +5430,17 @@ app.registerExtension({
         }
       });
     }
+    api.addEventListener('h3c-delivery-queue-updated', (event) => {
+      const detail = event?.detail;
+      for (const host of mounted) {
+        try {
+          if (host.removed || host.project) continue;
+          host.studio?.notifyDeliveryQueueUpdated?.(detail);
+        } catch (error) {
+          host.handleComfyError?.('event:h3c-delivery-queue-updated', error);
+        }
+      }
+    });
     api.addEventListener('h3c-batch-updated', (event) => {
       const normalized = normalizeBatchEvent(event?.detail);
       if (!normalized?.sequence) return;

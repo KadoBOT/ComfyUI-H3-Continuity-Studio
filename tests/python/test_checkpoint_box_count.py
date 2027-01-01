@@ -164,7 +164,7 @@ class CheckpointBoxCountTest(unittest.TestCase):
             plan = [
                 row["detail"]
                 for row in db.execute(
-                    "EXPLAIN QUERY PLAN SELECT id, project_id, name, sequence, box_count, active_takes_json, created "
+                    "EXPLAIN QUERY PLAN SELECT id, project_id, name, kind, sequence, box_count, active_takes_json, created "
                     "FROM project_checkpoints WHERE project_id = ? ORDER BY created DESC, id DESC",
                     ("p_mig",),
                 ).fetchall()
@@ -241,7 +241,7 @@ class CheckpointBoxCountTest(unittest.TestCase):
         by_id = {row["id"]: row for row in listed}
         self.assertEqual(
             set(by_id[cp1["id"]].keys()),
-            {"id", "project_id", "name", "created", "sequence", "active_takes", "boxes"},
+            {"id", "project_id", "name", "kind", "created", "sequence", "active_takes", "boxes"},
         )
         self.assertEqual(by_id[cp1["id"]]["boxes"], 2)
         self.assertEqual(by_id[cp2["id"]]["boxes"], 0)

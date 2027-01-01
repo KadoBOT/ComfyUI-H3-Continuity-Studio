@@ -3787,6 +3787,46 @@
       "description": "Human-attested close of a held managed job. Requires explicit reason and matching held prompt id."
     },
     {
+      "name": "h3_apply_prompt_preset",
+      "category": "presets",
+      "category_label": "Prompt Presets",
+      "routes": [
+        "POST /h3c/prompt-presets/apply"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": false,
+      "open_world": false,
+      "parameters": [
+        "preset_id",
+        "target",
+        "expected_revision",
+        "box_ids"
+      ],
+      "description": "Apply a workspace or built-in prompt preset / visual style moodboard to one or more clips in a saved project: imports style reference images into unused image17+ Studio picture slots, merges look text fields and clip_loras onto targeted clips (or all clips when box_ids is omitted), preserves subject_state/action_chain/dialogue, and reports any missing local LoRAs."
+    },
+    {
+      "name": "h3_backup_settings",
+      "category": "projects",
+      "category_label": "Projects & checkpoints",
+      "routes": [
+        "GET /h3c/projects/backup-settings",
+        "POST /h3c/projects/backup-settings"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "action",
+        "enabled",
+        "interval_minutes",
+        "max_auto_backups",
+        "pre_destructive_enabled"
+      ],
+      "description": "Read or update global automatic project backup preferences (enabled, interval_minutes, max_auto_backups, pre_destructive_enabled)."
+    },
+    {
       "name": "h3_batch_jobs",
       "category": "jobs",
       "category_label": "Jobs",
@@ -3864,6 +3904,7 @@
         "action",
         "project_id",
         "name",
+        "kind",
         "checkpoint_id",
         "target",
         "expected_revision",
@@ -3952,6 +3993,59 @@
         "preset_id"
       ],
       "description": "Delete a user-created workspace prompt preset by id (built-in presets are read-only and cannot be deleted)."
+    },
+    {
+      "name": "h3_delivery_queue",
+      "category": "timeline",
+      "category_label": "Timeline & render",
+      "routes": [
+        "POST /h3c/timeline/delivery-queue/jobs",
+        "GET /h3c/timeline/delivery-queue/jobs",
+        "POST /h3c/timeline/delivery-queue/start",
+        "POST /h3c/timeline/delivery-queue/jobs/{id}/cancel",
+        "POST /h3c/timeline/delivery-queue/jobs/{id}/retry"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": false,
+      "open_world": false,
+      "parameters": [
+        "action",
+        "target",
+        "expected_revision",
+        "job_id",
+        "sequence",
+        "state",
+        "auto_start",
+        "jobs",
+        "quality",
+        "color_match",
+        "loudness_preset",
+        "declick_seams",
+        "balance_clips",
+        "profile",
+        "container",
+        "video_codec",
+        "crf",
+        "video_bitrate",
+        "audio_format",
+        "audio_bitrate",
+        "audio_routing",
+        "generated_gain_db",
+        "soundtrack_gain_db",
+        "audio_clip_protection",
+        "loudness_target_lufs",
+        "export_stems",
+        "stem_format",
+        "export_subtitles",
+        "subtitle_format",
+        "subtitle_source",
+        "subtitle_include_speakers",
+        "burn_in_captions",
+        "in_frame",
+        "out_frame"
+      ],
+      "description": "Manage the persistent server-side sequential delivery render queue: enqueue one or more delivery presets, list jobs and finished outputs, start sequential Render All processing, cancel a queued or active job, or retry a failed/cancelled job."
     },
     {
       "name": "h3_download_media",
@@ -4910,11 +5004,13 @@
       "parameters": [
         "title",
         "fields",
+        "style_images",
+        "clip_loras",
         "category",
         "description",
         "preset_id"
       ],
-      "description": "Create a new workspace prompt preset (when preset_id is omitted) or update an existing workspace preset with partial prompt_spec shot fields (style, composition, camera_chain, lighting)."
+      "description": "Create a new workspace prompt preset / visual style moodboard (when preset_id is omitted) or update an existing workspace preset with partial prompt_spec shot fields (style, composition, camera_chain, lighting), optional style_images (up to 16), and optional clip_loras."
     },
     {
       "name": "h3_scene_map_images",
@@ -5609,7 +5705,8 @@
           "h3_project_import_json",
           "h3_project_import_archive",
           "h3_project_manage",
-          "h3_checkpoints"
+          "h3_checkpoints",
+          "h3_backup_settings"
         ],
         "source": "docs/MCP.md"
       },
@@ -5707,6 +5804,7 @@
         ],
         "tools": [
           "h3_timeline_build_video",
+          "h3_delivery_queue",
           "h3_timeline_status"
         ],
         "source": "guide/output/full-video-and-projects.md"
@@ -6087,7 +6185,8 @@
         "tools": [
           "h3_list_prompt_presets",
           "h3_save_prompt_preset",
-          "h3_delete_prompt_preset"
+          "h3_delete_prompt_preset",
+          "h3_apply_prompt_preset"
         ],
         "source": "docs/MCP.md"
       },
@@ -6129,7 +6228,7 @@
         "source": "docs/research/2026-11-08-mcp-capability-audit.md"
       }
     },
-    "route_count": 134
+    "route_count": 143
   },
   "guided": {
     "goals": [
