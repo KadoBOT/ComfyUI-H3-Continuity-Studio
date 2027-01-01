@@ -579,7 +579,10 @@ test('inline video playback respects trim, speed, and reverse, and stops cleanly
 
 test('read-only and promptDraftsReady guards block all Storyboard card mutations', () => {
   setupStudioDom();
-  const roState = { ...sampleState(), requires: ['future-unknown-feature-99'] };
+  const base = sampleState();
+  base.boxes[0].color = '#4EA1F3';
+  base.boxes[1].color = '#4FD1C5';
+  const roState = { ...base, requires: ['future-unknown-feature-99'] };
   const { studio, editor } = makeStudioHarness(roState, sampleStatus());
   studio.setStoryboardActive(true);
 
@@ -593,6 +596,16 @@ test('read-only and promptDraftsReady guards block all Storyboard card mutations
   assert.equal(studio.storyboardView.deleteClip(0), false);
   assert.equal(editor.state.boxes.length, 3);
 
+  // Read-only timelines still allow color filtering and preview playback
+  const playBtn0 = findAll(cards[0], (n) => n.classList?.contains('h3csb-play-btn'))[0];
+  assert.equal(playBtn0.disabled, false, 'Play button remains enabled in read-only mode');
+  playBtn0.click();
+  assert.ok(studio.storyboardView._inlineVideoEl, 'Preview playback works in read-only mode');
+  studio.storyboardView.stopInlineVideo();
+  studio.storyboardView.colorFilterButtons['#4EA1F3'].click();
+  assert.equal(findAll(studio.storyboardView.root, (n) => n.classList?.contains('h3csb-card')).length, 1, 'Color filtering works in read-only mode');
+  studio.storyboardView.clearFilters();
+
   // Active render / draft lock (promptDraftsReady === false)
   const normal = makeStudioHarness(sampleState(), sampleStatus());
   normal.editor.promptDraftsReady = () => false;
@@ -601,6 +614,156 @@ test('read-only and promptDraftsReady guards block all Storyboard card mutations
   assert.equal(normal.studio.storyboardView.addClipBtn.disabled, true);
   assert.equal(normal.studio.storyboardView.duplicateClip(0), false);
   assert.equal(normal.editor.state.boxes.length, 3);
+});
+
+test('clip color accents, dynamic color filters, disabled state, and track badges match timeline parity', () => {
+  setupStudioDom();
+  const state = {
+    version: 1,
+    requires: ['timeline-tracks-1'],
+    tracks: [
+      { id: 'v1', type: 'video', name: 'Video 1' },
+      { id: 'v2', type: 'video', name: 'Video 2' },
+    ],
+    boxes: [
+      { id: 'c1', track: 'v1', start: 0, frames: 48, exact: true, seed: 1, cut: true, new_scene: true, color: '#4EA1F3', prompt: 'Blue establishing shot.' },
+      { id: 'c2', track: 'v2', start: 48, frames: 72, exact: true, seed: 2, cut: false, color: '#4FD1C5', prompt: 'Cyan insert shot.' },
+      { id: 'c3', track: 'v1', start: 120, frames: 48, exact: true, seed: 3, cut: false, color: '#F0C674', disabled: true, prompt: 'Yellow disabled take.' },
+    ],
+  };
+  const { studio } = makeStudioHarness(state, sampleStatus());
+  studio.setStoryboardActive(true);
+
+  const sb = studio.storyboardView;
+  // Color filter chips show only colors used in the sequence (Blue, Cyan, Yellow)
+  assert.equal(sb.colorFilterGroup.hidden, false);
+  const colorChips = findAll(sb.colorFilterGroup, (n) => n.classList?.contains('h3csb-color-chip'));
+  assert.equal(colorChips.length, 3);
+  assert.deepEqual(colorChips.map((c) => c.dataset.clipColor), ['#4EA1F3', '#4FD1C5', '#F0C674']);
+
+  let cards = findAll(sb.root, (n) => n.classList?.contains('h3csb-card'));
+  assert.equal(cards.length, 3);
+
+  // Card 1: Blue accent, V1 track badge, two-row header with timecode on row 2
+  assert.equal(cards[0].dataset.clipColor, '#4EA1F3');
+  assert.equal(cards[0].dataset.clipColorName, 'Blue');
+  assert.equal(cards[0].style['--h3c-clip-color'], '#4EA1F3');
+  assert.equal(cards[0].dataset.track, 'V1');
+  assert.match(cards[0].getAttribute('aria-label') ?? '', /Clip 1.*V1.*Blue/);
+  const card0Track = findAll(cards[0], (n) => n.classList?.contains('h3csb-badge-track'))[0];
+  assert.equal(card0Track?.textContent, 'V1');
+  const card0Meta = findAll(cards[0], (n) => n.classList?.contains('h3csb-card-meta'))[0];
+  assert.ok(card0Meta, 'Two-row card header has dedicated .h3csb-card-meta row');
+  assert.match(card0Meta.textContent, /00:00:00:00 · 2\.00s/);
+
+  // Card 2: Cyan accent, V2 track badge
+  assert.equal(cards[1].dataset.clipColor, '#4FD1C5');
+  assert.equal(cards[1].dataset.track, 'V2');
+  assert.equal(findAll(cards[1], (n) => n.classList?.contains('h3csb-badge-track'))[0]?.textContent, 'V2');
+
+  // Card 3: Disabled styling, Disabled badge, and (disabled) in aria-label
+  assert.equal(cards[2].classList.contains('is-disabled'), true);
+  assert.equal(cards[2].dataset.disabled, '1');
+  assert.equal(findAll(cards[2], (n) => n.classList?.contains('h3csb-badge-disabled'))[0]?.textContent, 'Disabled');
+  assert.match(cards[2].getAttribute('aria-label') ?? '', /\(disabled\)/);
+
+  // Filter by Cyan color chip -> only Clip 2 shown
+  colorChips[1].click();
+  assert.equal(sb.colorFilter, '#4FD1C5');
+  cards = findAll(sb.root, (n) => n.classList?.contains('h3csb-card'));
+  assert.equal(cards.length, 1);
+  assert.equal(cards[0].dataset.boxId, 'c2');
+
+  // Clicking active color chip again clears color filter
+  sb.colorFilterButtons['#4FD1C5'].click();
+  assert.equal(sb.colorFilter, '');
+  assert.equal(findAll(sb.root, (n) => n.classList?.contains('h3csb-card')).length, 3);
+
+  // Filter by Disabled status chip -> only Clip 3 shown
+  sb.filterButtons.disabled.click();
+  cards = findAll(sb.root, (n) => n.classList?.contains('h3csb-card'));
+  assert.equal(cards.length, 1);
+  assert.equal(cards[0].dataset.boxId, 'c3');
+
+  // Back to All
+  sb.filterButtons.all.click();
+  assert.equal(findAll(sb.root, (n) => n.classList?.contains('h3csb-card')).length, 3);
+});
+
+test('Play button sits in card control bar (not thumbnail stage) and inline video error restores stills with working Retry', () => {
+  setupStudioDom();
+  const state = sampleState();
+  state.boxes[0].color = '#4EA1F3';
+  const { studio } = makeStudioHarness(state, sampleStatus());
+  studio.setStoryboardActive(true);
+
+  const cards = findAll(studio.storyboardView.root, (n) => n.classList?.contains('h3csb-card'));
+  const stage0 = findAll(cards[0], (n) => n.classList?.contains('h3csb-stage'))[0];
+  const controls0 = findAll(cards[0], (n) => n.classList?.contains('h3csb-card-controls'))[0];
+  const playInStage = findAll(stage0, (n) => n.classList?.contains('h3csb-play-btn'));
+  const playInControls = findAll(controls0, (n) => n.classList?.contains('h3csb-play-btn'));
+  assert.equal(playInStage.length, 0, 'Play button must not float inside thumbnail stage');
+  assert.equal(playInControls.length, 1, 'Play button must live inside card control bar');
+
+  // Start playback then trigger media error event
+  const playBtn = playInControls[0];
+  playBtn.click();
+  const vid = studio.storyboardView._inlineVideoEl;
+  assert.ok(vid, 'Inline video created on Play click');
+  assert.equal(cards[0].classList.contains('is-playing'), true);
+  assert.match(playBtn.textContent, /Stop/);
+
+  vid.dispatchEvent({ type: 'error' });
+  assert.equal(cards[0].classList.contains('is-playing'), false, 'Error removes .is-playing');
+  assert.equal(studio.storyboardView._inlineVideoEl, null, 'Error cleans up inline video element');
+  assert.match(playBtn.textContent, /Play/, 'Error resets button label to Play');
+  assert.equal(playBtn.getAttribute('aria-pressed'), 'false');
+  assert.equal(findAll(stage0, (n) => n.classList?.contains('h3csb-frames')).length, 1, 'Boundary stills remain restored');
+
+  const errBanner = findAll(stage0, (n) => n.classList?.contains('h3csb-video-error'))[0];
+  assert.ok(errBanner, 'Inline error banner is displayed');
+  assert.equal(errBanner.getAttribute('role'), 'alert');
+  const retryBtn = findAll(errBanner, (n) => n.classList?.contains('h3csb-video-retry'))[0];
+  assert.ok(retryBtn, 'Retry button is present inside error banner');
+
+  // Clicking Retry clears error banner and restarts inline video playback
+  retryBtn.click();
+  assert.equal(findAll(stage0, (n) => n.classList?.contains('h3csb-video-error')).length, 0, 'Retry removes error banner');
+  assert.ok(studio.storyboardView._inlineVideoEl, 'Retry creates new inline video');
+  assert.equal(cards[0].classList.contains('is-playing'), true);
+});
+
+test('mobile Storyboard navigation appears in More drawer, avoids highlighting Viewer, and exits via Back to Viewer', () => {
+  setupStudioDom();
+  const { studio } = makeStudioHarness(sampleState(), sampleStatus());
+  studio.mobileMedia.matches = true;
+  studio.renderMobile();
+
+  // Storyboard entry exists in mobileMore drawer
+  const moreBtns = findAll(studio.mobileMore, (n) => n.tagName === 'BUTTON');
+  const sbMoreBtn = moreBtns.find((b) => b.textContent === 'Storyboard');
+  assert.ok(sbMoreBtn, 'Storyboard button must appear in mobile More drawer');
+
+  // Clicking Storyboard from More activates Storyboard and sets mobilePage to storyboard (not viewer)
+  sbMoreBtn.click();
+  assert.equal(studio.isStoryboardActive(), true);
+  assert.equal(studio.mobilePage, 'storyboard');
+  assert.equal(studio.root.dataset.mobilePage, 'storyboard');
+  assert.equal(studio.mobileButtons.viewer.getAttribute('aria-pressed'), 'false', 'Viewer must not be highlighted while Storyboard is active');
+  assert.equal(studio.mobileButtons.more.getAttribute('aria-pressed'), 'true');
+  assert.equal(studio.storyboardView.backToViewerBtn.hidden, false, 'Back to Viewer pill is visible on mobile');
+
+  // Clicking a card on mobile Storyboard stays in Storyboard without ejecting to Clip tab
+  const cards = findAll(studio.storyboardView.root, (n) => n.classList?.contains('h3csb-card'));
+  cards[1].click();
+  assert.equal(studio.mobilePage, 'storyboard');
+  assert.equal(studio.isStoryboardActive(), true);
+
+  // Clicking Back to Viewer exits Storyboard and returns to Viewer
+  studio.storyboardView.backToViewerBtn.click();
+  assert.equal(studio.isStoryboardActive(), false);
+  assert.equal(studio.mobilePage, 'viewer');
+  assert.equal(studio.mobileButtons.viewer.getAttribute('aria-pressed'), 'true');
 });
 
 test('source guardrails: zero innerHTML in h3c_storyboard_view.mjs and ContinuitySheetModal stays intact', () => {
