@@ -21,10 +21,10 @@ _TRACK_SUBTITLE_RE = re.compile(r'_tracks_[0-9a-f]{8}\.(?:srt|vtt)$')
 
 
 def _trim_offset(parsed, entries, box_id, box_idx_by_id=None):
-    """Base-clip trim_in offset for unstacked entries; 0 for stacks that already sliced `[trim_in : trim_out]`."""
+    """Base-clip trim_in offset for unstacked entries; baked `trim_head_handle` for stacks."""
     entry = (entries or {}).get(box_id)
     if entry is not None and 'stack' in entry:
-        return 0
+        return max(0, int(entry.get('trim_head_handle') or 0))
     ti_list = getattr(parsed, 'trim_in', None) or []
     if box_idx_by_id is not None:
         idx = box_idx_by_id.get(box_id)
@@ -492,7 +492,9 @@ def _missing(folder, parsed, row, entries):
         entry = entries.get(identity)
         if not entry or not entry.get('video') or not os.path.isfile(os.path.join(folder, entry['video']['file'])):
             return identity
-        if first+count > store.played_frames(entry): return identity
+        head_handle = max(0, int(entry.get('trim_head_handle') or 0)) if 'stack' in entry else 0
+        if first + count > head_handle + store.played_frames(entry):
+            return identity
     return None
 
 
@@ -753,7 +755,12 @@ def _assemble_rows_audio(folder, parsed, manifest, entries, rows, *, loop_trim=F
                         source_end=src_end,
                         visible_frames=vis,
                     )
-            extra_trim = int((entries.get(box_id) or {}).get('trim_in') or 0) if is_stacked else 0
+            st_entry = entries.get(box_id) or {}
+            extra_trim = (
+                max(0, int(st_entry.get('trim_in') or 0) - max(0, int(st_entry.get('trim_head_handle') or 0)))
+                if is_stacked
+                else 0
+            )
             return dict(box=box_id, first=raw_first + extra_trim, frames=cnt)
 
         def _rows_to_coverage(row_list, own_list=None):

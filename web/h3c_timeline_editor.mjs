@@ -1,6 +1,6 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
-import {TrackEditor} from './h3c_track_editor.mjs?v=df0ba11e02e8';
+import {TrackEditor} from './h3c_track_editor.mjs?v=f43417dd5890';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=605c9c356611';
 import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
@@ -24,8 +24,8 @@ import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_ref
 import { CastPage } from './h3c_cast.mjs?v=e566d677a7b0';
 import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=53ec2dca1924';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=347a6be2f344';
-import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=d94c8c2c207a';
-import { canInspectSeam } from './h3c_seam_inspector.mjs?v=b2784980dd53';
+import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=a7e63c1ca3e5';
+import { canInspectSeam } from './h3c_seam_inspector.mjs?v=bb23a95495ce';
 import { DialoguePanel } from './h3c_dialogue.mjs?v=4f778a495b76';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=cddfbacbb473';
 import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=92d3d00667f0';
@@ -38,7 +38,7 @@ import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
 import { createContinuityBadge, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=fafac065d12a';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=a3c51e946d28';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=00edb492fe7c';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=746b2811bd58';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=8b936b2b7c46';
 import { applyCutawayRecipe, cutawayBlockedReason, openCutawayAssistantDialog } from './h3c_cutaway_assistant.mjs?v=a35a68ad8a22';
 import { TimelineIndex } from './h3c_timeline_index.mjs?v=b5fc802fb25b';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=1e640b051fde';

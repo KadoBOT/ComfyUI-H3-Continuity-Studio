@@ -25,13 +25,13 @@ from comfy_api.latest._input_impl.video_types import set_video_color_properties
 from PIL import Image, ImageFilter, ImageOps
 from safetensors import safe_open
 
-from . import audio_retime, layers, media, patches, shot_preview, store, timing
+from . import audio_retime, cut_transitions, layers, media, patches, shot_preview, store, timing
 from . import timeline as rules
 from .timing import FPS
 
 AUDIO_MODE_ALIASES = {"preserve_source": "keep_original"}
 PATCH_AUDIO_CROSSFADE_SECONDS = 0.020
-STACK_FORMAT_VERSION = 3
+STACK_FORMAT_VERSION = 4
 
 
 def normalize_audio_mode(mode: str | None) -> str:
@@ -107,6 +107,23 @@ def _box_trim(timeline, index: int) -> tuple[int, int, int]:
     trim_out = to_list[index] if index < len(to_list) else None
     trim_end = base_frames if trim_out is None else min(base_frames, int(trim_out))
     return trim_in, trim_end, base_frames
+
+
+def _trim_handle_margins(
+    trim_in: int,
+    trim_end: int,
+    base_frames: int,
+    *,
+    freeze=None,
+    retimed: bool = False,
+) -> tuple[int, int]:
+    """Return bounded `(trim_head_handle, trim_tail_handle)` margins for trimmed, non-frozen, non-retimed clips."""
+    if freeze is not None or retimed:
+        return 0, 0
+    cap = cut_transitions.MAX_AUDIO_RANGE_PAD
+    head = min(max(0, int(trim_in)), cap)
+    tail = min(max(0, int(base_frames) - int(trim_end)), cap)
+    return head, tail
 
 
 def has_clip_edits(timeline, index: int) -> bool:
@@ -1874,11 +1891,13 @@ def _apply_continuity_metadata(
     video_tail_intact=None,
     audio_tail_intact=None,
     audio_entry=None,
+    trim_head_handle=0,
 ):
     """Populate incoming continuity fields, overlap sidecar metadata, and split video/audio outgoing tail lineage."""
     v_tail_intact = bool(tail_intact) if video_tail_intact is None else bool(video_tail_intact)
     a_tail_intact = bool(tail_intact) if audio_tail_intact is None else bool(audio_tail_intact)
     eff_audio = audio_entry if isinstance(audio_entry, dict) else main_entry
+    baked_trim_start = max(0, int(trim_in or 0) - max(0, int(trim_head_handle or 0)))
 
     out_entry["context_frames"] = out_ctx
     out_entry["frames"] = out_ctx + visible
@@ -1901,14 +1920,14 @@ def _apply_continuity_metadata(
         out_entry["base_created"] = main_entry["created"]
         out_entry["base_frames"] = int(main_entry["frames"])
         base_ctx = int(main_entry.get("context_frames") or 0)
-        offset_frames = (base_ctx - out_ctx) + int(trim_in or 0)
+        offset_frames = (base_ctx - out_ctx) + baked_trim_start
         if offset_frames > 0:
             out_entry["base_offset_frames"] = offset_frames
     if a_tail_intact and eff_audio.get("created") and eff_audio.get("frames"):
         out_entry["audio_base_created"] = eff_audio["created"]
         out_entry["audio_base_frames"] = int(eff_audio["frames"])
         audio_base_ctx = int(eff_audio.get("context_frames") or 0)
-        audio_offset_frames = (audio_base_ctx - out_ctx) + int(trim_in or 0)
+        audio_offset_frames = (audio_base_ctx - out_ctx) + baked_trim_start
         if audio_offset_frames != 0:
             out_entry["audio_base_offset_frames"] = audio_offset_frames
     elif v_tail_intact:
@@ -1963,6 +1982,12 @@ def build(
     trimmed_frames = max(1, trim_end - trim_in)
     visible = trimmed_frames if freeze is not None else max(1, rules.retimed_frames(trimmed_frames, speed))
     played = base_frames
+    trim_head_handle, trim_tail_handle = _trim_handle_margins(
+        trim_in, trim_end, base_frames, freeze=freeze, retimed=retimed
+    )
+    bake_start = trim_in - trim_head_handle
+    bake_end = trim_end + trim_tail_handle
+    baked_frames = visible if (freeze is not None or retimed) else max(1, bake_end - bake_start)
     entries = {**layer_entries, clip_id: main_entry}
     entry_dirs = {clip_id: base_dir}
     main_path = os.path.join(base_dir, main_entry["video"]["file"])
@@ -2055,7 +2080,7 @@ def build(
             entries,
             played,
             patch_spans=patch_spans,
-            trim=(trim_in, trim_end),
+            trim=(bake_start, bake_end),
             entry_dirs=entry_dirs,
             audio_base=audio_override,
             keep_context=(out_ctx > 0),
@@ -2101,6 +2126,8 @@ def build(
             "frames": visible,
             "context_frames": 0,
             "played": visible,
+            "trim_head_handle": 0,
+            "trim_tail_handle": 0,
             "video": video_meta,
             "audio_sample_rate": sound[1] if sound is not None else None,
             "sources": sources(
@@ -2139,11 +2166,11 @@ def build(
         )
         return out_entry
 
-    count = media.window_at_fps(0 if retimed else trim_in, visible, main_fps)[1]
+    count = media.window_at_fps(0 if retimed else bake_start, baked_frames, main_fps)[1]
 
     def _source_frame_time(out_number: int) -> float:
         if not retimed:
-            return trim_in + out_number * FPS / float(rate)
+            return bake_start + out_number * FPS / float(rate)
         out_t = (out_number + 0.5) * FPS / float(rate)
         src_local = out_t * speed
         if reverse:
@@ -2161,7 +2188,7 @@ def build(
         _, patch_dir, patch_entry = fast
         patch_path = os.path.join(patch_dir or folder, patch_entry["video"]["file"])
         p_fps = patch_entry["video"].get("fps") or FPS
-        p_start, p_count = media.window_at_fps(trim_in, visible, p_fps)
+        p_start, p_count = media.window_at_fps(bake_start, baked_frames, p_fps)
         picks, _ = media._picks(p_start, p_count, p_fps, rate, Fraction(0))
         picks = (picks + picks[-1:] * count)[:count]
         streams = {clip_id: _frames(patch_path, picks, (width, height), fmt)}
@@ -2181,7 +2208,7 @@ def build(
                     for number in range(count)
                 ]
             else:
-                v_start, v_count = media.window_at_fps(max(0, trim_in - e_origin), visible, fps)
+                v_start, v_count = media.window_at_fps(max(0, bake_start - e_origin), baked_frames, fps)
                 picks, _ = media._picks(v_start, v_count, fps, rate, Fraction(0))
                 picks = (picks + picks[-1:] * count)[:count]
             streams[video] = _frames(os.path.join(e_dir, entry["video"]["file"]), picks, (width, height), fmt)
@@ -2195,7 +2222,7 @@ def build(
             for number in range(count):
                 frame_time = _source_frame_time(number)
                 if _patch_weight(patch, frame_time) > 0.0:
-                    center_time = frame_time if retimed else (trim_in + (number + 0.5) * FPS / float(rate))
+                    center_time = frame_time if retimed else (bake_start + (number + 0.5) * FPS / float(rate))
                     local_f = max(0.0, center_time - p_origin)
                     p_picks.append(max(0, int(local_f * float(p_fps) / FPS)))
             p_iter = _frames(os.path.join(patch_dir or folder, patch_entry["video"]["file"]), p_picks, (width, height), fmt)
@@ -2274,6 +2301,8 @@ def build(
         "frames": visible,
         "context_frames": 0,
         "played": visible,
+        "trim_head_handle": int(trim_head_handle),
+        "trim_tail_handle": int(trim_tail_handle),
         "video": {
             "file": name + ".mp4",
             "fps": main_fps,
@@ -2310,6 +2339,7 @@ def build(
         video_tail_intact=video_tail_intact,
         audio_tail_intact=audio_tail_intact,
         audio_entry=eff_audio,
+        trim_head_handle=trim_head_handle,
     )
     if trim_in > 0:
         out_entry["trim_in"] = trim_in

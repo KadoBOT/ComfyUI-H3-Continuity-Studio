@@ -3924,3 +3924,87 @@ test('buildSequencePlaylist skips V2-occluded V1 inserting bridges (both rendere
   assert.equal(plUnoccluded.totalFrames, 108);
   assert.equal(plUnoccluded.segments.some(s => s.kind === 'bridge' && s.boxId === 'a2'), true);
 });
+
+test('buildSequencePlaylist offsets stacked segments by head_handle_frames and schedules dual-deck J/L audioCuts', () => {
+  const state = {
+    version: 1,
+    requires: ['cut-transitions-1', 'clip-edits-1'],
+    boxes: [
+      {id: 'a', frames: 72, exact: true, cut: true, trim_in: 0, trim_out: 48},   // 48f visible, 24f tail handle
+      {id: 'b', frames: 72, exact: true, cut: true, trim_in: 24, trim_out: 72},  // 48f visible, 24f head handle
+      {id: 'c', frames: 72, exact: true, cut: true, trim_in: 12, trim_out: 60},  // 48f visible, 12f head + 12f tail
+    ],
+    cut_transitions: [
+      {before: 'b', type: 'cross_dissolve', frames: 12, audio_offset: -12, audio_crossfade: 6},
+      {before: 'c', type: 'none', frames: 0, audio_offset: 6, audio_crossfade: 4},
+    ],
+  };
+
+  // 1) Stacked status entries with explicit head_handle_frames / tail_handle_frames
+  const statusStacked = {
+    ok: true,
+    boxes: [
+      {
+        id: 'a',
+        status: 'done',
+        video: {file: {filename: 'a.mp4'}, frames: 72, fps: 24},
+        stack: {file: {filename: 'stack@a.mp4'}, frames: 72, fps: 24, head_handle_frames: 0, tail_handle_frames: 24},
+      },
+      {
+        id: 'b',
+        status: 'done',
+        video: {file: {filename: 'b.mp4'}, frames: 72, fps: 24},
+        stack: {file: {filename: 'stack@b.mp4'}, frames: 72, fps: 24, head_handle_frames: 24, tail_handle_frames: 0},
+      },
+      {
+        id: 'c',
+        status: 'done',
+        video: {file: {filename: 'c.mp4'}, frames: 72, fps: 24},
+        stack: {file: {filename: 'stack@c.mp4'}, frames: 72, fps: 24, head_handle_frames: 12, tail_handle_frames: 12},
+      },
+    ],
+  };
+
+  const pl = buildSequencePlaylist(state, statusStacked, viewUrl);
+  assert.equal(pl.segments.length, 3);
+  assert.equal(pl.segments[0].url, '/view/stack@a.mp4');
+  assert.equal(pl.segments[0].sourceStartSec, 0);
+  assert.equal(pl.segments[0].sourceEndSec, 2);
+  assert.equal(pl.segments[0].sourceDurationSec, 3);
+
+  assert.equal(pl.segments[1].url, '/view/stack@b.mp4');
+  assert.equal(pl.segments[1].sourceStartSec, 1); // 24f head handle -> 1.0s
+  assert.equal(pl.segments[1].sourceEndSec, 3);   // 24 + 48 = 72f -> 3.0s
+  assert.equal(pl.segments[1].sourceDurationSec, 3);
+
+  assert.equal(pl.segments[2].url, '/view/stack@c.mp4');
+  assert.equal(pl.segments[2].sourceStartSec, 0.5); // 12f head handle -> 0.5s
+  assert.equal(pl.segments[2].sourceEndSec, 2.5);   // 12 + 48 = 60f -> 2.5s
+  assert.equal(pl.segments[2].sourceDurationSec, 3);
+
+  // Dual-deck J-cut before B (-12f offset = -0.5s shift, 6f crossfade) must be scheduled!
+  assert.ok(Array.isArray(pl.cutTransitions) && pl.cutTransitions.length >= 1, 'expected scheduled cutTransitions for stacked J-cut');
+  const cutB = pl.cutTransitions.find((c) => c.currBoxId === 'b');
+  assert.ok(cutB, 'J-cut before stacked box:b must be scheduled');
+  assert.ok(Math.abs(cutB.audioCutSec - 1.5) < 1e-3, `expected J-cut at 1.5s, got ${cutB.audioCutSec}`);
+  assert.ok(cutB.fadeEndSec > cutB.fadeStartSec, 'expected non-zero crossfade span on stacked J-cut');
+  assert.equal(pl.segments[1].audioTransition, cutB);
+  // B has 0 tail handle, so L-cut before C (+6f offset) clamps shift to 0, while C's 12f head handle still allows crossfade
+  const cutC = pl.cutTransitions.find((c) => c.currBoxId === 'c');
+  assert.ok(cutC, 'crossfade before stacked box:c should still use C head handle');
+  assert.ok(Math.abs(cutC.audioCutSec - 4.0) < 1e-3, `expected clamped L-cut at 4.0s, got ${cutC.audioCutSec}`);
+
+  // 2) Legacy stack metadata lacking head_handle_frames / tail_handle_frames defaults cleanly to 0 handles
+  const statusLegacy = {
+    ok: true,
+    boxes: [
+      {id: 'a', status: 'done', stack: {file: {filename: 'stack@a.mp4'}, frames: 48, fps: 24}},
+      {id: 'b', status: 'done', stack: {file: {filename: 'stack@b.mp4'}, frames: 48, fps: 24}},
+      {id: 'c', status: 'done', stack: {file: {filename: 'stack@c.mp4'}, frames: 48, fps: 24}},
+    ],
+  };
+  const plLegacy = buildSequencePlaylist(state, statusLegacy, viewUrl);
+  assert.equal(plLegacy.segments[1].sourceStartSec, 0);
+  assert.equal(plLegacy.segments[1].sourceEndSec, 2);
+  assert.equal(plLegacy.cutTransitions.length, 0, 'legacy 0-handle stacks must not schedule invalid handle transitions');
+});

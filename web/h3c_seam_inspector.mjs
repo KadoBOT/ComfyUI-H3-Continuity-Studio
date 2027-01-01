@@ -634,6 +634,7 @@ function resolveClipBoundaryDescriptor(state, status, boxIndex, side, {
   const stackFile = st.stack?.file ?? (st.stack?.filename ? st.stack : null);
   const videoFile = st.video?.file ?? (st.video?.filename ? st.video : null);
   const stackFps = Number(st.stack?.fps) || model.FPS;
+  const stackHeadHandle = Math.max(0, Math.trunc(Number(st.stack?.head_handle_frames) || 0));
   const videoFps = Number(st.video?.fps) || model.FPS;
   const stackUrl = resolveMediaUrl(stackFile, viewUrl);
   const videoUrl = resolveMediaUrl(videoFile, viewUrl);
@@ -652,7 +653,7 @@ function resolveClipBoundaryDescriptor(state, status, boxIndex, side, {
     );
     const activeVideoUrl = stackUrl || videoUrl;
     const activeSeek = stackUrl
-      ? Math.max(0, Math.min((Number(st.stack?.frames) || 1) - 0.5, targetRawFrame - trimIn + 0.05)) / stackFps
+      ? Math.max(0, Math.min((Number(st.stack?.frames) || 1) - 0.5, stackHeadHandle + targetRawFrame - trimIn + 0.05)) / stackFps
       : Math.max(0, targetRawFrame + 0.05) / videoFps;
     return {
       ready: Boolean(lastThumbUrl || activeVideoUrl || firstThumbUrl),
@@ -677,7 +678,7 @@ function resolveClipBoundaryDescriptor(state, status, boxIndex, side, {
   );
   const activeVideoUrl = stackUrl || videoUrl;
   const activeSeek = stackUrl
-    ? Math.max(0, targetRawFrame - trimIn + 0.02) / stackFps
+    ? Math.max(0, stackHeadHandle + targetRawFrame - trimIn + 0.02) / stackFps
     : Math.max(0, targetRawFrame + 0.02) / videoFps;
   return {
     ready: Boolean(firstThumbUrl || activeVideoUrl || lastThumbUrl),

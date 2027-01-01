@@ -1109,11 +1109,18 @@ export function buildSequencePlaylist(state, status, viewUrl) {
       const rev = !box.freeze && box.reverse === true;
       const pitchPreserve = (!stacked && !box.freeze) ? clipAudioPitchPreserve(box) : true;
       const spanOffset = piece.start - placement.start;
+      const hasStackTailHandle = stacked && statusEntry?.stack?.tail_handle_frames != null;
+      const stackHeadHandle = stacked
+        ? Math.max(0, Math.trunc(Number(statusEntry?.stack?.head_handle_frames) || 0))
+        : 0;
+      const stackTailHandle = hasStackTailHandle
+        ? Math.max(0, Math.trunc(Number(statusEntry.stack.tail_handle_frames) || 0))
+        : 0;
       let srcStart;
       let srcEnd;
       if (stacked) {
-        srcStart = spanOffset;
-        srcEnd = spanOffset + frames;
+        srcStart = stackHeadHandle + spanOffset;
+        srcEnd = srcStart + frames;
       } else if (spd !== 1.0 || rev) {
         const scaledOffset = spd === 1.0 ? spanOffset : Math.floor(spanOffset * spd + 0.5);
         const scaledDur = spd === 1.0 ? frames : Math.max(1, Math.floor(frames * spd + 0.5));
@@ -1131,8 +1138,11 @@ export function buildSequencePlaylist(state, status, viewUrl) {
       const statusFrames = stacked
         ? (Number(statusEntry?.stack?.frames) || 0)
         : (Number(statusEntry?.video?.frames) || 0);
+      const clipVisible = Math.max(frames, (placement.end ?? (piece.start + frames)) - (placement.start ?? piece.start));
       const totalSourceFrames = stacked
-        ? Math.max(srcEnd, statusFrames)
+        ? (hasStackTailHandle
+          ? Math.max(srcEnd, stackHeadHandle + clipVisible + stackTailHandle)
+          : Math.max(srcEnd, statusFrames))
         : Math.max(rendered, srcEnd, statusFrames);
       const effRate = !stacked ? spd : 1.0;
       const headHandleFrames = rev ? 0 : Math.max(0, Math.round(srcStart / effRate));

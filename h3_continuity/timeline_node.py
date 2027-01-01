@@ -126,7 +126,7 @@ def video_clock(parsed, ordered):
     for entry, first, count, inserted in ordered:
         if "box" not in entry:  # a saved segment names its box in its record; bridges and candidates at the top
             box_id = (entry.get("timeline") or {}).get("box")
-            trim_off = 0 if "stack" in entry else trim_by_box.get(box_id, 0)
+            trim_off = max(0, int(entry.get("trim_head_handle") or 0)) if "stack" in entry else trim_by_box.get(box_id, 0)
             at, moves = starts.get(box_id, 0) + max(0, first - trim_off), 1
         elif inserted:
             at, moves = starts.get(entry.get("box"), 0), 0
@@ -830,8 +830,13 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                 }
             stack = shown.get(index + 1)
             if stack is not None:
-                item["stack"] = {"file": _view(name, stack["video"]["file"], stack["created"]),
-                                 "frames": stack["video"]["frames"], "fps": stack["video"]["fps"]}
+                item["stack"] = {
+                    "file": _view(name, stack["video"]["file"], stack["created"]),
+                    "frames": stack["video"]["frames"],
+                    "fps": stack["video"]["fps"],
+                    "head_handle_frames": max(0, int(stack.get("trim_head_handle") or 0)),
+                    "tail_handle_frames": max(0, int(stack.get("trim_tail_handle") or 0)),
+                }
             box_patches = parsed.patches[index] if index < len(getattr(parsed, "patches", ())) else []
             has_box_layers = bool(box.id in parsed.layers and parsed.layers[box.id])
             if box_patches:
@@ -2648,7 +2653,7 @@ def _resolve_edit_audio_pin(folder, parsed, manifest, bridge, before_idx, after_
         sr = c_entry.get("audio_sample_rate")
         w = store.load_waveform(c_dir, c_entry) if sr else None
         if w is not None and sr:
-            return c_entry, w, int(sr), (0 if "stack" in c_entry else t_in)
+            return c_entry, w, int(sr), (max(0, int(c_entry.get("trim_head_handle") or 0)) if "stack" in c_entry else t_in)
         return c_entry, None, None, 0
 
     v_a = rules.visible_frames(parsed, before_idx)
