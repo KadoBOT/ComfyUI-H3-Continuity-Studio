@@ -3766,6 +3766,7 @@ export class TimelineEditor {
       const capturedProjectId = projectStore.projectId;
       const capturedBindGen = typeof projectStore._bindGen === 'number' ? projectStore._bindGen : null;
       const capturedState = this.state;
+      const capturedEditRevision = this.editRevision ?? 0;
       const capturedTargetIds = [...targetIds];
       const capturedSequence = this.host?.sequenceName?.() ?? '';
       const preDeleteTimeline = model.serialize(this.state);
@@ -3789,6 +3790,11 @@ export class TimelineEditor {
           });
           if (!isStillBound()) return false;
           if (this.readOnly.length || this.promptDraftsReady?.() === false) return false;
+          if ((this.editRevision ?? 0) !== capturedEditRevision || model.serialize(this.state) !== preDeleteTimeline) {
+            this.followNote = 'Timeline changed while saving safety checkpoint — delete canceled.';
+            this.renderHint();
+            return false;
+          }
           return this._commitDeleteSelected({ lift, targetIds: capturedTargetIds });
         } catch (err) {
           console.warn('[h3c] Pre-destructive safety snapshot failed:', err);

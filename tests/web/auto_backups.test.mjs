@@ -374,7 +374,38 @@ test('TimelineEditor.deleteSelected persists deferred safety checkpoint before c
   assert.equal(writeCount, 1);
   assert.equal(changedCount, 1);
 
-  // 2. Snapshot failure: when checkpoint POST fails, clips are NOT deleted and the error is surfaced.
+  // 2. In-place authoring edit on the same bound timeline while checkpoint POST awaits:
+  // editRevision / serialized state changes even though editor.state object identity is unchanged,
+  // so delete must abort gracefully and preserve the newly authored clip state.
+  editor.selected = 0;
+  editor.selectedIds = new Set(['a1']); // multi-layer clip
+  const stateBeforeInPlaceEdit = editor.state;
+  const revBeforeInPlaceEdit = editor.editRevision;
+  const inPlaceEditPromise = editor.deleteSelected();
+  assert.equal(typeof inPlaceEditPromise?.then, 'function');
+  assert.equal(checkpointReqs.length, 2);
+  assert.equal(checkpointReqs[1].url, '/h3c/projects/proj_a/checkpoints');
+  assert.equal(JSON.parse(checkpointReqs[1].body.timeline).boxes[0].color, undefined);
+
+  assert.equal(editor.setClipsColor([0], '#3B82F6'), true);
+  assert.equal(editor.state, stateBeforeInPlaceEdit, 'setClipsColor mutates editor.state in place');
+  assert.ok(editor.editRevision > revBeforeInPlaceEdit, 'setClipsColor increments editRevision');
+  assert.equal(editor.state.boxes[0].color, '#3B82F6');
+  const writesAfterInPlaceEdit = writeCount;
+
+  checkpointReqs[1].deferred.resolve(jsonResp({
+    checkpoint: {id: 'cp_stale_1', name: checkpointReqs[1].body.name, kind: 'pre_destructive'},
+    skipped: false,
+  }));
+  assert.equal(await inPlaceEditPromise, false);
+  assert.deepEqual(editor.state.boxes.map((b) => b.id), ['a1', 'a4']);
+  assert.equal(editor.state.boxes[0].color, '#3B82F6');
+  assert.equal(JSON.parse(rawTimeline).boxes[0].color, '#3B82F6');
+  assert.equal(writeCount, writesAfterInPlaceEdit, 'Stale checkpoint must not commit deletion after in-place edit');
+  assert.equal(errorNotices.length, 0, 'Graceful abort on timeline edit should not emit an error notice');
+  assert.match(editor.followNote, /Timeline changed while saving safety checkpoint/i);
+
+  // 3. Snapshot failure: when checkpoint POST fails, clips are NOT deleted and the error is surfaced.
   const origWarn = console.warn;
   const warnings = [];
   console.warn = (...args) => warnings.push(args.join(' '));
@@ -383,14 +414,14 @@ test('TimelineEditor.deleteSelected persists deferred safety checkpoint before c
     editor.selectedIds = new Set(['a1']); // multi-layer clip
     const failPromise = editor.deleteSelected();
     assert.equal(typeof failPromise?.then, 'function');
-    assert.equal(checkpointReqs.length, 2);
-    assert.equal(checkpointReqs[1].url, '/h3c/projects/proj_a/checkpoints');
+    assert.equal(checkpointReqs.length, 3);
+    assert.equal(checkpointReqs[2].url, '/h3c/projects/proj_a/checkpoints');
     assert.deepEqual(editor.state.boxes.map((b) => b.id), ['a1', 'a4']);
 
-    checkpointReqs[1].deferred.resolve(jsonResp({error: 'disk full'}, 500));
+    checkpointReqs[2].deferred.resolve(jsonResp({error: 'disk full'}, 500));
     assert.equal(await failPromise, false);
     assert.deepEqual(editor.state.boxes.map((b) => b.id), ['a1', 'a4']);
-    assert.equal(writeCount, 1, 'Failed safety checkpoint must not commit deletion');
+    assert.equal(writeCount, writesAfterInPlaceEdit, 'Failed safety checkpoint must not commit deletion');
     assert.match(editor.followNote, /Safety checkpoint failed/i);
     assert.match(editor.followNote, /disk full/i);
     assert.match(editor.hintEl.textContent, /disk full/i);
@@ -401,17 +432,17 @@ test('TimelineEditor.deleteSelected persists deferred safety checkpoint before c
     console.warn = origWarn;
   }
 
-  // 3. Project switch while checkpoint write is delayed: snapshot targets proj_a with proj_a's timeline,
+  // 4. Project switch while checkpoint write is delayed: snapshot targets proj_a with proj_a's timeline,
   // and resolving it MUST NOT delete clips from proj_b.
   editor.selected = 0;
   editor.selectedIds = new Set(['a1']); // multi-layer clip in proj_a
   const switchPromise = editor.deleteSelected();
   assert.equal(typeof switchPromise?.then, 'function');
-  assert.equal(checkpointReqs.length, 3);
-  assert.equal(checkpointReqs[2].url, '/h3c/projects/proj_a/checkpoints');
-  assert.equal(checkpointReqs[2].body.sequence, 'seq_a');
+  assert.equal(checkpointReqs.length, 4);
+  assert.equal(checkpointReqs[3].url, '/h3c/projects/proj_a/checkpoints');
+  assert.equal(checkpointReqs[3].body.sequence, 'seq_a');
   assert.deepEqual(
-    JSON.parse(checkpointReqs[2].body.timeline).boxes.map((b) => b.id),
+    JSON.parse(checkpointReqs[3].body.timeline).boxes.map((b) => b.id),
     ['a1', 'a4'],
   );
 
@@ -427,20 +458,20 @@ test('TimelineEditor.deleteSelected persists deferred safety checkpoint before c
   editor.load();
   const writesAfterSwitch = writeCount;
 
-  checkpointReqs[2].deferred.resolve(jsonResp({
-    checkpoint: {id: 'cp_switch_1', name: checkpointReqs[2].body.name, kind: 'pre_destructive'},
+  checkpointReqs[3].deferred.resolve(jsonResp({
+    checkpoint: {id: 'cp_switch_1', name: checkpointReqs[3].body.name, kind: 'pre_destructive'},
     skipped: false,
   }));
   assert.equal(await switchPromise, false);
   assert.deepEqual(editor.state.boxes.map((b) => b.id), ['a1', 'b2']);
   assert.equal(writeCount, writesAfterSwitch, 'Delayed proj_a checkpoint must not commit delete on proj_b');
 
-  // 4. Ordinary single-layer delete on proj_b remains synchronous and creates no checkpoint.
+  // 5. Ordinary single-layer delete on proj_b remains synchronous and creates no checkpoint.
   editor.selected = 1;
   editor.selectedIds = new Set(['b2']);
   const syncSingle = editor.deleteSelected();
   assert.equal(syncSingle, true);
-  assert.equal(checkpointReqs.length, 3);
+  assert.equal(checkpointReqs.length, 4);
   assert.deepEqual(editor.state.boxes.map((b) => b.id), ['a1']);
 
   client.dispose();
