@@ -216,13 +216,15 @@ def _write_root_segment(
     fill_value: float = 1.0,
     created: str = "2026-12-30T12:00:01",
     mtime_ns: int | None = None,
+    index: int = 1,
+    append: bool = False,
 ) -> tuple[dict, object]:
     os.makedirs(folder, exist_ok=True)
     video = torch.full((1, 24, 5, 4, 4), float(fill_value), dtype=torch.float32)
     audio = torch.zeros((1, 32, 2, 37), dtype=torch.float32)
     entry = {
-        "index": 1,
-        "stem": store.stem(1),
+        "index": index,
+        "stem": store.stem(index),
         "frames": 22,
         "context_frames": 0,
         "carried_audio": False,
@@ -238,18 +240,22 @@ def _write_root_segment(
     if mtime_ns is not None:
         os.utime(store._latent_path(folder, entry), ns=(mtime_ns, mtime_ns))
     manifest = store.load_manifest(folder)
-    manifest["segments"] = [entry]
+    if append:
+        existing = [e for e in manifest.get("segments", []) if e.get("index") != index]
+        manifest["segments"] = existing + [entry]
+    else:
+        manifest["segments"] = [entry]
     store.write_manifest(folder, manifest)
 
     seg = nodes.SegmentPlan(
-        sequence=nodes.SequenceRef("seq", folder, 2, entry, None, None),
+        sequence=nodes.SequenceRef("seq", folder, index + 1, entry, None, None),
         context_frames=0,
         carried_ticks=0,
         frames=22,
         latent_size=(4, 4),
         carried_video=None,
         carried_audio=None,
-        scene_lora_source={"status": "ready", "root_index": 0, "root_box": box_id, "source": entry},
+        scene_lora_source={"status": "ready", "root_index": index - 1, "root_box": box_id, "source": entry},
     )
     return entry, seg
 
@@ -867,7 +873,7 @@ class SceneLoRAPerAnchorLockTests(unittest.TestCase):
         os.makedirs(anchors_dir, exist_ok=True)
         base_ns = 1_700_000_000_000_000_000
         for i in range(scene_lora.MAX_ANCHOR_FILES_PER_ROOT):
-            old_path = os.path.join(anchors_dir, f"scene_b1_old{i:09d}_r2.safetensors")
+            old_path = os.path.join(anchors_dir, f"scene_b1_a{i:011x}_r2.safetensors")
             scene_lora.save_scene_lora(_make_dummy_adapter(rank=2, value=0.1 * (i + 1)), old_path)
             ts = base_ns + i * 1_000_000_000
             os.utime(old_path, ns=(ts, ts))
@@ -947,7 +953,7 @@ class SceneLoRAPerAnchorLockTests(unittest.TestCase):
         scene_lora.save_scene_lora(_make_dummy_adapter(rank=4, value=0.25), cache_path_r4)
         os.utime(cache_path_r4, ns=(base_ns, base_ns))
         for i in range(1, scene_lora.MAX_ANCHOR_FILES_PER_ROOT):
-            sibling = os.path.join(anchors_dir, f"scene_b1_sib{i:09d}_r2.safetensors")
+            sibling = os.path.join(anchors_dir, f"scene_b1_b{i:011x}_r2.safetensors")
             scene_lora.save_scene_lora(_make_dummy_adapter(rank=2, value=0.1 * i), sibling)
             ts = base_ns + i * 1_000_000_000
             os.utime(sibling, ns=(ts, ts))
@@ -1027,9 +1033,9 @@ class SceneLoRAPerAnchorLockTests(unittest.TestCase):
     def test_prune_old_anchors_tolerates_externally_vanished_file(self):
         anchors_dir = os.path.join(self.tmpdir, "anchors_vanished")
         os.makedirs(anchors_dir, exist_ok=True)
-        keep_path = os.path.join(anchors_dir, "scene_b1_keep00000000_r4.safetensors")
+        keep_path = os.path.join(anchors_dir, "scene_b1_ffffffffffff_r4.safetensors")
         paths = [keep_path] + [
-            os.path.join(anchors_dir, f"scene_b1_old{i:09d}_r4.safetensors")
+            os.path.join(anchors_dir, f"scene_b1_c{i:011x}_r4.safetensors")
             for i in range(scene_lora.MAX_ANCHOR_FILES_PER_ROOT + 1)
         ]
         base_ns = 1_700_000_000_000_000_000
@@ -1055,8 +1061,192 @@ class SceneLoRAPerAnchorLockTests(unittest.TestCase):
 
         self.assertTrue(vanished_once)
         self.assertTrue(os.path.isfile(keep_path))
-        remaining = [f for f in os.listdir(anchors_dir) if f.startswith("scene_b1_") and f.endswith(".safetensors")]
+        remaining = [
+            f
+            for f in os.listdir(anchors_dir)
+            if (parsed := scene_lora._parse_anchor_filename(f)) is not None and parsed[0] == "b1"
+        ]
         self.assertLessEqual(len(remaining), scene_lora.MAX_ANCHOR_FILES_PER_ROOT)
+
+    def test_prune_old_anchors_matches_exact_root_stamp_rank_not_prefix(self):
+        self.assertEqual(
+            scene_lora._parse_anchor_filename("scene_scene-a_0123456789ab_r4.safetensors"),
+            ("scene-a", "0123456789ab", 4),
+        )
+        self.assertEqual(
+            scene_lora._parse_anchor_filename("scene_scene-a_b_0123456789ab_r16.safetensors"),
+            ("scene-a_b", "0123456789ab", 16),
+        )
+        self.assertEqual(
+            scene_lora._parse_anchor_filename("scene_scene-a_0123456789ab_r4_fedcba987654_r8.safetensors"),
+            ("scene-a_0123456789ab_r4", "fedcba987654", 8),
+        )
+        for bad_name in (
+            "scene_scene-a_nothex000000_r4.safetensors",
+            "scene_scene-a_0123456789a_r4.safetensors",
+            "scene_scene-a_0123456789ab_4.safetensors",
+            "scene_scene-a_0123456789ab_r4.safetensors.tmp.123",
+            "scene_scene-a_custom.safetensors",
+            "other_scene-a_0123456789ab_r4.safetensors",
+        ):
+            self.assertIsNone(scene_lora._parse_anchor_filename(bad_name), f"Should reject {bad_name}")
+
+        anchors_dir = os.path.join(self.tmpdir, "anchors_prefix_ids")
+        os.makedirs(anchors_dir, exist_ok=True)
+        base_ns = 1_700_000_000_000_000_000
+
+        # Give unrelated prefix-matching roots (`scene-a_b`, `scene-a_b_c`) and custom files
+        # older timestamps than `scene-a` so a prefix-based pruner would evict them first.
+        unrelated_paths = [
+            os.path.join(anchors_dir, f"scene_scene-a_b_d{i:011x}_r4.safetensors") for i in range(3)
+        ] + [
+            os.path.join(anchors_dir, "scene_scene-a_b_c_e00000000001_r6.safetensors"),
+            os.path.join(anchors_dir, "scene_scene-a_custom.safetensors"),
+        ]
+        for idx, p in enumerate(unrelated_paths):
+            with open(p, "wb") as fh:
+                fh.write(b"unrelated")
+            ts = base_ns + idx * 1_000_000_000
+            os.utime(p, ns=(ts, ts))
+
+        scene_a_paths = [
+            os.path.join(anchors_dir, f"scene_scene-a_a{i:011x}_r4.safetensors")
+            for i in range(scene_lora.MAX_ANCHOR_FILES_PER_ROOT + 2)
+        ]
+        for idx, p in enumerate(scene_a_paths):
+            with open(p, "wb") as fh:
+                fh.write(b"scene-a")
+            ts = base_ns + (100 + idx) * 1_000_000_000
+            os.utime(p, ns=(ts, ts))
+
+        keep_a = scene_a_paths[-1]
+        scene_lora._prune_old_anchors(anchors_dir, "scene-a", keep_a)
+
+        # Every unrelated / prefix-related root file must remain untouched.
+        for p in unrelated_paths:
+            self.assertTrue(os.path.isfile(p), f"Prefix-related or unrelated file was evicted: {p}")
+
+        # Exactly the two oldest `scene-a` files are evicted; the newest MAX_ANCHOR_FILES_PER_ROOT remain.
+        self.assertFalse(os.path.exists(scene_a_paths[0]))
+        self.assertFalse(os.path.exists(scene_a_paths[1]))
+        for p in scene_a_paths[2:]:
+            self.assertTrue(os.path.isfile(p), f"Recent scene-a file was unexpectedly evicted: {p}")
+
+    def test_prefix_related_roots_prune_and_save_concurrently_without_cross_eviction(self):
+        seq_dir = os.path.join(self.tmpdir, "seq_prefix_roots_concurrent")
+        _, seg_a = _write_root_segment(
+            seq_dir,
+            box_id="scene-a",
+            seed=101,
+            fill_value=1.0,
+            created="2026-12-30T12:00:01",
+            index=1,
+            append=False,
+        )
+        _, seg_ab = _write_root_segment(
+            seq_dir,
+            box_id="scene-a_b",
+            seed=202,
+            fill_value=2.0,
+            created="2026-12-30T12:00:02",
+            index=2,
+            append=True,
+        )
+        model = _make_dummy_model()
+
+        anchors_dir = os.path.join(seq_dir, scene_lora.ANCHORS_DIR)
+        os.makedirs(anchors_dir, exist_ok=True)
+        base_ns = 1_700_000_000_000_000_000
+
+        # Pre-populate `scene-a_b` with older files than `scene-a` so prefix matching would evict them.
+        old_ab_paths = []
+        for i in range(2):
+            p = os.path.join(anchors_dir, f"scene_scene-a_b_b{i:011x}_r2.safetensors")
+            scene_lora.save_scene_lora(_make_dummy_adapter(rank=2, value=0.2 + 0.1 * i), p)
+            ts = base_ns + i * 1_000_000_000
+            os.utime(p, ns=(ts, ts))
+            old_ab_paths.append(p)
+
+        old_a_paths = []
+        for i in range(scene_lora.MAX_ANCHOR_FILES_PER_ROOT):
+            p = os.path.join(anchors_dir, f"scene_scene-a_a{i:011x}_r2.safetensors")
+            scene_lora.save_scene_lora(_make_dummy_adapter(rank=2, value=0.5 + 0.1 * i), p)
+            ts = base_ns + (50 + i) * 1_000_000_000
+            os.utime(p, ns=(ts, ts))
+            old_a_paths.append(p)
+
+        # Synchronize `scene-a` pruning with `scene-a_b` post-save/pre-warm-load to prove
+        # their distinct per-root locks run concurrently without cross-root eviction or races.
+        prune_vs_save_barrier = threading.Barrier(2, timeout=3.0)
+        orig_prune = scene_lora._prune_old_anchors
+        orig_save = scene_lora.save_scene_lora
+
+        def wrapped_prune(a_dir: str, safe_id: str, keep_path: str) -> None:
+            if safe_id == "scene-a":
+                prune_vs_save_barrier.wait()
+            orig_prune(a_dir, safe_id, keep_path)
+
+        def wrapped_save(adapter, path) -> str:
+            out = orig_save(adapter, path)
+            parsed = scene_lora._parse_anchor_filename(os.path.basename(out))
+            if parsed is not None and parsed[0] == "scene-a_b":
+                prune_vs_save_barrier.wait()
+            return out
+
+        def fake_adapt(*args, **kwargs):
+            return _make_dummy_adapter(rank=kwargs.get("rank", 4), metadata=kwargs.get("metadata"))
+
+        results: dict[str, tuple] = {}
+        errors: list[BaseException] = []
+
+        def run_root(name: str, seg):
+            try:
+                results[name] = scene_lora.get_or_adapt_scene_lora(model, seg, rank=4, steps=2, blocks="24")
+            except BaseException as exc:
+                errors.append(exc)
+
+        with (
+            mock.patch.object(scene_lora, "adapt_scene_lora", side_effect=fake_adapt),
+            mock.patch.object(scene_lora, "_prune_old_anchors", side_effect=wrapped_prune),
+            mock.patch.object(scene_lora, "save_scene_lora", side_effect=wrapped_save),
+        ):
+            t_a = threading.Thread(target=run_root, args=("scene-a", seg_a))
+            t_ab = threading.Thread(target=run_root, args=("scene-a_b", seg_ab))
+            t_a.start()
+            t_ab.start()
+            t_a.join(timeout=5.0)
+            t_ab.join(timeout=5.0)
+
+        self.assertEqual(errors, [])
+        self.assertEqual(sorted(results.keys()), ["scene-a", "scene-a_b"])
+        path_a = results["scene-a"][1]
+        path_ab = results["scene-a_b"][1]
+        self.assertTrue(os.path.isfile(path_a))
+        self.assertTrue(os.path.isfile(path_ab))
+
+        # `scene-a` evicted only its own oldest file; `scene-a_b` kept all its existing + new files.
+        self.assertFalse(os.path.exists(old_a_paths[0]))
+        for p in old_a_paths[1:]:
+            self.assertTrue(os.path.isfile(p))
+        for p in old_ab_paths:
+            self.assertTrue(os.path.isfile(p), f"scene-a_b file was evicted by scene-a prune: {p}")
+
+        remaining_a = [
+            f
+            for f in os.listdir(anchors_dir)
+            if (parsed := scene_lora._parse_anchor_filename(f)) is not None and parsed[0] == "scene-a"
+        ]
+        remaining_ab = [
+            f
+            for f in os.listdir(anchors_dir)
+            if (parsed := scene_lora._parse_anchor_filename(f)) is not None and parsed[0] == "scene-a_b"
+        ]
+        self.assertEqual(len(remaining_a), scene_lora.MAX_ANCHOR_FILES_PER_ROOT)
+        self.assertEqual(len(remaining_ab), 3)
+        with scene_lora._ANCHOR_LOCKS_GUARD:
+            self.assertEqual(scene_lora._ANCHOR_LOCKS, {})
+        with scene_lora._ANCHOR_ROOT_LOCKS_GUARD:
+            self.assertEqual(scene_lora._ANCHOR_ROOT_LOCKS, {})
 
 
 if __name__ == "__main__":

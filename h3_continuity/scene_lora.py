@@ -70,6 +70,9 @@ TARGET_PRESETS: dict[str, tuple[str, ...]] = {
 }
 
 _SAFE_ID_RE = re.compile(r"[^A-Za-z0-9_-]+")
+_ANCHOR_FILENAME_RE = re.compile(
+    r"^scene_(?P<root_id>[A-Za-z0-9_-]+)_(?P<stamp>[0-9a-f]{12})_r(?P<rank>\d+)\.safetensors$"
+)
 _MEM_CACHE: OrderedDict[tuple[str, int | None, int | None, int | None, int | None], "SceneLoRAAdapter"] = OrderedDict()
 _MEM_CACHE_LOCK = threading.Lock()
 _MEM_CACHE_MAX = 8
@@ -1753,13 +1756,20 @@ def scene_anchor_path(
     return os.path.join(os.fspath(seq_folder), ANCHORS_DIR, filename), stamp_tag
 
 
+def _parse_anchor_filename(filename: str) -> tuple[str, str, int] | None:
+    """Parse `scene_<safe_id>_<12-hex-stamp>_r<rank>.safetensors` into `(safe_id, stamp_tag, rank)`."""
+    match = _ANCHOR_FILENAME_RE.match(filename)
+    if match is None:
+        return None
+    return match.group("root_id"), match.group("stamp"), int(match.group("rank"))
+
+
 def _prune_old_anchors(anchors_dir: str, safe_id: str, keep_path: str) -> None:
-    prefix = f"scene_{safe_id}_"
     try:
         entries = [
             os.path.join(anchors_dir, name)
             for name in os.listdir(anchors_dir)
-            if name.startswith(prefix) and name.endswith(".safetensors")
+            if (parsed := _parse_anchor_filename(name)) is not None and parsed[0] == safe_id
         ]
     except OSError:
         return
