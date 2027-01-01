@@ -267,6 +267,47 @@ export function trackIndices(state, index, trackIndex = null) {
   if (!enabled(state)) return state.boxes.map((_,i)=>i);
   return state.boxes.map((_,i)=>i).filter(i=>state.boxes[i].track===state.boxes[index].track).sort((a,b)=>state.boxes[a].start-state.boxes[b].start);
 }
+export function moveBounds(state, selectedIndices, trackIndex = null) {
+  const boxes = state?.boxes ?? [];
+  if (!boxes.length) return { canMoveEarlier: false, canMoveLater: false };
+  const valid = [];
+  for (const idx of selectedIndices ?? []) {
+    if (Number.isInteger(idx) && idx >= 0 && idx < boxes.length) valid.push(idx);
+  }
+  if (!valid.length) return { canMoveEarlier: false, canMoveLater: false };
+  if (!enabled(state)) {
+    let minIdx = valid[0], maxIdx = valid[0];
+    for (let i = 1; i < valid.length; i++) {
+      if (valid[i] < minIdx) minIdx = valid[i];
+      if (valid[i] > maxIdx) maxIdx = valid[i];
+    }
+    return { canMoveEarlier: minIdx > 0, canMoveLater: maxIdx < boxes.length - 1 };
+  }
+  const selectedSet = new Set(valid);
+  const seenTracks = new Set();
+  let canMoveEarlier = false;
+  let canMoveLater = false;
+  for (const idx of valid) {
+    const trackId = boxes[idx]?.track;
+    if (seenTracks.has(trackId)) continue;
+    seenTracks.add(trackId);
+    const order = trackIndices(state, idx, trackIndex);
+    let firstSelected = -1, lastSelected = -1, firstUnselected = -1, lastUnselected = -1;
+    for (let pos = 0; pos < order.length; pos++) {
+      if (selectedSet.has(order[pos])) {
+        if (firstSelected < 0) firstSelected = pos;
+        lastSelected = pos;
+      } else {
+        if (firstUnselected < 0) firstUnselected = pos;
+        lastUnselected = pos;
+      }
+    }
+    if (firstUnselected >= 0 && lastSelected > firstUnselected) canMoveEarlier = true;
+    if (firstSelected >= 0 && lastUnselected > firstSelected) canMoveLater = true;
+    if (canMoveEarlier && canMoveLater) break;
+  }
+  return { canMoveEarlier, canMoveLater };
+}
 export function previousIndex(state, index, adjacent = true, durationOrIndex = null) {
   if (durationOrIndex && typeof durationOrIndex === 'object') {
     if (adjacent && durationOrIndex.prevIndex) return durationOrIndex.prevIndex[index] ?? null;

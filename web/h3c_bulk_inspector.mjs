@@ -1,8 +1,8 @@
 // Multi-clip bulk inspector, attribute clipboard, and Paste Attributes modal.
 // Zero ComfyUI imports so Node DOM tests run directly with tests/web/fake_dom.mjs.
-import * as model from './h3c_timeline_model.mjs?v=be3916130291';
-import * as videoLayers from './h3c_layers.mjs?v=be3916130291';
-import * as tracks from './h3c_tracks.mjs?v=ca10f9a992d3';
+import * as model from './h3c_timeline_model.mjs?v=53d1d6854644';
+import * as videoLayers from './h3c_layers.mjs?v=53d1d6854644';
+import * as tracks from './h3c_tracks.mjs?v=45d9e51396df';
 import { setText, syncChildren, ensureFocusStyle } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
@@ -18,7 +18,7 @@ import {
   syncLoraSelectOptions,
 } from './h3c_lora_controls.mjs?v=54d8aa26e1c2';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=9fd31c49c7ac';
-import { formatClipSpeedInputValue, parseCustomSpeedInput } from './h3c_retime_controls.mjs?v=813f24176833';
+import { formatClipSpeedInputValue, parseCustomSpeedInput } from './h3c_retime_controls.mjs?v=8cac7520f0a9';
 
 const STYLE_ID = 'h3ct-bulk-style';
 const MIXED_SENTINEL = '__h3c_mixed__';
@@ -57,6 +57,22 @@ const CSS = `
   display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
   padding-bottom: 8px; border-bottom: 1px solid #2c313c;
 }
+.h3ct-bulk-title-row {
+  display: inline-flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.h3ct-bulk-close {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 24px; height: 24px; padding: 0; border-radius: 4px;
+  border: 1px solid transparent; background: transparent; color: #9aa4b4;
+  font-size: 16px; line-height: 1; cursor: pointer;
+}
+.h3ct-bulk-close:hover { background: #262c38; color: #e8ecf2; border-color: #3a4254; }
+.h3ct-bulk-close:focus-visible { outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color); outline-offset: var(--h3c-focus-offset, 1px); }
+.h3ct-bulk-panel.is-drawer { flex: 1 1 auto; min-height: 0; gap: 8px; }
+.h3ct-bulk-panel.is-drawer .h3ct-bulk-head { flex-direction: column; align-items: stretch; gap: 8px; }
+.h3ct-bulk-panel.is-drawer .h3ct-bulk-title-row { display: flex; width: 100%; }
+.h3ct-bulk-panel.is-drawer .h3ct-bulk-actions { gap: 5px; }
+.h3ct-bulk-panel.is-drawer .h3ct-bulk-grid { overflow-y: auto; flex: 1 1 auto; min-height: 0; padding-right: 2px; }
 .h3ct-bulk-title {
   font-size: 13px; font-weight: 600; color: #e8ecf2;
   display: inline-flex; align-items: center; gap: 6px;
@@ -999,6 +1015,8 @@ export function openPasteAttributesDialog({
   });
 }
 
+let nextBulkInspectorId = 0;
+
 export class BulkInspector {
   constructor(editor) {
     ensureStyle();
@@ -1008,15 +1026,34 @@ export class BulkInspector {
     this._loraRowPool = [];
     this._loraOverrideDraft = false;
 
+    this.panelId = `h3ct-bulk-inspector-${++nextBulkInspectorId}`;
     this.root = el('div', 'h3ct-bulk-panel');
+    this.root.id = this.panelId;
     this.root.dataset.role = 'bulk-inspector';
+    this.root.setAttribute('role', 'region');
+    this.root.setAttribute('aria-label', 'Bulk Inspector');
     this.root.hidden = true;
+    this.compactHost = null;
+    this._hostEl = null;
+    this.onClose = null;
 
     const head = el('div', 'h3ct-bulk-head');
+    const titleRow = el('div', 'h3ct-bulk-title-row');
     this.titleEl = el('div', 'h3ct-bulk-title');
     this.countBadge = el('span', 'h3ct-bulk-badge');
     this.titleLabel = el('span');
     this.titleEl.append(this.countBadge, this.titleLabel);
+    this.closeBtn = el('button', 'h3ct-bulk-close', '×');
+    this.closeBtn.type = 'button';
+    this.closeBtn.dataset.action = 'bulk-close';
+    this.closeBtn.setAttribute('aria-label', 'Close bulk inspector');
+    this.closeBtn.title = 'Close bulk inspector drawer';
+    this.closeBtn.hidden = true;
+    this.closeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.onClose?.();
+    });
+    titleRow.append(this.titleEl, this.closeBtn);
 
     this.copyBtn = btn('Copy Attributes', 'Copy attributes from the primary selected clip (Ctrl/Cmd+Shift+C)', () => {
       this.editor.copyAttributes();
@@ -1041,7 +1078,7 @@ export class BulkInspector {
 
     const actions = el('div', 'h3ct-bulk-actions');
     actions.append(this.copyBtn, this.pasteBtn, this.duplicateBtn, this.renderBtn, this.clearBtn);
-    head.append(this.titleEl, actions);
+    head.append(titleRow, actions);
 
     this.noticeEl = el('p', 'h3ct-bulk-notice');
     this.noticeEl.setAttribute('role', 'status');
@@ -1403,6 +1440,33 @@ export class BulkInspector {
       'Prompt text, story beats, and First/Last frame uploads are edited per clip to prevent accidental overwrites.');
 
     this.root.append(head, this.noticeEl, grid, this.excludedNote);
+  }
+
+  mountDrawer(hostEl, { open = false } = {}) {
+    if (!hostEl) return;
+    const isCompact = hostEl === this.compactHost;
+    if (this._hostEl && this._hostEl !== hostEl && this._hostEl !== this.compactHost) {
+      this._hostEl.hidden = true;
+    }
+    this._hostEl = hostEl;
+    if (this.root.parentNode !== hostEl) {
+      if (isCompact) {
+        if (typeof hostEl.prepend === 'function') hostEl.prepend(this.root);
+        else hostEl.insertBefore?.(this.root, hostEl.firstChild ?? null);
+      } else {
+        hostEl.append(this.root);
+      }
+    }
+    this.root.classList.toggle('is-drawer', !isCompact);
+    if (this.closeBtn) this.closeBtn.hidden = isCompact;
+    if (isCompact) {
+      const isBulk = Boolean(this.editor?.box?.()) && (this.editor?.selectedIds?.size ?? 0) > 1;
+      this.root.hidden = !isBulk;
+    } else {
+      const visible = Boolean(open);
+      hostEl.hidden = !visible;
+      this.root.hidden = !visible;
+    }
   }
 
   _isBlocked() {
