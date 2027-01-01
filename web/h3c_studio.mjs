@@ -7,7 +7,7 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { classifyRenderFailure, estimateRemainingMs, formatDuration, formatRenderFailureForCopy, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=778a7265822b';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=73fc8d0981b9';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=8dcc62658fc8';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=ece32c404ac2';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=62c0e42cdf0b';
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
@@ -32,7 +32,7 @@ import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMe
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=58d3d64301fd';
 import {StoryboardView} from './h3c_storyboard_view.mjs?v=867358f9b7fc';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=fb680f5c8c8c';
-import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=d69a997372c4';
+import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=64f5dee190ba';
 import {NLE_EXPORT_URL, buildNleExportPayload} from './h3c_nle_export.mjs?v=d48762da8acb';
 import {executeMatchFrame, resolveLivePlayheadMatch} from './h3c_frame_capture.mjs?v=22e62b6eca28';
 import {CACHED_REF_COPY, CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=9dd0303fc119';
@@ -182,6 +182,8 @@ const CSS = `
 .h3cx-studio :is(.h3ct-button,.h3cs-button):not([role=tab])[aria-pressed=true]{background:var(--h3b-pressed);border-color:var(--h3b-pressed-line);color:#e3edff}
 .h3cx-studio :is(.h3ct-primary,.h3cs-primary):not(:has(>.h3ci-sr)){background:var(--h3b-accent);border-color:var(--h3b-accent-line);color:#fff}
 .h3cx-studio :is(.h3ct-primary,.h3cs-primary):not(:has(>.h3ci-sr)):hover:not(:disabled){background:var(--h3b-accent-hover,#335ea6);border-color:var(--h3b-accent-hover-line,#6b97e0)}
+.h3cx-studio :is(.h3ct-button,.h3cs-button).h3c-btn-danger{background:var(--h3c-danger);border-color:var(--h3c-danger-border);color:var(--h3c-text-on-accent,#fff);font-weight:600}
+.h3cx-studio :is(.h3ct-button,.h3cs-button).h3c-btn-danger:hover:not(:disabled){background:var(--h3c-danger-hover);border-color:var(--h3c-danger-hover-border)}
 .h3cx-studio .h3ci-button svg{width:16px;height:16px;flex:0 0 16px}
 .h3cx-studio .h3ci-button:has(>.h3ci-caption){padding:3px 10px 3px 8px!important}
 .h3cx-studio .h3ci-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
@@ -280,8 +282,31 @@ const CSS = `
 .h3cx-project-section:has(> :only-child:empty){display:none}
 .h3cx-project-prompt>*>.h3ct-label:first-child{display:none}
 .h3cx-project-section>.h3cx-note{font-size:12px}
-.h3cx-project-files{display:flex;flex-wrap:wrap;gap:12px}
+.h3cx-project-section>.h3cx-note:empty{display:none}
+.h3cx-project-section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.h3cx-project-files{display:flex;flex-direction:column;gap:12px}
 .h3cx-project-files .h3cs-row{flex-wrap:wrap}
+.h3cx-project-routine{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.h3cx-project-zone{display:flex;flex-direction:column;gap:10px;padding:12px 14px;border:1px solid var(--h3c-border);border-radius:8px;background:var(--h3c-surface)}
+.h3cx-project-zone-head{display:flex;flex-direction:column;gap:2px}
+.h3cx-project-zone-title{margin:0;font-size:13px;font-weight:600;color:var(--h3c-text-strong)}
+.h3cx-project-zone-desc{margin:0;font-size:12px;color:var(--h3c-text-muted);line-height:1.45}
+.h3cx-project-zone-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.h3cx-project-backups .h3cx-project-zone-actions{justify-content:space-between}
+.h3cx-project-backups-primary{display:inline-flex;flex-wrap:wrap;align-items:center;gap:10px}
+.h3cx-project-backups-secondary{display:inline-flex;flex-wrap:wrap;align-items:center;gap:8px}
+.h3cx-project-disclosure{border:1px solid var(--h3c-border);border-radius:8px;background:var(--h3c-surface);overflow:hidden}
+.h3cx-project-disclosure-summary{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:36px;padding:8px 14px;font-size:13px;font-weight:600;color:var(--h3c-text-strong);cursor:pointer;list-style:none}
+.h3cx-project-disclosure-summary::-webkit-details-marker{display:none}
+.h3cx-project-disclosure-summary::after{content:'▸';font-size:12px;color:var(--h3c-text-muted);transition:transform .15s}
+.h3cx-project-disclosure[open]>.h3cx-project-disclosure-summary::after{transform:rotate(90deg)}
+.h3cx-project-disclosure-summary:hover{background:var(--h3b-hover)}
+.h3cx-project-disclosure-summary:focus-visible{outline:var(--h3c-focus-width,2px) solid var(--h3c-focus-color,#8fbcff);outline-offset:var(--h3c-focus-offset-inset,-2px)}
+.h3cx-project-disclosure-body{display:flex;flex-direction:column;gap:8px;padding:10px 14px 12px;border-top:1px solid var(--h3c-border)}
+.h3cx-project-danger-zone{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:12px 14px;border:1px solid var(--h3c-danger-surface-border);border-radius:8px;background:var(--h3c-danger-surface)}
+.h3cx-project-danger-zone .h3cx-project-zone-title{color:var(--h3c-danger-text)}
+.h3cx-project-danger-zone .h3cx-project-zone-desc{color:var(--h3c-text)}
+.h3cx-project-danger-zone .h3c-btn-danger{flex-shrink:0}
 .h3cx-project-section>button{align-self:flex-start}
 .h3cx-project-notes{margin:0;padding-left:18px;color:var(--h3b-muted);font-size:12px;display:flex;flex-direction:column;gap:4px}
 .h3cx-studio .h3ct-callout,.h3cx-inspector .h3ct-mode.problem{margin:0;padding:8px 10px;border:1px solid #ff8a8040;border-radius:6px;background:#ff8a8012;color:#ffc2bb;font-size:12px;line-height:1.5}
@@ -1921,14 +1946,17 @@ export class Studio {
     });
     this.activityStopBtn.hidden = true;
     this._stillBatchLock = createAsyncLock();
-    const syncStillBatchBusy = (busy) => {
+    this._activeStillBatchLock = null;
+    this._unsubStillBatchLock = null;
+    this._syncStillBatchBusy = (busy) => {
       for (const btn of [this.stillBatchRetryBtn, this.stillBatchSkipBtn, this.stillBatchCancelBtn]) {
-        if (btn) btn.disabled = busy;
+        if (btn) btn.disabled = Boolean(busy);
       }
     };
-    this._stillBatchLock.subscribe(syncStillBatchBusy);
+    this._activeStillBatchLock = this._stillBatchLock;
+    this._unsubStillBatchLock = this._stillBatchLock.subscribe(this._syncStillBatchBusy);
     this.stillBatchRetryBtn = button('Retry', 'Retry the failed still and resume batch generation', () => (
-      runAsyncAction({ button: this.stillBatchRetryBtn, busyLabel: 'Retrying…', lock: this._stillBatchLock }, async () => {
+      runAsyncAction({ button: this.stillBatchRetryBtn, busyLabel: 'Retrying…', lock: this._resolveStillBatchLock() }, async () => {
         this.hideErrorNotice();
         const target = this.host?.retryStillBatch ? this.host : this.host?.editor?.host;
         try {
@@ -1940,7 +1968,7 @@ export class Studio {
     ), 'h3ct-primary h3cx-still-retry');
     this.stillBatchRetryBtn.hidden = true;
     this.stillBatchSkipBtn = button('Skip', 'Skip the failed still and continue to the next queued still', () => (
-      runAsyncAction({ button: this.stillBatchSkipBtn, busyLabel: 'Skipping…', lock: this._stillBatchLock }, async () => {
+      runAsyncAction({ button: this.stillBatchSkipBtn, busyLabel: 'Skipping…', lock: this._resolveStillBatchLock() }, async () => {
         this.hideErrorNotice();
         const target = this.host?.skipStillBatchItem ? this.host : this.host?.editor?.host;
         try {
@@ -1952,6 +1980,7 @@ export class Studio {
     ), 'h3cx-still-skip');
     this.stillBatchSkipBtn.hidden = true;
     this.stillBatchCancelBtn = button('Cancel', 'Cancel the paused still batch and keep completed candidates', () => {
+      if (this._resolveStillBatchLock()?.busy) return;
       this.hideErrorNotice();
       const target = this.host?.cancelStillBatch ? this.host : this.host?.editor?.host;
       target?.cancelStillBatch?.();
@@ -2501,11 +2530,13 @@ export class Studio {
     this.archiveIncludeTakesInput.setAttribute('aria-label', 'Include archived takes');
     this.archiveIncludeTakesRow = el('label', 'h3cx-autosave-row');
     this.archiveIncludeTakesRow.append(this.archiveIncludeTakesInput, el('span', null, 'Include archived takes'));
-    this.projectFileNote = el('p', 'h3cx-note', 'Portable .h3c-archive.zip backups (with takes, audio, stills, and scene maps), lightweight JSON export, duplicate, and instant checkpoints.');
     this.checkpointList = el('div');
     this.projectActionNote = el('p', 'h3cx-note');
     this.projectActionNote.setAttribute('aria-live', 'polite');
     this.projectStill = el('div');
+    const projectHead = el('div', 'h3cx-project-section-head');
+    projectHead.append(el('h3', 'h3cx-title', 'Project & Checkpoints'), this.autosaveRow);
+    this.projectFiles.append(this.checkpointList);
     const notes = el('ul', 'h3cx-project-notes');
     for (const note of ['Each Clip is one generated shot on the timeline.',
       formatUnwiredSocketGuidance('text_generator', 'projectGraphSettings'),
@@ -2516,7 +2547,7 @@ export class Studio {
     this.pages.project.append(
       section('Shared prompt', el('p', 'h3cx-note', 'Applies to every clip.'), this.projectPrompt),
       section(null, this.projectChain),
-      section('Project & Checkpoints', this.autosaveRow, this.archiveIncludeTakesRow, this.projectFiles, this.projectFileNote, this.projectActionNote, this.checkpointList),
+      section(null, projectHead, this.projectFiles, this.projectActionNote),
       section(null, this.projectStill),
       section('Graph settings', notes, this.projectTextGeneratorBanner, back));
     this.focus.append(focusHead, this.focusBody);
@@ -3800,12 +3831,19 @@ export class Studio {
     elStatus.setAttribute?.('role', isError ? 'alert' : 'status');
   }
 
-  async downloadDiagnostics({ buttonEl = null } = {}) {
+  async downloadDiagnostics({ buttonEl = null, reportToProjectNote = false } = {}) {
     this._diagnosticsLock ??= createAsyncLock();
     return runAsyncAction(
       { button: buttonEl, busyLabel: 'Downloading…', lock: this._diagnosticsLock },
       async () => {
-        const inShortcutsDialog = Boolean(this.shortcutsDialog?.open || buttonEl === this.shortcutsDiagnosticsBtn);
+        const inShortcutsDialog = Boolean(
+          this.shortcutsDialog?.open ||
+          (buttonEl && this.shortcutsDiagnosticsBtn && buttonEl === this.shortcutsDiagnosticsBtn),
+        );
+        const inProjectSettings = Boolean(
+          reportToProjectNote ||
+          (buttonEl && this.projectDiagnosticsBtn && buttonEl === this.projectDiagnosticsBtn),
+        );
         if (inShortcutsDialog) this._setShortcutsDiagnosticsStatus('');
         try {
           const basePath = '/h3c/diagnostics/bundle';
@@ -3853,16 +3891,22 @@ export class Studio {
           if (inShortcutsDialog) {
             this._setShortcutsDiagnosticsStatus('Diagnostics bundle downloaded.');
           }
+          if (inProjectSettings && this.projectActionNote) {
+            this.projectActionNote.textContent = 'Diagnostics bundle downloaded.';
+          }
           this.showStatusToast?.('Diagnostics bundle downloaded.');
           return { ok: true, filename };
         } catch (error) {
+          const detail = formatUserError(error, 'Something went wrong. Please try again.');
+          const prefix = 'Could not download diagnostics';
+          const message = !detail.toLowerCase().startsWith(prefix.toLowerCase())
+            ? `${prefix}: ${detail}`
+            : detail;
           if (inShortcutsDialog) {
-            const detail = formatUserError(error, 'Something went wrong. Please try again.');
-            const prefix = 'Could not download diagnostics';
-            const message = !detail.toLowerCase().startsWith(prefix.toLowerCase())
-              ? `${prefix}: ${detail}`
-              : detail;
             this._setShortcutsDiagnosticsStatus(message, { isError: true });
+          }
+          if (inProjectSettings && this.projectActionNote) {
+            this.projectActionNote.textContent = message;
           }
           this._showRecoveryError('Could not download diagnostics', error);
           return { ok: false, error };
@@ -3890,10 +3934,32 @@ export class Studio {
     }
   }
 
+  _resolveStillBatchLock(host = this.host) {
+    const hostLock = typeof host?.stillBatchLock === 'function'
+      ? host.stillBatchLock()
+      : (host?.stillBatchLock?.run ? host.stillBatchLock : null);
+    const editorHost = host?.editor?.host;
+    const editorHostLock = typeof editorHost?.stillBatchLock === 'function'
+      ? editorHost.stillBatchLock()
+      : (editorHost?.stillBatchLock?.run ? editorHost.stillBatchLock : null);
+    const controlLock = host?.editor?.stillBatch?.recoveryLock ?? null;
+    const lock = hostLock ?? editorHostLock ?? controlLock ?? this._stillBatchLock ?? null;
+    if (lock && lock !== this._activeStillBatchLock) {
+      this._unsubStillBatchLock?.();
+      this._activeStillBatchLock = lock;
+      this._unsubStillBatchLock = typeof lock.subscribe === 'function' && typeof this._syncStillBatchBusy === 'function'
+        ? lock.subscribe(this._syncStillBatchBusy)
+        : null;
+      this._syncStillBatchBusy?.(Boolean(lock.busy));
+    }
+    return lock;
+  }
+
   _syncStillBatchActivity(host, watch = null) {
     const batch = host?.stillBatch?.() ?? host?.editor?.host?.stillBatch?.() ?? null;
     if (batch) {
       if (this._activityOverride && !this._stillBatchActivity) return;
+      const lock = this._resolveStillBatchLock(host);
       const scopedWatch = watch ?? host?.watch?.() ?? host?.editor?.host?.watch?.() ?? null;
       const titleOf = (id) => host?.titleOf?.(id) ?? host?.editor?.host?.titleOf?.(id) ?? '';
       const nodeTypeOf = (id) => host?.nodeTypeOf?.(id) ?? host?.editor?.host?.nodeTypeOf?.(id) ?? '';
@@ -3921,13 +3987,16 @@ export class Studio {
         if (this.stillBatchRetryBtn) this.stillBatchRetryBtn.hidden = false;
         if (this.stillBatchSkipBtn) this.stillBatchSkipBtn.hidden = false;
         if (this.stillBatchCancelBtn) this.stillBatchCancelBtn.hidden = false;
+        this._syncStillBatchBusy?.(Boolean(lock?.busy));
         this._stillBatchActivity = true;
         this._syncActivityVisibility?.();
       } else {
+        const hasInterruptError = Boolean(batch.interruptError);
         const text = stillBatchProgressText(batch, scopedWatch, {
           titleOf,
           nodeTypeOf,
           includeStatus: !this.connectionPill,
+          includeError: hasInterruptError,
         });
         const cancel = host?.cancelStillBatch ? () => host.cancelStillBatch()
           : host?.editor?.host?.cancelStillBatch ? () => host.editor.host.cancelStillBatch()
@@ -3935,7 +4004,7 @@ export class Studio {
         const stop = host?.stopStillBatch ? () => host.stopStillBatch()
           : host?.editor?.host?.stopStillBatch ? () => host.editor.host.stopStillBatch()
           : null;
-        this.showActivity({text, onStop: cancel ?? stop});
+        this.showActivity({text, onStop: cancel ?? stop, error: hasInterruptError});
         if (this.stillBatchRetryBtn) this.stillBatchRetryBtn.hidden = true;
         if (this.stillBatchSkipBtn) this.stillBatchSkipBtn.hidden = true;
         if (this.stillBatchCancelBtn) this.stillBatchCancelBtn.hidden = true;
@@ -4579,7 +4648,7 @@ export class Studio {
             : `Exported project archive (${filename}).`;
         } catch (err) { this.projectActionNote.textContent = formatUserError(err, 'Could not export project archive. Try again.'); }
       });
-    });
+    }, 'h3ct-primary');
     const importArchiveBtn = button('Import archive', 'Restore a self-contained .h3c-archive.zip backup as a new project', () => {
       if (projectLock.busy) return;
       const busy = host.newProjectBusy?.('switch');
@@ -4663,6 +4732,9 @@ export class Studio {
         } catch (err) { this.projectActionNote.textContent = formatUserError(err, 'Could not import legacy stories. Try again.'); }
       });
     });
+    const diagnosticsBtn = this.projectDiagnosticsBtn = button('Download diagnostics', 'Download a redacted diagnostics bundle for troubleshooting', () => (
+      this.downloadDiagnostics({ buttonEl: diagnosticsBtn, reportToProjectNote: true })
+    ));
     const deleteStoryBtn = button('Delete story', 'Delete the current saved story from Studio (media renders are kept)', async () => {
       if (projectLock.busy) return;
       if (host.project) return;
@@ -4693,10 +4765,54 @@ export class Studio {
           await this.refreshCheckpoints();
         } catch (err) { this.projectActionNote.textContent = formatUserError(err, 'Could not delete story. Try again.'); }
       });
-    });
+    }, 'h3c-btn-danger');
     this._projectMutationButtons = [saveCp, dupBtn, exportArchiveBtn, importArchiveBtn, importBtn, deleteStoryBtn];
     this._syncProjectMutationButtons();
-    this.projectFiles.append(libraryBtn, saveCp, dupBtn, exportArchiveBtn, importArchiveBtn, exportBtn, exportDatasetBtn, importBtn, migrateBtn, deleteStoryBtn);
+
+    const routineGroup = el('div', 'h3cx-project-routine');
+    routineGroup.dataset.projectZone = 'routine';
+    routineGroup.append(libraryBtn, saveCp, dupBtn);
+
+    const backupsGroup = el('section', 'h3cx-project-zone h3cx-project-backups');
+    backupsGroup.dataset.projectZone = 'backups';
+    const backupsHead = el('div', 'h3cx-project-zone-head');
+    backupsHead.append(
+      el('h4', 'h3cx-project-zone-title', 'Backups & transfers'),
+      el('p', 'h3cx-project-zone-desc', 'Create portable .h3c-archive.zip backups with media, or export lightweight JSON project manifests.'),
+    );
+    const backupsActions = el('div', 'h3cx-project-zone-actions');
+    const backupsPrimary = el('div', 'h3cx-project-backups-primary');
+    backupsPrimary.append(exportArchiveBtn);
+    if (this.archiveIncludeTakesRow) backupsPrimary.append(this.archiveIncludeTakesRow);
+    const backupsSecondary = el('div', 'h3cx-project-backups-secondary');
+    backupsSecondary.append(importArchiveBtn, exportBtn, importBtn);
+    backupsActions.append(backupsPrimary, backupsSecondary);
+    backupsGroup.append(backupsHead, backupsActions);
+
+    const advancedDetails = el('details', 'h3cx-project-disclosure');
+    advancedDetails.dataset.projectZone = 'advanced';
+    advancedDetails.setAttribute('data-managed-disclosure', '');
+    const advancedSummary = el('summary', 'h3cx-project-disclosure-summary', 'Advanced & maintenance');
+    const advancedBody = el('div', 'h3cx-project-disclosure-body');
+    const advancedActions = el('div', 'h3cx-project-zone-actions');
+    advancedActions.append(exportDatasetBtn, migrateBtn, diagnosticsBtn);
+    const advancedDesc = el('p', 'h3cx-project-zone-desc', 'Diagnostics bundles are automatically redacted to strip local file paths and sensitive environment tokens.');
+    advancedBody.append(advancedActions, advancedDesc);
+    advancedDetails.append(advancedSummary, advancedBody);
+
+    const dangerZone = el('section', 'h3cx-project-danger-zone');
+    dangerZone.dataset.projectZone = 'danger';
+    const dangerHead = el('div', 'h3cx-project-zone-head');
+    dangerHead.append(
+      el('h4', 'h3cx-project-zone-title', 'Danger zone'),
+      el('p', 'h3cx-project-zone-desc', 'Removes the saved story from Studio. Rendered media files on disk are kept.'),
+    );
+    dangerZone.append(dangerHead, deleteStoryBtn);
+
+    const children = [routineGroup];
+    if (this.checkpointList) children.push(this.checkpointList);
+    children.push(backupsGroup, advancedDetails, dangerZone);
+    this.projectFiles.append(...children);
     await this.refreshCheckpoints();
   }
 
@@ -5150,7 +5266,7 @@ export class Studio {
   buildShortcutsDialog() {
     const modal = this.shortcutsModal = new ShortcutsModal(this);
     this.shortcutsDialog = modal.dialog;
-    this.shortcutsDiagnosticsBtn = modal.diagnosticsButton;
+    this.shortcutsDiagnosticsBtn = modal.diagnosticsButton ?? null;
     this.shortcutsDiagnosticsStatus = modal.diagnosticsStatus;
     this._shortcutsModeGroup = modal.modeGroup;
     this._shortcutsModeRadio = modal.modeRadio;
@@ -5248,6 +5364,14 @@ export class Studio {
     this._newProjectController?.close({ restoreFocus: false });
     this.host?.history.endGroup();
     this._teardownTransientUi();
+    if (this._activeStillBatchLock && this._activeStillBatchLock !== this._stillBatchLock) {
+      this._unsubStillBatchLock?.();
+      this._activeStillBatchLock = this._stillBatchLock ?? null;
+      this._unsubStillBatchLock = this._stillBatchLock && typeof this._syncStillBatchBusy === 'function'
+        ? this._stillBatchLock.subscribe(this._syncStillBatchBusy)
+        : null;
+      this._syncStillBatchBusy?.(Boolean(this._stillBatchLock?.busy));
+    }
     this.announcer?.clear?.();
     this._lastExportAnnouncement = '';
     this._clearProgressTick?.();

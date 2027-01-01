@@ -1042,13 +1042,13 @@ def main():
           return {
             surface: dlg?.hasAttribute('data-h3c-surface') ?? false,
             searchType: search?.type || '',
-            diagVisible: Boolean(diag && !diag.hidden),
+            diagPresent: Boolean(diag),
             bodyRole: body?.getAttribute('role') || '',
           };
         }''')
         assert sc_meta['surface'] is True, sc_meta
         assert sc_meta['searchType'] == 'text', sc_meta
-        assert sc_meta['diagVisible'] is True, sc_meta
+        assert sc_meta['diagPresent'] is False, sc_meta
         assert sc_meta['bodyRole'] != 'listbox', sc_meta
         v_sc = run_axe_contrast(
             page,
