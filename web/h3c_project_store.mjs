@@ -2,7 +2,7 @@
 // Uses debounced event-driven writes (zero polling timers), serialized in-flight saves,
 // cross-project generation guards, and non-blocking revision mismatch checks.
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {canonicalJson} from './h3c_project_switch.mjs?v=48dd0ae1f265';
+import {canonicalJson} from './h3c_project_switch.mjs?v=88be0caede3c';
 import {formatUserError, parseRetryAfterMs, readJsonResponseSafe} from './h3c_copy.mjs?v=9dd0303fc119';
 
 const MAX_ERROR_REASON_LEN = 160;
@@ -644,7 +644,7 @@ export class ProjectStoreClient {
     return {...normalized};
   }
 
-  async saveSafetyCheckpoint(name, payload = {}, {force = false} = {}) {
+  async saveSafetyCheckpoint(name, payload = {}, {force = false, throwOnError = false} = {}) {
     if (!this.projectId) return null;
     if (!force && !this.isPreDestructiveEnabled()) return null;
     const pid = this.projectId;
@@ -666,6 +666,7 @@ export class ProjectStoreClient {
       } catch {
         // Non-blocking callback.
       }
+      if (throwOnError) throw error;
       return null;
     }
   }

@@ -1214,6 +1214,7 @@ export class TimelineEditor {
     this.stale = true;
     this.queuing = false;
     this.flattening = false;
+    this._pendingSafetyDeleteToken = null;
     this.batchBusy = false;
     this.importingVideos = false;
     this.importNote = '';
@@ -2693,6 +2694,7 @@ export class TimelineEditor {
   // Host calls
 
   load() {
+    this._pendingSafetyDeleteToken = null;
     this.editRevision=(this.editRevision??0)+1;
     const nextCtx = this.host?.referenceContext?.() ?? null;
     if (this._loadedContext !== undefined && this._loadedContext !== nextCtx) {
@@ -3658,50 +3660,57 @@ export class TimelineEditor {
     return this.deleteSelected({ lift: false });
   }
 
-  _triggerPreDestructiveSnapshot(name, timelineSnapshot = null) {
+  _shouldSavePreDestructiveSnapshot() {
+    const projectStore = this.host?.projectStore;
+    if (!projectStore?.projectId) return false;
+    if (typeof projectStore.isPreDestructiveEnabled === 'function' && !projectStore.isPreDestructiveEnabled()) {
+      return false;
+    }
+    return typeof projectStore.saveSafetyCheckpoint === 'function'
+      || typeof projectStore.saveCheckpoint === 'function';
+  }
+
+  _triggerPreDestructiveSnapshot(name, timelineSnapshot = null, { throwOnError = false, sequence = null } = {}) {
     const projectStore = this.host?.projectStore;
     if (!projectStore?.projectId) return Promise.resolve(null);
     if (typeof projectStore.isPreDestructiveEnabled === 'function' && !projectStore.isPreDestructiveEnabled()) {
       return Promise.resolve(null);
     }
-    const sequence = this.host?.sequenceName?.() ?? '';
+    const seq = sequence ?? (this.host?.sequenceName?.() ?? '');
     const timeline = timelineSnapshot ?? model.serialize(this.state);
-    const payload = { timeline, sequence, kind: 'pre_destructive' };
+    const payload = { timeline, sequence: seq, kind: 'pre_destructive' };
     try {
       const promise = typeof projectStore.saveSafetyCheckpoint === 'function'
-        ? projectStore.saveSafetyCheckpoint(name, { timeline, sequence })
+        ? projectStore.saveSafetyCheckpoint(name, { timeline, sequence: seq }, { throwOnError })
         : (typeof projectStore.saveCheckpoint === 'function'
           ? projectStore.saveCheckpoint(name, payload)
           : null);
-      if (!promise || typeof promise.then !== 'function') return Promise.resolve(null);
-      return promise.catch((err) => {
+      if (!promise || typeof promise.then !== 'function') {
+        if (throwOnError) return Promise.reject(new Error('Safety checkpoint could not be started.'));
+        return Promise.resolve(null);
+      }
+      return promise.then((res) => {
+        if (throwOnError && (!res || res.ok === false)) {
+          throw new Error(res?.error || 'Safety checkpoint was not saved.');
+        }
+        return res;
+      }, (err) => {
+        if (throwOnError) throw err;
         console.warn('[h3c] Pre-destructive safety snapshot failed:', err);
         return null;
       });
     } catch (err) {
+      if (throwOnError) return Promise.reject(err);
       console.warn('[h3c] Pre-destructive safety snapshot failed:', err);
       return Promise.resolve(null);
     }
   }
 
-  deleteSelected({ lift = false } = {}) {
-    if (this.promptDraftsReady?.() === false) return false;
-    if (this.readOnly.length) return false;
-    this.syncSelectedIds();
-    const targetIds = this.selectedIds.size
-      ? [...this.selectedIds]
-      : (this.box() ? [this.box().id] : []);
+  _commitDeleteSelected({ lift = false, targetIds = [] } = {}) {
     if (!targetIds.length) return false;
     const targets = targetIds.map((id) => this.state.boxes.findIndex((b) => b.id === id)).filter((i) => i >= 0);
     if (!targets.length) return false;
     const multiVideo = targets.filter((idx) => (this.state.boxes[idx]?.layers?.length ?? 0) > 0);
-    if (targets.length >= 2 || multiVideo.length > 0) {
-      const preDeleteTimeline = model.serialize(this.state);
-      const label = targets.length >= 2
-        ? `Before delete ${targets.length} clips`
-        : `Before delete Clip ${targets[0] + 1}`;
-      this._triggerPreDestructiveSnapshot(label, preDeleteTimeline);
-    }
     const undoMsg = multiVideo.length
       ? (targets.length === 1
         ? `Deleted clip ${targets[0] + 1} and its ${1 + this.state.boxes[targets[0]].layers.length} videos`
@@ -3727,6 +3736,71 @@ export class TimelineEditor {
     this.inspectClip();
     if (undoMsg) this.host.showUndoToast?.(undoMsg);
     return true;
+  }
+
+  deleteSelected({ lift = false } = {}) {
+    if (this.promptDraftsReady?.() === false) return false;
+    if (this.readOnly.length) return false;
+    if (this._pendingSafetyDeleteToken) return false;
+    this.syncSelectedIds();
+    const targetIds = this.selectedIds.size
+      ? [...this.selectedIds]
+      : (this.box() ? [this.box().id] : []);
+    if (!targetIds.length) return false;
+    const targets = targetIds.map((id) => this.state.boxes.findIndex((b) => b.id === id)).filter((i) => i >= 0);
+    if (!targets.length) return false;
+    const multiVideo = targets.filter((idx) => (this.state.boxes[idx]?.layers?.length ?? 0) > 0);
+    if ((targets.length >= 2 || multiVideo.length > 0) && this._shouldSavePreDestructiveSnapshot()) {
+      const projectStore = this.host.projectStore;
+      const capturedProjectId = projectStore.projectId;
+      const capturedBindGen = typeof projectStore._bindGen === 'number' ? projectStore._bindGen : null;
+      const capturedState = this.state;
+      const capturedTargetIds = [...targetIds];
+      const capturedSequence = this.host?.sequenceName?.() ?? '';
+      const preDeleteTimeline = model.serialize(this.state);
+      const label = targets.length >= 2
+        ? `Before delete ${targets.length} clips`
+        : `Before delete Clip ${targets[0] + 1}`;
+      const token = Symbol('safety-delete');
+      this._pendingSafetyDeleteToken = token;
+      const isStillBound = () => (
+        this._pendingSafetyDeleteToken === token
+        && this.state === capturedState
+        && this.host?.projectStore === projectStore
+        && projectStore.projectId === capturedProjectId
+        && (capturedBindGen === null || typeof projectStore._bindGen !== 'number' || projectStore._bindGen === capturedBindGen)
+      );
+      return (async () => {
+        try {
+          await this._triggerPreDestructiveSnapshot(label, preDeleteTimeline, {
+            throwOnError: true,
+            sequence: capturedSequence,
+          });
+          if (!isStillBound()) return false;
+          if (this.readOnly.length || this.promptDraftsReady?.() === false) return false;
+          return this._commitDeleteSelected({ lift, targetIds: capturedTargetIds });
+        } catch (err) {
+          console.warn('[h3c] Pre-destructive safety snapshot failed:', err);
+          if (isStillBound()) {
+            const detail = formatUserError(err, 'Could not save safety checkpoint before deleting.');
+            const message = `Safety checkpoint failed — clips were not deleted (${detail}).`;
+            this.followNote = message;
+            this.renderHint();
+            if (typeof this.host?.showErrorNotice === 'function') {
+              this.host.showErrorNotice(message);
+            } else {
+              this.host?.studio?.showErrorNotice?.(message);
+            }
+          }
+          return false;
+        } finally {
+          if (this._pendingSafetyDeleteToken === token) {
+            this._pendingSafetyDeleteToken = null;
+          }
+        }
+      })();
+    }
+    return this._commitDeleteSelected({ lift, targetIds });
   }
 
   // Range [In, Out], Snapped 17f Patch Window, Split / Branch / Freeze & Edit Chunk Routing

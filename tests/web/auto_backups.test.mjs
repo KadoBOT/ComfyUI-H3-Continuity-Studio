@@ -236,16 +236,17 @@ test('TimelineEditor saves pre_destructive snapshots before bulk delete, multi-l
   const editor = new TimelineEditor(host);
   editor.load();
 
-  // 1. Single single-layer clip delete -> no safety checkpoint.
+  // 1. Single single-layer clip delete -> synchronous, no safety checkpoint.
   editor.selected = 3;
   editor.selectedIds = new Set(['b4']);
-  assert.equal(editor.deleteSelected(), true);
+  const singleRes = editor.deleteSelected();
+  assert.equal(singleRes, true);
   assert.equal(savedCheckpoints.length, 0);
 
-  // 2. Bulk delete (2 clips) -> pre_destructive safety checkpoint with pre-deletion timeline (3 boxes).
+  // 2. Bulk delete (2 clips) -> awaits pre_destructive safety checkpoint with pre-deletion timeline (3 boxes).
   editor.selected = 1;
   editor.selectedIds = new Set(['b2', 'b3']);
-  assert.equal(editor.deleteSelected(), true);
+  assert.equal(await editor.deleteSelected(), true);
   assert.equal(savedCheckpoints.length, 1);
   assert.equal(savedCheckpoints[0].kind, 'pre_destructive');
   assert.match(savedCheckpoints[0].name, /Before delete 2 clips/);
@@ -260,20 +261,189 @@ test('TimelineEditor saves pre_destructive snapshots before bulk delete, multi-l
   assert.equal(savedCheckpoints[1].kind, 'pre_destructive');
   assert.match(savedCheckpoints[1].name, /Before flatten Clip 1/);
 
-  // 4. Multi-layer single clip delete -> pre_destructive safety checkpoint.
+  // 4. Multi-layer single clip delete -> awaits pre_destructive safety checkpoint.
   editor.state.boxes[0].layers = [{id: 'l1', prompt: 'Layer 1'}];
   editor.state.boxes.push({id: 'b5', prompt: 'Extra', frames: 65, seed: 5});
   editor.selected = 0;
   editor.selectedIds = new Set(['b1']);
-  assert.equal(editor.deleteSelected(), true);
+  assert.equal(await editor.deleteSelected(), true);
   assert.equal(savedCheckpoints.length, 3);
   assert.equal(savedCheckpoints[2].kind, 'pre_destructive');
   assert.match(savedCheckpoints[2].name, /Before delete Clip 1/);
 
-  // 5. When pre_destructive_enabled is false, no safety snapshot is created.
+  // 5. When pre_destructive_enabled is false, no safety snapshot is created and delete stays synchronous.
   preDestructiveEnabled = false;
+  editor.state.boxes.push({id: 'b6', prompt: 'Extra 2', frames: 65, seed: 6});
+  editor.selected = 0;
+  editor.selectedIds = new Set(['b5', 'b6']);
+  assert.equal(editor.deleteSelected(), true);
   await editor.flattenClip(0);
   assert.equal(savedCheckpoints.length, 3);
+});
+
+test('TimelineEditor.deleteSelected persists deferred safety checkpoint before committing, preserves selection/project binding, and surfaces failures', async () => {
+  const checkpointReqs = [];
+  const makeDeferred = () => {
+    let resolve;
+    let reject;
+    const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+    return {promise, resolve, reject};
+  };
+
+  const client = new ProjectStoreClient({
+    fetchImpl: async (url, init = {}) => {
+      const body = init.body ? JSON.parse(init.body) : null;
+      if (url.endsWith('/checkpoints')) {
+        const deferred = makeDeferred();
+        checkpointReqs.push({url, method: init.method || 'GET', body, deferred});
+        return deferred.promise;
+      }
+      return jsonResp({ok: true});
+    },
+  });
+  client.bind('proj_a', 1);
+
+  let currentSeq = 'seq_a';
+  let rawTimeline = JSON.stringify({
+    boxes: [
+      {id: 'a1', prompt: 'A1', frames: 65, seed: 1, layers: [{id: 'l1', prompt: 'Layer 1'}]},
+      {id: 'a2', prompt: 'A2', frames: 65, seed: 2},
+      {id: 'a3', prompt: 'A3', frames: 65, seed: 3},
+      {id: 'a4', prompt: 'A4', frames: 65, seed: 4},
+    ],
+  });
+  let writeCount = 0;
+  let changedCount = 0;
+  const errorNotices = [];
+  const host = {
+    projectStore: client,
+    sequenceName: () => currentSeq,
+    context: () => 39,
+    connected: () => ({images: [], audios: []}),
+    images: () => [],
+    audio: () => [],
+    read: () => rawTimeline,
+    write: (text) => { writeCount += 1; rawTimeline = text; },
+    changed: () => { changedCount += 1; },
+    refresh: () => {},
+    undoStep: () => {},
+    showUndoToast: () => {},
+    showErrorNotice: (msg) => { errorNotices.push(msg); },
+  };
+
+  const editor = new TimelineEditor(host);
+  editor.load();
+  writeCount = 0;
+  changedCount = 0;
+
+  // 1. Bulk delete with deferred checkpoint response: delete must NOT commit before checkpoint resolves,
+  // and must preserve the originally captured selection even if selection changes while awaiting.
+  editor.selected = 1;
+  editor.selectedIds = new Set(['a2', 'a3']);
+  const bulkPromise = editor.deleteSelected();
+  assert.equal(typeof bulkPromise?.then, 'function', 'Enabled bulk delete should return a Promise');
+  assert.equal(checkpointReqs.length, 1);
+  assert.equal(checkpointReqs[0].url, '/h3c/projects/proj_a/checkpoints');
+  assert.equal(checkpointReqs[0].body.kind, 'pre_destructive');
+  assert.equal(checkpointReqs[0].body.sequence, 'seq_a');
+  assert.deepEqual(
+    JSON.parse(checkpointReqs[0].body.timeline).boxes.map((b) => b.id),
+    ['a1', 'a2', 'a3', 'a4'],
+  );
+
+  // Before the checkpoint response arrives, the delete has not been committed.
+  assert.deepEqual(editor.state.boxes.map((b) => b.id), ['a1', 'a2', 'a3', 'a4']);
+  assert.equal(writeCount, 0);
+  assert.equal(changedCount, 0);
+
+  // Re-entrant delete while checkpoint is in flight is ignored without issuing a duplicate POST.
+  assert.equal(editor.deleteSelected(), false);
+  assert.equal(checkpointReqs.length, 1);
+
+  // User changes selection while checkpoint write is delayed; originally targeted clips must still be deleted.
+  editor.selected = 0;
+  editor.selectedIds = new Set(['a1']);
+
+  checkpointReqs[0].deferred.resolve(jsonResp({
+    checkpoint: {id: 'cp_bulk_1', name: checkpointReqs[0].body.name, kind: 'pre_destructive'},
+    skipped: false,
+  }));
+  assert.equal(await bulkPromise, true);
+  assert.deepEqual(editor.state.boxes.map((b) => b.id), ['a1', 'a4']);
+  assert.deepEqual(JSON.parse(rawTimeline).boxes.map((b) => b.id), ['a1', 'a4']);
+  assert.equal(writeCount, 1);
+  assert.equal(changedCount, 1);
+
+  // 2. Snapshot failure: when checkpoint POST fails, clips are NOT deleted and the error is surfaced.
+  const origWarn = console.warn;
+  const warnings = [];
+  console.warn = (...args) => warnings.push(args.join(' '));
+  try {
+    editor.selected = 0;
+    editor.selectedIds = new Set(['a1']); // multi-layer clip
+    const failPromise = editor.deleteSelected();
+    assert.equal(typeof failPromise?.then, 'function');
+    assert.equal(checkpointReqs.length, 2);
+    assert.equal(checkpointReqs[1].url, '/h3c/projects/proj_a/checkpoints');
+    assert.deepEqual(editor.state.boxes.map((b) => b.id), ['a1', 'a4']);
+
+    checkpointReqs[1].deferred.resolve(jsonResp({error: 'disk full'}, 500));
+    assert.equal(await failPromise, false);
+    assert.deepEqual(editor.state.boxes.map((b) => b.id), ['a1', 'a4']);
+    assert.equal(writeCount, 1, 'Failed safety checkpoint must not commit deletion');
+    assert.match(editor.followNote, /Safety checkpoint failed/i);
+    assert.match(editor.followNote, /disk full/i);
+    assert.match(editor.hintEl.textContent, /disk full/i);
+    assert.equal(errorNotices.length, 1);
+    assert.match(errorNotices[0], /disk full/i);
+    assert.ok(warnings.length >= 1);
+  } finally {
+    console.warn = origWarn;
+  }
+
+  // 3. Project switch while checkpoint write is delayed: snapshot targets proj_a with proj_a's timeline,
+  // and resolving it MUST NOT delete clips from proj_b.
+  editor.selected = 0;
+  editor.selectedIds = new Set(['a1']); // multi-layer clip in proj_a
+  const switchPromise = editor.deleteSelected();
+  assert.equal(typeof switchPromise?.then, 'function');
+  assert.equal(checkpointReqs.length, 3);
+  assert.equal(checkpointReqs[2].url, '/h3c/projects/proj_a/checkpoints');
+  assert.equal(checkpointReqs[2].body.sequence, 'seq_a');
+  assert.deepEqual(
+    JSON.parse(checkpointReqs[2].body.timeline).boxes.map((b) => b.id),
+    ['a1', 'a4'],
+  );
+
+  // Switch to proj_b before proj_a's checkpoint resolves (even with a colliding clip id 'a1').
+  client.bind('proj_b', 1);
+  currentSeq = 'seq_b';
+  rawTimeline = JSON.stringify({
+    boxes: [
+      {id: 'a1', prompt: 'Project B Clip 1', frames: 65, seed: 10},
+      {id: 'b2', prompt: 'Project B Clip 2', frames: 65, seed: 11},
+    ],
+  });
+  editor.load();
+  const writesAfterSwitch = writeCount;
+
+  checkpointReqs[2].deferred.resolve(jsonResp({
+    checkpoint: {id: 'cp_switch_1', name: checkpointReqs[2].body.name, kind: 'pre_destructive'},
+    skipped: false,
+  }));
+  assert.equal(await switchPromise, false);
+  assert.deepEqual(editor.state.boxes.map((b) => b.id), ['a1', 'b2']);
+  assert.equal(writeCount, writesAfterSwitch, 'Delayed proj_a checkpoint must not commit delete on proj_b');
+
+  // 4. Ordinary single-layer delete on proj_b remains synchronous and creates no checkpoint.
+  editor.selected = 1;
+  editor.selectedIds = new Set(['b2']);
+  const syncSingle = editor.deleteSelected();
+  assert.equal(syncSingle, true);
+  assert.equal(checkpointReqs.length, 3);
+  assert.deepEqual(editor.state.boxes.map((b) => b.id), ['a1']);
+
+  client.dispose();
 });
 
 test('Studio renders Manual/Auto/Safety badges, filters checkpoints, persists backup settings, and shows kind in Checkpoint Visual Diff', async () => {
