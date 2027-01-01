@@ -383,6 +383,25 @@ const CSS = `
 .h3cx-tools-item-hint { font-size:11px; color:#8b949e; line-height:1.2; }
 .h3cx-tools-item-badge { flex:none; font-size:10px; color:var(--h3c-text-muted, #9ca5b5); padding:1px 6px; border-radius:4px;
   background:#0d1117; border:1px solid var(--h3c-border-control, #6b768c); }
+.h3cx-assistants-wrap { position:relative; display:inline-flex; align-items:center; flex:0 0 auto; }
+.h3cx-studio .h3ct-button.h3cx-assistants-btn { display:inline-flex; align-items:center; gap:5px; min-height:26px; padding:3px 9px; font-size:12px; font-weight:500; white-space:nowrap; }
+.h3cx-studio .h3ct-button.h3cx-assistants-btn .h3ci { width:14px; height:14px; flex:none; }
+.h3cx-studio .h3ct-button.h3cx-assistants-btn .h3cx-assistants-caret { width:12px; height:12px; opacity:.8; transition:transform .14s ease; }
+.h3cx-studio .h3ct-button.h3cx-assistants-btn[aria-expanded="true"] { background:#232a36; border-color:var(--h3c-state-active-border, #5b84c9); color:#e3edff; }
+.h3cx-studio .h3ct-button.h3cx-assistants-btn[aria-expanded="true"] .h3cx-assistants-caret { transform:rotate(180deg); }
+.h3cx-assistants-menu { position:absolute; top:0; left:0; z-index:55; min-width:256px;
+  display:flex; flex-direction:column; gap:2px; padding:6px; border-radius:8px;
+  background:#161b22; border:1px solid #303848; box-shadow:0 16px 36px rgba(0,0,0,.62); }
+.h3cx-assistants-menu[hidden] { display:none !important; }
+.h3cx-studio .h3cx-assistants-menu .h3cx-assistants-item { width:100%; display:flex; align-items:flex-start; justify-content:flex-start; gap:10px;
+  text-align:left; min-height:42px; padding:7px 10px; border:1px solid transparent; border-radius:6px;
+  background:transparent; color:#e6eaf2; box-shadow:none; }
+.h3cx-studio .h3cx-assistants-menu .h3cx-assistants-item[hidden] { display:none !important; }
+.h3cx-studio .h3cx-assistants-menu .h3cx-assistants-item:hover:not(:disabled) { background:#21262d; border-color:#303848; }
+.h3cx-studio .h3cx-assistants-menu .h3cx-assistants-item:focus-visible { outline:2px solid #8fbcff; outline-offset:-2px; }
+.h3cx-studio .h3cx-assistants-menu .h3cx-assistants-item:disabled { opacity:.48; cursor:not-allowed; }
+.h3cx-assistants-item-icon { flex:none; margin-top:2px; color:#8fb7ff; display:inline-flex; }
+.h3cx-assistants-item-icon .h3ci { width:15px; height:15px; }
 .h3cx-export-dialog { background:var(--h3c-surface,#1d2027); color:var(--h3c-text,#dfe3ea); border:1px solid var(--h3c-border-strong,#414754); border-radius:var(--h3c-dialog-radius,12px);
   padding:0; max-width:640px; width:min(640px, 92vw); box-shadow:var(--h3c-dialog-shadow,0 20px 60px rgba(0,0,0,.6)); overflow:hidden; }
 .h3cx-export-dialog.h3cx-export-modal { max-width:660px; width:min(660px, 92vw); }
@@ -742,7 +761,14 @@ const CSS = `
  .h3cx-toasts { left:12px; right:auto; transform:none; max-width:min(460px, calc(100vw - 396px)); align-items:flex-start; }
 }
 @media(max-width:1240px) { .h3cx-bar .h3cx-slot { display:none; } }
-@media(max-width:1150px) { .h3cx-main { --h3cx-lib-min:220px; --h3cx-insp-min:310px; } .h3cx-bar .h3cx-slot { font-size:12px; } }
+@media(max-width:1150px) {
+ .h3cx-main { --h3cx-lib-min:220px; --h3cx-insp-min:310px; }
+ .h3cx-bar .h3cx-slot { font-size:12px; }
+ .h3cx-track-toolbar { gap:6px; }
+ .h3cx-track-toolbar .h3cx-slot { gap:4px; }
+ .h3cx-track-toolbar .h3cx-search-slot { flex:0 1 auto; }
+ .h3cx-track-toolbar .h3cti-bar.is-compact .h3cti-search-wrap { min-width:108px; width:116px; flex:1 1 116px; }
+}
 @media(max-width:899px) {
  .h3cx-main, .h3cx-references-hidden .h3cx-main, .h3cx-inspector-hidden .h3cx-main, .h3cx-references-hidden.h3cx-inspector-hidden .h3cx-main { grid-template-columns:minmax(0,1fr); }
  .h3cx-split-v { display:none; }
@@ -2411,8 +2437,58 @@ export class Studio {
       button('', '', () => this.openFocus('story'), 'h3cx-story-quick'),
       'wand', 'Open AI Story',
     );
+    this.assistantsMenuWrap = el('span', 'h3cx-assistants-wrap');
+    this.assistantsMenuButton = button('', 'Timeline assistants', () => this.toggleAssistantsMenu(), 'h3cx-assistants-btn');
+    this.assistantsMenuButton.dataset.action = 'toggle-assistants-menu';
+    this.assistantsMenuButton.setAttribute('aria-haspopup', 'menu');
+    this.assistantsMenuButton.setAttribute('aria-expanded', 'false');
+    this.assistantsMenuButton.setAttribute('aria-controls', 'h3cx-assistants-menu');
+    const assistantsCaret = icon('chevron');
+    assistantsCaret.classList.add('h3cx-assistants-caret');
+    this.assistantsMenuButton.append(icon('scissors'), el('span', null, 'Assistants'), assistantsCaret);
+    this.assistantsMenuButton.addEventListener('keydown', (event) => {
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        event.stopPropagation();
+        this.openAssistantsMenu({ initialFocus: 0 });
+      } else if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        event.stopPropagation();
+        this.openAssistantsMenu({ initialFocus: -1 });
+      } else if (event.key === 'Escape' && this.assistantsMenu && !this.assistantsMenu.hidden) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.closeAssistantsMenu({ restoreFocus: true });
+      }
+    });
+    this.assistantsMenuWrap.append(this.assistantsMenuButton);
+    this.assistantsMenu = el('div', 'h3cx-assistants-menu');
+    this.assistantsMenu.id = 'h3cx-assistants-menu';
+    this.assistantsMenu.setAttribute('role', 'menu');
+    this.assistantsMenu.setAttribute('aria-label', 'Timeline assistants');
+    this.assistantsMenu.hidden = true;
+    this.roughCutMenuItem = el('button', 'h3ct-button h3cx-assistants-item');
+    this.roughCutMenuItem.type = 'button';
+    this.roughCutMenuItem.setAttribute('role', 'menuitem');
+    this.roughCutMenuItem.dataset.action = 'open-rough-cut-advisor';
+    this.roughCutMenuItem.title = 'Analyze shot pacing, frozen cut seams & dead air (Zero-GPU Rough-Cut Advisor)';
+    const roughCutIcon = el('span', 'h3cx-assistants-item-icon');
+    roughCutIcon.append(icon('wand'));
+    const roughCutMeta = el('span', 'h3cx-tools-item-meta');
+    roughCutMeta.append(
+      el('span', 'h3cx-tools-item-title', 'Rough-Cut Advisor'),
+      el('span', 'h3cx-tools-item-hint', 'Analyze pacing, frozen seams & dead air'),
+    );
+    this.roughCutMenuItem.append(roughCutIcon, roughCutMeta);
+    this.roughCutMenuItem.addEventListener('click', (event) => {
+      event.stopPropagation();
+      if (this.roughCutMenuItem.disabled) return;
+      this.closeAssistantsMenu({ restoreFocus: false });
+      this.openRoughCutAdvisor();
+    });
+    this.assistantsMenu.append(this.roughCutMenuItem);
     const toolbarActions = el('span', 'h3cx-slot');
-    toolbarActions.append(this.storyQuickButton, this.actionsSlot);
+    toolbarActions.append(this.storyQuickButton, this.actionsSlot, this.assistantsMenuWrap);
     this.mobileEditClipBtn = button('Edit clip', 'Open the Clip inspector for the selected clip',
       () => this.setPage('box'), 'h3cx-mobile-edit-clip');
     this.minimizeTrackBtn = button('', 'Hide timeline', () => this.setTimelineMinimized(true), 'h3cx-minimize-track');
@@ -2433,7 +2509,7 @@ export class Studio {
     this.toasts.setAttribute('role', 'region');
     this.toasts.setAttribute('aria-label', 'Studio notifications');
     this.toasts.append(this.undoToast, this.statusToast, this.syncNoticeBanner, this.sizeMatchBanner, this.errorToast, activity, this.exportStatus);
-    root.append(bar, this.persistenceErrorBanner, this.conflictBanner, this.preflightBanner, this.notice, main, this.splitTrack, this.track, this.mobileNav, this.toasts, this.livePip, this.toolsMenu);
+    root.append(bar, this.persistenceErrorBanner, this.conflictBanner, this.preflightBanner, this.notice, main, this.splitTrack, this.track, this.mobileNav, this.toasts, this.livePip, this.toolsMenu, this.assistantsMenu);
     this.announcer = createLiveAnnouncer({container: root});
     this._lastExportAnnouncement = '';
     this.applyLayout();
@@ -4449,6 +4525,7 @@ export class Studio {
       this.pinMenu.hidden = true;
       this.pinButton?.setAttribute?.('aria-expanded', 'false');
       this.closeToolsMenu?.();
+      this.closeAssistantsMenu?.();
       this._referencesUserToggled = false;
       if (host?.editor) host.editor._stillTabOptIn = false;
       this.pinNote.textContent = '';
@@ -4935,6 +5012,7 @@ export class Studio {
     if (referenceSection) page = 'assets';
     if (!FOCUS.includes(page)) return;
     this.closeToolsMenu?.();
+    this.closeAssistantsMenu?.();
     this.transport?.closeTimecodeInput?.();
     this.closeStageOverlays({restoreFocus: false});
     const active = typeof document !== 'undefined' ? document.activeElement : null;
@@ -4966,6 +5044,7 @@ export class Studio {
   backToViewer({keepExpanded = false, restoreFocus: shouldRestoreFocus = true} = {}) {
     const wasFocus = this.focusPage;
     this.closeToolsMenu?.();
+    this.closeAssistantsMenu?.();
     this.focusPage = null;
     this.page = 'box';
     this.libraryPage = 'references';
@@ -5534,6 +5613,7 @@ export class Studio {
 
   openToolsMenu({ initialFocus = 0 } = {}) {
     if (!this.toolsMenu || !this.toolsMenuButton || this.toolsMenuWrap?.hidden) return;
+    this.closeAssistantsMenu?.();
     this._toolsMenuBinding?.destroy?.({ restoreFocus: false });
     this._toolsMenuBinding = null;
     this.toolsMenu.hidden = false;
@@ -5594,6 +5674,113 @@ export class Studio {
   toggleToolsMenu() {
     if (this.toolsMenu?.hidden) this.openToolsMenu();
     else this.closeToolsMenu({ restoreFocus: true });
+  }
+
+  _positionAssistantsMenu() {
+    const menu = this.assistantsMenu;
+    const trigger = this.assistantsMenuButton;
+    if (!menu || !trigger || menu.hidden) return;
+    const triggerRect = trigger.getBoundingClientRect?.();
+    if (!triggerRect) return;
+    const rootRect = this.root?.getBoundingClientRect?.() ?? { left: 0, top: 0, width: 0, height: 0 };
+    const menuRect = menu.getBoundingClientRect?.();
+    const rootW = Number(rootRect.width) || Number(globalThis.window?.innerWidth) || 0;
+    const rootH = Number(rootRect.height) || Number(globalThis.window?.innerHeight) || 0;
+    const menuW = Math.max(menuRect?.width || 0, menu.offsetWidth || 0, 256);
+    const menuH = Math.max(menuRect?.height || 0, menu.offsetHeight || 0, 0);
+    const gap = 6;
+    const pad = 8;
+    let left = triggerRect.left - rootRect.left;
+    if (rootW > 0) {
+      left = Math.max(pad, Math.min(left, rootW - menuW - pad));
+    } else {
+      left = Math.max(0, left);
+    }
+    let top = triggerRect.bottom - rootRect.top + gap;
+    if (rootH > 0 && menuH > 0 && top + menuH > rootH - pad) {
+      top = Math.max(pad, triggerRect.top - rootRect.top - menuH - gap);
+    } else {
+      top = Math.max(0, top);
+    }
+    menu.style.left = `${Math.round(left)}px`;
+    menu.style.top = `${Math.round(top)}px`;
+    menu.style.right = 'auto';
+  }
+
+  syncAssistantsMenu() {
+    const hasBoxes = Boolean(this.host?.editor?.state?.boxes?.length > 0);
+    if (this.roughCutMenuItem) {
+      this.roughCutMenuItem.disabled = !hasBoxes;
+      if (!hasBoxes) this.roughCutMenuItem.setAttribute('aria-disabled', 'true');
+      else this.roughCutMenuItem.removeAttribute?.('aria-disabled');
+    }
+  }
+
+  openAssistantsMenu({ initialFocus = 0 } = {}) {
+    if (!this.assistantsMenu || !this.assistantsMenuButton) return;
+    this.closeToolsMenu?.();
+    this.syncAssistantsMenu();
+    this._assistantsMenuBinding?.destroy?.({ restoreFocus: false });
+    this._assistantsMenuBinding = null;
+    this.assistantsMenu.hidden = false;
+    this._positionAssistantsMenu();
+    const items = [this.roughCutMenuItem].filter((item) => item && !item.hidden);
+    const enabledCount = items.filter((item) => !item.disabled).length;
+    const resolvedInitial = initialFocus < 0 ? Math.max(0, enabledCount + initialFocus) : initialFocus;
+    this._assistantsMenuBinding = bindMenuPopover({
+      menu: this.assistantsMenu,
+      trigger: this.assistantsMenuButton,
+      items,
+      itemRole: 'menuitem',
+      label: 'Timeline assistants',
+      initialFocus: resolvedInitial,
+      onClose: ({ restoreFocus } = {}) => this.closeAssistantsMenu({ restoreFocus }),
+    });
+    if (!this._onAssistantsMenuOutside) {
+      this._onAssistantsMenuOutside = (event) => {
+        const target = event?.target;
+        if (target === this.assistantsMenuButton || this.assistantsMenuWrap?.contains?.(target)
+          || target === this.assistantsMenu || this.assistantsMenu?.contains?.(target)) return;
+        this.closeAssistantsMenu();
+      };
+      document.addEventListener?.('pointerdown', this._onAssistantsMenuOutside, true);
+    }
+    if (!this._onAssistantsMenuReposition) {
+      this._onAssistantsMenuReposition = () => {
+        if (!this.assistantsMenu || this.assistantsMenu.hidden) return;
+        this._positionAssistantsMenu();
+      };
+      this.trackToolbar?.addEventListener?.('scroll', this._onAssistantsMenuReposition, { passive: true });
+      globalThis.window?.addEventListener?.('resize', this._onAssistantsMenuReposition);
+    }
+  }
+
+  closeAssistantsMenu({ restoreFocus = false } = {}) {
+    if (this._onAssistantsMenuOutside) {
+      document.removeEventListener?.('pointerdown', this._onAssistantsMenuOutside, true);
+      this._onAssistantsMenuOutside = null;
+    }
+    if (this._onAssistantsMenuReposition) {
+      this.trackToolbar?.removeEventListener?.('scroll', this._onAssistantsMenuReposition);
+      globalThis.window?.removeEventListener?.('resize', this._onAssistantsMenuReposition);
+      this._onAssistantsMenuReposition = null;
+    }
+    this._assistantsMenuBinding?.destroy?.({ restoreFocus: false });
+    this._assistantsMenuBinding = null;
+    if (this.assistantsMenu) this.assistantsMenu.hidden = true;
+    this.assistantsMenuButton?.setAttribute?.('aria-expanded', 'false');
+    if (restoreFocus && this.assistantsMenuButton?.isConnected !== false) this.assistantsMenuButton?.focus?.();
+  }
+
+  toggleAssistantsMenu() {
+    if (this.assistantsMenu?.hidden) this.openAssistantsMenu();
+    else this.closeAssistantsMenu({ restoreFocus: true });
+  }
+
+  openRoughCutAdvisor() {
+    const editor = this.host?.editor;
+    if (!editor || !(editor.state?.boxes?.length > 0)) return null;
+    return editor.expandedTimeline?.openRoughCutAdvisor?.({ opener: this.assistantsMenuButton }) ?? null;
   }
 
   capabilities() {
@@ -7528,6 +7715,7 @@ export class Studio {
     host.editor?.stillBatch?.render?.();
     host.editor?.syncInspectorTabCapabilities?.();
     host.editor?.syncStillsToggle?.();
+    this.syncAssistantsMenu?.();
     const full = host.editor.fullLink.hidden ? null : host.editor.fullLink.getAttribute('href');
     const partial = full ? host.editor.partialVideo : null;
     const soFar = full ? host.editor.previewVideo : null;
@@ -8082,6 +8270,7 @@ export class Studio {
       this.host.editor.setPlayhead(0);
     }
     if (!this.isTimelineExpanded()) this.host.editor.renderPanelInfo?.();
+    this.syncAssistantsMenu?.();
   }
 
   giveBack() {
@@ -8096,6 +8285,7 @@ export class Studio {
     this._stopReverseShuttle?.();
     this._clearRegionPlayback?.();
     this.closeToolsMenu?.();
+    this.closeAssistantsMenu?.();
     this.transport?.closeTimecodeInput?.();
     this._resetLivePip?.();
     this._hideStageMaskPreview?.();
@@ -9568,6 +9758,8 @@ export class Studio {
         return;
       } else if (this.host?.editor?.cast?.activePopover) {
         this.host.editor.cast.closePopover?.({restoreFocus: true});
+      } else if (!this.assistantsMenu?.hidden) {
+        this.closeAssistantsMenu({ restoreFocus: true });
       } else if (!this.toolsMenu?.hidden) {
         this.closeToolsMenu({ restoreFocus: true });
       } else if (!this.exportMenu?.hidden) {

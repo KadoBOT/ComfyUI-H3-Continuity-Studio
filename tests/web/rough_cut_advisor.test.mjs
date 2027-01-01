@@ -8,8 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { findAll, installDom } from './fake_dom.mjs';
 import * as model from '../../web/h3c_timeline_model.mjs?v=6f800b646033';
 import { EditHistory } from '../../web/h3c_history.mjs?v=e2199d9c7b98';
-import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs?v=87127f565ba4';
-import { Studio } from '../../web/h3c_studio.mjs?v=8f55c80b427e';
+import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs?v=5e708ab1cfdb';
+import { Studio } from '../../web/h3c_studio.mjs?v=771246f5cf49';
 import {
   STYLE_ID,
   analyzeSequencePacing,
@@ -432,12 +432,12 @@ test('Interactive Rough-Cut Advisor modal: KPIs, SVG rhythm chart, audition h3c-
   editor.statusById = new Map(editor.status.boxes.map((b) => [b.id, b]));
   editor.stale = false;
 
-  // Verify ExpandedTimeline top bar has our minimal 1-button mount!
+  // Verify ExpandedTimeline controlBar no longer mounts Rough-Cut directly (relocated to Studio Timeline header Assistants menu)
   const et = editor.expandedTimeline;
   body.append(et.root);
   et.setActive(true);
-  const toolbarBtn = findAll(et.controlBar, (n) => n.dataset?.action === 'open-rough-cut-advisor')[0];
-  assert.ok(toolbarBtn, 'ExpandedTimeline top controlBar mounts Rough-Cut toolbar button');
+  const legacyControlBarBtn = findAll(et.controlBar, (n) => n.dataset?.action === 'open-rough-cut-advisor')[0];
+  assert.equal(legacyControlBarBtn, undefined, 'ExpandedTimeline controlBar omits Rough-Cut button to prevent 1440px overflow');
 
   const playEvents = [];
   body.addEventListener('h3c-play-region', (ev) => playEvents.push(ev.detail));
@@ -549,12 +549,45 @@ test('W3C window -> document capture-phase Escape & document.body shortcut isola
   assert.equal(studio.root.hidden, false);
   assert.equal(editor.expandedTimeline.active, true);
 
+  // Verify relocated Assistants trigger in Studio Timeline header (trackToolbar) & Rough-Cut menuitem
+  const assistantsBtn = findAll(studio.trackToolbar, (n) => n.dataset?.action === 'toggle-assistants-menu')[0];
+  assert.ok(assistantsBtn, 'Studio trackToolbar mounts Assistants menu trigger');
+  assert.equal(assistantsBtn.getAttribute('aria-haspopup'), 'menu');
+  assert.equal(assistantsBtn.getAttribute('aria-expanded'), 'false');
+
+  // Keyboard ArrowDown on Assistants trigger opens menu and focuses Rough-Cut menuitem
+  assistantsBtn.focus();
+  dispatchW3CKey(assistantsBtn, { key: 'ArrowDown' });
+  assert.equal(studio.assistantsMenu.hidden, false, 'ArrowDown opens Assistants menu');
+  assert.equal(assistantsBtn.getAttribute('aria-expanded'), 'true');
+  const roughCutItem = findAll(studio.assistantsMenu, (n) => n.dataset?.action === 'open-rough-cut-advisor')[0];
+  assert.ok(roughCutItem, 'Assistants menu hosts data-action="open-rough-cut-advisor"');
+  assert.equal(roughCutItem.disabled, false, 'Rough-Cut menuitem enabled when clips exist');
+  assert.equal(document.activeElement, roughCutItem, 'ArrowDown moves focus to Rough-Cut menuitem');
+
+  // Escape closes Assistants menu and restores focus to Assistants trigger
+  dispatchW3CKey(roughCutItem, { key: 'Escape' });
+  assert.equal(studio.assistantsMenu.hidden, true, 'Escape closes Assistants menu');
+  assert.equal(assistantsBtn.getAttribute('aria-expanded'), 'false');
+  assert.equal(document.activeElement, assistantsBtn, 'Escape restores focus to Assistants trigger');
+
+  // ArrowUp on Assistants trigger also opens menu
+  dispatchW3CKey(assistantsBtn, { key: 'ArrowUp' });
+  assert.equal(studio.assistantsMenu.hidden, false, 'ArrowUp opens Assistants menu');
+  assert.equal(document.activeElement, roughCutItem, 'ArrowUp focuses last enabled menuitem');
+  studio.closeAssistantsMenu({ restoreFocus: true });
+
+  // Clicking Assistants -> Rough-Cut Advisor launches dialog and returns focus to Assistants trigger on close
+  leakedDocCaptureKeys.length = 0;
   const winCapBefore = winStore.count('keydown');
   const docCapBefore = docStore.count('keydown');
 
-  const modalPromise = editor.expandedTimeline.openRoughCutAdvisor();
+  assistantsBtn.click();
+  assert.equal(studio.assistantsMenu.hidden, false, 'Clicking Assistants trigger opens menu');
+  roughCutItem.click();
+  assert.equal(studio.assistantsMenu.hidden, true, 'Clicking Rough-Cut closes Assistants menu');
   const dialog = findAll(studio.root, (n) => n.tagName === 'DIALOG' && n.classList.contains('h3crc-dialog'))[0];
-  assert.ok(dialog && dialog.open, 'Dialog mounted inside Studio root');
+  assert.ok(dialog && dialog.open, 'Dialog mounted inside Studio root via Assistants menu');
 
   // Dispatch background Studio shortcut keys on document.body while modal is open
   for (const keyInit of [
@@ -573,14 +606,22 @@ test('W3C window -> document capture-phase Escape & document.body shortcut isola
   // Dispatch Escape: must close ONLY Rough-Cut Advisor modal, keeping ExpandedTimeline & Studio open!
   const escEv = dispatchW3CKey(document.body, { key: 'Escape' });
   assert.equal(escEv.defaultPrevented, true);
-  const outcome = await modalPromise;
+  await new Promise((resolve) => setTimeout(resolve, 0));
 
-  assert.equal(outcome.action, 'cancel');
+  assert.equal(dialog.open, false, 'Escape closes Rough-Cut Advisor modal');
+  assert.equal(document.activeElement, assistantsBtn, 'Closing Rough-Cut Advisor restores focus to Assistants header trigger');
   assert.equal(leakedDocCaptureKeys.length, 0, 'Escape preempted in window capture before document capture');
   assert.equal(studio.root.hidden, false, 'Studio remained open underneath');
   assert.equal(editor.expandedTimeline.active, true, 'ExpandedTimeline remained active underneath');
   assert.equal(winStore.count('keydown'), winCapBefore, 'Zero leaked window keydown listeners after close');
   assert.equal(docStore.count('keydown'), docCapBefore, 'Zero leaked document keydown listeners after close');
+
+  // Zero clips disables Rough-Cut menuitem
+  editor.state.boxes = [];
+  studio.syncAssistantsMenu();
+  assert.equal(roughCutItem.disabled, true, 'Rough-Cut menuitem disabled when state.boxes.length === 0');
+  assert.equal(roughCutItem.getAttribute('aria-disabled'), 'true');
+  assert.equal(studio.openRoughCutAdvisor(), null, 'openRoughCutAdvisor no-ops with zero clips');
 });
 
 test('Modal live Speech Pad input recalculation, Clear/Select all, protected outliers, inline video preview & destroy cleanup', async () => {
