@@ -8,25 +8,25 @@ import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
 import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=710b9a6451c3';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=4b4bfbb676f6';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=7e2d39566d5c';
 import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=253e7a2853ab';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import * as model from './h3c_timeline_model.mjs?v=0afc1dd91a0f';
 import * as videoLayers from './h3c_layers.mjs?v=0afc1dd91a0f';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=8005fa40d77d';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=a7222711f52d';
 import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=0afc1dd91a0f';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=08cdae2dded9';
-import {StillBatchControl} from './h3c_still_batch.mjs?v=aa6b2a21d653';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=f95e2abbaaf9';
+import {StillBatchControl} from './h3c_still_batch.mjs?v=d28fb4f0977d';
 import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=4699520eafae';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=81f043594c3f';
 import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=3d218ba1f16a';
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=65d1611bd9dc';
-import { CastPage } from './h3c_cast.mjs?v=2b0e3d400342';
+import { CastPage } from './h3c_cast.mjs?v=d7ba3a504314';
 import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=1b660e270ef7';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=657f8f38ba45';
 import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=8455b4a52777';
 import { canInspectSeam } from './h3c_seam_inspector.mjs?v=ea08792361f4';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=cd1aa1a4e136';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=4c5e587fac0c';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=7c75ce8c854f';
 import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=0307b571ab0a';
 import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=776e4c4fc8c1';
@@ -38,7 +38,7 @@ import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
 import { createContinuityBadge, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=bb98fec845fb';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=be281ad0e3b8';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=00edb492fe7c';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=20e0256b7850';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=a844d917edff';
 import { applyCutawayRecipe, cutawayBlockedReason, openCutawayAssistantDialog } from './h3c_cutaway_assistant.mjs?v=a35a68ad8a22';
 import { TimelineIndex } from './h3c_timeline_index.mjs?v=020ce92d4f35';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=b161a8a5efb9';
@@ -107,7 +107,12 @@ import {
   extractClipAttributes,
   openPasteAttributesDialog,
   selectedBoxIndices,
-} from './h3c_bulk_inspector.mjs?v=a904414a45c5';
+} from './h3c_bulk_inspector.mjs?v=6ac16f88b75a';
+import {
+  applyClipRetimeEdit,
+  commitCustomSpeedInput,
+  syncCommittedSpeedInput,
+} from './h3c_retime_controls.mjs?v=8dbbf8c34c88';
 
 export { MAX_TAKES, H3_MODE_LABELS, describeH3Mode };
 
@@ -1734,11 +1739,12 @@ export class TimelineEditor {
       control: this.retimePitchInput,
       description: retimePitchLabel.title,
     });
-    const applyClipRetime = (patch) => {
-      if (this.readOnly.length) return;
-      const res = model.setClipRetime(this.state, this.selected, patch);
-      if (res) this.commit();
-    };
+    const applyClipRetime = (patch) => applyClipRetimeEdit({ editor: this, patch });
+    const commitCompactCustomSpeed = () => commitCustomSpeedInput({
+      input: this.retimeSpeedInput,
+      resolveClip: () => ({ curState: this.state, curIdx: this.selected, curBox: this.box() }),
+      applyRetime: applyClipRetime,
+    });
     this.retimeSpeedSelect.addEventListener('change', () => {
       if (this.retimeSpeedSelect.value === 'custom') {
         this.retimeSpeedInput.focus?.();
@@ -1746,10 +1752,13 @@ export class TimelineEditor {
       }
       applyClipRetime({ speed: Number(this.retimeSpeedSelect.value) });
     });
-    this.retimeSpeedInput.addEventListener('change', () => {
-      const val = Number(this.retimeSpeedInput.value);
-      if (!Number.isFinite(val)) return;
-      applyClipRetime({ speed: val });
+    this.retimeSpeedInput.addEventListener('change', commitCompactCustomSpeed);
+    this.retimeSpeedInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        event.stopPropagation();
+        commitCompactCustomSpeed();
+      }
     });
     this.retimeReverseInput.addEventListener('change', () => {
       applyClipRetime({ reverse: this.retimeReverseInput.checked });
@@ -1768,6 +1777,10 @@ export class TimelineEditor {
       const box = this.box();
       if (!box) return;
       if (!on) {
+        if (this.readOnly.length || box.freeze || this.promptDraftsReady?.() === false) {
+          this.renderPanel();
+          return;
+        }
         this._retimeOptIn.delete(box.id);
         applyClipRetime({ reset: true });
       } else {
@@ -8542,7 +8555,7 @@ export class TimelineEditor {
     const matchedPreset = model.CLIP_SPEED_PRESETS.find((p) => Math.abs(p - curSpeed) < 1e-6);
     this.retimeSpeedSelect.value = matchedPreset !== undefined ? String(matchedPreset) : 'custom';
     this.retimeSpeedSelect.disabled = retimeDisabled;
-    this.retimeSpeedInput.value = String(Number(curSpeed.toFixed(2)));
+    syncCommittedSpeedInput(this.retimeSpeedInput, box, { preserveUncommitted: true });
     this.retimeSpeedInput.disabled = retimeDisabled;
     this.retimeReverseInput.checked = curReverse;
     this.retimeReverseInput.disabled = retimeDisabled;

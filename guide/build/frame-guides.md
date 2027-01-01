@@ -64,6 +64,8 @@ Select models you have installed; nothing is downloaded. Other image generators 
 
 ### Prepare all still prompts
 
+[![Timeline still-prompt toolbar with Prepare all still prompts and First/Last frame markers above the clips](../assets/screens/timeline-strip-top.png)](../assets/screens/timeline-strip-top.png)
+
 A prepared still prompt fills the frame field when the target has no saved edit. You can edit it for that target or clear it to use the video prompt. Generation never calls the converter. On continuous joins, the shared boundary prompt is attached to the following clip's **First** frame rather than the preceding clip's disabled **Last** frame.
 
 ### Batch generate stills

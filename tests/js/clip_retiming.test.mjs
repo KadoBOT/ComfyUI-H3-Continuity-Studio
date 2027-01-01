@@ -7,6 +7,15 @@ import { captureWindows, resolveWindows, outputWindows, coalesceWindows, timelin
 import { buildSequencePlaylist } from '../../web/h3c_sequence_player.mjs';
 import { conformTimedText } from '../../web/h3c_timed_text.mjs';
 import { bridgeBadges } from '../../web/h3c_bridges.mjs';
+import {
+  parseCustomSpeedInput,
+  formatClipSpeedInputValue,
+  applyClipRetimeEdit,
+  commitCustomSpeedInput,
+} from '../../web/h3c_retime_controls.mjs';
+import { EditHistory, historyShortcut } from '../../web/h3c_history.mjs';
+import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs';
+import { installDom } from '../web/fake_dom.mjs';
 
 test('clip retiming: visibleFrames and tracks.visibleLength match for speed, trim, and half-up rounding', () => {
   const state = model.parseState(JSON.stringify({
@@ -874,4 +883,280 @@ test('outputWindows honors box_locked with through_bridges=true and lockEligibil
   const elig = lockEligibility(state, state.audio_clips[0]);
   assert.equal(elig.ok, true);
 });
+
+function setupCompactEditor(doc, hostOverrides = {}) {
+  installDom();
+  const body = document.createElement('body');
+  document.body = body;
+  const proto = Object.getPrototypeOf(body);
+  proto.focus ??= function focus() { document.activeElement = this; };
+  proto.getBoundingClientRect ??= () => ({ left: 0, top: 0, right: 900, bottom: 100, width: 900, height: 100 });
+  if (!('validity' in proto)) Object.defineProperty(proto, 'validity', { get: () => ({ valid: true }) });
+  proto.querySelectorAll ??= () => [];
+  proto.querySelector ??= () => null;
+  proto.matches ??= function matches(sel) {
+    const tag = String(this.tagName || '').toLowerCase();
+    return sel.split(',').some((s) => s.trim().toLowerCase() === tag);
+  };
+  proto.closest ??= function closest(sel) {
+    let cur = this;
+    while (cur) {
+      if (typeof cur.matches === 'function' && cur.matches(sel)) return cur;
+      cur = cur.parentNode ?? null;
+    }
+    return null;
+  };
+  proto.setCustomValidity ??= () => {};
+  proto.pause ??= () => {};
+  proto.load ??= () => {};
+  proto.play ??= () => Promise.resolve();
+
+  let text = JSON.stringify(doc);
+  let editor = null;
+  const events = [];
+  const rawHistory = new EditHistory(text);
+  const history = {
+    get index() { return rawHistory.index; },
+    get entries() { return rawHistory.entries; },
+    undo() {
+      const prev = rawHistory.jump(rawHistory.index - 1);
+      if (prev == null) return false;
+      text = prev;
+      editor?.load();
+      return true;
+    },
+    redo() {
+      const next = rawHistory.jump(rawHistory.index + 1);
+      if (next == null) return false;
+      text = next;
+      editor?.load();
+      return true;
+    },
+  };
+  const host = {
+    get text() { return text; },
+    read: () => text,
+    write: (value) => {
+      text = value;
+      events.push('write');
+      rawHistory.record(value, 'Edit', 'active-group');
+    },
+    context: () => 22,
+    connected: () => ({ images: [], audios: [] }),
+    viewUrl: (file) => `/view?filename=${file.filename}`,
+    changed() {},
+    hasVideo: () => true,
+    feeding: () => false,
+    undoStep: () => {
+      events.push('undoStep');
+      rawHistory.endGroup();
+    },
+    refresh: async () => {},
+    queue: async () => {},
+    ...hostOverrides,
+  };
+  editor = new TimelineEditor(host);
+  const origCommit = editor.commit.bind(editor);
+  editor.commit = (...args) => {
+    events.push('commit');
+    return origCommit(...args);
+  };
+  return { editor, host, history, events };
+}
+
+test('h3c_retime_controls parses positive finite speeds and guards applyClipRetimeEdit', () => {
+  assert.equal(parseCustomSpeedInput(''), null);
+  assert.equal(parseCustomSpeedInput('   '), null);
+  assert.equal(parseCustomSpeedInput('0'), null);
+  assert.equal(parseCustomSpeedInput(0), null);
+  assert.equal(parseCustomSpeedInput('-2'), null);
+  assert.equal(parseCustomSpeedInput('NaN'), null);
+  assert.equal(parseCustomSpeedInput(Infinity), null);
+  assert.equal(parseCustomSpeedInput('1.5'), 1.5);
+  assert.equal(parseCustomSpeedInput(2), 2);
+  assert.equal(formatClipSpeedInputValue(1.5), '1.5');
+  assert.equal(formatClipSpeedInputValue(1.5, { fixed: true }), '1.50');
+
+  const state = model.parseState(JSON.stringify({
+    version: 1,
+    boxes: [
+      { id: 'b1', frames: 73, prompt: 'A' },
+      { id: 'b2', frames: 73, cut: true, freeze: { source_take: 'T1', source_frame: 0, frames: 24 }, prompt: 'Freeze' },
+    ],
+  }));
+  const log = [];
+  const fakeEditor = {
+    state,
+    selected: 0,
+    readOnly: [],
+    promptDraftsReady: () => true,
+    flushTyping: () => log.push('flushTyping'),
+    host: { undoStep: () => log.push('undoStep') },
+    commit: () => log.push('commit'),
+  };
+
+  // Blocked by promptDraftsReady() === false
+  fakeEditor.promptDraftsReady = () => false;
+  assert.equal(applyClipRetimeEdit({ editor: fakeEditor, patch: { speed: 2 } }), null);
+  assert.deepEqual(log, []);
+  assert.equal(state.boxes[0].speed, undefined);
+
+  // Blocked by readOnly
+  fakeEditor.promptDraftsReady = () => true;
+  fakeEditor.readOnly = ['future-feature-1'];
+  assert.equal(applyClipRetimeEdit({ editor: fakeEditor, patch: { speed: 2 } }), null);
+  assert.deepEqual(log, []);
+
+  // Blocked on freeze clip
+  fakeEditor.readOnly = [];
+  fakeEditor.selected = 1;
+  assert.equal(applyClipRetimeEdit({ editor: fakeEditor, patch: { speed: 2 } }), null);
+  assert.deepEqual(log, []);
+
+  // Allowed on normal clip: flushTyping -> undoStep -> commit -> undoStep
+  fakeEditor.selected = 0;
+  const res = applyClipRetimeEdit({ editor: fakeEditor, patch: { speed: 2 } });
+  assert.equal(res.speed, 2);
+  assert.deepEqual(log, ['flushTyping', 'undoStep', 'commit', 'undoStep']);
+
+  // commitCustomSpeedInput rejects <= 0 and reverts input without calling applyRetime
+  const fakeInput = { value: '0', dataset: {} };
+  let applied = 0;
+  const rej = commitCustomSpeedInput({
+    input: fakeInput,
+    resolveClip: () => ({ curBox: state.boxes[0] }),
+    applyRetime: () => { applied += 1; return null; },
+  });
+  assert.equal(rej, null);
+  assert.equal(applied, 0);
+  assert.equal(fakeInput.value, '2');
+  assert.equal(fakeInput.dataset.h3cCommittedValue, '2');
+});
+
+test('Compact view Speed & reverse wraps all mutations in undoStep, preserves prior prompt edits, and honors promptDraftsReady', () => {
+  const { editor, history, events } = setupCompactEditor({
+    version: 1,
+    boxes: [
+      { id: 'b1', frames: 73, prompt: 'Original prompt' },
+    ],
+  });
+
+  // 1. User types a prompt edit (inside active typing group)
+  editor.state.boxes[0].prompt = 'Edited prompt';
+  editor.commit();
+  events.length = 0;
+
+  // 2. Speed preset change wraps commit() in undoStep before and after
+  editor.retimeSpeedSelect.value = '2';
+  editor.retimeSpeedSelect.fire('change');
+  assert.equal(editor.state.boxes[0].speed, 2);
+  assert.deepEqual(events.filter((e) => e === 'undoStep' || e === 'commit'), ['undoStep', 'commit', 'undoStep']);
+
+  // Pressing undo reverts ONLY the speed change and keeps the prompt edit intact!
+  assert.equal(history.undo(), true);
+  assert.equal(editor.state.boxes[0].speed, undefined);
+  assert.equal(editor.state.boxes[0].prompt, 'Edited prompt');
+
+  // 3. Custom speed via change AND Enter wraps commit() in undoStep
+  events.length = 0;
+  editor.retimeSpeedInput.value = '1.5';
+  editor.retimeSpeedInput.fire('change');
+  assert.equal(editor.state.boxes[0].speed, 1.5);
+  assert.equal(editor.retimeSpeedInput.dataset.h3cCommittedValue, '1.5');
+  assert.deepEqual(events.filter((e) => e === 'undoStep' || e === 'commit'), ['undoStep', 'commit', 'undoStep']);
+
+  events.length = 0;
+  editor.retimeSpeedInput.value = '1.25';
+  editor.retimeSpeedInput.dispatchEvent({
+    type: 'keydown',
+    key: 'Enter',
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  assert.equal(editor.state.boxes[0].speed, 1.25);
+  assert.equal(editor.retimeSpeedInput.value, '1.25');
+  assert.equal(editor.retimeSpeedInput.dataset.h3cCommittedValue, '1.25');
+  assert.deepEqual(events.filter((e) => e === 'undoStep' || e === 'commit'), ['undoStep', 'commit', 'undoStep']);
+
+  // 4. Reverse checkbox wraps commit() in undoStep
+  events.length = 0;
+  editor.retimeReverseInput.checked = true;
+  editor.retimeReverseInput.fire('change');
+  assert.equal(editor.state.boxes[0].reverse, true);
+  assert.deepEqual(events.filter((e) => e === 'undoStep' || e === 'commit'), ['undoStep', 'commit', 'undoStep']);
+
+  // 5. Preserve pitch checkbox wraps commit() in undoStep
+  events.length = 0;
+  editor.retimePitchInput.checked = false;
+  editor.retimePitchInput.fire('change');
+  assert.equal(editor.state.boxes[0].audio_pitch_preserve, false);
+  assert.deepEqual(events.filter((e) => e === 'undoStep' || e === 'commit'), ['undoStep', 'commit', 'undoStep']);
+
+  // 6. Toggling off Speed & reverse section wraps commit() in undoStep
+  events.length = 0;
+  editor.retimeSettings.head.click();
+  assert.equal(editor.state.boxes[0].speed, undefined);
+  assert.equal(editor.state.boxes[0].reverse, undefined);
+  assert.equal(editor.state.boxes[0].audio_pitch_preserve, undefined);
+  assert.deepEqual(events.filter((e) => e === 'undoStep' || e === 'commit'), ['undoStep', 'commit', 'undoStep']);
+
+  // 7. promptDraftsReady() === false aborts all Compact retime edits (including toggling off)
+  editor.retimeSpeedSelect.value = '2';
+  editor.retimeSpeedSelect.fire('change');
+  assert.equal(editor.state.boxes[0].speed, 2);
+
+  editor.promptDraftsReady = () => false;
+  events.length = 0;
+  editor.retimeSpeedSelect.value = '0.5';
+  editor.retimeSpeedSelect.fire('change');
+  editor.retimeSpeedInput.value = '1.5';
+  editor.retimeSpeedInput.fire('change');
+  editor.retimeReverseInput.checked = true;
+  editor.retimeReverseInput.fire('change');
+  editor.retimePitchInput.checked = false;
+  editor.retimePitchInput.fire('change');
+  editor.retimeSettings.head.click();
+
+  assert.deepEqual(events, []);
+  assert.equal(editor.state.boxes[0].speed, 2);
+  assert.equal(editor.state.boxes[0].reverse, undefined);
+  assert.equal(editor.state.boxes[0].audio_pitch_preserve, undefined);
+  assert.equal(editor.retimeSpeedInput.value, '2');
+});
+
+test('Compact view custom speed input rejects empty, zero, negative, and NaN without clamping to 0.25 and tracks markCommittedNumberInput', () => {
+  const { editor, events } = setupCompactEditor({
+    version: 1,
+    boxes: [
+      { id: 'b1', frames: 73, speed: 1.5, prompt: 'Retimed clip' },
+    ],
+  });
+
+  // Initial render marks retimeSpeedInput committed for Ctrl+Z Studio undo
+  assert.equal(editor.retimeSpeedInput.value, '1.5');
+  assert.equal(editor.retimeSpeedInput.dataset.h3cCommittedValue, '1.5');
+  assert.equal(
+    historyShortcut({ ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, repeat: false, isComposing: false, key: 'z', target: editor.retimeSpeedInput }),
+    'undo',
+  );
+
+  // While editing an uncommitted value, Ctrl+Z stays with native input undo
+  editor.retimeSpeedInput.focus();
+  editor.retimeSpeedInput.value = '0';
+  assert.equal(
+    historyShortcut({ ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, repeat: false, isComposing: false, key: 'z', target: editor.retimeSpeedInput }),
+    null,
+  );
+
+  for (const invalid of ['', '   ', '0', '-2', 'NaN']) {
+    events.length = 0;
+    editor.retimeSpeedInput.value = invalid;
+    editor.retimeSpeedInput.fire('change');
+    assert.equal(editor.state.boxes[0].speed, 1.5, `Invalid input "${invalid}" must not clamp clip speed to 0.25`);
+    assert.equal(editor.retimeSpeedInput.value, '1.5', `Invalid input "${invalid}" must revert to committed speed`);
+    assert.equal(editor.retimeSpeedInput.dataset.h3cCommittedValue, '1.5');
+    assert.deepEqual(events, [], `Invalid input "${invalid}" must not commit or record undoStep`);
+  }
+});
+
 
