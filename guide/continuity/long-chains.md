@@ -14,7 +14,7 @@ Add this optional graph node to stop progressive darkening, warm/green colour bu
 flowchart LR
     A["H3 Timeline<br/>segment + latent"] --> B["Resolve Clean Scene Root<br/>(same-scene anchor, never crosses<br/>plate change or fresh flashback)"]
     B --> C{"Clip Type?"}
-    C -->|"Continue / Visual-Memory Cut<br/>/ Visual Chunk Patch"| D["Protected Sampling Loop<br/>• Phase-aware x0 & memory stats<br/>• Dual-scale flat_mask HF damping<br/>• DiT Feature Guard (Veda-safe)<br/>• Optional tail_noise_aug"]
+    C -->|"Continue / Visual-Memory Cut<br/>/ Visual Chunk Patch<br/>/ Generative Extend"| D["Protected Sampling Loop<br/>• Phase-aware x0 & memory stats<br/>• Dual-scale flat_mask HF damping<br/>• DiT Feature Guard (Veda-safe)<br/>• Optional tail_noise_aug"]
     C -->|"Fresh Clip / Flashback /<br/>Audio Patch / GPU Flatten /<br/>Bridge / Layer"| E["Bit-Exact Pass-Through<br/>(keeps existing Disk Cache hits)"]
     D --> F["Restore Carried Prefix &<br/>Frozen Ends (carryErr = 0.0)"]
     F --> G["H3 Save Segment<br/>(verifies protection receipt)"]
@@ -53,8 +53,8 @@ Use the node's **returned segment** for Save Segment. Carried video/audio and an
 
 - **Turn off old Context noise first:** Context noise is a separate pixel-noise treatment and cannot be combined with this node.
 - **What stays protected vs passes through:**
-  - *Protected:* Continuing clips, `ctx = 0` visual-memory cuts (`scene`, `selected`, `cast`), and visual chunk patches (`ai_chunk` / `keyframe_chunk`, anchored directly to the host clip's own base segment latent).
-  - *Pass-through unchanged:* Arm D audio-only patches (`audio_patch`), GPU Flatten passes (**Flatten clip**), fresh clips (`box 1` or `new_scene` + `memory='off'` flashbacks), authored `plate_changes`, bridges, replacements, and legacy layers.
+  - *Protected:* Continuing clips, `ctx = 0` visual-memory cuts (`scene`, `selected`, `cast`), visual chunk patches (`ai_chunk` / `keyframe_chunk`, anchored directly to the host clip's own base segment latent), and bidirectional **Generative Extend** runs (`head` and `tail` via `generative_extend_source_info`: reuses a ready upstream scene root when available or falls back to the saved `prior_entry` as a `same_shot=True` anchor; head extends run in `mode="generative_extend_head"` with `has_prefix_pin=False`, `context_noise=False`, and late capstone suppression; tail extends normalize `cut_memory` to `continuation`).
+  - *Pass-through unchanged:* Arm D audio-only patches (`audio_patch`), GPU Flatten passes (**Flatten clip**), fresh clips (`box 1` or `new_scene` + `memory='off'` flashbacks), imported clips (or takes without native H3 latents, which skip protection on Generative Extend), authored `plate_changes`, bridges, replacements, and legacy layers.
 - **Context Windows (`on_context_windows = "auto"` default):** Coordinates with **H3 Context Windows** (and ComfyUI's native `MiniMaxH3ContextWindows`) in either wiring order. Single-window clips run full protection; multi-window continuing, spatially masked, and `cut_memory` (`strength > 0`) clips run **windowed protection** (full-tensor `post_cfg` `x0` and `h3c_memory` stabilization, window-aware `feature_guard`, `tail_noise_aug`, `seam_adapter`, and exact restoration; skips only `attention_balance`). Set `on_context_windows = "error"` to reject Context Windows with `ValueError`.
 - **H3 Disk Cache:** Active protection settings and the clean scene-root anchor stamp/digest are hashed into the cache key, and Save validates the serialized protection receipt against live settings and disk anchor. Pass-through runs keep existing cache hits regardless of protection parameter edits. Adding or toggling this node does not mark old takes outdated automatically—use **Regenerate** on affected clips. See [the node reference](../reference/nodes.md#h3-continuity-protection) and [first-pass cache](../output/first-pass-cache.md#continuity-protection).
 

@@ -111,32 +111,33 @@ When a rendered clip needs extra frames at the beginning or end—without splitt
 
 ### Head vs. tail behavior
 
-| Direction | Supported clips | What happens |
+| Direction | Mode & supported clips | What happens |
 | --- | --- | --- |
-| **`+Tail` (Extend end)** | Any rendered H3 clip | Extends the clip forward in place on the H3 frame grid up to the active clip limit (`362f` default, or `991f` with [Context Windows](long-clips.md)). |
-| **`+Head` (Pre-extend)** | Fresh clips (first clip or after a **Cut**) | Synthesizes a reverse-anchored precursor before frame `0` and automatically shifts existing clip-local coordinates (`patches`, `plate_changes`, non-first `previews`, and cross-clip visual `memories`) forward by the generated frames so edits and anchors stay aligned. Continuing (`cut: false`) clips can only reveal existing `trim_in` handles; to add new frames before a continuing clip, extend the preceding clip's tail instead. |
+| **`+Tail` (Extend end)** | `tail_continuation` — any rendered H3 clip | Uncovers any hidden `trim_out` handle first, then builds a forward H3 continuation latent (`build_continuation`) carrying trailing `17k + 5` anchor frames (`22f`/`39f`+) and 40 Hz audio ticks up to the active clip limit (`362f` default, or `991f` with [Context Windows](long-clips.md)). |
+| **`+Head` (Pre-extend)** | `head_precursor` — fresh clips (first clip or after a **Cut**) | Uncovers any hidden `trim_in` handle first, then synthesizes a reverse suffix-pinned precursor before frame `0` on the `17k + 5` grid (using `build_ending` with frozen trailing anchor tokens + lossless latent token stitching, zero VAE re-encode) and automatically shifts existing clip-local coordinates (`patches`, `plate_changes`, non-first `previews`, and cross-clip visual `memories`) forward by `head_frame_shift` (`17 * j` generated frames) so edits and anchors stay aligned. Continuing (`cut: false`) clips can only reveal existing `trim_in` handles; to add new frames before a continuing clip, extend the preceding clip's tail instead. |
 
-Imported clips and freeze-frame clips can reveal trimmed `trim_in` / `trim_out` handles, but cannot generatively extend beyond their source media.
+Imported clips and freeze-frame clips can reveal trimmed `trim_in` / `trim_out` handles (`mode: "handle_reveal"`), but cannot generatively extend beyond their source media.
 
 ### Handle reveal vs. new generation
 
 Studio always consumes hidden `trim_in` (head) or `trim_out` (tail) handles before requesting new GPU frames:
 
 - **Handle reveal only (`mode: "handle_reveal"`):** When the requested delta fits inside the hidden trim handle, the popover shows **Handle reveal only · No GPU render needed** and the confirm button changes to **Reveal Handle** (instant, zero GPU render).
-- **Handle reveal + new generation:** When the request exceeds the hidden handle, Studio uncovers the remaining handle and schedules GPU synthesis only for the extra frames. Click **Extend** to stage the extension (for example, to include it in Batch Render) or **Extend & Render** to apply and queue the render immediately.
+- **Handle reveal + new generation (`tail_continuation` / `head_precursor`):** When the request exceeds the hidden handle, Studio uncovers the remaining handle and schedules GPU synthesis only for the extra frames (persisted under `box.generative_extend` in Timeline JSON). Click **Extend** to stage the extension (for example, to include it in Batch Render) or **Extend & Render** to apply and queue the render immediately.
 
-### Snap modes, presets, context, and audio
+### Snap modes, presets, context, and planner options
 
-Inside the **Generative Extend** popover:
+Inside the **Generative Extend** popover (and via MCP `extend_clip`, REST `POST /h3c/api/v1/projects/{project_id}/clips/{clip_id}/extend`, or Timeline JSON `box.generative_extend`):
 
-- **H3 grid presets & custom frames:** Pick **`+17f`** (`0.7s`), **`+34f`** (`1.4s`), **`+51f`** (`2.1s`), or **`+68f`** (`2.8s`), or type any positive integer into **Frames to add**.
-- **Snap mode:**
-  - **H3 Grid (17f steps)** (`grid`, default): Rounds the extended length onto MiniMax H3's `17k+5` (fresh) or `17k` (continuing) frame grid with no extra trim.
+- **H3 grid presets & custom frames (`delta_frames`):** Pick **`+17f`** (`0.7s`), **`+34f`** (`1.4s`), **`+51f`** (`2.1s`), or **`+68f`** (`2.8s`), or type any positive integer into **Frames to add**.
+- **Snap mode (`snap_mode`):**
+  - **H3 Grid (17f steps)** (`grid`, default): Rounds the extended length onto MiniMax H3's `17k + 5` (fresh) or `17k` (continuing) frame grid with no extra trim.
   - **Exact frame count** (`exact`): Generates the smallest enclosing 17-frame grid step and applies a non-destructive `trim_in` (head) or `trim_out` (tail) so the visible clip matches your exact requested frame count.
-- **Anchor context & prompt:** Reuses the timeline's H3 context window (default `39f` on the `17k+5` grid, clamping automatically to available latent frames and clip length limits). Optionally add **Extend prompt guidance** to steer motion in the newly generated frames.
-- **Audio:** Toggle **Carry audio** and choose **Audio continuation**—**Freeze (anchor existing audio)** or **Guide (soft continuation)**—to control how soundtrack latents carry across the extended boundary.
+- **Anchor context, prompt & seed:** Reuses the timeline's H3 `context_frames` on the `17k + 5` grid (default `39f`, clamping automatically to available latent frames and clip length limits). Optionally set **`extend_prompt`** (**Extend prompt guidance**) to steer motion in the newly generated frames (defaults to the clip's prompt when blank) and **`seed`** (`uint64`) to pin the extension sampling seed independently of the base take.
+- **Audio (`carry_audio`, `audio_continuation`, `audio_feather`, `halo_ticks`):** Toggle **Carry audio** (`carry_audio`) and choose **`audio_continuation`**—**Freeze (anchor existing audio)** (`freeze`) or **Guide (soft continuation)** (`guide`)—to control how 40 Hz soundtrack latents carry across the extended boundary. API/MCP/JSON specs also accept **`audio_feather`** (`0`–`16` ticks of 25 ms tail feathering in `freeze` mode) and **`halo_ticks`** (`0`–`128`, default `40` = 1.0 s BigVGAN lookback halo).
+- **Head coordinate shift (`head_frame_shift`):** On `head_precursor` runs, `head_frame_shift` (`17 * j`, equal to `generated_new_frames`) shifts clip-local `patches`, `plate_changes`, non-first `previews`, and cross-clip visual `memories` forward so existing edits remain aligned with the original footage.
 
-### Ripple behavior
+### Ripple behavior (`ripple`)
 
 - **Ripple following clips on track** *(default on in multi-track mode)*: Shifts downstream clips on the same track and timeline markers at or after the extended edge forward by the added visible frames so nothing collides.
 - **Ripple unchecked:** Keeps downstream clips fixed. Tail extend requires enough open gap before the next clip on the track; head extend shifts the clip's `start` earlier into available gap (never before frame `0`). If the extension would overlap an adjacent clip or move past frame `0`, Studio blocks the edit and prompts you to enable ripple or shorten the frame count.
