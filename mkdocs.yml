@@ -108,6 +108,7 @@ nav:
       - Takes: continuity/takes.md
       - The continuity check: continuity/check.md
       - Long continuing chains: continuity/long-chains.md
+      - Training and continuity weights: continuity/training-and-weights.md
   - Story:
       - story/index.md
       - The H3 Story writer: story/writer.md
