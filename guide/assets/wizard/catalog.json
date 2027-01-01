@@ -3362,6 +3362,14 @@
           "lazy": false,
           "default": 3,
           "note": "Trailing carried prefix video tokens ramped smoothly up to soft_prefix_sigma while leading anchor tokens stay frozen at 0.0."
+        },
+        {
+          "name": "model",
+          "type": "MODEL",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "note": "Optional model pass-through. When soft_prefix_sigma > 0, attaches a lightweight OUTER_SAMPLE wrapper that restores exact carried prefix tokens immediately after sampling so VAEDecode and H3C_SeamLatentPolish see zero prefix drift. Passed through untouched when soft_prefix_sigma == 0.0."
         }
       ],
       "outputs": [
@@ -3396,6 +3404,13 @@
         {
           "name": "info",
           "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "model",
+          "type": "MODEL",
           "optional": false,
           "advanced": false,
           "lazy": false
