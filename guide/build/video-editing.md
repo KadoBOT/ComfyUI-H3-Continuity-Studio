@@ -35,7 +35,7 @@ Plain-key shortcuts stay active across Studio whenever focus is outside text inp
 | ++delete++ / ++backspace++ | Delete the selected patch (when inspecting a patch) or ripple-delete the selected clip(s). |
 | ++shift+delete++ | Lift-delete selected clip(s) in expanded track mode, leaving the gap in place. |
 | ++shift++ + click, ++ctrl++ / ++cmd++ + click, or marquee drag | Select multiple clips for grouped move or grouped delete. |
-| Drag clip left or right edge | Non-destructive source trim (`trim_in` / `trim_out`) on rendered clips; resizes `frames` on unrendered clips. |
+| Drag clip left or right edge | Non-destructive source trim (`trim_in` / `trim_out`) on rendered clips; resizes `frames` on unrendered clips. In Expanded Timeline, dragging a rendered clip's edge outward past its rendered bounds enters a dashed [Generative Extend](#bidirectional-generative-extend) preview zone and opens the extend popover on release. |
 | ++shift++ + drag | Bypass snap; on a trimmed clip's body, **Slip** its source window; on a shared trimmed cut seam, **Slide** the cut point. |
 | ++ctrl+z++ / ++ctrl+y++ (++cmd+z++ / ++cmd+shift+z++) | Undo / Redo (covers trims, splits, patches, bypass, comping, promote, flatten, and markers). |
 | ++ctrl++ + wheel | Zoom the Timeline (up to 16×). |
@@ -67,6 +67,7 @@ All structural edits below run without copying MP4 or `.safetensors` files and w
 | **Branch clip** | Click **Branch clip** while parked inside a rendered clip | Trims `trim_out` to the playhead (snapping to a zero-VAE carry boundary when needed) and inserts a fresh **Continue** clip anchored directly to the kept prefix—no re-render or flattening required. |
 | **Freeze frame** | Click **Freeze frame** at the playhead | Splits (if mid-clip) and inserts a lightweight 1-second (`24f`, trimmable) CPU hold clip repeating that exact frame, with zero GPU render. |
 | **Speed & reverse** | Open **Speed & reverse** in the clip inspector | Slows (`0.25×`–`0.75×`), speeds up (`1.25×`–`4×`), or reverses a clip on CPU without re-rendering H3 latents. Toggle **Preserve pitch** for `atempo` time-stretching vs tape varispeed. Exports natively as FCPXML `<timeMap>` and EDL `M2`. |
+| **Generative Extend** (`+Head` / `+Tail`) | Click **`+Head`** / **`+Tail`** in the clip inspector, drag a rendered clip edge past its bounds, or use the clip context menu / end-cap | Reveals trimmed `trim_in`/`trim_out` handles first with zero GPU work, or schedules bidirectional H3 generation before frame 0 or after the clip end—see [Bidirectional Generative Extend](#bidirectional-generative-extend). |
 
 ### Reversible soft seam warnings
 
@@ -77,6 +78,50 @@ Trimming a clip's tail (`trim_out`), splitting it, deleting it, or activating a 
 - **Re-render from clip N+1:** Re-renders the following clip carrying directly from the updated tail.
 
 Undoing the trim or clicking the eye icon to bypass a tail patch clears the warning and restores the original seam cleanly.
+
+## Bidirectional Generative Extend
+
+When a rendered clip needs extra frames at the beginning or end—without splitting into a separate clip—use **Generative Extend** (`+Head` / `+Tail`). Studio reveals any hidden non-destructive trim handles first and only schedules GPU generation for frames beyond the existing render, recording the `clip-edits-1` feature flag and `box.generative_extend` metadata cleanly for both attached projects and local `H3C_Timeline` sessions.
+
+### Entry points
+
+- **Clip inspector (`+Head` / `+Tail` chips):** Select a rendered main clip and click **`+Head`** or **`+Tail`** in the clip inspector chips row to open the **Generative Extend** popover. Blocked directions stay disabled with an explanatory tooltip.
+- **Expanded Timeline edge drag:** Drag a rendered clip's left or right edge inward to trim (`trim_in` / `trim_out`), or drag outward to uncover hidden handles first. Continue dragging past the rendered bounds to enter a dashed preview zone (`+Nf Head` / `+Nf Tail`) snapped to 17-frame H3 grid increments; release to open the popover pre-filled with that frame count.
+- **Clip context menu & timeline end-cap:** Right-click a rendered clip and pick **Extend Head…** or **Extend Tail…**, or click the timeline tail **`+`** end-cap and choose **Extend last clip…**.
+- **Pending badges & Batch Render:** Clips with a queued extension display a clickable **`Extend Head +Nf`** or **`Extend Tail +Nf`** badge on the clip card (click to adjust or render) and a matching badge in the **Batch Render** dialog (noting **`· full render`** if prior latents are unavailable).
+- **Compact Timeline, API & MCP:** Compact Timeline and attached projects share the same extend planner and `clip-edits-1` state (`box.generative_extend`). Automation workflows can trigger the exact same operation via `h3_timeline_edit` (`extend_clip`)—see [MCP for AI agents](../automation/mcp.md)—or `POST /h3c/api/v1/projects/{project_id}/clips/{clip_id}/extend`—see [Timeline HTTP API](../automation/api.md).
+
+### Head vs. tail behavior
+
+| Direction | Supported clips | What happens |
+| --- | --- | --- |
+| **`+Tail` (Extend end)** | Any rendered H3 clip | Extends the clip forward in place on the H3 frame grid up to the active clip limit (`362f` default, or `991f` with [Context Windows](long-clips.md)). |
+| **`+Head` (Pre-extend)** | Fresh clips (first clip or after a **Cut**) | Synthesizes a reverse-anchored precursor before frame `0` and automatically shifts existing clip-local coordinates (`patches`, `plate_changes`, non-first `previews`, and cross-clip visual `memories`) forward by the generated frames so edits and anchors stay aligned. Continuing (`cut: false`) clips can only reveal existing `trim_in` handles; to add new frames before a continuing clip, extend the preceding clip's tail instead. |
+
+Imported clips and freeze-frame clips can reveal trimmed `trim_in` / `trim_out` handles, but cannot generatively extend beyond their source media.
+
+### Handle reveal vs. new generation
+
+Studio always consumes hidden `trim_in` (head) or `trim_out` (tail) handles before requesting new GPU frames:
+
+- **Handle reveal only (`mode: "handle_reveal"`):** When the requested delta fits inside the hidden trim handle, the popover shows **Handle reveal only · No GPU render needed** and the confirm button changes to **Reveal Handle** (instant, zero GPU render).
+- **Handle reveal + new generation:** When the request exceeds the hidden handle, Studio uncovers the remaining handle and schedules GPU synthesis only for the extra frames. Click **Extend** to stage the extension (for example, to include it in Batch Render) or **Extend & Render** to apply and queue the render immediately.
+
+### Snap modes, presets, context, and audio
+
+Inside the **Generative Extend** popover:
+
+- **H3 grid presets & custom frames:** Pick **`+17f`** (`0.7s`), **`+34f`** (`1.4s`), **`+51f`** (`2.1s`), or **`+68f`** (`2.8s`), or type any positive integer into **Frames to add**.
+- **Snap mode:**
+  - **H3 Grid (17f steps)** (`grid`, default): Rounds the extended length onto MiniMax H3's `17k+5` (fresh) or `17k` (continuing) frame grid with no extra trim.
+  - **Exact frame count** (`exact`): Generates the smallest enclosing 17-frame grid step and applies a non-destructive `trim_in` (head) or `trim_out` (tail) so the visible clip matches your exact requested frame count.
+- **Anchor context & prompt:** Reuses the timeline's H3 context window (default `39f` on the `17k+5` grid, clamping automatically to available latent frames and clip length limits). Optionally add **Extend prompt guidance** to steer motion in the newly generated frames.
+- **Audio:** Toggle **Carry audio** and choose **Audio continuation**—**Freeze (anchor existing audio)** or **Guide (soft continuation)**—to control how soundtrack latents carry across the extended boundary.
+
+### Ripple behavior
+
+- **Ripple following clips on track** *(default on in multi-track mode)*: Shifts downstream clips on the same track and timeline markers at or after the extended edge forward by the added visible frames so nothing collides.
+- **Ripple unchecked:** Keeps downstream clips fixed. Tail extend requires enough open gap before the next clip on the track; head extend shifts the clip's `start` earlier into available gap (never before frame `0`). If the extension would overlap an adjacent clip or move past frame `0`, Studio blocks the edit and prompts you to enable ripple or shorten the frame count.
 
 ## Surgical visual chunk edits
 
