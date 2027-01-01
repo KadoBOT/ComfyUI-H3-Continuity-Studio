@@ -208,9 +208,17 @@ def _make_dummy_adapter(rank: int = 4, value: float = 0.25, metadata: dict | Non
     )
 
 
-def _write_root_segment(folder: str, *, box_id: str = "b1", seed: int = 42) -> tuple[dict, object]:
+def _write_root_segment(
+    folder: str,
+    *,
+    box_id: str = "b1",
+    seed: int = 42,
+    fill_value: float = 1.0,
+    created: str = "2026-12-30T12:00:01",
+    mtime_ns: int | None = None,
+) -> tuple[dict, object]:
     os.makedirs(folder, exist_ok=True)
-    video = torch.ones((1, 24, 5, 4, 4), dtype=torch.float32)
+    video = torch.full((1, 24, 5, 4, 4), float(fill_value), dtype=torch.float32)
     audio = torch.zeros((1, 32, 2, 37), dtype=torch.float32)
     entry = {
         "index": 1,
@@ -223,10 +231,12 @@ def _write_root_segment(folder: str, *, box_id: str = "b1", seed: int = 42) -> t
         "video": None,
         "audio_sample_rate": None,
         "description": f"root {box_id}",
-        "created": "2026-12-30T12:00:01",
+        "created": created,
         "timeline": {"box": box_id, "seed": seed},
     }
     store.save_segment(folder, entry, video, audio, None)
+    if mtime_ns is not None:
+        os.utime(store._latent_path(folder, entry), ns=(mtime_ns, mtime_ns))
     manifest = store.load_manifest(folder)
     manifest["segments"] = [entry]
     store.write_manifest(folder, manifest)
@@ -382,12 +392,14 @@ class SceneLoRAPerAnchorLockTests(unittest.TestCase):
         ):
             scene_lora.get_or_adapt_scene_lora(model, seg, rank=4, steps=2, blocks="24")
 
-        by_stage = {stage: (readers, writer) for stage, readers, writer in observed}
-        self.assertEqual([stage for stage, _, _ in observed], ["resolve", "load_root", "load_models_gpu", "adapt"])
-        self.assertEqual(by_stage["resolve"], (1, None))
-        self.assertEqual(by_stage["load_root"], (1, None))
-        self.assertEqual(by_stage["load_models_gpu"], (0, None))
-        self.assertEqual(by_stage["adapt"], (0, None))
+        self.assertEqual(
+            [stage for stage, _, _ in observed],
+            ["resolve", "resolve", "load_root", "load_models_gpu", "adapt"],
+        )
+        self.assertEqual(
+            [(readers, writer) for _, readers, writer in observed],
+            [(1, None), (1, None), (1, None), (0, None), (0, None)],
+        )
 
     def test_concurrent_same_anchor_trains_once_and_both_callers_receive_valid_adapters(self):
         seq_dir = os.path.join(self.tmpdir, "seq_single_flight")
@@ -574,6 +586,271 @@ class SceneLoRAPerAnchorLockTests(unittest.TestCase):
         t1.join(timeout=2.0)
         t2.join(timeout=2.0)
         self.assertTrue(second_acquired.is_set())
+        with scene_lora._ANCHOR_LOCKS_GUARD:
+            self.assertEqual(scene_lora._ANCHOR_LOCKS, {})
+
+    def test_take_switch_while_waiting_on_anchor_lock_retries_under_new_key(self):
+        seq_dir = os.path.join(self.tmpdir, "seq_take_switch_retry")
+        entry_a, seg = _write_root_segment(
+            seq_dir,
+            box_id="b1",
+            seed=101,
+            fill_value=1.0,
+            created="2026-12-30T12:00:01",
+        )
+        stamp_a = store.latent_stamp(seq_dir, entry_a)
+        old_cache_path, old_stamp_tag = scene_lora.scene_anchor_path(
+            seq_dir,
+            "b1",
+            stamp_a,
+            rank=4,
+            steps=2,
+            blocks="24",
+        )
+        model = _make_dummy_model()
+        rw = nodes._rw_lock(seq_dir)
+
+        holder_acquired = threading.Event()
+        release_holder = threading.Event()
+        caller_waiting_on_old_lock = threading.Event()
+
+        def hold_old_anchor_lock():
+            with scene_lora._anchor_lock(old_cache_path):
+                holder_acquired.set()
+                self.assertTrue(release_holder.wait(timeout=5.0))
+
+        orig_anchor_lock = scene_lora._anchor_lock
+        acquired_keys: list[str] = []
+        keys_lock = threading.Lock()
+
+        def wrapped_anchor_lock(path):
+            norm = scene_lora._normalize_anchor_lock_key(path)
+            with keys_lock:
+                acquired_keys.append(norm)
+            if norm == scene_lora._normalize_anchor_lock_key(old_cache_path):
+                caller_waiting_on_old_lock.set()
+            return orig_anchor_lock(path)
+
+        seen_training: list[dict] = []
+
+        def fake_adapt(diffusion_model, x_root, **kwargs):
+            with rw._cond:
+                readers = sum(rw._readers.values())
+                writer = rw._writer
+            seen_training.append(
+                {
+                    "x_root": x_root.detach().clone(),
+                    "metadata": dict(kwargs.get("metadata") or {}),
+                    "readers": readers,
+                    "writer": writer,
+                }
+            )
+            return _make_dummy_adapter(rank=kwargs.get("rank", 4), value=0.625, metadata=kwargs.get("metadata"))
+
+        result_holder: dict = {}
+        err_holder: list[BaseException] = []
+
+        def run_caller():
+            try:
+                result_holder["out"] = scene_lora.get_or_adapt_scene_lora(
+                    model, seg, rank=4, steps=2, blocks="24"
+                )
+            except BaseException as exc:
+                err_holder.append(exc)
+
+        holder = threading.Thread(target=hold_old_anchor_lock)
+        holder.start()
+        self.assertTrue(holder_acquired.wait(timeout=3.0))
+
+        try:
+            with (
+                mock.patch.object(scene_lora, "_anchor_lock", side_effect=wrapped_anchor_lock),
+                mock.patch.object(scene_lora, "adapt_scene_lora", side_effect=fake_adapt),
+            ):
+                caller = threading.Thread(target=run_caller)
+                caller.start()
+                self.assertTrue(caller_waiting_on_old_lock.wait(timeout=3.0))
+
+                # Ensure caller is registered on old_cache_path's ref-counted lock before mutating take.
+                norm_old = scene_lora._normalize_anchor_lock_key(old_cache_path)
+                wait_ev = threading.Event()
+                for _ in range(200):
+                    with scene_lora._ANCHOR_LOCKS_GUARD:
+                        entry = scene_lora._ANCHOR_LOCKS.get(norm_old)
+                        if entry is not None and entry.refs >= 2:
+                            break
+                    wait_ev.wait(0.005)
+                else:
+                    self.fail("Caller never registered as waiter on old anchor lock")
+
+                # Perform take switch / rerender replacing the latent at the same path while caller waits.
+                with nodes.sequence_lock(seq_dir):
+                    entry_b, _ = _write_root_segment(
+                        seq_dir,
+                        box_id="b1",
+                        seed=202,
+                        fill_value=2.0,
+                        created="2026-12-30T12:00:02",
+                        mtime_ns=stamp_a[0] + 1_000_000_000,
+                    )
+                    stamp_b = store.latent_stamp(seq_dir, entry_b)
+
+                new_cache_path, new_stamp_tag = scene_lora.scene_anchor_path(
+                    seq_dir,
+                    "b1",
+                    stamp_b,
+                    rank=4,
+                    steps=2,
+                    blocks="24",
+                )
+                self.assertNotEqual(new_stamp_tag, old_stamp_tag)
+                self.assertNotEqual(new_cache_path, old_cache_path)
+
+                release_holder.set()
+                holder.join(timeout=5.0)
+                caller.join(timeout=5.0)
+        finally:
+            release_holder.set()
+            holder.join(timeout=5.0)
+
+        self.assertEqual(err_holder, [])
+        self.assertEqual(len(seen_training), 1)
+        trained = seen_training[0]
+        # Must train on take B's tensor (2.0), never take A (1.0), and outside the sequence lock.
+        self.assertTrue(torch.allclose(trained["x_root"], torch.full_like(trained["x_root"], 2.0)))
+        self.assertEqual(trained["metadata"]["stamp_tag"], new_stamp_tag)
+        self.assertEqual(trained["metadata"]["source_stamp"], list(stamp_b))
+        self.assertEqual(trained["metadata"]["root_created"], "2026-12-30T12:00:02")
+        self.assertEqual((trained["readers"], trained["writer"]), (0, None))
+
+        adapter, saved_path, was_cached = result_holder["out"]
+        self.assertFalse(was_cached)
+        self.assertEqual(saved_path, new_cache_path)
+        self.assertTrue(os.path.isfile(new_cache_path))
+        self.assertFalse(os.path.exists(old_cache_path))
+        self.assertEqual(adapter.rank, 4)
+        self.assertEqual(
+            acquired_keys,
+            [
+                scene_lora._normalize_anchor_lock_key(old_cache_path),
+                scene_lora._normalize_anchor_lock_key(new_cache_path),
+            ],
+        )
+        with scene_lora._ANCHOR_LOCKS_GUARD:
+            self.assertEqual(scene_lora._ANCHOR_LOCKS, {})
+
+    def test_take_switch_while_waiting_on_anchor_lock_reuses_existing_new_key_cache(self):
+        seq_dir = os.path.join(self.tmpdir, "seq_take_switch_cache_hit")
+        entry_a, seg = _write_root_segment(
+            seq_dir,
+            box_id="b1",
+            seed=101,
+            fill_value=1.0,
+            created="2026-12-30T12:00:01",
+        )
+        stamp_a = store.latent_stamp(seq_dir, entry_a)
+        old_cache_path, _ = scene_lora.scene_anchor_path(
+            seq_dir,
+            "b1",
+            stamp_a,
+            rank=4,
+            steps=2,
+            blocks="24",
+        )
+        model = _make_dummy_model()
+
+        holder_acquired = threading.Event()
+        release_holder = threading.Event()
+        caller_waiting_on_old_lock = threading.Event()
+
+        def hold_old_anchor_lock():
+            with scene_lora._anchor_lock(old_cache_path):
+                holder_acquired.set()
+                self.assertTrue(release_holder.wait(timeout=5.0))
+
+        orig_anchor_lock = scene_lora._anchor_lock
+
+        def wrapped_anchor_lock(path):
+            if scene_lora._normalize_anchor_lock_key(path) == scene_lora._normalize_anchor_lock_key(old_cache_path):
+                caller_waiting_on_old_lock.set()
+            return orig_anchor_lock(path)
+
+        result_holder: dict = {}
+        err_holder: list[BaseException] = []
+
+        def run_caller():
+            try:
+                result_holder["out"] = scene_lora.get_or_adapt_scene_lora(
+                    model, seg, rank=4, steps=2, blocks="24"
+                )
+            except BaseException as exc:
+                err_holder.append(exc)
+
+        holder = threading.Thread(target=hold_old_anchor_lock)
+        holder.start()
+        self.assertTrue(holder_acquired.wait(timeout=3.0))
+
+        try:
+            with (
+                mock.patch.object(scene_lora, "_anchor_lock", side_effect=wrapped_anchor_lock),
+                mock.patch.object(scene_lora, "adapt_scene_lora") as adapt_mock,
+            ):
+                caller = threading.Thread(target=run_caller)
+                caller.start()
+                self.assertTrue(caller_waiting_on_old_lock.wait(timeout=3.0))
+
+                norm_old = scene_lora._normalize_anchor_lock_key(old_cache_path)
+                wait_ev = threading.Event()
+                for _ in range(200):
+                    with scene_lora._ANCHOR_LOCKS_GUARD:
+                        entry = scene_lora._ANCHOR_LOCKS.get(norm_old)
+                        if entry is not None and entry.refs >= 2:
+                            break
+                    wait_ev.wait(0.005)
+                else:
+                    self.fail("Caller never registered as waiter on old anchor lock")
+
+                with nodes.sequence_lock(seq_dir):
+                    entry_b, _ = _write_root_segment(
+                        seq_dir,
+                        box_id="b1",
+                        seed=202,
+                        fill_value=2.0,
+                        created="2026-12-30T12:00:02",
+                        mtime_ns=stamp_a[0] + 1_000_000_000,
+                    )
+                    stamp_b = store.latent_stamp(seq_dir, entry_b)
+
+                new_cache_path, new_stamp_tag = scene_lora.scene_anchor_path(
+                    seq_dir,
+                    "b1",
+                    stamp_b,
+                    rank=4,
+                    steps=2,
+                    blocks="24",
+                )
+                prebaked = _make_dummy_adapter(
+                    rank=4,
+                    value=0.875,
+                    metadata={"stamp_tag": new_stamp_tag, "source_stamp": list(stamp_b)},
+                )
+                scene_lora.save_scene_lora(prebaked, new_cache_path)
+
+                release_holder.set()
+                holder.join(timeout=5.0)
+                caller.join(timeout=5.0)
+        finally:
+            release_holder.set()
+            holder.join(timeout=5.0)
+
+        self.assertEqual(err_holder, [])
+        adapt_mock.assert_not_called()
+        adapter, saved_path, was_cached = result_holder["out"]
+        self.assertTrue(was_cached)
+        self.assertEqual(saved_path, new_cache_path)
+        self.assertFalse(os.path.exists(old_cache_path))
+        down, _ = adapter.layers["blocks.24.attn.out_proj"]
+        self.assertTrue(torch.allclose(down, torch.full_like(down, 0.875)))
         with scene_lora._ANCHOR_LOCKS_GUARD:
             self.assertEqual(scene_lora._ANCHOR_LOCKS, {})
 

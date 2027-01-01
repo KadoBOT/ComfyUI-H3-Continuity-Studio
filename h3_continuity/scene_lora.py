@@ -1840,97 +1840,117 @@ def get_or_adapt_scene_lora(
     from .nodes import sequence_read_lock
 
     seq_folder = getattr(getattr(segment, "sequence", None), "folder", None)
+    eff_alpha = float(rank if alpha is None else alpha)
+
+    def _compute_cache_key(folder: str, r_id: str, src_stamp: Sequence[int]) -> tuple[str, str]:
+        return scene_anchor_path(
+            folder,
+            r_id,
+            src_stamp,
+            rank=rank,
+            alpha=eff_alpha,
+            steps=steps,
+            lr=lr,
+            weight_decay=weight_decay,
+            blocks=blocks,
+            targets=targets,
+            spatial_crop=spatial_crop,
+            max_tokens=max_tokens,
+        )
+
     with sequence_read_lock(seq_folder):
         root_entry, stamp, src_dir, root_id = _resolve_root_entry(segment)
-    seq_folder = segment.sequence.folder
-    eff_alpha = float(rank if alpha is None else alpha)
-    cache_path, stamp_tag = scene_anchor_path(
-        seq_folder,
-        root_id,
-        stamp,
-        rank=rank,
-        alpha=eff_alpha,
-        steps=steps,
-        lr=lr,
-        weight_decay=weight_decay,
-        blocks=blocks,
-        targets=targets,
-        spatial_crop=spatial_crop,
-        max_tokens=max_tokens,
-    )
-    if os.path.isfile(cache_path):
-        return load_scene_lora(cache_path), cache_path, True
+        seq_folder = segment.sequence.folder
+    cache_path, stamp_tag = _compute_cache_key(seq_folder, root_id, stamp)
 
-    with _anchor_lock(cache_path):
+    while True:
         if os.path.isfile(cache_path):
             return load_scene_lora(cache_path), cache_path, True
 
-        core = getattr(model, "model", None)
-        diffusion_model = getattr(core, "diffusion_model", None)
-        if diffusion_model is None:
-            raise ValueError(f"{WHO}: model has no diffusion_model.")
+        with _anchor_lock(cache_path):
+            if os.path.isfile(cache_path):
+                return load_scene_lora(cache_path), cache_path, True
 
-        with sequence_read_lock(seq_folder):
-            x_root = _load_clean_root_video(src_dir, root_entry)
+            core = getattr(model, "model", None)
+            diffusion_model = getattr(core, "diffusion_model", None)
+            if diffusion_model is None:
+                raise ValueError(f"{WHO}: model has no diffusion_model.")
 
-        cmm = None
-        load_dev = getattr(model, "load_device", None)
-        root_seed = int((root_entry.get("timeline") or {}).get("seed") or seed or 0)
-        root_meta = {
-            "root_id": root_id,
-            "root_index": int(root_entry.get("index") or 1),
-            "root_stem": root_entry.get("stem"),
-            "root_created": root_entry.get("created"),
-            "source_stamp": list(stamp),
-            "stamp_tag": stamp_tag,
-        }
-        try:
-            if load_dev is not None and getattr(load_dev, "type", "cpu") != "cpu":
-                try:
-                    import comfy.model_management as cmm  # type: ignore[import-not-found]
-                    cmm.load_models_gpu([model])
-                except Exception:
-                    cmm = None
+            with sequence_read_lock(seq_folder):
+                cur_entry, cur_stamp, cur_src_dir, cur_root_id = _resolve_root_entry(segment)
+                cur_seq_folder = segment.sequence.folder
+                cur_cache_path, cur_stamp_tag = _compute_cache_key(cur_seq_folder, cur_root_id, cur_stamp)
+                if (
+                    cur_stamp != stamp
+                    or cur_root_id != root_id
+                    or _normalize_anchor_lock_key(cur_cache_path) != _normalize_anchor_lock_key(cache_path)
+                ):
+                    root_entry, stamp, src_dir, root_id = cur_entry, cur_stamp, cur_src_dir, cur_root_id
+                    seq_folder = cur_seq_folder
+                    cache_path, stamp_tag = cur_cache_path, cur_stamp_tag
+                    continue
+                root_entry, stamp, src_dir, root_id = cur_entry, cur_stamp, cur_src_dir, cur_root_id
+                stamp_tag = cur_stamp_tag
+                x_root = _load_clean_root_video(src_dir, root_entry)
 
-            is_dynamic = bool(
-                (callable(getattr(model, "is_dynamic", None)) and model.is_dynamic())
-                or (
-                    getattr(core, "current_patcher", None) is not None
-                    and callable(getattr(core.current_patcher, "is_dynamic", None))
-                    and core.current_patcher.is_dynamic()
+            cmm = None
+            load_dev = getattr(model, "load_device", None)
+            root_seed = int((root_entry.get("timeline") or {}).get("seed") or seed or 0)
+            root_meta = {
+                "root_id": root_id,
+                "root_index": int(root_entry.get("index") or 1),
+                "root_stem": root_entry.get("stem"),
+                "root_created": root_entry.get("created"),
+                "source_stamp": list(stamp),
+                "stamp_tag": stamp_tag,
+            }
+            try:
+                if load_dev is not None and getattr(load_dev, "type", "cpu") != "cpu":
+                    try:
+                        import comfy.model_management as cmm  # type: ignore[import-not-found]
+                        cmm.load_models_gpu([model])
+                    except Exception:
+                        cmm = None
+
+                is_dynamic = bool(
+                    (callable(getattr(model, "is_dynamic", None)) and model.is_dynamic())
+                    or (
+                        getattr(core, "current_patcher", None) is not None
+                        and callable(getattr(core.current_patcher, "is_dynamic", None))
+                        and core.current_patcher.is_dynamic()
+                    )
                 )
-            )
 
-            adapter = adapt_scene_lora(
-                diffusion_model,
-                x_root,
-                rank=rank,
-                alpha=eff_alpha,
-                steps=steps,
-                lr=lr,
-                weight_decay=weight_decay,
-                blocks=blocks,
-                targets=targets,
-                spatial_crop=spatial_crop,
-                max_tokens=max_tokens,
-                seed=root_seed,
-                latent_format=getattr(core, "latent_format", None),
-                prefetch_dynamic_vbars=is_dynamic,
-                compute_device=load_dev,
-                metadata=root_meta,
-            )
-        finally:
-            del x_root
-            if cmm is not None and callable(getattr(cmm, "soft_empty_cache", None)):
-                try:
-                    cmm.soft_empty_cache()
-                except Exception:
-                    pass
-        save_scene_lora(adapter, cache_path)
-        _prune_old_anchors(os.path.dirname(cache_path), _sanitize_root_id(root_id), cache_path)
-        # Warm in-memory cache with the freshly saved file stamp
-        load_scene_lora(cache_path)
-        return adapter, cache_path, False
+                adapter = adapt_scene_lora(
+                    diffusion_model,
+                    x_root,
+                    rank=rank,
+                    alpha=eff_alpha,
+                    steps=steps,
+                    lr=lr,
+                    weight_decay=weight_decay,
+                    blocks=blocks,
+                    targets=targets,
+                    spatial_crop=spatial_crop,
+                    max_tokens=max_tokens,
+                    seed=root_seed,
+                    latent_format=getattr(core, "latent_format", None),
+                    prefetch_dynamic_vbars=is_dynamic,
+                    compute_device=load_dev,
+                    metadata=root_meta,
+                )
+            finally:
+                del x_root
+                if cmm is not None and callable(getattr(cmm, "soft_empty_cache", None)):
+                    try:
+                        cmm.soft_empty_cache()
+                    except Exception:
+                        pass
+            save_scene_lora(adapter, cache_path)
+            _prune_old_anchors(os.path.dirname(cache_path), _sanitize_root_id(root_id), cache_path)
+            # Warm in-memory cache with the freshly saved file stamp
+            load_scene_lora(cache_path)
+            return adapter, cache_path, False
 
 
 from comfy_api.latest import io  # noqa: E402
