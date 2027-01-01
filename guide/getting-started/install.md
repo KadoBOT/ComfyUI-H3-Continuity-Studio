@@ -42,6 +42,20 @@ Double-click the canvas, search for `H3`, and you should find these nodes (full 
 
 If they are missing, read the ComfyUI console for an import error and see [Troubleshooting](../reference/troubleshooting.md).
 
+## Bundled continuity weights (and Hugging Face mirror)
+
+The three compact Colab-trained MiniMax H3 continuity weights (`2.63 MB` total) ship **already bundled inside `h3_continuity/weights/`** when you clone or update this node pack — no separate download is required for **`H3C_LearnedContinuity`**, **`H3C_SeamLatentPolish`**, or `H3C_Timeline`'s `vae_calibrator_strength` option:
+
+- `h3_vae_roundtrip_calibrator_v1.safetensors` (`75 KB`)
+- `h3_seam_continuity_lora_v1.safetensors` (`2.53 MB`)
+- `h3_seam_transition_adapter_v1.safetensors` (`24 KB`)
+
+They are also published on Hugging Face at **[`rambrogi/ComfyUI-H3-Continuity-Studio`](https://huggingface.co/rambrogi/ComfyUI-H3-Continuity-Studio)** with SHA-256 checksums (`manifest.json`) if you want to download them independently — for example, copying `h3_seam_continuity_lora_v1.safetensors` into `ComfyUI/models/loras/` to use with ComfyUI's stock `LoraLoaderModelOnly`, or fetching them via:
+
+```bash
+hf download rambrogi/ComfyUI-H3-Continuity-Studio --local-dir ComfyUI/custom_nodes/ComfyUI-H3-Continuity-Studio/h3_continuity/weights
+```
+
 ## Optional MiniMax prompt guides
 
 The public package does **not** include MiniMax's H3 prompt guides. Without them the node pack runs normally and its instruction bundle reports the guides as missing. If you have obtained the guides under terms that permit your use, place `base-en.txt` and `ref-en.txt` in `h3_continuity/h3_guide/` and restart ComfyUI. The guides and the H3 model are subject to MiniMax's terms, including territorial restrictions; see the repository's third-party notices.
