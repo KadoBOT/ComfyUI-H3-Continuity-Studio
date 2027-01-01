@@ -287,6 +287,62 @@ def _read_video_latent_window(
         )
 
 
+def _parse_latent_is_full_clip(value: Any) -> bool | None:
+    if value is None:
+        return None
+    return bool(value)
+
+
+def is_partial_patch_clip(record: dict[str, Any]) -> bool:
+    """Return True iff ``record`` explicitly marks ``latent_is_full_clip`` as false.
+
+    Missing provenance (``None``) is treated as full-clip for backwards compatibility.
+    """
+    val = record.get("latent_is_full_clip")
+    return val is not None and not bool(val)
+
+
+def _collect_partial_clip_keys(clips: Iterable[dict[str, Any]]) -> set[tuple[str, str, str]]:
+    """Collect ``(kind, seq, identifier)`` keys for clips tagged ``latent_is_full_clip=False``."""
+    keys: set[tuple[str, str, str]] = set()
+    for clip in clips:
+        if not isinstance(clip, dict) or not is_partial_patch_clip(clip):
+            continue
+        seq = str(clip.get("seq") or "")
+        sample_id = _clean_label(clip.get("sample_id")) if isinstance(clip.get("sample_id"), str) else None
+        created = _clean_label(clip.get("created")) if isinstance(clip.get("created"), str) else None
+        if sample_id:
+            keys.add(("sample_id", seq, sample_id))
+        if created:
+            keys.add(("created", seq, created))
+    return keys
+
+
+def is_partial_patch_pair(
+    pair: dict[str, Any],
+    *,
+    partial_clip_keys: set[tuple[str, str, str]] | None = None,
+) -> bool:
+    """Return True if a continuation pair is explicitly tagged partial or references a partial clip."""
+    for key in ("latent_is_full_clip", "prev_latent_is_full_clip", "curr_latent_is_full_clip"):
+        val = pair.get(key)
+        if val is not None and not bool(val):
+            return True
+    if partial_clip_keys:
+        seq = str(pair.get("seq") or "")
+        for field_name, kind in (
+            ("prev_sample_id", "sample_id"),
+            ("curr_sample_id", "sample_id"),
+            ("prev_created", "created"),
+            ("curr_created", "created"),
+        ):
+            raw = pair.get(field_name)
+            cleaned = _clean_label(raw) if isinstance(raw, str) else None
+            if cleaned and (kind, seq, cleaned) in partial_clip_keys:
+                return True
+    return False
+
+
 def _build_continuation_pair(
     *,
     seq_name: str,
@@ -295,6 +351,8 @@ def _build_continuation_pair(
     curr_sample: dict[str, Any],
     lineage_verified: bool,
 ) -> dict[str, Any] | None:
+    if is_partial_patch_clip(prev_sample) or is_partial_patch_clip(curr_sample):
+        return None
     prev_shape = prev_sample["full_shape"]
     curr_shape = curr_sample["full_shape"]
     ctx_frames = int(curr_sample["context_frames"])
@@ -466,6 +524,7 @@ def _load_h3c_bundles(
     test_fraction: float,
     split_seed: int,
     max_per_sequence: int | None,
+    allow_partial_patches: bool = False,
 ) -> dict[str, Any]:
     records_by_seq: dict[str, list[tuple[Path, Path, dict[str, Any], dict[str, Any]]]] = {}
     exported_splits: dict[str, str] = {}
@@ -571,6 +630,7 @@ def _load_h3c_bundles(
     loaded_by_seq: dict[str, list[dict[str, Any]]] = {}
     num_lineage_parents = 0
     num_orphaned_continuations = 0
+    num_skipped_partial_patches = 0
 
     for seq_name in sorted_sequences:
         seq_entries = sorted(records_by_seq.get(seq_name, ()), key=lambda item: _record_sort_key(item[3]))
@@ -593,6 +653,11 @@ def _load_h3c_bundles(
             if created and created in loaded_created:
                 continue
 
+            latent_is_full_clip = _parse_latent_is_full_clip(rec.get("latent_is_full_clip"))
+            if not allow_partial_patches and latent_is_full_clip is False:
+                num_skipped_partial_patches += 1
+                continue
+
             loaded = _read_video_latent_crop(
                 st_path, crop_h=crop_h, crop_w=crop_w, max_tokens=max_tokens
             )
@@ -613,9 +678,6 @@ def _load_h3c_bundles(
             prompt = str(rec.get("prompt") or "")
             prompt_spec = rec.get("prompt_spec") if isinstance(rec.get("prompt_spec"), dict) else None
             kind = str(rec["kind"]) if rec.get("kind") is not None else None
-            latent_is_full_clip = (
-                bool(rec["latent_is_full_clip"]) if rec.get("latent_is_full_clip") is not None else None
-            )
             played = int(rec["played"]) if rec.get("played") is not None else None
             if "project_id" in rec:
                 project_id = rec.get("project_id")
@@ -659,6 +721,7 @@ def _load_h3c_bundles(
                     "created": created,
                     "carried_from": carried_from,
                     "rating": rating,
+                    "latent_is_full_clip": latent_is_full_clip,
                     "crop_box": (y0, x0, ch, cw),
                     "latent_path": st_path,
                     "full_shape": full_shape,
@@ -675,6 +738,11 @@ def _load_h3c_bundles(
             for bdir, st_path, _proj, rec in (*parent_entries, *capped_primary_entries):
                 created = _clean_label(rec.get("created")) if isinstance(rec.get("created"), str) else None
                 if not created or created not in needed_parents or created in loaded_created:
+                    continue
+
+                latent_is_full_clip = _parse_latent_is_full_clip(rec.get("latent_is_full_clip"))
+                if not allow_partial_patches and latent_is_full_clip is False:
+                    num_skipped_partial_patches += 1
                     continue
 
                 parent_meta = _read_video_latent_metadata(
@@ -702,6 +770,7 @@ def _load_h3c_bundles(
                         "created": created,
                         "carried_from": carried_from,
                         "rating": rating,
+                        "latent_is_full_clip": latent_is_full_clip,
                         "crop_box": (y0, x0, ch, cw),
                         "latent_path": st_path,
                         "full_shape": full_shape,
@@ -758,6 +827,16 @@ def _load_h3c_bundles(
                     carried_from,
                 )
                 continue
+            if is_partial_patch_clip(parent) or is_partial_patch_clip(curr):
+                num_orphaned_continuations += 1
+                logger.warning(
+                    "Continuation pair %s -> %s in sequence %s involves a partial patch latent "
+                    "(latent_is_full_clip=False); skipping pair.",
+                    parent.get("sample_id"),
+                    curr.get("sample_id"),
+                    seq_name,
+                )
+                continue
             pair = _build_continuation_pair(
                 seq_name=seq_name,
                 split_label=split_label,
@@ -767,6 +846,15 @@ def _load_h3c_bundles(
             )
             if pair is not None:
                 continuation_pairs.append(pair)
+
+    if num_skipped_partial_patches > 0:
+        logger.warning(
+            "Skipped %d partial patch record(s) (latent_is_full_clip=False) across %d h3c-dataset-v1 bundle(s). "
+            "Pass allow_partial_patches=True to admit partial patches into clips "
+            "(continuation_pairs always require full-clip latents).",
+            num_skipped_partial_patches,
+            bundle_count,
+        )
 
     train_seqs = sorted({c["seq"] for c in clips if c["split"] == "train"})
     test_seqs = sorted({c["seq"] for c in clips if c["split"] == "test"})
@@ -786,6 +874,7 @@ def _load_h3c_bundles(
             "num_test_clips": sum(1 for c in clips if c["split"] == "test"),
             "num_lineage_parents": num_lineage_parents,
             "num_orphaned_continuations": num_orphaned_continuations,
+            "num_skipped_partial_patches": num_skipped_partial_patches,
             "num_continuation_pairs": len(continuation_pairs),
             "num_verified_continuation_pairs": sum(1 for p in continuation_pairs if p.get("lineage_verified")),
             "train_sequences": train_seqs,
@@ -807,6 +896,7 @@ def _load_raw_sequences(
     test_fraction: float,
     split_seed: int,
     max_per_sequence: int,
+    allow_partial_patches: bool = False,
 ) -> dict[str, Any]:
     seq_entries = discover_sequences(root, max_per_sequence=max_per_sequence)
     seq_names = [name for name, _ in seq_entries]
@@ -823,6 +913,7 @@ def _load_raw_sequences(
 
     clips: list[dict[str, Any]] = []
     continuation_pairs: list[dict[str, Any]] = []
+    num_skipped_partial_patches = 0
 
     for seq_name, limit in seq_entries:
         seq_dir = root / seq_name
@@ -837,6 +928,10 @@ def _load_raw_sequences(
         loaded_by_created: dict[str, dict[str, Any]] = {}
 
         for s in segs:
+            latent_is_full_clip = _parse_latent_is_full_clip(s.get("latent_is_full_clip"))
+            if not allow_partial_patches and latent_is_full_clip is False:
+                num_skipped_partial_patches += 1
+                continue
             stem = s.get("stem")
             st_path = seq_dir / f"{stem}.safetensors"
             if not st_path.is_file():
@@ -868,6 +963,7 @@ def _load_raw_sequences(
                     "rating": int(s.get("rating") or 0),
                     "tag": str(s.get("tag") or ""),
                     "source": "active",
+                    "latent_is_full_clip": latent_is_full_clip,
                     "prompt": str(s.get("prompt") or ""),
                     "prompt_spec": s.get("prompt_spec") if isinstance(s.get("prompt_spec"), dict) else None,
                     "created": created,
@@ -882,6 +978,7 @@ def _load_raw_sequences(
                 "carried_from": carried_from,
                 "has_carried_from_key": "carried_from" in s,
                 "rating": int(s.get("rating") or 0),
+                "latent_is_full_clip": latent_is_full_clip,
                 "crop_box": (y0, x0, ch, cw),
                 "latent_path": st_path,
                 "full_shape": full_shape,
@@ -900,6 +997,8 @@ def _load_raw_sequences(
                 parent = loaded_by_created.get(cf) if cf else None
                 if parent is None or parent is curr:
                     continue
+                if is_partial_patch_clip(parent) or is_partial_patch_clip(curr):
+                    continue
                 pair = _build_continuation_pair(
                     seq_name=seq_name,
                     split_label=split_label,
@@ -911,6 +1010,8 @@ def _load_raw_sequences(
                 parent = loaded_by_idx.get(curr["index"] - 1)
                 if parent is None:
                     continue
+                if is_partial_patch_clip(parent) or is_partial_patch_clip(curr):
+                    continue
                 pair = _build_continuation_pair(
                     seq_name=seq_name,
                     split_label=split_label,
@@ -920,6 +1021,13 @@ def _load_raw_sequences(
                 )
             if pair is not None:
                 continuation_pairs.append(pair)
+
+    if num_skipped_partial_patches > 0:
+        logger.warning(
+            "Skipped %d partial patch record(s) (latent_is_full_clip=False) across %d raw sequence(s).",
+            num_skipped_partial_patches,
+            len(seq_entries),
+        )
 
     train_seqs = sorted({c["seq"] for c in clips if c["split"] == "train"})
     test_seqs = sorted({c["seq"] for c in clips if c["split"] == "test"})
@@ -932,6 +1040,7 @@ def _load_raw_sequences(
             "num_clips": len(clips),
             "num_train_clips": sum(1 for c in clips if c["split"] == "train"),
             "num_test_clips": sum(1 for c in clips if c["split"] == "test"),
+            "num_skipped_partial_patches": num_skipped_partial_patches,
             "num_continuation_pairs": len(continuation_pairs),
             "num_verified_continuation_pairs": sum(1 for p in continuation_pairs if p.get("lineage_verified")),
             "train_sequences": train_seqs,
@@ -953,6 +1062,7 @@ def build_dataset_bundle(
     test_fraction: float = 0.25,
     split_seed: int = 42,
     max_per_sequence: int | None = None,
+    allow_partial_patches: bool = False,
 ) -> dict[str, Any]:
     """Load or build an in-memory training bundle from a ``.pt`` file, ``h3c-dataset-v1`` bundle(s), or raw sequences."""
     fmt = detect_dataset_format(dataset_path)
@@ -974,18 +1084,59 @@ def build_dataset_bundle(
                 f"Malformed dataset bundle '{p}': expected a dict containing a 'clips' list."
             )
         meta = dict(bundle.get("meta") or {})
-        clips = bundle.get("clips", [])
-        cont_pairs = bundle.get("continuation_pairs", [])
+        raw_clips = bundle.get("clips", [])
+        raw_cont_pairs = bundle.get("continuation_pairs", [])
+        partial_clip_keys = _collect_partial_clip_keys(raw_clips)
+
+        if allow_partial_patches:
+            clips = list(raw_clips)
+            skipped_clips = 0
+        else:
+            clips = [c for c in raw_clips if not is_partial_patch_clip(c)]
+            skipped_clips = len(raw_clips) - len(clips)
+
+        cont_pairs = [
+            cp for cp in raw_cont_pairs if not is_partial_patch_pair(cp, partial_clip_keys=partial_clip_keys)
+        ]
+        skipped_pairs = len(raw_cont_pairs) - len(cont_pairs)
+
+        bundle["clips"] = clips
+        bundle["continuation_pairs"] = cont_pairs
         meta.setdefault("dataset_format", "pt")
         meta.setdefault("bundle_count", 1)
-        meta.setdefault("num_clips", len(clips))
-        meta.setdefault("num_train_clips", sum(1 for c in clips if c.get("split", "train") == "train"))
-        meta.setdefault("num_test_clips", sum(1 for c in clips if c.get("split") == "test"))
-        meta.setdefault("num_continuation_pairs", len(cont_pairs))
-        meta.setdefault(
-            "num_verified_continuation_pairs",
-            sum(1 for cp in cont_pairs if cp.get("lineage_verified", True)),
-        )
+        if skipped_clips > 0 or skipped_pairs > 0:
+            logger.warning(
+                "Filtered %d partial patch clip(s) and %d partial continuation pair(s) while loading .pt bundle '%s'.",
+                skipped_clips,
+                skipped_pairs,
+                p,
+            )
+            meta["num_clips"] = len(clips)
+            meta["num_train_clips"] = sum(1 for c in clips if c.get("split", "train") == "train")
+            meta["num_test_clips"] = sum(1 for c in clips if c.get("split") == "test")
+            meta["num_continuation_pairs"] = len(cont_pairs)
+            meta["num_verified_continuation_pairs"] = sum(
+                1 for cp in cont_pairs if cp.get("lineage_verified", True)
+            )
+            meta["num_skipped_partial_patches"] = int(meta.get("num_skipped_partial_patches") or 0) + skipped_clips
+            if skipped_clips > 0:
+                meta["train_sequences"] = sorted({str(c["seq"]) for c in clips if c.get("seq") and c.get("split", "train") == "train"})
+                meta["held_out_test_sequences"] = sorted({str(c["seq"]) for c in clips if c.get("seq") and c.get("split") == "test"})
+                remaining_seqs = {str(c["seq"]) for c in clips if c.get("seq")}
+                if isinstance(meta.get("split_assignments"), dict):
+                    meta["split_assignments"] = {
+                        k: v for k, v in meta["split_assignments"].items() if k in remaining_seqs
+                    }
+        else:
+            meta.setdefault("num_clips", len(clips))
+            meta.setdefault("num_train_clips", sum(1 for c in clips if c.get("split", "train") == "train"))
+            meta.setdefault("num_test_clips", sum(1 for c in clips if c.get("split") == "test"))
+            meta.setdefault("num_continuation_pairs", len(cont_pairs))
+            meta.setdefault(
+                "num_verified_continuation_pairs",
+                sum(1 for cp in cont_pairs if cp.get("lineage_verified", True)),
+            )
+            meta.setdefault("num_skipped_partial_patches", 0)
         if "split_assignments" not in meta:
             assignments: dict[str, str] = {}
             for c in clips:
@@ -1007,6 +1158,7 @@ def build_dataset_bundle(
             test_fraction=test_fraction,
             split_seed=split_seed,
             max_per_sequence=max_per_sequence,
+            allow_partial_patches=allow_partial_patches,
         )
 
     return _load_raw_sequences(
@@ -1018,6 +1170,7 @@ def build_dataset_bundle(
         test_fraction=test_fraction,
         split_seed=split_seed,
         max_per_sequence=16 if max_per_sequence is None else int(max_per_sequence),
+        allow_partial_patches=allow_partial_patches,
     )
 
 
@@ -1032,6 +1185,7 @@ def extract_bundle(
     test_fraction: float = 0.25,
     split_seed: int = 42,
     max_per_sequence: int | None = None,
+    allow_partial_patches: bool = False,
 ) -> dict[str, Any]:
     """Extract a compact CPU-only ``.pt`` dataset bundle with deterministic train/test splits."""
     import torch
@@ -1045,6 +1199,7 @@ def extract_bundle(
         test_fraction=test_fraction,
         split_seed=split_seed,
         max_per_sequence=max_per_sequence,
+        allow_partial_patches=allow_partial_patches,
     )
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -1073,6 +1228,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--test-fraction", type=float, default=None)
     parser.add_argument("--split-seed", type=int, default=None)
     parser.add_argument("--max-per-sequence", type=int, default=None)
+    parser.add_argument(
+        "--allow-partial-patches",
+        action="store_true",
+        default=None,
+        help="Admit partial patch latents (latent_is_full_clip=False) into clips (continuation_pairs always require full clips)",
+    )
     return parser
 
 
@@ -1096,6 +1257,11 @@ def main(argv: list[str] | None = None) -> int:
         test_fraction=args.test_fraction if args.test_fraction is not None else float(ds_cfg.get("test_fraction", 0.25)),
         split_seed=args.split_seed if args.split_seed is not None else int(ds_cfg.get("split_seed", 42)),
         max_per_sequence=args.max_per_sequence,
+        allow_partial_patches=(
+            args.allow_partial_patches
+            if args.allow_partial_patches is not None
+            else bool(ds_cfg.get("allow_partial_patches", False))
+        ),
     )
     sz_mb = os.path.getsize(args.output) / 1e6
     print(json.dumps({"output": args.output, "size_mb": round(sz_mb, 2), **meta}, indent=2))

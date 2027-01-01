@@ -150,9 +150,15 @@ def _load_dataset_splits(
     *,
     recipe: TrainingRecipe | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
-    from tools.training.dataset import build_dataset_bundle
+    from tools.training.dataset import (
+        _collect_partial_clip_keys,
+        build_dataset_bundle,
+        is_partial_patch_clip,
+        is_partial_patch_pair,
+    )
 
     ds_cfg = recipe.dataset if recipe is not None else {}
+    allow_partial_patches = bool(ds_cfg.get("allow_partial_patches", False))
     bundle = build_dataset_bundle(
         dataset_path,
         crop_h=int(ds_cfg.get("crop_h", 16)),
@@ -161,9 +167,20 @@ def _load_dataset_splits(
         held_out_sequences=ds_cfg.get("held_out_sequences"),
         test_fraction=float(ds_cfg.get("test_fraction", 0.25)),
         split_seed=int(ds_cfg.get("split_seed", 42)),
+        allow_partial_patches=allow_partial_patches,
     )
-    clips = bundle["clips"]
-    cont_pairs = bundle.get("continuation_pairs", [])
+    raw_clips = bundle["clips"]
+    raw_cont_pairs = bundle.get("continuation_pairs", [])
+    partial_clip_keys = _collect_partial_clip_keys(raw_clips)
+    if allow_partial_patches:
+        clips = list(raw_clips)
+        extra_skipped_clips = 0
+    else:
+        clips = [c for c in raw_clips if not is_partial_patch_clip(c)]
+        extra_skipped_clips = len(raw_clips) - len(clips)
+    cont_pairs = [
+        p for p in raw_cont_pairs if not is_partial_patch_pair(p, partial_clip_keys=partial_clip_keys)
+    ]
     meta = dict(bundle.get("meta") or {})
 
     train_clips: list[dict[str, Any]] = []
@@ -219,6 +236,7 @@ def _load_dataset_splits(
         "num_clips": len(clips),
         "num_train_clips": len(train_clips),
         "num_test_clips": len(test_clips),
+        "num_skipped_partial_patches": int(meta.get("num_skipped_partial_patches") or 0) + extra_skipped_clips,
         "num_continuation_pairs": len(cont_pairs),
         "num_verified_continuation_pairs": sum(1 for p in cont_pairs if p.get("lineage_verified", True)),
         "num_train_pairs": len(train_pairs),
@@ -662,12 +680,14 @@ def train_seam_adapter(
     if rank_channels < 1:
         raise ValueError(f"train_seam_adapter requires model.rank_channels >= 1, got {rank_channels}")
 
+    from tools.training.dataset import is_partial_patch_clip, is_partial_patch_pair
+
     device = torch.device(plan.device)
     train_clips, test_clips, train_pairs, test_pairs, dataset_summary = _load_dataset_splits(dataset_path, recipe=recipe)
     train_long = [
         {"video": c["video"].to(device=device, dtype=torch.float32), "rating": int(c.get("rating") or 0)}
         for c in train_clips
-        if int(c["video"].shape[2]) >= 14
+        if not is_partial_patch_clip(c) and int(c["video"].shape[2]) >= 14
     ]
     verified_train_pairs = [
         {
@@ -677,6 +697,7 @@ def train_seam_adapter(
         }
         for p in train_pairs
         if p.get("lineage_verified", True)
+        and not is_partial_patch_pair(p)
         and int(p.get("ctx_tok", 0)) >= 2
         and int(p["curr_window"].shape[2]) >= int(p["ctx_tok"]) + 2
     ]
@@ -684,6 +705,7 @@ def train_seam_adapter(
         p
         for p in test_pairs
         if p.get("lineage_verified", True)
+        and not is_partial_patch_pair(p)
         and int(p.get("ctx_tok", 0)) >= 2
         and int(p["curr_window"].shape[2]) >= int(p["ctx_tok"]) + 2
     ]
@@ -1372,9 +1394,13 @@ def train_dit_lora(
     seam_span_cfg = int(tr.get("seam_span_tokens", 4))
     max_tokens = int(recipe.dataset.get("max_tokens", 22))
 
+    from tools.training.dataset import is_partial_patch_clip, is_partial_patch_pair
+
     def _prep_windows(src_clips: list[dict[str, Any]]) -> list[dict[str, Any]]:
         wins = []
         for c in src_clips:
+            if is_partial_patch_clip(c):
+                continue
             prepped = _prep_dit_windows(
                 [c["video"]],
                 spatial_tile_cap=plan.spatial_tile_cap,
@@ -1387,7 +1413,7 @@ def train_dit_lora(
     def _prep_pairs(src_pairs: list[dict[str, Any]]) -> list[dict[str, Any]]:
         out_pairs = []
         for p in src_pairs:
-            if not p.get("lineage_verified", True):
+            if not p.get("lineage_verified", True) or is_partial_patch_pair(p):
                 continue
             z = p["curr_window"]
             c_tok = int(p.get("ctx_tok", 0))
