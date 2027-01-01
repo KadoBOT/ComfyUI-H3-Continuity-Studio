@@ -1385,6 +1385,19 @@ test('Interactive catalog chips render native buttons, toggle accessible popover
       editor.state.boxes[0].lora_overrides.map((o) => o.name),
       ['other_style.safetensors', 'h3_seam_continuity_lora_v1.safetensors'],
     );
+
+    // Repeated quick-add click on the same installed LoRA must not add a duplicate or overwrite custom strength.
+    editor.state.boxes[0].lora_overrides[1].strength_model = 0.65;
+    chips[0].click();
+    editor._loraCatalog.quickAddBtn.click();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.deepEqual(
+      editor.state.boxes[0].lora_overrides,
+      [
+        { name: 'other_style.safetensors', strength_model: 1.0, enabled: true },
+        { name: 'h3_seam_continuity_lora_v1.safetensors', strength_model: 0.65, enabled: true },
+      ],
+    );
     editor.destroy();
   } finally {
     document.addEventListener = prevDocAdd;

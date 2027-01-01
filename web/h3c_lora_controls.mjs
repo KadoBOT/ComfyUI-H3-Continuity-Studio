@@ -33,6 +33,16 @@ export function findMatchingLoraChoice(choices, targetName) {
   }) ?? '';
 }
 
+export function hasLoraOverride(overrides, targetName) {
+  const list = Array.isArray(overrides) ? overrides : [];
+  const target = normalizeLoraName(targetName).trim();
+  if (!target) return false;
+  return list.some((entry) => {
+    if (!entry || typeof entry !== 'object') return false;
+    return normalizeLoraName(entry.name).trim() === target;
+  });
+}
+
 export function pickNextLoraName(choices, existingOverrides = []) {
   const list = Array.isArray(choices) ? choices : [];
   const used = new Set(

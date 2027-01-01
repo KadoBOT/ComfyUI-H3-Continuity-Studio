@@ -56,10 +56,11 @@ import {
   createLoraRouterBanner,
   findMatchingLoraChoice,
   formatMissingLorasMessage,
+  hasLoraOverride,
   pickNextLoraName,
   resolveLoraOptions,
   syncLoraSelectOptions,
-} from './h3c_lora_controls.mjs?v=f676c87434c2';
+} from './h3c_lora_controls.mjs?v=a14c7870aa13';
 
 const REVISE_MEDIA_MODES = [
   ['auto', 'Auto'],
@@ -114,7 +115,7 @@ import {
   extractClipAttributes,
   openPasteAttributesDialog,
   selectedBoxIndices,
-} from './h3c_bulk_inspector.mjs?v=b0738e2c055d';
+} from './h3c_bulk_inspector.mjs?v=f988fa97039c';
 import {
   applyClipRetimeEdit,
   commitCustomSpeedInput,
@@ -7964,6 +7965,11 @@ export class TimelineEditor {
       this.loraError = preferredName
         ? `LoRA not found in models/loras: ${preferredName}.`
         : 'No installed LoRAs found in models/loras.';
+      this.renderClipLorasSection();
+      return;
+    }
+    if (preferredName && hasLoraOverride(overrides, picked)) {
+      this.loraError = '';
       this.renderClipLorasSection();
       return;
     }

@@ -15,10 +15,11 @@ import {
   createLoraRouterBanner,
   findMatchingLoraChoice,
   formatMissingLorasMessage,
+  hasLoraOverride,
   pickNextLoraName,
   resolveLoraOptions,
   syncLoraSelectOptions,
-} from './h3c_lora_controls.mjs?v=f676c87434c2';
+} from './h3c_lora_controls.mjs?v=a14c7870aa13';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=586917da885d';
 import { formatClipSpeedInputValue, parseCustomSpeedInput } from './h3c_retime_controls.mjs?v=b20be084d650';
 
@@ -725,6 +726,35 @@ export function applyBulkLoras(state, indices, overrides) {
     changed = true;
   }
   return { changed, skippedIneligible };
+}
+
+export function applyBulkAppendLora(state, indices, name) {
+  const target = typeof name === 'string' ? name.trim() : '';
+  if (!target) {
+    return { changed: false, addedCount: 0, alreadyPresentCount: 0, skippedIneligible: 0 };
+  }
+  let changed = false;
+  let addedCount = 0;
+  let alreadyPresentCount = 0;
+  let skippedIneligible = 0;
+  for (const idx of indices) {
+    const box = state.boxes[idx];
+    if (!box) continue;
+    if (model.isImported(state, idx) || box.freeze) {
+      skippedIneligible += 1;
+      continue;
+    }
+    const existing = normalizeLoras(box.lora_overrides);
+    if (hasLoraOverride(existing, target)) {
+      alreadyPresentCount += 1;
+      continue;
+    }
+    existing.push({ name: target, strength_model: 1.0, enabled: true });
+    box.lora_overrides = existing;
+    changed = true;
+    addedCount += 1;
+  }
+  return { changed, addedCount, alreadyPresentCount, skippedIneligible };
 }
 
 export function applyPasteAttributes(state, indices, clipboard, selectedGroups, context) {
@@ -1489,6 +1519,27 @@ export class BulkInspector {
     });
   }
 
+  _appendLoraToSelected(name) {
+    this.editor.applyBulkMutation((indices) => {
+      const res = applyBulkAppendLora(this.editor.state, indices, name);
+      const msgs = [];
+      if (res.addedCount === 0 && res.alreadyPresentCount > 0) {
+        msgs.push(`${name} is already on all eligible selected clips.`);
+      } else if (res.alreadyPresentCount > 0) {
+        msgs.push(`Added ${name} to ${res.addedCount} clip${res.addedCount === 1 ? '' : 's'}; ${res.alreadyPresentCount} already had it.`);
+      }
+      if (res.skippedIneligible > 0) {
+        msgs.push(`Skipped ${res.skippedIneligible} imported/freeze clip${res.skippedIneligible === 1 ? '' : 's'} for LoRA edit.`);
+      }
+      if (msgs.length) {
+        this.setNotice(msgs.join(' '), res.skippedIneligible > 0);
+      } else {
+        this.clearNotice();
+      }
+      return res.changed;
+    });
+  }
+
   async _addSharedLora(preferredName = null) {
     if (this._isBlocked() || this._loraAddPending) return;
     const initialIds = new Set(this.editor.selectedIds ?? []);
@@ -1527,23 +1578,29 @@ export class BulkInspector {
       this.render();
       return;
     }
-    const base = summary.lora_overrides.mixed ? [] : structuredClone(summary.lora_overrides.value);
     if (this.editor.loraChoices === null && this.editor.loraError) {
       this.setNotice(this.editor.loraError, true);
       this.render();
       return;
     }
     const choices = this.editor.loraChoices ?? [];
-    const picked = preferredName
-      ? findMatchingLoraChoice(choices, preferredName)
-      : pickNextLoraName(choices, base);
+    if (preferredName) {
+      const picked = findMatchingLoraChoice(choices, preferredName);
+      if (!picked) {
+        this.setNotice(`LoRA not found in models/loras: ${preferredName}.`, true);
+        this.render();
+        return;
+      }
+      this._appendLoraToSelected(picked);
+      return;
+    }
+    const base = summary.lora_overrides.mixed ? [] : structuredClone(summary.lora_overrides.value);
+    const picked = pickNextLoraName(choices, base);
     if (!picked) {
       this.setNotice(
-        preferredName
-          ? `LoRA not found in models/loras: ${preferredName}.`
-          : (this.editor.loraChoices === null && this.editor.loraError
-            ? this.editor.loraError
-            : 'No installed LoRAs found in models/loras.'),
+        this.editor.loraChoices === null && this.editor.loraError
+          ? this.editor.loraError
+          : 'No installed LoRAs found in models/loras.',
         true,
       );
       this.render();

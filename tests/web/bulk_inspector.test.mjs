@@ -2267,6 +2267,107 @@ test('Bulk Inspector renders interactive continuity weight catalog strip for uni
   editor.destroy();
 });
 
+test('Bulk Inspector quick-add preserves distinct stacks on mixed selection, skips clips already containing target, ignores repeated clicks, and keeps explicit Replace separate', async () => {
+  const weights = [
+    {
+      filename: 'h3_seam_continuity_lora_v1.safetensors',
+      kind: 'dit_lora',
+      storage: 'bundled',
+      available: true,
+      sha256_verified: true,
+      size_bytes: 2528872,
+      sha256: 'b354ea6c5ead0e6a4d1b160fd0e88bb1ddc728729d3c47a2a52bb51468f5c976',
+      compatible_nodes: ['H3C_ContinuationModel', 'H3C_ClipLoraRouter'],
+    },
+  ];
+  const doc = {
+    version: 1,
+    prompt: '',
+    boxes: [
+      {
+        id: 'b1',
+        frames: 73,
+        cut: true,
+        prompt: 'Clip 1',
+        seed: 1,
+        lora_overrides: [{ name: 'style_a.safetensors', strength_model: 0.5, strength_clip: 0.3, enabled: true }],
+      },
+      {
+        id: 'b2',
+        frames: 68,
+        cut: false,
+        prompt: 'Clip 2',
+        seed: 2,
+        lora_overrides: [{ name: 'h3_seam_continuity_lora_v1.safetensors', strength_model: 0.65, enabled: true }],
+      },
+      {
+        id: 'b3',
+        frames: 68,
+        cut: false,
+        prompt: 'Clip 3',
+        seed: 3,
+        lora_overrides: [{ name: 'style_b.safetensors', strength_model: 0.8, enabled: false }],
+      },
+      { id: 'imp', frames: 72, cut: true, imported: true, imported_frames: 72, prompt: 'Imported', seed: 4 },
+    ],
+  };
+
+  const installedLoras = [
+    'style_a.safetensors',
+    'style_b.safetensors',
+    'h3_seam_continuity_lora_v1.safetensors',
+  ];
+  const { editor } = makeHistoryEditor(doc, {
+    continuityWeights: () => weights,
+    listLoras: async () => installedLoras,
+  });
+  editor.loraChoices = null;
+  await editor.ensureLorasLoaded({ force: true });
+  editor.setSelectedIds(['b1', 'b2', 'b3', 'imp']);
+
+  const bulk = editor.bulkInspector;
+  assert.equal(bulk.loraMixedRow.hidden, false);
+  const seamChip = findAll(bulk.loraCatalogEl, (n) => n.tagName === 'BUTTON' && n.classList?.contains?.('h3ct-lora-weight-chip'))[0];
+  assert.equal(seamChip.textContent, 'Seam LoRA: Verified · Router');
+
+  // 1. Quick-add on mixed selection: preserves each eligible clip's existing stack and skips b2 (already has target) + imp.
+  seamChip.click();
+  assert.equal(bulk._loraCatalog.quickAddBtn.disabled, false);
+  bulk._loraCatalog.quickAddBtn.click();
+  await flush();
+
+  assert.deepEqual(editor.state.boxes[0].lora_overrides, [
+    { name: 'style_a.safetensors', strength_model: 0.5, strength_clip: 0.3, enabled: true },
+    { name: 'h3_seam_continuity_lora_v1.safetensors', strength_model: 1.0, enabled: true },
+  ]);
+  assert.deepEqual(editor.state.boxes[1].lora_overrides, [
+    { name: 'h3_seam_continuity_lora_v1.safetensors', strength_model: 0.65, enabled: true },
+  ]);
+  assert.deepEqual(editor.state.boxes[2].lora_overrides, [
+    { name: 'style_b.safetensors', strength_model: 0.8, enabled: false },
+    { name: 'h3_seam_continuity_lora_v1.safetensors', strength_model: 1.0, enabled: true },
+  ]);
+  assert.equal(editor.state.boxes[3].lora_overrides, undefined);
+
+  // 2. Repeated click on Add to selected clips does not duplicate Seam LoRA on any clip.
+  const beforeRepeat = JSON.stringify(editor.state.boxes.map((b) => b.lora_overrides ?? null));
+  seamChip.click();
+  bulk._loraCatalog.quickAddBtn.click();
+  await flush();
+  assert.equal(JSON.stringify(editor.state.boxes.map((b) => b.lora_overrides ?? null)), beforeRepeat);
+  assert.match(bulk.noticeEl.textContent, /already on all eligible selected clips/i);
+
+  // 3. Explicit Replace action (Add shared LoRA) remains separate and replaces every eligible clip's stack.
+  assert.equal(bulk.loraMixedRow.hidden, false);
+  bulk.loraReplaceBtn.click();
+  await flush();
+  assert.deepEqual(editor.state.boxes[0].lora_overrides, [{ name: 'style_a.safetensors', strength_model: 1.0, enabled: true }]);
+  assert.deepEqual(editor.state.boxes[1].lora_overrides, [{ name: 'style_a.safetensors', strength_model: 1.0, enabled: true }]);
+  assert.deepEqual(editor.state.boxes[2].lora_overrides, [{ name: 'style_a.safetensors', strength_model: 1.0, enabled: true }]);
+  assert.equal(editor.state.boxes[3].lora_overrides, undefined);
+  editor.destroy();
+});
+
 test('Studio.renderNavigation() syncs inspectorTitle and focusContext for multi-clip selection and restores single-clip or non-clip target labels', () => {
   const { editor } = makeHistoryEditor(makeFiveClipDoc());
   editor.state.boxes[1].patches = [{ id: 'p1', kind: 'chunk' }];
