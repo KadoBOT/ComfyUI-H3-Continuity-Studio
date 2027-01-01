@@ -6,17 +6,17 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findAll, installDom } from './fake_dom.mjs';
-import * as model from '../../web/h3c_timeline_model.mjs?v=435fd10532ea';
-import { EditHistory } from '../../web/h3c_history.mjs?v=17357de87d13';
-import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs?v=f8a223d931c9';
-import { Studio } from '../../web/h3c_studio.mjs?v=22d73d6ee30f';
+import * as model from '../../web/h3c_timeline_model.mjs?v=8840dc3fe83d';
+import { EditHistory } from '../../web/h3c_history.mjs?v=7b32cd5a1251';
+import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs?v=270d971e3cd9';
+import { Studio } from '../../web/h3c_studio.mjs?v=fc7f0b7f6542';
 import {
   STYLE_ID,
   analyzeSequencePacing,
   applyRoughCutTrims,
   openRoughCutAdvisorModal,
   summarizeSelectedTrims,
-} from '../../web/h3c_rough_cut_advisor.mjs?v=6ae6dec69069';
+} from '../../web/h3c_rough_cut_advisor.mjs?v=e5f1bad204b8';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 
