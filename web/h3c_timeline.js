@@ -1,9 +1,9 @@
 import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=91ed69841142';
 // Mounts the H3 Timeline face on H3C_Timeline nodes, edits the Timeline in the Studio, and keeps its status in sync
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
-import { freshProject } from './h3c_new_project.mjs?v=a9c8a9e466a1';
+import { freshProject } from './h3c_new_project.mjs?v=981e149eec8a';
 import { app } from '../../scripts/app.js';
-import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=477626f4d800';
+import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=5c4eae2a54bd';
 import { api } from '../../scripts/api.js';
 import {
   ProjectStoreClient,
@@ -47,22 +47,22 @@ import {
 } from './h3c_queue_feed.mjs?v=21397ccc972f';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=5130148a4442';
 import { createAsyncLock } from './h3c_async.mjs?v=7bc0fb5e60f4';
-import { studio } from './h3c_studio.mjs?v=e275671ea142';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=6cc9cbfd003f';
+import { studio } from './h3c_studio.mjs?v=8a48a17c794b';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=2b4b82eb7742';
 import { computeStudioCapabilities, optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=9dd0303fc119';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=77d687f525b2';
-import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=3f3432563892';
-import {referenceImageFile} from './h3c_reference_sources.mjs?v=98c01ce11d65';
-import { pictureRefs } from './h3c_pictures.mjs?v=9bff74253f20';
-import { voiceRefs } from './h3c_voices.mjs?v=75749ab4855d';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=b7392c732415';
+import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=4ee3d19a0f62';
+import {referenceImageFile} from './h3c_reference_sources.mjs?v=7ce730b50e20';
+import { pictureRefs } from './h3c_pictures.mjs?v=387e2e458208';
+import { voiceRefs } from './h3c_voices.mjs?v=81deaf64deab';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=484d42e99041';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=2b4f1f3dc556';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=e9bcd332c32d';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=42c171302634';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=0d2a534153ea';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=122c7ed509a9';
-import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=c4ed98b32dcd';
+import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=d35a880bf26e';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
-import {registerProjectAssets} from './h3c_project_assets.mjs?v=08f7748e3440';
+import {registerProjectAssets} from './h3c_project_assets.mjs?v=4864d938d032';
 import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=7b32cd5a1251';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
 import {openConfirmDialog} from './h3c_confirm_dialog.mjs?v=aeb8cd2731ed';

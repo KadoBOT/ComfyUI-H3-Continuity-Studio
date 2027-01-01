@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { installDom, findAll } from './fake_dom.mjs';
-import * as model from '../../web/h3c_timeline_model.mjs?v=3f3432563892';
+import * as model from '../../web/h3c_timeline_model.mjs?v=4ee3d19a0f62';
 import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs';
 import { Studio, STUDIO_SHORTCUTS } from '../../web/h3c_studio.mjs';
+import { buildClipIndexEntries, filterClipEntries, hasActiveFilter } from '../../web/h3c_timeline_index.mjs';
 
 function setupDom() {
   installDom();
@@ -856,4 +857,80 @@ test('Filters toggle badge has aria-hidden + dynamic aria-label, and closing dra
   assert.equal(document.activeElement, studio.root, 'Escape outside drawerEl focuses studio.root');
 
   studio.giveBack();
+});
+
+test('Edit Index color filter chips, clip color dots, and unlabeled clip dimming work end-to-end', () => {
+  setupDom();
+  const doc = {
+    version: 1,
+    prompt: '',
+    boxes: [
+      { id: 'c1', frames: 24, prompt: 'Opening shot', seed: 1, cut: false, color: '#4EA1F3' },
+      { id: 'c2', frames: 24, prompt: 'Action beat', seed: 2, cut: true, color: '#E0605A' },
+      { id: 'c3', frames: 24, prompt: 'Unlabeled shot', seed: 3, cut: true },
+    ],
+  };
+
+  // Unit assertions on buildClipIndexEntries / filterClipEntries / hasActiveFilter
+  const parsed = model.parseState(JSON.stringify(doc));
+  const entries = buildClipIndexEntries(parsed);
+  assert.equal(entries[0].color, '#4EA1F3');
+  assert.equal(entries[0].colorName, 'Blue');
+  assert.equal(entries[2].color, '');
+  assert.equal(entries[2].colorName, '');
+  assert.equal(hasActiveFilter({ colors: new Set(['#4EA1F3']) }), true);
+  assert.deepEqual(
+    filterClipEntries(entries, { colors: new Set(['#4EA1F3']) }).map((e) => e.id),
+    ['c1'],
+  );
+
+  // Full Studio + TimelineIndex DOM test
+  const { editor } = makeEditor(doc);
+  try {
+    const idx = editor.timelineIndex;
+    idx.setOpen(true);
+
+    // Color filter chip row renders all 8 MARKER_COLORS
+    const colorRow = findAll(idx.filtersEl, (n) => n.dataset?.facet === 'color')[0];
+    assert.ok(colorRow, 'Color filter row should render in filtersEl');
+    const colorBtns = findAll(colorRow, (n) => n.dataset?.colorFilter);
+    assert.equal(colorBtns.length, model.MARKER_COLORS.length);
+
+    // Clip rows render color dots only for colored clips
+    const rows = findAll(idx.listEl, (n) => n.classList?.contains('h3cti-row'));
+    assert.equal(rows.length, 3);
+    assert.equal(rows[0].dataset.clipColor, '#4EA1F3');
+    const dot0 = findAll(rows[0], (n) => n.classList?.contains('h3cti-clip-color-dot'))[0];
+    const dot2 = findAll(rows[2], (n) => n.classList?.contains('h3cti-clip-color-dot'))[0];
+    assert.equal(dot0.hidden, false);
+    assert.equal(dot0.style['--h3cti-clip-color'] || dot0.style.getPropertyValue?.('--h3cti-clip-color'), '#4EA1F3');
+    assert.equal(dot2.hidden, true);
+
+    // Toggle Blue filter chip -> only c1 matches, c2 and unlabeled c3 are dimmed
+    const blueBtn = colorBtns.find((b) => b.dataset.colorFilter === '#4EA1F3');
+    assert.ok(blueBtn);
+    blueBtn.click();
+    assert.equal(blueBtn.getAttribute('aria-pressed'), 'true');
+    assert.equal(idx.getActiveFilterCount(), 1);
+    assert.deepEqual(idx.getMatchingClipIds(), ['c1']);
+    const matchSet = idx.getMatchSet();
+    assert.equal(matchSet.has('c1'), true);
+    assert.equal(matchSet.has('c2'), false);
+    assert.equal(matchSet.has('c3'), false);
+
+    // Clear filters -> all 3 clips visible again
+    idx.clearFilters();
+    assert.equal(idx.getActiveFilterCount(), 0);
+    assert.equal(idx.getMatchSet(), null);
+    assert.equal(idx.getMatchingClipIds().length, 3);
+
+    // Clearing a clip's color hides its dot on reused row DOM
+    editor.setClipsColor(0, '');
+    const updatedRows = findAll(idx.listEl, (n) => n.classList?.contains('h3cti-row'));
+    const updatedDot0 = findAll(updatedRows[0], (n) => n.classList?.contains('h3cti-clip-color-dot'))[0];
+    assert.equal(updatedDot0.hidden, true);
+    assert.equal(updatedRows[0].dataset.clipColor, undefined);
+  } finally {
+    editor.destroy();
+  }
 });
