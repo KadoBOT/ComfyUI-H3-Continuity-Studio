@@ -369,7 +369,7 @@ test('evaluateTimelineContinuity classifies green, amber (exposure/drift/vignett
   assert.equal(reports[1].badgeLevel, 'green');
   assert.equal(reports[1].shortReadout, 'Δ+0.6');
   assert.match(reports[1].scorecard.titleText, /Seam Status: Continue from Clip 1 · Verified clean continuity/);
-  assert.match(reports[1].scorecard.titleText, /ΔLuma: \+0\.6 L\*/);
+  assert.match(reports[1].scorecard.titleText, /Brightness shift: \+0\.6 L\*/);
   assert.match(reports[1].scorecard.titleText, /Contrast Ratio: 0\.97x \(stable\)/);
   assert.match(reports[1].scorecard.titleText, /Vignette: 5%/);
 
@@ -377,7 +377,7 @@ test('evaluateTimelineContinuity classifies green, amber (exposure/drift/vignett
   assert.equal(reports[2].seamHealth.level, 'amber');
   assert.equal(reports[2].badgeLevel, 'amber');
   assert.equal(reports[2].cumulativeLuma, -4.8, '0.6 + (-5.4) = -4.8 cumulative scene L*');
-  assert.match(reports[2].scorecard.titleText, /ΔLuma: -5\.4 L\* \(jump\) · scene Σ -4\.8 L\*/);
+  assert.match(reports[2].scorecard.titleText, /Brightness shift: -5\.4 L\* \(jump\) · scene Σ -4\.8 L\*/);
   assert.match(reports[2].scorecard.titleText, /Drift: ΔE 8\.6 · warmer and 12% darker/);
   assert.match(reports[2].scorecard.titleText, /Contrast Ratio: 0\.64x \(-36% flash\)/);
   assert.match(reports[2].scorecard.titleText, /Vignette: 19% \(\+9% step\) · dark corners/);
