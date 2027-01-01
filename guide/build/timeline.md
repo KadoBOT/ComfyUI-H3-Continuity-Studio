@@ -16,6 +16,7 @@ The Timeline contains **clips**, each with its own prompt, seed, length and join
 | Add another video of a clip's time | **+ Video** in the clip's **Continuity** tab: a second angle that the clip swaps to. See [Videos in one clip](video-layers.md). |
 | Move, copy or delete | Use the clip header controls (`Play join`, reorder, copy, delete). The copy gets a new seed. |
 | Split a clip | Press **S** at the playhead for an instant non-destructive razor split (`source_take` on rendered clips, zero file duplication), or use **Split before Shot N** in the clip's **Still shots** tab when a prompt has multiple `[Shot N]` stages. |
+| Work in Storyboard view | Click the **Storyboard** tab in the top bar (or the **Storyboard view** icon button beside **Expand timeline**) to review scene-grouped shot cards, reorder shots, edit joins/prompts inline, add/duplicate/delete clips, and play inline previews; see [Storyboard view](../getting-started/studio-tour.md#storyboard-view). |
 | Work in Expanded Timeline view | Click the **Expand timeline** icon button beside Zoom to open the full-screen workspace with visual **Memory** wires, a nested **`↳ Bridges`** lane, inline playback, addable lanes, and the Floating **Composer**. Click **Viewer** (or press **Esc**) to return; see [Expanded timeline and Composer](expanded-timeline.md). |
 
 !!! tip "Non-destructive editing, sub-clip patches, and take comping"
