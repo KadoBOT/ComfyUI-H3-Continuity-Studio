@@ -196,6 +196,11 @@
         "h3_list_prompt_presets"
       ]
     },
+    "GET /h3c/prompt-presets/{id}/media/{filename}": {
+      "status": "ui_only",
+      "tools": [],
+      "reason": "Serves binary workspace prompt preset style reference thumbnail media directly to the Studio UI browser."
+    },
     "GET /h3c/projects/{id}/export": {
       "status": "mcp_covered",
       "tools": [
@@ -528,6 +533,12 @@
       "status": "mcp_covered",
       "tools": [
         "h3_save_prompt_preset"
+      ]
+    },
+    "POST /h3c/prompt-presets/apply": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_apply_prompt_preset"
       ]
     },
     "POST /h3c/prompts/convert": {
@@ -1373,7 +1384,8 @@
       "tools": [
         "h3_list_prompt_presets",
         "h3_save_prompt_preset",
-        "h3_delete_prompt_preset"
+        "h3_delete_prompt_preset",
+        "h3_apply_prompt_preset"
       ],
       "source": "docs/MCP.md"
     },

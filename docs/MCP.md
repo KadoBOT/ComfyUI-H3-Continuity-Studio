@@ -537,19 +537,25 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Safety**: `RO`, `IDEM`
 - **Parameters**: `q?`, `category?`, `scope` (`all` | `workspace` | `builtin`, default `all`)
 - **Routes**: `GET /h3c/prompt-presets`
-- **Behavior**: Lists workspace-persisted and read-only built-in prompt presets containing partial canonical `prompt_spec` shot fields (`style`, `composition`, `camera_chain`, `lighting`), with optional substring search, category filter, and scope filter.
+- **Behavior**: Lists workspace-persisted and read-only built-in prompt presets / visual style moodboards containing partial canonical `prompt_spec` shot fields (`style`, `composition`, `camera_chain`, `lighting`), optional workspace-stored `style_images`, and optional `clip_loras`, with optional substring search, category filter, and scope filter.
 
 #### `h3_save_prompt_preset`
 - **Safety**: `WRITE`
-- **Parameters**: `title`, `fields` (object of partial `prompt_spec` shot fields: `style`, `composition`, `camera_chain`, `lighting`), `category?` (default `"look"` on create; omit on `PUT` updates to preserve existing), `description?` (default `""` on create; omit on `PUT` updates to preserve existing), `preset_id?` (omit to create a new preset; pass an existing workspace id to update)
+- **Parameters**: `title`, `fields?` (object of partial `prompt_spec` shot fields: `style`, `composition`, `camera_chain`, `lighting`), `style_images?` (up to 16 ComfyUI image descriptors copied into persistent workspace storage), `clip_loras?` (list of per-clip LoRA override objects `{name, strength_model, strength_clip?, enabled?}`), `category?` (default `"look"` on create; omit on `PUT` updates to preserve existing), `description?` (default `""` on create; omit on `PUT` updates to preserve existing), `preset_id?` (omit to create a new preset; pass an existing workspace id to update)
 - **Routes**: `POST /h3c/prompt-presets`, `PUT /h3c/prompt-presets/{id}`
-- **Behavior**: Creates or updates a workspace-persisted prompt preset in `studio.sqlite3`. Rejects empty titles, unsupported field groups, and edits to read-only `builtin:` presets.
+- **Behavior**: Creates or updates a workspace-persisted prompt preset / visual style moodboard in `studio.sqlite3` (copying style reference images into workspace storage so they survive source project deletion). Rejects empty titles, unsupported field groups, and edits to read-only `builtin:` presets.
 
 #### `h3_delete_prompt_preset`
 - **Safety**: `DESTRUCTIVE`
 - **Parameters**: `preset_id`
 - **Routes**: `DELETE /h3c/prompt-presets/{id}`
-- **Behavior**: Permanently deletes a user-created workspace prompt preset by id. Rejects attempts to delete read-only `builtin:` presets.
+- **Behavior**: Permanently deletes a user-created workspace prompt preset / moodboard and its stored workspace media folder by id without affecting projects that previously applied it. Rejects attempts to delete read-only `builtin:` presets.
+
+#### `h3_apply_prompt_preset`
+- **Safety**: `WRITE`
+- **Parameters**: `preset_id`, `target`, `expected_revision`, `box_ids?` (list of clip IDs to update; omits to apply to all clips in the project)
+- **Routes**: `POST /h3c/prompt-presets/apply`
+- **Behavior**: Applies a workspace or built-in prompt preset / visual style moodboard to one or more clips in a saved project. Copies stored style reference images into ComfyUI's `input/h3c_preset_imports/` folder, assigns unused Studio picture slots (`image17+`), merges look text fields and `clip_loras` without overwriting `subject_state`, `action_chain`, or `dialogue`, and returns `assigned_slots`, `applied_box_ids`, and any `missing_loras` warnings.
 
 ### Workspace Cast library tools
 
