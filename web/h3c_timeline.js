@@ -47,17 +47,17 @@ import {
 } from './h3c_queue_feed.mjs?v=21397ccc972f';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=5130148a4442';
 import { createAsyncLock } from './h3c_async.mjs?v=7bc0fb5e60f4';
-import { studio } from './h3c_studio.mjs?v=86264474065c';
+import { studio } from './h3c_studio.mjs?v=f320634e66ea';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=a605f31c7e8e';
 import { computeStudioCapabilities, optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=9dd0303fc119';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=12483b389bb1';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=0d0908fc10d7';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=7b3f6cf6f30e';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=94b82f436009';
 import { pictureRefs } from './h3c_pictures.mjs?v=12b4243a1568';
 import { voiceRefs } from './h3c_voices.mjs?v=6e0613ec7c7d';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=827b2c80533c';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=db7e50f446c9';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=4be1b647e4cc';
 import {boundarySnapshot} from './h3c_frame_images.mjs?v=8bf535e637b6';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=122c7ed509a9';
 import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=273c56a40788';
@@ -464,6 +464,7 @@ export class TimelineHost {
       stillBatch: () => this.stillBatch(),
       stillBatchOutcome: () => this.stillBatchOutcome(),
       stillBatchBusy: () => this.stillBatchBusy(),
+      stillBatchLock: () => this.stillBatchLock(),
       startStillBatch: (items, options) => this.startStillBatch(items, options),
       stopStillBatch: () => this.stopStillBatch(),
       retryStillBatch: () => this.retryStillBatch(),
@@ -3892,6 +3893,7 @@ export class TimelineHost {
   stillBatch() { return this.stillBatchClient?.batch ?? null; }
   stillBatchOutcome() { return this.stillBatchClient?.lastOutcome ?? null; }
   stillBatchBusy() { return Boolean(this.stillBatchClient?.busy); }
+  stillBatchLock() { return this.stillBatchClient?.recoveryLock ?? null; }
   startStillBatch(items, options) { return this.stillBatchClient.run(items, options); }
   stopStillBatch() { this.stillBatchClient?.stopAfterCurrent(); }
   retryStillBatch() { return this.stillBatchClient?.retry(); }
