@@ -4915,15 +4915,17 @@ class H3C_Timeline(io.ComfyNode):
             and prev_resolved is None
             and not prev_is_imported
             and timing.frames_for_tokens(video.shape[2]) == int(previous.get("frames") or 0)
-            and not stacks.has_clip_edits(parsed, previous_index)
+            and stacks.clip_edits_preserve_audio_tail(
+                parsed,
+                previous_index,
+                context,
+                expected_played_frames=store.played_frames(previous),
+            )
         ):
             trim_in, trim_end, _ = stacks._box_trim(parsed, previous_index)
             tail_start_clip = max(trim_in, trim_end - context)
-            if (
-                trim_end == store.played_frames(previous)
-                and not _layers_affect_tail(
-                    parsed, previous_index, tail_start_clip, trim_end, carry_audio=effective_carry_audio
-                )
+            if not _layers_affect_tail(
+                parsed, previous_index, tail_start_clip, trim_end, carry_audio=effective_carry_audio
             ):
                 intact_base_carry = True
         cum_frames = (
