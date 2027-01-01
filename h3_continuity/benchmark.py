@@ -1086,6 +1086,16 @@ _ABSOLUTE_GATE_SPECS: dict[str, tuple[str, str, str, str, bool]] = {
     "min_ssim": ("plugin", "ssim", ">=", "Plugin 'ssim' mean score", True),
     "max_lpips": ("plugin", "lpips", "<=", "Plugin 'lpips' mean score", False),
     "min_face_similarity": ("plugin", "face_similarity", ">=", "Plugin 'face_similarity' mean score", True),
+    # Drift slope gates (per segment)
+    "max_delta_e_slope": ("slopes", "delta_e76", "<=", "ΔE76 slope", False),
+    "max_crackle_slope": ("slopes", "crackle", "<=", "Crackle slope", False),
+    "max_crush16_slope": ("slopes", "crush16", "<=", "Crush16 slope", False),
+    "min_lightness_slope": ("slopes", "lightness", ">=", "Lightness (L*) slope", True),
+    "min_saturation_slope": ("slopes", "saturation", ">=", "Saturation slope", True),
+    "min_texture_slope": ("slopes", "texture", ">=", "Texture slope", True),
+    "max_lightness_slope": ("slopes", "lightness", "<=", "Lightness (L*) slope", False),
+    "max_saturation_slope": ("slopes", "saturation", "<=", "Saturation slope", False),
+    "max_texture_slope": ("slopes", "texture", "<=", "Texture slope", False),
 }
 
 # Known summary metric keys for direct delta/regression lookups: field -> (label, higher_is_better)
@@ -1123,11 +1133,28 @@ _SUMMARY_METRIC_INFO: dict[str, tuple[str, bool]] = {
     "max_localized_pop_ratio": ("Max localized pop ratio", False),
 }
 
+# Known drift slope metric keys for direct delta/regression lookups: field -> (label, higher_is_better)
+_SLOPE_METRIC_INFO: dict[str, tuple[str, bool]] = {
+    "delta_e76": ("ΔE76 slope", False),
+    "lightness": ("Lightness (L*) slope", True),
+    "texture": ("Texture slope", True),
+    "crackle": ("Crackle slope", False),
+    "saturation": ("Saturation slope", True),
+    "crush16": ("Crush16 slope", False),
+}
+
 _PLUGIN_HIGHER_IS_BETTER: dict[str, bool] = {
     "ssim": True,
     "face_similarity": True,
     "lpips": False,
 }
+
+
+def _gate_precision(source: str, field: str) -> int:
+    """Return decimal precision for gate failure messages and Markdown tables."""
+    if source == "slopes":
+        return 8 if field == "crackle" else 6
+    return 4
 
 
 def _resolve_metric_target(metric_key: str) -> tuple[str, str, str, bool] | None:
@@ -1141,6 +1168,18 @@ def _resolve_metric_target(metric_key: str) -> tuple[str, str, str, bool] | None
     if key in _SUMMARY_METRIC_INFO:
         label, higher = _SUMMARY_METRIC_INFO[key]
         return "summary", key, label, higher
+    if key.startswith("slope:"):
+        sname = key[len("slope:"):].strip()
+        if sname in _SLOPE_METRIC_INFO:
+            label, higher = _SLOPE_METRIC_INFO[sname]
+            return "slopes", sname, label, higher
+        return None
+    if key.endswith("_slope"):
+        sname = key[:-len("_slope")].strip()
+        if sname in _SLOPE_METRIC_INFO:
+            label, higher = _SLOPE_METRIC_INFO[sname]
+            return "slopes", sname, label, higher
+        return None
     if key in _PLUGIN_HIGHER_IS_BETTER:
         return "plugin", key, f"Plugin '{key}' mean score", _PLUGIN_HIGHER_IS_BETTER[key]
     if key.startswith("plugin:"):
@@ -1206,6 +1245,22 @@ def _extract_metric_value(report: dict[str, Any] | None, source: str, field: str
         if not isinstance(summary, dict) or field not in summary or summary.get(field) is None:
             return None, "missing", None
         raw = summary.get(field)
+        val = _finite_float(raw)
+        if val is None:
+            return None, "invalid", raw
+        return val, "ok", raw
+    if source == "slopes":
+        slopes = report.get("slopes")
+        if not isinstance(slopes, dict) or field not in slopes:
+            summary = report.get("summary")
+            summary_slopes = summary.get("slopes") if isinstance(summary, dict) else None
+            if isinstance(summary_slopes, dict) and field in summary_slopes:
+                slopes = summary_slopes
+            else:
+                return None, "missing", None
+        raw = slopes.get(field)
+        if raw is None:
+            return None, "missing", None
         val = _finite_float(raw)
         if val is None:
             return None, "invalid", raw
@@ -1322,6 +1377,7 @@ def evaluate_gates(
             continue
 
         cand_val, cand_state, cand_raw = _extract_metric_value(report, source, field)
+        fmt_digits = _gate_precision(source, field)
 
         if mode == "absolute":
             if cand_state == "invalid":
@@ -1350,7 +1406,7 @@ def evaluate_gates(
                         "reason": f"{label} is unmeasured (skipped via allow_missing).",
                     })
                 else:
-                    reason = f"{label} is missing or unmeasured (required {op} {limit:.4f})"
+                    reason = f"{label} is missing or unmeasured (required {op} {limit:.{fmt_digits}f})"
                     checks.append({
                         "gate": gate_key,
                         "label": label,
@@ -1374,7 +1430,7 @@ def evaluate_gates(
             }
             if not passed:
                 verb = "exceeded limit" if op == "<=" else "fell below limit"
-                msg = f"{label} {cand_val:.4f} {verb} {limit:.4f}"
+                msg = f"{label} {cand_val:.{fmt_digits}f} {verb} {limit:.{fmt_digits}f}"
                 check_rec["reason"] = msg
                 failures.append(msg)
             checks.append(check_rec)
@@ -1452,7 +1508,8 @@ def evaluate_gates(
                 failures.append(reason)
             continue
 
-        delta = round(cand_val - base_val, 6)
+        delta_digits = max(6, fmt_digits)
+        delta = round(cand_val - base_val, delta_digits)
         if mode == "regression":
             effective_limit = (-limit if limit > 0.0 else 0.0) if op == ">=" else limit
         else:
@@ -1472,8 +1529,9 @@ def evaluate_gates(
         if not passed:
             verb = "exceeded max delta" if op == "<=" else "fell below min delta"
             msg = (
-                f"{label} delta {delta:+.4f} (candidate {cand_val:.4f} vs baseline {base_val:.4f}) "
-                f"{verb} {effective_limit:+.4f}"
+                f"{label} delta {delta:+.{fmt_digits}f} "
+                f"(candidate {cand_val:.{fmt_digits}f} vs baseline {base_val:.{fmt_digits}f}) "
+                f"{verb} {effective_limit:+.{fmt_digits}f}"
             )
             check_rec["reason"] = msg
             failures.append(msg)
@@ -1745,9 +1803,23 @@ def format_markdown(report: dict[str, Any], *, comparison: dict[str, Any] | None
         for chk in gates.get("checks") or []:
             chk_status = "SKIP" if chk.get("skipped") else ("PASS" if chk.get("passed") else "FAIL")
             op_str = f"{chk.get('op', '<=')} " if chk.get("op") else ""
+            gate_name = str(chk.get("gate") or "")
+            spec = _resolve_gate_spec(gate_name)
+            if spec is None and gate_name.startswith("regression:"):
+                raw_key = gate_name[len("regression:"):]
+                spec = _resolve_gate_spec(raw_key)
+                if spec is None:
+                    target = _resolve_metric_target(raw_key)
+                    val_fmt = f".{_gate_precision(target[0], target[1])}f" if target is not None else ".4f"
+                else:
+                    val_fmt = f".{_gate_precision(spec[1], spec[2])}f"
+            elif spec is not None:
+                val_fmt = f".{_gate_precision(spec[1], spec[2])}f"
+            else:
+                val_fmt = ".4f"
             lines.append(
-                f"| `{chk.get('gate', '')}` | {_fmt(chk.get('actual'), '.4f')} "
-                f"| {op_str}{_fmt(chk.get('limit'), '.4f')} | {chk_status} | {chk.get('reason', '')} |"
+                f"| `{gate_name}` | {_fmt(chk.get('actual'), val_fmt)} "
+                f"| {op_str}{_fmt(chk.get('limit'), val_fmt)} | {chk_status} | {chk.get('reason', '')} |"
             )
 
     return "\n".join(lines) + "\n"

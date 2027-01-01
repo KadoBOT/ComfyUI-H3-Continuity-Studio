@@ -77,6 +77,12 @@ _CLI_GATE_FLAGS: tuple[tuple[str, str, str], ...] = (
     ("--min-ssim", "min_ssim", "threshold gate: min SSIM plugin mean score"),
     ("--max-lpips", "max_lpips", "threshold gate: max LPIPS plugin mean score"),
     ("--min-face-similarity", "min_face_similarity", "threshold gate: min face_similarity plugin mean score"),
+    ("--max-delta-e-slope", "max_delta_e_slope", "threshold gate: max ΔE76 drift slope / segment"),
+    ("--max-crackle-slope", "max_crackle_slope", "threshold gate: max crackle drift slope / segment"),
+    ("--max-crush16-slope", "max_crush16_slope", "threshold gate: max crush16 drift slope / segment"),
+    ("--min-lightness-slope", "min_lightness_slope", "threshold gate: min lightness (L*) drift slope / segment"),
+    ("--min-saturation-slope", "min_saturation_slope", "threshold gate: min saturation drift slope / segment"),
+    ("--min-texture-slope", "min_texture_slope", "threshold gate: min texture drift slope / segment"),
 )
 
 

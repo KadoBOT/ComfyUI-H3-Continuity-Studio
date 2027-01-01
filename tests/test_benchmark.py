@@ -939,7 +939,7 @@ class GateEvaluatorTest(unittest.TestCase):
         parser = argparse.ArgumentParser()
         benchmark.add_gate_arguments(parser)
 
-        self.assertEqual(len(benchmark._CLI_GATE_FLAGS), 24)
+        self.assertEqual(len(benchmark._CLI_GATE_FLAGS), 30)
         for flag, dest, _help in benchmark._CLI_GATE_FLAGS:
             for argv in ([flag, "inf"], [f"{flag}=-inf"], [flag, "nan"]):
                 args = parser.parse_args(argv)
@@ -1068,6 +1068,284 @@ class GateEvaluatorTest(unittest.TestCase):
         self.assertFalse(res_zero_fail["passed"])
         self.assertEqual(len(res_zero_fail["failures"]), 2)
 
+    def test_drift_slope_absolute_bidirectional_and_legacy_fallback_gates(self):
+        good_rep = {
+            "slopes": {
+                "delta_e76": 0.35,
+                "lightness": -0.20,
+                "texture": -0.002,
+                "crackle": 0.000008,
+                "saturation": -0.005,
+                "crush16": 0.003,
+            },
+            "summary": {},
+        }
+
+        # All 6 primary directional slope gates + 3 upper-bound positive-drift gates pass.
+        res_pass = benchmark.evaluate_gates(
+            good_rep,
+            {
+                "max_delta_e_slope": 0.5,
+                "max_crackle_slope": 0.00001,
+                "max_crush16_slope": 0.01,
+                "min_lightness_slope": -0.5,
+                "min_saturation_slope": -0.02,
+                "min_texture_slope": -0.01,
+                "max_lightness_slope": 0.5,
+                "max_saturation_slope": 0.02,
+                "max_texture_slope": 0.01,
+            },
+        )
+        self.assertTrue(res_pass["passed"], res_pass["failures"])
+        self.assertEqual(len(res_pass["checks"]), 9)
+
+        # Primary directional failures (worsening drift) + positive-drift upper-bound failures.
+        bad_primary = {
+            "slopes": {
+                "delta_e76": 0.9,
+                "lightness": -0.8,
+                "texture": -0.05,
+                "crackle": 0.000025,
+                "saturation": -0.04,
+                "crush16": 0.02,
+            },
+        }
+        res_fail_primary = benchmark.evaluate_gates(
+            bad_primary,
+            {
+                "max_delta_e_slope": 0.5,
+                "max_crackle_slope": 0.00001,
+                "max_crush16_slope": 0.01,
+                "min_lightness_slope": -0.5,
+                "min_saturation_slope": -0.02,
+                "min_texture_slope": -0.01,
+            },
+        )
+        self.assertFalse(res_fail_primary["passed"])
+        self.assertEqual(len(res_fail_primary["failures"]), 6)
+        # Small crackle slope failure message must retain readable 8-digit precision (not 0.0000).
+        crackle_fail = next(f for f in res_fail_primary["failures"] if "Crackle slope" in f)
+        self.assertIn("0.00002500", crackle_fail)
+        self.assertIn("0.00001000", crackle_fail)
+
+        # Bidirectional upper bounds catch positive overexposure / oversaturation / over-sharpening drift.
+        bad_positive = {
+            "slopes": {
+                "lightness": 0.75,
+                "saturation": 0.06,
+                "texture": 0.04,
+            },
+        }
+        res_fail_pos = benchmark.evaluate_gates(
+            bad_positive,
+            {
+                "min_lightness_slope": -0.5,
+                "max_lightness_slope": 0.5,
+                "min_saturation_slope": -0.02,
+                "max_saturation_slope": 0.02,
+                "min_texture_slope": -0.01,
+                "max_texture_slope": 0.01,
+            },
+        )
+        self.assertFalse(res_fail_pos["passed"])
+        failed_gates = [c["gate"] for c in res_fail_pos["checks"] if not c["passed"]]
+        self.assertEqual(
+            failed_gates,
+            ["max_lightness_slope", "max_saturation_slope", "max_texture_slope"],
+        )
+
+        # Legacy fallback reads report["summary"]["slopes"][field] when top-level report["slopes"] is absent.
+        legacy_rep = {
+            "summary": {
+                "slopes": {
+                    "delta_e76": 0.25,
+                    "lightness": -0.15,
+                    "crackle": 0.000004,
+                }
+            }
+        }
+        res_legacy = benchmark.evaluate_gates(
+            legacy_rep,
+            {
+                "max_delta_e_slope": 0.5,
+                "min_lightness_slope": -0.3,
+                "max_crackle_slope": 0.00001,
+            },
+        )
+        self.assertTrue(res_legacy["passed"], res_legacy["failures"])
+
+    def test_drift_slope_delta_and_regression_gates_all_six_metrics(self):
+        base_rep = {
+            "slopes": {
+                "delta_e76": 0.50,
+                "lightness": -0.40,
+                "texture": -0.010,
+                "crackle": 0.00000500,
+                "saturation": -0.010,
+                "crush16": 0.010,
+            }
+        }
+        # Candidate improves across all 6 drift slopes vs baseline.
+        cand_better = {
+            "slopes": {
+                "delta_e76": 0.20,
+                "lightness": -0.10,
+                "texture": -0.002,
+                "crackle": 0.00000100,
+                "saturation": -0.003,
+                "crush16": 0.002,
+            }
+        }
+        # Candidate regresses across all 6 drift slopes vs baseline.
+        cand_worse = {
+            "slopes": {
+                "delta_e76": 0.95,
+                "lightness": -0.95,
+                "texture": -0.050,
+                "crackle": 0.00000850,
+                "saturation": -0.050,
+                "crush16": 0.040,
+            }
+        }
+
+        # Pass with slope:<metric> and <metric>_slope in max_delta, min_delta, max_regression, and regression_thresholds.
+        res_pass = benchmark.evaluate_gates(
+            cand_better,
+            {
+                "max_delta:slope:delta_e76": 0.0,
+                "max_delta:crackle_slope": 0.0,
+                "max_delta:slope:crush16": 0.0,
+                "min_delta:slope:lightness": 0.0,
+                "min_delta:saturation_slope": 0.0,
+                "min_delta:slope:texture": 0.0,
+                "max_regression:slope:delta_e76": 0.1,
+                "max_regression:lightness_slope": 0.1,
+                "max_regression:slope:texture": 0.005,
+                "max_regression:crackle_slope": 0.000001,
+                "max_regression:slope:saturation": 0.005,
+                "max_regression:crush16_slope": 0.005,
+            },
+            baseline=base_rep,
+            regression_thresholds={
+                "slope:delta_e76": 0.1,
+                "slope:lightness": 0.1,
+                "slope:texture": 0.005,
+                "slope:crackle": 0.000001,
+                "slope:saturation": 0.005,
+                "slope:crush16": 0.005,
+            },
+        )
+        self.assertTrue(res_pass["passed"], res_pass["failures"])
+        self.assertEqual(len(res_pass["checks"]), 18)
+
+        # All 6 regression gates fail when candidate regresses; crackle retains 8-digit delta precision.
+        res_fail = benchmark.evaluate_gates(
+            cand_worse,
+            {
+                "max_regression:slope:delta_e76": 0.1,
+                "max_regression:slope:lightness": 0.1,
+                "max_regression:slope:texture": 0.005,
+                "max_regression:slope:crackle": 0.000001,
+                "max_regression:slope:saturation": 0.005,
+                "max_regression:slope:crush16": 0.005,
+            },
+            baseline=base_rep,
+        )
+        self.assertFalse(res_fail["passed"])
+        self.assertEqual(len(res_fail["failures"]), 6)
+        crackle_chk = next(c for c in res_fail["checks"] if c["gate"] == "max_regression:slope:crackle")
+        self.assertAlmostEqual(crackle_chk["actual"], 0.0000035, places=8)
+        self.assertIn("+0.00000350", crackle_chk["reason"])
+        self.assertIn("+0.00000100", crackle_chk["reason"])
+
+        # Markdown formatting also preserves 8-digit precision for crackle slope gates.
+        md = benchmark.format_markdown({**cand_worse, "gates": res_fail})
+        self.assertIn("0.00000350", md)
+
+    def test_drift_slope_missing_single_segment_invalid_keys_and_non_finite_fail_closed(self):
+        # Single-segment sequence report produces None for all slopes.
+        single_rep = {
+            "slopes": {
+                "delta_e76": None,
+                "lightness": None,
+                "texture": None,
+                "crackle": None,
+                "saturation": None,
+                "crush16": None,
+            },
+            "summary": {
+                "slopes": {
+                    "delta_e76": None,
+                    "lightness": None,
+                    "texture": None,
+                    "crackle": None,
+                    "saturation": None,
+                    "crush16": None,
+                }
+            },
+        }
+        # Default allow_missing=False fails closed on None slopes.
+        res_closed = benchmark.evaluate_gates(
+            single_rep,
+            {"max_delta_e_slope": 0.8, "min_lightness_slope": -0.5},
+            allow_missing=False,
+        )
+        self.assertFalse(res_closed["passed"])
+        self.assertEqual(len(res_closed["failures"]), 2)
+        self.assertTrue(all("missing or unmeasured" in f for f in res_closed["failures"]))
+
+        # allow_missing=True skips None slopes cleanly.
+        res_skip = benchmark.evaluate_gates(
+            single_rep,
+            {"max_delta_e_slope": 0.8, "min_lightness_slope": -0.5},
+            baseline=single_rep,
+            regression_thresholds={"slope:delta_e76": 0.2},
+            allow_missing=True,
+        )
+        self.assertTrue(res_skip["passed"], res_skip["failures"])
+        self.assertEqual(len(res_skip["checks"]), 3)
+        self.assertTrue(all(c.get("skipped") is True for c in res_skip["checks"]))
+
+        # Unknown / misspelled slope keys always fail closed even with allow_missing=True.
+        res_unknown = benchmark.evaluate_gates(
+            single_rep,
+            {
+                "slope:unknown": 0.5,
+                "max_foo_slope": 0.5,
+                "max_delta:slope:unknown": 0.2,
+                "min_delta:unknown_slope": -0.2,
+                "max_regression:slope:unknown": 0.2,
+            },
+            baseline=single_rep,
+            regression_thresholds={"slope:unknown": 0.2, "foo_slope": 0.2},
+            allow_missing=True,
+        )
+        self.assertFalse(res_unknown["passed"])
+        self.assertEqual(len(res_unknown["failures"]), 7)
+        for reason in res_unknown["failures"]:
+            self.assertIn("Unknown gate threshold key", reason)
+
+        # Non-finite / non-numeric slope values fail closed even with allow_missing=True.
+        for bad_val in (float("nan"), float("inf"), float("-inf"), True, "bad"):
+            corrupt_rep = {"slopes": {"delta_e76": bad_val}}
+            res_bad = benchmark.evaluate_gates(corrupt_rep, {"max_delta_e_slope": 1.0}, allow_missing=True)
+            self.assertFalse(res_bad["passed"])
+            self.assertNotIn("skipped", res_bad["checks"][0])
+
+        # Negative regression limits on slope gates fail closed.
+        valid_rep = {"slopes": {"delta_e76": 0.3, "lightness": -0.2}}
+        res_neg = benchmark.evaluate_gates(
+            valid_rep,
+            {"max_regression:slope:delta_e76": -0.1},
+            baseline=valid_rep,
+            regression_thresholds={"slope:lightness": -0.1},
+            allow_missing=True,
+        )
+        self.assertFalse(res_neg["passed"])
+        self.assertEqual(len(res_neg["failures"]), 2)
+        for reason in res_neg["failures"]:
+            self.assertIn(">= 0", reason)
+
 
 class MeasureCLITest(unittest.TestCase):
     def setUp(self):
@@ -1163,6 +1441,41 @@ class MeasureCLITest(unittest.TestCase):
                     measure_cli.main([str(self.cand_dir), *gate_argv])
             self.assertEqual(ctx.exception.code, 2)
             self.assertIn("finite", err.getvalue().lower())
+
+    def test_measure_cli_drift_slope_flags_pass_fail_and_regression(self):
+        # Passing all 6 slope CLI flags + slope regression gate on low-drift candidate vs high-drift baseline.
+        buf_pass = io.StringIO()
+        with contextlib.redirect_stdout(buf_pass):
+            rc_pass = measure_cli.main([
+                str(self.cand_dir),
+                "--every", "8",
+                "--compare", str(self.base_dir),
+                "--max-delta-e-slope", "10.0",
+                "--max-crackle-slope", "1.0",
+                "--max-crush16-slope", "1.0",
+                "--min-lightness-slope", "-10.0",
+                "--min-saturation-slope", "-1.0",
+                "--min-texture-slope", "-1.0",
+                "--regression-gate", "slope:delta_e76=0.2",
+            ])
+        self.assertEqual(rc_pass, 0)
+        parsed_pass = json.loads(buf_pass.getvalue())
+        self.assertTrue(parsed_pass["gates"]["passed"], parsed_pass["gates"]["failures"])
+        self.assertEqual(len(parsed_pass["gates"]["checks"]), 7)
+
+        # Failing slope gate on drifting base_dir -> exit code 1.
+        buf_fail = io.StringIO()
+        with contextlib.redirect_stdout(buf_fail):
+            rc_fail = measure_cli.main([
+                str(self.base_dir),
+                "--every", "8",
+                "--max-delta-e-slope", "0.1",
+                "--min-lightness-slope", "-0.1",
+            ])
+        self.assertEqual(rc_fail, 1)
+        parsed_fail = json.loads(buf_fail.getvalue())
+        self.assertFalse(parsed_fail["gates"]["passed"])
+        self.assertEqual(len(parsed_fail["gates"]["failures"]), 2)
 
 
 class SmokeBenchmarkIntegrationTest(unittest.TestCase):
@@ -1730,6 +2043,78 @@ class SmokeBenchmarkIntegrationTest(unittest.TestCase):
             smoke.main(["--spec", str(spec_path), "--no-measure", "--regression-gate", "max_delta_e=1.0"])
         self.assertNotEqual(ctx.exception.code, 0)
         self.assertIn("--no-measure", err.getvalue())
+
+    def test_smoke_bidirectional_and_relative_drift_slope_gates_on_arms(self):
+        root = self.tmp / "output_slope_gates"
+        out = self.tmp / "smoke_out_slope_gates"
+
+        def render(server, graph, scene, project, cap):
+            folder = root / "h3_sequences" / project
+            drift = 18 if project.endswith("base") else 3
+            _build_sequence_fixture(folder, name=project, include_artifacts=False, drift_step=drift)
+            (folder / "full.mp4").write_bytes(project.encode())
+            yield {
+                "seconds": 1.0,
+                "status": "success",
+                "info": [],
+                "timeline": [{"next": None, "full_video": {"filename": "full.mp4", "subfolder": f"h3_sequences/{project}", "type": "output"}}],
+            }
+
+        spec = {"scene": self.scene, "arms": {"base": {}, "cand": {}}}
+        # Bidirectional lightness slope bounds + slope regression gate under gate_scope="all":
+        # baseline evaluates absolute slope bounds and skips relative slope gate; candidate evaluates all.
+        summary = smoke.run(
+            spec,
+            self.graph,
+            "s2",
+            out,
+            root,
+            server="http://x",
+            cap=60,
+            render=render,
+            probe=lambda path: {"duration": 3.0, "frames": 72, "audio": False},
+            compose=lambda clips, labels, path: Path(path).write_bytes(b"sbs"),
+            thresholds={
+                "min_lightness_slope": -25.0,
+                "max_lightness_slope": 5.0,
+                "max_delta:slope:delta_e76": 0.0,
+            },
+            regression_thresholds={"slope:delta_e76": 0.2},
+            baseline_arm="base",
+            gate_scope="all",
+        )
+        self.assertTrue(summary["gates"]["passed"], summary["gates"])
+        base_gate = summary["gates"]["arms"]["base"]
+        cand_gate = summary["gates"]["arms"]["cand"]
+        self.assertTrue(base_gate["passed"])
+        self.assertEqual(len([c for c in base_gate["checks"] if c.get("skipped")]), 2)
+        self.assertTrue(cand_gate["passed"])
+        self.assertEqual(len(cand_gate["checks"]), 4)
+        self.assertFalse(any(c.get("skipped") for c in cand_gate["checks"]))
+
+        # Unknown slope key & negative slope regression limit fail closed on baseline arm too.
+        summary_bad = smoke.run(
+            spec,
+            self.graph,
+            "s2",
+            self.tmp / "smoke_out_slope_bad",
+            root,
+            server="http://x",
+            cap=60,
+            render=render,
+            probe=lambda path: {"duration": 3.0, "frames": 72, "audio": False},
+            compose=lambda clips, labels, path: Path(path).write_bytes(b"sbs"),
+            thresholds={"max_delta:slope:unknown": 0.5},
+            regression_thresholds={"slope:delta_e76": -0.2},
+            baseline_arm="base",
+            gate_scope="all",
+        )
+        self.assertFalse(summary_bad["gates"]["passed"])
+        for arm_name in ("base", "cand"):
+            arm_gate = summary_bad["gates"]["arms"][arm_name]
+            self.assertFalse(arm_gate["passed"])
+            self.assertTrue(any("Unknown gate threshold key" in f for f in arm_gate["failures"]))
+            self.assertTrue(any(">= 0" in f for f in arm_gate["failures"]))
 
 
 class ResetAndLocalizedPopParityTest(unittest.TestCase):
