@@ -127,4 +127,5 @@ nav:
       - MCP for AI agents: automation/mcp.md
   - Reference:
       - Nodes: reference/nodes.md
+      - File paths, security, and limits: reference/security-and-limits.md
       - Troubleshooting and limits: reference/troubleshooting.md

@@ -114,7 +114,7 @@ In addition to the managed `/h3c/api/v1/*` project API above, the Studio backend
 | `POST /h3c/patches/extract-frame` | Extracts a clip-local 24 fps frame (supporting 24/48/72 fps takes and archived `source_take` clips) as PNG via pure PyAV for **Download frame** and **Fix with AI**. |
 | `POST /h3c/timeline/flatten` | Two-tier **Flatten clip** endpoint. Evaluates eligibility (`dry_run: true` supported), rejects active unrendered draft patches (`blocked: true`), executes lossless CPU **Instant Flatten** synchronously when eligible, or returns a **GPU Flatten** plan for ComfyUI execution. |
 
-See [Editing clips, patches, and audio](../build/video-editing.md) for the user-facing workflows behind these routes.
+Multipart still and spatial mask uploads (`POST /h3c/stills/import` and `POST /h3c/patches/mask-upload`) are capped at **32 MiB** (`32 * 1024 * 1024` bytes) and return HTTP `413` on oversized payloads. See [Still and spatial mask upload limits](../reference/security-and-limits.md#still-and-spatial-mask-upload-limits) for exact error messages and [Editing clips, patches, and audio](../build/video-editing.md) for the user-facing workflows behind these routes.
 
 ## For agents
 

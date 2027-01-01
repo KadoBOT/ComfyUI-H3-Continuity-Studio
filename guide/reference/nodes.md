@@ -145,7 +145,7 @@ Adapters are cached atomically under `<seq_folder>/scene_anchors/scene_<root_id>
 | `blocks` | string, optional | Mid-deep DiT block indices/ranges to adapt (default `"24-44"`). |
 | `targets` | combo, optional | `"attn"` (`qkv_proj` + `out_proj`, default), `"attn_mlp"` (`+ mlp.fc1/fc2`), or `"qkv_only"`. |
 | `spatial_crop` | int, optional | Latent spatial crop window (in latent cells, multiple of `2`, default `24`; `0` = full frame). |
-| `lora_path` | string, optional | Optional path to load a saved ComfyUI `.safetensors` Scene LoRA directly (skips online TTT). |
+| `lora_path` | string, optional | Optional `.safetensors` path inside ComfyUI's `loras` folder or a sequence `scene_anchors/` directory to load a saved Scene LoRA directly (skips online TTT). See [Scene Memory LoRA paths](security-and-limits.md#scene-memory-lora-paths). |
 
 Outputs: `model` (`MODEL`), `lora_file` (`STRING`, saved `.safetensors` path or `""` on passthrough), `info` (`STRING`).
 
@@ -171,7 +171,7 @@ Applies Colab-trained MiniMax H3 `.safetensors` continuity weights (`H3C_Learned
 
 Outputs: `model` (`MODEL`), `vae` (`VAE`), `info` (`STRING`).
 
-To train custom weights, verify `h3_continuity/weights/manifest.json`, or install external LoRAs, see [Training and continuity weights](../continuity/training-and-weights.md) and [`tools/training/README.md`](https://github.com/KadoBOT/ComfyUI-H3-Continuity-Studio/blob/main/tools/training/README.md).
+To train custom weights, verify `h3_continuity/weights/manifest.json`, or install external LoRAs, see [Training and continuity weights](../continuity/training-and-weights.md) and [`tools/training/README.md`](https://github.com/KadoBOT/ComfyUI-H3-Continuity-Studio/blob/main/tools/training/README.md). Weight selections are confined to allowed model directories, reject symlinks/junctions and mismatched manifest kinds, and verify SHA-256 digests for bundled and external manifested weights — see [Learned continuity weight paths](security-and-limits.md#learned-continuity-weight-paths).
 
 ## H3 Seam Latent Polish
 
@@ -193,7 +193,7 @@ Post-sampler latent continuity polisher (`H3C_SeamLatentPolish`) placed between 
 | `enable_audio_stabilizer` | boolean | Default `true`. |
 | `audio_stabilizer_strength` | float | `0.0`–`1.0`, default `0.50`. |
 
-Outputs: `latent` (`LATENT`), `info` (`STRING`). See [Training and continuity weights](../continuity/training-and-weights.md) and [`tools/training/README.md`](https://github.com/KadoBOT/ComfyUI-H3-Continuity-Studio/blob/main/tools/training/README.md) for adapter training and manifest verification.
+Outputs: `latent` (`LATENT`), `info` (`STRING`). See [Training and continuity weights](../continuity/training-and-weights.md), [`tools/training/README.md`](https://github.com/KadoBOT/ComfyUI-H3-Continuity-Studio/blob/main/tools/training/README.md), and [Learned continuity weight paths](security-and-limits.md#learned-continuity-weight-paths) for adapter training, allowed weight roots, and manifest verification.
 
 ## H3 Sigmas Tail
 
