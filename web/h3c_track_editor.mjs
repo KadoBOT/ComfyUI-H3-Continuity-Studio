@@ -1,13 +1,13 @@
-import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=d47a225fa65a';
-import {hasCheckIssue} from './h3c_check.mjs?v=a6c88c94f424';
+import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=f14937e7d522';
+import {hasCheckIssue} from './h3c_check.mjs?v=26dd5d1294fa';
 import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
-import * as model from './h3c_timeline_model.mjs?v=683c00463447';
-import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=683c00463447';
+import * as model from './h3c_timeline_model.mjs?v=e7dbf40fd139';
+import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=e7dbf40fd139';
 import {icon,iconButton} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {replaceChanged} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {attachAccessibleSlider,formatFrameTime,preserveHandleFocus} from './h3c_accessible_handle.mjs?v=623d7a13445c';
-import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=a87dfa68b3d8';
-import {resolveSnap,resolveSnapFrame,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=3cdf9eedd1c9';
+import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=68b206d79085';
+import {resolveSnap,resolveSnapFrame,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=388eadcc9fe1';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
 // A lane's type as an icon and its number, with the full name for screen readers and as a tooltip.
 function laneLabel(track) {
@@ -170,9 +170,9 @@ export class TrackEditor {
   const state=structuredClone(this.editor.state),id=this.editor.box()?.id,bridged=bridgeEnds(state);
   const ripple=this.editor.rippleMarkers!==false;
   model.setMarkerRipple(state,ripple);
-  const beforeMarkers=reconcileMarkers&&state.markers?.length?model.snapshotClipPlacements(state):null;
+  const beforeMarkers=reconcileMarkers&&ripple&&state.markers?.length?model.snapshotClipPlacements(state):null;
   try{const selected=model.withSuppressedMarkerReconcile(state,()=>operation(state));tracks.reconcileOverlapSwitches(state,{duration:(_,i)=>model.visibleFrames(state,i)});tracks.validate(state,(_,i)=>model.visibleFrames(state,i));model.clearNonLastLoop(state);
-   if(beforeMarkers)model.reconcileMarkers(state,beforeMarkers,{ripple});
+   if(reconcileMarkers&&state.markers?.length){if(beforeMarkers)model.reconcileMarkers(state,beforeMarkers,{ripple});else model.clampMarkers(state);}
    const kept=new Set(model.keptBridges(state).map(b=>b.before));
    if(bridged.some(({before,after})=>[before,after].every(x=>state.boxes.some(b=>b.id===x))&&!kept.has(after)))throw Error('That would separate a clip from its insertion bridge. Remove the bridge first.');const notice=tracks.formatSwitchReconcileNotice(tracks.consumeReconcileSummary(state));this.editor.host.undoStep?.();this.editor.state=state;this.editor.selected=Math.max(0,state.boxes.findIndex(b=>b.id===(selected??id)));this.editor.commit();this.editor.host.undoStep?.();this.message.textContent=notice;return true;}
   catch(error){this.message.textContent=error.message;return false;}
