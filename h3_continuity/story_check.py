@@ -225,44 +225,44 @@ def read(prompt, story_id=None, boxes=None, *, timeline_id=None, settings=None, 
     )
     folder = store.sequence_dir(continuity.sequences_root(), name)
     from . import stacks
-    with continuity.SEQUENCE_LOCK:
+    with continuity.sequence_read_lock(folder):
         manifest = store.load_manifest(folder)
-    segments = manifest["segments"]
-    first = {}
-    for entry in segments:
-        first.setdefault((entry.get("timeline") or {}).get("box"), entry)
-    rendered = {}
-    for idx, box in enumerate(parsed.boxes):
-        if stacks.has_clip_edits(parsed, idx):
-            res = stacks._resolve_base_entry(folder, parsed, manifest, idx)
-            if res is not None and res[1].get("video"):
-                entry_dir, base_entry = res
-                stack_entry = stacks.current(folder, parsed, idx, base_entry, manifest=manifest, base_dir=entry_dir)
-                if stack_entry is not None:
-                    rendered[box.id] = stack_entry
-                else:
-                    rendered[box.id] = {**base_entry, "_entry_dir": entry_dir} if entry_dir != folder else base_entry
-        elif (first.get(box.id) or {}).get("video"):
-            rendered[box.id] = first[box.id]
-    ids = [box.id for box in parsed.boxes]
-    if boxes is None:
-        if not rendered:
-            raise ValueError(NOTHING_RENDERED)
-        records = box_checks.load(folder)
-        chosen = [box_id for box_id, entry in rendered.items() if not box_checks.current(records.get(box_id), entry)
-                  or records[box_id].get("export_only")
-                  or vision and not records[box_id].get("model")]
-        if not chosen:
-            raise ValueError(ALL_CURRENT)
-    else:
-        if not isinstance(boxes, list) or not boxes or not all(isinstance(item, str) for item in boxes):
-            raise ValueError("The check request's boxes must be a list of box ids.")
-        for box_id in boxes:
-            if box_id not in ids:
-                raise ValueError(UNKNOWN_BOX)
-            if box_id not in rendered:
-                raise ValueError(NOT_RENDERED.format(number=ids.index(box_id) + 1))
-        chosen = [box_id for box_id in ids if box_id in boxes]
+        segments = manifest["segments"]
+        first = {}
+        for entry in segments:
+            first.setdefault((entry.get("timeline") or {}).get("box"), entry)
+        rendered = {}
+        for idx, box in enumerate(parsed.boxes):
+            if stacks.has_clip_edits(parsed, idx):
+                res = stacks._resolve_base_entry(folder, parsed, manifest, idx)
+                if res is not None and res[1].get("video"):
+                    entry_dir, base_entry = res
+                    stack_entry = stacks.current(folder, parsed, idx, base_entry, manifest=manifest, base_dir=entry_dir)
+                    if stack_entry is not None:
+                        rendered[box.id] = stack_entry
+                    else:
+                        rendered[box.id] = {**base_entry, "_entry_dir": entry_dir} if entry_dir != folder else base_entry
+            elif (first.get(box.id) or {}).get("video"):
+                rendered[box.id] = first[box.id]
+        ids = [box.id for box in parsed.boxes]
+        if boxes is None:
+            if not rendered:
+                raise ValueError(NOTHING_RENDERED)
+            records = box_checks.load(folder)
+            chosen = [box_id for box_id, entry in rendered.items() if not box_checks.current(records.get(box_id), entry)
+                      or records[box_id].get("export_only")
+                      or vision and not records[box_id].get("model")]
+            if not chosen:
+                raise ValueError(ALL_CURRENT)
+        else:
+            if not isinstance(boxes, list) or not boxes or not all(isinstance(item, str) for item in boxes):
+                raise ValueError("The check request's boxes must be a list of box ids.")
+            for box_id in boxes:
+                if box_id not in ids:
+                    raise ValueError(UNKNOWN_BOX)
+                if box_id not in rendered:
+                    raise ValueError(NOT_RENDERED.format(number=ids.index(box_id) + 1))
+            chosen = [box_id for box_id in ids if box_id in boxes]
 
     reference_replacements.refmods(parsed)
     pictures = {}
