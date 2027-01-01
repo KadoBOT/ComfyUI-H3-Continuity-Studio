@@ -262,6 +262,10 @@ export function visibleSpans(state, durationOrIndex = null) {
   }
   return result;
 }
+export function isClipVisibleAtFrame(state, boxId, frame, durationOrIndex = null) {
+  if (!boxId || !Number.isFinite(frame) || frame < 0) return false;
+  return visibleClipAt(state, frame, durationOrIndex) === boxId;
+}
 export function trackIndices(state, index, trackIndex = null) {
   if (trackIndex?.byTrack) return trackIndex.byTrack.get(enabled(state) ? state.boxes[index]?.track : 'legacy') ?? [];
   if (!enabled(state)) return state.boxes.map((_,i)=>i);
