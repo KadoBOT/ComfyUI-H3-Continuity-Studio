@@ -2258,11 +2258,42 @@ const MODAL_CSS = `
   gap: 3px;
   min-width: 0;
 }
+.h3ccd-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 .h3ccd-title {
   margin: 0;
   font-size: 15px;
   font-weight: 600;
   color: var(--h3c-text-strong);
+}
+.h3ccd-kind-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  border: 1px solid transparent;
+}
+.h3ccd-kind-badge--manual {
+  background: var(--h3c-surface-elevated);
+  color: var(--h3c-text);
+  border-color: var(--h3c-border);
+}
+.h3ccd-kind-badge--auto {
+  background: var(--h3c-success-surface);
+  color: var(--h3c-success-text);
+  border-color: var(--h3c-success-border);
+}
+.h3ccd-kind-badge--safety {
+  background: var(--h3c-warning-surface);
+  color: var(--h3c-warning-text);
+  border-color: var(--h3c-warning-border);
 }
 .h3ccd-subtitle {
   margin: 0;
@@ -2636,6 +2667,7 @@ export class CheckpointDiffInspector {
     snapshotLabel = 'Checkpoint',
     snapshotTimeline = {},
     snapshotActiveTakes = null,
+    snapshotKind = null,
     checkpointId = null,
     mount = null,
   } = {}) {
@@ -2646,6 +2678,10 @@ export class CheckpointDiffInspector {
     this.snapshotTimeline = coerceTimelineDict(snapshotTimeline);
     this.snapshotActiveTakes = isRecord(snapshotActiveTakes) ? structuredClone(snapshotActiveTakes) : null;
     this.checkpointId = typeof checkpointId === 'string' && checkpointId.trim() ? checkpointId.trim() : null;
+    const rawKind = typeof snapshotKind === 'string' ? snapshotKind.trim().toLowerCase() : '';
+    this.snapshotKind = (rawKind === 'auto' || rawKind === 'pre_destructive' || rawKind === 'manual')
+      ? rawKind
+      : (this.checkpointId ? 'manual' : null);
     this.mount = mount
       || studio?.root
       || host?.editor?.root?.closest?.('.h3cx-studio')
@@ -2713,12 +2749,27 @@ export class CheckpointDiffInspector {
 
     const header = domEl('div', 'h3ccd-header');
     const titleWrap = domEl('div', 'h3ccd-title-wrap');
+    const titleRow = domEl('div', 'h3ccd-title-row');
     this.titleEl = domEl('h2', 'h3ccd-title', `Compare against “${this.snapshotLabel}”`);
+    titleRow.append(this.titleEl);
+    this.kindBadgeEl = null;
+    if (this.snapshotKind) {
+      const kindMeta = this.snapshotKind === 'auto'
+        ? {label: 'Auto', cls: 'h3ccd-kind-badge--auto', title: 'Automatic timed backup'}
+        : (this.snapshotKind === 'pre_destructive'
+          ? {label: 'Safety', cls: 'h3ccd-kind-badge--safety', title: 'Pre-destructive safety snapshot'}
+          : {label: 'Manual', cls: 'h3ccd-kind-badge--manual', title: 'Manual checkpoint'});
+      const badge = domEl('span', `h3ccd-kind-badge ${kindMeta.cls}`, kindMeta.label);
+      badge.dataset.checkpointKind = this.snapshotKind;
+      badge.title = kindMeta.title;
+      this.kindBadgeEl = badge;
+      titleRow.append(badge);
+    }
     const subText = this.checkpointId
       ? 'Select individual clips, prompts, joins, Cast entities, or Story fields to cherry-pick into your live cut.'
       : 'Comparing against imported snapshot file — cherry-pick individual changes or restore the full snapshot.';
     this.subtitleEl = domEl('p', 'h3ccd-subtitle', subText);
-    titleWrap.append(this.titleEl, this.subtitleEl);
+    titleWrap.append(titleRow, this.subtitleEl);
     this.headerCloseBtn = domBtn('Close', 'Close inspector (Escape)', () => this.close());
     header.append(titleWrap, this.headerCloseBtn);
 
@@ -3353,7 +3404,7 @@ export class CheckpointDiffInspector {
           const payload = typeof host.projectPayload === 'function'
             ? host.projectPayload()
             : {timeline: extractCurrentTimelineFromHost(host), sequence: host.sequenceName?.() || 'timeline'};
-          await host.projectStore.saveCheckpoint('Before restore', payload);
+          await host.projectStore.saveCheckpoint('Before restore', {...payload, kind: 'pre_destructive'});
         }
         const contextFrames = host?.editor?.context?.() ?? DEFAULT_CONTEXT_FRAMES;
         const validated = structuredClone(this.snapshotTimeline);

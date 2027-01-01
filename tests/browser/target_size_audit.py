@@ -479,40 +479,57 @@ def audit_rc1_targets(page, axe: Axe) -> dict:
     """Verify >= 24x24px target sizes & axe-core target-size on consolidated RC.1 modals and badges."""
     out = {}
 
-    # 1. TakeCompareModal stars >= 24x24px with >= 4px gap & zero axe target-size violations
+    # 1. Unified inline ComparePlayer controls >= 24x24px & zero axe target-size violations
     page.evaluate(
         """async () => {
-            const { TakeCompareModal } = await import('/web/h3c_take_compare.mjs');
-            const part = {
-                in_use: { folder: 'in_use', seed: 101, created: '2026-01-01T00:00:00Z', usable: true, rating: 3, video: { filename: 'a.mp4', subfolder: 'h3_continuity', type: 'output' } },
-                takes: [{ folder: 'takes/t1', seed: 202, created: '2026-01-02T00:00:00Z', usable: true, rating: 4, video: { filename: 'b.mp4', subfolder: 'h3_continuity', type: 'output' } }],
-            };
-            const sec = { panel: { editor: window.editor, list: { box: 'a1', found: { box: part } } }, kind: 'box', drawnPart: part };
-            window.__rc1Tc = new TakeCompareModal(sec, { mount: document.body, part });
-            window.__rc1Tc.open();
+            const { ComparePlayer } = await import('/web/h3c_compare_player.mjs');
+            const wrap = document.createElement('div');
+            wrap.id = 'rc1-inline-compare-host';
+            wrap.style.cssText = 'position:fixed;inset:48px;z-index:2000;display:flex;background:var(--h3c-bg-base,#121216);';
+            document.body.appendChild(wrap);
+            const candidates = [
+                { key: 'in_use', label: 'Active (seed 101)', isActive: true, usable: true, video: { filename: 'a.mp4', subfolder: 'h3_continuity', type: 'output' }, src: '' },
+                { key: 'takes/t1', label: 'Take 1 (seed 202)', isActive: false, usable: true, video: { filename: 'b.mp4', subfolder: 'h3_continuity', type: 'output' }, src: '' },
+            ];
+            window.__rc1Cmp = new ComparePlayer({
+                srcA: '',
+                srcB: '',
+                labelA: 'A · Active',
+                labelB: 'B · Take 1',
+                candidates,
+                indexA: 0,
+                indexB: 1,
+                leadIn: { available: true, url: '', startSec: 0, endSec: 1.0, durationSec: 1.0, label: 'Pre-roll Clip 1 (1.0s)' },
+                leadInEnabled: true,
+            });
+            wrap.appendChild(window.__rc1Cmp.root);
         }"""
     )
-    page.wait_for_selector("dialog.h3ctcmp-dialog[open]", state="visible")
+    page.wait_for_selector("#rc1-inline-compare-host .h3ccmp-root", state="visible")
     page.wait_for_timeout(100)
     tc_metrics = page.evaluate(
         """() => {
-            const stars = [...document.querySelectorAll('dialog.h3ctcmp-dialog .h3ctcmp-star')].map((el) => {
-                const r = el.getBoundingClientRect();
-                return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: Number(r.width.toFixed(2)), height: Number(r.height.toFixed(2)) };
-            });
-            return { count: stars.length, stars };
+            const items = [...document.querySelectorAll('#rc1-inline-compare-host button, #rc1-inline-compare-host select')]
+                .filter((el) => !el.hidden && el.offsetParent !== null)
+                .map((el) => {
+                    const r = el.getBoundingClientRect();
+                    return { tag: el.tagName, text: (el.textContent || el.getAttribute('aria-label') || '').trim(), width: Number(r.width.toFixed(2)), height: Number(r.height.toFixed(2)) };
+                });
+            return { count: items.length, items };
         }"""
     )
-    assert tc_metrics["count"] >= 10, tc_metrics
-    for st in tc_metrics["stars"]:
-        assert st["width"] >= MIN_TARGET_PX - 0.1 and st["height"] >= MIN_TARGET_PX - 0.1, f"TakeCompare star < 24px: {st}"
-    gap_0_1 = rect_gap(tc_metrics["stars"][0], tc_metrics["stars"][1])
-    assert gap_0_1 >= MIN_GAP_PX - 0.2, f"TakeCompare star gap {gap_0_1:.2f}px < {MIN_GAP_PX}px"
-    tc_viol = run_target_size_axe(axe, page, "dialog.h3ctcmp-dialog")
-    assert not tc_viol, f"TakeCompareModal axe target-size violations: {json.dumps(tc_viol, indent=2)}"
-    page.evaluate("window.__rc1Tc?.close?.()")
+    assert tc_metrics["count"] >= 8, tc_metrics
+    for item in tc_metrics["items"]:
+        assert item["width"] >= MIN_TARGET_PX - 0.1 and item["height"] >= MIN_TARGET_PX - 0.1, f"ComparePlayer control < 24px: {item}"
+    tc_viol = run_target_size_axe(axe, page, "#rc1-inline-compare-host")
+    assert not tc_viol, f"ComparePlayer axe target-size violations: {json.dumps(tc_viol, indent=2)}"
+    page.evaluate("window.__rc1Cmp?.release?.(); document.getElementById('rc1-inline-compare-host')?.remove();")
     page.wait_for_timeout(60)
-    out["take_compare_stars"] = {"count": tc_metrics["count"], "minWidth": min(s["width"] for s in tc_metrics["stars"]), "gap": round(gap_0_1, 2)}
+    out["compare_player_controls"] = {
+        "count": tc_metrics["count"],
+        "minWidth": min(i["width"] for i in tc_metrics["items"]),
+        "minHeight": min(i["height"] for i in tc_metrics["items"]),
+    }
 
     # 2. SeamInspectorModal wipe range slider >= 24px height & zero axe target-size violations
     page.evaluate(

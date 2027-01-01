@@ -1,6 +1,6 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=f6b3f1bd27c2';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
-import {TrackEditor} from './h3c_track_editor.mjs?v=de2de1c9d738';
+import {TrackEditor} from './h3c_track_editor.mjs?v=1bb656966ebc';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=7cc9bab03bb4';
 import * as tracks from './h3c_tracks.mjs?v=cb9837041661';
@@ -13,7 +13,7 @@ import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=6fbce09f366f';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import * as model from './h3c_timeline_model.mjs?v=70cf752b5ccc';
 import * as videoLayers from './h3c_layers.mjs?v=70cf752b5ccc';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=088f0e38375b';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=a743ba1133f7';
 import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=70cf752b5ccc';
 import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=1851c0f114d9';
 import {StillBatchControl} from './h3c_still_batch.mjs?v=a224d019ddd5';
@@ -29,7 +29,7 @@ import { canInspectSeam } from './h3c_seam_inspector.mjs?v=7e384d841d93';
 import { DialoguePanel } from './h3c_dialogue.mjs?v=8630b6e512bc';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=41dbc56dc959';
 import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=d5fd500758ba';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=9a9c1b0cc7cb';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=5977e834fa9a';
 import { drawsSame, replaceChanged, setAccessibleLabel, setText, showImages, syncChildren } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { bindLabeledControl, bindSelectableGroup } from './h3c_a11y.mjs?v=07682f0adb7b';
 import { focusSurface } from './h3c_focus.mjs?v=6ff91d818c20';
@@ -38,7 +38,7 @@ import { formatCastChanges } from './h3c_story_client.mjs?v=db42e5830af3';
 import { createContinuityBadge, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=fe6ee4e1a3f0';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=71418e8e953d';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=0a220fd6149e';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=cb8da30f3bc3';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=b666ab9488f8';
 import { applyCutawayRecipe, cutawayBlockedReason, openCutawayAssistantDialog } from './h3c_cutaway_assistant.mjs?v=81176a644c16';
 import { TimelineIndex } from './h3c_timeline_index.mjs?v=3cccb3ebf7d4';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=2238f715d7b1';
@@ -551,6 +551,11 @@ const CSS = `
 .h3ct-audio-mix-hint { font-size: 11px; color: var(--h3c-text-muted, #9ca5b5); white-space: nowrap; }
 .h3ct-audio-kf-add-btn { min-height: var(--h3c-target-min, 24px); font-weight: 600; }
 .h3ct-audio-settings { padding: 3px; } .h3ct-audio-settings > * { margin-bottom: 4px; }
+.h3ct-audio-fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.h3ct-audio-fieldset > * { margin-bottom: 4px; }
+.h3ct-audio-fieldset > :last-child { margin-bottom: 0; }
+.h3ct-audio-fieldset.h3ct-audio-actions { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.h3ct-audio-fieldset.h3ct-audio-actions > * { margin-bottom: 0; }
 .h3ct-audio-settings audio { width: min(100%, 340px); height: 30px; }
 .h3ct-box { position: absolute; top: 6px; bottom: 6px; overflow: hidden; cursor: pointer;
   background: #232a38; border: 1px solid #3c465a; border-radius: 5px;
@@ -1225,6 +1230,7 @@ export class TimelineEditor {
     this.stale = true;
     this.queuing = false;
     this.flattening = false;
+    this._pendingSafetyDeleteToken = null;
     this.batchBusy = false;
     this.importingVideos = false;
     this.importNote = '';
@@ -2704,6 +2710,7 @@ export class TimelineEditor {
   // Host calls
 
   load() {
+    this._pendingSafetyDeleteToken = null;
     this.editRevision=(this.editRevision??0)+1;
     const nextCtx = this.host?.referenceContext?.() ?? null;
     if (this._loadedContext !== undefined && this._loadedContext !== nextCtx) {
@@ -3669,13 +3676,53 @@ export class TimelineEditor {
     return this.deleteSelected({ lift: false });
   }
 
-  deleteSelected({ lift = false } = {}) {
-    if (this.promptDraftsReady?.() === false) return false;
-    if (this.readOnly.length) return false;
-    this.syncSelectedIds();
-    const targetIds = this.selectedIds.size
-      ? [...this.selectedIds]
-      : (this.box() ? [this.box().id] : []);
+  _shouldSavePreDestructiveSnapshot() {
+    const projectStore = this.host?.projectStore;
+    if (!projectStore?.projectId) return false;
+    if (typeof projectStore.isPreDestructiveEnabled === 'function' && !projectStore.isPreDestructiveEnabled()) {
+      return false;
+    }
+    return typeof projectStore.saveSafetyCheckpoint === 'function'
+      || typeof projectStore.saveCheckpoint === 'function';
+  }
+
+  _triggerPreDestructiveSnapshot(name, timelineSnapshot = null, { throwOnError = false, sequence = null } = {}) {
+    const projectStore = this.host?.projectStore;
+    if (!projectStore?.projectId) return Promise.resolve(null);
+    if (typeof projectStore.isPreDestructiveEnabled === 'function' && !projectStore.isPreDestructiveEnabled()) {
+      return Promise.resolve(null);
+    }
+    const seq = sequence ?? (this.host?.sequenceName?.() ?? '');
+    const timeline = timelineSnapshot ?? model.serialize(this.state);
+    const payload = { timeline, sequence: seq, kind: 'pre_destructive' };
+    try {
+      const promise = typeof projectStore.saveSafetyCheckpoint === 'function'
+        ? projectStore.saveSafetyCheckpoint(name, { timeline, sequence: seq }, { throwOnError })
+        : (typeof projectStore.saveCheckpoint === 'function'
+          ? projectStore.saveCheckpoint(name, payload)
+          : null);
+      if (!promise || typeof promise.then !== 'function') {
+        if (throwOnError) return Promise.reject(new Error('Safety checkpoint could not be started.'));
+        return Promise.resolve(null);
+      }
+      return promise.then((res) => {
+        if (throwOnError && (!res || res.ok === false)) {
+          throw new Error(res?.error || 'Safety checkpoint was not saved.');
+        }
+        return res;
+      }, (err) => {
+        if (throwOnError) throw err;
+        console.warn('[h3c] Pre-destructive safety snapshot failed:', err);
+        return null;
+      });
+    } catch (err) {
+      if (throwOnError) return Promise.reject(err);
+      console.warn('[h3c] Pre-destructive safety snapshot failed:', err);
+      return Promise.resolve(null);
+    }
+  }
+
+  _commitDeleteSelected({ lift = false, targetIds = [] } = {}) {
     if (!targetIds.length) return false;
     const targets = targetIds.map((id) => this.state.boxes.findIndex((b) => b.id === id)).filter((i) => i >= 0);
     if (!targets.length) return false;
@@ -3705,6 +3752,77 @@ export class TimelineEditor {
     this.inspectClip();
     if (undoMsg) this.host.showUndoToast?.(undoMsg);
     return true;
+  }
+
+  deleteSelected({ lift = false } = {}) {
+    if (this.promptDraftsReady?.() === false) return false;
+    if (this.readOnly.length) return false;
+    if (this._pendingSafetyDeleteToken) return false;
+    this.syncSelectedIds();
+    const targetIds = this.selectedIds.size
+      ? [...this.selectedIds]
+      : (this.box() ? [this.box().id] : []);
+    if (!targetIds.length) return false;
+    const targets = targetIds.map((id) => this.state.boxes.findIndex((b) => b.id === id)).filter((i) => i >= 0);
+    if (!targets.length) return false;
+    const multiVideo = targets.filter((idx) => (this.state.boxes[idx]?.layers?.length ?? 0) > 0);
+    if ((targets.length >= 2 || multiVideo.length > 0) && this._shouldSavePreDestructiveSnapshot()) {
+      const projectStore = this.host.projectStore;
+      const capturedProjectId = projectStore.projectId;
+      const capturedBindGen = typeof projectStore._bindGen === 'number' ? projectStore._bindGen : null;
+      const capturedState = this.state;
+      const capturedEditRevision = this.editRevision ?? 0;
+      const capturedTargetIds = [...targetIds];
+      const capturedSequence = this.host?.sequenceName?.() ?? '';
+      const preDeleteTimeline = model.serialize(this.state);
+      const label = targets.length >= 2
+        ? `Before delete ${targets.length} clips`
+        : `Before delete Clip ${targets[0] + 1}`;
+      const token = Symbol('safety-delete');
+      this._pendingSafetyDeleteToken = token;
+      const isStillBound = () => (
+        this._pendingSafetyDeleteToken === token
+        && this.state === capturedState
+        && this.host?.projectStore === projectStore
+        && projectStore.projectId === capturedProjectId
+        && (capturedBindGen === null || typeof projectStore._bindGen !== 'number' || projectStore._bindGen === capturedBindGen)
+      );
+      return (async () => {
+        try {
+          await this._triggerPreDestructiveSnapshot(label, preDeleteTimeline, {
+            throwOnError: true,
+            sequence: capturedSequence,
+          });
+          if (!isStillBound()) return false;
+          if (this.readOnly.length || this.promptDraftsReady?.() === false) return false;
+          if ((this.editRevision ?? 0) !== capturedEditRevision || model.serialize(this.state) !== preDeleteTimeline) {
+            this.followNote = 'Timeline changed while saving safety checkpoint — delete canceled.';
+            this.renderHint();
+            return false;
+          }
+          return this._commitDeleteSelected({ lift, targetIds: capturedTargetIds });
+        } catch (err) {
+          console.warn('[h3c] Pre-destructive safety snapshot failed:', err);
+          if (isStillBound()) {
+            const detail = formatUserError(err, 'Could not save safety checkpoint before deleting.');
+            const message = `Safety checkpoint failed — clips were not deleted (${detail}).`;
+            this.followNote = message;
+            this.renderHint();
+            if (typeof this.host?.showErrorNotice === 'function') {
+              this.host.showErrorNotice(message);
+            } else {
+              this.host?.studio?.showErrorNotice?.(message);
+            }
+          }
+          return false;
+        } finally {
+          if (this._pendingSafetyDeleteToken === token) {
+            this._pendingSafetyDeleteToken = null;
+          }
+        }
+      })();
+    }
+    return this._commitDeleteSelected({ lift, targetIds });
   }
 
   // Range [In, Out], Snapped 17f Patch Window, Split / Branch / Freeze & Edit Chunk Routing
@@ -4569,6 +4687,7 @@ export class TimelineEditor {
     this.renderHint();
     this._syncFlattenButtons();
     try {
+      await this._triggerPreDestructiveSnapshot(`Before flatten Clip ${index + 1}`, model.serialize(this.state));
       let res;
       if (typeof this.host.flatten === 'function') {
         res = await this.host.flatten({ box: boxId });
