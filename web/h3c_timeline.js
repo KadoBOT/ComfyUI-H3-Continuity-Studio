@@ -1,9 +1,9 @@
-import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=3f7816fc4852';
+import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=8aa9766feca9';
 // Mounts the H3 Timeline face on H3C_Timeline nodes, edits the Timeline in the Studio, and keeps its status in sync
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
-import { freshProject } from './h3c_new_project.mjs?v=10139146dd9e';
+import { freshProject } from './h3c_new_project.mjs?v=a3574d291e17';
 import { app } from '../../scripts/app.js';
-import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=1ff76b9f0dbe';
+import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=cfd826b49435';
 import { api } from '../../scripts/api.js';
 import {
   ProjectStoreClient,
@@ -47,23 +47,23 @@ import {
 } from './h3c_queue_feed.mjs?v=21397ccc972f';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=47a24a90c256';
 import { createAsyncLock } from './h3c_async.mjs?v=436057b1a295';
-import { studio } from './h3c_studio.mjs?v=f6a8191b9d5a';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=0ac56a5ba6e1';
+import { studio } from './h3c_studio.mjs?v=d1564e9f644f';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=bf982f69e0e0';
 import { computeStudioCapabilities, optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=9c6375399648';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=332717d205ac';
-import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=f72afd8a8bb2';
-import {referenceImageFile} from './h3c_reference_sources.mjs?v=bc4228e83503';
-import { pictureRefs } from './h3c_pictures.mjs?v=155344b08721';
-import { voiceRefs } from './h3c_voices.mjs?v=e43e13170658';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=ff26c6034905';
+import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=a8d94bf08c82';
+import {referenceImageFile} from './h3c_reference_sources.mjs?v=b42bbe845d4e';
+import { pictureRefs } from './h3c_pictures.mjs?v=62ec91db3677';
+import { voiceRefs } from './h3c_voices.mjs?v=6549880e84fc';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=484d42e99041';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=49cd73cc7ef2';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=cb02069fd98d';
-import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=122c7ed509a9';
-import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=91262c192e5f';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=0ab78ea6e400';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=6758bb222736';
+import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=72f62dc2d3d7';
+import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=177a0749e76e';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
-import {registerProjectAssets} from './h3c_project_assets.mjs?v=904de7b7f9e4';
-import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=18841db663a1';
+import {registerProjectAssets} from './h3c_project_assets.mjs?v=448bdd5aaf4d';
+import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=74751a8609f1';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
 import {openConfirmDialog} from './h3c_confirm_dialog.mjs?v=5497b187c813';
 import {findClipLoraRouter, compiledClipLoraRouter, wireClipLoraRouterGraph} from './h3c_lora_router.mjs?v=8ffbbc5ce28e';
@@ -129,8 +129,6 @@ function setTimelineControl(control, value) {
 const NODE_TYPE = 'H3C_Timeline';
 const STATUS_URL = '/h3c/timeline/status';
 const VIDEO_BUILD_URL = '/h3c/timeline/video/build';
-const DELIVERY_QUEUE_JOBS_URL = '/h3c/timeline/delivery-queue/jobs';
-const DELIVERY_QUEUE_START_URL = '/h3c/timeline/delivery-queue/start';
 const CONTINUOUS_EXPORT_PREFLIGHT_URL = '/h3c/timeline/continuous-export/preflight';
 const EXPORT_STEMS_URL = '/h3c/timeline/export/stems';
 const EXPORT_INTERCHANGE_URL = '/h3c/timeline/export/interchange';
@@ -346,17 +344,6 @@ export class TimelineHost {
       fetchImpl: (url, init) => api.fetchApi(url, init),
       onStatus: (status) => { this._projectStatus?.(status); },
     });
-    this.projectStore.configureAutoBackup({
-      getPayload: () => this.projectPayload(),
-      onBackupCreated: (res) => {
-        if (res && !res.skipped && this.studio?.isOpen) {
-          this.studio.refreshCheckpoints?.();
-        }
-      },
-    });
-    this.projectStore.getBackupSettings().then((settings) => {
-      this.studio?.syncBackupSettingsUI?.(settings);
-    }).catch(() => {});
     const rawLoadProject = this.projectStore.loadProject.bind(this.projectStore);
     const inFlightProjectLoads = new Map();
     this.projectStore.loadProject = (id = this.projectStore.projectId, opts = {}) => {
@@ -4968,120 +4955,6 @@ export class TimelineHost {
     }
   }
 
-  async listDeliveryQueue(sequence = null, {signal} = {}) {
-    if (this.projectAttached || this.project) return {ok: true, jobs: [], running: false};
-    const seq = sequence || widgetValue(this.node, 'name') || '';
-    const url = seq
-      ? `${DELIVERY_QUEUE_JOBS_URL}?sequence=${encodeURIComponent(seq)}`
-      : DELIVERY_QUEUE_JOBS_URL;
-    try {
-      const response = await api.fetchApi(url, {
-        method: 'GET',
-        ...(signal ? {signal} : {}),
-      });
-      return await parseExportResponse(response, 'Could not load delivery render queue', {
-        signal,
-        cancelMessage: 'Delivery queue request cancelled.',
-      });
-    } catch (error) {
-      if (isAbortError(error, signal)) {
-        return {ok: false, aborted: true, error: 'Delivery queue request cancelled.'};
-      }
-      return {ok: false, error: `Could not load delivery render queue: ${formatUserError(error, 'Try again.')}`};
-    }
-  }
-
-  async enqueueDeliveryJob(options = null, {signal} = {}) {
-    if (this.projectAttached || this.project) return null;
-    const name = widgetValue(this.node, 'name');
-    if (!name) return {ok: false, error: 'Sequence name is required to queue a delivery job.'};
-    const body = this.requestBody();
-    const payload = options && typeof options === 'object'
-      ? {...body, ...options, quality: options.quality || 'master'}
-      : {...body, quality: 'master'};
-    try {
-      const response = await api.fetchApi(DELIVERY_QUEUE_JOBS_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        ...(signal ? {signal} : {}),
-        body: stringifyJSON(payload),
-      });
-      return await parseExportResponse(response, 'Could not add job to delivery queue', {
-        signal,
-        cancelMessage: 'Delivery queue request cancelled.',
-      });
-    } catch (error) {
-      if (isAbortError(error, signal)) {
-        return {ok: false, aborted: true, error: 'Delivery queue request cancelled.'};
-      }
-      return {ok: false, error: `Could not add job to delivery queue: ${formatUserError(error, 'Try again.')}`};
-    }
-  }
-
-  async startDeliveryQueue({sequence = null, signal} = {}) {
-    if (this.projectAttached || this.project) return null;
-    const seq = sequence || widgetValue(this.node, 'name') || null;
-    try {
-      const response = await api.fetchApi(DELIVERY_QUEUE_START_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        ...(signal ? {signal} : {}),
-        body: stringifyJSON(seq ? {sequence: seq} : {}),
-      });
-      return await parseExportResponse(response, 'Could not start delivery render queue', {
-        signal,
-        cancelMessage: 'Delivery queue request cancelled.',
-      });
-    } catch (error) {
-      if (isAbortError(error, signal)) {
-        return {ok: false, aborted: true, error: 'Delivery queue request cancelled.'};
-      }
-      return {ok: false, error: `Could not start delivery render queue: ${formatUserError(error, 'Try again.')}`};
-    }
-  }
-
-  async cancelDeliveryJob(jobId, {signal} = {}) {
-    if (!jobId) return {ok: false, error: 'Job ID is required.'};
-    try {
-      const response = await api.fetchApi(`${DELIVERY_QUEUE_JOBS_URL}/${encodeURIComponent(jobId)}/cancel`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        ...(signal ? {signal} : {}),
-        body: '{}',
-      });
-      return await parseExportResponse(response, 'Could not cancel delivery job', {
-        signal,
-        cancelMessage: 'Delivery queue request cancelled.',
-      });
-    } catch (error) {
-      if (isAbortError(error, signal)) {
-        return {ok: false, aborted: true, error: 'Delivery queue request cancelled.'};
-      }
-      return {ok: false, error: `Could not cancel delivery job: ${formatUserError(error, 'Try again.')}`};
-    }
-  }
-
-  async retryDeliveryJob(jobId, {start = true, signal} = {}) {
-    if (!jobId) return {ok: false, error: 'Job ID is required.'};
-    try {
-      const response = await api.fetchApi(`${DELIVERY_QUEUE_JOBS_URL}/${encodeURIComponent(jobId)}/retry`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        ...(signal ? {signal} : {}),
-        body: stringifyJSON({start: Boolean(start)}),
-      });
-      return await parseExportResponse(response, 'Could not retry delivery job', {
-        signal,
-        cancelMessage: 'Delivery queue request cancelled.',
-      });
-    } catch (error) {
-      if (isAbortError(error, signal)) {
-        return {ok: false, aborted: true, error: 'Delivery queue request cancelled.'};
-      }
-      return {ok: false, error: `Could not retry delivery job: ${formatUserError(error, 'Try again.')}`};
-    }
-  }
-
   async exportStems(options = {}, {signal} = {}) {
     if (this.projectAttached || this.project) return {ok: false, error: 'Stem export is unavailable on attached API projects.'};
     const name = widgetValue(this.node, 'name');
@@ -5430,17 +5303,6 @@ app.registerExtension({
         }
       });
     }
-    api.addEventListener('h3c-delivery-queue-updated', (event) => {
-      const detail = event?.detail;
-      for (const host of mounted) {
-        try {
-          if (host.removed || host.project) continue;
-          host.studio?.notifyDeliveryQueueUpdated?.(detail);
-        } catch (error) {
-          host.handleComfyError?.('event:h3c-delivery-queue-updated', error);
-        }
-      }
-    });
     api.addEventListener('h3c-batch-updated', (event) => {
       const normalized = normalizeBatchEvent(event?.detail);
       if (!normalized?.sequence) return;
