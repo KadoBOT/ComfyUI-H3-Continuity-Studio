@@ -17,6 +17,7 @@ import {
   resolveLoraOptions,
   syncLoraSelectOptions,
 } from './h3c_lora_controls.mjs?v=54d8aa26e1c2';
+import { PromptPresetsBar } from './h3c_prompt_presets_bar.mjs?v=74baaeb31163';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=17357de87d13';
 import { formatClipSpeedInputValue, parseCustomSpeedInput } from './h3c_retime_controls.mjs?v=f67265330a41';
 
@@ -1434,7 +1435,16 @@ export class BulkInspector {
       this.loraRouterWrap,
     );
 
-    grid.append(lengthSec, retimeSec, joinSec, seedSec, contSec, loraSec);
+    // 7. Visual Look / Moodboards
+    const moodboardSec = el('section', 'h3ct-bulk-section');
+    moodboardSec.append(el('div', 'h3ct-bulk-section-title', 'Visual look / Moodboards'));
+    this.moodboardBar = new PromptPresetsBar(this.editor, { bulk: true });
+    moodboardSec.append(
+      this.moodboardBar.root,
+      el('p', 'h3ct-bulk-hint', 'Applies style, lighting, framing, camera, reference images, and clip LoRAs without overwriting subject state, actions, or dialogue.'),
+    );
+
+    grid.append(lengthSec, retimeSec, joinSec, seedSec, contSec, loraSec, moodboardSec);
 
     this.excludedNote = el('p', 'h3ct-bulk-hint',
       'Prompt text, story beats, and First/Last frame uploads are edited per clip to prevent accidental overwrites.');
@@ -1981,5 +1991,10 @@ export class BulkInspector {
       this.loraRouterWrap.hidden = true;
       syncChildren(this.loraRouterWrap, []);
     }
+    this.moodboardBar?.render?.();
+  }
+
+  destroy() {
+    this.moodboardBar?.destroy?.();
   }
 }
