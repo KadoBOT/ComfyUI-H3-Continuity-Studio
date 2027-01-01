@@ -2,8 +2,8 @@
 // Plain DOM without ComfyUI imports; prepares exact undo-safe timeline state and focuses the target editor/inspector
 // without ever auto-queuing GPU renders.
 import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
-import * as model from './h3c_timeline_model.mjs?v=c4fd7db2ba65';
-import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
+import * as model from './h3c_timeline_model.mjs?v=7351c52ff24d';
+import * as tracks from './h3c_tracks.mjs?v=1d1ca8649681';
 import {
   compilePromptSpec,
   createEmptyPromptSpec,

@@ -1,14 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {installDom, findAll, buttonNamed} from './fake_dom.mjs';
-import * as model from '../../web/h3c_timeline_model.mjs?v=c4fd7db2ba65';
-import * as tracks from '../../web/h3c_tracks.mjs?v=59007ed75699';
+import * as model from '../../web/h3c_timeline_model.mjs?v=7351c52ff24d';
+import * as tracks from '../../web/h3c_tracks.mjs?v=1d1ca8649681';
 import {analyse, beatTimes} from '../../web/h3c_waveform.mjs?v=162256e10b5b';
 import {captureWindows, sourceOrigin} from '../../web/h3c_audio_windows.mjs?v=8089371675ca';
-import {TimelineHistory} from '../../web/h3c_history.mjs?v=0ac935196d9c';
-import {AudioLanes} from '../../web/h3c_audio_lanes.mjs?v=39d8cbc9c9bd';
-import {TrackEditor} from '../../web/h3c_track_editor.mjs?v=220e12fb75cd';
-import {OverlapInspector} from '../../web/h3c_overlap_inspector.mjs?v=8f128b780ed4';
+import {TimelineHistory} from '../../web/h3c_history.mjs?v=2ee3c141121b';
+import {AudioLanes} from '../../web/h3c_audio_lanes.mjs?v=99364d638e2a';
+import {TrackEditor} from '../../web/h3c_track_editor.mjs?v=2000ca540785';
+import {OverlapInspector} from '../../web/h3c_overlap_inspector.mjs?v=3c320ba0bec6';
 import {
   STYLE_ID,
   BEAT_MARKER_PREFIX,
@@ -27,7 +27,7 @@ import {
   clearSplitEditPatches,
   applyOverlapSplitEdit,
   applyAdjacentSplitEdit,
-} from '../../web/h3c_beat_edit.mjs?v=388db7b18a5d';
+} from '../../web/h3c_beat_edit.mjs?v=81974b4c28a3';
 
 function setupDom() {
   installDom();

@@ -1,9 +1,9 @@
-import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=e362a839e8f4';
+import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=1da6c62fec65';
 // Mounts the H3 Timeline face on H3C_Timeline nodes, edits the Timeline in the Studio, and keeps its status in sync
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
-import { freshProject } from './h3c_new_project.mjs?v=0074d3f2264c';
+import { freshProject } from './h3c_new_project.mjs?v=a7923ae4229d';
 import { app } from '../../scripts/app.js';
-import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=fcbe29516326';
+import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=cd6e4b35c18f';
 import { api } from '../../scripts/api.js';
 import {
   ProjectStoreClient,
@@ -46,23 +46,24 @@ import {
   queueAhead,
 } from './h3c_queue_feed.mjs?v=21397ccc972f';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=5130148a4442';
-import { studio } from './h3c_studio.mjs?v=7106af72816e';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=5452a3d1adc0';
+import { createAsyncLock } from './h3c_async.mjs?v=b3415ed43aaf';
+import { studio } from './h3c_studio.mjs?v=1ed902f18bba';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=26940b2bf41d';
 import { computeStudioCapabilities, optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=d4640a6e2a7b';
 import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=152379ec0359';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=4808c6741110';
-import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=c4fd7db2ba65';
-import {referenceImageFile} from './h3c_reference_sources.mjs?v=90a32214cdc6';
-import { pictureRefs } from './h3c_pictures.mjs?v=9b0e4b3f46f8';
-import { voiceRefs } from './h3c_voices.mjs?v=8209fb770068';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=81ad65189696';
+import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=7351c52ff24d';
+import {referenceImageFile} from './h3c_reference_sources.mjs?v=b4c62fd28020';
+import { pictureRefs } from './h3c_pictures.mjs?v=52083f15ca92';
+import { voiceRefs } from './h3c_voices.mjs?v=59f2c08f522b';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=827b2c80533c';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=3cde472c909f';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=56b0a6018cd9';
-import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=9f8b0238d3fd';
-import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=8e5349118c7f';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=5eb3c3c1e0fe';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=a7c0ca2e946d';
+import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=a8ef8846cd32';
+import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=9867c40a7393';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {registerProjectAssets} from './h3c_project_assets.mjs?v=3e20f1e16310';
-import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=0ac935196d9c';
+import {registerProjectAssets} from './h3c_project_assets.mjs?v=469811e8c277';
+import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=2ee3c141121b';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
 import {openConfirmDialog} from './h3c_confirm_dialog.mjs?v=aeb8cd2731ed';
 import {findClipLoraRouter, compiledClipLoraRouter, wireClipLoraRouterGraph} from './h3c_lora_router.mjs?v=8ffbbc5ce28e';
@@ -323,6 +324,7 @@ export class TimelineHost {
     this.lastEndedPromptId = null;
     this._batchDismissedAt = 0;
     this._batchSyncToken = 0;
+    this.renderBatchLock = createAsyncLock();
     this.directMonitor = new DirectRunMonitor({
       lookup: (id) => this.runOutcome(id),
       listen: (type, handler) => {
@@ -661,12 +663,21 @@ export class TimelineHost {
       showStory: computeStudioCapabilities(this, editor.state).showStoryTab,
       renderNext: () => editor.queueNext(),
       renderAll: () => editor.queue(),
-      pauseBatch: () => this.pauseBatch().catch(() => {}),
-      resumeBatch: (opts) => this.resumeBatch(opts).catch(() => {}),
-      stopBatch: (opts) => this.stop(opts).catch(() => {}),
-      retryFailedBatch: () => this.retryFailedBatch().catch(() => {}),
-      continueRemainingBatch: () => this.continueRemainingBatch().catch(() => {}),
+      pauseBatch: () => this.pauseBatch(),
+      resumeBatch: (opts) => this.resumeBatch(opts),
+      stopBatch: (opts) => this.stop(opts),
+      retryFailedBatch: () => this.retryFailedBatch(),
+      continueRemainingBatch: () => this.continueRemainingBatch(),
       dismissBatchNotice: () => this.dismissBatchNotice(),
+      batchLock: this.renderBatchLock,
+      onBatchError: (prefix, error) => {
+        const shown = studio();
+        if (shown?.host === this && !shown.root?.hidden && typeof shown._showRecoveryError === 'function') {
+          shown._showRecoveryError(prefix, error);
+          return true;
+        }
+        return false;
+      },
       optionalSockets: () => optionalSocketsExpanded(node),
       onToggleOptionalSockets: (expanded) => this.setOptionalSockets(expanded),
     });
@@ -1009,6 +1020,7 @@ export class TimelineHost {
   dismissBatchNotice() {
     this._dismissBatchNotice();
     this.feedMessage = null;
+    this.face?.clearActionError?.();
     this._refreshBatchUi();
   }
 
