@@ -284,6 +284,145 @@ class GenerativeExtendMCPTest(unittest.TestCase):
                     self.tools.h3_timeline_edit(self.native_target, copy.deepcopy(self.native_rev), [bad])
                 self.assertEqual(err.exception.code, "invalid_arguments")
 
+    def test_chained_same_direction_tail_and_head_coalesce_cleanly(self):
+        # Set b1 to 39f fresh clip with patch [10, 27] and memory frame 8
+        self.native_doc["timeline"]["boxes"][0]["frames"] = 39
+        self.native_doc["timeline"]["boxes"][0]["patches"] = [
+            {"id": "p1", "kind": "ai_chunk", "in_frame": 10, "out_frame": 27}
+        ]
+        self.native_doc["timeline"]["boxes"][2]["memories"] = [{"box": "b1", "frame": 8, "label": "callback"}]
+
+        # Two chained tail +17f extends across sequential unrendered calls coalesce to 73f anchored at 39f
+        self.tools.h3_timeline_edit(
+            self.native_target,
+            copy.deepcopy(self.native_rev),
+            [TimelineOperation(op="extend_clip", box_id="b1", direction="tail", delta_frames=17)],
+        )
+        res_tail = self.tools.h3_timeline_edit(
+            self.native_target,
+            copy.deepcopy(self.native_rev),
+            [TimelineOperation(op="extend_clip", box_id="b1", direction="tail", delta_frames=17)],
+        )
+        saved_tail = json.loads(res_tail["document_json"])
+        b1_tail = saved_tail["timeline"]["boxes"][0]
+        self.assertEqual(b1_tail["frames"], 73)
+        self.assertEqual(b1_tail["generative_extend"]["previous_rendered_frames"], 39)
+        self.assertEqual(b1_tail["generative_extend"]["generated_new_frames"], 34)
+        self.assertEqual(b1_tail["generative_extend"]["generated_new_tokens"], 10)
+        self.assertEqual(b1_tail["generative_extend"]["run_total_frames"], 73)
+
+        # Reset b1 and chain two head +17f extends in one batch -> coalesces to 73f with +34 total coord shift (not +51)
+        self.native_doc["timeline"]["boxes"][0] = {
+            "id": "b1",
+            "frames": 39,
+            "seed": 18446744073709551615,
+            "prompt": "Rainy neon alley.",
+            "patches": [{"id": "p1", "kind": "ai_chunk", "in_frame": 10, "out_frame": 27}],
+        }
+        self.native_doc["timeline"]["boxes"][2]["memories"] = [{"box": "b1", "frame": 8, "label": "callback"}]
+        res_head = self.tools.h3_timeline_edit(
+            self.native_target,
+            copy.deepcopy(self.native_rev),
+            [
+                TimelineOperation(op="extend_clip", box_id="b1", direction="head", delta_frames=17),
+                TimelineOperation(op="extend_clip", box_id="b1", direction="head", delta_frames=17),
+            ],
+        )
+        saved_head = json.loads(res_head["document_json"])
+        b1_head = saved_head["timeline"]["boxes"][0]
+        self.assertEqual(b1_head["frames"], 73)
+        self.assertEqual(b1_head["generative_extend"]["previous_rendered_frames"], 39)
+        self.assertEqual(b1_head["generative_extend"]["generated_new_frames"], 34)
+        self.assertEqual(b1_head["generative_extend"]["head_frame_shift"], 34)
+        self.assertEqual(b1_head["patches"][0]["in_frame"], 44)
+        self.assertEqual(b1_head["patches"][0]["out_frame"], 61)
+        self.assertEqual(saved_head["timeline"]["boxes"][2]["memories"][0]["frame"], 42)
+
+    def test_opposite_direction_and_conflicts_rejected_leaving_doc_unchanged(self):
+        self.native_doc["timeline"]["boxes"][0]["frames"] = 39
+        self.tools.h3_timeline_edit(
+            self.native_target,
+            copy.deepcopy(self.native_rev),
+            [
+                TimelineOperation(
+                    op="extend_clip",
+                    box_id="b1",
+                    direction="head",
+                    delta_frames=17,
+                    extend_prompt="lead-in",
+                    seed="12345",
+                )
+            ],
+        )
+        snapshot_before = copy.deepcopy(self.native_doc)
+        rev_before = copy.deepcopy(self.native_rev)
+
+        # Opposite direction (tail after pending head) rejected
+        with self.assertRaises(StudioError) as err:
+            self.tools.h3_timeline_edit(
+                self.native_target,
+                copy.deepcopy(self.native_rev),
+                [TimelineOperation(op="extend_clip", box_id="b1", direction="tail", delta_frames=17)],
+            )
+        self.assertEqual(err.exception.code, "invalid_arguments")
+        self.assertIn("pending 'head'", str(err.exception))
+        self.assertEqual(self.native_doc, snapshot_before)
+        self.assertEqual(self.native_rev, rev_before)
+
+        # Conflicting prompt rejected
+        with self.assertRaises(StudioError) as err_p:
+            self.tools.h3_timeline_edit(
+                self.native_target,
+                copy.deepcopy(self.native_rev),
+                [TimelineOperation(op="extend_clip", box_id="b1", direction="head", delta_frames=17, extend_prompt="other")],
+            )
+        self.assertEqual(err_p.exception.code, "invalid_arguments")
+        self.assertIn("Conflicting extend_prompt", str(err_p.exception))
+        self.assertEqual(self.native_doc, snapshot_before)
+
+        # Conflicting seed rejected
+        with self.assertRaises(StudioError) as err_s:
+            self.tools.h3_timeline_edit(
+                self.native_target,
+                copy.deepcopy(self.native_rev),
+                [TimelineOperation(op="extend_clip", box_id="b1", direction="head", delta_frames=17, seed="99999")],
+            )
+        self.assertEqual(err_s.exception.code, "invalid_arguments")
+        self.assertIn("Conflicting seed", str(err_s.exception))
+        self.assertEqual(self.native_doc, snapshot_before)
+
+    def test_rendered_status_unblocks_opposite_direction_on_managed_target(self):
+        from h3c_mcp.tools.timeline import _extend_spec_fingerprint
+
+        self.managed_project["timeline"]["boxes"] = [
+            {"id": "m_b1", "frames": 39, "seed": 7, "prompt": "Shot 1"}
+        ]
+        # 1. Head extend +17f -> pending
+        res1 = self.tools.h3_timeline_edit(
+            self.managed_target,
+            {"project": self.managed_project["revision"]},
+            [TimelineOperation(op="extend_clip", box_id="m_b1", direction="head", delta_frames=17)],
+        )
+        head_spec = json.loads(res1["document_json"])["timeline"]["boxes"][0]["generative_extend"]
+        head_fp = _extend_spec_fingerprint(head_spec)
+        self.assertIsNotNone(head_fp)
+
+        # 2. Simulate completed render in managed project status
+        self.managed_project["status"] = {
+            "ok": True,
+            "boxes": [{"id": "m_b1", "status": "done", "generative_extend_done": head_fp}],
+        }
+        res2 = self.tools.h3_timeline_edit(
+            self.managed_target,
+            {"project": self.managed_project["revision"]},
+            [TimelineOperation(op="extend_clip", box_id="m_b1", direction="tail", delta_frames=17)],
+        )
+        b1 = json.loads(res2["document_json"])["timeline"]["boxes"][0]
+        self.assertEqual(b1["frames"], 73)
+        self.assertEqual(b1["generative_extend"]["direction"], "tail")
+        self.assertEqual(b1["generative_extend"]["previous_rendered_frames"], 56)
+        self.assertEqual(b1["generative_extend"]["generated_new_frames"], 17)
+
 
 if __name__ == "__main__":
     unittest.main()

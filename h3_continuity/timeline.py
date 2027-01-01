@@ -3149,6 +3149,9 @@ def status_payload(name, timeline, segments, next_index, thumb, full_video, movi
             item = {"id": box.id, "status": "next" if index == next_index else "pending"}
             if entry is not None:
                 item["replaces"] = True
+        ge_done = (entry.get("timeline") or {}).get("generative_extend_done") if isinstance(entry, dict) else None
+        if isinstance(ge_done, str) and ge_done:
+            item["generative_extend_done"] = ge_done
         boxes.append(item)
     trailing = [entry["index"] for entry in segments if entry["index"] > count]
     outdated = len([index for index in kept_indices if index not in done_indices])

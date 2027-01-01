@@ -1,5 +1,7 @@
 """Timeline status, regeneration preflight, high-level NLE/document edit, video plan/render, build, and flatten."""
 import copy
+import hashlib
+import json
 import math
 import re
 import secrets
@@ -2173,12 +2175,55 @@ def _shift_head_extend_coords(tl: dict[str, Any], box: dict[str, Any], shift: in
                     mem['frame'] += shift
 
 
+def _extend_spec_fingerprint(spec: dict[str, Any] | None) -> str | None:
+    """Deterministic fingerprint matching h3_continuity.generative_extend.spec_fingerprint."""
+    if not isinstance(spec, dict):
+        return None
+    direction = spec.get('direction')
+    gen_new = spec.get('generated_new_frames')
+    if direction not in ('head', 'tail') or type(gen_new) is not int or gen_new < 1:
+        return None
+    canonical = {
+        'direction': direction,
+        'mode': spec.get('mode') or ('head_precursor' if direction == 'head' else 'tail_continuation'),
+        'generated_new_frames': int(gen_new),
+        'anchor_context_frames': int(spec.get('anchor_context_frames') or _EXTEND_DEFAULT_CONTEXT),
+        'previous_rendered_frames': int(spec.get('previous_rendered_frames') or 0),
+        'head_frame_shift': int(spec.get('head_frame_shift') or 0),
+        'carry_audio': bool(spec.get('carry_audio', True)),
+        'audio_continuation': str(spec.get('audio_continuation') or 'freeze'),
+        'audio_feather': int(spec.get('audio_feather') or 0),
+        'prompt': str(spec.get('prompt') or ''),
+        'seed': spec.get('seed'),
+    }
+    raw = json.dumps(canonical, sort_keys=True, separators=(',', ':')).encode('utf-8')
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
+def _rendered_extend_done_map(source: dict[str, Any] | None) -> dict[str, str]:
+    """Extract {box_id: generative_extend_done} from a project/view/document dict containing status.boxes."""
+    if not isinstance(source, dict):
+        return {}
+    status = source.get('status') if isinstance(source.get('status'), dict) else None
+    if not isinstance(status, dict):
+        return {}
+    result: dict[str, str] = {}
+    for item in status.get('boxes') or ():
+        if isinstance(item, dict):
+            bid = item.get('id')
+            ge_done = item.get('generative_extend_done')
+            if isinstance(bid, str) and bid and isinstance(ge_done, str) and ge_done:
+                result[bid] = ge_done
+    return result
+
+
 def _apply_extend_clip_op(
     document: dict[str, Any],
     tl: dict[str, Any],
     item: TimelineOperation,
     *,
     reconciliation_summary: dict[str, Any] | None = None,
+    rendered_extend_done: dict[str, str] | None = None,
 ) -> str:
     boxes = tl.get('boxes') or []
     if not boxes:
@@ -2253,9 +2298,16 @@ def _apply_extend_clip_op(
         clip_start_before = sum(_extend_box_geometry(tl, i)[3] for i in range(idx))
     clip_end_before = clip_start_before + visible_before
 
+    existing_spec = box.get('generative_extend')
+    existing_fp = _extend_spec_fingerprint(existing_spec)
+    done_fp = (rendered_extend_done or {}).get(box['id']) if rendered_extend_done is not None else _rendered_extend_done_map(document).get(box['id'])
+    has_pending = existing_fp is not None and existing_fp != done_fp
+
     needs_generation = False
+    coalescing = False
     mode = 'handle_reveal'
     head_shift = 0
+    coord_shift = 0
     gen_new_frames = 0
     gen_new_tokens = 0
     anchor_ctx = 0
@@ -2263,6 +2315,9 @@ def _apply_extend_clip_op(
     run_total = 0
     run_toks = 0
     run_ticks = 0
+    prev_rendered_for_spec = rendered
+    merged_prompt = extend_prompt
+    merged_seed = ext_seed
     new_box_frames = rendered if has_freeze else _raw_box_frame_count(box)
 
     if direction == 'tail':
@@ -2280,20 +2335,60 @@ def _apply_extend_clip_op(
                     'Cannot generatively extend an imported or freeze-frame clip beyond its rendered media handle.',
                     code='invalid_arguments',
                 )
+            if has_pending:
+                existing_dir = existing_spec.get('direction')
+                if existing_dir != 'tail':
+                    raise StudioError(
+                        f"Cannot generatively extend box {box['id']!r} on 'tail' while a pending "
+                        f"{existing_dir!r} generative_extend is unrendered; render the pending {existing_dir} extend first.",
+                        code='invalid_arguments',
+                    )
+                existing_prompt = str(existing_spec.get('prompt') or '')
+                if existing_prompt and extend_prompt and extend_prompt != existing_prompt:
+                    raise StudioError(
+                        f"Conflicting extend_prompt for pending 'tail' extend on box {box['id']!r}; "
+                        'render the pending extend first or omit the conflicting prompt override.',
+                        code='invalid_arguments',
+                    )
+                merged_prompt = extend_prompt or existing_prompt
+                existing_seed = existing_spec.get('seed')
+                if existing_seed is not None and ext_seed is not None and ext_seed != existing_seed:
+                    raise StudioError(
+                        f"Conflicting seed ({ext_seed} != {existing_seed}) for pending 'tail' extend on box {box['id']!r}; "
+                        'render the pending extend first or omit the conflicting seed override.',
+                        code='invalid_arguments',
+                    )
+                merged_seed = existing_seed if ext_seed is None else ext_seed
+                prev_rendered = existing_spec.get('previous_rendered_frames')
+                if type(prev_rendered) is not int or prev_rendered < 1:
+                    raise StudioError(
+                        f"Pending generative_extend on box {box['id']!r} is missing valid previous_rendered_frames; "
+                        'render or clear the pending extend first.',
+                        code='invalid_arguments',
+                    )
+                coalescing = True
+                prev_rendered_for_spec = prev_rendered
             needs_generation = True
             mode = 'tail_continuation'
             target_raw = rendered + rem
-            base_grid = _ceil_h3_frames(rendered, fresh)
-            grid_target = max(_ceil_h3_frames(target_raw, fresh), base_grid + _EXTEND_GRID_STEP)
+            cur_grid = _ceil_h3_frames(rendered, fresh)
+            grid_target = max(_ceil_h3_frames(target_raw, fresh), cur_grid + _EXTEND_GRID_STEP)
             max_box_frames = max_frames if fresh else (max_frames - tl_ctx)
             if grid_target > max_box_frames:
                 raise StudioError(
                     f'Tail-extended clip length ({grid_target} frames) exceeds H3 box limit ({max_box_frames} frames).',
                     code='invalid_arguments',
                 )
-            gen_new_frames = grid_target - base_grid
+            anchor_base_grid = _ceil_h3_frames(prev_rendered_for_spec, fresh)
+            gen_new_frames = grid_target - anchor_base_grid
+            if gen_new_frames < _EXTEND_GRID_STEP or gen_new_frames % _EXTEND_GRID_STEP != 0:
+                raise StudioError(
+                    f"Pending tail extend on box {box['id']!r} cannot coalesce from "
+                    f'previous_rendered_frames={prev_rendered_for_spec} to {grid_target}; render the pending extend first.',
+                    code='invalid_arguments',
+                )
             gen_new_tokens = (gen_new_frames // _EXTEND_GRID_STEP) * 5
-            avail_latent = base_grid if fresh else (tl_ctx + base_grid)
+            avail_latent = anchor_base_grid if fresh else (tl_ctx + anchor_base_grid)
             anchor_ctx = _resolve_extend_anchor(eff_ctx, avail_latent, gen_new_frames, max_frames)
             anchor_toks = _tokens_for_grid_frames(anchor_ctx)
             run_total = anchor_ctx + gen_new_frames
@@ -2324,26 +2419,70 @@ def _apply_extend_clip_op(
                     'reveal within trim_in or extend the preceding clip tail instead.',
                     code='invalid_arguments',
                 )
+            prev_head_shift = 0
+            if has_pending:
+                existing_dir = existing_spec.get('direction')
+                if existing_dir != 'head':
+                    raise StudioError(
+                        f"Cannot generatively extend box {box['id']!r} on 'head' while a pending "
+                        f"{existing_dir!r} generative_extend is unrendered; render the pending {existing_dir} extend first.",
+                        code='invalid_arguments',
+                    )
+                existing_prompt = str(existing_spec.get('prompt') or '')
+                if existing_prompt and extend_prompt and extend_prompt != existing_prompt:
+                    raise StudioError(
+                        f"Conflicting extend_prompt for pending 'head' extend on box {box['id']!r}; "
+                        'render the pending extend first or omit the conflicting prompt override.',
+                        code='invalid_arguments',
+                    )
+                merged_prompt = extend_prompt or existing_prompt
+                existing_seed = existing_spec.get('seed')
+                if existing_seed is not None and ext_seed is not None and ext_seed != existing_seed:
+                    raise StudioError(
+                        f"Conflicting seed ({ext_seed} != {existing_seed}) for pending 'head' extend on box {box['id']!r}; "
+                        'render the pending extend first or omit the conflicting seed override.',
+                        code='invalid_arguments',
+                    )
+                merged_seed = existing_seed if ext_seed is None else ext_seed
+                prev_rendered = existing_spec.get('previous_rendered_frames')
+                if type(prev_rendered) is not int or prev_rendered < 1:
+                    raise StudioError(
+                        f"Pending generative_extend on box {box['id']!r} is missing valid previous_rendered_frames; "
+                        'render or clear the pending extend first.',
+                        code='invalid_arguments',
+                    )
+                coalescing = True
+                prev_rendered_for_spec = prev_rendered
+                prev_head_shift = int(existing_spec.get('head_frame_shift') or 0)
             needs_generation = True
             mode = 'head_precursor'
-            gen_new_frames = _EXTEND_GRID_STEP * max(1, math.ceil(rem / _EXTEND_GRID_STEP))
-            gen_new_tokens = (gen_new_frames // _EXTEND_GRID_STEP) * 5
-            base_grid = _ceil_h3_frames(rendered, True)
-            new_box_frames = gen_new_frames + base_grid
+            additional_gen = _EXTEND_GRID_STEP * max(1, math.ceil(rem / _EXTEND_GRID_STEP))
+            cur_grid = _ceil_h3_frames(rendered, True)
+            new_box_frames = additional_gen + cur_grid
             if new_box_frames > max_frames:
                 raise StudioError(
                     f'Head-extended clip length ({new_box_frames} frames) exceeds H3 box limit ({max_frames} frames).',
                     code='invalid_arguments',
                 )
-            anchor_ctx = _resolve_extend_anchor(eff_ctx, base_grid, gen_new_frames, max_frames)
+            anchor_base_grid = _ceil_h3_frames(prev_rendered_for_spec, True)
+            gen_new_frames = new_box_frames - anchor_base_grid
+            if gen_new_frames < _EXTEND_GRID_STEP or gen_new_frames % _EXTEND_GRID_STEP != 0:
+                raise StudioError(
+                    f"Pending head extend on box {box['id']!r} cannot coalesce from "
+                    f'previous_rendered_frames={prev_rendered_for_spec} to {new_box_frames}; render the pending extend first.',
+                    code='invalid_arguments',
+                )
+            gen_new_tokens = (gen_new_frames // _EXTEND_GRID_STEP) * 5
+            anchor_ctx = _resolve_extend_anchor(eff_ctx, anchor_base_grid, gen_new_frames, max_frames)
             anchor_toks = _tokens_for_grid_frames(anchor_ctx)
             run_total = anchor_ctx + gen_new_frames
             run_toks = _tokens_for_grid_frames(run_total)
             run_ticks = _ticks_for_h3_frames(run_total)
-            head_shift = gen_new_frames
-            shifted_end = eff_trim_out + head_shift
+            coord_shift = additional_gen
+            head_shift = prev_head_shift + additional_gen
+            shifted_end = eff_trim_out + coord_shift
             new_trim_out = None if shifted_end >= new_box_frames else shifted_end
-            new_trim_in = (gen_new_frames - rem) if snap_mode == 'exact' else 0
+            new_trim_in = (additional_gen - rem) if snap_mode == 'exact' else 0
             visible_after = (new_box_frames if new_trim_out is None else new_trim_out) - new_trim_in
             added = visible_after - visible_before
 
@@ -2397,17 +2536,30 @@ def _apply_extend_clip_op(
     else:
         box.pop('trim_out', None)
 
-    if head_shift > 0:
-        _shift_head_extend_coords(tl, box, head_shift)
+    if coord_shift > 0:
+        _shift_head_extend_coords(tl, box, coord_shift)
 
     if needs_generation:
+        req_delta_spec = delta_frames
+        eff_added_spec = added
+        rev_spec = revealed
+        if coalescing and isinstance(existing_spec, dict):
+            prev_req = existing_spec.get('requested_delta_frames')
+            prev_eff = existing_spec.get('effective_added_frames')
+            prev_rev = existing_spec.get('revealed_handle_frames')
+            if type(prev_req) is int and prev_req > 0:
+                req_delta_spec = prev_req + delta_frames
+            if type(prev_eff) is int and prev_eff > 0:
+                eff_added_spec = prev_eff + added
+            if type(prev_rev) is int and prev_rev >= 0:
+                rev_spec = prev_rev + revealed
         spec: dict[str, Any] = {
             'direction': direction,
             'mode': mode,
             'snap_mode': snap_mode,
-            'requested_delta_frames': delta_frames,
-            'effective_added_frames': added,
-            'revealed_handle_frames': revealed,
+            'requested_delta_frames': req_delta_spec,
+            'effective_added_frames': eff_added_spec,
+            'revealed_handle_frames': rev_spec,
             'generated_new_frames': gen_new_frames,
             'generated_new_tokens': gen_new_tokens,
             'anchor_context_frames': anchor_ctx,
@@ -2415,17 +2567,17 @@ def _apply_extend_clip_op(
             'run_total_frames': run_total,
             'run_total_tokens': run_toks,
             'run_audio_ticks': run_ticks,
-            'previous_rendered_frames': rendered,
+            'previous_rendered_frames': prev_rendered_for_spec,
             'head_frame_shift': head_shift,
             'carry_audio': carry_audio,
             'audio_continuation': audio_cont,
             'audio_feather': audio_feather,
             'halo_ticks': halo_ticks,
         }
-        if extend_prompt:
-            spec['prompt'] = extend_prompt
-        if ext_seed is not None:
-            spec['seed'] = ext_seed
+        if merged_prompt:
+            spec['prompt'] = merged_prompt
+        if merged_seed is not None:
+            spec['seed'] = merged_seed
         box['generative_extend'] = spec
 
     if _tracks_enabled(tl):
@@ -2724,6 +2876,7 @@ def apply_timeline_operations(
     compile_mask: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
     ripple_markers: bool = True,
     reconciliation_summary: dict[str, Any] | None = None,
+    rendered_extend_done: dict[str, str] | None = None,
 ) -> list[str]:
     """Apply typed NLE/settings edits to an authored document dict in-place, preserving uint64 seeds & opaque fields."""
     if not operations:
@@ -3006,7 +3159,15 @@ def apply_timeline_operations(
             applied.append(f'trim_box:{item.box_id}')
 
         elif op == 'extend_clip':
-            applied.append(_apply_extend_clip_op(document, tl, item, reconciliation_summary=reconciliation_summary))
+            applied.append(
+                _apply_extend_clip_op(
+                    document,
+                    tl,
+                    item,
+                    reconciliation_summary=reconciliation_summary,
+                    rendered_extend_done=rendered_extend_done,
+                )
+            )
             clip_op_ran = True
 
         elif op == 'retime_box':
@@ -4403,6 +4564,7 @@ class TimelineTools(ToolGroup):
                 compile_mask=compile_mask,
                 ripple_markers=ripple_markers,
                 reconciliation_summary=reconciliation,
+                rendered_extend_done=_rendered_extend_done_map(project),
             )
             saved = self.client.json(
                 managed_project_path(target),
@@ -4420,12 +4582,14 @@ class TimelineTools(ToolGroup):
                               code='revision_conflict', status=409,
                               details={'current_revision': view.get('revision')})
         doc = parse_json_object(view['document_json'])
+        rendered_done = _rendered_extend_done_map(view) or _rendered_extend_done_map(doc)
         applied = apply_timeline_operations(
             doc,
             operations,
             compile_mask=compile_mask,
             ripple_markers=ripple_markers,
             reconciliation_summary=reconciliation,
+            rendered_extend_done=rendered_done,
         )
         saved = self.post(
             '/h3c/agent/projects/save',

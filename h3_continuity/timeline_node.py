@@ -5035,6 +5035,9 @@ class H3C_Timeline(io.ComfyNode):
             from . import generative_extend
             ge_fp = generative_extend.spec_fingerprint(ge_spec)
             prior_entry = by_index.get(next_index + 1)
+            ge_new_frames = int(ge_spec["generated_new_frames"])
+            ge_prev_rendered = ge_spec.get("previous_rendered_frames")
+            prior_played = store.played_frames(prior_entry) if prior_entry is not None else None
             can_stitch_prior = (
                 ge_fp is not None
                 and prior_entry is not None
@@ -5043,13 +5046,15 @@ class H3C_Timeline(io.ComfyNode):
                 and store.has_segment_latents(folder, prior_entry)
                 and prior_entry.get("latent_width") == width
                 and prior_entry.get("latent_height") == height
-                and store.played_frames(prior_entry)
+                and type(ge_prev_rendered) is int
+                and prior_played == int(ge_prev_rendered)
+                and prior_played + ge_new_frames == int(box.frames)
+                and prior_played
                 == int(prior_entry.get("frames") or 0) - int(prior_entry.get("context_frames") or 0)
             )
             if can_stitch_prior:
                 prior_video, prior_audio = store.load_segment_latents(folder, prior_entry)
                 ge_dir = str(ge_spec["direction"])
-                ge_new_frames = int(ge_spec["generated_new_frames"])
                 ge_anchor_ctx = int(ge_spec.get("anchor_context_frames") or context)
                 ge_carry_audio = bool(ge_spec.get("carry_audio", effective_carry_audio))
                 ge_audio_cont = str(ge_spec.get("audio_continuation") or parsed.audio_continuation)
@@ -5060,7 +5065,9 @@ class H3C_Timeline(io.ComfyNode):
                 if (
                     prior_audio is not None
                     and prior_total_frames >= ge_anchor_ctx
-                    and store.played_frames(prior_entry) == prior_total_frames - prior_base_ctx
+                    and prior_played == prior_total_frames - prior_base_ctx
+                    and prior_played == int(ge_prev_rendered)
+                    and prior_played + ge_new_frames == int(box.frames)
                 ):
                     run_total = ge_anchor_ctx + ge_new_frames
                     ext_prompt = str(ge_spec.get("prompt") or "").strip() or box.prompt

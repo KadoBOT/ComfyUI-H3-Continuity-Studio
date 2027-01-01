@@ -631,14 +631,24 @@ def inspect(
                     or height_k is None
                     or (prior_entry.get("latent_width"), prior_entry.get("latent_height")) == (width_k, height_k)
                 ) if prior_entry is not None else False
+                ge_dir = str(ge_spec["direction"])
+                ge_added = int(ge_spec["generated_new_frames"])
+                ge_prev_rendered = ge_spec.get("previous_rendered_frames")
+                prior_played = store.played_frames(prior_entry) if prior_entry is not None else None
+                len_ok = (
+                    prior_entry is not None
+                    and type(ge_prev_rendered) is int
+                    and prior_played == int(ge_prev_rendered)
+                    and prior_played + ge_added == int(box.frames)
+                    and prior_played == int(prior_entry.get("frames") or 0) - int(prior_entry.get("context_frames") or 0)
+                )
                 has_prior = bool(
                     prior_entry is not None
                     and (prior_entry.get("timeline") or {}).get("box") == box.id
                     and store.has_segment_latents(folder, prior_entry)
                     and res_ok
+                    and len_ok
                 )
-                ge_dir = str(ge_spec["direction"])
-                ge_added = int(ge_spec["generated_new_frames"])
                 ge_meta = {
                     "direction": ge_dir,
                     "mode": str(ge_spec.get("mode") or ("head_precursor" if ge_dir == "head" else "tail_continuation")),
