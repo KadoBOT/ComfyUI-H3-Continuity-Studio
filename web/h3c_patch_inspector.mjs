@@ -3,16 +3,16 @@
 // Exposes clean extension registries (`registerAudioMode`, `registerKindSection`) so Milestone 2 cleanly plugs in
 // audio-only modes (`mute`, `duck`, `ai_audio_only`) and `keyframe_chunk` without rewriting the inspector shell.
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
-import * as model from './h3c_timeline_model.mjs?v=bd676bbbe862';
+import * as model from './h3c_timeline_model.mjs?v=683c00463447';
 import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
-import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=c45786424045';
+import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=38c4e3a6cc83';
 import {parseJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {ensureFocusStyle, setAccessibleLabel, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {captureFocusOrigin, restoreFocus} from './h3c_focus.mjs?v=6ff91d818c20';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
 import {createModalFocusManager, getActiveModalLayers} from './h3c_focus_trap.mjs?v=b350e23a78be';
-import {markCommittedNumberInput} from './h3c_history.mjs?v=586917da885d';
-import {OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError, missingSocketFromError} from './h3c_copy.mjs?v=3663aac9052f';
+import {markCommittedNumberInput} from './h3c_history.mjs?v=9fd31c49c7ac';
+import {OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError, missingSocketFromError} from './h3c_copy.mjs?v=9dd0303fc119';
 import {normalizeVisualBoxes} from './h3c_stage_annotations.mjs?v=02e6ecbdfc3c';
 import {bindLabeledControl} from './h3c_a11y.mjs?v=07682f0adb7b';
 
