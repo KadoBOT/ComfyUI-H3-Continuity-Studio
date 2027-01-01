@@ -1,6 +1,6 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=614983894ecd';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
-import {TrackEditor} from './h3c_track_editor.mjs?v=0dac4b827d31';
+import {TrackEditor} from './h3c_track_editor.mjs?v=862e5351bce8';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=6d1047eaf8d1';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
@@ -38,12 +38,13 @@ import { formatCastChanges } from './h3c_story_client.mjs?v=db42e5830af3';
 import { createContinuityBadge, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=7cdb79cebb32';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=2bba31bcee72';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=0a220fd6149e';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=bc106a590147';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=c6b2078ab4d0';
 import { applyCutawayRecipe, cutawayBlockedReason, openCutawayAssistantDialog } from './h3c_cutaway_assistant.mjs?v=81176a644c16';
 import { TimelineIndex } from './h3c_timeline_index.mjs?v=1192f15a77a8';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=6417426bb14a';
 import { normalizeVisualBoxes } from './h3c_stage_annotations.mjs?v=d4d528502571';
-import { applyExtendClipToTimeline } from './h3c_generative_extend.mjs?v=b25e54dd8982';
+import { applyExtendClipToTimeline, canGenerativeExtend } from './h3c_generative_extend.mjs?v=b25e54dd8982';
+import { formatExtendButtonTooltip, formatPendingExtendBadge, openExtendDialog } from './h3c_extend_dialog.mjs?v=ffd86b03814d';
 import { formatTriggerWordsNotice, hasActiveStillJob, hasStillData, hasStillImageCapability } from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import { describeContinuityLoraBadge, findContinuityWeight } from './h3c_continuity_weights.mjs?v=83d56831e039';
 import {
@@ -616,6 +617,30 @@ const CSS = `
 .h3ct-loop-badge.warn, .h3ct-loop-badge.stale { background: #4a3216; border-color: #d9a04a; color: #f6e3bf; }
 .h3ct-retime-badge { display: inline-flex; align-items: center; margin-left: 3px; padding: 0 5px; border-radius: 999px;
   background: rgba(54,36,78,.92); border: 1px solid #9b74e8; color: #e5d8ff; font-size: 10px; font-weight: 600; line-height: 14px; }
+.h3ct-extend-badge { display: inline-flex; align-items: center; margin-left: 3px; padding: 1px 6px; border-radius: 4px;
+  background: rgba(196,146,52,.22); border: 1px solid rgba(240,185,95,.48); color: #ffd089;
+  font: 600 10px/14px system-ui, sans-serif; font-variant-numeric: tabular-nums; white-space: nowrap; flex: 0 0 auto; pointer-events: auto; }
+button.h3ct-extend-badge { cursor: pointer; min-height: 18px; }
+button.h3ct-extend-badge:hover { background: rgba(196,146,52,.36); border-color: #ffb95f; color: #ffebd0; }
+button.h3ct-extend-badge:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
+.h3ct-extend-card { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; padding: 9px 10px;
+  border: 1px solid var(--h3c-border, #343a46); border-radius: 8px; background: var(--h3c-surface-low, #14171d); }
+.h3ct-extend-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.h3ct-extend-title { font-size: 12px; font-weight: 600; color: var(--h3c-text-strong, #dfe3ea); }
+.h3ct-extend-status { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px;
+  background: rgba(196,146,52,.2); border: 1px solid rgba(240,185,95,.45); color: #ffd089;
+  font: 600 10.5px/1.35 system-ui, sans-serif; font-variant-numeric: tabular-nums; white-space: nowrap; cursor: pointer; }
+.h3ct-extend-status:hover:not(:disabled) { background: rgba(196,146,52,.34); border-color: #ffb95f; }
+.h3ct-extend-status:disabled { cursor: default; opacity: .8; }
+.h3ct-extend-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.h3ct-extend-btn { min-height: max(28px, var(--h3c-target-min, 24px)); padding: 4px 10px; border-radius: 999px;
+  border: 1px solid var(--h3c-border-control, #3c4454); background: var(--h3c-surface-recessed, #10131a);
+  color: var(--h3c-text-strong, #dfe3ea); font: 600 11.5px/1.2 system-ui, sans-serif; cursor: pointer; }
+.h3ct-extend-btn:hover:not(:disabled) { background: var(--h3c-surface-hover, #242a36); border-color: var(--h3c-border-strong, #556078); }
+.h3ct-extend-btn.is-primary { background: var(--h3b-pressed, rgba(37,99,235,.22)); border-color: var(--h3c-accent, #5a8ef7); color: var(--h3c-accent-text, #c2d7ff); }
+.h3ct-extend-btn.is-primary:hover:not(:disabled) { background: rgba(37,99,235,.34); }
+.h3ct-extend-btn:disabled { opacity: .45; cursor: default; }
+.h3ct-extend-btn:focus-visible, .h3ct-extend-status:focus-visible { outline: 2px solid #8fbcff; outline-offset: 2px; }
 .h3ct-retime-body { display: flex; flex-direction: column; gap: 6px; }
 .h3ct-retime-speed-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .h3ct-retime-speed-row select { flex: 1 1 auto; min-width: 0; }
@@ -1774,6 +1799,38 @@ export class TimelineEditor {
       this.commit();
     }, joins);
     this.lengthGridBadge = el('span', 'h3ct-grid-badge');
+    this.extendCard = el('div', 'h3ct-extend-card');
+    this.extendCard.hidden = true;
+    const extendHeadRow = el('div', 'h3ct-extend-head');
+    extendHeadRow.append(el('span', 'h3ct-extend-title', 'Generative Extend'));
+    this.extendStatusBtn = el('button', 'h3ct-extend-status');
+    this.extendStatusBtn.type = 'button';
+    this.extendStatusBtn.hidden = true;
+    this.extendStatusBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      const box = this.state?.boxes?.[this.selected];
+      const ge = box?.generative_extend;
+      const dir = ge?.direction === 'head' ? 'head' : 'tail';
+      this.openExtendDialog(this.selected, { direction: dir, anchorEl: this.extendStatusBtn });
+    });
+    extendHeadRow.append(this.extendStatusBtn);
+    const extendActions = el('div', 'h3ct-extend-actions');
+    this.extendHeadBtn = el('button', 'h3ct-extend-btn', '+Head');
+    this.extendHeadBtn.type = 'button';
+    this.extendHeadBtn.setAttribute('aria-haspopup', 'dialog');
+    this.extendHeadBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      this.openExtendDialog(this.selected, { direction: 'head', anchorEl: this.extendHeadBtn });
+    });
+    this.extendTailBtn = el('button', 'h3ct-extend-btn is-primary', '+Tail');
+    this.extendTailBtn.type = 'button';
+    this.extendTailBtn.setAttribute('aria-haspopup', 'dialog');
+    this.extendTailBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      this.openExtendDialog(this.selected, { direction: 'tail', anchorEl: this.extendTailBtn });
+    });
+    extendActions.append(this.extendHeadBtn, this.extendTailBtn);
+    this.extendCard.append(extendHeadRow, extendActions);
     this.lengthSettings = section('Exact length', (on) => {
       const controls = model.clipControlState(this.state, this.selected, {
         readOnly: this.readOnly,
@@ -1782,7 +1839,7 @@ export class TimelineEditor {
       if (controls.exact.disabled) return;
       model.setExact(this.state, this.selected, on, this.host.context());
       this.commit();
-    }, this.framesField, this.lengthGridBadge);
+    }, this.framesField, this.lengthGridBadge, this.extendCard);
 
     this.retimeSpeedSelect = el('select', 'h3ct-select');
     this.retimeSpeedSelect.setAttribute('aria-label', 'Clip speed preset');
@@ -5566,6 +5623,26 @@ export class TimelineEditor {
     }
   }
 
+  openExtendDialog(indexOrId, { direction = 'tail', anchorEl = null, initialDeltaFrames = null, mount = null, onClose = null } = {}) {
+    if (this.readOnly?.length) return null;
+    const boxes = this.state?.boxes ?? [];
+    const idx = typeof indexOrId === 'number'
+      ? indexOrId
+      : boxes.findIndex((b) => b?.id === indexOrId);
+    if (idx < 0 || idx >= boxes.length) return null;
+    if (!this.isClipRendered(idx)) return null;
+    if (this.selected !== idx) this.select(idx);
+    return openExtendDialog({
+      editor: this,
+      idx,
+      direction,
+      anchorEl,
+      initialDeltaFrames,
+      mount,
+      onClose,
+    });
+  }
+
   async extendClip(indexOrId, options = {}) {
     if (this.promptDraftsReady?.() === false) return null;
     if (this.readOnly?.length) return null;
@@ -7156,7 +7233,7 @@ export class TimelineEditor {
       item.addEventListener('contextmenu', (event) => {
         event.preventDefault();
         event.stopPropagation();
-        this.trackEditor?._openClipContextMenu?.(event, index);
+        this.trackEditor?._openClipContextMenu?.(index, item, event);
       });
       item.dataset.status = status?.status ?? '';
       item.dataset.loop = !isLoopClosing ? '' : loopInfo?.stale ? 'stale' : (loopInfo && !loopInfo.ready) ? 'warn' : 'on';
@@ -7224,6 +7301,27 @@ export class TimelineEditor {
           spd !== 1 ? (pitch ? 'Pitch preserved' : 'Varispeed pitch') : '',
         ].filter(Boolean).join(' · ');
         label.append(retimeBadge);
+      }
+      const pendingExtend = formatPendingExtendBadge(box, status?.status);
+      if (pendingExtend) {
+        if (!this.readOnly.length) {
+          const extBadge = el('button', 'h3ct-extend-badge', pendingExtend.label);
+          extBadge.type = 'button';
+          extBadge.dataset.extendBadge = box.id;
+          extBadge.setAttribute('aria-label', pendingExtend.ariaLabel(index + 1));
+          extBadge.title = pendingExtend.title({ readOnly: false });
+          extBadge.addEventListener('pointerdown', (event) => event.stopPropagation());
+          extBadge.addEventListener('click', (event) => {
+            event.stopPropagation();
+            this.openExtendDialog(index, { direction: pendingExtend.direction, anchorEl: extBadge });
+          });
+          label.append(extBadge);
+        } else {
+          const extBadge = el('span', 'h3ct-extend-badge', pendingExtend.label);
+          extBadge.dataset.extendBadge = box.id;
+          extBadge.title = pendingExtend.title({ readOnly: true });
+          label.append(extBadge);
+        }
       }
       item.append(label);
       if (isMissing && !this.readOnly.length && typeof this.host.importVideo === 'function') {
@@ -8967,6 +9065,7 @@ export class TimelineEditor {
           : '';
     this.framesInput.value = String(controls.frames.value);
     this.framesInput.dataset.h3cCommittedValue = this.framesInput.value;
+    this.renderExtendPanel();
     const retimeDisabled = locked || isFreezeBox;
     const matchedPreset = model.CLIP_SPEED_PRESETS.find((p) => Math.abs(p - curSpeed) < 1e-6);
     this.retimeSpeedSelect.value = matchedPreset !== undefined ? String(matchedPreset) : 'custom';
@@ -10574,10 +10673,54 @@ export class TimelineEditor {
     }
   }
 
+  renderExtendPanel() {
+    if (!this.extendCard) return;
+    const box = this.box();
+    if (!box) {
+      this.extendCard.hidden = true;
+      return;
+    }
+    const locked = this.readOnly.length > 0;
+    const isRenderedSelected = this.isClipRendered(this.selected);
+    const ctxFrames = this.host.context?.() ?? 39;
+    this.extendCard.hidden = !isRenderedSelected;
+    if (isRenderedSelected) {
+      const headElig = canGenerativeExtend(this.state, this.selected, 'head', { contextFrames: ctxFrames });
+      const tailElig = canGenerativeExtend(this.state, this.selected, 'tail', { contextFrames: ctxFrames });
+      this.extendHeadBtn.dataset.inspectorExtendHead = box.id;
+      this.extendHeadBtn.disabled = locked || !headElig.allowed;
+      this.extendHeadBtn.title = formatExtendButtonTooltip('head', headElig, { readOnly: locked, isRendered: true });
+      this.extendHeadBtn.setAttribute('aria-label', `+Head — extend start of Clip ${this.selected + 1}`);
+
+      this.extendTailBtn.dataset.inspectorExtendTail = box.id;
+      this.extendTailBtn.disabled = locked || !tailElig.allowed;
+      this.extendTailBtn.title = formatExtendButtonTooltip('tail', tailElig, { readOnly: locked, isRendered: true });
+      this.extendTailBtn.setAttribute('aria-label', `+Tail — extend end of Clip ${this.selected + 1}`);
+
+      const selStatus = this.statusOf(box)?.status;
+      const pendingExtend = formatPendingExtendBadge(box, selStatus);
+      if (pendingExtend) {
+        this.extendStatusBtn.hidden = false;
+        setText(this.extendStatusBtn, pendingExtend.label);
+        this.extendStatusBtn.dataset.extendBadge = box.id;
+        this.extendStatusBtn.disabled = locked;
+        this.extendStatusBtn.title = pendingExtend.title({ readOnly: locked });
+        this.extendStatusBtn.setAttribute('aria-label', pendingExtend.ariaLabel(this.selected + 1));
+      } else {
+        this.extendStatusBtn.hidden = true;
+        delete this.extendStatusBtn.dataset.extendBadge;
+      }
+    } else {
+      this.extendStatusBtn.hidden = true;
+      delete this.extendStatusBtn.dataset.extendBadge;
+    }
+  }
+
   renderPanelInfo(cache = null, { dirtyOthers = true } = {}) {
     this.syncInspectorTabCapabilities();
     const box = this.box();
     if (!box) return;
+    this.renderExtendPanel();
     this._syncTriggerWordsNotice();
     const context = this.host.context();
     const renderIndex = cache?.renderIndex ?? model.buildAudioIndex(this.state);

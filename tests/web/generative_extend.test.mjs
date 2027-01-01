@@ -13,6 +13,12 @@ import { ProjectSession } from '../../web/h3c_project.mjs';
 import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs';
 import { Studio } from '../../web/h3c_studio.mjs';
 import { openBatchRenderDialog } from '../../web/h3c_batch_render.mjs';
+import {
+  EXTEND_HEAD_TOOLTIP,
+  formatExtendButtonTooltip,
+  formatPendingExtendBadge,
+  openExtendDialog,
+} from '../../web/h3c_extend_dialog.mjs';
 
 function setupFullDom() {
   installDom();
@@ -679,4 +685,175 @@ test('openBatchRenderDialog renders generative extend badges from box_meta[id].g
   cancelBtn.click();
   const result = await promise;
   assert.equal(result.action, 'cancel');
+});
+
+test('Shared openExtendDialog works from Clip Inspector, Classic Timeline, Storyboard, and Command Palette with plain-language copy', async (t) => {
+  const doc = {
+    version: 1,
+    boxes: [
+      { id: 'c1', frames: 90, prompt: 'Opening shot' },
+      { id: 'c2', frames: 51, prompt: 'Continuing shot' },
+      { id: 'c3', frames: 51, cut: true, prompt: 'Unrendered cut shot' },
+    ],
+  };
+  const { editor, et, host, readDoc } = makeStudioFixture(doc, {
+    statusById: {
+      c1: 'done',
+      c2: 'done',
+      c3: 'pending',
+    },
+    hostOverrides: {
+      history: {
+        endGroup() {},
+        record() {},
+        canUndo: () => false,
+        canRedo: () => false,
+      },
+      story: () => null,
+      hasTextGenerator: () => false,
+      hasStillImageInput: () => false,
+      showStatusToast: () => {},
+      watch: () => ({ running: false }),
+      runningBox: () => null,
+      title: () => 'Test',
+    },
+  });
+  host.editor = editor;
+  const studio = new Studio();
+  et.setActive(false);
+  studio.open(host);
+  t.after(() => studio.close());
+  document.body.append(editor.root);
+
+  // 1. Plain-language tooltip check (zero "reverse-anchored" jargon)
+  editor.select(0);
+  assert.equal(editor.extendCard.hidden, false, 'Clip Inspector should show Generative Extend card for rendered clip');
+  assert.equal(editor.extendHeadBtn.disabled, false);
+  assert.equal(editor.extendHeadBtn.title, EXTEND_HEAD_TOOLTIP);
+  assert.doesNotMatch(editor.extendHeadBtn.title, /reverse-anchored/i);
+
+  et.openClipComposer(0, null, et.root);
+  const etHeadBtn = et._composerEl.querySelector('[data-extend-head="c1"]');
+  assert.equal(etHeadBtn.title, EXTEND_HEAD_TOOLTIP);
+  assert.doesNotMatch(etHeadBtn.title, /reverse-anchored/i);
+
+  // 2. Opening shared dialog from Clip Inspector +Tail, confirming Extend, and verifying focus restoration on Escape
+  editor.extendHeadBtn.focus();
+  editor.extendHeadBtn.click();
+  const dlg = document.body.querySelector('dialog[data-extend-dialog="1"]');
+  assert.ok(dlg && dlg.open, 'Clicking Clip Inspector +Head should open shared Generative Extend dialog');
+  assert.ok(dlg.querySelector('[data-extend-dir="head"]').classList.contains('is-active'));
+  assert.doesNotMatch(dlg.querySelector('[data-extend-note="c1"]').textContent, /reverse-anchored/i);
+
+  // Escape closes dialog and restores focus to trigger button
+  dlg.dispatchEvent({ type: 'keydown', key: 'Escape', target: dlg, preventDefault() {}, stopPropagation() {} });
+  assert.ok(document.body.querySelector('dialog[data-extend-dialog="1"]') === null, 'Escape should dismiss shared dialog');
+  assert.ok(document.activeElement === editor.extendHeadBtn, 'Closing dialog should restore focus to anchor button');
+
+  // 3. Classic Timeline context menu offers Extend Head… / Extend Tail… and executes tail extension on c2
+  editor.select(1);
+  assert.equal(editor.extendHeadBtn.disabled, true, 'Continuing clip c2 without trim_in should disable +Head in Inspector');
+  assert.equal(editor.extendTailBtn.disabled, false, 'Continuing clip c2 should enable +Tail in Inspector');
+
+  const classicClip2 = editor.trackEl.querySelector('[data-box-id="c2"]');
+  assert.ok(classicClip2, 'Classic Timeline should render clip bar for c2');
+  classicClip2.dispatchEvent({ type: 'contextmenu', clientX: 120, clientY: 80, preventDefault() {}, stopPropagation() {} });
+  const ctxMenu = editor.root.querySelector('[data-clip-ctx-menu="1"]');
+  assert.ok(ctxMenu, 'Right-clicking Classic Timeline clip bar should open clip context menu');
+  const ctxHead = ctxMenu.querySelector('[data-action="extend-head"]');
+  const ctxTail = ctxMenu.querySelector('[data-action="extend-tail"]');
+  assert.ok(ctxHead && ctxHead.disabled, 'Classic Timeline context menu should disable Extend Head on continuing clip without trim_in');
+  assert.ok(ctxTail && !ctxTail.disabled, 'Classic Timeline context menu should enable Extend Tail on rendered clip c2');
+
+  ctxTail.click();
+  const dlg2 = document.body.querySelector('dialog[data-extend-dialog="1"]');
+  assert.ok(dlg2 && dlg2.open, 'Clicking Extend Tail… in Classic Timeline context menu should open shared dialog');
+  dlg2.querySelector('[data-extend-preset="34"]').click();
+  dlg2.querySelector('[data-extend-confirm="c2"]').click();
+  await new Promise((r) => setTimeout(r, 15));
+
+  const updated = readDoc();
+  assert.equal(updated.boxes[1].frames, 85); // 51 + 34
+  assert.equal(updated.boxes[1].generative_extend.direction, 'tail');
+  assert.equal(updated.boxes[1].generative_extend.generated_new_frames, 34);
+
+  // Mark c2 outdated so pending badge appears across ALL surfaces
+  editor.setStatus({
+    ok: true,
+    boxes: updated.boxes.map((b, i) => ({
+      id: b.id,
+      index: i,
+      status: i === 0 ? 'done' : i === 1 ? 'outdated' : 'pending',
+      frames: b.frames,
+      file: i < 2 ? { filename: `${b.id}.mp4`, type: 'output' } : null,
+    })),
+  });
+
+  // 4. Pending badge appears and is clickable in Classic Timeline & Clip Inspector
+  const classicBadge = editor.trackEl.querySelector('button[data-extend-badge="c2"]');
+  assert.ok(classicBadge, 'Classic Timeline clip bar should render clickable pending Extend Tail +34f badge');
+  assert.equal(classicBadge.textContent, 'Extend Tail +34f');
+  assert.equal(editor.extendStatusBtn.hidden, false, 'Clip Inspector should show pending Extend badge');
+  assert.equal(editor.extendStatusBtn.textContent, 'Extend Tail +34f');
+  classicBadge.click();
+  const dlgFromBadge = document.body.querySelector('dialog[data-extend-dialog="1"]');
+  assert.ok(dlgFromBadge && dlgFromBadge.open, 'Clicking Classic Timeline pending badge should reopen shared dialog');
+  dlgFromBadge.dispatchEvent({ type: 'keydown', key: 'Escape', target: dlgFromBadge, preventDefault() {}, stopPropagation() {} });
+
+  // 5. Storyboard card shows Extend button, single-row header pending badge, and disables Extend on unrendered c3
+  studio.setStoryboardActive(true, { moveFocus: false });
+  studio.storyboardView.render();
+  const sbRoot = studio.storyboardView.root;
+  const sbBadge2 = sbRoot.querySelector('button[data-extend-badge="c2"]');
+  assert.ok(sbBadge2, 'Storyboard card header should render clickable Extend Tail +34f badge');
+  assert.equal(sbBadge2.textContent, 'Extend Tail +34f');
+  const sbExtend2 = sbRoot.querySelector('button[data-extend-clip="c2"]');
+  assert.ok(sbExtend2 && !sbExtend2.disabled, 'Storyboard card should enable Extend button for rendered clip c2');
+  const sbExtend3 = sbRoot.querySelector('button[data-extend-clip="c3"]');
+  assert.ok(sbExtend3 && sbExtend3.disabled, 'Storyboard card should disable Extend button for unrendered clip c3');
+
+  // Clicking Storyboard pending badge opens shared dialog without leaving Storyboard
+  sbBadge2.click();
+  const dlgFromSb = document.body.querySelector('dialog[data-extend-dialog="1"]');
+  assert.ok(dlgFromSb && dlgFromSb.open, 'Clicking Storyboard pending badge should open shared dialog');
+  assert.equal(studio.isStoryboardActive(), true, 'Opening dialog from Storyboard must keep Storyboard active');
+  dlgFromSb.dispatchEvent({ type: 'keydown', key: 'Escape', target: dlgFromSb, preventDefault() {}, stopPropagation() {} });
+
+  // 6. Command Palette registers Extend Clip Head... / Extend Clip Tail... under Editing & Patches
+  studio.openShortcutsDialog();
+  const cmds = studio.shortcutsModal.commands();
+  const headCmd = cmds.find((c) => c.id === 'extend-clip-head');
+  const tailCmd = cmds.find((c) => c.id === 'extend-clip-tail');
+  assert.ok(headCmd && headCmd.category === 'Editing & Patches', 'Extend Clip Head... should be registered under Editing & Patches');
+  assert.ok(tailCmd && tailCmd.category === 'Editing & Patches', 'Extend Clip Tail... should be registered under Editing & Patches');
+
+  // On c1 (fresh rendered): both enabled; running headCmd keeps Storyboard active and opens shared dialog
+  editor.select(0);
+  assert.equal(headCmd.isEnabled(), true);
+  assert.equal(tailCmd.isEnabled(), true);
+  studio.closeShortcutsDialog({ restoreFocus: false });
+  headCmd.run(studio);
+  const dlgFromCmd = document.body.querySelector('dialog[data-extend-dialog="1"]');
+  assert.ok(dlgFromCmd && dlgFromCmd.open, 'Command Palette Extend Clip Head... should open shared dialog');
+  assert.ok(dlgFromCmd.querySelector('[data-extend-dir="head"]').classList.contains('is-active'));
+  assert.equal(studio.isStoryboardActive(), true, 'Running Command Palette extend command should not switch away from active Storyboard view');
+  dlgFromCmd.dispatchEvent({ type: 'keydown', key: 'Escape', target: dlgFromCmd, preventDefault() {}, stopPropagation() {} });
+
+  // On unrendered c3: both commands disabled, Clip Inspector extend card hidden
+  editor.select(2);
+  assert.equal(editor.extendCard.hidden, true, 'Clip Inspector should hide Generative Extend card for unrendered clip');
+  assert.equal(headCmd.isEnabled(), false, 'Extend Clip Head... must be disabled for unrendered clip');
+  assert.equal(tailCmd.isEnabled(), false, 'Extend Clip Tail... must be disabled for unrendered clip');
+
+  // Read-only timeline disables commands and renders pending badge as non-interactive span
+  editor.select(0);
+  editor.state.requires = ['future-feature-1'];
+  editor.render();
+  studio.storyboardView.render();
+  assert.equal(headCmd.isEnabled(), false, 'Extend Clip Head... must be disabled on read-only timeline');
+  assert.equal(tailCmd.isEnabled(), false, 'Extend Clip Tail... must be disabled on read-only timeline');
+  assert.equal(editor.openExtendDialog(0, { direction: 'tail' }), null, 'openExtendDialog must refuse read-only timeline');
+  assert.ok(sbRoot.querySelector('button[data-extend-badge="c2"]') === null);
+  assert.ok(sbRoot.querySelector('span[data-extend-badge="c2"]'), 'Read-only Storyboard should render pending badge as non-interactive span');
+  assert.equal(formatPendingExtendBadge(updated.boxes[1], 'done'), null, 'Pending badge must disappear once clip status is done');
 });
