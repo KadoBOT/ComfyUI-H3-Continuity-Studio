@@ -290,6 +290,177 @@ class DeliveryQueueTest(unittest.TestCase):
 
         asyncio.run(_run())
 
+    def test_cross_sequence_retry_auto_start_runs_sequentially_after_active_sequence(self) -> None:
+        a_started = threading.Event()
+        release_a = threading.Event()
+        state_lock = threading.Lock()
+        active_now = 0
+        max_concurrent = 0
+        events: list[tuple[str, str]] = []
+        encode_counts: dict[str, int] = {}
+
+        def fake_build(body, *, cancelled=None):
+            nonlocal active_now, max_concurrent
+            seq = str(body.get("name") or "")
+            with state_lock:
+                active_now += 1
+                max_concurrent = max(max_concurrent, active_now)
+                encode_counts[seq] = encode_counts.get(seq, 0) + 1
+                events.append(("start", seq))
+            try:
+                if seq == "seq_a":
+                    a_started.set()
+                    release_a.wait(timeout=5.0)
+                else:
+                    time.sleep(0.02)
+                return {
+                    "ok": True,
+                    "delivery_video": {
+                        "building": False,
+                        "file": {
+                            "filename": f"{seq}_out.mov",
+                            "subfolder": f"h3_sequences/{seq}",
+                            "type": "output",
+                        },
+                    },
+                }
+            finally:
+                with state_lock:
+                    events.append(("end", seq))
+                    active_now -= 1
+
+        async def _run():
+            runner = self.dq.DeliveryQueueRunner(
+                db_path=self.db_path,
+                build_fn=fake_build,
+                folder_fn=lambda seq: None,
+                is_building_folder_fn=lambda folder: False,
+                check_available=False,
+            )
+            # Enqueue job A in seq_a, job B in seq_b (mark B cancelled so we can retry it),
+            # and an unstarted job C in seq_c that should remain queued.
+            job_a = (await runner.enqueue_jobs(self._base_payload(name="seq_a", profile="prores_422_mov")))[0]
+            job_b = (await runner.enqueue_jobs(self._base_payload(name="seq_b", profile="prores_422_hq_mov")))[0]
+            job_c = (await runner.enqueue_jobs(self._base_payload(name="seq_c", profile="prores_422_mov")))[0]
+            await runner.cancel_job(job_b["id"])
+
+            # Start worker scoped to seq_a only.
+            started, _ = await runner.start_queue(sequence="seq_a")
+            self.assertTrue(started)
+            while not a_started.is_set():
+                await asyncio.sleep(0.01)
+            self.assertTrue(runner.is_running())
+
+            # While A is actively encoding, retry B with auto_start=True (UI Retry action).
+            retried_b = await runner.retry_job(job_b["id"], auto_start=True)
+            self.assertEqual(retried_b["state"], "queued")
+
+            # B must not start while A is still encoding.
+            await asyncio.sleep(0.03)
+            with state_lock:
+                self.assertEqual(encode_counts.get("seq_b", 0), 0)
+
+            # Let A finish; B must encode once automatically without another Start call.
+            release_a.set()
+            await runner.wait_idle(timeout=5.0)
+            self.assertFalse(runner.is_running())
+
+            final_a = self.dq.get_job(job_a["id"], db_path=self.db_path)
+            final_b = self.dq.get_job(job_b["id"], db_path=self.db_path)
+            final_c = self.dq.get_job(job_c["id"], db_path=self.db_path)
+            self.assertEqual(final_a["state"], "succeeded")
+            self.assertEqual(final_b["state"], "succeeded")
+            self.assertEqual(final_b["output"]["file"]["filename"], "seq_b_out.mov")
+            self.assertEqual(final_c["state"], "queued")
+
+        asyncio.run(_run())
+        self.assertEqual(max_concurrent, 1)
+        self.assertEqual(encode_counts, {"seq_a": 1, "seq_b": 1})
+        self.assertEqual(events, [("start", "seq_a"), ("end", "seq_a"), ("start", "seq_b"), ("end", "seq_b")])
+
+    def test_cross_sequence_auto_start_enqueue_runs_sequentially_after_active_sequence(self) -> None:
+        a_started = threading.Event()
+        release_a = threading.Event()
+        state_lock = threading.Lock()
+        active_now = 0
+        max_concurrent = 0
+        events: list[tuple[str, str]] = []
+        encode_counts: dict[str, int] = {}
+
+        def fake_build(body, *, cancelled=None):
+            nonlocal active_now, max_concurrent
+            seq = str(body.get("name") or "")
+            with state_lock:
+                active_now += 1
+                max_concurrent = max(max_concurrent, active_now)
+                encode_counts[seq] = encode_counts.get(seq, 0) + 1
+                events.append(("start", seq))
+            try:
+                if seq == "seq_a":
+                    a_started.set()
+                    release_a.wait(timeout=5.0)
+                else:
+                    time.sleep(0.02)
+                return {
+                    "ok": True,
+                    "delivery_video": {
+                        "building": False,
+                        "file": {
+                            "filename": f"{seq}_auto.mov",
+                            "subfolder": f"h3_sequences/{seq}",
+                            "type": "output",
+                        },
+                    },
+                }
+            finally:
+                with state_lock:
+                    events.append(("end", seq))
+                    active_now -= 1
+
+        async def _run():
+            runner = self.dq.DeliveryQueueRunner(
+                db_path=self.db_path,
+                build_fn=fake_build,
+                folder_fn=lambda seq: None,
+                is_building_folder_fn=lambda folder: False,
+                check_available=False,
+            )
+            job_a = (await runner.enqueue_jobs(self._base_payload(name="seq_a", profile="prores_422_mov")))[0]
+
+            # Start worker scoped to seq_a only.
+            started, _ = await runner.start_queue(sequence="seq_a")
+            self.assertTrue(started)
+            while not a_started.is_set():
+                await asyncio.sleep(0.01)
+
+            # While A is encoding, enqueue B in seq_b with auto_start=True.
+            job_b = (
+                await runner.enqueue_jobs(
+                    self._base_payload(name="seq_b", profile="prores_422_hq_mov", auto_start=True)
+                )
+            )[0]
+            self.assertEqual(job_b["state"], "queued")
+
+            # B must wait until A finishes.
+            await asyncio.sleep(0.03)
+            with state_lock:
+                self.assertEqual(encode_counts.get("seq_b", 0), 0)
+
+            release_a.set()
+            await runner.wait_idle(timeout=5.0)
+            self.assertFalse(runner.is_running())
+
+            final_a = self.dq.get_job(job_a["id"], db_path=self.db_path)
+            final_b = self.dq.get_job(job_b["id"], db_path=self.db_path)
+            self.assertEqual(final_a["state"], "succeeded")
+            self.assertEqual(final_b["state"], "succeeded")
+            self.assertEqual(final_b["output"]["file"]["filename"], "seq_b_auto.mov")
+
+        asyncio.run(_run())
+        self.assertEqual(max_concurrent, 1)
+        self.assertEqual(encode_counts, {"seq_a": 1, "seq_b": 1})
+        self.assertEqual(events, [("start", "seq_a"), ("end", "seq_a"), ("start", "seq_b"), ("end", "seq_b")])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -9,7 +9,7 @@ import logging
 import threading
 import time
 import uuid
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from . import delivery, studio_db
 
@@ -321,20 +321,31 @@ def recover_interrupted_jobs(*, db_path: str | None = None) -> list[dict[str, An
 def claim_next_queued_job(
     *,
     sequence: str | None = None,
+    sequences: Iterable[str] | None = None,
     db_path: str | None = None,
 ) -> dict[str, Any] | None:
     """Atomically claim the oldest queued job and transition it to 'running'."""
     now = time.time()
+    seq_filter: list[str] | None = None
+    if sequence is not None and str(sequence).strip():
+        seq_filter = [str(sequence).strip()]
+    elif sequences is not None:
+        cleaned = [str(s).strip() for s in sequences if s is not None and str(s).strip()]
+        if not cleaned:
+            return None
+        seq_filter = sorted(set(cleaned))
+
     with studio_db.transaction(db_path) as db:
-        if sequence is not None and str(sequence).strip():
+        if seq_filter is not None:
+            placeholders = ",".join("?" for _ in seq_filter)
             row = db.execute(
-                """
+                f"""
                 SELECT * FROM delivery_queue_jobs
-                WHERE state = 'queued' AND sequence = ?
+                WHERE state = 'queued' AND sequence IN ({placeholders})
                 ORDER BY created ASC, rowid ASC
                 LIMIT 1
                 """,
-                (str(sequence).strip(),),
+                seq_filter,
             ).fetchone()
         else:
             row = db.execute(
@@ -628,6 +639,9 @@ class DeliveryQueueRunner:
         self._worker_task: asyncio.Task | None = None
         self._active_job_id: str | None = None
         self._active_cancel_event: threading.Event | None = None
+        self._run_all_sequences = False
+        self._requested_sequences: set[str] = set()
+        self._intent_generation = 0
         self._closing = False
         self._recovered = False
 
@@ -702,7 +716,14 @@ class DeliveryQueueRunner:
         for job in jobs:
             self._emit_updated(job)
         if body.get("auto_start") or body.get("start"):
-            await self.start_queue()
+            seen: set[str] = set()
+            for job in jobs:
+                seq = str(job.get("sequence") or "").strip()
+                if seq and seq not in seen:
+                    seen.add(seq)
+                    await self.start_queue(sequence=seq)
+            if not seen:
+                await self.start_queue()
         return jobs
 
     async def list_jobs(
@@ -716,19 +737,32 @@ class DeliveryQueueRunner:
         return await self._run_db(list_jobs, sequence=sequence, state=state, db_path=self._db_path)
 
     async def start_queue(self, *, sequence: str | None = None) -> tuple[bool, list[dict[str, Any]]]:
-        """Ensure the single sequential background worker is running if queued jobs exist."""
+        """Ensure the single sequential background worker is running if queued jobs exist.
+
+        When the worker is already encoding another sequence, accepted start intent for the
+        requested sequence (or all sequences when ``sequence`` is ``None``) is preserved so the
+        running worker drains those queued jobs sequentially before exiting.
+        """
         if not self._recovered:
             await self.start()
+        target_seq = str(sequence).strip() if sequence is not None and str(sequence).strip() else None
         loop = asyncio.get_running_loop()
         started = False
+        intent_updated = False
         with self._state_lock:
-            if self._worker_task is None or self._worker_task.done():
-                queued = list_jobs(sequence=sequence, state="queued", db_path=self._db_path)
-                if queued:
-                    self._worker_task = loop.create_task(self._worker_loop(sequence=sequence))
+            queued = list_jobs(sequence=target_seq, state="queued", db_path=self._db_path)
+            if queued:
+                if target_seq is None:
+                    self._run_all_sequences = True
+                else:
+                    self._requested_sequences.add(target_seq)
+                self._intent_generation += 1
+                intent_updated = True
+                if self._worker_task is None or self._worker_task.done():
+                    self._worker_task = loop.create_task(self._worker_loop())
                     started = True
-        jobs = await self._run_db(list_jobs, sequence=sequence, db_path=self._db_path)
-        if started:
+        jobs = await self._run_db(list_jobs, sequence=target_seq, db_path=self._db_path)
+        if started or intent_updated:
             self._emit_updated()
         return started, jobs
 
@@ -753,19 +787,25 @@ class DeliveryQueueRunner:
         )
         self._emit_updated(summary)
         if auto_start:
-            await self.start_queue()
+            seq = str(summary.get("sequence") or "").strip() or None
+            await self.start_queue(sequence=seq)
         return summary
 
     async def wait_idle(self, timeout: float | None = None) -> None:
         """Wait for the active worker task to drain all queued jobs (useful in tests)."""
-        with self._state_lock:
-            task = self._worker_task
-        if task is None or task.done():
-            return
-        if timeout is None:
-            await task
-        else:
-            await asyncio.wait_for(asyncio.shield(task), timeout=timeout)
+        deadline = None if timeout is None else (time.monotonic() + timeout)
+        while True:
+            with self._state_lock:
+                task = self._worker_task
+            if task is None or task.done():
+                return
+            if deadline is None:
+                await task
+            else:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise asyncio.TimeoutError()
+                await asyncio.wait_for(asyncio.shield(task), timeout=remaining)
 
     def _execute_one_job_sync(
         self,
@@ -834,16 +874,32 @@ class DeliveryQueueRunner:
             return "failed", None, err
         return "succeeded", output, ""
 
-    async def _worker_loop(self, *, sequence: str | None = None) -> None:
+    async def _worker_loop(self) -> None:
         loop = asyncio.get_running_loop()
+        current_task = asyncio.current_task()
         try:
             while not self._closing:
+                with self._state_lock:
+                    intent_gen = self._intent_generation
+                    run_all = self._run_all_sequences
+                    req_seqs = tuple(sorted(self._requested_sequences))
+                if not run_all and not req_seqs:
+                    break
                 job = await self._run_db(
                     claim_next_queued_job,
-                    sequence=sequence,
+                    sequences=None if run_all else req_seqs,
                     db_path=self._db_path,
                 )
                 if job is None:
+                    with self._state_lock:
+                        if self._intent_generation != intent_gen and not self._closing:
+                            continue
+                        self._active_job_id = None
+                        self._active_cancel_event = None
+                        if self._worker_task is current_task:
+                            self._worker_task = None
+                            self._run_all_sequences = False
+                            self._requested_sequences.clear()
                     break
                 job_id = job["id"]
                 cancel_event = threading.Event()
@@ -900,7 +956,10 @@ class DeliveryQueueRunner:
             with self._state_lock:
                 self._active_job_id = None
                 self._active_cancel_event = None
-                self._worker_task = None
+                if self._worker_task is current_task:
+                    self._worker_task = None
+                    self._run_all_sequences = False
+                    self._requested_sequences.clear()
             self._emit_updated()
 
 
