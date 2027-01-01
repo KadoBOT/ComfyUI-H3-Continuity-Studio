@@ -1464,6 +1464,7 @@ function makeRenderBatchStudioHarness() {
       host: {projectAttached: false},
       state: {version: 1, boxes: [{id: 'c1', frames: 48, prompt: 'One'}]},
       selected: 0,
+      readOnly: [],
       fullLink: Object.assign(document.createElement('a'), {hidden: true}),
       fullDownloadLink: Object.assign(document.createElement('a'), {download: ''}),
       box: () => ({id: 'c1', frames: 48, prompt: 'One'}),
@@ -1471,6 +1472,11 @@ function makeRenderBatchStudioHarness() {
       bridgeStatusOf: () => null,
       pickedLayer: () => null,
       pickedLabel: () => '',
+      renderHint: () => {},
+      renderTrack: () => {},
+      renderPanelInfo: () => {},
+      setLaneView: () => {},
+      setPlayhead: () => {},
     },
     watch: () => currentWatch,
     batchState: () => currentBatch,
@@ -1533,12 +1539,35 @@ function makeRenderBatchStudioHarness() {
     },
   };
   studio.host = host;
+  const cleanup = () => {
+    studio._clearProgressTick?.();
+    if (studio._saveLayoutTimer != null) {
+      clearTimeout(studio._saveLayoutTimer);
+      studio._saveLayoutTimer = null;
+    }
+    studio._pauseSyncNoticeTimer?.();
+    studio._pauseUndoToastTimer?.();
+    studio._pauseStatusToastTimer?.();
+    studio._pauseActivityTimer?.();
+    if (studio._wheelZoomRaf && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(studio._wheelZoomRaf);
+      studio._wheelZoomRaf = 0;
+    }
+    studio._stageMaskResizeObserver?.disconnect?.();
+    studio._stageMaskResizeObserver = null;
+    studio._unbindRenderBatchLock?.();
+    studio._unbindRenderBatchLock = null;
+    studio.root.hidden = true;
+    studio.host = null;
+    studio.root.remove();
+  };
   return {
     studio,
     host,
     calls,
     gates,
     errors,
+    cleanup,
     setBatch(next) { currentBatch = next; },
     setWatch(next) { currentWatch = next; },
     get dismissedBatch() { return dismissedBatch; },
@@ -1546,8 +1575,9 @@ function makeRenderBatchStudioHarness() {
   };
 }
 
-test('Studio render batch and stop buttons share _renderBatchLock, deduplicate rapid clicks, preserve busy state across progress ticks, and restore focus/WCAG labels', async () => {
+test('Studio render batch and stop buttons share _renderBatchLock, deduplicate rapid clicks, preserve busy state across progress ticks, and restore focus/WCAG labels', async (t) => {
   const h = makeRenderBatchStudioHarness();
+  t.after(() => h.cleanup());
   const {studio, calls, gates} = h;
   const allLockedButtons = [
     studio.stopButton,
@@ -1704,8 +1734,9 @@ test('Studio render batch and stop buttons share _renderBatchLock, deduplicate r
   assert.equal(h.dismissedClip, 1);
 });
 
-test('Studio routes failed batch and stop actions to assertive errorToast with Download diagnostics and clears duplicate feedMessage', async () => {
+test('Studio routes failed batch and stop actions to assertive errorToast with Download diagnostics and clears duplicate feedMessage', async (t) => {
   const h = makeRenderBatchStudioHarness();
+  t.after(() => h.cleanup());
   const {studio, host, errors} = h;
 
   const failureCases = [
@@ -1940,8 +1971,9 @@ test('TimelineFace guards all seven batch/stop buttons with shared lock, preserv
   assert.equal(face.progressEl.getAttribute('aria-live'), 'polite');
 });
 
-test('Studio shares per-host renderBatchLock with TimelineFace, handles lazy lock re-enabling, coordinates h3c-stop-render, and avoids misrouting errors on close/host-switch', async () => {
+test('Studio shares per-host renderBatchLock with TimelineFace, handles lazy lock re-enabling, coordinates h3c-stop-render, and avoids misrouting errors on close/host-switch', async (t) => {
   const h = makeRenderBatchStudioHarness();
+  t.after(() => h.cleanup());
   const {studio, host, calls, gates, errors} = h;
   const sharedLock = createAsyncLock();
   host.renderBatchLock = sharedLock;
@@ -2076,6 +2108,7 @@ test('Studio shares per-host renderBatchLock with TimelineFace, handles lazy loc
 
   // 5. Lazy lock path on mock host without renderBatchLock attaches busy listener and syncs two-way disabled state
   const h2 = makeRenderBatchStudioHarness();
+  t.after(() => h2.cleanup());
   h2.studio._renderBatchLock = null;
   h2.studio._boundRenderBatchLock = null;
   h2.studio._unbindRenderBatchLock = null;
