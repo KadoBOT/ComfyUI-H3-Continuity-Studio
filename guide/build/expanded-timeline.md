@@ -13,7 +13,7 @@ Expanded view shares the compact dock's `68px` sticky left rail across five stac
 | Lane | What it shows and lets you do |
 | --- | --- |
 | **Memory** *(collapsible, above Video)* | Draws clickable visual-memory wire pills (**Scene**, **End of prev**, **Cast**, and **Pinned moment**) connecting each clip back to its source clips. Switch between **`On selection`**, **`All`**, and **`Off`** in the toolbar; takes zero vertical height when no backward link is active. |
-| **Video** | Displays clip cards with inline playback, hover edge trim/resize handles, multi-video layer cards, and clickable seam **Join** pills (**Extend**, **Cut**, **New scene**). |
+| **Video** | Displays clip cards with inline playback, hover edge trim/resize handles, multi-video layer cards, clickable **`Disabled`** badges on skipped clips, and clickable seam **Join** pills (**Extend**, **Cut**, **New scene**). |
 | **`↳ Bridges`** *(nested under Video)* | Dedicated sub-lane showing every bridge aligned under its seam—**In-Place Replace (0s)**, **First-to-Last Insert**, **Continuation Insert**, and bypassed bridges—with inline playback and click-to-edit controls. |
 | **Prompt** | Compact scannable prompt cards switched between **Action**, **Beat**, **Summary**, and **Dialogue**. Clicking any card opens the Floating Composer. |
 | **Audio, Edits, Text & Addable lanes** | Shows audio waveforms, optional **Edits** and **Text** strips, interactive empty lanes (**+ Video lane**, **+ Audio lane**, **+ Text lane** with drag-and-drop), and a sticky bottom **Add lane** footer bar. |
@@ -46,6 +46,16 @@ Expand **`More ▾`** at the bottom-left of the Composer when you need deeper cl
 - **Frame guides & FLF2VA:** Assign **Starts on picture** / **Ends on picture**, click **Generate one in Classic**, or toggle **First & Last Frame + Cached References**.
 - **Plugged-in roles & multi-video:** Tune reference retention roles and multi-video layer switches.
 - **Something's not right:** Expand collapsible one-click remedies for common continuity, framing, or render issues.
+
+## Disabling and re-enabling clips
+
+You can disable clips non-destructively in Expanded Timeline to skip them during playback and delivery while keeping their prompts, takes, and edits intact (every toggle records an undo step):
+
+- **Selection-bar toggle (`Disable` / `Enable`):** Select one or more clips and click **Disable** (or **Enable** when disabled) in the top contextual selection bar. On narrower viewports, the same action is mirrored in the **`More`** overflow menu. With multiple clips selected, the button shows **`Disable (N)`** / **`Enable (N)`**: toggling a mixed selection disables all selected clips, and toggling an all-disabled selection re-enables them.
+- **Interactive `Disabled` thumbnail badge:** Disabled clips display a dashed **`Disabled`** pill on their **Video** lane thumbnail. On editable timelines, click the badge to re-enable that clip immediately without switching back to the compact dock.
+- **Scoped ++d++ shortcut:** While Expanded Timeline is open, ++d++ targets only the active Expanded Timeline selection—muting or unmuting a selected audio clip in the **Audio** lane, bypassing or re-enabling a selected bridge in **`↳ Bridges`**, or toggling disable/enable on the selected clip(s). It never falls through to a previously inspected compact-dock patch or audio item, and does nothing when the timeline is deselected.
+- **Shortcut modes:** Tooltip and hint copy in Expanded Timeline (as well as the compact **Clip enabled** row) follows Studio's character-key shortcut setting: **Single key** shows ++d++, **Require Alt+Shift** shows ++alt+shift+d++, and **Off** omits character-key hints while keeping pointer buttons active.
+- **Read-only timelines and unsaved prompt drafts:** On read-only timelines (such as timelines requiring newer features), the **Disable** / **Enable** button is disabled, ++d++ is ignored, and the **`Disabled`** thumbnail badge renders as a static, non-interactive indicator without shortcut copy. While unapplied prompt drafts block timeline edits, the selection-bar toggle, **`Disabled`** badge button, and ++d++ shortcut stay disabled until drafts are applied or discarded.
 
 ## Live denoising previews and Studio Live PiP
 
