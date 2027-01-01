@@ -205,7 +205,7 @@ export function checkState(check, numberOf = () => null) {
   return {state, lines, continuityWarnings: activeWarnings, resolvedWarnings, retake: anyIssue};
 }
 
-import {ContinuitySheetModal} from './h3c_continuity_sheet.mjs?v=d1e40b2ea884';
+import {ContinuitySheetModal} from './h3c_continuity_sheet.mjs?v=0f6ffba4c308';
 
 export class CheckPanel {
   // editor: the Timeline editor, whose host.runStoryCheck / host.check starts a check and throws why it can't.

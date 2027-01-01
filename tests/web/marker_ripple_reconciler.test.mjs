@@ -3,13 +3,13 @@ import test from 'node:test';
 import { installDom, findAll } from './fake_dom.mjs';
 import * as model from '../../web/h3c_timeline_model.mjs?v=7cd39e8c0062';
 import * as tracks from '../../web/h3c_tracks.mjs?v=61fed9a9414f';
-import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs?v=09b7bf94d48f';
-import { ExpandedTimeline } from '../../web/h3c_expanded_timeline.mjs?v=b1587b37c9ac';
+import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs?v=cc37bf575bc8';
+import { ExpandedTimeline } from '../../web/h3c_expanded_timeline.mjs?v=8337370dc575';
 import { Studio } from '../../web/h3c_studio.mjs?v=30d40b40e937';
 import { splitBox } from '../../web/h3c_shot_split.mjs?v=54407b2cfa48';
 import { importVideoBatch } from '../../web/h3c_video_import.mjs?v=dae0c529333c';
 import { applyPasteAttributes, applyBulkFrames, applyBulkExact, applyBulkJoin } from '../../web/h3c_bulk_inspector.mjs?v=27724f4d35ee';
-import { buildMarkerIndexEntries } from '../../web/h3c_timeline_index.mjs?v=04b722de0dce';
+import { buildMarkerIndexEntries } from '../../web/h3c_timeline_index.mjs?v=0b0ff210ba3a';
 import { StillPromptPreparation } from '../../web/h3c_still_prompt_preparation.mjs?v=f9c276a1248d';
 
 function setupDom() {
