@@ -593,6 +593,30 @@ def _sha256_and_size(path: Path) -> tuple[str, int]:
     return hasher.hexdigest(), total_size
 
 
+def _copy_and_sha256(src: Path, dst: Path) -> tuple[str, int]:
+    hasher = hashlib.sha256()
+    total_size = 0
+    with open(src, "rb") as src_handle, open(dst, "wb") as dst_handle:
+        while True:
+            chunk = src_handle.read(_STREAM_CHUNK_BYTES)
+            if not chunk:
+                break
+            total_size += len(chunk)
+            hasher.update(chunk)
+            dst_handle.write(chunk)
+    return hasher.hexdigest(), total_size
+
+
+def _create_temp_zip_path(temp_dir: str | Path | None) -> Path:
+    stage_dir: str | None = None
+    if temp_dir is not None:
+        stage_dir = str(temp_dir)
+        os.makedirs(stage_dir, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=stage_dir, prefix=".h3c_nle_export_", suffix=".zip")
+    os.close(fd)
+    return Path(tmp_name)
+
+
 def _atomic_write_bytes(dest_path: Path, data: bytes) -> str:
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     with atomic_io.atomic_write_path(str(dest_path)) as tmp_path:
@@ -687,27 +711,36 @@ def export_timeline(
 
     # ZIP bundle export: always write directly to disk (dest_path or a managed temp file)
     # and hash in 1 MB chunks so peak Python heap stays independent of bundled media size.
-    is_temp_file = dest_path is None
-    zip_path: Path | None = None
+    # Always hash/read/stream from a request-private file (atomic_tmp or a dedicated temp copy)
+    # so concurrent downloads targeting the same output_path cannot race on size, digest, or bytes.
+    private_zip_path: Path | None = None
+    raw_bytes_out: bytes | None = None
+    content_b64_out: str | None = None
     try:
         if dest_path is not None:
             dest_path.parent.mkdir(parents=True, exist_ok=True)
             with atomic_io.atomic_write_path(str(dest_path)) as atomic_tmp:
-                with zipfile.ZipFile(atomic_tmp, mode="w") as zf:
+                atomic_tmp_path = Path(atomic_tmp)
+                with zipfile.ZipFile(atomic_tmp_path, mode="w") as zf:
                     archive_files, reloc = _write_zip_archive(zf, model, include_media=include_media, slug=file_slug)
-            zip_path = dest_path
+                if return_file_path:
+                    private_zip_path = _create_temp_zip_path(temp_dir)
+                    sha256_hex, total_size = _copy_and_sha256(atomic_tmp_path, private_zip_path)
+                else:
+                    sha256_hex, total_size = _sha256_and_size(atomic_tmp_path)
+                    if return_bytes:
+                        raw_bytes_out = atomic_tmp_path.read_bytes()
         else:
-            stage_dir: str | None = None
-            if temp_dir is not None:
-                stage_dir = str(temp_dir)
-                os.makedirs(stage_dir, exist_ok=True)
-            fd, tmp_name = tempfile.mkstemp(dir=stage_dir, prefix=".h3c_nle_export_", suffix=".zip")
-            os.close(fd)
-            zip_path = Path(tmp_name)
-            with zipfile.ZipFile(zip_path, mode="w") as zf:
+            private_zip_path = _create_temp_zip_path(temp_dir)
+            with zipfile.ZipFile(private_zip_path, mode="w") as zf:
                 archive_files, reloc = _write_zip_archive(zf, model, include_media=include_media, slug=file_slug)
+            sha256_hex, total_size = _sha256_and_size(private_zip_path)
+            if not return_file_path:
+                if return_bytes:
+                    raw_bytes_out = private_zip_path.read_bytes()
+                elif total_size <= 16 * 1024 * 1024:
+                    content_b64_out = base64.b64encode(private_zip_path.read_bytes()).decode("ascii")
 
-        sha256_hex, total_size = _sha256_and_size(zip_path)
         zip_res: dict[str, Any] = {
             "ok": True,
             "format": "zip",
@@ -722,26 +755,26 @@ def export_timeline(
             zip_res["saved_path"] = str(dest_path)
 
         if return_file_path:
-            zip_res["file_path"] = str(zip_path)
-            zip_res["temp_file"] = is_temp_file
+            zip_res["file_path"] = str(private_zip_path)
+            zip_res["temp_file"] = True
             return zip_res
 
-        if return_bytes:
-            zip_res["raw_bytes"] = zip_path.read_bytes()
-        elif dest_path is None and total_size <= 16 * 1024 * 1024:
-            zip_res["content_base64"] = base64.b64encode(zip_path.read_bytes()).decode("ascii")
+        if raw_bytes_out is not None:
+            zip_res["raw_bytes"] = raw_bytes_out
+        elif content_b64_out is not None:
+            zip_res["content_base64"] = content_b64_out
         return zip_res
     except BaseException:
-        if is_temp_file and zip_path is not None:
+        if private_zip_path is not None:
             try:
-                os.unlink(zip_path)
+                os.unlink(private_zip_path)
             except OSError:
                 pass
         raise
     finally:
-        if is_temp_file and not return_file_path and zip_path is not None:
+        if not return_file_path and private_zip_path is not None:
             try:
-                os.unlink(zip_path)
+                os.unlink(private_zip_path)
             except OSError:
                 pass
 

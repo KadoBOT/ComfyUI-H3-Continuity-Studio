@@ -574,6 +574,35 @@ class NleExportFormatsTest(unittest.TestCase):
         self.assertEqual(bytes_res["sha256"], hashlib.sha256(bytes_res["raw_bytes"]).hexdigest())
         self.assertEqual(set(os.listdir(stage_dir)), before_stage)
 
+        # return_file_path=True with output_path returns a request-private temp file decoupled from saved_path
+        shared_dest = self.root / "shared_export.zip"
+        private_res = nle_export.export_timeline(
+            split_tl,
+            format="zip",
+            include_media=True,
+            folder=str(self.seq_dir),
+            output_path=shared_dest,
+            return_file_path=True,
+            temp_dir=stage_dir,
+        )
+        self.assertTrue(private_res["temp_file"])
+        self.assertEqual(Path(private_res["saved_path"]), shared_dest)
+        private_zip = Path(private_res["file_path"])
+        try:
+            self.assertNotEqual(private_zip.resolve(), shared_dest.resolve())
+            self.assertTrue(private_zip.is_file())
+            self.assertTrue(shared_dest.is_file())
+            original_bytes = shared_dest.read_bytes()
+            # Mutating or replacing shared_dest later must not affect the request-private file
+            shared_dest.write_bytes(b"OVERWRITTEN_BY_ANOTHER_EXPORT")
+            private_bytes = private_zip.read_bytes()
+            self.assertEqual(private_bytes, original_bytes)
+            self.assertEqual(private_res["size"], len(private_bytes))
+            self.assertEqual(private_res["sha256"], hashlib.sha256(private_bytes).hexdigest())
+        finally:
+            if private_zip.exists():
+                private_zip.unlink()
+
 
 class NleExportRouteIntegrationTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
@@ -795,6 +824,134 @@ class NleExportRouteIntegrationTest(unittest.IsolatedAsyncioTestCase):
         saved_bytes = saved_zip.read_bytes()
         self.assertEqual(b"".join(resp_saved.chunks), saved_bytes)
         self.assertEqual(resp_saved.headers.get("X-H3C-Export-SHA256"), hashlib.sha256(saved_bytes).hexdigest())
+        self.assertEqual(set(os.listdir(self.seq_root)), before_files)
+
+    async def test_route_interleaved_downloads_to_same_output_path_preserve_per_request_archive_identity(self) -> None:
+        # Regression test: two downloads targeting the exact same output_path must never
+        # stream one archive's bytes with the other archive's Content-Length or SHA-256 digest.
+        seq_a = self.seq_root / "race_seq_a"
+        seq_b = self.seq_root / "race_seq_b"
+        seq_a.mkdir(parents=True)
+        seq_b.mkdir(parents=True)
+        payload_a = b"ALPHA_" + os.urandom(1_150_000)
+        payload_b = b"BETA__" + os.urandom(1_380_000)
+        (seq_a / "seg_0001.mp4").write_bytes(payload_a)
+        (seq_b / "seg_0001.mp4").write_bytes(payload_b)
+        for name, sdir in (("race_seq_a", seq_a), ("race_seq_b", seq_b)):
+            manifest = {
+                "version": 1,
+                "name": name,
+                "segments": [
+                    {
+                        "index": 1,
+                        "stem": "seg_0001",
+                        "frames": 48,
+                        "context_frames": 0,
+                        "created": "2026-12-25T10:00:00Z",
+                        "audio_sample_rate": 48000,
+                        "timeline": {"box": "a", "seed": 1},
+                        "video": {"file": "seg_0001.mp4", "played_frames": 48, "width": 1280, "height": 720, "fps": 24},
+                    }
+                ],
+                "bridges": [],
+                "patches": [],
+            }
+            (sdir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+        shared_zip = self.out_dir / "exports" / "shared_bundle.zip"
+        body_a = {
+            "name": "race_seq_a",
+            "timeline": json.dumps({
+                "version": 1,
+                "story": {"title": "Archive Alpha"},
+                "boxes": [{"id": "a", "frames": 48, "exact": True, "cut": True, "seed": 1, "prompt": "Alpha shot"}],
+            }),
+            "settings": {"width": 1280, "height": 720},
+            "format": "zip",
+            "include_media": True,
+            "download": True,
+            "output_path": str(shared_zip),
+        }
+        body_b = {
+            "name": "race_seq_b",
+            "timeline": json.dumps({
+                "version": 1,
+                "story": {"title": "Archive Beta"},
+                "boxes": [{"id": "a", "frames": 48, "exact": True, "cut": True, "seed": 2, "prompt": "Beta shot"}],
+            }),
+            "settings": {"width": 1280, "height": 720},
+            "format": "zip",
+            "include_media": True,
+            "download": True,
+            "output_path": str(shared_zip),
+        }
+
+        first_prepared = asyncio.Event()
+        second_finished = asyncio.Event()
+
+        class _InterleavingStreamResponse:
+            def __init__(self, status=200, headers=None):
+                self.status = status
+                self.headers = dict(headers or {})
+                self.chunks = []
+                self.prepared = False
+                self.eof = False
+
+            async def prepare(self, request):
+                self.prepared = True
+                # Pause request A right after headers (Content-Length & SHA-256) are prepared
+                # and right BEFORE timeline_export_nle opens file_path for streaming, allowing
+                # request B to overwrite shared_zip completely before request A reads its archive.
+                if self.headers.get("X-H3C-Export-Filename") == "Archive_Alpha_nle_bundle.zip":
+                    first_prepared.set()
+                    await second_finished.wait()
+                return self
+
+            async def write(self, chunk):
+                self.chunks.append(bytes(chunk))
+
+            async def write_eof(self):
+                self.eof = True
+
+        before_files = set(os.listdir(self.seq_root))
+
+        async def _run_second_after_first_prepares():
+            await first_prepared.wait()
+            try:
+                return await routes.timeline_export_nle(_FakeJsonRequest(body_b))
+            finally:
+                second_finished.set()
+
+        with mock.patch("folder_paths.get_output_directory", return_value=str(self.out_dir)), \
+             mock.patch.object(routes.web, "StreamResponse", _InterleavingStreamResponse):
+            resp_a, resp_b = await asyncio.gather(
+                routes.timeline_export_nle(_FakeJsonRequest(body_a)),
+                _run_second_after_first_prepares(),
+            )
+
+        bytes_a = b"".join(resp_a.chunks)
+        bytes_b = b"".join(resp_b.chunks)
+        self.assertEqual(resp_a.status, 200)
+        self.assertEqual(resp_b.status, 200)
+        self.assertTrue(resp_a.eof)
+        self.assertTrue(resp_b.eof)
+        self.assertNotEqual(len(bytes_a), len(bytes_b))
+        self.assertNotEqual(resp_a.headers.get("X-H3C-Export-SHA256"), resp_b.headers.get("X-H3C-Export-SHA256"))
+
+        # Each response's streamed bytes must match its own Content-Length, SHA-256, and media payload
+        self.assertEqual(resp_a.headers.get("Content-Length"), str(len(bytes_a)))
+        self.assertEqual(resp_a.headers.get("X-H3C-Export-SHA256"), hashlib.sha256(bytes_a).hexdigest())
+        with zipfile.ZipFile(io.BytesIO(bytes_a), "r") as zf_a:
+            self.assertEqual(zf_a.read("media/seg_0001.mp4"), payload_a)
+
+        self.assertEqual(resp_b.headers.get("Content-Length"), str(len(bytes_b)))
+        self.assertEqual(resp_b.headers.get("X-H3C-Export-SHA256"), hashlib.sha256(bytes_b).hexdigest())
+        with zipfile.ZipFile(io.BytesIO(bytes_b), "r") as zf_b:
+            self.assertEqual(zf_b.read("media/seg_0001.mp4"), payload_b)
+
+        # Shared destination still exists with the last writer's archive, and no temp files leak
+        self.assertTrue(shared_zip.is_file())
+        self.assertEqual(shared_zip.read_bytes(), bytes_b)
         self.assertEqual(set(os.listdir(self.seq_root)), before_files)
 
 
