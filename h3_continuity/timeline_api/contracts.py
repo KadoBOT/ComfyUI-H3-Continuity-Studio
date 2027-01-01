@@ -240,7 +240,7 @@ def _schemas():
                     ("slot", "start", "source_start", "duration"), extra=True)
     line = _object({"version": {"type": "integer", "const": 1}, "prompt": TEXT, "boxes": _array(box, minItems=1),
                     "requires": _array({"type": "string", "minLength": 1}, uniqueItems=True),
-                    "tracks": _array(_object({"id": ID, "type": {"enum": ["video", "audio", "text"]}, "name": TEXT}, ("id", "type", "name"))),
+                    "tracks": _array(_object({"id": ID, "type": {"enum": ["video", "audio", "text"]}, "name": TEXT, "locked": BOOL}, ("id", "type", "name"))),
                     "text_lanes": _array(_object({"track": ID, "attachment": {"type": "object"}}, ("track", "attachment"))),
                     "overlap_switches": _array(_object({"id": ID, "from": ID, "to": ID, "at": FRAME,
                         "fade": {"type": "integer", "minimum": 0, "maximum": 12}, "sound": ID},

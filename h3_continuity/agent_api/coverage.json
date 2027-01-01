@@ -166,6 +166,12 @@
         "h3_list_projects"
       ]
     },
+    "GET /h3c/projects/backup-settings": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_backup_settings"
+      ]
+    },
     "GET /h3c/projects/by-sequence/{sequence}": {
       "status": "mcp_covered",
       "tools": [
@@ -195,6 +201,11 @@
       "tools": [
         "h3_list_prompt_presets"
       ]
+    },
+    "GET /h3c/prompt-presets/{id}/media/{filename}": {
+      "status": "ui_only",
+      "tools": [],
+      "reason": "Serves binary workspace prompt preset style reference thumbnail media directly to the Studio UI browser."
     },
     "GET /h3c/projects/{id}/export": {
       "status": "mcp_covered",
@@ -255,6 +266,12 @@
       "tools": [
         "h3_batch_jobs",
         "h3_render_video"
+      ]
+    },
+    "GET /h3c/timeline/delivery-queue/jobs": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_delivery_queue"
       ]
     },
     "GET /h3c/timeline/batches/{id}": {
@@ -442,6 +459,12 @@
         "h3_upload_media"
       ]
     },
+    "POST /h3c/projects/backup-settings": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_backup_settings"
+      ]
+    },
     "POST /h3c/projects/import": {
       "status": "mcp_covered",
       "tools": [
@@ -533,6 +556,12 @@
       "status": "mcp_covered",
       "tools": [
         "h3_save_prompt_preset"
+      ]
+    },
+    "POST /h3c/prompt-presets/apply": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_apply_prompt_preset"
       ]
     },
     "POST /h3c/prompts/convert": {
@@ -846,6 +875,30 @@
         "h3_timeline_build_video"
       ]
     },
+    "POST /h3c/timeline/delivery-queue/jobs": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_delivery_queue"
+      ]
+    },
+    "POST /h3c/timeline/delivery-queue/start": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_delivery_queue"
+      ]
+    },
+    "POST /h3c/timeline/delivery-queue/jobs/{id}/cancel": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_delivery_queue"
+      ]
+    },
+    "POST /h3c/timeline/delivery-queue/jobs/{id}/retry": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_delivery_queue"
+      ]
+    },
     "PUT /h3c/api/v1/projects/{project_id}": {
       "status": "mcp_covered",
       "tools": [
@@ -899,7 +952,8 @@
         "h3_project_import_json",
         "h3_project_import_archive",
         "h3_project_manage",
-        "h3_checkpoints"
+        "h3_checkpoints",
+        "h3_backup_settings"
       ],
       "source": "docs/MCP.md"
     },
@@ -966,9 +1020,10 @@
       "source": "guide/build/video-editing.md"
     },
     "video_layers_and_tracks": {
-      "exposure": "data",
+      "exposure": "tools",
       "skills": [
-        "h3-continuity-video"
+        "h3-continuity-video",
+        "h3-continuity-editing"
       ],
       "tools": [
         "h3_get_project",
@@ -997,6 +1052,7 @@
       ],
       "tools": [
         "h3_timeline_build_video",
+        "h3_delivery_queue",
         "h3_timeline_status"
       ],
       "source": "guide/output/full-video-and-projects.md"
@@ -1377,7 +1433,8 @@
       "tools": [
         "h3_list_prompt_presets",
         "h3_save_prompt_preset",
-        "h3_delete_prompt_preset"
+        "h3_delete_prompt_preset",
+        "h3_apply_prompt_preset"
       ],
       "source": "docs/MCP.md"
     },

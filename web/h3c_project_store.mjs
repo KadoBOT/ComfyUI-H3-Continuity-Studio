@@ -1,9 +1,9 @@
 // Unified Studio project persistence client for /h3c/projects/*.
 // Uses debounced event-driven writes (zero polling timers), serialized in-flight saves,
 // cross-project generation guards, and non-blocking revision mismatch checks.
-import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {canonicalJson} from './h3c_project_switch.mjs?v=48dd0ae1f265';
-import {formatUserError, parseRetryAfterMs, readJsonResponseSafe} from './h3c_copy.mjs?v=9dd0303fc119';
+import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
+import {canonicalJson} from './h3c_project_switch.mjs?v=383dac9b8715';
+import {formatUserError, parseRetryAfterMs, readJsonResponseSafe} from './h3c_copy.mjs?v=9c6375399648';
 
 const MAX_ERROR_REASON_LEN = 160;
 // Fallback retry delays when no Retry-After header is present; when the server sends
@@ -11,6 +11,50 @@ const MAX_ERROR_REASON_LEN = 160;
 // (yielding [1000, 1000] ms across the 2 bounded retry attempts).
 const DEFAULT_SAVE_RETRY_DELAYS_MS = Object.freeze([250, 750]);
 const DEFAULT_MAX_RETRY_DELAY_MS = 1500;
+const MIN_BACKUP_INTERVAL_MINUTES = 1;
+const MAX_BACKUP_INTERVAL_MINUTES = 120;
+const MIN_MAX_AUTO_BACKUPS = 1;
+const MAX_MAX_AUTO_BACKUPS = 100;
+
+export const DEFAULT_BACKUP_SETTINGS = Object.freeze({
+  enabled: true,
+  interval_minutes: 5,
+  max_auto_backups: 10,
+  pre_destructive_enabled: true,
+});
+
+export function normalizeBackupSettings(raw = null, base = DEFAULT_BACKUP_SETTINGS) {
+  const current = {
+    enabled: typeof base?.enabled === 'boolean' ? base.enabled : DEFAULT_BACKUP_SETTINGS.enabled,
+    interval_minutes: Number.isInteger(base?.interval_minutes)
+      ? Math.max(MIN_BACKUP_INTERVAL_MINUTES, Math.min(MAX_BACKUP_INTERVAL_MINUTES, base.interval_minutes))
+      : DEFAULT_BACKUP_SETTINGS.interval_minutes,
+    max_auto_backups: Number.isInteger(base?.max_auto_backups)
+      ? Math.max(MIN_MAX_AUTO_BACKUPS, Math.min(MAX_MAX_AUTO_BACKUPS, base.max_auto_backups))
+      : DEFAULT_BACKUP_SETTINGS.max_auto_backups,
+    pre_destructive_enabled: typeof base?.pre_destructive_enabled === 'boolean'
+      ? base.pre_destructive_enabled
+      : DEFAULT_BACKUP_SETTINGS.pre_destructive_enabled,
+  };
+  if (!raw || typeof raw !== 'object') return current;
+  if (typeof raw.enabled === 'boolean') current.enabled = raw.enabled;
+  if (typeof raw.pre_destructive_enabled === 'boolean') current.pre_destructive_enabled = raw.pre_destructive_enabled;
+  const rawInterval = Number(raw.interval_minutes);
+  if (Number.isFinite(rawInterval) && raw.interval_minutes !== null && raw.interval_minutes !== '' && typeof raw.interval_minutes !== 'boolean') {
+    current.interval_minutes = Math.max(
+      MIN_BACKUP_INTERVAL_MINUTES,
+      Math.min(MAX_BACKUP_INTERVAL_MINUTES, Math.round(rawInterval)),
+    );
+  }
+  const rawMax = Number(raw.max_auto_backups);
+  if (Number.isFinite(rawMax) && raw.max_auto_backups !== null && raw.max_auto_backups !== '' && typeof raw.max_auto_backups !== 'boolean') {
+    current.max_auto_backups = Math.max(
+      MIN_MAX_AUTO_BACKUPS,
+      Math.min(MAX_MAX_AUTO_BACKUPS, Math.round(rawMax)),
+    );
+  }
+  return current;
+}
 
 function sanitizeErrorText(raw) {
   const text = String(raw ?? '')
@@ -137,6 +181,16 @@ export class ProjectStoreClient {
     this._inFlightSave = false;
     this._queuedPayload = null;
     this._queuedResolvers = [];
+    this._backupSettings = {...DEFAULT_BACKUP_SETTINGS};
+    this._backupIntervalMsOverride = null;
+    this._backupGetPayload = null;
+    this._onBackupCreated = null;
+    this._onBackupError = null;
+    this._backupDirty = false;
+    this._backupEditGen = 0;
+    this._backupTimer = null;
+    this._backupInFlight = false;
+    this._lastBackupPayload = null;
   }
 
   _requireProjectId(id = this.projectId) {
@@ -282,6 +336,7 @@ export class ProjectStoreClient {
     if (this.projectId !== nextId) {
       this._bindGen += 1;
       this._invalidateSaves();
+      this._resetAutoBackupState();
       this.projectId = nextId;
       this.lastLoaded = null;
       this.revision = typeof revision === 'number' ? revision : null;
@@ -375,6 +430,7 @@ export class ProjectStoreClient {
     const gen = this._bindGen;
     const saveEpoch = this._saveEpoch;
     this._pendingPayload = this._makeSaveEnvelope(payload, saveEpoch);
+    this._markBackupDirty(payload);
     this._clearDebounceTimer();
     this._onStatus('Saving…');
     return new Promise((resolve, reject) => {
@@ -399,7 +455,220 @@ export class ProjectStoreClient {
 
   saveNow(payload) {
     this._requireProjectId();
+    this._markBackupDirty(payload);
     return this._saveEnvelope(this._makeSaveEnvelope(payload, this._saveEpoch));
+  }
+
+  _clearBackupTimer() {
+    if (this._backupTimer !== null) {
+      clearTimeout(this._backupTimer);
+      this._backupTimer = null;
+    }
+  }
+
+  _resetAutoBackupState() {
+    this._clearBackupTimer();
+    this._backupDirty = false;
+    this._backupEditGen += 1;
+    this._lastBackupPayload = null;
+  }
+
+  _backupIntervalMs() {
+    if (typeof this._backupIntervalMsOverride === 'number' && this._backupIntervalMsOverride > 0) {
+      return this._backupIntervalMsOverride;
+    }
+    return this._backupSettings.interval_minutes * 60_000;
+  }
+
+  _markBackupDirty(payload = null) {
+    if (!this.projectId) return;
+    this._backupDirty = true;
+    this._backupEditGen += 1;
+    if (payload && typeof payload === 'object') {
+      this._lastBackupPayload = payload;
+    }
+    this._armBackupTimer();
+  }
+
+  _armBackupTimer(delayMs = null) {
+    if (!this._backupSettings.enabled || !this.projectId || !this._backupDirty) {
+      this._clearBackupTimer();
+      return;
+    }
+    if (delayMs === null && this._backupTimer !== null) {
+      return;
+    }
+    this._clearBackupTimer();
+    const pid = this.projectId;
+    const gen = this._bindGen;
+    const waitMs = Math.max(1, Number(delayMs ?? this._backupIntervalMs()) || 60_000);
+    const timer = setTimeout(() => {
+      if (this._backupTimer === timer) {
+        this._backupTimer = null;
+      }
+      this._runAutoBackup(pid, gen);
+    }, waitMs);
+    timer?.unref?.();
+    this._backupTimer = timer;
+  }
+
+  async _runAutoBackup(pid, gen) {
+    if (!this._backupSettings.enabled || !this._backupDirty || !this._isCurrentBinding(pid, gen)) {
+      return null;
+    }
+    if (this._inFlightSave || this._timer !== null || this._queuedPayload !== null || this._backupInFlight) {
+      this._armBackupTimer(Math.min(2000, this._backupIntervalMs()));
+      return null;
+    }
+    const editGen = this._backupEditGen;
+    let payload = null;
+    try {
+      payload = typeof this._backupGetPayload === 'function'
+        ? this._backupGetPayload()
+        : this._lastBackupPayload;
+    } catch {
+      payload = this._lastBackupPayload;
+    }
+    const body = {kind: 'auto'};
+    if (payload && typeof payload === 'object') {
+      if (payload.timeline !== undefined) body.timeline = payload.timeline;
+      if (payload.sequence !== undefined) body.sequence = payload.sequence;
+    }
+    const labelTime = new Date().toISOString().slice(11, 16);
+    const name = `Auto backup ${labelTime}`;
+    this._backupInFlight = true;
+    try {
+      const res = await this._request(`/${encodeURIComponent(pid)}/checkpoints`, {
+        method: 'POST',
+        body: {...body, name},
+      });
+      if (this._isCurrentBinding(pid, gen)) {
+        if (this._backupEditGen === editGen) {
+          this._backupDirty = false;
+        } else if (this._backupDirty && this._backupSettings.enabled) {
+          this._armBackupTimer();
+        }
+        try {
+          this._onBackupCreated?.(res);
+        } catch {
+          // Non-blocking callback.
+        }
+      }
+      return res;
+    } catch (error) {
+      console.warn('[h3c] Automatic project backup failed:', error);
+      try {
+        this._onBackupError?.(error);
+      } catch {
+        // Non-blocking callback.
+      }
+      if (this._isCurrentBinding(pid, gen) && this._backupDirty && this._backupSettings.enabled) {
+        this._armBackupTimer();
+      }
+      return null;
+    } finally {
+      this._backupInFlight = false;
+    }
+  }
+
+  configureAutoBackup({
+    settings,
+    enabled,
+    intervalMinutes,
+    maxAutoBackups,
+    preDestructiveEnabled,
+    intervalMs,
+    getPayload,
+    onBackupCreated,
+    onBackupError,
+  } = {}) {
+    const patch = {};
+    if (settings && typeof settings === 'object') Object.assign(patch, settings);
+    if (typeof enabled === 'boolean') patch.enabled = enabled;
+    if (intervalMinutes !== undefined) patch.interval_minutes = intervalMinutes;
+    if (maxAutoBackups !== undefined) patch.max_auto_backups = maxAutoBackups;
+    if (typeof preDestructiveEnabled === 'boolean') patch.pre_destructive_enabled = preDestructiveEnabled;
+    if (Object.keys(patch).length > 0) {
+      this._backupSettings = normalizeBackupSettings(patch, this._backupSettings);
+    }
+    if (intervalMs !== undefined) {
+      this._backupIntervalMsOverride = (typeof intervalMs === 'number' && intervalMs > 0) ? intervalMs : null;
+    }
+    if (getPayload !== undefined) this._backupGetPayload = typeof getPayload === 'function' ? getPayload : null;
+    if (onBackupCreated !== undefined) this._onBackupCreated = typeof onBackupCreated === 'function' ? onBackupCreated : null;
+    if (onBackupError !== undefined) this._onBackupError = typeof onBackupError === 'function' ? onBackupError : null;
+    if (!this._backupSettings.enabled) {
+      this._clearBackupTimer();
+    } else if (this._backupDirty && this.projectId) {
+      this._armBackupTimer(this._backupIntervalMs());
+    }
+    return {...this._backupSettings};
+  }
+
+  getCachedBackupSettings() {
+    return {...this._backupSettings};
+  }
+
+  isPreDestructiveEnabled() {
+    return this._backupSettings.pre_destructive_enabled !== false;
+  }
+
+  stopAutoBackup() {
+    this._clearBackupTimer();
+  }
+
+  async getBackupSettings() {
+    const res = await this._request('/backup-settings');
+    const normalized = normalizeBackupSettings(res?.settings ?? res, this._backupSettings);
+    this._backupSettings = normalized;
+    if (!normalized.enabled) {
+      this._clearBackupTimer();
+    } else if (this._backupDirty && this.projectId) {
+      this._armBackupTimer(this._backupIntervalMs());
+    }
+    return {...normalized};
+  }
+
+  async updateBackupSettings(updates = {}) {
+    const res = await this._request('/backup-settings', {
+      method: 'POST',
+      body: updates,
+    });
+    const normalized = normalizeBackupSettings(res?.settings ?? res, this._backupSettings);
+    this._backupSettings = normalized;
+    if (!normalized.enabled) {
+      this._clearBackupTimer();
+    } else if (this._backupDirty && this.projectId) {
+      this._armBackupTimer(this._backupIntervalMs());
+    }
+    return {...normalized};
+  }
+
+  async saveSafetyCheckpoint(name, payload = {}, {force = false, throwOnError = false} = {}) {
+    if (!this.projectId) return null;
+    if (!force && !this.isPreDestructiveEnabled()) return null;
+    const pid = this.projectId;
+    const gen = this._bindGen;
+    try {
+      const res = await this.saveCheckpoint(name, {...payload, kind: 'pre_destructive'});
+      if (this._isCurrentBinding(pid, gen)) {
+        try {
+          this._onBackupCreated?.(res);
+        } catch {
+          // Non-blocking callback.
+        }
+      }
+      return res;
+    } catch (error) {
+      console.warn('[h3c] Pre-destructive safety snapshot failed:', error);
+      try {
+        this._onBackupError?.(error);
+      } catch {
+        // Non-blocking callback.
+      }
+      if (throwOnError) throw error;
+      return null;
+    }
   }
 
   flushKeepalive(payload) {
@@ -705,6 +974,7 @@ export class ProjectStoreClient {
     );
     if (this._isCurrentBinding(pid, gen) && result?.project) {
       this._invalidateSaves();
+      this._resetAutoBackupState();
       this.lastLoaded = result.project;
       if (typeof result.project.revision === 'number') {
         this.revision = result.project.revision;
@@ -731,6 +1001,7 @@ export class ProjectStoreClient {
     if (this._isCurrentBinding(pid, gen)) {
       this._bindGen += 1;
       this._invalidateSaves();
+      this._resetAutoBackupState();
       this.projectId = null;
       this.revision = null;
       this.diskSig = null;
@@ -840,5 +1111,6 @@ export class ProjectStoreClient {
   dispose() {
     this._bindGen += 1;
     this._invalidateSaves();
+    this._resetAutoBackupState();
   }
 }
