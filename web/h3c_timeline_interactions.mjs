@@ -47,8 +47,11 @@ export function collectSnapPoints(
     points.push({ frame: Math.max(0, Math.round(playhead)), kind: 'playhead' });
   }
 
-  if (includeBeats && audioLanes?.snapping && typeof audioLanes.beatFrames === 'function') {
-    for (const beat of audioLanes.beatFrames() ?? []) {
+  if (includeBeats && audioLanes) {
+    const beats = typeof audioLanes.snapBeatFrames === 'function'
+      ? audioLanes.snapBeatFrames()
+      : (audioLanes.snapping && typeof audioLanes.beatFrames === 'function' ? audioLanes.beatFrames() : null);
+    for (const beat of beats ?? []) {
       if (Number.isFinite(beat)) points.push({ frame: Math.max(0, Math.round(beat)), kind: 'beat' });
     }
   }
