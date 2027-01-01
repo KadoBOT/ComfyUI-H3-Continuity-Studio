@@ -1,4 +1,4 @@
-import {stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
+import {stringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
 
 const terminal = new Set(['complete','failed','cancelled']);
 const FOREIGN_SUBMIT_GRACE_MS = 30000;

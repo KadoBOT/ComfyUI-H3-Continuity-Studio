@@ -1,9 +1,9 @@
 // Live On-Set Cast & Continuity Presence Pillbar + Same-Scene Teleport Linter.
 // Pure continuity diff/lint engine + undo-safe quick-fix mutators + compact UI pillbar.
-import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
-import * as model from './h3c_timeline_model.mjs?v=7a58dada9fcc';
-import * as tracks from './h3c_tracks.mjs?v=1d1ca8649681';
-import { picturesAt, scheduleFor } from './h3c_cast.mjs?v=ea5e9dc43170';
+import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
+import * as model from './h3c_timeline_model.mjs?v=33d89464bb8e';
+import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
+import { picturesAt, scheduleFor } from './h3c_cast.mjs?v=e54777ea6ed7';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import {
   FEATURE as STRUCTURED_PROMPTS_FEATURE,
@@ -12,6 +12,7 @@ import {
   createEmptyPromptSpec,
   normalizePromptSpec,
 } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
+import { CONTINUITY_PROMPT_COPY } from './h3c_copy.mjs?v=9c6375399648';
 
 const STYLE_ID = 'h3c-presence-style';
 const CSS = `
@@ -884,7 +885,7 @@ export function analyzeClipContinuityPresence(state, boxIndex, { layerId = null 
     fixes.push({
       id: 'add_entrance_cue',
       label: 'Add entrance cue to Shot 1',
-      title: `Prepend a natural CFG=1 entrance cue in Shot 1 for ${unannounced.map((u) => u.name).join(', ')}`,
+      title: CONTINUITY_PROMPT_COPY.entranceCueTitle(unannounced.map((u) => u.name).join(', ')),
     });
   }
   if (cutMemoryOff) {

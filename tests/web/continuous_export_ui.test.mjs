@@ -596,7 +596,7 @@ test('ContinuousExportClient shows live notices during preflight/running, suppor
   assert.equal(client.phase, 'running');
   assert.equal(studio.continuousExportButton.disabled, true);
   assert.equal(studio.continuousExportNote.hidden, false);
-  assert.match(studio.continuousExportNote.textContent, /Exporting continuous latent master/i);
+  assert.match(studio.continuousExportNote.textContent, /Exporting seamless MP4 master/i);
   assert.equal(studio.continuousExportCancelButton.hidden, false);
 
   await studio.cancelContinuousExport();

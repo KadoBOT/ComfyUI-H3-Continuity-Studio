@@ -1042,13 +1042,13 @@ def main():
           return {
             surface: dlg?.hasAttribute('data-h3c-surface') ?? false,
             searchType: search?.type || '',
-            diagVisible: Boolean(diag && !diag.hidden),
+            diagPresent: Boolean(diag),
             bodyRole: body?.getAttribute('role') || '',
           };
         }''')
         assert sc_meta['surface'] is True, sc_meta
         assert sc_meta['searchType'] == 'text', sc_meta
-        assert sc_meta['diagVisible'] is True, sc_meta
+        assert sc_meta['diagPresent'] is False, sc_meta
         assert sc_meta['bodyRole'] != 'listbox', sc_meta
         v_sc = run_axe_contrast(
             page,
@@ -1098,46 +1098,43 @@ def main():
         page.wait_for_timeout(100)
         assert page.locator('dialog.h3csi-dialog[open]').count() == 0, 'Escape must close SeamInspectorModal'
 
-        # 9c.3 Unified TakeCompareModal (no Tab hijack, >= 4.5:1 stars, zero axe violations)
+        # 9c.3 Unified inline ComparePlayer in Stage (no modal, no Tab hijack, F flips A/B, zero axe violations)
         page.evaluate('''async () => {
+          studio.libraryManager?.close?.();
           window.editor.setTab('takes');
           window.editor.takes.render();
           await new Promise((r) => setTimeout(r, 80));
           const sec = window.editor.takes.boxSection;
           const take = sec?.drawnPart?.takes?.[0];
-          window.__tcModal = window.editor.takes.compare(sec, take);
+          window.editor.takes.compare(sec, take);
         }''')
-        page.wait_for_selector('dialog.h3ctcmp-dialog[open]')
+        page.wait_for_selector('.h3ccmp-root')
         page.wait_for_timeout(140)
         tc_check = page.evaluate('''() => {
-          const dlg = document.querySelector('dialog.h3ctcmp-dialog');
-          const star = dlg?.querySelector('.h3ctcmp-star');
+          const cmp = document.querySelector('.h3ccmp-root');
+          const modal = document.querySelector('dialog.h3ctcmp-dialog[open]');
           return {
-            surface: dlg?.hasAttribute('data-h3c-surface') ?? false,
-            starFound: Boolean(star),
+            inlineFound: Boolean(cmp),
+            noModal: !modal,
+            hasFlip: Boolean(cmp?.querySelector('.h3ccmp-btn')),
           };
         }''')
-        assert tc_check['surface'] is True and tc_check['starFound'] is True, tc_check
-        assert_contrast(
-            report,
-            'rc1_take_compare_star',
-            page.evaluate("() => window.__measureContrast('dialog.h3ctcmp-dialog .h3ctcmp-star:not(.is-on)')"),
-            4.5,
-        )
+        assert tc_check['inlineFound'] is True and tc_check['noModal'] is True, tc_check
         # Switch to flip mode and prove Tab moves focus (NEVER flips) while F flips A <-> B
-        page.evaluate('window.__tcModal.setMode("flip")')
+        page.evaluate('studio.comparePlayer.setLayout("flip"); studio.root.focus({ preventScroll: true });')
         page.wait_for_timeout(60)
-        side_before = page.evaluate('window.__tcModal.flipSide')
+        side_before = page.evaluate('studio.comparePlayer.flipSide')
         page.keyboard.press('Tab')
         page.wait_for_timeout(40)
-        assert page.evaluate('window.__tcModal.flipSide') == side_before, 'Tab must NEVER hijack focus to flip A/B'
+        assert page.evaluate('studio.comparePlayer.flipSide') == side_before, 'Tab must NEVER hijack focus to flip A/B'
+        page.evaluate('studio.root.focus({ preventScroll: true })')
         page.keyboard.press('f')
         page.wait_for_timeout(40)
-        assert page.evaluate('window.__tcModal.flipSide') != side_before, 'F must flip A/B in TakeCompareModal'
-        v_tc = run_axe_contrast(page, axe_source, 'rc1_take_compare', include_selector='dialog.h3ctcmp-dialog')
+        assert page.evaluate('studio.comparePlayer.flipSide') != side_before, 'F must flip A/B in inline ComparePlayer'
+        v_tc = run_axe_contrast(page, axe_source, 'rc1_take_compare', include_selector='.h3ccmp-root')
         report['axe_violations']['rc1_take_compare'] = v_tc
-        assert not v_tc, f'axe-core contrast violations in TakeCompareModal: {json.dumps(v_tc, indent=2)}'
-        page.evaluate('window.__tcModal?.close?.()')
+        assert not v_tc, f'axe-core contrast violations in inline ComparePlayer: {json.dumps(v_tc, indent=2)}'
+        page.evaluate('studio.exitCompare()')
         page.wait_for_timeout(80)
 
         # 9c.4 ExportDialog -> NLE Interchange Tab (.otio + .zip bundle folded in)
