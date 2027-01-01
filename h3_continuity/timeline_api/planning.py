@@ -12,7 +12,8 @@ STUDIO_ONLY = "Replacement regions are reviewed and selected in the Studio."
 
 
 def media_units(units):
-    """The units whose media the full video verifies and snapshots; replacements and bypassed-action bridges stay out.
+    """The units whose media the full video verifies and snapshots; replacements, prerequisite-only disabled boxes,
+    and bypassed-action bridges stay out.
 
     An explicitly selected bypassed bridge (`action != 'bypassed'`, e.g. `selection.kind == 'bridges'`) stays included
     so `artifacts.finalize()` verifies and snapshots its rendered artifact while keeping `delta_frames == 0`.
@@ -20,15 +21,18 @@ def media_units(units):
     return [
         unit for unit in units
         if unit["kind"] != "replacement"
+        and not unit.get("prerequisite_only")
         and (unit["action"] != "bypassed" if "action" in unit else not unit.get("bypass"))
     ]
 
 
 def splice_ranges(units):
     """([{unit_id, range}], total frames) on the full-video clock. Zero-time `edit` bridges and legacy replacements
-    overlay the cut without adding frames; bypassed bridges are excluded."""
+    overlay the cut without adding frames; bypassed bridges and disabled/prerequisite-only boxes are excluded."""
     by_id, ranges, offset = {unit["id"]: unit for unit in units}, [], 0
     for unit in [u for u in units if u["kind"] == "box"]:
+        if unit.get("prerequisite_only") or unit.get("disabled"):
+            continue
         bridge = by_id.get("bridge:" + unit["box_id"])
         if bridge is not None and bridge.get("action") != "bypassed" and not bridge.get("bypass"):
             if bridge.get("mode") == "edit":
@@ -155,7 +159,7 @@ class Planner:
     def __init__(self, profiles, assets, native_status):
         self.profiles, self.assets, self.native_status = profiles, assets, native_status
 
-    def _units(self, project, scoped=True):
+    def _units(self, project, scoped=True, *, include_box_ids=(), include_bridge_ids=()):
         prepared = project["prepared"]
         parsed = rules.parse(canonical(prepared["timeline"]).decode("utf-8"))
         validate_managed_timeline(parsed)
@@ -170,11 +174,26 @@ class Planner:
         units, by_box = [], {}
         first_idx = rules.first_clip_index(parsed)
         last_idx = rules.last_clip_index(parsed)
+        box_id_to_index = {box.id: i for i, box in enumerate(parsed.boxes)}
+        explicit_box_set = set(include_box_ids or ())
+        explicit_bridge_set = set(include_bridge_ids or ())
+        extra_indices = {box_id_to_index[bid] for bid in explicit_box_set if bid in box_id_to_index}
+        for bridge in parsed.bridges:
+            if bridge["before"] in explicit_bridge_set:
+                b_idx = bridges.position(parsed, bridge)
+                extra_indices.add(b_idx)
+                p_idx = rules.previous_index(parsed, b_idx)
+                if p_idx is not None:
+                    extra_indices.add(p_idx)
+        prereq_reasons = rules.disabled_prerequisite_reasons(parsed, extra_indices=extra_indices)
+        included_indices = rules.required_box_indices(parsed, extra_indices=extra_indices)
         for index in rules.render_order(parsed):
-            box=parsed.boxes[index]
+            if index not in included_indices:
+                continue
+            box = parsed.boxes[index]
             dependencies = []
             if not rules.is_fresh(parsed, index):
-                dependencies.append("box:" + parsed.boxes[rules.previous_index(parsed,index)].id)
+                dependencies.append("box:" + parsed.boxes[rules.previous_index(parsed, index)].id)
             dependencies.extend("box:" + parsed.boxes[source].id for source, _, _ in rules.memory_sources(parsed, index))
             looping_multi = first_idx is not None and first_idx != index and rules.is_loop_closing(parsed, index)
             if looping_multi:
@@ -188,6 +207,12 @@ class Planner:
                     "generated_frames": length["generated"], "carried_frames": length["carried"],
                     "delivered_range": length["delivered_range"], "generated_range": length["generated_range"],
                     "input_sha256": digest(unit_identity)}
+            if rules.clip_disabled(parsed, index):
+                if index in prereq_reasons and box.id not in explicit_box_set:
+                    unit["prerequisite_only"] = True
+                    unit["prerequisite_reason"] = prereq_reasons[index]
+                else:
+                    unit["disabled"] = True
             conflict = rules.carry_conflict(parsed, index, context)
             if not conflict and box.loop_to_start and index == last_idx:
                 conflict = rules.loop_ineligible_reason(parsed, index)
@@ -209,6 +234,11 @@ class Planner:
             index = bridges.position(parsed, bridge)
             prev_idx = rules.previous_index(parsed, index)
             before, after = parsed.boxes[prev_idx].id, bridge["before"]
+            endpoint_disabled = rules.clip_disabled(parsed, index) or (
+                prev_idx is not None and rules.clip_disabled(parsed, prev_idx)
+            )
+            if (endpoint_disabled and after not in explicit_bridge_set) or before not in by_box or after not in by_box:
+                continue
             mode = bridges.bridge_mode(bridge)
             bypass = bool(bridge.get("bypass"))
             br_frames = bridges.bridge_frames(bridge)
@@ -263,7 +293,13 @@ class Planner:
             units.append(unit)
         for bridge in parsed.replacements:
             index = replacement.position(parsed, bridge)
-            before, after = parsed.boxes[rules.previous_index(parsed,index)].id, bridge["before"]
+            prev_idx = rules.previous_index(parsed, index)
+            before, after = parsed.boxes[prev_idx].id, bridge["before"]
+            endpoint_disabled = rules.clip_disabled(parsed, index) or (
+                prev_idx is not None and rules.clip_disabled(parsed, prev_idx)
+            )
+            if endpoint_disabled or before not in by_box or after not in by_box:
+                continue
             units.append({"id": "replacement:" + after, "kind": "replacement", "box_id": after,
                           "dependencies": ["box:" + before, "box:" + after], "left": bridge["left"],
                           "right": bridge["right"], "replaced_frames": bridge["left"] + bridge["right"],
@@ -289,10 +325,18 @@ class Planner:
         fresh = self.profiles.prepare(profile, project["sequence"], project["authored"], resolved)
         if fresh["fingerprint"] != prepared["fingerprint"]:
             raise APIError("prepared_inputs_changed", "Pinned prepared inputs have changed; revise the project.", status=409)
-        units = self._units(project)
-        # A record verified before this layer holds the stricter whole-project identity; it still proves its unit.
-        legacy = {unit["id"]: unit["input_sha256"] for unit in self._units(project, scoped=False)}
         selected = selection.get("ids", [])
+        sel_kind = selection.get("kind")
+        include_box_ids = selected if sel_kind == "boxes" else ()
+        include_bridge_ids = selected if sel_kind == "bridges" else ()
+        units = self._units(project, include_box_ids=include_box_ids, include_bridge_ids=include_bridge_ids)
+        # A record verified before this layer holds the stricter whole-project identity; it still proves its unit.
+        legacy = {
+            unit["id"]: unit["input_sha256"]
+            for unit in self._units(
+                project, scoped=False, include_box_ids=include_box_ids, include_bridge_ids=include_bridge_ids
+            )
+        }
         receipt = selection.get("rebuild_continuity")
         if receipt is not None:
             if not selection.get("rerender") or selected != [receipt["box"]]:
@@ -306,7 +350,6 @@ class Planner:
                 raise APIError("regeneration_changed", regeneration.CHANGED, status=409)
         known_boxes = {unit["box_id"] for unit in units if unit["kind"] == "box"}
         known_bridges = {unit["box_id"] for unit in units if unit["kind"] == "bridge"}
-        sel_kind = selection.get("kind")
         if sel_kind == "bridges":
             if set(selected) - known_bridges:
                 raise APIError("invalid_selection", "Selection contains an unknown bridge.", path="/selection/ids")
@@ -373,7 +416,7 @@ class Planner:
                 action = "render"
                 reasons.append(native.get("reason") or native.get("note") or (
                     "Native media lacks matching verified API input identity; conservatively render." if native.get("status") == "done"
-                    else "Full video requires this missing or stale unit."))
+                    else (unit.get("prerequisite_reason") or "Full video requires this missing or stale unit.")))
             if action == "reuse":
                 unit["input_sha256"] = record["input_sha256"]  # finalize checks the identity it was verified under
             unit.update(action=action, reasons=reasons, native_sha256=evidence)

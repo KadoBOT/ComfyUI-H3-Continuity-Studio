@@ -609,3 +609,78 @@ class NativeJobsTest(unittest.TestCase):
         self.assertEqual(self.jobs.status(handle)['state'], 'queued')
         paths = [r['path'] for r in self.host.requests]
         self.assertEqual(paths, ['/history/' + handle.id, '/queue'])
+
+    def test_fallback_plan_skips_standalone_disabled_boxes_and_adjacent_bridges(self):
+        self.line = dict(
+            version=1,
+            requires=['clip-edits-1'],
+            boxes=[
+                dict(id='a', frames=22, seed=1, prompt='A'),
+                dict(id='b', frames=22, seed=2, prompt='B', cut=True, disabled=True),
+                dict(id='c', frames=22, seed=3, prompt='C', cut=True),
+            ],
+            bridges=[
+                dict(before='b', frames=22, seed=4, prompt='AB', mode='insert'),
+                dict(before='c', frames=22, seed=5, prompt='BC', mode='insert'),
+            ],
+        )
+        self.api['2']['inputs']['timeline'] = json.dumps(self.line)
+        self.context['timeline'] = self.line
+        self.context['native_status'] = {
+            'boxes': [
+                dict(id='a', status='done', index=1),
+                dict(id='b', status='disabled', index=2),
+                dict(id='c', status='done', index=3),
+            ],
+            'bridges': [
+                dict(box='b', mode='insert', status='disabled'),
+                dict(box='c', mode='insert', status='disabled'),
+            ],
+        }
+        planned = self.plan({'kind': 'all'})
+        self.assertIsNone(planned['plan']['unit'])
+
+        # Explicit selection of disabled box still works.
+        explicit_box = self.plan({'kind': 'boxes', 'ids': ['b']})
+        self.assertEqual(explicit_box['plan']['unit'], dict(kind='box', id='b', index=2))
+
+        # Explicit selection of disabled-adjacent bridge still works.
+        explicit_bridge = self.plan({'kind': 'bridges', 'ids': ['b']})
+        self.assertEqual(explicit_bridge['plan']['unit'], dict(kind='bridge', id='b'))
+
+    def test_fallback_plan_schedules_disabled_prerequisite_and_enabled_bridges(self):
+        self.line = dict(
+            version=1,
+            requires=['clip-edits-1'],
+            boxes=[
+                dict(id='a', frames=22, seed=1, prompt='A', disabled=True),
+                dict(id='b', frames=17, seed=2, prompt='B', cut=False),
+                dict(id='c', frames=22, seed=3, prompt='C', cut=True),
+            ],
+            bridges=[
+                dict(before='b', frames=22, seed=4, prompt='AB', mode='insert'),
+                dict(before='c', frames=22, seed=5, prompt='BC', mode='insert'),
+            ],
+        )
+        self.api['2']['inputs']['timeline'] = json.dumps(self.line)
+        self.context['timeline'] = self.line
+        self.context['native_status'] = {
+            'boxes': [
+                dict(id='a', status='next', index=1, disabled_prerequisite=True),
+                dict(id='b', status='pending', index=2),
+                dict(id='c', status='done', index=3),
+            ],
+            'bridges': [
+                dict(box='b', mode='insert', status='disabled'),
+                dict(box='c', mode='insert', status='pending'),
+            ],
+        }
+        planned = self.plan({'kind': 'all'})
+        self.assertEqual(planned['plan']['unit'], dict(kind='box', id='a', index=1))
+
+        # Once boxes a, b, c are done, fallback skips disabled-adjacent bridge 'b' and picks enabled bridge 'c'.
+        self.context['native_status']['boxes'][0]['status'] = 'done'
+        self.context['native_status']['boxes'][1]['status'] = 'done'
+        planned_br = self.plan({'kind': 'all'})
+        self.assertEqual(planned_br['plan']['unit'], dict(kind='bridge', id='c'))
+

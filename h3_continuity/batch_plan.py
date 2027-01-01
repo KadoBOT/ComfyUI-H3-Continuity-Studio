@@ -21,7 +21,9 @@ _REQUIRED_SETTINGS = ("width", "height", "context_frames", "carry_audio", "ref_i
 _AUTO_LAYER_STATUSES = frozenset(("pending", "waiting", "next"))
 
 
-def _is_excluded(parsed, index: int) -> bool:
+def _is_excluded(parsed, index: int, *, required_indices: set[int] | None = None) -> bool:
+    if rules.clip_disabled(parsed, index) and (required_indices is None or index not in required_indices):
+        return True
     return (
         rules.is_imported(parsed, index)
         or stacks._box_source_take(parsed, index) is not None
@@ -567,7 +569,9 @@ def inspect(
                 status_done.add(i)
     taken = status_done | kept
 
-    eligible = {i for i in range(count) if not _is_excluded(parsed, i)}
+    prereq_reasons = rules.disabled_prerequisite_reasons(parsed, manifest=manifest)
+    required_indices = rules.required_box_indices(parsed, manifest=manifest)
+    eligible = {i for i in range(count) if not _is_excluded(parsed, i, required_indices=required_indices)}
     canonical_order = [i for i in rules.render_order(parsed) if i in eligible]
     ordered_ids = [parsed.boxes[i].id for i in canonical_order]
     saved_eligible = eligible & (done | kept)
@@ -674,11 +678,16 @@ def inspect(
         }
         if ge_meta is not None:
             box_meta[box.id]["generative_extend"] = ge_meta
+        if idx in prereq_reasons:
+            box_meta[box.id]["disabled_prerequisite"] = True
+            box_meta[box.id]["prerequisite_reason"] = prereq_reasons[idx]
+            if not box_meta[box.id]["reason"]:
+                box_meta[box.id]["reason"] = prereq_reasons[idx]
 
     found_layers = layers.states(folder, parsed, manifest, taken, known, context, None) if parsed.layers else []
     raw_layers_by_idx: dict[int, list] = {}
     for state in found_layers:
-        if state.index in eligible:
+        if state.index in eligible and not rules.clip_disabled(parsed, state.index):
             raw_layers_by_idx.setdefault(state.index, []).append(state)
     layers_meta = []
     for idx in canonical_order:
@@ -731,6 +740,8 @@ def inspect(
                 can_auto_render = False
                 has_selected = bool(bridge.get("selected"))
             prev_idx = rules.previous_index(parsed, index)
+            if rules.clip_disabled(parsed, index) or (prev_idx is not None and rules.clip_disabled(parsed, prev_idx)):
+                continue
             bridges_meta.append({
                 "id": bridge_id,
                 "number": index + 1,
@@ -747,6 +758,10 @@ def inspect(
             if state is None:
                 continue
             prev_idx = rules.previous_index(parsed, state.index)
+            if rules.clip_disabled(parsed, state.index) or (
+                prev_idx is not None and rules.clip_disabled(parsed, prev_idx)
+            ):
+                continue
             endpoints_ready = (prev_idx is None or prev_idx in taken or prev_idx in eligible) and (
                 state.index in taken or state.index in eligible
             )

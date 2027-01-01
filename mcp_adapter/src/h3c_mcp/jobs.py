@@ -613,11 +613,79 @@ class NativeJobs:
         else:
             if kind == 'boxes' and selection.get('unfreeze_ending'):
                 use_unfreeze = True
+            disabled_ids = {
+                b.get('id')
+                for b in boxes
+                if isinstance(b, dict) and b.get('disabled') is True and isinstance(b.get('id'), str)
+            }
+            pred_by_id: dict[str, str | None] = {}
+            if isinstance(line.get('tracks'), list) and line.get('tracks'):
+                by_track: dict[str, list[tuple[int, int, dict]]] = {}
+                for i, b in enumerate(boxes):
+                    if isinstance(b, dict) and isinstance(b.get('id'), str):
+                        t_id = str(b.get('track') or '')
+                        by_track.setdefault(t_id, []).append((int(b.get('start') or 0), i, b))
+                for items in by_track.values():
+                    items.sort(key=lambda item: (item[0], item[1]))
+                    for pos, (_, _, b) in enumerate(items):
+                        pred_by_id[b['id']] = items[pos - 1][2]['id'] if pos > 0 else None
+            else:
+                for i, b in enumerate(boxes):
+                    if isinstance(b, dict) and isinstance(b.get('id'), str):
+                        pred_by_id[b['id']] = boxes[i - 1].get('id') if i > 0 and isinstance(boxes[i - 1], dict) else None
+
+            required_disabled_ids: set[str] = set()
+            if disabled_ids:
+                box_by_id = {b['id']: b for b in boxes if isinstance(b, dict) and isinstance(b.get('id'), str)}
+                enabled_queue = [
+                    b['id'] for b in boxes
+                    if isinstance(b, dict) and isinstance(b.get('id'), str) and b['id'] not in disabled_ids
+                ]
+                seen_ids = set(enabled_queue)
+                while enabled_queue:
+                    cur_id = enabled_queue.pop(0)
+                    cur_box = box_by_id.get(cur_id) or {}
+                    deps: list[str] = []
+                    if cur_box.get('cut') is not True:
+                        p_id = pred_by_id.get(cur_id)
+                        if isinstance(p_id, str):
+                            deps.append(p_id)
+                    mem_clips = cur_box.get('memory_clips')
+                    if isinstance(mem_clips, list):
+                        for m_id in mem_clips:
+                            if isinstance(m_id, str):
+                                deps.append(m_id)
+                    if cur_box.get('loop_to_start') is True and boxes and isinstance(boxes[0], dict):
+                        first_id = boxes[0].get('id')
+                        if isinstance(first_id, str) and first_id != cur_id:
+                            deps.append(first_id)
+                    for dep_id in deps:
+                        if dep_id in disabled_ids:
+                            required_disabled_ids.add(dep_id)
+                        if dep_id not in seen_ids and dep_id in box_by_id:
+                            seen_ids.add(dep_id)
+                            enabled_queue.append(dep_id)
+
             if kind in ('all', 'boxes'):
                 for index, box in enumerate(boxes):
-                    if (kind == 'boxes' and box['id'] in ids) or (kind == 'all' and by_id.get(box['id'], {}).get('status') not in ('done', 'outdated')):
-                        unit = dict(kind='box', id=box['id'], index=index + 1)
+                    box_id = box['id']
+                    if kind == 'boxes' and box_id in ids:
+                        unit = dict(kind='box', id=box_id, index=index + 1)
                         break
+                    if kind == 'all':
+                        row = by_id.get(box_id, {})
+                        row_status = row.get('status')
+                        is_disabled_skip = (
+                            row_status == 'disabled'
+                            or (
+                                box_id in disabled_ids
+                                and not row.get('disabled_prerequisite')
+                                and box_id not in required_disabled_ids
+                            )
+                        )
+                        if not is_disabled_skip and row_status not in ('done', 'outdated'):
+                            unit = dict(kind='box', id=box_id, index=index + 1)
+                            break
             if unit is None and kind in ('all', 'bridges'):
                 bridge_by_before = {
                     b.get('before'): b
@@ -635,10 +703,15 @@ class NativeJobs:
                         or (row.get('bypass') is None and bridge_def.get('bypass') is True)
                         or row.get('status') == 'bypassed'
                     )
+                    is_disabled_bridge = (
+                        row.get('status') == 'disabled'
+                        or identity in disabled_ids
+                        or pred_by_id.get(identity) in disabled_ids
+                    )
                     if kind == 'bridges' and identity in ids:
                         unit = dict(kind='bridge', id=identity)
                         break
-                    if kind == 'all' and not is_bypassed and row.get('status') != 'done':
+                    if kind == 'all' and not is_bypassed and not is_disabled_bridge and row.get('status') != 'done':
                         unit = dict(kind='bridge', id=identity)
                         break
             if unit is None and kind == 'layers':
