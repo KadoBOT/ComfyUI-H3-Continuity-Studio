@@ -59,7 +59,7 @@ import {
   createPixelTrackAdapter,
   bindPointerDrag,
 } from './h3c_timeline_interactions.mjs?v=9116a3f62aa4';
-import { placeClip } from './h3c_track_editor.mjs?v=baf9398666bb';
+import { placeClip } from './h3c_track_editor.mjs?v=900d56b955f7';
 import { formatLabelWithShortcut, normalizeShortcutMode } from './h3c_shortcuts.mjs?v=170573f7fdcc';
 import {
   applyClipRetimeEdit,
