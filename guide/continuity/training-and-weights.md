@@ -18,16 +18,16 @@ pip install -r requirements-training.txt
 
 Every continuity weight artifact is defined by a recipe under `configs/training/` and registered in `h3_continuity/weights/manifest.json`:
 
-| Recipe | Output weight | Kind | Storage | ComfyUI loader | Compatible nodes |
+| Recipe | Output weight | Kind | Storage | ComfyUI loader | Runtime consumers |
 | --- | --- | --- | --- | --- | --- |
 | `configs/training/seam_continuity_lora.yaml` | `h3_seam_continuity_lora_v1.safetensors` | `dit_lora` | Bundled (`2.53 MB`) | `LoraLoaderModelOnly` | `H3C_ContinuationModel`, `H3C_ClipLoraRouter`, `H3C_LearnedContinuity` |
 | `configs/training/antiburn_universal_lora.yaml` | `h3_antiburn_universal_v1.safetensors` | `dit_lora` | External (`> 5 MB` budget, `unpublished`) | `LoraLoaderModelOnly` | `H3C_ContinuationModel`, `H3C_ClipLoraRouter` |
-| `configs/training/vae_roundtrip_calibrator.yaml` | `h3_vae_roundtrip_calibrator_v1.safetensors` | `vae_calibrator` | Bundled (`0.075 MB`) | `learned_continuity` | `H3C_ContextAVDecode`, `H3C_ExportContinuousLatent`, `H3C_Timeline`, `H3C_LearnedContinuity` |
+| `configs/training/vae_roundtrip_calibrator.yaml` | `h3_vae_roundtrip_calibrator_v1.safetensors` | `vae_calibrator` | Bundled (`0.075 MB`) | `learned_continuity` | `H3C_Timeline`, `H3C_LearnedContinuity` (encode-time only) |
 | `configs/training/seam_transition_adapter.yaml` | `h3_seam_transition_adapter_v1.safetensors` | `seam_adapter` | Bundled (`0.024 MB`) | `learned_continuity` | `H3C_ContinuityProtection`, `H3C_SeamLatentPolish` |
 
 - **`seam_continuity_lora.yaml`**: Rank-4 MiniMax H3 DiT continuation seam-continuity LoRA targeting mid-late attention blocks (`20, 24, 28, 32, 36, 40, 44, 47`, `qkv_proj` and `out_proj`).
 - **`antiburn_universal_lora.yaml`**: Rank-8 universal anti-burn continuation LoRA targeting lighting and contrast blocks (`26, 29, 31, 32, 33, 36, 38, 40, 42, 44, 47`, `qkv_proj` and `out_proj`) to suppress cumulative exposure burn, saturation creep, and high-frequency ringing.
-- **`vae_roundtrip_calibrator.yaml`**: Two-stage Video VAE latent calibrator (`PhasePhotometricProjector` + `H3LatentRoundtripCalibrator`) trained on multi-hop `EncoderFCN3D` + `ViT3DDecoder` rollouts.
+- **`vae_roundtrip_calibrator.yaml`**: Two-stage Video VAE latent calibrator (`PhasePhotometricProjector` + `H3LatentRoundtripCalibrator`) trained on multi-hop `EncoderFCN3D` + `ViT3DDecoder` rollouts. Calibration runs strictly at encode time via `H3C_Timeline` and `H3C_LearnedContinuity`; `H3C_ContextAVDecode` and `H3C_ExportContinuousLatent` remain listed in `manifest.json` only as compatibility-only non-consumers whose retained `vae_calibrator_strength` inputs are ignored with a warning.
 - **`seam_transition_adapter.yaml`**: Low-rank phase-aware latent seam transition smoother (`H3SeamTransitionAdapter`) operating strictly on post-carry tokens `[ctx_tok : ctx_tok + 6]` with `carryErr == 0.0`.
 
 ## Unified training CLI (`python -m tools.training`)

@@ -14,14 +14,16 @@ pip install -r requirements-training.txt
 
 ## Declarative YAML Recipes (`configs/training/`)
 
-Every entry below matches `h3_continuity/weights/manifest.json`:
+Every recipe, artifact, and loader below matches `h3_continuity/weights/manifest.json`:
 
-| Recipe | Output Weight | Kind | Storage | ComfyUI Loader | Compatible Nodes |
+| Recipe | Output Weight | Kind | Storage | ComfyUI Loader | Runtime Consumers |
 |---|---|---|---|---|---|
 | `configs/training/seam_continuity_lora.yaml` | `h3_seam_continuity_lora_v1.safetensors` | `dit_lora` | Bundled (`2.53 MB`) | `LoraLoaderModelOnly` | `H3C_ContinuationModel`, `H3C_ClipLoraRouter`, `H3C_LearnedContinuity` |
 | `configs/training/antiburn_universal_lora.yaml` | `h3_antiburn_universal_v1.safetensors` | `dit_lora` | External (`> 5 MB` budget, `unpublished`) | `LoraLoaderModelOnly` | `H3C_ContinuationModel`, `H3C_ClipLoraRouter` |
-| `configs/training/vae_roundtrip_calibrator.yaml` | `h3_vae_roundtrip_calibrator_v1.safetensors` | `vae_calibrator` | Bundled (`0.075 MB`) | `learned_continuity` | `H3C_ContextAVDecode`, `H3C_ExportContinuousLatent`, `H3C_Timeline`, `H3C_LearnedContinuity` |
+| `configs/training/vae_roundtrip_calibrator.yaml` | `h3_vae_roundtrip_calibrator_v1.safetensors` | `vae_calibrator` | Bundled (`0.075 MB`) | `learned_continuity` | `H3C_Timeline`, `H3C_LearnedContinuity` (encode-time only) |
 | `configs/training/seam_transition_adapter.yaml` | `h3_seam_transition_adapter_v1.safetensors` | `seam_adapter` | Bundled (`0.024 MB`) | `learned_continuity` | `H3C_ContinuityProtection`, `H3C_SeamLatentPolish` |
+
+> **Note:** VAE round-trip calibration runs strictly at encode time via `H3C_Timeline` and `H3C_LearnedContinuity`. `H3C_ContextAVDecode` and `H3C_ExportContinuousLatent` remain listed under `compatible_nodes` in `configs/training/vae_roundtrip_calibrator.yaml` and `h3_continuity/weights/manifest.json` only as compatibility-only non-consumers; their retained `vae_calibrator_strength` inputs are deprecated and ignored with a warning.
 
 ## CLI Workflow (`python -m tools.training <command>`)
 
