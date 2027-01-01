@@ -1351,6 +1351,233 @@ class SceneMemoryLoRATests(unittest.TestCase):
         self.assertTrue(torch.equal(loaded_v2.layers["blocks.24.attn.qkv_proj"][1], torch.full((24, 4), 2.0)))
         self.assertEqual(loaded_v2.metadata.get("tag"), "v2")
 
+    def test_adapt_and_get_or_adapt_return_cpu_resident_adapters(self):
+        patcher = make_mock_patcher(num_layers=32, seed=61)
+        dm = patcher.model.diffusion_model
+        x_root = torch.randn((1, 24, 5, 4, 4), generator=torch.Generator("cpu").manual_seed(61))
+
+        adapted = scene_lora.adapt_scene_lora(dm, x_root, rank=4, steps=2, lr=5e-3, blocks="24-26", seed=61)
+        self.assertGreater(len(adapted.layers), 0)
+        for key, (a_t, b_t) in adapted.layers.items():
+            self.assertEqual(a_t.device.type, "cpu", f"{key}.A must reside on CPU")
+            self.assertEqual(b_t.device.type, "cpu", f"{key}.B must reside on CPU")
+
+        seq_dir = os.path.join(self.tmpdir, "cpu_adapter_seq")
+        e1 = write_saved_segment(seq_dir, index=1, box_id="b1", video=x_root)
+        seg2 = nodes.SegmentPlan(
+            sequence=nodes.SequenceRef("cpu_adapter_seq", seq_dir, 2, e1, None, None),
+            context_frames=0,
+            carried_ticks=0,
+            frames=22,
+            latent_size=(4, 4),
+            carried_video=None,
+            carried_audio=None,
+            scene_lora_source={"status": "ready", "root_index": 0, "root_box": "b1", "source": e1},
+        )
+        returned_adapter, cache_path, was_cached = scene_lora.get_or_adapt_scene_lora(
+            patcher, seg2, rank=4, steps=2, lr=5e-3, blocks="24-26"
+        )
+        self.assertFalse(was_cached)
+        self.assertIs(returned_adapter, scene_lora.load_scene_lora(cache_path))
+        for key, (a_t, b_t) in returned_adapter.layers.items():
+            self.assertEqual(a_t.device.type, "cpu", f"returned {key}.A must reside on CPU")
+            self.assertEqual(b_t.device.type, "cpu", f"returned {key}.B must reside on CPU")
+
+    def test_patch_model_outer_sample_reuses_and_clears_device_cache_and_fallback_cleans_up(self):
+        patcher = make_mock_patcher(num_layers=32, seed=71)
+        dm = patcher.model.diffusion_model
+        x_root = torch.randn((1, 24, 5, 4, 4), generator=torch.Generator("cpu").manual_seed(71))
+        adapter = scene_lora.adapt_scene_lora(dm, x_root, rank=4, steps=2, lr=5e-3, blocks="24-26", seed=71)
+        # Store FP16 CPU weights so attach_lora_hooks exercises the device_cache FP32 copy path on CPU.
+        for k, (a_t, b_t) in list(adapter.layers.items()):
+            adapter.layers[k] = (a_t.to(torch.float16), b_t.to(torch.float16))
+
+        patched = scene_lora.patch_model_with_scene_lora(patcher, adapter, strength=0.85)
+        # Re-patching replaces the OUTER_SAMPLE wrapper rather than stacking duplicates.
+        patched = scene_lora.patch_model_with_scene_lora(patched, adapter, strength=0.85)
+        outer_wrappers = pe.get_all_wrappers(pe.WrappersMP.OUTER_SAMPLE, patched.model_options, is_model_options=True)
+        self.assertEqual(len(outer_wrappers), 1)
+        outer_wrapper = outer_wrappers[0]
+
+        captured_caches: list[dict] = []
+        orig_attach = scene_lora.attach_lora_hooks
+
+        def _spy_attach(*args, **kwargs):
+            dc = kwargs.get("device_cache")
+            if isinstance(dc, dict):
+                captured_caches.append(dc)
+            return orig_attach(*args, **kwargs)
+
+        probe = torch.randn((1, 24, 2, 4, 4), generator=torch.Generator("cpu").manual_seed(72))
+
+        with mock.patch.object(scene_lora, "attach_lora_hooks", side_effect=_spy_attach):
+            # 1. Active OUTER_SAMPLE: device_cache persists across denoising steps, then clears on exit.
+            step_tensor_ids: list[dict[tuple[str, str], tuple[int, int]]] = []
+
+            def _multi_step_executor(*_args, **_kwargs):
+                for _ in range(3):
+                    _ = evaluate_patcher_video(patched, probe, sigma=0.5)
+                    self.assertTrue(captured_caches)
+                    dc = captured_caches[-1]
+                    self.assertGreater(len(dc), 0, "device_cache must stay populated across steps inside OUTER_SAMPLE")
+                    step_tensor_ids.append({k: (id(v[0]), id(v[1])) for k, v in dc.items()})
+                return "sampled"
+
+            res = outer_wrapper(_multi_step_executor)
+            self.assertEqual(res, "sampled")
+            self.assertEqual(step_tensor_ids[0], step_tensor_ids[1], "Weights must not re-upload on step 2")
+            self.assertEqual(step_tensor_ids[1], step_tensor_ids[2], "Weights must not re-upload on step 3")
+            self.assertEqual(len(captured_caches[-1]), 0, "device_cache must be empty after OUTER_SAMPLE finishes")
+
+            # 2. Exception inside OUTER_SAMPLE still clears device_cache.
+            def _failing_executor(*_args, **_kwargs):
+                _ = evaluate_patcher_video(patched, probe, sigma=0.5)
+                self.assertGreater(len(captured_caches[-1]), 0)
+                raise RuntimeError("simulated sampler OOM")
+
+            with self.assertRaisesRegex(RuntimeError, "simulated sampler OOM"):
+                outer_wrapper(_failing_executor)
+            self.assertEqual(len(captured_caches[-1]), 0, "device_cache must be empty after OUTER_SAMPLE raises")
+
+            # 3. Direct forward call outside OUTER_SAMPLE via _unet_wrapper clears device_cache immediately.
+            _ = evaluate_patcher_video(patched, probe, sigma=0.5)
+            self.assertEqual(len(captured_caches[-1]), 0, "Direct _unet_wrapper call outside OUTER_SAMPLE must clear device_cache")
+
+            # 4. Direct forward call outside OUTER_SAMPLE via _diffusion_wrapper clears device_cache on return & error.
+            diff_wrappers = pe.get_all_wrappers(pe.WrappersMP.DIFFUSION_MODEL, patched.model_options, is_model_options=True)
+            self.assertEqual(len(diff_wrappers), 1)
+            diff_wrapper = diff_wrappers[0]
+
+            def _direct_diff_exec(*_a, **_kw):
+                return scene_lora.predict_video_velocity(dm, probe, 0.5)
+
+            _ = diff_wrapper(_direct_diff_exec)
+            self.assertEqual(len(captured_caches[-1]), 0, "Direct _diffusion_wrapper call must clear device_cache")
+
+            def _failing_diff_exec(*_a, **_kw):
+                _ = scene_lora.predict_video_velocity(dm, probe, 0.5)
+                self.assertGreater(len(captured_caches[-1]), 0)
+                raise RuntimeError("direct forward failure")
+
+            with self.assertRaisesRegex(RuntimeError, "direct forward failure"):
+                diff_wrapper(_failing_diff_exec)
+            self.assertEqual(len(captured_caches[-1]), 0, "Failing direct _diffusion_wrapper call must clear device_cache")
+
+    def test_get_or_adapt_passes_positive_memory_required_and_scales_with_ttt_config(self):
+        import comfy.model_management as cmm
+
+        patcher = make_mock_patcher(num_layers=50, seed=81)
+        dm = patcher.model.diffusion_model
+
+        est_base = scene_lora._estimate_ttt_memory_required(
+            dm, blocks="24-28", targets="attn", rank=4, spatial_crop=16, max_tokens=2
+        )
+        est_bigger_crop = scene_lora._estimate_ttt_memory_required(
+            dm, blocks="24-28", targets="attn", rank=4, spatial_crop=32, max_tokens=2
+        )
+        est_more_tokens = scene_lora._estimate_ttt_memory_required(
+            dm, blocks="24-28", targets="attn", rank=4, spatial_crop=16, max_tokens=6
+        )
+        est_higher_rank = scene_lora._estimate_ttt_memory_required(
+            dm, blocks="24-28", targets="attn", rank=12, spatial_crop=16, max_tokens=2
+        )
+        est_more_blocks = scene_lora._estimate_ttt_memory_required(
+            dm, blocks="24-40", targets="attn", rank=4, spatial_crop=16, max_tokens=2
+        )
+        self.assertGreater(est_base, 0)
+        self.assertGreater(est_bigger_crop, est_base)
+        self.assertGreater(est_more_tokens, est_base)
+        self.assertGreater(est_higher_rank, est_base)
+        self.assertGreater(est_more_blocks, est_base)
+
+        seq_dir = os.path.join(self.tmpdir, "vram_budget_seq")
+        x_root = torch.randn((1, 24, 5, 4, 4), generator=torch.Generator("cpu").manual_seed(82))
+        e1 = write_saved_segment(seq_dir, index=1, box_id="b1", video=x_root)
+        seg2 = nodes.SegmentPlan(
+            sequence=nodes.SequenceRef("vram_budget_seq", seq_dir, 2, e1, None, None),
+            context_frames=0,
+            carried_ticks=0,
+            frames=22,
+            latent_size=(4, 4),
+            carried_video=None,
+            carried_audio=None,
+            scene_lora_source={"status": "ready", "root_index": 0, "root_box": "b1", "source": e1},
+        )
+        fake_adapter = scene_lora.adapt_scene_lora(dm, x_root, rank=4, steps=1, lr=5e-3, blocks="24-28", seed=82)
+        expected_mem = scene_lora._estimate_ttt_memory_required(
+            dm, blocks="24-28", targets="attn", rank=4, spatial_crop=24, max_tokens=5
+        )
+        patcher.load_device = torch.device("cuda", 0)
+        with mock.patch.object(cmm, "load_models_gpu") as spy_load, \
+                mock.patch.object(cmm, "soft_empty_cache"), \
+                mock.patch.object(scene_lora, "adapt_scene_lora", return_value=fake_adapter):
+            _, _, was_cached = scene_lora.get_or_adapt_scene_lora(
+                patcher, seg2, rank=4, steps=1, lr=5e-3, blocks="24-28", spatial_crop=24, max_tokens=5
+            )
+        self.assertFalse(was_cached)
+        spy_load.assert_called_once_with([patcher], memory_required=expected_mem)
+        self.assertGreater(spy_load.call_args.kwargs["memory_required"], 0)
+
+    def test_ttt_autograd_context_chunks_mlp_differentiably_without_disabling_mlp_chunk_tokens(self):
+        import comfy.ops
+
+        orig_chunk_tokens = mm_model.MLP_CHUNK_TOKENS
+        orig_mlp_forward = mm_model.MLP.forward
+        orig_ss = mm_model._mod_scale_shift
+        orig_mg = mm_model._mod_gate
+        self.addCleanup(setattr, mm_model, "MLP_CHUNK_TOKENS", orig_chunk_tokens)
+        mm_model.MLP_CHUNK_TOKENS = 4
+
+        torch.manual_seed(91)
+        mlp = mm_model.MLP(hidden=16, ffn=32, dtype=torch.float32, device="cpu", operations=comfy.ops.manual_cast)
+        with torch.no_grad():
+            gen_w = torch.Generator("cpu").manual_seed(91)
+            for p in mlp.parameters():
+                p.copy_(torch.randn(p.shape, generator=gen_w, dtype=torch.float32) * (1.0 / (p.shape[-1] ** 0.5)))
+        x_base = torch.randn((10, 16), dtype=torch.float32)
+
+        # Reference unchunked forward + backward outside _ttt_autograd_context
+        x_ref = x_base.clone().detach().requires_grad_(True)
+        y_ref = orig_mlp_forward(mlp, x_ref)
+        y_ref.pow(2).mean().backward()
+        ref_grad = x_ref.grad.detach().clone()
+
+        chunk_calls = [0]
+
+        def _counting_orig_mlp(mlp_self, x_in):
+            chunk_calls[0] += 1
+            return orig_mlp_forward(mlp_self, x_in)
+
+        with mock.patch.object(mm_model.MLP, "forward", _counting_orig_mlp):
+            with scene_lora._ttt_autograd_context():
+                # Must NOT disable MLP_CHUNK_TOKENS with 1 << 30
+                self.assertEqual(mm_model.MLP_CHUNK_TOKENS, 4)
+                x_chunked = x_base.clone().detach().requires_grad_(True)
+                y_chunked = mlp(x_chunked)
+                y_chunked.pow(2).mean().backward()
+                self.assertTrue(torch.allclose(y_chunked, y_ref, atol=1e-5))
+                self.assertTrue(torch.allclose(x_chunked.grad, ref_grad, atol=1e-5))
+                # 10 tokens split by chunk_limit=4 -> 3 chunks (4, 4, 2)
+                self.assertEqual(chunk_calls[0], 3)
+
+            # Original state restored after normal exit
+            self.assertIs(mm_model.MLP.forward, _counting_orig_mlp)
+
+        self.assertIs(mm_model.MLP.forward, orig_mlp_forward)
+        self.assertIs(mm_model._mod_scale_shift, orig_ss)
+        self.assertIs(mm_model._mod_gate, orig_mg)
+        self.assertEqual(mm_model.MLP_CHUNK_TOKENS, 4)
+
+        # Also verify restoration when an exception is raised inside _ttt_autograd_context
+        with self.assertRaisesRegex(RuntimeError, "abort ttt"):
+            with scene_lora._ttt_autograd_context():
+                self.assertEqual(mm_model.MLP_CHUNK_TOKENS, 4)
+                raise RuntimeError("abort ttt")
+        self.assertIs(mm_model.MLP.forward, orig_mlp_forward)
+        self.assertIs(mm_model._mod_scale_shift, orig_ss)
+        self.assertIs(mm_model._mod_gate, orig_mg)
+        self.assertEqual(mm_model.MLP_CHUNK_TOKENS, 4)
+
 
 if __name__ == "__main__":
     unittest.main()
