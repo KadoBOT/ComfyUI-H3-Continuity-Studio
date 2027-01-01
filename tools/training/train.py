@@ -991,6 +991,32 @@ def _sanitize_json_value(obj: Any) -> Any:
     return obj
 
 
+def _dit_lora_checkpoints_dir(out_dir: Path, recipe_name: str) -> Path:
+    """Return the recipe-scoped DiT LoRA checkpoints directory ``<out_dir>/checkpoints/<recipe_name>``."""
+    raw_name = str(recipe_name).strip()
+    if (
+        not raw_name
+        or raw_name in (".", "..")
+        or "/" in raw_name
+        or "\\" in raw_name
+        or "\x00" in raw_name
+        or Path(raw_name).parts != (raw_name,)
+        or Path(raw_name).name != raw_name
+    ):
+        raise ValueError(
+            f"Invalid recipe name for checkpoints directory: {recipe_name!r} "
+            "(must be a single non-empty path segment without separators or '..')."
+        )
+    checkpoints_root = (out_dir / "checkpoints").resolve()
+    scoped_dir = out_dir / "checkpoints" / raw_name
+    if scoped_dir.resolve().parent != checkpoints_root:
+        raise ValueError(
+            f"Invalid recipe name for checkpoints directory: {recipe_name!r} "
+            "(resolved path escapes checkpoints root)."
+        )
+    return scoped_dir
+
+
 def _clear_stale_checkpoints_dir(checkpoints_dir: Path) -> None:
     """Remove stale step checkpoints, ``latest.json``, ``best.safetensors``, and ``best_step_*.safetensors`` on a fresh run."""
     if not checkpoints_dir.is_dir():
@@ -1164,7 +1190,12 @@ def _save_dit_lora_checkpoint(
     return weights_path, state_path, kept_steps
 
 
-def _resolve_resume_checkpoint(resume_arg: str, checkpoints_dir: Path) -> tuple[Path, Path]:
+def _resolve_resume_checkpoint(
+    resume_arg: str,
+    checkpoints_dir: Path,
+    *,
+    legacy_checkpoints_dir: Path | None = None,
+) -> tuple[Path, Path]:
     """Resolve ``--resume`` ('latest', directory, .state.pt, or .safetensors) to ``(weights_path, state_path)``."""
     raw = str(resume_arg).strip()
     if not raw:
@@ -1198,7 +1229,18 @@ def _resolve_resume_checkpoint(resume_arg: str, checkpoints_dir: Path) -> tuple[
         return w_path, s_path
 
     if raw == "latest":
-        return _latest_in_dir(checkpoints_dir)
+        try:
+            return _latest_in_dir(checkpoints_dir)
+        except FileNotFoundError as scoped_exc:
+            if (
+                legacy_checkpoints_dir is not None
+                and legacy_checkpoints_dir.resolve() != checkpoints_dir.resolve()
+            ):
+                try:
+                    return _latest_in_dir(legacy_checkpoints_dir)
+                except FileNotFoundError:
+                    pass
+            raise scoped_exc
 
     p = Path(raw)
     if p.is_dir():
@@ -1491,7 +1533,8 @@ def train_dit_lora(
     if resolved_eval_every < 0:
         raise ValueError(f"eval_every must be >= 0, got {resolved_eval_every}")
 
-    checkpoints_dir = out_dir / "checkpoints"
+    legacy_checkpoints_dir = out_dir / "checkpoints"
+    checkpoints_dir = _dit_lora_checkpoints_dir(out_dir, recipe.name)
     best_ckpt_path = checkpoints_dir / "best.safetensors"
 
     lora_export_metadata = {
@@ -1518,7 +1561,11 @@ def train_dit_lora(
     if resume is None:
         _clear_stale_checkpoints_dir(checkpoints_dir)
     else:
-        w_path, s_path = _resolve_resume_checkpoint(resume, checkpoints_dir)
+        w_path, s_path = _resolve_resume_checkpoint(
+            resume,
+            checkpoints_dir,
+            legacy_checkpoints_dir=legacy_checkpoints_dir,
+        )
         loaded_lora_sd, ckpt_state = _load_dit_lora_checkpoint(
             w_path,
             s_path,
@@ -1944,7 +1991,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--resume",
         default=None,
-        help="Resume DiT LoRA training from 'latest' or an explicit checkpoint path under <output_dir>/checkpoints/",
+        help="Resume DiT LoRA training from 'latest' or an explicit checkpoint path under <output_dir>/checkpoints/<recipe_name>/",
     )
     parser.add_argument(
         "--allow-regression",

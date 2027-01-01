@@ -7292,7 +7292,7 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
                 self.assertIn("eta=", ln)
 
             # Rolling retention window keeps only 2 most recent step checkpoints (steps 3 and 4)
-            ckpt_dir_full = out_full / "checkpoints"
+            ckpt_dir_full = out_full / "checkpoints" / recipe.name
             step_states = sorted(p.name for p in ckpt_dir_full.glob("step_*.state.pt"))
             step_weights = sorted(p.name for p in ckpt_dir_full.glob("step_*.safetensors"))
             self.assertEqual(step_states, ["step_0003.state.pt", "step_0004.state.pt"])
@@ -7550,7 +7550,7 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
 
             self.assertEqual(rc_best, 0)
             mock_pkg_best.assert_called_once()
-            best_ckpt = out_best / "checkpoints" / "best.safetensors"
+            best_ckpt = out_best / "checkpoints" / raw_cfg["name"] / "best.safetensors"
             exported_path = out_best / raw_cfg["artifact"]["filename"]
             self.assertTrue(best_ckpt.is_file())
             self.assertEqual(exported_path.read_bytes(), best_ckpt.read_bytes())
@@ -7686,7 +7686,7 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
             target_blocks = [int(b) for b in recipe.model["target_blocks"]]
 
             out_dir = tmp_dir / "existing_out"
-            ckpt_dir = out_dir / "checkpoints"
+            ckpt_dir = out_dir / "checkpoints" / recipe.name
             ckpt_dir.mkdir(parents=True, exist_ok=True)
             for s in (48, 64):
                 (ckpt_dir / f"step_{s:04d}.safetensors").write_bytes(b"stale_w")
@@ -7829,7 +7829,7 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
 
             self.assertNotEqual(rc, 0)
             mock_pkg.assert_not_called()
-            self.assertFalse((out_nan / "checkpoints" / "best.safetensors").exists())
+            self.assertFalse((out_nan / "checkpoints" / raw_cfg["name"] / "best.safetensors").exists())
 
             def _reject_constants(tok: str) -> None:
                 raise ValueError(f"Non-standard JSON constant emitted: {tok}")
@@ -7882,8 +7882,8 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
             ):
                 train_mod.train_dit_lora(recipe_2, plan, ds_path, dir_a, checkpoint_every=2, eval_every=2)
 
-            src_state = dir_a / "checkpoints" / "step_0002.state.pt"
-            src_best = dir_a / "checkpoints" / "best.safetensors"
+            src_state = dir_a / "checkpoints" / recipe_2.name / "step_0002.state.pt"
+            src_best = dir_a / "checkpoints" / recipe_2.name / "best.safetensors"
             self.assertTrue(src_state.is_file())
             self.assertTrue(src_best.is_file())
 
@@ -7911,12 +7911,13 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
                     resume=str(src_state),
                 )
 
-            self.assertTrue((dir_b / "checkpoints" / "best.safetensors").is_file())
-            self.assertEqual((dir_b / "checkpoints" / "best.safetensors").read_bytes(), src_best.read_bytes())
+            dir_b_ckpt = dir_b / "checkpoints" / recipe_4.name
+            self.assertTrue((dir_b_ckpt / "best.safetensors").is_file())
+            self.assertEqual((dir_b_ckpt / "best.safetensors").read_bytes(), src_best.read_bytes())
             self.assertEqual(out_b.read_bytes(), src_best.read_bytes())
             self.assertEqual(metrics_b["_checkpoint_summary"]["best_step"], 2)
             self.assertEqual(metrics_b["_checkpoint_summary"]["exported_source"], "best")
-            st4 = torch.load(str(dir_b / "checkpoints" / "step_0004.state.pt"), map_location="cpu", weights_only=True)
+            st4 = torch.load(str(dir_b_ckpt / "step_0004.state.pt"), map_location="cpu", weights_only=True)
             self.assertEqual(st4["scheduler_state_dict"]["T_max"], 4)
             import math as _math
             import re as _re
@@ -7978,7 +7979,7 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
 
             # 4) Mismatched best checkpoint metadata clears restored best_step and removes stale file
             dir_c = tmp_dir / "dir_c"
-            src_best_step = dir_a / "checkpoints" / "best_step_0002.safetensors"
+            src_best_step = dir_a / "checkpoints" / recipe_2.name / "best_step_0002.safetensors"
             save_file({"dummy": torch.zeros(1)}, str(src_best), metadata={"recipe": "wrong_recipe", "best_step": "2"})
             save_file(
                 {"dummy": torch.zeros(1)}, str(src_best_step), metadata={"recipe": "wrong_recipe", "best_step": "2"}
@@ -8005,7 +8006,7 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
             self.assertIsNone(metrics_c["_checkpoint_summary"]["best_step"])
             self.assertIsNone(metrics_c["_checkpoint_summary"]["best_checkpoint"])
             self.assertEqual(metrics_c["_checkpoint_summary"]["exported_source"], "final")
-            self.assertFalse((dir_c / "checkpoints" / "best.safetensors").exists())
+            self.assertFalse((dir_c / "checkpoints" / recipe_4.name / "best.safetensors").exists())
 
             # 5) Changed eval geometry on resume discards prior best_step/best_metrics and clears eval_history
             dir_d = tmp_dir / "dir_d"
@@ -8028,7 +8029,7 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
                     dir_d,
                     checkpoint_every=2,
                     eval_every=2,
-                    resume=str(dir_b / "checkpoints" / "step_0004.state.pt"),
+                    resume=str(dir_b / "checkpoints" / recipe_4.name / "step_0004.state.pt"),
                 )
             self.assertIsNone(metrics_d["_checkpoint_summary"]["best_step"])
             self.assertEqual(metrics_d["_checkpoint_summary"]["exported_source"], "final")
@@ -8094,7 +8095,7 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
                         recipe_4, plan, ds_path, out_preempt, checkpoint_every=2, eval_every=1
                     )
 
-            ckpt_dir = out_preempt / "checkpoints"
+            ckpt_dir = out_preempt / "checkpoints" / recipe_4.name
             best2_path = ckpt_dir / "best_step_0002.safetensors"
             best3_path = ckpt_dir / "best_step_0003.safetensors"
             best_path = ckpt_dir / "best.safetensors"
@@ -8158,12 +8159,12 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
                 )
 
             self.assertEqual(prune_metrics["_checkpoint_summary"]["best_step"], 4)
-            self.assertFalse((out_prune / "checkpoints" / "best_step_0002.safetensors").exists())
-            self.assertTrue((out_prune / "checkpoints" / "best_step_0004.safetensors").is_file())
+            self.assertFalse((out_prune / "checkpoints" / recipe_4.name / "best_step_0002.safetensors").exists())
+            self.assertTrue((out_prune / "checkpoints" / recipe_4.name / "best_step_0004.safetensors").is_file())
 
             # 3) Legacy checkpoint directory (only best.safetensors, no best_step_0002.safetensors) remains resumable
             legacy_dir = tmp_dir / "legacy_out"
-            shutil.copytree(out_preempt / "checkpoints", legacy_dir / "checkpoints")
+            shutil.copytree(out_preempt / "checkpoints" / recipe_4.name, legacy_dir / "checkpoints")
             (legacy_dir / "checkpoints" / "best_step_0002.safetensors").unlink()
             with (
                 contextlib.redirect_stderr(io.StringIO()),
@@ -8202,7 +8203,7 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
                 ),
             ):
                 train_mod.train_dit_lora(recipe_2, plan, ds_path, none_best_dir, checkpoint_every=2, eval_every=2)
-            future_uncommitted = none_best_dir / "checkpoints" / "best_step_0003.safetensors"
+            future_uncommitted = none_best_dir / "checkpoints" / recipe_2.name / "best_step_0003.safetensors"
             future_uncommitted.write_bytes(b"uncommitted_future_best")
             with (
                 contextlib.redirect_stderr(io.StringIO()),
@@ -8256,7 +8257,7 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
             ):
                 train_mod.train_dit_lora(recipe_4, plan, ds_path, out_dir, checkpoint_every=2, eval_every=2)
 
-            ckpt_dir = out_dir / "checkpoints"
+            ckpt_dir = out_dir / "checkpoints" / recipe_4.name
             self.assertTrue((ckpt_dir / "step_0002.state.pt").is_file())
             self.assertTrue((ckpt_dir / "step_0004.state.pt").is_file())
             self.assertTrue((ckpt_dir / "best_step_0004.safetensors").is_file())
@@ -8315,7 +8316,7 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
             ):
                 train_mod.train_dit_lora(recipe_4, plan, ds_path, out_crash, checkpoint_every=2, eval_every=2)
 
-            crash_ckpt_dir = out_crash / "checkpoints"
+            crash_ckpt_dir = out_crash / "checkpoints" / recipe_4.name
             (crash_ckpt_dir / "best_step_0004.safetensors").write_bytes(b"stale_future_best")
             self.assertTrue((crash_ckpt_dir / "step_0004.state.pt").is_file())
             self.assertEqual(json.loads((crash_ckpt_dir / "latest.json").read_text(encoding="utf-8"))["step"], 4)
@@ -8381,7 +8382,7 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
                 ),
             ):
                 train_mod.train_dit_lora(recipe_2, plan, ds_path, src_dir, checkpoint_every=2, eval_every=2)
-            src_state = src_dir / "checkpoints" / "step_0002.state.pt"
+            src_state = src_dir / "checkpoints" / recipe_2.name / "step_0002.state.pt"
             self.assertTrue(src_state.is_file())
 
             # Create dst_dir with stale step_0004 checkpoints and latest.json -> step 4
@@ -8396,7 +8397,7 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
                 ),
             ):
                 train_mod.train_dit_lora(recipe_4, plan, ds_path, dst_dir, checkpoint_every=4, eval_every=4)
-            dst_ckpt_dir = dst_dir / "checkpoints"
+            dst_ckpt_dir = dst_dir / "checkpoints" / recipe_4.name
             (dst_ckpt_dir / "best_step_0004.safetensors").write_bytes(b"stale_dst_best")
             self.assertTrue((dst_ckpt_dir / "step_0004.state.pt").is_file())
             self.assertTrue((dst_ckpt_dir / "latest.json").is_file())
@@ -8458,6 +8459,144 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
                         resume=str(src_state),
                     )
                 self.assertFalse((dst_ckpt_dir / "latest.json").exists())
+
+    def test_dit_lora_checkpoints_scoped_by_recipe_with_legacy_fallback_and_safe_cleanup(self) -> None:
+        import contextlib
+        import dataclasses
+        import io
+        from tools.training import h3_standalone_models as h3m
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+
+            # 1) Path safety validation in _dit_lora_checkpoints_dir and CLI help text
+            for bad_name in ("", "   ", ".", "..", "../escape", "foo/bar", "foo\\bar", "bad\x00name"):
+                with self.assertRaisesRegex(ValueError, "Invalid recipe name"):
+                    train_mod._dit_lora_checkpoints_dir(tmp_dir, bad_name)
+            self.assertEqual(
+                train_mod._dit_lora_checkpoints_dir(tmp_dir, "seam_continuity_lora"),
+                tmp_dir / "checkpoints" / "seam_continuity_lora",
+            )
+            help_text = train_mod.build_parser().format_help()
+            self.assertIn("<output_dir>/checkpoints/<recipe_name>/", help_text)
+
+            ds_path = self._make_small_dataset_pt(tmp_dir / "ds.pt")
+            recipe_a_2 = self._make_fast_dit_recipe(steps=2, checkpoint_every=2, eval_every=2)
+            recipe_a_4 = self._make_fast_dit_recipe(steps=4, checkpoint_every=2, eval_every=2)
+            recipe_b_2 = dataclasses.replace(
+                self._make_fast_dit_recipe(steps=2, checkpoint_every=2, eval_every=2),
+                name="antiburn_universal_lora",
+                artifact={**recipe_a_2.artifact, "filename": "h3_antiburn_universal_v1.safetensors"},
+            )
+            plan = train_cfg.resolve_runtime_plan(recipe_a_2, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+            target_blocks = [int(b) for b in recipe_a_2.model["target_blocks"]]
+
+            # 2) Two dit_lora recipes sharing one out_dir isolate checkpoints and both remain resumable
+            shared_out = tmp_dir / "shared_out"
+            with (
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                _, m_a = train_mod.train_dit_lora(recipe_a_2, plan, ds_path, shared_out, checkpoint_every=2, eval_every=2)
+                _, m_b = train_mod.train_dit_lora(recipe_b_2, plan, ds_path, shared_out, checkpoint_every=2, eval_every=2)
+
+            ckpt_a = shared_out / "checkpoints" / recipe_a_2.name
+            ckpt_b = shared_out / "checkpoints" / recipe_b_2.name
+            self.assertEqual(m_a["_checkpoint_summary"]["checkpoints_dir"], str(ckpt_a))
+            self.assertEqual(m_b["_checkpoint_summary"]["checkpoints_dir"], str(ckpt_b))
+            self.assertTrue((ckpt_a / "step_0002.state.pt").is_file())
+            self.assertTrue((ckpt_a / "latest.json").is_file())
+            self.assertTrue((ckpt_b / "step_0002.state.pt").is_file())
+            self.assertTrue((ckpt_b / "latest.json").is_file())
+
+            # Resuming recipe A with --resume latest succeeds after recipe B ran in the same shared_out
+            with (
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                _, m_a_resumed = train_mod.train_dit_lora(
+                    recipe_a_4, plan, ds_path, shared_out, checkpoint_every=2, eval_every=2, resume="latest"
+                )
+            self.assertEqual(m_a_resumed["_checkpoint_summary"]["resumed_step"], 2)
+            self.assertEqual(m_a_resumed["_checkpoint_summary"]["completed_step"], 4)
+            self.assertTrue((ckpt_a / "step_0004.state.pt").is_file())
+            self.assertTrue((ckpt_b / "step_0002.state.pt").is_file())
+
+            # 3) Fresh rerun of recipe A clears only recipe A's scoped dir, leaving sibling B and legacy files untouched
+            legacy_sentinel = shared_out / "checkpoints" / "step_0099.state.pt"
+            legacy_sentinel.write_bytes(b"legacy_untouched")
+            (ckpt_a / "step_0048.state.pt").write_bytes(b"stale_a")
+            (ckpt_b / "step_0048.state.pt").write_bytes(b"keep_b")
+            with (
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                train_mod.train_dit_lora(recipe_a_2, plan, ds_path, shared_out, checkpoint_every=2, eval_every=2)
+            self.assertFalse((ckpt_a / "step_0048.state.pt").exists())
+            self.assertFalse((ckpt_a / "step_0004.state.pt").exists())
+            self.assertTrue((ckpt_b / "step_0002.state.pt").is_file())
+            self.assertTrue((ckpt_b / "step_0048.state.pt").is_file())
+            self.assertTrue(legacy_sentinel.is_file())
+
+            # 4) Legacy unscoped --resume latest fallback resolves out_dir/checkpoints when scoped dir has no complete ckpt
+            legacy_out = tmp_dir / "legacy_fallback_out"
+            legacy_root = legacy_out / "checkpoints"
+            shutil.copytree(ckpt_a, legacy_root)
+            scoped_legacy_a = legacy_root / recipe_a_4.name
+            # Even with an empty/incomplete scoped folder, fallback finds the legacy checkpoint
+            scoped_legacy_a.mkdir(parents=True, exist_ok=True)
+            (scoped_legacy_a / "step_0001.safetensors").write_bytes(b"orphan_only")
+
+            with (
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                _, m_legacy = train_mod.train_dit_lora(
+                    recipe_a_4, plan, ds_path, legacy_out, checkpoint_every=2, eval_every=2, resume="latest"
+                )
+            self.assertEqual(m_legacy["_checkpoint_summary"]["resumed_step"], 2)
+            self.assertEqual(m_legacy["_checkpoint_summary"]["resumed_from"], str(legacy_root / "step_0002.state.pt"))
+            self.assertEqual(m_legacy["_checkpoint_summary"]["checkpoints_dir"], str(scoped_legacy_a))
+            self.assertTrue((scoped_legacy_a / "step_0004.state.pt").is_file())
+            self.assertTrue((scoped_legacy_a / "latest.json").is_file())
+            # Legacy files were not overwritten or deleted
+            self.assertTrue((legacy_root / "step_0002.state.pt").is_file())
+            self.assertFalse((legacy_root / "step_0004.state.pt").exists())
+
+            # Recipe mismatch guard still fires if another recipe tries --resume latest against legacy_out
+            with (
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                with self.assertRaisesRegex(ValueError, "Checkpoint recipe mismatch"):
+                    train_mod.train_dit_lora(
+                        recipe_b_2, plan, ds_path, legacy_out, checkpoint_every=2, eval_every=2, resume="latest"
+                    )
 
     def test_resume_eval_geometry_change_clears_incompatible_eval_history(self) -> None:
         import contextlib
