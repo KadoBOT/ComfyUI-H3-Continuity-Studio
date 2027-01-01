@@ -2673,7 +2673,7 @@ class ProjectStoreTest(unittest.TestCase):
         project_store.save_current(pid, title="Box Count Check", sequence=seq, timeline=tl_three)
 
         cp_three = project_store.save_checkpoint(pid, "Three Boxes", timeline=tl_three, sequence=seq)
-        cp_empty = project_store.save_checkpoint(pid, "Empty Boxes", timeline=tl_empty, sequence=seq)
+        cp_empty = project_store.save_checkpoint(pid, "Empty Boxes", timeline=tl_empty, sequence=seq, kind="auto")
 
         with studio_db.transaction() as db:
             # Verify stored scalar box_count on save_checkpoint rows.
@@ -2736,8 +2736,11 @@ class ProjectStoreTest(unittest.TestCase):
         by_id = {item["id"]: item for item in listed}
         self.assertEqual(
             set(by_id[cp_three["id"]].keys()),
-            {"id", "project_id", "name", "created", "sequence", "active_takes", "boxes"},
+            {"id", "project_id", "name", "kind", "created", "sequence", "active_takes", "boxes"},
         )
+        self.assertEqual(by_id[cp_three["id"]]["kind"], "manual")
+        self.assertEqual(by_id[cp_empty["id"]]["kind"], "auto")
+        self.assertEqual(by_id["cp_scalar"]["kind"], "manual")
         self.assertEqual(by_id[cp_three["id"]]["boxes"], 3)
         self.assertEqual(by_id[cp_empty["id"]]["boxes"], 0)
         self.assertEqual(by_id["cp_scalar"]["boxes"], 7)
