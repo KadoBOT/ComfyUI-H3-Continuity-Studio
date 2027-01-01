@@ -275,10 +275,10 @@ const {
   formatSequenceTimecode,
   renderStoryboardReportHtml,
   sanitizeReportImageSrc,
-} = await import('../../web/h3c_continuity_sheet.mjs?v=c5791080aad7');
-const { CheckPanel } = await import('../../web/h3c_check.mjs?v=a8cc97210f69');
-const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs?v=8b3cc0d5957c');
-const { Studio } = await import('../../web/h3c_studio.mjs?v=94562cddcaa5');
+} = await import('../../web/h3c_continuity_sheet.mjs?v=1687aac6227e');
+const { CheckPanel } = await import('../../web/h3c_check.mjs?v=657f8f38ba45');
+const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs?v=31a3b48b55f6');
+const { Studio } = await import('../../web/h3c_studio.mjs?v=081e2fcdee39');
 
 const thumbFile = (filename, v = '2026-12-26T05:00:00') => ({
   filename,
