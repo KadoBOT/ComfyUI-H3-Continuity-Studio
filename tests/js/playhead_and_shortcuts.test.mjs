@@ -4712,12 +4712,16 @@ test('Targeted shortcut sync updates transport & marker tooltips on startup and 
   }
 });
 
-test('parseTimecodeInput parses HH:MM:SS:FF, MM:SS:FF, MM:SS, SS.ms, raw frames, relative offsets, clamps bounds, and rejects invalid input', async () => {
+test('parseTimecodeInput parses HH:MM:SS:FF, HH:MM:SS.FF, MM:SS:FF, MM:SS.FF, MM:SS, SS.ms, raw frames, relative offsets, clamps bounds, and rejects invalid input', async () => {
   const { parseTimecodeInput } = await import('../../web/h3c_transport.mjs');
 
-  // Absolute timecodes (24fps)
+  // Absolute timecodes (24fps) — colon and dot frame separators
   assert.equal(parseTimecodeInput('01:02:03:12', { fps: 24, maxFrame: 100000 }), (3600 + 120 + 3) * 24 + 12);
+  assert.equal(parseTimecodeInput('01:02:03.12', { fps: 24, maxFrame: 100000 }), (3600 + 120 + 3) * 24 + 12);
   assert.equal(parseTimecodeInput('00:02:12', { fps: 24, maxFrame: 1000 }), 60);
+  assert.equal(parseTimecodeInput('00:02.12', { fps: 24, maxFrame: 1000 }), 60);
+  assert.equal(parseTimecodeInput('00:00.00', { fps: 24, maxFrame: 1000 }), 0);
+  assert.equal(parseTimecodeInput('00:59.23', { fps: 24, maxFrame: 5000 }), 59 * 24 + 23);
   assert.equal(parseTimecodeInput('01:30', { fps: 24, maxFrame: 5000 }), 90 * 24);
 
   // Seconds (SS.ms / SSs)
@@ -4747,7 +4751,12 @@ test('parseTimecodeInput parses HH:MM:SS:FF, MM:SS:FF, MM:SS, SS.ms, raw frames,
   assert.equal(parseTimecodeInput('48', { currentFrame: 0, fps: 24, maxFrame: 0 }), 0);
 
   // Invalid / empty inputs return null
-  for (const bad of ['', '   ', null, undefined, 'abc', '+', '-', '--5', '+-2', '00:75:00', '00:01:24', '00:60:00:00', '1:2:3:4:5', 'f-10', '2.5.1']) {
+  for (const bad of [
+    '', '   ', null, undefined, 'abc', '+', '-', '--5', '+-2',
+    '00:75:00', '00:01:24', '00:60:00:00', '1:2:3:4:5', 'f-10', '2.5.1',
+    '00:01.24', '00:01.1.2', '00:60.00', '01:60:00.00', '01:02:60.00',
+    '01:02:03.24', '01:02:03:04.05', '00:01.', '00.01:02', ':01.02',
+  ]) {
     assert.equal(parseTimecodeInput(bad, { currentFrame: 48, fps: 24, maxFrame: 1000 }), null, `expected null for ${JSON.stringify(bad)}`);
   }
 });
@@ -4848,12 +4857,73 @@ test('Inline timecode jump: click-to-edit, Shift+T and = shortcuts across modes,
     transport.timecodeInput.dispatchEvent(makeKeyEvent('Enter', transport.timecodeInput));
     assert.equal(editor.playheadFrame, 143, 'out-of-range frame clamps to totalFrames - 1');
 
-    // 5) Invalid input on Enter closes input without moving playhead
+    // 5) Invalid input on Enter stays open and focused with inline error feedback; typing clears error; valid dot timecode seeks
+    assert.equal(transport.timecodeInput.placeholder, 'MM:SS.FF, f120, +17');
+    assert.equal(transport.timecodeEl.title, 'Jump to timecode or frame (Shift+T)');
+    studio.announcer.clear();
+    document.activeElement = transport.timecodeEl;
     transport.openTimecodeInput();
     transport.timecodeInput.value = 'not-a-timecode';
     transport.timecodeInput.dispatchEvent(makeKeyEvent('Enter', transport.timecodeInput));
-    assert.equal(transport.isEditingTimecode(), false);
+    assert.equal(transport.isEditingTimecode(), true, 'invalid input keeps timecode input open');
+    assert.equal(transport.timecodeInput.hidden, false);
+    assert.equal(document.activeElement, transport.timecodeInput, 'invalid input keeps focus on timecodeInput');
+    assert.equal(transport.timecodeInput.getAttribute('aria-invalid'), 'true');
+    assert.equal(transport.timecodeInput.classList.contains('is-invalid'), true);
+    assert.equal(transport.timecodeInput.getAttribute('aria-describedby'), transport.timecodeErrorEl.id);
+    assert.equal(transport.timecodeErrorEl.hidden, false, 'inline error hint is shown on invalid Enter');
+    assert.equal(transport.timecodeErrorEl.textContent, 'Use MM:SS.FF, f120, or +17');
+    assert.equal(studio.announcer.assertiveEl.textContent, 'Use MM:SS.FF, f120, or +17', 'invalid Enter announces error assertively via Studio announcer');
     assert.equal(editor.playheadFrame, 143, 'invalid input must not move playhead');
+
+    // Malformed dot input also stays open with error and re-announces assertively
+    const origRaf = globalThis.requestAnimationFrame;
+    const rafQueue = [];
+    globalThis.requestAnimationFrame = (cb) => { rafQueue.push(cb); return rafQueue.length; };
+    try {
+      transport.timecodeInput.value = '00:01.24';
+      transport.timecodeInput.dispatchEvent(makeKeyEvent('Enter', transport.timecodeInput));
+      assert.equal(transport.isEditingTimecode(), true, 'out-of-range dot frame keeps input open');
+      assert.equal(transport.timecodeInput.getAttribute('aria-invalid'), 'true');
+      assert.equal(studio.announcer.assertiveEl.textContent, '', 'repeated identical error clears assertive region before re-announcing');
+      assert.equal(rafQueue.length, 1, 'repeated identical error schedules animation frame to re-announce');
+      rafQueue.shift()();
+      assert.equal(studio.announcer.assertiveEl.textContent, 'Use MM:SS.FF, f120, or +17', 'repeated invalid Enter re-announces assertively');
+    } finally {
+      globalThis.requestAnimationFrame = origRaf;
+    }
+
+    // Editing clears invalid state and hides error hint
+    transport.timecodeInput.value = '00:02.12';
+    transport.timecodeInput.dispatchEvent({ type: 'input', target: transport.timecodeInput });
+    assert.equal(transport.timecodeInput.getAttribute('aria-invalid'), null, 'input event clears aria-invalid');
+    assert.equal(transport.timecodeInput.getAttribute('aria-describedby'), null, 'input event clears aria-describedby');
+    assert.equal(transport.timecodeInput.classList.contains('is-invalid'), false);
+    assert.equal(transport.timecodeErrorEl.hidden, true, 'input event hides error hint');
+
+    // Valid dot-formatted timecode seeks and restores focus to timecodeEl when activated from keyboard
+    transport.timecodeInput.dispatchEvent(makeKeyEvent('Enter', transport.timecodeInput));
+    assert.equal(transport.isEditingTimecode(), false);
+    assert.equal(editor.playheadFrame, 60, '00:02.12 seeks to frame 60');
+    assert.equal(document.activeElement, transport.timecodeEl, 'Enter restores focus to timecodeEl button when opened from it');
+
+    // Seek back to 143 for subsequent assertions
+    transport.openTimecodeInput();
+    transport.timecodeInput.value = '143';
+    transport.timecodeInput.dispatchEvent(makeKeyEvent('Enter', transport.timecodeInput));
+    assert.equal(editor.playheadFrame, 143);
+
+    // Escape clears error state and restores focus to timecodeEl when opened from timecodeEl
+    document.activeElement = transport.timecodeEl;
+    transport.openTimecodeInput();
+    transport.timecodeInput.value = '00:60.00';
+    transport.timecodeInput.dispatchEvent(makeKeyEvent('Enter', transport.timecodeInput));
+    assert.equal(transport.timecodeErrorEl.hidden, false);
+    transport.timecodeInput.dispatchEvent(makeKeyEvent('Escape', transport.timecodeInput, { bubbles: false }));
+    assert.equal(transport.isEditingTimecode(), false);
+    assert.equal(transport.timecodeInput.getAttribute('aria-invalid'), null, 'Escape clears aria-invalid');
+    assert.equal(transport.timecodeErrorEl.hidden, true, 'Escape hides error hint');
+    assert.equal(document.activeElement, transport.timecodeEl, 'Escape restores focus to timecodeEl button');
 
     // 6) Escape cancels without seeking, stops propagation, restores focus without bubbling, and does NOT dismiss Studio
     document.activeElement = transport.playButton;
@@ -4907,11 +4977,16 @@ test('Inline timecode jump: click-to-edit, Shift+T and = shortcuts across modes,
     assert.equal(transport.isEditingTimecode(), true, 'Shift+0 producing "=" opens timecode input');
     transport.closeTimecodeInput();
 
-    // 7c) Minimized timeline closes active input and restores timeline when opened via Shift+T / '='
+    // 7c) Minimized timeline closes active input (and clears error) and restores timeline when opened via Shift+T / '='
     transport.openTimecodeInput();
+    transport.timecodeInput.value = 'bad';
+    transport.timecodeInput.dispatchEvent(makeKeyEvent('Enter', transport.timecodeInput));
     assert.equal(transport.isEditingTimecode(), true);
+    assert.equal(transport.timecodeErrorEl.hidden, false);
     studio.setTimelineMinimized(true);
     assert.equal(transport.isEditingTimecode(), false, 'minimizing timeline closes active timecode input');
+    assert.equal(transport.timecodeErrorEl.hidden, true, 'minimizing timeline clears timecode error');
+    assert.equal(transport.timecodeInput.getAttribute('aria-invalid'), null);
     assert.equal(studio.track.hidden, true);
     const minimizedShiftT = makeKeyEvent('T', studio.root, { shiftKey: true, code: 'KeyT' });
     studio.key(minimizedShiftT);
@@ -4965,6 +5040,7 @@ test('Inline timecode jump: click-to-edit, Shift+T and = shortcuts across modes,
 
     // In 'modifier' mode: plain '=' and 'Shift+T' are suppressed; 'Alt+Shift+T' opens input
     studio.setShortcutMode('modifier');
+    assert.equal(transport.timecodeEl.title, 'Jump to timecode or frame (Alt+Shift+T)', 'modifier mode updates timecodeEl.title to Alt+Shift+T');
     const eqMod = makeKeyEvent('=', studio.root, { code: 'Equal' });
     studio.key(eqMod);
     assert.equal(eqMod.defaultPrevented, false);
@@ -4979,6 +5055,7 @@ test('Inline timecode jump: click-to-edit, Shift+T and = shortcuts across modes,
 
     // In 'off' mode: both '=' and 'Alt+Shift+T' are suppressed
     studio.setShortcutMode('off');
+    assert.equal(transport.timecodeEl.title, 'Jump to timecode or frame', 'off mode omits shortcut hint from timecodeEl.title');
     const eqOff = makeKeyEvent('=', studio.root, { code: 'Equal' });
     studio.key(eqOff);
     assert.equal(eqOff.defaultPrevented, false);
@@ -4988,12 +5065,18 @@ test('Inline timecode jump: click-to-edit, Shift+T and = shortcuts across modes,
     assert.equal(transport.isEditingTimecode(), false);
 
     studio.setShortcutMode('single');
+    assert.equal(transport.timecodeEl.title, 'Jump to timecode or frame (Shift+T)', 'single mode restores Shift+T hint on timecodeEl.title');
 
-    // 9) giveBack() closes active timecode input
+    // 9) giveBack() closes active timecode input and clears error state
     transport.openTimecodeInput();
+    transport.timecodeInput.value = 'bad';
+    transport.timecodeInput.dispatchEvent(makeKeyEvent('Enter', transport.timecodeInput));
     assert.equal(transport.isEditingTimecode(), true);
+    assert.equal(transport.timecodeErrorEl.hidden, false);
     studio.giveBack();
     assert.equal(transport.isEditingTimecode(), false, 'giveBack closes active timecode input');
+    assert.equal(transport.timecodeErrorEl.hidden, true, 'giveBack clears timecode error');
+    assert.equal(transport.timecodeInput.getAttribute('aria-invalid'), null);
   } finally {
     studio.giveBack();
     editor.destroy();
