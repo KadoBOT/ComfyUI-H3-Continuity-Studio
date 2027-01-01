@@ -12,8 +12,10 @@ import {
   summarizeBulkSelection,
   applyBulkFrames,
   applyBulkExact,
+  applyBulkRetime,
   applyBulkJoin,
   applyPasteAttributes,
+  describeAttributePreview,
   openPasteAttributesDialog,
 } from '../../web/h3c_bulk_inspector.mjs';
 import { getActiveModalLayers } from '../../web/h3c_focus_trap.mjs';
@@ -2182,6 +2184,262 @@ test('Bulk Inspector cold-load + Add LoRA aborts cleanly if editor is destroyed 
   emptyEd.bulkInspector.loraAddBtn.click();
   assert.match(emptyEd.bulkInspector.noticeEl.textContent, /No installed LoRAs found in models\/loras/);
 });
+
+test('BulkInspector displays Speed & reverse common/Mixed states, applies edits in one undo step, rejects invalid custom speed, and skips freeze clips', () => {
+  const doc = {
+    version: 1,
+    requires: ['clip-edits-1'],
+    boxes: [
+      { id: 'b1', frames: 73, exact: true, prompt: 'Clip 1' },
+      { id: 'b2', frames: 73, exact: true, cut: true, speed: 2, reverse: true, audio_pitch_preserve: false, prompt: 'Clip 2' },
+      { id: 'b3', frames: 73, exact: true, cut: true, prompt: 'Clip 3' },
+      { id: 'b4', frames: 73, exact: true, cut: true, freeze: { source_take: 'T1', source_frame: 0, frames: 24 }, prompt: 'Freeze clip' },
+    ],
+  };
+  const { editor, history } = makeHistoryEditor(doc);
+
+  // 1. Mixed selection (b1 normal + b2 2x rev varispeed)
+  editor.setSelectedIds(['b1', 'b2']);
+  assert.equal(editor.bulkInspector.retimeSpeedSelect.value, '__h3c_mixed__');
+  assert.equal(editor.bulkInspector.retimeSpeedInput.value, '');
+  assert.equal(editor.bulkInspector.retimeSpeedInput.placeholder, 'Mixed');
+  assert.equal(editor.bulkInspector.retimeReverseInput.indeterminate, true);
+  assert.equal(editor.bulkInspector.retimePitchInput.disabled, false);
+  assert.equal(editor.bulkInspector.retimePitchInput.indeterminate, true);
+  assert.equal(editor.bulkInspector.retimeResetBtn.disabled, false);
+
+  // Invalid custom speed reverts to Mixed without mutating state or adding undo entries
+  const entriesBeforeInvalid = history.entries.length;
+  for (const invalid of ['', '0', '-1', 'NaN']) {
+    editor.bulkInspector.retimeSpeedInput.value = invalid;
+    editor.bulkInspector.retimeSpeedInput.fire('change');
+    assert.equal(editor.state.boxes[0].speed, undefined);
+    assert.equal(editor.state.boxes[1].speed, 2);
+    assert.equal(editor.bulkInspector.retimeSpeedInput.value, '');
+    assert.equal(editor.bulkInspector.retimeSpeedInput.placeholder, 'Mixed');
+  }
+  assert.equal(history.entries.length, entriesBeforeInvalid);
+
+  // 2. Select non-freeze + freeze clips (b1, b3, b4) and apply 1.5x speed in one undo step
+  editor.setSelectedIds(['b1', 'b3', 'b4']);
+  assert.equal(editor.bulkInspector.retimeSpeedSelect.value, '1');
+  assert.equal(editor.bulkInspector.retimeSpeedInput.value, '1');
+  assert.equal(editor.bulkInspector.retimePitchInput.disabled, true, 'Preserve pitch disabled when all eligible clips are 1x');
+  assert.equal(editor.bulkInspector.retimeHint.hidden, false);
+  assert.match(editor.bulkInspector.retimeHint.textContent, /1 freeze-frame clip will be skipped/);
+
+  editor.bulkInspector.retimeSpeedSelect.value = '1.5';
+  editor.bulkInspector.retimeSpeedSelect.fire('change');
+  assert.equal(editor.state.boxes[0].speed, 1.5);
+  assert.equal(editor.state.boxes[2].speed, 1.5);
+  assert.equal(editor.state.boxes[3].speed, undefined, 'Freeze clip must not be retimed');
+  assert.match(editor.bulkInspector.noticeEl.textContent, /Skipped 1 freeze-frame clip for speed & reverse/);
+  assert.equal(editor.bulkInspector.retimePitchInput.disabled, false);
+  assert.equal(editor.bulkInspector.retimePitchInput.checked, true);
+
+  // Toggle Preserve pitch off & Reverse on
+  editor.bulkInspector.retimePitchInput.checked = false;
+  editor.bulkInspector.retimePitchInput.fire('change');
+  assert.equal(editor.state.boxes[0].audio_pitch_preserve, false);
+  assert.equal(editor.state.boxes[2].audio_pitch_preserve, false);
+  assert.equal(editor.state.boxes[3].audio_pitch_preserve, undefined);
+
+  editor.bulkInspector.retimeReverseInput.checked = true;
+  editor.bulkInspector.retimeReverseInput.fire('change');
+  assert.equal(editor.state.boxes[0].reverse, true);
+  assert.equal(editor.state.boxes[2].reverse, true);
+  assert.equal(editor.state.boxes[3].reverse, undefined);
+
+  // Returning speed to 1 via Enter clears audio_pitch_preserve automatically
+  editor.bulkInspector.retimeSpeedInput.value = '1';
+  editor.bulkInspector.retimeSpeedInput.dispatchEvent({
+    type: 'keydown',
+    key: 'Enter',
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  assert.equal(editor.state.boxes[0].speed, undefined);
+  assert.equal(editor.state.boxes[0].audio_pitch_preserve, undefined);
+  assert.equal(editor.state.boxes[2].speed, undefined);
+  assert.equal(editor.state.boxes[2].audio_pitch_preserve, undefined);
+  assert.equal(editor.state.boxes[0].reverse, true);
+
+  // Single undo restores 1.5x + varispeed on both b1 and b3 together
+  assert.equal(history.undo(), true);
+  assert.equal(editor.state.boxes[0].speed, 1.5);
+  assert.equal(editor.state.boxes[0].audio_pitch_preserve, false);
+  assert.equal(editor.state.boxes[2].speed, 1.5);
+  assert.equal(editor.state.boxes[2].audio_pitch_preserve, false);
+
+  // Reset retime button clears speed, reverse, and pitch_preserve on eligible clips in one undo step
+  editor.bulkInspector.retimeResetBtn.click();
+  assert.equal(editor.state.boxes[0].speed, undefined);
+  assert.equal(editor.state.boxes[0].reverse, undefined);
+  assert.equal(editor.state.boxes[0].audio_pitch_preserve, undefined);
+  assert.equal(editor.state.boxes[2].speed, undefined);
+  assert.equal(editor.state.boxes[2].reverse, undefined);
+  assert.equal(editor.state.boxes[2].audio_pitch_preserve, undefined);
+  assert.equal(history.undo(), true);
+  assert.equal(editor.state.boxes[0].speed, 1.5);
+  assert.equal(editor.state.boxes[2].speed, 1.5);
+});
+
+test('Copy Attributes and Paste Attributes include Speed & reverse preview, apply retiming, skip freeze clips, and reconcile markers once', async () => {
+  const retimeGroup = ATTRIBUTE_GROUPS.find((g) => g.id === 'retime');
+  assert.ok(retimeGroup, 'ATTRIBUTE_GROUPS includes retime');
+  assert.equal(retimeGroup.label, 'Speed & reverse');
+
+  const doc = {
+    version: 1,
+    requires: ['clip-edits-1'],
+    boxes: [
+      { id: 'b1', frames: 96, exact: true, speed: 2, reverse: true, audio_pitch_preserve: false, prompt: 'Source retimed' },
+      { id: 'b2', frames: 96, exact: true, cut: true, prompt: 'Target 1' },
+      { id: 'b3', frames: 96, exact: true, cut: true, prompt: 'Target 2' },
+      { id: 'b4', frames: 96, exact: true, cut: true, freeze: { source_take: 'T1', source_frame: 0, frames: 24 }, prompt: 'Freeze' },
+      { id: 'b5', frames: 96, exact: true, cut: true, prompt: 'After targets' },
+    ],
+    markers: [
+      // Marker sits at start of b5: b1(48) + b2(96) + b3(96) + b4(24) = 264
+      { id: 'm1', frame: 264, label: 'At b5', color: 'amber' },
+    ],
+  };
+  const { editor, history } = makeHistoryEditor(doc);
+
+  // Extract & preview strings
+  const attrs = extractClipAttributes(editor.state, 0);
+  assert.equal(attrs.speed, 2);
+  assert.equal(attrs.reverse, true);
+  assert.equal(attrs.audio_pitch_preserve, false);
+  assert.equal(describeAttributePreview('retime', attrs), '2× · Reverse · Varispeed');
+  assert.equal(describeAttributePreview('retime', { speed: 1, reverse: false, audio_pitch_preserve: true }), '1× (normal)');
+  assert.equal(describeAttributePreview('retime', { speed: 1.5, reverse: false, audio_pitch_preserve: true }), '1.5× · Preserve pitch');
+  assert.equal(describeAttributePreview('retime', { speed: 1, reverse: true, audio_pitch_preserve: true }), '1× · Reverse');
+
+  // Copy attributes from Clip 1
+  editor.select(0);
+  editor.copyAttributes();
+  assert.equal(editor.attributeClipboard.speed, 2);
+
+  // Open Paste Attributes dialog and verify Speed & reverse item + preview
+  const dialogPromise = openPasteAttributesDialog({
+    clipboard: editor.attributeClipboard,
+    targetCount: 3,
+    mount: document.body,
+  });
+  const dialog = document.body.children.find((n) => n.tagName === 'DIALOG');
+  assert.ok(dialog, 'Paste Attributes dialog rendered');
+  const retimeCb = findAll(dialog, (n) => n.tagName === 'INPUT' && n.dataset?.group === 'retime')[0];
+  assert.ok(retimeCb, 'Paste Attributes dialog has retime checkbox');
+  assert.equal(retimeCb.checked, true);
+  const retimeRowText = retimeCb.parentNode.textContent;
+  assert.match(retimeRowText, /Speed & reverse/);
+  assert.match(retimeRowText, /2× · Reverse · Varispeed/);
+
+  // Uncheck everything except retime and click Paste Attributes
+  for (const cb of findAll(dialog, (n) => n.tagName === 'INPUT' && n.dataset?.group)) {
+    if (cb.dataset.group !== 'retime') {
+      cb.checked = false;
+      cb.fire('change');
+    }
+  }
+  const pasteBtn = findAll(dialog, (n) => n.tagName === 'BUTTON' && n.textContent === 'Paste Attributes')[0];
+  pasteBtn.click();
+  const dialogRes = await dialogPromise;
+  assert.deepEqual(dialogRes, { action: 'paste', groups: ['retime'] });
+
+  // Paste onto b2, b3, and freeze b4
+  editor.setSelectedIds(['b2', 'b3', 'b4']);
+  const changed = await editor.pasteAttributes({ groups: ['retime'], skipDialog: true });
+  assert.equal(changed, true);
+  assert.equal(editor.state.boxes[1].speed, 2);
+  assert.equal(editor.state.boxes[1].reverse, true);
+  assert.equal(editor.state.boxes[1].audio_pitch_preserve, false);
+  assert.equal(editor.state.boxes[2].speed, 2);
+  assert.equal(editor.state.boxes[2].reverse, true);
+  assert.equal(editor.state.boxes[2].audio_pitch_preserve, false);
+  assert.equal(editor.state.boxes[3].speed, undefined, 'Freeze clip skipped on paste');
+  assert.equal(editor.state.boxes[3].reverse, undefined);
+  assert.match(editor.bulkInspector.noticeEl.textContent, /Skipped 1 freeze-frame clip for speed & reverse/);
+
+  // Marker at start of b5 reconciled accurately in one pass: b1(48) + b2(48) + b3(48) + b4(24) = 168
+  assert.equal(editor.state.markers[0].frame, 168);
+
+  // Single undo restores b2, b3, and marker frame
+  assert.equal(history.undo(), true);
+  assert.equal(editor.state.boxes[1].speed, undefined);
+  assert.equal(editor.state.boxes[2].speed, undefined);
+  assert.equal(editor.state.markers[0].frame, 264);
+
+  // applyBulkRetime direct check: invalid speed is rejected cleanly
+  const badRes = applyBulkRetime(editor.state, [1, 2], { speed: 0 });
+  assert.deepEqual(badRes, { changed: false, skippedFreeze: 0 });
+  assert.equal(editor.state.boxes[1].speed, undefined);
+});
+
+test('BulkInspector clears or rejects focused Custom speed draft when selection changes', () => {
+  const doc = {
+    version: 1,
+    requires: ['clip-edits-1'],
+    boxes: [
+      { id: 'b1', frames: 73, exact: true, prompt: 'Clip 1' },
+      { id: 'b2', frames: 73, exact: true, cut: true, prompt: 'Clip 2' },
+      { id: 'b3', frames: 73, exact: true, cut: true, speed: 2, prompt: 'Clip 3' },
+      { id: 'b4', frames: 73, exact: true, cut: true, speed: 2, prompt: 'Clip 4' },
+    ],
+  };
+  const { editor, history } = makeHistoryEditor(doc);
+  const input = editor.bulkInspector.retimeSpeedInput;
+
+  // 1. Focused dirty draft is preserved on same-selection rerender
+  editor.setSelectedIds(['b1', 'b2']);
+  input.focus();
+  assert.equal(document.activeElement, input);
+  input.value = '1.75';
+  editor.bulkInspector.render();
+  assert.equal(input.value, '1.75', 'Same-selection rerender preserves focused dirty draft');
+
+  // 2. Selection changes while input remains focused -> rerender clears stale draft
+  const entriesBeforeSwitch = history.entries.length;
+  editor.setSelectedIds(['b3', 'b4']);
+  assert.equal(document.activeElement, input, 'Input remained focused across selection change');
+  assert.equal(input.value, '2', 'Selection change clears stale 1.75 draft and syncs new selection speed');
+  assert.equal(input.dataset.h3cCommittedSelectionIds, JSON.stringify(['b3', 'b4']));
+  input.fire('change');
+  assert.equal(editor.state.boxes[2].speed, 2, 'b3 must not receive stale 1.75 draft');
+  assert.equal(editor.state.boxes[3].speed, 2, 'b4 must not receive stale 1.75 draft');
+  assert.equal(history.entries.length, entriesBeforeSwitch, 'No undo entry written for cleared stale draft');
+
+  // 3. Selection mutates before rerender while input has a dirty draft -> commit rejects stale draft
+  input.value = '0.5';
+  editor.selectedIds = new Set(['b1', 'b2']);
+  input.dispatchEvent({
+    type: 'keydown',
+    key: 'Enter',
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  assert.equal(editor.state.boxes[0].speed, undefined, 'b1 must not receive draft entered for b3/b4');
+  assert.equal(editor.state.boxes[1].speed, undefined, 'b2 must not receive draft entered for b3/b4');
+  assert.equal(input.value, '1', 'Rejected commit resets input to current selection committed speed');
+  assert.equal(input.dataset.h3cCommittedSelectionIds, JSON.stringify(['b1', 'b2']));
+  assert.equal(history.entries.length, entriesBeforeSwitch, 'Rejected cross-selection commit adds no undo entry');
+
+  // 4. Typing a fresh draft for the current selection commits normally
+  input.value = '1.25';
+  input.dispatchEvent({
+    type: 'keydown',
+    key: 'Enter',
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  assert.equal(editor.state.boxes[0].speed, 1.25);
+  assert.equal(editor.state.boxes[1].speed, 1.25);
+  assert.equal(editor.state.boxes[2].speed, 2);
+  assert.equal(editor.state.boxes[3].speed, 2);
+});
+
+
 
 
 
