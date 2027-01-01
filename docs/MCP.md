@@ -114,7 +114,7 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Safety**: `WRITE`, `IDEM`
 - **Parameters**: `project_id`, `destination` (workspace-contained `.h3c-archive.zip` path), `include_archived_takes` (default `false`)
 - **Routes**: `GET /h3c/projects/{id}/export-archive`
-- **Behavior**: Streams a self-contained `.h3c-archive.zip` project backup containing `archive_manifest.json`, `project.json`, sequence media/manifests (excluding `.latent_cache`, optionally including `takes/` when `include_archived_takes=true`), and referenced external audio tracks, reference images, stills, and scene maps directly to `destination` and returns `{project_id, include_archived_takes, path, sha256, size, content_type}`.
+- **Behavior**: Streams a self-contained `.h3c-archive.zip` project backup containing `archive_manifest.json`, `project.json`, sequence media/manifests (excluding `.latent_cache`; automatically bundling `takes/` folders referenced by active timeline `source_take`, `audio_source_take`, `freeze.source_take`, and `patch.source_take` pointers even when `include_archived_takes=false`, while excluding unreferenced historical takes unless `include_archived_takes=true`, and recording any unresolved take references in `archive_manifest.json` under `missing_takes` and `missing_assets`), and referenced external audio tracks, reference images, stills, and scene maps directly to `destination` and returns `{project_id, include_archived_takes, path, sha256, size, content_type}`.
 
 #### `h3_export_dataset`
 - **Safety**: `DESTRUCTIVE`

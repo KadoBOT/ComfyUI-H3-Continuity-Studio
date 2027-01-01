@@ -461,22 +461,42 @@ const steps = (step, total) => (total > 0 ? ` · step ${step} of ${total}` : '')
 const CUDA_OOM_RE = /out of memory|cuda.*oom|\boom\b|cudaErrorMemoryAllocation|allocat(?:e|ing).*memory|\bvram\b|mps.*out of memory|hip.*out of memory/i;
 const MISSING_MODEL_RE = /file not found|no such file|not in list|value not in list|could not find.*(?:model|checkpoint|vae|clip|lora|unet|file)|missing.*(?:model|checkpoint|vae|clip|lora|unet|safetensors)|model.*not found|invalid.*(?:unet_name|clip_name|vae_name|ckpt_name|lora_name)/i;
 
+function renderFailureActions(category, node) {
+  const actions = [];
+  if (category === 'cuda_oom') {
+    actions.push({ id: 'edit_clip', label: 'Edit clip' });
+  } else if (category === 'missing_model') {
+    actions.push({ id: 'check_models', label: 'Check models' });
+  }
+  if (String(node ?? '').trim()) {
+    actions.push({ id: 'jump_node', label: 'Jump to failing node' });
+  }
+  actions.push(
+    { id: 'copy_error', label: 'Copy error' },
+    { id: 'diagnostics', label: 'Diagnostics' },
+  );
+  return actions;
+}
+
 export function classifyRenderFailure(failure) {
   if (!failure || typeof failure !== 'object') {
     return {
       category: 'node_error',
       label: 'Node error',
       hint: 'Check the failing node settings or ComfyUI log, then retry.',
+      actions: renderFailureActions('node_error', ''),
     };
   }
   const message = String(failure.message ?? '').trim();
   const type = String(failure.type ?? '').trim();
+  const node = String(failure.node ?? '').trim();
   const combined = `${type} ${message}`.trim();
   if (CUDA_OOM_RE.test(combined)) {
     return {
       category: 'cuda_oom',
       label: 'CUDA out of memory',
       hint: 'Lower resolution, clip length, or VRAM usage, then retry.',
+      actions: renderFailureActions('cuda_oom', node),
     };
   }
   if (MISSING_MODEL_RE.test(combined)) {
@@ -484,13 +504,45 @@ export function classifyRenderFailure(failure) {
       category: 'missing_model',
       label: 'Missing model file',
       hint: 'Select an installed model file in the loader node, then retry.',
+      actions: renderFailureActions('missing_model', node),
     };
   }
   return {
     category: 'node_error',
     label: 'Node error',
     hint: 'Check the failing node settings or ComfyUI log, then retry.',
+    actions: renderFailureActions('node_error', node),
   };
+}
+
+export function formatRenderFailureForCopy(failure, { titleOf = () => '', box = null } = {}) {
+  if (!failure || typeof failure !== 'object') return '';
+  const classified = classifyRenderFailure(failure);
+  const node = String(failure.node ?? '').trim();
+  const type = String(failure.type ?? '').trim();
+  const message = String(failure.message ?? '').trim();
+  const title = node && typeof titleOf === 'function' ? String(titleOf(node) ?? '').trim() : '';
+  const nodeLabel = title && type && title !== type
+    ? `${title} (${type})`
+    : (title || type);
+  const lines = [`Render failed (${classified.label})`];
+  if (box != null && String(box).trim()) {
+    lines.push(`Clip: ${box}`);
+  }
+  if (nodeLabel && node) {
+    lines.push(`Node: ${nodeLabel} [#${node}]`);
+  } else if (nodeLabel) {
+    lines.push(`Node: ${nodeLabel}`);
+  } else if (node) {
+    lines.push(`Node: #${node}`);
+  }
+  if (message) {
+    lines.push(`Error: ${message}`);
+  }
+  if (classified.hint) {
+    lines.push(`Hint: ${classified.hint}`);
+  }
+  return lines.join('\n');
 }
 
 // feed: the Render that is posting runs a few at a time, as {held, note}. held counts the runs not in ComfyUI's queue
