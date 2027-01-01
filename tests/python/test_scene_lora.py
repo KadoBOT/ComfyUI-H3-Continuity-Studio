@@ -1149,19 +1149,22 @@ class SceneMemoryLoRATests(unittest.TestCase):
             self.assertIs(scene_lora.H3C_SceneMemoryLoRA.validate_inputs(lora_path=""), True)
             self.assertIs(scene_lora.H3C_SceneMemoryLoRA.validate_inputs(lora_path="   "), True)
 
+            from h3_continuity import disk_cache
+
             # Valid relative file in loras/, valid absolute file in loras/, and valid cached file in scene_anchors/.
             self.assertIs(scene_lora.H3C_SceneMemoryLoRA.validate_inputs(lora_path="valid_scene.safetensors"), True)
             self.assertIs(scene_lora.H3C_SceneMemoryLoRA.validate_inputs(lora_path=valid_lora), True)
             self.assertIs(scene_lora.H3C_SceneMemoryLoRA.validate_inputs(lora_path=valid_anchor), True)
             d_lora = scene_lora.cache_descriptor(None, strength=0.85, lora_path="valid_scene.safetensors")
             self.assertIsNotNone(d_lora)
-            self.assertEqual(d_lora["file_stamp"][1], len(b"valid-lora"))
+            self.assertIsInstance(d_lora["file_stamp"], str)
+            self.assertEqual(d_lora["file_stamp"], disk_cache.weight_fingerprint_for_path(valid_lora))
             d_abs_lora = scene_lora.cache_descriptor(None, strength=0.85, lora_path=valid_lora)
             self.assertIsNotNone(d_abs_lora)
-            self.assertEqual(d_abs_lora["file_stamp"][1], len(b"valid-lora"))
+            self.assertEqual(d_abs_lora["file_stamp"], disk_cache.weight_fingerprint_for_path(valid_lora))
             d_anchor = scene_lora.cache_descriptor(None, strength=0.85, lora_path=valid_anchor)
             self.assertIsNotNone(d_anchor)
-            self.assertEqual(d_anchor["file_stamp"][1], len(b"valid-anchor"))
+            self.assertEqual(d_anchor["file_stamp"], disk_cache.weight_fingerprint_for_path(valid_anchor))
 
             # Out-of-bounds, traversal (POSIX & Windows backslash), wrong-extension, null-byte,
             # non-anchor sequence files, directory symlinks/junctions, and file symlink escapes.
@@ -1274,7 +1277,7 @@ class SceneMemoryLoRATests(unittest.TestCase):
             self.assertIs(scene_lora.H3C_SceneMemoryLoRA.validate_inputs(lora_path="valid_scene.safetensors"), True)
             d_min = scene_lora.cache_descriptor(None, strength=0.85, lora_path="valid_scene.safetensors")
             self.assertIsNotNone(d_min)
-            self.assertEqual(d_min["file_stamp"][1], len(b"valid-lora"))
+            self.assertEqual(d_min["file_stamp"], disk_cache.weight_fingerprint_for_path(valid_lora))
             self.assertIsNot(
                 scene_lora.H3C_SceneMemoryLoRA.validate_inputs(lora_path="../../outside_root/canary_outside.safetensors"),
                 True,
@@ -1350,6 +1353,131 @@ class SceneMemoryLoRATests(unittest.TestCase):
         self.assertIsNot(loaded_v2, loaded_v1)
         self.assertTrue(torch.equal(loaded_v2.layers["blocks.24.attn.qkv_proj"][1], torch.full((24, 4), 2.0)))
         self.assertEqual(loaded_v2.metadata.get("tag"), "v2")
+
+    def test_switching_base_models_isolates_anchor_files_and_validates_cached_metadata(self):
+        patcher_a = make_mock_patcher(num_layers=50, seed=11)
+        patcher_b = make_mock_patcher(num_layers=50, seed=77)
+        seq_dir = os.path.join(self.tmpdir, "model_switch_seq")
+
+        gen = torch.Generator("cpu").manual_seed(505)
+        x_root = torch.randn((1, 24, 5, 4, 4), generator=gen)
+        entry_1 = write_saved_segment(seq_dir, index=1, box_id="b1", video=x_root, frames=22)
+        tl = timeline.parse(
+            json.dumps(
+                {
+                    "version": 1,
+                    "boxes": [
+                        {"id": "b1", "frames": 22, "prompt": "Scene A opening", "seed": 1, "cut": True, "new_scene": True},
+                        {"id": "b2", "frames": 22, "prompt": "Scene A shot 2", "seed": 2, "cut": False, "new_scene": False},
+                    ],
+                }
+            )
+        )
+        src_info = scene_lora.source_info(tl, 1, {1: entry_1}, is_done=lambda i, e: True, folder=seq_dir)
+        seg_2 = nodes.SegmentPlan(
+            sequence=nodes.SequenceRef("model_switch_seq", seq_dir, 2, entry_1, None, None),
+            context_frames=5,
+            carried_ticks=0,
+            frames=22,
+            latent_size=(4, 4),
+            carried_video=x_root[:, :, :2],
+            carried_audio=None,
+            scene_lora_source=src_info,
+        )
+
+        # Train & cache for base model A
+        adapter_a, path_a, cached_a = scene_lora.get_or_adapt_scene_lora(
+            patcher_a, seg_2, rank=4, steps=2, lr=5e-3, blocks="24-25"
+        )
+        self.assertFalse(cached_a)
+        key_a = scene_lora.base_model_identity_key(patcher_a, blocks="24-25", targets="attn")
+        key_b = scene_lora.base_model_identity_key(patcher_b, blocks="24-25", targets="attn")
+        self.assertNotEqual(key_a, key_b)
+        self.assertEqual(adapter_a.metadata.get("model_identity"), key_a)
+
+        # Switching to base model B produces a distinct anchor path and trains a fresh adapter
+        adapter_b, path_b, cached_b = scene_lora.get_or_adapt_scene_lora(
+            patcher_b, seg_2, rank=4, steps=2, lr=5e-3, blocks="24-25"
+        )
+        self.assertFalse(cached_b)
+        self.assertNotEqual(path_a, path_b)
+        self.assertEqual(adapter_b.metadata.get("model_identity"), key_b)
+
+        # Switching back to model A reuses model A's cached anchor cleanly without retraining
+        with mock.patch.object(scene_lora, "adapt_scene_lora", side_effect=AssertionError("Should hit model A cache!")):
+            _, path_a2, cached_a2 = scene_lora.get_or_adapt_scene_lora(
+                patcher_a, seg_2, rank=4, steps=2, lr=5e-3, blocks="24-25"
+            )
+        self.assertTrue(cached_a2)
+        self.assertEqual(path_a2, path_a)
+
+        # Overwriting path_a with a legacy adapter (missing model_identity) triggers safe retraining
+        legacy = scene_lora.SceneLoRAAdapter(
+            layers=adapter_a.layers,
+            rank=adapter_a.rank,
+            alpha=adapter_a.alpha,
+            metadata={"root_id": "b1"},
+        )
+        scene_lora.save_scene_lora(legacy, path_a)
+        adapter_a_retrained, path_a3, cached_a3 = scene_lora.get_or_adapt_scene_lora(
+            patcher_a, seg_2, rank=4, steps=2, lr=5e-3, blocks="24-25"
+        )
+        self.assertFalse(cached_a3)
+        self.assertEqual(path_a3, path_a)
+        self.assertEqual(adapter_a_retrained.metadata.get("model_identity"), key_a)
+
+        # Metadata-free models whose target weights cannot be probed (e.g., meta tensors) must not share persistent cache
+        meta_patcher_1 = make_mock_patcher(num_layers=50, seed=11)
+        meta_patcher_2 = make_mock_patcher(num_layers=50, seed=77)
+        for p in (meta_patcher_1, meta_patcher_2):
+            for idx in (24, 25):
+                blk = p.model.diffusion_model.blocks[idx]
+                blk.attn.qkv_proj.weight = nn.Parameter(
+                    torch.empty_like(blk.attn.qkv_proj.weight, device="meta"), requires_grad=False
+                )
+                blk.attn.out_proj.weight = nn.Parameter(
+                    torch.empty_like(blk.attn.out_proj.weight, device="meta"), requires_grad=False
+                )
+
+        self.assertIsNone(scene_lora.base_model_identity_key(meta_patcher_1, blocks="24-25", targets="attn"))
+        self.assertIsNone(scene_lora.base_model_identity_key(meta_patcher_2, blocks="24-25", targets="attn"))
+
+        anchors_dir = os.path.dirname(path_a)
+        before_files = sorted(os.listdir(anchors_dir))
+        call_count = 0
+
+        def _fake_meta_adapt(dm, x_root, **kw):
+            nonlocal call_count
+            call_count += 1
+            return scene_lora.SceneLoRAAdapter(
+                layers=adapter_a.layers,
+                rank=adapter_a.rank,
+                alpha=adapter_a.alpha,
+                metadata=dict(kw.get("metadata") or {}),
+            )
+
+        with mock.patch.object(scene_lora, "adapt_scene_lora", side_effect=_fake_meta_adapt):
+            _, meta_path_1, meta_cached_1 = scene_lora.get_or_adapt_scene_lora(
+                meta_patcher_1, seg_2, rank=4, steps=2, lr=5e-3, blocks="24-25"
+            )
+            _, meta_path_2, meta_cached_2 = scene_lora.get_or_adapt_scene_lora(
+                meta_patcher_2, seg_2, rank=4, steps=2, lr=5e-3, blocks="24-25"
+            )
+        self.assertFalse(meta_cached_1)
+        self.assertFalse(meta_cached_2)
+        self.assertEqual(meta_path_1, "")
+        self.assertEqual(meta_path_2, "")
+        self.assertEqual(call_count, 2)
+        self.assertEqual(sorted(os.listdir(anchors_dir)), before_files)
+        # Hosted ComfyUI loaders put the source path in ModelPatcher.cached_patcher_init;
+        # even with meta target weights, this concrete provenance yields distinct, persistent keys.
+        meta_patcher_1.cached_patcher_init = (lambda *a: None, ("/models/unet/h3_meta_a.safetensors", {}))
+        meta_patcher_2.cached_patcher_init = (lambda *a: None, ("/models/unet/h3_meta_b.safetensors", {}))
+        meta_key_1 = scene_lora.base_model_identity_key(meta_patcher_1, blocks="24-25", targets="attn")
+        meta_key_2 = scene_lora.base_model_identity_key(meta_patcher_2, blocks="24-25", targets="attn")
+        self.assertIsNotNone(meta_key_1)
+        self.assertIsNotNone(meta_key_2)
+        self.assertNotEqual(meta_key_1, meta_key_2)
 
     def test_adapt_and_get_or_adapt_return_cpu_resident_adapters(self):
         patcher = make_mock_patcher(num_layers=32, seed=61)
