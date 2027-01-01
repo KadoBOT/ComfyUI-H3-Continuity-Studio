@@ -5,12 +5,12 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=13b1a5354f5a';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=4ee3d19a0f62';
-import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=49bd0359f011';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=4ee3d19a0f62';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=0a073bd2a9b6';
+import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=902bbd746f22';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=0a073bd2a9b6';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=58d3d64301fd';
-import {CACHED_REF_COPY} from './h3c_copy.mjs?v=9dd0303fc119';
+import {CACHED_REF_COPY, CONTINUITY_PROMPT_COPY} from './h3c_copy.mjs?v=9c6375399648';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
 export const MAX_FRAMES = 362;
@@ -4461,7 +4461,7 @@ function lintScreenFxWithAllowed(texts, allowed) {
         code: 'unsolicited_screen_fx',
         token,
         match: matched,
-        message: `Unsolicited screen-FX trigger '${matched}' (${token}); under CFG=1 without a negative prompt this can introduce spontaneous vignette, grain, crackle, or overlays.`,
+        message: CONTINUITY_PROMPT_COPY.unsolicitedScreenFxMessage(matched, token),
       });
     }
     return warnings;
@@ -4478,7 +4478,7 @@ function lintScreenFxWithAllowed(texts, allowed) {
         code: 'unsolicited_screen_fx',
         token,
         match: matched,
-        message: `Unsolicited screen-FX trigger '${matched}' (${token}); under CFG=1 without a negative prompt this can introduce spontaneous vignette, grain, crackle, or overlays.`,
+        message: CONTINUITY_PROMPT_COPY.unsolicitedScreenFxMessage(matched, token),
       });
     }
   }
