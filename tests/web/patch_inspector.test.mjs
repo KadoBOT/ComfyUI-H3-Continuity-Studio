@@ -779,7 +779,7 @@ test('Takes "Add to Comp" creates kind:"take" patch with zero GPU render, stackE
   // Transparent GPU Flatten label (due to legacy layers + fade_out: 4)
   const gpuFlattenBtn = byClass(editor.stackEl, 'h3ct-flatten-btn')[0];
   assert.ok(gpuFlattenBtn);
-  assert.match(gpuFlattenBtn.textContent, /Flatten & Encode Latents \(GPU\)|Bake edits/);
+  assert.equal(gpuFlattenBtn.textContent, 'Flatten clip');
   gpuFlattenBtn.click();
   await tick();
   assert.equal(calls.flatten.length, 1);
@@ -822,7 +822,7 @@ test('Takes "Add to Comp" creates kind:"take" patch with zero GPU render, stackE
   flattenModeToReturn = 'instant';
   const instantBtn = byClass(editor.stackEl, 'h3ct-flatten-btn')[0];
   assert.ok(instantBtn);
-  assert.match(instantBtn.textContent, /Instant Flatten|Bake edits \(instant\)/);
+  assert.equal(instantBtn.textContent, 'Flatten clip (instant)');
   instantBtn.click();
   await tick();
   assert.equal(calls.flatten.length, 2);
@@ -1257,11 +1257,11 @@ test('Final Review regressions: M1 (aiNoteEl cleared on show & mid-flight guard)
   assert.match(flattenBtnBlocked.title, /unrendered or missing/i);
   assert.doesNotMatch(flattenBtnBlocked.title, /\bp2\b/);
 
-  // Bypassing unrendered draft p2 unblocks Flatten cleanly -> Instant Flatten / Bake edits (instant) enabled
+  // Bypassing unrendered draft p2 unblocks Flatten cleanly -> Flatten clip (instant) enabled
   editor.togglePatchBypass('b1', 'p2');
   const flattenBtnReady = byClass(editor.stackEl, 'h3ct-flatten-btn')[0];
   assert.equal(flattenBtnReady.disabled, false, 'Bypassing unrendered draft must unblock Flatten');
-  assert.match(flattenBtnReady.textContent, /Instant Flatten|Bake edits \(instant\)/);
+  assert.equal(flattenBtnReady.textContent, 'Flatten clip (instant)');
 
   // M1a: Completed askAi() note on p1 must clear when switching to p2 via show()
   studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p1' });

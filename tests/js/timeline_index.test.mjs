@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import * as model from '../../web/h3c_timeline_model.mjs?v=7c536a2a8ec7';
+import * as model from '../../web/h3c_timeline_model.mjs?v=e4325c26af70';
 import {
   buildClipIndexEntries,
   buildMarkerIndexEntries,

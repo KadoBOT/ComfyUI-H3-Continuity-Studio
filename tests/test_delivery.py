@@ -1140,8 +1140,8 @@ class StemPipelineAndCleanupTest(unittest.TestCase):
         media_stub.entry_audio_window = lambda entry, first, count, wave, rate: (wave, rate) if wave is not None else None
         captured_items = []
 
-        def fake_assemble_entry_audio(sound_items, *, loop_wrap=False, cut_audio=None):
-            captured_items.append((sound_items, loop_wrap, cut_audio))
+        def fake_assemble_entry_audio(sound_items, *, loop_wrap=False, cut_audio=None, joins=None):
+            captured_items.append((sound_items, loop_wrap, cut_audio, joins))
             return ([[0.25] * 480, [0.25] * 480], 48000)
 
         media_stub.assemble_entry_audio = fake_assemble_entry_audio
@@ -1211,9 +1211,11 @@ class StemPipelineAndCleanupTest(unittest.TestCase):
             self.assertEqual(slots, {})
             self.assertEqual(len(captured_items), 1)
             # First row is the 6-frame leading gap (entry=None), followed by A, switch to B, return to A
-            items = captured_items[0][0]
+            items, _, _, joins = captured_items[0]
             self.assertIsNone(items[0][0])
             self.assertEqual(items[0][2], 6)
+            self.assertEqual(len(joins), len(items))
+            self.assertEqual(joins[0], "new_scene")
             media_stub._signature.assert_not_called()
             to_mod._track_frames.assert_not_called()
 
