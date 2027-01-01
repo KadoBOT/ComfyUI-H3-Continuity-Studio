@@ -33,6 +33,21 @@ from ..transport import StudioError, encoded
 from ..visual_boxes import has_change_box, rebase_visual_boxes_for_range, validate_visual_boxes
 from .registry import ToolGroup, studio_tool
 
+_BOX_COLOR_RE = re.compile(r'^#[0-9A-Fa-f]{6}\Z')
+
+
+def _normalize_box_color(raw: Any, label: str) -> str | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise StudioError(f'{label} color must be a #RRGGBB hex string (or empty/null to clear).', code='invalid_arguments')
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    if not _BOX_COLOR_RE.match(cleaned):
+        raise StudioError(f'{label} color must be a #RRGGBB hex string (or empty/null to clear).', code='invalid_arguments')
+    return cleaned.upper()
+
 
 class TimelineOperation(BaseModel):
     model_config = ConfigDict(extra='forbid')
@@ -3147,6 +3162,8 @@ def apply_timeline_operations(
                 if raw_loop is not None and not isinstance(raw_loop, bool):
                     raise StudioError('box.loop_to_start must be a boolean.', code='invalid_arguments')
                 requested_loop = raw_loop
+            has_color = 'color' in payload
+            normalized_color = _normalize_box_color(payload.pop('color'), f'box:{box_id}') if has_color else None
             if item.seed is not None:
                 payload['seed'] = parse_uint64_seed(item.seed)
             else:
@@ -3183,6 +3200,11 @@ def apply_timeline_operations(
                     candidate.pop('loop_to_start', None)
                 elif requested_loop is True:
                     candidate['loop_to_start'] = True
+                if has_color:
+                    if normalized_color is None:
+                        candidate.pop('color', None)
+                    else:
+                        candidate['color'] = normalized_color
                 if 'disabled' in payload and payload['disabled'] is False:
                     candidate.pop('disabled', None)
                 elif 'disabled' in payload and payload['disabled'] is None:
@@ -3216,6 +3238,8 @@ def apply_timeline_operations(
                         payload['lora_overrides'] = _validate_lora_overrides(payload['lora_overrides'], f'box:{box_id}')
                 if requested_loop is True:
                     payload['loop_to_start'] = True
+                if has_color and normalized_color is not None:
+                    payload['color'] = normalized_color
                 if 'disabled' in payload and (payload['disabled'] is False or payload['disabled'] is None):
                     payload.pop('disabled', None)
                 insert_idx = item.index if item.index is not None else item.box_index
@@ -4907,6 +4931,7 @@ class TimelineTools(ToolGroup):
         generated_gain_db: float | None = None,
         soundtrack_gain_db: float | None = None,
         audio_clip_protection: bool | None = None,
+        room_tone_matching: bool | None = None,
         loudness_target_lufs: Annotated[float | None, Field(ge=-36.0, le=-5.0)] = None,
         export_stems: bool = False,
         stem_format: Literal['wav', 'flac'] = 'wav',
@@ -4918,7 +4943,7 @@ class TimelineTools(ToolGroup):
         in_frame: StrictInt | None = None,
         out_frame: StrictInt | None = None,
     ) -> dict[str, Any]:
-        """Trigger on-demand build of a timeline's draft preview, blended master MP4, or custom mezzanine delivery video (H.264, HEVC, ProRes 422/HQ, DNxHR, FFV1) with optional In/Out range bounds, CIELAB color matching, audio bus routing, audio clip protection, LUFS loudness mastering/normalization, lossless stems, subtitle sidecars (SRT/VTT), and open caption burn-in."""
+        """Trigger on-demand build of a timeline's draft preview, blended master MP4, or custom mezzanine delivery video (H.264, HEVC, ProRes 422/HQ, DNxHR, FFV1) with optional In/Out range bounds, CIELAB color matching, audio bus routing, audio clip protection, scene-scoped room-tone matching (default true; pass room_tone_matching=False for raw diagnostic exports), LUFS loudness mastering/normalization, lossless stems, subtitle sidecars (SRT/VTT), and open caption burn-in."""
         if quality not in ('draft', 'master'):
             raise StudioError("quality must be 'draft' or 'master'.", code='invalid_arguments')
         if color_match not in ('off', 'scene_lock', 'seam_grade'):
@@ -4960,6 +4985,7 @@ class TimelineTools(ToolGroup):
             ('generated_gain_db', generated_gain_db),
             ('soundtrack_gain_db', soundtrack_gain_db),
             ('audio_clip_protection', audio_clip_protection),
+            ('room_tone_matching', room_tone_matching),
             ('loudness_target_lufs', loudness_target_lufs),
             ('in_frame', in_frame),
             ('out_frame', out_frame),
@@ -5129,12 +5155,13 @@ class TimelineTools(ToolGroup):
         generated_gain_db: float = 0.0,
         soundtrack_gain_db: float = 0.0,
         audio_clip_protection: bool | None = None,
+        room_tone_matching: bool | None = None,
         loudness_preset: Literal['off', 'streaming_14', 'podcast_16', 'broadcast_24'] | None = None,
         loudness_target_lufs: Annotated[float | None, Field(ge=-36.0, le=-5.0)] = None,
         in_frame: StrictInt | None = None,
         out_frame: StrictInt | None = None,
     ) -> dict[str, Any]:
-        """Export standalone lossless 24-bit WAV or FLAC audio stems (generated clip bus, each soundtrack slot, and combined mix) with optional In/Out frame range slicing, audio clip protection, and LUFS loudness normalization on the combined mix stem (leaving generated and soundtrack stems un-normalized for DAW mixing)."""
+        """Export standalone lossless 24-bit WAV or FLAC audio stems (generated clip bus, each soundtrack slot, and combined mix) with optional In/Out frame range slicing, audio clip protection, scene-scoped room-tone matching (default true; pass room_tone_matching=False for raw diagnostic exports), and LUFS loudness normalization on the combined mix stem (leaving generated and soundtrack stems un-normalized for DAW mixing)."""
         extra: dict[str, Any] = {
             'stem_format': stem_format,
             'audio_routing': audio_routing,
@@ -5143,6 +5170,8 @@ class TimelineTools(ToolGroup):
         }
         if audio_clip_protection is not None:
             extra['audio_clip_protection'] = audio_clip_protection
+        if room_tone_matching is not None:
+            extra['room_tone_matching'] = room_tone_matching
         if loudness_preset is not None:
             extra['loudness_preset'] = loudness_preset
         if loudness_target_lufs is not None:
@@ -5185,10 +5214,11 @@ class TimelineTools(ToolGroup):
         generated_gain_db: float | None = None,
         soundtrack_gain_db: float | None = None,
         audio_clip_protection: bool | None = None,
+        room_tone_matching: bool | None = None,
         loudness_preset: Literal['off', 'streaming_14', 'podcast_16', 'broadcast_24'] | None = None,
         loudness_target_lufs: Annotated[float | None, Field(ge=-36.0, le=-5.0)] = None,
     ) -> dict[str, Any]:
-        """Export an editable NLE timeline interchange file (FCPXML 1.11, CMX 3600 EDL, OpenTimelineIO `otio`, or portable `zip` bundle) with optional In/Out range slicing, bundled media (`include_media`), and stems without re-encoding video."""
+        """Export an editable NLE timeline interchange file (FCPXML 1.11, CMX 3600 EDL, OpenTimelineIO `otio`, or portable `zip` bundle) with optional In/Out range slicing, bundled media (`include_media`), and stems (supporting `room_tone_matching`, default true) without re-encoding video."""
         extra: dict[str, Any] = {
             'format': format,
             'media_path_mode': media_path_mode,
@@ -5209,6 +5239,8 @@ class TimelineTools(ToolGroup):
                 extra['soundtrack_gain_db'] = soundtrack_gain_db
             if audio_clip_protection is not None:
                 extra['audio_clip_protection'] = audio_clip_protection
+            if room_tone_matching is not None:
+                extra['room_tone_matching'] = room_tone_matching
             if loudness_preset is not None:
                 extra['loudness_preset'] = loudness_preset
             if loudness_target_lufs is not None:

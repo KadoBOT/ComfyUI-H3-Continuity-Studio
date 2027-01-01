@@ -14,6 +14,7 @@ import {
   applyBulkExact,
   applyBulkRetime,
   applyBulkJoin,
+  applyBulkColor,
   applyPasteAttributes,
   describeAttributePreview,
   openPasteAttributesDialog,
@@ -518,11 +519,12 @@ test('expanded timeline _renderControlBar() collapses secondary actions into Mor
   const pop = et._activePopover?.el;
   assert.ok(pop);
   const items = findAll(pop, (n) => n.tagName === 'BUTTON' && n.getAttribute('role') === 'menuitem');
-  assert.deepEqual(items.map((b) => b.dataset.action), ['copy-attributes', 'paste-attributes', 'render-selected', 'duplicate', 'delete']);
+  assert.deepEqual(items.map((b) => b.dataset.action), ['copy-attributes', 'paste-attributes', 'render-selected', 'toggle-disable', 'duplicate', 'delete']);
   assert.equal(items[1].disabled, true);
   assert.equal(items[1].title, et._ctxPasteAttrsBtn.title);
-  assert.equal(items[3].textContent, 'Duplicate (2)');
-  assert.equal(items[4].textContent, 'Delete (2)');
+  assert.equal(items[3].textContent, 'Disable (2)');
+  assert.equal(items[4].textContent, 'Duplicate (2)');
+  assert.equal(items[5].textContent, 'Delete (2)');
 
   // State change while menu is open stays synchronized
   editor.copyAttributes();
@@ -2184,6 +2186,175 @@ test('Bulk Inspector cold-load + Add LoRA aborts cleanly if editor is destroyed 
   assert.match(emptyEd.bulkInspector.noticeEl.textContent, /No installed LoRAs found in models\/loras/);
 });
 
+test('BulkInspector color label section supports bulk assign, mixed-state feedback, clear, Paste Attributes, and read-only locking', () => {
+  setupDom();
+  const doc = makeFiveClipDoc();
+  doc.boxes[0].color = '#4EA1F3';
+  doc.boxes[1].color = '#E0605A';
+
+  assert.ok(ATTRIBUTE_GROUPS.some((g) => g.id === 'color'), 'ATTRIBUTE_GROUPS must include color');
+  const attrs = extractClipAttributes(doc, 0);
+  assert.equal(attrs.color, '#4EA1F3');
+
+  // Paste Attributes applies color when 'color' group is selected
+  const pasteRes = applyPasteAttributes(doc, [2, 3], attrs, ['color'], 39);
+  assert.equal(pasteRes.changed, true);
+  assert.equal(doc.boxes[2].color, '#4EA1F3');
+  assert.equal(doc.boxes[3].color, '#4EA1F3');
+
+  // applyBulkColor sets and clears cleanly
+  const clearRes = applyBulkColor(doc, [2, 3], '');
+  assert.equal(clearRes.changed, true);
+  assert.equal(doc.boxes[2].color, undefined);
+  assert.equal(doc.boxes[3].color, undefined);
+
+  const { editor } = makeHistoryEditor(doc);
+  try {
+    // Mixed selection: b1 (#4EA1F3) + b2 (#E0605A)
+    editor.setSelectedIds(['b1', 'b2']);
+    const bi = editor.bulkInspector;
+    assert.equal(bi.colorStatusEl.textContent, 'Mixed colors');
+    assert.equal(bi.colorStatusEl.classList.contains('is-mixed'), true);
+    assert.equal(bi.colorSwatches.every((s) => s.getAttribute('aria-pressed') === 'false'), true);
+    assert.equal(bi.colorClearBtn.disabled, false);
+
+    // Click Green swatch -> both clips become Green, mixed state clears
+    const greenSwatch = bi.colorSwatches.find((s) => s.dataset.bulkColor === '#52C48A');
+    assert.ok(greenSwatch);
+    greenSwatch.click();
+    assert.equal(editor.state.boxes[0].color, '#52C48A');
+    assert.equal(editor.state.boxes[1].color, '#52C48A');
+    assert.equal(greenSwatch.getAttribute('aria-pressed'), 'true');
+    assert.equal(bi.colorStatusEl.textContent, 'Green');
+    assert.equal(bi.colorStatusEl.classList.contains('is-mixed'), false);
+
+    // Click Clear -> both clips clear color and Clear button disables
+    bi.colorClearBtn.click();
+    assert.equal(editor.state.boxes[0].color, undefined);
+    assert.equal(editor.state.boxes[1].color, undefined);
+    assert.equal(bi.colorStatusEl.textContent, 'None');
+    assert.equal(bi.colorClearBtn.disabled, true);
+
+    // Read-only mode disables all bulk color controls
+    editor.state.requires = ['future-feature-1'];
+    editor.render();
+    assert.equal(bi.colorSwatches.every((s) => s.disabled === true), true);
+    assert.equal(bi.colorClearBtn.disabled, true);
+    greenSwatch.click();
+    assert.equal(editor.state.boxes[0].color, undefined);
+  } finally {
+    editor.destroy();
+  }
+});
+
+test('Studio.renderNavigation() syncs inspectorTitle and focusContext for multi-clip selection and restores single-clip or non-clip target labels', () => {
+  const { editor } = makeHistoryEditor(makeFiveClipDoc());
+  editor.state.boxes[1].patches = [{ id: 'p1', kind: 'chunk' }];
+
+  const savedGlobals = {
+    docAdd: document.addEventListener,
+    docRemove: document.removeEventListener,
+    window: globalThis.window,
+    innerWidth: globalThis.innerWidth,
+    innerHeight: globalThis.innerHeight,
+    addEventListener: globalThis.addEventListener,
+    removeEventListener: globalThis.removeEventListener,
+    matchMedia: globalThis.matchMedia,
+    MutationObserver: globalThis.MutationObserver,
+    localStorage: globalThis.localStorage,
+  };
+  document.addEventListener ??= () => {};
+  document.removeEventListener ??= () => {};
+  globalThis.window ??= globalThis;
+  globalThis.innerWidth ??= 1440;
+  globalThis.innerHeight ??= 900;
+  globalThis.addEventListener ??= () => {};
+  globalThis.removeEventListener ??= () => {};
+  globalThis.matchMedia ??= () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  globalThis.MutationObserver ??= class { observe() {} disconnect() {} };
+  globalThis.localStorage ??= { getItem: () => null, setItem() {} };
+
+  const studio = new Studio();
+  studio.host = {
+    editor,
+    watch: () => null,
+    capabilities: () => ({}),
+    timelineSize: () => null,
+  };
+  studio.syncCapabilities = () => {};
+  studio.syncStarterCta = () => {};
+  studio.syncSizeMatchNotice = () => {};
+  studio.renderMobile = () => {};
+  studio.syncStageMaskPreview = () => {};
+  studio._syncLivePip = () => {};
+  studio.patchInspector = { show() {} };
+
+  try {
+    // 1. Single clip selected -> Clip 2 / Selected clip 2
+    editor.select(1);
+    studio.inspectorTarget = { kind: 'clip', box: 'b2' };
+    studio.renderNavigation();
+    assert.equal(studio.inspectorTitle.textContent, 'Clip 2');
+    assert.equal(studio.focusContext.textContent, 'Selected clip 2');
+
+    // 2. Multi-clip selection (2 clips) -> "2 clips selected"
+    editor.setSelectedIds(['b2', 'b3']);
+    studio.renderNavigation();
+    assert.equal(studio.inspectorTitle.textContent, '2 clips selected');
+    assert.equal(studio.focusContext.textContent, '2 clips selected');
+
+    // 3. Expanding selection to 3 clips -> "3 clips selected"
+    editor.setSelectedIds(['b2', 'b3', 'b4']);
+    studio.renderNavigation();
+    assert.equal(studio.inspectorTitle.textContent, '3 clips selected');
+    assert.equal(studio.focusContext.textContent, '3 clips selected');
+
+    // 4. Switching to non-clip targets while multi-clip selection exists preserves non-clip target labels
+    studio.inspectorTarget = { kind: 'audio', slot: 'audio1' };
+    studio.renderNavigation();
+    assert.equal(studio.inspectorTitle.textContent, 'Audio @audio1');
+    assert.equal(studio.focusContext.textContent, 'Selected clip 2');
+
+    studio.inspectorTarget = { kind: 'overlap' };
+    studio.renderNavigation();
+    assert.equal(studio.inspectorTitle.textContent, 'Overlap');
+    assert.equal(studio.focusContext.textContent, 'Selected clip 2');
+
+    studio.inspectorTarget = { kind: 'text' };
+    studio.renderNavigation();
+    assert.equal(studio.inspectorTitle.textContent, 'Timed text');
+    assert.equal(studio.focusContext.textContent, 'Selected clip 2');
+
+    studio.inspectorTarget = { kind: 'patch', boxId: 'b2', patchId: 'p1' };
+    studio.renderNavigation();
+    assert.equal(studio.inspectorTitle.textContent, 'Clip 2 · Chunk patch');
+    assert.equal(studio.focusContext.textContent, 'Selected clip 2');
+
+    // 5. Returning to clip target shows bulk label again, and clearing multi-clip selection restores single clip label
+    studio.inspectorTarget = { kind: 'clip', box: 'b2' };
+    studio.renderNavigation();
+    assert.equal(studio.inspectorTitle.textContent, '3 clips selected');
+    assert.equal(studio.focusContext.textContent, '3 clips selected');
+
+    editor.bulkInspector.clearBtn.click();
+    studio.renderNavigation();
+    assert.equal(editor.selectedIds.size, 1);
+    assert.equal(studio.inspectorTitle.textContent, 'Clip 2');
+    assert.equal(studio.focusContext.textContent, 'Selected clip 2');
+  } finally {
+    document.addEventListener = savedGlobals.docAdd;
+    document.removeEventListener = savedGlobals.docRemove;
+    globalThis.window = savedGlobals.window;
+    globalThis.innerWidth = savedGlobals.innerWidth;
+    globalThis.innerHeight = savedGlobals.innerHeight;
+    globalThis.addEventListener = savedGlobals.addEventListener;
+    globalThis.removeEventListener = savedGlobals.removeEventListener;
+    globalThis.matchMedia = savedGlobals.matchMedia;
+    globalThis.MutationObserver = savedGlobals.MutationObserver;
+    globalThis.localStorage = savedGlobals.localStorage;
+  }
+});
+
 test('BulkInspector displays Speed & reverse common/Mixed states, applies edits in one undo step, rejects invalid custom speed, and skips freeze clips', () => {
   const doc = {
     version: 1,
@@ -2437,8 +2608,3 @@ test('BulkInspector clears or rejects focused Custom speed draft when selection 
   assert.equal(editor.state.boxes[2].speed, 2);
   assert.equal(editor.state.boxes[3].speed, 2);
 });
-
-
-
-
-

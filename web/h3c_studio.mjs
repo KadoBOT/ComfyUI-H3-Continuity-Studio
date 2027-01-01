@@ -1,43 +1,44 @@
-import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
-import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=4fdd9ade0ea0';
-import {LibraryManager} from './h3c_library_manager.mjs?v=49ab37b8130f';
+import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=f6b3f1bd27c2';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=07ba928a6b71';
+import {LibraryManager} from './h3c_library_manager.mjs?v=41fdd1f925f5';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
-import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=e592a2b8749a';
-import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=549e77566148';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=ee5df241668f';
+import { classifyRenderFailure, estimateRemainingMs, formatDuration, formatRenderFailureForCopy, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=778a7265822b';
+import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=9c57b8fd1a7e';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=422cc09dbad3';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
-import { ideaImagesRow } from './h3c_idea_images.mjs?v=0416a49f95e5';
-import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
-import { addBox, clipAudioPitchPreserve, clipReverse, clipSpeed, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, reconcileMarkers, removeBridge, renderedFrames, resolveSpatialMaskAtFrame, serialize, setAudioClipMix, snapFrames, snapshotClipPlacements, soundtrackLine, soundtrackSlots, sourceFrameToTimelineOffset, timelineOffsetToSourceFrame, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=759e818babe7';
-import { addPictures } from './h3c_pictures.mjs?v=34e3dc71e1de';
-import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
+import { ideaImagesRow } from './h3c_idea_images.mjs?v=62c0e42cdf0b';
+import { formatCastChanges } from './h3c_story_client.mjs?v=db42e5830af3';
+import { addBox, clampMarkers, clipAudioPitchPreserve, clipReverse, clipSpeed, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, reconcileMarkers, removeBridge, renderedFrames, resolveSpatialMaskAtFrame, serialize, setAudioClipMix, snapFrames, snapshotClipPlacements, soundtrackLine, soundtrackSlots, sourceFrameToTimelineOffset, timelineOffsetToSourceFrame, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=5700b163df21';
+import { addPictures } from './h3c_pictures.mjs?v=cf4ef9fe77c6';
+import * as tracks from './h3c_tracks.mjs?v=cb9837041661';
 
-import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame as partialTimelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=205e7ed2c8d7';
-import { buildSequencePlaylist, hasPlayableSequence, normalizeViewerGuide, normalizeViewerZoom, SequencePlayer } from './h3c_sequence_player.mjs?v=212f84ae707d';
-import { ComparePlayer } from './h3c_compare_player.mjs?v=03ffd4931b14';
-import {historyShortcut} from './h3c_history.mjs?v=586917da885d';
+import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame as partialTimelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=67a033a7d645';
+import { buildSequencePlaylist, hasPlayableSequence, normalizeViewerGuide, normalizeViewerZoom, SequencePlayer } from './h3c_sequence_player.mjs?v=dd08025e85cb';
+import { ComparePlayer } from './h3c_compare_player.mjs?v=91cc72754777';
+import {historyShortcut} from './h3c_history.mjs?v=d3aeb8b22891';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
 import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=6ff91d818c20';
 import {bindActionButton, bindLabeledControl, bindMenuPopover, bindSplitter, bindTablist, createLiveAnnouncer, wireRadioGroup} from './h3c_a11y.mjs?v=07682f0adb7b';
 import {createModalFocusManager, getActiveModalLayers, openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
-import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=68dd422a5a91';
-import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=2ead2e4b939d';
-import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=8872a8295523';
-import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=83ca7ccb4fd8';
-import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=02e6ecbdfc3c';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=1910ea3b44b0';
-import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=305d43b7bc6f';
-import {NLE_EXPORT_URL, buildNleExportPayload} from './h3c_nle_export.mjs?v=03dfcd28e23e';
-import {executeMatchFrame, resolveLivePlayheadMatch} from './h3c_frame_capture.mjs?v=e7f8a0215e8a';
-import {CACHED_REF_COPY, CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=3663aac9052f';
+import {createConfirmDialog, createPromptDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=aeb8cd2731ed';
+import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=436057b1a295';
+import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
+import {StageTransport} from './h3c_transport.mjs?v=47243a2f1bfd';
+import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=801d28dcb870';
+import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=58d3d64301fd';
+import {StoryboardView} from './h3c_storyboard_view.mjs?v=add699d1f0ed';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=b79ef9823008';
+import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=3f6798248647';
+import {NLE_EXPORT_URL, buildNleExportPayload} from './h3c_nle_export.mjs?v=a7c284717b4b';
+import {executeMatchFrame, resolveLivePlayheadMatch} from './h3c_frame_capture.mjs?v=d2bb18458764';
+import {CACHED_REF_COPY, CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=9c6375399648';
 import {computeStudioCapabilities} from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
-import {scopesMatch} from './h3c_continuous_export_client.mjs?v=5130148a4442';
-import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=5a2e35d3fbef';
+import {scopesMatch} from './h3c_continuous_export_client.mjs?v=47a24a90c256';
+import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=7b5db680e5b8';
 import {
   SHORTCUT_MODE_OPTIONS,
   STUDIO_SHORTCUTS,
@@ -76,7 +77,7 @@ function findActiveNestedDialog(studio) {
 }
 
 const LIBRARY = ['references', 'cast', 'story', 'prepare', 'pictures', 'refmods', 'assets'];
-const CENTER = ['viewer', 'story', 'cast', 'assets'];
+const CENTER = ['viewer', 'story', 'cast', 'assets', 'storyboard'];
 const FOCUS = ['cast', 'story', 'assets', 'project'];
 const CORE_HINT = 'For a moving preview, add KJNodes’ Model Preview Override before the sampler.';
 const OLDER_TAKE = 'Outdated take: this clip changed after it rendered. It still plays in the full video; regenerate the clip to update it.';
@@ -181,6 +182,8 @@ const CSS = `
 .h3cx-studio :is(.h3ct-button,.h3cs-button):not([role=tab])[aria-pressed=true]{background:var(--h3b-pressed);border-color:var(--h3b-pressed-line);color:#e3edff}
 .h3cx-studio :is(.h3ct-primary,.h3cs-primary):not(:has(>.h3ci-sr)){background:var(--h3b-accent);border-color:var(--h3b-accent-line);color:#fff}
 .h3cx-studio :is(.h3ct-primary,.h3cs-primary):not(:has(>.h3ci-sr)):hover:not(:disabled){background:var(--h3b-accent-hover,#335ea6);border-color:var(--h3b-accent-hover-line,#6b97e0)}
+.h3cx-studio :is(.h3ct-button,.h3cs-button).h3c-btn-danger{background:var(--h3c-danger);border-color:var(--h3c-danger-border);color:var(--h3c-text-on-accent,#fff);font-weight:600}
+.h3cx-studio :is(.h3ct-button,.h3cs-button).h3c-btn-danger:hover:not(:disabled){background:var(--h3c-danger-hover);border-color:var(--h3c-danger-hover-border)}
 .h3cx-studio .h3ci-button svg{width:16px;height:16px;flex:0 0 16px}
 .h3cx-studio .h3ci-button:has(>.h3ci-caption){padding:3px 10px 3px 8px!important}
 .h3cx-studio .h3ci-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
@@ -279,8 +282,31 @@ const CSS = `
 .h3cx-project-section:has(> :only-child:empty){display:none}
 .h3cx-project-prompt>*>.h3ct-label:first-child{display:none}
 .h3cx-project-section>.h3cx-note{font-size:12px}
-.h3cx-project-files{display:flex;flex-wrap:wrap;gap:12px}
+.h3cx-project-section>.h3cx-note:empty{display:none}
+.h3cx-project-section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.h3cx-project-files{display:flex;flex-direction:column;gap:12px}
 .h3cx-project-files .h3cs-row{flex-wrap:wrap}
+.h3cx-project-routine{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.h3cx-project-zone{display:flex;flex-direction:column;gap:10px;padding:12px 14px;border:1px solid var(--h3c-border);border-radius:8px;background:var(--h3c-surface)}
+.h3cx-project-zone-head{display:flex;flex-direction:column;gap:2px}
+.h3cx-project-zone-title{margin:0;font-size:13px;font-weight:600;color:var(--h3c-text-strong)}
+.h3cx-project-zone-desc{margin:0;font-size:12px;color:var(--h3c-text-muted);line-height:1.45}
+.h3cx-project-zone-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.h3cx-project-backups .h3cx-project-zone-actions{justify-content:space-between}
+.h3cx-project-backups-primary{display:inline-flex;flex-wrap:wrap;align-items:center;gap:10px}
+.h3cx-project-backups-secondary{display:inline-flex;flex-wrap:wrap;align-items:center;gap:8px}
+.h3cx-project-disclosure{border:1px solid var(--h3c-border);border-radius:8px;background:var(--h3c-surface);overflow:hidden}
+.h3cx-project-disclosure-summary{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:36px;padding:8px 14px;font-size:13px;font-weight:600;color:var(--h3c-text-strong);cursor:pointer;list-style:none}
+.h3cx-project-disclosure-summary::-webkit-details-marker{display:none}
+.h3cx-project-disclosure-summary::after{content:'▸';font-size:12px;color:var(--h3c-text-muted);transition:transform .15s}
+.h3cx-project-disclosure[open]>.h3cx-project-disclosure-summary::after{transform:rotate(90deg)}
+.h3cx-project-disclosure-summary:hover{background:var(--h3b-hover)}
+.h3cx-project-disclosure-summary:focus-visible{outline:var(--h3c-focus-width,2px) solid var(--h3c-focus-color,#8fbcff);outline-offset:var(--h3c-focus-offset-inset,-2px)}
+.h3cx-project-disclosure-body{display:flex;flex-direction:column;gap:8px;padding:10px 14px 12px;border-top:1px solid var(--h3c-border)}
+.h3cx-project-danger-zone{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:12px 14px;border:1px solid var(--h3c-danger-surface-border);border-radius:8px;background:var(--h3c-danger-surface)}
+.h3cx-project-danger-zone .h3cx-project-zone-title{color:var(--h3c-danger-text)}
+.h3cx-project-danger-zone .h3cx-project-zone-desc{color:var(--h3c-text)}
+.h3cx-project-danger-zone .h3c-btn-danger{flex-shrink:0}
 .h3cx-project-section>button{align-self:flex-start}
 .h3cx-project-notes{margin:0;padding-left:18px;color:var(--h3b-muted);font-size:12px;display:flex;flex-direction:column;gap:4px}
 .h3cx-studio .h3ct-callout,.h3cx-inspector .h3ct-mode.problem{margin:0;padding:8px 10px;border:1px solid #ff8a8040;border-radius:6px;background:#ff8a8012;color:#ffc2bb;font-size:12px;line-height:1.5}
@@ -886,6 +912,13 @@ const CSS = `
 .h3cx-preflight-node { font-weight:600; color:#fff2f0; }
 .h3cx-preflight-missing { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:11px; color:#ffb8b0; word-break:break-all; }
 .h3cx-preflight-choices { font-size:11px; color:#d7dfec; word-break:break-word; }
+.h3cx-preflight-relink { display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-top:4px; }
+.h3cx-preflight-select { flex:1 1 220px; min-width:0; max-width:100%; min-height:26px; padding:3px 8px;
+  font-size:11px; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; color:#eef2f8;
+  background:#14171e; border:1px solid #444c5c; border-radius:4px; }
+.h3cx-preflight-select:focus-visible { outline:2px solid #7aa2ff; outline-offset:1px; }
+.h3cx-preflight-select:disabled { opacity:.6; cursor:not-allowed; }
+.h3cx-preflight-apply { flex:0 0 auto; }
 .h3cx-preflight-jump { flex:0 0 auto; align-self:center; }
 .h3cx-sync-notice { background:rgba(29,43,60,.96); color:#d6e5ff; border-color:#35527a; }
 .h3cx-size-match-banner { margin-bottom:0; background:rgba(28,44,68,.96); }
@@ -921,6 +954,8 @@ const CSS = `
 .h3cx-studio.h3cx-timeline-expanded .h3cx-story-quick { display:none; }
 .h3cx-studio.h3cx-timeline-expanded > .h3cx-track { flex:1 1 auto; min-height:0; max-height:none; width:100%; border-top:0; display:flex; flex-direction:column; overflow:hidden; padding:6px 10px 0; }
 .h3cx-studio.h3cx-timeline-expanded > .h3cx-track > :not(.h3cet-root) { flex-shrink:0; }
+.h3cx-storyboard-host { flex:1 1 auto; min-width:0; min-height:0; display:flex; flex-direction:column; overflow:hidden; }
+.h3cx-storyboard-host[hidden] { display:none !important; }
 @media ${MOBILE_QUERY} { .h3cx-expand-track, .h3cx-minimize-track { display:none !important; } }
 `;
 
@@ -1035,7 +1070,13 @@ function syncProgressControls(studio, host, watch, {batch, batchActive, batchPau
     }
   }
   studio._syncProgressTick?.(Boolean(directRunning || batchActive || stillBatchRunning || status.state === 'reconnecting'));
+  const renderBatchBusy = Boolean(
+    studio._getRenderBatchLock
+      ? studio._getRenderBatchLock().busy
+      : (host?.renderBatchLock?.busy ?? studio._renderBatchLock?.busy),
+  );
   studio.stopButton.hidden = managed || !(batchActive || directRunning);
+  studio.stopButton.disabled = renderBatchBusy;
   studio.stopButton.title = (batchPaused && directRunning)
     ? 'Stop the active single-clip render without cancelling the paused batch'
     : 'Stop this workflow’s active render or batch without affecting other workflows';
@@ -1051,32 +1092,59 @@ function syncProgressControls(studio, host, watch, {batch, batchActive, batchPau
   if (studio.pauseButton) {
     studio.pauseButton.hidden = managed || !batchActive;
     const pausing = Boolean(batch?.pause_requested);
-    setText(studio.pauseButton, pausing ? 'Pausing…' : 'Pause');
-    studio.pauseButton.disabled = pausing;
+    if (!renderBatchBusy) {
+      setText(studio.pauseButton, pausing ? 'Pausing…' : 'Pause');
+    }
+    studio.pauseButton.disabled = renderBatchBusy || pausing;
     studio.pauseButton.title = pausing
       ? 'Waiting for the current clip to finish before pausing'
       : 'Pause after the current clip finishes';
   }
   if (studio.resumeButton) {
     studio.resumeButton.hidden = managed || !batchPaused;
-    setText(studio.resumeButton, batchPausedError ? 'Retry' : 'Resume');
+    if (!renderBatchBusy) {
+      setText(studio.resumeButton, batchPausedError ? 'Retry' : 'Resume');
+    }
+    studio.resumeButton.disabled = renderBatchBusy;
     studio.resumeButton.title = batchPausedError
       ? 'Retry the failed step and continue the batch'
       : 'Resume the paused server batch from where it stopped';
   }
-  if (studio.skipStepButton) studio.skipStepButton.hidden = managed || !batchPausedError;
+  if (studio.skipStepButton) {
+    studio.skipStepButton.hidden = managed || !batchPausedError;
+    studio.skipStepButton.disabled = renderBatchBusy;
+  }
   if (studio.cancelBatchButton) {
     studio.cancelBatchButton.hidden = managed || !batchPaused;
-    setText(studio.cancelBatchButton, batchPausedError ? 'Cancel' : 'Cancel batch');
+    if (!renderBatchBusy) {
+      setText(studio.cancelBatchButton, batchPausedError ? 'Cancel' : 'Cancel batch');
+    }
+    studio.cancelBatchButton.disabled = renderBatchBusy;
   }
   const hostBatchActive = Boolean(host.batchActive?.());
   const batchRecoverable = !managed && !batchActive && !hostBatchActive && isBatchRecoverable(batch);
-  if (studio.retryBatchButton) studio.retryBatchButton.hidden = !batchRecoverable;
-  if (studio.continueBatchButton) studio.continueBatchButton.hidden = !batchRecoverable;
+  if (studio.retryBatchButton) {
+    studio.retryBatchButton.hidden = !batchRecoverable;
+    studio.retryBatchButton.disabled = renderBatchBusy;
+  }
+  if (studio.continueBatchButton) {
+    studio.continueBatchButton.hidden = !batchRecoverable;
+    studio.continueBatchButton.disabled = renderBatchBusy;
+  }
   if (studio.dismissBatchButton) studio.dismissBatchButton.hidden = !batchRecoverable;
   const singleClipFailed = !managed && !batchActive && !batchPaused && !batchRecoverable && !hostBatchActive && Boolean(watch.failure);
   const canRetryClip = singleClipFailed && (host.canRetrySingleClipFailure ? Boolean(host.canRetrySingleClipFailure()) : true);
   if (studio.retryClipButton) studio.retryClipButton.hidden = !canRetryClip;
+  const failureActions = singleClipFailed
+    ? new Set((classifyRenderFailure(watch.failure)?.actions ?? []).map((action) => action.id))
+    : new Set();
+  const hasFailingNode = Boolean(String(watch.failure?.node ?? '').trim()) && typeof host.focusWorkflowNode === 'function';
+  const canCheckModels = typeof host.recheckModelPreflight === 'function';
+  if (studio.editFailedClipButton) studio.editFailedClipButton.hidden = !(singleClipFailed && failureActions.has('edit_clip'));
+  if (studio.checkFailedModelsButton) studio.checkFailedModelsButton.hidden = !(singleClipFailed && failureActions.has('check_models') && canCheckModels);
+  if (studio.jumpFailedNodeButton) studio.jumpFailedNodeButton.hidden = !(singleClipFailed && failureActions.has('jump_node') && hasFailingNode);
+  if (studio.copyFailureButton) studio.copyFailureButton.hidden = !(singleClipFailed && failureActions.has('copy_error'));
+  if (studio.failureDiagnosticsButton) studio.failureDiagnosticsButton.hidden = !(singleClipFailed && failureActions.has('diagnostics'));
   if (studio.dismissClipButton) studio.dismissClipButton.hidden = !singleClipFailed;
   studio.progressEl.classList.toggle('h3cx-progress-warn', Boolean(host.feedNote || host.feedMessage || batchWarn || status.warn || singleClipFailed));
   studio.activity?.classList?.toggle?.('is-error', Boolean(batchPausedError || singleClipFailed || studio._activityOverride?.error));
@@ -1297,6 +1365,10 @@ export class Studio {
     root.addEventListener('h3c-transport-seek', (event) => this.seekTransportFrame(event.detail?.frame));
     root.addEventListener('h3c-transport-shuttle', (event) => this.shuttle(event.detail?.dir ?? 0));
     root.addEventListener('h3c-transport-rate', (event) => this.setPlaybackRate(event.detail?.rate));
+    root.addEventListener('h3c-transport-timecode-error', (event) => {
+      const message = event.detail?.message;
+      if (message) this.announcer?.announce(message, {politeness: 'assertive'});
+    });
     root.addEventListener('h3c-range-set', (event) => {
       const editor = this.host?.editor;
       if (!editor) return;
@@ -1410,30 +1482,70 @@ export class Studio {
     this.progressBar.hidden = true;
     this.progressBarFill = el('div', 'h3cx-progress-bar-fill');
     this.progressBar.append(this.progressBarFill);
+    this._renderBatchLock = createAsyncLock();
+    this._boundRenderBatchLock = null;
+    this._unbindRenderBatchLock = null;
+    this._bindRenderBatchLock(this._renderBatchLock);
     this.stopButton = button('Stop', 'Stop this workflow’s active render or batch without affecting other workflows',
-      () => this._stopActiveRender(), 'h3cx-stop');
+      () => this._stopActiveRender({ button: this.stopButton }), 'h3cx-stop');
     this.stopButton.hidden = true;
     this.livePipButton = button('PiP', 'Pin a floating live render preview across all Studio screens',
       () => this.setLivePipPinned(!this._livePipPinned), 'h3cx-live-pip-trigger');
     this.livePipButton.hidden = true;
     this.livePipButton.setAttribute('aria-pressed', 'false');
-    this.pauseButton = button('Pause', 'Pause after the current clip finishes',
-      () => this.host?.pauseBatch?.()?.catch?.(() => {}), 'h3cx-pause');
+    this.pauseButton = button('Pause', 'Pause after the current clip finishes', () => (
+      this._runRenderBatchAction({
+        button: this.pauseButton,
+        busyLabel: 'Pausing…',
+        errorPrefix: 'Could not pause batch',
+        action: () => this.host?.pauseBatch?.(),
+      })
+    ), 'h3cx-pause');
     this.pauseButton.hidden = true;
-    this.resumeButton = button('Resume', 'Resume the paused server batch from where it stopped',
-      () => this.host?.resumeBatch?.()?.catch?.(() => {}), 'h3ct-primary h3cx-resume');
+    this.resumeButton = button('Resume', 'Resume the paused server batch from where it stopped', () => (
+      this._runRenderBatchAction({
+        button: this.resumeButton,
+        busyLabel: 'Resuming…',
+        errorPrefix: 'Could not resume batch',
+        action: () => this.host?.resumeBatch?.(),
+      })
+    ), 'h3ct-primary h3cx-resume');
     this.resumeButton.hidden = true;
-    this.skipStepButton = button('Skip step', 'Skip the failed step and continue with the remaining steps',
-      () => this.host?.resumeBatch?.({skipFailed: true})?.catch?.(() => {}), 'h3cx-skip-step');
+    this.skipStepButton = button('Skip step', 'Skip the failed step and continue with the remaining steps', () => (
+      this._runRenderBatchAction({
+        button: this.skipStepButton,
+        busyLabel: 'Skipping…',
+        errorPrefix: 'Could not skip failed step',
+        action: () => this.host?.resumeBatch?.({skipFailed: true}),
+      })
+    ), 'h3cx-skip-step');
     this.skipStepButton.hidden = true;
-    this.cancelBatchButton = button('Cancel batch', 'Cancel this server batch without affecting other workflows',
-      () => this.host?.stop?.({directOnly: false})?.catch?.(() => {}), 'h3cx-cancel-batch');
+    this.cancelBatchButton = button('Cancel batch', 'Cancel this server batch without affecting other workflows', () => (
+      this._runRenderBatchAction({
+        button: this.cancelBatchButton,
+        busyLabel: 'Cancelling…',
+        errorPrefix: 'Could not cancel batch',
+        action: () => this.host?.stop?.({directOnly: false}),
+      })
+    ), 'h3cx-cancel-batch');
     this.cancelBatchButton.hidden = true;
-    this.retryBatchButton = button('Retry failed', 'Requeue this batch starting from the failed step',
-      () => this.host?.retryFailedBatch?.()?.catch?.(() => {}), 'h3ct-primary h3cx-retry-batch');
+    this.retryBatchButton = button('Retry failed', 'Requeue this batch starting from the failed step', () => (
+      this._runRenderBatchAction({
+        button: this.retryBatchButton,
+        busyLabel: 'Retrying…',
+        errorPrefix: 'Could not retry batch',
+        action: () => this.host?.retryFailedBatch?.(),
+      })
+    ), 'h3ct-primary h3cx-retry-batch');
     this.retryBatchButton.hidden = true;
-    this.continueBatchButton = button('Continue remaining', 'Run a fresh batch preflight for remaining clips and layers',
-      () => this.host?.continueRemainingBatch?.()?.catch?.(() => {}), 'h3cx-continue-batch');
+    this.continueBatchButton = button('Continue remaining', 'Run a fresh batch preflight for remaining clips and layers', () => (
+      this._runRenderBatchAction({
+        button: this.continueBatchButton,
+        busyLabel: 'Continuing…',
+        errorPrefix: 'Could not continue batch',
+        action: () => this.host?.continueRemainingBatch?.(),
+      })
+    ), 'h3cx-continue-batch');
     this.continueBatchButton.hidden = true;
     this.dismissBatchButton = button('Dismiss', 'Dismiss this batch warning',
       () => this.host?.dismissBatchNotice?.(), 'h3cx-dismiss-batch');
@@ -1449,6 +1561,21 @@ export class Studio {
       })
     ), 'h3ct-primary h3cx-retry-clip');
     this.retryClipButton.hidden = true;
+    this.editFailedClipButton = button('Edit clip', 'Open the failed clip in the Inspector to adjust settings before retrying',
+      () => this._editFailedClip(), 'h3cx-failure-edit-clip');
+    this.editFailedClipButton.hidden = true;
+    this.checkFailedModelsButton = button('Check models', 'Refresh installed ComfyUI model metadata and check for missing models',
+      () => this._checkFailedModels(), 'h3cx-failure-check-models');
+    this.checkFailedModelsButton.hidden = true;
+    this.jumpFailedNodeButton = button('Jump to failing node', 'Center the ComfyUI canvas on the failing node',
+      () => this._jumpToFailedNode(), 'h3cx-failure-jump-node');
+    this.jumpFailedNodeButton.hidden = true;
+    this.copyFailureButton = button('Copy error', 'Copy render failure details to the clipboard',
+      () => this._copyRenderFailure(), 'h3cx-failure-copy-error');
+    this.copyFailureButton.hidden = true;
+    this.failureDiagnosticsButton = button('Diagnostics', 'Download a redacted diagnostics bundle for troubleshooting',
+      () => this.downloadDiagnostics({ buttonEl: this.failureDiagnosticsButton }), 'h3cx-failure-diagnostics');
+    this.failureDiagnosticsButton.hidden = true;
     this.dismissClipButton = button('Dismiss', 'Dismiss this render error',
       () => this.host?.dismissSingleClipFailure?.(), 'h3cx-dismiss-clip');
     this.dismissClipButton.hidden = true;
@@ -1590,14 +1717,66 @@ export class Studio {
     this.preflightTitle = el('span', 'h3cx-preflight-title', '');
     const preflightActions = el('div', 'h3cx-preflight-actions');
     this._preflightLock = createAsyncLock();
+    this._preflightRowControls = [];
+    this._preflightMissing = [];
+    this._preflightHadFocus = false;
+    this._pendingPreflightFocusTarget = null;
+    const isFocusInPreflight = () => Boolean(
+      document.activeElement
+      && this.preflightBanner
+      && (this.preflightBanner === document.activeElement || this.preflightBanner.contains?.(document.activeElement)),
+    );
+    this._runPreflightAction = (btn, busyLabel, task) => {
+      if (!this._preflightLock.busy && !btn?.disabled && btn?.getAttribute?.('aria-busy') !== 'true' && isFocusInPreflight()) {
+        this._preflightHadFocus = true;
+      }
+      return runAsyncAction({ button: btn, busyLabel, lock: this._preflightLock }, task);
+    };
     const syncPreflightBusy = (busy) => {
-      for (const btn of [this.preflightRetryBtn, this.preflightRefreshBtn, this.preflightProceedBtn]) {
-        if (btn) btn.disabled = busy;
+      if (busy) {
+        if (isFocusInPreflight()) this._preflightHadFocus = true;
+      }
+      for (const ctrl of [
+        this.preflightRelinkAllBtn,
+        this.preflightRetryBtn,
+        this.preflightRefreshBtn,
+        this.preflightProceedBtn,
+        this.checkFailedModelsButton,
+        ...this._preflightRowControls,
+      ]) {
+        if (ctrl) ctrl.disabled = busy;
+      }
+      if (!busy) {
+        const target = this._pendingPreflightFocusTarget;
+        this._pendingPreflightFocusTarget = null;
+        this._preflightHadFocus = false;
+        if (target && !target.hidden && !target.disabled) {
+          target.focus?.({ preventScroll: true });
+        }
       }
     };
     this._preflightLock.subscribe(syncPreflightBusy);
+    this.preflightRelinkAllBtn = button('Relink All Suggested', 'Apply the top suggested installed model to every missing loader', () => (
+      this._runPreflightAction(this.preflightRelinkAllBtn, 'Relinking…', async () => {
+        this.hideErrorNotice();
+        const updates = (this._preflightMissing || [])
+          .filter((entry) => Array.isArray(entry.suggestions) && entry.suggestions.length > 0)
+          .map((entry) => ({
+            nodeId: entry.nodeId,
+            inputName: entry.inputName,
+            value: entry.suggestions[0],
+          }));
+        if (!updates.length) return;
+        try {
+          await this.host?.relinkWorkflowModels?.(updates);
+        } catch (error) {
+          this._showRecoveryError('Could not relink models', error);
+        }
+      })
+    ), 'h3ct-primary h3cx-preflight-relink-all');
+    this.preflightRelinkAllBtn.hidden = true;
     this.preflightRetryBtn = button('Re-check & Render', 'Refresh installed ComfyUI models and retry rendering', () => (
-      runAsyncAction({ button: this.preflightRetryBtn, busyLabel: 'Checking…', lock: this._preflightLock }, async () => {
+      this._runPreflightAction(this.preflightRetryBtn, 'Checking…', async () => {
         this.hideErrorNotice();
         try {
           await this.host?.recheckModelPreflight?.({ retry: true });
@@ -1607,7 +1786,7 @@ export class Studio {
       })
     ), 'h3ct-primary h3cx-preflight-retry');
     this.preflightRefreshBtn = button('Refresh models', 'Refresh installed ComfyUI model metadata', () => (
-      runAsyncAction({ button: this.preflightRefreshBtn, busyLabel: 'Checking…', lock: this._preflightLock }, async () => {
+      this._runPreflightAction(this.preflightRefreshBtn, 'Checking…', async () => {
         this.hideErrorNotice();
         try {
           await this.host?.recheckModelPreflight?.({ retry: false });
@@ -1621,7 +1800,7 @@ export class Studio {
       })
     ), 'h3cx-preflight-refresh');
     this.preflightProceedBtn = button('Proceed anyway', 'Queue the render without model preflight validation', () => (
-      runAsyncAction({ button: this.preflightProceedBtn, busyLabel: 'Queueing…', lock: this._preflightLock }, async () => {
+      this._runPreflightAction(this.preflightProceedBtn, 'Queueing…', async () => {
         this.hideErrorNotice();
         try {
           await this.host?.proceedWithoutModelPreflight?.();
@@ -1634,7 +1813,7 @@ export class Studio {
     this.preflightDismissBtn = button('Dismiss', 'Dismiss this model preflight notice', () => {
       this.host?.dismissModelPreflight?.();
     }, 'h3cx-preflight-dismiss');
-    preflightActions.append(this.preflightRetryBtn, this.preflightRefreshBtn, this.preflightProceedBtn, this.preflightDismissBtn);
+    preflightActions.append(this.preflightRelinkAllBtn, this.preflightRetryBtn, this.preflightRefreshBtn, this.preflightProceedBtn, this.preflightDismissBtn);
     preflightHead.append(this.preflightTitle, preflightActions);
     this.preflightList = el('ul', 'h3cx-preflight-list');
     this.preflightBanner.append(preflightHead, this.preflightList);
@@ -1767,14 +1946,17 @@ export class Studio {
     });
     this.activityStopBtn.hidden = true;
     this._stillBatchLock = createAsyncLock();
-    const syncStillBatchBusy = (busy) => {
+    this._activeStillBatchLock = null;
+    this._unsubStillBatchLock = null;
+    this._syncStillBatchBusy = (busy) => {
       for (const btn of [this.stillBatchRetryBtn, this.stillBatchSkipBtn, this.stillBatchCancelBtn]) {
-        if (btn) btn.disabled = busy;
+        if (btn) btn.disabled = Boolean(busy);
       }
     };
-    this._stillBatchLock.subscribe(syncStillBatchBusy);
+    this._activeStillBatchLock = this._stillBatchLock;
+    this._unsubStillBatchLock = this._stillBatchLock.subscribe(this._syncStillBatchBusy);
     this.stillBatchRetryBtn = button('Retry', 'Retry the failed still and resume batch generation', () => (
-      runAsyncAction({ button: this.stillBatchRetryBtn, busyLabel: 'Retrying…', lock: this._stillBatchLock }, async () => {
+      runAsyncAction({ button: this.stillBatchRetryBtn, busyLabel: 'Retrying…', lock: this._resolveStillBatchLock() }, async () => {
         this.hideErrorNotice();
         const target = this.host?.retryStillBatch ? this.host : this.host?.editor?.host;
         try {
@@ -1786,7 +1968,7 @@ export class Studio {
     ), 'h3ct-primary h3cx-still-retry');
     this.stillBatchRetryBtn.hidden = true;
     this.stillBatchSkipBtn = button('Skip', 'Skip the failed still and continue to the next queued still', () => (
-      runAsyncAction({ button: this.stillBatchSkipBtn, busyLabel: 'Skipping…', lock: this._stillBatchLock }, async () => {
+      runAsyncAction({ button: this.stillBatchSkipBtn, busyLabel: 'Skipping…', lock: this._resolveStillBatchLock() }, async () => {
         this.hideErrorNotice();
         const target = this.host?.skipStillBatchItem ? this.host : this.host?.editor?.host;
         try {
@@ -1798,6 +1980,7 @@ export class Studio {
     ), 'h3cx-still-skip');
     this.stillBatchSkipBtn.hidden = true;
     this.stillBatchCancelBtn = button('Cancel', 'Cancel the paused still batch and keep completed candidates', () => {
+      if (this._resolveStillBatchLock()?.busy) return;
       this.hideErrorNotice();
       const target = this.host?.cancelStillBatch ? this.host : this.host?.editor?.host;
       target?.cancelStillBatch?.();
@@ -1812,7 +1995,7 @@ export class Studio {
     }, 'h3cx-toast-dismiss h3cx-activity-dismiss');
     this.activityDismissBtn.setAttribute('aria-label', 'Dismiss status notice');
     this.activityDismissBtn.hidden = true;
-    activity.append(this.connectionPill, this.progressEl, this.progressBar, this.stopButton, this.livePipButton, this.pauseButton, this.resumeButton, this.skipStepButton, this.cancelBatchButton, this.retryBatchButton, this.continueBatchButton, this.dismissBatchButton, this.retryClipButton, this.dismissClipButton, this.writerCancel, this.writerMessage, this.activityStopBtn, this.stillBatchRetryBtn, this.stillBatchSkipBtn, this.stillBatchCancelBtn, this.activityActionBtn, this.activityDismissBtn);
+    activity.append(this.connectionPill, this.progressEl, this.progressBar, this.stopButton, this.livePipButton, this.pauseButton, this.resumeButton, this.skipStepButton, this.cancelBatchButton, this.retryBatchButton, this.continueBatchButton, this.dismissBatchButton, this.retryClipButton, this.editFailedClipButton, this.checkFailedModelsButton, this.jumpFailedNodeButton, this.copyFailureButton, this.failureDiagnosticsButton, this.dismissClipButton, this.writerCancel, this.writerMessage, this.activityStopBtn, this.stillBatchRetryBtn, this.stillBatchSkipBtn, this.stillBatchCancelBtn, this.activityActionBtn, this.activityDismissBtn);
     this._activityHover = false;
     this._activityFocus = false;
     activity.addEventListener('pointerenter', () => {
@@ -2169,13 +2352,24 @@ export class Studio {
       this.pages[name] = el('div', 'h3cx-page');
       this.pages[name].dataset.page = name;
     }
+    this.storyboardActive = false;
+    this.storyboardHost = el('section', 'h3cx-storyboard-host');
+    this.storyboardHost.id = 'h3cx-page-storyboard';
+    this.storyboardHost.setAttribute('aria-label', 'Storyboard');
+    this.storyboardHost.hidden = true;
+    this.storyboardView = new StoryboardView({ studio: this });
+    this.storyboardHost.append(this.storyboardView.root);
     const workspaceTabEntries = [];
     for (const name of CENTER) {
       const label=name==='assets'?'References':name[0].toUpperCase()+name.slice(1);
-      const tab = this.pageButtons[name] = button(label, `Open ${label}`, () => name === 'viewer' ? this.backToViewer() : this.openFocus(name));
-      decorateIcon(tab,{viewer:'viewer',story:'story',cast:'cast',assets:'refs'}[name],label,{text:true});
+      const tab = this.pageButtons[name] = button(label, `Open ${label}`, () => (
+        name === 'viewer' ? this.backToViewer()
+          : name === 'storyboard' ? this.setStoryboardActive(true)
+            : this.openFocus(name)
+      ));
+      decorateIcon(tab,{viewer:'viewer',story:'story',cast:'cast',assets:'refs',storyboard:'storyboard'}[name],label,{text:true});
       tab.id = `h3cx-tab-${name}`;
-      const panel = name === 'viewer' ? this.player : this.pages[name];
+      const panel = name === 'viewer' ? this.player : name === 'storyboard' ? this.storyboardHost : this.pages[name];
       if (panel) panel.id = `h3cx-page-${name}`;
       workspaceTabEntries.push({key: name, tab, panel});
       nav.append(tab);
@@ -2188,6 +2382,7 @@ export class Studio {
       label: 'Workspace views',
       onSelect: (name, meta) => {
         if (name === 'viewer') this.backToViewer({restoreFocus: !meta?.viaKeyboard});
+        else if (name === 'storyboard') this.setStoryboardActive(true, {moveFocus: !meta?.viaKeyboard});
         else this.openFocus(name, {moveFocus: !meta?.viaKeyboard});
       },
     });
@@ -2335,11 +2530,13 @@ export class Studio {
     this.archiveIncludeTakesInput.setAttribute('aria-label', 'Include archived takes');
     this.archiveIncludeTakesRow = el('label', 'h3cx-autosave-row');
     this.archiveIncludeTakesRow.append(this.archiveIncludeTakesInput, el('span', null, 'Include archived takes'));
-    this.projectFileNote = el('p', 'h3cx-note', 'Portable .h3c-archive.zip backups (with takes, audio, stills, and scene maps), lightweight JSON export, duplicate, and instant checkpoints.');
     this.checkpointList = el('div');
     this.projectActionNote = el('p', 'h3cx-note');
     this.projectActionNote.setAttribute('aria-live', 'polite');
     this.projectStill = el('div');
+    const projectHead = el('div', 'h3cx-project-section-head');
+    projectHead.append(el('h3', 'h3cx-title', 'Project & Checkpoints'), this.autosaveRow);
+    this.projectFiles.append(this.checkpointList);
     const notes = el('ul', 'h3cx-project-notes');
     for (const note of ['Each Clip is one generated shot on the timeline.',
       formatUnwiredSocketGuidance('text_generator', 'projectGraphSettings'),
@@ -2350,12 +2547,12 @@ export class Studio {
     this.pages.project.append(
       section('Shared prompt', el('p', 'h3cx-note', 'Applies to every clip.'), this.projectPrompt),
       section(null, this.projectChain),
-      section('Project & Checkpoints', this.autosaveRow, this.archiveIncludeTakesRow, this.projectFiles, this.projectFileNote, this.projectActionNote, this.checkpointList),
+      section(null, projectHead, this.projectFiles, this.projectActionNote),
       section(null, this.projectStill),
       section('Graph settings', notes, this.projectTextGeneratorBanner, back));
     this.focus.append(focusHead, this.focusBody);
     const center = this.center = el('section', 'h3cx-center');
-    center.append(player, this.focus);
+    center.append(player, this.focus, this.storyboardHost);
     const main = this.main = el('div', 'h3cx-main');
     main.append(this.library, center, this.inspector);
     this.mobileMore = el('section', 'h3cx-mobile-more');
@@ -2417,13 +2614,16 @@ export class Studio {
       () => this.setPage('box'), 'h3cx-mobile-edit-clip');
     this.minimizeTrackBtn = button('', 'Hide timeline', () => this.setTimelineMinimized(true), 'h3cx-minimize-track');
     decorateIcon(this.minimizeTrackBtn, 'expand', 'Hide timeline');
-    this.expandTrackBtn = button('', 'Expand timeline', () => this.setTimelineExpanded(this.focusPage ? true : !this.layout.expanded), 'h3cx-expand-track');
+    this.storyboardTrackBtn = button('', 'Storyboard view', () => this.setStoryboardActive(!this.isStoryboardActive()), 'h3cx-storyboard-track');
+    decorateIcon(this.storyboardTrackBtn, 'storyboard', 'Storyboard view');
+    this.storyboardTrackBtn.setAttribute('aria-pressed', 'false');
+    this.expandTrackBtn = button('', 'Expand timeline', () => this.setTimelineExpanded(this.focusPage || this.isStoryboardActive() ? true : !this.layout.expanded), 'h3cx-expand-track');
     decorateIcon(this.expandTrackBtn, 'maximize', 'Expand timeline');
     this.expandTrackBtn.dataset.icon = 'maximize';
     this.expandTrackBtn.setAttribute('aria-pressed', 'false');
     this.trackToolbar = toolbar;
     this.searchSlot = el('span', 'h3cx-slot h3cx-search-slot');
-    toolbar.append(el('h2', 'h3cx-title', 'Timeline'), toolbarActions, this.searchSlot, this.mobileEditClipBtn, zoom, this.minimizeTrackBtn, this.expandTrackBtn);
+    toolbar.append(el('h2', 'h3cx-title', 'Timeline'), toolbarActions, this.searchSlot, this.mobileEditClipBtn, zoom, this.minimizeTrackBtn, this.storyboardTrackBtn, this.expandTrackBtn);
     this.track.append(toolbar, this.transport.root);
     this._splitters = [];
     main.append(this.splitter('lib', 'v', 'Slots width'), this.splitter('insp', 'v', 'Inspector width'));
@@ -2527,6 +2727,48 @@ export class Studio {
     return Boolean(this.root?.classList?.contains('h3cx-timeline-hidden'));
   }
 
+  isStoryboardActive() {
+    return Boolean(this.storyboardActive && !this.focusPage && !this.isTimelineExpanded());
+  }
+
+  setStoryboardActive(on, { moveFocus = false } = {}) {
+    const next = Boolean(on);
+    if (next) {
+      this.closeToolsMenu?.();
+      this.transport?.closeTimecodeInput?.();
+      this.closeStageOverlays?.({ restoreFocus: false });
+      this._stopReverseShuttle?.();
+      this._clearRegionPlayback?.();
+      const active = this.activePlayer?.();
+      const media = this._mediaOf?.(active) ?? null;
+      media?._h3cReverseStepper?.stop?.();
+      if (media && !media.paused) media.pause?.();
+      this._hideStageMaskPreview?.();
+      this.focusPage = null;
+      this.page = 'box';
+      if (this.layout?.expanded || this.isTimelineExpanded()) {
+        this.layout.expanded = false;
+        this.applyTimelineExpanded();
+        this.saveLayout();
+      }
+      this.storyboardActive = true;
+      this.root?.classList?.add?.('h3cx-storyboard-active');
+      this.storyboardView?.setActive?.(true, { render: true });
+      if (this.mobileMedia?.matches) this.setMobilePage('viewer');
+      this.renderNavigation();
+      if (moveFocus) focusSurface(this.storyboardHost, { preferred: this.storyboardView?.titleEl });
+      return;
+    }
+    const wasActive = Boolean(this.storyboardActive);
+    this.storyboardActive = false;
+    this.root?.classList?.remove?.('h3cx-storyboard-active');
+    this.storyboardView?.setActive?.(false);
+    if (wasActive) {
+      this.renderNavigation();
+      this.refresh();
+    }
+  }
+
   currentZoom() {
     if (this.isTimelineExpanded()) {
       if (this.layout.expandedZoom != null) return this.layout.expandedZoom;
@@ -2617,11 +2859,17 @@ export class Studio {
     if (next) {
       this.closeStageOverlays({restoreFocus: false});
       this._hideStageMaskPreview?.();
+      if (this.storyboardActive) {
+        this.storyboardActive = false;
+        this.root?.classList?.remove?.('h3cx-storyboard-active');
+        this.storyboardView?.setActive?.(false);
+      }
     }
     const leavingFocus = next && Boolean(this.focusPage);
     if (next && this.layout.minimized) this.layout.minimized = false;
     if (this.layout.expanded === next && !leavingFocus) {
       this.applyTimelineMinimized();
+      this.renderNavigation();
       return;
     }
     this.layout.expanded = next;
@@ -3136,54 +3384,105 @@ export class Studio {
     if (this.persistenceErrorBanner) this.persistenceErrorBanner.hidden = true;
   }
 
-  syncModelPreflight(report = this.host?.modelPreflightState?.() ?? this.host?.modelPreflight ?? null) {
+  syncModelPreflight(
+    report = this.host?.modelPreflightState?.() ?? this.host?.modelPreflight ?? null,
+    { reason = null } = {},
+  ) {
     if (!this.preflightBanner) return;
+    const hadFocus = Boolean(
+      this._preflightHadFocus
+      || (document.activeElement
+        && (this.preflightBanner === document.activeElement || this.preflightBanner.contains?.(document.activeElement))),
+    );
+    const movePreflightFocus = (target) => {
+      if (!hadFocus || !target) return;
+      if (this._preflightLock?.busy) {
+        this._pendingPreflightFocusTarget = target;
+      } else {
+        this._pendingPreflightFocusTarget = null;
+        this._preflightHadFocus = false;
+        target.focus?.({ preventScroll: true });
+      }
+    };
     if (!report || report.ok) {
+      const wasVisible = !this.preflightBanner.hidden;
+      const wasVisibleWithMissing = wasVisible && (this._preflightMissing?.length > 0);
       this.preflightBanner.hidden = true;
       this.preflightBanner.classList.remove('is-warn');
+      if (this.preflightRelinkAllBtn) this.preflightRelinkAllBtn.hidden = true;
       if (this.preflightList) this.preflightList.replaceChildren();
+      this._preflightRowControls = [];
+      this._preflightMissing = [];
       this._lastPreflightKey = '';
+      if (wasVisibleWithMissing && (reason === 'resolved' || report?.ok === true)) {
+        this.announcer?.announce('All missing workflow models relinked.', { politeness: 'polite' });
+      } else if (wasVisible && reason === 'dismissed') {
+        this.announcer?.announce('Model preflight notice dismissed.', { politeness: 'polite' });
+      }
+      if (hadFocus) {
+        const fallback = this.root?.querySelector?.('button:not([hidden]):not([disabled])') ?? this.root;
+        movePreflightFocus(fallback);
+      }
       return;
     }
     const unavailable = Boolean(report.unavailable);
     const missing = Array.isArray(report.missing) ? report.missing : [];
+    const hasPendingAction = typeof this.host?.hasPendingPreflightAction === 'function'
+      ? Boolean(this.host.hasPendingPreflightAction())
+      : true;
     const renderKey = JSON.stringify({
       unavailable,
+      hasPendingAction,
       warning: report.warning || '',
-      missing: missing.map((item) => [item.nodeId, item.nodeTitle, item.inputName, item.missingFile, item.suggestions]),
+      missing: missing.map((item) => [
+        item.nodeId,
+        item.nodeTitle,
+        item.inputName,
+        item.missingFile,
+        item.suggestions,
+        item.installedModels,
+      ]),
     });
     if (this._lastPreflightKey === renderKey && !this.preflightBanner.hidden) return;
     this._lastPreflightKey = renderKey;
+    this._preflightMissing = missing;
     this.preflightBanner.classList.toggle('is-warn', unavailable);
     this.preflightBanner.hidden = false;
     if (unavailable) {
       setText(this.preflightTitle, report.warning || 'Model preflight could not check installed ComfyUI models.');
+      if (this.preflightRelinkAllBtn) this.preflightRelinkAllBtn.hidden = true;
       if (this.preflightRetryBtn) this.preflightRetryBtn.hidden = true;
       if (this.preflightRefreshBtn) {
         this.preflightRefreshBtn.hidden = false;
         setText(this.preflightRefreshBtn, 'Re-check');
       }
-      if (this.preflightProceedBtn) this.preflightProceedBtn.hidden = false;
+      if (this.preflightProceedBtn) this.preflightProceedBtn.hidden = !hasPendingAction;
+      this._preflightRowControls = [];
       if (this.preflightList) {
         this.preflightList.hidden = true;
         this.preflightList.replaceChildren();
       }
+      movePreflightFocus(this.preflightRefreshBtn ?? this.preflightProceedBtn);
       this.announcer?.announce(this.preflightTitle.textContent, { politeness: 'assertive' });
       return;
     }
     const count = missing.length;
+    const hasSuggested = missing.some((entry) => Array.isArray(entry.suggestions) && entry.suggestions.length > 0);
     setText(
       this.preflightTitle,
-      `Render blocked: ${count} missing model ${count === 1 ? 'file' : 'files'} in workflow loader ${count === 1 ? 'node' : 'nodes'}. Select installed models in ComfyUI, then re-check.`,
+      `Render blocked: ${count} missing model ${count === 1 ? 'file' : 'files'} in workflow loader ${count === 1 ? 'node' : 'nodes'}. Relink installed models below or jump to a node, then re-check.`,
     );
-    if (this.preflightRetryBtn) this.preflightRetryBtn.hidden = false;
+    if (this.preflightRelinkAllBtn) this.preflightRelinkAllBtn.hidden = !hasSuggested;
+    if (this.preflightRetryBtn) this.preflightRetryBtn.hidden = !hasPendingAction;
     if (this.preflightRefreshBtn) {
       this.preflightRefreshBtn.hidden = false;
       setText(this.preflightRefreshBtn, 'Refresh models');
     }
     if (this.preflightProceedBtn) this.preflightProceedBtn.hidden = true;
+    const rowControls = [];
     if (this.preflightList) {
       this.preflightList.hidden = false;
+      const busy = Boolean(this._preflightLock?.busy);
       const items = missing.map((entry) => {
         const li = el('li', 'h3cx-preflight-item');
         const body = el('div', 'h3cx-preflight-item-body');
@@ -3192,10 +3491,44 @@ export class Studio {
           : `${entry.classType || entry.nodeTitle} · ${entry.inputName}`;
         body.append(el('span', 'h3cx-preflight-node', heading));
         body.append(el('span', 'h3cx-preflight-missing', `Missing: ${entry.missingFile}`));
-        const choicesText = entry.suggestions?.length
-          ? `Compatible installed: ${entry.suggestions.join(', ')}${entry.totalInstalled > entry.suggestions.length ? ` (+${entry.totalInstalled - entry.suggestions.length} more)` : ''}`
-          : 'No compatible models installed in this ComfyUI folder.';
-        body.append(el('span', 'h3cx-preflight-choices', choicesText));
+        const installedModels = Array.isArray(entry.installedModels)
+          ? entry.installedModels
+          : (Array.isArray(entry.suggestions) ? entry.suggestions : []);
+        if (installedModels.length > 0) {
+          const relinkRow = el('div', 'h3cx-preflight-relink');
+          const select = el('select', 'h3cx-preflight-select');
+          select.setAttribute('aria-label', `Select installed model for ${entry.nodeTitle || entry.classType} (${entry.inputName})`);
+          const defaultModel = entry.suggestions?.[0] ?? installedModels[0];
+          for (const model of installedModels) {
+            const opt = el('option', null, model);
+            opt.value = model;
+            if (model === defaultModel) opt.selected = true;
+            select.append(opt);
+          }
+          select.value = defaultModel;
+          select.disabled = busy;
+          const applyBtn = button('Apply', `Relink ${entry.nodeTitle || entry.classType} to the selected model`, () => (
+            this._runPreflightAction(applyBtn, 'Applying…', async () => {
+              this.hideErrorNotice();
+              try {
+                await this.host?.relinkWorkflowModels?.([{
+                  nodeId: entry.nodeId,
+                  inputName: entry.inputName,
+                  value: select.value,
+                }]);
+              } catch (error) {
+                this._showRecoveryError('Could not relink model', error);
+              }
+            })
+          ), 'h3ct-primary h3cx-preflight-apply');
+          applyBtn.setAttribute('aria-label', `Apply selected model for ${entry.nodeTitle || entry.classType} (${entry.inputName})`);
+          applyBtn.disabled = busy;
+          rowControls.push(select, applyBtn);
+          relinkRow.append(select, applyBtn);
+          body.append(relinkRow);
+        } else {
+          body.append(el('span', 'h3cx-preflight-choices', 'No compatible models installed in this ComfyUI folder.'));
+        }
         const jumpBtn = button('Jump to node', `Select ${entry.nodeTitle || entry.classType} on the ComfyUI canvas`, () => {
           this.host?.focusWorkflowNode?.(entry.nodeId);
         }, 'h3cx-preflight-jump');
@@ -3204,12 +3537,18 @@ export class Studio {
       });
       this.preflightList.replaceChildren(...items);
     }
+    this._preflightRowControls = rowControls;
+    const nextSelect = rowControls.find((ctrl) => String(ctrl.tagName || '').toUpperCase() === 'SELECT');
+    movePreflightFocus(nextSelect ?? this.preflightRetryBtn ?? this.preflightRefreshBtn);
     this.announcer?.announce(this.preflightTitle.textContent, { politeness: 'assertive' });
   }
 
   hideModelPreflightBanner() {
     this._lastPreflightKey = '';
+    this._preflightRowControls = [];
+    this._preflightMissing = [];
     if (this.preflightBanner) this.preflightBanner.hidden = true;
+    if (this.preflightRelinkAllBtn) this.preflightRelinkAllBtn.hidden = true;
     if (this.preflightList) this.preflightList.replaceChildren();
   }
 
@@ -3492,12 +3831,19 @@ export class Studio {
     elStatus.setAttribute?.('role', isError ? 'alert' : 'status');
   }
 
-  async downloadDiagnostics({ buttonEl = null } = {}) {
+  async downloadDiagnostics({ buttonEl = null, reportToProjectNote = false } = {}) {
     this._diagnosticsLock ??= createAsyncLock();
     return runAsyncAction(
       { button: buttonEl, busyLabel: 'Downloading…', lock: this._diagnosticsLock },
       async () => {
-        const inShortcutsDialog = Boolean(this.shortcutsDialog?.open || buttonEl === this.shortcutsDiagnosticsBtn);
+        const inShortcutsDialog = Boolean(
+          this.shortcutsDialog?.open ||
+          (buttonEl && this.shortcutsDiagnosticsBtn && buttonEl === this.shortcutsDiagnosticsBtn),
+        );
+        const inProjectSettings = Boolean(
+          reportToProjectNote ||
+          (buttonEl && this.projectDiagnosticsBtn && buttonEl === this.projectDiagnosticsBtn),
+        );
         if (inShortcutsDialog) this._setShortcutsDiagnosticsStatus('');
         try {
           const basePath = '/h3c/diagnostics/bundle';
@@ -3545,16 +3891,22 @@ export class Studio {
           if (inShortcutsDialog) {
             this._setShortcutsDiagnosticsStatus('Diagnostics bundle downloaded.');
           }
+          if (inProjectSettings && this.projectActionNote) {
+            this.projectActionNote.textContent = 'Diagnostics bundle downloaded.';
+          }
           this.showStatusToast?.('Diagnostics bundle downloaded.');
           return { ok: true, filename };
         } catch (error) {
+          const detail = formatUserError(error, 'Something went wrong. Please try again.');
+          const prefix = 'Could not download diagnostics';
+          const message = !detail.toLowerCase().startsWith(prefix.toLowerCase())
+            ? `${prefix}: ${detail}`
+            : detail;
           if (inShortcutsDialog) {
-            const detail = formatUserError(error, 'Something went wrong. Please try again.');
-            const prefix = 'Could not download diagnostics';
-            const message = !detail.toLowerCase().startsWith(prefix.toLowerCase())
-              ? `${prefix}: ${detail}`
-              : detail;
             this._setShortcutsDiagnosticsStatus(message, { isError: true });
+          }
+          if (inProjectSettings && this.projectActionNote) {
+            this.projectActionNote.textContent = message;
           }
           this._showRecoveryError('Could not download diagnostics', error);
           return { ok: false, error };
@@ -3582,10 +3934,32 @@ export class Studio {
     }
   }
 
+  _resolveStillBatchLock(host = this.host) {
+    const hostLock = typeof host?.stillBatchLock === 'function'
+      ? host.stillBatchLock()
+      : (host?.stillBatchLock?.run ? host.stillBatchLock : null);
+    const editorHost = host?.editor?.host;
+    const editorHostLock = typeof editorHost?.stillBatchLock === 'function'
+      ? editorHost.stillBatchLock()
+      : (editorHost?.stillBatchLock?.run ? editorHost.stillBatchLock : null);
+    const controlLock = host?.editor?.stillBatch?.recoveryLock ?? null;
+    const lock = hostLock ?? editorHostLock ?? controlLock ?? this._stillBatchLock ?? null;
+    if (lock && lock !== this._activeStillBatchLock) {
+      this._unsubStillBatchLock?.();
+      this._activeStillBatchLock = lock;
+      this._unsubStillBatchLock = typeof lock.subscribe === 'function' && typeof this._syncStillBatchBusy === 'function'
+        ? lock.subscribe(this._syncStillBatchBusy)
+        : null;
+      this._syncStillBatchBusy?.(Boolean(lock.busy));
+    }
+    return lock;
+  }
+
   _syncStillBatchActivity(host, watch = null) {
     const batch = host?.stillBatch?.() ?? host?.editor?.host?.stillBatch?.() ?? null;
     if (batch) {
       if (this._activityOverride && !this._stillBatchActivity) return;
+      const lock = this._resolveStillBatchLock(host);
       const scopedWatch = watch ?? host?.watch?.() ?? host?.editor?.host?.watch?.() ?? null;
       const titleOf = (id) => host?.titleOf?.(id) ?? host?.editor?.host?.titleOf?.(id) ?? '';
       const nodeTypeOf = (id) => host?.nodeTypeOf?.(id) ?? host?.editor?.host?.nodeTypeOf?.(id) ?? '';
@@ -3613,13 +3987,16 @@ export class Studio {
         if (this.stillBatchRetryBtn) this.stillBatchRetryBtn.hidden = false;
         if (this.stillBatchSkipBtn) this.stillBatchSkipBtn.hidden = false;
         if (this.stillBatchCancelBtn) this.stillBatchCancelBtn.hidden = false;
+        this._syncStillBatchBusy?.(Boolean(lock?.busy));
         this._stillBatchActivity = true;
         this._syncActivityVisibility?.();
       } else {
+        const hasInterruptError = Boolean(batch.interruptError);
         const text = stillBatchProgressText(batch, scopedWatch, {
           titleOf,
           nodeTypeOf,
           includeStatus: !this.connectionPill,
+          includeError: hasInterruptError,
         });
         const cancel = host?.cancelStillBatch ? () => host.cancelStillBatch()
           : host?.editor?.host?.cancelStillBatch ? () => host.editor.host.cancelStillBatch()
@@ -3627,7 +4004,7 @@ export class Studio {
         const stop = host?.stopStillBatch ? () => host.stopStillBatch()
           : host?.editor?.host?.stopStillBatch ? () => host.editor.host.stopStillBatch()
           : null;
-        this.showActivity({text, onStop: cancel ?? stop});
+        this.showActivity({text, onStop: cancel ?? stop, error: hasInterruptError});
         if (this.stillBatchRetryBtn) this.stillBatchRetryBtn.hidden = true;
         if (this.stillBatchSkipBtn) this.stillBatchSkipBtn.hidden = true;
         if (this.stillBatchCancelBtn) this.stillBatchCancelBtn.hidden = true;
@@ -3638,6 +4015,112 @@ export class Studio {
       this._stillBatchActivity = false;
       this.hideActivity();
     }
+  }
+
+  _currentProjectId(host = this.host) {
+    if (!host) return null;
+    const rawPid = typeof host.projectId === 'function' ? host.projectId() : host.projectId;
+    return rawPid || host.projectStore?.projectId || host.existingProjectId?.() || null;
+  }
+
+  _isHostContextCurrent(expectedHost, expectedProjectId, expectedSwitchToken) {
+    return Boolean(
+      expectedHost
+      && this.host === expectedHost
+      && !this.root?.hidden
+      && this._currentProjectId(expectedHost) === expectedProjectId
+      && (this._projectSwitchToken ?? 0) === expectedSwitchToken,
+    );
+  }
+
+  _jumpToFailedNode() {
+    const nodeId = String(this.host?.watch?.()?.failure?.node ?? '').trim();
+    if (!nodeId || typeof this.host?.focusWorkflowNode !== 'function') return false;
+    const focused = this.host.focusWorkflowNode(nodeId);
+    if (!focused) {
+      this.showStatusToast?.('Could not find the failing node in the current workflow.');
+    }
+    return focused;
+  }
+
+  _copyRenderFailure() {
+    return runAsyncAction(
+      { button: this.copyFailureButton, busyLabel: 'Copying…' },
+      async () => {
+        const host = this.host;
+        const projectId = this._currentProjectId(host);
+        const switchToken = this._projectSwitchToken ?? 0;
+        const failure = host?.watch?.()?.failure;
+        if (!failure) return false;
+        const failedBoxId = host?.failedSingleClipBox?.() ?? null;
+        let clipNumber = null;
+        if (failedBoxId != null) {
+          const boxes = host?.editor?.state?.boxes;
+          if (Array.isArray(boxes)) {
+            const idx = boxes.findIndex((item) => item?.id === failedBoxId);
+            if (idx >= 0) clipNumber = idx + 1;
+          }
+        } else {
+          clipNumber = host?.runningBox?.() ?? null;
+        }
+        const text = formatRenderFailureForCopy(failure, {
+          titleOf: (id) => host?.titleOf?.(id) ?? '',
+          box: clipNumber,
+        });
+        if (!text) return false;
+        const clipboard = globalThis.navigator?.clipboard;
+        if (!clipboard || typeof clipboard.writeText !== 'function') {
+          this._showRecoveryError('Could not copy error', new Error('Clipboard access is unavailable in this browser.'));
+          return false;
+        }
+        try {
+          await clipboard.writeText(text);
+          if (!this._isHostContextCurrent(host, projectId, switchToken)) return false;
+          this.showStatusToast?.('Render error copied to clipboard.');
+          return true;
+        } catch (error) {
+          if (!this._isHostContextCurrent(host, projectId, switchToken)) return false;
+          this._showRecoveryError('Could not copy error', error);
+          return false;
+        }
+      },
+    );
+  }
+
+  _checkFailedModels() {
+    this._preflightLock ??= createAsyncLock();
+    return runAsyncAction(
+      { button: this.checkFailedModelsButton, busyLabel: 'Checking…', lock: this._preflightLock },
+      async () => {
+        const host = this.host;
+        const projectId = this._currentProjectId(host);
+        const switchToken = this._projectSwitchToken ?? 0;
+        this.hideErrorNotice();
+        try {
+          const result = await host?.recheckModelPreflight?.({ retry: false });
+          if (!this._isHostContextCurrent(host, projectId, switchToken)) return null;
+          if (result?.ok === true) {
+            this.showStatusToast?.('All workflow models look installed. You can retry the render.');
+          }
+          return result;
+        } catch (error) {
+          if (!this._isHostContextCurrent(host, projectId, switchToken)) return null;
+          this._showRecoveryError('Could not check models', error);
+          return null;
+        }
+      },
+    );
+  }
+
+  _editFailedClip() {
+    const box = this.host?.failedSingleClipBox?.() ?? this.host?.editor?.box?.()?.id ?? null;
+    if (this.focusPage) this.backToViewer?.();
+    const editor = this.host?.editor;
+    if (box && Array.isArray(editor?.state?.boxes)) {
+      const idx = editor.state.boxes.findIndex((item) => item?.id === box);
+      if (idx >= 0 && editor.selected !== idx) editor.select?.(idx);
+    }
+    this.inspect({ kind: 'clip', box, reveal: true });
   }
 
   _syncActivityVisibility() {
@@ -3666,6 +4149,11 @@ export class Studio {
       && (this.continueBatchButton?.hidden ?? true)
       && (this.dismissBatchButton?.hidden ?? true)
       && (this.retryClipButton?.hidden ?? true)
+      && (this.editFailedClipButton?.hidden ?? true)
+      && (this.checkFailedModelsButton?.hidden ?? true)
+      && (this.jumpFailedNodeButton?.hidden ?? true)
+      && (this.copyFailureButton?.hidden ?? true)
+      && (this.failureDiagnosticsButton?.hidden ?? true)
       && (this.dismissClipButton?.hidden ?? true)
       && (this.activityActionBtn?.hidden ?? true)
       && !this.writerCancel?.textContent;
@@ -3773,6 +4261,7 @@ export class Studio {
           }
         },
         onCurrentRemoved: async (ids, action) => { await this.host?.handleCurrentProjectRemoved?.(ids, action); },
+        busyReason: (action = 'delete') => this.host?.newProjectBusy?.(action) ?? null,
         exportArchive: async (proj, opts = {}) => {
           const host = this.host;
           if (!host?.projectStore) throw new Error('Project store unavailable.');
@@ -3868,7 +4357,6 @@ export class Studio {
     this.closeExportMenu?.();
     this.closeExportDialog?.({restoreFocus: false, resyncToast: false});
     this.closeExportConfirmDialog?.(false);
-    this.datasetExportDialog?.close?.();
     this._continuousExportNotice = null;
     this._continuousExportChecking = false;
     this._dismissedExportError = '';
@@ -3897,21 +4385,40 @@ export class Studio {
     }
   }
 
+  _teardownTransientUi() {
+    this.closeStageOverlays?.({restoreFocus: false});
+    this.transport?.frameCapture?.close?.({restoreFocus: false});
+    this.closeToolsMenu?.();
+    this._stopReverseShuttle?.();
+    this._clearRegionPlayback?.();
+    this.datasetExportDialog?.close?.();
+    this._savePromptDialog?.close?.(null);
+    this._savePromptDialog = null;
+    this.host?.editor?.closeMarkerPopover?.({restoreFocus: false});
+    this.closeHistory?.({restoreFocus: false});
+    this.hideConflictBanner?.();
+    this.hidePersistenceErrorBanner?.();
+    this.hideModelPreflightBanner?.();
+    this.hideSyncNotice?.();
+    this.hideUndoToast?.();
+    this.hideStatusToast?.();
+    this.hideErrorNotice?.();
+    this.hideActivity?.();
+    this._cancelComparePromotion?.();
+    this._resetLivePip?.();
+    this._clearStageMaskImageCache?.();
+    this.invalidateSequencePlaylist?.();
+    this.storyboardView?.stopInlineVideo?.();
+  }
+
   onProjectSwitched() {
     const host = this.host;
     if (!host) return;
-    this.closeStageOverlays({restoreFocus: false});
+    this._projectSwitchToken = (this._projectSwitchToken ?? 0) + 1;
+    this._teardownTransientUi();
     this._teardownExportUi();
     host.editor?.clearReviseBoxes?.();
-    this.hideConflictBanner();
-    this.hidePersistenceErrorBanner();
-    this.hideSyncNotice();
-    this.hideErrorNotice();
-    this.hideStatusToast();
-    this.hideActivity();
-    this._resetLivePip?.();
     this._hideStageMaskPreview?.();
-    this._clearStageMaskImageCache?.();
     this.setScreen();
     this.view = this.chosen = this.candidate = this.bridgeBox = this.resumeAt = this.remembered = this.inUseSeen = null;
     this.historySignature = null;
@@ -4066,6 +4573,8 @@ export class Studio {
   }
 
   async refreshProjectActions() {
+    this._savePromptDialog?.close?.(null);
+    this._savePromptDialog = null;
     const host = this.host;
     if (!host?.projectStore) return;
     const projectLock = this._projectBusyLock();
@@ -4075,15 +4584,35 @@ export class Studio {
       this.openLibrary();
     }, 'h3ct-primary');
     libraryBtn.hidden = attached;
-    const saveCp = button('Save checkpoint…', 'Save a lightweight JSON checkpoint of this timeline and its active takes', () => {
-      if (projectLock.busy) return;
-      const name = globalThis.prompt?.('Checkpoint name:', host.title?.() || 'Checkpoint');
-      if (!name || !name.trim()) return;
+    const saveCp = button('Save checkpoint…', 'Save a lightweight JSON checkpoint of this timeline and its active takes', async () => {
+      if (projectLock.busy || this._savePromptDialog) return;
+      const expectedPid = host.projectStore?.projectId;
+      const dialogHandle = createPromptDialog({
+        title: 'Save checkpoint',
+        label: 'Checkpoint name',
+        defaultValue: host.title?.() || 'Checkpoint',
+        placeholder: 'Enter checkpoint name',
+        confirmLabel: 'Save checkpoint',
+        cancelLabel: 'Cancel',
+        emptyError: 'Enter a checkpoint name.',
+        container: this.root,
+        fallbackFocus: () => saveCp,
+      });
+      this._savePromptDialog = dialogHandle;
+      let name = null;
+      try {
+        name = await dialogHandle.promise;
+      } finally {
+        if (this._savePromptDialog === dialogHandle) this._savePromptDialog = null;
+      }
+      if (!name || !name.trim() || projectLock.busy) return;
+      if (host !== this.host || host.projectStore?.projectId !== expectedPid) return;
+      const trimmed = name.trim();
       return runAsyncAction({button: saveCp, busyLabel: 'Saving…', lock: projectLock}, async () => {
         try {
           await host.saved.flush();
-          await host.projectStore.saveCheckpoint(name.trim(), host.projectPayload());
-          this.projectActionNote.textContent = `Checkpoint “${name.trim()}” saved.`;
+          await host.projectStore.saveCheckpoint(trimmed, host.projectPayload());
+          this.projectActionNote.textContent = `Checkpoint “${trimmed}” saved.`;
           await this.refreshCheckpoints();
         } catch (err) { this.projectActionNote.textContent = formatUserError(err, 'Could not save checkpoint. Try again.'); }
       });
@@ -4091,7 +4620,11 @@ export class Studio {
     const dupBtn = button('Duplicate project', 'Create an independent copy with its own sequence folder', () => {
       return runAsyncAction({button: dupBtn, busyLabel: 'Duplicating…', lock: projectLock}, async () => {
         try {
+          const busy = host.newProjectBusy?.('switch');
+          if (busy) { this.projectActionNote.textContent = busy; return; }
           await host.saved.flush();
+          const busyAfterFlush = host.newProjectBusy?.('switch');
+          if (busyAfterFlush) { this.projectActionNote.textContent = busyAfterFlush; return; }
           const res = await host.projectStore.duplicate();
           if (res?.project) {
             host.applyLoadedProject(res.project);
@@ -4103,7 +4636,7 @@ export class Studio {
       });
     });
     const exportArchiveBtn = button('Export archive', 'Download a self-contained .h3c-archive.zip backup with rendered takes, audio, stills, and scene maps', () => {
-      return runAsyncAction({button: exportArchiveBtn, busyLabel: 'Exporting…'}, async () => {
+      return runAsyncAction({button: exportArchiveBtn, busyLabel: 'Exporting…', lock: projectLock}, async () => {
         try {
           await host.saved.flush();
           const includeArchivedTakes = Boolean(this.archiveIncludeTakesInput?.checked);
@@ -4111,19 +4644,23 @@ export class Studio {
           const link = Object.assign(document.createElement('a'), {href: url, download: filename, rel: 'noopener'});
           document.body.append(link); link.click(); link.remove();
           this.projectActionNote.textContent = includeArchivedTakes
-            ? `Exporting project archive (${filename}) with archived takes…`
-            : `Exporting project archive (${filename})…`;
+            ? `Exported project archive (${filename}) with archived takes.`
+            : `Exported project archive (${filename}).`;
         } catch (err) { this.projectActionNote.textContent = formatUserError(err, 'Could not export project archive. Try again.'); }
       });
-    });
+    }, 'h3ct-primary');
     const importArchiveBtn = button('Import archive', 'Restore a self-contained .h3c-archive.zip backup as a new project', () => {
       if (projectLock.busy) return;
+      const busy = host.newProjectBusy?.('switch');
+      if (busy) { this.projectActionNote.textContent = busy; return; }
       const picker = Object.assign(document.createElement('input'), {type: 'file', accept: '.zip,.h3c-archive.zip,application/zip'});
       picker.onchange = () => {
         const file = picker.files?.[0];
         if (!file) return;
         return runAsyncAction({button: importArchiveBtn, busyLabel: 'Importing…', lock: projectLock}, async () => {
           try {
+            const busyAfterPick = host.newProjectBusy?.('switch');
+            if (busyAfterPick) { this.projectActionNote.textContent = busyAfterPick; return; }
             const res = await host.projectStore.importArchive(file);
             if (res?.project) {
               host.applyLoadedProject(res.project);
@@ -4132,6 +4669,11 @@ export class Studio {
               this.projectActionNote.textContent = `Restored “${res.project.title}” (${res.project.sequence}; ${seqCount} sequence file(s), ${assetCount} asset(s)).`;
               this.refreshProjectTrigger();
               await this.refreshCheckpoints();
+            } else {
+              this.projectActionNote.textContent = formatUserError(
+                res?.error || null,
+                'Could not import project archive. The server returned an incomplete response.',
+              );
             }
           } catch (err) { this.projectActionNote.textContent = formatUserError(err, 'Could not import project archive. Try again.'); }
         });
@@ -4157,12 +4699,16 @@ export class Studio {
     });
     const importBtn = button('Import JSON', 'Import a project JSON archive as a new project', () => {
       if (projectLock.busy) return;
+      const busy = host.newProjectBusy?.('switch');
+      if (busy) { this.projectActionNote.textContent = busy; return; }
       const picker = Object.assign(document.createElement('input'), {type: 'file', accept: '.json,application/json'});
       picker.onchange = () => {
         const file = picker.files?.[0];
         if (!file) return;
         return runAsyncAction({button: importBtn, busyLabel: 'Importing…', lock: projectLock}, async () => {
           try {
+            const busyAfterPick = host.newProjectBusy?.('switch');
+            if (busyAfterPick) { this.projectActionNote.textContent = busyAfterPick; return; }
             const parsed = parseJSON(await file.text());
             const res = await host.projectStore.importJson(parsed);
             if (res?.project) {
@@ -4186,10 +4732,13 @@ export class Studio {
         } catch (err) { this.projectActionNote.textContent = formatUserError(err, 'Could not import legacy stories. Try again.'); }
       });
     });
+    const diagnosticsBtn = this.projectDiagnosticsBtn = button('Download diagnostics', 'Download a redacted diagnostics bundle for troubleshooting', () => (
+      this.downloadDiagnostics({ buttonEl: diagnosticsBtn, reportToProjectNote: true })
+    ));
     const deleteStoryBtn = button('Delete story', 'Delete the current saved story from Studio (media renders are kept)', async () => {
       if (projectLock.busy) return;
       if (host.project) return;
-      const busy = host.newProjectBusy?.();
+      const busy = host.newProjectBusy?.('delete');
       if (busy) { this.projectActionNote.textContent = busy; return; }
       const currentId = host.projectStore.projectId;
       if (!currentId) return;
@@ -4204,6 +4753,8 @@ export class Studio {
         fallbackFocus: () => deleteStoryBtn,
       });
       if (!confirmed || projectLock.busy) return;
+      const busyAfterConfirm = host.newProjectBusy?.('delete');
+      if (busyAfterConfirm) { this.projectActionNote.textContent = busyAfterConfirm; return; }
       return runAsyncAction({button: deleteStoryBtn, busyLabel: 'Deleting…', lock: projectLock}, async () => {
         try {
           host.saved?.cancelPending?.();
@@ -4214,10 +4765,54 @@ export class Studio {
           await this.refreshCheckpoints();
         } catch (err) { this.projectActionNote.textContent = formatUserError(err, 'Could not delete story. Try again.'); }
       });
-    });
-    this._projectMutationButtons = [saveCp, dupBtn, importArchiveBtn, importBtn, deleteStoryBtn];
+    }, 'h3c-btn-danger');
+    this._projectMutationButtons = [saveCp, dupBtn, exportArchiveBtn, importArchiveBtn, importBtn, deleteStoryBtn];
     this._syncProjectMutationButtons();
-    this.projectFiles.append(libraryBtn, saveCp, dupBtn, exportArchiveBtn, importArchiveBtn, exportBtn, exportDatasetBtn, importBtn, migrateBtn, deleteStoryBtn);
+
+    const routineGroup = el('div', 'h3cx-project-routine');
+    routineGroup.dataset.projectZone = 'routine';
+    routineGroup.append(libraryBtn, saveCp, dupBtn);
+
+    const backupsGroup = el('section', 'h3cx-project-zone h3cx-project-backups');
+    backupsGroup.dataset.projectZone = 'backups';
+    const backupsHead = el('div', 'h3cx-project-zone-head');
+    backupsHead.append(
+      el('h4', 'h3cx-project-zone-title', 'Backups & transfers'),
+      el('p', 'h3cx-project-zone-desc', 'Create portable .h3c-archive.zip backups with media, or export lightweight JSON project manifests.'),
+    );
+    const backupsActions = el('div', 'h3cx-project-zone-actions');
+    const backupsPrimary = el('div', 'h3cx-project-backups-primary');
+    backupsPrimary.append(exportArchiveBtn);
+    if (this.archiveIncludeTakesRow) backupsPrimary.append(this.archiveIncludeTakesRow);
+    const backupsSecondary = el('div', 'h3cx-project-backups-secondary');
+    backupsSecondary.append(importArchiveBtn, exportBtn, importBtn);
+    backupsActions.append(backupsPrimary, backupsSecondary);
+    backupsGroup.append(backupsHead, backupsActions);
+
+    const advancedDetails = el('details', 'h3cx-project-disclosure');
+    advancedDetails.dataset.projectZone = 'advanced';
+    advancedDetails.setAttribute('data-managed-disclosure', '');
+    const advancedSummary = el('summary', 'h3cx-project-disclosure-summary', 'Advanced & maintenance');
+    const advancedBody = el('div', 'h3cx-project-disclosure-body');
+    const advancedActions = el('div', 'h3cx-project-zone-actions');
+    advancedActions.append(exportDatasetBtn, migrateBtn, diagnosticsBtn);
+    const advancedDesc = el('p', 'h3cx-project-zone-desc', 'Diagnostics bundles are automatically redacted to strip local file paths and sensitive environment tokens.');
+    advancedBody.append(advancedActions, advancedDesc);
+    advancedDetails.append(advancedSummary, advancedBody);
+
+    const dangerZone = el('section', 'h3cx-project-danger-zone');
+    dangerZone.dataset.projectZone = 'danger';
+    const dangerHead = el('div', 'h3cx-project-zone-head');
+    dangerHead.append(
+      el('h4', 'h3cx-project-zone-title', 'Danger zone'),
+      el('p', 'h3cx-project-zone-desc', 'Removes the saved story from Studio. Rendered media files on disk are kept.'),
+    );
+    dangerZone.append(dangerHead, deleteStoryBtn);
+
+    const children = [routineGroup];
+    if (this.checkpointList) children.push(this.checkpointList);
+    children.push(backupsGroup, advancedDetails, dangerZone);
+    this.projectFiles.append(...children);
     await this.refreshCheckpoints();
   }
 
@@ -4269,23 +4864,32 @@ export class Studio {
           const row = el('div', 'h3ct-row');
           row.append(el('span', null, `${cp.name} (${cp.boxes} clips)`));
           const compareBtn = button('Compare…', 'Inspect differences and cherry-pick clips, prompts, Cast, or Story from this checkpoint', async () => {
-            try {
-              const [loaded, {openCheckpointDiffModal}] = await Promise.all([
-                host.projectStore.loadCheckpoint(cp.id),
-                import('./h3c_checkpoint_diff.mjs?v=c21742e94e77'),
-              ]);
-              if (!loaded) throw new Error('Checkpoint not found.');
-              openCheckpointDiffModal({
-                studio: this,
-                host,
-                snapshotLabel: loaded.name || cp.name || 'Checkpoint',
-                snapshotTimeline: loaded.timeline || {},
-                snapshotActiveTakes: loaded.active_takes ?? cp.active_takes ?? null,
-                checkpointId: cp.id,
-              });
-            } catch (err) {
-              if (this.projectActionNote) this.projectActionNote.textContent = err?.message ?? String(err);
-            }
+            const result = await runAsyncAction({button: compareBtn, busyLabel: 'Loading…', lock: projectLock}, async () => {
+              try {
+                const [loaded, {openCheckpointDiffModal}] = await Promise.all([
+                  host.projectStore.loadCheckpoint(cp.id),
+                  import('./h3c_checkpoint_diff.mjs?v=af319387137b'),
+                ]);
+                if (!loaded) throw new Error('Checkpoint not found.');
+                return {loaded, openCheckpointDiffModal};
+              } catch (err) {
+                if (this.projectActionNote) {
+                  this.projectActionNote.textContent = formatUserError(err, 'Could not load checkpoint to compare. Try again.');
+                }
+                return null;
+              }
+            });
+            if (!result) return;
+            if (host !== this.host || host.projectStore?.projectId !== expectedPid) return;
+            const {loaded, openCheckpointDiffModal} = result;
+            openCheckpointDiffModal({
+              studio: this,
+              host,
+              snapshotLabel: loaded.name || cp.name || 'Checkpoint',
+              snapshotTimeline: loaded.timeline || {},
+              snapshotActiveTakes: loaded.active_takes ?? cp.active_takes ?? null,
+              checkpointId: cp.id,
+            });
           });
           const restoreBtn = button('Restore', 'Restore this checkpoint (auto-saves a safety checkpoint first)', () => {
             return runAsyncAction({button: restoreBtn, busyLabel: 'Restoring…', lock: projectLock}, async () => {
@@ -4314,28 +4918,49 @@ export class Studio {
           container.append(row);
         }
         const fileRow = el('div', 'h3ct-row');
-        fileRow.append(button('Compare .h3c file…', 'Compare and cherry-pick from a local .h3c or .json snapshot export', async () => {
-          try {
-            const {openCheckpointDiffModal, pickAndCompareSnapshotFile} = await import('./h3c_checkpoint_diff.mjs?v=c21742e94e77');
-            pickAndCompareSnapshotFile({
-              onLoaded: ({label, timeline, activeTakes}) => {
-                openCheckpointDiffModal({
-                  studio: this,
-                  host,
-                  snapshotLabel: label,
-                  snapshotTimeline: timeline,
-                  snapshotActiveTakes: activeTakes,
-                  checkpointId: null,
-                });
-              },
-              onError: (err) => {
-                if (this.projectActionNote) this.projectActionNote.textContent = err.message;
-              },
+        const compareFileBtn = button('Compare .h3c file…', 'Compare and cherry-pick from a local .h3c or .json snapshot export', () => {
+          if (projectLock.busy) return;
+          const picker = Object.assign(document.createElement('input'), {type: 'file', accept: '.h3c,.json,application/json'});
+          picker.onchange = async () => {
+            const file = picker.files?.[0];
+            if (!file) return;
+            const loaded = await runAsyncAction({button: compareFileBtn, busyLabel: 'Loading…', lock: projectLock}, async () => {
+              try {
+                const [{openCheckpointDiffModal, extractTimelinePayload}, rawText] = await Promise.all([
+                  import('./h3c_checkpoint_diff.mjs?v=af319387137b'),
+                  file.text(),
+                ]);
+                const extracted = extractTimelinePayload(rawText);
+                const label = file.name ? `${extracted.label} (${file.name})` : extracted.label;
+                return {
+                  openCheckpointDiffModal,
+                  label,
+                  timeline: extracted.timeline,
+                  activeTakes: extracted.active_takes,
+                };
+              } catch (err) {
+                if (this.projectActionNote) {
+                  this.projectActionNote.textContent = formatUserError(err, 'Could not read snapshot file. Try again.');
+                }
+                return null;
+              }
             });
-          } catch (err) {
-            if (this.projectActionNote) this.projectActionNote.textContent = err.message;
-          }
-        }));
+            if (!loaded) return;
+            if (host !== this.host || host.projectStore?.projectId !== expectedPid) return;
+            loaded.openCheckpointDiffModal({
+              studio: this,
+              host,
+              snapshotLabel: loaded.label,
+              snapshotTimeline: loaded.timeline,
+              snapshotActiveTakes: loaded.activeTakes,
+              checkpointId: null,
+            });
+          };
+          picker.click();
+        });
+        compareFileBtn.disabled = projectLock.busy;
+        cpButtons.push(compareFileBtn);
+        fileRow.append(compareFileBtn);
         container.append(fileRow);
       };
       renderInto(this.checkpointList);
@@ -4439,9 +5064,13 @@ export class Studio {
       this.giveBack();
       this.invalidateSequencePlaylist();
       this.host = host;
+      this._getRenderBatchLock();
       this.historySignature = null;
       this.libraryPage = 'references';
       this.focusPage = null;
+      this.storyboardActive = false;
+      this.root?.classList?.remove?.('h3cx-storyboard-active');
+      this.storyboardView?.setActive?.(false);
       this.mobilePage = 'viewer';
       this.inspectorTarget = {kind:'clip', box:host.editor.box()?.id ?? null};
       this.view = this.chosen = this.candidate = this.bridgeBox = this.resumeAt = this.pendingRegion = this.inUseSeen = null;
@@ -4496,7 +5125,7 @@ export class Studio {
     const activeMedia = this._mediaOf(active);
     const activeTime = activeMedia ? activeMedia.currentTime : null;
     return {
-      libraryPage:this.libraryPage, focusPage:this.focusPage, referencesTab:this.referencesTab,
+      libraryPage:this.libraryPage, focusPage:this.focusPage, storyboardActive:Boolean(this.storyboardActive), referencesTab:this.referencesTab,
       inspectorTarget:{...this.inspectorTarget},
       referencesVisible:this.referencesVisible,
       referencesUserToggled:Boolean(this._referencesUserToggled),
@@ -4542,6 +5171,9 @@ export class Studio {
     this.setLibrary(snapshot.libraryPage ?? 'references', {link, refreshCast: false});
     if (FOCUS.includes(focus)) {
       this.openFocus(focus === 'assets' ? targetRefTab : focus, {link, refreshCast: false});
+    } else if (snapshot.storyboardActive) {
+      this.setStoryboardActive(true);
+      this.setReferencesTab(targetRefTab);
     } else {
       this.backToViewer();
       this.setReferencesTab(targetRefTab);
@@ -4619,6 +5251,7 @@ export class Studio {
       setIconLabel(this.markerButton, formatLabelWithShortcut('Add marker', 'marker', next));
     }
     this.transport?.setShortcutMode?.(next);
+    this.host?.editor?.setShortcutMode?.(next);
     this.syncTransport?.();
     if (announce && next !== prev) {
       this.announcer?.announce?.(shortcutModeAnnouncement(next));
@@ -4633,7 +5266,7 @@ export class Studio {
   buildShortcutsDialog() {
     const modal = this.shortcutsModal = new ShortcutsModal(this);
     this.shortcutsDialog = modal.dialog;
-    this.shortcutsDiagnosticsBtn = modal.diagnosticsButton;
+    this.shortcutsDiagnosticsBtn = modal.diagnosticsButton ?? null;
     this.shortcutsDiagnosticsStatus = modal.diagnosticsStatus;
     this._shortcutsModeGroup = modal.modeGroup;
     this._shortcutsModeRadio = modal.modeRadio;
@@ -4727,33 +5360,25 @@ export class Studio {
     if (this.root.hidden) return;
     const closingHost = this.host;
     this.closeShortcutsDialog({ restoreFocus: false });
-    this.transport?.frameCapture?.close?.({ restoreFocus: false });
-    this.closeStageOverlays({restoreFocus: false});
     this.libraryManager?.close();
-    this.datasetExportDialog?.close?.();
-    this.host?.editor?.closeMarkerPopover?.({ restoreFocus: false });
-    this.closeHistory({ restoreFocus: false });
     this._newProjectController?.close({ restoreFocus: false });
     this.host?.history.endGroup();
-    this.hideConflictBanner();
-    this.hidePersistenceErrorBanner();
-    this.hideModelPreflightBanner();
-    this.hideSyncNotice();
-    this.hideUndoToast();
-    this.hideStatusToast();
-    this.hideErrorNotice();
-    this.hideActivity();
-    this._cancelComparePromotion?.();
+    this._teardownTransientUi();
+    if (this._activeStillBatchLock && this._activeStillBatchLock !== this._stillBatchLock) {
+      this._unsubStillBatchLock?.();
+      this._activeStillBatchLock = this._stillBatchLock ?? null;
+      this._unsubStillBatchLock = this._stillBatchLock && typeof this._syncStillBatchBusy === 'function'
+        ? this._stillBatchLock.subscribe(this._syncStillBatchBusy)
+        : null;
+      this._syncStillBatchBusy?.(Boolean(this._stillBatchLock?.busy));
+    }
     this.announcer?.clear?.();
     this._lastExportAnnouncement = '';
     this._clearProgressTick?.();
-    this._resetLivePip?.();
     this.trimmingPointer = null;
     this.focusedField = null;
     this.remembered = {host:this.host, snapshot:this.snapshot()};
     this.giveBack();
-    this._clearStageMaskImageCache?.();
-    this.invalidateSequencePlaylist();
     this.root.hidden = true;
     closingHost?.saved?.syncPolling?.();
     this.cover?.(false);
@@ -4946,6 +5571,11 @@ export class Studio {
     if (page === 'project') this.refreshProjectActions();
     if (page === 'story') this.refreshNativeStory();
     this.focusPage = page;
+    if (this.storyboardActive) {
+      this.storyboardActive = false;
+      this.root?.classList?.remove?.('h3cx-storyboard-active');
+      this.storyboardView?.setActive?.(false);
+    }
     // Flush deferred hidden views (RefMods/Pictures/Cast/Inspector) BEFORE focus page inspects or refreshes them.
     if (this.isTimelineExpanded()) this.applyTimelineExpanded();
     this.libraryPage = page === 'project' ? 'references' : page;
@@ -4969,6 +5599,11 @@ export class Studio {
     const wasFocus = this.focusPage;
     this.closeToolsMenu?.();
     this.focusPage = null;
+    if (this.storyboardActive) {
+      this.storyboardActive = false;
+      this.root?.classList?.remove?.('h3cx-storyboard-active');
+      this.storyboardView?.setActive?.(false);
+    }
     this.page = 'box';
     this.libraryPage = 'references';
     if (!keepExpanded && this.layout?.expanded) {
@@ -5045,12 +5680,15 @@ export class Studio {
 
   renderNavigation() {
     const focused = !!this.focusPage;
+    const storyboard = this.isStoryboardActive();
     this.focus.hidden = !focused;
-    this.player.hidden = focused;
+    if (this.storyboardHost) this.storyboardHost.hidden = !storyboard;
+    this.player.hidden = focused || storyboard;
     this.syncPaneVisibility();
     this.pages.timeline.hidden = false;
     this.syncCapabilities();
-    this.workspaceTabs?.sync(this.focusPage ?? 'viewer');
+    this.workspaceTabs?.sync(this.focusPage ?? (storyboard ? 'storyboard' : 'viewer'));
+    if (this.storyboardTrackBtn) this.storyboardTrackBtn.setAttribute('aria-pressed', String(storyboard));
     if (this.storyQuickButton) this.storyQuickButton.setAttribute('aria-pressed', String(this.focusPage === 'story'));
     if (this.projectButton) this.projectButton.setAttribute('aria-pressed', String(this.focusPage === 'project'));
     for (const name of FOCUS) this.pages[name].hidden = name !== this.focusPage;
@@ -5076,14 +5714,21 @@ export class Studio {
       : patchObj?.kind === 'audio_patch' ? 'Audio patch'
       : patchObj?.kind === 'keyframe_chunk' ? 'Keyframe patch'
       : 'Chunk patch';
+    const isBulkSelection = Boolean(editor?.box()) && (editor.selectedIds?.size ?? 0) > 1;
+    const bulkLabel = isBulkSelection ? `${editor.selectedIds.size} clips selected` : '';
     setText(this.inspectorTitle, target === 'audio' ? `Audio @${this.inspectorTarget.slot}`
       : target === 'patch' ? (patchBoxIdx >= 0 ? `Clip ${patchBoxIdx + 1} · ${patchLabel}` : patchLabel)
-      : target==='overlap'?'Overlap':target === 'text' ? 'Timed text' : editor?.box() ? `Clip ${editor.selected + 1}` : 'No clip selected');
+      : target === 'overlap' ? 'Overlap'
+      : target === 'text' ? 'Timed text'
+      : isBulkSelection ? bulkLabel
+      : editor?.box() ? `Clip ${editor.selected + 1}` : 'No clip selected');
     if (target === 'patch' && this.patchInspector && editor) {
       this.patchInspector.show(this.inspectorTarget.boxId, this.inspectorTarget.patchId);
     }
     this.syncSizeMatchNotice();
-    setText(this.focusContext, editor?.box() ? `Selected clip ${editor.selected + 1}` : 'No clip selected');
+    setText(this.focusContext, isBulkSelection && target === 'clip'
+      ? bulkLabel
+      : editor?.box() ? `Selected clip ${editor.selected + 1}` : 'No clip selected');
     this.renderMobile();
     this._syncLivePip?.(this.host?.watch?.() ?? null);
     this.syncStageMaskPreview?.();
@@ -5819,7 +6464,7 @@ export class Studio {
           if (!client.isGenerationCurrent(generation)) return {...preflight, cancelled: true};
           if (!proceed) {
             client.finishCancelled(
-              `Continuous Export cancelled (skipped edits: ${skipped}; flatten clips first or use Export master).`,
+              CONTINUOUS_EXPORT_COPY.cancelledNotice(skipped),
               generation,
             );
             return {...preflight, cancelled: true};
@@ -5864,7 +6509,7 @@ export class Studio {
           ? await this.confirmAction(msg, preflight)
           : await this.openContinuousExportConfirmDialog(msg, preflight);
         if (!proceed) {
-          this._continuousExportNotice = `Continuous Export cancelled (skipped edits: ${skipped}; flatten clips first or use Export master).`;
+          this._continuousExportNotice = CONTINUOUS_EXPORT_COPY.cancelledNotice(skipped);
           return { ...preflight, cancelled: true };
         }
         queueOpts = {allow_ignored_edits: true};
@@ -7549,6 +8194,11 @@ export class Studio {
       this._syncLivePip?.(watch);
       this.syncTransport?.();
       this._hideStageMaskPreview?.();
+    } else if (this.isStoryboardActive?.()) {
+      this._playerDirty = true;
+      this.storyboardView?.render?.();
+      this._syncLivePip?.(watch);
+      this._hideStageMaskPreview?.();
     } else {
       this._playerDirty = false;
       this.refreshPlayer(watch);
@@ -7557,8 +8207,82 @@ export class Studio {
     }
   }
 
-  _stopActiveRender() {
-    this.host?.stop?.({directOnly: isBatchPaused(this.host?.batchState?.())})?.catch?.(() => {});
+  _renderBatchButtons() {
+    return [
+      this.stopButton,
+      this.livePipStopBtn,
+      this.pauseButton,
+      this.resumeButton,
+      this.skipStepButton,
+      this.cancelBatchButton,
+      this.retryBatchButton,
+      this.continueBatchButton,
+    ];
+  }
+
+  _syncRenderBatchBusy(busy = Boolean(this._boundRenderBatchLock?.busy ?? this._renderBatchLock?.busy)) {
+    const pausing = !busy && Boolean(this.host?.batchState?.()?.pause_requested);
+    for (const btn of this._renderBatchButtons()) {
+      if (!btn) continue;
+      btn.disabled = busy || (btn === this.pauseButton && pausing);
+    }
+  }
+
+  _bindRenderBatchLock(lock) {
+    if (!lock) return null;
+    if (this._boundRenderBatchLock === lock) return lock;
+    this._unbindRenderBatchLock?.();
+    this._boundRenderBatchLock = lock;
+    this._unbindRenderBatchLock = typeof lock.subscribe === 'function'
+      ? lock.subscribe((busy) => this._syncRenderBatchBusy(busy))
+      : null;
+    this._syncRenderBatchBusy(Boolean(lock.busy));
+    return lock;
+  }
+
+  _getRenderBatchLock() {
+    const hostLock = this.host?.renderBatchLock ?? this.host?.editor?.host?.renderBatchLock ?? null;
+    if (hostLock) return this._bindRenderBatchLock(hostLock);
+    this._renderBatchLock ??= createAsyncLock();
+    return this._bindRenderBatchLock(this._renderBatchLock);
+  }
+
+  _runRenderBatchAction({ button = null, busyLabel = null, errorPrefix = 'Batch action failed', action } = {}) {
+    const lock = this._getRenderBatchLock();
+    return runAsyncAction(
+      {
+        button,
+        busyLabel,
+        lock,
+        onBusyChange: (busy) => {
+          if (!busy) this.refreshProgress?.();
+        },
+      },
+      async () => {
+        const actionHost = this.host;
+        this.hideErrorNotice?.();
+        try {
+          return await action?.();
+        } catch (error) {
+          if (!this.root?.hidden && (!actionHost || this.host === actionHost)) {
+            this._showRecoveryError(errorPrefix, error);
+          } else if (typeof actionHost?.face?._showActionError === 'function') {
+            actionHost.face._showActionError(errorPrefix, error);
+          }
+          return undefined;
+        }
+      },
+    );
+  }
+
+  _stopActiveRender({ button = null } = {}) {
+    const btn = button ?? (!this.stopButton?.hidden ? this.stopButton : (!this.livePipStopBtn?.hidden ? this.livePipStopBtn : null));
+    return this._runRenderBatchAction({
+      button: btn,
+      busyLabel: 'Stopping…',
+      errorPrefix: 'Could not stop render',
+      action: () => this.host?.stop?.({directOnly: isBatchPaused(this.host?.batchState?.())}),
+    });
   }
 
   buildLivePip() {
@@ -7575,7 +8299,7 @@ export class Studio {
     this.livePipViewerBtn = button('Viewer', 'Jump to this render in Viewer',
       () => this._jumpLivePipToViewer(), 'h3cx-live-pip-viewer');
     this.livePipStopBtn = button('Stop', 'Stop this workflow’s active render or batch',
-      () => this._stopActiveRender(), 'h3cx-live-pip-stop');
+      () => this._stopActiveRender({ button: this.livePipStopBtn }), 'h3cx-live-pip-stop');
     this.livePipCloseBtn = button('×', 'Close live PiP',
       () => this.setLivePipPinned(false), 'h3cx-live-pip-close');
     this.livePipCloseBtn.setAttribute('aria-label', 'Close live PiP');
@@ -7947,6 +8671,9 @@ export class Studio {
         this.livePipEmpty.hidden = false;
       }
     }
+    if (this.livePipStopBtn) {
+      this.livePipStopBtn.disabled = Boolean(this._getRenderBatchLock?.()?.busy);
+    }
     if (this._livePipPos) {
       this._applyLivePipPosition(this._livePipPos.left, this._livePipPos.top);
     }
@@ -8061,6 +8788,7 @@ export class Studio {
     this.applyTimelineExpanded();
     this.applyTimelineMinimized();
     this.applyLaneView();
+    this.host.editor.setShortcutMode?.(this.shortcutMode());
     if (this.host.editor.expandedTimeline) {
       this.host.editor.expandedTimeline.onAutoZoomCheck = () => {
         if (!this.isTimelineExpanded() || this.layout.expandedZoom != null || !this.host?.editor) return;
@@ -9177,11 +9905,13 @@ export class Studio {
         return nextBox.id;
       });
     } else {
-      const beforeMarkers = state.markers?.length ? snapshotClipPlacements(state) : null;
+      const ripple = editor.rippleMarkers !== false;
+      const beforeMarkers = ripple && state.markers?.length ? snapshotClipPlacements(state) : null;
       const addedIdx = addBox(state, context);
       const [added] = state.boxes.splice(addedIdx, 1);
       state.boxes.splice(index + 1, 0, added);
-      if (beforeMarkers) reconcileMarkers(state, beforeMarkers, { ripple: editor.rippleMarkers !== false });
+      if (beforeMarkers) reconcileMarkers(state, beforeMarkers, { ripple });
+      else if (state.markers?.length) clampMarkers(state);
       editor.select(index + 1);
       editor.commit(true);
     }
@@ -9590,6 +10320,17 @@ export class Studio {
           this.root.focus();
         }
       } else if (
+        this.host?.editor?.expandedTimeline?.active
+        && this.host?.editor?.expandedTimeline?.isBulkDrawerOpen?.()
+        && !this.isTimelineMinimized?.()
+        && (!this.mobileMedia?.matches || this.mobilePage === 'timeline')
+      ) {
+        const et = this.host.editor.expandedTimeline;
+        const active = document.activeElement;
+        const focusInDrawer = Boolean(active && et.bulkDrawerHost?.contains?.(active));
+        et.closeBulkDrawer({ restoreFocus: true });
+        if (!focusInDrawer) this.root.focus();
+      } else if (
         this.host?.editor?.timelineIndex?.isOpen
         && !this.isTimelineMinimized?.()
         && (!this.mobileMedia?.matches || this.mobilePage === 'timeline')
@@ -9827,6 +10568,7 @@ export class Studio {
         this.host?.undoStep?.();
         return true;
       }
+      return Boolean(editor.toggleSelectedClipsDisabled?.());
     }
     if (this.inspectorTarget?.kind === 'patch' && this.inspectorTarget.boxId && this.inspectorTarget.patchId) {
       return Boolean(editor.togglePatchBypass?.(this.inspectorTarget.boxId, this.inspectorTarget.patchId));
@@ -10262,6 +11004,9 @@ export class Studio {
     }
     const next = (this.shuttleSpeed ?? 0) <= -1 ? Math.max(-4, this.shuttleSpeed * 2) : -1;
     this.shuttleSpeed = next;
+    const shuttleMag = Math.abs(next);
+    const framesPerTick = shuttleMag >= 4 ? 2 : 1;
+    const intervalMs = Math.max(16, Math.round((1000 * framesPerTick) / (FPS * shuttleMag)));
     const stepReverse = () => {
       const cur = this.activePlayer();
       const curMedia = this._mediaOf(cur);
@@ -10270,11 +11015,24 @@ export class Studio {
         this.syncTransport?.();
         return;
       }
-      const nextTime = Math.max(0, (Number(curMedia.currentTime) || 0) - 1 / FPS);
+      const durMax = Number.isFinite(curMedia.duration) && curMedia.duration > 0 ? curMedia.duration : Infinity;
+      const retime = cur.kind === 'video' ? this._videoRetimeFor(curMedia) : null;
+      let nextTime;
+      let atBoundary;
+      if (retime?.box && !retime.trimmed) {
+        const minTime = retime.trimIn / FPS;
+        const maxTime = Number.isFinite(retime.trimOut) ? Math.min(durMax, retime.trimOut / FPS) : durMax;
+        const stepSec = (retime.reverse ? 1 : -1) * retime.speed * framesPerTick / FPS;
+        nextTime = Math.max(minTime, Math.min(maxTime, (Number(curMedia.currentTime) || 0) + stepSec));
+        atBoundary = retime.reverse ? (nextTime >= maxTime - 1e-6) : (nextTime <= minTime + 1e-6);
+      } else {
+        nextTime = Math.max(0, Math.min(durMax, (Number(curMedia.currentTime) || 0) - framesPerTick / FPS));
+        atBoundary = nextTime <= 1e-6;
+      }
       if (cur.kind === 'sequence' || cur.kind === 'compare') curMedia.seek(nextTime);
       else curMedia.currentTime = nextTime;
       this.syncPlayhead(curMedia);
-      if (nextTime <= 0) {
+      if (atBoundary) {
         this._stopReverseShuttle();
         this.syncTransport?.();
       }
@@ -10283,8 +11041,8 @@ export class Studio {
     media.pause();
     media.playbackRate = active?.kind === 'video' ? this._videoPlaybackRate(media, baseRate) : baseRate;
     stepReverse();
-    if (this.shuttleSpeed < 0 && (media.currentTime || 0) > 0) {
-      this._reverseTimer = setInterval(stepReverse, Math.max(16, Math.round(1000 / (FPS * Math.abs(next)))));
+    if (this.shuttleSpeed < 0) {
+      this._reverseTimer = setInterval(stepReverse, intervalMs);
       this._reverseTimer.unref?.();
     }
     this.syncTransport?.();
@@ -12844,7 +13602,12 @@ export class Studio {
     } else {
       const globalFrame = this.currentPlayheadFrame();
       const {clipStart, visible} = span;
-      if (!Number.isFinite(globalFrame) || globalFrame < clipStart || globalFrame >= clipStart + visible) {
+      if (
+        !Number.isFinite(globalFrame)
+        || globalFrame < clipStart
+        || globalFrame >= clipStart + visible
+        || (videoView === 'full' && !tracks.isClipVisibleAtFrame(editor.state, boxId, globalFrame, (_item, i) => visibleFrames(editor.state, i)))
+      ) {
         this._hideStageMaskPreview();
         return;
       }

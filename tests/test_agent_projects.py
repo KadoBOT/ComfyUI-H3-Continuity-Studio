@@ -307,15 +307,22 @@ class NativeProjectsTest(unittest.TestCase):
 
     def test_native_operations_never_hold_store_lock_while_waiting_for_render_lock(self):
         self.registered()
-        real_sequence = projects.nodes.SEQUENCE_LOCK
+        sequence_folder = str(Path(projects.nodes.sequences_root()) / 'native-study')
+        sequence_lock = projects.nodes.sequence_lock
+        real_sequence = sequence_lock(sequence_folder)
         attempted = threading.Event()
+
         class ObservedLock:
+            def __init__(self, folder):
+                self.lock = sequence_lock(folder)
+
             def __enter__(self):
                 attempted.set()
-                real_sequence.acquire()
-                return self
+                return self.lock.__enter__()
+
             def __exit__(self, *args):
-                real_sequence.release()
+                return self.lock.__exit__(*args)
+
         operations = [
             lambda: projects.save(self.target, projects.read(self.target)['revision'], json.loads(projects.read(self.target)['document_json'])),
             lambda: projects.register(self.target, self.ui, self.api, projects.read(self.target)['revision']),
@@ -328,18 +335,19 @@ class NativeProjectsTest(unittest.TestCase):
                 except Exception as error:
                     errors.append(error)
             attempted.clear()
-            real_sequence.acquire()
-            with mock.patch.object(projects.nodes, 'SEQUENCE_LOCK', ObservedLock()):
+            real_sequence.acquire_write()
+            with mock.patch.object(projects.nodes, 'sequence_lock', side_effect=ObservedLock) as observed:
                 worker = threading.Thread(target=run, daemon=True)
                 worker.start()
                 try:
                     self.assertTrue(attempted.wait(2), 'operation must reach the render lock')
+                    observed.assert_called_once_with(sequence_folder)
                     acquired = project_store.LOCK.acquire(blocking=False)
                     if acquired:
                         project_store.LOCK.release()
                     self.assertTrue(acquired, 'render completion must be able to take project_store.LOCK')
                 finally:
-                    real_sequence.release()
+                    real_sequence.release_write()
                     worker.join(5)
             self.assertFalse(worker.is_alive())
             self.assertEqual(errors, [])
