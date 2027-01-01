@@ -3,7 +3,7 @@ import test from 'node:test';
 import { installDom, findAll } from './fake_dom.mjs';
 import * as model from '../../web/h3c_timeline_model.mjs?v=f72afd8a8bb2';
 import * as tracks from '../../web/h3c_tracks.mjs?v=159367391c18';
-import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs?v=3b43642c7531';
+import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs?v=4a5de59a462e';
 import { ExpandedTimeline } from '../../web/h3c_expanded_timeline.mjs?v=95439ebbb058';
 import { Studio } from '../../web/h3c_studio.mjs?v=a0c384527bba';
 import { splitBox } from '../../web/h3c_shot_split.mjs?v=4bdad1b3d465';
