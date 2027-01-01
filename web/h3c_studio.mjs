@@ -32,7 +32,7 @@ import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMe
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=58d3d64301fd';
 import {StoryboardView} from './h3c_storyboard_view.mjs?v=ed157822997f';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=06306b0d5737';
-import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=920b0520fddb';
+import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=c6073fb0d739';
 import {NLE_EXPORT_URL, buildNleExportPayload} from './h3c_nle_export.mjs?v=1e6e8f7d07db';
 import {executeMatchFrame, resolveLivePlayheadMatch} from './h3c_frame_capture.mjs?v=030bcc181191';
 import {CACHED_REF_COPY, CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=9c6375399648';
