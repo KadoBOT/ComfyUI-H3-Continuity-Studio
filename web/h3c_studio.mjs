@@ -17,7 +17,13 @@ import * as tracks from './h3c_tracks.mjs?v=aef24d2a5f64';
 
 import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame as partialTimelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=33400e2b062e';
 import { buildSequencePlaylist, hasPlayableSequence, normalizeViewerGuide, normalizeViewerZoom, SequencePlayer } from './h3c_sequence_player.mjs?v=3ab4cf7a1a33';
-import { ComparePlayer } from './h3c_compare_player.mjs?v=069b38e7be89';
+import {
+  ComparePlayer,
+  describeCandidate,
+  pickDefaultPair,
+  resolvePrecedingLeadIn,
+  resolveSectionCandidates,
+} from './h3c_compare_player.mjs?v=3021013a8bb1';
 import {historyShortcut} from './h3c_history.mjs?v=74751a8609f1';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
@@ -28,7 +34,7 @@ import {createConfirmDialog, createPromptDialog, openConfirmDialog} from './h3c_
 import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=436057b1a295';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
 import {StageTransport} from './h3c_transport.mjs?v=b7b2a530ebf4';
-import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=bc1c4a009811';
+import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=3d424b4a5263';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=d4d528502571';
 import {StoryboardView} from './h3c_storyboard_view.mjs?v=0ab4decc2012';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=8f1132cedb12';
@@ -1201,6 +1207,7 @@ export class Studio {
     this._compareWipe = 50;
     this._compareAudio = 'a';
     this._compareSwapped = false;
+    this._compareLeadIn = false;
     this._compareReturnView = null;
     this.bridgeBox = null;
     // The take Play chose on the Box page, {box, bridge, video, label}; Switch flips between it and the take in use.
@@ -1370,12 +1377,15 @@ export class Studio {
     });
     root.addEventListener('h3c-compare-take', (event) => {
       const detail = event.detail ?? null;
-      if (!detail?.video || detail.openedModal) return;
+      if (!detail?.video) return;
       const cur = this.activePlayer();
       const curMedia = this._mediaOf(cur);
       const sameBox = curMedia && cur?.kind !== 'sequence'
         && (curMedia.dataset?.box === detail.box || this.host?.editor?.box?.()?.id === detail.box);
-      this.chosen = detail;
+      this.chosen = {
+        ...detail,
+        videoA: detail.videoA ?? detail.inUseVideo ?? null,
+      };
       this._compareReturnView = this.view === 'compare'
         ? (this._compareReturnView ?? 'chosen')
         : (this.view === 'chosen' ? 'chosen' : detail.bridge ? 'bridge' : 'take');
@@ -1410,11 +1420,17 @@ export class Studio {
       else if (kind === 'out') editor.setRangeOut(frame);
       else if (kind === 'clear') editor.clearRange();
       this.syncRangeLoopPlayback();
+      if (this.view === 'compare' && this.comparePlayer) {
+        this.comparePlayer.setRange?.(this._compareRangeFor(this.chosen));
+      }
       this.syncVideoLoop();
       this.syncTransport();
     });
     root.addEventListener('h3c-range-changed', () => {
       this.syncRangeLoopPlayback();
+      if (this.view === 'compare' && this.comparePlayer) {
+        this.comparePlayer.setRange?.(this._compareRangeFor(this.chosen));
+      }
       this.syncVideoLoop();
       this.syncTransport();
     });
@@ -10746,6 +10762,55 @@ export class Studio {
         this.toggleShortcutsDialog();
         return;
       }
+      if (this.view === 'compare' && this.comparePlayer && !this.focusPage && !event.repeat) {
+        const cmp = this.comparePlayer;
+        const digitLayout = (() => {
+          if (shortcutMode === 'off') return null;
+          if (shortcutMode === 'single') {
+            if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return null;
+            if (event.key === '1' || event.code === 'Digit1') return 'side-by-side';
+            if (event.key === '2' || event.code === 'Digit2') return 'wipe';
+            if (event.key === '3' || event.code === 'Digit3') return 'flip';
+            return null;
+          }
+          if (shortcutMode === 'modifier' && event.altKey && event.shiftKey && !event.ctrlKey && !event.metaKey) {
+            if (event.code === 'Digit1') return 'side-by-side';
+            if (event.code === 'Digit2') return 'wipe';
+            if (event.code === 'Digit3') return 'flip';
+          }
+          return null;
+        })();
+        if (digitLayout) {
+          event.preventDefault();
+          event.stopPropagation();
+          cmp.setLayout?.(digitLayout);
+          return;
+        }
+        if (matchesCharacterShortcut(event, 'frameCapture', shortcutMode)) {
+          event.preventDefault();
+          event.stopPropagation();
+          cmp.flipAB?.();
+          return;
+        }
+        if (matchesCharacterShortcut(event, 'split', shortcutMode)) {
+          event.preventDefault();
+          event.stopPropagation();
+          cmp.toggleSwap?.();
+          return;
+        }
+        if (matchesCharacterShortcut(event, 'auditionSeam', shortcutMode)) {
+          event.preventDefault();
+          event.stopPropagation();
+          cmp.toggleLeadIn?.();
+          return;
+        }
+        if (matchesCharacterShortcut(event, 'marker', shortcutMode)) {
+          event.preventDefault();
+          event.stopPropagation();
+          cmp.setAudioSource?.(cmp.audioSource === 'mute' ? 'a' : 'mute');
+          return;
+        }
+      }
       if (handleExtraStudioKey(this, event, {editable, inModal})) return;
       if (!this.focusPage) {
         // Alt+X (or macOS Option+X / KeyX) clears active [In, Out] range
@@ -10754,6 +10819,9 @@ export class Studio {
           event.stopPropagation();
           this.host?.editor?.clearRange?.();
           this.syncRangeLoopPlayback?.();
+          if (this.view === 'compare' && this.comparePlayer) {
+            this.comparePlayer.setRange?.(this._compareRangeFor(this.chosen));
+          }
           this.syncTransport?.();
           return;
         }
@@ -10762,6 +10830,9 @@ export class Studio {
           event.stopPropagation();
           this.host?.editor?.setRangeIn?.(this.currentPlayheadFrame());
           this.syncRangeLoopPlayback?.();
+          if (this.view === 'compare' && this.comparePlayer) {
+            this.comparePlayer.setRange?.(this._compareRangeFor(this.chosen));
+          }
           this.syncTransport?.();
           return;
         }
@@ -10770,6 +10841,9 @@ export class Studio {
           event.stopPropagation();
           this.host?.editor?.setRangeOut?.(this.currentPlayheadFrame());
           this.syncRangeLoopPlayback?.();
+          if (this.view === 'compare' && this.comparePlayer) {
+            this.comparePlayer.setRange?.(this._compareRangeFor(this.chosen));
+          }
           this.syncTransport?.();
           return;
         }
@@ -12527,8 +12601,9 @@ export class Studio {
     if (list?.box !== chosen.box || !list.found || list.found.ok === false || list.found.busy) return true;
     const section = list.found[chosen.bridge ? 'bridge' : 'box'];
     if (list.found.ok !== true && !Array.isArray(section?.takes)) return true;
-    return (section?.takes ?? []).some(take => take.video?.filename === chosen.video.filename
-      && take.video?.subfolder === chosen.video.subfolder && take.video?.type === chosen.video.type);
+    const matches = (video) => video?.filename === chosen.video.filename
+      && video?.subfolder === chosen.video.subfolder && video?.type === chosen.video.type;
+    return matches(section?.in_use?.video) || (section?.takes ?? []).some(take => matches(take.video));
   }
 
   // A candidate stays playable while the status lists one of its files; before the status arrives it is kept.
@@ -12742,8 +12817,8 @@ export class Studio {
     // A chosen take plays only while its box is selected.
     const chosen = box && this.chosen?.box === box.id ? this.chosen : null;
     if ((this.view === 'chosen' || this.view === 'compare') && !chosen) this.view = 'take';
-    const compareInUseFile = chosen ? this._activeTakeVideoFor(chosen, box) : null;
-    const compareSrcA = compareInUseFile ? this.host.viewUrl(compareInUseFile) : null;
+    const compareFileA = chosen ? (chosen.videoA ?? this._activeTakeVideoFor(chosen, box)) : null;
+    const compareSrcA = compareFileA ? this.host.viewUrl(compareFileA) : null;
     const compareSrcB = chosen?.video ? this.host.viewUrl(chosen.video) : null;
     if (this.view === 'compare' && (!compareSrcA || !compareSrcB)) {
       this.view = compareSrcB ? 'chosen' : (chosen?.bridge ? 'bridge' : 'take');
@@ -12928,13 +13003,17 @@ export class Studio {
       this.bridgeViewButton.setAttribute('aria-pressed', String(view === 'bridge'));
       if (showBridgeBtn) setText(this.bridgeViewButton, `Bridge → Clip ${editor.selected + 1}`);
     }
-    const canCompare = Boolean(chosen && compareSrcA && compareSrcB);
-    this.switchButton.hidden = !canCompare || !['chosen', 'compare', chosen.bridge ? 'bridge' : 'take'].includes(view);
+    const defaultComparePair = !chosen && box ? this._defaultComparePairForView(box, view) : null;
+    const canCompare = Boolean((chosen && compareSrcA && compareSrcB) || defaultComparePair);
+    const compareAllowedViews = chosen
+      ? ['chosen', 'compare', chosen.bridge ? 'bridge' : 'take']
+      : ['take', 'bridge', 'compare'];
+    this.switchButton.hidden = !canCompare || !compareAllowedViews.includes(view);
     this.switchButton.setAttribute?.('aria-pressed', String(view === 'compare'));
     setText(this.switchButton, view === 'compare' ? 'Exit compare' : 'Compare A/B');
     this.switchButton.title = view === 'compare'
       ? 'Exit A/B comparison and return to single-take view from the same moment'
-      : 'Compare this take against the active take in split-wipe or side-by-side mode from the same moment';
+      : 'Compare takes inline in split-wipe, side-by-side, or rapid flip mode from the same moment';
     this.fullLinks.hidden = view !== 'full' || !fullUrl;
     this.takeLinks.hidden = view === 'full' || view === 'compare' || !takeUrl;
     for (const node of [this.takeOpen, this.takeDownload]) {
@@ -13334,6 +13413,7 @@ export class Studio {
   _canUseComparedTake(chosen = this.chosen) {
     const editor = this.host?.editor;
     if (!chosen || !editor) return false;
+    if (chosen.isActiveB === true) return false;
     if (editor.readOnly?.length || editor.host?.projectAttached === true) return false;
     if (editor.stale || editor.status?.ok !== true || editor.status?.unavailable) return false;
     const found = this._findComparedTakeRecord(chosen);
@@ -13343,6 +13423,7 @@ export class Studio {
 
   _useComparedTakeTitle(chosen = this.chosen) {
     const editor = this.host?.editor;
+    if (chosen?.isActiveB === true) return 'Take B is already the active take';
     if (editor?.host?.projectAttached === true) return 'Take activation is disabled while a project is attached';
     if (editor?.readOnly?.length) return 'This Timeline is read-only';
     if (editor?.stale || editor?.status?.ok !== true || editor?.status?.unavailable) {
@@ -13352,6 +13433,96 @@ export class Studio {
     if (found && !found.take.usable) return `Can’t be used: ${found.take.why ?? 'incompatible take'}`;
     if (chosen?.usable === false) return chosen.unusableReason || 'This take can’t be promoted to active';
     return 'Promote Take B to be the active take';
+  }
+
+  _defaultComparePairForView(box, view = 'take') {
+    const editor = this.host?.editor;
+    if (!box || !editor) return null;
+    const isBridge = view === 'bridge';
+    const panel = editor.takes;
+    const list = panel?.list;
+    if (!list || list.box !== box.id || !list.found) return null;
+    const part = list.found[isBridge ? 'bridge' : 'box'];
+    const section = isBridge ? panel.bridgeSection : panel.boxSection;
+    if (!part || !section) return null;
+    const candidates = resolveSectionCandidates(section, part);
+    if (candidates.length < 2) return null;
+    const { indexA, indexB } = pickDefaultPair(candidates);
+    return {
+      box: box.id,
+      bridge: isBridge,
+      candidates,
+      indexA,
+      indexB,
+      takeA: candidates[indexA],
+      takeB: candidates[indexB],
+    };
+  }
+
+  _compareCandidatesFor(chosen) {
+    const editor = this.host?.editor;
+    if (!chosen || !editor) return { candidates: [], indexA: 0, indexB: 1 };
+    const panel = chosen.patch ? this.patchInspector?.takesPanel : editor.takes;
+    const list = panel?.list;
+    const listMatches = chosen.patch
+      ? list?.box === chosen.box && list?.patch === chosen.patch
+      : list?.box === chosen.box;
+    const livePart = listMatches
+      ? (chosen.patch ? list?.found?.patch : list?.found?.[chosen.bridge ? 'bridge' : 'box'])
+      : null;
+    const section = chosen.patch
+      ? panel?.patchSection
+      : (chosen.bridge ? panel?.bridgeSection : panel?.boxSection);
+    let candidates = (livePart && section)
+      ? resolveSectionCandidates(section, livePart)
+      : [];
+    if (candidates.length < 2 && Array.isArray(chosen.candidates) && chosen.candidates.length >= 2) {
+      candidates = chosen.candidates.map((item) => ({
+        ...item,
+        url: item.url || (item.video ? this.host.viewUrl(item.video) : ''),
+      })).filter((item) => Boolean(item.url));
+    }
+    if (candidates.length < 2) return { candidates: [], indexA: 0, indexB: 1 };
+    const sameVideo = (a, b) => Boolean(
+      a && b && a.filename === b.filename && a.subfolder === b.subfolder && a.type === b.type,
+    );
+    const fileA = chosen.videoA ?? chosen.inUseVideo ?? null;
+    let indexA = fileA ? candidates.findIndex((c) => sameVideo(c.video, fileA)) : -1;
+    if (indexA < 0 && Number.isInteger(chosen.indexA) && chosen.indexA >= 0 && chosen.indexA < candidates.length) {
+      indexA = chosen.indexA;
+    }
+    if (indexA < 0) indexA = 0;
+    let indexB = chosen.video ? candidates.findIndex((c) => sameVideo(c.video, chosen.video)) : -1;
+    if (indexB < 0 && Number.isInteger(chosen.indexB) && chosen.indexB >= 0 && chosen.indexB < candidates.length) {
+      indexB = chosen.indexB;
+    }
+    if (indexB < 0) indexB = indexA === 0 ? 1 : 0;
+    return { candidates, indexA, indexB };
+  }
+
+  _compareLeadInFor(chosen) {
+    if (!chosen || !this.host?.editor) return null;
+    return resolvePrecedingLeadIn(this.host.editor, {
+      kind: chosen.patch ? 'patch' : chosen.bridge ? 'bridge' : 'box',
+      boxId: chosen.box,
+      patchId: chosen.patch ?? null,
+    });
+  }
+
+  _compareRangeFor(chosen) {
+    const editor = this.host?.editor;
+    const rawRange = editor?.activeRange?.();
+    if (!rawRange || !chosen || chosen.bridge || chosen.patch) return null;
+    const cls = editor.classifyActiveRange?.(rawRange);
+    if (cls?.kind !== 'clip') return null;
+    const box = editor.state?.boxes?.[cls.boxIndex];
+    if (!box || box.id !== chosen.box) return null;
+    const startF = boxStart(editor.state, cls.boxIndex);
+    const fps = Number(editor.state?.fps) || 24;
+    const inFrame = Math.max(0, Math.round(rawRange.inFrame - startF));
+    const outFrame = Math.max(inFrame, Math.round(rawRange.outFrame - startF));
+    if (!(outFrame > inFrame)) return null;
+    return { inFrame, outFrame, fps };
   }
 
   _notifyCompare(message) {
@@ -13486,7 +13657,30 @@ export class Studio {
       if (back === 'bridge' && this.chosen?.box) this.bridgeBox = this.chosen.box;
       return this.setView(back);
     }
-    if (!this.chosen) return;
+    if (!this.chosen) {
+      const box = this.host?.editor?.box?.();
+      const pair = box ? this._defaultComparePairForView(box, this.view ?? 'take') : null;
+      if (!pair) return;
+      const { takeA, takeB, candidates, indexA, indexB, bridge } = pair;
+      this.chosen = {
+        box: box.id,
+        bridge,
+        patch: null,
+        videoA: takeA.video,
+        inUseVideo: takeA.video,
+        inUseLabel: `A · ${describeCandidate(takeA)}`,
+        video: takeB.video,
+        label: describeCandidate(takeB),
+        take: takeB.folder ?? null,
+        created: takeB.created ?? null,
+        seed: takeB.seed ?? null,
+        usable: takeB.isActive ? false : (takeB.usable !== false),
+        isActiveB: Boolean(takeB.isActive),
+        candidates,
+        indexA,
+        indexB,
+      };
+    }
     this._compareReturnView = this.view === 'chosen' ? 'chosen' : this.chosen.bridge ? 'bridge' : 'take';
     this.setView('compare');
   }
@@ -14315,6 +14509,9 @@ export class Studio {
   showCompare(srcA, srcB, {chosen = null, boxId = '', stacked = false, canUseB = true, useBTitle = ''} = {}) {
     const resume = this.resumeAt;
     this.resumeAt = null;
+    const { candidates, indexA, indexB } = this._compareCandidatesFor(chosen);
+    const leadIn = this._compareLeadInFor(chosen);
+    const range = this._compareRangeFor(chosen);
     const labelA = chosen?.inUseLabel || 'A · Active';
     const labelB = chosen ? `B · ${this.chosenLabel(chosen)}` : 'B · Saved';
     const dataset = {
@@ -14323,6 +14520,25 @@ export class Studio {
       bridge: chosen?.bridge ? '1' : '',
       patch: chosen?.patch ? String(chosen.patch) : '',
       stacked: stacked ? '1' : '',
+    };
+    const handleCandidatesChange = ({ indexA: nextA, indexB: nextB, takeA, takeB }) => {
+      if (!this.chosen || !takeA || !takeB) return;
+      this.chosen = {
+        ...this.chosen,
+        videoA: takeA.video ?? this.chosen.videoA,
+        inUseLabel: `A · ${describeCandidate(takeA)}`,
+        video: takeB.video ?? this.chosen.video,
+        label: describeCandidate(takeB),
+        take: takeB.folder ?? null,
+        created: takeB.created ?? null,
+        seed: takeB.seed ?? null,
+        usable: takeB.isActive ? false : (takeB.usable !== false),
+        unusableReason: takeB.why ? `Can’t be used: ${takeB.why}` : '',
+        isActiveB: Boolean(takeB.isActive),
+        indexA: nextA,
+        indexB: nextB,
+      };
+      this._syncCompareUseButton(this.chosen);
     };
     let player = this.comparePlayer;
     let mountedFresh = false;
@@ -14337,6 +14553,12 @@ export class Studio {
         wipe: this._compareWipe ?? 50,
         audioSource: this._compareAudio ?? 'a',
         swapped: Boolean(this._compareSwapped),
+        candidates,
+        indexA,
+        indexB,
+        leadIn,
+        leadInEnabled: Boolean(this._compareLeadIn),
+        range,
         canUseB,
         useBTitle,
         dataset,
@@ -14364,6 +14586,8 @@ export class Studio {
         onAudioChange: (audio) => { this._compareAudio = audio; },
         onSwapChange: (swapped) => { this._compareSwapped = swapped; },
         onWipeChange: (wipe) => { this._compareWipe = wipe; },
+        onLeadInChange: (enabled) => { this._compareLeadIn = Boolean(enabled); },
+        onCandidatesChange: handleCandidatesChange,
       });
       this.comparePlayer = player;
       const syncReady = () => this.syncTransport?.();
@@ -14376,7 +14600,21 @@ export class Studio {
       sameClip = (player.dataset?.box ?? '') === (dataset.box ?? '')
         && (player.dataset?.bridge ?? '') === (dataset.bridge ?? '')
         && (player.dataset?.patch ?? '') === (dataset.patch ?? '');
-      player.updateSources({srcA, srcB, labelA, labelB, canUseB, useBTitle, dataset, preserveTime: sameClip});
+      player.updateSources({
+        srcA,
+        srcB,
+        labelA,
+        labelB,
+        candidates,
+        indexA,
+        indexB,
+        leadIn,
+        range,
+        canUseB,
+        useBTitle,
+        dataset,
+        preserveTime: sameClip,
+      });
     }
     this.syncVideoLoop(player);
     const preservingForwardShuttle = !mountedFresh && !player.paused && (this.shuttleSpeed ?? 0) >= 1;

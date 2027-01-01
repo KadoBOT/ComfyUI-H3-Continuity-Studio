@@ -88,7 +88,7 @@ function setupDom() {
 
 setupDom();
 
-const { resolvePrecedingLeadIn, openTakeCompare, closeActiveTakeCompare } = await import('../../web/h3c_take_compare.mjs');
+const { resolvePrecedingLeadIn, ComparePlayer } = await import('../../web/h3c_compare_player.mjs');
 const { Studio } = await import('../../web/h3c_studio.mjs');
 
 const mediaFile = (filename) => ({ filename, subfolder: 'h3_sequences/s1', type: 'output' });
@@ -390,7 +390,7 @@ test('resolvePrecedingLeadIn skips disabled clips in single-track and multi-trac
   assert.equal(stackedLead.durationSec, 1.0);
 });
 
-test('TakeCompareModal plays retimed lead-in at clip playbackRate and steps reversed lead-in backward into the cut', () => {
+test('ComparePlayer plays retimed lead-in at clip playbackRate and steps reversed lead-in backward into the cut', () => {
   const realRaf = globalThis.requestAnimationFrame;
   const realCancel = globalThis.cancelAnimationFrame;
   const realPerfNow = performance.now.bind(performance);
@@ -407,16 +407,8 @@ test('TakeCompareModal plays retimed lead-in at clip playbackRate and steps reve
     for (const [, cb] of batch) cb(now);
   };
 
-  const makeTake = (n) => ({
-    ...(n > 0 ? { folder: `takes/t${n}` } : {}),
-    created: `2026-12-30T10:0${n}:00`,
-    seed: 100 + n,
-    usable: true,
-    why: '',
-    video: mediaFile(`take_${n}.mp4`),
-    generation: { width: 1280, height: 720, frames: 48, fps: 24 },
-  });
-
+  let playerFwd = null;
+  let playerRev = null;
   try {
     // 1. Forward 2x speed lead-in
     const fwdState = model.parseState(JSON.stringify({
@@ -439,25 +431,26 @@ test('TakeCompareModal plays retimed lead-in at clip playbackRate and steps reve
       },
       host: { viewUrl },
     };
-    const takePart = { in_use: makeTake(0), takes: [makeTake(1)] };
-    const fwdList = { found: { box: takePart }, box: 'c2' };
-    const section = {
-      kind: 'box',
-      panel: { editor: fwdEditor, list: fwdList, viewUrl },
-      root: document.body,
-    };
-    const modalFwd = openTakeCompare(section, { part: takePart, leadIn: true, leadInSec: 1.0 });
-    assert.ok(modalFwd, 'expected TakeCompareModal to open for forward retimed lead-in');
-    modalFwd.play();
-    assert.equal(modalFwd.inLeadInPhase, true);
-    assert.equal(modalFwd.leadVideoA.playbackRate, 2);
-    assert.equal(modalFwd.leadVideoB.playbackRate, 2);
-    assert.equal(modalFwd.leadVideoA.currentTime, 2.0);
-    // Mid-way through 2.0s..4.0s at 2x speed => cursorSec = 0.5s
-    modalFwd.leadVideoA.currentTime = 3.0;
-    modalFwd.syncFromMedia();
-    assert.ok(Math.abs(modalFwd.cursorSec - 0.5) < 1e-6);
-    modalFwd.close();
+    const fwdLead = resolvePrecedingLeadIn(fwdEditor, { kind: 'box', boxId: 'c2' }, { leadInSec: 1.0 });
+    playerFwd = new ComparePlayer({
+      srcA: '/view/take_0.mp4',
+      srcB: '/view/take_1.mp4',
+      layout: 'side-by-side',
+      leadIn: fwdLead,
+      leadInEnabled: true,
+    });
+    document.body.append(playerFwd.root);
+    playerFwd.play();
+    assert.equal(playerFwd.inLeadInPhase, true);
+    assert.equal(playerFwd.leadVideoA.playbackRate, 2);
+    assert.equal(playerFwd.leadVideoB.playbackRate, 2);
+    assert.equal(playerFwd.leadVideoA.currentTime, 2.0);
+    // Mid-way through 2.0s..4.0s at 2x speed => virtualTime = 0.5s
+    playerFwd.leadVideoA.currentTime = 3.0;
+    playerFwd.leadVideoA.dispatchEvent({ type: 'timeupdate' });
+    assert.ok(Math.abs(playerFwd.virtualTime - 0.5) < 1e-6);
+    playerFwd.destroy();
+    playerFwd = null;
 
     // 2. Reversed 2x speed lead-in steps backward from endSec (2.5s) down to startSec (0.5s) then enters take phase
     const revState = model.parseState(JSON.stringify({
@@ -480,33 +473,38 @@ test('TakeCompareModal plays retimed lead-in at clip playbackRate and steps reve
       },
       host: { viewUrl },
     };
-    const revSection = {
-      kind: 'box',
-      panel: { editor: revEditor, list: fwdList, viewUrl },
-      root: document.body,
-    };
-    const modalRev = openTakeCompare(revSection, { part: takePart, leadIn: true, leadInSec: 1.0 });
-    assert.ok(modalRev, 'expected TakeCompareModal to open for reversed retimed lead-in');
-    assert.equal(modalRev.leadVideoA.currentTime, 2.5);
-    modalRev.play();
-    assert.equal(modalRev.inLeadInPhase, true);
-    // Regression: syncFromMedia() must not race with _leadReverseStepper when leadVideoA.currentTime is stale (e.g. 0 before loadedmetadata seek commits)
-    modalRev.leadVideoA.currentTime = 0;
-    modalRev.syncFromMedia();
-    assert.equal(modalRev.inLeadInPhase, true, 'syncFromMedia must not prematurely exit lead-in while _leadReverseStepper is running');
-    assert.equal(modalRev.cursorSec, 0, 'syncFromMedia must not jitter cursorSec while _leadReverseStepper is running');
-    // Step 500ms at 2x reverse => 1.0 source second backward: 2.5s -> 1.5s, cursorSec = 0.5s
+    const revLead = resolvePrecedingLeadIn(revEditor, { kind: 'box', boxId: 'c2' }, { leadInSec: 1.0 });
+    playerRev = new ComparePlayer({
+      srcA: '/view/take_0.mp4',
+      srcB: '/view/take_1.mp4',
+      layout: 'side-by-side',
+      leadIn: revLead,
+      leadInEnabled: true,
+    });
+    document.body.append(playerRev.root);
+    assert.equal(playerRev.leadVideoA.currentTime, 2.5);
+    playerRev.play();
+    assert.equal(playerRev.inLeadInPhase, true);
+    assert.equal(playerRev.paused, false);
+    // Regression: timeupdate must not race with _leadReverseStepper when leadVideoA.currentTime is stale (e.g. 0 before loadedmetadata seek commits)
+    playerRev.leadVideoA.currentTime = 0;
+    playerRev.leadVideoA.dispatchEvent({ type: 'timeupdate' });
+    assert.equal(playerRev.inLeadInPhase, true, 'timeupdate must not prematurely exit lead-in while _leadReverseStepper is running');
+    assert.equal(playerRev.virtualTime, 0, 'timeupdate must not jitter virtualTime while _leadReverseStepper is running');
+    // Step 500ms at 2x reverse => 1.0 source second backward: 2.5s -> 1.5s, virtualTime = 0.5s
     tickRaf(500);
-    assert.ok(Math.abs(modalRev.leadVideoA.currentTime - 1.5) < 1e-5);
-    assert.ok(Math.abs(modalRev.leadVideoB.currentTime - 1.5) < 1e-5);
-    assert.ok(Math.abs(modalRev.cursorSec - 0.5) < 1e-5);
+    assert.ok(Math.abs(playerRev.leadVideoA.currentTime - 1.5) < 1e-5);
+    assert.ok(Math.abs(playerRev.leadVideoB.currentTime - 1.5) < 1e-5);
+    assert.ok(Math.abs(playerRev.virtualTime - 0.5) < 1e-5);
     // Step another 600ms => reaches 0.5s and transitions into Take A/B phase
     tickRaf(600);
-    assert.equal(modalRev.inLeadInPhase, false);
-    assert.equal(modalRev.videoA.paused, false);
-    modalRev.close();
+    assert.equal(playerRev.inLeadInPhase, false);
+    assert.equal(playerRev.videoA.paused, false);
+    playerRev.destroy();
+    playerRev = null;
   } finally {
-    closeActiveTakeCompare();
+    playerFwd?.destroy?.();
+    playerRev?.destroy?.();
     globalThis.requestAnimationFrame = realRaf;
     globalThis.cancelAnimationFrame = realCancel;
     performance.now = realPerfNow;
