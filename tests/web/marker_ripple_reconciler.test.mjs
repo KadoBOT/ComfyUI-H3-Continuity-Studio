@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { installDom, findAll } from './fake_dom.mjs';
-import * as model from '../../web/h3c_timeline_model.mjs?v=129a16e7a544';
+import * as model from '../../web/h3c_timeline_model.mjs?v=ab63d21bc2eb';
 import * as tracks from '../../web/h3c_tracks.mjs?v=59007ed75699';
-import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs?v=506eb73bdfc5';
-import { ExpandedTimeline } from '../../web/h3c_expanded_timeline.mjs?v=cfda1071a624';
-import { Studio } from '../../web/h3c_studio.mjs?v=e6355fbc50c5';
-import { splitBox } from '../../web/h3c_shot_split.mjs?v=23f40e1cbbe3';
-import { importVideoBatch } from '../../web/h3c_video_import.mjs?v=5264b3aca529';
-import { applyPasteAttributes, applyBulkFrames, applyBulkExact, applyBulkJoin } from '../../web/h3c_bulk_inspector.mjs?v=f783851ac98f';
-import { buildMarkerIndexEntries } from '../../web/h3c_timeline_index.mjs?v=b74404a6b02e';
+import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs?v=c091e34b46a1';
+import { ExpandedTimeline } from '../../web/h3c_expanded_timeline.mjs?v=d301f1eefdae';
+import { Studio } from '../../web/h3c_studio.mjs?v=3f37e94841be';
+import { splitBox } from '../../web/h3c_shot_split.mjs?v=8422eb260315';
+import { importVideoBatch } from '../../web/h3c_video_import.mjs?v=a4e2333bdb77';
+import { applyPasteAttributes, applyBulkFrames, applyBulkExact, applyBulkJoin } from '../../web/h3c_bulk_inspector.mjs?v=3db91c592584';
+import { buildMarkerIndexEntries } from '../../web/h3c_timeline_index.mjs?v=7c7cf291318b';
 import { StillPromptPreparation } from '../../web/h3c_still_prompt_preparation.mjs?v=f9c276a1248d';
 
 function setupDom() {
@@ -1014,4 +1014,169 @@ test('applyBulkFrames, applyBulkExact, and applyBulkJoin reconcile markers while
   assert.equal(mtJoinState.markers.find((m) => m.id === 'm2').frame, mtJoinState.boxes[1].start + 10);
   assert.equal(mtJoinState.markers.find((m) => m.id === 'm3').frame, mtJoinState.boxes[2].start + 12);
 });
+
+test('reconcileMarkers binary-search ownerAt handles exact boundaries, gaps, zero-length spans, and out-of-range frames', () => {
+  // Multi-track state with gaps [39, 50) and [100, 120), plus v2 overlay [60, 80)
+  const mtState = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: 'Boundary & gap test',
+    tracks: [
+      { id: 'v1', type: 'video', name: 'V1' },
+      { id: 'v2', type: 'video', name: 'V2' },
+    ],
+    boxes: [
+      { id: 'b1', track: 'v1', start: 0, frames: 39, exact: true, cut: true, prompt: 'A', seed: 1, first: '', last: '' },
+      { id: 'b2', track: 'v1', start: 50, frames: 50, exact: true, cut: true, prompt: 'B', seed: 2, first: '', last: '' },
+      { id: 'b3', track: 'v2', start: 60, frames: 20, exact: true, cut: true, prompt: 'C', seed: 3, first: '', last: '' },
+      { id: 'b4', track: 'v1', start: 120, frames: 30, exact: true, cut: true, prompt: 'D', seed: 4, first: '', last: '' },
+    ],
+    markers: [
+      { id: 'm_start', frame: 0, label: 'Start of b1', color: '#f0b84a' },
+      { id: 'm_end1', frame: 38, label: 'Last frame of b1', color: '#f0b84a' },
+      { id: 'm_gap1_start', frame: 39, label: 'Start of gap 1', color: '#6ea8fe' },
+      { id: 'm_gap1_mid', frame: 44, label: 'Mid gap 1', color: '#6ea8fe' },
+      { id: 'm_b2_start', frame: 50, label: 'Start of b2', color: '#7cd4a7' },
+      { id: 'm_b3_start', frame: 60, label: 'Start of v2 overlay', color: '#ff8a8a' },
+      { id: 'm_b3_end', frame: 79, label: 'End of v2 overlay', color: '#ff8a8a' },
+      { id: 'm_b2_after_v2', frame: 80, label: 'First frame of b2 after v2', color: '#7cd4a7' },
+      { id: 'm_gap2', frame: 110, label: 'Gap 2', color: '#6ea8fe' },
+      { id: 'm_b4_end', frame: 149, label: 'Last frame of b4', color: '#f0b84a' },
+      { id: 'm_oob', frame: 300, label: 'Past end', color: '#ff8a8a' },
+    ],
+  }));
+
+  const before = model.snapshotClipPlacements(mtState);
+  // Shift b2 by +5, b3 by +10, b4 by -10
+  mtState.boxes[1].start = 55;
+  mtState.boxes[2].start = 70;
+  mtState.boxes[3].start = 110;
+  model.reconcileMarkers(mtState, before);
+
+  assert.deepEqual(
+    mtState.markers.map((m) => [m.id, m.frame]),
+    [
+      ['m_start', 0],
+      ['m_end1', 38],
+      ['m_gap1_start', 39],  // unowned gap frame preserved
+      ['m_gap1_mid', 44],    // unowned gap frame preserved
+      ['m_b2_start', 55],    // moved with b2 (+5)
+      ['m_b3_start', 70],    // moved with b3 (+10)
+      ['m_b2_after_v2', 85], // moved with b2 (+5)
+      ['m_b3_end', 89],      // moved with b3 (+10)
+      ['m_gap2', 110],       // unowned gap frame preserved
+      ['m_b4_end', 139],     // moved with b4 (-10) and clamped to maxFrame 139
+      ['m_oob', 139],        // unowned OOB frame clamped to maxFrame 139
+    ],
+  );
+
+  // Synthetic linear snapshot with a zero-length placement between two non-empty placements
+  const linState = makeThreeClipState([
+    { id: 'm_at_39', frame: 39, label: 'Exact boundary after zero-length span', color: '#f0b84a' },
+  ]);
+  const baseSnap = model.snapshotClipPlacements(linState);
+  const snapWithZero = {
+    ...baseSnap,
+    placements: [
+      baseSnap.placements[0],
+      { ...baseSnap.placements[1], id: 'zero', start: 39, end: 39, visible: 0 },
+      baseSnap.placements[1],
+      baseSnap.placements[2],
+    ],
+  };
+  // Trim b1 by 10 -> b2 moves from 39 to 29, so m_at_39 (owned by b2, not zero) moves to 29
+  model.withSuppressedMarkerReconcile(linState, () => model.trimClip(linState, 0, { trim_in: 10 }));
+  model.reconcileMarkers(linState, snapWithZero);
+  assert.equal(linState.markers[0].frame, 29);
+});
+
+test('ripple-off edits clamp out-of-bounds markers and honor explicit rippleMarkers overrides across model and UI callers', async () => {
+  setupDom();
+
+  // 1. Model trimClip with state ripple=false and explicit rippleMarkers=true override
+  const overrideState = makeThreeClipState([
+    { id: 'm2', frame: 50, label: 'Clip 2', color: '#6ea8fe' },
+  ]);
+  model.setMarkerRipple(overrideState, false);
+  model.trimClip(overrideState, 0, { trim_in: 10, rippleMarkers: true });
+  assert.equal(overrideState.markers[0].frame, 40, 'explicit rippleMarkers:true should ripple even when state ripple is false');
+
+  // State ripple=true with explicit rippleMarkers:false should NOT ripple, only clamp
+  model.setMarkerRipple(overrideState, true);
+  overrideState.markers.push({ id: 'm_end', frame: 96, label: 'Near end', color: '#7cd4a7' });
+  model.trimClip(overrideState, 0, { trim_out: 29, rippleMarkers: false }); // total drops by 10 (97 -> 87, max 86)
+  assert.deepEqual(
+    overrideState.markers.map((m) => [m.id, m.frame]),
+    [
+      ['m2', 40],
+      ['m_end', 86],
+    ],
+  );
+
+  // 2. TrackEditor.mutate with rippleMarkers=false clamps OOB markers while keeping in-bounds markers stationary
+  const mtState = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: 'MT ripple off',
+    tracks: [{ id: 'v1', type: 'video', name: 'V1' }],
+    boxes: [
+      { id: 'b1', track: 'v1', start: 0, frames: 39, cut: true, prompt: 'A', seed: 1, first: '', last: '' },
+      { id: 'b2', track: 'v1', start: 39, frames: 34, cut: false, prompt: 'B', seed: 2, first: '', last: '' },
+    ],
+    markers: [
+      { id: 'm1', frame: 10, label: 'Early', color: '#f0b84a' },
+      { id: 'm2', frame: 70, label: 'Late', color: '#6ea8fe' },
+    ],
+  }));
+  const { editor } = makeEditorHost(mtState);
+  editor.setRippleMarkers(false);
+  editor.trackEditor.deleteSelected({ lift: false, ids: ['b2'] }); // total drops 73 -> 39 (max 38)
+  assert.deepEqual(
+    editor.state.markers.map((m) => [m.id, m.frame]),
+    [
+      ['m1', 10],
+      ['m2', 38],
+    ],
+  );
+
+  // 3. applyBulkFrames with ripple=false clamps OOB markers without shifting in-bounds markers
+  const bulkState = makeThreeClipState([
+    { id: 'm1', frame: 25, label: 'In bounds', color: '#f0b84a' },
+    { id: 'm2', frame: 105, label: 'OOB after shrink', color: '#6ea8fe' },
+  ]);
+  model.setMarkerRipple(bulkState, false);
+  applyBulkFrames(bulkState, [0, 1, 2], 22, 39);
+  const bulkMax = model.totalFrames(bulkState) - 1;
+  assert.deepEqual(
+    bulkState.markers.map((m) => [m.id, m.frame]),
+    [
+      ['m1', 25],
+      ['m2', bulkMax],
+    ],
+  );
+
+  // 4. importVideoBatch relink with ripple=false clamps OOB markers when relinked clip shrinks
+  const relinkState = makeThreeClipState([
+    { id: 'm1', frame: 20, label: 'Fixed', color: '#f0b84a' },
+    { id: 'm2', frame: 105, label: 'OOB after relink shrink', color: '#6ea8fe' },
+  ]);
+  model.setMarkerRipple(relinkState, false);
+  await importVideoBatch(
+    [{ name: 'short.mp4', type: 'video/mp4' }],
+    {
+      state: relinkState,
+      host: {
+        importVideo: async () => ({ box_id: 'b1', frames: 10, entry: { source_name: 'short.mp4', created: 't1' } }),
+        setActiveTake: () => {},
+      },
+      relinkIndex: 0,
+    },
+  );
+  assert.deepEqual(
+    relinkState.markers.map((m) => [m.id, m.frame]),
+    [
+      ['m1', 20],
+      ['m2', model.totalFrames(relinkState) - 1],
+    ],
+  );
+});
+
 
