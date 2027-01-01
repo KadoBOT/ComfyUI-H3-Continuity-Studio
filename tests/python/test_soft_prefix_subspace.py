@@ -968,7 +968,28 @@ class SubspaceDriftDamperTests(unittest.TestCase):
             self.assertEqual((entry2.get("timeline") or {}).get("degradation_protection", {}).get("soft_prefix_sigma"), 0.05)
 
     def test_pause_malloc_graph_guards_svd_and_device_transfers_with_nullcontext_fallback(self):
+        from contextlib import ExitStack, contextmanager, nullcontext
         import sys
+
+        @contextmanager
+        def _patch_model_prefetch(fake_mod):
+            with ExitStack() as stack:
+                comfy_pkg = sys.modules.get("comfy")
+                if comfy_pkg is not None:
+                    stack.enter_context(mock.patch.dict(sys.modules, {"comfy.model_prefetch": fake_mod}))
+                    if fake_mod is None:
+                        if hasattr(comfy_pkg, "model_prefetch"):
+                            stack.enter_context(mock.patch.object(comfy_pkg, "model_prefetch", None))
+                    else:
+                        stack.enter_context(mock.patch.object(comfy_pkg, "model_prefetch", fake_mod, create=True))
+                elif fake_mod is None:
+                    stack.enter_context(mock.patch.dict(sys.modules, {"comfy.model_prefetch": None}))
+                else:
+                    fake_comfy = types.SimpleNamespace(model_prefetch=fake_mod)
+                    stack.enter_context(
+                        mock.patch.dict(sys.modules, {"comfy": fake_comfy, "comfy.model_prefetch": fake_mod})
+                    )
+                yield
 
         layout = PackedLayout(4, 5, 4, 6, 6)
         h_in = torch.randn(layout.seq_len, 64, dtype=torch.float32)
@@ -997,7 +1018,7 @@ class SubspaceDriftDamperTests(unittest.TestCase):
             return real_compute(*args, **kwargs)
 
         damper = sps.SubspaceDriftDamper(0, rank=6, damping=0.5, prefix_tokens=2)
-        with mock.patch.dict(sys.modules, {"comfy.model_prefetch": fake_prefetch}):
+        with _patch_model_prefetch(fake_prefetch):
             with mock.patch.object(sps, "compute_anchor_subspace", side_effect=wrapped_compute):
                 damper({"img": h_in.clone(), "layout": layout}, {"original_block": simple_block})
         self.assertEqual(events, ["enter", "svd", "exit"])
@@ -1029,15 +1050,17 @@ class SubspaceDriftDamperTests(unittest.TestCase):
             anchor_count=real_sub.anchor_count,
         )
         events.clear()
-        with mock.patch.dict(sys.modules, {"comfy.model_prefetch": fake_prefetch}):
+        with _patch_model_prefetch(fake_prefetch):
             damper({"img": h_in.clone(), "layout": layout}, {"original_block": simple_block})
         self.assertEqual(events, ["enter", "exit"])
         self.assertEqual(len(transfer_events), 4)
         self.assertEqual(damper._cached_subspace.basis.device, torch.device("cpu"))
 
         # Offline fallback when comfy.model_prefetch is unavailable returns nullcontext without raising
-        with mock.patch.dict(sys.modules, {"comfy.model_prefetch": None}):
-            with sps._pause_malloc_graph():
+        with _patch_model_prefetch(None):
+            fallback_ctx = sps._pause_malloc_graph()
+            self.assertIsInstance(fallback_ctx, nullcontext)
+            with fallback_ctx:
                 pass
 
     def test_outer_sample_wrapper_clears_caches_in_finally_and_stages_prefix_on_cpu(self):
