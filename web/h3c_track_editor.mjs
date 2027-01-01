@@ -1,13 +1,13 @@
-import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=adc7ddb8ac07';
-import {hasCheckIssue} from './h3c_check.mjs?v=7352865c2794';
-import * as tracks from './h3c_tracks.mjs?v=cb9837041661';
-import * as model from './h3c_timeline_model.mjs?v=70cf752b5ccc';
-import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=70cf752b5ccc';
+import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=cb828d0a0c04';
+import {hasCheckIssue} from './h3c_check.mjs?v=ce24447835e4';
+import * as tracks from './h3c_tracks.mjs?v=159367391c18';
+import * as model from './h3c_timeline_model.mjs?v=f72afd8a8bb2';
+import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=f72afd8a8bb2';
 import {icon,iconButton} from './h3c_icons.mjs?v=f6b3f1bd27c2';
 import {replaceChanged} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {attachAccessibleSlider,formatFrameTime,preserveHandleFocus} from './h3c_accessible_handle.mjs?v=623d7a13445c';
-import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=71418e8e953d';
-import {resolveSnap,resolveSnapFrame,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=2238f715d7b1';
+import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=1210cb913705';
+import {resolveSnap,resolveSnapFrame,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=38e35c46d41e';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
 // A lane's type as an icon and its number, with the full name for screen readers and as a tooltip.
 function laneLabel(track) {
@@ -513,13 +513,14 @@ export class TrackEditor {
    }
    rows.push(row.root);
   }
+  const readOnly=this.editor.readOnly.length>0||this.editor.promptDraftsReady?.()===false;
   for(const track of state.tracks.filter(t=>t.type==='text')){
    const row=this.row(track),attachment=state.text_lanes?.find(t=>t.track===track.id)?.attachment;
    row.head.addEventListener('click',()=>{this.editor.audioLanes.selectedTextTrack=track.id;this.editor.audioLanes.renderText();this.editor.audioLanes.selectText();});
    if(attachment)for(const cue of attachment.cues??[]){const mark=el('button','h3ct-text-cue',cue.text);mark.title=cue.text;const clock=attachment.sync_audio?state.audio_clips?.find(c=>c.slot===attachment.audio_slot):attachment;if(!clock)continue;const start=(clock.start+cue.start-clock.source_start)*24;mark.style.left=`${100*start/this.span}%`;mark.style.width=`${100*(cue.end-cue.start)*24/this.span}%`;mark.addEventListener('click',()=>row.head.click());row.body.append(mark);}
-   else row.body.append(iconButton('upload',`Import timed text into ${track.name}`,()=>{this.editor.audioLanes.selectedTextTrack=track.id;this.editor.audioLanes.textUpload.click();}));rows.push(row.root);
+   else{const upload=iconButton('upload',`Import timed text into ${track.name}`,()=>{if(this.editor.readOnly.length||this.editor.promptDraftsReady?.()===false)return;this.editor.audioLanes.selectedTextTrack=track.id;this.editor.audioLanes.textUpload.click();});upload.disabled=readOnly;row.body.append(upload);}rows.push(row.root);
   }
-  for(const track of state.tracks.filter(t=>t.type==='audio'&&!state.audio_clips?.some(c=>c.track===t.id))){const row=this.row(track);row.body.append(iconButton('upload',`Add audio to ${track.name}`,()=>{this.editor.audioLanes.pendingTrack=track.id;this.editor.audioLanes.upload.click();}));rows.push(row.root);}
+  for(const track of state.tracks.filter(t=>t.type==='audio'&&!state.audio_clips?.some(c=>c.track===t.id))){const row=this.row(track);const upload=iconButton('upload',`Add audio to ${track.name}`,()=>{if(this.editor.readOnly.length||this.editor.promptDraftsReady?.()===false)return;this.editor.audioLanes.pendingTrack=track.id;this.editor.audioLanes.upload.click();});upload.disabled=readOnly;row.body.append(upload);rows.push(row.root);}
   preserveHandleFocus(this.rows,()=>{replaceChanged(this.rows,rows,row=>row.dataset.track);});
  }
  videoDropSlot(track,tailStart,{isEmpty=false,inEmptyWrap=false,body=null}={}) {

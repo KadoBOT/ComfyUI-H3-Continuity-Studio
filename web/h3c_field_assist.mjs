@@ -1,8 +1,8 @@
 import {decorateIcon} from './h3c_icons.mjs?v=f6b3f1bd27c2';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {shotTiming} from './h3c_prompt_shots.mjs?v=8561c3b1d472';
-import {lookAt} from './h3c_timeline_model.mjs?v=70cf752b5ccc';
-import * as tracks from './h3c_tracks.mjs?v=cb9837041661';
+import {shotTiming} from './h3c_prompt_shots.mjs?v=523461c5b102';
+import {lookAt} from './h3c_timeline_model.mjs?v=f72afd8a8bb2';
+import * as tracks from './h3c_tracks.mjs?v=159367391c18';
 
 export const ACTIVE_ASSIST_MESSAGE = 'Finish, discard, or cancel the active AI suggestion first.';
 export const LEAVE_ASSIST_MESSAGE = 'Accept, discard, or cancel the active AI suggestion before leaving this clip.';
@@ -80,13 +80,62 @@ export class FieldAssistController {
     this.blocks = new Map();
     this.bar = null;
     this.requestSeq = 0;
-    this._observers = [];
+    this._observers = new Set();
+    this._fieldSlots = new WeakMap();
+    this._blockSlots = new WeakMap();
+    this._scrollbarPending = new Set();
+    this._scrollbarRaf = 0;
     this.selectedStyle = DEFAULT_WRITING_STYLE;
   }
 
-  _disconnectObservers() {
+  disconnectObservers() {
+    if (this._scrollbarRaf && typeof globalThis.cancelAnimationFrame === 'function') {
+      globalThis.cancelAnimationFrame(this._scrollbarRaf);
+    }
+    this._scrollbarRaf = 0;
+    this._scrollbarPending.clear();
     for (const obs of this._observers) obs.disconnect();
-    this._observers = [];
+    this._observers.clear();
+  }
+
+  _disconnectObservers() {
+    this.disconnectObservers();
+  }
+
+  _scheduleScrollbar(state) {
+    if (!state?.inputWrap || !state.isArea) return;
+    this._scrollbarPending.add(state);
+    if (this._scrollbarRaf) return;
+    if (typeof globalThis.requestAnimationFrame === 'function') {
+      this._scrollbarRaf = globalThis.requestAnimationFrame(() => this._flushScrollbars());
+    } else {
+      this._flushScrollbars();
+    }
+  }
+
+  _flushScrollbars() {
+    this._scrollbarRaf = 0;
+    if (!this._scrollbarPending.size) return;
+    const states = [...this._scrollbarPending];
+    this._scrollbarPending.clear();
+    const widths = [];
+    for (const state of states) {
+      if (!state.input?.isConnected || state.trigger.hidden) {
+        widths.push(null);
+        continue;
+      }
+      const offsetW = Number(state.input.offsetWidth || 0);
+      const clientW = Number(state.input.clientWidth || 0);
+      widths.push(offsetW > 0 && clientW > 0 ? Math.max(0, offsetW - clientW - 2) : 0);
+    }
+    for (let i = 0; i < states.length; i++) {
+      const sb = widths[i];
+      if (sb === null) continue;
+      const nextRight = sb > 0 ? `${4 + sb}px` : '';
+      if (states[i].trigger.style.right !== nextRight) {
+        states[i].trigger.style.right = nextRight;
+      }
+    }
   }
 
   _styleSelect(entry) {
@@ -117,12 +166,11 @@ export class FieldAssistController {
   }
 
   beginRender(videoId) {
-    this._disconnectObservers();
     this.syncVideo(videoId);
     if (this.session && !this.canAssist()) this.reset();
     this.fields.clear();
     this.blocks.clear();
-    this.bar = null;
+    if (!this.session) this._removeBar();
   }
 
   endRender() {
@@ -160,81 +208,135 @@ export class FieldAssistController {
   }
 
   dispose() {
-    this._disconnectObservers();
+    this.disconnectObservers();
     this.reset();
     this.fields.clear();
     this.blocks.clear();
   }
 
+  detach(input) {
+    const state = input ? this._fieldSlots.get(input) : null;
+    if (!state) return;
+    state.trigger.hidden = true;
+    state.trigger.setAttribute('aria-expanded', 'false');
+    state.trigger.disabled = false;
+    if (state.inputWrap) {
+      state.inputWrap.classList.remove('h3fa-has-trigger', 'h3fa-has-trigger-area');
+    }
+  }
+
+  detachBlock(anchor) {
+    const state = anchor ? this._blockSlots.get(anchor) : null;
+    if (!state) return;
+    state.trigger.hidden = true;
+    state.trigger.setAttribute('aria-expanded', 'false');
+    state.trigger.disabled = false;
+  }
+
   attach(wrap, labelRow, input, meta, inputWrap = null) {
-    if (!meta || !this.canAssist()) return null;
-    const trigger = el('button', 'h3ct-button h3fa-trigger');
-    trigger.type = 'button';
-    let lastNonEmpty = input.value.trim() !== '';
-    const applyIcon = (nonEmpty) => {
+    if (!meta || !this.canAssist()) {
+      this.detach(input);
+      return null;
+    }
+    const isArea = input.tagName === 'TEXTAREA';
+    let state = this._fieldSlots.get(input);
+    const nonEmpty = input.value.trim() !== '';
+
+    if (!state) {
+      const trigger = el('button', 'h3ct-button h3fa-trigger');
+      trigger.type = 'button';
+      const entry = {
+        wrap,
+        input,
+        button: trigger,
+        meta,
+        composeSubmit: null,
+        composeInput: null,
+        syncIcon: () => {
+          const curNonEmpty = input.value.trim() !== '';
+          const curLabel = entry.meta.label;
+          if (curNonEmpty !== state.lastNonEmpty || curLabel !== state.lastLabel) {
+            state.lastNonEmpty = curNonEmpty;
+            state.lastLabel = curLabel;
+            const {icon: name, aria} = triggerMeta(curLabel, curNonEmpty);
+            decorateIcon(trigger, name, aria);
+          }
+          if (this.session?.kind !== 'block' && this.session?.fieldId === entry.meta.id && this.session.state === 'compose') {
+            if (entry.composeSubmit) setText(entry.composeSubmit, curNonEmpty ? 'Enhance' : 'Generate');
+            if (entry.composeInput) entry.composeInput.placeholder = curNonEmpty ? PLACEHOLDER_ENHANCE : PLACEHOLDER_GENERATE;
+          }
+        },
+      };
+      state = {
+        trigger,
+        entry,
+        input,
+        inputWrap,
+        labelRow,
+        isArea,
+        lastNonEmpty: null,
+        lastLabel: null,
+        observer: null,
+      };
+      this._fieldSlots.set(input, state);
+
+      input.addEventListener('input', () => {
+        if (state.trigger.hidden) return;
+        entry.syncIcon();
+        this._scheduleScrollbar(state);
+        this.syncBlockIcons();
+      });
+      trigger.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        this._onTriggerClick(entry);
+      });
+
+      if (inputWrap && isArea && typeof ResizeObserver === 'function') {
+        const obs = new ResizeObserver(() => this._scheduleScrollbar(state));
+        obs.observe(input);
+        state.observer = obs;
+        this._observers.add(obs);
+      }
+    } else {
+      state.entry.wrap = wrap;
+      state.entry.meta = meta;
+      state.entry.composeSubmit = null;
+      state.entry.composeInput = null;
+      state.inputWrap = inputWrap;
+      state.labelRow = labelRow;
+      if (inputWrap && isArea && !state.observer && typeof ResizeObserver === 'function') {
+        const obs = new ResizeObserver(() => this._scheduleScrollbar(state));
+        obs.observe(input);
+        state.observer = obs;
+        this._observers.add(obs);
+      }
+    }
+
+    const {trigger, entry} = state;
+    trigger.hidden = false;
+    if (nonEmpty !== state.lastNonEmpty || meta.label !== state.lastLabel) {
+      state.lastNonEmpty = nonEmpty;
+      state.lastLabel = meta.label;
       const {icon: name, aria} = triggerMeta(meta.label, nonEmpty);
       decorateIcon(trigger, name, aria);
-    };
-    applyIcon(lastNonEmpty);
+    }
 
     const isActive = this.session?.kind !== 'block' && this.session?.fieldId === meta.id;
-    trigger.setAttribute('aria-expanded', String(isActive));
-    if (isActive && this.session.state === 'running') trigger.disabled = true;
+    const expandedStr = String(isActive);
+    if (trigger.getAttribute('aria-expanded') !== expandedStr) {
+      trigger.setAttribute('aria-expanded', expandedStr);
+    }
+    trigger.disabled = Boolean(isActive && this.session.state === 'running');
 
-    const entry = {
-      wrap,
-      input,
-      button: trigger,
-      meta,
-      composeSubmit: null,
-      composeInput: null,
-      syncIcon: () => {
-        const nonEmpty = input.value.trim() !== '';
-        if (nonEmpty !== lastNonEmpty) {
-          lastNonEmpty = nonEmpty;
-          applyIcon(nonEmpty);
-        }
-        if (this.session?.kind !== 'block' && this.session?.fieldId === meta.id && this.session.state === 'compose') {
-          if (entry.composeSubmit) setText(entry.composeSubmit, nonEmpty ? 'Enhance' : 'Generate');
-          if (entry.composeInput) entry.composeInput.placeholder = nonEmpty ? PLACEHOLDER_ENHANCE : PLACEHOLDER_GENERATE;
-        }
-      },
-    };
     this.fields.set(meta.id, entry);
-
-    const isArea = input.tagName === 'TEXTAREA';
-    const syncScrollbar = () => {
-      if (!inputWrap || !isArea) return;
-      const offsetW = Number(input.offsetWidth || 0);
-      const clientW = Number(input.clientWidth || 0);
-      const sb = offsetW > 0 && clientW > 0 ? Math.max(0, offsetW - clientW - 2) : 0;
-      trigger.style.right = sb > 0 ? `${4 + sb}px` : '';
-    };
-
-    input.addEventListener('input', () => {
-      entry.syncIcon();
-      syncScrollbar();
-      this.syncBlockIcons();
-    });
-    trigger.addEventListener('click', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      this._onTriggerClick(entry);
-    });
 
     if (inputWrap) {
       inputWrap.classList.add('h3fa-has-trigger');
       if (isArea) inputWrap.classList.add('h3fa-has-trigger-area');
-      inputWrap.append(trigger);
-      if (isArea) {
-        syncScrollbar();
-        if (typeof ResizeObserver === 'function') {
-          const obs = new ResizeObserver(syncScrollbar);
-          obs.observe(input);
-          this._observers.push(obs);
-        }
-      }
-    } else {
+      if (trigger.parentNode !== inputWrap) inputWrap.append(trigger);
+      if (isArea) this._scheduleScrollbar(state);
+    } else if (trigger.parentNode !== labelRow) {
       labelRow.append(trigger);
     }
 
@@ -252,48 +354,78 @@ export class FieldAssistController {
   }
 
   attachBlock(container, anchor, meta) {
-    if (!meta || !Array.isArray(meta.fields) || !meta.fields.length || !this.canAssist()) return null;
-    const trigger = el('button', 'h3ct-button h3fa-trigger');
-    trigger.type = 'button';
-    const hasContent = () => meta.fields.some((f) => String(f.getValue?.() ?? '').trim() !== '');
-    let lastNonEmpty = hasContent();
-    const applyIcon = (nonEmpty) => {
+    if (!meta || !Array.isArray(meta.fields) || !meta.fields.length || !this.canAssist()) {
+      this.detachBlock(anchor);
+      return null;
+    }
+    const hasContent = (m) => m.fields.some((f) => String(f.getValue?.() ?? '').trim() !== '');
+    let state = this._blockSlots.get(anchor);
+    const nonEmpty = hasContent(meta);
+
+    if (!state) {
+      const trigger = el('button', 'h3ct-button h3fa-trigger');
+      trigger.type = 'button';
+      const entry = {
+        container,
+        anchor,
+        button: trigger,
+        meta,
+        composeSubmit: null,
+        composeInput: null,
+        syncIcon: () => {
+          const curNonEmpty = hasContent(entry.meta);
+          const curLabel = entry.meta.label;
+          if (curNonEmpty !== state.lastNonEmpty || curLabel !== state.lastLabel) {
+            state.lastNonEmpty = curNonEmpty;
+            state.lastLabel = curLabel;
+            const {icon: name, aria} = triggerMeta(curLabel, curNonEmpty);
+            decorateIcon(trigger, name, aria);
+          }
+          if (this.session?.kind === 'block' && this.session.blockId === entry.meta.id && this.session.state === 'compose') {
+            if (entry.composeSubmit) setText(entry.composeSubmit, curNonEmpty ? 'Enhance' : 'Generate');
+            if (entry.composeInput) entry.composeInput.placeholder = curNonEmpty ? PLACEHOLDER_ENHANCE : PLACEHOLDER_GENERATE;
+          }
+        },
+      };
+      state = {
+        trigger,
+        entry,
+        lastNonEmpty: null,
+        lastLabel: null,
+      };
+      this._blockSlots.set(anchor, state);
+
+      trigger.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        this._onBlockTriggerClick(entry);
+      });
+    } else {
+      state.entry.container = container;
+      state.entry.anchor = anchor;
+      state.entry.meta = meta;
+      state.entry.composeSubmit = null;
+      state.entry.composeInput = null;
+    }
+
+    const {trigger, entry} = state;
+    trigger.hidden = false;
+    if (nonEmpty !== state.lastNonEmpty || meta.label !== state.lastLabel) {
+      state.lastNonEmpty = nonEmpty;
+      state.lastLabel = meta.label;
       const {icon: name, aria} = triggerMeta(meta.label, nonEmpty);
       decorateIcon(trigger, name, aria);
-    };
-    applyIcon(lastNonEmpty);
+    }
 
     const isActive = this.session?.kind === 'block' && this.session.blockId === meta.id;
-    trigger.setAttribute('aria-expanded', String(isActive));
-    if (isActive && this.session.state === 'running') trigger.disabled = true;
+    const expandedStr = String(isActive);
+    if (trigger.getAttribute('aria-expanded') !== expandedStr) {
+      trigger.setAttribute('aria-expanded', expandedStr);
+    }
+    trigger.disabled = Boolean(isActive && this.session.state === 'running');
 
-    const entry = {
-      container,
-      anchor,
-      button: trigger,
-      meta,
-      composeSubmit: null,
-      composeInput: null,
-      syncIcon: () => {
-        const nonEmpty = hasContent();
-        if (nonEmpty !== lastNonEmpty) {
-          lastNonEmpty = nonEmpty;
-          applyIcon(nonEmpty);
-        }
-        if (this.session?.kind === 'block' && this.session.blockId === meta.id && this.session.state === 'compose') {
-          if (entry.composeSubmit) setText(entry.composeSubmit, nonEmpty ? 'Enhance' : 'Generate');
-          if (entry.composeInput) entry.composeInput.placeholder = nonEmpty ? PLACEHOLDER_ENHANCE : PLACEHOLDER_GENERATE;
-        }
-      },
-    };
     this.blocks.set(meta.id, entry);
-
-    trigger.addEventListener('click', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      this._onBlockTriggerClick(entry);
-    });
-    anchor.append(trigger);
+    if (trigger.parentNode !== anchor) anchor.append(trigger);
 
     if (isActive) {
       if (this.session.state === 'preview' && this._videoSignature(this.panel.editor.video?.()) !== this.session.expectedSource) {

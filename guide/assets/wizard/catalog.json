@@ -3806,6 +3806,27 @@
       "description": "Apply a workspace or built-in prompt preset / visual style moodboard to one or more clips in a saved project: imports style reference images into unused image17+ Studio picture slots, merges look text fields and clip_loras onto targeted clips (or all clips when box_ids is omitted), preserves subject_state/action_chain/dialogue, and reports any missing local LoRAs."
     },
     {
+      "name": "h3_backup_settings",
+      "category": "projects",
+      "category_label": "Projects & checkpoints",
+      "routes": [
+        "GET /h3c/projects/backup-settings",
+        "POST /h3c/projects/backup-settings"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "action",
+        "enabled",
+        "interval_minutes",
+        "max_auto_backups",
+        "pre_destructive_enabled"
+      ],
+      "description": "Read or update global automatic project backup preferences (enabled, interval_minutes, max_auto_backups, pre_destructive_enabled)."
+    },
+    {
       "name": "h3_batch_jobs",
       "category": "jobs",
       "category_label": "Jobs",
@@ -3883,6 +3904,7 @@
         "action",
         "project_id",
         "name",
+        "kind",
         "checkpoint_id",
         "target",
         "expected_revision",
@@ -5683,7 +5705,8 @@
           "h3_project_import_json",
           "h3_project_import_archive",
           "h3_project_manage",
-          "h3_checkpoints"
+          "h3_checkpoints",
+          "h3_backup_settings"
         ],
         "source": "docs/MCP.md"
       },
@@ -6205,7 +6228,7 @@
         "source": "docs/research/2026-11-08-mcp-capability-audit.md"
       }
     },
-    "route_count": 141
+    "route_count": 143
   },
   "guided": {
     "goals": [
