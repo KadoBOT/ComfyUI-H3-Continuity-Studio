@@ -1,7 +1,7 @@
 // Multi-clip bulk inspector, attribute clipboard, and Paste Attributes modal.
 // Zero ComfyUI imports so Node DOM tests run directly with tests/web/fake_dom.mjs.
-import * as model from './h3c_timeline_model.mjs?v=129a16e7a544';
-import * as videoLayers from './h3c_layers.mjs?v=129a16e7a544';
+import * as model from './h3c_timeline_model.mjs?v=ab63d21bc2eb';
+import * as videoLayers from './h3c_layers.mjs?v=ab63d21bc2eb';
 import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
 import { setText, syncChildren, ensureFocusStyle } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
@@ -19,7 +19,7 @@ import {
 } from './h3c_lora_controls.mjs?v=54d8aa26e1c2';
 import { PromptPresetsBar } from './h3c_prompt_presets_bar.mjs?v=74baaeb31163';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=9fd31c49c7ac';
-import { formatClipSpeedInputValue, parseCustomSpeedInput } from './h3c_retime_controls.mjs?v=ee3705036583';
+import { formatClipSpeedInputValue, parseCustomSpeedInput } from './h3c_retime_controls.mjs?v=3e4ec4ca155f';
 
 const STYLE_ID = 'h3ct-bulk-style';
 const MIXED_SENTINEL = '__h3c_mixed__';
@@ -392,7 +392,8 @@ export function applyBulkRetime(state, indices, patch = {}) {
     if (!Object.keys(cleanPatch).length) return { changed: false, skippedFreeze: 0 };
   }
 
-  const beforeMarkers = state.markers?.length && !model.isMarkerReconcileSuppressed(state)
+  const canReconcileMarkers = Boolean(state.markers?.length && !model.isMarkerReconcileSuppressed(state));
+  const beforeMarkers = canReconcileMarkers && model.getMarkerRipple(state)
     ? model.snapshotClipPlacements(state)
     : null;
   let changed = false;
@@ -422,8 +423,9 @@ export function applyBulkRetime(state, indices, patch = {}) {
       }
     }
   });
-  if (changed && beforeMarkers) {
-    model.reconcileMarkers(state, beforeMarkers);
+  if (changed && canReconcileMarkers) {
+    if (beforeMarkers) model.reconcileMarkers(state, beforeMarkers);
+    else model.clampMarkers(state);
   }
   return { changed, skippedFreeze };
 }
@@ -433,7 +435,8 @@ export function applyBulkFrames(state, indices, rawFrames, context) {
   if (!Number.isFinite(num) || num <= 0) {
     return { changed: false, skippedImported: 0, skippedProtected: 0, updatedFreeze: 0 };
   }
-  const beforeMarkers = state.markers?.length && !model.isMarkerReconcileSuppressed(state)
+  const canReconcileMarkers = Boolean(state.markers?.length && !model.isMarkerReconcileSuppressed(state));
+  const beforeMarkers = canReconcileMarkers && model.getMarkerRipple(state)
     ? model.snapshotClipPlacements(state)
     : null;
   let changed = false;
@@ -492,15 +495,17 @@ export function applyBulkFrames(state, indices, rawFrames, context) {
       finalizeMultiTrackIfNeeded(state, context);
     }
   });
-  if (changed && beforeMarkers) {
-    model.reconcileMarkers(state, beforeMarkers);
+  if (changed && canReconcileMarkers) {
+    if (beforeMarkers) model.reconcileMarkers(state, beforeMarkers);
+    else model.clampMarkers(state);
   }
   return { changed, skippedImported, skippedProtected, updatedFreeze };
 }
 
 export function applyBulkExact(state, indices, exact, context) {
   const flag = Boolean(exact);
-  const beforeMarkers = state.markers?.length && !model.isMarkerReconcileSuppressed(state)
+  const canReconcileMarkers = Boolean(state.markers?.length && !model.isMarkerReconcileSuppressed(state));
+  const beforeMarkers = canReconcileMarkers && model.getMarkerRipple(state)
     ? model.snapshotClipPlacements(state)
     : null;
   let changed = false;
@@ -551,8 +556,9 @@ export function applyBulkExact(state, indices, exact, context) {
       finalizeMultiTrackIfNeeded(state, context);
     }
   });
-  if (changed && beforeMarkers) {
-    model.reconcileMarkers(state, beforeMarkers);
+  if (changed && canReconcileMarkers) {
+    if (beforeMarkers) model.reconcileMarkers(state, beforeMarkers);
+    else model.clampMarkers(state);
   }
   return { changed, skippedImported, skippedFreeze, skippedProtected };
 }
@@ -561,7 +567,8 @@ export function applyBulkJoin(state, indices, kind, context, { note } = {}) {
   if (!model.JOINS.includes(kind)) {
     return { changed: false, skippedFirst: false, skippedTrackStartCount: 0, skippedGapCount: 0, blockedStack: [] };
   }
-  const beforeMarkers = state.markers?.length && !model.isMarkerReconcileSuppressed(state)
+  const canReconcileMarkers = Boolean(state.markers?.length && !model.isMarkerReconcileSuppressed(state));
+  const beforeMarkers = canReconcileMarkers && model.getMarkerRipple(state)
     ? model.snapshotClipPlacements(state)
     : null;
   let changed = false;
@@ -642,7 +649,10 @@ export function applyBulkJoin(state, indices, kind, context, { note } = {}) {
     }
     if (changed) finalizeMultiTrackIfNeeded(state, context);
   });
-  if (changed && beforeMarkers) model.reconcileMarkers(state, beforeMarkers);
+  if (changed && canReconcileMarkers) {
+    if (beforeMarkers) model.reconcileMarkers(state, beforeMarkers);
+    else model.clampMarkers(state);
+  }
   return {
     changed,
     skippedFirst: skippedTrackStartCount > 0,
@@ -729,7 +739,8 @@ export function applyBulkLoras(state, indices, overrides) {
 export function applyPasteAttributes(state, indices, clipboard, selectedGroups, context) {
   if (!clipboard || !indices?.length) return { changed: false, notes: [] };
   const groups = new Set(selectedGroups ?? []);
-  const beforeMarkers = state.markers?.length && !model.isMarkerReconcileSuppressed(state)
+  const canReconcileMarkers = Boolean(state.markers?.length && !model.isMarkerReconcileSuppressed(state));
+  const beforeMarkers = canReconcileMarkers && model.getMarkerRipple(state)
     ? model.snapshotClipPlacements(state)
     : null;
   let changed = false;
@@ -780,8 +791,9 @@ export function applyPasteAttributes(state, indices, clipboard, selectedGroups, 
       }
     }
   });
-  if (changed && beforeMarkers) {
-    model.reconcileMarkers(state, beforeMarkers);
+  if (changed && canReconcileMarkers) {
+    if (beforeMarkers) model.reconcileMarkers(state, beforeMarkers);
+    else model.clampMarkers(state);
   }
   if (groups.has('seed_mode')) {
     const seedRes = applyBulkSeedMode(state, indices, clipboard.seed_mode);
