@@ -929,6 +929,12 @@ export class StoryboardView {
     editor.selectedIds = new Set([boxId]);
     editor.selectionAnchor = index;
     const ok = editor.deleteSelected({ lift: false });
+    if (ok && typeof ok.then === 'function') {
+      return ok.then((deleted) => {
+        this.render();
+        return Boolean(deleted);
+      });
+    }
     this.render();
     return ok;
   }
