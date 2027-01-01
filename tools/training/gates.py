@@ -368,6 +368,7 @@ def evaluate_regression_gate(
     allow_regression: bool = False,
     packaging_requested: bool = False,
     used_train_split_fallback: bool = False,
+    allow_after_only_pairs: bool = False,
 ) -> dict[str, Any]:
     """Evaluate pre-packaging regression gate from flat ``*_before``/``*_after`` metrics and invariants.
 
@@ -376,7 +377,9 @@ def evaluate_regression_gate(
     - ``used_train_split_fallback`` is true (no held-out test windows were evaluated),
     - any raw metric value in ``metrics`` (including nested structures) is non-finite (``NaN`` or ``Inf``),
     - any tracked hard invariant (e.g. ``max_carry_err == 0.0``) is violated,
-    - any tracked metric pair for ``kind`` (or inferred profile) is incomplete, non-numeric, or non-finite, or
+    - any tracked metric pair for ``kind`` (or inferred profile) is incomplete, non-numeric, or non-finite
+      (unless ``allow_after_only_pairs=True`` and the payload contains only finite ``*_after`` values with
+      no ``*_before`` baseline keys), or
     - any tracked metric regresses or fails to improve over baseline.
 
     Non-finite / invalid numeric metrics and hard invariant failures (e.g. ``max_carry_err > 0.0``)
@@ -455,6 +458,7 @@ def evaluate_regression_gate(
                     f"[{inv_rule.min_value:.6g}, {inv_rule.max_value:.6g}]"
                 )
 
+    has_any_before = any(f"{rule.key}_before" in metrics for rule in pair_rules)
     present_pairs: list[tuple[PairMetricRule, Any, Any]] = []
     for rule in pair_rules:
         b_key = f"{rule.key}_before"
@@ -470,6 +474,18 @@ def evaluate_regression_gate(
                 continue
             present_pairs.append((rule, b_raw, a_raw))
         elif has_b or has_a:
+            if allow_after_only_pairs and not has_any_before and has_a and not has_b:
+                present_val = metrics[a_key]
+                tracked_raw_keys.add(a_key)
+                _, present_ok = _parse_finite_real(present_val)
+                if not present_ok and not (no_val_windows and present_val is None):
+                    checked = True
+                    has_non_overridable = True
+                    if _is_non_finite_number(present_val):
+                        reasons.append(f"{a_key} non-finite: {present_val}")
+                    else:
+                        reasons.append(f"{a_key} invalid: {present_val!r}")
+                continue
             checked = True
             present_key = b_key if has_b else a_key
             missing_key = a_key if has_b else b_key

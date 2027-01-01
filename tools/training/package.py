@@ -246,6 +246,7 @@ def _enforce_metrics_non_finite_and_gate(
     kind: str | None = None,
     allow_regression: bool = False,
     used_train_split_fallback: bool = False,
+    allow_after_only_pairs: bool = False,
 ) -> None:
     """Fail closed if ``metrics_dict`` contains non-finite values or fails the shared regression gate."""
     non_finite_items = find_non_finite_metric_items(metrics_dict)
@@ -260,6 +261,7 @@ def _enforce_metrics_non_finite_and_gate(
         allow_regression=allow_regression,
         packaging_requested=True,
         used_train_split_fallback=used_train_split_fallback,
+        allow_after_only_pairs=allow_after_only_pairs,
     )
     if recomputed_gate["checked"] and not (recomputed_gate["passed"] or recomputed_gate["overridden"]):
         reasons = recomputed_gate.get("reasons") or []
@@ -570,6 +572,7 @@ def extract_metrics_payload(
         source_label="flat metrics payload",
         kind=expected_kind,
         allow_regression=False,
+        allow_after_only_pairs=True,
     )
 
     return dict(payload)

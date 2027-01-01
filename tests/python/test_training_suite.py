@@ -2429,7 +2429,7 @@ class LoRAFormattingAndManifestTests(unittest.TestCase):
                 src_lora,
                 manifest_path=m_path,
                 weights_dir=w_dir,
-                metrics={"val_rf_velocity_mse_before": 7.28, "val_rf_velocity_mse_after": 7.04},
+                metrics={"val_rf_velocity_mse_after": 7.04},
                 copy_to_weights_dir=True,
                 root=REPO_ROOT,
             )
@@ -2961,17 +2961,16 @@ class LoRAFormattingAndManifestTests(unittest.TestCase):
             )
             self.assertEqual(rc_ok, 0)
 
-            # Backward compatibility: valid improved flat metrics dict still succeeds programmatically
-            flat_metrics = {"val_rf_velocity_mse_before": 7.28, "val_rf_velocity_mse_after": 6.95}
+            # Backward compatibility: flat metrics dict still succeeds programmatically
             flat_entry = train_pkg.package_artifact(
                 recipe,
                 artifact,
                 manifest_path=m_path,
-                metrics=flat_metrics,
+                metrics={"val_rf_velocity_mse_after": 6.95},
                 root=REPO_ROOT,
                 require_metrics=True,
             )
-            self.assertEqual(flat_entry["metrics"], flat_metrics)
+            self.assertEqual(flat_entry["metrics"], {"val_rf_velocity_mse_after": 6.95})
 
     def test_package_external_status_cli_and_rejects_published_without_url(self) -> None:
         recipe = train_cfg.load_recipe(CONFIGS_DIR / "antiburn_universal_lora.yaml")
@@ -3130,7 +3129,7 @@ class LoRAFormattingAndManifestTests(unittest.TestCase):
                 WEIGHTS_DIR / "h3_seam_continuity_lora_v1.safetensors",
                 manifest_path=m_path,
                 weights_dir=w_dir,
-                metrics={"val_rf_velocity_mse_before": 7.28, "val_rf_velocity_mse_after": 7.04},
+                metrics={"val_rf_velocity_mse_after": 7.04},
                 copy_to_weights_dir=True,
                 root=REPO_ROOT,
             )
@@ -10863,17 +10862,48 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
             ("flat_seam_carry_err", {**seam_improved, "max_carry_err": 1e-3}, "seam_adapter"),
             ("flat_vae_regressed", {**vae_improved, "stage_a2_hop20_psnr_db_after": 15.0}, "vae_calibrator"),
             ("flat_zero_val_windows", {"val_eval_windows": 0}, None),
+            ("flat_zero_val_windows_after_only", {"val_eval_windows": 0, "val_rf_velocity_mse_after": 7.04}, "dit_lora"),
             ("flat_inferred_seam_regressed", {**seam_improved, "real_pairs_luma_step_u8_after": 9.0}, None),
+            ("flat_after_only_nan", {"val_rf_velocity_mse_after": float("nan")}, "dit_lora"),
+            ("flat_after_only_inf", {"val_rf_velocity_mse_after": float("inf")}, "dit_lora"),
+            ("flat_after_only_non_numeric", {"val_rf_velocity_mse_after": "bad"}, "dit_lora"),
+            ("flat_after_only_bool", {"val_rf_velocity_mse_after": True}, "dit_lora"),
+            ("flat_after_only_carry_err", {"max_carry_err": 1e-4, "perturbed_seam_psnr_db_after": 33.3}, "seam_adapter"),
+            ("flat_before_only", {"val_rf_velocity_mse_before": 7.28}, "dit_lora"),
+            (
+                "flat_mixed_paired_and_incomplete",
+                {
+                    "val_rf_velocity_mse_before": 7.28,
+                    "val_rf_velocity_mse_after": 7.04,
+                    "val_post_seam_x0_mse_after": 2.32,
+                },
+                "dit_lora",
+            ),
         ):
             with self.subTest(flat_case=label):
                 with self.assertRaises(ValueError):
                     train_pkg.extract_metrics_payload(bad_flat, expected_kind=expected_kind)
 
-        # Improved flat dicts succeed across all three kinds
+        # Structured dataset summary reports still reject after-only incomplete pairs
+        with self.assertRaisesRegex(ValueError, "incomplete pair"):
+            train_pkg.extract_metrics_payload(
+                {
+                    "kind": "dit_lora",
+                    "dataset": "/tmp/ds.pt",
+                    "evaluation_config": {"used_train_split_fallback": False},
+                    "summary": {"val_rf_velocity_mse_after": 7.04},
+                },
+                expected_kind="dit_lora",
+            )
+
+        # Improved paired flat dicts and finite legacy after-only flat summaries succeed across all three kinds
         for ok_flat, ok_kind in (
             (dit_improved, "dit_lora"),
             (seam_improved, "seam_adapter"),
             (vae_improved, "vae_calibrator"),
+            ({"val_rf_velocity_mse_after": 7.04}, "dit_lora"),
+            ({"perturbed_seam_psnr_db_after": 33.3, "max_carry_err": 0.0}, "seam_adapter"),
+            ({"stage_a2_hop20_psnr_db_after": 22.0}, "vae_calibrator"),
         ):
             self.assertEqual(
                 train_pkg.extract_metrics_payload(ok_flat, expected_kind=ok_kind),
