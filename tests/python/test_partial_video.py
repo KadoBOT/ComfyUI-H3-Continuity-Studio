@@ -92,11 +92,10 @@ class PartialVideoTest(unittest.TestCase):
 
     def heard(self, **keep):
         self.keep(**keep)
-        captured = []
-        with mock.patch.object(media, "build_full_video",
-                               side_effect=lambda path, videos, audio, crf, size=None: (captured.append(audio), (path, ""))[1]):
+        with mock.patch.object(media, "build_full_video", wraps=media.build_full_video) as encode:
             self.build()
-        return captured[0]
+        encode.assert_called_once()
+        return encode.call_args.args[2]
 
     def test_unrendered_boxes_play_the_source_at_their_timeline_time(self):
         self.keep()
@@ -250,13 +249,12 @@ class PartialVideoTest(unittest.TestCase):
         media.write_segment_video(os.path.join(self.folder, ov_file), coded(5, 0, SEGMENT_SIZE), 24, 16)
         d["video"]["overlap"] = {"file": ov_file, "frames": 5, "fps": 24, "color_space": "sRGB"}
         manifest = {"segments": [c, d], "source": self.manifest["source"]}
-        captured = []
-        with mock.patch.object(media, "build_full_video",
-                               side_effect=lambda path, videos, audio, crf, size=None, **kw: (captured.append((videos, kw)), (path, ""))[1]):
+        with mock.patch.object(media, "build_full_video", wraps=media.build_full_video) as encode:
             record, note = partial_video.build(self.folder, "seq", parsed, manifest, {2, 3}, [], 16)
         self.assertEqual(note, "")
         self.assertIsNotNone(record)
-        videos, kw = captured[0]
+        encode.assert_called_once()
+        videos, kw = encode.call_args.args[1], encode.call_args.kwargs
         self.assertEqual([(os.path.basename(p), s, n) for p, s, n in videos], [
             ("seq_source.mp4", 0, 39),
             ("seg_0003.mp4", 0, 22),
@@ -278,16 +276,14 @@ class PartialVideoTest(unittest.TestCase):
         media.write_segment_video(os.path.join(self.folder, ov_file), coded(5, 0, SEGMENT_SIZE), 24, 16)
         b["video"]["overlap"] = {"file": ov_file, "frames": 5, "fps": 24, "color_space": "sRGB"}
         manifest = {"segments": [a, b], "source": self.manifest["source"]}
-        captured = []
-        with mock.patch.object(media, "build_full_video",
-                               side_effect=lambda path, videos, audio, crf, size=None, **kw: (captured.append(kw), (path, ""))[1]):
+        with mock.patch.object(media, "build_full_video", wraps=media.build_full_video) as encode:
             record, note = partial_video.build(self.folder, "seq", parsed, manifest, {0, 1}, [], 16)
         self.assertEqual(note, "")
         self.assertIsNotNone(record)
-        self.assertEqual(len(captured), 1)
-        self.assertIn("seams", captured[0])
-        self.assertIsNone(captured[0]["seams"][0])
-        self.assertEqual(os.path.basename(captured[0]["seams"][1]["overlap"]), ov_file)
+        encode.assert_called_once()
+        seams = encode.call_args.kwargs["seams"]
+        self.assertIsNone(seams[0])
+        self.assertEqual(os.path.basename(seams[1]["overlap"]), ov_file)
 
     def test_start_build_runs_asynchronously_without_holding_sequence_lock(self):
         from h3_continuity import nodes
