@@ -1950,11 +1950,21 @@ export class LibraryManager {
       let thumb;
       if (thumbUrl) {
         thumb = el('img', 'h3cl-cast-thumb');
-        thumb.src = thumbUrl;
         thumb.alt = '';
         thumb.loading = 'lazy';
+        let failed = false;
+        thumb.addEventListener('error', () => {
+          if (failed || !thumb.parentNode) return;
+          failed = true;
+          const fallback = el('span', 'h3cl-cast-mark', '◇');
+          fallback.setAttribute('aria-hidden', 'true');
+          if (typeof thumb.replaceWith === 'function') thumb.replaceWith(fallback);
+          else thumb.parentNode.replaceChild(fallback, thumb);
+        }, {once: true});
+        thumb.src = thumbUrl;
       } else {
         thumb = el('span', 'h3cl-cast-mark', '◇');
+        thumb.setAttribute('aria-hidden', 'true');
       }
 
       const main = el('div', 'h3cl-cast-main');
