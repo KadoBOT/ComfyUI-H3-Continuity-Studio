@@ -3,7 +3,7 @@
 // No ComfyUI imports so Node tests run directly with tests/web/fake_dom.mjs.
 import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
-import { CUTAWAY_ASSISTANT_COPY } from './h3c_copy.mjs?v=b1dadcc09190';
+import { CUTAWAY_ASSISTANT_COPY } from './h3c_copy.mjs?v=14a211cc4a5a';
 
 export const STYLE_ID = 'h3c-cutaway-assistant-style';
 export const LAYERS_FEATURE = 'video-layers-1';

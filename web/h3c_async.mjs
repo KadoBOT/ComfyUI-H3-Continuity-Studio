@@ -1,7 +1,7 @@
 // Shared, zero-dependency async action runner, resource controller, and inline status helpers for Studio UI controls.
 // Prevents double-click re-entry, manages disabled / aria-busy / temporary busy labels,
 // preserves WCAG 2.2 SC 2.5.3 accessible names and keyboard focus, and guarantees cleanup.
-import {formatUserError} from './h3c_copy.mjs?v=b1dadcc09190';
+import {formatUserError} from './h3c_copy.mjs?v=14a211cc4a5a';
 
 const activeButtons = new WeakSet();
 

@@ -264,6 +264,7 @@ export const CHECKPOINT_DIFF_COPY = Object.freeze({
 
 export const CLIP_RETIME_COPY = Object.freeze({
   reverseTooltip: 'Play this clip backward (non-destructive; original clip stays intact)',
+  bulkReverseTooltip: 'Play eligible selected clips backward (non-destructive; original clips stay intact)',
   preservePitchTooltip: 'Preserve audio pitch when changing clip speed (uncheck for tape-style pitch shift)',
 });
 

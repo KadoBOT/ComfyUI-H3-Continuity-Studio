@@ -1,18 +1,18 @@
 // Pure model, routing helpers, and high-performance Full-Screen Expanded Timeline + Floating Composer.
 // Zero DOM dependencies in exported pure helpers; projects strictly existing Timeline schema fields.
-import * as model from './h3c_timeline_model.mjs?v=d119255843fe';
+import * as model from './h3c_timeline_model.mjs?v=a2e304dd497d';
 import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
 import {
   applyVideoPitchPreserve,
   clampPlaybackRate,
   createReverseVideoStepper,
   sourceSecondsToTimelineFrame,
-} from './h3c_partial_video.mjs?v=a16c51795c34';
-import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=d119255843fe';
-import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=eec83210b98d';
-import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=cfb9549c5d17';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=40941a78af22';
-import { isSubtitleFile } from './h3c_timed_text.mjs?v=fe7d824308cc';
+} from './h3c_partial_video.mjs?v=943f406b46a6';
+import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=a2e304dd497d';
+import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=8cdc95d49745';
+import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=482196371588';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=0539c53f5e02';
+import { isSubtitleFile } from './h3c_timed_text.mjs?v=c0feb1c75a8a';
 import {
   applyAudioLaneMixClasses,
   attachAudioMixOverlay,
@@ -23,24 +23,24 @@ import {
   syncAudioMixInspectorInput,
   toggleAudioClipMute,
   toggleAudioClipSolo,
-} from './h3c_audio_mix_overlay.mjs?v=c8a85781f4e8';
+} from './h3c_audio_mix_overlay.mjs?v=c03e2b2d03bc';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
-import { shotTiming } from './h3c_prompt_shots.mjs?v=f76382b80f92';
-import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=0bb1e7b944bc';
+import { shotTiming } from './h3c_prompt_shots.mjs?v=cb6353997387';
+import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=de305dc2f631';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=f40ba6c69b7b';
+import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=d8eb2af4abe5';
 import { ensureFocusStyle, ensureSrOnlyStyle, replaceChanged, setAccessibleLabel, setText, showImages } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=623d7a13445c';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { bindLabeledControl, bindMenuPopover, bindSelectableGroup } from './h3c_a11y.mjs?v=07682f0adb7b';
-import { createContinuityBadge, decorateJoinPillContinuity, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=9fbdaa6c336a';
-import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=d119255843fe';
+import { createContinuityBadge, decorateJoinPillContinuity, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=a59151ddd7bb';
+import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=a2e304dd497d';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
-import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=81a16e17ebd6';
-import { markCommittedNumberInput } from './h3c_history.mjs?v=29d743627abf';
-import { BRIDGE_COPY, CLIP_RETIME_COPY, FLF_REFMODS_COPY, PROMPT_MODE_LABELS, describeBridgeBadge, describeBridgeMode } from './h3c_copy.mjs?v=b1dadcc09190';
+import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=0176fb26b4a6';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=d78d1c95d31d';
+import { BRIDGE_COPY, CLIP_RETIME_COPY, FLF_REFMODS_COPY, PROMPT_MODE_LABELS, describeBridgeBadge, describeBridgeMode } from './h3c_copy.mjs?v=14a211cc4a5a';
 import {
   MEMORY_MODES,
   MEMORY_MODE_MAP,
@@ -50,16 +50,21 @@ import {
   fitSvgPillLabel,
   measureSvgPillWidth,
 } from './h3c_visual_memory_diagrams.mjs?v=0d3badc9b9c9';
-import { renderContinuityPresenceBar } from './h3c_continuity_presence.mjs?v=706fe9002876';
-import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=ccbad0ecfa16';
+import { renderContinuityPresenceBar } from './h3c_continuity_presence.mjs?v=2ab7e91e34af';
+import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=5c3f9b201a57';
 import {
   resolveSnap,
   resolveSnapFrame,
   isSnapBypass,
   createPixelTrackAdapter,
   bindPointerDrag,
-} from './h3c_timeline_interactions.mjs?v=aa84c2cb370c';
-import { placeClip } from './h3c_track_editor.mjs?v=82e346ef2435';
+} from './h3c_timeline_interactions.mjs?v=a8a6bb2af12f';
+import { placeClip } from './h3c_track_editor.mjs?v=db402d3dc868';
+import {
+  applyClipRetimeEdit,
+  commitCustomSpeedInput,
+  syncCommittedSpeedInput,
+} from './h3c_retime_controls.mjs?v=5d6b3ca47227';
 
 function scheduleScrubRaf(cb) {
   if (typeof globalThis.requestAnimationFrame === 'function') {
@@ -10609,14 +10614,7 @@ export class ExpandedTimeline {
           btn.setAttribute('aria-pressed', String(active));
           btn.disabled = disabled;
         }
-        const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
-        const speedUncommitted = speedIn === activeEl
-          && speedIn.dataset.h3cCommittedValue !== undefined
-          && speedIn.value !== speedIn.dataset.h3cCommittedValue;
-        if (!speedUncommitted) {
-          speedIn.value = curSpeed.toFixed(2);
-          markCommittedNumberInput(speedIn);
-        }
+        syncCommittedSpeedInput(speedIn, curBox, { fixed: true, preserveUncommitted: true });
         speedIn.disabled = disabled;
         revIn.checked = curRev;
         revIn.disabled = disabled;
@@ -10646,15 +10644,14 @@ export class ExpandedTimeline {
       };
 
       const applyRetime = (patch) => {
-        const { curState, curIdx, curBox } = resolveClip();
-        const curReadOnly = (editor.readOnly?.length ?? 0) > 0;
-        if (!curBox || curReadOnly || curBox.freeze || editor.promptDraftsReady?.() === false) return;
-        editor.host?.undoStep?.();
-        const res = model.setClipRetime(curState, curIdx, patch);
-        if (!res) return;
-        editor.commit();
-        editor.host?.undoStep?.();
-        syncPopover();
+        const { curState, curIdx } = resolveClip();
+        return applyClipRetimeEdit({
+          editor,
+          state: curState,
+          index: curIdx,
+          patch,
+          onApplied: () => syncPopover(),
+        });
       };
 
       for (const rate of model.CLIP_SPEED_PRESETS) {
@@ -10678,23 +10675,12 @@ export class ExpandedTimeline {
         presetRow.append(btn);
       }
 
-      const commitCustomSpeed = () => {
-        const val = Number(speedIn.value);
-        if (!Number.isFinite(val) || val <= 0) {
-          const { curBox } = resolveClip();
-          if (curBox) {
-            speedIn.value = model.clipSpeed(curBox).toFixed(2);
-            markCommittedNumberInput(speedIn);
-          }
-          return;
-        }
-        applyRetime({ speed: val });
-        const { curBox } = resolveClip();
-        if (curBox) {
-          speedIn.value = model.clipSpeed(curBox).toFixed(2);
-          markCommittedNumberInput(speedIn);
-        }
-      };
+      const commitCustomSpeed = () => commitCustomSpeedInput({
+        input: speedIn,
+        resolveClip,
+        applyRetime,
+        fixed: true,
+      });
       speedIn.addEventListener('change', commitCustomSpeed);
       speedIn.addEventListener('keydown', (event) => {
         if (event.key === 'Enter') {
