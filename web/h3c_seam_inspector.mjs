@@ -3,9 +3,9 @@
 // across clips, bridges, and multi-track overlap switches, and quick seam loop / bridge actions.
 import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
 import { openAccessibleModalDialog } from './h3c_focus_trap.mjs?v=b350e23a78be';
-import * as model from './h3c_timeline_model.mjs?v=0bedfce20bfe';
+import * as model from './h3c_timeline_model.mjs?v=ffe5d5766883';
 import * as tracks from './h3c_tracks.mjs?v=1d1ca8649681';
-import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=9538d3877fa2';
+import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=a83de746d75c';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=f6b3f1bd27c2';
 import { SEAM_METRIC_COPY } from './h3c_copy.mjs?v=9c6375399648';
 
