@@ -27,6 +27,27 @@ COMFY_LORA_KEY_RE = re.compile(
     r"^diffusion_model\.blocks\.(\d+)\.attn\.([A-Za-z0-9_]+)\.(lora_down\.weight|lora_up\.weight|alpha)$"
 )
 
+# Attention projection (in_features, out_features) matching StandaloneDiTAttention in h3_standalone_models.py.
+MINIMAX_H3_ATTENTION_PROJECTION_DIMS: dict[str, tuple[int, int]] = {
+    "qkv_proj": (5376, 21504),
+    "out_proj": (7168, 5376),
+}
+
+
+def _expected_lora_projection_dims(recipe: TrainingRecipe) -> dict[str, tuple[int, int]] | None:
+    """Return expected ``{projection: (in_features, out_features)}`` for known DiT architectures, else ``None``."""
+    if str(recipe.model.get("architecture", "")) != "MiniMaxH3Model":
+        return None
+    target_projs = recipe.model.get("target_projections")
+    if target_projs is None:
+        return dict(MINIMAX_H3_ATTENTION_PROJECTION_DIMS)
+    dims = {
+        str(proj): MINIMAX_H3_ATTENTION_PROJECTION_DIMS[str(proj)]
+        for proj in target_projs
+        if str(proj) in MINIMAX_H3_ATTENTION_PROJECTION_DIMS
+    }
+    return dims or None
+
 
 def format_comfyui_lora_state_dict(
     module_map: dict[tuple[int, str], tuple[Any, Any, float]],
@@ -58,6 +79,8 @@ def validate_comfyui_lora_keys(
     expected_blocks: list[int] | tuple[int, ...] | None = None,
     expected_projections: list[str] | tuple[str, ...] | None = None,
     expected_rank: int | None = None,
+    expected_alpha: float | None = None,
+    expected_projection_dims: dict[str, tuple[int, int]] | None = None,
 ) -> dict[str, Any]:
     """Validate that a LoRA state dict uses exact ComfyUI ``LoraLoaderModelOnly`` keys and shapes."""
     is_mapping = isinstance(keys_or_state, dict)
@@ -83,6 +106,7 @@ def validate_comfyui_lora_keys(
             prefix = f"diffusion_model.blocks.{b_idx}.attn.{proj}"
             down = keys_or_state[f"{prefix}.lora_down.weight"]
             up = keys_or_state[f"{prefix}.lora_up.weight"]
+            alpha = keys_or_state[f"{prefix}.alpha"]
             if down.ndim != 2 or up.ndim != 2:
                 raise ValueError(f"{prefix}: expected 2D LoRA weights, got {tuple(down.shape)} and {tuple(up.shape)}")
             if int(down.shape[0]) != int(up.shape[1]):
@@ -91,6 +115,28 @@ def validate_comfyui_lora_keys(
             ranks.add(rank)
             if expected_rank is not None and rank != int(expected_rank):
                 raise ValueError(f"{prefix}: expected rank {expected_rank}, got {rank}")
+            if getattr(alpha, "ndim", None) != 0:
+                actual_shape = tuple(alpha.shape) if hasattr(alpha, "shape") else type(alpha).__name__
+                raise ValueError(f"{prefix}: expected scalar (0-D) alpha tensor, got shape {actual_shape}")
+            alpha_val = float(alpha.item())
+            if not math.isfinite(alpha_val):
+                raise ValueError(f"{prefix}: non-finite alpha value {alpha_val!r}")
+            if expected_alpha is not None:
+                expected_alpha_f = float(expected_alpha)
+                if not (
+                    math.isfinite(expected_alpha_f)
+                    and math.isclose(alpha_val, expected_alpha_f, rel_tol=1e-6, abs_tol=1e-9)
+                ):
+                    raise ValueError(f"{prefix}: expected alpha {expected_alpha_f}, got {alpha_val}")
+            if expected_projection_dims is not None and proj in expected_projection_dims:
+                expected_in, expected_out = expected_projection_dims[proj]
+                actual_in = int(down.shape[1])
+                actual_out = int(up.shape[0])
+                if actual_in != int(expected_in) or actual_out != int(expected_out):
+                    raise ValueError(
+                        f"{prefix}: expected projection dims (in={int(expected_in)}, out={int(expected_out)}), "
+                        f"got (in={actual_in}, out={actual_out})"
+                    )
 
     found_blocks = sorted({b for b, _ in grouped})
     found_projs = sorted({p for _, p in grouped})
@@ -98,6 +144,18 @@ def validate_comfyui_lora_keys(
         raise ValueError(f"LoRA block mismatch: expected {sorted(expected_blocks)}, found {found_blocks}")
     if expected_projections is not None and found_projs != sorted(str(p) for p in expected_projections):
         raise ValueError(f"LoRA projection mismatch: expected {sorted(expected_projections)}, found {found_projs}")
+    if expected_blocks is not None and expected_projections is not None:
+        expected_pairs = {(int(b), str(p)) for b in expected_blocks for p in expected_projections}
+        found_pairs = set(grouped.keys())
+        if found_pairs != expected_pairs:
+            missing_pairs = sorted(expected_pairs - found_pairs)
+            unexpected_pairs = sorted(found_pairs - expected_pairs)
+            details: list[str] = []
+            if missing_pairs:
+                details.append(f"missing {missing_pairs}")
+            if unexpected_pairs:
+                details.append(f"unexpected {unexpected_pairs}")
+            raise ValueError(f"LoRA (block, projection) pair mismatch: {'; '.join(details)}")
 
     return {
         "num_adapters": len(grouped),
@@ -588,11 +646,18 @@ def _validate_artifact_before_packaging(recipe: TrainingRecipe, src: Path) -> No
         raise ValueError(f"Non-finite values in {recipe.kind} tensors: {non_finite[:5]}")
 
     if recipe.kind == "dit_lora":
+        expected_alpha = (
+            float(recipe.model.get("lora_alpha", recipe.model["lora_rank"]))
+            if "lora_alpha" in recipe.model or "lora_rank" in recipe.model
+            else None
+        )
         validate_comfyui_lora_keys(
             sd,
             expected_blocks=recipe.model.get("target_blocks"),
             expected_projections=recipe.model.get("target_projections"),
             expected_rank=recipe.model.get("lora_rank"),
+            expected_alpha=expected_alpha,
+            expected_projection_dims=_expected_lora_projection_dims(recipe),
         )
         return
 

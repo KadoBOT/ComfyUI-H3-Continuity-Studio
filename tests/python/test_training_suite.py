@@ -2182,6 +2182,221 @@ class LoRAFormattingAndManifestTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             train_pkg.validate_comfyui_lora_keys(bad_sd)
 
+    def test_validate_comfyui_lora_keys_enforces_pairs_alpha_and_projection_dims(self) -> None:
+        import dataclasses
+        from safetensors.torch import load_file
+        from tools.training import train as train_mod
+
+        recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_continuity_lora.yaml")
+        blocks = list(recipe.model["target_blocks"])
+        projs = list(recipe.model["target_projections"])
+        rank = int(recipe.model["lora_rank"])
+        alpha = float(recipe.model.get("lora_alpha", rank))
+        proj_dims = train_pkg.MINIMAX_H3_ATTENTION_PROJECTION_DIMS
+
+        def _make_valid_sd(
+            target_blocks: list[int] | None = None,
+            target_projs: list[str] | None = None,
+            *,
+            r: int = rank,
+            a: float = alpha,
+        ) -> dict[str, torch.Tensor]:
+            b_list = blocks if target_blocks is None else target_blocks
+            p_list = projs if target_projs is None else target_projs
+            mods = {
+                (b, p): (
+                    torch.zeros(r, proj_dims[p][0], dtype=torch.float16),
+                    torch.zeros(proj_dims[p][1], r, dtype=torch.float16),
+                    a,
+                )
+                for b in b_list
+                for p in p_list
+            }
+            return train_pkg.format_comfyui_lora_state_dict(mods, dtype="float16")
+
+        # 0. Bundled seam_continuity_lora passes strict pair, alpha, and MiniMax H3 dim checks
+        bundled_lora = WEIGHTS_DIR / "h3_seam_continuity_lora_v1.safetensors"
+        bundled_sd = load_file(str(bundled_lora), device="cpu")
+        bundled_info = train_pkg.validate_comfyui_lora_keys(
+            bundled_sd,
+            expected_blocks=blocks,
+            expected_projections=projs,
+            expected_rank=rank,
+            expected_alpha=alpha,
+            expected_projection_dims=train_pkg._expected_lora_projection_dims(recipe),
+        )
+        self.assertEqual(bundled_info["num_adapters"], len(blocks) * len(projs))
+
+        # Key-only list[str] validation continues to work and enforces Cartesian pairs
+        key_list = list(bundled_sd.keys())
+        key_only_info = train_pkg.validate_comfyui_lora_keys(
+            key_list,
+            expected_blocks=blocks,
+            expected_projections=projs,
+            expected_rank=rank,
+            expected_alpha=alpha,
+            expected_projection_dims=proj_dims,
+        )
+        self.assertEqual(key_only_info["num_adapters"], len(blocks) * len(projs))
+        self.assertEqual(key_only_info["ranks"], [])
+
+        # Custom / non-MiniMaxH3Model architecture returns None from _expected_lora_projection_dims
+        custom_recipe = dataclasses.replace(recipe, model={**recipe.model, "architecture": "CustomDiTModel"})
+        self.assertIsNone(train_pkg._expected_lora_projection_dims(custom_recipe))
+
+        # 1. Partial non-Cartesian (block, projection) pairs rejected for both dict and list[str]
+        partial_mods = {
+            (blocks[0], "qkv_proj"): (torch.zeros(rank, proj_dims["qkv_proj"][0]), torch.zeros(proj_dims["qkv_proj"][1], rank), alpha),
+            (blocks[1], "out_proj"): (torch.zeros(rank, proj_dims["out_proj"][0]), torch.zeros(proj_dims["out_proj"][1], rank), alpha),
+        }
+        partial_sd = train_pkg.format_comfyui_lora_state_dict(partial_mods, dtype="float16")
+        with self.assertRaisesRegex(ValueError, "pair mismatch"):
+            train_pkg.validate_comfyui_lora_keys(
+                partial_sd,
+                expected_blocks=blocks[:2],
+                expected_projections=["qkv_proj", "out_proj"],
+                expected_rank=rank,
+                expected_alpha=alpha,
+                expected_projection_dims=proj_dims,
+            )
+        with self.assertRaisesRegex(ValueError, "pair mismatch"):
+            train_pkg.validate_comfyui_lora_keys(
+                list(partial_sd.keys()),
+                expected_blocks=blocks[:2],
+                expected_projections=["qkv_proj", "out_proj"],
+            )
+
+        # 2. Non-scalar and non-finite alpha tensors rejected
+        valid_sd = _make_valid_sd(blocks[:2], projs)
+        first_alpha_key = f"diffusion_model.blocks.{blocks[0]}.attn.qkv_proj.alpha"
+
+        for bad_alpha in (torch.full((2, 3), alpha), torch.tensor([alpha]), torch.tensor(float("nan")), torch.tensor(float("inf"))):
+            bad_sd = dict(valid_sd)
+            bad_sd[first_alpha_key] = bad_alpha
+            with self.assertRaisesRegex(ValueError, "alpha"):
+                train_pkg.validate_comfyui_lora_keys(
+                    bad_sd,
+                    expected_blocks=blocks[:2],
+                    expected_projections=projs,
+                    expected_rank=rank,
+                    expected_alpha=alpha,
+                    expected_projection_dims=proj_dims,
+                )
+
+        # 3. Drifted lora_alpha value rejected
+        drifted_alpha_sd = dict(valid_sd)
+        drifted_alpha_sd[first_alpha_key] = torch.tensor(alpha + 2.0, dtype=torch.float32)
+        with self.assertRaisesRegex(ValueError, "expected alpha"):
+            train_pkg.validate_comfyui_lora_keys(
+                drifted_alpha_sd,
+                expected_blocks=blocks[:2],
+                expected_projections=projs,
+                expected_rank=rank,
+                expected_alpha=alpha,
+                expected_projection_dims=proj_dims,
+            )
+
+        # 4. Wrong qkv_proj or out_proj feature dimensions rejected
+        bad_qkv_sd = dict(valid_sd)
+        bad_qkv_sd[f"diffusion_model.blocks.{blocks[0]}.attn.qkv_proj.lora_down.weight"] = torch.zeros(rank, 16, dtype=torch.float16)
+        with self.assertRaisesRegex(ValueError, "projection dims"):
+            train_pkg.validate_comfyui_lora_keys(
+                bad_qkv_sd,
+                expected_blocks=blocks[:2],
+                expected_projections=projs,
+                expected_rank=rank,
+                expected_alpha=alpha,
+                expected_projection_dims=proj_dims,
+            )
+
+        bad_out_sd = dict(valid_sd)
+        bad_out_sd[f"diffusion_model.blocks.{blocks[0]}.attn.out_proj.lora_up.weight"] = torch.zeros(16, rank, dtype=torch.float16)
+        with self.assertRaisesRegex(ValueError, "projection dims"):
+            train_pkg.validate_comfyui_lora_keys(
+                bad_out_sd,
+                expected_blocks=blocks[:2],
+                expected_projections=projs,
+                expected_rank=rank,
+                expected_alpha=alpha,
+                expected_projection_dims=proj_dims,
+            )
+
+        # 5. End-to-end caller enforcement: package_artifact, evaluate_artifact_cpu_invariants, _load_dit_lora_checkpoint
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            m_path = tmp_dir / "manifest.json"
+            full_valid_sd = _make_valid_sd(blocks, projs)
+
+            # Case A: partial pairs (all blocks and both projections appear individually, but not all pairs)
+            partial_full_sd = {
+                k: v
+                for k, v in full_valid_sd.items()
+                if not k.startswith(f"diffusion_model.blocks.{blocks[0]}.attn.out_proj.")
+            }
+            partial_path = tmp_dir / "partial.safetensors"
+            save_file(partial_full_sd, str(partial_path))
+
+            # Case B: non-scalar alpha
+            nonscalar_sd = dict(full_valid_sd)
+            nonscalar_sd[f"diffusion_model.blocks.{blocks[0]}.attn.qkv_proj.alpha"] = torch.full((2,), alpha, dtype=torch.float32)
+            nonscalar_path = tmp_dir / "nonscalar_alpha.safetensors"
+            save_file(nonscalar_sd, str(nonscalar_path))
+
+            # Case C: drifted alpha
+            drifted_sd = dict(full_valid_sd)
+            drifted_sd[f"diffusion_model.blocks.{blocks[0]}.attn.qkv_proj.alpha"] = torch.tensor(alpha * 2.0, dtype=torch.float32)
+            drifted_path = tmp_dir / "drifted_alpha.safetensors"
+            save_file(drifted_sd, str(drifted_path))
+
+            # Case D: wrong projection dimensions
+            wrong_dims_sd = dict(full_valid_sd)
+            wrong_dims_sd[f"diffusion_model.blocks.{blocks[0]}.attn.qkv_proj.lora_down.weight"] = torch.zeros(rank, 16, dtype=torch.float16)
+            wrong_dims_sd[f"diffusion_model.blocks.{blocks[0]}.attn.qkv_proj.lora_up.weight"] = torch.zeros(16, rank, dtype=torch.float16)
+            wrong_dims_path = tmp_dir / "wrong_dims.safetensors"
+            save_file(wrong_dims_sd, str(wrong_dims_path))
+
+            # Matching .state.pt so _load_dit_lora_checkpoint reaches validate_comfyui_lora_keys
+            state_path = tmp_dir / "step_0001.state.pt"
+            torch.save(
+                {
+                    "format": "h3_dit_lora_checkpoint_v1",
+                    "recipe_name": recipe.name,
+                    "target_blocks": blocks,
+                    "target_projections": projs,
+                    "lora_rank": rank,
+                    "lora_alpha": alpha,
+                },
+                str(state_path),
+            )
+
+            for bad_path, pattern in (
+                (partial_path, "pair mismatch"),
+                (nonscalar_path, "scalar"),
+                (drifted_path, "expected alpha"),
+                (wrong_dims_path, "projection dims"),
+            ):
+                with self.assertRaisesRegex(ValueError, pattern):
+                    train_pkg.package_artifact(
+                        recipe,
+                        bad_path,
+                        manifest_path=m_path,
+                        metrics={"val_rf_velocity_mse_after": 7.0},
+                        root=REPO_ROOT,
+                    )
+                with self.assertRaisesRegex(ValueError, pattern):
+                    train_eval.evaluate_artifact_cpu_invariants(recipe, bad_path)
+                with self.assertRaisesRegex(ValueError, pattern):
+                    train_mod._load_dit_lora_checkpoint(
+                        bad_path,
+                        state_path,
+                        recipe=recipe,
+                        target_blocks=blocks,
+                        target_projs=projs,
+                        rank=rank,
+                        alpha=alpha,
+                        expected_projection_dims=proj_dims,
+                    )
+
     def test_shipped_manifest_verifies_hashes_and_budget(self) -> None:
         report = train_pkg.verify_manifest(MANIFEST_PATH, root=REPO_ROOT, weights_dir=WEIGHTS_DIR)
         self.assertTrue(report["ok"])
@@ -2220,12 +2435,7 @@ class LoRAFormattingAndManifestTests(unittest.TestCase):
             w_dir = tmp_dir / "weights"
             m_path = w_dir / "manifest.json"
             src_lora = tmp_dir / "trained.safetensors"
-            modules = {
-                (b, p): (torch.randn(4, 16), torch.randn(16, 4), 4.0)
-                for b in recipe.model["target_blocks"]
-                for p in recipe.model["target_projections"]
-            }
-            save_file(train_pkg.format_comfyui_lora_state_dict(modules), str(src_lora))
+            shutil.copy2(WEIGHTS_DIR / recipe.artifact_filename, src_lora)
 
             entry = train_pkg.package_artifact(
                 recipe,
@@ -2256,12 +2466,7 @@ class LoRAFormattingAndManifestTests(unittest.TestCase):
             staged_dir = tmp_dir / "staged"
             m_path = staged_dir / "manifest.json"
             src_lora = tmp_dir / "trained.safetensors"
-            modules = {
-                (b, p): (torch.randn(4, 16), torch.randn(16, 4), 4.0)
-                for b in recipe.model["target_blocks"]
-                for p in recipe.model["target_projections"]
-            }
-            save_file(train_pkg.format_comfyui_lora_state_dict(modules), str(src_lora))
+            shutil.copy2(WEIGHTS_DIR / recipe.artifact_filename, src_lora)
 
             # Omitting weights_dir must copy beside manifest_path, not into repo-global WEIGHTS_DIR
             entry = train_pkg.package_artifact(
@@ -2330,12 +2535,7 @@ class LoRAFormattingAndManifestTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
             src_lora = tmp_dir / "trained.safetensors"
-            modules = {
-                (b, p): (torch.randn(4, 16), torch.randn(16, 4), 4.0)
-                for b in recipe.model["target_blocks"]
-                for p in recipe.model["target_projections"]
-            }
-            save_file(train_pkg.format_comfyui_lora_state_dict(modules), str(src_lora))
+            shutil.copy2(WEIGHTS_DIR / recipe.artifact_filename, src_lora)
             metrics_path = tmp_dir / "metrics.json"
             metrics_path.write_text(json.dumps({"val_rf_velocity_mse_after": 7.04}), encoding="utf-8")
 
@@ -2784,8 +2984,13 @@ class LoRAFormattingAndManifestTests(unittest.TestCase):
             manifest_before = m_path.read_text(encoding="utf-8")
 
             src_lora = tmp_dir / "antiburn.safetensors"
+            proj_dims = train_pkg.MINIMAX_H3_ATTENTION_PROJECTION_DIMS
             modules = {
-                (b, p): (torch.randn(recipe.model["lora_rank"], 16), torch.randn(16, recipe.model["lora_rank"]), 8.0)
+                (b, p): (
+                    torch.zeros(recipe.model["lora_rank"], proj_dims[p][0], dtype=torch.float16),
+                    torch.zeros(proj_dims[p][1], recipe.model["lora_rank"], dtype=torch.float16),
+                    float(recipe.model.get("lora_alpha", recipe.model["lora_rank"])),
+                )
                 for b in recipe.model["target_blocks"]
                 for p in recipe.model["target_projections"]
             }
@@ -5510,8 +5715,13 @@ class EvaluateRecipeAndBenchmarkModesTests(unittest.TestCase):
 
             # Non-finite LoRA weight must fail CPU invariants with exit code 1
             recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_continuity_lora.yaml")
+            proj_dims = train_pkg.MINIMAX_H3_ATTENTION_PROJECTION_DIMS
             bad_modules = {
-                (b, p): (torch.full((4, 16), float("nan")), torch.zeros(16, 4), 4.0)
+                (b, p): (
+                    torch.full((4, proj_dims[p][0]), float("nan"), dtype=torch.float16),
+                    torch.zeros(proj_dims[p][1], 4, dtype=torch.float16),
+                    4.0,
+                )
                 for b in recipe.model["target_blocks"]
                 for p in recipe.model["target_projections"]
             }
@@ -9314,7 +9524,14 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
             blocks={
                 b: SimpleNamespace(
                     attn=SimpleNamespace(
-                        **{p: torch.nn.Linear(8, 8, bias=False) for p in lora_recipe.model["target_projections"]}
+                        **{
+                            p: torch.nn.Linear(
+                                *train_pkg.MINIMAX_H3_ATTENTION_PROJECTION_DIMS[p],
+                                bias=False,
+                                device="meta",
+                            )
+                            for p in lora_recipe.model["target_projections"]
+                        }
                     )
                 )
                 for b in target_blocks

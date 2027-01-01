@@ -517,12 +517,42 @@ def evaluate_artifact_on_dataset(
     )
 
 
-def evaluate_artifact_cpu_invariants(recipe_path: Any, artifact_path: str | Path) -> dict[str, Any]:
+def _extract_dit_projection_dims(
+    dit_model: Any,
+    target_blocks: list[int] | tuple[int, ...],
+    target_projs: list[str] | tuple[str, ...],
+) -> dict[str, tuple[int, int]] | None:
+    """Derive ``{projection: (in_features, out_features)}`` from a DiT model's target attention layers."""
+    if not target_blocks:
+        return None
+    blocks = getattr(dit_model, "blocks", None)
+    if blocks is None:
+        return None
+    first_block = blocks[int(target_blocks[0])]
+    attn = getattr(first_block, "attn", None)
+    if attn is None:
+        return None
+    dims: dict[str, tuple[int, int]] = {}
+    for proj_name in target_projs:
+        mod = getattr(attn, str(proj_name), None)
+        in_f = getattr(mod, "in_features", None)
+        out_f = getattr(mod, "out_features", None)
+        if in_f is not None and out_f is not None:
+            dims[str(proj_name)] = (int(in_f), int(out_f))
+    return dims or None
+
+
+def evaluate_artifact_cpu_invariants(
+    recipe_path: Any,
+    artifact_path: str | Path,
+    *,
+    expected_projection_dims: dict[str, tuple[int, int]] | None = None,
+) -> dict[str, Any]:
     """Run fast CPU structural & invariant checks on a trained artifact without downloading checkpoints."""
     from safetensors.torch import load_file
 
     from tools.training.config import TrainingRecipe, load_recipe
-    from tools.training.package import sha256_file, validate_comfyui_lora_keys
+    from tools.training.package import _expected_lora_projection_dims, sha256_file, validate_comfyui_lora_keys
 
     recipe = recipe_path if isinstance(recipe_path, TrainingRecipe) else load_recipe(recipe_path)
     src = Path(artifact_path)
@@ -540,11 +570,23 @@ def evaluate_artifact_cpu_invariants(recipe_path: Any, artifact_path: str | Path
     invariants_passed = True
     if recipe.kind == "dit_lora":
         sd = load_file(str(src), device="cpu")
+        expected_alpha = (
+            float(recipe.model.get("lora_alpha", recipe.model["lora_rank"]))
+            if "lora_alpha" in recipe.model or "lora_rank" in recipe.model
+            else None
+        )
+        resolved_proj_dims = (
+            expected_projection_dims
+            if expected_projection_dims is not None
+            else _expected_lora_projection_dims(recipe)
+        )
         lora_info = validate_comfyui_lora_keys(
             sd,
             expected_blocks=recipe.model.get("target_blocks"),
             expected_projections=recipe.model.get("target_projections"),
             expected_rank=recipe.model.get("lora_rank"),
+            expected_alpha=expected_alpha,
+            expected_projection_dims=resolved_proj_dims,
         )
         all_finite = all(bool(torch.isfinite(t).all()) for t in sd.values())
         invariants_passed = bool(all_finite)
@@ -844,7 +886,7 @@ def evaluate_dit_lora_dataset(
     from safetensors.torch import load_file
     from tools.training.config import is_low_vram_plan, resolve_runtime_plan
     from tools.training.h3_standalone_models import load_dit_from_runtime_plan
-    from tools.training.package import validate_comfyui_lora_keys
+    from tools.training.package import _expected_lora_projection_dims, validate_comfyui_lora_keys
 
     resolved_plan = plan if plan is not None else resolve_runtime_plan(recipe)
     device = torch.device(resolved_plan.device)
@@ -895,15 +937,26 @@ def evaluate_dit_lora_dataset(
         )
 
     lora_sd = load_file(str(artifact_path), device="cpu")
+    target_blocks = [int(b) for b in recipe.model["target_blocks"]]
+    target_projs = [str(p) for p in recipe.model["target_projections"]]
+    expected_alpha = (
+        float(recipe.model.get("lora_alpha", recipe.model["lora_rank"]))
+        if "lora_alpha" in recipe.model or "lora_rank" in recipe.model
+        else None
+    )
+    injected_proj_dims = (
+        _extract_dit_projection_dims(dit, target_blocks, target_projs) or _expected_lora_projection_dims(recipe)
+        if dit is not None
+        else None
+    )
     validate_comfyui_lora_keys(
         lora_sd,
         expected_blocks=recipe.model.get("target_blocks"),
         expected_projections=recipe.model.get("target_projections"),
         expected_rank=recipe.model.get("lora_rank"),
+        expected_alpha=expected_alpha,
+        expected_projection_dims=injected_proj_dims,
     )
-
-    target_blocks = [int(b) for b in recipe.model["target_blocks"]]
-    target_projs = [str(p) for p in recipe.model["target_projections"]]
 
     if dit is None:
         dit_ckpt = _resolve_checkpoint_path(
@@ -917,6 +970,19 @@ def evaluate_dit_lora_dataset(
             grad_from_block=min(target_blocks),
             use_checkpointing=False,
         )
+        loaded_proj_dims = (
+            _extract_dit_projection_dims(dit_model, target_blocks, target_projs)
+            or _expected_lora_projection_dims(recipe)
+        )
+        if loaded_proj_dims is not None:
+            validate_comfyui_lora_keys(
+                lora_sd,
+                expected_blocks=recipe.model.get("target_blocks"),
+                expected_projections=recipe.model.get("target_projections"),
+                expected_rank=recipe.model.get("lora_rank"),
+                expected_alpha=expected_alpha,
+                expected_projection_dims=loaded_proj_dims,
+            )
     else:
         dit_model = dit
 
@@ -1357,7 +1423,22 @@ def evaluate_artifact(
                 "thresholds, regression_thresholds, and allow_missing require sequence_dir to be provided."
             )
 
-    report = evaluate_artifact_cpu_invariants(recipe_path, artifact_path)
+    cpu_expected_proj_dims: dict[str, tuple[int, int]] | None = None
+    if dit is not None:
+        from tools.training.config import TrainingRecipe, load_recipe
+
+        _recipe = recipe_path if isinstance(recipe_path, TrainingRecipe) else load_recipe(recipe_path)
+        if _recipe.kind == "dit_lora":
+            cpu_expected_proj_dims = _extract_dit_projection_dims(
+                dit,
+                [int(b) for b in _recipe.model.get("target_blocks", ())],
+                [str(p) for p in _recipe.model.get("target_projections", ())],
+            )
+    report = evaluate_artifact_cpu_invariants(
+        recipe_path,
+        artifact_path,
+        expected_projection_dims=cpu_expected_proj_dims,
+    )
     dataset_report: dict[str, Any] | None = None
     benchmark_report: dict[str, Any] | None = None
     regression_gate_ok = True
