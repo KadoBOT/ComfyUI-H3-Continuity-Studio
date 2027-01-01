@@ -243,6 +243,17 @@ def _sinc_resample(
     return out
 
 
+def _adapt_wave_channels(wave: torch.Tensor, channels: int) -> torch.Tensor:
+    cur_ch = int(wave.shape[0])
+    if cur_ch == channels:
+        return wave
+    if cur_ch == 1:
+        return wave.expand(channels, -1).clone()
+    if channels == 1:
+        return wave.mean(dim=0, keepdim=True)
+    return wave.repeat(math.ceil(channels / cur_ch), 1)[:channels].contiguous()
+
+
 def crossbed_cut_audio_waveforms(
     waveforms: list[torch.Tensor],
     sample_rate: int,
@@ -253,7 +264,16 @@ def crossbed_cut_audio_waveforms(
     preserve_length: bool = True,
     seed: int = 0,
 ) -> torch.Tensor:
-    """Opt-in helper joining `[C, L]` clip waveforms across cuts with continuous room-tone cross-bedding."""
+    """Join `[C, L]` clip waveforms across cuts in O(N) time with scene-scoped room-tone cross-bedding.
+
+    - Partitions clips at `join == "new_scene"` boundaries so each scene maintains an independent
+      buffer and `RoomToneProfile` (later scenes never contaminate earlier scenes).
+    - Within each multi-clip scene, runs `match_scene_room_tone` at most once per clip against the
+      active scene profile, then calls `crossbed_same_scene_cut_audio(..., match_room_tone=False)`
+      only on the local boundary slices around each cut.
+    - Joins finalized scene buffers across `new_scene` boundaries with boundary-only micro-declick
+      (preserving exact `sum(L_i)` sample counts when `preserve_length=True`).
+    """
     if not waveforms:
         return torch.zeros((2, 0), dtype=torch.float32)
     if len(waveforms) == 1:
@@ -262,34 +282,132 @@ def crossbed_cut_audio_waveforms(
 
     from . import audio_continuity
 
-    acc = waveforms[0].detach().float().cpu()
-    if acc.ndim == 1:
-        acc = acc.unsqueeze(0)
-    scene_profile = (
-        audio_continuity.extract_room_tone_profile(acc, int(sample_rate))
-        if root_profile is None
-        else root_profile
-    )
-    for idx in range(1, len(waveforms)):
-        cur = waveforms[idx].detach().float().cpu()
-        if cur.ndim == 1:
-            cur = cur.unsqueeze(0)
+    sr = int(sample_rate)
+    if sr <= 0:
+        raise ValueError(f"H3 Audio Halo: sample_rate must be > 0, got {sample_rate!r}")
+
+    norm_waves: list[torch.Tensor] = []
+    target_channels: int | None = None
+    for raw_w in waveforms:
+        w = raw_w.detach().float().cpu()
+        if w.ndim == 1:
+            w = w.unsqueeze(0)
+        if target_channels is None:
+            target_channels = int(w.shape[0])
+        else:
+            w = _adapt_wave_channels(w, target_channels)
+        norm_waves.append(w.clone())
+
+    # Partition clips into independent scenes at every `join == "new_scene"` boundary (idx >= 1).
+    scenes: list[list[tuple[int, torch.Tensor, str]]] = []
+    for idx, w in enumerate(norm_waves):
         join_mode = joins[idx] if (joins is not None and idx < len(joins)) else "cut"
-        if str(join_mode).strip().lower() == "new_scene" and root_profile is None:
-            scene_profile = audio_continuity.extract_room_tone_profile(cur, int(sample_rate))
-        merged = audio_continuity.crossbed_same_scene_cut_audio(
-            acc,
-            cur,
-            int(sample_rate),
-            root_profile=scene_profile,
+        is_new_scene = idx > 0 and str(join_mode).strip().lower() == "new_scene"
+        if not scenes or is_new_scene:
+            scenes.append([(idx, w, str(join_mode))])
+        else:
+            scenes[-1].append((idx, w, str(join_mode)))
+
+    target_fade = max(0, round(float(crossfade_seconds) * sr))
+    min_margin = max(2 * target_fade, 2 * max(2, round(0.005 * sr)), 64)
+
+    def _join_boundary(
+        prev_buf: torch.Tensor,
+        next_buf: torch.Tensor,
+        *,
+        profile,
+        join_mode: str,
+        seam_seed: int,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        n_prev = int(prev_buf.shape[-1])
+        n_next = int(next_buf.shape[-1])
+        if n_prev == 0 or n_next == 0:
+            return prev_buf, next_buf
+        tail_n = min(n_prev, min_margin)
+        head_n = min(n_next, min_margin)
+        seam = audio_continuity.crossbed_same_scene_cut_audio(
+            prev_buf[:, n_prev - tail_n :],
+            next_buf[:, :head_n],
+            sr,
+            root_profile=profile,
             join=join_mode,
             crossfade_seconds=float(crossfade_seconds),
             preserve_length=bool(preserve_length),
-            seed=int(seed) + idx * 97,
+            match_room_tone=False,
+            seed=seam_seed,
         )
-        assert isinstance(merged, torch.Tensor)
-        acc = merged
-    return acc
+        assert isinstance(seam, torch.Tensor)
+        if preserve_length:
+            prev_buf[:, n_prev - tail_n :] = seam[:, :tail_n]
+            next_buf[:, :head_n] = seam[:, tail_n:]
+            return prev_buf, next_buf
+        # Overlap mode (`preserve_length=False`): `seam` has length `tail_n + head_n - eff_fade >= tail_n`.
+        prev_buf[:, n_prev - tail_n :] = seam[:, :tail_n]
+        next_rem = torch.cat([seam[:, tail_n:], next_buf[:, head_n:]], dim=-1)
+        return prev_buf, next_rem
+
+    scene_buffers: list[torch.Tensor] = []
+    for scene_idx, items in enumerate(scenes):
+        if len(items) == 1:
+            scene_buffers.append(items[0][1])
+            continue
+
+        # Resolve the active scene's RoomToneProfile once from its first non-empty clip
+        # (or the caller-supplied `root_profile` for the initial scene).
+        if scene_idx == 0 and root_profile is not None:
+            if isinstance(root_profile, audio_continuity.RoomToneProfile):
+                scene_profile = root_profile
+            else:
+                scene_profile = audio_continuity.extract_room_tone_profile(root_profile, sr)
+        else:
+            root_clip = next((w for _, w, _ in items if int(w.shape[-1]) > 0), items[0][1])
+            scene_profile = audio_continuity.extract_room_tone_profile(root_clip, sr)
+
+        has_room_tone = float(scene_profile.rms.max()) > 1e-8
+        matched_clips: list[torch.Tensor] = []
+        for orig_idx, clip_w, clip_join in items:
+            if has_room_tone and int(clip_w.shape[-1]) >= 16:
+                match_join = "cut" if str(clip_join).strip().lower() == "new_scene" else clip_join
+                matched = audio_continuity.match_scene_room_tone(
+                    clip_w,
+                    scene_profile,
+                    sr,
+                    join=match_join,
+                    seed=int(seed) + orig_idx * 97 + 101,
+                )
+                assert isinstance(matched, torch.Tensor)
+                matched_clips.append(matched)
+            else:
+                matched_clips.append(clip_w)
+
+        for k in range(1, len(matched_clips)):
+            orig_idx, _, clip_join = items[k]
+            prev_out, next_out = _join_boundary(
+                matched_clips[k - 1],
+                matched_clips[k],
+                profile=scene_profile,
+                join_mode=clip_join,
+                seam_seed=int(seed) + orig_idx * 97,
+            )
+            matched_clips[k - 1] = prev_out
+            matched_clips[k] = next_out
+
+        scene_buffers.append(torch.cat(matched_clips, dim=-1))
+
+    # Join finalized scene buffers across `new_scene` boundaries (boundary-only micro-declick, zero cross-scene bleed).
+    for s_idx in range(1, len(scene_buffers)):
+        orig_idx = scenes[s_idx][0][0]
+        prev_s, next_s = _join_boundary(
+            scene_buffers[s_idx - 1],
+            scene_buffers[s_idx],
+            profile=None,
+            join_mode="new_scene",
+            seam_seed=int(seed) + orig_idx * 97,
+        )
+        scene_buffers[s_idx - 1] = prev_s
+        scene_buffers[s_idx] = next_s
+
+    return scene_buffers[0] if len(scene_buffers) == 1 else torch.cat(scene_buffers, dim=-1)
 
 
 def fit_audio_samples(
