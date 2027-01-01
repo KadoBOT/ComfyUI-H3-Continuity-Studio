@@ -1813,6 +1813,95 @@ class LearnedContinuityTests(unittest.TestCase):
         self.assertIn(content_digest(out_latent["samples"]), receipt.accepted)
         self.assertIn("carryErr=0.0", info)
 
+    def test_seam_polish_restores_soft_prefix_before_stages_and_reports_measured_carry_err(self):
+        """H3C_SeamLatentPolish restores soft-prefix anchors before Stage A/B, logs preRestoreDrift,
+        preserves vm_lock, and reports non-zero carryErr when drifted latent has no segment reference."""
+        from types import SimpleNamespace
+        from comfy.nested_tensor import NestedTensor
+        from h3_continuity import latents, soft_prefix_subspace as sps
+
+        torch.manual_seed(77)
+        t_tok, h, w = 14, 8, 10
+        ctx_tok = 7
+        total_ticks = 48
+        carried_v = torch.randn(1, 24, ctx_tok, h, w)
+        carried_a = torch.randn(1, 32, 2, 24)
+        base_video = torch.randn(1, 24, t_tok, h, w)
+        base_video[:, :, :ctx_tok] = carried_v
+        base_audio = torch.randn(1, 32, 2, total_ticks)
+        base_audio[..., :24] = carried_a
+
+        vm = torch.ones(1, 1, t_tok, h, w)
+        vm[:, :, :ctx_tok] = 0.0
+        vm[:, :, ctx_tok:, :4, :5] = 0.0  # spatial lock on generated frames
+        am = torch.ones(1, 1, 1, total_ticks)
+        am[..., :24] = 0.0
+        init_latent = {
+            "samples": NestedTensor((base_video.clone(), base_audio.clone())),
+            "noise_mask": NestedTensor((vm, am)),
+        }
+        soft_latent, soft_cfg = sps.build_soft_prefix_latent(
+            init_latent, carried_v, soft_prefix_sigma=0.05, tail_tokens=3
+        )
+        self.assertIsNotNone(soft_cfg)
+
+        # Simulate unprotected sampler drift on trailing soft-prefix tokens
+        drifted_v = soft_latent["samples"].tensors[0].clone()
+        drifted_v[:, :, ctx_tok - 3 : ctx_tok] += 0.05
+        drifted_latent = dict(
+            soft_latent,
+            samples=NestedTensor((drifted_v, base_audio.clone())),
+        )
+        seg = SimpleNamespace(
+            context_frames=22,
+            carried_video=carried_v.clone(),
+            carried_audio=carried_a.clone(),
+            carried_ticks=24,
+            carried_audio_start=0,
+            ending_video=None,
+            ending_audio=None,
+            soft_prefix=soft_cfg,
+            timeline={},
+            sequence=None,
+        )
+
+        # 1. With segment: restores exact carried anchors before Stage A/B, reports carryErr=0.0 + preRestoreDrift
+        out_lat, info = lc.H3C_SeamLatentPolish.execute(
+            latent=drifted_latent,
+            segment=seg,
+            enable_seam_adapter=True,
+            seam_adapter_strength=0.60,
+            enable_phase_deflicker=True,
+            deflicker_strength=0.40,
+            enable_audio_stabilizer=True,
+            audio_stabilizer_strength=0.50,
+        ).args
+        out_v, out_a = out_lat["samples"].tensors
+        self.assertEqual(
+            latents.carried_difference(out_v, out_a, carried_v, carried_a, audio_start=0),
+            0.0,
+        )
+        self.assertIn("carryErr=0.0", info)
+        self.assertIn("preRestoreDrift=0.05", info)
+        # Spatial lock on generated frames remains bit-exact
+        gen_lock_diff = float((out_v[:, :, ctx_tok:, :4, :5] - drifted_v[:, :, ctx_tok:, :4, :5]).abs().max().item())
+        self.assertEqual(gen_lock_diff, 0.0)
+        # Frozen audio ticks remain bit-exact
+        self.assertEqual(float((out_a[..., :24] - carried_a).abs().max().item()), 0.0)
+
+        # 2. Without segment reference: cannot restore, reports non-zero carryErr in info
+        out_noseg, info_noseg = lc.H3C_SeamLatentPolish.execute(
+            latent=drifted_latent,
+            segment=None,
+            enable_seam_adapter=True,
+            seam_adapter_strength=0.60,
+            enable_phase_deflicker=True,
+            deflicker_strength=0.40,
+            enable_audio_stabilizer=False,
+        ).args
+        self.assertNotIn("carryErr=0.0)", info_noseg)
+        self.assertIn("carryErr=0.05)", info_noseg)
+
     def test_list_bundled_safetensors_filters_by_kind_allows_custom_and_handles_missing_manifest(self) -> None:
         import shutil
         from h3_continuity import weights_manifest
