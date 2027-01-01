@@ -221,13 +221,13 @@ test('Classic Take view showVideo, timelineFrameOf, and seekTimeline stay synced
     fakeStudio.syncStageMaskPreview = () => {};
     fakeStudio.isTimelineExpanded = () => false;
     fakeStudio.activePlayer = () => {
-      const child = fakeStudio.screen.firstElementChild;
-      return child?.tagName === 'VIDEO' ? { kind: 'video', video: child } : null;
+      const video = fakeStudio.activeVideo();
+      return video ? { kind: 'video', video } : null;
     };
 
     // 1. Unstacked 2x clip with transport 2x -> combined 4x, preservesPitch=false
     fakeStudio.showVideo('/view/c1.mp4', { view: 'take', box: 'b1', stacked: '' });
-    const v1 = fakeStudio.screen.firstElementChild;
+    const v1 = fakeStudio.activeVideo();
     assert.equal(v1.playbackRate, 4);
     assert.equal(v1.preservesPitch, false);
 
@@ -238,7 +238,7 @@ test('Classic Take view showVideo, timelineFrameOf, and seekTimeline stay synced
 
     // Stacked clip does NOT double-apply speed or pitch override
     fakeStudio.showVideo('/view/c1_stack.mp4', { view: 'take', box: 'b1', stacked: '1' });
-    const v1Stack = fakeStudio.screen.firstElementChild;
+    const v1Stack = fakeStudio.activeVideo();
     assert.equal(v1Stack.playbackRate, 2);
     assert.equal(v1Stack.preservesPitch, true);
     fakeStudio.seekTimeline(10);
@@ -248,7 +248,7 @@ test('Classic Take view showVideo, timelineFrameOf, and seekTimeline stay synced
     // 2. Reversed unstacked clip steps backward via rAF stepper and keeps playhead synced
     fakeStudio.playbackRate = 1;
     fakeStudio.showVideo('/view/c2.mp4', { view: 'take', box: 'b2', stacked: '' });
-    const v2 = fakeStudio.screen.firstElementChild;
+    const v2 = fakeStudio.activeVideo();
     assert.ok(v2._h3cReverseStepper);
     v2.play();
     assert.equal(v2._h3cReverseStepper.isRunning(), true);
@@ -406,12 +406,12 @@ test('Async pause dispatch on native Play does not kill _h3cReverseStepper, and 
     fakeStudio.syncStageMaskPreview = () => {};
     fakeStudio.isTimelineExpanded = () => false;
     fakeStudio.activePlayer = () => {
-      const child = fakeStudio.screen.firstElementChild;
-      return child?.tagName === 'VIDEO' ? { kind: 'video', video: child } : null;
+      const video = fakeStudio.activeVideo();
+      return video ? { kind: 'video', video } : null;
     };
 
     fakeStudio.showVideo('/view/rev.mp4', { view: 'take', box: 'b1', stacked: '' });
-    const v = fakeStudio.screen.firstElementChild;
+    const v = fakeStudio.activeVideo();
     // Simulate real browser async pause event dispatch
     v.pause = () => {
       v.paused = true;
@@ -511,13 +511,13 @@ test('Reversed Take view playRegion range loop, timeline expand, reverse shuttle
     fakeStudio._syncGrabFrameMenuItems = () => {};
     fakeStudio.isTimelineExpanded = () => expanded;
     fakeStudio.activePlayer = () => {
-      const child = fakeStudio.screen.firstElementChild;
-      return child?.tagName === 'VIDEO' ? { kind: 'video', video: child } : null;
+      const video = fakeStudio.activeVideo();
+      return video ? { kind: 'video', video } : null;
     };
     fakeStudio.setView = (v) => { fakeStudio.view = v; };
 
     fakeStudio.showVideo('/view/rev2x.mp4', { view: 'take', box: 'b1', stacked: '' });
-    const v = fakeStudio.screen.firstElementChild;
+    const v = fakeStudio.activeVideo();
     assert.equal(v.playbackRate, 2);
 
     // 1. Range loop on reversed clip steps backward within [regionStart, regionEnd] and loops
