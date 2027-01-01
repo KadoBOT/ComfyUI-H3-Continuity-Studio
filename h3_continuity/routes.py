@@ -22,6 +22,7 @@ from . import (
     audio_tracks,
     cast_library,
     dataset_export,
+    delivery_queue,
     diagnostics,
     field_assist,
     imported_videos,
@@ -199,6 +200,10 @@ async def _single_flight(kind, body, executor, fn):
 STATUS_ROUTE = "/h3c/timeline/status"
 IMPORT_VIDEO_ROUTE = "/h3c/timeline/import-video"
 VIDEO_BUILD_ROUTE = "/h3c/timeline/video/build"
+DELIVERY_QUEUE_JOBS_ROUTE = "/h3c/timeline/delivery-queue/jobs"
+DELIVERY_QUEUE_START_ROUTE = "/h3c/timeline/delivery-queue/start"
+DELIVERY_QUEUE_CANCEL_ROUTE = "/h3c/timeline/delivery-queue/jobs/{id}/cancel"
+DELIVERY_QUEUE_RETRY_ROUTE = "/h3c/timeline/delivery-queue/jobs/{id}/retry"
 EXPORT_STEMS_ROUTE = "/h3c/timeline/export/stems"
 EXPORT_INTERCHANGE_ROUTE = "/h3c/timeline/export/interchange"
 EXPORT_SUBTITLES_ROUTE = "/h3c/timeline/export/subtitles"
@@ -532,8 +537,163 @@ async def timeline_video_build(request):
         body = await request.json()
     except ValueError:
         return web.json_response({"ok": False, "error": "H3 Timeline: the video build request is not JSON"}, status=400)
+    if _delivery_queue_runner().is_running():
+        return web.json_response(
+            {
+                "ok": False,
+                "code": "delivery_queue_active",
+                "error": "A delivery render queue job is currently encoding. Wait for it to finish or cancel it before starting another video export.",
+            },
+            status=409,
+        )
     result = await _single_flight("video_build", body, _SEQUENCE_EXECUTOR, timeline_node.request_video_build)
     return web.json_response(result, status=200 if result.get("ok") else 400)
+
+
+def _delivery_queue_error_response(error):
+    payload = {"ok": False, "error": str(error), "code": error.code}
+    if isinstance(error.details, dict):
+        payload.update(error.details)
+    return web.json_response(payload, status=error.status)
+
+
+def _delivery_queue_runner():
+    return delivery_queue.get_runner()
+
+
+async def timeline_delivery_queue_list(request):
+    try:
+        query = getattr(request, "query", None) or {}
+        sequence = query.get("sequence") or None
+        state = query.get("state") or None
+        runner = _delivery_queue_runner()
+        jobs = await runner.list_jobs(sequence=sequence, state=state)
+        return web.json_response({"ok": True, "jobs": jobs, "running": runner.is_running()})
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="timeline_delivery_queue_list")
+    except delivery_queue.DeliveryQueueError as error:
+        return _delivery_queue_error_response(error)
+
+
+async def timeline_delivery_queue_enqueue(request):
+    body = await _object(request)
+    if body is None:
+        return web.json_response(
+            {
+                "ok": False,
+                "error": "H3 Timeline: delivery queue request requires a JSON object",
+                "code": "invalid_delivery_spec",
+            },
+            status=400,
+        )
+    try:
+        runner = _delivery_queue_runner()
+        jobs = await runner.enqueue_jobs(body)
+        return web.json_response(
+            {
+                "ok": True,
+                "jobs": jobs,
+                "job": jobs[0] if jobs else None,
+                "running": runner.is_running(),
+            },
+            status=201,
+        )
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="timeline_delivery_queue_enqueue")
+    except delivery_queue.DeliveryQueueError as error:
+        return _delivery_queue_error_response(error)
+
+
+async def timeline_delivery_queue_start(request):
+    body = {}
+    if getattr(request, "can_read_body", False):
+        raw = await request.text()
+        if raw.strip():
+            try:
+                parsed = json.loads(raw)
+            except ValueError:
+                return web.json_response(
+                    {
+                        "ok": False,
+                        "error": "H3 Timeline: delivery queue start request is not valid JSON",
+                        "code": "invalid_delivery_spec",
+                    },
+                    status=400,
+                )
+            if not isinstance(parsed, dict):
+                return web.json_response(
+                    {
+                        "ok": False,
+                        "error": "H3 Timeline: delivery queue start request requires a JSON object",
+                        "code": "invalid_delivery_spec",
+                    },
+                    status=400,
+                )
+            body = parsed
+    try:
+        sequence = body.get("sequence") or body.get("name") or None
+        runner = _delivery_queue_runner()
+        started, jobs = await runner.start_queue(sequence=sequence)
+        return web.json_response(
+            {
+                "ok": True,
+                "started": started,
+                "running": runner.is_running(),
+                "jobs": jobs,
+            }
+        )
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="timeline_delivery_queue_start")
+    except delivery_queue.DeliveryQueueError as error:
+        return _delivery_queue_error_response(error)
+
+
+async def timeline_delivery_queue_cancel(request):
+    try:
+        runner = _delivery_queue_runner()
+        job = await runner.cancel_job(request.match_info["id"])
+        return web.json_response({"ok": True, "job": job, "running": runner.is_running()})
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="timeline_delivery_queue_cancel")
+    except delivery_queue.DeliveryQueueError as error:
+        return _delivery_queue_error_response(error)
+
+
+async def timeline_delivery_queue_retry(request):
+    body = {}
+    if getattr(request, "can_read_body", False):
+        raw = await request.text()
+        if raw.strip():
+            try:
+                parsed = json.loads(raw)
+            except ValueError:
+                return web.json_response(
+                    {
+                        "ok": False,
+                        "error": "H3 Timeline: delivery queue retry request is not valid JSON",
+                        "code": "invalid_delivery_spec",
+                    },
+                    status=400,
+                )
+            if not isinstance(parsed, dict):
+                return web.json_response(
+                    {
+                        "ok": False,
+                        "error": "H3 Timeline: delivery queue retry request requires a JSON object",
+                        "code": "invalid_delivery_spec",
+                    },
+                    status=400,
+                )
+            body = parsed
+    try:
+        runner = _delivery_queue_runner()
+        auto_start = bool(body.get("start") or body.get("auto_start"))
+        job = await runner.retry_job(request.match_info["id"], auto_start=auto_start)
+        return web.json_response({"ok": True, "job": job, "running": runner.is_running()})
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="timeline_delivery_queue_retry")
+    except delivery_queue.DeliveryQueueError as error:
+        return _delivery_queue_error_response(error)
 
 
 async def timeline_export_stems(request):
@@ -3256,6 +3416,11 @@ def register():
     routes.post(STATUS_ROUTE)(timeline_status)
     routes.post(IMPORT_VIDEO_ROUTE)(timeline_import_video)
     routes.post(VIDEO_BUILD_ROUTE)(timeline_video_build)
+    routes.get(DELIVERY_QUEUE_JOBS_ROUTE)(timeline_delivery_queue_list)
+    routes.post(DELIVERY_QUEUE_JOBS_ROUTE)(timeline_delivery_queue_enqueue)
+    routes.post(DELIVERY_QUEUE_START_ROUTE)(timeline_delivery_queue_start)
+    routes.post(DELIVERY_QUEUE_CANCEL_ROUTE)(timeline_delivery_queue_cancel)
+    routes.post(DELIVERY_QUEUE_RETRY_ROUTE)(timeline_delivery_queue_retry)
     routes.post(EXPORT_STEMS_ROUTE)(timeline_export_stems)
     routes.post(EXPORT_INTERCHANGE_ROUTE)(timeline_export_interchange)
     routes.post(EXPORT_SUBTITLES_ROUTE)(timeline_export_subtitles)
@@ -3371,15 +3536,18 @@ def register():
     agent_routes.register(instance)
     if hasattr(instance, "app") and hasattr(instance.app, "on_startup") and hasattr(instance.app, "on_cleanup"):
         runner = studio_batches.get_runner(instance)
+        dq_runner = delivery_queue.get_runner(instance)
 
         async def _batches_start(app):
             await runner.start()
+            await dq_runner.start()
             try:
                 await _run(_SEQUENCE_EXECUTOR, project_store.cleanup_stale_deleting_media)
             except Exception:
                 logger.debug("routes: startup cleanup of stale deleting media failed", exc_info=True)
 
         async def _batches_close(app):
+            await dq_runner.close()
             await runner.close()
 
         async def _executors_close(app):

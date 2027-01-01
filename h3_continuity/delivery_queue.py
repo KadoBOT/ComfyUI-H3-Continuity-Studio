@@ -1,0 +1,983 @@
+"""Persistent server-side sequential delivery render queue for H3 Continuity Studio."""
+
+from __future__ import annotations
+
+import asyncio
+import functools
+import json
+import logging
+import threading
+import time
+import uuid
+from typing import Any, Callable, Iterable
+
+from . import delivery, studio_db
+
+logger = logging.getLogger(__name__)
+
+VALID_STATES = frozenset({"queued", "running", "succeeded", "failed", "cancelled"})
+ACTIVE_STATES = frozenset({"queued", "running"})
+TERMINAL_STATES = frozenset({"succeeded", "failed", "cancelled"})
+RETRYABLE_STATES = frozenset({"failed", "cancelled"})
+VALID_QUALITIES = frozenset({"master", "draft"})
+DEFAULT_FULL_VIDEO_CRF = 18
+INTERRUPTED_ON_RESTART_MESSAGE = "Interrupted on server restart. Retry this job to encode it again."
+MAX_RETAINED_TERMINAL_PER_SEQUENCE = 50
+
+
+class DeliveryQueueError(ValueError):
+    """Structured error raised by delivery render queue storage and validation."""
+
+    def __init__(
+        self,
+        code: str,
+        message: str | None = None,
+        *,
+        status: int = 400,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message or code)
+        self.code = code
+        self.status = status
+        self.details = details
+
+
+def _encode_json(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+
+
+def _decode_json(raw: Any, default: Any) -> Any:
+    if raw is None or raw == "":
+        return default
+    if not isinstance(raw, str):
+        return raw
+    try:
+        return json.loads(raw)
+    except (ValueError, TypeError):
+        return default
+
+
+def public_summary(row: dict[str, Any]) -> dict[str, Any]:
+    """Build a public delivery queue job summary (omits large raw request_json timeline payload)."""
+    spec = _decode_json(row.get("delivery_spec_json"), {})
+    if not isinstance(spec, dict):
+        spec = {}
+    output = _decode_json(row.get("output_json"), None)
+    if output is not None and not isinstance(output, dict):
+        output = None
+    return {
+        "id": row["id"],
+        "sequence": row["sequence"],
+        "state": row["state"],
+        "quality": row.get("quality") or "master",
+        "delivery_spec": spec,
+        "output": output,
+        "error": str(row.get("error") or ""),
+        "cancel_requested": bool(row.get("cancel_requested")),
+        "created": float(row["created"]),
+        "updated": float(row["updated"]),
+        "started": float(row["started"]) if row.get("started") is not None else None,
+        "finished": float(row["finished"]) if row.get("finished") is not None else None,
+    }
+
+
+def _validate_single_job_payload(
+    raw_job: Any,
+    *,
+    defaults: dict[str, Any] | None = None,
+    check_available: bool = True,
+) -> tuple[str, str, dict[str, Any], dict[str, Any]]:
+    """Validate and normalize one delivery job payload.
+
+    Returns `(sequence, quality, request_body, normalized_delivery_spec)`.
+    """
+    if not isinstance(raw_job, dict):
+        raise DeliveryQueueError(
+            "invalid_delivery_spec",
+            "Each delivery queue job must be a JSON object.",
+            status=400,
+        )
+    merged: dict[str, Any] = {}
+    if isinstance(defaults, dict):
+        for key, val in defaults.items():
+            if key not in ("jobs", "auto_start", "start"):
+                merged[key] = val
+    for key, val in raw_job.items():
+        if key not in ("jobs", "auto_start", "start"):
+            merged[key] = val
+
+    seq_raw = merged.get("name") or merged.get("sequence")
+    if not isinstance(seq_raw, str) or not seq_raw.strip():
+        raise DeliveryQueueError(
+            "invalid_delivery_spec",
+            "Delivery queue job requires a non-empty sequence 'name'.",
+            status=400,
+        )
+    sequence = seq_raw.strip()
+    merged["name"] = sequence
+
+    quality = str(merged.get("quality") or "master").strip().lower()
+    if quality not in VALID_QUALITIES:
+        raise DeliveryQueueError(
+            "invalid_delivery_spec",
+            f"Delivery queue quality must be 'master' or 'draft', got {quality!r}.",
+            status=400,
+        )
+    merged["quality"] = quality
+
+    try:
+        color_match = merged.get("color_match")
+        if color_match is not None and color_match != "":
+            cm = str(color_match).strip().lower()
+            if cm not in ("off", "scene_lock", "seam_grade"):
+                raise ValueError(
+                    f"Unknown color_match {color_match!r}; choose one of 'off', 'scene_lock', 'seam_grade'."
+                )
+        for bool_field in ("declick_seams", "balance_clips"):
+            if bool_field in merged and merged[bool_field] is not None and not isinstance(merged[bool_field], bool):
+                raise ValueError(f"{bool_field} must be a boolean.")
+        spec = delivery.resolve_delivery_spec(
+            merged,
+            default_crf=DEFAULT_FULL_VIDEO_CRF,
+            check_available=check_available,
+        )
+    except (ValueError, TypeError) as exc:
+        raise DeliveryQueueError("invalid_delivery_spec", str(exc), status=400) from exc
+
+    return sequence, quality, merged, spec
+
+
+def _prune_terminal_rows_in_tx(db, sequence: str) -> int:
+    rows = db.execute(
+        """
+        SELECT id FROM delivery_queue_jobs
+        WHERE sequence = ? AND state IN ('succeeded', 'failed', 'cancelled')
+        ORDER BY COALESCE(finished, updated, created) DESC, created DESC, rowid DESC
+        """,
+        (sequence,),
+    ).fetchall()
+    if len(rows) <= MAX_RETAINED_TERMINAL_PER_SEQUENCE:
+        return 0
+    to_delete = [row["id"] for row in rows[MAX_RETAINED_TERMINAL_PER_SEQUENCE:]]
+    placeholders = ",".join("?" for _ in to_delete)
+    db.execute(f"DELETE FROM delivery_queue_jobs WHERE id IN ({placeholders})", to_delete)
+    return len(to_delete)
+
+
+def enqueue_jobs(
+    body: dict[str, Any],
+    *,
+    check_available: bool = True,
+    db_path: str | None = None,
+) -> list[dict[str, Any]]:
+    """Validate and atomically enqueue one or more delivery jobs into SQLite."""
+    if not isinstance(body, dict):
+        raise DeliveryQueueError(
+            "invalid_delivery_spec",
+            "Delivery queue request must be a JSON object.",
+            status=400,
+        )
+
+    if "jobs" in body:
+        raw_jobs = body.get("jobs")
+        if not isinstance(raw_jobs, list) or not raw_jobs:
+            raise DeliveryQueueError(
+                "invalid_delivery_spec",
+                "'jobs' must be a non-empty list of delivery job objects.",
+                status=400,
+            )
+        validated = [
+            _validate_single_job_payload(item, defaults=body, check_available=check_available)
+            for item in raw_jobs
+        ]
+    else:
+        validated = [
+            _validate_single_job_payload(body, defaults=None, check_available=check_available)
+        ]
+
+    base_now = time.time()
+    created_ids: list[str] = []
+    with studio_db.transaction(db_path) as db:
+        for idx, (sequence, quality, request_body, spec) in enumerate(validated):
+            job_id = uuid.uuid4().hex[:16]
+            stamp = base_now + idx * 1e-6
+            db.execute(
+                """
+                INSERT INTO delivery_queue_jobs (
+                    id, sequence, state, quality, request_json, delivery_spec_json,
+                    output_json, error, cancel_requested, created, updated, started, finished
+                ) VALUES (?, ?, 'queued', ?, ?, ?, NULL, '', 0, ?, ?, NULL, NULL)
+                """,
+                (
+                    job_id,
+                    sequence,
+                    quality,
+                    _encode_json(request_body),
+                    _encode_json(spec),
+                    stamp,
+                    stamp,
+                ),
+            )
+            created_ids.append(job_id)
+
+        placeholders = ",".join("?" for _ in created_ids)
+        rows = db.execute(
+            f"SELECT * FROM delivery_queue_jobs WHERE id IN ({placeholders}) ORDER BY created ASC, rowid ASC",
+            created_ids,
+        ).fetchall()
+    return [public_summary(dict(row)) for row in rows]
+
+
+def get_job(
+    job_id: str,
+    *,
+    include_request: bool = False,
+    db_path: str | None = None,
+) -> dict[str, Any] | None:
+    """Fetch a single delivery queue job summary by ID."""
+    if not isinstance(job_id, str) or not job_id.strip():
+        return None
+    with studio_db.connect(db_path) as db:
+        row = db.execute(
+            "SELECT * FROM delivery_queue_jobs WHERE id = ?",
+            (job_id.strip(),),
+        ).fetchone()
+    if row is None:
+        return None
+    data = dict(row)
+    summary = public_summary(data)
+    if include_request:
+        summary["request"] = _decode_json(data.get("request_json"), {})
+    return summary
+
+
+def list_jobs(
+    *,
+    sequence: str | None = None,
+    state: str | None = None,
+    db_path: str | None = None,
+) -> list[dict[str, Any]]:
+    """List delivery queue jobs ordered with active/queued jobs first (FIFO), then terminal jobs (newest first)."""
+    clauses: list[str] = []
+    params: list[Any] = []
+    if sequence is not None and str(sequence).strip():
+        clauses.append("sequence = ?")
+        params.append(str(sequence).strip())
+    if state is not None and str(state).strip():
+        st = str(state).strip().lower()
+        if st not in VALID_STATES:
+            raise DeliveryQueueError(
+                "invalid_state",
+                f"Unknown delivery queue state {state!r}; choose one of {', '.join(sorted(VALID_STATES))}.",
+                status=400,
+            )
+        clauses.append("state = ?")
+        params.append(st)
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    sql = (
+        f"SELECT * FROM delivery_queue_jobs {where} "
+        "ORDER BY CASE state WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END ASC, "
+        "CASE WHEN state IN ('running', 'queued') THEN created END ASC, "
+        "COALESCE(finished, updated, created) DESC, rowid DESC"
+    )
+    with studio_db.connect(db_path) as db:
+        rows = db.execute(sql, params).fetchall()
+    return [public_summary(dict(row)) for row in rows]
+
+
+def recover_interrupted_jobs(*, db_path: str | None = None) -> list[dict[str, Any]]:
+    """Transition any jobs left in 'running' state on startup to 'failed' so users can retry them."""
+    now = time.time()
+    with studio_db.transaction(db_path) as db:
+        rows = db.execute(
+            "SELECT id, sequence FROM delivery_queue_jobs WHERE state = 'running' ORDER BY created ASC"
+        ).fetchall()
+        if not rows:
+            return []
+        ids = [row["id"] for row in rows]
+        sequences = {row["sequence"] for row in rows}
+        placeholders = ",".join("?" for _ in ids)
+        db.execute(
+            f"""
+            UPDATE delivery_queue_jobs
+            SET state = 'failed',
+                error = ?,
+                cancel_requested = 0,
+                updated = ?,
+                finished = ?
+            WHERE id IN ({placeholders})
+            """,
+            [INTERRUPTED_ON_RESTART_MESSAGE, now, now, *ids],
+        )
+        for seq in sequences:
+            _prune_terminal_rows_in_tx(db, seq)
+        updated_rows = db.execute(
+            f"SELECT * FROM delivery_queue_jobs WHERE id IN ({placeholders}) ORDER BY created ASC",
+            ids,
+        ).fetchall()
+    return [public_summary(dict(row)) for row in updated_rows]
+
+
+def claim_next_queued_job(
+    *,
+    sequence: str | None = None,
+    sequences: Iterable[str] | None = None,
+    db_path: str | None = None,
+) -> dict[str, Any] | None:
+    """Atomically claim the oldest queued job and transition it to 'running'."""
+    now = time.time()
+    seq_filter: list[str] | None = None
+    if sequence is not None and str(sequence).strip():
+        seq_filter = [str(sequence).strip()]
+    elif sequences is not None:
+        cleaned = [str(s).strip() for s in sequences if s is not None and str(s).strip()]
+        if not cleaned:
+            return None
+        seq_filter = sorted(set(cleaned))
+
+    with studio_db.transaction(db_path) as db:
+        if seq_filter is not None:
+            placeholders = ",".join("?" for _ in seq_filter)
+            row = db.execute(
+                f"""
+                SELECT * FROM delivery_queue_jobs
+                WHERE state = 'queued' AND sequence IN ({placeholders})
+                ORDER BY created ASC, rowid ASC
+                LIMIT 1
+                """,
+                seq_filter,
+            ).fetchone()
+        else:
+            row = db.execute(
+                """
+                SELECT * FROM delivery_queue_jobs
+                WHERE state = 'queued'
+                ORDER BY created ASC, rowid ASC
+                LIMIT 1
+                """
+            ).fetchone()
+        if row is None:
+            return None
+        job_id = row["id"]
+        db.execute(
+            """
+            UPDATE delivery_queue_jobs
+            SET state = 'running',
+                error = '',
+                cancel_requested = 0,
+                started = ?,
+                updated = ?,
+                finished = NULL
+            WHERE id = ? AND state = 'queued'
+            """,
+            (now, now, job_id),
+        )
+        updated = db.execute(
+            "SELECT * FROM delivery_queue_jobs WHERE id = ?",
+            (job_id,),
+        ).fetchone()
+    if updated is None:
+        return None
+    data = dict(updated)
+    summary = public_summary(data)
+    summary["request"] = _decode_json(data.get("request_json"), {})
+    return summary
+
+
+def complete_job(
+    job_id: str,
+    *,
+    state: str,
+    output: dict[str, Any] | None = None,
+    error: str = "",
+    db_path: str | None = None,
+) -> dict[str, Any]:
+    """Transition a running job to a terminal state ('succeeded', 'failed', or 'cancelled')."""
+    if state not in TERMINAL_STATES:
+        raise DeliveryQueueError("invalid_state", f"Invalid terminal state: {state!r}.", status=400)
+    now = time.time()
+    with studio_db.transaction(db_path) as db:
+        row = db.execute(
+            "SELECT * FROM delivery_queue_jobs WHERE id = ?",
+            (job_id,),
+        ).fetchone()
+        if row is None:
+            raise DeliveryQueueError("job_not_found", f"Delivery queue job {job_id!r} not found.", status=404)
+        output_json = _encode_json(output) if output is not None else None
+        db.execute(
+            """
+            UPDATE delivery_queue_jobs
+            SET state = ?,
+                output_json = ?,
+                error = ?,
+                cancel_requested = 0,
+                updated = ?,
+                finished = ?
+            WHERE id = ?
+            """,
+            (state, output_json, str(error or ""), now, now, job_id),
+        )
+        _prune_terminal_rows_in_tx(db, row["sequence"])
+        updated = db.execute(
+            "SELECT * FROM delivery_queue_jobs WHERE id = ?",
+            (job_id,),
+        ).fetchone()
+    return public_summary(dict(updated))
+
+
+def mark_job_cancelled(job_id: str, *, db_path: str | None = None) -> tuple[dict[str, Any], bool]:
+    """Cancel a queued job immediately or mark cancel_requested on a running job.
+
+    Returns `(summary, was_running)`.
+    """
+    now = time.time()
+    with studio_db.transaction(db_path) as db:
+        row = db.execute(
+            "SELECT * FROM delivery_queue_jobs WHERE id = ?",
+            (job_id,),
+        ).fetchone()
+        if row is None:
+            raise DeliveryQueueError("job_not_found", f"Delivery queue job {job_id!r} not found.", status=404)
+        current_state = row["state"]
+        if current_state == "queued":
+            db.execute(
+                """
+                UPDATE delivery_queue_jobs
+                SET state = 'cancelled',
+                    cancel_requested = 0,
+                    error = '',
+                    updated = ?,
+                    finished = ?
+                WHERE id = ?
+                """,
+                (now, now, job_id),
+            )
+            _prune_terminal_rows_in_tx(db, row["sequence"])
+            updated = db.execute("SELECT * FROM delivery_queue_jobs WHERE id = ?", (job_id,)).fetchone()
+            return public_summary(dict(updated)), False
+        if current_state == "running":
+            db.execute(
+                """
+                UPDATE delivery_queue_jobs
+                SET cancel_requested = 1,
+                    updated = ?
+                WHERE id = ?
+                """,
+                (now, job_id),
+            )
+            updated = db.execute("SELECT * FROM delivery_queue_jobs WHERE id = ?", (job_id,)).fetchone()
+            return public_summary(dict(updated)), True
+        raise DeliveryQueueError(
+            "invalid_state",
+            f"Delivery queue job {job_id!r} is already {current_state} and cannot be cancelled.",
+            status=409,
+        )
+
+
+def retry_job_record(job_id: str, *, db_path: str | None = None) -> dict[str, Any]:
+    """Re-enqueue a failed or cancelled delivery queue job."""
+    now = time.time()
+    with studio_db.transaction(db_path) as db:
+        row = db.execute(
+            "SELECT * FROM delivery_queue_jobs WHERE id = ?",
+            (job_id,),
+        ).fetchone()
+        if row is None:
+            raise DeliveryQueueError("job_not_found", f"Delivery queue job {job_id!r} not found.", status=404)
+        current_state = row["state"]
+        if current_state not in RETRYABLE_STATES:
+            raise DeliveryQueueError(
+                "invalid_state",
+                f"Delivery queue job {job_id!r} is {current_state}; only failed or cancelled jobs can be retried.",
+                status=409,
+            )
+        db.execute(
+            """
+            UPDATE delivery_queue_jobs
+            SET state = 'queued',
+                output_json = NULL,
+                error = '',
+                cancel_requested = 0,
+                started = NULL,
+                finished = NULL,
+                updated = ?
+            WHERE id = ?
+            """,
+            (now, job_id),
+        )
+        updated = db.execute("SELECT * FROM delivery_queue_jobs WHERE id = ?", (job_id,)).fetchone()
+    return public_summary(dict(updated))
+
+
+def _is_building_status(status: dict[str, Any], *, is_default_mp4: bool) -> bool:
+    dv = status.get("delivery_video")
+    if isinstance(dv, dict) and dv.get("building"):
+        return True
+    if is_default_mp4:
+        if status.get("full_video_building"):
+            return True
+        ve = status.get("video_export")
+        if isinstance(ve, dict) and ve.get("building"):
+            return True
+    return False
+
+
+def _extract_output_from_status(
+    status: dict[str, Any],
+    *,
+    is_default_mp4: bool,
+) -> tuple[dict[str, Any] | None, str]:
+    """Extract output metadata dict and error string from a finished build/status payload."""
+    dv = status.get("delivery_video")
+    if not is_default_mp4:
+        if isinstance(dv, dict):
+            if dv.get("error"):
+                return None, str(dv["error"])
+            if dv.get("file"):
+                return {
+                    "kind": "delivery",
+                    "file": dv["file"],
+                    "stems": dv.get("stems") or [],
+                    "subtitles": dv.get("subtitles") or [],
+                    "loudness": dv.get("loudness"),
+                }, ""
+        err = status.get("export_error") or (status.get("video_export") or {}).get("error") or ""
+        if err:
+            return None, str(err)
+        if status.get("full_video"):
+            return {
+                "kind": "full",
+                "file": status["full_video"],
+                "stems": [],
+                "subtitles": [],
+                "loudness": None,
+            }, ""
+        return None, "Delivery build finished without producing an output file."
+
+    err = status.get("export_error") or (status.get("video_export") or {}).get("error") or ""
+    if err:
+        return None, str(err)
+    if isinstance(status.get("full_video"), dict):
+        return {
+            "kind": "full",
+            "file": status["full_video"],
+            "stems": [],
+            "subtitles": [],
+            "loudness": None,
+        }, ""
+    if isinstance(dv, dict) and dv.get("file"):
+        return {
+            "kind": "delivery",
+            "file": dv["file"],
+            "stems": dv.get("stems") or [],
+            "subtitles": dv.get("subtitles") or [],
+            "loudness": dv.get("loudness"),
+        }, ""
+    return None, "Master video build finished without producing an output file."
+
+
+def _default_build_fn(body: dict[str, Any], *, cancelled: threading.Event | None = None) -> dict[str, Any]:
+    from . import timeline_node
+
+    return timeline_node.request_video_build(body, cancelled=cancelled)
+
+
+def _default_status_fn(body: dict[str, Any], *, cancelled: threading.Event | None = None) -> dict[str, Any]:
+    from . import timeline_node
+
+    return timeline_node.request_status(body, cancelled=cancelled)
+
+
+def _default_folder_for_sequence(sequence: str) -> str | None:
+    try:
+        from . import nodes as continuity, store
+
+        return store.sequence_dir(continuity.sequences_root(), sequence)
+    except Exception:
+        return None
+
+
+def _default_wait_fn(folder: str, timeout: float = 0.5) -> None:
+    from . import nodes as continuity
+
+    continuity.wait_full_video(folder, timeout=timeout)
+
+
+def _default_is_building_folder_fn(folder: str) -> bool:
+    from . import nodes as continuity
+
+    return bool(continuity.has_active_video_build(folder))
+
+
+class DeliveryQueueRunner:
+    """Single-flight sequential background worker for persistent delivery render queue jobs."""
+
+    def __init__(
+        self,
+        server: Any = None,
+        *,
+        db_path: str | None = None,
+        executor: Any = None,
+        build_fn: Callable[..., dict[str, Any]] | None = None,
+        status_fn: Callable[..., dict[str, Any]] | None = None,
+        wait_fn: Callable[[str, float], None] | None = None,
+        is_building_folder_fn: Callable[[str], bool] | None = None,
+        folder_fn: Callable[[str], str | None] | None = None,
+        check_available: bool = True,
+    ) -> None:
+        self._server = server
+        self._db_path = db_path
+        self._executor = executor
+        self._build_fn = build_fn or _default_build_fn
+        self._status_fn = status_fn or _default_status_fn
+        self._wait_fn = wait_fn or _default_wait_fn
+        self._is_building_folder_fn = is_building_folder_fn or _default_is_building_folder_fn
+        self._folder_fn = folder_fn or _default_folder_for_sequence
+        self._check_available = check_available
+
+        self._state_lock = threading.Lock()
+        self._worker_task: asyncio.Task | None = None
+        self._active_job_id: str | None = None
+        self._active_cancel_event: threading.Event | None = None
+        self._run_all_sequences = False
+        self._requested_sequences: set[str] = set()
+        self._intent_generation = 0
+        self._closing = False
+        self._recovered = False
+
+    def attach_server(self, server: Any) -> None:
+        if server is not None:
+            self._server = server
+
+    def is_running(self) -> bool:
+        with self._state_lock:
+            task = self._worker_task
+            if task is not None and not task.done():
+                return True
+            return self._active_job_id is not None
+
+    def active_job_id(self) -> str | None:
+        with self._state_lock:
+            return self._active_job_id
+
+    def _emit_updated(self, job: dict[str, Any] | None = None) -> None:
+        server = self._server
+        if server is None:
+            return
+        send_sync = getattr(server, "send_sync", None)
+        if not callable(send_sync):
+            return
+        payload: dict[str, Any] = {"running": self.is_running()}
+        if job is not None:
+            payload["job"] = job
+        try:
+            send_sync("h3c-delivery-queue-updated", payload)
+        except Exception:
+            logger.debug("delivery_queue: failed to emit websocket update", exc_info=True)
+
+    async def start(self) -> list[dict[str, Any]]:
+        """Recover any interrupted running jobs from a previous server process."""
+        self._closing = False
+        recovered = await self._run_db(recover_interrupted_jobs, db_path=self._db_path)
+        self._recovered = True
+        for job in recovered:
+            self._emit_updated(job)
+        return recovered
+
+    async def close(self) -> None:
+        """Signal any active job to cancel and stop the background worker on server shutdown."""
+        self._closing = True
+        with self._state_lock:
+            cancel_ev = self._active_cancel_event
+            task = self._worker_task
+        if cancel_ev is not None:
+            cancel_ev.set()
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await asyncio.wait_for(task, timeout=2.0)
+            except (asyncio.CancelledError, asyncio.TimeoutError):
+                pass
+            except Exception:
+                logger.debug("delivery_queue: worker shutdown error", exc_info=True)
+
+    async def _run_db(self, fn: Callable, *args, **kwargs):
+        loop = asyncio.get_running_loop()
+        call = functools.partial(fn, *args, **kwargs)
+        return await loop.run_in_executor(self._executor, call)
+
+    async def enqueue_jobs(self, body: dict[str, Any]) -> list[dict[str, Any]]:
+        jobs = await self._run_db(
+            enqueue_jobs,
+            body,
+            check_available=self._check_available,
+            db_path=self._db_path,
+        )
+        for job in jobs:
+            self._emit_updated(job)
+        if body.get("auto_start") or body.get("start"):
+            seen: set[str] = set()
+            for job in jobs:
+                seq = str(job.get("sequence") or "").strip()
+                if seq and seq not in seen:
+                    seen.add(seq)
+                    await self.start_queue(sequence=seq)
+            if not seen:
+                await self.start_queue()
+        return jobs
+
+    async def list_jobs(
+        self,
+        *,
+        sequence: str | None = None,
+        state: str | None = None,
+    ) -> list[dict[str, Any]]:
+        if not self._recovered:
+            await self.start()
+        return await self._run_db(list_jobs, sequence=sequence, state=state, db_path=self._db_path)
+
+    async def start_queue(self, *, sequence: str | None = None) -> tuple[bool, list[dict[str, Any]]]:
+        """Ensure the single sequential background worker is running if queued jobs exist.
+
+        When the worker is already encoding another sequence, accepted start intent for the
+        requested sequence (or all sequences when ``sequence`` is ``None``) is preserved so the
+        running worker drains those queued jobs sequentially before exiting.
+        """
+        if not self._recovered:
+            await self.start()
+        target_seq = str(sequence).strip() if sequence is not None and str(sequence).strip() else None
+        loop = asyncio.get_running_loop()
+        started = False
+        intent_updated = False
+        with self._state_lock:
+            queued = list_jobs(sequence=target_seq, state="queued", db_path=self._db_path)
+            if queued:
+                if target_seq is None:
+                    self._run_all_sequences = True
+                else:
+                    self._requested_sequences.add(target_seq)
+                self._intent_generation += 1
+                intent_updated = True
+                if self._worker_task is None or self._worker_task.done():
+                    self._worker_task = loop.create_task(self._worker_loop())
+                    started = True
+        jobs = await self._run_db(list_jobs, sequence=target_seq, db_path=self._db_path)
+        if started or intent_updated:
+            self._emit_updated()
+        return started, jobs
+
+    async def cancel_job(self, job_id: str) -> dict[str, Any]:
+        summary, was_running = await self._run_db(
+            mark_job_cancelled,
+            job_id,
+            db_path=self._db_path,
+        )
+        if was_running:
+            with self._state_lock:
+                if self._active_job_id == job_id and self._active_cancel_event is not None:
+                    self._active_cancel_event.set()
+        self._emit_updated(summary)
+        return summary
+
+    async def retry_job(self, job_id: str, *, auto_start: bool = False) -> dict[str, Any]:
+        summary = await self._run_db(
+            retry_job_record,
+            job_id,
+            db_path=self._db_path,
+        )
+        self._emit_updated(summary)
+        if auto_start:
+            seq = str(summary.get("sequence") or "").strip() or None
+            await self.start_queue(sequence=seq)
+        return summary
+
+    async def wait_idle(self, timeout: float | None = None) -> None:
+        """Wait for the active worker task to drain all queued jobs (useful in tests)."""
+        deadline = None if timeout is None else (time.monotonic() + timeout)
+        while True:
+            with self._state_lock:
+                task = self._worker_task
+            if task is None or task.done():
+                return
+            if deadline is None:
+                await task
+            else:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise asyncio.TimeoutError()
+                await asyncio.wait_for(asyncio.shield(task), timeout=remaining)
+
+    def _execute_one_job_sync(
+        self,
+        job: dict[str, Any],
+        cancel_event: threading.Event,
+    ) -> tuple[str, dict[str, Any] | None, str]:
+        """Run one delivery job synchronously in a worker thread, waiting for any background encode thread."""
+        request_body = dict(job.get("request") or {})
+        spec = job.get("delivery_spec") or {}
+        is_default_mp4 = bool(spec.get("is_default_mp4", False))
+        sequence = str(job.get("sequence") or request_body.get("name") or "")
+        folder = self._folder_fn(sequence) if sequence else None
+
+        # Wait if a prior single-flight encode on this sequence is still finishing.
+        if folder and self._is_building_folder_fn(folder):
+            while self._is_building_folder_fn(folder):
+                if cancel_event.is_set() or self._closing:
+                    return "cancelled", None, ""
+                self._wait_fn(folder, 0.25)
+
+        if cancel_event.is_set() or self._closing:
+            return "cancelled", None, ""
+
+        try:
+            result = self._build_fn(request_body, cancelled=cancel_event)
+        except Exception as exc:
+            if cancel_event.is_set() or type(exc).__name__ == "RequestCancelled":
+                return "cancelled", None, ""
+            return "failed", None, str(exc)
+
+        if not isinstance(result, dict):
+            return "failed", None, "Delivery build returned an invalid response."
+        if result.get("ok") is False:
+            if cancel_event.is_set():
+                return "cancelled", None, ""
+            return "failed", None, str(result.get("error") or "Delivery build failed.")
+
+        final_status = result
+        if _is_building_status(result, is_default_mp4=is_default_mp4):
+            # Wait sequentially for the background ffmpeg thread to exit before starting any next job.
+            if folder:
+                while self._is_building_folder_fn(folder):
+                    self._wait_fn(folder, 0.25)
+            else:
+                time.sleep(0.05)
+
+            if cancel_event.is_set() or self._closing:
+                return "cancelled", None, ""
+
+            try:
+                polled = self._status_fn(request_body, cancelled=cancel_event)
+                if isinstance(polled, dict) and polled.get("ok") is not False:
+                    final_status = polled
+                elif isinstance(polled, dict) and polled.get("error"):
+                    return "failed", None, str(polled["error"])
+            except Exception as exc:
+                if cancel_event.is_set() or type(exc).__name__ == "RequestCancelled":
+                    return "cancelled", None, ""
+                return "failed", None, str(exc)
+
+        if cancel_event.is_set() or self._closing:
+            return "cancelled", None, ""
+
+        output, err = _extract_output_from_status(final_status, is_default_mp4=is_default_mp4)
+        if err:
+            return "failed", None, err
+        return "succeeded", output, ""
+
+    async def _worker_loop(self) -> None:
+        loop = asyncio.get_running_loop()
+        current_task = asyncio.current_task()
+        try:
+            while not self._closing:
+                with self._state_lock:
+                    intent_gen = self._intent_generation
+                    run_all = self._run_all_sequences
+                    req_seqs = tuple(sorted(self._requested_sequences))
+                if not run_all and not req_seqs:
+                    break
+                job = await self._run_db(
+                    claim_next_queued_job,
+                    sequences=None if run_all else req_seqs,
+                    db_path=self._db_path,
+                )
+                if job is None:
+                    with self._state_lock:
+                        if self._intent_generation != intent_gen and not self._closing:
+                            continue
+                        self._active_job_id = None
+                        self._active_cancel_event = None
+                        if self._worker_task is current_task:
+                            self._worker_task = None
+                            self._run_all_sequences = False
+                            self._requested_sequences.clear()
+                    break
+                job_id = job["id"]
+                cancel_event = threading.Event()
+                with self._state_lock:
+                    self._active_job_id = job_id
+                    self._active_cancel_event = cancel_event
+                public_running = {k: v for k, v in job.items() if k != "request"}
+                self._emit_updated(public_running)
+
+                try:
+                    final_state, output, error = await loop.run_in_executor(
+                        self._executor,
+                        functools.partial(self._execute_one_job_sync, job, cancel_event),
+                    )
+                except asyncio.CancelledError:
+                    cancel_event.set()
+                    if not self._closing:
+                        try:
+                            completed = await self._run_db(
+                                complete_job,
+                                job_id,
+                                state="cancelled",
+                                output=None,
+                                error="",
+                                db_path=self._db_path,
+                            )
+                            self._emit_updated(completed)
+                        except Exception:
+                            logger.debug("delivery_queue: failed to mark cancelled job", exc_info=True)
+                    raise
+                except Exception as exc:
+                    final_state, output, error = "failed", None, str(exc)
+                finally:
+                    with self._state_lock:
+                        if self._active_job_id == job_id:
+                            self._active_job_id = None
+                            self._active_cancel_event = None
+
+                if cancel_event.is_set() and final_state != "cancelled":
+                    final_state = "cancelled"
+                    output = None
+                    error = ""
+
+                completed = await self._run_db(
+                    complete_job,
+                    job_id,
+                    state=final_state,
+                    output=output,
+                    error=error,
+                    db_path=self._db_path,
+                )
+                self._emit_updated(completed)
+        finally:
+            with self._state_lock:
+                self._active_job_id = None
+                self._active_cancel_event = None
+                if self._worker_task is current_task:
+                    self._worker_task = None
+                    self._run_all_sequences = False
+                    self._requested_sequences.clear()
+            self._emit_updated()
+
+
+_RUNNER_LOCK = threading.Lock()
+_RUNNER: DeliveryQueueRunner | None = None
+
+
+def get_runner(server: Any = None) -> DeliveryQueueRunner:
+    global _RUNNER
+    with _RUNNER_LOCK:
+        if _RUNNER is None:
+            _RUNNER = DeliveryQueueRunner(server=server)
+        elif server is not None:
+            _RUNNER.attach_server(server)
+        return _RUNNER
+
+
+def _reset_runner_for_tests() -> None:
+    global _RUNNER
+    with _RUNNER_LOCK:
+        _RUNNER = None

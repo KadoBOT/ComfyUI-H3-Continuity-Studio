@@ -47,7 +47,7 @@ import {
 } from './h3c_queue_feed.mjs?v=21397ccc972f';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=47a24a90c256';
 import { createAsyncLock } from './h3c_async.mjs?v=436057b1a295';
-import { studio } from './h3c_studio.mjs?v=916365fedd97';
+import { studio } from './h3c_studio.mjs?v=8cbc1cda7828';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=bdce70fcd2b1';
 import { computeStudioCapabilities, optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=9c6375399648';
@@ -129,6 +129,8 @@ function setTimelineControl(control, value) {
 const NODE_TYPE = 'H3C_Timeline';
 const STATUS_URL = '/h3c/timeline/status';
 const VIDEO_BUILD_URL = '/h3c/timeline/video/build';
+const DELIVERY_QUEUE_JOBS_URL = '/h3c/timeline/delivery-queue/jobs';
+const DELIVERY_QUEUE_START_URL = '/h3c/timeline/delivery-queue/start';
 const CONTINUOUS_EXPORT_PREFLIGHT_URL = '/h3c/timeline/continuous-export/preflight';
 const EXPORT_STEMS_URL = '/h3c/timeline/export/stems';
 const EXPORT_INTERCHANGE_URL = '/h3c/timeline/export/interchange';
@@ -4955,6 +4957,120 @@ export class TimelineHost {
     }
   }
 
+  async listDeliveryQueue(sequence = null, {signal} = {}) {
+    if (this.projectAttached || this.project) return {ok: true, jobs: [], running: false};
+    const seq = sequence || widgetValue(this.node, 'name') || '';
+    const url = seq
+      ? `${DELIVERY_QUEUE_JOBS_URL}?sequence=${encodeURIComponent(seq)}`
+      : DELIVERY_QUEUE_JOBS_URL;
+    try {
+      const response = await api.fetchApi(url, {
+        method: 'GET',
+        ...(signal ? {signal} : {}),
+      });
+      return await parseExportResponse(response, 'Could not load delivery render queue', {
+        signal,
+        cancelMessage: 'Delivery queue request cancelled.',
+      });
+    } catch (error) {
+      if (isAbortError(error, signal)) {
+        return {ok: false, aborted: true, error: 'Delivery queue request cancelled.'};
+      }
+      return {ok: false, error: `Could not load delivery render queue: ${formatUserError(error, 'Try again.')}`};
+    }
+  }
+
+  async enqueueDeliveryJob(options = null, {signal} = {}) {
+    if (this.projectAttached || this.project) return null;
+    const name = widgetValue(this.node, 'name');
+    if (!name) return {ok: false, error: 'Sequence name is required to queue a delivery job.'};
+    const body = this.requestBody();
+    const payload = options && typeof options === 'object'
+      ? {...body, ...options, quality: options.quality || 'master'}
+      : {...body, quality: 'master'};
+    try {
+      const response = await api.fetchApi(DELIVERY_QUEUE_JOBS_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        ...(signal ? {signal} : {}),
+        body: stringifyJSON(payload),
+      });
+      return await parseExportResponse(response, 'Could not add job to delivery queue', {
+        signal,
+        cancelMessage: 'Delivery queue request cancelled.',
+      });
+    } catch (error) {
+      if (isAbortError(error, signal)) {
+        return {ok: false, aborted: true, error: 'Delivery queue request cancelled.'};
+      }
+      return {ok: false, error: `Could not add job to delivery queue: ${formatUserError(error, 'Try again.')}`};
+    }
+  }
+
+  async startDeliveryQueue({sequence = null, signal} = {}) {
+    if (this.projectAttached || this.project) return null;
+    const seq = sequence || widgetValue(this.node, 'name') || null;
+    try {
+      const response = await api.fetchApi(DELIVERY_QUEUE_START_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        ...(signal ? {signal} : {}),
+        body: stringifyJSON(seq ? {sequence: seq} : {}),
+      });
+      return await parseExportResponse(response, 'Could not start delivery render queue', {
+        signal,
+        cancelMessage: 'Delivery queue request cancelled.',
+      });
+    } catch (error) {
+      if (isAbortError(error, signal)) {
+        return {ok: false, aborted: true, error: 'Delivery queue request cancelled.'};
+      }
+      return {ok: false, error: `Could not start delivery render queue: ${formatUserError(error, 'Try again.')}`};
+    }
+  }
+
+  async cancelDeliveryJob(jobId, {signal} = {}) {
+    if (!jobId) return {ok: false, error: 'Job ID is required.'};
+    try {
+      const response = await api.fetchApi(`${DELIVERY_QUEUE_JOBS_URL}/${encodeURIComponent(jobId)}/cancel`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        ...(signal ? {signal} : {}),
+        body: '{}',
+      });
+      return await parseExportResponse(response, 'Could not cancel delivery job', {
+        signal,
+        cancelMessage: 'Delivery queue request cancelled.',
+      });
+    } catch (error) {
+      if (isAbortError(error, signal)) {
+        return {ok: false, aborted: true, error: 'Delivery queue request cancelled.'};
+      }
+      return {ok: false, error: `Could not cancel delivery job: ${formatUserError(error, 'Try again.')}`};
+    }
+  }
+
+  async retryDeliveryJob(jobId, {start = true, signal} = {}) {
+    if (!jobId) return {ok: false, error: 'Job ID is required.'};
+    try {
+      const response = await api.fetchApi(`${DELIVERY_QUEUE_JOBS_URL}/${encodeURIComponent(jobId)}/retry`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        ...(signal ? {signal} : {}),
+        body: stringifyJSON({start: Boolean(start)}),
+      });
+      return await parseExportResponse(response, 'Could not retry delivery job', {
+        signal,
+        cancelMessage: 'Delivery queue request cancelled.',
+      });
+    } catch (error) {
+      if (isAbortError(error, signal)) {
+        return {ok: false, aborted: true, error: 'Delivery queue request cancelled.'};
+      }
+      return {ok: false, error: `Could not retry delivery job: ${formatUserError(error, 'Try again.')}`};
+    }
+  }
+
   async exportStems(options = {}, {signal} = {}) {
     if (this.projectAttached || this.project) return {ok: false, error: 'Stem export is unavailable on attached API projects.'};
     const name = widgetValue(this.node, 'name');
@@ -5303,6 +5419,17 @@ app.registerExtension({
         }
       });
     }
+    api.addEventListener('h3c-delivery-queue-updated', (event) => {
+      const detail = event?.detail;
+      for (const host of mounted) {
+        try {
+          if (host.removed || host.project) continue;
+          host.studio?.notifyDeliveryQueueUpdated?.(detail);
+        } catch (error) {
+          host.handleComfyError?.('event:h3c-delivery-queue-updated', error);
+        }
+      }
+    });
     api.addEventListener('h3c-batch-updated', (event) => {
       const normalized = normalizeBatchEvent(event?.detail);
       if (!normalized?.sequence) return;
