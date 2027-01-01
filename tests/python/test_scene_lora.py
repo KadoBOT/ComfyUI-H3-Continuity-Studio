@@ -409,11 +409,12 @@ class SceneMemoryLoRATests(unittest.TestCase):
         self.assertIn("loaded cached scene_b1", info_2)
 
         # Standalone reuse across projects via `lora_path` without a Timeline segment:
-        out_ext = scene_lora.H3C_SceneMemoryLoRA.execute(
-            patcher, None, enabled=True, strength=0.85, lora_path=lora_path_1
-        )
+        with mock.patch.object(nodes, "sequences_root", return_value=self.tmpdir):
+            out_ext = scene_lora.H3C_SceneMemoryLoRA.execute(
+                patcher, None, enabled=True, strength=0.85, lora_path=lora_path_1
+            )
         m_ext, ext_file, ext_info = out_ext.args
-        self.assertEqual(ext_file, lora_path_1)
+        self.assertEqual(ext_file, os.path.realpath(lora_path_1))
         self.assertIn("loaded external LoRA", ext_info)
         probe_x = torch.randn((1, 24, 2, 4, 4))
         self.assertTrue(torch.allclose(evaluate_patcher_video(patched_m1, probe_x), evaluate_patcher_video(m_ext, probe_x), atol=1e-6))
@@ -1072,6 +1073,246 @@ class SceneMemoryLoRATests(unittest.TestCase):
             self.assertEqual(layer_info["mode"], "layer")
             self.assertEqual(layer_info["root_index"], 0)
             self.assertEqual(layer_info["root_box"], "b1")
+
+    def test_explicit_lora_path_confines_to_allowed_comfyui_dirs(self):
+        """Explicit lora_path must be confined to .safetensors files inside loras/ or sequence scene_anchors/."""
+        import subprocess
+        import sys
+        import types
+
+        loras_dir = os.path.join(self.tmpdir, "models", "loras")
+        seq_root = os.path.join(self.tmpdir, "output", "h3_sequences")
+        anchors_dir = os.path.join(seq_root, "seq_a", "scene_anchors")
+        outside_dir = os.path.join(self.tmpdir, "outside_root")
+        os.makedirs(loras_dir, exist_ok=True)
+        os.makedirs(anchors_dir, exist_ok=True)
+        os.makedirs(outside_dir, exist_ok=True)
+
+        valid_lora = os.path.join(loras_dir, "valid_scene.safetensors")
+        valid_anchor = os.path.join(anchors_dir, "scene_b1_abc_r4.safetensors")
+        seq_segment_file = os.path.join(seq_root, "seq_a", "seg_0001.safetensors")
+        non_safetensors_in_loras = os.path.join(loras_dir, "notes.txt")
+        canary_txt = os.path.join(outside_dir, "canary_sentinel.txt")
+        canary_st = os.path.join(outside_dir, "canary_outside.safetensors")
+
+        for p, data in (
+            (valid_lora, b"valid-lora"),
+            (valid_anchor, b"valid-anchor"),
+            (seq_segment_file, b"segment-latent"),
+            (non_safetensors_in_loras, b"plain-text"),
+            (canary_txt, b"TOP_SECRET_CANARY_SENTINEL"),
+            (canary_st, b"OUTSIDE_SAFETENSORS_CANARY"),
+        ):
+            with open(p, "wb") as f:
+                f.write(data)
+
+        symlink_escape_lora = os.path.join(loras_dir, "escape_link.safetensors")
+        symlink_escape_anchor = os.path.join(anchors_dir, "escape_anchor.safetensors")
+        symlink_wrong_ext = os.path.join(loras_dir, "wrong_ext_link.safetensors")
+        symlink_dir_escape = os.path.join(loras_dir, "linked_outside_dir")
+        try:
+            os.symlink(canary_st, symlink_escape_lora)
+            os.symlink(canary_st, symlink_escape_anchor)
+            os.symlink(non_safetensors_in_loras, symlink_wrong_ext)
+            os.symlink(outside_dir, symlink_dir_escape, target_is_directory=True)
+            has_symlinks = True
+        except (OSError, NotImplementedError):
+            has_symlinks = False
+
+        junction_dir_escape = os.path.join(loras_dir, "junction_outside_dir")
+        has_junction = False
+        if os.name == "nt":
+            try:
+                proc = subprocess.run(
+                    ["cmd", "/c", "mklink", "/J", junction_dir_escape, outside_dir],
+                    capture_output=True,
+                    check=False,
+                )
+                has_junction = proc.returncode == 0 and os.path.isdir(junction_dir_escape)
+            except OSError:
+                has_junction = False
+
+        fake_fp = types.SimpleNamespace(
+            get_folder_paths=lambda cat: [loras_dir] if cat == "loras" else [],
+            get_full_path=lambda cat, name: (
+                os.path.join(loras_dir, name)
+                if cat == "loras" and os.path.lexists(os.path.join(loras_dir, name))
+                else None
+            ),
+            get_output_directory=lambda: os.path.join(self.tmpdir, "output"),
+        )
+        dummy_model = mock.MagicMock()
+
+        with mock.patch.dict(sys.modules, {"folder_paths": fake_fp}), \
+                mock.patch.object(nodes, "sequences_root", return_value=seq_root):
+            # Blank / empty lora_path remains valid for automatic Timeline scene-bank switching.
+            self.assertIs(scene_lora.H3C_SceneMemoryLoRA.validate_inputs(lora_path=""), True)
+            self.assertIs(scene_lora.H3C_SceneMemoryLoRA.validate_inputs(lora_path="   "), True)
+
+            from h3_continuity import disk_cache
+
+            # Valid relative file in loras/, valid absolute file in loras/, and valid cached file in scene_anchors/.
+            self.assertIs(scene_lora.H3C_SceneMemoryLoRA.validate_inputs(lora_path="valid_scene.safetensors"), True)
+            self.assertIs(scene_lora.H3C_SceneMemoryLoRA.validate_inputs(lora_path=valid_lora), True)
+            self.assertIs(scene_lora.H3C_SceneMemoryLoRA.validate_inputs(lora_path=valid_anchor), True)
+            d_lora = scene_lora.cache_descriptor(None, strength=0.85, lora_path="valid_scene.safetensors")
+            self.assertIsNotNone(d_lora)
+            self.assertIsInstance(d_lora["file_stamp"], str)
+            self.assertEqual(d_lora["file_stamp"], disk_cache.weight_fingerprint_for_path(valid_lora))
+            d_abs_lora = scene_lora.cache_descriptor(None, strength=0.85, lora_path=valid_lora)
+            self.assertIsNotNone(d_abs_lora)
+            self.assertEqual(d_abs_lora["file_stamp"], disk_cache.weight_fingerprint_for_path(valid_lora))
+            d_anchor = scene_lora.cache_descriptor(None, strength=0.85, lora_path=valid_anchor)
+            self.assertIsNotNone(d_anchor)
+            self.assertEqual(d_anchor["file_stamp"], disk_cache.weight_fingerprint_for_path(valid_anchor))
+
+            # Out-of-bounds, traversal (POSIX & Windows backslash), wrong-extension, null-byte,
+            # non-anchor sequence files, directory symlinks/junctions, and file symlink escapes.
+            rejected_paths = [
+                "../../outside_root/canary_sentinel.txt",
+                "../../outside_root/canary_outside.safetensors",
+                r"..\..\outside_root\canary_sentinel.txt",
+                r"..\..\outside_root\canary_outside.safetensors",
+                r"sub\..\..\outside_root\canary_outside.safetensors",
+                "/etc/passwd.safetensors",
+                r"\outside_root\canary_outside.safetensors",
+                r"\valid_scene.safetensors",
+                canary_txt,
+                canary_st,
+                non_safetensors_in_loras,
+                "notes.txt",
+                seq_segment_file,
+                "valid_scene.safetensors\x00.txt",
+                "\x00",
+            ]
+            if has_symlinks:
+                rejected_paths.extend([
+                    "escape_link.safetensors",
+                    symlink_escape_lora,
+                    symlink_escape_anchor,
+                    "wrong_ext_link.safetensors",
+                    "linked_outside_dir/canary_outside.safetensors",
+                    os.path.join(symlink_dir_escape, "canary_outside.safetensors"),
+                ])
+            if has_junction:
+                rejected_paths.extend([
+                    r"junction_outside_dir\canary_outside.safetensors",
+                    os.path.join(junction_dir_escape, "canary_outside.safetensors"),
+                ])
+
+            real_stat = os.stat
+            for bad_path in rejected_paths:
+                with self.subTest(bad_path=bad_path):
+                    res = scene_lora.H3C_SceneMemoryLoRA.validate_inputs(lora_path=bad_path)
+                    self.assertIsNot(res, True, f"validate_inputs must reject {bad_path!r}")
+                    self.assertIsInstance(res, str)
+
+                    with mock.patch.object(scene_lora.os, "stat", wraps=real_stat) as spy_stat, \
+                            mock.patch.object(scene_lora, "safe_open", side_effect=AssertionError("safe_open must not be called")):
+                        with self.assertRaises(ValueError):
+                            scene_lora.cache_descriptor(None, strength=0.85, lora_path=bad_path)
+                        with self.assertRaises(ValueError):
+                            scene_lora.H3C_SceneMemoryLoRA.execute(
+                                dummy_model, None, enabled=True, strength=0.85, lora_path=bad_path
+                            )
+                        spy_stat.assert_not_called()
+
+            # UNC and Win32 device paths must be rejected BEFORE os.path.realpath is invoked on them.
+            unc_and_device_paths = [
+                r"\\attacker\share\evil.safetensors",
+                "//attacker/share/evil.safetensors",
+                r"\\attacker\\share\evil.safetensors",
+                r"\\\attacker\share\evil.safetensors",
+                r"\\attacker.safetensors",
+                r"\\.\pipe\evil.safetensors",
+                r"\\?\C:\loras\evil.safetensors",
+                "//./pipe/evil.safetensors",
+                "//?/C:/loras/evil.safetensors",
+            ]
+            real_realpath = os.path.realpath
+            for bad_net_path in unc_and_device_paths:
+                with self.subTest(bad_net_path=bad_net_path):
+                    with mock.patch.object(scene_lora.os.path, "realpath", wraps=real_realpath) as spy_realpath, \
+                            mock.patch.object(scene_lora.os, "stat", wraps=real_stat) as spy_stat, \
+                            mock.patch.object(scene_lora, "safe_open", side_effect=AssertionError("safe_open must not be called")):
+                        res = scene_lora.H3C_SceneMemoryLoRA.validate_inputs(lora_path=bad_net_path)
+                        self.assertIsNot(res, True)
+                        self.assertIsInstance(res, str)
+                        with self.assertRaises(ValueError):
+                            scene_lora.cache_descriptor(None, strength=0.85, lora_path=bad_net_path)
+                        with self.assertRaises(ValueError):
+                            scene_lora.H3C_SceneMemoryLoRA.execute(
+                                dummy_model, None, enabled=True, strength=0.85, lora_path=bad_net_path
+                            )
+                        called_args = [call.args[0] for call in spy_realpath.call_args_list if call.args]
+                        self.assertNotIn(bad_net_path, called_args)
+                        spy_stat.assert_not_called()
+
+        # get_folder_paths returning [] must fail closed (must NOT fall back to implied_root).
+        empty_roots_fp = types.SimpleNamespace(
+            get_folder_paths=lambda cat: [],
+            get_full_path=lambda cat, name: os.path.join(loras_dir, name) if cat == "loras" else None,
+        )
+        real_realpath = os.path.realpath
+        with mock.patch.dict(sys.modules, {"folder_paths": empty_roots_fp}), \
+                mock.patch.object(nodes, "sequences_root", side_effect=AttributeError("no get_output_directory")):
+            self.assertIsNot(
+                scene_lora.H3C_SceneMemoryLoRA.validate_inputs(lora_path="valid_scene.safetensors"),
+                True,
+            )
+            with self.assertRaises(ValueError):
+                scene_lora.cache_descriptor(None, strength=0.85, lora_path="valid_scene.safetensors")
+            with mock.patch.object(scene_lora.os.path, "realpath", wraps=real_realpath) as spy_realpath:
+                with self.assertRaises(ValueError):
+                    scene_lora.cache_descriptor(None, strength=0.85, lora_path=valid_lora)
+                called_args = [call.args[0] for call in spy_realpath.call_args_list if call.args]
+                self.assertNotIn(valid_lora, called_args)
+
+        # Minimal folder_paths stub without get_folder_paths (matches test_node_cache_contracts.py).
+        minimal_fp = types.SimpleNamespace(
+            get_full_path=lambda cat, name: os.path.join(loras_dir, name) if cat == "loras" else None,
+        )
+        with mock.patch.dict(sys.modules, {"folder_paths": minimal_fp}), \
+                mock.patch.object(nodes, "sequences_root", side_effect=AttributeError("no get_output_directory")):
+            self.assertIs(scene_lora.H3C_SceneMemoryLoRA.validate_inputs(lora_path="valid_scene.safetensors"), True)
+            d_min = scene_lora.cache_descriptor(None, strength=0.85, lora_path="valid_scene.safetensors")
+            self.assertIsNotNone(d_min)
+            self.assertEqual(d_min["file_stamp"], disk_cache.weight_fingerprint_for_path(valid_lora))
+            self.assertIsNot(
+                scene_lora.H3C_SceneMemoryLoRA.validate_inputs(lora_path="../../outside_root/canary_outside.safetensors"),
+                True,
+            )
+            self.assertIsNot(
+                scene_lora.H3C_SceneMemoryLoRA.validate_inputs(lora_path=r"..\..\outside_root\canary_outside.safetensors"),
+                True,
+            )
+            with self.assertRaises(ValueError):
+                scene_lora.cache_descriptor(None, strength=0.85, lora_path=canary_st)
+            if has_symlinks:
+                with self.assertRaises(ValueError):
+                    scene_lora.cache_descriptor(None, strength=0.85, lora_path="escape_link.safetensors")
+                with self.assertRaises(ValueError):
+                    scene_lora.cache_descriptor(
+                        None, strength=0.85, lora_path="linked_outside_dir/canary_outside.safetensors"
+                    )
+
+        # Minimal folder_paths stub with mismatched suffix or filesystem-root collapse must be rejected.
+        mismatched_fp = types.SimpleNamespace(
+            get_full_path=lambda cat, name: canary_st if cat == "loras" else None,
+        )
+        root_collapse_path = os.path.join(os.path.abspath(os.sep), "valid_scene.safetensors")
+        root_collapse_fp = types.SimpleNamespace(
+            get_full_path=lambda cat, name: root_collapse_path if cat == "loras" else None,
+        )
+        for bad_stub in (mismatched_fp, root_collapse_fp):
+            with mock.patch.dict(sys.modules, {"folder_paths": bad_stub}), \
+                    mock.patch.object(nodes, "sequences_root", side_effect=AttributeError("no get_output_directory")):
+                self.assertIsNot(
+                    scene_lora.H3C_SceneMemoryLoRA.validate_inputs(lora_path="valid_scene.safetensors"),
+                    True,
+                )
+                with self.assertRaises(ValueError):
+                    scene_lora.cache_descriptor(None, strength=0.85, lora_path="valid_scene.safetensors")
 
     def test_load_scene_lora_mem_cache_uses_5_tuple_and_invalidates_on_same_size_same_mtime_replace(self):
         from collections import OrderedDict

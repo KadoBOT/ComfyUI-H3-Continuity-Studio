@@ -2286,119 +2286,136 @@ class NodeFingerprintAndNotIdempotentBehaviorTest(unittest.TestCase):
 
         # 5. Same-size, mtime-preserving overwrite invalidates both fingerprint_inputs and cache_descriptor via weight_fingerprint_for_path.
         H3C_SceneMemoryLoRA = scene_lora.H3C_SceneMemoryLoRA
-        ext_lora = Path(self.tmp) / "ext_scene.safetensors"
+        loras_dir = Path(self.tmp) / "loras"
+        loras_dir.mkdir(parents=True, exist_ok=True)
+        ext_lora = loras_dir / "ext_scene.safetensors"
         ext_lora.write_bytes(b"AAAA-scene-lora-v1!!")
         orig_st = os.stat(ext_lora)
 
-        fp_ext_1 = H3C_SceneMemoryLoRA.fingerprint_inputs(enabled=True, strength=0.85, lora_path=str(ext_lora))
-        desc_ext_1 = scene_lora.cache_descriptor(None, strength=0.85, lora_path=str(ext_lora))
-        self.assertIsNotNone(desc_ext_1)
-        self.assertIsInstance(desc_ext_1["file_stamp"], str)
+        import folder_paths as fp_mod
 
-        # Overwrite with identical byte length and preserved st_mtime_ns (atomic replace).
-        tmp_ext = Path(self.tmp) / "ext_scene.tmp"
-        tmp_ext.write_bytes(b"BBBB-scene-lora-v2!!")
-        self.assertEqual(os.path.getsize(tmp_ext), orig_st.st_size)
-        os.utime(tmp_ext, ns=(orig_st.st_atime_ns, orig_st.st_mtime_ns))
-        os.replace(tmp_ext, ext_lora)
+        def _get_lora_folder_paths(cat):
+            return [str(loras_dir)] if cat == "loras" else []
 
-        fp_ext_2 = H3C_SceneMemoryLoRA.fingerprint_inputs(enabled=True, strength=0.85, lora_path=str(ext_lora))
-        desc_ext_2 = scene_lora.cache_descriptor(None, strength=0.85, lora_path=str(ext_lora))
-        self.assertNotEqual(fp_ext_1, fp_ext_2)
-        self.assertNotEqual(desc_ext_1["file_stamp"], desc_ext_2["file_stamp"])
+        def _get_lora_full_path(cat, name):
+            if cat == "loras":
+                cand = os.path.join(str(loras_dir), name)
+                return cand if os.path.isfile(cand) else None
+            return None
 
-        # Same-size, mtime-preserving overwrite of a scene_anchors/ file invalidates fingerprint_inputs and cache_descriptor.
-        anchor_file = Path(exact_path_a)
-        anchor_file.write_bytes(b"1111-anchor-data-v1!")
-        anc_st = os.stat(anchor_file)
-        fp_anc_1 = H3C_SceneMemoryLoRA.fingerprint_inputs(
-            enabled=True, strength=0.85, lora_path="", segment=seg, model=model_a1, rank=4, blocks="0-3"
-        )
-        desc_anc_1 = scene_lora.cache_descriptor(seg, strength=0.85, rank=4, blocks="0-3", model_key=key_a1)
-        tmp_anc = Path(self.tmp) / "anc_replace.tmp"
-        tmp_anc.write_bytes(b"2222-anchor-data-v2!")
-        self.assertEqual(os.path.getsize(tmp_anc), anc_st.st_size)
-        os.utime(tmp_anc, ns=(anc_st.st_atime_ns, anc_st.st_mtime_ns))
-        os.replace(tmp_anc, anchor_file)
-        fp_anc_2 = H3C_SceneMemoryLoRA.fingerprint_inputs(
-            enabled=True, strength=0.85, lora_path="", segment=seg, model=model_a1, rank=4, blocks="0-3"
-        )
-        desc_anc_2 = scene_lora.cache_descriptor(seg, strength=0.85, rank=4, blocks="0-3", model_key=key_a1)
-        self.assertNotEqual(fp_anc_1, fp_anc_2)
-        self.assertNotEqual(desc_anc_1, desc_anc_2)
+        with (
+            mock.patch.object(fp_mod, "get_folder_paths", side_effect=_get_lora_folder_paths, create=True),
+            mock.patch.object(fp_mod, "get_full_path", side_effect=_get_lora_full_path, create=True),
+        ):
+            fp_ext_1 = H3C_SceneMemoryLoRA.fingerprint_inputs(enabled=True, strength=0.85, lora_path=str(ext_lora))
+            desc_ext_1 = scene_lora.cache_descriptor(None, strength=0.85, lora_path=str(ext_lora))
+            self.assertIsNotNone(desc_ext_1)
+            self.assertIsInstance(desc_ext_1["file_stamp"], str)
 
-        # 6. GraphHasher: invalid strength -> Uncacheable; explicit lora_path skips segment resolution & succeeds without is_changed.
-        class _DynPrompt:
-            def __init__(self, graph: dict):
-                self._g = graph
+            # Overwrite with identical byte length and preserved st_mtime_ns (atomic replace).
+            tmp_ext = loras_dir / "ext_scene.tmp"
+            tmp_ext.write_bytes(b"BBBB-scene-lora-v2!!")
+            self.assertEqual(os.path.getsize(tmp_ext), orig_st.st_size)
+            os.utime(tmp_ext, ns=(orig_st.st_atime_ns, orig_st.st_mtime_ns))
+            os.replace(tmp_ext, ext_lora)
 
-            def has_node(self, nid):
-                return str(nid) in self._g
+            fp_ext_2 = H3C_SceneMemoryLoRA.fingerprint_inputs(enabled=True, strength=0.85, lora_path=str(ext_lora))
+            desc_ext_2 = scene_lora.cache_descriptor(None, strength=0.85, lora_path=str(ext_lora))
+            self.assertNotEqual(fp_ext_1, fp_ext_2)
+            self.assertNotEqual(desc_ext_1["file_stamp"], desc_ext_2["file_stamp"])
 
-            def get_node(self, nid):
-                return self._g[str(nid)]
+            # Same-size, mtime-preserving overwrite of a scene_anchors/ file invalidates fingerprint_inputs and cache_descriptor.
+            anchor_file = Path(exact_path_a)
+            anchor_file.write_bytes(b"1111-anchor-data-v1!")
+            anc_st = os.stat(anchor_file)
+            fp_anc_1 = H3C_SceneMemoryLoRA.fingerprint_inputs(
+                enabled=True, strength=0.85, lora_path="", segment=seg, model=model_a1, rank=4, blocks="0-3"
+            )
+            desc_anc_1 = scene_lora.cache_descriptor(seg, strength=0.85, rank=4, blocks="0-3", model_key=key_a1)
+            tmp_anc = Path(self.tmp) / "anc_replace.tmp"
+            tmp_anc.write_bytes(b"2222-anchor-data-v2!")
+            self.assertEqual(os.path.getsize(tmp_anc), anc_st.st_size)
+            os.utime(tmp_anc, ns=(anc_st.st_atime_ns, anc_st.st_mtime_ns))
+            os.replace(tmp_anc, anchor_file)
+            fp_anc_2 = H3C_SceneMemoryLoRA.fingerprint_inputs(
+                enabled=True, strength=0.85, lora_path="", segment=seg, model=model_a1, rank=4, blocks="0-3"
+            )
+            desc_anc_2 = scene_lora.cache_descriptor(seg, strength=0.85, rank=4, blocks="0-3", model_key=key_a1)
+            self.assertNotEqual(fp_anc_1, fp_anc_2)
+            self.assertNotEqual(desc_anc_1, desc_anc_2)
 
-        with mock.patch.dict(sys.modules["nodes"].NODE_CLASS_MAPPINGS, {"H3C_SceneMemoryLoRA": H3C_SceneMemoryLoRA}):
-            for bad_strength in ("not-a-number", None, {}, True, False, float("nan"), float("inf")):
-                with self.subTest(bad_strength=bad_strength):
-                    bad_graph = {
-                        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "h3.safetensors"}},
-                        "5": {
-                            "class_type": "H3C_SceneMemoryLoRA",
-                            "inputs": {
-                                "model": ["1", 0],
-                                "enabled": True,
-                                "strength": bad_strength,
-                                "lora_path": str(ext_lora),
+            # 6. GraphHasher: invalid strength -> Uncacheable; explicit lora_path skips segment resolution & succeeds without is_changed.
+            class _DynPrompt:
+                def __init__(self, graph: dict):
+                    self._g = graph
+
+                def has_node(self, nid):
+                    return str(nid) in self._g
+
+                def get_node(self, nid):
+                    return self._g[str(nid)]
+
+            with mock.patch.dict(sys.modules["nodes"].NODE_CLASS_MAPPINGS, {"H3C_SceneMemoryLoRA": H3C_SceneMemoryLoRA}):
+                for bad_strength in ("not-a-number", None, {}, True, False, float("nan"), float("inf")):
+                    with self.subTest(bad_strength=bad_strength):
+                        bad_graph = {
+                            "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "h3.safetensors"}},
+                            "5": {
+                                "class_type": "H3C_SceneMemoryLoRA",
+                                "inputs": {
+                                    "model": ["1", 0],
+                                    "enabled": True,
+                                    "strength": bad_strength,
+                                    "lora_path": str(ext_lora),
+                                },
                             },
+                        }
+                        h_bad = dc.GraphHasher(_DynPrompt(bad_graph), keys={}, outputs=lambda nid: None)
+                        with self.assertRaises(dc.Uncacheable):
+                            h_bad.node("5")
+
+                # Explicit lora_path with unconnected segment AND without is_changed hashes cleanly (skip_is_changed=True).
+                ext_graph_unconnected = {
+                    "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "h3.safetensors"}},
+                    "5": {
+                        "class_type": "H3C_SceneMemoryLoRA",
+                        "inputs": {
+                            "model": ["1", 0],
+                            "enabled": True,
+                            "strength": 0.85,
+                            "lora_path": str(ext_lora),
                         },
-                    }
-                    h_bad = dc.GraphHasher(_DynPrompt(bad_graph), keys={}, outputs=lambda nid: None)
-                    with self.assertRaises(dc.Uncacheable):
-                        h_bad.node("5")
-
-            # Explicit lora_path with unconnected segment AND without is_changed hashes cleanly (skip_is_changed=True).
-            ext_graph_unconnected = {
-                "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "h3.safetensors"}},
-                "5": {
-                    "class_type": "H3C_SceneMemoryLoRA",
-                    "inputs": {
-                        "model": ["1", 0],
-                        "enabled": True,
-                        "strength": 0.85,
-                        "lora_path": str(ext_lora),
                     },
-                },
-            }
-            h_ext_1 = dc.GraphHasher(_DynPrompt(ext_graph_unconnected), keys={}, outputs=lambda nid: None).node("5")
+                }
+                h_ext_1 = dc.GraphHasher(_DynPrompt(ext_graph_unconnected), keys={}, outputs=lambda nid: None).node("5")
 
-            # Explicit lora_path with an unevaluated linked segment STILL skips segment resolution and matches!
-            ext_graph_uneval_seg = {
-                "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "h3.safetensors"}},
-                "3": {"class_type": "H3C_Timeline", "inputs": {"name": "seq_unused"}},
-                "5": {
-                    "class_type": "H3C_SceneMemoryLoRA",
-                    "inputs": {
-                        "model": ["1", 0],
-                        "segment": ["3", 3],
-                        "enabled": True,
-                        "strength": 0.85,
-                        "lora_path": str(ext_lora),
+                # Explicit lora_path with an unevaluated linked segment STILL skips segment resolution and matches!
+                ext_graph_uneval_seg = {
+                    "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "h3.safetensors"}},
+                    "3": {"class_type": "H3C_Timeline", "inputs": {"name": "seq_unused"}},
+                    "5": {
+                        "class_type": "H3C_SceneMemoryLoRA",
+                        "inputs": {
+                            "model": ["1", 0],
+                            "segment": ["3", 3],
+                            "enabled": True,
+                            "strength": 0.85,
+                            "lora_path": str(ext_lora),
+                        },
                     },
-                },
-            }
-            h_ext_2 = dc.GraphHasher(_DynPrompt(ext_graph_uneval_seg), keys={}, outputs=lambda nid: None).node("5")
-            self.assertEqual(h_ext_1, h_ext_2)
+                }
+                h_ext_2 = dc.GraphHasher(_DynPrompt(ext_graph_uneval_seg), keys={}, outputs=lambda nid: None).node("5")
+                self.assertEqual(h_ext_1, h_ext_2)
 
-            # Overwriting the explicit lora_path file with identical size & mtime invalidates GraphHasher!
-            orig_st2 = os.stat(ext_lora)
-            tmp_ext2 = Path(self.tmp) / "ext_scene2.tmp"
-            tmp_ext2.write_bytes(b"CCCC-scene-lora-v3!!")
-            self.assertEqual(os.path.getsize(tmp_ext2), orig_st2.st_size)
-            os.utime(tmp_ext2, ns=(orig_st2.st_atime_ns, orig_st2.st_mtime_ns))
-            os.replace(tmp_ext2, ext_lora)
-            h_ext_3 = dc.GraphHasher(_DynPrompt(ext_graph_unconnected), keys={}, outputs=lambda nid: None).node("5")
-            self.assertNotEqual(h_ext_1, h_ext_3)
+                # Overwriting the explicit lora_path file with identical size & mtime invalidates GraphHasher!
+                orig_st2 = os.stat(ext_lora)
+                tmp_ext2 = loras_dir / "ext_scene2.tmp"
+                tmp_ext2.write_bytes(b"CCCC-scene-lora-v3!!")
+                self.assertEqual(os.path.getsize(tmp_ext2), orig_st2.st_size)
+                os.utime(tmp_ext2, ns=(orig_st2.st_atime_ns, orig_st2.st_mtime_ns))
+                os.replace(tmp_ext2, ext_lora)
+                h_ext_3 = dc.GraphHasher(_DynPrompt(ext_graph_unconnected), keys={}, outputs=lambda nid: None).node("5")
+                self.assertNotEqual(h_ext_1, h_ext_3)
 
 
 if __name__ == "__main__":
