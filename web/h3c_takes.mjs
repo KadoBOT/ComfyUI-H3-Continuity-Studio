@@ -6,7 +6,7 @@ import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=13b1a5354
 import {drawsSame, ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {decorateIcon, icon} from './h3c_icons.mjs?v=614983894ecd';
 import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=2bba31bcee72';
-import {canCompareTakes, pickDefaultPair, resolveSectionCandidates} from './h3c_compare_player.mjs?v=2b0eef216412';
+import {canCompareTakes, pickDefaultPair, resolveSectionCandidates} from './h3c_compare_player.mjs?v=bb59b92478c5';
 import {formatUserError} from './h3c_copy.mjs?v=9c6375399648';
 
 export const MAX_TAKES = 6;

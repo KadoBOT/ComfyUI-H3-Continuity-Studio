@@ -2565,3 +2565,225 @@ test('Studio unifies Takes header Compare A/B, per-take Compare, and Stage toolb
     media.restore();
   }
 });
+
+test('ComparePlayer structures controls into primary and secondary rows with dynamic overflow fade cues', () => {
+  const media = makeMediaDom();
+  try {
+    const player = new ComparePlayer({
+      srcA: '/view/a.mp4',
+      srcB: '/view/b.mp4',
+      labelA: 'A · Active',
+      labelB: 'B · Saved',
+    });
+
+    assert.equal(player.controls.getAttribute('role'), 'toolbar');
+    assert.equal(player.controls.children.length, 2);
+    assert.equal(player.controls.children[0], player.controlsPrimary);
+    assert.equal(player.controls.children[1], player.controlsSecondary);
+
+    // Primary row contains layout modes, Use Take B, and Exit
+    assert.ok(buttonNamed(player.controlsPrimary, 'Wipe'));
+    assert.ok(buttonNamed(player.controlsPrimary, 'Side-by-side'));
+    assert.ok(buttonNamed(player.controlsPrimary, 'Flip'));
+    assert.ok(buttonNamed(player.controlsPrimary, 'Use Take B'));
+    assert.ok(buttonNamed(player.controlsPrimary, 'Exit'));
+
+    // Secondary row contains wipe presets, pickers, Lead-in, Audio, and Swap A/B
+    assert.ok(buttonNamed(player.controlsSecondary, '-5%'));
+    assert.ok(buttonNamed(player.controlsSecondary, '50%'));
+    assert.ok(buttonNamed(player.controlsSecondary, '+5%'));
+    assert.ok(buttonNamed(player.controlsSecondary, 'Lead-in'));
+    assert.ok(buttonNamed(player.controlsSecondary, 'Mute'));
+    assert.ok(buttonNamed(player.controlsSecondary, 'Swap A/B'));
+    assert.equal(player.controlsSecondaryTrack.contains(player.pickersGroup), true);
+
+    // Simulate horizontal overflow in secondary track
+    const track = player.controlsSecondaryTrack;
+    track.scrollWidth = 620;
+    track.clientWidth = 340;
+    track.scrollLeft = 0;
+    player._syncSecondaryOverflow();
+    assert.equal(player.controlsSecondary.dataset.overflowLeft, 'false');
+    assert.equal(player.controlsSecondary.dataset.overflowRight, 'true');
+
+    // Scroll halfway -> both left and right cues active
+    track.scrollLeft = 120;
+    track.dispatchEvent(new CustomEvent('scroll'));
+    assert.equal(player.controlsSecondary.dataset.overflowLeft, 'true');
+    assert.equal(player.controlsSecondary.dataset.overflowRight, 'true');
+
+    // Scroll to end -> only left cue active
+    track.scrollLeft = 280;
+    track.dispatchEvent(new CustomEvent('scroll'));
+    assert.equal(player.controlsSecondary.dataset.overflowLeft, 'true');
+    assert.equal(player.controlsSecondary.dataset.overflowRight, 'false');
+
+    // Resize wider so no overflow -> both cues off
+    track.clientWidth = 700;
+    track.scrollLeft = 0;
+    player._syncSecondaryOverflow();
+    assert.equal(player.controlsSecondary.dataset.overflowLeft, 'false');
+    assert.equal(player.controlsSecondary.dataset.overflowRight, 'false');
+
+    player.destroy();
+    assert.equal(player._overflowListeners.length, 0);
+  } finally {
+    media.restore();
+  }
+});
+
+test('Studio.showCompare() clears and hides Studio preview badge and exit restores it on render()', () => {
+  const media = makeMediaDom();
+  try {
+    const studio = Object.create(Studio.prototype);
+    for (const name of [
+      'screen', 'badge', 'hint', 'fullButton', 'takeButton', 'switchButton',
+      'fullLinks', 'takeLinks', 'takeOpen', 'takeDownload', 'pinButton',
+      'pinMenu', 'pinNote', 'soundtrackNote', 'exportStatus', 'exportProgress', 'exportMessage',
+    ]) {
+      studio[name] = document.createElement('div');
+    }
+    studio.view = 'take';
+    studio.chosen = null;
+    studio.comparePlayer = null;
+    studio.sequencePlayer = null;
+    studio._compareLayout = 'wipe';
+    studio._compareWipe = 50;
+    studio._compareAudio = 'a';
+    studio._compareSwapped = false;
+    studio._compareReturnView = null;
+    studio.refresh = () => studio.refreshPlayer(idleWatch());
+
+    const activeFile = output('active.mp4');
+    const savedFile = output('saved.mp4');
+    const editor = {
+      selected: 0,
+      playheadFrame: 0,
+      state: { boxes: [{ id: 'box-1', frames: 48, trim_in: 0, trim_out: 48 }] },
+      status: { ok: true, boxes: [{ id: 'box-1', status: 'stale', reason: 'prompt changed', video: { file: activeFile } }] },
+      fullLink: Object.assign(document.createElement('a'), { hidden: true }),
+      cast: { pinTargets: () => [] },
+      takes: {
+        list: { box: 'box-1', found: { ok: true, box: { in_use: { video: activeFile }, takes: [{ folder: 'takes/t1', video: savedFile, usable: true }] } } },
+        boxSection: { kind: 'box', confirm: null },
+      },
+      box() { return this.state.boxes[this.selected]; },
+      statusOf(box) { return this.status.boxes.find((b) => b.id === box?.id) ?? null; },
+      setPlayhead(f) { this.playheadFrame = f; },
+    };
+    studio.host = {
+      editor,
+      runningBox: () => null,
+      viewUrl: (file) => `/view/${file.filename}`,
+    };
+
+    studio.badge.textContent = 'Instant preview · 5 clips';
+    studio.badge.hidden = false;
+
+    const player = studio.showCompare('/view/active.mp4', '/view/saved.mp4', {
+      boxId: 'box-1',
+    });
+    assert.ok(player);
+    assert.equal(studio.badge.textContent, '', 'showCompare() clears badge text immediately');
+    assert.equal(studio.badge.hidden, true, 'showCompare() hides badge immediately');
+
+    // Calling showCompare() again while badge was mutated also keeps it hidden
+    studio.badge.textContent = 'Stale badge';
+    studio.badge.hidden = false;
+    studio.showCompare('/view/active.mp4', '/view/saved2.mp4', { boxId: 'box-1' });
+    assert.equal(studio.badge.textContent, '');
+    assert.equal(studio.badge.hidden, true);
+
+    // Exiting compare mode restores Studio's normal preview badge on the next render() cycle
+    studio.view = 'compare';
+    studio.exitCompare();
+    assert.equal(studio.view, 'take');
+    assert.equal(studio.badge.hidden, false);
+    assert.match(studio.badge.textContent, /Outdated take — prompt changed/);
+
+    studio.comparePlayer?.destroy?.();
+  } finally {
+    media.restore();
+  }
+});
+
+test('ComparePlayer surfaces per-pane error overlay with Retry on videoA, videoB, leadVideoA, and leadVideoB errors', () => {
+  const media = makeMediaDom();
+  try {
+    const player = new ComparePlayer({
+      srcA: '/view/a.mp4',
+      srcB: '/view/b.mp4',
+      labelA: 'A · Active',
+      labelB: 'B · Saved',
+      leadIn: { available: true, clipNumber: 1, url: '/view/lead.mp4', startSec: 0, endSec: 1, durationSec: 1, fps: 24 },
+      leadInEnabled: true,
+    });
+
+    assert.equal(player.errorOverlayA.hidden, true);
+    assert.equal(player.errorOverlayB.hidden, true);
+
+    // 1. videoA error -> shows pane A overlay with labelA and Retry button; Retry reloads videoA and loadedmetadata clears it
+    player.setLeadIn(false);
+    player.videoA.error = { code: 3 };
+    player.videoA.dispatchEvent(new CustomEvent('error'));
+    assert.equal(player.errorOverlayA.hidden, false);
+    assert.equal(player.errorOverlayB.hidden, true);
+    assert.equal(player.errorOverlayA.getAttribute('role'), 'alert');
+    assert.match(player.errorTitleA.textContent, /A · Active/);
+    assert.match(player.errorDetailA.textContent, /decoded/i);
+    assert.equal(player.errorRetryA.disabled, false);
+
+    const loadsBeforeA = player.videoA._loadCalls;
+    player.errorRetryA.click();
+    assert.equal(player.videoA._loadCalls, loadsBeforeA + 1, 'Retry reloads videoA');
+    assert.equal(player.videoA.getAttribute('src'), '/view/a.mp4');
+    assert.equal(player.errorRetryA.disabled, true);
+
+    player.videoA.dispatchEvent(new CustomEvent('loadedmetadata'));
+    assert.equal(player.errorOverlayA.hidden, true, 'loadedmetadata clears videoA error');
+
+    // 2. videoB error -> shows pane B overlay and canplay clears it
+    player.videoB.error = { code: 2 };
+    player.videoB.dispatchEvent(new CustomEvent('error'));
+    assert.equal(player.errorOverlayB.hidden, false);
+    assert.match(player.errorTitleB.textContent, /B · Saved/);
+    const loadsBeforeB = player.videoB._loadCalls;
+    player.errorRetryB.click();
+    assert.equal(player.videoB._loadCalls, loadsBeforeB + 1, 'Retry reloads videoB');
+    player.videoB.dispatchEvent(new CustomEvent('canplay'));
+    assert.equal(player.errorOverlayB.hidden, true, 'canplay clears videoB error');
+
+    // 3. leadVideoA and leadVideoB errors -> show overlays in respective panes and recover via Retry + loadedmetadata/canplay
+    player.setLeadIn(true);
+    player.leadVideoA.dispatchEvent(new CustomEvent('error'));
+    assert.equal(player.errorOverlayA.hidden, false);
+    assert.match(player.errorTitleA.textContent, /Lead-in \(Clip 1\)/);
+    const loadsBeforeLeadA = player.leadVideoA._loadCalls;
+    player.errorRetryA.click();
+    assert.equal(player.leadVideoA._loadCalls, loadsBeforeLeadA + 1);
+    player.leadVideoA.dispatchEvent(new CustomEvent('loadedmetadata'));
+    assert.equal(player.errorOverlayA.hidden, true);
+
+    player.leadVideoB.dispatchEvent(new CustomEvent('error'));
+    assert.equal(player.errorOverlayB.hidden, false);
+    assert.match(player.errorTitleB.textContent, /Lead-in \(Clip 1\)/);
+    const loadsBeforeLeadB = player.leadVideoB._loadCalls;
+    player.errorRetryB.click();
+    assert.equal(player.leadVideoB._loadCalls, loadsBeforeLeadB + 1);
+    player.leadVideoB.dispatchEvent(new CustomEvent('canplay'));
+    assert.equal(player.errorOverlayB.hidden, true);
+
+    // 4. destroy() clears listeners so subsequent error events do not re-open overlays
+    player.destroy();
+    assert.equal(player._listeners.length, 0);
+    player.videoA.dispatchEvent(new CustomEvent('error'));
+    player.videoB.dispatchEvent(new CustomEvent('error'));
+    player.leadVideoA.dispatchEvent(new CustomEvent('error'));
+    player.leadVideoB.dispatchEvent(new CustomEvent('error'));
+    assert.equal(player.errorOverlayA.hidden, true);
+    assert.equal(player.errorOverlayB.hidden, true);
+  } finally {
+    media.restore();
+  }
+});
+
