@@ -6869,6 +6869,97 @@ class EvaluateRecipeAndBenchmarkModesTests(unittest.TestCase):
                 dumped = json.dumps(seq_res, allow_nan=False)
                 self.assertIn('"passed": false', dumped)
 
+    def test_evaluate_cli_drift_slope_gates_regression_missing_and_invalid_keys(self) -> None:
+        import contextlib
+        import io
+
+        cfg = str(CONFIGS_DIR / "seam_continuity_lora.yaml")
+        art = str(WEIGHTS_DIR / "h3_seam_continuity_lora_v1.safetensors")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            # Baseline darkens & drifts strongly across segments; candidate drifts mildly.
+            base_dir = _create_synthetic_sequence(
+                tmp_dir / "slope_base", "slope_base", [(160, 160, 160), (110, 110, 110), (60, 60, 60)]
+            )
+            cand_dir = _create_synthetic_sequence(
+                tmp_dir / "slope_cand", "slope_cand", [(160, 160, 160), (154, 154, 154), (148, 148, 148)]
+            )
+            single_dir = _create_synthetic_sequence(
+                tmp_dir / "slope_single", "slope_single", [(140, 140, 140)]
+            )
+
+            # 1. Passing all 6 slope CLI flags + slope regression gate on cand vs base.
+            pass_out = tmp_dir / "slope_pass.json"
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc_pass = training_cli.main([
+                    "evaluate", "--config", cfg, "--artifact", art,
+                    "--sequence", str(cand_dir), "--baseline", str(base_dir),
+                    "--every", "2",
+                    "--max-delta-e-slope", "5.0",
+                    "--max-crackle-slope", "1.0",
+                    "--max-crush16-slope", "1.0",
+                    "--min-lightness-slope", "-5.0",
+                    "--min-saturation-slope", "-1.0",
+                    "--min-texture-slope", "-1.0",
+                    "--regression-gate", "slope:delta_e76=0.2",
+                    "--output", str(pass_out),
+                ])
+            self.assertEqual(rc_pass, 0)
+            pass_report = json.loads(pass_out.read_text(encoding="utf-8"))
+            self.assertTrue(pass_report["passed"])
+            self.assertTrue(pass_report["sequence_benchmark"]["gates"]["passed"])
+
+            # 2. Failing slope CLI flags + slope regression gate when reversed (drifting base vs cand).
+            fail_out = tmp_dir / "slope_fail.json"
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc_fail = training_cli.main([
+                    "evaluate", "--config", cfg, "--artifact", art,
+                    "--sequence", str(base_dir), "--baseline", str(cand_dir),
+                    "--every", "2",
+                    "--max-delta-e-slope", "1.0",
+                    "--min-lightness-slope", "-1.0",
+                    "--regression-gate", "slope:delta_e76=0.2",
+                    "--output", str(fail_out),
+                ])
+            self.assertEqual(rc_fail, 1)
+            fail_report = json.loads(fail_out.read_text(encoding="utf-8"))
+            self.assertFalse(fail_report["passed"])
+            self.assertEqual(len(fail_report["sequence_benchmark"]["gates"]["failures"]), 3)
+
+            # 3. Single-segment sequence (None slopes) fails closed by default, skips with --allow-missing-metrics.
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc_single_fail = training_cli.main([
+                    "evaluate", "--config", cfg, "--artifact", art,
+                    "--sequence", str(single_dir), "--every", "2",
+                    "--max-delta-e-slope", "1.0",
+                ])
+            self.assertEqual(rc_single_fail, 1)
+
+            single_skip_out = tmp_dir / "single_skip.json"
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc_single_skip = training_cli.main([
+                    "evaluate", "--config", cfg, "--artifact", art,
+                    "--sequence", str(single_dir), "--every", "2",
+                    "--max-delta-e-slope", "1.0",
+                    "--allow-missing-metrics",
+                    "--output", str(single_skip_out),
+                ])
+            self.assertEqual(rc_single_skip, 0)
+            skip_report = json.loads(single_skip_out.read_text(encoding="utf-8"))
+            self.assertTrue(skip_report["passed"])
+            self.assertTrue(skip_report["sequence_benchmark"]["gates"]["checks"][0]["skipped"])
+
+            # 4. Misspelled slope key fails closed even with --allow-missing-metrics.
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc_bad_slope = training_cli.main([
+                    "evaluate", "--config", cfg, "--artifact", art,
+                    "--sequence", str(cand_dir), "--every", "2",
+                    "--gate", "max_foo_slope=1.0",
+                    "--allow-missing-metrics",
+                ])
+            self.assertEqual(rc_bad_slope, 1)
+
     def test_package_empty_metrics_warning_and_strict_mode(self) -> None:
         recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_continuity_lora.yaml")
         with tempfile.TemporaryDirectory() as tmp:
