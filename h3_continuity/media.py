@@ -1,11 +1,13 @@
 """Segment videos and full-movie assembly with PyAV."""
 
+import contextlib
 import datetime
 import json
 import math
 import os
 import tempfile
 import time
+import uuid
 from fractions import Fraction
 
 import av
@@ -1343,14 +1345,68 @@ def _replace_with_retry(src, dst, attempts=5, delay=0.02):
             time.sleep(delay * (attempt + 1))
 
 
+def _unique_final_path(dest_path):
+    """Return a non-existent final path derived from `dest_path` with a timestamp and unique token."""
+    stem, ext = os.path.splitext(dest_path)
+    ext = ext or ".mp4"
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    while True:
+        candidate = f"{stem}_{stamp}_{uuid.uuid4().hex[:8]}{ext}"
+        if not os.path.lexists(candidate):
+            return candidate
+
+
 def _replace(temporary, path):
     try:
         os.replace(temporary, path)
         return path, ""
     except PermissionError:
-        alternative = "{}_{}.mp4".format(os.path.splitext(path)[0], datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
+        alternative = _unique_final_path(path)
         os.replace(temporary, alternative)
         return alternative, f"{os.path.basename(path)} is open in another program, so this version is {os.path.basename(alternative)}."
+
+
+@contextlib.contextmanager
+def staged_replace(staged, dest_path):
+    """Publish `staged` to a final path without modifying any existing file at `dest_path`.
+
+    When `dest_path` already exists, leaves it completely untouched and publishes `staged` to a
+    fresh unique final filename (`_unique_final_path(dest_path)`) so any previously committed
+    manifest continues to resolve to its exact original bytes if the manifest commit fails. When
+    `dest_path` does not exist, promotes `staged` directly to `dest_path` (falling back to a fresh
+    unique filename if `dest_path` is locked with `PermissionError`).
+
+    Yields `(written, replace_note)`. If an exception is raised before the body completes (e.g.
+    `store.write_manifest` fails), best-effort removes the uncommitted `written` file while the
+    old committed path remains untouched.
+    """
+    written = None
+    replace_note = ""
+    if os.path.lexists(dest_path):
+        target = _unique_final_path(dest_path)
+        os.replace(staged, target)
+        written = target
+    else:
+        try:
+            os.replace(staged, dest_path)
+            written = dest_path
+        except PermissionError:
+            target = _unique_final_path(dest_path)
+            os.replace(staged, target)
+            written = target
+            replace_note = (
+                f"{os.path.basename(dest_path)} is open in another program, "
+                f"so this version is {os.path.basename(target)}."
+            )
+    try:
+        yield written, replace_note
+    except BaseException:
+        if written is not None and os.path.lexists(written):
+            try:
+                os.remove(written)
+            except OSError:
+                pass
+        raise
 
 
 def _source_frames(path, start, frames):
@@ -1671,7 +1727,7 @@ def _active_transitions(windows, transitions):
 def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, seams=None, transitions=None,
                      preset="medium", report=None, color_match="off", window_scenes=None, codec=None,
                      container_format=None, video_bitrate=None, audio_format="aac", audio_bitrate=None,
-                     caption_burn_in=None, check_cancel=None):
+                     caption_burn_in=None, check_cancel=None, stage_only=False):
     """Concatenate segment videos into `path` with `audio` = (waveform, sample_rate) or None. Each video is a path, or
     (path, first frame, frames) for a window of it.
     Videos may differ in frame rate, size, aspect ratio, colour space and codec: the join takes
@@ -1687,6 +1743,8 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
     Packets are copied when every file has the same encoding, every window starts at its first frame, no seam
     blending or visual transitions are needed, and the requested output is standard MP4 with matching codec and
     default AAC audio; otherwise the frames are re-encoded in the requested codec (or the first video's codec).
+    When `stage_only=True`, leaves the muxed output in the temporary file instead of calling `_replace(temporary, path)`
+    and returns `(temporary_path, note)` so the caller can promote or discard it under lock.
     Returns (written path or None, note)."""
     if check_cancel is not None:
         check_cancel()
@@ -2048,7 +2106,10 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                 _mux_audio(container, audio_stream, *audio, audio_format=target_audio_fmt)
         if check_cancel is not None:
             check_cancel()
-        written, note = _replace(temporary, path)
+        if stage_only:
+            written, note = temporary, ""
+        else:
+            written, note = _replace(temporary, path)
         temporary = None
     finally:
         if temporary and os.path.exists(temporary):
