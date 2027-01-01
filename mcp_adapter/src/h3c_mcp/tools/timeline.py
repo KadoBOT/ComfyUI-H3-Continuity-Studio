@@ -1017,6 +1017,255 @@ def _split_audio_windows(
         bw['by_box'] = next_map
 
 
+_BOX_AUDIO_WINDOWS_FEATURE = 'box-audio-windows-1'
+_AUDIO_WINDOW_PLACEMENT_KEYS = ('start', 'source_start', 'duration')
+_AUDIO_LOCK_SENSITIVE_FIELDS = ('start', 'source_start', 'duration', 'file', 'slot')
+
+
+def _prune_audio_windows(tl: dict[str, Any]) -> list[str]:
+    """Pure-Python mirror of web/h3c_audio_windows.mjs:pruneWindows."""
+    audio_clips = tl.get('audio_clips')
+    if not isinstance(audio_clips, list):
+        return []
+    valid_ids = {
+        b['id']
+        for b in (tl.get('boxes') or [])
+        if isinstance(b, dict) and isinstance(b.get('id'), str)
+    }
+    pruned_ids: list[str] = []
+    for clip in audio_clips:
+        if not isinstance(clip, dict):
+            continue
+        bw = clip.get('box_windows')
+        if not isinstance(bw, dict):
+            continue
+        by_box = bw.get('by_box')
+        if not isinstance(by_box, dict):
+            continue
+        dropped = [box_id for box_id in by_box if box_id not in valid_ids]
+        if dropped:
+            bw['by_box'] = {k: v for k, v in by_box.items() if k in valid_ids}
+            for box_id in dropped:
+                if box_id not in pruned_ids:
+                    pruned_ids.append(box_id)
+    return pruned_ids
+
+
+def _audio_clip_source_origin(
+    tl: dict[str, Any],
+    clip: dict[str, Any],
+    *,
+    replacing: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Pure-Python mirror of web/h3c_audio_windows.mjs:sourceOrigin and reference_replacements."""
+    raw_repl = tl.get('reference_replacements')
+    replacements: dict[str, Any] = dict(raw_repl) if isinstance(raw_repl, dict) else {}
+    for target, replacement in list(replacements.items()):
+        if isinstance(target, str) and re.fullmatch(r'video[1-9]\d*', target) and isinstance(replacement, dict):
+            soundtrack = target.replace('video', 'video_audio', 1)
+            if soundtrack not in replacements:
+                if 'file' in replacement:
+                    replacements[soundtrack] = {'file': replacement['file']}
+                elif isinstance(replacement.get('source'), str):
+                    replacements[soundtrack] = {'source': replacement['source'].replace('video', 'video_audio', 1)}
+    slot = clip.get('slot')
+    seen: set[str] = set()
+    while isinstance(slot, str) and slot in replacements:
+        if slot in seen:
+            raise StudioError(f'Audio reference replacement cycle at {slot!r}.', code='invalid_arguments')
+        seen.add(slot)
+        replacement = replacements[slot]
+        if not isinstance(replacement, dict):
+            break
+        if replacement.get('file') is not None:
+            return {'file': copy.deepcopy(replacement['file'])}
+        next_slot = replacement.get('source')
+        if not isinstance(next_slot, str):
+            break
+        slot = next_slot
+
+    if isinstance(slot, str):
+        if clip.get('slot') == slot and clip.get('file') is not None:
+            return {'file': copy.deepcopy(clip['file'])}
+        for collection_key in ('audio_clips', 'voice_clips', 'pictures'):
+            for entry in tl.get(collection_key) or []:
+                if entry is replacing or not isinstance(entry, dict):
+                    continue
+                if entry.get('slot') == slot and entry.get('file') is not None:
+                    return {'file': copy.deepcopy(entry['file'])}
+    return {'source': slot}
+
+
+def _validate_audio_window_number(value: Any, *, positive: bool = False) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0 or (positive and value == 0):
+        raise StudioError(
+            'box_windows requires finite nonnegative times and positive durations.',
+            code='invalid_arguments',
+        )
+    return float(value)
+
+
+def _validate_audio_box_windows(
+    tl: dict[str, Any],
+    clip: dict[str, Any],
+    *,
+    replacing: dict[str, Any] | None = None,
+) -> None:
+    """Pure-Python mirror of h3_continuity/audio_windows.py:validate and web/h3c_audio_windows.mjs:validateWindows."""
+    if 'box_windows' not in clip:
+        return
+    saved = clip['box_windows']
+    if not isinstance(saved, dict) or type(saved.get('version')) is not int or saved['version'] != 1:
+        raise StudioError('Unsupported audio box_windows version; expected version 1.', code='invalid_arguments')
+
+    expected_placement: dict[str, int | float] = {}
+    for key in _AUDIO_WINDOW_PLACEMENT_KEYS:
+        val = clip.get(key)
+        _validate_audio_window_number(val, positive=(key == 'duration'))
+        expected_placement[key] = val
+
+    saved_placement = saved.get('placement')
+    if not isinstance(saved_placement, dict) or set(saved_placement) != set(_AUDIO_WINDOW_PLACEMENT_KEYS):
+        raise StudioError(
+            'box_windows.placement must match audio clip start, source_start, and duration.',
+            code='invalid_arguments',
+        )
+    for key in _AUDIO_WINDOW_PLACEMENT_KEYS:
+        _validate_audio_window_number(saved_placement.get(key), positive=(key == 'duration'))
+        if saved_placement[key] != expected_placement[key]:
+            raise StudioError(
+                f'box_windows.placement.{key} does not match audio clip {key}.',
+                code='invalid_arguments',
+            )
+
+    origin = _audio_clip_source_origin(tl, clip, replacing=replacing)
+    if saved.get('source') != origin:
+        raise StudioError(
+            'box_windows.source does not match audio clip source.',
+            code='invalid_arguments',
+        )
+
+    bindings = saved.get('by_box')
+    if not isinstance(bindings, dict):
+        raise StudioError('box_windows.by_box must be an object mapping box IDs to windows.', code='invalid_arguments')
+
+    box_ids = {
+        b['id']
+        for b in (tl.get('boxes') or [])
+        if isinstance(b, dict) and isinstance(b.get('id'), str)
+    }
+    clip_src_start = float(clip['source_start'])
+    clip_src_end = clip_src_start + float(clip['duration'])
+    for box_id, window in bindings.items():
+        if box_id not in box_ids or not isinstance(window, dict):
+            raise StudioError(
+                f'box_windows.by_box refers to unknown box {box_id!r}.',
+                code='invalid_arguments',
+            )
+        _validate_audio_window_number(window.get('offset'), positive=False)
+        win_src_start = _validate_audio_window_number(window.get('source_start'), positive=False)
+        win_dur = _validate_audio_window_number(window.get('duration'), positive=True)
+        if win_src_start < clip_src_start - 1e-9 or win_src_start + win_dur > clip_src_end + 1e-9:
+            raise StudioError(
+                f'box_windows.by_box[{box_id!r}] is outside the audio clip source selection.',
+                code='invalid_arguments',
+            )
+
+
+def _next_box_after_delete(tl: dict[str, Any], idx: int) -> dict[str, Any] | None:
+    """Compute the next box after deleting `idx`, matching web/h3c_timeline_model.mjs:removeBox."""
+    boxes = tl.get('boxes') or []
+    if idx < 0 or idx >= len(boxes):
+        return None
+    if _tracks_enabled(tl):
+        target_box = boxes[idx]
+        target_track = target_box.get('track') if isinstance(target_box, dict) and target_box.get('track') is not None else 'legacy'
+        group = [
+            i
+            for i, b in enumerate(boxes)
+            if isinstance(b, dict) and (b.get('track') if b.get('track') is not None else 'legacy') == target_track
+        ]
+        group.sort(
+            key=lambda i: (
+                boxes[i]['start']
+                if isinstance(boxes[i].get('start'), (int, float)) and not isinstance(boxes[i].get('start'), bool)
+                else 0
+            )
+        )
+        try:
+            pos = group.index(idx)
+        except ValueError:
+            return None
+        next_idx = group[pos + 1] if pos + 1 < len(group) else None
+        return boxes[next_idx] if next_idx is not None and isinstance(boxes[next_idx], dict) else None
+    return boxes[idx + 1] if idx + 1 < len(boxes) and isinstance(boxes[idx + 1], dict) else None
+
+
+def _reconcile_cast_memory_on_delete(
+    tl: dict[str, Any],
+    removed_id: str,
+    next_id: str | None,
+) -> dict[str, list[dict[str, str]]]:
+    """Mirror web/h3c_timeline_model.mjs:removeBox Cast Memory pin/look reconciliation."""
+    pins_removed: list[dict[str, str]] = []
+    looks_rebased: list[dict[str, str]] = []
+    looks_dropped: list[dict[str, str]] = []
+    bible = tl.get('bible')
+    if not isinstance(bible, dict):
+        return {
+            'pins_removed': pins_removed,
+            'looks_rebased': looks_rebased,
+            'looks_dropped': looks_dropped,
+        }
+    entities = bible.get('entities')
+    if not isinstance(entities, list):
+        return {
+            'pins_removed': pins_removed,
+            'looks_rebased': looks_rebased,
+            'looks_dropped': looks_dropped,
+        }
+    for e_idx, entity in enumerate(entities):
+        if not isinstance(entity, dict):
+            continue
+        eid = entity.get('id') if isinstance(entity.get('id'), str) and entity['id'] else f'entity:{e_idx}'
+        if isinstance(entity.get('pins'), list):
+            kept_pins = []
+            removed_any = False
+            for pin in entity['pins']:
+                if isinstance(pin, dict) and pin.get('box') == removed_id:
+                    removed_any = True
+                else:
+                    kept_pins.append(pin)
+            if removed_any:
+                entity['pins'] = kept_pins
+                pins_removed.append({'entity': eid, 'box': removed_id})
+        if isinstance(entity.get('looks'), list):
+            taken = (
+                next_id is None
+                or any(isinstance(look, dict) and look.get('from') == next_id for look in entity['looks'])
+            )
+            new_looks = []
+            changed = False
+            for look in entity['looks']:
+                if not (isinstance(look, dict) and look.get('from') == removed_id):
+                    new_looks.append(look)
+                    continue
+                changed = True
+                if taken:
+                    looks_dropped.append({'entity': eid, 'from': removed_id})
+                else:
+                    assert next_id is not None
+                    new_looks.append({**look, 'from': next_id})
+                    looks_rebased.append({'entity': eid, 'from': removed_id, 'to': next_id})
+            if changed:
+                entity['looks'] = new_looks
+    return {
+        'pins_removed': pins_removed,
+        'looks_rebased': looks_rebased,
+        'looks_dropped': looks_dropped,
+    }
+
+
 _PATCH_ID_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789'
 
 
@@ -1503,6 +1752,47 @@ def _merge_reconciliation_summary(target: dict[str, Any], step: dict[str, list[s
                 dropped_list.append(tid)
         tr_entry['dropped'] = dropped_list
 
+    aw_pruned = step.get('audio_windows_pruned_boxes') or []
+    aw_unlocked = step.get('audio_windows_unlocked') or []
+    if aw_pruned or aw_unlocked:
+        aw_entry = target.setdefault('audio_windows', {})
+        if aw_pruned:
+            pruned_list = list(aw_entry.get('pruned_boxes') or [])
+            for bid in aw_pruned:
+                if bid not in pruned_list:
+                    pruned_list.append(bid)
+            aw_entry['pruned_boxes'] = pruned_list
+        if aw_unlocked:
+            unlocked_list = list(aw_entry.get('unlocked') or [])
+            for cid in aw_unlocked:
+                if cid not in unlocked_list:
+                    unlocked_list.append(cid)
+            aw_entry['unlocked'] = unlocked_list
+
+    cm_pins = step.get('cast_memory_pins_removed') or []
+    cm_rebased = step.get('cast_memory_looks_rebased') or []
+    cm_dropped = step.get('cast_memory_looks_dropped') or []
+    if cm_pins or cm_rebased or cm_dropped:
+        cm_entry = target.setdefault('cast_memory', {})
+        if cm_pins:
+            pins_list = list(cm_entry.get('pins_removed') or [])
+            for rec in cm_pins:
+                if rec not in pins_list:
+                    pins_list.append(rec)
+            cm_entry['pins_removed'] = pins_list
+        if cm_rebased:
+            rebased_list = list(cm_entry.get('looks_rebased') or [])
+            for rec in cm_rebased:
+                if rec not in rebased_list:
+                    rebased_list.append(rec)
+            cm_entry['looks_rebased'] = rebased_list
+        if cm_dropped:
+            dropped_list = list(cm_entry.get('looks_dropped') or [])
+            for rec in cm_dropped:
+                if rec not in dropped_list:
+                    dropped_list.append(rec)
+            cm_entry['looks_dropped'] = dropped_list
+
 
 def _reconcile_after_clip_op(
     tl: dict[str, Any],
@@ -1510,7 +1800,7 @@ def _reconcile_after_clip_op(
     affected_tracks: tuple[str | None, ...] | list[str | None] | None = None,
     validate_loop_idx: int | None = None,
     summary: dict[str, Any] | None = None,
-) -> dict[str, list[str]]:
+) -> dict[str, list[Any]]:
     """Unified post-mutation reconciliation pass for structural clip operations."""
     if _tracks_enabled(tl):
         if affected_tracks is None:
@@ -1528,6 +1818,7 @@ def _reconcile_after_clip_op(
 
     sw_result = _reconcile_overlap_switches(tl)
     join_result = _reconcile_bridges_and_cut_transitions(tl)
+    pruned_audio_boxes = _prune_audio_windows(tl)
 
     if validate_loop_idx is not None:
         _validate_loop_target(tl, validate_loop_idx)
@@ -1538,12 +1829,14 @@ def _reconcile_after_clip_op(
     _sync_clip_edits_requires(tl)
     _sync_structured_prompts_requires(tl)
     _sync_clip_loras_requires(tl)
+    _sync_box_audio_windows_requires(tl)
 
-    step = {
+    step: dict[str, list[Any]] = {
         'overlap_switches_clamped': sw_result['clamped'],
         'overlap_switches_dropped': sw_result['dropped'],
         'bridges_dropped': join_result['bridges_dropped'],
         'cut_transitions_dropped': join_result['cut_transitions_dropped'],
+        'audio_windows_pruned_boxes': pruned_audio_boxes,
     }
     if summary is not None:
         _merge_reconciliation_summary(summary, step)
@@ -2963,7 +3256,19 @@ def apply_timeline_operations(
             before_markers = _snapshot_clip_placements(tl) if ripple_markers and isinstance(tl.get('markers'), list) and tl['markers'] else None
             idx, deleted_box = _find_box(tl, item.box_id)
             deleted_track = deleted_box.get('track')
+            next_box = _next_box_after_delete(tl, idx)
+            next_id = next_box.get('id') if isinstance(next_box, dict) and isinstance(next_box.get('id'), str) and next_box['id'] else None
             tl['boxes'].pop(idx)
+            cast_result = _reconcile_cast_memory_on_delete(tl, item.box_id, next_id)
+            if reconciliation_summary is not None:
+                _merge_reconciliation_summary(
+                    reconciliation_summary,
+                    {
+                        'cast_memory_pins_removed': cast_result['pins_removed'],
+                        'cast_memory_looks_rebased': cast_result['looks_rebased'],
+                        'cast_memory_looks_dropped': cast_result['looks_dropped'],
+                    },
+                )
             for key in [k for k in box_mask_compile_targets if k[0] == item.box_id]:
                 box_mask_compile_targets.pop(key, None)
             _reconcile_after_clip_op(
@@ -3379,15 +3684,23 @@ def apply_timeline_operations(
                 existing = next((c for c in clips if isinstance(c, dict) and c.get('id') == clip_id), None)
             elif slot:
                 existing = next((c for c in clips if isinstance(c, dict) and c.get('slot') == slot), None)
+            had_box_windows = isinstance(existing, dict) and 'box_windows' in existing and existing['box_windows'] is not None
+            supplied_box_windows = 'box_windows' in clip
+            unlocked_clip_ref: str | None = None
+
             if existing is not None:
                 if item.audio_slot and 'slot' not in clip:
                     clip['slot'] = item.audio_slot
                 old_source_start = existing.get('source_start')
                 explicit_kfs = 'volume_keyframes' in clip
                 explicit_fades = 'fade_in_sec' in clip or 'fade_out_sec' in clip
-                existing.update(clip)
-                slot = existing.get('slot') or slot
-                new_dur = existing.get('duration')
+                candidate = copy.deepcopy(existing)
+                candidate.update(clip)
+                slot = candidate.get('slot') or slot
+                placement_or_source_changed = any(
+                    candidate.get(k) != existing.get(k) for k in _AUDIO_LOCK_SENSITIVE_FIELDS
+                )
+                new_dur = candidate.get('duration')
                 valid_dur = (
                     isinstance(new_dur, (int, float))
                     and type(new_dur) is not bool
@@ -3395,8 +3708,8 @@ def apply_timeline_operations(
                     and float(new_dur) > 0.0
                 )
                 if not explicit_fades and valid_dur:
-                    cur_in = float(existing.get('fade_in_sec', 0.0) or 0.0)
-                    cur_out = float(existing.get('fade_out_sec', 0.0) or 0.0)
+                    cur_in = float(candidate.get('fade_in_sec', 0.0) or 0.0)
+                    cur_out = float(candidate.get('fade_out_sec', 0.0) or 0.0)
                     total_fade = cur_in + cur_out
                     if total_fade > float(new_dur) + 1e-9 and total_fade > 0.0:
                         scale = float(new_dur) / total_fade
@@ -3405,15 +3718,15 @@ def apply_timeline_operations(
                         if clamped_in + clamped_out > float(new_dur):
                             clamped_out = max(0.0, round(float(new_dur) - clamped_in, 4))
                         if clamped_in > 0.0:
-                            existing['fade_in_sec'] = clamped_in
+                            candidate['fade_in_sec'] = clamped_in
                         else:
-                            existing.pop('fade_in_sec', None)
+                            candidate.pop('fade_in_sec', None)
                         if clamped_out > 0.0:
-                            existing['fade_out_sec'] = clamped_out
+                            candidate['fade_out_sec'] = clamped_out
                         else:
-                            existing.pop('fade_out_sec', None)
-                if not explicit_kfs and isinstance(existing.get('volume_keyframes'), list) and len(existing['volume_keyframes']) > 0:
-                    new_source_start = existing.get('source_start')
+                            candidate.pop('fade_out_sec', None)
+                if not explicit_kfs and isinstance(candidate.get('volume_keyframes'), list) and len(candidate['volume_keyframes']) > 0:
+                    new_source_start = candidate.get('source_start')
                     valid_old_src = (
                         isinstance(old_source_start, (int, float))
                         and type(old_source_start) is not bool
@@ -3427,7 +3740,7 @@ def apply_timeline_operations(
                     src_shift = (float(old_source_start) - float(new_source_start)) if (valid_old_src and valid_new_src) else 0.0
                     if abs(src_shift) > 1e-9 or 'duration' in clip:
                         kept_kfs: list[dict[str, float]] = []
-                        for kf in existing['volume_keyframes']:
+                        for kf in candidate['volume_keyframes']:
                             if not isinstance(kf, dict):
                                 continue
                             raw_t = kf.get('t_sec')
@@ -3455,11 +3768,12 @@ def apply_timeline_operations(
                         if len(kept_kfs) > _AUDIO_VOLUME_KEYFRAMES_MAX:
                             kept_kfs = kept_kfs[:_AUDIO_VOLUME_KEYFRAMES_MAX]
                         if kept_kfs:
-                            existing['volume_keyframes'] = kept_kfs
+                            candidate['volume_keyframes'] = kept_kfs
                         else:
-                            existing.pop('volume_keyframes', None)
+                            candidate.pop('volume_keyframes', None)
             else:
-                if clip.get('file'):
+                candidate = copy.deepcopy(clip)
+                if candidate.get('file'):
                     if not slot:
                         slot = _free_audio_slot(tl)
                     elif slot in _WIRED_AUDIO_SLOTS:
@@ -3468,17 +3782,41 @@ def apply_timeline_operations(
                             'use @audio4+ or omit slot to auto-allocate from @audio4+.',
                             code='invalid_arguments',
                         )
-                    clip['slot'] = slot
-                elif item.audio_slot and 'slot' not in clip:
-                    clip['slot'] = item.audio_slot
-                clips.append(clip)
+                    candidate['slot'] = slot
+                elif item.audio_slot and 'slot' not in candidate:
+                    candidate['slot'] = item.audio_slot
+                placement_or_source_changed = False
+
+            if supplied_box_windows:
+                if candidate.get('box_windows') is None:
+                    candidate.pop('box_windows', None)
+                    if had_box_windows:
+                        unlocked_clip_ref = str(candidate.get('id') or candidate.get('slot') or clip_id or slot or 'unknown')
+                else:
+                    _validate_audio_box_windows(tl, candidate, replacing=existing)
+            elif had_box_windows and placement_or_source_changed:
+                candidate.pop('box_windows', None)
+                unlocked_clip_ref = str(candidate.get('id') or candidate.get('slot') or clip_id or slot or 'unknown')
+
             # Validate and normalize optional per-clip audio mixing fields (`audio-mix-1`).
-            target_clip = existing if existing is not None else clip
-            _validate_and_normalize_audio_clip_mix(target_clip)
+            _validate_and_normalize_audio_clip_mix(candidate)
+            if existing is not None:
+                existing.clear()
+                existing.update(candidate)
+                target_clip = existing
+            else:
+                clips.append(candidate)
+                target_clip = candidate
             # A recording that keeps playing while an inserted bridge plays needs a reader that knows the setting.
             if target_clip.get('through_bridges') is True:
                 _ensure_requires(tl, 'audio-through-bridges-1')
             _sync_audio_mix_requires(tl)
+            _sync_box_audio_windows_requires(tl)
+            if unlocked_clip_ref is not None and reconciliation_summary is not None:
+                _merge_reconciliation_summary(
+                    reconciliation_summary,
+                    {'audio_windows_unlocked': [unlocked_clip_ref]},
+                )
             applied.append(f'upsert_audio_clip:{clip_id or slot or "new"}')
 
         elif op == 'remove_audio_clip':
@@ -3493,6 +3831,7 @@ def apply_timeline_operations(
                 raise StudioError('Matching audio clip not found.', code='invalid_arguments')
             tl['audio_clips'] = remaining
             _sync_audio_mix_requires(tl)
+            _sync_box_audio_windows_requires(tl)
             applied.append(f'remove_audio_clip:{item.audio_clip_id or item.audio_slot}')
 
         elif op == 'set_scene_map':
@@ -4368,6 +4707,19 @@ def _sync_audio_mix_requires(tl: dict[str, Any]) -> None:
             tl.pop('requires', None)
 
 
+def _sync_box_audio_windows_requires(tl: dict[str, Any]) -> None:
+    clips = tl.get('audio_clips') or []
+    needed = any(isinstance(c, dict) and 'box_windows' in c and c['box_windows'] is not None for c in clips)
+    if needed:
+        _ensure_requires(tl, _BOX_AUDIO_WINDOWS_FEATURE)
+    elif isinstance(tl.get('requires'), list) and _BOX_AUDIO_WINDOWS_FEATURE in tl['requires']:
+        remaining = [r for r in tl['requires'] if r != _BOX_AUDIO_WINDOWS_FEATURE]
+        if remaining:
+            tl['requires'] = remaining
+        else:
+            tl.pop('requires', None)
+
+
 def _sync_clip_loras_requires(tl: dict[str, Any]) -> None:
     has_any = any(
         isinstance(b, dict) and isinstance(b.get('lora_overrides'), list) and len(b['lora_overrides']) > 0
@@ -4460,7 +4812,7 @@ class TimelineTools(ToolGroup):
         operations: list[TimelineOperation],
         ripple_markers: bool = True,
     ) -> dict[str, Any]:
-        """Revision-checked, uint64-safe NLE, Structured Prompt JSON (prompt_spec), Join Bridges, Cast/Bible & Story editor: boxes, seamless loop, long-chain settings (set_chain_settings), trims, bidirectional generative extend (extend_clip head/tail), non-destructive retiming (retime_box), splits, freezes, patches (including `visual_boxes` and `lock_to_boxes`, which auto-compiles `spatial_mask` via `/h3c/patches/mask-from-boxes`), markers (with automatic `ripple_markers=True` marker rippling and sequence-bounds clamping across clip edits), layers, bridges (insert/flf2va/edit with 1- or 2-axis bridge_camera including optional secondary_movement_id/secondary_variant_id/secondary_movement/secondary_direction), prompt_spec (set/patch/detach incl. shots[].camera_chain secondary_* — default for new/advanced-mode clips; keep all camera/framing/lens/focus/bokeh strictly inside shots[].composition + shots[].camera_chain), audio, scene maps, Cast entities/style/links/schedules, and timeline.story. Every structural clip operation (`upsert_box`, `delete_box`, `trim_box`, `extend_clip`, `retime_box`, `split_box`, `freeze_frame`) automatically runs a unified post-mutation reconciliation pass (resolving same-track overlaps, clamping/dropping invalid `overlap_switches`, pruning orphaned/non-fresh `bridges` and `cut_transitions`, cleaning `loop_to_start`, and syncing `requires`) and surfaces an optional `reconciliation` summary (`overlap_switches.{clamped,dropped}`, `bridges.dropped`, `cut_transitions.dropped`) whenever entries are clamped or dropped. Native saves also surface `prompt_warnings` whenever structured clips have lint warnings."""
+        """Revision-checked, uint64-safe NLE, Structured Prompt JSON (prompt_spec), Join Bridges, Cast/Bible & Story editor: boxes, seamless loop, long-chain settings (set_chain_settings), trims, bidirectional generative extend (extend_clip head/tail), non-destructive retiming (retime_box), splits, freezes, patches (including `visual_boxes` and `lock_to_boxes`, which auto-compiles `spatial_mask` via `/h3c/patches/mask-from-boxes`), markers (with automatic `ripple_markers=True` marker rippling and sequence-bounds clamping across clip edits), layers, bridges (insert/flf2va/edit with 1- or 2-axis bridge_camera including optional secondary_movement_id/secondary_variant_id/secondary_movement/secondary_direction), prompt_spec (set/patch/detach incl. shots[].camera_chain secondary_* — default for new/advanced-mode clips; keep all camera/framing/lens/focus/bokeh strictly inside shots[].composition + shots[].camera_chain), audio (auto-unlocking `box_windows` when changing source/placement and validating explicit `box_windows`), scene maps, Cast entities/style/links/schedules, and timeline.story. Every structural clip operation (`upsert_box`, `delete_box`, `trim_box`, `extend_clip`, `retime_box`, `split_box`, `freeze_frame`) automatically runs a unified post-mutation reconciliation pass (resolving same-track overlaps, clamping/dropping invalid `overlap_switches`, pruning orphaned/non-fresh `bridges` and `cut_transitions`, pruning stale `audio_clips[].box_windows.by_box`, reconciling Cast Memory pins/looks on `delete_box`, cleaning `loop_to_start`, and syncing `requires` including `box-audio-windows-1`) and surfaces an optional `reconciliation` summary (`overlap_switches.{clamped,dropped}`, `bridges.dropped`, `cut_transitions.dropped`, `audio_windows.{pruned_boxes,unlocked}`, `cast_memory.{pins_removed,looks_rebased,looks_dropped}`) whenever entries are reconciled. Native saves also surface `prompt_warnings` whenever structured clips have lint warnings."""
         compile_mask = lambda payload: self.post('/h3c/patches/mask-from-boxes', payload)
         reconciliation: dict[str, Any] = {}
         if target.kind == 'managed':
@@ -4629,6 +4981,7 @@ class TimelineTools(ToolGroup):
         generated_gain_db: float | None = None,
         soundtrack_gain_db: float | None = None,
         audio_clip_protection: bool | None = None,
+        room_tone_matching: bool | None = None,
         loudness_target_lufs: Annotated[float | None, Field(ge=-36.0, le=-5.0)] = None,
         export_stems: bool = False,
         stem_format: Literal['wav', 'flac'] = 'wav',
@@ -4640,7 +4993,7 @@ class TimelineTools(ToolGroup):
         in_frame: StrictInt | None = None,
         out_frame: StrictInt | None = None,
     ) -> dict[str, Any]:
-        """Trigger on-demand build of a timeline's draft preview, blended master MP4, or custom mezzanine delivery video (H.264, HEVC, ProRes 422/HQ, DNxHR, FFV1) with optional In/Out range bounds, CIELAB color matching, audio bus routing, audio clip protection, LUFS loudness mastering/normalization, lossless stems, subtitle sidecars (SRT/VTT), and open caption burn-in."""
+        """Trigger on-demand build of a timeline's draft preview, blended master MP4, or custom mezzanine delivery video (H.264, HEVC, ProRes 422/HQ, DNxHR, FFV1) with optional In/Out range bounds, CIELAB color matching, audio bus routing, audio clip protection, scene-scoped room-tone matching (default true; pass room_tone_matching=False for raw diagnostic exports), LUFS loudness mastering/normalization, lossless stems, subtitle sidecars (SRT/VTT), and open caption burn-in."""
         if quality not in ('draft', 'master'):
             raise StudioError("quality must be 'draft' or 'master'.", code='invalid_arguments')
         if color_match not in ('off', 'scene_lock', 'seam_grade'):
@@ -4682,6 +5035,7 @@ class TimelineTools(ToolGroup):
             ('generated_gain_db', generated_gain_db),
             ('soundtrack_gain_db', soundtrack_gain_db),
             ('audio_clip_protection', audio_clip_protection),
+            ('room_tone_matching', room_tone_matching),
             ('loudness_target_lufs', loudness_target_lufs),
             ('in_frame', in_frame),
             ('out_frame', out_frame),
@@ -4851,12 +5205,13 @@ class TimelineTools(ToolGroup):
         generated_gain_db: float = 0.0,
         soundtrack_gain_db: float = 0.0,
         audio_clip_protection: bool | None = None,
+        room_tone_matching: bool | None = None,
         loudness_preset: Literal['off', 'streaming_14', 'podcast_16', 'broadcast_24'] | None = None,
         loudness_target_lufs: Annotated[float | None, Field(ge=-36.0, le=-5.0)] = None,
         in_frame: StrictInt | None = None,
         out_frame: StrictInt | None = None,
     ) -> dict[str, Any]:
-        """Export standalone lossless 24-bit WAV or FLAC audio stems (generated clip bus, each soundtrack slot, and combined mix) with optional In/Out frame range slicing, audio clip protection, and LUFS loudness normalization on the combined mix stem (leaving generated and soundtrack stems un-normalized for DAW mixing)."""
+        """Export standalone lossless 24-bit WAV or FLAC audio stems (generated clip bus, each soundtrack slot, and combined mix) with optional In/Out frame range slicing, audio clip protection, scene-scoped room-tone matching (default true; pass room_tone_matching=False for raw diagnostic exports), and LUFS loudness normalization on the combined mix stem (leaving generated and soundtrack stems un-normalized for DAW mixing)."""
         extra: dict[str, Any] = {
             'stem_format': stem_format,
             'audio_routing': audio_routing,
@@ -4865,6 +5220,8 @@ class TimelineTools(ToolGroup):
         }
         if audio_clip_protection is not None:
             extra['audio_clip_protection'] = audio_clip_protection
+        if room_tone_matching is not None:
+            extra['room_tone_matching'] = room_tone_matching
         if loudness_preset is not None:
             extra['loudness_preset'] = loudness_preset
         if loudness_target_lufs is not None:
@@ -4907,10 +5264,11 @@ class TimelineTools(ToolGroup):
         generated_gain_db: float | None = None,
         soundtrack_gain_db: float | None = None,
         audio_clip_protection: bool | None = None,
+        room_tone_matching: bool | None = None,
         loudness_preset: Literal['off', 'streaming_14', 'podcast_16', 'broadcast_24'] | None = None,
         loudness_target_lufs: Annotated[float | None, Field(ge=-36.0, le=-5.0)] = None,
     ) -> dict[str, Any]:
-        """Export an editable NLE timeline interchange file (FCPXML 1.11, CMX 3600 EDL, OpenTimelineIO `otio`, or portable `zip` bundle) with optional In/Out range slicing, bundled media (`include_media`), and stems without re-encoding video."""
+        """Export an editable NLE timeline interchange file (FCPXML 1.11, CMX 3600 EDL, OpenTimelineIO `otio`, or portable `zip` bundle) with optional In/Out range slicing, bundled media (`include_media`), and stems (supporting `room_tone_matching`, default true) without re-encoding video."""
         extra: dict[str, Any] = {
             'format': format,
             'media_path_mode': media_path_mode,
@@ -4931,6 +5289,8 @@ class TimelineTools(ToolGroup):
                 extra['soundtrack_gain_db'] = soundtrack_gain_db
             if audio_clip_protection is not None:
                 extra['audio_clip_protection'] = audio_clip_protection
+            if room_tone_matching is not None:
+                extra['room_tone_matching'] = room_tone_matching
             if loudness_preset is not None:
                 extra['loudness_preset'] = loudness_preset
             if loudness_target_lufs is not None:
