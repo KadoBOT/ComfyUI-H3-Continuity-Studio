@@ -4,7 +4,7 @@
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { decorateIcon, icon, setIconLabel } from './h3c_icons.mjs?v=f6b3f1bd27c2';
 import { bindActionButton, syncToggleButton } from './h3c_a11y.mjs?v=07682f0adb7b';
-import { FrameCaptureController } from './h3c_frame_capture.mjs?v=5a99de393663';
+import { FrameCaptureController } from './h3c_frame_capture.mjs?v=015edcd4f8ba';
 import { formatLabelWithShortcut, normalizeShortcutMode } from './h3c_shortcuts.mjs?v=170573f7fdcc';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 import { RANGE_EDIT_COPY } from './h3c_copy.mjs?v=9dd0303fc119';

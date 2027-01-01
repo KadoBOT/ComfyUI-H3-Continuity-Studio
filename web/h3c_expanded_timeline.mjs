@@ -1,18 +1,18 @@
 // Pure model, routing helpers, and high-performance Full-Screen Expanded Timeline + Floating Composer.
 // Zero DOM dependencies in exported pure helpers; projects strictly existing Timeline schema fields.
-import * as model from './h3c_timeline_model.mjs?v=54a0a9cea7e5';
+import * as model from './h3c_timeline_model.mjs?v=7b3f6cf6f30e';
 import * as tracks from './h3c_tracks.mjs?v=1d1ca8649681';
 import {
   applyVideoPitchPreserve,
   clampPlaybackRate,
   createReverseVideoStepper,
   sourceSecondsToTimelineFrame,
-} from './h3c_partial_video.mjs?v=0266d18a9172';
-import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=54a0a9cea7e5';
-import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=afea068c05fc';
+} from './h3c_partial_video.mjs?v=e534088583fc';
+import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=7b3f6cf6f30e';
+import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=eeb650061a64';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=49bd0359f011';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=cbac9859117f';
-import { isSubtitleFile } from './h3c_timed_text.mjs?v=556e3f52427f';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=959deec7dfc3';
+import { isSubtitleFile } from './h3c_timed_text.mjs?v=45e026cd5d46';
 import {
   applyAudioLaneMixClasses,
   attachAudioMixOverlay,
@@ -23,23 +23,23 @@ import {
   syncAudioMixInspectorInput,
   toggleAudioClipMute,
   toggleAudioClipSolo,
-} from './h3c_audio_mix_overlay.mjs?v=80555860c357';
+} from './h3c_audio_mix_overlay.mjs?v=f94cd40ae5a1';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
-import { shotTiming } from './h3c_prompt_shots.mjs?v=0da72d145c21';
+import { shotTiming } from './h3c_prompt_shots.mjs?v=8828179d5b66';
 import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=897cec100cbf';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=b8486aa8c36f';
+import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=0300c652a2fe';
 import { ensureFocusStyle, ensureSrOnlyStyle, replaceChanged, setAccessibleLabel, setText, showImages } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=623d7a13445c';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { icon } from './h3c_icons.mjs?v=f6b3f1bd27c2';
 import { bindLabeledControl, bindMenuPopover, bindSelectableGroup } from './h3c_a11y.mjs?v=07682f0adb7b';
-import { createContinuityBadge, decorateJoinPillContinuity, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=4d4de9f5faf2';
-import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=54a0a9cea7e5';
+import { createContinuityBadge, decorateJoinPillContinuity, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=cd6f8ab9e60f';
+import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=7b3f6cf6f30e';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
-import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=6f5832b9b0eb';
+import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=7c5eaee91521';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=079a4e9878aa';
 import { BRIDGE_COPY, FLATTEN_COPY, FLF_REFMODS_COPY, PROMPT_MODE_LABELS, RANGE_EDIT_COPY, describeBridgeBadge, describeBridgeMode } from './h3c_copy.mjs?v=9dd0303fc119';
 import {
@@ -51,22 +51,22 @@ import {
   fitSvgPillLabel,
   measureSvgPillWidth,
 } from './h3c_visual_memory_diagrams.mjs?v=2ca3d16540ea';
-import { renderContinuityPresenceBar } from './h3c_continuity_presence.mjs?v=0081f00455f8';
-import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=84a3b998d2c8';
+import { renderContinuityPresenceBar } from './h3c_continuity_presence.mjs?v=4e7c5ae8b860';
+import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=6023aa487a26';
 import {
   resolveSnap,
   resolveSnapFrame,
   isSnapBypass,
   createPixelTrackAdapter,
   bindPointerDrag,
-} from './h3c_timeline_interactions.mjs?v=7f6b9f3f5f69';
-import { placeClip } from './h3c_track_editor.mjs?v=73b0a7c13b69';
+} from './h3c_timeline_interactions.mjs?v=5f0e2998ca33';
+import { placeClip } from './h3c_track_editor.mjs?v=ec6368636386';
 import { formatLabelWithShortcut, normalizeShortcutMode } from './h3c_shortcuts.mjs?v=170573f7fdcc';
 import {
   applyClipRetimeEdit,
   commitCustomSpeedInput,
   syncCommittedSpeedInput,
-} from './h3c_retime_controls.mjs?v=eb7d1cebf023';
+} from './h3c_retime_controls.mjs?v=fe2fb24a2efd';
 
 function scheduleScrubRaf(cb) {
   if (typeof globalThis.requestAnimationFrame === 'function') {
@@ -1367,6 +1367,18 @@ const CSS = `
 .h3cet-clip-card.is-trimmed-left { border-left-style: dotted; }
 .h3cet-clip-card.is-trimmed-right { border-right-style: dotted; }
 .h3cet-clip-head { height: 25px; padding: 0 6px; background: #212632; border-bottom: 1px solid #2b3140; display: flex; align-items: center; gap: 4px; font-size: 11px; overflow: hidden; }
+.h3cet-clip-card[data-clip-color] > .h3cet-clip-head { box-shadow: inset 0 3px 0 0 var(--h3c-clip-color); }
+.h3cet-color-menu-block { display: flex; flex-direction: column; gap: 5px; padding: 4px 8px 6px; }
+.h3cet-color-menu-label { font-size: 10px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: #9aa4b4; }
+.h3cet-color-menu-row { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.h3cet-color-swatch { width: 24px; height: 24px; padding: 0; border: 2px solid transparent; border-radius: 999px; background: transparent; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+.h3cet-color-swatch::before { content: ""; width: 14px; height: 14px; border-radius: 999px; background: var(--swatch-color, #4EA1F3); border: 1px solid rgba(0,0,0,0.45); forced-color-adjust: none; }
+.h3cet-color-swatch[aria-pressed="true"] { border-color: #ffffff; background: rgba(255,255,255,0.12); }
+.h3cet-color-swatch:focus-visible { outline: 2px solid #7aa2f7; outline-offset: 1px; }
+.h3cet-color-swatch:disabled { opacity: 0.45; cursor: default; }
+.h3cet-color-clear { min-height: var(--h3c-target-min, 24px); padding: 2px 7px; border-radius: 5px; border: 1px solid #3c4454; background: transparent; color: #b8c2d2; font-size: 11px; cursor: pointer; }
+.h3cet-color-clear:hover:not(:disabled) { background: rgba(255,255,255,0.08); color: #eef2f9; }
+.h3cet-color-clear:disabled { opacity: 0.42; cursor: default; }
 .h3cet-clip-card.is-selected .h3cet-clip-head { background: #25334a; }
 .h3cet-clip-card.is-mem-scene .h3cet-clip-head, .h3cet-clip-card.is-mem-scene_tail .h3cet-clip-head { background: rgba(86,204,138,0.14); }
 .h3cet-clip-card.is-mem-cast .h3cet-clip-head { background: rgba(180,142,240,0.16); }
@@ -3929,6 +3941,78 @@ export class ExpandedTimeline {
     ];
   }
 
+  _buildColorSwatchBlock(targetIndices, { onApplied = null } = {}) {
+    const editor = this.editor;
+    const state = editor.state;
+    const readOnly = Boolean(editor.readOnly?.length);
+    const validIndices = (Array.isArray(targetIndices) ? targetIndices : [targetIndices])
+      .filter((i) => Number.isInteger(i) && i >= 0 && i < (state?.boxes?.length ?? 0));
+    const block = el('div', 'h3cet-color-menu-block');
+    block.dataset.colorMenuBlock = '1';
+    block.append(el('div', 'h3cet-color-menu-label', 'Color label'));
+    const row = el('div', 'h3cet-color-menu-row');
+    row.setAttribute('role', 'group');
+    row.setAttribute('aria-label', 'Clip color label');
+    const swatches = [];
+    for (const preset of model.MARKER_COLORS) {
+      const swatch = el('button', 'h3cet-color-swatch');
+      swatch.type = 'button';
+      swatch.dataset.clipColor = preset.color;
+      swatch.title = preset.name;
+      swatch.setAttribute('aria-label', preset.name);
+      swatch.setAttribute('aria-pressed', 'false');
+      if (typeof swatch.style?.setProperty === 'function') swatch.style.setProperty('--swatch-color', preset.color);
+      else swatch.style['--swatch-color'] = preset.color;
+      swatch.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (editor.readOnly?.length || !validIndices.length) return;
+        editor.setClipsColor?.(validIndices, preset.color);
+        onApplied?.();
+      });
+      swatches.push(swatch);
+      row.append(swatch);
+    }
+    const clearBtn = el('button', 'h3cet-color-clear', 'Clear');
+    clearBtn.type = 'button';
+    clearBtn.dataset.action = 'clear-clip-color';
+    clearBtn.setAttribute('aria-label', 'Clear clip color');
+    clearBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (editor.readOnly?.length || !validIndices.length) return;
+      editor.setClipsColor?.(validIndices, '');
+      onApplied?.();
+    });
+    row.append(clearBtn);
+    block.append(row);
+
+    const sync = (indices = validIndices) => {
+      const locked = Boolean(editor.readOnly?.length);
+      const colors = [...new Set(indices.map((i) => model.clipColor(editor.state?.boxes?.[i])))];
+      const activeColor = colors.length === 1 ? colors[0] : '';
+      const anyColor = indices.some((i) => Boolean(model.clipColor(editor.state?.boxes?.[i])));
+      for (const swatch of swatches) {
+        const active = Boolean(activeColor) && swatch.dataset.clipColor?.toUpperCase() === activeColor;
+        swatch.setAttribute('aria-pressed', String(active));
+        swatch.disabled = locked || !indices.length;
+      }
+      clearBtn.disabled = locked || !anyColor;
+    };
+    sync(validIndices);
+    return { block, swatches, clearBtn, sync };
+  }
+
+  _selectedTargetIndices() {
+    const state = this.editor.state;
+    const boxes = state?.boxes ?? [];
+    if (!boxes.length) return [];
+    const selIds = this.editor.selectedIds;
+    if (selIds?.size > 1) {
+      return boxes.map((_, i) => i).filter((i) => selIds.has(boxes[i].id));
+    }
+    const selIdx = this.editor.selected ?? -1;
+    return selIdx >= 0 && selIdx < boxes.length ? [selIdx] : [];
+  }
+
   _syncCtxMoreMenu() {
     if (!this._ctxMoreMenuItems || this._activePopover?.key !== 'ctx-more') return;
     for (const { item, btn } of this._ctxMoreMenuItems) {
@@ -3937,6 +4021,7 @@ export class ExpandedTimeline {
       item.title = btn.title ?? '';
       if (btn.dataset?.action) item.dataset.action = btn.dataset.action;
     }
+    this._ctxMoreColorSync?.(this._selectedTargetIndices());
   }
 
   _openCtxMoreMenu({ focus = 'first' } = {}) {
@@ -3966,6 +4051,14 @@ export class ExpandedTimeline {
         pairs.push({ item: row, btn: spec.btn });
         pop.append(row);
       }
+      const colorSep = el('div', 'h3cet-ctx-more-sep');
+      colorSep.setAttribute('role', 'separator');
+      pop.append(colorSep);
+      const colorControls = this._buildColorSwatchBlock(this._selectedTargetIndices(), {
+        onApplied: () => this._closeSubPopover({ restoreFocus: true }),
+      });
+      this._ctxMoreColorSync = colorControls.sync;
+      pop.append(colorControls.block);
       this._ctxMoreMenuItems = pairs;
     }, {
       className: 'h3cet-sec-menu h3cet-ctx-more-menu',
@@ -3989,10 +4082,37 @@ export class ExpandedTimeline {
         return {
           destroy: (opts) => {
             this._ctxMoreMenuItems = null;
+            this._ctxMoreColorSync = null;
             handle.destroy(opts);
           },
         };
       },
+    });
+  }
+
+  _openClipContextMenu(idx, card, event) {
+    const editor = this.editor;
+    const state = editor.state;
+    const box = state?.boxes?.[idx];
+    if (!box) return;
+    if (!editor.selectedIds?.has(box.id)) {
+      editor.selectClip(idx, {});
+    }
+    const targetIndices = (editor.selectedIds?.size > 1 && editor.selectedIds.has(box.id))
+      ? state.boxes.map((_, i) => i).filter((i) => editor.selectedIds.has(state.boxes[i].id))
+      : [idx];
+    this._openAnchoredPopover(`clip-ctx:${box.id}`, card, (pop) => {
+      pop.dataset.clipCtxMenu = '1';
+      pop.dataset.clipIndex = String(idx);
+      const colorControls = this._buildColorSwatchBlock(targetIndices, {
+        onApplied: () => this._closeSubPopover({ restoreFocus: true }),
+      });
+      pop.append(colorControls.block);
+    }, {
+      className: 'h3cet-sec-menu h3cet-clip-ctx-menu',
+      align: 'left',
+      role: 'menu',
+      ariaLabel: `Clip ${idx + 1} color label`,
     });
   }
 
@@ -4602,6 +4722,7 @@ export class ExpandedTimeline {
           it.box.trim_in ?? 0, it.box.trim_out ?? null,
           it.box.speed ?? 1, it.box.reverse === true, it.box.audio_pitch_preserve !== false,
           it.box.disabled === true,
+          model.clipColor(it.box),
           editor.played ? editor.played(it.index) : it.frames,
           (it.box.layers ?? []).map((l) => {
             const lst = editor.videoStatusOf?.(it.box, l.id) ?? null;
@@ -4697,6 +4818,12 @@ export class ExpandedTimeline {
       card.dataset.clipId = box.id;
       card.dataset.clipIndex = String(idx);
       card.dataset.disabled = isDisabled ? '1' : '0';
+      const clipColor = model.clipColor(box);
+      if (clipColor) {
+        card.dataset.clipColor = clipColor;
+        if (typeof card.style?.setProperty === 'function') card.style.setProperty('--h3c-clip-color', clipColor);
+        else card.style['--h3c-clip-color'] = clipColor;
+      }
       const matchSet = editor.timelineIndex?.getMatchSet?.() ?? null;
       const isDimmed = Boolean(matchSet && !matchSet.has(box.id));
       card.dataset.filterMatch = !matchSet ? '' : (isDimmed ? '0' : '1');
@@ -4845,6 +4972,11 @@ export class ExpandedTimeline {
       if (tags.childNodes.length) thumb.append(tags);
 
       card.append(selectBtn, head, thumb);
+      card.addEventListener('contextmenu', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        this._openClipContextMenu(idx, card, event);
+      });
 
       // Excalidraw-style drag-to-connect visual memory connector port (hover/focus/selection revealed)
       if (!readOnly && state.boxes.length > 1) {
