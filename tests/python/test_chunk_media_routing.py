@@ -744,6 +744,72 @@ class ChunkMediaRoutingTests(unittest.TestCase):
         )
         self.assertTrue(math.isnan(fp_missing))
 
+    def test_chunk_media_source_container_audio_decode_errors_and_fallbacks(self):
+        import av
+        from h3_continuity import chunk_media_nodes
+
+        sr = chunk_media_nodes.DEFAULT_AUDIO_SAMPLE_RATE
+        video_path = self.seq_dir / "seg_video_only.mp4"
+        _write_color_ramp_video(video_path, frame_count=24, fps=24)
+
+        s0 = timing.sample_at_frame(4, sr)
+        s1 = timing.sample_at_frame(12, sr)
+        expected_len = s1 - s0
+
+        # Omitted audio_file preserves zeroed stereo waveform fallback
+        out_omitted = chunk_media_nodes.H3C_ChunkMediaSource.execute(
+            self.seq_name, "seg_video_only.mp4", 4, 12, audio_file="", fps=24
+        )
+        omitted_audio = out_omitted.args[1]
+        self.assertEqual(omitted_audio["sample_rate"], sr)
+        self.assertEqual(tuple(omitted_audio["waveform"].shape), (1, 2, expected_len))
+        self.assertEqual(float(omitted_audio["waveform"].abs().max()), 0.0)
+
+        # Readable video-only container preserves zeroed stereo waveform fallback
+        self.assertEqual(
+            chunk_media_nodes._decode_container_audio(str(video_path)),
+            (None, sr),
+        )
+        out_video_only = chunk_media_nodes.H3C_ChunkMediaSource.execute(
+            self.seq_name, "seg_video_only.mp4", 4, 12, audio_file="seg_video_only.mp4", fps=24
+        )
+        video_only_audio = out_video_only.args[1]
+        self.assertEqual(video_only_audio["sample_rate"], sr)
+        self.assertEqual(tuple(video_only_audio["waveform"].shape), (1, 2, expected_len))
+        self.assertEqual(float(video_only_audio["waveform"].abs().max()), 0.0)
+
+        # Corrupt container audio file raises a clear ValueError instead of silent fallback
+        corrupt_path = self.seq_dir / "corrupt_audio.mp4"
+        corrupt_path.write_bytes(b"not a valid media container payload")
+        with self.assertRaises(ValueError) as corrupt_ctx:
+            chunk_media_nodes.H3C_ChunkMediaSource.execute(
+                self.seq_name, "seg_video_only.mp4", 4, 12, audio_file="corrupt_audio.mp4", fps=24
+            )
+        self.assertIn("H3 Chunk Media Source: failed to decode audio from corrupt_audio.mp4:", str(corrupt_ctx.exception))
+        self.assertIsInstance(corrupt_ctx.exception.__cause__, (OSError, ValueError, av.error.FFmpegError))
+
+        # Unreadable / decode-time OSError and ValueError also raise actionable ValueError
+        unreadable_path = self.seq_dir / "unreadable_audio.mp4"
+        unreadable_path.write_bytes(b"placeholder")
+        real_av_open = av.open
+        for err_cls, err_msg in ((OSError, "permission denied"), (ValueError, "invalid audio frame")):
+            def _open_audio_fails(path, *args, _err_cls=err_cls, _err_msg=err_msg, **kwargs):
+                if os.path.realpath(str(path)) == os.path.realpath(str(unreadable_path)):
+                    raise _err_cls(_err_msg)
+                return real_av_open(path, *args, **kwargs)
+
+            with mock.patch.object(av, "open", side_effect=_open_audio_fails):
+                with self.assertRaises(ValueError) as err_ctx:
+                    chunk_media_nodes.H3C_ChunkMediaSource.execute(
+                        self.seq_name, "seg_video_only.mp4", 4, 12, audio_file="unreadable_audio.mp4", fps=24
+                    )
+            self.assertIn(
+                "H3 Chunk Media Source: failed to decode audio from unreadable_audio.mp4:",
+                str(err_ctx.exception),
+            )
+            self.assertIn(err_msg, str(err_ctx.exception))
+            self.assertIsInstance(err_ctx.exception.__cause__, err_cls)
+
     def test_standalone_example_workflow_has_generate_text_and_zero_h3c_story(self):
         wf_path = Path("examples/h3c_timeline_generate_text_editing.json")
         wf = json.loads(wf_path.read_text(encoding="utf-8"))

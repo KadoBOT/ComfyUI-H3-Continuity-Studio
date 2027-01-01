@@ -1092,6 +1092,306 @@ class LibraryServiceTest(unittest.TestCase):
         asyncio.run(_check_route())
         self.assertEqual(used_executors, [routes._FAST_EXECUTOR, routes._SEQUENCE_EXECUTOR])
 
+    def test_bulk_delete_50_projects_without_media_uses_constant_connections_and_one_transaction(self):
+        pids = []
+        for i in range(50):
+            pid = self._save_project(
+                f"bd-nomedia-{i:02d}",
+                f"Bulk Delete NoMedia {i}",
+                f"Seq-BD-NoMedia-{i:02d}",
+                rendered_count=1 if i < 5 else 0,
+                updated=3000.0 + i,
+            )
+            pids.append(pid)
+        # Add checkpoints and take refs to verify cascade/ref cleanup in the same transaction.
+        with studio_db.transaction() as db:
+            for pid in pids[:5]:
+                cp_id = f"cp-{pid}"
+                seq_name = f"Seq-BD-NoMedia-{pid[-2:]}"
+                db.execute(
+                    """
+                    INSERT INTO project_checkpoints (id, project_id, name, sequence, timeline_json, active_takes_json, created)
+                    VALUES (?, ?, 'CP1', ?, '{}', '{}', 3000.0)
+                    """,
+                    (cp_id, pid, seq_name),
+                )
+                db.execute(
+                    "INSERT INTO project_take_refs (sequence, owner_kind, owner_id, take_key, entry_created) VALUES (?, 'project', ?, 't1', '2026-01-01T00:00:00Z')",
+                    (seq_name, pid),
+                )
+                db.execute(
+                    "INSERT INTO project_take_refs (sequence, owner_kind, owner_id, take_key, entry_created) VALUES (?, 'checkpoint', ?, 't2', '2026-01-01T00:00:00Z')",
+                    (seq_name, cp_id),
+                )
+
+        real_open_raw = studio_db._open_raw
+        real_tx = studio_db.transaction
+        open_raw_calls = 0
+        tx_calls = 0
+
+        def counting_open_raw(*args, **kw):
+            nonlocal open_raw_calls
+            open_raw_calls += 1
+            return real_open_raw(*args, **kw)
+
+        def counting_tx(*args, **kw):
+            nonlocal tx_calls
+            tx_calls += 1
+            return real_tx(*args, **kw)
+
+        with mock.patch.object(studio_db, "_open_raw", side_effect=counting_open_raw), mock.patch.object(
+            studio_db, "transaction", side_effect=counting_tx
+        ), mock.patch.object(
+            project_store,
+            "_native_workflow_sequences",
+            side_effect=AssertionError("delete_media=False must not scan native workflows"),
+        ):
+            res = library_service.bulk_action(pids, "delete", delete_media=False)
+
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["succeeded"], pids)
+        self.assertEqual(res["failed"], [])
+        self.assertEqual(tx_calls, 1, f"Expected 1 write transaction for 50 deletes, got {tx_calls}")
+        self.assertLessEqual(open_raw_calls, 4, f"Expected O(1) SQLite connections, got {open_raw_calls}")
+
+        with studio_db.connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM projects").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM project_checkpoints").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM project_take_refs").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM library_meta").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM projects_fts_map").fetchone()[0], 0)
+        self.assertEqual(studio_db.fts_search("Bulk Delete NoMedia"), [])
+        for i in range(5):
+            self.assertTrue((self.seq_root / f"Seq-BD-NoMedia-{i:02d}").is_dir())
+
+    def test_bulk_delete_50_projects_with_media_scans_workflows_and_seq_root_once(self):
+        import shutil
+        import threading
+
+        pids = []
+        for i in range(50):
+            pid = self._save_project(
+                f"bd-media-{i:02d}",
+                f"Bulk Delete Media {i}",
+                f"Seq-BD-Media-{i:02d}",
+                rendered_count=1,
+                updated=4000.0 + i,
+            )
+            pids.append(pid)
+
+        real_scandir = os.scandir
+        real_rmtree = shutil.rmtree
+        real_tx = studio_db.transaction
+        real_cleanup = project_store.cleanup_stale_deleting_media
+        seq_root_norm = os.path.normcase(os.path.realpath(str(self.seq_root)))
+
+        native_scan_calls = 0
+        seq_root_scandir_calls = 0
+        cleanup_calls = 0
+        tx_calls = 0
+        locks_held_during_rmtree = 0
+
+        def counting_native():
+            nonlocal native_scan_calls
+            native_scan_calls += 1
+            return set(), None
+
+        def counting_scandir(path="."):
+            nonlocal seq_root_scandir_calls
+            if isinstance(path, (str, bytes, os.PathLike)):
+                try:
+                    if os.path.normcase(os.path.realpath(os.fspath(path))) == seq_root_norm:
+                        seq_root_scandir_calls += 1
+                except OSError:
+                    pass
+            return real_scandir(path)
+
+        def checking_rmtree(path, *args, **kw):
+            nonlocal locks_held_during_rmtree
+            acquired = False
+
+            def _try_lock():
+                nonlocal acquired
+                if project_store.LOCK.acquire(blocking=False):
+                    acquired = True
+                    project_store.LOCK.release()
+
+            t = threading.Thread(target=_try_lock)
+            t.start()
+            t.join(timeout=2.0)
+            if not acquired:
+                locks_held_during_rmtree += 1
+            return real_rmtree(path, *args, **kw)
+
+        def counting_tx(*args, **kw):
+            nonlocal tx_calls
+            tx_calls += 1
+            return real_tx(*args, **kw)
+
+        def counting_cleanup(*args, **kw):
+            nonlocal cleanup_calls
+            cleanup_calls += 1
+            return real_cleanup(*args, **kw)
+
+        with mock.patch.object(
+            project_store, "_native_workflow_sequences", side_effect=counting_native
+        ), mock.patch.object(os, "scandir", side_effect=counting_scandir), mock.patch.object(
+            shutil, "rmtree", side_effect=checking_rmtree
+        ), mock.patch.object(
+            studio_db, "transaction", side_effect=counting_tx
+        ), mock.patch.object(
+            project_store, "cleanup_stale_deleting_media", side_effect=counting_cleanup
+        ):
+            res = library_service.bulk_action(pids, "delete", delete_media=True)
+
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["succeeded"], pids)
+        self.assertEqual(res["failed"], [])
+        self.assertEqual(native_scan_calls, 1, f"Expected 1 _native_workflow_sequences call, got {native_scan_calls}")
+        self.assertEqual(seq_root_scandir_calls, 1, f"Expected 1 os.scandir(seq_root) call, got {seq_root_scandir_calls}")
+        self.assertEqual(cleanup_calls, 1, f"Expected 1 cleanup_stale_deleting_media call, got {cleanup_calls}")
+        # 1 tx for batched DB delete + 1 tx for batched _clear_pending_media_deletes.
+        self.assertEqual(tx_calls, 2, f"Expected 2 write transactions, got {tx_calls}")
+        self.assertEqual(locks_held_during_rmtree, 0, "project_store.LOCK must not be held during shutil.rmtree")
+
+        for i in range(50):
+            self.assertFalse((self.seq_root / f"Seq-BD-Media-{i:02d}").exists())
+        with studio_db.connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM projects").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM pending_media_deletes").fetchone()[0], 0)
+
+    def test_bulk_delete_mixed_invalid_missing_busy_shared_and_native_sequences(self):
+        from h3_continuity import takes
+
+        p_solo = self._save_project("dm-solo", "Solo", "Seq-DM-Solo", rendered_count=1, updated=5001.0)
+        p_busy = self._save_project("dm-busy", "Busy", "Seq-DM-Busy", rendered_count=1, updated=5002.0)
+        p_sh_both_1 = self._save_project("dm-shb1", "Shared Both 1", "Seq-DM-SharedBoth", rendered_count=1, updated=5003.0)
+        p_sh_both_2 = self._save_project("dm-shb2", "Shared Both 2", "Seq-DM-SharedBoth", rendered_count=0, updated=5004.0)
+        p_sh_keep_1 = self._save_project("dm-shk1", "Shared Keep 1", "Seq-DM-SharedKeep", rendered_count=1, updated=5005.0)
+        p_sh_keep_2 = self._save_project("dm-shk2", "Shared Keep 2", "Seq-DM-SharedKeep", rendered_count=0, updated=5006.0)
+        p_native = self._save_project("dm-nat", "Native Ref", "Seq-DM-Native", rendered_count=1, updated=5007.0)
+
+        busy_dir_norm = os.path.normcase(os.path.realpath(str(self.seq_root / "Seq-DM-Busy")))
+
+        def fake_busy(folder):
+            return os.path.normcase(os.path.realpath(str(folder))) == busy_dir_norm
+
+        mixed_ids = [
+            p_solo,
+            "bad!",
+            p_busy,
+            "missing-proj",
+            p_sh_both_1,
+            p_solo,  # duplicate ID
+            p_sh_both_2,
+            p_sh_keep_1,
+            p_native,
+            "bad!",  # duplicate invalid ID
+        ]
+        with mock.patch("h3_continuity.takes.busy", side_effect=fake_busy), mock.patch.object(
+            project_store,
+            "_native_workflow_sequences",
+            return_value=({os.path.normcase("Seq-DM-Native")}, None),
+        ):
+            res = library_service.bulk_action(mixed_ids, "delete", delete_media=True)
+
+        self.assertTrue(res["ok"])
+        self.assertEqual(
+            res["succeeded"],
+            [p_solo, p_sh_both_1, p_sh_both_2, p_sh_keep_1, p_native],
+        )
+        self.assertEqual(
+            res["failed"],
+            [
+                {"id": "bad!", "error": "Invalid project_id: 'bad!'"},
+                {"id": p_busy, "error": takes.BUSY},
+                {"id": "missing-proj", "error": "Project 'missing-proj' not found."},
+            ],
+        )
+
+        # Solo and SharedBoth (all owners deleted) media folders are removed.
+        self.assertFalse((self.seq_root / "Seq-DM-Solo").exists())
+        self.assertFalse((self.seq_root / "Seq-DM-SharedBoth").exists())
+        # Busy, SharedKeep (still referenced by p_sh_keep_2), and Native media folders are preserved.
+        self.assertTrue((self.seq_root / "Seq-DM-Busy").is_dir())
+        self.assertTrue((self.seq_root / "Seq-DM-SharedKeep").is_dir())
+        self.assertTrue((self.seq_root / "Seq-DM-Native").is_dir())
+
+        remaining_ids = {p["id"] for p in library_service.list_projects(view="all")["projects"]}
+        self.assertEqual(remaining_ids, {p_busy, p_sh_keep_2})
+
+    def test_bulk_delete_sqlite_commit_failure_restores_all_staged_media_folders(self):
+        import sqlite3
+
+        p1 = self._save_project("rb-1", "Rollback One", "Seq-RB-1", rendered_count=1, updated=6001.0)
+        p2 = self._save_project("rb-2", "Rollback Two", "Seq-RB-2", rendered_count=1, updated=6002.0)
+        p3 = self._save_project("rb-3", "Rollback Three", "Seq-RB-3", rendered_count=1, updated=6003.0)
+
+        with mock.patch.object(
+            studio_db,
+            "fts_delete_many_in_tx",
+            side_effect=sqlite3.OperationalError("database is locked"),
+        ):
+            with self.assertRaises(studio_db.StudioStorageError):
+                library_service.bulk_action([p1, p2, p3], "delete", delete_media=True)
+
+        # All 3 media folders must be restored, zero .deleting_* folders left behind.
+        for seq in ("Seq-RB-1", "Seq-RB-2", "Seq-RB-3"):
+            self.assertTrue((self.seq_root / seq).is_dir(), f"{seq} must be restored after SQLite failure")
+            self.assertTrue((self.seq_root / seq / "seg_0001.mp4").is_file())
+        leftover_deleting = [p.name for p in self.seq_root.iterdir() if p.name.startswith(".deleting_")]
+        self.assertEqual(leftover_deleting, [])
+        self.assertEqual(len(project_store._ACTIVE_STAGED_DELETES), 0)
+
+        # All 3 projects must still exist in SQLite.
+        remaining_ids = {p["id"] for p in library_service.list_projects(view="all")["projects"]}
+        self.assertEqual(remaining_ids, {p1, p2, p3})
+
+    def test_bulk_delete_chunks_over_400_ids_in_one_transaction(self):
+        pids = [f"delchunk-{i:04d}" for i in range(420)]
+        now = 7000.0
+        with studio_db.transaction() as db:
+            for i, pid in enumerate(pids):
+                db.execute(
+                    """
+                    INSERT INTO projects (id, title, sequence, revision, disk_sig, box_count, duration_s,
+                                          checkpoint_name, timeline_json, story_settings_json, created, updated)
+                    VALUES (?, ?, ?, 1, ?, 0, 0.0, '', '{}', '{}', ?, ?)
+                    """,
+                    (pid, f"DelChunk Project {i}", f"Seq-DelChunk-{i}", f"sig-{i}", now + i, now + i),
+                )
+                db.execute(
+                    """
+                    INSERT INTO library_meta (project_key, folder, pinned, archived, trashed_at,
+                                              custom_title, origin, content_hash, created, updated)
+                    VALUES (?, 'General', 0, 0, NULL, '', 'studio', ?, ?, ?)
+                    """,
+                    (pid, f"hash-{i}", now + i, now + i),
+                )
+                studio_db.fts_upsert_in_tx(
+                    db, pid, title=f"DelChunk Project {i}", sequence=f"Seq-DelChunk-{i}", folder="General", body=""
+                )
+
+        real_tx = studio_db.transaction
+        tx_calls = 0
+
+        def counting_tx(*args, **kw):
+            nonlocal tx_calls
+            tx_calls += 1
+            return real_tx(*args, **kw)
+
+        with mock.patch.object(studio_db, "transaction", side_effect=counting_tx):
+            res = library_service.bulk_action(pids, "delete", delete_media=False)
+
+        self.assertEqual(tx_calls, 1)
+        self.assertTrue(res["ok"])
+        self.assertEqual(len(res["succeeded"]), 420)
+        self.assertEqual(res["failed"], [])
+        with studio_db.connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM projects").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM library_meta").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM projects_fts_map").fetchone()[0], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
