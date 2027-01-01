@@ -1,10 +1,10 @@
 import {ReferencePreparationPanel} from './h3c_reference_preparation.mjs?v=3f7816fc4852';
 // The Studio's Cast page: a pure Entity Registry of characters, places and props, their reference pictures,
 // looks over time, voice clips, and pinned frames. Cast edits update the registry without rewriting clip prompts.
-import * as model from './h3c_timeline_model.mjs?v=f72afd8a8bb2';
+import * as model from './h3c_timeline_model.mjs?v=7263945970d0';
 import * as tracks from './h3c_tracks.mjs?v=159367391c18';
 import { fillPicturePicker, openImageLightbox, referenceChip } from './h3c_reference_pictures.mjs?v=e99fe37305ae';
-import { LONG_CLIP_SECONDS, dropVoiceClip, freeVoiceSlot, setVoiceClip, voiceClipOf } from './h3c_voices.mjs?v=e43e13170658';
+import { LONG_CLIP_SECONDS, dropVoiceClip, freeVoiceSlot, setVoiceClip, voiceClipOf } from './h3c_voices.mjs?v=dd343022a7cd';
 import { drawsSame, ensureFocusStyle, setAccessibleLabel, setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
@@ -1340,8 +1340,11 @@ export class CastPage {
           const trial = structuredClone(now);
           if (answer.prompt_specs?.[body.box]) trial.boxes[index].prompt_spec = structuredClone(answer.prompt_specs[body.box]);
           trial.boxes[index].prompt = answer.prompts[body.box];
-          const before = model.describeBox(now, index, this.editor.connectedSets(), this.editor.host.context()).problems;
-          const problems = model.describeBox(trial, index, this.editor.connectedSets(), this.editor.host.context()).problems
+          const connected = this.editor.connectedSets();
+          const context = this.editor.host.context();
+          const renderIndex = model.buildAudioIndex(now, ti);
+          const before = model.describeBox(now, index, connected, context, renderIndex).problems;
+          const problems = model.describeBox(trial, index, connected, context, renderIndex).problems
             .filter((p) => !before.includes(p));
           if (problems.length) { this.note = problems.join(' '); this.render(); return false; }
         }

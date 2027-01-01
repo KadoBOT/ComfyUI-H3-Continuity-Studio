@@ -4,7 +4,7 @@
 // 3. 1-click J-Cut & L-Cut split-edit presets (±0.25s / 6f, ±0.5s / 12f, ±1.0s / 24f) across multi-track overlaps & adjacent cuts.
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
 import * as tracks from './h3c_tracks.mjs?v=159367391c18';
-import * as model from './h3c_timeline_model.mjs?v=f72afd8a8bb2';
+import * as model from './h3c_timeline_model.mjs?v=7263945970d0';
 import {pruneWindows, resolveWindows} from './h3c_audio_windows.mjs?v=79c2a7cb0963';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 
