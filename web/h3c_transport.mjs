@@ -2,13 +2,15 @@
 // Emits custom events (`h3c-range-set`, `h3c-split`, `h3c-branch`, `h3c-freeze`, `h3c-edit-chunk`, `h3c-toggle-loop`,
 // plus playback events) and exposes `registerAction()` for Milestone 2 surgical quick-create actions.
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
-import { decorateIcon, icon, setIconLabel } from './h3c_icons.mjs?v=e91c97b6efd3';
+import { decorateIcon, icon, setIconLabel } from './h3c_icons.mjs?v=f6b3f1bd27c2';
 import { bindActionButton, syncToggleButton } from './h3c_a11y.mjs?v=07682f0adb7b';
-import { FrameCaptureController } from './h3c_frame_capture.mjs?v=e7f8a0215e8a';
+import { FrameCaptureController } from './h3c_frame_capture.mjs?v=22e62b6eca28';
 import { formatLabelWithShortcut, normalizeShortcutMode } from './h3c_shortcuts.mjs?v=170573f7fdcc';
+import { RANGE_EDIT_COPY } from './h3c_copy.mjs?v=9dd0303fc119';
 
 const STYLE_ID = 'h3c-transport-style';
 const FPS = 24;
+let nextTimecodeErrorId = 0;
 export const PLAYBACK_RATES = [0.25, 0.5, 0.75, 1, 1.5, 2, 4];
 export const METER_FLOOR_DB = -60;
 export const METER_CEIL_DB = 0;
@@ -83,10 +85,11 @@ const CSS = `
 .h3c-tr-speed { font: 600 10px/1.1 ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums;
   padding: 1px 4px; border-radius: 3px; background: #2a3a55; color: #d6e5ff; }
 .h3c-tr-speed[hidden] { display: none !important; }
-.h3c-tr-timecode { display: inline-flex; align-items: center; min-height: var(--h3c-target-min, 24px); box-sizing: border-box; margin-left: 3px; padding: 3px 8px; border-radius: 4px;
+.h3cx-studio .h3c-transport .h3c-tr-timecode, .h3c-transport .h3c-tr-timecode { display: inline-flex; align-items: center; min-height: var(--h3c-target-min, 24px); box-sizing: border-box; margin-left: 3px; padding: 3px 8px; border-radius: 4px;
   background: #111318; border: 1px solid #2c313c; color: #e6ecf5; font: 500 12px/1.25 ui-monospace, SFMono-Regular, Menlo, monospace;
   font-variant-numeric: tabular-nums; white-space: nowrap; cursor: pointer; }
-.h3c-tr-timecode:hover { border-color: var(--h3c-state-active-border, #5b84c9); background: #1a1e27; }
+.h3cx-studio .h3c-transport .h3c-tr-timecode:hover, .h3c-transport .h3c-tr-timecode:hover { border-color: var(--h3c-state-active-border, #5b84c9); background: #1a1e27; }
+.h3cx-studio .h3c-transport .h3c-tr-timecode:focus-visible, .h3c-transport .h3c-tr-timecode:focus-visible { outline: 2px solid #8fbcff; outline-offset: -2px; }
 .h3c-tr-timecode[hidden] { display: none !important; }
 .h3cx-studio .h3c-transport .h3c-tr-timecode-input, .h3c-transport .h3c-tr-timecode-input {
   width: 112px; min-height: 24px; margin-left: 3px; padding: 2px 7px; border-radius: 4px; box-sizing: border-box;
@@ -94,7 +97,13 @@ const CSS = `
   font: 500 12px/1.25 ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; }
 .h3cx-studio .h3c-transport .h3c-tr-timecode-input:focus, .h3c-transport .h3c-tr-timecode-input:focus {
   outline: 2px solid #8fbcff; outline-offset: 1px; border-color: var(--h3c-state-active-border, #5b84c9); }
+.h3cx-studio .h3c-transport .h3c-tr-timecode-input.is-invalid, .h3c-transport .h3c-tr-timecode-input.is-invalid {
+  border-color: var(--h3c-danger-surface-border, #b84a4f); }
+.h3cx-studio .h3c-transport .h3c-tr-timecode-input.is-invalid:focus, .h3c-transport .h3c-tr-timecode-input.is-invalid:focus {
+  outline-color: var(--h3c-status-danger, #f2645a); border-color: var(--h3c-status-danger, #f2645a); }
 .h3c-tr-timecode-input[hidden] { display: none !important; }
+.h3c-tr-timecode-error { font-size: 11px; line-height: 1.2; color: var(--h3c-danger-text, #ffb4ab); white-space: nowrap; margin-left: 2px; }
+.h3c-tr-timecode-error[hidden] { display: none !important; }
 .h3cx-studio .h3c-transport .h3c-tr-rate, .h3c-transport .h3c-tr-rate { min-height: 26px; padding: 2px 6px; border-radius: 4px;
   background: #111318; border: 1px solid var(--h3c-border-control, #6b768c); color: #e6ecf5;
   font: 500 12px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; cursor: pointer; }
@@ -273,7 +282,7 @@ function formatEditableTimecode(frame, fps = FPS) {
 }
 
 // Parse timecode, seconds, raw frame index, or relative offset into a clamped frame index.
-// Supported formats: HH:MM:SS:FF, MM:SS:FF, MM:SS, SS.ms / SSs, f120 / 120, and relative +17 / -24 / +2s.
+// Supported formats: HH:MM:SS:FF, HH:MM:SS.FF, MM:SS:FF, MM:SS.FF, MM:SS, SS.ms / SSs, f120 / 120, and relative +17 / -24 / +2s.
 export function parseTimecodeInput(text, { currentFrame = 0, fps = FPS, maxFrame = Infinity } = {}) {
   if (typeof text !== 'string') return null;
   const trimmed = text.trim();
@@ -304,12 +313,31 @@ export function parseTimecodeInput(text, { currentFrame = 0, fps = FPS, maxFrame
     return null;
   }
 
-  // Colon-separated timecode: HH:MM:SS:FF, MM:SS:FF, or MM:SS
+  // Colon-separated timecode: HH:MM:SS:FF, MM:SS:FF, MM:SS, or dot-frame HH:MM:SS.FF, MM:SS.FF
   if (trimmed.includes(':')) {
+    const maxFpsFrame = Math.ceil(rate);
+    if (trimmed.includes('.')) {
+      const dotParts = trimmed.split('.');
+      if (dotParts.length !== 2) return null;
+      const [hmsPart, ffPart] = dotParts;
+      if (!/^\d+$/.test(ffPart)) return null;
+      const parts = hmsPart.split(':');
+      if (parts.length !== 2 && parts.length !== 3) return null;
+      if (!parts.every((p) => /^\d+$/.test(p))) return null;
+      const ff = Number(ffPart);
+      if (ff >= maxFpsFrame) return null;
+      if (parts.length === 3) {
+        const [hh, mm, ss] = parts.map(Number);
+        if (mm >= 60 || ss >= 60) return null;
+        return clamp((hh * 3600 + mm * 60 + ss) * rate + ff);
+      }
+      const [mm, ss] = parts.map(Number);
+      if (ss >= 60) return null;
+      return clamp((mm * 60 + ss) * rate + ff);
+    }
     const parts = trimmed.split(':');
     if (parts.length < 2 || parts.length > 4) return null;
     if (!parts.every((p) => /^\d+$/.test(p))) return null;
-    const maxFpsFrame = Math.ceil(rate);
     if (parts.length === 4) {
       const [hh, mm, ss, ff] = parts.map(Number);
       if (mm >= 60 || ss >= 60 || ff >= maxFpsFrame) return null;
@@ -458,17 +486,26 @@ export class StageTransport {
     this.fwdButton.append(this.fwdSpeedEl);
     this.fwdButton.setAttribute('aria-pressed', 'false');
 
-    this.timecodeEl = el('span', 'h3c-tr-timecode', formatTimecode(0, this.fps));
-    this.timecodeEl.title = 'Playhead timecode and frame';
+    this.timecodeEl = el('button', 'h3c-tr-timecode', formatTimecode(0, this.fps));
+    this.timecodeEl.type = 'button';
+    this.timecodeEl.title = formatLabelWithShortcut('Jump to timecode or frame', 'jumpTimecode', this.shortcutMode);
     this.timecodeEl.addEventListener('click', () => this.openTimecodeInput());
 
     this.timecodeInput = el('input', 'h3c-tr-timecode-input');
     this.timecodeInput.type = 'text';
     this.timecodeInput.hidden = true;
     this.timecodeInput.setAttribute('aria-label', 'Jump to timecode or frame');
-    this.timecodeInput.placeholder = 'MM:SS:FF, f120, +17';
+    this.timecodeInput.placeholder = 'MM:SS.FF, f120, +17';
     this.timecodeInput.spellcheck = false;
     this.timecodeInput.autocomplete = 'off';
+
+    this.timecodeErrorEl = el('span', 'h3c-tr-timecode-error', '');
+    this.timecodeErrorEl.id = `h3c-tr-timecode-err-${++nextTimecodeErrorId}`;
+    this.timecodeErrorEl.hidden = true;
+
+    this.timecodeInput.addEventListener('input', () => {
+      this._clearTimecodeError();
+    });
     this.timecodeInput.addEventListener('keydown', (event) => {
       if (event.isComposing || event.keyCode === 229) return;
       if (event.key === 'Enter') {
@@ -481,10 +518,15 @@ export class StageTransport {
           fps: this.fps,
           maxFrame,
         });
-        this.closeTimecodeInput({ restoreFocus: true });
-        if (frame !== null) {
-          emit('h3c-transport-seek', { frame, raw });
+        if (frame === null) {
+          const message = 'Use MM:SS.FF, f120, or +17';
+          this._setTimecodeError(message);
+          emit('h3c-transport-timecode-error', { message, raw });
+          this.timecodeInput.focus?.();
+          return;
         }
+        this.closeTimecodeInput({ restoreFocus: true });
+        emit('h3c-transport-seek', { frame, raw });
         return;
       }
       if (event.key === 'Escape') {
@@ -517,7 +559,7 @@ export class StageTransport {
     });
 
     const playbackGroup = el('div', 'h3c-tr-group h3c-tr-playback');
-    playbackGroup.append(this.revButton, this.stepBackButton, this.playButton, this.stepFwdButton, this.fwdButton, this.timecodeEl, this.timecodeInput, this.rateSelect);
+    playbackGroup.append(this.revButton, this.stepBackButton, this.playButton, this.stepFwdButton, this.fwdButton, this.timecodeEl, this.timecodeInput, this.timecodeErrorEl, this.rateSelect);
 
     // 1b. Live stereo dBFS audio level meter
     const makeMeterRow = (chLabel) => {
@@ -600,8 +642,8 @@ export class StageTransport {
 
     this.editChunkButton = iconBtn(
       'sparkles',
-      'Edit range',
-      'Edit marked In/Out range with AI, or click across a cut to open a Bridge (never auto-renders)',
+      RANGE_EDIT_COPY.buttonLabel,
+      RANGE_EDIT_COPY.transportTooltip,
       () => {
         emit('h3c-edit-chunk', {
           inFrame: this.range?.inFrame ?? null,
@@ -814,6 +856,9 @@ export class StageTransport {
     setIconLabel(this.inButton, formatLabelWithShortcut('Mark In at playhead', 'markIn', normalized));
     setIconLabel(this.outButton, formatLabelWithShortcut('Mark Out at playhead', 'markOut', normalized));
     setIconLabel(this.splitButton, formatLabelWithShortcut('Split clip at playhead', 'split', normalized));
+    if (this.timecodeEl) {
+      this.timecodeEl.title = formatLabelWithShortcut('Jump to timecode or frame', 'jumpTimecode', normalized);
+    }
     if (this.frameCaptureButton) {
       this.frameCaptureButton.title = this._captureTooltip(Boolean(this.hasVideo));
     }
@@ -824,7 +869,24 @@ export class StageTransport {
     return Boolean(this._editingTimecode);
   }
 
+  _setTimecodeError(message) {
+    this.timecodeInput.setAttribute('aria-invalid', 'true');
+    this.timecodeInput.setAttribute('aria-describedby', this.timecodeErrorEl.id);
+    this.timecodeInput.classList.add('is-invalid');
+    setText(this.timecodeErrorEl, message);
+    this.timecodeErrorEl.hidden = false;
+  }
+
+  _clearTimecodeError() {
+    this.timecodeInput.removeAttribute('aria-invalid');
+    this.timecodeInput.removeAttribute('aria-describedby');
+    this.timecodeInput.classList.remove('is-invalid');
+    setText(this.timecodeErrorEl, '');
+    this.timecodeErrorEl.hidden = true;
+  }
+
   openTimecodeInput() {
+    this._clearTimecodeError();
     if (this._editingTimecode) {
       this.timecodeInput.focus?.();
       this.timecodeInput.select?.();
@@ -835,7 +897,6 @@ export class StageTransport {
     const insideStudio = Boolean(
       active
       && active !== this.timecodeInput
-      && active !== this.timecodeEl
       && (studioRoot ? studioRoot.contains?.(active) : this.root.contains?.(active)),
     );
     this._timecodeReturnFocus = insideStudio ? active : null;
@@ -848,6 +909,7 @@ export class StageTransport {
   }
 
   closeTimecodeInput({ restoreFocus = false } = {}) {
+    this._clearTimecodeError();
     if (!this._editingTimecode && this.timecodeInput.hidden) return;
     const returnTarget = this._timecodeReturnFocus;
     this._timecodeReturnFocus = null;
@@ -860,7 +922,6 @@ export class StageTransport {
       const canFocus = (node) => Boolean(
         node
         && node !== this.timecodeInput
-        && node !== this.timecodeEl
         && node.isConnected !== false
         && !node.hidden
         && !node.disabled

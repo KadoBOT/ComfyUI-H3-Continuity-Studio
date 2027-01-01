@@ -22,6 +22,7 @@ Addresses exponential 15-50+ clip autoregressive error accumulation from two com
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import math
 from dataclasses import dataclass, field
 from typing import Iterable, Sequence
@@ -32,6 +33,7 @@ import torch.nn.functional as F
 WHO = "H3 Soft-Prefix & Subspace Damper"
 METHOD = "h3c_soft_prefix_subspace"
 SOFT_PREFIX_META_KEY = "_h3c_soft_prefix"
+SOFT_PREFIX_CARRIED_KEY = "_h3c_soft_prefix_carried_video"
 
 DEFAULT_SOFT_PREFIX_SIGMA = 0.0
 MAX_SOFT_PREFIX_SIGMA = 0.08
@@ -326,6 +328,7 @@ def build_soft_prefix_latent(
     out["samples"] = comfy.nested_tensor.NestedTensor((video_out, audio.clone()))
     out["noise_mask"] = comfy.nested_tensor.NestedTensor((video_mask, audio_mask))
     out[SOFT_PREFIX_META_KEY] = cfg
+    out[SOFT_PREFIX_CARRIED_KEY] = base_prefix.detach().cpu().clone()
     return out, cfg
 
 
@@ -736,6 +739,18 @@ def _infer_video_spans_from_mod_segments(
     return ctx_tok, clean_ctx_tok, end_tok
 
 
+def _pause_malloc_graph():
+    """Pause ComfyUI's aimdo allocation graph when caching persistent device tensors inside forward hooks."""
+    try:
+        import comfy.model_prefetch as cmp  # type: ignore[import-not-found]
+        pause_fn = getattr(cmp, "pause_malloc_graph", None)
+        if callable(pause_fn):
+            return pause_fn()
+    except Exception:
+        pass
+    return nullcontext()
+
+
 def _anchor_probe(tokens_2d: torch.Tensor) -> tuple[int, int, float, float, float]:
     """Fast O(1) probe fingerprint detecting whether anchor inputs changed across standalone forward calls."""
     n, d = int(tokens_2d.shape[0]), int(tokens_2d.shape[1])
@@ -930,9 +945,10 @@ class SubspaceDriftDamper:
                         need_rebuild = True
 
             if need_rebuild:
-                anc_chunks = [h_view_out[a:b].detach() for a, b in anchor_ranges]
-                anc_tokens = anc_chunks[0] if len(anc_chunks) == 1 else torch.cat(anc_chunks, dim=0)
-                subspace = compute_anchor_subspace(anc_tokens, rank=self.rank)
+                with _pause_malloc_graph():
+                    anc_chunks = [h_view_out[a:b].detach() for a, b in anchor_ranges]
+                    anc_tokens = anc_chunks[0] if len(anc_chunks) == 1 else torch.cat(anc_chunks, dim=0)
+                    subspace = compute_anchor_subspace(anc_tokens, rank=self.rank)
                 self._cached_subspace = subspace
                 self._cached_key = (*cache_prefix, pre_probe)
                 if subspace is not None:
@@ -945,13 +961,14 @@ class SubspaceDriftDamper:
             subspace = self._cached_subspace
             if subspace is None or subspace.basis.device != h_view_out.device:
                 if subspace is not None:
-                    subspace = AnchorSubspace(
-                        basis=subspace.basis.to(device=h_view_out.device),
-                        mean=subspace.mean.to(device=h_view_out.device),
-                        std=subspace.std.to(device=h_view_out.device),
-                        singular_values=subspace.singular_values.to(device=h_view_out.device),
-                        anchor_count=subspace.anchor_count,
-                    )
+                    with _pause_malloc_graph():
+                        subspace = AnchorSubspace(
+                            basis=subspace.basis.to(device=h_view_out.device),
+                            mean=subspace.mean.to(device=h_view_out.device),
+                            std=subspace.std.to(device=h_view_out.device),
+                            singular_values=subspace.singular_values.to(device=h_view_out.device),
+                            anchor_count=subspace.anchor_count,
+                        )
                     self._cached_subspace = subspace
                 else:
                     return res
@@ -1187,10 +1204,10 @@ def apply_subspace_drift_damper(
 
     needs_restore = any(t is not None for t in (carried_video, carried_audio, ending_video, ending_audio))
     if needs_restore or installed_patches:
-        c_vid = carried_video.detach().clone() if carried_video is not None else None
-        c_aud = carried_audio.detach().clone() if carried_audio is not None else None
-        e_vid = ending_video.detach().clone() if ending_video is not None else None
-        e_aud = ending_audio.detach().clone() if ending_audio is not None else None
+        c_vid = carried_video.detach().cpu().clone() if carried_video is not None else None
+        c_aud = carried_audio.detach().cpu().clone() if carried_audio is not None else None
+        e_vid = ending_video.detach().cpu().clone() if ending_video is not None else None
+        e_aud = ending_audio.detach().cpu().clone() if ending_audio is not None else None
         a_start = int(audio_start)
 
         def _outer_sample_wrapper(
@@ -1226,34 +1243,66 @@ def apply_subspace_drift_damper(
                     callback(step, restored_x0, x, total)
                 wrapped_cb = _restored_cb
 
-            result = executor(
-                noise,
-                latent_image,
-                sampler,
-                sigmas,
-                denoise_mask,
-                wrapped_cb,
-                disable_pbar,
-                seed,
-                latent_shapes=latent_shapes,
-            )
-            if needs_restore:
-                result = restore_exact_carried_prefix(
-                    result,
-                    c_vid,
-                    c_aud,
-                    audio_start=a_start,
-                    ending_video=e_vid,
-                    ending_audio=e_aud,
+            try:
+                result = executor(
+                    noise,
+                    latent_image,
+                    sampler,
+                    sigmas,
+                    denoise_mask,
+                    wrapped_cb,
+                    disable_pbar,
+                    seed,
                     latent_shapes=latent_shapes,
-                    core=core,
-                    internal=False,
                 )
-                receipt.restored_samples += 1
-            return result
+                if needs_restore:
+                    result = restore_exact_carried_prefix(
+                        result,
+                        c_vid,
+                        c_aud,
+                        audio_start=a_start,
+                        ending_video=e_vid,
+                        ending_audio=e_aud,
+                        latent_shapes=latent_shapes,
+                        core=core,
+                        internal=False,
+                    )
+                    receipt.restored_samples += 1
+                return result
+            finally:
+                for patch in installed_patches:
+                    patch.clear_cache()
 
         pe.add_wrapper_with_key(
             pe.WrappersMP.OUTER_SAMPLE, METHOD, _outer_sample_wrapper, m.model_options, is_model_options=True
         )
 
     return m, receipt
+
+
+def attach_soft_prefix_restorer(
+    model,
+    *,
+    carried_video: torch.Tensor | None = None,
+    carried_audio: torch.Tensor | None = None,
+    audio_start: int = 0,
+    ending_video: torch.Tensor | None = None,
+    ending_audio: torch.Tensor | None = None,
+) -> tuple[object, SubspaceDamperReceipt]:
+    """Attach only the lightweight `OUTER_SAMPLE` exact carried-prefix restoration wrapper to a cloned model.
+
+    Installs zero `double_block` patches and zero `DIFFUSION_MODEL` wrappers, so it adds no per-step
+    overhead while guaranteeing `carryErr == 0.0` immediately after sampling and before `VAEDecode`.
+    Uses the same `METHOD` wrapper key as `apply_subspace_drift_damper`, so downstream
+    `H3C_ContinuityProtection` cleanly replaces it without stacking duplicate wrappers.
+    """
+    return apply_subspace_drift_damper(
+        model,
+        damping=0.0,
+        blocks=(),
+        carried_video=carried_video,
+        carried_audio=carried_audio,
+        audio_start=audio_start,
+        ending_video=ending_video,
+        ending_audio=ending_audio,
+    )

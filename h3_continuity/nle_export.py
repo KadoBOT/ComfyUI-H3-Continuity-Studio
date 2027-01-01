@@ -15,11 +15,11 @@ from __future__ import annotations
 import base64
 import copy
 import hashlib
-import io
 import json
 import os
 import re
 import struct
+import tempfile
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -104,15 +104,19 @@ def _load_manifest_pure(folder: str | None, box_ids: list[str]) -> dict[str, Any
     if not folder:
         return {"version": 1, "name": "timeline", "segments": [], "bridges": [], "patches": [], "layers": []}
     manifest_path = os.path.join(folder, "manifest.json")
-    if not os.path.isfile(manifest_path):
+    if not os.path.exists(manifest_path):
         return {"version": 1, "name": os.path.basename(folder), "segments": [], "bridges": [], "patches": [], "layers": []}
     try:
         with open(manifest_path, encoding="utf-8") as f:
             manifest = json.load(f)
-    except (OSError, ValueError):
-        return {"version": 1, "name": os.path.basename(folder), "segments": [], "bridges": [], "patches": [], "layers": []}
+    except OSError as exc:
+        raise OSError(f"Failed to read sequence manifest {manifest_path}: {exc}") from exc
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise ValueError(f"Corrupt sequence manifest {manifest_path}: {exc}") from exc
     if not isinstance(manifest, dict):
-        return {"version": 1, "name": os.path.basename(folder), "segments": [], "bridges": [], "patches": [], "layers": []}
+        raise ValueError(
+            f"Corrupt sequence manifest {manifest_path}: expected a JSON object, got {type(manifest).__name__}."
+        )
     manifest = copy.deepcopy(manifest)
     segments = [s for s in (manifest.get("segments") or []) if isinstance(s, dict)]
     by_box = {}
@@ -282,6 +286,131 @@ def _parse_input_timeline(timeline: dict[str, Any] | str | rules.Timeline) -> tu
     return rules.parse(raw_str), raw_dict
 
 
+def _has_rendered_video(entry_dir: str | None, entry: dict[str, Any] | None) -> bool:
+    if not entry_dir or not isinstance(entry, dict):
+        return False
+    vid = entry.get("video")
+    v_file = vid.get("file") if isinstance(vid, dict) else None
+    if not isinstance(v_file, str) or not v_file:
+        return False
+    return os.path.isfile(os.path.join(entry_dir, v_file))
+
+
+def _resolve_base_box_entry(
+    folder: str | None,
+    base_manifest: dict[str, Any],
+    base_seg_by_box: dict[str, dict[str, Any]],
+    idx: int,
+    box_id: str,
+    freeze_cfg: Any,
+    pinned_take: Any,
+) -> tuple[str | None, dict[str, Any] | None]:
+    if isinstance(freeze_cfg, dict) and freeze_cfg.get("source_take"):
+        found = _find_take_by_created_pure(folder, base_manifest, freeze_cfg.get("source_take"))
+        if found is not None:
+            return found[0], copy.deepcopy(found[1])
+    elif pinned_take:
+        found = _find_take_by_created_pure(folder, base_manifest, pinned_take)
+        if found is not None:
+            return found[0], copy.deepcopy(found[1])
+    found_base = base_seg_by_box.get(box_id)
+    if found_base is None:
+        found_base = next(
+            (
+                e
+                for e in (base_manifest.get("segments") or ())
+                if isinstance(e, dict) and e.get("index") == idx + 1
+            ),
+            None,
+        )
+    if found_base is not None:
+        return folder, copy.deepcopy(found_base)
+    return folder, None
+
+
+def _range_box_indices(
+    parsed: rules.Timeline,
+    base_manifest: dict[str, Any],
+    in_frame: int,
+    out_frame: int,
+) -> set[int]:
+    """Return 0-based box indices overlapping `[in_frame, out_frame)` on the projected export timeline."""
+    if getattr(parsed, "tracks", None) is not None:
+        _, range_boxes = nle_interchange.multitrack_range_scope(
+            parsed, base_manifest, None, in_frame, out_frame
+        )
+        return range_boxes
+
+    boxes = list(getattr(parsed, "boxes", None) or ())
+    seg_map, bridge_map = nle_interchange._manifest_entries(base_manifest)
+    active_brs = nle_interchange._active_bridges_list(parsed, None)
+    disabled_list = getattr(parsed, "disabled", None) or ()
+    box_index_by_id = {b.id: idx for idx, b in enumerate(boxes)}
+
+    def _is_disabled(index: int) -> bool:
+        return index < len(disabled_list) and bool(disabled_list[index])
+
+    bridge_info: dict[str, dict[str, Any]] = {}
+    for br in active_brs:
+        bid = br["before"]
+        b_mode = br.get("mode", "insert")
+        is_zero_time = b_mode in ("edit", "replace")
+        after_idx = box_index_by_id.get(bid)
+        if after_idx is None or _is_disabled(after_idx):
+            continue
+        if after_idx > 0 and _is_disabled(after_idx - 1):
+            continue
+        if is_zero_time and after_idx <= 0:
+            continue
+        b_entry = bridge_map.get(bid)
+        b_played = nle_interchange._entry_played_frames(b_entry) if b_entry else 0
+        if is_zero_time:
+            b_frames = int(br.get("left") or 0) + int(br.get("right") or 0)
+            if b_frames <= 0:
+                b_frames = int(br.get("frames") or b_played or 1)
+        else:
+            b_frames = int(br.get("frames") or b_played or 1)
+        bridge_info[bid] = {
+            "mode": b_mode,
+            "frames": b_frames,
+            "left": int(br.get("left") or 0),
+            "right": int(br.get("right") or 0),
+        }
+
+    edit_right_trim: dict[str, int] = {}
+    edit_left_trim: dict[str, int] = {}
+    for idx, box in enumerate(boxes):
+        br = bridge_info.get(box.id)
+        if br and br["mode"] in ("edit", "replace") and idx > 0:
+            edit_right_trim[boxes[idx - 1].id] = br["left"]
+            edit_left_trim[box.id] = br["right"]
+
+    cursor = 0
+    in_range: set[int] = set()
+    for idx, box in enumerate(boxes):
+        br = bridge_info.get(box.id)
+        if br and (br["mode"] in ("insert", "flf2va") or (br["mode"] in ("edit", "replace") and idx > 0)):
+            cursor += br["frames"]
+        entry = seg_map.get(box.id) or seg_map.get(f"__idx_{idx}")
+        played = nle_interchange._entry_played_frames(entry) if entry else 0
+        if entry and entry.get("stack"):
+            _, _, fallback_vis, _, _, _ = nle_interchange._trim_bounds(parsed, idx, int(getattr(box, "frames", 0) or 0))
+            vis = played if played > 0 else fallback_vis
+        else:
+            played = played or int(getattr(box, "frames", 0) or 0)
+            _, _, vis, _, _, _ = nle_interchange._trim_bounds(
+                parsed, idx, int(getattr(box, "frames", played) or played)
+            )
+        dur_tl = max(1, vis - edit_left_trim.get(box.id, 0) - edit_right_trim.get(box.id, 0))
+        if cursor < out_frame and cursor + dur_tl > in_frame:
+            in_range.add(idx)
+        cursor += dur_tl
+
+    if out_frame > cursor:
+        return set()
+    return in_range
+
+
 def _prepare_manifest_and_audio(
     parsed: rules.Timeline,
     *,
@@ -289,15 +418,48 @@ def _prepare_manifest_and_audio(
     manifest: dict[str, Any] | None,
     materialize_stacks: bool,
     audio_roots: dict[str, str] | None,
+    in_frame: int | None = None,
+    out_frame: int | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Resolve active stacks, archived `source_take` / `freeze` takes, and `audio_clips` paths for canonical projection."""
+    resolved_in, resolved_out = nle_interchange.resolve_range_bounds(in_frame, out_frame)
     box_ids = [b.id for b in parsed.boxes]
     base_manifest = copy.deepcopy(manifest) if isinstance(manifest, dict) else _load_manifest_pure(folder, box_ids)
     view_manifest = base_manifest
 
-    if folder and os.path.isdir(folder) and (
-        parsed.layers or any(_box_needs_composited_stack(parsed, i) for i in range(len(parsed.boxes)))
-    ):
+    base_seg_by_box = {
+        (e.get("timeline") or {}).get("box"): e
+        for e in (base_manifest.get("segments") or ())
+        if isinstance(e, dict) and (e.get("timeline") or {}).get("box")
+    }
+
+    st_list = getattr(parsed, "source_take", None) or []
+    freeze_list = getattr(parsed, "freeze", None) or []
+    disabled_list = getattr(parsed, "disabled", None) or []
+
+    in_range_indices: set[int] | None = (
+        _range_box_indices(parsed, base_manifest, resolved_in, resolved_out)
+        if (resolved_in is not None and resolved_out is not None)
+        else None
+    )
+
+    pre_resolved: list[tuple[str | None, dict[str, Any] | None]] = []
+    expected_stack_indices: set[int] = set()
+    for idx, box in enumerate(parsed.boxes):
+        freeze_cfg = freeze_list[idx] if idx < len(freeze_list) else None
+        pinned_take = st_list[idx] if idx < len(st_list) else None
+        base_dir, base_entry = _resolve_base_box_entry(
+            folder, base_manifest, base_seg_by_box, idx, box.id, freeze_cfg, pinned_take
+        )
+        pre_resolved.append((base_dir, base_entry))
+        if in_range_indices is not None and idx not in in_range_indices:
+            continue
+        if idx < len(disabled_list) and disabled_list[idx]:
+            continue
+        if _box_needs_composited_stack(parsed, idx) and _has_rendered_video(base_dir, base_entry):
+            expected_stack_indices.add(idx)
+
+    if folder and os.path.isdir(folder) and expected_stack_indices:
         try:
             from . import stacks as host_stacks
             substituted, _ = host_stacks.substitute(
@@ -308,82 +470,43 @@ def _prepare_manifest_and_audio(
                 16,
                 partial=True,
                 make=bool(materialize_stacks),
+                indices=expected_stack_indices,
             )
             if isinstance(substituted, dict):
                 view_manifest = substituted
         except Exception:
+            if materialize_stacks:
+                raise
             view_manifest = base_manifest
 
-    base_seg_by_box = {
-        (e.get("timeline") or {}).get("box"): e
-        for e in (base_manifest.get("segments") or ())
-        if isinstance(e, dict) and (e.get("timeline") or {}).get("box")
-    }
     view_seg_by_box = {
         (e.get("timeline") or {}).get("box"): e
         for e in (view_manifest.get("segments") or ())
         if isinstance(e, dict) and (e.get("timeline") or {}).get("box")
     }
 
-    ti_list = getattr(parsed, "trim_in", None) or []
-    st_list = getattr(parsed, "source_take", None) or []
-    freeze_list = getattr(parsed, "freeze", None) or []
-
     resolved_segments: list[dict[str, Any]] = []
     for idx, box in enumerate(parsed.boxes):
-        needs_comp = _box_needs_composited_stack(parsed, idx)
-        authored_trim_in = int(ti_list[idx] or 0) if idx < len(ti_list) else 0
-        freeze_cfg = freeze_list[idx] if idx < len(freeze_list) else None
-        pinned_take = st_list[idx] if idx < len(st_list) else None
-
+        base_dir, base_entry = pre_resolved[idx]
         chosen_entry: dict[str, Any] | None = None
-        entry_dir: str | None = folder
+        entry_dir: str | None = base_dir
 
-        if needs_comp:
+        if idx in expected_stack_indices:
             v_entry = view_seg_by_box.get(box.id)
-            if isinstance(v_entry, dict) and "stack" in v_entry and isinstance(v_entry.get("video"), dict):
-                cand = os.path.join(folder, v_entry["video"]["file"]) if folder else None
+            if isinstance(v_entry, dict) and bool(v_entry.get("stack")) and isinstance(v_entry.get("video"), dict):
+                v_file = v_entry["video"].get("file")
+                cand = os.path.join(folder, v_file) if (folder and isinstance(v_file, str) and v_file) else None
                 if cand and os.path.isfile(cand):
                     chosen_entry = copy.deepcopy(v_entry)
-            if chosen_entry is None and folder:
-                st_file = f"{_stack_stem(box.id)}.mp4"
-                cand = os.path.join(folder, st_file)
-                if os.path.isfile(cand):
-                    vis_f = rules.visible_frames(parsed, idx)
-                    chosen_entry = {
-                        "index": idx + 1,
-                        "stack": True,
-                        "trim_in": authored_trim_in,
-                        "frames": vis_f,
-                        "context_frames": 0,
-                        "timeline": {"box": box.id},
-                        "video": {"file": st_file, "played_frames": vis_f, "fps": FPS},
-                        "audio_sample_rate": 48000,
-                    }
+                    entry_dir = folder
+            if chosen_entry is None and materialize_stacks:
+                raise ValueError(
+                    f"Clip {box.id!r} requires a composited stack for NLE export, "
+                    "but no validated stack media was materialized."
+                )
 
         if chosen_entry is None:
-            if isinstance(freeze_cfg, dict) and freeze_cfg.get("source_take"):
-                found = _find_take_by_created_pure(folder, base_manifest, freeze_cfg.get("source_take"))
-                if found is not None:
-                    entry_dir, found_entry = found
-                    chosen_entry = copy.deepcopy(found_entry)
-            elif pinned_take:
-                found = _find_take_by_created_pure(folder, base_manifest, pinned_take)
-                if found is not None:
-                    entry_dir, found_entry = found
-                    chosen_entry = copy.deepcopy(found_entry)
-            if chosen_entry is None:
-                found_base = base_seg_by_box.get(box.id)
-                if found_base is None:
-                    found_base = next(
-                        (
-                            e for e in (base_manifest.get("segments") or ())
-                            if isinstance(e, dict) and e.get("index") == idx + 1
-                        ),
-                        None,
-                    )
-                if found_base is not None:
-                    chosen_entry = copy.deepcopy(found_base)
+            chosen_entry = base_entry
 
         if chosen_entry is not None:
             tl_meta = dict(chosen_entry.get("timeline") or {})
@@ -457,6 +580,8 @@ def build_nle_sequence(
         manifest=manifest,
         materialize_stacks=materialize_stacks,
         audio_roots=audio_roots,
+        in_frame=in_frame,
+        out_frame=out_frame,
     )
 
     width = int(known.get("width") or 0) or None
@@ -577,6 +702,46 @@ def model_summary(model: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+_STREAM_CHUNK_BYTES = 1024 * 1024
+
+
+def _sha256_and_size(path: Path) -> tuple[str, int]:
+    hasher = hashlib.sha256()
+    total_size = 0
+    with open(path, "rb") as handle:
+        while True:
+            chunk = handle.read(_STREAM_CHUNK_BYTES)
+            if not chunk:
+                break
+            total_size += len(chunk)
+            hasher.update(chunk)
+    return hasher.hexdigest(), total_size
+
+
+def _copy_and_sha256(src: Path, dst: Path) -> tuple[str, int]:
+    hasher = hashlib.sha256()
+    total_size = 0
+    with open(src, "rb") as src_handle, open(dst, "wb") as dst_handle:
+        while True:
+            chunk = src_handle.read(_STREAM_CHUNK_BYTES)
+            if not chunk:
+                break
+            total_size += len(chunk)
+            hasher.update(chunk)
+            dst_handle.write(chunk)
+    return hasher.hexdigest(), total_size
+
+
+def _create_temp_zip_path(temp_dir: str | Path | None) -> Path:
+    stage_dir: str | None = None
+    if temp_dir is not None:
+        stage_dir = str(temp_dir)
+        os.makedirs(stage_dir, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=stage_dir, prefix=".h3c_nle_export_", suffix=".zip")
+    os.close(fd)
+    return Path(tmp_name)
+
+
 def _atomic_write_bytes(dest_path: Path, data: bytes) -> str:
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     with atomic_io.atomic_write_path(str(dest_path)) as tmp_path:
@@ -600,6 +765,8 @@ def export_timeline(
     audio_roots: dict[str, str] | None = None,
     output_path: str | Path | None = None,
     return_bytes: bool = False,
+    return_file_path: bool = False,
+    temp_dir: str | Path | None = None,
     output_fps: float | int | None = None,
     media_path_mode: str = "absolute",
     start_tc_frames: int = DEFAULT_RECORD_START_FRAMES,
@@ -641,10 +808,12 @@ def export_timeline(
     dest_path = Path(output_path) if output_path is not None else None
 
     if fmt in ("fcpxml", "otio", "edl"):
+        effective_path_mode = str(model.get("media_path_mode") or media_path_mode or "absolute").strip().lower()
+        effective_otio_relative = effective_path_mode == "relative" and not folder
         text = (
             export_fcpxml(model, relative_media=False)
             if fmt == "fcpxml"
-            else export_otio(model, relative_media=False)
+            else export_otio(model, relative_media=effective_otio_relative)
             if fmt == "otio"
             else export_edl(model, relative_media=False)
         )
@@ -667,57 +836,74 @@ def export_timeline(
             res["raw_bytes"] = raw_bytes
         return res
 
-    # ZIP bundle export (streams directly to disk via atomic_io.atomic_write_path when output_path is given and return_bytes=False)
-    if dest_path is not None and not return_bytes:
-        dest_path.parent.mkdir(parents=True, exist_ok=True)
-        with atomic_io.atomic_write_path(str(dest_path)) as tmp_path:
-            with zipfile.ZipFile(tmp_path, mode="w") as zf:
+    # ZIP bundle export: always write directly to disk (dest_path or a managed temp file)
+    # and hash in 1 MB chunks so peak Python heap stays independent of bundled media size.
+    # Always hash/read/stream from a request-private file (atomic_tmp or a dedicated temp copy)
+    # so concurrent downloads targeting the same output_path cannot race on size, digest, or bytes.
+    private_zip_path: Path | None = None
+    raw_bytes_out: bytes | None = None
+    content_b64_out: str | None = None
+    try:
+        if dest_path is not None:
+            dest_path.parent.mkdir(parents=True, exist_ok=True)
+            with atomic_io.atomic_write_path(str(dest_path)) as atomic_tmp:
+                atomic_tmp_path = Path(atomic_tmp)
+                with zipfile.ZipFile(atomic_tmp_path, mode="w") as zf:
+                    archive_files, reloc = _write_zip_archive(zf, model, include_media=include_media, slug=file_slug)
+                if return_file_path:
+                    private_zip_path = _create_temp_zip_path(temp_dir)
+                    sha256_hex, total_size = _copy_and_sha256(atomic_tmp_path, private_zip_path)
+                else:
+                    sha256_hex, total_size = _sha256_and_size(atomic_tmp_path)
+                    if return_bytes:
+                        raw_bytes_out = atomic_tmp_path.read_bytes()
+        else:
+            private_zip_path = _create_temp_zip_path(temp_dir)
+            with zipfile.ZipFile(private_zip_path, mode="w") as zf:
                 archive_files, reloc = _write_zip_archive(zf, model, include_media=include_media, slug=file_slug)
-        hasher = hashlib.sha256()
-        total_size = 0
-        with open(dest_path, "rb") as verify_f:
-            while True:
-                chunk = verify_f.read(1024 * 1024)
-                if not chunk:
-                    break
-                total_size += len(chunk)
-                hasher.update(chunk)
-        return {
+            sha256_hex, total_size = _sha256_and_size(private_zip_path)
+            if not return_file_path:
+                if return_bytes:
+                    raw_bytes_out = private_zip_path.read_bytes()
+                elif total_size <= 16 * 1024 * 1024:
+                    content_b64_out = base64.b64encode(private_zip_path.read_bytes()).decode("ascii")
+
+        zip_res: dict[str, Any] = {
             "ok": True,
             "format": "zip",
             "filename": filename,
             "mime_type": mime_type,
             "size": total_size,
-            "sha256": hasher.hexdigest(),
+            "sha256": sha256_hex,
             "summary": {**summary, "bundled_media_files": reloc["bundled_media_files"]},
             "archive_files": archive_files,
-            "saved_path": str(dest_path),
         }
+        if dest_path is not None:
+            zip_res["saved_path"] = str(dest_path)
 
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, mode="w") as zf:
-        archive_files, reloc = _write_zip_archive(zf, model, include_media=include_media, slug=file_slug)
-    raw_bytes = buf.getvalue()
-    sha256_hex = hashlib.sha256(raw_bytes).hexdigest()
-    saved_str = _atomic_write_bytes(dest_path, raw_bytes) if dest_path is not None else None
+        if return_file_path:
+            zip_res["file_path"] = str(private_zip_path)
+            zip_res["temp_file"] = True
+            return zip_res
 
-    zip_res: dict[str, Any] = {
-        "ok": True,
-        "format": "zip",
-        "filename": filename,
-        "mime_type": mime_type,
-        "size": len(raw_bytes),
-        "sha256": sha256_hex,
-        "summary": {**summary, "bundled_media_files": reloc["bundled_media_files"]},
-        "archive_files": archive_files,
-    }
-    if not return_bytes and len(raw_bytes) <= 16 * 1024 * 1024:
-        zip_res["content_base64"] = base64.b64encode(raw_bytes).decode("ascii")
-    if saved_str is not None:
-        zip_res["saved_path"] = saved_str
-    if return_bytes:
-        zip_res["raw_bytes"] = raw_bytes
-    return zip_res
+        if raw_bytes_out is not None:
+            zip_res["raw_bytes"] = raw_bytes_out
+        elif content_b64_out is not None:
+            zip_res["content_base64"] = content_b64_out
+        return zip_res
+    except BaseException:
+        if private_zip_path is not None:
+            try:
+                os.unlink(private_zip_path)
+            except OSError:
+                pass
+        raise
+    finally:
+        if not return_file_path and private_zip_path is not None:
+            try:
+                os.unlink(private_zip_path)
+            except OSError:
+                pass
 
 
 def _resolve_contained_output_path(raw_output_path: Any, fallback_root: str) -> Path:
@@ -885,6 +1071,8 @@ def handle_export_request(
         materialize_stacks=True,
         output_path=out_dest,
         return_bytes=want_download,
+        return_file_path=want_download,
+        temp_dir=seq_root,
         output_fps=output_fps,
         media_path_mode=media_path_mode,
         start_tc_frames=start_tc_frames,

@@ -7,7 +7,7 @@ This walkthrough renders two clips and checks the join between them. Keep the cl
 Load `examples/h3c_first_sequence_starter.json` from the node pack through ComfyUI's workflow loader. It wires core ComfyUI MiniMax H3 nodes with **H3 Timeline**, **H3 Continuity Protection**, **H3 Context AV Decode**, and **H3 Save Segment**, with two short continuing clips pre-filled. Then, in the four loader nodes, select the H3 **diffusion model**, **text encoder**, **video VAE**, and **audio VAE** that exist on *your* installation. The model names in the example come from its original environment, and nothing is downloaded for you.
 
 !!! note "The red outlines"
-    Until you pick models that you have installed, ComfyUI outlines the loader nodes in red. That is expected.
+    Until you pick models that you have installed, ComfyUI outlines the loader nodes in red. That is expected. If you open Studio and start a render before picking them, the Studio preflight banner lets you relink installed models inline with per-row **Apply** or **Relink All Suggested** — see [Missing model files block a render](../reference/troubleshooting.md#missing-model-files-block-a-render-model-preflight).
 
 For an advanced example that adds ComfyUI's native **Generate Text** node and a still-image subgraph (used to generate [first and last frame guides](../build/frame-guides.md)), see `examples/h3c_timeline_generate_text_editing.json`.
 
@@ -80,8 +80,8 @@ The status line (for example *6 clips · 30.8 s · 1 bridge, +1.9 s · All 6 box
 The starter workflow already includes two short continuing clips so you can render right away or customize them first:
 
 1. Press **Open Studio** on the **H3 Timeline** node.
-2. Select **Clip 1** in the Timeline and review or edit its prompt in the **Prompt** tab on the right.
-3. Select **Clip 2** and review or edit its prompt. In its **Settings** tab, leave the join on **Continue** so it carries the first clip's last frames, or tick **Cut** for a new camera angle. You can also press **+ Clip** in the Timeline toolbar later to add more clips. See [Joins and bridges](../continuity/joins-and-bridges.md).
+2. Select **Clip 1** in the Timeline and review or edit its prompt in the **Clip** tab on the right.
+3. Select **Clip 2** and review or edit its prompt. In its **Continuity** tab, leave the join on **Continue** so it carries the first clip's last frames, or tick **Cut** for a new camera angle. You can also press **+ Clip** in the Timeline toolbar later to add more clips. See [Joins and bridges](../continuity/joins-and-bridges.md).
 
 Everything you do in the Studio is saved in the Timeline node, so it saves with the workflow.
 

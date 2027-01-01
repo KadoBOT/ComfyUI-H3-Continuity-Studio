@@ -242,6 +242,8 @@ BLOCK_ASSIST_ROUTE = "/h3c/prompt/block-assist"
 CONVERT_PROMPT_ROUTE = "/h3c/prompts/convert"
 PROMPT_PRESETS_ROUTE = "/h3c/prompt-presets"
 PROMPT_PRESET_ITEM_ROUTE = "/h3c/prompt-presets/{id}"
+PROMPT_PRESET_APPLY_ROUTE = "/h3c/prompt-presets/apply"
+PROMPT_PRESET_MEDIA_ROUTE = "/h3c/prompt-presets/{id}/media/{filename}"
 CAST_ASSETS_ROUTE = "/h3c/cast-assets"
 CAST_ASSET_ITEM_ROUTE = "/h3c/cast-assets/{id}"
 CAST_ASSET_IMPORT_ROUTE = "/h3c/cast-assets/import"
@@ -741,24 +743,141 @@ async def timeline_export_nle(request):
         return web.json_response({"ok": False, "error": "H3 Timeline: NLE export requires a JSON object"}, status=400)
     query = getattr(request, "query", None) or {}
     want_download = bool(body.get("download", False)) or str(query.get("download", "")).strip().lower() in ("1", "true", "yes")
+
+    tmp_path = None
+    prepared = False
+    resp = None
+    pending_export = None
+    pending_open = None
     try:
-        result = await _run(_SEQUENCE_EXECUTOR, nle_export.handle_export_request, body, download=want_download)
+        pending_export = _run(_SEQUENCE_EXECUTOR, nle_export.handle_export_request, body, download=want_download)
+        try:
+            result = await asyncio.shield(pending_export)
+            pending_export = None
+        except asyncio.CancelledError:
+            def _cleanup_orphaned_export(fut):
+                if not fut.cancelled() and fut.exception() is None:
+                    res = fut.result()
+                    if isinstance(res, dict) and res.get("temp_file") and isinstance(res.get("file_path"), str):
+                        if _SEQUENCE_EXECUTOR is not None:
+                            _SEQUENCE_EXECUTOR.submit(_cleanup_import_upload_temp, res["file_path"])
+                        else:
+                            _cleanup_import_upload_temp(res["file_path"])
+            pending_export.add_done_callback(_cleanup_orphaned_export)
+            raise
+
+        file_path = result.get("file_path")
+        if result.get("temp_file") and isinstance(file_path, str):
+            tmp_path = file_path
+
+        if want_download and isinstance(file_path, str):
+            file_size = result.get("size")
+            if not isinstance(file_size, int):
+                file_size = await _run(_FAST_EXECUTOR, os.path.getsize, file_path)
+            headers = {
+                "Content-Type": result["mime_type"],
+                "Content-Disposition": f'attachment; filename="{result["filename"]}"',
+                "Content-Length": str(file_size),
+                "X-H3C-Export-Filename": result["filename"],
+                "X-H3C-Export-SHA256": result["sha256"],
+            }
+            resp = web.StreamResponse(status=200, headers=headers)
+            await resp.prepare(request)
+            prepared = True
+            pending_open = _run(_SEQUENCE_EXECUTOR, open, file_path, "rb")
+            try:
+                handle = await asyncio.shield(pending_open)
+                pending_open = None
+            except asyncio.CancelledError:
+                def _close_orphaned_nle_handle(fut, cleanup_path=tmp_path):
+                    if not fut.cancelled() and fut.exception() is None:
+                        h = fut.result()
+                        def _close_and_unlink():
+                            try:
+                                h.close()
+                            finally:
+                                if cleanup_path:
+                                    _cleanup_import_upload_temp(cleanup_path)
+                        if _SEQUENCE_EXECUTOR is not None:
+                            _SEQUENCE_EXECUTOR.submit(_close_and_unlink)
+                        else:
+                            _close_and_unlink()
+                pending_open.add_done_callback(_close_orphaned_nle_handle)
+                raise
+            pending_read = None
+            try:
+                while True:
+                    pending_read = _run(_SEQUENCE_EXECUTOR, handle.read, 1024 * 1024)
+                    chunk = await asyncio.shield(pending_read)
+                    pending_read = None
+                    if not chunk:
+                        break
+                    await resp.write(chunk)
+            finally:
+                if pending_read is not None and not pending_read.done():
+                    try:
+                        await asyncio.shield(pending_read)
+                    except BaseException:
+                        pass
+                try:
+                    await asyncio.shield(_run(_SEQUENCE_EXECUTOR, handle.close))
+                except BaseException:
+                    pass
+            await resp.write_eof()
+            return resp
+
+        if want_download and isinstance(result.get("raw_bytes"), bytes):
+            raw_bytes = result["raw_bytes"]
+            headers = {
+                "Content-Disposition": f'attachment; filename="{result["filename"]}"',
+                "X-H3C-Export-Filename": result["filename"],
+                "X-H3C-Export-SHA256": result["sha256"],
+            }
+            return web.Response(body=raw_bytes, content_type=result["mime_type"], headers=headers)
+
+        result.pop("raw_bytes", None)
+        result.pop("file_path", None)
+        result.pop("temp_file", None)
+        return web.json_response(result)
+    except ConnectionResetError:
+        if prepared:
+            return resp
+        return web.json_response({"ok": False, "error": "Client connection reset during NLE export."}, status=499)
     except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        if prepared:
+            raise
         return _storage_error_response(error, route="timeline_export_nle")
     except APIError as error:
+        if prepared:
+            raise
         return web.json_response(error.response(), status=error.status)
     except (ValueError, TypeError, KeyError, OSError) as error:
+        if prepared:
+            raise
         return web.json_response({"ok": False, "error": str(error)}, status=400)
-    if want_download and isinstance(result.get("raw_bytes"), bytes):
-        raw_bytes = result["raw_bytes"]
-        headers = {
-            "Content-Disposition": f'attachment; filename="{result["filename"]}"',
-            "X-H3C-Export-Filename": result["filename"],
-            "X-H3C-Export-SHA256": result["sha256"],
-        }
-        return web.Response(body=raw_bytes, content_type=result["mime_type"], headers=headers)
-    result.pop("raw_bytes", None)
-    return web.json_response(result)
+    finally:
+        if pending_open is not None:
+            try:
+                orphan_handle = await asyncio.shield(pending_open)
+            except BaseException:
+                orphan_handle = None
+            if orphan_handle is not None:
+                try:
+                    await asyncio.shield(_run(_SEQUENCE_EXECUTOR, orphan_handle.close))
+                except BaseException:
+                    pass
+        if pending_export is not None and not pending_export.done():
+            try:
+                res = await asyncio.shield(pending_export)
+                if not tmp_path and isinstance(res, dict) and res.get("temp_file") and isinstance(res.get("file_path"), str):
+                    tmp_path = res["file_path"]
+            except BaseException:
+                pass
+        if tmp_path:
+            try:
+                await asyncio.shield(_run(_SEQUENCE_EXECUTOR, _cleanup_import_upload_temp, tmp_path))
+            except BaseException:
+                pass
 
 
 async def timeline_identity_matrix(request):
@@ -858,6 +977,7 @@ def _continuous_export_preflight_sync(body: dict) -> dict:
         generated_gain_db=body.get("generated_gain_db"),
         soundtrack_gain_db=body.get("soundtrack_gain_db"),
         audio_clip_protection=body.get("audio_clip_protection"),
+        room_tone_matching=body.get("room_tone_matching"),
         loudness_preset=body.get("loudness_preset"),
         loudness_target_lufs=body.get("loudness_target_lufs"),
         export_stems=body.get("export_stems"),
@@ -2859,6 +2979,8 @@ async def prompt_presets_create(request):
             lambda: prompt_presets.create_preset(
                 title=body.get("title", ""),
                 fields=body.get("fields"),
+                style_images=body.get("style_images"),
+                clip_loras=body.get("clip_loras"),
                 category=body.get("category", "look"),
                 description=body.get("description", ""),
                 preset_id=body.get("id"),
@@ -2885,6 +3007,8 @@ async def prompt_presets_update(request):
                 preset_id,
                 title=body.get("title") if "title" in body else None,
                 fields=body.get("fields") if "fields" in body else None,
+                style_images=body.get("style_images") if "style_images" in body else None,
+                clip_loras=body.get("clip_loras") if "clip_loras" in body else None,
                 category=body.get("category") if "category" in body else None,
                 description=body.get("description") if "description" in body else None,
             ),
@@ -2909,6 +3033,52 @@ async def prompt_presets_delete(request):
         return web.json_response({"ok": False, "error": str(error)}, status=404)
     except (ValueError, TypeError, OSError) as error:
         return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
+async def prompt_presets_apply(request):
+    try:
+        body = await _object(request)
+        if body is None:
+            return web.json_response({"ok": False, "error": "Request body must be a JSON object."}, status=400)
+        result = await _run(
+            _FAST_EXECUTOR,
+            lambda: prompt_presets.apply_preset(
+                preset_id=body.get("preset_id") or body.get("id") or "",
+                timeline=body.get("timeline"),
+                box_ids=body.get("box_ids"),
+            ),
+        )
+        return web.json_response(result)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="prompt_presets_apply")
+    except LookupError as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=404)
+    except (ValueError, TypeError, KeyError, OSError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
+async def prompt_presets_media(request):
+    try:
+        preset_id = request.match_info.get("id", "")
+        filename = request.match_info.get("filename", "")
+        content_type = prompt_presets.media_content_type(filename)
+        if content_type is None:
+            raise web.HTTPNotFound()
+        found = await _run(_FAST_EXECUTOR, lambda: prompt_presets.resolve_preset_media_path(preset_id, filename))
+        if found:
+            safe_name = os.path.basename(found)
+            return web.FileResponse(
+                found,
+                headers={
+                    "Content-Type": content_type,
+                    "X-Content-Type-Options": "nosniff",
+                    "Content-Security-Policy": "default-src 'none'; sandbox",
+                    "Content-Disposition": f'inline; filename="{safe_name}"',
+                },
+            )
+    except (ValueError, OSError):
+        pass
+    raise web.HTTPNotFound()
 
 
 async def diagnostics_bundle(request):
@@ -3155,8 +3325,10 @@ def register():
     routes.post(BLOCK_ASSIST_ROUTE)(prompt_block_assist)
     routes.get(PROMPT_PRESETS_ROUTE)(prompt_presets_list)
     routes.post(PROMPT_PRESETS_ROUTE)(prompt_presets_create)
+    routes.post(PROMPT_PRESET_APPLY_ROUTE)(prompt_presets_apply)
     routes.put(PROMPT_PRESET_ITEM_ROUTE)(prompt_presets_update)
     routes.delete(PROMPT_PRESET_ITEM_ROUTE)(prompt_presets_delete)
+    routes.get(PROMPT_PRESET_MEDIA_ROUTE)(prompt_presets_media)
     routes.get(CAST_ASSETS_ROUTE)(cast_assets_list)
     routes.post(CAST_ASSETS_ROUTE)(cast_assets_create)
     routes.post(CAST_ASSET_IMPORT_ROUTE)(cast_assets_import)

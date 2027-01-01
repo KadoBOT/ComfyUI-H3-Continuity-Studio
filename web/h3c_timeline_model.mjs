@@ -1,16 +1,16 @@
-import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
-import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=d297eb3989e9';
+import * as tracks from './h3c_tracks.mjs?v=1d1ca8649681';
+import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=393480022407';
 import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // H3 Timeline editor model: the timeline JSON, lengths on the H3 frame grid, edits, and the rules that
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=759e818babe7';
-import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=2b0a2a6bda5b';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=759e818babe7';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=177f694f0ed8';
+import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=49bd0359f011';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=177f694f0ed8';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
-import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=02e6ecbdfc3c';
-import {CACHED_REF_COPY} from './h3c_copy.mjs?v=3663aac9052f';
+import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=58d3d64301fd';
+import {CACHED_REF_COPY} from './h3c_copy.mjs?v=9dd0303fc119';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
 export const MAX_FRAMES = 362;
@@ -52,6 +52,44 @@ export const MARKER_COLORS = Object.freeze([
   Object.freeze({ color: '#A78BFA', name: 'Purple' }),
   Object.freeze({ color: '#E5A97C', name: 'Sand' }),
 ]);
+export const CLIP_COLORS = MARKER_COLORS;
+const CLIP_COLOR_RE = /^#[0-9A-Fa-f]{6}$/;
+const CLIP_COLOR_NAMES = new Map(MARKER_COLORS.map((preset) => [preset.color.toUpperCase(), preset.name]));
+
+export function normalizeClipColor(raw) {
+  if (typeof raw !== 'string') return '';
+  const cleaned = raw.trim();
+  if (!cleaned || !CLIP_COLOR_RE.test(cleaned)) return '';
+  return cleaned.toUpperCase();
+}
+
+export function clipColor(box) {
+  return normalizeClipColor(box?.color);
+}
+
+export function clipColorName(raw) {
+  const norm = normalizeClipColor(raw);
+  if (!norm) return '';
+  return CLIP_COLOR_NAMES.get(norm) ?? norm;
+}
+
+export function setClipColor(state, indexOrIndices, color) {
+  const indices = Array.isArray(indexOrIndices) ? indexOrIndices : [indexOrIndices];
+  const wantsClear = color == null || (typeof color === 'string' && color.trim() === '');
+  const norm = wantsClear ? '' : normalizeClipColor(color);
+  if (!wantsClear && !norm) return { changed: false, color: '' };
+  let changed = false;
+  for (const idx of indices) {
+    const box = state?.boxes?.[idx];
+    if (!box) continue;
+    const prev = clipColor(box);
+    if (prev === norm && (norm ? box.color === norm : !Object.hasOwn(box, 'color'))) continue;
+    if (norm) box.color = norm;
+    else delete box.color;
+    changed = true;
+  }
+  return { changed, color: norm };
+}
 const MENTION = /(?<![\w@])@(image|audio|video_audio|video)(\d+)(?!\w)/gi;
 const IMAGE_SLOT = /^@?image(\d+)$/i;
 const FILE_WIDGETS = { LoadImage: 'image', LoadImageOutput: 'image', LoadAudio: 'audio' };
@@ -1860,6 +1898,7 @@ export function parseState(text) {
       ...(record(box.scene_map) ? { scene_map: normalizeSceneMap(box.scene_map) } : {}),
       ...(Array.isArray(box.lora_overrides) && box.lora_overrides.length
         ? { lora_overrides: normalizeLoraOverrides(box.lora_overrides) } : {}),
+      ...(clipColor(box) ? { color: clipColor(box) } : {}),
       ...parseClipEdits(box),
       ...parseLayers(box),
     };}),
@@ -1938,6 +1977,7 @@ export function serialize(state) {
       ...(box.scene_map ? { scene_map: box.scene_map } : {}),
       ...(Array.isArray(box.lora_overrides) && box.lora_overrides.length
         ? { lora_overrides: normalizeLoraOverrides(box.lora_overrides) } : {}),
+      ...(clipColor(box) ? { color: clipColor(box) } : {}),
       ...serializeClipEdits(box),
       ...(box.layers?.length ? {
         layers: box.layers.map((layer) => {
@@ -5070,6 +5110,7 @@ function cloneClipMeta(box) {
     ...(!box.freeze && box.reverse === true ? { reverse: true } : {}),
     ...(!box.freeze && box.audio_pitch_preserve === false ? { audio_pitch_preserve: false } : {}),
     ...(loraOverrides.length ? { lora_overrides: loraOverrides } : {}),
+    ...(clipColor(box) ? { color: clipColor(box) } : {}),
   };
 }
 
@@ -5148,7 +5189,7 @@ function shiftTrackClips(state, trackId, fromStart, delta, excludeIds = new Set(
 export function setClipRetime(state, index, { speed, reverse, audio_pitch_preserve, reset = false, rippleMarkers } = {}) {
   const box = state?.boxes?.[index];
   if (!box || box.freeze) return null;
-  const beforeMarkers = captureMarkersBefore(state);
+  const beforeMarkers = captureMarkersBefore(state, rippleMarkers);
   if (reset) {
     delete box.speed;
     delete box.reverse;
@@ -5198,7 +5239,7 @@ export function trimClip(state, index, { trim_in, trim_out, rippleMarkers } = {}
   if (!box) throw new Error(`Clip ${index + 1} not found.`);
   const rendered = renderedFrames(state, index);
   if (rendered < 1) throw new Error(`Clip ${index + 1} has no frames to trim.`);
-  const beforeMarkers = captureMarkersBefore(state);
+  const beforeMarkers = captureMarkersBefore(state, rippleMarkers);
   const prevIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
   const prevOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
 
@@ -5598,7 +5639,7 @@ export function branchFromFrame(state, index, clipLocalFrame, contextFrames = 39
         : `Branch frame ${clipLocalFrame} must lie inside (${tIn}, ${tOut}].`,
     );
   }
-  const beforeMarkers = captureMarkersBefore(state);
+  const beforeMarkers = captureMarkersBefore(state, rippleMarkers);
 
   const ctx = Number.isInteger(contextFrames) && contextFrames >= 0 ? contextFrames : 0;
   const savedCtx = isFresh(state, index) ? 0 : ctx;
@@ -5748,7 +5789,7 @@ export function insertFreezeFrame(state, index, clipLocalFrame, activeTakeCreate
   if (!Number.isInteger(f) || f < tIn || f > tOut) {
     throw new Error(`Freeze frame ${clipLocalFrame} must lie inside [${tIn}, ${tOut}].`);
   }
-  const beforeMarkers = captureMarkersBefore(state);
+  const beforeMarkers = captureMarkersBefore(state, options?.rippleMarkers);
   const rippleOpt = typeof options?.rippleMarkers === 'boolean' ? { ripple: options.rippleMarkers } : {};
   const holdFrames = Math.max(1, Math.round(Number(frames ?? FPS) || FPS));
   const sourceFrame = box.freeze && Number.isInteger(box.freeze.source_frame)
@@ -6355,12 +6396,13 @@ export function isMarkerReconcileSuppressed(state) {
 }
 
 export function snapshotClipPlacements(state) {
-  const duration = (_, i) => visibleFrames(state, i);
-  const raw = tracks.placements(state, duration);
+  const duration = (_, i, ti) => visibleFrames(state, i, ti);
+  const trackIndex = tracks.buildIndex(state, duration);
+  const raw = trackIndex.placements;
   const byId = new Map();
   const placements = raw.map((p, index) => {
     const box = state.boxes[index];
-    const rendered = renderedFrames(state, index);
+    const rendered = renderedFrames(state, index, trackIndex);
     const trimIn = Number.isInteger(box?.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
     const trimOut = Number.isInteger(box?.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
     const item = {
@@ -6379,22 +6421,28 @@ export function snapshotClipPlacements(state) {
     byId.set(item.id, item);
     return item;
   });
-  const isTracks = tracks.enabled(state);
-  const visibleSpans = isTracks ? tracks.visibleSpans(state, duration) : null;
+  const isTracks = trackIndex.enabled;
+  const visibleSpans = isTracks ? tracks.visibleSpans(state, trackIndex) : null;
   const trackPriority = isTracks
     ? new Map((state.tracks ?? []).map((t, i) => [t.id, i]))
     : null;
-  const total = totalFrames(state);
+  const total = totalFrames(state, trackIndex);
   return { placements, byId, isTracks, visibleSpans, trackPriority, total };
 }
 
-function captureMarkersBefore(state) {
+function captureMarkersBefore(state, rippleOverride = undefined) {
   if (!state?.markers?.length || _markerReconcileSuppressed.has(state)) return null;
+  const ripple = typeof rippleOverride === 'boolean' ? rippleOverride : getMarkerRipple(state);
+  if (!ripple) return null;
   return snapshotClipPlacements(state);
 }
 
 function autoReconcileMarkers(state, before, options = undefined) {
-  if (!before || !state?.markers?.length || _markerReconcileSuppressed.has(state)) return;
+  if (!state?.markers?.length || _markerReconcileSuppressed.has(state)) return;
+  if (!before) {
+    clampMarkers(state);
+    return;
+  }
   reconcileMarkers(state, before, options);
 }
 
@@ -6414,21 +6462,34 @@ export function clampMarkers(state) {
 export function reconcileMarkers(state, beforeSnapshot, options = {}) {
   if (!Array.isArray(state?.markers) || !state.markers.length) return [];
   const ripple = typeof options?.ripple === 'boolean' ? options.ripple : getMarkerRipple(state);
-  const maxFrame = Math.max(0, totalFrames(state) - 1);
   if (!ripple || !beforeSnapshot) {
     return clampMarkers(state);
   }
 
   const after = snapshotClipPlacements(state);
+  const maxFrame = Math.max(0, after.total - 1);
   const splitRanges = options?.splitRanges instanceof Map ? options.splitRanges : null;
   const bakedTrimIds = options?.bakedTrimIds instanceof Set ? options.bakedTrimIds : null;
 
+  const findSpanAt = (spans, frame) => {
+    let lo = 0;
+    let hi = spans.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const s = spans[mid];
+      if (frame < s.start) hi = mid - 1;
+      else if (frame >= s.end) lo = mid + 1;
+      else return s;
+    }
+    return null;
+  };
+
   const ownerAt = (frame) => {
     if (beforeSnapshot.isTracks && Array.isArray(beforeSnapshot.visibleSpans)) {
-      const span = beforeSnapshot.visibleSpans.find((s) => s.id && frame >= s.start && frame < s.end);
-      return span ? (beforeSnapshot.byId.get(span.id) ?? null) : null;
+      const span = findSpanAt(beforeSnapshot.visibleSpans, frame);
+      return span?.id ? (beforeSnapshot.byId.get(span.id) ?? null) : null;
     }
-    return beforeSnapshot.placements.find((p) => frame >= p.start && frame < p.end) ?? null;
+    return findSpanAt(beforeSnapshot.placements, frame);
   };
 
   const placementOffsetToMedia = (p, offset) => {

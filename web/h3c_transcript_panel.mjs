@@ -1,16 +1,17 @@
 // Descript-style Interactive Transcript & Paper-Edit Panel for H3 Continuity Studio.
 // Pure client-side DOM over existing `timed_text` / `text_lanes`, `TimelineEditor`, and `h3c_timed_text.mjs`.
 import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
-import * as model from './h3c_timeline_model.mjs?v=759e818babe7';
-import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
+import * as model from './h3c_timeline_model.mjs?v=177f694f0ed8';
+import * as tracks from './h3c_tracks.mjs?v=1d1ca8649681';
 import {
   conformTimedText,
   formatSrt,
   formatVtt,
   textClock,
   validateTimedText,
-} from './h3c_timed_text.mjs?v=67590113e297';
+} from './h3c_timed_text.mjs?v=71b95ddde9ae';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
+import {RANGE_EDIT_COPY} from './h3c_copy.mjs?v=9dd0303fc119';
 
 const STYLE_ID = 'h3c-transcript-panel-style';
 const PLAYHEAD_HOOK = Symbol.for('h3c.transcriptPlayheadListeners');
@@ -388,12 +389,12 @@ export class TranscriptPanel {
 
     const actionsRow = el('div', 'h3ctp-actions');
     this.aiEditBtn = btn(
-      'AI Edit Words',
-      'Prepare a surgical [In, Out] visual+audio AI chunk patch over the selected words',
+      RANGE_EDIT_COPY.buttonLabel,
+      RANGE_EDIT_COPY.transcriptWordsTooltip,
       () => this.aiEditSelection(),
       'h3ct-primary h3ctp-act-ai',
     );
-    this.aiEditBtn.setAttribute('aria-label', 'AI Edit Words');
+    this.aiEditBtn.setAttribute('aria-label', RANGE_EDIT_COPY.buttonLabel);
 
     this.muteBtn = btn(
       'Mute Words',
