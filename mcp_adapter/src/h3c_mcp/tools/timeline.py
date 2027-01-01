@@ -5,6 +5,7 @@ import re
 import secrets
 from collections.abc import Callable
 from typing import Annotated, Any, Literal
+from urllib.parse import quote, urlencode
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
@@ -5136,6 +5137,141 @@ class TimelineTools(ToolGroup):
             )
         _, body = self.ctx.domain(target, expected_revision, extra)
         return self.post('/h3c/timeline/video/build', body, timeout=self.client.long_timeout)
+
+    @studio_tool(
+        'h3_delivery_queue',
+        read_only=False,
+        destructive=False,
+        idempotent=False,
+        open_world=False,
+        routes=(
+            'POST /h3c/timeline/delivery-queue/jobs',
+            'GET /h3c/timeline/delivery-queue/jobs',
+            'POST /h3c/timeline/delivery-queue/start',
+            'POST /h3c/timeline/delivery-queue/jobs/{id}/cancel',
+            'POST /h3c/timeline/delivery-queue/jobs/{id}/retry',
+        ),
+    )
+    def h3_delivery_queue(
+        self,
+        action: Literal['enqueue', 'list', 'start', 'cancel', 'retry'],
+        target: Target | None = None,
+        expected_revision: dict[str, StrictInt] | None = None,
+        job_id: str | None = None,
+        sequence: str | None = None,
+        state: Literal['queued', 'running', 'succeeded', 'failed', 'cancelled'] | None = None,
+        auto_start: bool = False,
+        jobs: list[dict[str, Any]] | None = None,
+        quality: Literal['draft', 'master'] = 'master',
+        color_match: Literal['off', 'scene_lock', 'seam_grade'] = 'off',
+        loudness_preset: Literal[
+            'off', 'streaming_14', 'podcast_16', 'broadcast_24',
+            'streaming_-14lufs', 'broadcast_-23lufs', 'cinema_-27lufs',
+        ] = 'off',
+        declick_seams: bool = False,
+        balance_clips: bool = False,
+        profile: Literal['h264_mp4', 'hevc_mp4', 'prores_422_mov', 'prores_422_hq_mov', 'dnxhr_mov', 'dnxhr_hq_mov', 'ffv1_mkv'] | None = None,
+        container: Literal['mp4', 'mov', 'mkv'] | None = None,
+        video_codec: Literal['h264', 'hevc', 'prores_422', 'prores_422_hq', 'dnxhr_hq', 'dnxhr_hqx', 'ffv1'] | None = None,
+        crf: StrictInt | None = None,
+        video_bitrate: StrictInt | None = None,
+        audio_format: Literal['aac', 'pcm_s24le', 'pcm_s16le', 'flac'] | None = None,
+        audio_bitrate: StrictInt | None = None,
+        audio_routing: Literal['replace', 'mix', 'generated_only'] | None = None,
+        generated_gain_db: float | None = None,
+        soundtrack_gain_db: float | None = None,
+        audio_clip_protection: bool | None = None,
+        loudness_target_lufs: Annotated[float | None, Field(ge=-36.0, le=-5.0)] = None,
+        export_stems: bool = False,
+        stem_format: Literal['wav', 'flac'] = 'wav',
+        export_subtitles: bool = False,
+        subtitle_format: Literal['srt', 'vtt', 'both'] = 'srt',
+        subtitle_source: Literal['dialogue', 'timed_text', 'both'] = 'both',
+        subtitle_include_speakers: bool = False,
+        burn_in_captions: bool = False,
+        in_frame: StrictInt | None = None,
+        out_frame: StrictInt | None = None,
+    ) -> dict[str, Any]:
+        """Manage the persistent server-side sequential delivery render queue: enqueue one or more delivery presets, list jobs and finished outputs, start sequential Render All processing, cancel a queued or active job, or retry a failed/cancelled job."""
+        if action == 'list':
+            params: dict[str, str] = {}
+            if sequence:
+                params['sequence'] = sequence
+            if state:
+                params['state'] = state
+            path = '/h3c/timeline/delivery-queue/jobs' + (('?' + urlencode(params)) if params else '')
+            return self.client.json(path)
+        if action == 'start':
+            payload: dict[str, Any] = {}
+            if sequence:
+                payload['sequence'] = sequence
+            return self.post('/h3c/timeline/delivery-queue/start', payload)
+        if action in ('cancel', 'retry'):
+            ident = (job_id or '').strip() if isinstance(job_id, str) else ''
+            if not ident:
+                raise StudioError(f"job_id is required for h3_delivery_queue action={action!r}.", code='invalid_arguments')
+            base = '/h3c/timeline/delivery-queue/jobs/' + quote(ident, safe='')
+            if action == 'cancel':
+                return self.post(base + '/cancel', {})
+            return self.post(base + '/retry', {'start': bool(auto_start)})
+        if action != 'enqueue':
+            raise StudioError(f'Unsupported delivery queue action: {action!r}.', code='invalid_arguments')
+        if target is None or expected_revision is None:
+            raise StudioError(
+                "target and expected_revision are required for h3_delivery_queue action='enqueue'.",
+                code='invalid_arguments',
+            )
+        if target.kind == 'managed':
+            raise StudioError(
+                'Persistent delivery render queue is only supported on native Studio targets.',
+                code='unsupported_target_operation',
+            )
+        extra: dict[str, Any] = {'quality': quality}
+        if color_match != 'off':
+            extra['color_match'] = color_match
+        if loudness_preset is not None and loudness_preset != 'off':
+            extra['loudness_preset'] = loudness_preset
+        if declick_seams:
+            extra['declick_seams'] = True
+        if balance_clips:
+            extra['balance_clips'] = True
+        for key, value in (
+            ('profile', profile),
+            ('container', container),
+            ('video_codec', video_codec),
+            ('crf', crf),
+            ('video_bitrate', video_bitrate),
+            ('audio_format', audio_format),
+            ('audio_bitrate', audio_bitrate),
+            ('audio_routing', audio_routing),
+            ('generated_gain_db', generated_gain_db),
+            ('soundtrack_gain_db', soundtrack_gain_db),
+            ('audio_clip_protection', audio_clip_protection),
+            ('loudness_target_lufs', loudness_target_lufs),
+            ('in_frame', in_frame),
+            ('out_frame', out_frame),
+        ):
+            if value is not None:
+                extra[key] = value
+        if export_stems:
+            extra['export_stems'] = True
+            extra['stem_format'] = stem_format
+        if export_subtitles:
+            extra['export_subtitles'] = True
+            extra['subtitle_format'] = subtitle_format
+        if burn_in_captions:
+            extra['burn_in_captions'] = True
+        if export_subtitles or burn_in_captions:
+            extra['subtitle_source'] = subtitle_source
+            extra['subtitle_include_speakers'] = subtitle_include_speakers
+        if jobs is not None:
+            if not isinstance(jobs, list) or not jobs:
+                raise StudioError("'jobs' must be a non-empty list of delivery job dicts.", code='invalid_arguments')
+            extra['jobs'] = jobs
+        if auto_start:
+            extra['auto_start'] = True
+        _, body = self.ctx.domain(target, expected_revision, extra)
+        return self.post('/h3c/timeline/delivery-queue/jobs', body)
 
     @studio_tool(
         'h3_export_subtitles',
