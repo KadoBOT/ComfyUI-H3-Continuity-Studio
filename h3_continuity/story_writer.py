@@ -3995,7 +3995,8 @@ async def expand_clip(
             validated_boxes = []
         else:
             def _resolve_active_media_sync():
-                with nodes.SEQUENCE_LOCK:
+                _, lock_folder, _ = _resolve_sequence_folder_path(backend_ctx)
+                with nodes.sequence_read_lock(lock_folder or ""):
                     seq_name, seq_folder, manifest = _resolve_sequence_folder(backend_ctx)
                     cm, t_in, t_end, f_offset = _resolve_clip_active_display_media(
                         seq_name, seq_folder, parsed, working, manifest, idx
@@ -5235,7 +5236,7 @@ async def convert_prompt_with_ai(
     }
 
 
-def _resolve_sequence_folder(ctx) -> tuple[str | None, str | None, dict | None]:
+def _resolve_sequence_folder_path(ctx) -> tuple[str | None, str | None, str | None]:
     raw_seq = _ctx_get(ctx, "sequence")
     if raw_seq is not None:
         if not isinstance(raw_seq, str):
@@ -5248,10 +5249,19 @@ def _resolve_sequence_folder(ctx) -> tuple[str | None, str | None, dict | None]:
     if not seq:
         return None, None, None
     seq_name = store.validate_name(seq)
-    seq_root = os.path.realpath(nodes.sequences_root())
+    raw_root = nodes.sequences_root()
+    lock_folder = store.sequence_dir(raw_root, seq_name)
+    seq_root = os.path.realpath(raw_root)
     folder = os.path.realpath(store.sequence_dir(seq_root, seq_name))
     if not folder_paths.is_within_directory(seq_root, folder):
         raise ValueError("H3 Sequence: sequence folder escapes sequences root.")
+    return seq_name, lock_folder, folder
+
+
+def _resolve_sequence_folder(ctx) -> tuple[str | None, str | None, dict | None]:
+    seq_name, _, folder = _resolve_sequence_folder_path(ctx)
+    if not seq_name or not folder:
+        return None, None, None
     if not os.path.isdir(folder):
         return seq_name, None, None
     try:
@@ -5900,7 +5910,8 @@ async def draft_chunk_edit(
     parsed = _parse_timeline_safe(working)
 
     def _resolve_media_sync():
-        with nodes.SEQUENCE_LOCK:
+        _, lock_folder, _ = _resolve_sequence_folder_path(backend_ctx)
+        with nodes.sequence_read_lock(lock_folder or ""):
             seq_name, seq_folder, manifest = _resolve_sequence_folder(backend_ctx)
             base_res = _resolve_clip_base_entry(seq_folder, parsed, working, manifest, idx)
             base_ent = base_res[1] if base_res is not None else None
@@ -6279,7 +6290,8 @@ async def draft_bridge_prompt(
     after_box = boxes[after_idx]
 
     def _extract_edges_sync():
-        with nodes.SEQUENCE_LOCK:
+        _, lock_folder, _ = _resolve_sequence_folder_path(backend_ctx)
+        with nodes.sequence_read_lock(lock_folder or ""):
             _, seq_folder, manifest = _resolve_sequence_folder(backend_ctx)
             b_imgs, b_src = _extract_bridge_edge_keyframes(
                 seq_folder, manifest, parsed, working, before_idx, "before",
