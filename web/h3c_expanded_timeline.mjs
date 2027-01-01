@@ -1,18 +1,18 @@
 // Pure model, routing helpers, and high-performance Full-Screen Expanded Timeline + Floating Composer.
 // Zero DOM dependencies in exported pure helpers; projects strictly existing Timeline schema fields.
-import * as model from './h3c_timeline_model.mjs?v=a49a94b0ccf6';
+import * as model from './h3c_timeline_model.mjs?v=2c1971692662';
 import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
 import {
   applyVideoPitchPreserve,
   clampPlaybackRate,
   createReverseVideoStepper,
   sourceSecondsToTimelineFrame,
-} from './h3c_partial_video.mjs?v=117aff8c88dd';
-import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=a49a94b0ccf6';
-import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=6bbf11950b17';
-import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=2b0a2a6bda5b';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=0b2c941c8abb';
-import { isSubtitleFile } from './h3c_timed_text.mjs?v=02d047e53799';
+} from './h3c_partial_video.mjs?v=a3f00cc40534';
+import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=2c1971692662';
+import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=23762aa5037b';
+import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=49bd0359f011';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=ade518aa467a';
+import { isSubtitleFile } from './h3c_timed_text.mjs?v=f27913256379';
 import {
   applyAudioLaneMixClasses,
   attachAudioMixOverlay,
@@ -23,30 +23,30 @@ import {
   syncAudioMixInspectorInput,
   toggleAudioClipMute,
   toggleAudioClipSolo,
-} from './h3c_audio_mix_overlay.mjs?v=5feb6567c455';
+} from './h3c_audio_mix_overlay.mjs?v=ad6679f8903d';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
-import { shotTiming } from './h3c_prompt_shots.mjs?v=c147490bd926';
-import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=e496538edf0a';
+import { shotTiming } from './h3c_prompt_shots.mjs?v=fd70ef4f39f4';
+import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=a2c2e43d1261';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=5bc1e21b3c79';
+import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=a6208eb5d6bd';
 import { ensureFocusStyle, ensureSrOnlyStyle, replaceChanged, setAccessibleLabel, setText, showImages } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=623d7a13445c';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { bindLabeledControl, bindMenuPopover, bindSelectableGroup } from './h3c_a11y.mjs?v=07682f0adb7b';
-import { createContinuityBadge, decorateJoinPillContinuity, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=278447f376cb';
-import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=a49a94b0ccf6';
+import { createContinuityBadge, decorateJoinPillContinuity, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=7ddb8e11ca30';
+import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=2c1971692662';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
-import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=f833d4ebb875';
+import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=2abc740dd9eb';
 import {
   EXTEND_PRESETS,
   GRID_STEP as EXTEND_GRID_STEP,
   canGenerativeExtend,
   planGenerativeExtend,
-} from './h3c_generative_extend.mjs?v=1f1c3511d528';
-import { markCommittedNumberInput } from './h3c_history.mjs?v=a5538f83a614';
-import { BRIDGE_COPY, FLF_REFMODS_COPY, PROMPT_MODE_LABELS, describeBridgeBadge, describeBridgeMode } from './h3c_copy.mjs?v=3663aac9052f';
+} from './h3c_generative_extend.mjs?v=6acf023c6637';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=ea9ab4e0b114';
+import { BRIDGE_COPY, FLATTEN_COPY, FLF_REFMODS_COPY, PROMPT_MODE_LABELS, RANGE_EDIT_COPY, describeBridgeBadge, describeBridgeMode } from './h3c_copy.mjs?v=9dd0303fc119';
 import {
   MEMORY_MODES,
   MEMORY_MODE_MAP,
@@ -56,22 +56,22 @@ import {
   fitSvgPillLabel,
   measureSvgPillWidth,
 } from './h3c_visual_memory_diagrams.mjs?v=0d3badc9b9c9';
-import { renderContinuityPresenceBar } from './h3c_continuity_presence.mjs?v=7737fabda90f';
-import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=db91f21ecd78';
+import { renderContinuityPresenceBar } from './h3c_continuity_presence.mjs?v=9aa76d28eae6';
+import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=8fbfc11497b2';
 import {
   resolveSnap,
   resolveSnapFrame,
   isSnapBypass,
   createPixelTrackAdapter,
   bindPointerDrag,
-} from './h3c_timeline_interactions.mjs?v=e29c2fbf8bea';
-import { placeClip } from './h3c_track_editor.mjs?v=5ef95759a90c';
+} from './h3c_timeline_interactions.mjs?v=33c6b850cf6e';
+import { placeClip } from './h3c_track_editor.mjs?v=c003bceb61af';
 import { formatLabelWithShortcut, normalizeShortcutMode } from './h3c_shortcuts.mjs?v=170573f7fdcc';
 import {
   applyClipRetimeEdit,
   commitCustomSpeedInput,
   syncCommittedSpeedInput,
-} from './h3c_retime_controls.mjs?v=de2d5fb74007';
+} from './h3c_retime_controls.mjs?v=5d587d015921';
 
 function scheduleScrubRaf(cb) {
   if (typeof globalThis.requestAnimationFrame === 'function') {
@@ -2793,10 +2793,10 @@ export class ExpandedTimeline {
       bakeBtn.disabled = readOnly || queuing || flattening || Boolean(elig?.blocked);
       if (flattening) {
         bakeBtn.setAttribute('aria-busy', 'true');
-        bakeBtn.textContent = 'Baking edits…';
+        bakeBtn.textContent = FLATTEN_COPY.busyButtonLabel;
       } else {
         bakeBtn.removeAttribute('aria-busy');
-        if (elig) bakeBtn.textContent = elig.mode === 'instant' ? 'Bake edits (instant)' : 'Bake edits';
+        if (elig) bakeBtn.textContent = FLATTEN_COPY.buttonLabelFor(elig.mode);
       }
     }
   }
@@ -4313,7 +4313,7 @@ export class ExpandedTimeline {
           bracket.style.left = `${leftX}px`;
           bracket.style.width = `${rightX - leftX}px`;
           if (cls.kind === 'seam') {
-            bracket.title = `Cross-cut selection across seam (Clip ${cls.beforeIndex + 1} → Clip ${cls.afterIndex + 1}) · Edit Chunk opens Bridge settings`;
+            bracket.title = RANGE_EDIT_COPY.crossCutBracketTooltip(cls.beforeIndex + 1, cls.afterIndex + 1);
           } else if (cls.kind === 'clip') {
             bracket.title = `Clip ${cls.boxIndex + 1} chunk [f${cls.localIn}–f${cls.localOut}]`;
           }
@@ -6513,12 +6513,16 @@ export class ExpandedTimeline {
     }
     if (elig) {
       const flattening = Boolean(editor.flattening);
-      const bakeBtn = el('button', 'h3cet-btn is-primary', flattening ? 'Baking edits…' : (elig.mode === 'instant' ? 'Bake edits (instant)' : 'Bake edits'));
+      const bakeBtn = el('button', 'h3cet-btn is-primary', FLATTEN_COPY.buttonLabelFor(elig.mode, { flattening }));
       bakeBtn.type = 'button';
       bakeBtn.dataset.action = 'bake-edits';
       bakeBtn.disabled = readOnly || Boolean(editor.queuing) || flattening || Boolean(elig.blocked);
       if (flattening) bakeBtn.setAttribute('aria-busy', 'true');
-      bakeBtn.title = elig.reason || 'Bake layered edits permanently into this clip';
+      bakeBtn.title = elig.blocked
+        ? (elig.reason || FLATTEN_COPY.defaultTooltip)
+        : elig.mode === 'instant'
+          ? FLATTEN_COPY.instantTooltip(selIdx + 1, elig.reason)
+          : FLATTEN_COPY.gpuTooltip(selIdx + 1, elig.reason);
       bakeBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         editor.flattenClip?.(selIdx);
