@@ -492,8 +492,8 @@ class SceneAwareColorMatchingTest(unittest.TestCase):
             self.assertTrue(res_off["ok"], res_off)
             nodes.wait_full_video(self.folder, 30)
 
-            full_path = os.path.join(self.folder, f"{name}_full.mp4")
-            frames_off = _decode_mp4_video_rgb(full_path)
+            off_file = store.load_manifest(self.folder)["full_video"]["file"]
+            frames_off = _decode_mp4_video_rgb(os.path.join(self.folder, off_file))
             self.assertEqual(frames_off.shape[0], 72)
 
             # 2. Now rebuild with scene_lock + streaming_-14lufs + declick_seams + balance_clips.
@@ -534,6 +534,9 @@ class SceneAwareColorMatchingTest(unittest.TestCase):
             spy_build.assert_not_called()
 
         # Verify decoded MP4 video intra-scene Delta E reduction > 80% AND Scene 2 new_scene=True preservation!
+        mastered_file = store.load_manifest(self.folder)["full_video"]["file"]
+        self.assertNotEqual(mastered_file, off_file, "master publication uses a new file")
+        full_path = os.path.join(self.folder, mastered_file)
         frames_on = _decode_mp4_video_rgb(full_path)
         anc_lab = check_frames.lab_mean(frames_off[0:12])
         de_off = [
