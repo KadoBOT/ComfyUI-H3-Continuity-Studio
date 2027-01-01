@@ -9,7 +9,7 @@ import * as tracks from './h3c_tracks.mjs?v=cb9837041661';
 import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=44ddc892a7bc';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
 import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=8382c729bd83';
-import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=6fbce09f366f';
+import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=5d33dc3d70f5';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import * as model from './h3c_timeline_model.mjs?v=c44325ce1544';
 import * as videoLayers from './h3c_layers.mjs?v=c44325ce1544';
@@ -27,7 +27,7 @@ import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=69d065cbc417';
 import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=4df466cbc88c';
 import { canInspectSeam } from './h3c_seam_inspector.mjs?v=a674b9e1921c';
 import { DialoguePanel } from './h3c_dialogue.mjs?v=6b3fe06a026d';
-import { ChainSettings } from './h3c_chain_settings.mjs?v=41dbc56dc959';
+import { ChainSettings } from './h3c_chain_settings.mjs?v=d7876427c753';
 import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=3b8379076e10';
 import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=ef50f5101bc8';
 import { drawsSame, replaceChanged, setAccessibleLabel, setText, showImages, syncChildren } from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -45,7 +45,7 @@ import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './
 import { normalizeVisualBoxes } from './h3c_stage_annotations.mjs?v=abeb0719d3de';
 import { applyExtendClipToTimeline } from './h3c_generative_extend.mjs?v=b3c7c8db32bf';
 import { formatTriggerWordsNotice, hasActiveStillJob, hasStillData, hasStillImageCapability } from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
-import { describeContinuityLoraBadge, findContinuityWeight, listContinuityLoraSummaries } from './h3c_continuity_weights.mjs?v=24a5c4cbe455';
+import { describeContinuityLoraBadge, findContinuityWeight } from './h3c_continuity_weights.mjs?v=83d56831e039';
 import {
   formatLabelWithShortcut,
   formatShortcutHint,
@@ -53,12 +53,15 @@ import {
 } from './h3c_shortcuts.mjs?v=170573f7fdcc';
 import {
   buildLoraChoiceSet,
+  createContinuityWeightCatalog,
   createLoraRouterBanner,
+  findMatchingLoraChoice,
   formatMissingLorasMessage,
+  hasLoraOverride,
   pickNextLoraName,
   resolveLoraOptions,
   syncLoraSelectOptions,
-} from './h3c_lora_controls.mjs?v=54d8aa26e1c2';
+} from './h3c_lora_controls.mjs?v=a14c7870aa13';
 
 const REVISE_MEDIA_MODES = [
   ['auto', 'Auto'],
@@ -115,7 +118,7 @@ import {
   extractClipAttributes,
   openPasteAttributesDialog,
   selectedBoxIndices,
-} from './h3c_bulk_inspector.mjs?v=a39162a7d850';
+} from './h3c_bulk_inspector.mjs?v=23f402093b13';
 import {
   applyClipRetimeEdit,
   commitCustomSpeedInput,
@@ -674,10 +677,50 @@ const CSS = `
 .h3ct-weight-badge.is-local, .h3ct-lora-weight-badge.is-local { border-color: #3d6bb8; background: #152238; color: #a8cbff; }
 .h3ct-weight-badge.is-warn, .h3ct-lora-weight-badge.is-warn { border-color: #8a6d3b; background: #241e16; color: #f6ddb0; }
 .h3ct-weight-badge.is-missing, .h3ct-lora-weight-badge.is-missing { border-color: #9e4747; background: #2a1618; color: #f5b8b8; }
-.h3ct-lora-catalog { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 8px;
+.h3ct-lora-catalog { display: flex; flex-direction: column; gap: 6px; padding: 7px 8px;
   border: 1px solid #2e3440; border-radius: 6px; background: #12161e; font-size: 11px; color: #b7c0cf; }
+.h3ct-lora-catalog[hidden] { display: none !important; }
+.h3ct-lora-catalog-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
 .h3ct-lora-catalog-label { font-weight: 600; color: #cfd8e4; white-space: nowrap; }
-.h3ct-lora-catalog-items { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.h3ct-lora-catalog-items { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; max-width: 100%; min-width: 0; }
+.h3ct-lora-weight-chip { max-width: 100%; min-height: var(--h3c-target-min, 24px); padding: 3px 8px; font: inherit; font-size: 11px; font-weight: 500;
+  white-space: normal; text-align: left; overflow-wrap: anywhere;
+  cursor: pointer; transition: border-color .12s ease, background-color .12s ease, box-shadow .12s ease; }
+.h3ct-lora-weight-chip:hover { filter: brightness(1.1); }
+.h3ct-lora-weight-chip:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
+.h3ct-lora-weight-chip.is-open { box-shadow: 0 0 0 1px currentColor; }
+.h3ct-lora-weight-chip.is-warn.is-open { border-color: #d6a24c; background: #2f2619; }
+.h3ct-lora-weight-chip.is-verified.is-open { border-color: #49b380; background: #173025; }
+.h3ct-lora-weight-chip.is-local.is-open { border-color: #6ea3f0; background: #1b2d4a; }
+.h3ct-lora-weight-chip.is-missing.is-open { border-color: #cf6363; background: #361b1e; }
+.h3ct-lora-weight-popover { display: flex; flex-direction: column; gap: 7px; padding: 9px 10px;
+  border: 1px solid #3a414d; border-radius: 6px; background: #1b1f29; color: #dfe3ea;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45); font-size: 11px; }
+.h3ct-lora-weight-popover[hidden] { display: none !important; }
+.h3ct-lora-weight-popover-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.h3ct-lora-weight-popover-title { font-size: 12px; font-weight: 600; color: #f0f3f8; }
+.h3ct-lora-weight-popover-meta { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10px; color: #aab1bd; }
+.h3ct-lora-weight-popover-filename { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px;
+  color: #8cb7ff; overflow-wrap: anywhere; }
+.h3ct-lora-weight-popover-notice { padding: 6px 8px; border-radius: 5px; border: 1px solid #495264;
+  background: #151922; color: #cfd8e4; line-height: 1.4; }
+.h3ct-lora-weight-popover-notice.is-warn { border-color: #8a6d3b; background: #241e16; color: #f6ddb0; }
+.h3ct-lora-weight-popover-notice.is-verified { border-color: #2f6f52; background: #13231c; color: #cfeede; }
+.h3ct-lora-weight-popover-notice.is-local { border-color: #3d6bb8; background: #152238; color: #cfe1ff; }
+.h3ct-lora-weight-popover-notice.is-missing { border-color: #9e4747; background: #2a1618; color: #f5b8b8; }
+.h3ct-lora-weight-popover-nodes { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 6px; line-height: 1.4; }
+.h3ct-lora-weight-popover-nodes-label { color: #aab1bd; font-weight: 500; }
+.h3ct-lora-weight-popover-nodes-value { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10.5px; color: #dfe3ea; overflow-wrap: anywhere; }
+.h3ct-lora-weight-popover-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  padding-top: 6px; border-top: 1px solid #2e3440; }
+.h3ct-lora-weight-action { min-height: var(--h3c-target-min, 24px); padding: 3px 8px; font-size: 11px; }
+.h3ct-lora-weight-action[hidden] { display: none !important; }
+.h3ct-lora-weight-add { margin-left: auto; }
+.h3ct-lora-weight-add:not(:disabled) { border-color: #5b8fe8; background: #3d6bb8; color: #ffffff; font-weight: 600; }
+.h3ct-lora-weight-add:not(:disabled):hover { background: #4d8eff; border-color: #8fbcff; }
+.h3ct-lora-weight-popover-feedback { font-size: 10.5px; color: #7cd4a7; overflow-wrap: anywhere; }
+.h3ct-lora-weight-popover-feedback[hidden] { display: none !important; }
 .h3cx-studio .h3ct-box .h3ct-tile-relink, .h3ct-tile-relink { position: relative; z-index: 3; margin: 2px 0 0 6px; padding: 2px 6px;
   min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); font-size: 10px; line-height: 14px; }
 .h3ct-clip-import-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 8px; margin-bottom: 6px;
@@ -2138,8 +2181,11 @@ export class TimelineEditor {
     this._loraErrorEl.setAttribute('role', 'alert');
     this._loraMissingEl = el('p', 'h3ct-hint problem h3ct-lora-missing-warning');
     this._loraMissingEl.setAttribute('aria-live', 'polite');
-    this._loraCatalogEl = el('div', 'h3ct-lora-catalog');
-    this._loraCatalogSig = '';
+    this._loraCatalog = createContinuityWeightCatalog({
+      addButtonLabel: 'Add to clip',
+      onQuickAdd: (summary) => this.addClipLoraOverride(summary.installedName || summary.filename),
+    });
+    this._loraCatalogEl = this._loraCatalog.root;
     this._loraAddWrap = el('div', 'h3ct-lora-actions');
     this._loraAddBtn = button('+ Add LoRA', 'Add a LoRA override to this clip', () => this.addClipLoraOverride());
     this._loraAddWrap.append(this._loraAddBtn);
@@ -2506,6 +2552,8 @@ export class TimelineEditor {
     this.sceneMap?.destroy?.();
     this.bridges?.destroy?.();
     this.timelineIndex?.destroy?.();
+    this._loraCatalog?.destroy?.();
+    this.bulkInspector?.destroy?.();
     this.trackEditor?._closeClipContextMenu?.();
     this.expandedTimeline?.destroy?.();
   }
@@ -8185,7 +8233,7 @@ export class TimelineEditor {
     return true;
   }
 
-  async addClipLoraOverride() {
+  async addClipLoraOverride(preferredName = null) {
     if (this._destroyed || this.readOnly.length) return;
     let box = this.state.boxes[this.selected];
     if (!box) return;
@@ -8203,9 +8251,18 @@ export class TimelineEditor {
     }
     const choices = this.loraChoices ?? [];
     const overrides = Array.isArray(box.lora_overrides) ? box.lora_overrides : [];
-    const picked = pickNextLoraName(choices, overrides);
+    const picked = preferredName
+      ? findMatchingLoraChoice(choices, preferredName)
+      : pickNextLoraName(choices, overrides);
     if (!picked) {
-      this.loraError = 'No installed LoRAs found in models/loras.';
+      this.loraError = preferredName
+        ? `LoRA not found in models/loras: ${preferredName}.`
+        : 'No installed LoRAs found in models/loras.';
+      this.renderClipLorasSection();
+      return;
+    }
+    if (preferredName && hasLoraOverride(overrides, picked)) {
+      this.loraError = '';
       this.renderClipLorasSection();
       return;
     }
@@ -8319,7 +8376,10 @@ export class TimelineEditor {
     const box = this.state.boxes[this.selected];
     const show = Boolean(box) && !layer && box.imported !== true && !box.freeze;
     this.loraSection.hidden = !show;
-    if (!show) return;
+    if (!show) {
+      this._loraCatalog?.close?.();
+      return;
+    }
     const locked = this.readOnly.length > 0;
     const overrides = Array.isArray(box.lora_overrides) ? box.lora_overrides : [];
     const on = overrides.length > 0 || this._loraOpenForBox === box.id;
@@ -8330,6 +8390,7 @@ export class TimelineEditor {
       title: 'Apply per-clip LoRA overrides from models/loras.',
     });
     if (!on) {
+      this._loraCatalog?.close?.();
       syncChildren(this.loraBody, []);
       return;
     }
@@ -8408,19 +8469,13 @@ export class TimelineEditor {
     else this._loraAddBtn.removeAttribute('aria-busy');
     bodyChildren.push(this._loraAddWrap);
 
-    const loraSummaries = listContinuityLoraSummaries(weights);
-    if (loraSummaries.length) {
-      const catSig = loraSummaries.map((s) => `${s.filename}:${s.tone}:${s.label}:${s.title}`).join('\0');
-      if (this._loraCatalogSig !== catSig) {
-        this._loraCatalogSig = catSig;
-        const itemsWrap = el('span', 'h3ct-lora-catalog-items');
-        for (const summary of loraSummaries) {
-          const chip = el('span', `h3ct-lora-weight-badge is-${summary.tone}`, summary.label);
-          chip.title = summary.title;
-          itemsWrap.append(chip);
-        }
-        this._loraCatalogEl.replaceChildren(el('span', 'h3ct-lora-catalog-label', 'Continuity weights:'), itemsWrap);
-      }
+    const hasCatalog = this._loraCatalog.update({
+      weights,
+      installedLoras: normalizedChoices,
+      choicesLoaded,
+      disabled: locked,
+    });
+    if (hasCatalog) {
       bodyChildren.push(this._loraCatalogEl);
     }
 
