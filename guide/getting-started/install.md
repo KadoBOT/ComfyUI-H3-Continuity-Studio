@@ -5,7 +5,7 @@
 - A **current ComfyUI** with working **MiniMax H3** support and its model files installed. H3 Continuity builds on ComfyUI's native H3 nodes; it does not download models.
 - The models your H3 workflow uses: the H3 diffusion model, text encoder, video VAE, audio VAE, and an optional LoRA.
 - A **GPU** suitable for your chosen model. The node pack itself was also started on a CPU-only ComfyUI to check that it loads, but generation needs a GPU.
-- Python packages from `requirements.txt` (currently `jsonschema`).
+- Python packages from `requirements.txt` (currently `jsonschema` and `PyYAML`).
 - Optional: an **OpenAI-compatible language-model endpoint** for the [Story writer](../story/writer.md).
 - Optional: a ComfyUI version that includes the core **MiniMax H3 Context Windows** node, for [long clips](../build/long-clips.md).
 
@@ -36,7 +36,8 @@
 Double-click the canvas, search for `H3`, and you should find these nodes (full list in [Nodes](../reference/nodes.md)):
 
 - **H3 Timeline**
-- **H3 Story**
+- **H3 Continuity Protection**
+- **H3 Context AV Decode**
 - **H3 Save Segment**
 - **H3 Context Windows** and **H3 Join Chain**
 

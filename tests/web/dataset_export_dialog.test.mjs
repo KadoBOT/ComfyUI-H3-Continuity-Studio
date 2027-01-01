@@ -5,6 +5,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {findAll, installDom} from './fake_dom.mjs';
 import {ProjectStoreClient} from '../../web/h3c_project_store.mjs';
+import {DATASET_EXPORT_COPY} from '../../web/h3c_copy.mjs';
 import {DatasetExportDialog, parseTagList} from '../../web/h3c_dataset_export_dialog.mjs';
 import {DialoguePanel} from '../../web/h3c_dialogue.mjs';
 import {LibraryManager} from '../../web/h3c_library_manager.mjs';
@@ -124,6 +125,7 @@ test('DatasetExportDialog collects options, displays split summary on success, a
     excluded_tags: ['blurry'],
     active_only: false,
     continuation_only: true,
+    include_lineage_parents: true,
     include_kinds: ['box', 'layer'],
     include_partial_patches: false,
     include_video: false,
@@ -176,6 +178,94 @@ test('DatasetExportDialog collects options, displays split summary on success, a
   assert.match(resultBox.textContent, /Destination exists/);
 
   dialogCtrl.destroy();
+});
+
+test('DatasetExportDialog exposes include_lineage_parents toggle (default true) for Preview and Export across modes', async () => {
+  assert.doesNotMatch(
+    DATASET_EXPORT_COPY.continuationOnlyLabel,
+    /includes parent|always/i,
+    'continuationOnlyLabel must not claim parent clips are unconditionally included',
+  );
+  assert.ok(DATASET_EXPORT_COPY.includeLineageParentsLabel, 'includeLineageParentsLabel is defined');
+  assert.doesNotMatch(DATASET_EXPORT_COPY.includeLineageParentsLabel, /carried_from|lineage/i);
+
+  for (const mode of ['project', 'corpus', 'folder']) {
+    const payloads = [];
+    const dialogCtrl = new DatasetExportDialog();
+    const dialog = dialogCtrl.open({
+      mode,
+      label: `Mode: ${mode}`,
+      onExport: async (payload) => {
+        payloads.push(payload);
+        if (payload.include_lineage_parents) {
+          return {
+            ok: true,
+            dry_run: Boolean(payload.dry_run),
+            sample_count: 6,
+            skipped_count: 1,
+            verified_pair_count: 2,
+            lineage_parent_count: 2,
+            orphaned_continuation_count: 0,
+            output_dir: `/out/h3_datasets/${mode}`,
+          };
+        }
+        return {
+          ok: true,
+          dry_run: Boolean(payload.dry_run),
+          sample_count: 4,
+          skipped_count: 3,
+          verified_pair_count: 0,
+          lineage_parent_count: 0,
+          orphaned_continuation_count: 2,
+          output_dir: `/out/h3_datasets/${mode}`,
+        };
+      },
+    });
+
+    const lineageCheck = findAll(dialog, (n) => n.getAttribute?.('data-dataset-field') === 'include_lineage_parents')[0];
+    assert.ok(lineageCheck, `include_lineage_parents checkbox rendered in ${mode} mode`);
+    assert.equal(lineageCheck.checked, true, `include_lineage_parents defaults to true in ${mode} mode`);
+    assert.equal(lineageCheck.parentNode?.textContent, DATASET_EXPORT_COPY.includeLineageParentsLabel);
+
+    const previewBtn = findAll(dialog, (n) => n.getAttribute?.('data-dataset-action') === 'preview')[0];
+    const submitBtn = findAll(dialog, (n) => n.getAttribute?.('data-dataset-action') === 'submit')[0];
+
+    // Default state (true) sends include_lineage_parents: true for Preview and Export
+    previewBtn.click();
+    await flush();
+    submitBtn.click();
+    await flush();
+    assert.equal(payloads.length, 2);
+    assert.equal(payloads[0].dry_run, true);
+    assert.equal(payloads[0].include_lineage_parents, true);
+    assert.equal(payloads[1].dry_run, undefined);
+    assert.equal(payloads[1].include_lineage_parents, true);
+
+    const resultBox = dialog.querySelector('.h3cd-result');
+    assert.match(resultBox.textContent, /2 verified pairs/);
+    assert.match(resultBox.textContent, /2 parent clips included for pairs/);
+
+    // Unchecked state (false) sends include_lineage_parents: false for Preview and Export
+    lineageCheck.checked = false;
+    previewBtn.click();
+    await flush();
+    assert.equal(payloads[2].dry_run, true);
+    assert.equal(payloads[2].include_lineage_parents, false);
+    const orphanLine = findAll(resultBox, (n) => n.className === 'h3cd-result-pairs')[0];
+    assert.ok(orphanLine);
+    assert.equal(orphanLine.getAttribute('data-has-orphans'), 'true');
+    assert.match(orphanLine.textContent, /0 verified pairs/);
+    assert.match(orphanLine.textContent, /2 continuations missing parent clip/);
+    assert.doesNotMatch(orphanLine.textContent, /parent clips? included for pairs/);
+
+    submitBtn.click();
+    await flush();
+    assert.equal(payloads.length, 4);
+    assert.equal(payloads[3].dry_run, undefined);
+    assert.equal(payloads[3].include_lineage_parents, false);
+
+    dialogCtrl.destroy();
+  }
 });
 
 test('DatasetExportDialog exposes include_kinds, dependent include_partial_patches, Preview dry_run, and skip diagnostics', async () => {
