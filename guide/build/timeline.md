@@ -19,7 +19,7 @@ The Timeline contains **clips**, each with its own prompt, seed, length and join
 | Work in Expanded Timeline view | Click the **Expand timeline** icon button beside Zoom to open the full-screen workspace with visual **Memory** wires, a nested **`↳ Bridges`** lane, inline playback, addable lanes, and the Floating **Composer**. Click **Viewer** (or press **Esc**) to return; see [Expanded timeline and Composer](expanded-timeline.md). |
 
 !!! tip "Non-destructive editing, sub-clip patches, and take comping"
-    For the full Timeline transport bar, keyboard shortcuts (`Space`, `J`/`K`/`L`, `I`/`O`, `S`, `M`), non-destructive trim/branch/freeze, surgical `[In, Out]` **Visual AI**, **Audio** (`Mute` / `Duck` / Arm D AI audio), and **Fix frame** patches, the collapsible **Edits on Clip N** tray, take comping, and **Bake edits** (Instant vs GPU Flatten), see [Editing clips, patches, and audio](video-editing.md).
+    For the full Timeline transport bar, keyboard shortcuts (`Space`, `J`/`K`/`L`, `I`/`O`, `S`, `M`), non-destructive trim/branch/freeze, surgical `[In, Out]` **Visual AI**, **Audio** (`Mute` / `Duck` / Arm D AI audio), and **Fix frame** patches, the collapsible **Edits on Clip N** tray, take comping, and **Flatten clip** (Instant vs GPU Flatten), see [Editing clips, patches, and audio](video-editing.md).
 
 !!! info "H3's frame grid"
     H3 generates at 24 fps, in lengths of `17k + 5` frames for a clip that starts fresh (at least 22) and `17k` new frames for a clip that continues the one before (at least 17). Without Exact length, every clip snaps to that grid. The default maximum is 362 frames; see [Long clips](long-clips.md) to raise it.
