@@ -2,7 +2,7 @@
 
 The installed ComfyUI workflow list contains `qwen_image_21_story_studio`, `qwen_image_21_turbo_story_studio` and `h3_story_studio_generation_import`. After a backend update, restart idle ComfyUI and refresh the browser to load the matching frontend.
 
-Load `examples/qwen_story_studio.json` for Qwen images, `examples/qwen_story_studio_turbo.json` for official Turbo images, or `examples/h3_story_studio.json` for H3 video. Each workflow has its own Story and Timeline. Open Studio and write the Story normally, then select First, Last or a timed Shot and generate candidates. Preview or regenerate, then choose **Use as guide** to accept an image.
+Load `examples/qwen_story_studio.json` for Qwen images, `examples/qwen_story_studio_turbo.json` for official Turbo images, or `examples/h3_story_studio.json` for H3 video. Each workflow has its own **H3 Timeline** node with Studio's built-in Story workspace. Open Studio and write the Story normally, then select First, Last or a timed Shot and generate candidates. Preview or regenerate, then choose **Use as guide** to accept an image.
 
 The Story page keeps model choices, reasoning effort and Story/Box/Vision API settings inside **Advanced**, closed by default. **Initial story model** handles planning and writer image descriptions; empty uses **Box writing model**, preserving existing workflows. **Story API URL** can use a different provider; empty uses **Box API URL**. Save each provider's key in the node's closed **API keys** section; keys are stored by host on the server. Hover over a field for tips: a strong planning model suits the initial story, while a creative writing or roleplay model that follows structured output instructions can suit box prompts. Each stage has its own reasoning setting.
 

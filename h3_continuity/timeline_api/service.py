@@ -592,7 +592,7 @@ class TimelineAPI:
             if req.get("include_stems"):
                 stem_opt_fields = (
                     "stem_format", "audio_routing", "generated_gain_db", "soundtrack_gain_db",
-                    "audio_clip_protection", "loudness_preset", "loudness_target_lufs",
+                    "audio_clip_protection", "room_tone_matching", "loudness_preset", "loudness_target_lufs",
                 )
                 for k in stem_opt_fields:
                     if k in body and body[k] is not None:
@@ -629,7 +629,7 @@ class TimelineAPI:
         if kind == "stems":
             stem_fields = (
                 "stem_format", "audio_routing", "generated_gain_db", "soundtrack_gain_db",
-                "audio_clip_protection", "loudness_preset", "loudness_target_lufs",
+                "audio_clip_protection", "room_tone_matching", "loudness_preset", "loudness_target_lufs",
                 "in_frame", "out_frame",
             )
             req = {**native, **{k: body[k] for k in stem_fields if k in body and body[k] is not None}}
@@ -665,7 +665,7 @@ class TimelineAPI:
         video_fields = (
             "quality", "profile", "container", "video_codec", "crf", "video_bitrate",
             "audio_format", "audio_bitrate", "audio_routing", "generated_gain_db",
-            "soundtrack_gain_db", "audio_clip_protection", "loudness_preset",
+            "soundtrack_gain_db", "audio_clip_protection", "room_tone_matching", "loudness_preset",
             "loudness_target_lufs", "export_stems", "stem_format",
             "export_subtitles", "subtitle_format", "subtitle_source",
             "subtitle_include_speakers", "burn_in_captions",
