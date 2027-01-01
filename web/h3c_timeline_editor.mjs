@@ -1,6 +1,6 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=f6b3f1bd27c2';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
-import {TrackEditor} from './h3c_track_editor.mjs?v=644ee111c830';
+import {TrackEditor} from './h3c_track_editor.mjs?v=d21bae479f52';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=9f1d0b4eab2d';
 import * as tracks from './h3c_tracks.mjs?v=159367391c18';
@@ -13,7 +13,7 @@ import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=6fbce09f366f';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import * as model from './h3c_timeline_model.mjs?v=f72afd8a8bb2';
 import * as videoLayers from './h3c_layers.mjs?v=f72afd8a8bb2';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=450466402957';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=39bbbdaa196e';
 import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=f72afd8a8bb2';
 import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=cb02069fd98d';
 import {StillBatchControl} from './h3c_still_batch.mjs?v=49cd73cc7ef2';
@@ -38,7 +38,7 @@ import { formatCastChanges } from './h3c_story_client.mjs?v=db42e5830af3';
 import { createContinuityBadge, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=c95392ee4663';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=1210cb913705';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=0a220fd6149e';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=18d5df96fb2a';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=95439ebbb058';
 import { applyCutawayRecipe, cutawayBlockedReason, openCutawayAssistantDialog } from './h3c_cutaway_assistant.mjs?v=81176a644c16';
 import { TimelineIndex } from './h3c_timeline_index.mjs?v=1f564346fcb0';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=38e35c46d41e';
@@ -551,6 +551,11 @@ const CSS = `
 .h3ct-audio-mix-hint { font-size: 11px; color: var(--h3c-text-muted, #9ca5b5); white-space: nowrap; }
 .h3ct-audio-kf-add-btn { min-height: var(--h3c-target-min, 24px); font-weight: 600; }
 .h3ct-audio-settings { padding: 3px; } .h3ct-audio-settings > * { margin-bottom: 4px; }
+.h3ct-audio-fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.h3ct-audio-fieldset > * { margin-bottom: 4px; }
+.h3ct-audio-fieldset > :last-child { margin-bottom: 0; }
+.h3ct-audio-fieldset.h3ct-audio-actions { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.h3ct-audio-fieldset.h3ct-audio-actions > * { margin-bottom: 0; }
 .h3ct-audio-settings audio { width: min(100%, 340px); height: 30px; }
 .h3ct-box { position: absolute; top: 6px; bottom: 6px; overflow: hidden; cursor: pointer;
   background: #232a38; border: 1px solid #3c465a; border-radius: 5px;
