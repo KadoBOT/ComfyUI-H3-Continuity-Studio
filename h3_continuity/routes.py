@@ -975,6 +975,7 @@ def _continuous_export_preflight_sync(body: dict) -> dict:
         generated_gain_db=body.get("generated_gain_db"),
         soundtrack_gain_db=body.get("soundtrack_gain_db"),
         audio_clip_protection=body.get("audio_clip_protection"),
+        room_tone_matching=body.get("room_tone_matching"),
         loudness_preset=body.get("loudness_preset"),
         loudness_target_lufs=body.get("loudness_target_lufs"),
         export_stems=body.get("export_stems"),
