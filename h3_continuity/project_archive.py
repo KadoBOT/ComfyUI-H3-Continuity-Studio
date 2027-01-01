@@ -7,6 +7,7 @@ multi-gigabyte media bundles with O(1) RAM and be unit-tested offline.
 from __future__ import annotations
 
 import copy
+import dataclasses
 import datetime
 import hashlib
 import json
@@ -16,7 +17,10 @@ import posixpath
 import re
 import shutil
 import stat
+import struct
+import tempfile
 import threading
+import time
 import uuid
 import zipfile
 from typing import Any, Callable
@@ -27,6 +31,8 @@ ARCHIVE_MANIFEST = "archive_manifest.json"
 PROJECT_JSON = "project.json"
 _CHUNK_SIZE = 1024 * 1024  # 1 MiB streaming buffer
 _MAX_METADATA_JSON_BYTES = 64 * 1024 * 1024  # 64 MiB cap for manifest/project JSON
+_MAX_SAFETENSORS_HEADER_BYTES = 16 * 1024 * 1024  # 16 MiB cap for safetensors JSON header
+_RETRYABLE_WINERRORS = frozenset({5, 32, 33})
 MAX_ARCHIVE_ENTRIES = 10_000
 MAX_ARCHIVE_UNCOMPRESSED_BYTES = 50 * 1024 * 1024 * 1024  # 50 GiB cumulative uncompressed cap
 ARCHIVE_MAX_BYTES = 50 * 1024 * 1024 * 1024  # 50 GiB multipart upload cap
@@ -214,14 +220,278 @@ def _stream_file_to_zip(
     return {"size": total, "sha256": hasher.hexdigest()}
 
 
-def _filter_manifest_takes(raw_bytes: bytes) -> bytes:
-    """When archived takes are excluded, prune takes/ entries from manifest.json without altering active segments."""
+def _replace_with_retry(src: str, dst: str, *, attempts: int = 6, base_delay: float = 0.015) -> None:
+    """Atomically replace `dst` with `src`, retrying transient Windows sharing-violation errors."""
+    for attempt in range(attempts):
+        try:
+            os.replace(src, dst)
+            return
+        except OSError as exc:
+            retryable = isinstance(exc, PermissionError) or getattr(exc, "winerror", None) in _RETRYABLE_WINERRORS
+            if not retryable or attempt + 1 >= attempts:
+                raise
+            time.sleep(base_delay * (2 ** attempt))
+
+
+def _atomic_write_json(path: str, data: Any) -> None:
+    """Atomically write JSON `data` to `path` via a sibling temp file."""
+    dst_abs = os.path.abspath(path)
+    parent = os.path.dirname(dst_abs)
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(dir=parent, prefix=f".{os.path.basename(dst_abs)}.", suffix=".tmp")
+    try:
+        handle = os.fdopen(fd, "w", encoding="utf-8")
+        fd = None
+        with handle:
+            json.dump(data, handle, ensure_ascii=False, indent=2)
+            handle.flush()
+            try:
+                os.fsync(handle.fileno())
+            except OSError:
+                pass
+        _replace_with_retry(tmp_path, dst_abs)
+        tmp_path = None
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if tmp_path and os.path.lexists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+def _collect_timeline_source_takes(timeline: Any) -> set[str]:
+    """Collect immutable `created` IDs referenced via box.source_take, box.audio_source_take, box.freeze.source_take, and patch.source_take."""
+    out: set[str] = set()
+    if not isinstance(timeline, dict):
+        return out
+    boxes = timeline.get("boxes")
+    if not isinstance(boxes, list):
+        return out
+    for box in boxes:
+        if not isinstance(box, dict):
+            continue
+        source_take = box.get("source_take")
+        if isinstance(source_take, str) and source_take.strip():
+            out.add(source_take.strip())
+        audio_source_take = box.get("audio_source_take")
+        if isinstance(audio_source_take, str) and audio_source_take.strip():
+            out.add(audio_source_take.strip())
+        freeze = box.get("freeze")
+        if isinstance(freeze, dict):
+            f_take = freeze.get("source_take")
+            if isinstance(f_take, str) and f_take.strip():
+                out.add(f_take.strip())
+        box_patches = box.get("patches")
+        if isinstance(box_patches, list):
+            for patch in box_patches:
+                if not isinstance(patch, dict):
+                    continue
+                p_take = patch.get("source_take")
+                if isinstance(p_take, str) and p_take.strip():
+                    out.add(p_take.strip())
+    return out
+
+
+def _read_safetensors_h3c_entry(path: str) -> dict[str, Any] | None:
+    """Pure-stdlib safetensors header reader extracting `__metadata__.h3c` without torch or safetensors."""
+    try:
+        with open(path, "rb") as stream:
+            head = stream.read(8)
+            if len(head) != 8:
+                return None
+            header_len = struct.unpack("<Q", head)[0]
+            if header_len <= 0 or header_len > _MAX_SAFETENSORS_HEADER_BYTES:
+                return None
+            raw_header = stream.read(header_len)
+            if len(raw_header) != header_len:
+                return None
+            header = json.loads(raw_header.decode("utf-8"))
+        meta = header.get("__metadata__") if isinstance(header, dict) else None
+        raw = meta.get("h3c") if isinstance(meta, dict) else None
+        parsed = json.loads(raw) if isinstance(raw, str) else None
+        return parsed if isinstance(parsed, dict) else None
+    except (OSError, ValueError, TypeError, UnicodeDecodeError, struct.error):
+        return None
+
+
+def _rewrite_safetensors_h3c_entry(
+    path: str,
+    entry: dict[str, Any],
+    *,
+    cancel_event: threading.Event | None = None,
+) -> bool:
+    """Atomically rewrite `__metadata__.h3c` in a `.safetensors` file using O(1) RAM streaming I/O."""
+    dst_abs = os.path.abspath(path)
+    parent = os.path.dirname(dst_abs)
+    tmp_path: str | None = None
+    try:
+        with open(dst_abs, "rb") as src:
+            head = src.read(8)
+            if len(head) != 8:
+                return False
+            header_len = struct.unpack("<Q", head)[0]
+            if header_len <= 0 or header_len > _MAX_SAFETENSORS_HEADER_BYTES:
+                return False
+            raw_header = src.read(header_len)
+            if len(raw_header) != header_len:
+                return False
+            header = json.loads(raw_header.decode("utf-8"))
+            if not isinstance(header, dict):
+                return False
+            meta = header.get("__metadata__")
+            if not isinstance(meta, dict):
+                meta = {}
+                header["__metadata__"] = meta
+            meta["h3c"] = json.dumps(entry, ensure_ascii=False)
+            new_header_bytes = json.dumps(header, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+            fd, tmp_path = tempfile.mkstemp(dir=parent, prefix=f".{os.path.basename(dst_abs)}.", suffix=".tmp")
+            try:
+                dst = os.fdopen(fd, "wb")
+                fd = None
+            except BaseException:
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                raise
+            with dst:
+                dst.write(struct.pack("<Q", len(new_header_bytes)))
+                dst.write(new_header_bytes)
+                while True:
+                    _check_cancelled(cancel_event, "import")
+                    chunk = src.read(_CHUNK_SIZE)
+                    if not chunk:
+                        break
+                    dst.write(chunk)
+                dst.flush()
+                try:
+                    os.fsync(dst.fileno())
+                except OSError:
+                    pass
+        _replace_with_retry(tmp_path, dst_abs)
+        tmp_path = None
+        return True
+    except (OSError, ValueError, TypeError, UnicodeDecodeError, struct.error):
+        return False
+    finally:
+        if tmp_path and os.path.lexists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+def _normalize_created_id(value: Any) -> str | None:
+    if isinstance(value, str):
+        stripped = value.strip()
+        return stripped or None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return str(value)
+    return None
+
+
+def _collect_active_manifest_created_ids(seq_folder: str, *, folder_paths_mod=None) -> set[str]:
+    """Return `created` IDs present in active manifest.json sections (`segments`, `patches`, `layers`)."""
+    found: set[str] = set()
+    real_seq = os.path.realpath(seq_folder)
+    manifest_path = os.path.join(seq_folder, "manifest.json")
+    if os.path.islink(manifest_path) or not os.path.isfile(manifest_path):
+        return found
+    if not _is_within_directory(real_seq, manifest_path, folder_paths_mod):
+        return found
+    try:
+        with open(manifest_path, "r", encoding="utf-8") as mf:
+            manifest = json.load(mf)
+    except (OSError, ValueError, UnicodeDecodeError):
+        return found
+    if not isinstance(manifest, dict):
+        return found
+    for section in ("segments", "patches", "layers"):
+        items = manifest.get(section)
+        if not isinstance(items, list):
+            continue
+        for entry in items:
+            if isinstance(entry, dict):
+                cid = _normalize_created_id(entry.get("created"))
+                if cid:
+                    found.add(cid)
+    return found
+
+
+def _scan_archived_take_folders(seq_folder: str, *, folder_paths_mod=None) -> dict[str, set[str]]:
+    """Map archived take `created` IDs to their relative `takes/<folder>` paths using pure-stdlib header reads."""
+    by_created: dict[str, set[str]] = {}
+    real_seq = os.path.realpath(seq_folder)
+    takes_root = os.path.join(seq_folder, "takes")
+    if os.path.islink(takes_root) or not os.path.isdir(takes_root):
+        return by_created
+    if not _is_within_directory(real_seq, takes_root, folder_paths_mod):
+        return by_created
+    try:
+        subdirs = sorted(os.listdir(takes_root))
+    except OSError:
+        return by_created
+    for dname in subdirs:
+        subdir_path = os.path.join(takes_root, dname)
+        if os.path.islink(subdir_path) or not os.path.isdir(subdir_path):
+            continue
+        if not _is_within_directory(real_seq, subdir_path, folder_paths_mod):
+            continue
+        rel_folder = f"takes/{dname}"
+        try:
+            fnames = sorted(os.listdir(subdir_path))
+        except OSError:
+            continue
+        found_in_dir = False
+        for fname in fnames:
+            if not fname.endswith(".safetensors"):
+                continue
+            fpath = os.path.join(subdir_path, fname)
+            if os.path.islink(fpath) or not os.path.isfile(fpath):
+                continue
+            if not _is_within_directory(real_seq, fpath, folder_paths_mod):
+                continue
+            entry = _read_safetensors_h3c_entry(fpath)
+            cid = _normalize_created_id(entry.get("created")) if isinstance(entry, dict) else None
+            if cid:
+                by_created.setdefault(cid, set()).add(rel_folder)
+                found_in_dir = True
+        if not found_in_dir:
+            for fname in fnames:
+                if not fname.endswith(".json"):
+                    continue
+                fpath = os.path.join(subdir_path, fname)
+                if os.path.islink(fpath) or not os.path.isfile(fpath):
+                    continue
+                if not _is_within_directory(real_seq, fpath, folder_paths_mod):
+                    continue
+                try:
+                    with open(fpath, "r", encoding="utf-8") as jf:
+                        sidecar = json.load(jf)
+                except (OSError, ValueError, UnicodeDecodeError):
+                    continue
+                cid = _normalize_created_id(sidecar.get("created")) if isinstance(sidecar, dict) else None
+                if cid:
+                    by_created.setdefault(cid, set()).add(rel_folder)
+    return by_created
+
+
+def _filter_manifest_takes(raw_bytes: bytes, *, kept_folders: set[str] | None = None) -> bytes:
+    """When archived takes are excluded, prune unbundled takes/ entries from manifest.json without altering active segments."""
     try:
         manifest = json.loads(raw_bytes.decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
         return raw_bytes
     if not isinstance(manifest, dict):
         return raw_bytes
+    kept = {f.replace("\\", "/").strip("/") for f in (kept_folders or ())}
     takes_list = manifest.get("takes")
     if isinstance(takes_list, list):
         manifest["takes"] = [
@@ -230,7 +500,8 @@ def _filter_manifest_takes(raw_bytes: bytes) -> bytes:
             if not (
                 isinstance(entry, dict)
                 and isinstance(entry.get("folder"), str)
-                and entry["folder"].replace("\\", "/").startswith("takes/")
+                and entry["folder"].replace("\\", "/").strip("/").startswith("takes/")
+                and entry["folder"].replace("\\", "/").strip("/") not in kept
             )
         ]
     return json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
@@ -410,18 +681,38 @@ def export_archive_to_path(
     sequence_entries: list[dict[str, Any]] = []
     asset_entries: list[dict[str, Any]] = []
     missing_assets: list[dict[str, Any]] = []
+    missing_takes: list[str] = []
+
+    # Resolve active timeline take references for selective dependency closure and dangling take detection.
+    active_take_ids = _collect_timeline_source_takes(payload.get("timeline"))
+    active_manifest_created: set[str] = set()
+    archived_takes_by_created: dict[str, set[str]] = {}
+    if seq_folder and os.path.isdir(seq_folder):
+        active_manifest_created = _collect_active_manifest_created_ids(seq_folder, folder_paths_mod=folder_paths_mod)
+        archived_takes_by_created = _scan_archived_take_folders(seq_folder, folder_paths_mod=folder_paths_mod)
+
+    required_take_folders: set[str] = set()
+    for created_id in sorted(active_take_ids):
+        if created_id in active_manifest_created:
+            continue
+        matched_folders = archived_takes_by_created.get(created_id)
+        if matched_folders:
+            required_take_folders.update(matched_folders)
+        else:
+            missing_takes.append(created_id)
+            missing_assets.append({"type": "take", "created": created_id})
 
     os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
     with zipfile.ZipFile(output_path, mode="w", allowZip64=True) as zf:
         project_bytes = json.dumps(payload, ensure_ascii=False, allow_nan=False, indent=2).encode("utf-8")
         project_info = _write_bytes_to_zip(zf, PROJECT_JSON, project_bytes, compress_type=zipfile.ZIP_DEFLATED)
 
-        # 1. Stream sequence folder files (excluding .latent_cache and optionally takes/).
+        # 1. Stream sequence folder files (excluding .latent_cache and unreferenced takes/ unless include_archived_takes=True).
         if seq_folder and os.path.isdir(seq_folder):
             real_seq_folder = os.path.realpath(seq_folder)
             for dirpath, dirnames, filenames in os.walk(seq_folder, followlinks=False):
                 # Filter directories in-place so os.walk never descends into excluded trees.
-                rel_dir = os.path.relpath(dirpath, seq_folder)
+                rel_dir = os.path.relpath(dirpath, seq_folder).replace("\\", "/")
                 kept_dirs = []
                 for dname in sorted(dirnames):
                     full_d = os.path.join(dirpath, dname)
@@ -429,10 +720,17 @@ def export_archive_to_path(
                         continue
                     if dname == ".latent_cache":
                         continue
-                    if not include_archived_takes and rel_dir == "." and dname == "takes":
-                        continue
+                    if not include_archived_takes:
+                        if rel_dir == "." and dname == "takes":
+                            if not required_take_folders:
+                                continue
+                        elif rel_dir == "takes" and f"takes/{dname}" not in required_take_folders:
+                            continue
                     kept_dirs.append(dname)
                 dirnames[:] = kept_dirs
+
+                if not include_archived_takes and rel_dir == "takes":
+                    continue
 
                 for fname in sorted(filenames):
                     _check_cancelled(cancel_event, "export")
@@ -445,7 +743,7 @@ def export_archive_to_path(
                     arcname = f"sequence/{rel_path}"
                     if rel_path == "manifest.json" and not include_archived_takes:
                         with open(full_path, "rb") as mf:
-                            filtered = _filter_manifest_takes(mf.read())
+                            filtered = _filter_manifest_takes(mf.read(), kept_folders=required_take_folders)
                         stats = _write_bytes_to_zip(zf, arcname, filtered, compress_type=zipfile.ZIP_DEFLATED)
                     else:
                         stats = _stream_file_to_zip(zf, full_path, arcname, cancel_event=cancel_event)
@@ -518,6 +816,7 @@ def export_archive_to_path(
             "sequence_files": sequence_entries,
             "assets": asset_entries,
             "missing_assets": missing_assets,
+            "missing_takes": missing_takes,
         }
         manifest_bytes = json.dumps(manifest, ensure_ascii=False, allow_nan=False, indent=2).encode("utf-8")
         _write_bytes_to_zip(zf, ARCHIVE_MANIFEST, manifest_bytes, compress_type=zipfile.ZIP_DEFLATED)
@@ -693,14 +992,108 @@ def _default_layout_keys_fn() -> Callable[[dict[str, Any], int, int], tuple[str,
     return _keys
 
 
+def _is_int_value(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _scan_restored_take_metadata(
+    seq_dir: str,
+    *,
+    folder_paths_mod=None,
+) -> tuple[list[tuple[str, dict[str, Any]]], list[tuple[str, dict[str, Any]]]]:
+    """Inspect restored `takes/<folder>/` for `.safetensors` `__metadata__.h3c` and take sidecar `.json` dicts."""
+    st_records: list[tuple[str, dict[str, Any]]] = []
+    json_records: list[tuple[str, dict[str, Any]]] = []
+    real_seq = os.path.realpath(seq_dir)
+    takes_root = os.path.join(seq_dir, "takes")
+    if os.path.islink(takes_root) or not os.path.isdir(takes_root):
+        return st_records, json_records
+    if not _is_within_directory(real_seq, takes_root, folder_paths_mod):
+        return st_records, json_records
+    try:
+        subdirs = sorted(os.listdir(takes_root))
+    except OSError:
+        return st_records, json_records
+    for dname in subdirs:
+        subdir_path = os.path.join(takes_root, dname)
+        if os.path.islink(subdir_path) or not os.path.isdir(subdir_path):
+            continue
+        if not _is_within_directory(real_seq, subdir_path, folder_paths_mod):
+            continue
+        try:
+            fnames = sorted(os.listdir(subdir_path))
+        except OSError:
+            continue
+        for fname in fnames:
+            fpath = os.path.join(subdir_path, fname)
+            if os.path.islink(fpath) or not os.path.isfile(fpath):
+                continue
+            if not _is_within_directory(real_seq, fpath, folder_paths_mod):
+                continue
+            if fname.endswith(".safetensors"):
+                entry = _read_safetensors_h3c_entry(fpath)
+                if isinstance(entry, dict):
+                    st_records.append((fpath, entry))
+            elif fname.endswith(".json"):
+                try:
+                    with open(fpath, "r", encoding="utf-8") as jf:
+                        sidecar = json.load(jf)
+                except (OSError, ValueError, UnicodeDecodeError):
+                    continue
+                if isinstance(sidecar, dict):
+                    json_records.append((fpath, sidecar))
+    return st_records, json_records
+
+
+def _apply_layout_remap_to_entry(entry: dict[str, Any], layout_remap: dict[str, str]) -> bool:
+    tl_rec = entry.get("timeline")
+    if not isinstance(tl_rec, dict):
+        return False
+    changed = False
+    cur_layout = tl_rec.get("layout")
+    if isinstance(cur_layout, str) and cur_layout in layout_remap:
+        tl_rec["layout"] = layout_remap[cur_layout]
+        changed = True
+    memories = tl_rec.get("memories")
+    if isinstance(memories, list):
+        for mem in memories:
+            if isinstance(mem, dict) and isinstance(mem.get("layout"), str) and mem["layout"] in layout_remap:
+                mem["layout"] = layout_remap[mem["layout"]]
+                changed = True
+    return changed
+
+
+def _parsed_with_box_seed(timeline_mod, parsed: Any, index: int, seed: int) -> Any:
+    new_box = dataclasses.replace(parsed.boxes[index], seed=seed)
+    if hasattr(timeline_mod, "with_box"):
+        return timeline_mod.with_box(parsed, index, new_box)
+    new_boxes = list(parsed.boxes)
+    new_boxes[index] = new_box
+    variant = dataclasses.replace(parsed, boxes=new_boxes)
+    if "_cache" in variant.__dict__:
+        object.__setattr__(variant, "_cache", {})
+    return variant
+
+
+def _tl_dict_with_box_seed(tl_dict: dict[str, Any], index: int, seed: int) -> dict[str, Any]:
+    boxes = list(tl_dict.get("boxes") or [])
+    if index < 0 or index >= len(boxes) or not isinstance(boxes[index], dict):
+        return tl_dict
+    boxes[index] = {**boxes[index], "seed": seed}
+    return {**tl_dict, "boxes": boxes}
+
+
 def _remap_manifest_layouts(
     seq_manifest: dict[str, Any],
     old_tl: dict[str, Any],
     new_tl: dict[str, Any],
     *,
     compute_layout_keys: Callable[[dict[str, Any], int, int], tuple[str, ...]] | None = None,
+    seq_dir: str | None = None,
+    folder_paths_mod=None,
+    cancel_event: threading.Event | None = None,
 ) -> bool:
-    """Update rendered entry layout hashes in `manifest.json` when remapped asset paths change `layout_key()`."""
+    """Update rendered entry layout hashes in `manifest.json` and restored `takes/` metadata when remapped asset paths change `layout_key()`."""
     old_boxes = old_tl.get("boxes") if isinstance(old_tl.get("boxes"), list) else []
     new_boxes = new_tl.get("boxes") if isinstance(new_tl.get("boxes"), list) else []
     box_count = min(len(old_boxes), len(new_boxes))
@@ -710,27 +1103,51 @@ def _remap_manifest_layouts(
     contexts: set[int] = {0, 39}
     entries: list[dict[str, Any]] = []
     layer_seeds_by_id: dict[str, set[int]] = {}
-    for list_key in ("segments", "takes", "layers"):
+    box_seeds_by_id: dict[str, set[int]] = {}
+
+    def _inspect_entry(entry: dict[str, Any]) -> None:
+        tl_rec = entry.get("timeline") if isinstance(entry.get("timeline"), dict) else None
+        layer_id = entry.get("layer") or (tl_rec.get("layer") if tl_rec else None)
+        if isinstance(layer_id, str) and layer_id:
+            for seed_src in (tl_rec, entry):
+                if isinstance(seed_src, dict) and _is_int_value(seed_src.get("seed")):
+                    layer_seeds_by_id.setdefault(layer_id, set()).add(seed_src["seed"])
+        else:
+            box_id = tl_rec.get("box") if tl_rec else None
+            if isinstance(box_id, str) and box_id:
+                for seed_src in (tl_rec, entry):
+                    if isinstance(seed_src, dict) and _is_int_value(seed_src.get("seed")):
+                        box_seeds_by_id.setdefault(box_id, set()).add(seed_src["seed"])
+        for container in (entry, tl_rec):
+            if isinstance(container, dict):
+                settings = container.get("settings")
+                if isinstance(settings, dict) and _is_int_value(settings.get("context_frames")):
+                    contexts.add(settings["context_frames"])
+                ctx = container.get("context")
+                if _is_int_value(ctx):
+                    contexts.add(ctx)
+                cf = container.get("context_frames")
+                if _is_int_value(cf):
+                    contexts.add(cf)
+
+    for list_key in ("segments", "takes", "layers", "patches"):
         raw = seq_manifest.get(list_key)
         if isinstance(raw, list):
             for entry in raw:
                 if isinstance(entry, dict):
                     entries.append(entry)
-                    tl_rec = entry.get("timeline") if isinstance(entry.get("timeline"), dict) else None
-                    layer_id = entry.get("layer") or (tl_rec.get("layer") if tl_rec else None)
-                    if isinstance(layer_id, str) and layer_id:
-                        for seed_src in (tl_rec, entry):
-                            if isinstance(seed_src, dict) and isinstance(seed_src.get("seed"), int):
-                                layer_seeds_by_id.setdefault(layer_id, set()).add(seed_src["seed"])
-                    for container in (entry, tl_rec):
-                        if isinstance(container, dict):
-                            settings = container.get("settings")
-                            if isinstance(settings, dict) and isinstance(settings.get("context_frames"), int):
-                                contexts.add(settings["context_frames"])
-                            ctx = container.get("context")
-                            if isinstance(ctx, int):
-                                contexts.add(ctx)
-    if not entries:
+                    _inspect_entry(entry)
+
+    st_take_records: list[tuple[str, dict[str, Any]]] = []
+    json_take_records: list[tuple[str, dict[str, Any]]] = []
+    if seq_dir and os.path.isdir(seq_dir):
+        st_take_records, json_take_records = _scan_restored_take_metadata(seq_dir, folder_paths_mod=folder_paths_mod)
+        for _path, entry in st_take_records:
+            _inspect_entry(entry)
+        for _path, sidecar in json_take_records:
+            _inspect_entry(sidecar)
+
+    if not entries and not st_take_records and not json_take_records:
         return False
 
     layout_remap: dict[str, str] = {}
@@ -755,6 +1172,21 @@ def _remap_manifest_layouts(
                 except Exception:
                     continue
                 _record_keys(old_keys, new_keys)
+            bid = old_boxes[idx].get("id") if isinstance(old_boxes[idx], dict) else None
+            cur_seed = old_boxes[idx].get("seed") if isinstance(old_boxes[idx], dict) else None
+            if isinstance(bid, str) and bid in box_seeds_by_id:
+                for seed in sorted(box_seeds_by_id[bid]):
+                    if seed == cur_seed:
+                        continue
+                    seeded_old_tl = _tl_dict_with_box_seed(old_tl, idx, seed)
+                    seeded_new_tl = _tl_dict_with_box_seed(new_tl, idx, seed)
+                    for ctx in sorted_contexts:
+                        try:
+                            old_keys = compute_layout_keys(seeded_old_tl, idx, ctx)
+                            new_keys = compute_layout_keys(seeded_new_tl, idx, ctx)
+                        except Exception:
+                            continue
+                        _record_keys(old_keys, new_keys)
     else:
         try:
             from . import layers as layers_mod
@@ -778,7 +1210,26 @@ def _remap_manifest_layouts(
                     continue
                 _record_keys(old_keys, new_keys)
 
-            old_box_layers = old_layers_map.get(parsed_old.boxes[idx].id) or ()
+            bid = parsed_old.boxes[idx].id
+            cur_box_seed = parsed_old.boxes[idx].seed
+            if isinstance(bid, str) and bid in box_seeds_by_id:
+                for seed in sorted(box_seeds_by_id[bid]):
+                    if seed == cur_box_seed:
+                        continue
+                    try:
+                        seeded_old = _parsed_with_box_seed(timeline_mod, parsed_old, idx, seed)
+                        seeded_new = _parsed_with_box_seed(timeline_mod, parsed_new, idx, seed)
+                    except Exception:
+                        continue
+                    for ctx in sorted_contexts:
+                        try:
+                            old_skeys = tuple(timeline_mod.layout_keys(seeded_old, idx, ctx))
+                            new_skeys = tuple(timeline_mod.layout_keys(seeded_new, idx, ctx))
+                        except Exception:
+                            continue
+                        _record_keys(old_skeys, new_skeys)
+
+            old_box_layers = old_layers_map.get(bid) or ()
             new_box_layers_by_id = {
                 lyr["id"]: lyr
                 for lyr in (new_layers_map.get(parsed_new.boxes[idx].id) or ())
@@ -821,19 +1272,19 @@ def _remap_manifest_layouts(
 
     changed = False
     for entry in entries:
-        tl_rec = entry.get("timeline")
-        if not isinstance(tl_rec, dict):
-            continue
-        cur_layout = tl_rec.get("layout")
-        if isinstance(cur_layout, str) and cur_layout in layout_remap:
-            tl_rec["layout"] = layout_remap[cur_layout]
+        if _apply_layout_remap_to_entry(entry, layout_remap):
             changed = True
-        memories = tl_rec.get("memories")
-        if isinstance(memories, list):
-            for mem in memories:
-                if isinstance(mem, dict) and isinstance(mem.get("layout"), str) and mem["layout"] in layout_remap:
-                    mem["layout"] = layout_remap[mem["layout"]]
-                    changed = True
+
+    for st_path, entry in st_take_records:
+        if _apply_layout_remap_to_entry(entry, layout_remap):
+            if _rewrite_safetensors_h3c_entry(st_path, entry, cancel_event=cancel_event):
+                changed = True
+
+    for json_path, sidecar in json_take_records:
+        if _apply_layout_remap_to_entry(sidecar, layout_remap):
+            _atomic_write_json(json_path, sidecar)
+            changed = True
+
     return changed
 
 
@@ -1097,9 +1548,22 @@ def import_archive_from_path(
                                 old_tl_snapshot,
                                 tl,
                                 compute_layout_keys=compute_layout_keys,
+                                seq_dir=real_dst_seq,
+                                folder_paths_mod=folder_paths_mod,
+                                cancel_event=cancel_event,
                             )
                         with open(manifest_json_path, "w", encoding="utf-8") as mf:
                             json.dump(seq_manifest, mf, ensure_ascii=False, indent=2)
+                elif old_tl_snapshot is not None:
+                    _remap_manifest_layouts(
+                        {},
+                        old_tl_snapshot,
+                        tl,
+                        compute_layout_keys=compute_layout_keys,
+                        seq_dir=real_dst_seq,
+                        folder_paths_mod=folder_paths_mod,
+                        cancel_event=cancel_event,
+                    )
 
             # 4. Persist project in SQLite.
             created_project_id = new_id

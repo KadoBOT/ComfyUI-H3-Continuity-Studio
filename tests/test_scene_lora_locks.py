@@ -185,8 +185,22 @@ def tearDownModule() -> None:
 
 
 def _make_dummy_model(*, load_device=None):
+    class _DummyDiffusionModel(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            attn = torch.nn.Module()
+            out_proj = torch.nn.Linear(8, 8, bias=False)
+            with torch.no_grad():
+                out_proj.weight.fill_(0.125)
+            attn.out_proj = out_proj
+            block = torch.nn.Module()
+            block.attn = attn
+            self.blocks = torch.nn.ModuleList(
+                [block if i == 24 else torch.nn.Module() for i in range(25)]
+            )
+
     core = types.SimpleNamespace(
-        diffusion_model=object(),
+        diffusion_model=_DummyDiffusionModel(),
         latent_format=None,
         current_patcher=None,
     )
@@ -378,7 +392,7 @@ class SceneLoRAPerAnchorLockTests(unittest.TestCase):
 
         fake_cmm = types.ModuleType("comfy.model_management")
 
-        def fake_load_models_gpu(models):
+        def fake_load_models_gpu(models, **kwargs):
             record_state("load_models_gpu")
 
         fake_cmm.load_models_gpu = fake_load_models_gpu
@@ -608,6 +622,8 @@ class SceneLoRAPerAnchorLockTests(unittest.TestCase):
             fill_value=1.0,
             created="2026-12-30T12:00:01",
         )
+        model = _make_dummy_model()
+        model_key = scene_lora.base_model_identity_key(model, blocks="24")
         stamp_a = store.latent_stamp(seq_dir, entry_a)
         old_cache_path, old_stamp_tag = scene_lora.scene_anchor_path(
             seq_dir,
@@ -616,8 +632,8 @@ class SceneLoRAPerAnchorLockTests(unittest.TestCase):
             rank=4,
             steps=2,
             blocks="24",
+            model_key=model_key,
         )
-        model = _make_dummy_model()
         rw = nodes._rw_lock(seq_dir)
 
         holder_acquired = threading.Event()
@@ -712,6 +728,7 @@ class SceneLoRAPerAnchorLockTests(unittest.TestCase):
                     rank=4,
                     steps=2,
                     blocks="24",
+                    model_key=model_key,
                 )
                 self.assertNotEqual(new_stamp_tag, old_stamp_tag)
                 self.assertNotEqual(new_cache_path, old_cache_path)
@@ -758,6 +775,8 @@ class SceneLoRAPerAnchorLockTests(unittest.TestCase):
             fill_value=1.0,
             created="2026-12-30T12:00:01",
         )
+        model = _make_dummy_model()
+        model_key = scene_lora.base_model_identity_key(model, blocks="24")
         stamp_a = store.latent_stamp(seq_dir, entry_a)
         old_cache_path, _ = scene_lora.scene_anchor_path(
             seq_dir,
@@ -766,8 +785,8 @@ class SceneLoRAPerAnchorLockTests(unittest.TestCase):
             rank=4,
             steps=2,
             blocks="24",
+            model_key=model_key,
         )
-        model = _make_dummy_model()
 
         holder_acquired = threading.Event()
         release_holder = threading.Event()
@@ -838,11 +857,16 @@ class SceneLoRAPerAnchorLockTests(unittest.TestCase):
                     rank=4,
                     steps=2,
                     blocks="24",
+                    model_key=model_key,
                 )
                 prebaked = _make_dummy_adapter(
                     rank=4,
                     value=0.875,
-                    metadata={"stamp_tag": new_stamp_tag, "source_stamp": list(stamp_b)},
+                    metadata={
+                        "stamp_tag": new_stamp_tag,
+                        "source_stamp": list(stamp_b),
+                        "model_identity": model_key,
+                    },
                 )
                 scene_lora.save_scene_lora(prebaked, new_cache_path)
 
@@ -943,14 +967,20 @@ class SceneLoRAPerAnchorLockTests(unittest.TestCase):
         entry, seg = _write_root_segment(seq_dir, box_id="b1")
         stamp = store.latent_stamp(seq_dir, entry)
         model = _make_dummy_model()
+        model_key = scene_lora.base_model_identity_key(model, blocks="24")
 
-        cache_path_r4, _ = scene_lora.scene_anchor_path(seq_dir, "b1", stamp, rank=4, steps=2, blocks="24")
+        cache_path_r4, _ = scene_lora.scene_anchor_path(
+            seq_dir, "b1", stamp, rank=4, steps=2, blocks="24", model_key=model_key
+        )
         anchors_dir = os.path.dirname(cache_path_r4)
         os.makedirs(anchors_dir, exist_ok=True)
 
         # Make rank=4 the oldest anchor file among MAX_ANCHOR_FILES_PER_ROOT so sibling pruning deletes it.
         base_ns = 1_700_000_000_000_000_000
-        scene_lora.save_scene_lora(_make_dummy_adapter(rank=4, value=0.25), cache_path_r4)
+        scene_lora.save_scene_lora(
+            _make_dummy_adapter(rank=4, value=0.25, metadata={"model_identity": model_key}),
+            cache_path_r4,
+        )
         os.utime(cache_path_r4, ns=(base_ns, base_ns))
         for i in range(1, scene_lora.MAX_ANCHOR_FILES_PER_ROOT):
             sibling = os.path.join(anchors_dir, f"scene_b1_b{i:011x}_r2.safetensors")
