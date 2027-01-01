@@ -2,7 +2,7 @@
 // Plain DOM without ComfyUI imports; prepares exact undo-safe timeline state and focuses the target editor/inspector
 // without ever auto-queuing GPU renders.
 import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
-import * as model from './h3c_timeline_model.mjs?v=759e818babe7';
+import * as model from './h3c_timeline_model.mjs?v=ab63d21bc2eb';
 import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
 import {
   compilePromptSpec,
@@ -10,7 +10,7 @@ import {
   normalizePromptSpec,
 } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {commitWithUndoToast} from './h3c_history.mjs?v=2ff59424376c';
+import {commitWithUndoToast} from './h3c_history.mjs?v=0ba32b0562f1';
 
 const STYLE_ID = 'h3jr-style';
 const CSS = `
