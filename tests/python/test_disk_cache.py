@@ -12,6 +12,7 @@ import types
 import unittest
 from unittest import mock
 
+import numpy as np
 import torch
 
 from tests.continuity_support import enable_comfy_cpu
@@ -255,6 +256,22 @@ class KeyTest(unittest.TestCase):
             "key2": ("keys.key2",),
         }
         self.assertEqual(disk_cache._unwrap(mismatched, lazy=True), mismatched)
+
+    def test_unwrap_preserves_raw_2tuple_with_non_string_second_element(self):
+        arr = np.array([1, 2, 3])
+        raw_pair = ("meta", arr)
+
+        unwrapped_lazy = disk_cache._unwrap({"key0": raw_pair}, lazy=True)
+        self.assertIs(unwrapped_lazy["key0"], raw_pair)
+        self.assertIs(unwrapped_lazy["key0"][1], arr)
+
+        unwrapped_eager = disk_cache._unwrap({"key0": raw_pair}, lazy=False)
+        self.assertIs(unwrapped_eager["key0"], raw_pair)
+
+        wrapped_pair = (raw_pair, "keys.key0")
+        unwrapped_wrapped = disk_cache._unwrap({"key0": wrapped_pair}, lazy=True)
+        self.assertIs(unwrapped_wrapped["key0"], raw_pair)
+        self.assertIs(unwrapped_wrapped["key0"][1], arr)
 
     def test_check_lazy_status_and_execute_compute_identical_keys_for_2tuple_inputs(self):
         root = tempfile.mkdtemp(prefix="h3c-disk-cache-")
