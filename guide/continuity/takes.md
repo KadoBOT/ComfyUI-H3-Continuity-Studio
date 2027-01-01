@@ -8,7 +8,7 @@ Select a clip and open the **Takes** tab. A bridge before the clip has its own l
 
 [![The Takes tab](../assets/screens/takes.png){ align=right width=300 }](../assets/screens/takes.png)
 
-The first line is the take in use, such as *In use: rendered 11-02 06:59 · seed 73555*. Then come the other takes, newest first, each with when it was rendered, its seed, whether it can be used, and **Play**, **Use** and **Delete**.
+The first line is the take in use, such as *In use: rendered 11-02 06:59 · seed 73555*. Then come the other takes, newest first, each with when it was rendered, its seed, whether it can be used, and **Play**, **Compare**, **Use** and **Delete**.
 
 Under the take in use and under each take, a line says how it was made, for example *1280×720 · 97 frames at 24 fps · Model: h3_video · LoRAs: detail (0.8), style (1)*. The size, length and frame rate are those of the take's video. The model and the LoRAs are the ones its run loaded on the way to **H3 Save Segment**: a bypassed LoRA, one at strength 0, and the model **H3 Continuation Model** did not use for this clip are left out. Hover the line for the files' full names. Takes rendered before this was recorded show only the video's size and length.
 
@@ -44,13 +44,55 @@ Using a take can put other renders out of date, so **Use** lists them first and 
 
 ## Compare takes and comp into a clip
 
-**Play** on a row shows that take in the Studio's player. **Switch** flips to the take in use at the same moment, playing or paused as it was, and back again, so two takes can be compared shot by shot.
+Takes can be compared directly inside the Studio Stage viewport using the inline **A/B comparison player**, which keeps your current timestamp and play/pause state when launched on the same clip and remembers your layout, wipe position, audio source, swap state, and lead-in preference across sessions.
+
+### Entry points
+
+- **Takes section header (`Compare A/B`)**: Available on **Clip takes**, **Bridge takes**, and **Patch takes** whenever at least two playable takes exist. Opens with the active take in slot A and the highest-priority saved take in slot B.
+- **Per-take row or thumbnail (`Compare`)**: Opens with the active take in slot A and that specific saved take in slot B.
+- **Stage toolbar (`Compare A/B`)**: Opens inline comparison for the selected clip (or bridge/chosen take) whenever at least two playable takes exist.
+- **Single-take preview (`Play`)**: Plays a single saved take in the Stage player; from there you can click **Compare A/B** in the Stage toolbar to compare it inline against the active take.
+
+### Selecting Take A and Take B
+
+When two or more playable takes exist for the clip, bridge, or patch, the **Take A** and **Take B** pickers in the comparison control bar let you compare any pair of takes (active or saved) at the current timestamp. Choosing the take currently loaded in the opposite slot automatically swaps A and B.
+
+- **Swap A/B** (`S`): Flips the left and right panes without reloading the videos.
+- **Audio** (`A`, `B`, or `Mute` / `M`): Auditions Take A's audio, Take B's audio, or mutes both.
+- **Use Take B**: Promotes the take currently loaded in slot B to the active take (disabled if slot B is already the active take or cannot be used).
+
+### Modes and shortcuts
+
+Switch comparison layouts from the control bar or keyboard without losing your playhead position or playback state:
+
+| Mode / Action | Control | Shortcut |
+| --- | --- | --- |
+| Side-by-side (equal-width synchronized panes) | **Side-by-side** | `1` |
+| Split-wipe overlay with draggable divider (`-5%`, `25%`, `50%`, `75%`, `+5%`; `←`/`→` when divider is focused) | **Wipe** | `2` |
+| Rapid A/B Flip (full-frame toggle; click Stage to flip) | **Flip** | `3` (layout), `F` (flip A/B) |
+| Swap left/right panes | **Swap A/B** | `S` |
+| Toggle preceding-clip or patch-prefix pre-roll | **Lead-in** | `P` |
+| Toggle mute | **Audio: Mute** | `M` |
+| Play / pause, frame step, shuttle | **Play**, **-1f** / **+1f**, scrubber | `Space`, `J`/`K`/`L` |
+| Mark / clear clip `[In, Out]` range | Timeline ruler | `I`, `O`, `Alt+X` |
+| Exit comparison | **Exit** / **Exit compare** | `Esc` |
+
+Single-key shortcuts respect Studio's keyboard shortcut mode (in Modifier-only mode, `Alt+Shift` is required); `Tab` is never hijacked so keyboard focus navigation continues to work normally.
+
+### `[In, Out]` range and preceding-clip Lead-in
+
+- **`[In, Out]` range (clip takes)**: When an active `[In, Out]` range falls inside the compared clip, the comparison scrubber highlights that span and loops playback within `[In, Out]` (while **Lead-in** is off). Range edits (`I`, `O`, `Alt+X`, or ruler handles) sync live into the comparison player.
+- **Lead-in (`P`)**: For clip takes and bridge takes that have a rendered preceding clip—and for mid-clip surgical patches that have rendered clip footage before `patch.in_frame`—toggling **Lead-in** prepends up to 1.0 s of pre-roll before a `CUT` tick on the scrubber so you can audition the continuity seam into both takes. During the pre-roll segment, take audio is muted and your selected `A`/`B`/`Mute` audio resumes at the cut. When no preceding footage is available (for example, Clip 1 or an unrendered predecessor), **Lead-in** is disabled with a tooltip explaining why.
+
+### Exiting comparison
+
+Click **Exit** in the comparison control bar, click **Exit compare** in the Stage toolbar, or press `Esc` to leave comparison mode. Studio preserves your current timestamp and play/pause state and returns to the Stage view you launched from (the active clip take, the bridge preview, or the single saved take preview).
 
 When the clip gets a new take, the player goes back to the take in use, so a finished render is what you see: this holds while the Studio is open and when you render from the Timeline node (**Generate clip N**) and open the Studio afterwards.
 
 Click **Add to Comp** on any saved clip take to overlay that take over the marked `[In, Out]` range (or the full clip) as a non-destructive `kind: "take"` patch lane—with zero GPU render and zero file duplication. Comped take lanes appear in the collapsible **Edits on Clip N** tray with an eye bypass toggle and remain active across base-take switches. See [Comping takes, the edit tray, and Flattening](../build/video-editing.md#comping-takes-the-edit-tray-and-flattening).
 
-Rendered surgical patches (`Visual AI`, `Audio` AI regeneration, and `Fix frame`) keep their own take history in the Patch Inspector's **Takes** tab, where you can play, switch, rate, and prune patch takes independently of the host clip.
+Rendered surgical patches (`Visual AI`, `Audio` AI regeneration, and `Fix frame`) keep their own take history in the Patch Inspector's **Takes** tab, where you can play, compare, use, rate, and prune patch takes independently of the host clip.
 
 ## Make several takes
 

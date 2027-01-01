@@ -2141,6 +2141,149 @@ test('Studio Export dialog filters unrendered and V2-occluded inserting bridges 
   studio.closeExportDialog();
 });
 
+test('Studio Export dialog Render Queue queues multiple presets, runs Render All, survives reopen, and exposes Cancel/Retry/Download', async () => {
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  let nextId = 1;
+  let serverRunning = false;
+  const serverJobs = [];
+  const calls = {enqueue: [], start: 0, cancel: [], retry: []};
+
+  const {studio, editor} = makeExportStudio({ok: true});
+  editor.state = {version: 1, boxes: [{id: 'c1', frames: 30}]};
+  editor.statusOf = () => ({status: 'done', video: {file: {filename: 'c1.mp4'}}});
+  Object.assign(studio.host, {
+    sequenceName: () => 'demo_seq',
+    listDeliveryQueue: async () => ({
+      ok: true,
+      running: serverRunning,
+      jobs: serverJobs.map((j) => ({...j})),
+    }),
+    enqueueDeliveryJob: async (opts) => {
+      calls.enqueue.push(opts);
+      const job = {
+        id: `job_${nextId++}`,
+        sequence: 'demo_seq',
+        state: 'queued',
+        quality: 'master',
+        delivery_spec: {
+          profile: opts.profile,
+          container: opts.container,
+          video_codec: opts.video_codec,
+          loudness_preset: opts.loudness_preset || 'off',
+          in_frame: opts.in_frame ?? null,
+          out_frame: opts.out_frame ?? null,
+        },
+        output: null,
+        error: '',
+        cancel_requested: false,
+      };
+      serverJobs.push(job);
+      return {ok: true, job, jobs: [job], running: serverRunning};
+    },
+    startDeliveryQueue: async () => {
+      calls.start += 1;
+      serverRunning = true;
+      if (serverJobs[0] && serverJobs[0].state === 'queued') {
+        serverJobs[0].state = 'running';
+      }
+      return {ok: true, started: true, running: true, jobs: serverJobs.map((j) => ({...j}))};
+    },
+    cancelDeliveryJob: async (jobId) => {
+      calls.cancel.push(jobId);
+      const target = serverJobs.find((j) => j.id === jobId);
+      if (target) target.state = 'cancelled';
+      return {ok: true, job: target, running: serverRunning};
+    },
+    retryDeliveryJob: async (jobId, opts) => {
+      calls.retry.push({jobId, opts});
+      const target = serverJobs.find((j) => j.id === jobId);
+      if (target) {
+        target.state = 'queued';
+        target.error = '';
+      }
+      return {ok: true, job: target, running: serverRunning};
+    },
+  });
+
+  const dialog = studio.openExportDialog();
+  await flush();
+
+  const profileSel = findAll(dialog, (n) => n.getAttribute?.('data-export-field') === 'profile')[0];
+  const addBtn = findAll(dialog, (n) => n.getAttribute?.('data-delivery-queue-add') === 'true')[0];
+  const renderAllBtn = findAll(dialog, (n) => n.getAttribute?.('data-delivery-queue-start') === 'true')[0];
+  const exportVideoBtn = findAll(dialog, (n) => n.tagName === 'BUTTON' && n.textContent === 'Export video')[0];
+
+  assert.ok(addBtn, 'Add to Queue button must exist');
+  assert.ok(renderAllBtn, 'Render All button must exist');
+  assert.equal(renderAllBtn.disabled, true, 'Render All starts disabled when queue is empty');
+
+  // Queue preset 1: ProRes 422 HQ
+  profileSel.value = 'prores_422_hq_mov';
+  profileSel.dispatchEvent({type: 'change'});
+  addBtn.click();
+  await flush();
+  await flush();
+
+  // Queue preset 2: H.264 MP4
+  profileSel.value = 'h264_mp4';
+  profileSel.dispatchEvent({type: 'change'});
+  addBtn.click();
+  await flush();
+  await flush();
+
+  assert.equal(calls.enqueue.length, 2);
+  assert.equal(calls.enqueue[0].profile, 'prores_422_hq_mov');
+  assert.equal(calls.enqueue[1].profile, 'h264_mp4');
+  assert.equal(renderAllBtn.disabled, false, 'Render All enables once jobs are queued');
+
+  // Start Render All -> Export video disabled while queue worker runs
+  renderAllBtn.click();
+  await flush();
+  assert.equal(calls.start, 1);
+  assert.equal(exportVideoBtn.disabled, true, 'Single-click Export video disabled while Render Queue is running');
+
+  // Cancel queued job #2
+  const cancelBtn2 = findAll(dialog, (n) => n.getAttribute?.('data-delivery-queue-cancel') === 'job_2')[0];
+  assert.ok(cancelBtn2, 'Queued job #2 exposes Cancel button');
+  cancelBtn2.click();
+  await flush();
+  await flush();
+  assert.deepEqual(calls.cancel, ['job_2']);
+
+  // Simulate job #1 finishing on the server while dialog is closed (browser reload)
+  studio.closeExportDialog();
+  serverRunning = false;
+  serverJobs[0].state = 'succeeded';
+  serverJobs[0].output = {
+    kind: 'delivery',
+    file: {filename: 'demo_seq_prores.mov', subfolder: 'h3_sequences/demo_seq', type: 'output'},
+    stems: [],
+    subtitles: [],
+  };
+  serverJobs[1].state = 'failed';
+  serverJobs[1].error = 'Simulated failure';
+
+  // Reopen Export dialog: queue hydrates with download link for job #1 and Retry button for job #2
+  const reopened = studio.openExportDialog();
+  await flush();
+  await flush();
+
+  const dlLinks = findAll(reopened, (n) => n.getAttribute?.('data-delivery-queue-download') === 'job_1');
+  assert.equal(dlLinks.length, 1, 'Completed job exposes Download link after reopen');
+  assert.match(dlLinks[0].textContent, /demo_seq_prores\.mov/);
+
+  const retryBtn2 = findAll(reopened, (n) => n.getAttribute?.('data-delivery-queue-retry') === 'job_2')[0];
+  assert.ok(retryBtn2, 'Failed job exposes Retry button');
+  retryBtn2.click();
+  await flush();
+  await flush();
+  assert.equal(calls.retry.length, 1);
+  assert.equal(calls.retry[0].jobId, 'job_2');
+  assert.equal(calls.retry[0].opts?.start, true);
+
+  studio.closeExportDialog();
+});
+
 function clickEl(node) {
   node.dispatchEvent({type: 'click', target: node, bubbles: false, preventDefault() {}, stopPropagation() {}});
 }

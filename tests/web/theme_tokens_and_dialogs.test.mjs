@@ -602,6 +602,7 @@ test('all 16 RC.1 web modules migrate CSS to design tokens, call ensureThemeStyl
   const rc1Modules = [
     'h3c_beat_edit.mjs',
     'h3c_checkpoint_diff.mjs',
+    'h3c_compare_player.mjs',
     'h3c_continuity_badges.mjs',
     'h3c_continuity_preflight.mjs',
     'h3c_continuity_presence.mjs',
@@ -614,7 +615,6 @@ test('all 16 RC.1 web modules migrate CSS to design tokens, call ensureThemeStyl
     'h3c_rough_cut_advisor.mjs',
     'h3c_seam_inspector.mjs',
     'h3c_shortcuts_modal.mjs',
-    'h3c_take_compare.mjs',
     'h3c_transcript_panel.mjs',
   ];
 
@@ -626,7 +626,6 @@ test('all 16 RC.1 web modules migrate CSS to design tokens, call ensureThemeStyl
     'h3c_rough_cut_advisor.mjs',
     'h3c_seam_inspector.mjs',
     'h3c_shortcuts_modal.mjs',
-    'h3c_take_compare.mjs',
   ];
 
   const hexViolations = [];
@@ -672,6 +671,142 @@ test('all 16 RC.1 web modules migrate CSS to design tokens, call ensureThemeStyl
   assert.match(readWeb('h3c_frame_capture.mjs'), /data-h3c-surface/);
   assert.doesNotMatch(readWeb('h3c_seam_inspector.mjs'), /var\(--h3c-accent\)/);
   assert.match(readWeb('h3c_seam_inspector.mjs'), /var\(--h3b-accent\)/);
+});
+
+test('THEME_CSS defines v3.1.0 semantic tokens for popovers, danger toasts, and retimed states', () => {
+  const rootMatch = /:root\s*\{([^}]+)\}/.exec(THEME_CSS);
+  assert.ok(rootMatch, 'Expected :root token block in THEME_CSS');
+  const rootBlock = rootMatch[1];
+
+  for (const token of [
+    '--h3c-popover-surface',
+    '--h3c-popover-border',
+    '--h3c-composer-surface',
+    '--h3c-composer-border',
+    '--h3c-danger-toast-surface',
+    '--h3c-danger-toast-border',
+    '--h3c-danger-toast-text',
+    '--h3c-danger-toast-action-bg',
+    '--h3c-danger-toast-action-hover-bg',
+    '--h3c-danger-toast-action-hover-border',
+    '--h3c-danger-toast-action-hover-text',
+    '--h3c-retime-surface',
+    '--h3c-retime-surface-hover',
+    '--h3c-retime-border',
+    '--h3c-retime-border-hover',
+    '--h3c-retime-text',
+    '--h3c-retime-text-strong',
+  ]) {
+    assert.ok(rootBlock.includes(`${token}:`), `Missing v3.1.0 semantic token ${token}`);
+  }
+});
+
+test('v3.1.0 Studio surfaces import ensureThemeStyle(), remove transport !important hex overrides, and use shared tokens on popovers and toasts', () => {
+  for (const file of [
+    'h3c_expanded_timeline.mjs',
+    'h3c_transport.mjs',
+    'h3c_studio.mjs',
+    'h3c_reference_switches.mjs',
+  ]) {
+    const src = readWeb(file);
+    assert.match(src, /h3c_theme\.mjs/, `${file} must import web/h3c_theme.mjs`);
+    assert.match(src, /ensureThemeStyle\s*\(/, `${file} must invoke ensureThemeStyle()`);
+  }
+
+  // Transport: zero !important hex overrides, zero standalone hex literals, shared tokens on bar/menu/play/timecode/badge/meter
+  const transportSrc = readWeb('h3c_transport.mjs');
+  const transportCssMatch = /const\s+CSS\s*=\s*`([\s\S]*?)`;/.exec(transportSrc);
+  assert.ok(transportCssMatch, 'Expected CSS template literal in web/h3c_transport.mjs');
+  const transportCss = transportCssMatch[1];
+  assert.doesNotMatch(
+    transportCss,
+    /#[0-9a-fA-F]{3,8}[^;}\n]*!important/i,
+    'web/h3c_transport.mjs must not contain !important hex color overrides',
+  );
+  assert.doesNotMatch(
+    transportCss,
+    /\.h3c-tr-play[^{]*\{[^}]*(?:background|border-color|color)\s*:[^;{}]*!important/i,
+    'web/h3c_transport.mjs .h3c-tr-play color rules must not use !important',
+  );
+  const transportWithoutVarFallbacks = transportCss.replace(/var\(--h3[cb]-[a-z0-9-]+\s*,\s*#[0-9a-fA-F]{3,8}\)/gi, 'var(--token)');
+  const transportHexes = transportWithoutVarFallbacks.match(/#[0-9a-fA-F]{3,8}\b/g) || [];
+  assert.deepEqual(
+    transportHexes,
+    [],
+    `web/h3c_transport.mjs CSS still contains raw hex literals: ${transportHexes.join(', ')}`,
+  );
+  for (const token of ['--h3c-surface-low', '--h3c-popover-surface', '--h3c-surface-recessed', '--h3b-bg', '--h3b-pressed', '--h3c-danger']) {
+    assert.ok(transportCss.includes(`var(${token}`), `web/h3c_transport.mjs should consume ${token}`);
+  }
+
+  // Expanded timeline: composer, popover, speed menu, and join popover CSS use shared tokens with zero raw hex literals
+  const expandedSrc = readWeb('h3c_expanded_timeline.mjs');
+  const composerStart = expandedSrc.indexOf('.h3cet-composer {');
+  const popSubEnd = expandedSrc.indexOf('.h3cet-empty-track {', composerStart);
+  assert.ok(composerStart > 0 && popSubEnd > composerStart, 'Expected .h3cet-composer .. .h3cet-pop-sub CSS block');
+  const popoverBlock = expandedSrc.slice(composerStart, popSubEnd);
+  const popoverHexes = popoverBlock.match(/#[0-9a-fA-F]{3,8}\b/g) || [];
+  assert.deepEqual(
+    popoverHexes,
+    [],
+    `Expanded timeline composer/popover/speed/join CSS still contains raw hex literals: ${popoverHexes.join(', ')}`,
+  );
+  for (const token of ['--h3c-composer-surface', '--h3c-popover-surface', '--h3c-retime-surface', '--h3c-danger-surface', '--h3b-pressed']) {
+    assert.ok(popoverBlock.includes(`var(${token}`), `Expanded timeline popover CSS should consume ${token}`);
+  }
+
+  // Studio: activity, export-status, undo, status, error, and diagnostics toasts use --h3c-danger-* and surface tokens
+  const studioSrc = readWeb('h3c_studio.mjs');
+  const toastStart = studioSrc.indexOf('.h3cx-activity {');
+  const toastEnd = studioSrc.indexOf('.h3cx-notice {', toastStart);
+  assert.ok(toastStart > 0 && toastEnd > toastStart, 'Expected Studio toast CSS block');
+  const toastBlock = studioSrc.slice(toastStart, toastEnd);
+  const toastHexes = toastBlock.match(/#[0-9a-fA-F]{3,8}\b/g) || [];
+  assert.deepEqual(
+    toastHexes,
+    [],
+    `Studio toast CSS block still contains raw hex literals: ${toastHexes.join(', ')}`,
+  );
+  for (const token of [
+    '--h3c-surface-overlay',
+    '--h3c-danger-toast-surface',
+    '--h3c-danger-toast-border',
+    '--h3c-danger-toast-text',
+    '--h3c-danger-toast-action-bg',
+  ]) {
+    assert.ok(toastBlock.includes(`var(${token}`), `Studio toast CSS should consume ${token}`);
+  }
+});
+
+test('fillReferenceSwitches renders Disable all and Enable all with .h3ct-button and removes borderless link override', async () => {
+  resetHead();
+  const refSrc = readWeb('h3c_reference_switches.mjs');
+  assert.doesNotMatch(
+    refSrc,
+    /\.h3cr-group-head\s+button\s*\{[^}]*(?:border\s*:\s*0|text-decoration\s*:\s*underline)/i,
+    'web/h3c_reference_switches.mjs must not override .h3cr-group-head button as a borderless underlined link',
+  );
+
+  const {fillReferenceSwitches} = await import('../../web/h3c_reference_switches.mjs');
+  const root = document.createElement('details');
+  fillReferenceSwitches(
+    root,
+    [
+      {name: 'image1', title: 'Hero'},
+      {name: 'image2', title: 'Prop'},
+    ],
+    ['image2'],
+    () => {},
+  );
+
+  assert.ok(document.getElementById(THEME_STYLE_ID), 'fillReferenceSwitches must inject #h3c-theme-style');
+  const buttons = findDescendants(root, (n) => n.tagName === 'BUTTON');
+  const disableAll = buttons.find((b) => b.textContent === 'Disable all');
+  const enableAll = buttons.find((b) => b.textContent === 'Enable all');
+  assert.ok(disableAll, 'Expected Disable all button');
+  assert.ok(enableAll, 'Expected Enable all button');
+  assert.equal(disableAll.classList.contains('h3ct-button'), true, 'Disable all must carry .h3ct-button');
+  assert.equal(enableAll.classList.contains('h3ct-button'), true, 'Enable all must carry .h3ct-button');
 });
 
 

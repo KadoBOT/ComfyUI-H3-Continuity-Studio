@@ -5,7 +5,7 @@ import * as tracks from '../../web/h3c_tracks.mjs';
 import * as model from '../../web/h3c_timeline_model.mjs';
 import * as shotPreview from '../../web/h3c_shot_preview.mjs';
 import {overlapPairs, visibleSpans} from '../../web/h3c_track_editor.mjs';
-import {captureWindows, resolveWindows, outputWindows, timelineAudioParts} from '../../web/h3c_audio_windows.mjs';
+import {captureWindows, resolveWindows, indexAudioParts, outputWindows, timelineAudioParts} from '../../web/h3c_audio_windows.mjs';
 import {buildSequencePlaylist} from '../../web/h3c_sequence_player.mjs';
 import {applyBulkFrames, applyBulkExact, summarizeBulkSelection} from '../../web/h3c_bulk_inspector.mjs';
 
@@ -2058,6 +2058,401 @@ test('setFrames and resolveOverlaps with caller-supplied trackIndex reconcile ov
     `expected switch at to be clamped <= 54 for shrunk overlap [20, 56), got ${sShrinkResolve.overlap_switches[0].at}`,
   );
   assert.doesNotThrow(() => tracks.validate(sShrinkResolve, dur(sShrinkResolve)));
+});
+
+test('withoutDisabledRefs, assemblePrompt, and describeBox preserve exact outputs with and without renderIndex across overlaps, audio clips, disabled refs, video_audio, and layers', () => {
+  // 1. Direct withoutDisabledRefs fast-path checks
+  const disabledState = {disabled_refs: ['image3', 'audio2', 'video1']};
+  assert.equal(model.withoutDisabledRefs('', disabledState), '');
+  assert.equal(model.withoutDisabledRefs('Plain text with no mentions.', disabledState), 'Plain text with no mentions.');
+  assert.equal(
+    model.withoutDisabledRefs('Show @image1, @image3, @audio1, @audio2, @video_audio1, @video2.', disabledState),
+    'Show @image1, the described subject, @audio1, the described sound, the described sound, @video2.',
+  );
+
+  // 2. Multi-track state with same-track overlaps, active/inactive audio clips, disabled refs in state.prompt & box.prompt,
+  //    video_audio -> video mapping, and layered clips.
+  const state = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: 'Shared mood with @image3 and @audio2.',
+    disabled_refs: ['image3'],
+    tracks: [
+      {id: 'v1', type: 'video', name: 'Video 1'},
+      {id: 'v2', type: 'video', name: 'Video 2'},
+    ],
+    audio_clips: [
+      {slot: 'audio1', file: {filename: 'a1.wav', subfolder: '', type: 'input'}, start: 0, source_start: 0, duration: 3, source_duration: 3},
+      {slot: 'audio2', file: {filename: 'a2.wav', subfolder: '', type: 'input'}, start: 6, source_start: 0, duration: 3, source_duration: 3},
+      {slot: 'audio3', file: {filename: 'a3.wav', subfolder: '', type: 'input'}, start: 0, source_start: 0, duration: 10, source_duration: 10},
+    ],
+    boxes: [
+      {
+        id: 'b1', track: 'v1', start: 0, frames: 73, exact: true, cut: true,
+        prompt: 'Shot with @video2, @video_audio1, @video1, @video_audio2, @audio1, @image1.',
+      },
+      {
+        // Overlaps b1 on v1 by 23 frames
+        id: 'b2', track: 'v1', start: 50, frames: 68, exact: true, cut: false,
+        prompt: 'Plain box prompt without any mentions.',
+      },
+      {
+        // Adjacent to b2 on v1 (50 + 68 = 118) with layers
+        id: 'b3', track: 'v1', start: 118, frames: 68, exact: true, cut: false,
+        prompt: 'Main layer @image1 @audio2.',
+        layers: [
+          {id: 'b3_l1', seed: 42, prompt: 'Alt layer @image2 @video_audio1.', first: '', last: '', previews: [], memory: 'off'},
+          {id: 'b3_l2', seed: 43, prompt: '', first: '', last: '', previews: [], memory: 'off'},
+        ],
+        switch: {cuts: [{at: 24, to: 'b3_l1'}, {at: 48, to: 'b3'}], fade: 4, sound: 'screen'},
+      },
+      {
+        id: 'b4', track: 'v2', start: 0, frames: 73, exact: true, cut: true,
+        prompt: 'V2 clip 1 with @audio3 and @image2.',
+      },
+      {
+        // Overlaps b4 on v2 by 13 frames
+        id: 'b5', track: 'v2', start: 60, frames: 68, exact: true, cut: true,
+        prompt: 'V2 clip 2 with @video_audio1.',
+      },
+    ],
+  }));
+
+  const connected = {
+    images: new Set(['image1', 'image2', 'image3']),
+    audios: new Set(['audio1', 'audio2', 'audio3']),
+    videos: new Set(['video1', 'video2']),
+    video_audios: new Set(['video_audio1', 'video_audio2']),
+    problems: new Map(),
+    conflicts: new Map(),
+  };
+
+  const renderIndex = model.buildAudioIndex(state);
+  assert.equal(renderIndex.trackOverlapsByBoxId, null);
+
+  for (let i = 0; i < state.boxes.length; i++) {
+    assert.equal(model.assemblePrompt(state, i, renderIndex), model.assemblePrompt(state, i));
+    const indexed = model.describeBox(state, i, connected, 39, renderIndex);
+    const direct = model.describeBox(state, i, connected, 39);
+    assert.deepEqual(indexed, direct);
+  }
+
+  // Verify shared prompt with @image3 and inactive @audio2 was rewritten on box 0 (b1 at t=0..3s)
+  const b1Prompt = model.assemblePrompt(state, 0, renderIndex);
+  assert.ok(b1Prompt.includes('the described subject'), 'disabled @image3 in shared prompt should be rewritten');
+  assert.ok(b1Prompt.includes('the described sound'), 'inactive @audio2 in shared prompt should be rewritten');
+
+  // Verify overlap index map was populated lazily and reports exact overlap blockers
+  assert.ok(renderIndex.trackOverlapsByBoxId instanceof Map);
+  assert.ok(renderIndex.trackOverlapsByBoxId.has('b1'));
+  assert.ok(renderIndex.trackOverlapsByBoxId.has('b2'));
+  assert.ok(!renderIndex.trackOverlapsByBoxId.has('b3'));
+  assert.ok(renderIndex.trackOverlapsByBoxId.has('b4'));
+  assert.ok(renderIndex.trackOverlapsByBoxId.has('b5'));
+
+  // Verify no-@ fast-path in assemblePrompt when neither state.prompt nor box.prompt contains '@'
+  const noAtState = structuredClone(state);
+  noAtState.prompt = 'Warm cinematic light.';
+  const noAtRi = model.buildAudioIndex(noAtState);
+  assert.equal(model.assemblePrompt(noAtState, 1, noAtRi), model.assemblePrompt(noAtState, 1));
+  assert.equal(model.assemblePrompt(noAtState, 1, noAtRi), 'Warm cinematic light.\n\nPlain box prompt without any mentions.');
+
+  // Verify video_audioN -> videoN deduplication order matches exactly
+  const b1Desc = model.describeBox(state, 0, connected, 39, renderIndex);
+  assert.deepEqual(
+    b1Desc.tags.filter((t) => t.name.startsWith('video')).map((t) => t.name),
+    ['video1', 'video2', 'video_audio1', 'video_audio2'],
+  );
+
+  // 3. Verify TimelineEditor.describe, pickedInfo, and mentionInfo with and without explicit renderIndex
+  const fakeEditor = Object.create(TimelineEditor.prototype);
+  fakeEditor.state = state;
+  fakeEditor.selected = 2; // b3 (has layers)
+  fakeEditor.picked = null;
+  fakeEditor.host = {
+    context: () => 39,
+    connected: () => ({
+      images: [{name: 'image1'}, {name: 'image2'}, {name: 'image3'}],
+      audios: [{name: 'audio1'}, {name: 'audio2'}, {name: 'audio3'}],
+      videos: [{name: 'video1'}, {name: 'video2'}],
+      video_audios: [{name: 'video_audio1'}, {name: 'video_audio2'}],
+    }),
+  };
+  assert.deepEqual(
+    fakeEditor.describe(2, connected, 39, renderIndex),
+    fakeEditor.describe(2, connected, 39),
+  );
+  // Picked layer info matches with and without renderIndex
+  fakeEditor.picked = 'b3_l1';
+  assert.deepEqual(
+    fakeEditor.pickedInfo(connected, 39, renderIndex),
+    fakeEditor.pickedInfo(connected, 39),
+  );
+  fakeEditor.picked = null;
+  // mentionInfo matches with and without explicit renderIndex
+  assert.deepEqual(
+    fakeEditor.mentionInfo('image1', renderIndex),
+    fakeEditor.mentionInfo('image1'),
+  );
+
+  // 4. Verify cast-style validation sharing one renderIndex across `now` and `trial` (prompt-only mutation)
+  const trial = structuredClone(state);
+  trial.boxes[0].prompt = 'Updated cast prompt with @image1 and @image2.';
+  const castTi = tracks.buildIndex(state);
+  const castRi = model.buildAudioIndex(state, castTi);
+  assert.deepEqual(
+    model.describeBox(state, 0, connected, 39, castRi).problems,
+    model.describeBox(state, 0, connected, 39).problems,
+  );
+  assert.deepEqual(
+    model.describeBox(trial, 0, connected, 39, castRi).problems,
+    model.describeBox(trial, 0, connected, 39).problems,
+  );
+});
+
+test('TimelineEditor.describe and pickedInfo preserve alternate-video parity with box-locked audio when base renderIndex is passed', () => {
+  // Two 30-frame clips (first cut, second continuation) where layerView synthesizes a cut/exact clip
+  // with different effective duration (34 frames vs 30 frames), so a box-locked audio1 window at
+  // offset 1.3s / duration 0.6s is active in layerView but dropped in baseState's renderIndex.
+  const baseState = model.parseState(JSON.stringify({
+    version: 1,
+    audio_clips: [{
+      slot: 'audio1',
+      file: {filename: 'a1.wav', subfolder: '', type: 'input'},
+      start: 0,
+      source_start: 0,
+      duration: 3,
+      source_duration: 3,
+      box_windows: {by_box: {b2: {offset: 1.3, duration: 0.6, source_start: 0}}},
+    }],
+    boxes: [
+      {id: 'b1', frames: 30, cut: true, prompt: 'First clip'},
+      {
+        id: 'b2',
+        frames: 30,
+        cut: false,
+        prompt: 'Second clip @audio1',
+        layers: [{
+          id: 'b2_alt',
+          seed: 42,
+          prompt: 'Alt video @audio1',
+          first: '',
+          last: '',
+          previews: [],
+          memory: 'off',
+        }],
+      },
+    ],
+  }));
+
+  const unconnected = {
+    images: new Set(),
+    audios: new Set(),
+    videos: new Set(),
+    video_audios: new Set(),
+    problems: new Map(),
+    conflicts: new Map(),
+  };
+  const connectedWithAudio = {
+    ...unconnected,
+    audios: new Set(['audio1']),
+  };
+
+  const baseRi = model.buildAudioIndex(baseState);
+  const fakeEditor = Object.create(TimelineEditor.prototype);
+  fakeEditor.state = baseState;
+  fakeEditor.selected = 1;
+  fakeEditor.picked = 'b2_alt';
+  fakeEditor.host = {
+    context: () => 39,
+    connected: () => ({images: [], audios: [], videos: [], video_audios: []}),
+  };
+
+  // Unconnected audio1: alternate video must report missing-audio diagnostic and <Audio 1> tag
+  // identically whether or not a base timeline renderIndex is passed.
+  const pickedDirect = fakeEditor.pickedInfo(unconnected, 39);
+  const pickedWithBaseRi = fakeEditor.pickedInfo(unconnected, 39, baseRi);
+  assert.deepEqual(pickedWithBaseRi, pickedDirect);
+  assert.ok(pickedWithBaseRi.problems.includes('@audio1 is not connected.'), 'pickedInfo must keep missing-audio diagnostic for alternate video');
+  assert.ok(pickedWithBaseRi.tags.some((t) => t.name === 'audio1'), 'pickedInfo must keep audio1 prompt tag for alternate video');
+
+  const descDirect = fakeEditor.describe(1, unconnected, 39);
+  const descWithBaseRi = fakeEditor.describe(1, unconnected, 39, baseRi);
+  assert.deepEqual(descWithBaseRi, descDirect);
+  assert.ok(
+    descWithBaseRi.problems.some((p) => p.includes('@audio1 is not connected.')),
+    'describe must surface alternate video missing-audio diagnostic even with base renderIndex',
+  );
+
+  // Connected audio1: alternate video must still include audio1 tag with no missing-audio problem.
+  const pickedConnectedDirect = fakeEditor.pickedInfo(connectedWithAudio, 39);
+  const pickedConnectedWithBaseRi = fakeEditor.pickedInfo(connectedWithAudio, 39, baseRi);
+  assert.deepEqual(pickedConnectedWithBaseRi, pickedConnectedDirect);
+  assert.ok(pickedConnectedWithBaseRi.tags.some((t) => t.name === 'audio1'));
+  assert.equal(pickedConnectedWithBaseRi.problems.length, 0);
+});
+
+test('describeBox x 100 with renderIndex stays fast on a 100-clip multi-track timeline with audio clips and overlaps', () => {
+  const state = richState({withTracks: true, count: 100});
+  const riWarm = model.buildAudioIndex(state);
+  for (let w = 0; w < 2; w++) {
+    for (let i = 0; i < state.boxes.length; i++) model.describeBox(state, i, CONNECTED, 39, riWarm);
+  }
+  const times = [];
+  for (let r = 0; r < 7; r++) {
+    const ri = model.buildAudioIndex(state);
+    const t0 = performance.now();
+    for (let i = 0; i < state.boxes.length; i++) model.describeBox(state, i, CONNECTED, 39, ri);
+    times.push(performance.now() - t0);
+  }
+  times.sort((a, b) => a - b);
+  const medianMs = times[Math.floor(times.length / 2)];
+  assert.ok(medianMs < 15, `describeBox x 100 with renderIndex should stay well under 15ms, got ${medianMs.toFixed(2)}ms`);
+});
+
+test('indexAudioParts + outputWindows matches unindexed outputWindows across unmapped, unsorted/duplicate, reversed/retimed, box_locked, and through_bridges cases', () => {
+  const parts = [
+    {frames: 0, coverage: []},
+    {frames: 12, coverage: [], inserted: false},
+    {frames: 96, coverage: [{box: 'a', first: 0, frames: 96}]},
+    {frames: 12, coverage: []},
+    {frames: 48, coverage: [{box: 'b', first: 0, frames: 48}]},
+    {frames: 48, coverage: [{box: 'b', first: 48, frames: 48}]},
+    {frames: 12, coverage: []},
+    {frames: 96, coverage: [{box: 'rev', first: 0, frames: 96, speed: 1.0, reverse: true, source_start: 0, source_end: 96, visible_frames: 96}]},
+    {frames: 0, coverage: []},
+    {frames: 96, coverage: [{box: 'c', first: 0, frames: 96}]},
+  ];
+  const partsIndex = indexAudioParts(parts);
+
+  // Unmapped clips across edge cases: normal, crossing bridges, non-inserted gap, negative start, zero duration, past end
+  const unmappedClips = [
+    {slot: 'audio1', start: 0, source_start: 0, duration: 15},
+    {slot: 'audio1', start: 0.25, source_start: 1.5, duration: 8},
+    {slot: 'audio1', start: 4.5, source_start: 2, duration: 5},
+    {slot: 'audio1', start: -1, source_start: 0, duration: 3},
+    {slot: 'audio1', start: -5, source_start: 0, duration: 2},
+    {slot: 'audio1', start: 0, source_start: 0, duration: 0},
+    {slot: 'audio1', start: 50, source_start: 0, duration: 4},
+  ];
+  for (const clip of unmappedClips) {
+    const wins = [{box: null, offset: 0, start: clip.start, source_start: clip.source_start, duration: clip.duration}];
+    assert.deepEqual(
+      outputWindows(clip, wins, parts, partsIndex),
+      outputWindows(clip, wins, parts),
+    );
+  }
+
+  // Duplicate and unsorted box windows + through_bridges with 1e-9 boundaries
+  const unsortedWindows = [
+    {box: 'c', offset: 0, source_start: 14, duration: 4},
+    {box: 'b', offset: 2, source_start: 12, duration: 2 - 5e-10},
+    {box: 'a', offset: 0, source_start: 0, duration: 4 - 5e-10},
+    {box: 'b', offset: 4e-10, source_start: 4.5, duration: 2},
+    {box: 'b', offset: 0, source_start: 99, duration: 1},
+  ];
+  for (const clip of [
+    {slot: 'audio1', start: 0, source_start: 0, duration: 15, through_bridges: true},
+    {slot: 'audio1', start: 0, source_start: 0, duration: 15, box_locked: true},
+    {slot: 'audio1', start: 0, source_start: 0, duration: 15, box_windows: {version: 1, by_box: {}}},
+  ]) {
+    assert.deepEqual(
+      outputWindows(clip, unsortedWindows, parts, partsIndex),
+      outputWindows(clip, unsortedWindows, parts),
+    );
+  }
+
+  // Single-box locked reversed clip
+  const revClip = {
+    slot: 'audio1',
+    start: 0,
+    source_start: 0,
+    duration: 4,
+    box_windows: {
+      version: 1,
+      source: {source: 'audio1'},
+      placement: {start: 0, source_start: 0, duration: 4},
+      by_box: {rev: {offset: 0.5, source_start: 10.0, duration: 1.5}},
+    },
+  };
+  const revWins = [{box: 'rev', offset: 0.5, start: 0.5, source_start: 10.0, duration: 1.5}];
+  assert.deepEqual(
+    outputWindows(revClip, revWins, parts, partsIndex),
+    outputWindows(revClip, revWins, parts),
+  );
+});
+
+test('tracks.visibleClipAt and tracks.isBridgeOccluded with visibleSpans match unindexed results and avoid per-bridge allocations', () => {
+  const baseState = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: '',
+    tracks: [
+      {id: 'v1', type: 'video', name: 'Video 1'},
+      {id: 'v2', type: 'video', name: 'Video 2'},
+    ],
+    boxes: [
+      {id: 'A', track: 'v1', start: 0, frames: 48, exact: true, cut: true, prompt: 'A', seed: 1},
+      {id: 'B', track: 'v1', start: 48, frames: 72, exact: true, cut: true, prompt: 'B', seed: 2},
+      {id: 'D', track: 'v1', start: 144, frames: 48, exact: true, cut: true, prompt: 'D', seed: 4},
+      {id: 'E', track: 'v1', start: 192, frames: 48, exact: true, cut: true, prompt: 'E', seed: 5},
+      {id: 'C', track: 'v2', start: 24, frames: 48, exact: true, cut: true, prompt: 'C', seed: 3},
+      {id: 'F', track: 'v2', start: 168, frames: 48, exact: true, cut: true, prompt: 'F', seed: 6, disabled: true},
+    ],
+    bridges: [
+      {before: 'B', frames: 12},
+      {before: 'E', frames: 12},
+    ],
+  }));
+
+  const variants = [
+    baseState,
+    // overlap_switch holding B visible across cut=48 even when C starts at 48
+    (() => {
+      const s = structuredClone(baseState);
+      s.boxes.find(b => b.id === 'C').start = 48;
+      s.overlap_switches = [{id: 'sw1', from: 'B', to: 'C', at: 72, fade: 0, sound: 'screen'}];
+      return s;
+    })(),
+    // cutaway ending exactly at cut=48
+    (() => {
+      const s = structuredClone(baseState);
+      s.boxes.find(b => b.id === 'C').start = 0;
+      return s;
+    })(),
+  ];
+
+  const probeFrames = [-5, -1, NaN, 0, 23, 24, 47, 48, 71, 72, 119, 120, 130, 143, 144, 168, 191, 192, 239, 240, 300];
+  for (const state of variants) {
+    const idxNoSpans = tracks.buildIndex(state);
+    const idxWithSpans = tracks.buildIndex(state);
+    idxWithSpans.visibleSpans = tracks.visibleSpans(state, idxWithSpans);
+
+    for (const frame of probeFrames) {
+      const expected = tracks.visibleClipAt(state, frame);
+      assert.equal(tracks.visibleClipAt(state, frame, idxNoSpans), expected, `lazy-cached visibleClipAt mismatch at frame ${frame}`);
+      assert.equal(tracks.visibleClipAt(state, frame, idxWithSpans), expected, `visibleSpans visibleClipAt mismatch at frame ${frame}`);
+    }
+    assert.ok(idxNoSpans.disabledIds instanceof Set, 'lazy cache should populate disabledIds on trackIndex');
+    assert.ok(idxNoSpans.priority instanceof Map, 'lazy cache should populate priority on trackIndex');
+
+    for (const boxId of ['A', 'B', 'C', 'D', 'E', 'F', 'missing']) {
+      const expected = tracks.isBridgeOccluded(state, boxId);
+      assert.equal(tracks.isBridgeOccluded(state, boxId, idxNoSpans), expected, `lazy-cached isBridgeOccluded mismatch for ${boxId}`);
+      assert.equal(tracks.isBridgeOccluded(state, boxId, idxWithSpans), expected, `visibleSpans isBridgeOccluded mismatch for ${boxId}`);
+    }
+
+    // Verify zero state scans / Set / Map allocations when visibleSpans is present on trackIndex
+    const guardedState = new Proxy(state, {
+      get(_target, prop) {
+        throw new Error(`isBridgeOccluded with visibleSpans should not read state.${String(prop)}`);
+      },
+    });
+    for (const boxId of ['A', 'B', 'E', 'missing']) {
+      assert.equal(
+        tracks.isBridgeOccluded(guardedState, boxId, idxWithSpans),
+        tracks.isBridgeOccluded(state, boxId),
+      );
+    }
+  }
 });
 
 test('snapshotClipPlacements matches unindexed placement calculations and scales near-linearly with reconcileMarkers from 100 to 400 multi-track clips', () => {

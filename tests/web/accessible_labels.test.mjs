@@ -413,7 +413,7 @@ test('Studio form controls (TimelineEditor, PromptPresetsBar, PatchInspector Edi
   const editor = new TimelineEditor(host);
   assert.equal(editor.retimePitchInput.getAttribute('aria-label'), null);
   assert.equal(visibleLabelText(editor.retimePitchInput.parentNode, editor.retimePitchInput), 'Preserve pitch');
-  assert.ok(editor.retimePitchInput.getAttribute('aria-description')?.includes('FFmpeg atempo'));
+  assert.ok(editor.retimePitchInput.getAttribute('aria-description')?.includes('Preserve audio pitch'));
   assert.equal(editor.clipEnabledInput.getAttribute('aria-label'), null);
   assert.equal(visibleLabelText(editor.clipEnabledInput.parentNode, editor.clipEnabledInput), 'Clip enabled');
   assert.ok(editor.clipEnabledInput.getAttribute('aria-description')?.includes('non-destructively'));

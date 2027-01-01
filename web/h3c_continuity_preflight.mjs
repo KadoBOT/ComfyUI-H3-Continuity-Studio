@@ -1,7 +1,7 @@
 // Zero-GPU pre-render sequence continuity preflight guard & 1-click undo-safe auto-fix engine.
 // Mirrored 1-to-1 with h3_continuity/continuity_preflight.py.
 // Pure DOM + stdlib JS (zero ComfyUI imports) so tests run directly under node --test with fake_dom.mjs.
-import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
 
 export const STYLE_ID = 'h3c-continuity-preflight-style';
 
