@@ -1950,11 +1950,21 @@ export class LibraryManager {
       let thumb;
       if (thumbUrl) {
         thumb = el('img', 'h3cl-cast-thumb');
-        thumb.src = thumbUrl;
         thumb.alt = '';
         thumb.loading = 'lazy';
+        let failed = false;
+        thumb.addEventListener('error', () => {
+          if (failed || !thumb.parentNode) return;
+          failed = true;
+          const fallback = el('span', 'h3cl-cast-mark', '◇');
+          fallback.setAttribute('aria-hidden', 'true');
+          if (typeof thumb.replaceWith === 'function') thumb.replaceWith(fallback);
+          else thumb.parentNode.replaceChild(fallback, thumb);
+        }, {once: true});
+        thumb.src = thumbUrl;
       } else {
         thumb = el('span', 'h3cl-cast-mark', '◇');
+        thumb.setAttribute('aria-hidden', 'true');
       }
 
       const main = el('div', 'h3cl-cast-main');
@@ -3028,6 +3038,13 @@ export class LibraryManager {
     }, async () => {
       this._clearMutationErrorStatus();
       const currentId = this.adapter.currentId?.() ?? null;
+      if (currentId && id === currentId) {
+        const busy = this.adapter.busyReason?.('delete');
+        if (busy) {
+          this.showStatus(busy, true);
+          return;
+        }
+      }
       try {
         await this.post(`/h3c/library/projects/${encodeURIComponent(id)}/trash`, {});
         if (this._destroyed || sessionSeq !== this._sessionSeq) return;
@@ -3079,6 +3096,13 @@ export class LibraryManager {
     const run = async () => {
       this._clearMutationErrorStatus();
       const currentId = this.adapter.currentId?.() ?? null;
+      if (currentId && id === currentId) {
+        const busy = this.adapter.busyReason?.('delete');
+        if (busy) {
+          this.showStatus(busy, true);
+          return;
+        }
+      }
       const body = this.supportsDeleteMediaOption() ? {delete_media: Boolean(deleteMedia)} : {};
       try {
         await this.post(`/h3c/library/projects/${encodeURIComponent(id)}/delete`, body);
@@ -3114,6 +3138,13 @@ export class LibraryManager {
     const run = async () => {
       this._clearMutationErrorStatus();
       const currentId = this.adapter.currentId?.() ?? null;
+      if ((action === 'trash' || action === 'delete') && currentId && ids.includes(currentId)) {
+        const busy = this.adapter.busyReason?.('delete');
+        if (busy) {
+          this.showStatus(busy, true);
+          return;
+        }
+      }
       const body = {ids, action};
       if (action === 'move') body.folder = folder ?? '';
       if (action === 'delete' && this.supportsDeleteMediaOption()) {

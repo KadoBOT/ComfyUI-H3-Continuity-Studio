@@ -10,6 +10,18 @@
 
 The page is still running the frontend it loaded before the update. After updating the node pack, restart ComfyUI and refresh the page. A normal refresh is enough: an update gives every changed frontend file a new address, so the browser fetches it again instead of using a cached copy.
 
+## Missing model files block a render (Model preflight)
+
+Before queueing a render from Studio, model preflight checks every workflow loader node (including loaders inside nested subgraphs) against ComfyUI's installed model lists. If a workflow references model filenames that are not on your machine — common when opening a shared or starter workflow — Studio displays a preflight banner instead of letting the job fail in the ComfyUI queue.
+
+- **Per-row `Apply`:** When compatible models are installed in that loader's ComfyUI folder, each missing row shows a dropdown listing installed models (closest ranked suggestions appear first, with the top suggestion pre-selected) next to an **Apply** button. Pick the model you want and click **Apply** to update the ComfyUI loader widget in place and re-check immediately without closing Studio. If the folder has no compatible models installed, the dropdown is omitted — install the model file, then click **Refresh models**, or click **Jump to node** to inspect the loader on the ComfyUI canvas.
+- **`Relink All Suggested`:** Appears in the banner header whenever at least one missing loader has a ranked suggestion. Click **Relink All Suggested** to apply the top suggested installed model to every missing loader that has a safe match in a single batch. Any row without a safe suggestion remains in the list so you can choose a model manually or install one.
+- **When to use `Refresh models` vs. `Re-check & Render`:**
+  - Click **Refresh models** after downloading or moving model files into ComfyUI's `models/` folders while Studio is open; Studio re-fetches `/object_info` metadata and refreshes the missing list and dropdown choices without queueing a render.
+  - Click **Re-check & Render** after relinking models (inline or on the ComfyUI canvas) or adding missing files to refresh installed model metadata and immediately queue the blocked render once preflight passes.
+- **When to use `Re-check` vs. `Proceed anyway`:** If ComfyUI's `/object_info` metadata is temporarily unreachable, Studio shows a warning banner instead of a missing-file list. Click **Re-check** once ComfyUI responds to run preflight normally, or click **Proceed anyway** to queue the render without preflight validation if you already know your loader widgets point to installed files.
+- **`Dismiss`:** Closes the banner without changing any workflow nodes or queueing a render.
+
 ## The Timeline opens read-only
 
 "This Timeline needs a newer H3 Continuity (…)" means the Timeline was saved by a newer version that uses a feature this one doesn't have, named in the brackets. To keep what it doesn't understand, the Studio doesn't save any change to that Timeline: an edit is undone at once, and **+ Clip**, Render and Generate are off. You can still select clips and play their takes. Render, Write and the continuity check refuse it on the server too. Nothing in the Timeline is lost. Update the node pack, restart ComfyUI and refresh the page to edit or render it.
@@ -21,6 +33,16 @@ A clip is current only while its prompt, seed, length, join, pictures, cached re
 ## "Render box N first"
 
 A bridge, a memory moment or a continuing clip needs a rendered neighbour or source. Render the named clip first.
+
+## A single-clip render fails in the Studio
+
+When a direct single-clip render fails, the Studio **Activity** bar classifies the error (`CUDA out of memory`, `Missing model file`, or `Node error`) and shows recovery actions alongside **Retry** and **Dismiss**:
+
+- **Edit clip** (on CUDA out-of-memory errors): selects the failed clip and opens it in the right Inspector so you can shorten the clip or adjust settings before retrying.
+- **Check models** (on missing-model errors): re-runs the workflow model preflight check to highlight missing model files or confirm they are now installed.
+- **Jump to failing node** (when ComfyUI reports a node ID): closes the Studio overlay and focuses the failing node on the ComfyUI graph.
+- **Copy error**: copies a structured summary (category, clip number, node, error message, and hint) to the clipboard.
+- **Diagnostics**: downloads a redacted diagnostics bundle for troubleshooting or bug reports.
 
 ## A long Render fails with "Unable to allocate" or "Cannot allocate memory"
 
