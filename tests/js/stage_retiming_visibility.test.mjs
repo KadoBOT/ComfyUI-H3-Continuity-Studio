@@ -568,6 +568,7 @@ test('tracks.isClipVisibleAtFrame and syncStageMaskPreview hide masks on disable
         selectedPatchId: 'p1',
       },
     },
+    _hasActiveStageOverlay: () => false,
     _canShowStageMaskPreview: () => true,
     _stageMaskImageCache: new Map([['output:h3_sequences/s1:mask.png', fakeImg]]),
     _stageMaskInFlight: new Map(),
