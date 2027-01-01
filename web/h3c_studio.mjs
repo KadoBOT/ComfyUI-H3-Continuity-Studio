@@ -4818,6 +4818,7 @@ export class Studio {
       setIconLabel(this.markerButton, formatLabelWithShortcut('Add marker', 'marker', next));
     }
     this.transport?.setShortcutMode?.(next);
+    this.host?.editor?.setShortcutMode?.(next);
     this.syncTransport?.();
     if (announce && next !== prev) {
       this.announcer?.announce?.(shortcutModeAnnouncement(next));
@@ -8269,6 +8270,7 @@ export class Studio {
     this.applyTimelineExpanded();
     this.applyTimelineMinimized();
     this.applyLaneView();
+    this.host.editor.setShortcutMode?.(this.shortcutMode());
     if (this.host.editor.expandedTimeline) {
       this.host.editor.expandedTimeline.onAutoZoomCheck = () => {
         if (!this.isTimelineExpanded() || this.layout.expandedZoom != null || !this.host?.editor) return;
@@ -10046,6 +10048,7 @@ export class Studio {
         this.host?.undoStep?.();
         return true;
       }
+      return Boolean(editor.toggleSelectedClipsDisabled?.());
     }
     if (this.inspectorTarget?.kind === 'patch' && this.inspectorTarget.boxId && this.inspectorTarget.patchId) {
       return Boolean(editor.togglePatchBypass?.(this.inspectorTarget.boxId, this.inspectorTarget.patchId));
