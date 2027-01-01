@@ -426,11 +426,12 @@ test('Studio form controls (TimelineEditor, PromptPresetsBar, PatchInspector Edi
   assert.equal(visibleLabelText(bulk.enabledInput.parentNode, bulk.enabledInput), 'Clips enabled');
   assert.deepEqual(auditWrappedLabeledControls(bulk.root), []);
 
-  // 3. PromptPresetsBar descInput (in save form)
+  // 3. PromptPresetsBar descInput (in save & inline edit forms)
   const presetsEditor = {
     state: doc,
     selected: 0,
     readOnly: [],
+    video: () => doc.boxes[0],
     promptDraftsReady: () => true,
     host: {
       listPresets: async () => [],
@@ -443,8 +444,15 @@ test('Studio form controls (TimelineEditor, PromptPresetsBar, PatchInspector Edi
   presetsBar.els.saveForm.hidden = false;
   assert.equal(presetsBar.els.descInput.getAttribute('aria-label'), null);
   assert.equal(visibleLabelText(presetsBar.els.descInput.parentNode, presetsBar.els.descInput), 'Description (optional)');
-  assert.equal(presetsBar.els.descInput.getAttribute('aria-description'), 'Preset description');
+  assert.equal(presetsBar.els.descInput.getAttribute('aria-description'), 'Moodboard description');
   assert.deepEqual(auditWrappedLabeledControls(presetsBar.root), []);
+
+  presetsBar.editPreset({id: 'ws_1', title: 'Warm Lobby', category: 'look', description: 'Warm key', builtin: false, fields: {style: '35mm'}});
+  assert.deepEqual(auditWrappedLabeledControls(presetsBar.root), []);
+  presetsBar.els.recaptureCheck.checked = true;
+  presetsBar._syncEditRecaptureVisibility();
+  assert.deepEqual(auditWrappedLabeledControls(presetsBar.root), []);
+  presetsBar.destroy();
 
   // 4. PatchInspector: Edit tab (keyframe_chunk), Settings tab, and audio_patch view
   const patchState = {
