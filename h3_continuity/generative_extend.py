@@ -24,6 +24,7 @@ import math
 from dataclasses import asdict, dataclass
 from typing import Any
 
+from . import clip_edits
 from .timing import (
     AUDIO_TICKS_PER_SECOND,
     FPS,
@@ -442,7 +443,8 @@ def _box_played_and_visible(tl: dict[str, Any], index: int) -> tuple[int, int, i
     box = boxes[index]
     fresh = _is_fresh_dict(tl, index)
     freeze = box.get("freeze")
-    if isinstance(freeze, dict) and _is_int(freeze.get("frames")):
+    is_freeze = isinstance(freeze, dict)
+    if is_freeze and _is_int(freeze.get("frames")):
         rendered = freeze["frames"]
     else:
         raw_f = _raw_box_frames(box)
@@ -461,7 +463,9 @@ def _box_played_and_visible(tl: dict[str, Any], index: int) -> tuple[int, int, i
     if raw_to is not None and (not _is_int(raw_to) or raw_to <= ti):
         raise ValueError(f"Box {box.get('id')!r} trim_out must be an integer greater than trim_in.")
     eff_to = rendered if raw_to is None else min(rendered, raw_to)
-    return rendered, ti, raw_to, max(0, eff_to - ti), fresh
+    trimmed = max(0, eff_to - ti)
+    visible = trimmed if (is_freeze or trimmed <= 0) else clip_edits.box_retimed_frames(trimmed, box)
+    return rendered, ti, raw_to, visible, fresh
 
 
 def _previous_index_dict(tl: dict[str, Any], index: int, *, adjacent: bool = True) -> int | None:
@@ -566,39 +570,7 @@ def _cleanup_loop_flags_dict(tl: dict[str, Any]) -> None:
 
 def _shift_head_coordinates(tl: dict[str, Any], box: dict[str, Any], shift: int) -> None:
     """Shift clip-local frame indices on `box` (and cross-box `memories` targeting `box`) by `+shift` (`17 * j`)."""
-    if shift <= 0:
-        return
-    for patch in box.get("patches") or ():
-        if not isinstance(patch, dict):
-            continue
-        if _is_int(patch.get("in_frame")):
-            patch["in_frame"] += shift
-        if _is_int(patch.get("out_frame")):
-            patch["out_frame"] += shift
-        if _is_int(patch.get("snapped_start")):
-            patch["snapped_start"] += shift
-        if _is_int(patch.get("snapped_end")):
-            patch["snapped_end"] += shift
-        if _is_int(patch.get("guide_frame")):
-            patch["guide_frame"] += shift
-    for change in box.get("plate_changes") or ():
-        if isinstance(change, dict) and _is_int(change.get("frame")):
-            change["frame"] += shift
-    for preview in box.get("previews") or ():
-        if not isinstance(preview, dict) or not _is_int(preview.get("frame")):
-            continue
-        target = preview.get("target") if isinstance(preview.get("target"), dict) else None
-        is_first = (target is not None and target.get("kind") == "first") or (target is None and preview.get("shot") == 1)
-        if not is_first:
-            preview["frame"] += shift
-    box_id = box.get("id")
-    if isinstance(box_id, str) and box_id:
-        for other in tl.get("boxes") or ():
-            if not isinstance(other, dict):
-                continue
-            for mem in other.get("memories") or ():
-                if isinstance(mem, dict) and mem.get("box") == box_id and _is_int(mem.get("frame")):
-                    mem["frame"] += shift
+    clip_edits.shift_head_coordinates(tl, box, shift)
 
 
 def apply_extend_clip(
@@ -690,7 +662,8 @@ def apply_extend_clip(
         prompt=extend_prompt,
     )
 
-    added = plan.effective_added_frames
+    visible_after = plan.visible_frames_after if has_freeze else clip_edits.box_retimed_frames(plan.visible_frames_after, box)
+    added = visible_after - visible_before
     if _tracks_enabled(tl):
         track_id = box.get("track")
         if direction == "tail":
