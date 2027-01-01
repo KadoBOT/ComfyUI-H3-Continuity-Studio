@@ -4,7 +4,7 @@ import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
 import {createLiveAnnouncer} from './h3c_a11y.mjs?v=07682f0adb7b';
 import {openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
-import {DATASET_EXPORT_COPY, formatUserError} from './h3c_copy.mjs?v=d89bc6b31170';
+import {DATASET_EXPORT_COPY, formatUserError} from './h3c_copy.mjs?v=3663aac9052f';
 
 let nextDatasetDialogId = 0;
 const STYLE_ID = 'h3c-dataset-export-dialog-style';
@@ -407,10 +407,11 @@ export class DatasetExportDialog {
     const checks = el('div', 'h3cd-checks');
     const activeOnly = makeCheck('active_only', DATASET_EXPORT_COPY.activeOnlyLabel, false);
     const continuationOnly = makeCheck('continuation_only', DATASET_EXPORT_COPY.continuationOnlyLabel, false);
+    const includeLineageParents = makeCheck('include_lineage_parents', DATASET_EXPORT_COPY.includeLineageParentsLabel, true);
     const includeVideo = makeCheck('include_video', DATASET_EXPORT_COPY.includeVideoLabel, true);
     const includeOverlap = makeCheck('include_overlap', DATASET_EXPORT_COPY.includeOverlapLabel, true);
     const overwrite = makeCheck('overwrite', DATASET_EXPORT_COPY.overwriteLabel, false);
-    checks.append(activeOnly.wrap, continuationOnly.wrap, includeVideo.wrap, includeOverlap.wrap, overwrite.wrap);
+    checks.append(activeOnly.wrap, continuationOnly.wrap, includeLineageParents.wrap, includeVideo.wrap, includeOverlap.wrap, overwrite.wrap);
     body.append(checks);
 
     const testFractionInput = Object.assign(el('input'), {
@@ -542,6 +543,7 @@ export class DatasetExportDialog {
         min_rating: Math.max(0, Math.min(5, Math.trunc(Number(ratingSelect.value) || 0))),
         active_only: Boolean(activeOnly.input.checked),
         continuation_only: Boolean(continuationOnly.input.checked),
+        include_lineage_parents: Boolean(includeLineageParents.input.checked),
         include_kinds: selectedKinds,
         include_partial_patches: Boolean(patchChecked && includePartialPatches.input.checked),
         include_video: Boolean(includeVideo.input.checked),
