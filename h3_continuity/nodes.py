@@ -210,13 +210,29 @@ def patch_stem(patch_id: str) -> str:
     return "patch@_" + hashlib.sha1(patch_id.encode("utf-8")).hexdigest()[:12]
 
 
-def decode_raw_audio_latent(audio_vae, audio_latent: torch.Tensor) -> tuple[torch.Tensor, int]:
+def decode_raw_audio_latent(
+    audio_vae,
+    audio_latent: torch.Tensor,
+    *,
+    room_tone_profile=None,
+    room_tone_join: str = "continue",
+) -> tuple[torch.Tensor, int]:
     """Decode an H3 audio latent via chunked Halo decoding, bypassing ComfyUI `VAEDecodeAudio`'s
-    global `std * 5.0` limiter so unedited clip loudness never drifts and long patches stay VRAM-bounded."""
+    global `std * 5.0` limiter so unedited clip loudness never drifts and long patches stay VRAM-bounded.
+
+    Optional `room_tone_profile` and `room_tone_join` forward to `audio_halo.decode_audio_halo` so
+    single-segment callers can opt into scene room-tone matching cleanly.
+    """
     if audio_vae is None or not hasattr(audio_vae, "decode"):
         raise ValueError("H3 Save Segment: audio_vae with decode() is required for raw audio decoding.")
     from . import audio_halo
-    return audio_halo.decode_audio_halo(audio_vae, audio_latent, normalize="raw")
+    return audio_halo.decode_audio_halo(
+        audio_vae,
+        audio_latent,
+        normalize="raw",
+        room_tone_profile=room_tone_profile,
+        room_tone_join=room_tone_join,
+    )
 
 
 def sequences_root():
@@ -3028,8 +3044,9 @@ def _assemble_routed_audio(folder, soundtrack, parts_for_soundtrack, ordered, *,
     need_st = bool(soundtrack) and (need_stems or routing in ("replace", "mix"))
 
     gen_parts = audio_ordered if audio_ordered is not None else ordered
+    room_tone_matching = bool(spec.get("room_tone_matching", True))
     gen_audio = (_generated_audio(folder, gen_parts, loop_wrap=loop_wrap, manifest=manifest, timeline=timeline,
-                                  audio_trim=audio_trim)
+                                  audio_trim=audio_trim, room_tone_matching=room_tone_matching)
                  if need_gen else None)
     st_audio = None
     slot_audios = {}
@@ -3057,7 +3074,16 @@ def _assemble_routed_audio(folder, soundtrack, parts_for_soundtrack, ordered, *,
     return final_audio, gen_audio, slot_audios
 
 
-def _generated_audio(folder, parts, *, loop_wrap=False, manifest=None, timeline=None, audio_trim=None):
+def _generated_audio(
+    folder,
+    parts,
+    *,
+    loop_wrap=False,
+    manifest=None,
+    timeline=None,
+    audio_trim=None,
+    room_tone_matching: bool = True,
+):
     """The parts' own audio, each window from its saved waveform, tick-aligned across carried seams.
     Zero-time `edit` bridges with `audio_mode == 'keep_original'` expand into the untouched original audio
     of their `before` tail and `after` head (zero Audio-VAE generational loss).
@@ -3070,6 +3096,7 @@ def _generated_audio(folder, parts, *, loop_wrap=False, manifest=None, timeline=
 
     items = []
     cut_audio = []
+    item_joins = []
     prev_was_bridge = False
     tr_by_box = ct.by_before(getattr(timeline, "cut_transitions", None)) if timeline is not None else {}
     active_bridge_boxes = {
@@ -3083,6 +3110,20 @@ def _generated_audio(folder, parts, *, loop_wrap=False, manifest=None, timeline=
     trim_lo = audio_trim[0] if audio_trim is not None else None
     trim_hi = (audio_trim[0] + audio_trim[1]) if audio_trim is not None else None
     part_cursor = 0
+
+    def _entry_join(entry, box_id_val):
+        if timeline is not None and box_id_val in box_indices:
+            b = timeline.boxes[box_indices[box_id_val]]
+            if bool(getattr(b, "new_scene", False)):
+                return "new_scene"
+            return "cut" if bool(getattr(b, "cut", False)) else "continue"
+        if isinstance(entry, dict):
+            if entry.get("new_scene") or (entry.get("timeline") or {}).get("new_scene"):
+                return "new_scene"
+            raw_j = entry.get("join") or (entry.get("timeline") or {}).get("join")
+            if isinstance(raw_j, str) and raw_j.strip().lower() == "new_scene":
+                return "new_scene"
+        return "cut"
 
     def _load_wave(entry, allow_missing_file):
         sr_val = entry.get("audio_sample_rate") if entry is not None else None
@@ -3105,6 +3146,7 @@ def _generated_audio(folder, parts, *, loop_wrap=False, manifest=None, timeline=
         if e is None:
             items.append((None, 0, count, None, None, None, True, False))
             cut_audio.append(None)
+            item_joins.append("new_scene")
             prev_was_bridge = False
             continue
         rec = e.get("timeline") or {}
@@ -3141,6 +3183,8 @@ def _generated_audio(folder, parts, *, loop_wrap=False, manifest=None, timeline=
                         sub_wave, sub_sr = _load_wave(sub_e, in_pad_margin)
                         items.append((sub_e, sub_base + lo - cursor, hi - lo, store.played_frames(sub_e), sub_wave, sub_sr, False, False))
                         cut_audio.append(None)
+                        sub_box = (sub_e.get("timeline") or {}).get("box") if isinstance(sub_e, dict) else None
+                        item_joins.append(_entry_join(sub_e, sub_box))
                         added_any = True
                     cursor += sub_len
                 if added_any:
@@ -3160,8 +3204,17 @@ def _generated_audio(folder, parts, *, loop_wrap=False, manifest=None, timeline=
             }
         items.append((e, first, count, store.played_frames(e), wave, sr, break_seam))
         cut_audio.append(ca)
+        item_joins.append(_entry_join(e, box_id))
         prev_was_bridge = is_bridge
-    assembled = media.assemble_entry_audio(items, loop_wrap=loop_wrap, cut_audio=cut_audio if any(cut_audio) else None)
+    assemble_kwargs = {
+        "loop_wrap": loop_wrap,
+        "cut_audio": cut_audio if any(cut_audio) else None,
+    }
+    if any(j == "new_scene" for j in item_joins):
+        assemble_kwargs["joins"] = item_joins
+    if not room_tone_matching:
+        assemble_kwargs["room_tone_matching"] = False
+    assembled = media.assemble_entry_audio(items, **assemble_kwargs)
     if audio_trim is not None:
         return media.slice_audio_frames(assembled, audio_trim[0], audio_trim[1])
     return assembled

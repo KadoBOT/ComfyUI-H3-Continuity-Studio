@@ -17,7 +17,7 @@ import {
   clampPlaybackRate,
   createReverseVideoStepper,
 } from './h3c_partial_video.mjs?v=37047b189476';
-import { openConfirmDialog } from './h3c_confirm_dialog.mjs?v=68dd422a5a91';
+import { openConfirmDialog } from './h3c_confirm_dialog.mjs?v=aeb8cd2731ed';
 import { PROMPT_MODE_LABELS } from './h3c_copy.mjs?v=3663aac9052f';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=f6b3f1bd27c2';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
