@@ -839,11 +839,23 @@ class CalibratedVAEWrapper:
         *,
         strength: float = 1.0,
         abs_offset: int = 0,
+        weight_path: str | Path | None = None,
+        weight_name: str | None = None,
     ):
         self._vae = vae
         self._calibrator = calibrator if calibrator is not None else load_vae_roundtrip_calibrator()[1]
         self.strength = float(strength)
         self.abs_offset = int(abs_offset)
+        resolved_path = Path(weight_path) if weight_path is not None else None
+        if resolved_path is None and calibrator is None:
+            resolved_path, _ = _resolve_manifest_weight_entry("vae_calibrator", VAE_CALIBRATOR_FILENAME)
+        self.weight_path: Path | None = resolved_path
+        if weight_name is not None:
+            self.weight_name: str | None = str(weight_name)
+        elif resolved_path is not None:
+            self.weight_name = resolved_path.name
+        else:
+            self.weight_name = None
 
     def calibrate(
         self,
@@ -1207,7 +1219,18 @@ def wrap_vae_with_calibrator(
     else:
         base_vae = vae
     _, calibrator = load_vae_roundtrip_calibrator(path=path)
-    return CalibratedVAEWrapper(base_vae, calibrator, strength=req_strength, abs_offset=req_offset)
+    if path is None:
+        resolved_path, _ = _resolve_manifest_weight_entry("vae_calibrator", VAE_CALIBRATOR_FILENAME)
+    else:
+        resolved_path = Path(path)
+    return CalibratedVAEWrapper(
+        base_vae,
+        calibrator,
+        strength=req_strength,
+        abs_offset=req_offset,
+        weight_path=resolved_path,
+        weight_name=resolved_path.name,
+    )
 
 
 def save_seam_transition_adapter(
