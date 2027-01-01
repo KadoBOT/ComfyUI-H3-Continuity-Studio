@@ -4,13 +4,14 @@
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { decorateIcon, icon, setIconLabel } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { bindActionButton, syncToggleButton } from './h3c_a11y.mjs?v=07682f0adb7b';
-import { FrameCaptureController } from './h3c_frame_capture.mjs?v=809f25b651db';
+import { FrameCaptureController } from './h3c_frame_capture.mjs?v=86911b112dbe';
 import {
   formatLabelWithShortcut,
   formatShortcutHint,
   normalizeShortcutMode,
   resolvePrefsInput,
 } from './h3c_shortcuts.mjs?v=981b2cac0d6e';
+import { RANGE_EDIT_COPY } from './h3c_copy.mjs?v=9dd0303fc119';
 
 const STYLE_ID = 'h3c-transport-style';
 const FPS = 24;
@@ -606,8 +607,8 @@ export class StageTransport {
 
     this.editChunkButton = iconBtn(
       'sparkles',
-      'Edit range',
-      'Edit marked In/Out range with AI, or click across a cut to open a Bridge (never auto-renders)',
+      RANGE_EDIT_COPY.buttonLabel,
+      RANGE_EDIT_COPY.transportTooltip,
       () => {
         emit('h3c-edit-chunk', {
           inFrame: this.range?.inFrame ?? null,

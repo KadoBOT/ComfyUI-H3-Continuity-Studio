@@ -1372,8 +1372,12 @@ test('Cross-cut [In, Out] selection routes Edit Chunk action to Bridge inspector
   studio.key(makeKeyEvent('x', studio.root, { altKey: true }));
   assert.equal(editor.activeRange(), null);
 
-  // 2) Cross-cut [100, 145) spans seam (0, 1) -> routes Edit Chunk to Bridge inspector for seam (0, 1)
+  // 2) Cross-cut [100, 145) spans seam (0, 1) -> routes Edit range to Bridge inspector for seam (0, 1)
   editor.setRange(100, 145);
+  const seamBracket = findAll(editor.trackEl, (n) => n.classList?.contains?.('h3ct-range-bracket') && n.classList?.contains?.('seam'))[0];
+  assert.ok(seamBracket, 'cross-cut selection renders seam bracket');
+  assert.match(seamBracket.title, /Edit range opens Bridge settings/);
+  assert.doesNotMatch(seamBracket.title, /Edit Chunk/);
   studio.transport.editChunkButton.click();
   assert.equal(editor.selected, 1, 'cross-cut Edit Chunk selects clip i+1');
   assert.equal(editor.activeTab, 'box', 'cross-cut Edit Chunk opens Settings tab containing Bridge panel');
