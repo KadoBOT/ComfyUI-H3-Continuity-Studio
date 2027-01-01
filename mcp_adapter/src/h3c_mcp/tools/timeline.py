@@ -5,6 +5,7 @@ import re
 import secrets
 from collections.abc import Callable
 from typing import Annotated, Any, Literal
+from urllib.parse import quote, urlencode
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
@@ -32,6 +33,21 @@ from ..jobs import (
 from ..transport import StudioError, encoded
 from ..visual_boxes import has_change_box, rebase_visual_boxes_for_range, validate_visual_boxes
 from .registry import ToolGroup, studio_tool
+
+_BOX_COLOR_RE = re.compile(r'^#[0-9A-Fa-f]{6}\Z')
+
+
+def _normalize_box_color(raw: Any, label: str) -> str | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise StudioError(f'{label} color must be a #RRGGBB hex string (or empty/null to clear).', code='invalid_arguments')
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    if not _BOX_COLOR_RE.match(cleaned):
+        raise StudioError(f'{label} color must be a #RRGGBB hex string (or empty/null to clear).', code='invalid_arguments')
+    return cleaned.upper()
 
 
 class TimelineOperation(BaseModel):
@@ -72,11 +88,15 @@ class TimelineOperation(BaseModel):
         'patch_prompt_spec',
         'detach_prompt_spec',
         'set_box_loras',
+        'set_track_lock',
     ]
     # Common targeting fields
     box_id: str | None = None
     index: int | None = None
     box_index: int | None = None
+    # set_track_lock
+    track_id: str | None = None
+    locked: bool | None = None
     # set_settings / set_chain_settings
     settings: dict[str, Any] | None = None
     chain_settings: dict[str, Any] | None = None
@@ -3010,6 +3030,112 @@ def _reconcile_markers(
     _sync_clip_edits_requires(tl)
 
 
+_BOX_TRACK_LOCK_OPS = frozenset({
+    'delete_box',
+    'trim_box',
+    'extend_clip',
+    'retime_box',
+    'split_box',
+    'freeze_frame',
+    'add_patch',
+    'update_patch',
+    'remove_patch',
+    'upsert_layer',
+    'remove_layer',
+    'set_scene_map',
+    'set_box_cast',
+    'set_box_schedule',
+    'upsert_bridge',
+    'remove_bridge',
+    'upsert_cut_transition',
+    'remove_cut_transition',
+    'set_prompt_spec',
+    'patch_prompt_spec',
+    'detach_prompt_spec',
+    'set_box_loras',
+    'set_loop',
+})
+
+
+def _find_track(tl: dict[str, Any], track_id: str | None) -> dict[str, Any] | None:
+    if not track_id or not isinstance(tl.get('tracks'), list):
+        return None
+    return next((t for t in tl['tracks'] if isinstance(t, dict) and t.get('id') == track_id), None)
+
+
+def _assert_track_unlocked(tl: dict[str, Any], track_id: str | None) -> None:
+    track = _find_track(tl, track_id)
+    if track is not None and track.get('locked') is True:
+        name = track.get('name') or track_id
+        raise StudioError(
+            f"Track '{name}' ({track_id}) is locked. Unlock it with set_track_lock first.",
+            code='track_locked',
+            status=409,
+            details={'track_id': track_id, 'track_name': name},
+        )
+
+
+def _guard_locked_tracks_for_op(tl: dict[str, Any], item: TimelineOperation) -> None:
+    tracks_list = tl.get('tracks')
+    if not isinstance(tracks_list, list) or not any(isinstance(t, dict) and t.get('locked') is True for t in tracks_list):
+        return
+    op = item.op
+    if op == 'set_track_lock':
+        return
+    if op == 'upsert_box':
+        payload = item.box if isinstance(item.box, dict) else {}
+        box_id = item.box_id or payload.get('id')
+        if isinstance(box_id, str) and box_id:
+            existing = next((b for b in (tl.get('boxes') or []) if isinstance(b, dict) and b.get('id') == box_id), None)
+            if existing is not None:
+                _assert_track_unlocked(tl, existing.get('track'))
+        if isinstance(payload.get('track'), str):
+            _assert_track_unlocked(tl, payload.get('track'))
+        return
+    if op in _BOX_TRACK_LOCK_OPS:
+        boxes = tl.get('boxes') or []
+        target_box = None
+        if isinstance(item.box_id, str) and item.box_id:
+            target_box = next((b for b in boxes if isinstance(b, dict) and b.get('id') == item.box_id), None)
+        elif item.box_index is not None and 0 <= item.box_index < len(boxes):
+            target_box = boxes[item.box_index]
+        elif item.index is not None and 0 <= item.index < len(boxes):
+            target_box = boxes[item.index]
+        elif op == 'set_loop' and boxes:
+            target_box = boxes[-1]
+        if isinstance(target_box, dict):
+            _assert_track_unlocked(tl, target_box.get('track'))
+        return
+    if op == 'upsert_audio_clip' and isinstance(item.audio_clip, dict):
+        clip = item.audio_clip
+        clips = tl.get('audio_clips') or []
+        clip_id = item.audio_clip_id or clip.get('id')
+        slot = item.audio_slot or clip.get('slot')
+        existing = None
+        if clip_id:
+            existing = next((c for c in clips if isinstance(c, dict) and c.get('id') == clip_id), None)
+        elif slot:
+            existing = next((c for c in clips if isinstance(c, dict) and c.get('slot') == slot), None)
+        audition_only = (
+            existing is not None
+            and set(clip.keys()) <= {'id', 'slot', 'track', 'muted', 'solo'}
+            and ('track' not in clip or clip.get('track') == existing.get('track'))
+        )
+        if not audition_only:
+            if existing is not None:
+                _assert_track_unlocked(tl, existing.get('track'))
+            if isinstance(clip.get('track'), str):
+                _assert_track_unlocked(tl, clip.get('track'))
+        return
+    if op == 'remove_audio_clip':
+        clips = tl.get('audio_clips') or []
+        for c in clips:
+            if not isinstance(c, dict):
+                continue
+            if (item.audio_clip_id and c.get('id') == item.audio_clip_id) or (item.audio_slot and c.get('slot') == item.audio_slot):
+                _assert_track_unlocked(tl, c.get('track'))
+
+
 def apply_timeline_operations(
     document: dict[str, Any],
     operations: list[TimelineOperation],
@@ -3032,6 +3158,7 @@ def apply_timeline_operations(
 
     for item in operations:
         op = item.op
+        _guard_locked_tracks_for_op(tl, item)
         if op == 'set_settings':
             if not isinstance(item.settings, dict) or not item.settings:
                 raise StudioError('set_settings requires a non-empty settings object.', code='invalid_arguments')
@@ -3147,6 +3274,8 @@ def apply_timeline_operations(
                 if raw_loop is not None and not isinstance(raw_loop, bool):
                     raise StudioError('box.loop_to_start must be a boolean.', code='invalid_arguments')
                 requested_loop = raw_loop
+            has_color = 'color' in payload
+            normalized_color = _normalize_box_color(payload.pop('color'), f'box:{box_id}') if has_color else None
             if item.seed is not None:
                 payload['seed'] = parse_uint64_seed(item.seed)
             else:
@@ -3183,6 +3312,11 @@ def apply_timeline_operations(
                     candidate.pop('loop_to_start', None)
                 elif requested_loop is True:
                     candidate['loop_to_start'] = True
+                if has_color:
+                    if normalized_color is None:
+                        candidate.pop('color', None)
+                    else:
+                        candidate['color'] = normalized_color
                 if 'disabled' in payload and payload['disabled'] is False:
                     candidate.pop('disabled', None)
                 elif 'disabled' in payload and payload['disabled'] is None:
@@ -3216,6 +3350,8 @@ def apply_timeline_operations(
                         payload['lora_overrides'] = _validate_lora_overrides(payload['lora_overrides'], f'box:{box_id}')
                 if requested_loop is True:
                     payload['loop_to_start'] = True
+                if has_color and normalized_color is not None:
+                    payload['color'] = normalized_color
                 if 'disabled' in payload and (payload['disabled'] is False or payload['disabled'] is None):
                     payload.pop('disabled', None)
                 insert_idx = item.index if item.index is not None else item.box_index
@@ -4388,6 +4524,20 @@ def apply_timeline_operations(
             _sync_clip_loras_requires(tl)
             applied.append(f"set_box_loras:{item.box_id}")
 
+        elif op == 'set_track_lock':
+            if not isinstance(item.track_id, str) or not item.track_id.strip():
+                raise StudioError('set_track_lock requires a non-empty track_id.', code='invalid_arguments', status=400)
+            if type(item.locked) is not bool:
+                raise StudioError('set_track_lock requires a boolean locked value.', code='invalid_arguments', status=400)
+            track = _find_track(tl, item.track_id)
+            if track is None:
+                raise StudioError(f'Track {item.track_id!r} not found.', code='invalid_arguments', status=400)
+            if item.locked:
+                track['locked'] = True
+            else:
+                track.pop('locked', None)
+            applied.append(f"set_track_lock:{item.track_id}:{'locked' if item.locked else 'unlocked'}")
+
     if box_mask_compile_targets:
         doc_settings = document.get('settings') if isinstance(document.get('settings'), dict) else {}
         raw_w = doc_settings.get('width')
@@ -4738,7 +4888,7 @@ class TimelineTools(ToolGroup):
         operations: list[TimelineOperation],
         ripple_markers: bool = True,
     ) -> dict[str, Any]:
-        """Revision-checked, uint64-safe NLE, Structured Prompt JSON (prompt_spec), Join Bridges, Cast/Bible & Story editor: boxes, seamless loop, long-chain settings (set_chain_settings), trims, bidirectional generative extend (extend_clip head/tail), non-destructive retiming (retime_box), splits, freezes, patches (including `visual_boxes` and `lock_to_boxes`, which auto-compiles `spatial_mask` via `/h3c/patches/mask-from-boxes`), markers (with automatic `ripple_markers=True` marker rippling and sequence-bounds clamping across clip edits), layers, bridges (insert/flf2va/edit with 1- or 2-axis bridge_camera including optional secondary_movement_id/secondary_variant_id/secondary_movement/secondary_direction), prompt_spec (set/patch/detach incl. shots[].camera_chain secondary_* — default for new/advanced-mode clips; keep all camera/framing/lens/focus/bokeh strictly inside shots[].composition + shots[].camera_chain), audio (auto-unlocking `box_windows` when changing source/placement and validating explicit `box_windows`), scene maps, Cast entities/style/links/schedules, and timeline.story. Every structural clip operation (`upsert_box`, `delete_box`, `trim_box`, `extend_clip`, `retime_box`, `split_box`, `freeze_frame`) automatically runs a unified post-mutation reconciliation pass (resolving same-track overlaps, clamping/dropping invalid `overlap_switches`, pruning orphaned/non-fresh `bridges` and `cut_transitions`, pruning stale `audio_clips[].box_windows.by_box`, reconciling Cast Memory pins/looks on `delete_box`, cleaning `loop_to_start`, and syncing `requires` including `box-audio-windows-1`) and surfaces an optional `reconciliation` summary (`overlap_switches.{clamped,dropped}`, `bridges.dropped`, `cut_transitions.dropped`, `audio_windows.{pruned_boxes,unlocked}`, `cast_memory.{pins_removed,looks_rebased,looks_dropped}`) whenever entries are reconciled. Native saves also surface `prompt_warnings` whenever structured clips have lint warnings."""
+        """Revision-checked, uint64-safe NLE, Structured Prompt JSON (prompt_spec), Join Bridges, Cast/Bible & Story editor: boxes, track locking (set_track_lock), seamless loop, long-chain settings (set_chain_settings), trims, bidirectional generative extend (extend_clip head/tail), non-destructive retiming (retime_box), splits, freezes, patches (including `visual_boxes` and `lock_to_boxes`, which auto-compiles `spatial_mask` via `/h3c/patches/mask-from-boxes`), markers (with automatic `ripple_markers=True` marker rippling and sequence-bounds clamping across clip edits), layers, bridges (insert/flf2va/edit with 1- or 2-axis bridge_camera including optional secondary_movement_id/secondary_variant_id/secondary_movement/secondary_direction), prompt_spec (set/patch/detach incl. shots[].camera_chain secondary_* — default for new/advanced-mode clips; keep all camera/framing/lens/focus/bokeh strictly inside shots[].composition + shots[].camera_chain), audio (auto-unlocking `box_windows` when changing source/placement and validating explicit `box_windows`), scene maps, Cast entities/style/links/schedules, and timeline.story. Every structural clip operation (`upsert_box`, `delete_box`, `trim_box`, `extend_clip`, `retime_box`, `split_box`, `freeze_frame`) automatically runs a unified post-mutation reconciliation pass (resolving same-track overlaps, clamping/dropping invalid `overlap_switches`, pruning orphaned/non-fresh `bridges` and `cut_transitions`, pruning stale `audio_clips[].box_windows.by_box`, reconciling Cast Memory pins/looks on `delete_box`, cleaning `loop_to_start`, and syncing `requires` including `box-audio-windows-1`) and surfaces an optional `reconciliation` summary (`overlap_switches.{clamped,dropped}`, `bridges.dropped`, `cut_transitions.dropped`, `audio_windows.{pruned_boxes,unlocked}`, `cast_memory.{pins_removed,looks_rebased,looks_dropped}`) whenever entries are reconciled. Native saves also surface `prompt_warnings` whenever structured clips have lint warnings."""
         compile_mask = lambda payload: self.post('/h3c/patches/mask-from-boxes', payload)
         reconciliation: dict[str, Any] = {}
         if target.kind == 'managed':
@@ -4987,6 +5137,141 @@ class TimelineTools(ToolGroup):
             )
         _, body = self.ctx.domain(target, expected_revision, extra)
         return self.post('/h3c/timeline/video/build', body, timeout=self.client.long_timeout)
+
+    @studio_tool(
+        'h3_delivery_queue',
+        read_only=False,
+        destructive=False,
+        idempotent=False,
+        open_world=False,
+        routes=(
+            'POST /h3c/timeline/delivery-queue/jobs',
+            'GET /h3c/timeline/delivery-queue/jobs',
+            'POST /h3c/timeline/delivery-queue/start',
+            'POST /h3c/timeline/delivery-queue/jobs/{id}/cancel',
+            'POST /h3c/timeline/delivery-queue/jobs/{id}/retry',
+        ),
+    )
+    def h3_delivery_queue(
+        self,
+        action: Literal['enqueue', 'list', 'start', 'cancel', 'retry'],
+        target: Target | None = None,
+        expected_revision: dict[str, StrictInt] | None = None,
+        job_id: str | None = None,
+        sequence: str | None = None,
+        state: Literal['queued', 'running', 'succeeded', 'failed', 'cancelled'] | None = None,
+        auto_start: bool = False,
+        jobs: list[dict[str, Any]] | None = None,
+        quality: Literal['draft', 'master'] = 'master',
+        color_match: Literal['off', 'scene_lock', 'seam_grade'] = 'off',
+        loudness_preset: Literal[
+            'off', 'streaming_14', 'podcast_16', 'broadcast_24',
+            'streaming_-14lufs', 'broadcast_-23lufs', 'cinema_-27lufs',
+        ] = 'off',
+        declick_seams: bool = False,
+        balance_clips: bool = False,
+        profile: Literal['h264_mp4', 'hevc_mp4', 'prores_422_mov', 'prores_422_hq_mov', 'dnxhr_mov', 'dnxhr_hq_mov', 'ffv1_mkv'] | None = None,
+        container: Literal['mp4', 'mov', 'mkv'] | None = None,
+        video_codec: Literal['h264', 'hevc', 'prores_422', 'prores_422_hq', 'dnxhr_hq', 'dnxhr_hqx', 'ffv1'] | None = None,
+        crf: StrictInt | None = None,
+        video_bitrate: StrictInt | None = None,
+        audio_format: Literal['aac', 'pcm_s24le', 'pcm_s16le', 'flac'] | None = None,
+        audio_bitrate: StrictInt | None = None,
+        audio_routing: Literal['replace', 'mix', 'generated_only'] | None = None,
+        generated_gain_db: float | None = None,
+        soundtrack_gain_db: float | None = None,
+        audio_clip_protection: bool | None = None,
+        loudness_target_lufs: Annotated[float | None, Field(ge=-36.0, le=-5.0)] = None,
+        export_stems: bool = False,
+        stem_format: Literal['wav', 'flac'] = 'wav',
+        export_subtitles: bool = False,
+        subtitle_format: Literal['srt', 'vtt', 'both'] = 'srt',
+        subtitle_source: Literal['dialogue', 'timed_text', 'both'] = 'both',
+        subtitle_include_speakers: bool = False,
+        burn_in_captions: bool = False,
+        in_frame: StrictInt | None = None,
+        out_frame: StrictInt | None = None,
+    ) -> dict[str, Any]:
+        """Manage the persistent server-side sequential delivery render queue: enqueue one or more delivery presets, list jobs and finished outputs, start sequential Render All processing, cancel a queued or active job, or retry a failed/cancelled job."""
+        if action == 'list':
+            params: dict[str, str] = {}
+            if sequence:
+                params['sequence'] = sequence
+            if state:
+                params['state'] = state
+            path = '/h3c/timeline/delivery-queue/jobs' + (('?' + urlencode(params)) if params else '')
+            return self.client.json(path)
+        if action == 'start':
+            payload: dict[str, Any] = {}
+            if sequence:
+                payload['sequence'] = sequence
+            return self.post('/h3c/timeline/delivery-queue/start', payload)
+        if action in ('cancel', 'retry'):
+            ident = (job_id or '').strip() if isinstance(job_id, str) else ''
+            if not ident:
+                raise StudioError(f"job_id is required for h3_delivery_queue action={action!r}.", code='invalid_arguments')
+            base = '/h3c/timeline/delivery-queue/jobs/' + quote(ident, safe='')
+            if action == 'cancel':
+                return self.post(base + '/cancel', {})
+            return self.post(base + '/retry', {'start': bool(auto_start)})
+        if action != 'enqueue':
+            raise StudioError(f'Unsupported delivery queue action: {action!r}.', code='invalid_arguments')
+        if target is None or expected_revision is None:
+            raise StudioError(
+                "target and expected_revision are required for h3_delivery_queue action='enqueue'.",
+                code='invalid_arguments',
+            )
+        if target.kind == 'managed':
+            raise StudioError(
+                'Persistent delivery render queue is only supported on native Studio targets.',
+                code='unsupported_target_operation',
+            )
+        extra: dict[str, Any] = {'quality': quality}
+        if color_match != 'off':
+            extra['color_match'] = color_match
+        if loudness_preset is not None and loudness_preset != 'off':
+            extra['loudness_preset'] = loudness_preset
+        if declick_seams:
+            extra['declick_seams'] = True
+        if balance_clips:
+            extra['balance_clips'] = True
+        for key, value in (
+            ('profile', profile),
+            ('container', container),
+            ('video_codec', video_codec),
+            ('crf', crf),
+            ('video_bitrate', video_bitrate),
+            ('audio_format', audio_format),
+            ('audio_bitrate', audio_bitrate),
+            ('audio_routing', audio_routing),
+            ('generated_gain_db', generated_gain_db),
+            ('soundtrack_gain_db', soundtrack_gain_db),
+            ('audio_clip_protection', audio_clip_protection),
+            ('loudness_target_lufs', loudness_target_lufs),
+            ('in_frame', in_frame),
+            ('out_frame', out_frame),
+        ):
+            if value is not None:
+                extra[key] = value
+        if export_stems:
+            extra['export_stems'] = True
+            extra['stem_format'] = stem_format
+        if export_subtitles:
+            extra['export_subtitles'] = True
+            extra['subtitle_format'] = subtitle_format
+        if burn_in_captions:
+            extra['burn_in_captions'] = True
+        if export_subtitles or burn_in_captions:
+            extra['subtitle_source'] = subtitle_source
+            extra['subtitle_include_speakers'] = subtitle_include_speakers
+        if jobs is not None:
+            if not isinstance(jobs, list) or not jobs:
+                raise StudioError("'jobs' must be a non-empty list of delivery job dicts.", code='invalid_arguments')
+            extra['jobs'] = jobs
+        if auto_start:
+            extra['auto_start'] = True
+        _, body = self.ctx.domain(target, expected_revision, extra)
+        return self.post('/h3c/timeline/delivery-queue/jobs', body)
 
     @studio_tool(
         'h3_export_subtitles',

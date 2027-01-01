@@ -1,13 +1,14 @@
 // Shared timeline search bar and collapsible Edit Index drawer for Compact & Expanded Timelines.
 // Zero ComfyUI imports so Node DOM tests run offline via `node --test tests/js/*.test.mjs tests/web/*.test.mjs`.
-import * as model from './h3c_timeline_model.mjs?v=91fb701742b8';
-import { hasCheckIssue } from './h3c_check.mjs?v=85418165b2c8';
+import * as model from './h3c_timeline_model.mjs?v=e33bac67b714';
+import { hasCheckIssue } from './h3c_check.mjs?v=776d4a1a1779';
 import { compilePromptSpec } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
-import { icon } from './h3c_icons.mjs?v=f6b3f1bd27c2';
+import { icon } from './h3c_icons.mjs?v=614983894ecd';
 import { setText, ensureFocusStyle } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { formatTimecode } from './h3c_accessible_handle.mjs?v=623d7a13445c';
-import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
+import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 import { bindTablist } from './h3c_a11y.mjs?v=07682f0adb7b';
+import { formatPromptPreview } from './h3c_copy.mjs?v=9c6375399648';
 
 const STYLE_ID = 'h3cti-style';
 const GENERIC_MENTION_RE = /(?<![\w@])@([a-zA-Z][a-zA-Z0-9_-]*)/g;
@@ -349,6 +350,25 @@ const CSS = `
   font-weight: 600;
 }
 .h3cti-pill[hidden] { display: none !important; }
+.h3cti-pill-color-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background: var(--h3cti-clip-color, #4EA1F3);
+  border: 1px solid rgba(0, 0, 0, 0.4);
+  forced-color-adjust: none;
+}
+.h3cti-clip-color-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background: var(--h3cti-clip-color, #4EA1F3);
+  border: 1px solid rgba(0, 0, 0, 0.4);
+  forced-color-adjust: none;
+}
+.h3cti-clip-color-dot[hidden] { display: none !important; }
 
 .h3cti-panel {
   display: flex;
@@ -660,6 +680,8 @@ export function clipSearchText(state, box, index, entityMap = null, precompiledP
   if (box?.join?.note) parts.push(String(box.join.note));
   const impLabel = importedLabelForBox(box);
   if (impLabel) parts.push(impLabel);
+  const clipColorName = model.clipColorName(box?.color);
+  if (clipColorName) parts.push(clipColorName);
   const hasCast = Boolean(box?.cast && typeof box.cast === 'object' && !Array.isArray(box.cast));
   const hasSchedule = Boolean(box?.schedule && typeof box.schedule === 'object');
   if (hasCast || hasSchedule) {
@@ -726,7 +748,9 @@ export function buildClipIndexEntries(state, {
     const mentions = extractClipMentions(state, box, entities, rawPrompt);
     const isImported = model.isImported(state, index);
     const impLabel = importedLabelForBox(box);
-    const promptText = rawPrompt.replace(/\s+/g, ' ').trim();
+    const color = model.clipColor(box);
+    const colorName = model.clipColorName(color);
+    const promptText = formatPromptPreview(rawPrompt || box?.prompt_spec);
     const promptPreview = promptText
       || impLabel
       || (isImported ? 'Imported clip' : (box.freeze ? 'Freeze frame' : 'Empty prompt'));
@@ -739,6 +763,8 @@ export function buildClipIndexEntries(state, {
       durationSec: model.seconds(frames),
       status: statusName,
       joinKind: join,
+      color,
+      colorName,
       hasWarning,
       hasProblem,
       isImported,
@@ -800,6 +826,7 @@ export function hasActiveFilter(filterState) {
     || (filterState.statuses?.size ?? 0) > 0
     || (filterState.joinKinds?.size ?? 0) > 0
     || (filterState.mentions?.size ?? 0) > 0
+    || (filterState.colors?.size ?? 0) > 0
   );
 }
 
@@ -822,11 +849,17 @@ export function filterClipEntries(entries, filterState = {}) {
   const statuses = filterState.statuses instanceof Set ? filterState.statuses : new Set(filterState.statuses ?? []);
   const joinKinds = filterState.joinKinds instanceof Set ? filterState.joinKinds : new Set(filterState.joinKinds ?? []);
   const mentions = filterState.mentions instanceof Set ? filterState.mentions : new Set(filterState.mentions ?? []);
+  const rawColors = filterState.colors instanceof Set ? [...filterState.colors] : [...(filterState.colors ?? [])];
+  const colors = new Set(rawColors.map((c) => model.normalizeClipColor(c)).filter(Boolean));
 
   const queryTerms = query ? query.split(/\s+/).filter(Boolean) : [];
   return entries.filter((entry) => {
     if (!matchesStatusFacet(entry, statuses)) return false;
     if (joinKinds.size > 0 && !joinKinds.has(entry.joinKind)) return false;
+    if (colors.size > 0) {
+      const entryColor = model.normalizeClipColor(entry.color);
+      if (!entryColor || !colors.has(entryColor)) return false;
+    }
     if (mentions.size > 0) {
       let anyMention = false;
       for (const m of mentions) {
@@ -872,6 +905,7 @@ export class TimelineIndex {
     this.statuses = new Set();
     this.joinKinds = new Set();
     this.mentions = new Set();
+    this.colors = new Set();
     this.tab = 'clips';
     this.open = false;
     this.filtersExpanded = false;
@@ -917,6 +951,7 @@ export class TimelineIndex {
       statuses: new Set(this.statuses),
       joinKinds: new Set(this.joinKinds),
       mentions: new Set(this.mentions),
+      colors: new Set(this.colors),
       tab: this.tab,
       open: this.open,
     };
@@ -1119,11 +1154,34 @@ export class TimelineIndex {
       joinRow.append(btn);
     }
 
+    const colorRow = this.colorRowEl = el('div', 'h3cti-pill-row');
+    colorRow.dataset.facet = 'color';
+    colorRow.append(el('span', 'h3cti-pill-label', 'Color'));
+    this._colorButtons = {};
+    for (const preset of model.MARKER_COLORS) {
+      const btn = el('button', 'h3cti-pill');
+      btn.type = 'button';
+      btn.dataset.colorFilter = preset.color;
+      btn.setAttribute('aria-pressed', 'false');
+      const dot = el('span', 'h3cti-pill-color-dot');
+      dot.setAttribute('aria-hidden', 'true');
+      if (typeof dot.style?.setProperty === 'function') dot.style.setProperty('--h3cti-clip-color', preset.color);
+      else dot.style['--h3cti-clip-color'] = preset.color;
+      btn.append(dot, el('span', null, preset.name));
+      btn.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        this.toggleColor(preset.color);
+      });
+      this._colorButtons[preset.color] = btn;
+      colorRow.append(btn);
+    }
+
     const mentionRow = this.mentionRowEl = el('div', 'h3cti-pill-row');
     mentionRow.dataset.facet = 'mention';
     mentionRow.hidden = true;
 
-    this.filtersEl.append(statusRow, joinRow, mentionRow);
+    this.filtersEl.append(statusRow, joinRow, colorRow, mentionRow);
 
     this.panelEl = el('div', 'h3cti-panel');
     this.listEl = el('div', 'h3cti-list');
@@ -1153,7 +1211,7 @@ export class TimelineIndex {
   }
 
   getActiveFilterCount() {
-    return this.statuses.size + this.joinKinds.size + this.mentions.size;
+    return this.statuses.size + this.joinKinds.size + this.mentions.size + this.colors.size;
   }
 
   setFiltersExpanded(expanded) {
@@ -1278,6 +1336,14 @@ export class TimelineIndex {
     this._notifyFilterChange();
   }
 
+  toggleColor(color) {
+    const norm = model.normalizeClipColor(color);
+    if (!norm) return;
+    if (this.colors.has(norm)) this.colors.delete(norm);
+    else this.colors.add(norm);
+    this._notifyFilterChange();
+  }
+
   clearFilters() {
     if (this._searchTimer != null) {
       clearTimeout(this._searchTimer);
@@ -1287,6 +1353,7 @@ export class TimelineIndex {
     this.statuses.clear();
     this.joinKinds.clear();
     this.mentions.clear();
+    this.colors.clear();
     this._syncInputs('');
     this._notifyFilterChange();
   }
@@ -1463,6 +1530,13 @@ export class TimelineIndex {
       btn.setAttribute('aria-pressed', String(this.joinKinds.has(pill.id)));
     }
 
+    // Sync color pills
+    for (const preset of model.MARKER_COLORS) {
+      const btn = this._colorButtons?.[preset.color];
+      if (!btn) continue;
+      btn.setAttribute('aria-pressed', String(this.colors.has(preset.color)));
+    }
+
     // Sync @mention pills derived from _lastEntries (preserving DOM & focus)
     const mentionSet = new Set();
     for (const entry of this._lastEntries) {
@@ -1537,6 +1611,9 @@ export class TimelineIndex {
       const top = el('div', 'h3cti-row-top');
       const dot = el('span', 'h3cti-dot');
       dot.setAttribute('aria-hidden', 'true');
+      const colorDot = el('span', 'h3cti-clip-color-dot');
+      colorDot.setAttribute('aria-hidden', 'true');
+      colorDot.hidden = true;
       const num = el('span', 'h3cti-num');
       const tc = el('span', 'h3cti-tc');
       const dur = el('span', 'h3cti-dur');
@@ -1544,7 +1621,7 @@ export class TimelineIndex {
       const warn = el('span', 'h3cti-warn-badge', '⚠');
       warn.title = 'Clip has seam, continuity, or validation warning';
       warn.hidden = true;
-      top.append(dot, num, tc, dur, joinBadge, warn);
+      top.append(dot, colorDot, num, tc, dur, joinBadge, warn);
       const preview = el('div', 'h3cti-row-preview');
       row.append(top, preview);
       row.addEventListener('click', (event) => {
@@ -1554,7 +1631,7 @@ export class TimelineIndex {
         if (Number.isInteger(idx) && idx >= 0) this.editor?.jumpToClip?.(idx);
       });
       item.append(row);
-      rec = { item, row, dot, num, tc, dur, joinBadge, warn, preview };
+      rec = { item, row, dot, colorDot, num, tc, dur, joinBadge, warn, preview };
       this._clipRows.set(entry.id, rec);
     }
     return rec;
@@ -1585,11 +1662,24 @@ export class TimelineIndex {
     const items = entries.map((entry) => {
       nextIds.add(entry.id);
       const rec = this._getOrCreateClipRow(entry);
-      const { item, row, dot, num, tc, dur, joinBadge, warn, preview } = rec;
+      const { item, row, dot, colorDot, num, tc, dur, joinBadge, warn, preview } = rec;
       row.dataset.clipId = entry.id;
       row.dataset.clipIndex = String(entry.index);
       row.dataset.status = entry.status;
       row.dataset.join = entry.joinKind;
+      if (entry.color) {
+        row.dataset.clipColor = entry.color;
+        colorDot.hidden = false;
+        colorDot.title = entry.colorName || entry.color;
+        if (typeof colorDot.style?.setProperty === 'function') colorDot.style.setProperty('--h3cti-clip-color', entry.color);
+        else colorDot.style['--h3cti-clip-color'] = entry.color;
+      } else {
+        delete row.dataset.clipColor;
+        colorDot.hidden = true;
+        colorDot.title = '';
+        colorDot.style?.removeProperty?.('--h3cti-clip-color');
+        delete colorDot.style?.['--h3cti-clip-color'];
+      }
       const isSelected = entry.index === selectedIdx || selectedIds.has(entry.id);
       row.classList.toggle('is-selected', isSelected);
 

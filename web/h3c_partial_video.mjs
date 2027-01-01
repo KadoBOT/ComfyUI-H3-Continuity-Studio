@@ -1,5 +1,5 @@
-import * as tracks from './h3c_tracks.mjs?v=1d1ca8649681';
-import { isLoopTrimActive, totalFrames, FPS } from './h3c_timeline_model.mjs?v=91fb701742b8';
+import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
+import { isLoopTrimActive, totalFrames, FPS } from './h3c_timeline_model.mjs?v=e33bac67b714';
 // The video the Studio plays and downloads as the full video: the assembled full video; or, while a Timeline that
 // splits a video across clips still has clips to render, the partial video (rendered clips, the source for the rest);
 // or else the video so far (the clips rendered from the first one on, with the soundtrack), so timing can be checked

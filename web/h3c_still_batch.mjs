@@ -1,24 +1,26 @@
 // Batch still generation: chronological target planning, sequential ImageJobClient runner, and toolbar/dialog UI.
-import * as model from './h3c_timeline_model.mjs?v=91fb701742b8';
-import * as tracks from './h3c_tracks.mjs?v=1d1ca8649681';
-import {frameTargets, endpointGuide, endpointReference, applyFrameGuide} from './h3c_shot_preview.mjs?v=91fb701742b8';
-import {preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=122c7ed509a9';
+import * as model from './h3c_timeline_model.mjs?v=e33bac67b714';
+import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
+import {frameTargets, endpointGuide, endpointReference, applyFrameGuide} from './h3c_shot_preview.mjs?v=e33bac67b714';
+import {preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=72f62dc2d3d7';
 import {acceptSceneAnchor} from './h3c_still_scene.mjs?v=0906bb5de9d7';
-import {preparationOf, requiredAssets} from './h3c_reference_preparation.mjs?v=0a20522b780a';
-import {decorateIcon, setIconLabel} from './h3c_icons.mjs?v=f6b3f1bd27c2';
+import {preparationOf, requiredAssets} from './h3c_reference_preparation.mjs?v=8aa9766feca9';
+import {decorateIcon, setIconLabel} from './h3c_icons.mjs?v=614983894ecd';
 import {hasActiveStillJob, hasStillData, hasStillImageCapability} from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
 import {createLiveAnnouncer} from './h3c_a11y.mjs?v=07682f0adb7b';
 import {openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {stageLabel, formatDuration, estimateRemainingMs, watchStatus} from './h3c_render_watch.mjs?v=778a7265822b';
-import {OPTIONAL_SOCKET_COPY, missingSocketFromError, unwiredSocketError} from './h3c_copy.mjs?v=9dd0303fc119';
+import {OPTIONAL_SOCKET_COPY, formatUserError, missingSocketFromError, unwiredSocketError} from './h3c_copy.mjs?v=9c6375399648';
+import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=436057b1a295';
 
 const TERMINAL_STATES = new Set(['complete', 'failed', 'cancelled']);
 const STYLE_ID = 'h3c-still-batch-style';
 const CSS = `
 .h3ct-still-batch{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
 .h3ct-still-batch>.h3ct-hint{margin:0;font-size:12px}
+.h3ct-still-batch>.h3ct-hint.error{color:var(--h3c-danger-text)}
 .h3c-dialog.h3csb-dialog[open]{width:min(640px,calc(100vw - 24px));max-width:calc(100vw - 24px);max-height:85dvh;font:13px/1.45 system-ui,sans-serif}
 .h3csb-body{gap:10px}
 .h3csb-scopes{display:flex;flex-wrap:wrap;gap:4px;padding:2px;border-radius:7px;background:var(--h3c-surface-recessed);border:1px solid var(--h3c-border);width:fit-content;max-width:100%}
@@ -55,6 +57,7 @@ const CSS = `
 .h3csb-warn-pill.is-reconnecting{background:var(--h3c-danger-surface);border:1px solid var(--h3c-danger-surface-border);color:var(--h3c-danger-text)}
 .h3csb-warn-pill.is-stalled{background:var(--h3c-warning-surface);border:1px solid var(--h3c-warning-border);color:var(--h3c-warning-text)}
 .h3csb-alert{display:flex;align-items:flex-start;gap:6px;padding:7px 10px;border-radius:5px;background:var(--h3c-warning-surface);border:1px solid var(--h3c-warning-border);color:var(--h3c-warning-accent);font-size:12px;line-height:1.4;overflow-wrap:anywhere}
+.h3csb-alert.error{background:var(--h3c-danger-surface);border-color:var(--h3c-danger-surface-border);color:var(--h3c-danger-text)}
 .h3ct-still-batch[hidden],.h3csb-progress[hidden],.h3csb-warn-pill[hidden],.h3csb-alert[hidden]{display:none}
 .h3csb-warnings{margin:0;padding-left:18px;font-size:11px;color:var(--h3c-warning-text)}
 .h3csb-foot{flex-wrap:wrap}
@@ -379,6 +382,10 @@ export function stillBatchProgressText(batch, watch = null, options = {}) {
     const status = watchStatus(watch, statusOpts);
     if (status.warn && status.label) parts.push(status.label);
   }
+  const interruptErr = cleanLine(batch.interruptError);
+  if (includeError && interruptErr) {
+    return `${parts.join(' · ')} — ${interruptErr}`;
+  }
   return parts.join(' · ');
 }
 
@@ -425,6 +432,7 @@ export class StillBatchClient {
     this.lastOutcome = null;
     this._wake = null;
     this._settledPromptIds = new Set();
+    this.recoveryLock = createAsyncLock();
   }
 
   get busy() {
@@ -447,6 +455,7 @@ export class StillBatchClient {
       const batch = this.batch;
       const promptId = batch.currentPromptId;
       batch.stop = true;
+      batch.cancelling = true;
       if (promptId) {
         this._requestInterrupt(batch, promptId);
       }
@@ -466,7 +475,8 @@ export class StillBatchClient {
       this.cancel();
       return;
     }
-    if (!this.batch.stop) {
+    if (!this.batch.stop || !this.batch.stopRequested) {
+      this.batch.stopRequested = true;
       this.batch.stop = true;
       this.onChange();
     }
@@ -481,21 +491,30 @@ export class StillBatchClient {
         batch._interruptingPromptIds.add(promptId);
         Promise.resolve()
           .then(() => this.interruptPrompt(promptId))
-          .then(() => {
-            batch._interruptedPromptIds?.add(promptId);
-          })
-          .catch(() => {
-            if (this.batch === batch) {
-              batch.cancelling = false;
-              this.onChange();
-            }
-          })
-          .finally(() => {
-            batch._interruptingPromptIds?.delete(promptId);
-            if (this.batch === batch && batch.currentPromptId === promptId) {
-              this.notifySettled(promptId);
-            }
-          });
+          .then(
+            () => {
+              batch._interruptingPromptIds?.delete(promptId);
+              batch._interruptedPromptIds?.add(promptId);
+              if (this.batch === batch) {
+                batch.interruptError = '';
+                if (batch.currentPromptId === promptId) {
+                  this.notifySettled(promptId);
+                }
+              }
+            },
+            (error) => {
+              batch._interruptingPromptIds?.delete(promptId);
+              if (this.batch === batch) {
+                batch.cancelling = false;
+                batch.stop = Boolean(batch.stopRequested);
+                const detail = formatUserError(error, 'Try again.');
+                batch.interruptError = /^could not interrupt still\b/i.test(detail)
+                  ? detail
+                  : `Could not interrupt still: ${detail}`;
+                this.onChange();
+              }
+            },
+          );
       }
     } else {
       this.notifySettled(promptId);
@@ -509,8 +528,12 @@ export class StillBatchClient {
     }
     const batch = this.batch;
     const promptId = batch.currentPromptId;
+    if (!batch.cancelling && batch.stop) {
+      batch.stopRequested = true;
+    }
     batch.stop = true;
     batch.cancelling = true;
+    batch.interruptError = '';
     if (promptId) {
       this._requestInterrupt(batch, promptId);
     }
@@ -544,7 +567,9 @@ export class StillBatchClient {
     batch.failedItem = null;
     batch.error = '';
     batch.errorState = '';
+    batch.interruptError = '';
     batch.stop = false;
+    batch.stopRequested = false;
     batch.cancelling = false;
     batch._interruptedPromptIds?.clear();
     batch.currentPromptId = null;
@@ -563,7 +588,9 @@ export class StillBatchClient {
     batch.failedItem = null;
     batch.error = '';
     batch.errorState = '';
+    batch.interruptError = '';
     batch.stop = false;
+    batch.stopRequested = false;
     batch.cancelling = false;
     batch._interruptedPromptIds?.clear();
     batch.current = null;
@@ -580,6 +607,7 @@ export class StillBatchClient {
     wake?.();
     batch.state = 'paused';
     batch.cancelling = false;
+    batch.interruptError = '';
     batch.current = item;
     batch.currentPromptId = null;
     batch.failedItem = item;
@@ -776,7 +804,9 @@ export class StillBatchClient {
       currentPromptId: null,
       autoAccept: Boolean(autoAccept),
       stop: false,
+      stopRequested: false,
       cancelling: false,
+      interruptError: '',
       warnings: [],
       failedItem: null,
       error: '',
@@ -848,6 +878,7 @@ export class StillBatchClient {
       batch.failedItem = null;
       batch.error = '';
       batch.errorState = '';
+      batch.interruptError = '';
       this.onChange();
 
       let receipt;
@@ -861,7 +892,7 @@ export class StillBatchClient {
         return this._pause(batch, item, 'failed', err?.message ?? String(err));
       }
       if (ctx !== this.context?.() || this.batch !== batch) {
-        if (batch.stop && receipt?.prompt_id && !TERMINAL_STATES.has(receipt.state)) {
+        if (batch.cancelling && receipt?.prompt_id && !TERMINAL_STATES.has(receipt.state)) {
           this._requestInterrupt(batch, receipt.prompt_id);
         }
         outcomeState = 'stopped';
@@ -869,7 +900,7 @@ export class StillBatchClient {
       }
       batch.currentPromptId = receipt?.prompt_id ?? null;
       this.onChange();
-      if (batch.stop && batch.currentPromptId && receipt && !TERMINAL_STATES.has(receipt.state)) {
+      if (batch.cancelling && batch.currentPromptId && receipt && !TERMINAL_STATES.has(receipt.state)) {
         this._requestInterrupt(batch, batch.currentPromptId);
       }
 
@@ -999,6 +1030,9 @@ export class StillBatchControl {
     this.message = '';
     this.error = false;
     this.context = this.host?.referenceContext?.();
+    this._localRecoveryLock = createAsyncLock();
+    this._activeRecoveryLock = null;
+    this._unsubRecoveryLock = null;
 
     this.root = el('div', 'h3ct-still-batch');
     this.root.setAttribute('aria-label', 'Batch still generation');
@@ -1015,12 +1049,12 @@ export class StillBatchControl {
     this.retryButton = el('button', 'h3ct-button h3ct-primary', 'Retry');
     this.retryButton.type = 'button';
     this.retryButton.hidden = true;
-    this.retryButton.addEventListener('click', () => this.retry());
+    this.retryButton.addEventListener('click', () => this.retry(this.retryButton));
 
     this.skipButton = el('button', 'h3ct-button', 'Skip');
     this.skipButton.type = 'button';
     this.skipButton.hidden = true;
-    this.skipButton.addEventListener('click', () => this.skip());
+    this.skipButton.addEventListener('click', () => this.skip(this.skipButton));
 
     this.cancelButton = el('button', 'h3ct-button', 'Cancel');
     this.cancelButton.type = 'button';
@@ -1180,11 +1214,11 @@ export class StillBatchControl {
     this.dialogSkipButton = el('button', 'h3c-btn', 'Skip');
     this.dialogSkipButton.type = 'button';
     this.dialogSkipButton.hidden = true;
-    this.dialogSkipButton.addEventListener('click', () => this.skip());
+    this.dialogSkipButton.addEventListener('click', () => this.skip(this.dialogSkipButton));
     this.dialogRetryButton = el('button', 'h3c-btn h3c-btn-primary', 'Retry');
     this.dialogRetryButton.type = 'button';
     this.dialogRetryButton.hidden = true;
-    this.dialogRetryButton.addEventListener('click', () => this.retry());
+    this.dialogRetryButton.addEventListener('click', () => this.retry(this.dialogRetryButton));
     this.runButton = el('button', 'h3c-btn h3c-btn-primary', 'Generate stills');
     this.runButton.type = 'button';
     this.runButton.addEventListener('click', () => this.start());
@@ -1305,47 +1339,107 @@ export class StillBatchControl {
     this.error = false;
   }
 
-  async retry() {
-    if (!this.host?.retryStillBatch) return;
-    this.message = '';
-    this.error = false;
-    this.missingSocket = null;
-    this.render();
-    try {
-      const outcome = await this.host.retryStillBatch();
-      this._handleOutcome(outcome);
-    } catch (err) {
-      this.message = err?.message ?? String(err);
-      this.error = true;
-      this.missingSocket = missingSocketFromError(err);
-      this._lastDialogStatus = '';
-    } finally {
-      this.render();
+  get recoveryLock() {
+    return this._resolveRecoveryLock();
+  }
+
+  _resolveRecoveryLock() {
+    const hostLock = typeof this.host?.stillBatchLock === 'function'
+      ? this.host.stillBatchLock()
+      : (this.host?.stillBatchLock?.run ? this.host.stillBatchLock : null);
+    const lock = hostLock ?? this._localRecoveryLock;
+    if (lock !== this._activeRecoveryLock) {
+      this._unsubRecoveryLock?.();
+      this._activeRecoveryLock = lock;
+      this._unsubRecoveryLock = lock?.subscribe?.((busy) => this._syncRecoveryBusy(busy)) ?? null;
+    }
+    return lock;
+  }
+
+  _syncRecoveryBusy(busy) {
+    const isPaused = this.host?.stillBatch?.()?.state === 'paused';
+    const disabled = Boolean(busy);
+    if (isPaused) {
+      for (const btn of [
+        this.retryButton,
+        this.skipButton,
+        this.cancelButton,
+        this.dialogRetryButton,
+        this.dialogSkipButton,
+        this.dialogCancelButton,
+      ]) {
+        if (btn) btn.disabled = disabled;
+      }
     }
   }
 
-  async skip() {
+  async retry(button = null) {
+    if (!this.host?.retryStillBatch) return;
+    const lock = this._resolveRecoveryLock();
+    const targetButton = button ?? (this.dialog?.open ? this.dialogRetryButton : this.retryButton);
+    return runAsyncAction(
+      {
+        button: targetButton,
+        busyLabel: 'Retrying…',
+        lock,
+        onBusyChange: (busy) => {
+          if (!busy) this.render();
+        },
+      },
+      async () => {
+        this.message = '';
+        this.error = false;
+        this.missingSocket = null;
+        this._lastDialogStatus = '';
+        this.render();
+        try {
+          const outcome = await this.host.retryStillBatch();
+          this._handleOutcome(outcome);
+        } catch (err) {
+          this.message = err?.message ?? String(err);
+          this.error = true;
+          this.missingSocket = missingSocketFromError(err);
+          this._lastDialogStatus = '';
+        }
+      },
+    );
+  }
+
+  async skip(button = null) {
     if (!this.host?.skipStillBatchItem) return;
-    this.message = '';
-    this.error = false;
-    this.missingSocket = null;
-    this._lastDialogStatus = '';
-    this.render();
-    try {
-      const outcome = await this.host.skipStillBatchItem();
-      this._handleOutcome(outcome);
-    } catch (err) {
-      this.message = err?.message ?? String(err);
-      this.error = true;
-      this.missingSocket = missingSocketFromError(err);
-      this._lastDialogStatus = '';
-    } finally {
-      this.render();
-    }
+    const lock = this._resolveRecoveryLock();
+    const targetButton = button ?? (this.dialog?.open ? this.dialogSkipButton : this.skipButton);
+    return runAsyncAction(
+      {
+        button: targetButton,
+        busyLabel: 'Skipping…',
+        lock,
+        onBusyChange: (busy) => {
+          if (!busy) this.render();
+        },
+      },
+      async () => {
+        this.message = '';
+        this.error = false;
+        this.missingSocket = null;
+        this._lastDialogStatus = '';
+        this.render();
+        try {
+          const outcome = await this.host.skipStillBatchItem();
+          this._handleOutcome(outcome);
+        } catch (err) {
+          this.message = err?.message ?? String(err);
+          this.error = true;
+          this.missingSocket = missingSocketFromError(err);
+          this._lastDialogStatus = '';
+        }
+      },
+    );
   }
 
   cancel() {
     if (!this.host?.cancelStillBatch) return;
+    if (this.host?.stillBatch?.()?.state === 'paused' && this._resolveRecoveryLock()?.busy) return;
     const outcome = this.host.cancelStillBatch();
     this._handleOutcome(outcome);
     this._lastDialogStatus = '';
@@ -1446,6 +1540,11 @@ export class StillBatchControl {
 
     if (batch) {
       const isPaused = batch.state === 'paused';
+      if (!isPaused) {
+        this.message = '';
+        this.error = false;
+        this.missingSocket = null;
+      }
       setIconLabel(
         this.button,
         isPaused
@@ -1457,30 +1556,39 @@ export class StillBatchControl {
         ? 'Open paused batch still generation to retry, skip, or cancel'
         : 'Open batch still generation progress';
       const canCancel = typeof this.host?.cancelStillBatch === 'function';
+      const recoveryBusy = Boolean(this._resolveRecoveryLock()?.busy);
       const isCancelling = !isPaused && Boolean(batch.cancelling);
       const stopHidden = isPaused;
       const stopDisabled = Boolean(batch.stop);
       const cancelHidden = !canCancel;
-      const cancelDisabled = isCancelling;
+      const cancelDisabled = isPaused ? recoveryBusy : isCancelling;
       const retryHidden = !isPaused;
+      const retryDisabled = recoveryBusy;
       const skipHidden = !isPaused;
+      const skipDisabled = recoveryBusy;
       if (!cancelHidden && !cancelDisabled) {
         this.cancelButton.hidden = false;
         this.cancelButton.disabled = false;
       }
-      if (!retryHidden) this.retryButton.hidden = false;
-      if (!skipHidden) this.skipButton.hidden = false;
+      if (!retryHidden) {
+        this.retryButton.hidden = false;
+        if (!retryDisabled) this.retryButton.disabled = false;
+      }
+      if (!skipHidden) {
+        this.skipButton.hidden = false;
+        if (!skipDisabled) this.skipButton.disabled = false;
+      }
       if (!stopHidden && !stopDisabled) {
         this.stopButton.hidden = false;
         this.stopButton.disabled = false;
       }
       this._shiftFocusIfUnavailable(this.stopButton, stopHidden || stopDisabled, [
         !cancelHidden && !cancelDisabled && this.cancelButton,
-        !retryHidden && this.retryButton,
+        !retryHidden && !retryDisabled && this.retryButton,
         this.button,
         this.root,
       ]);
-      this._shiftFocusIfUnavailable(this.cancelButton, cancelHidden || cancelDisabled, [
+      this._shiftFocusIfUnavailable(this.cancelButton, cancelHidden || (!isPaused && cancelDisabled), [
         !stopHidden && !stopDisabled && this.stopButton,
         this.button,
         this.root,
@@ -1497,9 +1605,11 @@ export class StillBatchControl {
       ]);
       this.stopButton.hidden = stopHidden;
       this.stopButton.disabled = stopDisabled;
-      setText(this.stopButton, batch.stop ? 'Stopping…' : 'Stop after current');
+      setText(this.stopButton, batch.stop && !isCancelling ? 'Stopping…' : 'Stop after current');
       this.retryButton.hidden = retryHidden;
+      this.retryButton.disabled = retryDisabled;
       this.skipButton.hidden = skipHidden;
+      this.skipButton.disabled = skipDisabled;
       this.cancelButton.hidden = cancelHidden;
       this.cancelButton.disabled = cancelDisabled;
       setText(this.cancelButton, isPaused ? 'Cancel' : (isCancelling ? 'Cancelling…' : 'Cancel now'));
@@ -1510,11 +1620,13 @@ export class StillBatchControl {
           : 'Interrupt the active still render and cancel the batch now';
       this._syncWarnPill(this.toolbarWarnEl, isPaused ? null : status);
       this.statusEl.hidden = false;
+      const interruptErr = !isPaused ? cleanLine(batch.interruptError) : '';
+      this.statusEl.classList.toggle('error', Boolean(interruptErr));
       setText(
         this.statusEl,
         stillBatchProgressText(batch, watch, {
           ...this._watchOptions(),
-          includeError: isPaused,
+          includeError: isPaused || Boolean(interruptErr),
         }) || `Preparing ${batch.total} stills…`,
       );
     } else {
@@ -1538,6 +1650,7 @@ export class StillBatchControl {
       this._syncWarnPill(this.toolbarWarnEl, null);
       const note = this.message || '';
       this.statusEl.hidden = !note;
+      this.statusEl.classList.toggle('error', Boolean(this.error && note));
       setText(this.statusEl, note);
     }
 
@@ -1644,6 +1757,16 @@ export class StillBatchControl {
         const skipCopy = nextItem ? `skip to ${nextItem.label}` : 'skip';
         const reason = cleanLine(batch.error) || 'generation failed';
         const alertCopy = `${failedLabel} failed: ${reason}. Retry this still, ${skipCopy}, or cancel.`;
+        this.progressAlertEl.classList.remove('error');
+        setText(this.progressAlertEl, alertCopy);
+        this.progressAlertEl.hidden = false;
+        if (alertCopy && alertCopy !== this._lastProgressAlert) {
+          this._lastProgressAlert = alertCopy;
+          this.dialogAnnouncer?.announce(alertCopy, {politeness: 'assertive'});
+        }
+      } else if (cleanLine(batch.interruptError)) {
+        const alertCopy = cleanLine(batch.interruptError);
+        this.progressAlertEl.classList.add('error');
         setText(this.progressAlertEl, alertCopy);
         this.progressAlertEl.hidden = false;
         if (alertCopy && alertCopy !== this._lastProgressAlert) {
@@ -1651,19 +1774,21 @@ export class StillBatchControl {
           this.dialogAnnouncer?.announce(alertCopy, {politeness: 'assertive'});
         }
       } else {
+        this.progressAlertEl.classList.remove('error');
         this.progressAlertEl.hidden = true;
         setText(this.progressAlertEl, '');
         this._lastProgressAlert = '';
       }
     } else {
       this._syncWarnPill(this.progressWarnEl, null);
+      this.progressAlertEl.classList.remove('error');
       this.progressAlertEl.hidden = true;
       setText(this.progressAlertEl, '');
       this._lastProgressAlert = '';
     }
 
     const lastOutcome = !batch ? this.host?.stillBatchOutcome?.() : null;
-    const statusText = !batch ? (this.message || lastOutcome?.error || '') : '';
+    const statusText = !batch ? (this.message || lastOutcome?.error || '') : (isPaused ? (this.message || '') : '');
     const isStatusError = Boolean(this.error || lastOutcome?.state === 'failed');
     const missingSocket = !batch ? (this.missingSocket || missingSocketFromError(statusText)) : null;
     const showSocketCallout = Boolean(statusText && missingSocket && typeof this.host?.revealOptionalSocket === 'function');
@@ -1709,21 +1834,30 @@ export class StillBatchControl {
       );
     }
     const canCancel = typeof this.host?.cancelStillBatch === 'function';
+    const recoveryBusy = Boolean(this._resolveRecoveryLock()?.busy);
     const isCancelling = !isPaused && Boolean(batch?.cancelling);
     const stopHidden = !busy || isPaused;
     const stopDisabled = Boolean(batch?.stop);
     const cancelHidden = !busy || !canCancel;
-    const cancelDisabled = isCancelling;
+    const cancelDisabled = isPaused ? recoveryBusy : isCancelling;
     const skipHidden = !isPaused;
+    const skipDisabled = recoveryBusy;
     const retryHidden = !isPaused;
+    const retryDisabled = recoveryBusy;
     const runHidden = isPaused;
     const runDisabled = busy || readonly || count === 0;
     if (!cancelHidden && !cancelDisabled) {
       this.dialogCancelButton.hidden = false;
       this.dialogCancelButton.disabled = false;
     }
-    if (!retryHidden) this.dialogRetryButton.hidden = false;
-    if (!skipHidden) this.dialogSkipButton.hidden = false;
+    if (!retryHidden) {
+      this.dialogRetryButton.hidden = false;
+      if (!retryDisabled) this.dialogRetryButton.disabled = false;
+    }
+    if (!skipHidden) {
+      this.dialogSkipButton.hidden = false;
+      if (!skipDisabled) this.dialogSkipButton.disabled = false;
+    }
     if (!stopHidden && !stopDisabled) {
       this.dialogStopButton.hidden = false;
       this.dialogStopButton.disabled = false;
@@ -1734,11 +1868,11 @@ export class StillBatchControl {
     }
     this._shiftFocusIfUnavailable(this.dialogStopButton, stopHidden || stopDisabled, [
       !cancelHidden && !cancelDisabled && this.dialogCancelButton,
-      !retryHidden && this.dialogRetryButton,
+      !retryHidden && !retryDisabled && this.dialogRetryButton,
       !runHidden && !runDisabled && this.runButton,
       this.closeTopButton,
     ]);
-    this._shiftFocusIfUnavailable(this.dialogCancelButton, cancelHidden || cancelDisabled, [
+    this._shiftFocusIfUnavailable(this.dialogCancelButton, cancelHidden || (!isPaused && cancelDisabled), [
       !stopHidden && !stopDisabled && this.dialogStopButton,
       !runHidden && !runDisabled && this.runButton,
       this.closeTopButton,
@@ -1760,7 +1894,7 @@ export class StillBatchControl {
     ]);
     this.dialogStopButton.hidden = stopHidden;
     this.dialogStopButton.disabled = stopDisabled;
-    setText(this.dialogStopButton, batch?.stop ? 'Stopping…' : 'Stop after current');
+    setText(this.dialogStopButton, batch?.stop && !isCancelling ? 'Stopping…' : 'Stop after current');
     this.dialogCancelButton.hidden = cancelHidden;
     this.dialogCancelButton.disabled = cancelDisabled;
     setText(this.dialogCancelButton, isPaused ? 'Cancel' : (isCancelling ? 'Cancelling…' : 'Cancel now'));
@@ -1770,13 +1904,18 @@ export class StillBatchControl {
         ? 'Cancelling the active still render…'
         : 'Interrupt the active still render and cancel the batch now';
     this.dialogSkipButton.hidden = skipHidden;
+    this.dialogSkipButton.disabled = skipDisabled;
     this.dialogRetryButton.hidden = retryHidden;
+    this.dialogRetryButton.disabled = retryDisabled;
     this.runButton.hidden = runHidden;
     this.runButton.disabled = runDisabled;
     setText(this.runButton, busy ? 'Generating…' : count === 1 ? 'Generate 1 still' : `Generate ${count} stills`);
   }
 
   destroy() {
+    this._unsubRecoveryLock?.();
+    this._unsubRecoveryLock = null;
+    this._activeRecoveryLock = null;
     this.close();
     this.dialogAnnouncer?.destroy?.();
     this.dialog.remove();

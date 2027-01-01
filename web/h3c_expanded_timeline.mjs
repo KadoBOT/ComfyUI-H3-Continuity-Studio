@@ -1,46 +1,56 @@
 // Pure model, routing helpers, and high-performance Full-Screen Expanded Timeline + Floating Composer.
 // Zero DOM dependencies in exported pure helpers; projects strictly existing Timeline schema fields.
-import * as model from './h3c_timeline_model.mjs?v=91fb701742b8';
-import * as tracks from './h3c_tracks.mjs?v=1d1ca8649681';
+import * as model from './h3c_timeline_model.mjs?v=e33bac67b714';
+import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
 import {
   applyVideoPitchPreserve,
   clampPlaybackRate,
   createReverseVideoStepper,
   sourceSecondsToTimelineFrame,
-} from './h3c_partial_video.mjs?v=f4d90d02ba59';
-import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=91fb701742b8';
-import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=41c0fa822919';
-import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=4d70cfd98f0e';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=b971755da379';
-import { isSubtitleFile } from './h3c_timed_text.mjs?v=b9585c4014e7';
+} from './h3c_partial_video.mjs?v=a8d7c608c26b';
+import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=e33bac67b714';
+import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=d0511c52df3b';
+import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=c8fe79ebf67b';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=e951acfa17e3';
+import { isSubtitleFile } from './h3c_timed_text.mjs?v=47329dc96b01';
 import {
+  addAudioClipKeyframeAtPlayhead,
   applyAudioLaneMixClasses,
   attachAudioMixOverlay,
   commitAudioMixEdit,
   createAudioLaneControls,
+  highlightAudioKeyframeNode,
   nudgeAudioClipFade,
   nudgeAudioClipGain,
   syncAudioMixInspectorInput,
   toggleAudioClipMute,
   toggleAudioClipSolo,
-} from './h3c_audio_mix_overlay.mjs?v=6f4879edc942';
+  toggleAudioTrackLock,
+} from './h3c_audio_mix_overlay.mjs?v=fbade7d8cec9';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
-import { shotTiming } from './h3c_prompt_shots.mjs?v=a40a2f5058f3';
-import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=847e9b6af217';
+import { shotTiming } from './h3c_prompt_shots.mjs?v=2b1a83907cbc';
+import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=fadc83b0b4fc';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=70dd8e9608c9';
+import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=5d4611db1967';
 import { ensureFocusStyle, ensureSrOnlyStyle, replaceChanged, setAccessibleLabel, setText, showImages } from './h3c_dom.mjs?v=59dbfd6fe908';
+import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=623d7a13445c';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
-import { icon } from './h3c_icons.mjs?v=f6b3f1bd27c2';
+import { icon } from './h3c_icons.mjs?v=614983894ecd';
 import { bindLabeledControl, bindMenuPopover, bindSelectableGroup } from './h3c_a11y.mjs?v=07682f0adb7b';
-import { createContinuityBadge, decorateJoinPillContinuity, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=a8ad53419518';
-import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=91fb701742b8';
+import { createContinuityBadge, decorateJoinPillContinuity, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=0579ee33342b';
+import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=e33bac67b714';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
-import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=72e3891f5ed2';
-import { markCommittedNumberInput } from './h3c_history.mjs?v=17357de87d13';
-import { BRIDGE_COPY, FLATTEN_COPY, FLF_REFMODS_COPY, PROMPT_MODE_LABELS, RANGE_EDIT_COPY, describeBridgeBadge, describeBridgeMode } from './h3c_copy.mjs?v=9dd0303fc119';
+import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=ad8531851ae0';
+import {
+  EXTEND_PRESETS,
+  GRID_STEP as EXTEND_GRID_STEP,
+  canGenerativeExtend,
+  planGenerativeExtend,
+} from './h3c_generative_extend.mjs?v=f7ae72747c5f';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=74751a8609f1';
+import { BRIDGE_COPY, CLIP_RETIME_COPY, FLATTEN_COPY, FLF_REFMODS_COPY, PROMPT_MODE_LABELS, RANGE_EDIT_COPY, describeBridgeBadge, describeBridgeMode } from './h3c_copy.mjs?v=9c6375399648';
 import {
   MEMORY_MODES,
   MEMORY_MODE_MAP,
@@ -49,23 +59,23 @@ import {
   buildMemoryDiagramRow,
   fitSvgPillLabel,
   measureSvgPillWidth,
-} from './h3c_visual_memory_diagrams.mjs?v=bdee95575c4d';
-import { renderContinuityPresenceBar } from './h3c_continuity_presence.mjs?v=6f54e0bd430f';
-import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=85a71b909be1';
+} from './h3c_visual_memory_diagrams.mjs?v=739ecd04e576';
+import { renderContinuityPresenceBar } from './h3c_continuity_presence.mjs?v=9a48b6feb18d';
+import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=440e3a257ae0';
 import {
   resolveSnap,
   resolveSnapFrame,
   isSnapBypass,
   createPixelTrackAdapter,
   bindPointerDrag,
-} from './h3c_timeline_interactions.mjs?v=19999a02b965';
-import { placeClip } from './h3c_track_editor.mjs?v=95faa0590910';
-import { formatLabelWithShortcut, normalizeShortcutMode } from './h3c_shortcuts.mjs?v=170573f7fdcc';
+} from './h3c_timeline_interactions.mjs?v=43a9aa16054a';
+import { placeClip } from './h3c_track_editor.mjs?v=6d47a6da723d';
+import { formatLabelWithShortcut, normalizeShortcutMode } from './h3c_shortcuts.mjs?v=62b097868bb8';
 import {
   applyClipRetimeEdit,
   commitCustomSpeedInput,
   syncCommittedSpeedInput,
-} from './h3c_retime_controls.mjs?v=90f6dd8d59f8';
+} from './h3c_retime_controls.mjs?v=5e99b5b6bf44';
 
 function scheduleScrubRaf(cb) {
   if (typeof globalThis.requestAnimationFrame === 'function') {
@@ -1228,7 +1238,16 @@ const CSS = `
 .h3cet-video-grid.is-multitrack { flex-direction: column; align-items: stretch; gap: 6px; }
 .h3cet-vtrack-row { display: flex; flex-direction: column; gap: 3px; position: relative; min-height: 122px; border: 1px solid #252b38; border-radius: 6px; background: rgba(14,17,24,0.55); padding: 4px 0 6px; }
 .h3cet-vtrack-row.is-drop-over { outline: 1.5px dashed #6fa3ef; background: rgba(111,163,239,0.08); }
+.h3cet-vtrack-row.is-locked { border-color: rgba(240,198,116,0.3); }
+.h3cet-vtrack-row.is-locked .h3cet-vtrack-head > span { opacity: 0.55; }
+.h3cet-vtrack-row.is-locked .h3cet-vtrack-body::after,
+.h3cet-audio-lane.is-locked::after { content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 6; background: repeating-linear-gradient(-45deg, rgba(240,198,116,0.07) 0, rgba(240,198,116,0.07) 6px, transparent 6px, transparent 14px); }
+.h3cet-vtrack-row.is-locked .h3cet-clip-card { cursor: not-allowed; }
 .h3cet-vtrack-head { display: flex; align-items: center; gap: 6px; padding: 0 6px; font-size: 10px; font-weight: 600; color: #9bc0f7; position: sticky; left: 74px; width: fit-content; z-index: 7; }
+.h3cet-btn.h3cet-track-lock { display: inline-flex; align-items: center; justify-content: center; padding: 2px 5px; min-width: 24px; min-height: 22px; color: #8f9bb0; }
+.h3cet-btn.h3cet-track-lock svg { width: 13px; height: 13px; display: block; }
+.h3cet-btn.h3cet-track-lock.is-active { color: #f0c674; background: rgba(240,198,116,0.16); border-color: rgba(240,198,116,0.45); }
+.h3cet-audio-lane-head.is-locked .h3cet-audio-rail-slot { opacity: 0.55; }
 .h3cet-vtrack-body { position: relative; min-height: 121px; }
 .h3cet-vtrack-body > .h3cet-clip-col, .h3cet-vtrack-body > .h3cet-bridge-col { position: absolute; top: 0; }
 .h3cet-vtrack-empty { display: flex; align-items: center; gap: 8px; padding: 24px 12px; font-size: 11px; color: var(--h3c-text-subtle, #8e98ab); position: sticky; left: 74px; width: fit-content; }
@@ -1366,6 +1385,18 @@ const CSS = `
 .h3cet-clip-card.is-trimmed-left { border-left-style: dotted; }
 .h3cet-clip-card.is-trimmed-right { border-right-style: dotted; }
 .h3cet-clip-head { height: 25px; padding: 0 6px; background: #212632; border-bottom: 1px solid #2b3140; display: flex; align-items: center; gap: 4px; font-size: 11px; overflow: hidden; }
+.h3cet-clip-card[data-clip-color] > .h3cet-clip-head { box-shadow: inset 0 3px 0 0 var(--h3c-clip-color); }
+.h3cet-color-menu-block { display: flex; flex-direction: column; gap: 5px; padding: 4px 8px 6px; }
+.h3cet-color-menu-label { font-size: 10px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: #9aa4b4; }
+.h3cet-color-menu-row { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.h3cet-color-swatch { width: 24px; height: 24px; padding: 0; border: 2px solid transparent; border-radius: 999px; background: transparent; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+.h3cet-color-swatch::before { content: ""; width: 14px; height: 14px; border-radius: 999px; background: var(--swatch-color, #4EA1F3); border: 1px solid rgba(0,0,0,0.45); forced-color-adjust: none; }
+.h3cet-color-swatch[aria-pressed="true"] { border-color: #ffffff; background: rgba(255,255,255,0.12); }
+.h3cet-color-swatch:focus-visible { outline: 2px solid #7aa2f7; outline-offset: 1px; }
+.h3cet-color-swatch:disabled { opacity: 0.45; cursor: default; }
+.h3cet-color-clear { min-height: var(--h3c-target-min, 24px); padding: 2px 7px; border-radius: 5px; border: 1px solid #3c4454; background: transparent; color: #b8c2d2; font-size: 11px; cursor: pointer; }
+.h3cet-color-clear:hover:not(:disabled) { background: rgba(255,255,255,0.08); color: #eef2f9; }
+.h3cet-color-clear:disabled { opacity: 0.42; cursor: default; }
 .h3cet-clip-card.is-selected .h3cet-clip-head { background: #25334a; }
 .h3cet-clip-card.is-mem-scene .h3cet-clip-head, .h3cet-clip-card.is-mem-scene_tail .h3cet-clip-head { background: rgba(86,204,138,0.14); }
 .h3cet-clip-card.is-mem-cast .h3cet-clip-head { background: rgba(180,142,240,0.16); }
@@ -1411,6 +1442,13 @@ const CSS = `
 .h3cet-root button.h3cet-thumb-badge.is-retime { pointer-events: auto; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); padding: 0 7px; font-family: inherit; transition: background-color 120ms ease, border-color 120ms ease; }
 .h3cet-root button.h3cet-thumb-badge.is-retime:hover { background: rgba(84,54,126,0.95); border-color: #c2a2ff; color: #f4eeff; }
 .h3cet-root button.h3cet-thumb-badge.is-retime:focus-visible { outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color, #8cb8ff); outline-offset: var(--h3c-focus-offset, 1px); }
+.h3cet-thumb-badge.is-extend { color: #c7f9de; background: rgba(24,72,50,0.92); border-color: rgba(82,196,138,0.68); border-radius: 999px; font-weight: 600; line-height: 1.25; }
+.h3cet-root button.h3cet-thumb-badge.is-extend { pointer-events: auto; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); padding: 0 7px; font-family: inherit; transition: background-color 120ms ease, border-color 120ms ease; }
+.h3cet-root button.h3cet-thumb-badge.is-extend:hover { background: rgba(34,104,72,0.96); border-color: #7ee3ae; color: #ebfff4; }
+.h3cet-root button.h3cet-thumb-badge.is-extend:focus-visible { outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color, #8cb8ff); outline-offset: var(--h3c-focus-offset, 1px); }
+.h3cet-extend-preview { position: absolute; top: 0; bottom: 0; z-index: 12; pointer-events: none; display: flex; align-items: center; justify-content: center; padding: 0 6px; box-sizing: border-box; border: 1.5px dashed rgba(82,196,138,0.88); border-radius: 6px; background: repeating-linear-gradient(-45deg, rgba(46,132,92,0.24) 0 6px, rgba(46,132,92,0.12) 6px 12px); color: #c7f9de; font: 600 10.5px/1.2 system-ui, sans-serif; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.h3cet-extend-preview.is-left { right: 100%; margin-right: 2px; }
+.h3cet-extend-preview.is-right { left: 100%; margin-left: 2px; }
 .h3cet-relink-btn { position: absolute; top: 6px; right: 6px; z-index: 6; }
 .h3cet-stack-wrap { position: relative; margin-top: 5px; padding-left: 8px; display: flex; flex-direction: column; gap: 5px; }
 .h3cet-stack-bracket { position: absolute; left: 0; top: -118px; bottom: 5px; width: 6px; border-left: 2px solid #f1c25b; border-top: 2px solid #f1c25b; border-bottom: 2px solid #f1c25b; border-radius: 4px 0 0 4px; opacity: 0.84; pointer-events: none; }
@@ -1480,10 +1518,11 @@ const CSS = `
 .h3cet-calm-mem.mem-cast { border-color: rgba(180,142,240,0.6); color: #dfc8ff; background: rgba(180,142,240,0.16); }
 .h3cet-calm-mem.mem-selected { border-color: rgba(142,224,104,0.6); color: #c8f7b5; background: rgba(142,224,104,0.14); }
 .h3cet-audio-row { display: flex; min-height: 60px; background: #11161c; border-bottom: 1px solid #262b38; position: relative; flex-shrink: 0; }
-.h3cet-audio-rail.has-lanes { justify-content: flex-start; padding: 6px 5px; gap: 5px; }
-.h3cet-audio-lane-head { width: 100%; height: 48px; display: flex; flex-direction: column; justify-content: center; gap: 2px; box-sizing: border-box; }
+.h3cet-audio-rail.has-lanes { justify-content: flex-start; padding: 6px 3px; gap: 5px; }
+.h3cet-audio-lane-head { position: relative; width: 100%; height: 48px; display: flex; flex-direction: column; justify-content: space-between; gap: 0; box-sizing: border-box; }
+.h3cet-audio-lane-head-top { display: flex; align-items: center; justify-content: space-between; gap: 2px; min-width: 0; }
 .h3cet-audio-lane-head.is-muted .h3cet-audio-rail-slot, .h3cet-audio-lane-head.is-dimmed .h3cet-audio-rail-slot { color: #8f9ead; }
-.h3cet-audio-rail-slot { font-size: 10px; font-weight: 600; color: var(--h3c-text-muted, #9ca5b5); line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.h3cet-audio-rail-slot { flex: 1 1 auto; min-width: 0; font-size: 9.5px; font-weight: 600; color: var(--h3c-text-muted, #9ca5b5); line-height: 24px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .h3cet-audio-track { flex: 1; padding: 6px 10px; position: relative; display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 .h3cet-audio-empty { font-size: 11px; color: var(--h3c-text-subtle, #8e98ab); padding: 8px 4px; }
 .h3cet-audio-lane { position: relative; height: 48px; width: 100%; }
@@ -1512,6 +1551,9 @@ const CSS = `
 .h3cet-root .h3ct-audio-lane-btn:focus-visible { outline: 2px solid #ffd166; outline-offset: 1px; }
 .h3cet-root .h3ct-audio-lane-btn.h3ct-audio-mute.is-active { background: #b83b3b; border-color: #f08a8a; color: #fff; }
 .h3cet-root .h3ct-audio-lane-btn.h3ct-audio-solo.is-active { background: #c28e1c; border-color: #ffd166; color: #111; }
+.h3cet-root .h3ct-audio-lane-btn.h3ct-audio-kf-add { background: rgba(245, 158, 11, 0.18); border-color: #f59e0b; color: #ffd166; font-size: 9.5px; letter-spacing: -0.04em; }
+.h3cet-root .h3ct-audio-lane-btn.h3ct-audio-kf-add:hover:not(:disabled) { background: rgba(245, 158, 11, 0.32); border-color: #ffd166; color: #fff3c4; }
+.h3cet-root .h3ct-audio-lane-btn:disabled { opacity: 0.42; cursor: default; }
 .h3cet-root .h3ct-audio-mix-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 2; }
 .h3cet-root .h3ct-audio-fade-mask { fill: rgba(11, 16, 20, 0.58); }
 .h3cet-root .h3ct-audio-gain-curve { fill: none; stroke: #ffd166; stroke-width: 1.8; vector-effect: non-scaling-stroke; opacity: 0.92; }
@@ -1523,6 +1565,7 @@ const CSS = `
 .h3cet-root .h3ct-audio-kf-node { position: absolute; width: var(--h3c-target-min, 24px); height: var(--h3c-target-min, 24px); min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); transform: translate(-50%, -50%); cursor: move; pointer-events: auto; touch-action: none; background: transparent; z-index: 6; }
 .h3cet-root .h3ct-audio-kf-node::after { content: ''; position: absolute; left: 50%; top: 50%; width: 9px; height: 9px; border-radius: 50%; transform: translate(-50%, -50%); background: #ffd166; border: 2px solid #101218; box-shadow: 0 0 0 1px rgba(255, 209, 102, 0.5); pointer-events: none; transition: transform .12s ease, background-color .12s ease; }
 .h3cet-root .h3ct-audio-kf-node:hover::after, .h3cet-root .h3ct-audio-kf-node:active::after { background: #fff3c4; transform: translate(-50%, -50%) scale(1.22); }
+.h3cet-root .h3ct-audio-kf-node.is-highlight::after { background: #fff3c4; box-shadow: 0 0 0 3px rgba(255, 209, 102, 0.55); transform: translate(-50%, -50%) scale(1.28); }
 .h3cet-root .h3ct-audio-fade-handle { position: absolute; top: 0; width: var(--h3c-target-min, 24px); height: var(--h3c-target-min, 24px); min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); cursor: ew-resize; z-index: 5; touch-action: none; background: transparent; }
 .h3cet-root .h3ct-audio-fade-handle::after { content: ''; position: absolute; top: 2px; width: 8px; height: 8px; border-radius: 2px; background: #ffd166; border: 1px solid #101218; pointer-events: none; transition: transform .12s ease, background-color .12s ease; }
 .h3cet-root .h3ct-audio-fade-handle.fade-in::after { left: 2px; }
@@ -1580,200 +1623,218 @@ const CSS = `
 .h3cet-footer-status.is-warn { color: #edbd83; }
 .h3cet-footer-hints { margin-left: auto; font-size: 10.5px; color: var(--h3c-text-muted, #9ca5b5); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 1; }
 
-/* Unified Floating Composer (580px, #191d24, borderless prompt, hover-raised chips, inline More) */
-.h3cet-composer { position: absolute; z-index: 45; width: min(580px, calc(100% - 24px)); max-height: min(640px, calc(100% - 48px)); background: #191d24; border: 1px solid #444d5e; border-radius: 14px; box-shadow: 0 18px 48px -10px rgba(0,0,0,0.78); display: flex; flex-direction: column; overflow: hidden; color: #dfe3ea; }
-.h3cet-composer:focus-within { border-color: #7d8799; }
-.h3cet-comp-head { display: flex; align-items: center; gap: 6px; padding: 9px 12px 7px; background: transparent; border-bottom: 1px solid rgba(52,58,70,0.58); cursor: grab; user-select: none; flex-shrink: 0; }
+/* Unified Floating Composer (580px, shared theme tokens, borderless prompt, hover-raised chips, inline More) */
+.h3cet-composer { position: absolute; z-index: 45; width: min(580px, calc(100% - 24px)); max-height: min(640px, calc(100% - 48px)); background: var(--h3c-composer-surface); border: 1px solid var(--h3c-composer-border); border-radius: 14px; box-shadow: var(--h3c-shadow-popover); display: flex; flex-direction: column; overflow: hidden; color: var(--h3c-text); }
+.h3cet-composer:focus-within { border-color: var(--h3c-border-control); }
+.h3cet-comp-head { display: flex; align-items: center; gap: 6px; padding: 9px 12px 7px; background: transparent; border-bottom: 1px solid var(--h3c-border); cursor: grab; user-select: none; flex-shrink: 0; }
 .h3cet-comp-head:active { cursor: grabbing; }
 .h3cet-comp-grip { display: inline-flex; flex-direction: column; gap: 2px; padding: 2px 3px 2px 0; opacity: 0.42; pointer-events: none; flex-shrink: 0; }
 .h3cet-comp-grip::before, .h3cet-comp-grip::after { content: ""; display: block; width: 10px; height: 2px; border-radius: 1px; background: currentColor; }
 .h3cet-comp-nav { display: inline-flex; align-items: center; gap: 2px; }
-.h3cet-comp-title { font-size: 12px; font-weight: 600; color: #dfe3ea; padding: 0 4px; white-space: nowrap; }
-.h3cet-root .h3cet-comp-tool { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 26px; height: 26px; padding: 0 6px; border: 0; border-radius: 7px; background: transparent; color: #aab1bd; font-family: inherit; font-weight: 500; font-size: 11.5px; line-height: 1; cursor: pointer; white-space: nowrap; }
-.h3cet-root .h3cet-comp-tool:hover:not(:disabled) { background: #252a33; color: #fff; }
+.h3cet-comp-title { font-size: 12px; font-weight: 600; color: var(--h3c-text); padding: 0 4px; white-space: nowrap; }
+.h3cet-root .h3cet-comp-tool { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 26px; height: 26px; padding: 0 6px; border: 0; border-radius: 7px; background: transparent; color: var(--h3b-muted); font-family: inherit; font-weight: 500; font-size: 11.5px; line-height: 1; cursor: pointer; white-space: nowrap; }
+.h3cet-root .h3cet-comp-tool:hover:not(:disabled) { background: var(--h3b-bg); color: var(--h3c-text-on-accent); }
 .h3cet-root .h3cet-comp-tool:disabled { opacity: 0.36; cursor: default; }
 .h3cet-root .h3cet-comp-tool svg { width: 14px; height: 14px; flex-shrink: 0; }
-.h3cet-comp-takes { display: inline-flex; align-items: center; gap: 1px; margin-left: 4px; padding: 0 4px; border-left: 1px solid #343a46; border-right: 1px solid #343a46; }
-.h3cet-root .h3cet-comp-takes .h3cet-comp-tool { padding: 0 5px; font-variant-numeric: tabular-nums; color: #d6dae2; }
+.h3cet-comp-takes { display: inline-flex; align-items: center; gap: 1px; margin-left: 4px; padding: 0 4px; border-left: 1px solid var(--h3c-border); border-right: 1px solid var(--h3c-border); }
+.h3cet-root .h3cet-comp-takes .h3cet-comp-tool { padding: 0 5px; font-variant-numeric: tabular-nums; color: var(--h3c-text); }
 .h3cet-comp-head-right { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; }
-.h3cet-root .h3cet-link { display: inline-flex; align-items: center; min-height: var(--h3c-target-min, 24px); box-sizing: border-box; padding: 2px 4px; background: none; border: 0; color: #9dbef1; font-family: inherit; font-weight: 500; font-size: 12px; line-height: 1.2; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; white-space: nowrap; }
-.h3cet-root .h3cet-link:hover:not(:disabled) { color: #c7dcff; }
+.h3cet-root .h3cet-link { display: inline-flex; align-items: center; min-height: var(--h3c-target-min, 24px); box-sizing: border-box; padding: 2px 4px; background: none; border: 0; color: var(--h3c-accent-muted); font-family: inherit; font-weight: 500; font-size: 12px; line-height: 1.2; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; white-space: nowrap; }
+.h3cet-root .h3cet-link:hover:not(:disabled) { color: var(--h3c-accent-text); }
 .h3cet-root .h3cet-link:disabled { opacity: 0.45; cursor: default; }
-.h3cet-root .h3cet-link[aria-pressed="true"] { color: #e6f0ff; }
-.h3cet-comp-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 10px 12px 11px; display: flex; flex-direction: column; gap: 9px; scrollbar-color: #444d5e transparent; scrollbar-width: thin; }
+.h3cet-root .h3cet-link[aria-pressed="true"] { color: var(--h3c-text-strong); }
+.h3cet-comp-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 10px 12px 11px; display: flex; flex-direction: column; gap: 9px; scrollbar-color: var(--h3c-composer-border) transparent; scrollbar-width: thin; }
 .h3cet-comp-refs { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.h3cet-root .h3cet-p-ref { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 40px; height: 40px; padding: 0; border-radius: 8px; border: 1px solid transparent; background: #242a35; color: #aab1bd; font-family: inherit; font-weight: 500; font-size: 12px; line-height: 1; overflow: hidden; cursor: pointer; flex-shrink: 0; transition: border-color 120ms ease, color 120ms ease; }
-.h3cet-root .h3cet-p-ref:hover:not(:disabled) { border-color: #4b5363; color: #dfe3ea; }
-.h3cet-root .h3cet-p-ref.is-disabled { opacity: 0.38; border-style: dashed; border-color: #677286; }
+.h3cet-root .h3cet-p-ref { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 40px; height: 40px; padding: 0; border-radius: 8px; border: 1px solid transparent; background: var(--h3b-bg); color: var(--h3b-muted); font-family: inherit; font-weight: 500; font-size: 12px; line-height: 1; overflow: hidden; cursor: pointer; flex-shrink: 0; transition: border-color 120ms ease, color 120ms ease; }
+.h3cet-root .h3cet-p-ref:hover:not(:disabled) { border-color: var(--h3b-hover-line); color: var(--h3c-text); }
+.h3cet-root .h3cet-p-ref.is-disabled { opacity: 0.38; border-style: dashed; border-color: var(--h3c-border-control); }
 .h3cet-root .h3cet-p-ref img { width: 40px; height: 40px; object-fit: cover; display: block; }
 .h3cet-root .h3cet-p-ref svg { width: 16px; height: 16px; flex-shrink: 0; }
 .h3cet-root .h3cet-p-ref.is-named { max-width: 170px; padding: 0 10px; }
 .h3cet-root .h3cet-p-ref.is-named span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.h3cet-root .h3cet-p-ref.is-sound { background: #14252c; color: #9fd3e6; }
-.h3cet-root .h3cet-p-ref-add { width: 40px; height: 40px; padding: 0; border-radius: 8px; border: 1px dashed #4b5363; background: transparent; color: #8b93a1; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease; }
-.h3cet-root .h3cet-p-ref-add:hover:not(:disabled) { border-color: #45b8a8; color: #7ed8cb; background: rgba(69,184,168,0.1); }
+.h3cet-root .h3cet-p-ref.is-sound { background: var(--h3c-accent-surface); color: var(--h3c-accent-muted); }
+.h3cet-root .h3cet-p-ref-add { width: 40px; height: 40px; padding: 0; border-radius: 8px; border: 1px dashed var(--h3b-hover-line); background: transparent; color: var(--h3c-text-subtle); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease; }
+.h3cet-root .h3cet-p-ref-add:hover:not(:disabled) { border-color: var(--h3c-status-ok); color: var(--h3c-success-text); background: var(--h3c-success-surface); }
 .h3cet-root .h3cet-p-ref-add:disabled { opacity: 0.4; cursor: default; }
 .h3cet-root .h3cet-p-ref-add svg { width: 16px; height: 16px; }
-.h3cet-decide { display: flex; flex-direction: column; gap: 7px; padding: 10px 12px; background: #252a33; border: 1px solid #4b5363; border-radius: 8px; }
-.h3cet-decide strong { font-size: 12.5px; color: #eef2fa; }
-.h3cet-decide > span { color: #aab1bd; font-size: 12px; line-height: 1.4; }
-.h3cet-decide > span.is-bad { color: #ff9b8f; }
+.h3cet-decide { display: flex; flex-direction: column; gap: 7px; padding: 10px 12px; background: var(--h3b-bg); border: 1px solid var(--h3b-hover-line); border-radius: 8px; }
+.h3cet-decide strong { font-size: 12.5px; color: var(--h3c-text-strong); }
+.h3cet-decide > span { color: var(--h3b-muted); font-size: 12px; line-height: 1.4; }
+.h3cet-decide > span.is-bad { color: var(--h3c-danger-text); }
 .h3cet-comp-shotbar { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
-.h3cet-root .h3cet-shot-tag { display: inline-flex; align-items: center; min-height: var(--h3c-target-min, 24px); box-sizing: border-box; font-family: inherit; font-size: 11px; line-height: 1.2; font-weight: 500; color: #aab1bd; background: #222732; border: 1px solid #343a46; border-radius: 6px; padding: 3px 8px; cursor: pointer; }
-.h3cet-root .h3cet-shot-tag:hover:not(.is-active) { border-color: #4b5363; color: #dfe3ea; }
-.h3cet-root .h3cet-shot-tag.is-active { background: #2a3a55; border-color: #6ea5ff; color: #f0f5ff; font-weight: 600; }
+.h3cet-root .h3cet-shot-tag { display: inline-flex; align-items: center; min-height: var(--h3c-target-min, 24px); box-sizing: border-box; font-family: inherit; font-size: 11px; line-height: 1.2; font-weight: 500; color: var(--h3b-muted); background: var(--h3c-surface-elevated); border: 1px solid var(--h3b-line); border-radius: var(--h3c-control-radius); padding: 3px 8px; cursor: pointer; }
+.h3cet-root .h3cet-shot-tag:hover:not(.is-active) { border-color: var(--h3b-hover-line); color: var(--h3c-text); }
+.h3cet-root .h3cet-shot-tag.is-active { background: var(--h3b-pressed); border-color: var(--h3b-accent-hover-line); color: var(--h3c-text-strong); font-weight: 600; }
 .h3cet-words { display: flex; flex-direction: column; gap: 6px; }
-.h3cet-root .h3cet-words > .h3cet-prompt-ta { display: block; width: 100%; min-height: 64px; max-height: 200px; padding: 2px 0; background: transparent; border: 0; border-radius: 0; resize: none; font-family: inherit; font-weight: 400; font-size: 14px; line-height: 1.5; color: #dfe3ea; caret-color: #9dbef1; field-sizing: content; box-sizing: border-box; user-select: text; }
+.h3cet-root .h3cet-words > .h3cet-prompt-ta { display: block; width: 100%; min-height: 64px; max-height: 200px; padding: 2px 0; background: transparent; border: 0; border-radius: 0; resize: none; font-family: inherit; font-weight: 400; font-size: 14px; line-height: 1.5; color: var(--h3c-text); caret-color: var(--h3c-focus-color); field-sizing: content; box-sizing: border-box; user-select: text; }
 .h3cet-root .h3cet-words > .h3cet-prompt-ta:focus { border: 0; }
-.h3cet-root .h3cet-words > .h3cet-prompt-ta::placeholder { color: #7e8695; }
+.h3cet-root .h3cet-words > .h3cet-prompt-ta::placeholder { color: var(--h3c-placeholder); }
 .h3cet-root .h3cet-words > .h3cet-prompt-ta:disabled { opacity: 0.55; cursor: default; }
-.h3cet-root .h3cet-sec-ta { width: 100%; min-height: 68px; max-height: 200px; resize: vertical; field-sizing: content; background: #15171c; border: 1px solid #343a46; border-radius: 6px; padding: 7px 9px; font-family: inherit; font-weight: 400; font-size: 13px; line-height: 1.45; color: #dfe3ea; caret-color: #9dbef1; box-sizing: border-box; user-select: text; }
-.h3cet-root .h3cet-sec-ta:hover:not(:disabled) { border-color: #4b5363; }
-.h3cet-root .h3cet-sec-ta:focus { border-color: #6ea5ff; }
+.h3cet-root .h3cet-sec-ta { width: 100%; min-height: 68px; max-height: 200px; resize: vertical; field-sizing: content; background: var(--h3c-bg); border: 1px solid var(--h3b-line); border-radius: var(--h3c-control-radius); padding: 7px 9px; font-family: inherit; font-weight: 400; font-size: 13px; line-height: 1.45; color: var(--h3c-text); caret-color: var(--h3c-focus-color); box-sizing: border-box; user-select: text; }
+.h3cet-root .h3cet-sec-ta:hover:not(:disabled) { border-color: var(--h3b-hover-line); }
+.h3cet-root .h3cet-sec-ta:focus { border-color: var(--h3b-accent-hover-line); }
 .h3cet-root .h3cet-sec-ta:disabled { opacity: 0.55; cursor: default; }
-.h3cet-p-raw-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 9px; border-radius: 7px; background: rgba(232,188,84,0.09); border: 1px solid rgba(232,188,84,0.28); font-size: 11.5px; color: #f0cf7b; }
+.h3cet-p-raw-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 9px; border-radius: 7px; background: var(--h3c-warning-surface); border: 1px solid var(--h3c-warning-border); font-size: 11.5px; color: var(--h3c-warning-text); }
 /* Grouped Sections Header: Section [Summary v] · N of 6 written + inline Advanced switch */
 .h3cet-sec-panel { display: flex; flex-direction: column; gap: 9px; }
 .h3cet-sec-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.h3cet-root .h3cet-sec-pick { display: inline-flex; align-items: center; gap: 7px; min-height: 30px; padding: 0 10px; border-radius: 7px; background: #252a33; border: 1px solid #343a46; color: #dfe3ea; font-family: inherit; font-weight: 600; font-size: 12px; line-height: 1; cursor: pointer; }
-.h3cet-root .h3cet-sec-pick:hover { background: #2e343f; border-color: #4b5363; }
-.h3cet-root .h3cet-sec-pick.is-open { border-color: #6ea5ff; }
-.h3cet-sec-word { color: #aab1bd; font-weight: 400; }
-.h3cet-root .h3cet-sec-pick svg { width: 13px; height: 13px; color: #aab1bd; }
-.h3cet-sec-count { font-size: 12px; color: #8b93a1; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.h3cet-root .h3cet-sec-adv { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; padding: 3px 6px; border: 0; border-radius: 6px; background: transparent; color: #aab1bd; font-family: inherit; font-size: 12px; line-height: 1; cursor: pointer; }
-.h3cet-root .h3cet-sec-adv:hover { background: #252a33; color: #dfe3ea; }
-.h3cet-sec-adv-track { width: 28px; height: 16px; border-radius: 999px; background: #2d3340; border: 1px solid #444d5e; position: relative; transition: background-color 120ms ease, border-color 120ms ease; flex-shrink: 0; }
-.h3cet-sec-adv-track::after { content: ""; position: absolute; top: 1.5px; left: 2px; width: 11px; height: 11px; border-radius: 50%; background: #aeb6c4; transition: transform 120ms ease, background-color 120ms ease; }
-.h3cet-sec-adv[aria-checked="true"] .h3cet-sec-adv-track { background: #2a456e; border-color: #6ea5ff; }
-.h3cet-sec-adv[aria-checked="true"] .h3cet-sec-adv-track::after { transform: translateX(11px); background: #eaf2ff; }
-.h3cet-menu-head { padding: 2px 8px 1px; font-size: 10px; font-weight: 600; color: #8b93a1; letter-spacing: 0.02em; }
-.h3cet-menu-head:not(:first-child) { margin-top: 2px; padding-top: 3px; border-top: 1px solid #2d3444; }
-.h3cet-root .h3cet-menu-row { display: flex; align-items: center; gap: 7px; width: 100%; padding: 3px 8px; border: 0; border-radius: 6px; background: transparent; color: #dfe3ea; font-family: inherit; font-size: 11.5px; line-height: 1.2; font-weight: 600; text-align: left; cursor: pointer; }
+.h3cet-root .h3cet-sec-pick { display: inline-flex; align-items: center; gap: 7px; min-height: 30px; padding: 0 10px; border-radius: 7px; background: var(--h3b-bg); border: 1px solid var(--h3b-line); color: var(--h3c-text); font-family: inherit; font-weight: 600; font-size: 12px; line-height: 1; cursor: pointer; }
+.h3cet-root .h3cet-sec-pick:hover { background: var(--h3b-hover); border-color: var(--h3b-hover-line); }
+.h3cet-root .h3cet-sec-pick.is-open { border-color: var(--h3b-accent-hover-line); }
+.h3cet-sec-word { color: var(--h3b-muted); font-weight: 400; }
+.h3cet-root .h3cet-sec-pick svg { width: 13px; height: 13px; color: var(--h3b-muted); }
+.h3cet-sec-count { font-size: 12px; color: var(--h3c-text-subtle); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.h3cet-root .h3cet-sec-adv { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; padding: 3px 6px; border: 0; border-radius: var(--h3c-control-radius); background: transparent; color: var(--h3b-muted); font-family: inherit; font-size: 12px; line-height: 1; cursor: pointer; }
+.h3cet-root .h3cet-sec-adv:hover { background: var(--h3b-bg); color: var(--h3c-text); }
+.h3cet-sec-adv-track { width: 28px; height: 16px; border-radius: 999px; background: var(--h3b-hover); border: 1px solid var(--h3c-composer-border); position: relative; transition: background-color 120ms ease, border-color 120ms ease; flex-shrink: 0; }
+.h3cet-sec-adv-track::after { content: ""; position: absolute; top: 1.5px; left: 2px; width: 11px; height: 11px; border-radius: 50%; background: var(--h3b-muted); transition: transform 120ms ease, background-color 120ms ease; }
+.h3cet-sec-adv[aria-checked="true"] .h3cet-sec-adv-track { background: var(--h3b-pressed); border-color: var(--h3b-accent-hover-line); }
+.h3cet-sec-adv[aria-checked="true"] .h3cet-sec-adv-track::after { transform: translateX(11px); background: var(--h3c-accent-text); }
+.h3cet-menu-head { padding: 2px 8px 1px; font-size: 10px; font-weight: 600; color: var(--h3c-text-subtle); letter-spacing: 0.02em; }
+.h3cet-menu-head:not(:first-child) { margin-top: 2px; padding-top: 3px; border-top: 1px solid var(--h3c-border); }
+.h3cet-root .h3cet-menu-row { display: flex; align-items: center; gap: 7px; width: 100%; padding: 3px 8px; border: 0; border-radius: var(--h3c-control-radius); background: transparent; color: var(--h3c-text); font-family: inherit; font-size: 11.5px; line-height: 1.2; font-weight: 600; text-align: left; cursor: pointer; }
 .h3cet-root .h3cet-ctx-more-menu .h3cet-menu-row { min-height: var(--h3c-target-min, 24px); box-sizing: border-box; }
-.h3cet-root .h3cet-menu-row:hover:not(:disabled) { background: #2d3444; color: #fff; }
+.h3cet-root .h3cet-menu-row:hover:not(:disabled) { background: var(--h3b-hover); color: var(--h3c-text-on-accent); }
 .h3cet-root .h3cet-menu-row:disabled { opacity: 0.45; cursor: default; }
-.h3cet-root .h3cet-menu-row.is-empty { color: #8b93a1; font-weight: 400; }
-.h3cet-root .h3cet-menu-row.is-active { background: #24334b; color: #eef5ff; }
-.h3cet-root .h3cet-menu-row.is-danger { color: #ffb3ad; }
-.h3cet-root .h3cet-menu-row.is-danger:hover:not(:disabled) { background: #472527; color: #ffd9d7; }
-.h3cet-ctx-more-sep { height: 1px; background: #2d3444; margin: 3px 4px; }
-.h3cet-menu-check { width: 13px; text-align: center; font-size: 11px; color: #9dbef1; flex-shrink: 0; }
-.h3cet-sec-dot { width: 6px; height: 6px; border-radius: 50%; background: #45b8a8; display: inline-block; flex-shrink: 0; }
-.h3cet-menu-note { margin-left: auto; font-size: 10.5px; font-weight: 400; color: #7e8798; }
+.h3cet-root .h3cet-menu-row.is-empty { color: var(--h3c-text-subtle); font-weight: 400; }
+.h3cet-root .h3cet-menu-row.is-active { background: var(--h3b-pressed); color: var(--h3c-accent-text); }
+.h3cet-root .h3cet-menu-row.is-danger { color: var(--h3c-danger-text); }
+.h3cet-root .h3cet-menu-row.is-danger:hover:not(:disabled) { background: var(--h3c-danger-surface); color: var(--h3c-danger-toast-text); }
+.h3cet-ctx-more-sep { height: 1px; background: var(--h3c-border); margin: 3px 4px; }
+.h3cet-menu-check { width: 13px; text-align: center; font-size: 11px; color: var(--h3c-accent-muted); flex-shrink: 0; }
+.h3cet-sec-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--h3c-status-ok); display: inline-block; flex-shrink: 0; }
+.h3cet-menu-note { margin-left: auto; font-size: 10.5px; font-weight: 400; color: var(--h3c-text-subtle); }
 /* Bottom inline borderless chip row + hairline-divided action bar */
 .h3cet-comp-controls { display: flex; flex-direction: column; gap: 8px; padding-top: 2px; }
 .h3cet-chips-row { display: flex; align-items: center; gap: var(--h3c-target-gap, 4px) 6px; flex-wrap: wrap; padding-top: 0; }
-.h3cet-root .h3cet-chip { display: inline-flex; align-items: center; gap: 3px; min-height: max(28px, var(--h3c-target-min, 24px)); box-sizing: border-box; padding: 0 5px; background: transparent; border: 1px solid transparent; border-radius: 8px; color: #d6dae2; font-family: inherit; font-weight: 500; font-size: 11px; line-height: 1; white-space: nowrap; cursor: pointer; flex-shrink: 0; transition: background-color 120ms ease; }
+.h3cet-root .h3cet-chip { display: inline-flex; align-items: center; gap: 3px; min-height: max(28px, var(--h3c-target-min, 24px)); box-sizing: border-box; padding: 0 5px; background: transparent; border: 1px solid transparent; border-radius: 8px; color: var(--h3c-text); font-family: inherit; font-weight: 500; font-size: 11px; line-height: 1; white-space: nowrap; cursor: pointer; flex-shrink: 0; transition: background-color 120ms ease; }
 .h3cet-root .h3cet-chip-cam { flex: 0 1 auto; min-width: 72px; max-width: 200px; overflow: hidden; }
 .h3cet-root .h3cet-chip-mem { flex: 0 1 auto; min-width: 72px; max-width: 240px; overflow: hidden; }
-.h3cet-root .h3cet-chip:hover:not(:disabled), .h3cet-root .h3cet-chip:focus-within { background: #252a33; }
+.h3cet-root .h3cet-chip:hover:not(:disabled), .h3cet-root .h3cet-chip:focus-within { background: var(--h3b-bg); }
 .h3cet-root .h3cet-chip:disabled { opacity: 0.45; cursor: default; }
-.h3cet-root .h3cet-chip.is-open { background: #252a33; border-color: #4b5363; }
-.h3cet-chip-k { color: #8b93a1; font-weight: 400; flex-shrink: 0; }
-.h3cet-chip-v { color: #dfe3ea; font-weight: 600; max-width: 168px; overflow: hidden; text-overflow: ellipsis; }
-.h3cet-root .h3cet-chip svg { width: 10px; height: 10px; color: #8b93a1; flex-shrink: 0; transition: transform 140ms ease; }
-.h3cet-root .h3cet-chip select, .h3cet-root .h3cet-chip input { height: 26px; min-height: 26px; box-sizing: border-box; padding: 0; background: transparent; border: 0; color: #dfe3ea; font-family: inherit; font-size: 11px; font-weight: 600; line-height: 1; cursor: pointer; }
+.h3cet-root .h3cet-chip.is-open { background: var(--h3b-bg); border-color: var(--h3b-hover-line); }
+.h3cet-chip-k { color: var(--h3c-text-subtle); font-weight: 400; flex-shrink: 0; }
+.h3cet-chip-v { color: var(--h3c-text); font-weight: 600; max-width: 168px; overflow: hidden; text-overflow: ellipsis; }
+.h3cet-root .h3cet-chip svg { width: 10px; height: 10px; color: var(--h3c-text-subtle); flex-shrink: 0; transition: transform 140ms ease; }
+.h3cet-root .h3cet-chip select, .h3cet-root .h3cet-chip input { height: 26px; min-height: 26px; box-sizing: border-box; padding: 0; background: transparent; border: 0; color: var(--h3c-text); font-family: inherit; font-size: 11px; font-weight: 600; line-height: 1; cursor: pointer; }
 .h3cet-root .h3cet-chip select { field-sizing: content; max-width: 155px; }
 .h3cet-root .h3cet-chip select:disabled, .h3cet-root .h3cet-chip input:disabled { opacity: 0.5; cursor: default; }
-.h3cet-root .h3cet-chip select option { background: #252a33; color: #dfe3ea; font-weight: 400; }
+.h3cet-root .h3cet-chip select option { background: var(--h3b-bg); color: var(--h3c-text); font-weight: 400; }
 .h3cet-root .h3cet-chip-length { padding-left: 4px; }
 .h3cet-root .h3cet-chip-length input { width: auto; min-width: 24px; max-width: 44px; field-sizing: content; text-align: right; cursor: text; appearance: textfield; -moz-appearance: textfield; font-variant-numeric: tabular-nums; }
 .h3cet-root .h3cet-chip-length input::-webkit-inner-spin-button, .h3cet-root .h3cet-chip-length input::-webkit-outer-spin-button { appearance: none; margin: 0; }
 .h3cet-root .h3cet-chip-speed { min-width: var(--h3c-target-min, 24px); min-height: max(28px, var(--h3c-target-min, 24px)); padding: 0 6px; box-sizing: border-box; font-variant-numeric: tabular-nums; }
-.h3cet-root .h3cet-chip-speed.is-retimed { border-radius: 999px; min-height: max(28px, var(--h3c-target-min, 24px)); padding: 0 7px; background: rgba(139,92,246,0.24); border-color: rgba(167,139,250,0.75); color: #efe7ff; font-weight: 600; }
-.h3cet-root .h3cet-chip-speed.is-retimed:hover:not(:disabled), .h3cet-root .h3cet-chip-speed.is-retimed.is-open { background: rgba(139,92,246,0.36); border-color: #c4b5fd; color: #f5efff; }
-.h3cet-root .h3cet-chip-speed.is-retimed svg { color: #d8c6ff; }
-.h3cet-chip-mem.mem-scene .h3cet-chip-k, .h3cet-chip-mem.mem-scene_tail .h3cet-chip-k { color: #7edba4; }
-.h3cet-chip-mem.mem-cast .h3cet-chip-k { color: #cba8f8; }
-.h3cet-chip-mem.mem-selected .h3cet-chip-k { color: #a7e888; }
-.h3cet-comp-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 8px; border-top: 1px solid rgba(52,58,70,0.58); }
+.h3cet-root .h3cet-chip-speed.is-retimed { border-radius: 999px; min-height: max(28px, var(--h3c-target-min, 24px)); padding: 0 7px; background: var(--h3c-retime-surface); border-color: var(--h3c-retime-border); color: var(--h3c-retime-text); font-weight: 600; }
+.h3cet-root .h3cet-chip-speed.is-retimed:hover:not(:disabled), .h3cet-root .h3cet-chip-speed.is-retimed.is-open { background: var(--h3c-retime-surface-hover); border-color: var(--h3c-retime-border-hover); color: var(--h3c-retime-text-strong); }
+.h3cet-root .h3cet-chip-speed.is-retimed svg { color: var(--h3c-retime-text); }
+.h3cet-root .h3cet-chip-extend { min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); padding: 0 6px; box-sizing: border-box; border-color: var(--h3c-success-border); color: var(--h3c-success-text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.h3cet-root .h3cet-chip-extend:hover:not(:disabled), .h3cet-root .h3cet-chip-extend.is-open { background: var(--h3c-success-surface); border-color: var(--h3c-status-ok); color: var(--h3c-text-strong); }
+.h3cet-extend-menu { width: min(360px, calc(100vw - 24px)); display: flex; flex-direction: column; gap: 10px; }
+.h3cet-extend-seg { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+.h3cet-extend-seg-btn { min-height: var(--h3c-target-min, 28px); padding: 4px 10px; border-radius: 6px; border: 1px solid var(--h3c-border-control); background: var(--h3c-surface-elevated); color: var(--h3c-text); font: 600 12px/1.2 system-ui, sans-serif; cursor: pointer; }
+.h3cet-extend-seg-btn.is-active { background: var(--h3c-success-surface); border-color: var(--h3c-status-ok); color: var(--h3c-success-text); }
+.h3cet-extend-seg-btn:disabled { opacity: 0.45; cursor: default; }
+.h3cet-extend-note { font-size: 11.5px; line-height: 1.4; color: var(--h3c-text-muted); padding: 6px 8px; border-radius: 6px; background: var(--h3c-surface-low); border: 1px solid var(--h3c-border-subtle); }
+.h3cet-extend-presets { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.h3cet-extend-preset { min-height: var(--h3c-target-min, 26px); padding: 3px 8px; border-radius: 6px; border: 1px solid var(--h3c-border-control); background: var(--h3c-surface-elevated); color: var(--h3c-text); font: 500 11.5px/1.2 system-ui, sans-serif; font-variant-numeric: tabular-nums; cursor: pointer; }
+.h3cet-extend-preset.is-active { background: var(--h3c-success-surface); border-color: var(--h3c-status-ok); color: var(--h3c-success-text); }
+.h3cet-extend-preset:disabled { opacity: 0.45; cursor: default; }
+.h3cet-extend-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--h3c-text); }
+.h3cet-extend-row input[type="number"], .h3cet-extend-row select { min-height: 28px; padding: 3px 7px; border-radius: 6px; border: 1px solid var(--h3c-border-control); background: var(--h3c-surface-low); color: var(--h3c-text); font: 500 12px/1.2 system-ui, sans-serif; }
+.h3cet-extend-prompt { width: 100%; min-height: 50px; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--h3c-border-control); background: var(--h3c-surface-low); color: var(--h3c-text); font: 12px/1.35 system-ui, sans-serif; resize: vertical; box-sizing: border-box; }
+.h3cet-extend-summary { font-size: 11.5px; color: var(--h3c-success-text); font-variant-numeric: tabular-nums; }
+.h3cet-extend-error { font-size: 11.5px; color: var(--h3c-danger-text); padding: 5px 8px; border-radius: 6px; border: 1px solid var(--h3c-danger-surface-border); background: var(--h3c-danger-surface); }
+.h3cet-extend-foot { display: flex; align-items: center; justify-content: flex-end; gap: 6px; padding-top: 4px; border-top: 1px solid var(--h3c-border-subtle); }
+.h3cet-chip-mem.mem-scene .h3cet-chip-k, .h3cet-chip-mem.mem-scene_tail .h3cet-chip-k { color: var(--h3c-memory-scene); }
+.h3cet-chip-mem.mem-cast .h3cet-chip-k { color: var(--h3c-memory-cast); }
+.h3cet-chip-mem.mem-selected .h3cet-chip-k { color: var(--h3c-memory-pin); }
+.h3cet-comp-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 8px; border-top: 1px solid var(--h3c-border); }
 .h3cet-more { flex-shrink: 0; }
-.h3cet-root .h3cet-more[aria-expanded="true"] { background: #252a33; color: #fff; }
-.h3cet-root .h3cet-more[aria-expanded="true"] svg { transform: rotate(180deg); color: #dfe3ea; }
+.h3cet-root .h3cet-more[aria-expanded="true"] { background: var(--h3b-bg); color: var(--h3c-text-on-accent); }
+.h3cet-root .h3cet-more[aria-expanded="true"] svg { transform: rotate(180deg); color: var(--h3c-text); }
 .h3cet-grow { flex: 1 1 2px; min-width: 2px; }
-.h3cet-root .h3cet-p-go { margin-left: auto; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 30px; padding: 0 11px; border-radius: 17px; border: 1px solid #ecebe6; background: #ecebe6; color: #16181d; font-family: inherit; font-weight: 600; font-size: 11.5px; line-height: 1; cursor: pointer; white-space: nowrap; transition: background-color 120ms ease, border-color 120ms ease; }
-.h3cet-root .h3cet-p-go:hover:not(:disabled) { background: #ffffff; border-color: #ffffff; }
+.h3cet-root .h3cet-p-go { margin-left: auto; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 30px; padding: 0 11px; border-radius: 17px; border: 1px solid var(--h3c-text-strong); background: var(--h3c-text-strong); color: var(--h3c-bg); font-family: inherit; font-weight: 600; font-size: 11.5px; line-height: 1; cursor: pointer; white-space: nowrap; transition: background-color 120ms ease, border-color 120ms ease; }
+.h3cet-root .h3cet-p-go:hover:not(:disabled) { background: var(--h3c-text-on-accent); border-color: var(--h3c-text-on-accent); }
 .h3cet-root .h3cet-p-go:disabled { opacity: 0.45; cursor: default; }
 /* Inline Pinned Moments & Progressive More Drawer (below hairline divider) */
-.h3cet-moments { display: flex; flex-direction: column; gap: 8px; padding: 10px 11px; background: #15171c; border: 1px solid #343a46; border-radius: 9px; }
-.h3cet-more-box { display: flex; flex-direction: column; gap: 12px; padding-top: 12px; border-top: 1px solid #343a46; }
+.h3cet-moments { display: flex; flex-direction: column; gap: 8px; padding: 10px 11px; background: var(--h3c-bg); border: 1px solid var(--h3b-line); border-radius: 9px; }
+.h3cet-more-box { display: flex; flex-direction: column; gap: 12px; padding-top: 12px; border-top: 1px solid var(--h3b-line); }
 .h3cet-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .h3cet-pair.is-single { grid-template-columns: 1fr; }
 .h3cet-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.h3cet-field-lbl { font-size: 11.5px; font-weight: 500; color: #aab1bd; }
-.h3cet-help { margin: 0; font-size: 11.5px; line-height: 1.4; color: #8b93a1; }
-.h3cet-help.is-bad { color: #ff9b8f; }
+.h3cet-field-lbl { font-size: 11.5px; font-weight: 500; color: var(--h3b-muted); }
+.h3cet-help { margin: 0; font-size: 11.5px; line-height: 1.4; color: var(--h3c-text-subtle); }
+.h3cet-help.is-bad { color: var(--h3c-danger-text); }
 .h3cet-plugs { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; }
-.h3cet-plugs li { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 3px 6px 3px 9px; background: #15171c; border: 1px solid #343a46; border-radius: 6px; }
-.h3cet-plug-name { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: #dfe3ea; }
-.h3cet-plug-role { color: #8b93a1; font-size: 11px; white-space: nowrap; flex-shrink: 0; }
-.h3cet-fix { border: 1px solid #343a46; border-radius: 8px; background: #15171c; }
-.h3cet-fix > summary { padding: 8px 10px; cursor: pointer; color: #dfe3ea; font-size: 12px; font-weight: 500; list-style-position: inside; }
-.h3cet-fix[open] > summary { border-bottom: 1px solid #343a46; }
+.h3cet-plugs li { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 3px 6px 3px 9px; background: var(--h3c-bg); border: 1px solid var(--h3b-line); border-radius: var(--h3c-control-radius); }
+.h3cet-plug-name { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--h3c-text); }
+.h3cet-plug-role { color: var(--h3c-text-subtle); font-size: 11px; white-space: nowrap; flex-shrink: 0; }
+.h3cet-fix { border: 1px solid var(--h3b-line); border-radius: 8px; background: var(--h3c-bg); }
+.h3cet-fix > summary { padding: 8px 10px; cursor: pointer; color: var(--h3c-text); font-size: 12px; font-weight: 500; list-style-position: inside; }
+.h3cet-fix[open] > summary { border-bottom: 1px solid var(--h3b-line); }
 .h3cet-fix-body { display: flex; flex-direction: column; gap: 6px; padding: 8px; }
-.h3cet-root .h3cet-fix-btn { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; background: #191d24; border: 1px solid #343a46; border-radius: 6px; text-align: left; cursor: pointer; font-family: inherit; font-size: 12px; color: #dfe3ea; }
-.h3cet-root .h3cet-fix-btn:hover:not(:disabled) { border-color: #4b5363; background: #222731; }
+.h3cet-root .h3cet-fix-btn { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; background: var(--h3c-composer-surface); border: 1px solid var(--h3b-line); border-radius: var(--h3c-control-radius); text-align: left; cursor: pointer; font-family: inherit; font-size: 12px; color: var(--h3c-text); }
+.h3cet-root .h3cet-fix-btn:hover:not(:disabled) { border-color: var(--h3b-hover-line); background: var(--h3c-surface-elevated); }
 .h3cet-root .h3cet-fix-btn:disabled { opacity: 0.48; cursor: default; }
-.h3cet-root .h3cet-fix-btn strong { font-size: 12px; font-weight: 600; color: #eaf0fa; }
-.h3cet-root .h3cet-fix-btn span { font-size: 11.5px; color: #aab1bd; line-height: 1.35; }
-.h3cet-settings-card { background: #15171c; border: 1px solid #343a46; border-radius: 8px; padding: 8px 9px; display: flex; flex-direction: column; gap: 6px; }
-.h3cet-settings-title { font-size: 11.5px; font-weight: 600; color: #cfd6e4; }
+.h3cet-root .h3cet-fix-btn strong { font-size: 12px; font-weight: 600; color: var(--h3c-text-strong); }
+.h3cet-root .h3cet-fix-btn span { font-size: 11.5px; color: var(--h3b-muted); line-height: 1.35; }
+.h3cet-settings-card { background: var(--h3c-bg); border: 1px solid var(--h3b-line); border-radius: 8px; padding: 8px 9px; display: flex; flex-direction: column; gap: 6px; }
+.h3cet-settings-title { font-size: 11.5px; font-weight: 600; color: var(--h3c-text); }
 .h3cet-pop-field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.h3cet-pop-lbl { font-size: 10.5px; font-weight: 500; color: #9aa3b4; }
-.h3cet-root .h3cet-pop-input, .h3cet-root .h3cet-pop-select { width: 100%; background: #15171c; border: 1px solid #343a46; border-radius: 6px; padding: 5px 8px; font-family: inherit; font-weight: 400; font-size: 12px; line-height: 1.25; min-height: 28px; color: #dfe3ea; box-sizing: border-box; user-select: text; }
-.h3cet-root .h3cet-pop-input:hover:not(:disabled), .h3cet-root .h3cet-pop-select:hover:not(:disabled) { border-color: #4b5363; }
-.h3cet-root .h3cet-pop-input:focus, .h3cet-root .h3cet-pop-select:focus { border-color: #6ea5ff; }
+.h3cet-pop-lbl { font-size: 10.5px; font-weight: 500; color: var(--h3c-text-muted); }
+.h3cet-root .h3cet-pop-input, .h3cet-root .h3cet-pop-select { width: 100%; background: var(--h3c-bg); border: 1px solid var(--h3b-line); border-radius: var(--h3c-control-radius); padding: 5px 8px; font-family: inherit; font-weight: 400; font-size: 12px; line-height: 1.25; min-height: 28px; color: var(--h3c-text); box-sizing: border-box; user-select: text; }
+.h3cet-root .h3cet-pop-input:hover:not(:disabled), .h3cet-root .h3cet-pop-select:hover:not(:disabled) { border-color: var(--h3b-hover-line); }
+.h3cet-root .h3cet-pop-input:focus, .h3cet-root .h3cet-pop-select:focus { border-color: var(--h3b-accent-hover-line); }
 .h3cet-pop-row { display: flex; align-items: center; gap: 6px; }
-.h3cet-pop-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #cfd6e4; cursor: pointer; }
-.h3cet-pin-row { display: flex; align-items: center; gap: 6px; padding: 4px 7px; border-radius: 6px; background: #18231a; border: 1px solid rgba(142,224,104,0.32); font-size: 11.5px; color: #d5f6c6; }
-.h3cet-popover { position: absolute; z-index: 55; min-width: 230px; max-width: 310px; max-height: calc(100% - 16px); overflow-y: auto; box-sizing: border-box; background: #1d212a; border: 1px solid #4b5363; border-radius: 10px; padding: 8px; box-shadow: 0 16px 40px -8px rgba(0,0,0,0.75); display: flex; flex-direction: column; gap: 6px; }
+.h3cet-pop-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--h3c-text); cursor: pointer; }
+.h3cet-pin-row { display: flex; align-items: center; gap: 6px; padding: 4px 7px; border-radius: var(--h3c-control-radius); background: var(--h3c-success-surface); border: 1px solid var(--h3c-success-border); font-size: 11.5px; color: var(--h3c-success-text); }
+.h3cet-popover { position: absolute; z-index: 55; min-width: 230px; max-width: 310px; max-height: calc(100% - 16px); overflow-y: auto; box-sizing: border-box; background: var(--h3c-popover-surface); border: 1px solid var(--h3c-popover-border); border-radius: 10px; padding: 8px; box-shadow: var(--h3c-shadow-popover); display: flex; flex-direction: column; gap: 6px; }
 .h3cet-popover.h3cet-sec-menu { min-width: 216px; padding: 4px; gap: 1px; }
 .h3cet-popover.h3cet-ctx-more-menu { min-width: 184px; }
 .h3cet-popover.h3cet-mem-menu { min-width: 310px; max-width: min(360px, calc(100% - 16px)); }
 .h3cet-popover.h3cet-speed-menu { min-width: min(320px, calc(100% - 16px)); max-width: min(448px, calc(100% - 16px)); padding: 10px 11px; gap: 8px; }
 .h3cet-speed-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
 .h3cet-speed-presets { display: flex; align-items: center; gap: var(--h3c-target-gap, 4px); flex-wrap: wrap; }
-.h3cet-root .h3cet-speed-preset { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); padding: 0 6px; border-radius: 5px; border: 1px solid var(--h3c-border-control, #6b768c); background: #222634; color: #dfe3ea; font-family: inherit; font-size: 10.5px; font-weight: 500; line-height: 1; cursor: pointer; font-variant-numeric: tabular-nums; transition: background-color 120ms ease, border-color 120ms ease; }
-.h3cet-root .h3cet-speed-preset:hover:not(:disabled) { background: #2b3143; border-color: #8b98b2; color: #eef2fb; }
-.h3cet-root .h3cet-speed-preset.is-active { background: rgba(139,92,246,0.32); border-color: #b794f4; color: #f4eeff; font-weight: 600; }
+.h3cet-root .h3cet-speed-preset { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); padding: 0 6px; border-radius: 5px; border: 1px solid var(--h3c-border-control); background: var(--h3c-surface-elevated); color: var(--h3c-text); font-family: inherit; font-size: 10.5px; font-weight: 500; line-height: 1; cursor: pointer; font-variant-numeric: tabular-nums; transition: background-color 120ms ease, border-color 120ms ease; }
+.h3cet-root .h3cet-speed-preset:hover:not(:disabled) { background: var(--h3b-hover); border-color: var(--h3c-text-subtle); color: var(--h3c-text-strong); }
+.h3cet-root .h3cet-speed-preset.is-active { background: var(--h3c-retime-surface-hover); border-color: var(--h3c-retime-border); color: var(--h3c-retime-text-strong); font-weight: 600; }
 .h3cet-root .h3cet-speed-preset:disabled { opacity: 0.45; cursor: default; }
-.h3cet-speed-input-wrap { display: inline-flex; align-items: center; gap: 2px; min-height: var(--h3c-target-min, 24px); box-sizing: border-box; background: #12151d; border: 1px solid var(--h3c-border-control, #6b768c); border-radius: 5px; padding: 0 6px; flex-shrink: 0; }
-.h3cet-speed-input-wrap:focus-within { border-color: #a78bfa; outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color, #8cb8ff); outline-offset: var(--h3c-focus-offset, 1px); }
-.h3cet-root .h3cet-speed-input { width: 36px; min-height: var(--h3c-target-min, 24px); padding: 0; border: 0; background: transparent; color: #eef2fb; font-family: inherit; font-size: 11px; font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; appearance: textfield; -moz-appearance: textfield; }
+.h3cet-speed-input-wrap { display: inline-flex; align-items: center; gap: 2px; min-height: var(--h3c-target-min, 24px); box-sizing: border-box; background: var(--h3c-surface-recessed); border: 1px solid var(--h3c-border-control); border-radius: 5px; padding: 0 6px; flex-shrink: 0; }
+.h3cet-speed-input-wrap:focus-within { border-color: var(--h3c-retime-border); outline: var(--h3c-focus-width) solid var(--h3c-focus-color); outline-offset: var(--h3c-focus-offset); }
+.h3cet-root .h3cet-speed-input { width: 36px; min-height: var(--h3c-target-min, 24px); padding: 0; border: 0; background: transparent; color: var(--h3c-text-strong); font-family: inherit; font-size: 11px; font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; appearance: textfield; -moz-appearance: textfield; }
 .h3cet-root .h3cet-speed-input:focus, .h3cet-root .h3cet-speed-input:focus-visible { outline: none; }
 .h3cet-root .h3cet-speed-input::-webkit-inner-spin-button, .h3cet-root .h3cet-speed-input::-webkit-outer-spin-button { appearance: none; margin: 0; }
-.h3cet-speed-suffix { font-size: 11px; color: var(--h3c-text-muted, #9ca5b5); user-select: none; }
+.h3cet-speed-suffix { font-size: 11px; color: var(--h3c-text-muted); user-select: none; }
 .h3cet-speed-checks { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
 .h3cet-speed-checks .h3cet-pop-check { font-size: 11.5px; min-height: var(--h3c-target-min, 24px); }
 .h3cet-speed-checks .h3cet-pop-check.is-disabled { opacity: 0.5; cursor: default; }
-.h3cet-speed-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding-top: 7px; border-top: 1px solid #2b3140; font-size: 10.5px; }
-.h3cet-speed-readout { color: var(--h3c-text-muted, #9ca5b5); font-variant-numeric: tabular-nums; }
-.h3cet-root .h3cet-speed-reset { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); background: transparent; border: 0; padding: 0 6px; border-radius: 4px; color: var(--h3c-text-muted, #9ca5b5); font-family: inherit; font-size: 10.5px; font-weight: 500; cursor: pointer; }
-.h3cet-root .h3cet-speed-reset:hover:not(:disabled) { color: #eef2fb; text-decoration: underline; text-underline-offset: 2px; }
+.h3cet-speed-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding-top: 7px; border-top: 1px solid var(--h3c-border); font-size: 10.5px; }
+.h3cet-speed-readout { color: var(--h3c-text-muted); font-variant-numeric: tabular-nums; }
+.h3cet-root .h3cet-speed-reset { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); background: transparent; border: 0; padding: 0 6px; border-radius: 4px; color: var(--h3c-text-muted); font-family: inherit; font-size: 10.5px; font-weight: 500; cursor: pointer; }
+.h3cet-root .h3cet-speed-reset:hover:not(:disabled) { color: var(--h3c-text-strong); text-decoration: underline; text-underline-offset: 2px; }
 .h3cet-root .h3cet-speed-reset:disabled { opacity: 0.4; cursor: default; }
 .h3cet-mem-menu .h3cet-pop-list { max-height: 360px; }
-.h3cet-pop-title { font-size: 11.5px; font-weight: 600; color: #e6ecf7; padding: 0 2px; }
+.h3cet-pop-title { font-size: 11.5px; font-weight: 600; color: var(--h3c-text-strong); padding: 0 2px; }
 .h3cet-pop-opts { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
-.h3cet-root .h3cet-pop-opt { display: inline-flex; align-items: center; gap: 5px; padding: 5px 7px; border-radius: 6px; border: 1px solid #343a46; background: #15171c; color: #cbd2e0; font-family: inherit; font-weight: 500; font-size: 11px; line-height: 1.2; cursor: pointer; text-align: left; }
-.h3cet-root .h3cet-pop-opt:hover:not(:disabled) { border-color: #5a6988; background: #222733; }
-.h3cet-root .h3cet-pop-opt.is-active { border-color: #6fa3ef; background: #22324c; color: #eef5ff; }
+.h3cet-root .h3cet-pop-opt { display: inline-flex; align-items: center; gap: 5px; padding: 5px 7px; border-radius: var(--h3c-control-radius); border: 1px solid var(--h3b-line); background: var(--h3c-bg); color: var(--h3c-text); font-family: inherit; font-weight: 500; font-size: 11px; line-height: 1.2; cursor: pointer; text-align: left; }
+.h3cet-root .h3cet-pop-opt:hover:not(:disabled) { border-color: var(--h3b-hover-line); background: var(--h3c-surface-elevated); }
+.h3cet-root .h3cet-pop-opt.is-active { border-color: var(--h3b-accent-hover-line); background: var(--h3b-pressed); color: var(--h3c-accent-text); }
 .h3cet-root .h3cet-pop-opt:disabled { opacity: 0.45; cursor: default; }
-.h3cet-pop-actions { display: flex; flex-wrap: wrap; gap: 5px; padding-top: 6px; border-top: 1px solid #2e3444; }
-.h3cet-pop-cut-section { display: flex; flex-direction: column; gap: 6px; padding-top: 6px; border-top: 1px solid #2e3444; }
+.h3cet-pop-actions { display: flex; flex-wrap: wrap; gap: 5px; padding-top: 6px; border-top: 1px solid var(--h3c-border); }
+.h3cet-pop-cut-section { display: flex; flex-direction: column; gap: 6px; padding-top: 6px; border-top: 1px solid var(--h3c-border); }
 .h3cet-pop-cut-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-.h3cet-pop-cut-pill { font-size: 10px; font-weight: 600; padding: 1px 6px; border-radius: 999px; border: 1px solid #6ea5ff; background: rgba(24,44,74,0.85); color: #e2eeff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 150px; }
-.h3cet-pop-cut-pill.bypassed { border-style: dashed; border-color: #8290a6; background: rgba(26,30,40,0.86); color: #b7c2d4; }
-.h3cet-pop-cut-pill.problem { border-color: #e0605a; background: rgba(74,24,26,0.92); color: #ffc6c2; }
+.h3cet-pop-cut-pill { font-size: 10px; font-weight: 600; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--h3b-accent-line); background: var(--h3c-accent-surface); color: var(--h3c-accent-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 150px; }
+.h3cet-pop-cut-pill.bypassed { border-style: dashed; border-color: var(--h3c-border-control); background: var(--h3c-surface-elevated); color: var(--h3b-muted); }
+.h3cet-pop-cut-pill.problem { border-color: var(--h3c-danger-surface-border); background: var(--h3c-danger-surface); color: var(--h3c-danger-text); }
 .h3cet-pop-cut-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-.h3cet-pop-cut-problem { font-size: 11px; line-height: 1.3; color: #ffb3ad; background: rgba(74,24,26,0.55); border: 1px solid rgba(224,96,90,0.55); border-radius: 6px; padding: 5px 7px; }
+.h3cet-pop-cut-problem { font-size: 11px; line-height: 1.3; color: var(--h3c-danger-text); background: var(--h3c-danger-surface); border: 1px solid var(--h3c-danger-surface-border); border-radius: var(--h3c-control-radius); padding: 5px 7px; }
 .h3cet-pop-list { display: flex; flex-direction: column; gap: 3px; max-height: 220px; overflow-y: auto; }
-.h3cet-root .h3cet-pop-item { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 6px 8px; border-radius: 6px; border: 1px solid transparent; background: transparent; color: #d5dce9; font-family: inherit; font-weight: 500; font-size: 11.5px; line-height: 1.2; cursor: pointer; text-align: left; }
-.h3cet-root .h3cet-pop-item:hover:not(:disabled) { background: #2a303d; color: #fff; }
-.h3cet-root .h3cet-pop-item.is-active { background: #23334e; border-color: #5579b8; color: #eef5ff; }
+.h3cet-root .h3cet-pop-item { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 6px 8px; border-radius: var(--h3c-control-radius); border: 1px solid transparent; background: transparent; color: var(--h3c-text); font-family: inherit; font-weight: 500; font-size: 11.5px; line-height: 1.2; cursor: pointer; text-align: left; }
+.h3cet-root .h3cet-pop-item:hover:not(:disabled) { background: var(--h3b-hover); color: var(--h3c-text-on-accent); }
+.h3cet-root .h3cet-pop-item.is-active { background: var(--h3b-pressed); border-color: var(--h3b-pressed-line); color: var(--h3c-accent-text); }
 .h3cet-root .h3cet-pop-item:disabled { opacity: 0.45; cursor: default; }
 .h3cet-pop-chips { display: flex; flex-wrap: wrap; gap: 4px; }
-.h3cet-pop-sub { font-size: 10px; font-weight: 600; color: #8b93a1; margin-top: 2px; }
+.h3cet-pop-sub { font-size: 10px; font-weight: 600; color: var(--h3c-text-subtle); margin-top: 2px; }
 .h3cet-empty-track { font-size: 11.5px; color: #7e889b; padding: 24px 12px; }
 .h3cet-root :is(button, select, input, textarea):focus-visible { outline: var(--h3c-focus-width) solid var(--h3c-focus-color); outline-offset: var(--h3c-focus-offset); }
 @media (max-width: 960px) { .h3cet-bar { flex-wrap: wrap; row-gap: 4px; overflow-x: visible; } .h3cet-ctx { flex-wrap: wrap; margin-left: 0; } }
@@ -1783,6 +1844,7 @@ const CSS = `
 
 function ensureStyle() {
   ensureFocusStyle();
+  ensureThemeStyle();
   if (typeof document === 'undefined' || document.getElementById(STYLE_ID)) return;
   const style = document.createElement('style');
   style.id = STYLE_ID;
@@ -3927,6 +3989,78 @@ export class ExpandedTimeline {
     ];
   }
 
+  _buildColorSwatchBlock(targetIndices, { onApplied = null } = {}) {
+    const editor = this.editor;
+    const state = editor.state;
+    const readOnly = Boolean(editor.readOnly?.length);
+    const validIndices = (Array.isArray(targetIndices) ? targetIndices : [targetIndices])
+      .filter((i) => Number.isInteger(i) && i >= 0 && i < (state?.boxes?.length ?? 0));
+    const block = el('div', 'h3cet-color-menu-block');
+    block.dataset.colorMenuBlock = '1';
+    block.append(el('div', 'h3cet-color-menu-label', 'Color label'));
+    const row = el('div', 'h3cet-color-menu-row');
+    row.setAttribute('role', 'group');
+    row.setAttribute('aria-label', 'Clip color label');
+    const swatches = [];
+    for (const preset of model.MARKER_COLORS) {
+      const swatch = el('button', 'h3cet-color-swatch');
+      swatch.type = 'button';
+      swatch.dataset.clipColor = preset.color;
+      swatch.title = preset.name;
+      swatch.setAttribute('aria-label', preset.name);
+      swatch.setAttribute('aria-pressed', 'false');
+      if (typeof swatch.style?.setProperty === 'function') swatch.style.setProperty('--swatch-color', preset.color);
+      else swatch.style['--swatch-color'] = preset.color;
+      swatch.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (editor.readOnly?.length || !validIndices.length) return;
+        editor.setClipsColor?.(validIndices, preset.color);
+        onApplied?.();
+      });
+      swatches.push(swatch);
+      row.append(swatch);
+    }
+    const clearBtn = el('button', 'h3cet-color-clear', 'Clear');
+    clearBtn.type = 'button';
+    clearBtn.dataset.action = 'clear-clip-color';
+    clearBtn.setAttribute('aria-label', 'Clear clip color');
+    clearBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (editor.readOnly?.length || !validIndices.length) return;
+      editor.setClipsColor?.(validIndices, '');
+      onApplied?.();
+    });
+    row.append(clearBtn);
+    block.append(row);
+
+    const sync = (indices = validIndices) => {
+      const locked = Boolean(editor.readOnly?.length);
+      const colors = [...new Set(indices.map((i) => model.clipColor(editor.state?.boxes?.[i])))];
+      const activeColor = colors.length === 1 ? colors[0] : '';
+      const anyColor = indices.some((i) => Boolean(model.clipColor(editor.state?.boxes?.[i])));
+      for (const swatch of swatches) {
+        const active = Boolean(activeColor) && swatch.dataset.clipColor?.toUpperCase() === activeColor;
+        swatch.setAttribute('aria-pressed', String(active));
+        swatch.disabled = locked || !indices.length;
+      }
+      clearBtn.disabled = locked || !anyColor;
+    };
+    sync(validIndices);
+    return { block, swatches, clearBtn, sync };
+  }
+
+  _selectedTargetIndices() {
+    const state = this.editor.state;
+    const boxes = state?.boxes ?? [];
+    if (!boxes.length) return [];
+    const selIds = this.editor.selectedIds;
+    if (selIds?.size > 1) {
+      return boxes.map((_, i) => i).filter((i) => selIds.has(boxes[i].id));
+    }
+    const selIdx = this.editor.selected ?? -1;
+    return selIdx >= 0 && selIdx < boxes.length ? [selIdx] : [];
+  }
+
   _syncCtxMoreMenu() {
     if (!this._ctxMoreMenuItems || this._activePopover?.key !== 'ctx-more') return;
     for (const { item, btn } of this._ctxMoreMenuItems) {
@@ -3935,6 +4069,7 @@ export class ExpandedTimeline {
       item.title = btn.title ?? '';
       if (btn.dataset?.action) item.dataset.action = btn.dataset.action;
     }
+    this._ctxMoreColorSync?.(this._selectedTargetIndices());
   }
 
   _openCtxMoreMenu({ focus = 'first' } = {}) {
@@ -3964,6 +4099,14 @@ export class ExpandedTimeline {
         pairs.push({ item: row, btn: spec.btn });
         pop.append(row);
       }
+      const colorSep = el('div', 'h3cet-ctx-more-sep');
+      colorSep.setAttribute('role', 'separator');
+      pop.append(colorSep);
+      const colorControls = this._buildColorSwatchBlock(this._selectedTargetIndices(), {
+        onApplied: () => this._closeSubPopover({ restoreFocus: true }),
+      });
+      this._ctxMoreColorSync = colorControls.sync;
+      pop.append(colorControls.block);
       this._ctxMoreMenuItems = pairs;
     }, {
       className: 'h3cet-sec-menu h3cet-ctx-more-menu',
@@ -3987,10 +4130,122 @@ export class ExpandedTimeline {
         return {
           destroy: (opts) => {
             this._ctxMoreMenuItems = null;
+            this._ctxMoreColorSync = null;
             handle.destroy(opts);
           },
         };
       },
+    });
+  }
+
+  _openClipContextMenu(idx, card, event) {
+    const editor = this.editor;
+    const state = editor?.state;
+    const box = state?.boxes?.[idx];
+    if (!box) return;
+    if (!editor.selectedIds?.has(box.id)) {
+      editor.selectClip(idx, {});
+    }
+    const targetIndices = (editor.selectedIds?.size > 1 && editor.selectedIds.has(box.id))
+      ? state.boxes.map((_, i) => i).filter((i) => editor.selectedIds.has(state.boxes[i].id))
+      : [idx];
+    const readOnly = (editor.readOnly?.length ?? 0) > 0;
+    const status = editor.statusOf?.(box) ?? null;
+    const stName = status?.status ?? 'pending';
+    const isRendered = editor.isClipRendered ? editor.isClipRendered(idx) : (stName === 'done' || stName === 'outdated');
+    const menuItems = [];
+    this._openAnchoredPopover(`clip-ctx:${box.id}`, card, (pop) => {
+      pop.dataset.clipCtxMenu = '1';
+      pop.dataset.clipIndex = String(idx);
+      const colorControls = this._buildColorSwatchBlock(targetIndices, {
+        onApplied: () => this._closeSubPopover({ restoreFocus: true }),
+      });
+      pop.append(colorControls.block);
+
+      if (!readOnly && isRendered) {
+        const ctxFrames = editor.host?.context?.() ?? 39;
+        const headElig = canGenerativeExtend(state, idx, 'head', { contextFrames: ctxFrames });
+        const tailElig = canGenerativeExtend(state, idx, 'tail', { contextFrames: ctxFrames });
+        const addItem = (label, action, { disabled = false, title = '', danger = false, sepBefore = false, run }) => {
+          if (sepBefore) {
+            const sep = el('div', 'h3cet-ctx-more-sep');
+            sep.setAttribute('role', 'separator');
+            pop.append(sep);
+          }
+          const row = el('button', `h3cet-menu-row${danger ? ' is-danger' : ''}`, label);
+          row.type = 'button';
+          row.setAttribute('role', 'menuitem');
+          row.dataset.action = action;
+          row.disabled = disabled;
+          if (title) row.title = title;
+          row.addEventListener('click', (e) => {
+            e.stopPropagation();
+            if (row.disabled) return;
+            run();
+          });
+          menuItems.push(row);
+          pop.append(row);
+        };
+
+        addItem('Extend Head…', 'extend-head', {
+          sepBefore: true,
+          disabled: !headElig.allowed,
+          title: headElig.allowed
+            ? (headElig.handleFrames > 0 ? `Reveal ${headElig.handleFrames}f handle or pre-extend before frame 0` : 'Pre-extend before frame 0')
+            : headElig.reason,
+          run: () => {
+            this._closeSubPopover();
+            this._openExtendPopover(idx, 'head', card);
+          },
+        });
+        addItem('Extend Tail…', 'extend-tail', {
+          disabled: !tailElig.allowed,
+          title: tailElig.allowed
+            ? (tailElig.handleFrames > 0 ? `Reveal ${tailElig.handleFrames}f handle or extend clip end` : 'Extend clip end in place')
+            : tailElig.reason,
+          run: () => {
+            this._closeSubPopover();
+            this._openExtendPopover(idx, 'tail', card);
+          },
+        });
+        addItem('Edit clip', 'edit-clip', {
+          sepBefore: true,
+          run: () => {
+            this._closeSubPopover();
+            this.openClipComposer(idx, null, this._promptNodes.get(box.id)?.cell ?? card);
+          },
+        });
+        addItem('Duplicate clip', 'duplicate-clip', {
+          run: () => {
+            this._closeSubPopover({ restoreFocus: true });
+            editor.select(idx);
+            editor.duplicate();
+          },
+        });
+        addItem('Delete clip', 'delete-clip', {
+          danger: true,
+          run: () => {
+            this._closeSubPopover({ restoreFocus: true });
+            editor.select(idx);
+            editor.remove();
+          },
+        });
+      }
+    }, {
+      className: 'h3cet-sec-menu h3cet-clip-ctx-menu',
+      align: 'left',
+      role: 'menu',
+      ariaLabel: `Clip ${idx + 1} actions`,
+      onMount: (pop) => (menuItems.length
+        ? bindMenuPopover({
+            menu: pop,
+            trigger: card,
+            items: menuItems,
+            itemRole: 'menuitem',
+            label: `Clip ${idx + 1} actions`,
+            onClose: ({ restoreFocus } = {}) => this._closeSubPopover({ restoreFocus }),
+          })
+        : null),
     });
   }
 
@@ -4569,7 +4824,7 @@ export class ExpandedTimeline {
     const structKey = JSON.stringify([
       spans.trackMode,
       readOnly,
-      vTracks.map((t) => [t.id, t.name]),
+      vTracks.map((t) => [t.id, t.name, t.locked === true]),
       continuityReports.map((r) => r.signature),
       spans.items.map((it) => {
         if (it.kind === 'bridge') {
@@ -4600,6 +4855,7 @@ export class ExpandedTimeline {
           it.box.trim_in ?? 0, it.box.trim_out ?? null,
           it.box.speed ?? 1, it.box.reverse === true, it.box.audio_pitch_preserve !== false,
           it.box.disabled === true,
+          model.clipColor(it.box),
           editor.played ? editor.played(it.index) : it.frames,
           (it.box.layers ?? []).map((l) => {
             const lst = editor.videoStatusOf?.(it.box, l.id) ?? null;
@@ -4695,6 +4951,12 @@ export class ExpandedTimeline {
       card.dataset.clipId = box.id;
       card.dataset.clipIndex = String(idx);
       card.dataset.disabled = isDisabled ? '1' : '0';
+      const clipColor = model.clipColor(box);
+      if (clipColor) {
+        card.dataset.clipColor = clipColor;
+        if (typeof card.style?.setProperty === 'function') card.style.setProperty('--h3c-clip-color', clipColor);
+        else card.style['--h3c-clip-color'] = clipColor;
+      }
       const matchSet = editor.timelineIndex?.getMatchSet?.() ?? null;
       const isDimmed = Boolean(matchSet && !matchSet.has(box.id));
       card.dataset.filterMatch = !matchSet ? '' : (isDimmed ? '0' : '1');
@@ -4840,9 +5102,37 @@ export class ExpandedTimeline {
       if (box.patches?.length) {
         tags.append(el('span', 'h3cet-thumb-badge', `${box.patches.length} ${box.patches.length === 1 ? 'edit' : 'edits'}`));
       }
+      if (box.generative_extend && typeof box.generative_extend === 'object' && stName !== 'done') {
+        const ge = box.generative_extend;
+        const geDir = ge.direction === 'head' ? 'Head' : 'Tail';
+        const geAdded = Number.isInteger(ge.generated_new_frames) ? ge.generated_new_frames : 0;
+        const geLabel = `Extend ${geDir} +${geAdded}f`;
+        if (!readOnly) {
+          const gb = el('button', 'h3cet-thumb-badge is-extend', geLabel);
+          gb.type = 'button';
+          gb.dataset.extendBadge = box.id;
+          gb.setAttribute('aria-label', `Pending generative ${ge.direction} extend for Clip ${idx + 1} (+${geAdded} frames)`);
+          gb.title = `Pending generative ${ge.direction} extend (+${geAdded}f). Click to adjust or render.`;
+          gb.addEventListener('click', (event) => {
+            event.stopPropagation();
+            this._openExtendPopover(idx, ge.direction === 'head' ? 'head' : 'tail', gb);
+          });
+          tags.append(gb);
+        } else {
+          const gb = el('span', 'h3cet-thumb-badge is-extend', geLabel);
+          gb.dataset.extendBadge = box.id;
+          gb.title = `Pending generative ${ge.direction} extend (+${geAdded}f) (read-only timeline)`;
+          tags.append(gb);
+        }
+      }
       if (tags.childNodes.length) thumb.append(tags);
 
       card.append(selectBtn, head, thumb);
+      card.addEventListener('contextmenu', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        this._openClipContextMenu(idx, card, event);
+      });
 
       // Excalidraw-style drag-to-connect visual memory connector port (hover/focus/selection revealed)
       if (!readOnly && state.boxes.length > 1) {
@@ -4873,7 +5163,7 @@ export class ExpandedTimeline {
               return `Clip ${(curIdx >= 0 ? curIdx : idx) + 1} trim In`;
             },
             hintKind: 'trim',
-            isDisabled: () => (this.editor?.readOnly?.length ?? 0) > 0,
+            isDisabled: () => (this.editor?.readOnly?.length ?? 0) > 0 || tracks.isBoxOnLockedTrack(this.editor?.state, this.editor?.state?.boxes?.find((b) => b.id === boxId)),
             getMin: () => {
               const b = this._edgeBounds(boxId);
               return b.rev ? (b.renderedTotal - b.maxOut) : b.minIn;
@@ -4905,7 +5195,7 @@ export class ExpandedTimeline {
               return `Clip ${(curIdx >= 0 ? curIdx : idx) + 1} trim Out`;
             },
             hintKind: 'trim',
-            isDisabled: () => (this.editor?.readOnly?.length ?? 0) > 0,
+            isDisabled: () => (this.editor?.readOnly?.length ?? 0) > 0 || tracks.isBoxOnLockedTrack(this.editor?.state, this.editor?.state?.boxes?.find((b) => b.id === boxId)),
             getMin: () => {
               const b = this._edgeBounds(boxId);
               return b.rev ? (b.renderedTotal - (b.origOut - 1)) : (b.origIn + 1);
@@ -4937,7 +5227,7 @@ export class ExpandedTimeline {
               return `Clip ${(curIdx >= 0 ? curIdx : idx) + 1} duration`;
             },
             hintKind: 'resize',
-            isDisabled: () => (this.editor?.readOnly?.length ?? 0) > 0,
+            isDisabled: () => (this.editor?.readOnly?.length ?? 0) > 0 || tracks.isBoxOnLockedTrack(this.editor?.state, this.editor?.state?.boxes?.find((b) => b.id === boxId)),
             getMin: () => this._edgeBounds(boxId).resizeMin,
             getMax: () => this._edgeBounds(boxId).resizeMax,
             getValue: () => this._edgeBounds(boxId).origVis,
@@ -5097,16 +5387,47 @@ export class ExpandedTimeline {
 
     if (spans.trackMode && vTracks.length) {
       for (const track of vTracks) {
+        const trackLocked = track.locked === true;
         const tRow = el('div', 'h3cet-vtrack-row');
         tRow.dataset.videoTrack = track.id;
+        tRow.classList.toggle('is-locked', trackLocked);
         const tHead = el('div', 'h3cet-vtrack-head');
         tHead.append(el('span', null, track.name || track.id));
+        const lockBtn = el('button', 'h3cet-btn h3cet-track-lock');
+        lockBtn.type = 'button';
+        lockBtn.disabled = readOnly;
+        lockBtn.dataset.trackLock = track.id;
+        lockBtn.classList.toggle('is-active', trackLocked);
+        lockBtn.setAttribute('aria-pressed', String(trackLocked));
+        lockBtn.setAttribute('aria-label', trackLocked ? `Unlock ${track.name || track.id}` : `Lock ${track.name || track.id}`);
+        lockBtn.title = trackLocked ? `Unlock ${track.name || track.id}` : `Lock ${track.name || track.id}`;
+        lockBtn.append(icon(trackLocked ? 'lock' : 'unlock'));
+        lockBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+        lockBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (readOnly) return;
+          if (editor.trackEditor?.toggleTrackLock) {
+            editor.trackEditor.toggleTrackLock(track.id);
+          } else {
+            editor.host?.undoStep?.();
+            tracks.setTrackLocked(editor.state, track.id, !trackLocked);
+            editor.commit?.();
+            editor.host?.undoStep?.();
+          }
+          this.render();
+        });
+        tHead.append(lockBtn);
         if (!readOnly) {
           const addHere = el('button', 'h3cet-btn', '+ Clip');
           addHere.type = 'button';
           addHere.dataset.addToTrack = track.id;
+          addHere.disabled = trackLocked;
           addHere.addEventListener('click', (e) => {
             e.stopPropagation();
+            if (tracks.isTrackLocked(editor.state, track.id)) {
+              editor.host?.showToast?.(tracks.trackLockedMessage(editor.state, track.id));
+              return;
+            }
             if (editor.trackEditor) editor.trackEditor.selectedTrack = track.id;
             this._calmDeselected = false;
             editor.addBox();
@@ -5182,6 +5503,7 @@ export class ExpandedTimeline {
         // Track-scoped video drop target
         tRow.addEventListener('dragover', (event) => {
           if (readOnly || editor.importingVideos || typeof editor.host?.importVideo !== 'function') return;
+          if (tracks.isTrackLocked(editor.state, track.id)) return;
           if (!hasVideoDragFiles(event.dataTransfer)) return;
           event.preventDefault();
           event.stopPropagation();
@@ -5199,6 +5521,10 @@ export class ExpandedTimeline {
           event._h3cVideoDropHandled = true;
           event.preventDefault();
           event.stopPropagation();
+          if (tracks.isTrackLocked(editor.state, track.id)) {
+            editor.host?.showToast?.(tracks.trackLockedMessage(editor.state, track.id));
+            return;
+          }
           editor.importVideoFiles?.(files, { trackId: track.id });
         });
 
@@ -5652,6 +5978,10 @@ export class ExpandedTimeline {
     const state = editor.state;
     const b = this._edgeBounds(boxId);
     if (b.idx < 0 || !b.box) return;
+    if (tracks.isBoxOnLockedTrack(state, b.box)) {
+      editor.host?.showToast?.(tracks.trackLockedMessage(state, b.box.track));
+      return;
+    }
     if (mode === 'trim-left') {
       if (b.rev) {
         const nextOut = Math.max(b.origIn + 1, Math.min(b.maxOut, b.renderedTotal - Math.round(targetVal)));
@@ -5737,6 +6067,10 @@ export class ExpandedTimeline {
     const state = editor.state;
     const box = state.boxes[idx];
     if (!box) return;
+    if (tracks.isBoxOnLockedTrack(state, box)) {
+      editor.host?.showToast?.(tracks.trackLockedMessage(state, box.track));
+      return;
+    }
     const renderedTotal = model.renderedFrames(state, idx);
     if ((mode === 'trim-left' || mode === 'trim-right') && renderedTotal < 1) return;
     const bounds = this._edgeBounds(box.id);
@@ -5774,8 +6108,37 @@ export class ExpandedTimeline {
     });
     const overlays = this._createDragOverlays();
     let nextVal = mode === 'trim-left' ? (rev ? origOut : origIn) : mode === 'trim-right' ? (rev ? origIn : origOut) : origVis;
+    let extendPreviewFrames = 0;
+    let extendHandleFrames = 0;
+    let extendDirection = null;
+    let extendPreviewEl = null;
+    const clearExtendPreview = () => {
+      extendPreviewFrames = 0;
+      extendHandleFrames = 0;
+      extendDirection = null;
+      if (extendPreviewEl) {
+        extendPreviewEl.remove();
+        extendPreviewEl = null;
+      }
+    };
+    const showExtendPreview = (side, dir, genFrames, handleFrames) => {
+      extendDirection = dir;
+      extendPreviewFrames = genFrames;
+      extendHandleFrames = handleFrames;
+      if (!extendPreviewEl && col) {
+        extendPreviewEl = el('div', `h3cet-extend-preview ${side === 'left' ? 'is-left' : 'is-right'}`);
+        extendPreviewEl.dataset.extendPreview = dir;
+        col.append(extendPreviewEl);
+      }
+      if (extendPreviewEl) {
+        const previewW = Math.max(44, Math.round(genFrames * pxPerFrame));
+        extendPreviewEl.style.width = `${previewW}px`;
+        setText(extendPreviewEl, `+${genFrames}f ${dir === 'head' ? 'Head' : 'Tail'}`);
+      }
+    };
     const origDurText = `${model.seconds(origVis)} s`;
     const restoreDom = () => {
+      clearExtendPreview();
       if (col) {
         col.style.width = origColW;
         col.style.left = origColLeft;
@@ -5806,6 +6169,48 @@ export class ExpandedTimeline {
           });
           const snappedDelta = snapped.start - clipStart;
           const srcDelta = spd === 1 ? snappedDelta : Math.round(snappedDelta * spd);
+          const rawOverflow = rev
+            ? ((origOut - srcDelta) - renderedTotal)
+            : (-(origIn + srcDelta));
+          if (rawOverflow > 0) {
+            const dir = rev ? 'tail' : 'head';
+            const elig = canGenerativeExtend(state, idx, dir, { contextFrames: ctx });
+            if (rev) nextVal = maxOut;
+            else nextVal = minIn;
+            const boundVis = rev
+              ? model.retimedFrames(nextVal - origIn, spd)
+              : model.retimedFrames(origOut - nextVal, spd);
+            const deltaVis = origVis - boundVis;
+            const newW = Math.max(44, origW - deltaVis * pxPerFrame);
+            if (isMultitrack) {
+              adapter.applyCardGeometry(col, { leftPx: origLeftPx + deltaVis * pxPerFrame, widthPx: newW });
+            } else {
+              adapter.applyCardGeometry(col, { widthPx: newW });
+              if (card) card.style.marginLeft = `${Math.round(deltaVis * pxPerFrame)}px`;
+            }
+            const edgeFrame = clipStart + deltaVis;
+            if (elig.canGenerate && elig.maxGenerativeFrames >= EXTEND_GRID_STEP) {
+              const snappedGen = Math.min(
+                elig.maxGenerativeFrames,
+                EXTEND_GRID_STEP * Math.max(1, Math.round(rawOverflow / EXTEND_GRID_STEP)),
+              );
+              const totalVisAfter = boundVis + model.retimedFrames(snappedGen, spd);
+              setText(durEl, `${model.seconds(totalVisAfter)} s`);
+              showExtendPreview('left', dir, snappedGen, elig.handleFrames);
+              adapter.placeGuide(overlays.guide, null);
+              overlays.showReadout(
+                `Generative Extend ${dir === 'head' ? 'Head' : 'Tail'} +${snappedGen}f (+${model.seconds(snappedGen)}s) · release to configure`,
+                adapter.frameToX(edgeFrame),
+              );
+            } else {
+              clearExtendPreview();
+              setText(durEl, `${model.seconds(boundVis)} s`);
+              adapter.placeGuide(overlays.guide, null);
+              overlays.showReadout(elig.reason || 'At rendered boundary', adapter.frameToX(edgeFrame));
+            }
+            return;
+          }
+          clearExtendPreview();
           let newVis;
           let labelKey;
           if (rev) {
@@ -5844,6 +6249,43 @@ export class ExpandedTimeline {
           });
           const snappedDelta = snapped.end - clipEnd;
           const srcDelta = spd === 1 ? snappedDelta : Math.round(snappedDelta * spd);
+          const rawOverflow = rev
+            ? (-(origIn - srcDelta))
+            : ((origOut + srcDelta) - renderedTotal);
+          if (rawOverflow > 0) {
+            const dir = rev ? 'head' : 'tail';
+            const elig = canGenerativeExtend(state, idx, dir, { contextFrames: ctx });
+            if (rev) nextVal = minIn;
+            else nextVal = maxOut;
+            const boundVis = rev
+              ? model.retimedFrames(origOut - nextVal, spd)
+              : model.retimedFrames(nextVal - origIn, spd);
+            const deltaVis = boundVis - origVis;
+            const newW = Math.max(44, origW + deltaVis * pxPerFrame);
+            adapter.applyCardGeometry(col, { widthPx: newW });
+            const edgeFrame = clipStart + boundVis;
+            if (elig.canGenerate && elig.maxGenerativeFrames >= EXTEND_GRID_STEP) {
+              const snappedGen = Math.min(
+                elig.maxGenerativeFrames,
+                EXTEND_GRID_STEP * Math.max(1, Math.round(rawOverflow / EXTEND_GRID_STEP)),
+              );
+              const totalVisAfter = boundVis + model.retimedFrames(snappedGen, spd);
+              setText(durEl, `${model.seconds(totalVisAfter)} s`);
+              showExtendPreview('right', dir, snappedGen, elig.handleFrames);
+              adapter.placeGuide(overlays.guide, null);
+              overlays.showReadout(
+                `Generative Extend ${dir === 'head' ? 'Head' : 'Tail'} +${snappedGen}f (+${model.seconds(snappedGen)}s) · release to configure`,
+                adapter.frameToX(edgeFrame),
+              );
+            } else {
+              clearExtendPreview();
+              setText(durEl, `${model.seconds(boundVis)} s`);
+              adapter.placeGuide(overlays.guide, null);
+              overlays.showReadout(elig.reason || 'At rendered boundary', adapter.frameToX(edgeFrame));
+            }
+            return;
+          }
+          clearExtendPreview();
           let newVis;
           let labelKey;
           if (rev) {
@@ -5899,6 +6341,15 @@ export class ExpandedTimeline {
         this._endDrag = null;
         overlays.destroy();
         this._suppressClickAfterDrag({ edge: true });
+        if (extendPreviewFrames > 0 && extendDirection) {
+          const dir = extendDirection;
+          const initialDeltaFrames = extendPreviewFrames + extendHandleFrames;
+          restoreDom();
+          if (editor.selected !== idx) editor.select(idx);
+          this._openExtendPopover(idx, dir, card ?? col ?? event.currentTarget, { initialDeltaFrames });
+          return;
+        }
+        clearExtendPreview();
         if (mode === 'trim-left' && (rev ? nextVal !== origOut : nextVal !== origIn)) {
           editor.host?.undoStep?.();
           model.trimClip(state, idx, rev ? { trim_out: nextVal } : { trim_in: nextVal });
@@ -5933,6 +6384,10 @@ export class ExpandedTimeline {
     const state = editor.state;
     const box = state.boxes[idx];
     if (!box) return;
+    if (tracks.isBoxOnLockedTrack(state, box)) {
+      editor.host?.showToast?.(tracks.trackLockedMessage(state, box.track));
+      return;
+    }
     const isMultitrack = Boolean(this._spans?.trackMode && tracks.enabled(state));
     const origVis = model.visibleFrames(state, idx);
     const origStart = tracks.startFrame(state, box.id);
@@ -6192,6 +6647,10 @@ export class ExpandedTimeline {
 
   _audioDragStart(event, clip, mode, bar) {
     if (event.button !== 0 || this.editor?.readOnly?.length || this.editor?.promptDraftsReady?.() === false) return;
+    if (tracks.isAudioClipOnLockedTrack(this.editor.state, clip)) {
+      this.editor.host?.showToast?.(tracks.trackLockedMessage(this.editor.state, clip.track));
+      return;
+    }
     if (clip.box_windows || (mode !== 'move' && model.audioSourceDuration(clip) === null)) return;
     const editor = this.editor;
     const state = editor.state;
@@ -6344,6 +6803,31 @@ export class ExpandedTimeline {
         }
       };
       if (hasBoxes) {
+        const lastIdx = model.lastClipIndex(state);
+        if (!readOnly && lastIdx !== null) {
+          const lastBox = state.boxes[lastIdx];
+          const lastStatus = editor.statusOf?.(lastBox) ?? null;
+          const lastStName = lastStatus?.status ?? 'pending';
+          const lastRendered = editor.isClipRendered ? editor.isClipRendered(lastIdx) : (lastStName === 'done' || lastStName === 'outdated');
+          const lastElig = lastRendered
+            ? canGenerativeExtend(state, lastIdx, 'tail', { contextFrames: editor.host?.context?.() ?? 39 })
+            : null;
+          if (lastElig?.allowed) {
+            const extBtn = el('button', 'h3cet-pop-item');
+            extBtn.type = 'button';
+            extBtn.dataset.action = 'extend-last-clip';
+            extBtn.append(
+              el('span', null, 'Extend last clip…'),
+              el('span', 'h3cet-lbl', `Clip ${lastIdx + 1} tail`),
+            );
+            extBtn.addEventListener('click', () => {
+              this._closeSubPopover();
+              if (editor.selected !== lastIdx) editor.select(lastIdx);
+              this._openExtendPopover(lastIdx, 'tail', anchorEl);
+            });
+            list.append(extBtn);
+          }
+        }
         for (const kind of ['continue', 'cut', 'new_scene']) {
           const meta = JOIN_META[kind];
           const btn = el('button', 'h3cet-pop-item');
@@ -6914,11 +7398,57 @@ export class ExpandedTimeline {
     this._hideMemoryPool(pool, pathCount, pillCount);
   }
 
+  _baseFrameToOutputFrame(baseFrame) {
+    const f = Math.max(0, Number(baseFrame) || 0);
+    if (this._bridgeScrub?.before) {
+      const brSpan = this._spans?.bridgeSpans?.[this._bridgeScrub.before];
+      if (brSpan && f === brSpan.baseFrame) {
+        const frac = Math.max(0, Math.min(1, Number(this._bridgeScrub.frac) || 0));
+        return brSpan.startFrame + frac * brSpan.frames;
+      }
+    }
+    let added = 0;
+    for (const b of Object.values(this._spans?.bridgeSpans ?? {})) {
+      if (b && b.baseFrame <= f) added += b.frames;
+    }
+    return f + added;
+  }
+
+  addAudioKeyframeAtPlayhead(slot, { playheadFrame } = {}) {
+    const editorRef = this.editor;
+    if (!editorRef) return false;
+    const finiteOrNull = (v) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
+    const baseFrame = finiteOrNull(playheadFrame)
+      ?? finiteOrNull(this._playheadFrame)
+      ?? finiteOrNull(editorRef.playheadFrame)
+      ?? 0;
+    const outputFrame = this._baseFrameToOutputFrame(baseFrame);
+    const span = this._audioLaneSpans?.get?.(slot) ?? null;
+    const clipStartSec = span?.clipStartSec;
+    const maxDuration = span?.maxDuration;
+    const added = addAudioClipKeyframeAtPlayhead(editorRef, slot, {
+      playheadFrame: outputFrame,
+      clipStartSec,
+      maxDuration,
+      onCommit: () => commitAudioMixEdit(editorRef),
+    });
+    if (added && this.audioTrack?.querySelectorAll) {
+      const live = (editorRef.state?.audio_clips ?? []).find((c) => c.slot === slot);
+      highlightAudioKeyframeNode(this.audioTrack, live, slot, {
+        playheadFrame: outputFrame,
+        clipStartSec,
+        maxDuration,
+      });
+    }
+    return added;
+  }
+
   _renderAudioLane(state, spans, layout, selIdx, renderIndex, connected) {
     const clips = Array.isArray(state.audio_clips) ? state.audio_clips : [];
     setText(this.audioRailSub, clips.length ? `${clips.length} ${clips.length === 1 ? 'clip' : 'clips'}` : 'Empty');
     if (!clips.length) {
       this._audioStructKey = '';
+      this._audioLaneSpans = new Map();
       this._audioLayoutState = null;
       this.audioRail?.classList?.remove('has-lanes');
       this.audioRail?.replaceChildren(this.audioRailTitle, this.audioRailSub);
@@ -7000,42 +7530,65 @@ export class ExpandedTimeline {
       Array.isArray(m.clip.volume_keyframes) ? m.clip.volume_keyframes : null,
       m.clip.muted === true,
       m.clip.solo === true,
+      tracks.isAudioClipOnLockedTrack(state, m.clip),
       m.peaks?.length ?? 0, m.srcDur, m.segments,
     ])]);
 
     if (structKey !== this._audioStructKey) {
       this._audioStructKey = structKey;
+      this._audioLaneSpans = new Map();
       const lanes = [];
       const railHeads = [];
       const laneRecords = [];
       const anySolo = clipModels.some((m) => m.clip.solo === true);
       const editorRef = this.editor;
       for (const m of clipModels) {
-        const laneHead = el('div', 'h3cet-audio-lane-head');
-        laneHead.dataset.audioSlot = m.clip.slot;
-        applyAudioLaneMixClasses(laneHead, { muted: m.clip.muted === true, solo: m.clip.solo === true, anySolo });
-        laneHead.append(el('span', 'h3cet-audio-rail-slot', `@${m.clip.slot}`));
-        const { controls: laneControls } = createAudioLaneControls({
-          slot: m.clip.slot,
-          muted: m.clip.muted === true,
-          solo: m.clip.solo === true,
-          disabled: readOnlyAudio,
-          handleKeyPrefix: 'expanded-audio',
-          onToggleMute: (slot) => toggleAudioClipMute(editorRef, slot),
-          onToggleSolo: (slot) => toggleAudioClipSolo(editorRef, slot),
-        });
-        laneHead.append(laneControls);
-        railHeads.push(laneHead);
-
-        const lane = el('div', 'h3cet-audio-lane');
-        lane.dataset.audioSlot = m.clip.slot;
-        applyAudioLaneMixClasses(lane, { muted: m.clip.muted === true, solo: m.clip.solo === true, anySolo });
-        const barEntries = [];
         const segSpanStart = m.segments.length > 0 ? Math.min(...m.segments.map((s) => Number(s.start) || 0)) : 0;
         const segSpanEnd = m.segments.length > 0
           ? Math.max(...m.segments.map((s) => (Number(s.start) || 0) + (Number(s.duration) || 0)))
           : 0;
         const totalSpanDuration = Math.max(0, segSpanEnd - segSpanStart);
+        this._audioLaneSpans.set(m.clip.slot, {
+          clipStartSec: m.segments.length > 0 ? segSpanStart : undefined,
+          maxDuration: totalSpanDuration > 0 ? totalSpanDuration : undefined,
+        });
+        const trackLocked = tracks.isAudioClipOnLockedTrack(state, m.clip);
+        const laneHead = el('div', 'h3cet-audio-lane-head');
+        laneHead.dataset.audioSlot = m.clip.slot;
+        applyAudioLaneMixClasses(laneHead, { muted: m.clip.muted === true, solo: m.clip.solo === true, anySolo, locked: trackLocked });
+        const headTop = el('div', 'h3cet-audio-lane-head-top');
+        const slotEl = el('span', 'h3cet-audio-rail-slot', `@${m.clip.slot}`);
+        slotEl.title = `@${m.clip.slot}`;
+        headTop.append(slotEl);
+        const { controls: laneControls, kfBtn, lockBtn } = createAudioLaneControls({
+          slot: m.clip.slot,
+          muted: m.clip.muted === true,
+          solo: m.clip.solo === true,
+          locked: trackLocked,
+          disabled: readOnlyAudio,
+          keyframeCount: Array.isArray(m.clip.volume_keyframes) ? m.clip.volume_keyframes.length : 0,
+          handleKeyPrefix: 'expanded-audio',
+          onToggleMute: (slot) => toggleAudioClipMute(editorRef, slot),
+          onToggleSolo: (slot) => toggleAudioClipSolo(editorRef, slot),
+          onToggleLock: (slot) => {
+            const ok = toggleAudioTrackLock(editorRef, slot);
+            if (ok) {
+              const live = (editorRef?.state?.audio_clips ?? []).find((c) => c.slot === slot);
+              const t = live?.track ? tracks.findTrack(editorRef.state, live.track) : null;
+              if (t) editorRef.host?.showToast?.(t.locked ? `Locked ${t.name}` : `Unlocked ${t.name}`);
+            }
+          },
+          onAddKeyframe: (slot) => this.addAudioKeyframeAtPlayhead(slot),
+        });
+        if (lockBtn) headTop.append(lockBtn);
+        headTop.append(kfBtn);
+        laneHead.append(headTop, laneControls);
+        railHeads.push(laneHead);
+
+        const lane = el('div', 'h3cet-audio-lane');
+        lane.dataset.audioSlot = m.clip.slot;
+        applyAudioLaneMixClasses(lane, { muted: m.clip.muted === true, solo: m.clip.solo === true, anySolo, locked: trackLocked });
+        const barEntries = [];
         for (let segIdx = 0; segIdx < m.segments.length; segIdx += 1) {
           const seg = m.segments[segIdx];
           const bar = el('div', 'h3cet-audio-clip');
@@ -7072,7 +7625,7 @@ export class ExpandedTimeline {
             segmentIndex: segIdx,
             touchesPrevSegment,
             handleKeyPrefix: m.segments.length > 1 ? `expanded-audio-${segIdx}` : 'expanded-audio',
-            isDisabled: () => (editorRef?.readOnly?.length ?? 0) > 0 || this._hasPromptDrafts(editorRef),
+            isDisabled: () => (editorRef?.readOnly?.length ?? 0) > 0 || this._hasPromptDrafts(editorRef) || tracks.isAudioClipOnLockedTrack(editorRef?.state, m.clip),
             getClip: (slot) => (editorRef?.state?.audio_clips ?? []).find((c) => c.slot === slot),
             getFallbackWidth: (dur) => Math.max(36, this._secToTrackX(seg.start + dur, { end: true }) - this._secToTrackX(seg.start)),
             listenerTarget: globalThis.window,
@@ -7104,6 +7657,7 @@ export class ExpandedTimeline {
           if (m.clip.in_full_video === true) flags.push('In full video');
           if (m.isBoxLocked) flags.push('Clip-locked');
           const metaText = `@${m.clip.slot} · ${m.title} · ${seg.duration.toFixed(1)} s${flags.length ? ` · ${flags.join(' · ')}` : ''}`;
+          bar.title = `${metaText}\nAlt/Option-click curve to add volume keyframe`;
           bar.append(el('span', 'h3cet-audio-meta', metaText));
           bar.append(mixOverlay.gainBar, mixOverlay.fadeInHandle, mixOverlay.fadeOutHandle, mixOverlay.keyframeLayer);
 
@@ -7124,7 +7678,7 @@ export class ExpandedTimeline {
                     : `expanded-audio-trim-${edge}-${slot}`,
                   label: `Audio @${slot} trim ${edge}`,
                   hintKind: 'audio',
-                  isDisabled: () => (editorRef?.readOnly?.length ?? 0) > 0 || this._hasPromptDrafts(editorRef),
+                  isDisabled: () => (editorRef?.readOnly?.length ?? 0) > 0 || this._hasPromptDrafts(editorRef) || tracks.isAudioClipOnLockedTrack(editorRef?.state, m.clip),
                   getMin: () => {
                     const live = (editorRef?.state?.audio_clips ?? []).find((c) => c.slot === slot);
                     if (!live) return 0;
@@ -7247,6 +7801,10 @@ export class ExpandedTimeline {
     if (!editor || (editor.readOnly?.length ?? 0) > 0 || editor.promptDraftsReady?.() === false || !deltaFrames) return;
     const live = (editor.state?.audio_clips ?? []).find((c) => c.slot === slot);
     if (!live || live.box_windows || model.audioSourceDuration(live) === null) return;
+    if (tracks.isAudioClipOnLockedTrack(editor.state, live)) {
+      editor.host?.showToast?.(tracks.trackLockedMessage(editor.state, live.track));
+      return;
+    }
     const next = model.editAudioClip(live, edge, deltaFrames / model.FPS);
     if (next.start === live.start && next.duration === live.duration && next.source_start === live.source_start) return;
     editor.host?.undoStep?.();
@@ -8710,6 +9268,61 @@ export class ExpandedTimeline {
       this._openSpeedPopover(idx, speedBtn);
     });
     row.append(speedBtn);
+
+    // 1c. Generative Extend +Head / +Tail actions for rendered main clips
+    const boxStatus = editor.statusOf?.(box) ?? null;
+    const boxStName = boxStatus?.status ?? 'pending';
+    const isRenderedClip = editor.isClipRendered ? editor.isClipRendered(idx) : (boxStName === 'done' || boxStName === 'outdated');
+    if (isRenderedClip && !layer) {
+      const ctxFrames = editor.host?.context?.() ?? 39;
+      const headElig = canGenerativeExtend(state, idx, 'head', { contextFrames: ctxFrames });
+      const tailElig = canGenerativeExtend(state, idx, 'tail', { contextFrames: ctxFrames });
+
+      const headPopOpen = this._activePopover?.key === `extend:${box.id}`;
+      const headBtn = el('button', `h3cet-chip h3cet-chip-extend${headPopOpen && this._extendPopoverDir === 'head' ? ' is-open' : ''}`, '+Head');
+      headBtn.type = 'button';
+      headBtn.dataset.extendHead = box.id;
+      headBtn.setAttribute('aria-haspopup', 'dialog');
+      headBtn.setAttribute('aria-expanded', String(headPopOpen && this._extendPopoverDir === 'head'));
+      headBtn.setAttribute('aria-label', `Extend head of Clip ${idx + 1}`);
+      headBtn.disabled = readOnly || !headElig.allowed;
+      headBtn.title = readOnly
+        ? 'Timeline is read-only — extend is disabled.'
+        : !headElig.allowed
+          ? headElig.reason
+          : headElig.canGenerate
+            ? (headElig.handleFrames > 0
+              ? `Reveal ${headElig.handleFrames}f trimmed head handle or generatively pre-extend before frame 0.`
+              : 'Generatively pre-extend before frame 0 (reverse-anchored H3 precursor).')
+            : headElig.reason;
+      headBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this._openExtendPopover(idx, 'head', headBtn);
+      });
+
+      const tailBtn = el('button', `h3cet-chip h3cet-chip-extend${headPopOpen && this._extendPopoverDir === 'tail' ? ' is-open' : ''}`, '+Tail');
+      tailBtn.type = 'button';
+      tailBtn.dataset.extendTail = box.id;
+      tailBtn.setAttribute('aria-haspopup', 'dialog');
+      tailBtn.setAttribute('aria-expanded', String(headPopOpen && this._extendPopoverDir === 'tail'));
+      tailBtn.setAttribute('aria-label', `Extend tail of Clip ${idx + 1}`);
+      tailBtn.disabled = readOnly || !tailElig.allowed;
+      tailBtn.title = readOnly
+        ? 'Timeline is read-only — extend is disabled.'
+        : !tailElig.allowed
+          ? tailElig.reason
+          : tailElig.canGenerate
+            ? (tailElig.handleFrames > 0
+              ? `Reveal ${tailElig.handleFrames}f trimmed tail handle or generatively extend clip end.`
+              : 'Generatively extend clip end in place on the H3 frame grid.')
+            : tailElig.reason;
+      tailBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this._openExtendPopover(idx, 'tail', tailBtn);
+      });
+
+      row.append(headBtn, tailBtn);
+    }
 
     // 2. Camera [side tracking v] — reflects active shot on multi-shot clips
     const activeShotCam = summary.shots[this._activeShotIdx]?.cameraLabel || summary.cameraLabel || '';
@@ -10795,7 +11408,7 @@ export class ExpandedTimeline {
 
       const checksRow = el('div', 'h3cet-speed-checks');
       const revLabel = el('label', 'h3cet-pop-check');
-      revLabel.title = 'Play this clip backward (non-destructive CPU stack rebuild)';
+      revLabel.title = CLIP_RETIME_COPY.reverseTooltip;
       const revIn = el('input');
       revIn.type = 'checkbox';
       revIn.dataset.speedReverse = boxId;
@@ -10803,7 +11416,7 @@ export class ExpandedTimeline {
       revLabel.append(revIn, el('span', null, 'Reverse'));
 
       const pitchLabel = el('label', 'h3cet-pop-check');
-      pitchLabel.title = 'Keep original audio pitch with FFmpeg atempo (uncheck for varispeed pitch shift)';
+      pitchLabel.title = CLIP_RETIME_COPY.preservePitchTooltip;
       const pitchIn = el('input');
       pitchIn.type = 'checkbox';
       pitchIn.dataset.speedPitch = boxId;
@@ -10936,6 +11549,383 @@ export class ExpandedTimeline {
         ?? presetBtns.find(({ btn }) => !btn.disabled)?.btn
         ?? null,
       sync: () => syncPopover(),
+    });
+  }
+
+  _openExtendPopover(idx, initialDirection = 'tail', anchorEl, { initialDeltaFrames = null } = {}) {
+    const editor = this.editor;
+    const state = editor?.state;
+    const box = state?.boxes?.[idx];
+    if (!box) return;
+    const readOnly = (editor.readOnly?.length ?? 0) > 0;
+    if (readOnly) return;
+    const boxId = box.id;
+    const key = `extend:${boxId}`;
+    const ctxFrames = editor.host?.context?.() ?? 39;
+    const headInit = canGenerativeExtend(state, idx, 'head', { contextFrames: ctxFrames });
+    const tailInit = canGenerativeExtend(state, idx, 'tail', { contextFrames: ctxFrames });
+    let direction = initialDirection === 'head'
+      ? (headInit.allowed ? 'head' : (tailInit.allowed ? 'tail' : 'head'))
+      : (tailInit.allowed ? 'tail' : (headInit.allowed ? 'head' : 'tail'));
+    this._extendPopoverDir = direction;
+
+    const existingGe = box.generative_extend && typeof box.generative_extend === 'object' ? box.generative_extend : null;
+    const initElig = direction === 'head' ? headInit : tailInit;
+    let deltaFrames = Number.isInteger(initialDeltaFrames) && initialDeltaFrames > 0
+      ? initialDeltaFrames
+      : (initElig.canGenerate ? 34 : Math.max(1, initElig.handleFrames));
+    if (initElig.maxDeltaFrames > 0) deltaFrames = Math.min(deltaFrames, initElig.maxDeltaFrames);
+    let snapMode = existingGe?.snap_mode === 'exact' ? 'exact' : 'grid';
+    let extendPrompt = typeof existingGe?.prompt === 'string' ? existingGe.prompt : '';
+    let carryAudio = existingGe?.carry_audio !== undefined ? Boolean(existingGe.carry_audio) : true;
+    let audioContinuation = existingGe?.audio_continuation === 'guide'
+      ? 'guide'
+      : (state.audio_continuation === 'guide' ? 'guide' : 'freeze');
+    let ripple = true;
+    let busy = false;
+    let errorMsg = '';
+
+    const resolveClip = () => {
+      const curState = editor?.state;
+      const curIdx = curState?.boxes?.findIndex?.((b) => b.id === boxId) ?? -1;
+      return { curState, curIdx, curBox: curIdx >= 0 ? curState.boxes[curIdx] : null };
+    };
+
+    let primaryConfirmBtn = null;
+    let syncUi = () => {};
+
+    this._openAnchoredPopover(key, anchorEl, (pop) => {
+      pop.dataset.popover = 'generative-extend';
+      pop.append(el('div', 'h3cet-pop-title', `Generative Extend · Clip ${idx + 1}`));
+
+      const seg = el('div', 'h3cet-extend-seg');
+      seg.setAttribute('role', 'group');
+      seg.setAttribute('aria-label', 'Extend direction');
+      const headDirBtn = el('button', 'h3cet-extend-seg-btn', '+Head (Pre-extend)');
+      headDirBtn.type = 'button';
+      headDirBtn.dataset.extendDir = 'head';
+      const tailDirBtn = el('button', 'h3cet-extend-seg-btn', '+Tail (Extend end)');
+      tailDirBtn.type = 'button';
+      tailDirBtn.dataset.extendDir = 'tail';
+      seg.append(headDirBtn, tailDirBtn);
+
+      const noteEl = el('div', 'h3cet-extend-note');
+      noteEl.dataset.extendNote = boxId;
+
+      const presetsRow = el('div', 'h3cet-extend-presets');
+      presetsRow.setAttribute('role', 'group');
+      presetsRow.setAttribute('aria-label', 'H3 grid length presets');
+      const presetBtns = [];
+      for (const frames of EXTEND_PRESETS) {
+        const pb = el('button', 'h3cet-extend-preset', `+${frames}f (${model.seconds(frames)}s)`);
+        pb.type = 'button';
+        pb.dataset.extendPreset = String(frames);
+        pb.addEventListener('click', () => {
+          deltaFrames = frames;
+          errorMsg = '';
+          syncUi();
+        });
+        presetBtns.push({ btn: pb, frames });
+        presetsRow.append(pb);
+      }
+
+      const customRow = el('label', 'h3cet-extend-row');
+      customRow.append(el('span', null, 'Frames to add'));
+      const framesInput = el('input');
+      framesInput.type = 'number';
+      framesInput.min = '1';
+      framesInput.step = '1';
+      framesInput.inputMode = 'numeric';
+      framesInput.dataset.extendFrames = boxId;
+      framesInput.setAttribute('aria-label', 'Frames to add');
+      framesInput.addEventListener('input', () => {
+        const parsed = Number.parseInt(framesInput.value, 10);
+        if (Number.isInteger(parsed) && parsed >= 1) {
+          deltaFrames = parsed;
+          errorMsg = '';
+          syncUi();
+        }
+      });
+      customRow.append(framesInput);
+
+      const snapRow = el('label', 'h3cet-extend-row');
+      snapRow.append(el('span', null, 'Snap mode'));
+      const snapSel = el('select');
+      snapSel.dataset.extendSnap = boxId;
+      snapSel.setAttribute('aria-label', 'Snap mode');
+      for (const [val, lbl] of [['grid', 'H3 Grid (17f steps)'], ['exact', 'Exact frame count']]) {
+        const opt = el('option', null, lbl);
+        opt.value = val;
+        snapSel.append(opt);
+      }
+      snapSel.addEventListener('change', () => {
+        snapMode = snapSel.value === 'exact' ? 'exact' : 'grid';
+        errorMsg = '';
+        syncUi();
+      });
+      snapRow.append(snapSel);
+
+      const promptWrap = el('div');
+      const promptInput = el('textarea', 'h3cet-extend-prompt');
+      promptInput.dataset.extendPrompt = boxId;
+      promptInput.placeholder = 'Optional prompt guidance for extended motion…';
+      promptInput.setAttribute('aria-label', 'Extend prompt guidance');
+      promptInput.value = extendPrompt;
+      promptInput.addEventListener('input', () => {
+        extendPrompt = promptInput.value;
+      });
+      promptWrap.append(promptInput);
+
+      const audioCheckRow = el('label', 'h3cet-pop-check');
+      const carryAudioIn = el('input');
+      carryAudioIn.type = 'checkbox';
+      carryAudioIn.dataset.extendCarryAudio = boxId;
+      carryAudioIn.setAttribute('aria-label', 'Carry audio across extension');
+      carryAudioIn.addEventListener('change', () => {
+        carryAudio = Boolean(carryAudioIn.checked);
+        syncUi();
+      });
+      audioCheckRow.append(carryAudioIn, el('span', null, 'Carry audio'));
+
+      const audioModeRow = el('label', 'h3cet-extend-row');
+      audioModeRow.append(el('span', null, 'Audio continuation'));
+      const audioModeSel = el('select');
+      audioModeSel.dataset.extendAudioMode = boxId;
+      audioModeSel.setAttribute('aria-label', 'Audio continuation mode');
+      for (const [val, lbl] of [['freeze', 'Freeze (anchor existing audio)'], ['guide', 'Guide (soft continuation)']]) {
+        const opt = el('option', null, lbl);
+        opt.value = val;
+        audioModeSel.append(opt);
+      }
+      audioModeSel.addEventListener('change', () => {
+        audioContinuation = audioModeSel.value === 'guide' ? 'guide' : 'freeze';
+        syncUi();
+      });
+      audioModeRow.append(audioModeSel);
+
+      const rippleRow = el('label', 'h3cet-pop-check');
+      const rippleIn = el('input');
+      rippleIn.type = 'checkbox';
+      rippleIn.dataset.extendRipple = boxId;
+      rippleIn.setAttribute('aria-label', 'Ripple following clips on track');
+      rippleIn.checked = ripple;
+      rippleIn.addEventListener('change', () => {
+        ripple = Boolean(rippleIn.checked);
+        errorMsg = '';
+        syncUi();
+      });
+      rippleRow.append(rippleIn, el('span', null, 'Ripple following clips on track'));
+
+      const summaryEl = el('div', 'h3cet-extend-summary');
+      summaryEl.dataset.extendSummary = boxId;
+
+      const errorEl = el('div', 'h3cet-extend-error');
+      errorEl.dataset.extendError = boxId;
+      errorEl.setAttribute('role', 'alert');
+      errorEl.hidden = true;
+
+      const foot = el('div', 'h3cet-extend-foot');
+      const cancelBtn = el('button', 'h3cet-btn', 'Cancel');
+      cancelBtn.type = 'button';
+      cancelBtn.addEventListener('click', () => this._closeSubPopover({ restoreFocus: true }));
+
+      const extendBtn = el('button', 'h3cet-btn', 'Extend');
+      extendBtn.type = 'button';
+      extendBtn.dataset.extendConfirm = boxId;
+
+      const extendRenderBtn = el('button', 'h3cet-btn is-primary', 'Extend & Render');
+      extendRenderBtn.type = 'button';
+      extendRenderBtn.dataset.extendAndRender = boxId;
+      primaryConfirmBtn = extendBtn;
+
+      foot.append(cancelBtn, extendBtn, extendRenderBtn);
+
+      headDirBtn.addEventListener('click', () => {
+        if (headDirBtn.disabled) return;
+        direction = 'head';
+        this._extendPopoverDir = 'head';
+        errorMsg = '';
+        syncUi();
+      });
+      tailDirBtn.addEventListener('click', () => {
+        if (tailDirBtn.disabled) return;
+        direction = 'tail';
+        this._extendPopoverDir = 'tail';
+        errorMsg = '';
+        syncUi();
+      });
+
+      const runExtend = async ({ andRender = false } = {}) => {
+        if (busy) return;
+        const { curIdx } = resolveClip();
+        if (curIdx < 0) {
+          this._closeSubPopover({ restoreFocus: false });
+          return;
+        }
+        busy = true;
+        errorMsg = '';
+        syncUi();
+        try {
+          await editor.extendClip(curIdx, {
+            direction,
+            deltaFrames,
+            snapMode,
+            contextFrames: editor.host?.context?.() ?? 39,
+            ripple,
+            carryAudio,
+            audioContinuation,
+            extendPrompt: extendPrompt.trim(),
+            andRender,
+          });
+          this._closeSubPopover({ restoreFocus: !andRender });
+        } catch (err) {
+          busy = false;
+          errorMsg = err?.message || 'Could not extend clip.';
+          syncUi();
+        }
+      };
+
+      extendBtn.addEventListener('click', () => { void runExtend({ andRender: false }); });
+      extendRenderBtn.addEventListener('click', () => { void runExtend({ andRender: true }); });
+
+      syncUi = () => {
+        const { curState, curIdx, curBox } = resolveClip();
+        if (!curBox) {
+          this._closeSubPopover({ restoreFocus: false });
+          return;
+        }
+        const curCtx = editor.host?.context?.() ?? 39;
+        const curHead = canGenerativeExtend(curState, curIdx, 'head', { contextFrames: curCtx });
+        const curTail = canGenerativeExtend(curState, curIdx, 'tail', { contextFrames: curCtx });
+        const curElig = direction === 'head' ? curHead : curTail;
+
+        headDirBtn.disabled = busy || !curHead.allowed;
+        headDirBtn.title = curHead.allowed ? '' : curHead.reason;
+        headDirBtn.classList.toggle('is-active', direction === 'head');
+        headDirBtn.setAttribute('aria-pressed', String(direction === 'head'));
+
+        tailDirBtn.disabled = busy || !curTail.allowed;
+        tailDirBtn.title = curTail.allowed ? '' : curTail.reason;
+        tailDirBtn.classList.toggle('is-active', direction === 'tail');
+        tailDirBtn.setAttribute('aria-pressed', String(direction === 'tail'));
+
+        if (!curElig.allowed) {
+          setText(noteEl, curElig.reason);
+        } else if (direction === 'head') {
+          setText(
+            noteEl,
+            curElig.canGenerate
+              ? (curElig.handleFrames > 0
+                ? `Existing trim_in handle (${curElig.handleFrames}f) reveals first; extra frames synthesize a reverse-anchored precursor before frame 0 and automatically shift clip patches & memory anchors.`
+                : 'Synthesizes a reverse-anchored precursor before frame 0 on the H3 frame grid and automatically shifts clip patches & memory anchors.')
+              : curElig.reason,
+          );
+        } else {
+          setText(
+            noteEl,
+            curElig.canGenerate
+              ? (curElig.handleFrames > 0
+                ? `Existing trim_out handle (${curElig.handleFrames}f) reveals first; extra frames synthesize a forward H3 continuation in place.`
+                : 'Synthesizes a forward H3 continuation at the end of this clip in place.')
+              : curElig.reason,
+          );
+        }
+
+        const maxAllowed = Math.max(1, curElig.maxDeltaFrames || 1);
+        framesInput.max = String(maxAllowed);
+        if (String(framesInput.value) !== String(deltaFrames)) framesInput.value = String(deltaFrames);
+        framesInput.disabled = busy || !curElig.allowed;
+
+        for (const { btn, frames } of presetBtns) {
+          const fits = curElig.allowed && frames <= curElig.maxDeltaFrames;
+          btn.disabled = busy || !fits;
+          btn.classList.toggle('is-active', deltaFrames === frames);
+        }
+
+        snapSel.value = snapMode;
+        snapSel.disabled = busy || !curElig.canGenerate;
+        carryAudioIn.checked = carryAudio;
+        carryAudioIn.disabled = busy || !curElig.canGenerate;
+        audioModeSel.value = audioContinuation;
+        audioModeSel.disabled = busy || !curElig.canGenerate || !carryAudio;
+        promptInput.disabled = busy || !curElig.canGenerate;
+        rippleRow.hidden = !tracks.enabled(curState);
+        rippleIn.disabled = busy;
+
+        let previewPlan = null;
+        let planErr = '';
+        if (curElig.allowed && Number.isInteger(deltaFrames) && deltaFrames >= 1) {
+          try {
+            const rendered = model.renderedFrames(curState, curIdx);
+            const trimIn = Number.isInteger(curBox.trim_in) && curBox.trim_in > 0 ? curBox.trim_in : 0;
+            const trimOut = Number.isInteger(curBox.trim_out) ? Math.min(rendered, curBox.trim_out) : null;
+            previewPlan = planGenerativeExtend({
+              renderedFrames: rendered,
+              direction,
+              deltaFrames,
+              trimIn,
+              trimOut,
+              fresh: curElig.fresh,
+              contextFrames: curCtx,
+              timelineContextFrames: curCtx,
+              snapMode,
+              maxFrames: model.maxFrames(curState),
+              carryAudio,
+              audioContinuation,
+              imported: curElig.imported,
+              hasFreeze: curElig.hasFreeze,
+              rawBoxFrames: Number.isFinite(Number(curBox.frames)) ? Math.round(Number(curBox.frames)) : rendered,
+              prompt: extendPrompt.trim(),
+            });
+          } catch (err) {
+            planErr = err?.message || 'Invalid extend parameters.';
+          }
+        }
+
+        if (previewPlan) {
+          if (!previewPlan.needs_generation) {
+            setText(
+              summaryEl,
+              `Handle reveal only: +${previewPlan.revealed_handle_frames}f (${model.seconds(previewPlan.visible_frames_after)}s total) · No GPU render needed`,
+            );
+          } else {
+            const revealPart = previewPlan.revealed_handle_frames > 0
+              ? `reveal ${previewPlan.revealed_handle_frames}f + `
+              : '';
+            setText(
+              summaryEl,
+              `${revealPart}generate +${previewPlan.generated_new_frames}f → ${previewPlan.new_box_frames}f (${model.seconds(previewPlan.visible_frames_after)}s visible)`,
+            );
+          }
+        } else {
+          setText(summaryEl, '');
+        }
+
+        const shownErr = errorMsg || planErr;
+        errorEl.hidden = !shownErr;
+        setText(errorEl, shownErr);
+
+        const canSubmit = !busy && Boolean(previewPlan) && !planErr;
+        extendBtn.disabled = !canSubmit;
+        setText(extendBtn, previewPlan && !previewPlan.needs_generation ? 'Reveal Handle' : 'Extend');
+        const needsGen = Boolean(previewPlan?.needs_generation);
+        extendRenderBtn.hidden = !needsGen;
+        extendRenderBtn.disabled = !canSubmit || !needsGen;
+      };
+
+      pop.append(seg, noteEl, presetsRow, customRow, snapRow, promptWrap, audioCheckRow, audioModeRow, rippleRow, summaryEl, errorEl, foot);
+      syncUi();
+    }, {
+      className: 'h3cet-extend-menu',
+      preferUp: true,
+      align: 'left',
+      role: 'dialog',
+      ariaLabel: `Generative Extend Clip ${idx + 1}`,
+      initialFocus: () => primaryConfirmBtn,
+      onClose: () => {
+        this._extendPopoverDir = null;
+      },
+      sync: () => syncUi(),
     });
   }
 
