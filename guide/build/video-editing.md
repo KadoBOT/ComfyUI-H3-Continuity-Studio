@@ -40,6 +40,18 @@ Plain-key shortcuts stay active across Studio whenever focus is outside text inp
 | ++ctrl+z++ / ++ctrl+y++ (++cmd+z++ / ++cmd+shift+z++) | Undo / Redo (covers trims, splits, patches, bypass, comping, promote, flatten, and markers). |
 | ++ctrl++ + wheel | Zoom the Timeline (up to 16×). |
 
+When the Stage bounding-box overlay (**Draw boxes on Stage**) is open, focus-aware keyboard and single-pointer controls adjust boxes without dragging:
+
+| Stage box control | Action |
+| --- | --- |
+| ++enter++ / ++space++ | Select the focused bounding box on Stage. |
+| ++esc++ | Dismiss an active single-pointer edge stepper first, or close the Stage box overlay. |
+| Arrow keys (++arrow-left++ / ++arrow-right++ / ++arrow-up++ / ++arrow-down++) | Nudge the selected box by `0.5%`, or resize a focused edge/corner handle by `0.5%`. |
+| ++shift++ + Arrow keys / ++page-up++ / ++page-down++ | Resize by `5%` on a focused edge/corner handle (`PageUp` / `PageDown` also resizes the selected box by `5%`; `Shift` + Arrow on a selected box resizes its right/bottom edges by `0.5%`). |
+| ++home++ / ++end++ | Jump a focused edge handle to its minimum or maximum bounds. |
+| Click an edge handle | Open single-pointer stepper buttons for fine (`0.5%`) and coarse (`5%`) resizing without dragging. |
+| ++delete++ / ++backspace++ | Remove the selected Stage box. |
+
 !!! tip "Marking across a cut"
     If **In** falls inside clip *N* and **Out** falls inside the adjacent clip *N+1*, clicking **Edit range** detects the cross-cut selection and opens the **Join & Bridge** panel for that cut instead of showing an error.
 
@@ -204,11 +216,11 @@ Studio automatically chooses the fastest lossless path and labels the button acc
 
 | Mode | Button label | When it runs | How it works |
 | --- | --- | --- | --- |
-| **Instant Flatten (CPU)** | **Bake edits (instant)** | All active spans align on the 17-frame grid with `Fade In = 0`, `Fade Out = 0`, and no gain envelopes, freezes, or legacy layers (including a single full-clip unfaded AI patch). | Stitches H3 `.safetensors` latents and media directly on CPU with zero VAE loss. |
-| **GPU Flatten** | **Bake edits** | The comp includes edge fades, off-grid trims/spans, CPU Mute/Duck gain envelopes, a freeze hold, or legacy video layers. | Queues a short ComfyUI pass (~5 s) encoding composited video and audio through the VAEs so the flattened take stays a first-class anchor for **Continue**, patches, **H3 Continuity Protection**, and visual memory. |
+| **Instant Flatten (CPU)** | **Bake edits (instant)** | All active spans align on the 17-frame grid with `Fade In = 0`, `Fade Out = 0`, normal playback (`speed == 1.0`, `reverse: false`), and no spatial masks, gain envelopes, freezes, or legacy layers (including a single full-clip unfaded, unmasked AI patch). | Stitches H3 `.safetensors` latents and media directly on CPU with zero VAE loss. |
+| **GPU Flatten** | **Bake edits** | The comp includes retimed or reversed clips (`speed != 1.0`, `reverse: true`), active spatial masks (`spatial_mask`), edge fades, off-grid trims/spans, CPU Mute/Duck gain envelopes, a freeze hold, or legacy video layers. | Queues a short ComfyUI pass (~5 s) that encodes the composited video and audio through the VAEs so the flattened take stays a full first-class anchor for **Continue**, future patches, **H3 Continuity Protection** (passed through during flatten), and visual memory. |
 
 !!! info "Unrendered-draft protection"
-    If an active (non-bypassed) AI patch on the clip has not been rendered yet, **Bake edits** stays disabled and names the draft patch. Render, bypass, or delete that draft first so unrendered work is never silently discarded.
+    Unrendered-draft blocking runs **first**—before legacy video layers, freeze holds, or retiming are evaluated. If an active (non-bypassed) AI patch on the clip has not been rendered yet, **Bake edits** stays disabled and names the draft patch. Render, bypass, or delete that draft first so unrendered work is never silently discarded.
 
 ## Unblocked Insertion Bridges and AI Draft Bridge
 
@@ -217,6 +229,6 @@ Insertion bridges work across edited clips without requiring unedited, grid-exac
 - **Works across edited clips:** Insert a bridge between trimmed (`trim_in`/`trim_out`), razor-split (`source_take`), exact-length, outdated (`kept`), patched, or stacked clips whenever each side has at least **5 visible frames** (and no [locked recording](../sound/dialogue.md#lock-a-recording) forbids adding time).
 - **Automatic edge extraction:** On-grid intact edges slice latents directly with zero VAE re-encode; off-grid or faded/composited edges decode and encode automatically through `H3C_Timeline.vae` (and `H3C_Timeline.audio_vae` when `carry_audio` is on).
 - **Edge-stale indicators:** Bridges track fingerprints of both adjacent edges (`before_edge_digest`, `after_edge_digest`). Trimming or patching an edge next to a rendered bridge displays an **Edge stale · re-render** badge.
-- **AI Draft Bridge:** Inside **Settings → Bridge**, click **AI Draft Bridge** to have your wired `Generate Text` node (or HTTP AI backend) inspect both clips' boundary frames and prompts (across **Continuation Insert**, **First-to-Last Insert**, and **In-Place Replace (0s)** modes) and draft a transition prompt. Like chunk AI Assist, it never auto-renders.
+- **AI Draft Bridge:** Inside **Continuity → Bridge**, click **AI Draft Bridge** to have your wired `Generate Text` node (or HTTP AI backend) inspect both clips' boundary frames and prompts (across **Continuation Insert**, **First-to-Last Insert**, and **In-Place Replace (0s)** modes) and draft a transition prompt. Like chunk AI Assist, it never auto-renders.
 
 For zero-time cut transitions that keep total duration and locked audio intact, use **In-Place Replace (0s)** (`mode: "edit"`); legacy `mode: "replace"` bridges remain disabled—see [Joins and bridges](../continuity/joins-and-bridges.md#replacement-bridges).

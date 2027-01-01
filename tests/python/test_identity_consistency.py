@@ -1173,5 +1173,215 @@ class IdentityMatrixRouteTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(resp_503.status, 503)
 
 
+class LoadClipSampleStreamingTest(unittest.TestCase):
+    """Tests for single-pass streaming 3-frame MP4 loading in `_load_clip_sample_from_disk`."""
+
+    @staticmethod
+    def _write_test_mp4(path: str, n_frames: int, *, h: int = 300, w: int = 400) -> None:
+        import av
+
+        with av.open(path, mode="w") as out:
+            stream = out.add_stream("libx264", rate=24)
+            stream.width = w
+            stream.height = h
+            stream.pix_fmt = "yuv420p"
+            stream.options = {"preset": "ultrafast", "crf": "28"}
+            yy = np.linspace(0, 60, h, dtype=np.uint8)[:, None]
+            xx = np.linspace(0, 60, w, dtype=np.uint8)[None, :]
+            for i in range(n_frames):
+                rgb = np.empty((h, w, 3), dtype=np.uint8)
+                rgb[:, :, 0] = (yy + (i * 11) % 190).astype(np.uint8)
+                rgb[:, :, 1] = (xx + (i * 17) % 190).astype(np.uint8)
+                rgb[:, :, 2] = (255 - (i * 7) % 200)
+                frame = av.VideoFrame.from_ndarray(rgb, format="rgb24")
+                for pkt in stream.encode(frame):
+                    out.mux(pkt)
+            for pkt in stream.encode():
+                out.mux(pkt)
+
+    @staticmethod
+    def _reference_decode_3_frames(path: str, *, max_side: int = 256) -> np.ndarray:
+        import av
+
+        with av.open(path) as container:
+            stream = next(s for s in container.streams if s.type == "video")
+            decoded = [frame.to_ndarray(format="rgb24") for frame in container.decode(stream)]
+        n_f = len(decoded)
+        picks = [decoded[0], decoded[n_f // 2], decoded[n_f - 1]]
+        resized = [ic._resize_frame_rgb(f, max_side=max_side) for f in picks]
+        return np.stack(resized, axis=0)
+
+    def test_streaming_load_matches_full_decode_reference_across_frame_counts_and_zero_metadata(self):
+        import os
+        import tempfile
+        from unittest import mock
+        import av
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1-frame ([0, 0, 0]), 2-frame ([0, 1, 1]), odd-frame (17), and even-frame (24)
+            for n_frames in (1, 2, 17, 24):
+                with self.subTest(n_frames=n_frames):
+                    fname = f"clip_{n_frames}.mp4"
+                    fpath = os.path.join(tmp, fname)
+                    self._write_test_mp4(fpath, n_frames, h=300, w=400)
+                    ref = self._reference_decode_3_frames(fpath, max_side=256)
+
+                    arr, src_kind = ic._load_clip_sample_from_disk(
+                        tmp, {"video": {"file": fname}}, max_side=256
+                    )
+                    self.assertEqual(src_kind, "video")
+                    self.assertIsNotNone(arr)
+                    self.assertEqual(arr.dtype, np.uint8)
+                    self.assertEqual(arr.shape, ref.shape)
+                    self.assertEqual(arr.shape[0], 3)
+                    np.testing.assert_array_equal(arr, ref)
+
+            # Zero, underestimated, and overestimated stream.frames metadata must all match
+            # the exact full-decode reference [0, actual_n // 2, actual_n - 1]
+            clip17_path = os.path.join(tmp, "clip_17.mp4")
+            ref_17 = self._reference_decode_3_frames(clip17_path, max_side=256)
+            real_open = av.open
+
+            class _StreamProxy:
+                def __init__(self, real_stream, fake_frames):
+                    self._real = real_stream
+                    self.frames = fake_frames
+                    self.type = real_stream.type
+
+                def __getattr__(self, name):
+                    return getattr(self._real, name)
+
+            class _ContainerProxy:
+                def __init__(self, real_container, fake_frames):
+                    self._real = real_container
+                    self._fake_frames = fake_frames
+
+                def __enter__(self):
+                    self._real.__enter__()
+                    return self
+
+                def __exit__(self, exc_type, exc, tb):
+                    return self._real.__exit__(exc_type, exc, tb)
+
+                @property
+                def streams(self):
+                    return [
+                        _StreamProxy(s, self._fake_frames) if s.type == "video" else s
+                        for s in self._real.streams
+                    ]
+
+                def decode(self, stream):
+                    target = stream._real if isinstance(stream, _StreamProxy) else stream
+                    return self._real.decode(target)
+
+            # Cases:
+            # - 0: missing metadata (triggers second-pass midpoint fetch)
+            # - 1, 3: underestimated stream.frames (must not stop early at frame 0 or 2)
+            # - 16: slightly underestimated with same midpoint (16 // 2 == 8 -> single pass)
+            # - 25: overestimated with wrong midpoint (25 // 2 == 12 != 8)
+            # - 33: overestimated with hint_mid == last_idx (33 // 2 == 16 != 8)
+            # - 100: wildly overestimated with hint_mid past EOF (must not duplicate last frame)
+            for fake_frames, expected_opens in (
+                (0, 2),
+                (1, 2),
+                (3, 2),
+                (16, 1),
+                (17, 1),
+                (25, 2),
+                (33, 2),
+                (100, 2),
+            ):
+                with self.subTest(fake_stream_frames=fake_frames):
+                    open_count = 0
+
+                    def _fake_open(p, *a, _ff=fake_frames, **kw):
+                        nonlocal open_count
+                        open_count += 1
+                        return _ContainerProxy(real_open(p, *a, **kw), _ff)
+
+                    with mock.patch.object(av, "open", side_effect=_fake_open):
+                        arr_meta, kind_meta = ic._load_clip_sample_from_disk(
+                            tmp, {"video": {"file": "clip_17.mp4"}}, max_side=256
+                        )
+                    self.assertEqual(kind_meta, "video")
+                    self.assertEqual(open_count, expected_opens)
+                    np.testing.assert_array_equal(arr_meta, ref_17)
+
+    def test_120_frame_mp4_converts_at_most_three_frames_with_bounded_memory(self):
+        import os
+        import tempfile
+        import tracemalloc
+        from unittest import mock
+        import av
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fname = "clip_120.mp4"
+            fpath = os.path.join(tmp, fname)
+            self._write_test_mp4(fpath, 120, h=360, w=640)
+            ref = self._reference_decode_3_frames(fpath, max_side=256)
+
+            real_open = av.open
+            to_ndarray_calls = 0
+
+            class _FrameSpy:
+                def __init__(self, real_frame):
+                    self._real = real_frame
+
+                def to_ndarray(self, *args, **kwargs):
+                    nonlocal to_ndarray_calls
+                    to_ndarray_calls += 1
+                    return self._real.to_ndarray(*args, **kwargs)
+
+                def __getattr__(self, name):
+                    return getattr(self._real, name)
+
+            class _ContainerSpy:
+                def __init__(self, real_container):
+                    self._real = real_container
+
+                def __enter__(self):
+                    self._real.__enter__()
+                    return self
+
+                def __exit__(self, exc_type, exc, tb):
+                    return self._real.__exit__(exc_type, exc, tb)
+
+                @property
+                def streams(self):
+                    return self._real.streams
+
+                def decode(self, *args, **kwargs):
+                    for frame in self._real.decode(*args, **kwargs):
+                        yield _FrameSpy(frame)
+
+                def demux(self, *args, **kwargs):
+                    return self._real.demux(*args, **kwargs)
+
+                def seek(self, *args, **kwargs):
+                    return self._real.seek(*args, **kwargs)
+
+            tracemalloc.start()
+            try:
+                with mock.patch.object(av, "open", side_effect=lambda p, *a, **kw: _ContainerSpy(real_open(p, *a, **kw))):
+                    arr, src_kind = ic._load_clip_sample_from_disk(
+                        tmp, {"video": {"file": fname}}, max_side=256
+                    )
+                _, peak_bytes = tracemalloc.get_traced_memory()
+            finally:
+                tracemalloc.stop()
+
+            self.assertEqual(src_kind, "video")
+            self.assertEqual(arr.shape, (3, 144, 256, 3))
+            self.assertEqual(arr.dtype, np.uint8)
+            self.assertLessEqual(to_ndarray_calls, 3, f"Expected <= 3 to_ndarray calls, got {to_ndarray_calls}")
+            self.assertEqual(to_ndarray_calls, 3)
+            self.assertLess(
+                peak_bytes,
+                16 * 1024 * 1024,
+                f"Peak Python memory {peak_bytes / (1024 * 1024):.2f} MiB exceeded 16 MiB bound",
+            )
+            np.testing.assert_array_equal(arr, ref)
+
+
 if __name__ == "__main__":
     unittest.main()

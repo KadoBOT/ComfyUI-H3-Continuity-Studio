@@ -12,10 +12,10 @@ The Timeline contains **clips**, each with its own prompt, seed, length and join
 | Resize or trim a clip | Drag an **unrendered** clip's right edge to resize its `frames` (snapping to H3's frame grid unless [Exact length](exact-lengths.md) is on; with [beats detected](../sound/audio.md#add-audio) and **Snap to beats** ticked, it snaps to beats). Drag either edge of a **rendered** clip to trim it non-destructively without re-rendering (`Shift+Drag` to Slip or Slide). |
 | Find a moment | Click or drag the `24px` ruler or its playhead scrubber handle: the unified playhead moves across every lane and the [video so far or the full video](../output/full-video-and-projects.md#the-full-video) plays from that moment. |
 | Select a clip | Click it. The Right Inspector and the Stage follow. Use `Shift+Click`, `Ctrl/Cmd+Click`, or marquee drag to select multiple clips. |
-| Edit a join or bridge | Select the following clip and open **Settings → Join with previous clip / Bridge**, or click the bridge diamond on the join. |
-| Add another video of a clip's time | **+ Video** in the clip's **Settings** tab: a second angle that the clip swaps to. See [Videos in one clip](video-layers.md). |
+| Edit a join or bridge | Select the following clip and open **Continuity → Join with previous clip / Bridge**, or click the bridge diamond on the join. |
+| Add another video of a clip's time | **+ Video** in the clip's **Continuity** tab: a second angle that the clip swaps to. See [Videos in one clip](video-layers.md). |
 | Move, copy or delete | Use the clip header controls (`Play join`, reorder, copy, delete). The copy gets a new seed. |
-| Split a clip | Press **S** at the playhead for an instant non-destructive razor split (`source_take` on rendered clips, zero file duplication), or use **Split before Shot N** in the clip's **Shots** tab when a prompt has multiple `[Shot N]` stages. |
+| Split a clip | Press **S** at the playhead for an instant non-destructive razor split (`source_take` on rendered clips, zero file duplication), or use **Split before Shot N** in the clip's **Still shots** tab when a prompt has multiple `[Shot N]` stages. |
 | Work in Expanded Timeline view | Click the **Expand timeline** icon button beside Zoom to open the full-screen workspace with visual **Memory** wires, a nested **`↳ Bridges`** lane, inline playback, addable lanes, and the Floating **Composer**. Click **Viewer** (or press **Esc**) to return; see [Expanded timeline and Composer](expanded-timeline.md). |
 
 !!! tip "Non-destructive editing, sub-clip patches, and take comping"
@@ -57,22 +57,22 @@ A **bridge** is a generated move between two rendered clips; see [Joins and brid
 
 ## Inspector tabs, section by section
 
-**Prompt tab (Clip prompt, Sections/Raw text & Story beat)**
+**Clip tab (Clip prompt, Sections/Raw text & Story beat)**
 :   Edit the clip's **Prompt** in **Sections** or **Raw text** mode, insert `@imageN` / `@audioN` / `@videoN` mentions, and manage Story beat actions. See [Writing prompts](prompts.md).
 
-**Shots tab (First & last frame, Timed shots & Scene map)**
-:   Pick or upload [First and last frames](frame-guides.md), manage timed-shot guides and shot splits, **Scene maps** ([Scene maps](scene-maps.md)), and accepted appearance plates.
-
-**Takes tab (Saved takes, Add to Comp & Continuity check)**
-:   Review, rate, and switch saved [takes](../continuity/takes.md), click **Add to Comp** to layer a saved take over `[In, Out]` with zero GPU render, and inspect [continuity check](../continuity/check.md) results.
-
-**Settings tab (Length, Seed, Join, Bridge, Visual memory, Loop to start, FLF2VA & Layers)**
+**Continuity tab (Length, Seed, Join, Bridge, Visual memory, Loop to start, FLF2VA & Layers)**
 :   Configure clip **Length** (with **Exact length** for [frame-exact edits](exact-lengths.md)), **Seed** & **Seed mode**, join type, **Bridge** controls (**Insert bridge** and **AI Draft Bridge**), [Visual memory](../continuity/visual-memory.md), **+ Video** layers ([Videos in one clip](video-layers.md)), **Loop to start** on the last clip ([Seamless loop](frame-guides.md#seamless-loop-loop-to-start) — turns the final clip's closing frame into Clip 1's opening frame for infinite looping videos), and **First & Last Frame + Cached References** (an experimental per-clip switch right under **First & last frame** / **Loop to start** that converts first, last and reference images into reusable cached references for FLF2VA workflows).
 
     On a clip that currently runs as Reference-guided video (`REF2VA`), **First & Last Frame + Cached References** reads **Switch to First & Last Frame**. Turning it on adopts accepted First and Last guides as the clip's start and end frames and turns mentioned images into cached image references. Audio it mentions (`@audio1`, or an audio clip in the audio lane under this clip) stays an audio reference, encoded by the H3 audio VAE exactly as REF2VA encodes it and numbered before any cached audio references. Use FLF2VA base weights together with FLF2VA-compatible LoRAs (disable Ref2VA-trained LoRAs such as LMS sharpness that patch `adaln_proj` and can break Frame 0 locking). The switch is disabled with the reason shown inline when the clip cannot convert:
 
     - **Raw video** (`@video1`, `@video_audio1`): the Studio cannot convert raw video to a cached reference. Create a cached video reference with RefForge's **Create H3 RefMod** node, assign it under **Cached references** on the **References** view, and mention that slot instead.
-    - **No First frame** on a fresh clip: choose one under **First & last frame** or accept a First guide under **Shots**.
+    - **No First frame** on a fresh clip: choose one under **First & last frame** or accept a First guide under **Still shots**.
+
+**Takes tab (Saved takes, Add to Comp & Continuity check)**
+:   Review, rate, and switch saved [takes](../continuity/takes.md), click **Add to Comp** to layer a saved take over `[In, Out]` with zero GPU render, and inspect [continuity check](../continuity/check.md) results.
+
+**Still shots tab (First & last frame, Timed shots & Scene map)**
+:   Pick or upload [First and last frames](frame-guides.md), manage timed-shot guides and shot splits, **Scene maps** ([Scene maps](scene-maps.md)), and accepted appearance plates.
 
 ## Rendering
 
@@ -101,7 +101,7 @@ If the next clip's saved starting frames cannot be reused (for example, it was r
 
 ### Checkpoints and duplicating a project
 
-Studio keeps your live draft in `user/__system/h3c_projects/<project_id>/` without duplicating media files.
+Studio keeps your live draft in `user/__system/h3c_projects/studio.sqlite3` without duplicating media files.
 
 - **Saved · Checkpoints ▾** (in the 44px header): save or restore lightweight JSON **Checkpoints** recording the Timeline, Story brief, Cast registry and active take pointers. Any take referenced by a checkpoint is protected during Takes cleanup.
 - **Project settings → Duplicate project**: fork the current Timeline, prompts, Cast and settings into a new independent project with its own render folder (`output/h3_sequences/<new_name>/`) so you can explore an alternate cut without overwriting the original renders.

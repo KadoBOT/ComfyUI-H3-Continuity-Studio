@@ -2663,6 +2663,95 @@ class ProjectStoreTest(unittest.TestCase):
         self.assertEqual(project_store.cleanup_stale_deleting_media(), 1)
         self.assertFalse((self.sequences_dir / staged_names[0]).exists())
 
+    def test_list_checkpoints_uses_scalar_box_count_without_reading_timeline_json(self):
+        from h3_continuity import studio_db
+
+        pid = "proj-cp-box-count"
+        seq = "seq_cp_box_count"
+        tl_three = document([box("b1", 22, prompt="One"), box("b2", 22, prompt="Two"), box("b3", 22, prompt="Three")])
+        tl_empty = document([])
+        project_store.save_current(pid, title="Box Count Check", sequence=seq, timeline=tl_three)
+
+        cp_three = project_store.save_checkpoint(pid, "Three Boxes", timeline=tl_three, sequence=seq)
+        cp_empty = project_store.save_checkpoint(pid, "Empty Boxes", timeline=tl_empty, sequence=seq)
+
+        with studio_db.transaction() as db:
+            # Verify stored scalar box_count on save_checkpoint rows.
+            stored = {
+                row["id"]: row["box_count"]
+                for row in db.execute(
+                    "SELECT id, box_count FROM project_checkpoints WHERE project_id = ?", (pid,)
+                ).fetchall()
+            }
+            self.assertEqual(stored[cp_three["id"]], 3)
+            self.assertEqual(stored[cp_empty["id"]], 0)
+
+            # Seed a malformed timeline_json row and a divergent box_count row to prove
+            # list_checkpoints reads box_count directly and never parses timeline_json.
+            db.execute(
+                """
+                INSERT INTO project_checkpoints
+                    (id, project_id, name, sequence, box_count, timeline_json, active_takes_json, created)
+                VALUES
+                    ('cp_malformed', ?, 'Malformed Row', ?, 0, '{corrupt json', 'not-json', 1.0),
+                    ('cp_scalar', ?, 'Scalar Source', ?, 7, '{"version":1,"boxes":[]}', 'null', 2.0)
+                """,
+                (pid, seq, pid, seq),
+            )
+
+        traced_sql: list[str] = []
+        json_loads_args: list[str] = []
+        real_connect = studio_db.connect
+        real_loads = project_store.json.loads
+
+        from contextlib import contextmanager
+
+        @contextmanager
+        def _tracing_connect(*args, **kwargs):
+            with real_connect(*args, **kwargs) as conn:
+                conn.set_trace_callback(traced_sql.append)
+                try:
+                    yield conn
+                finally:
+                    conn.set_trace_callback(None)
+
+        def _spy_loads(s, *args, **kwargs):
+            json_loads_args.append(s)
+            return real_loads(s, *args, **kwargs)
+
+        with (
+            mock.patch.object(studio_db, "connect", side_effect=_tracing_connect),
+            mock.patch.object(project_store.json, "loads", side_effect=_spy_loads),
+        ):
+            listed = project_store.list_checkpoints(pid)
+
+        self.assertEqual(len(listed), 4)
+        self.assertTrue(traced_sql, "Expected SQL trace from list_checkpoints")
+        for stmt in traced_sql:
+            self.assertNotIn("timeline_json", stmt.lower())
+        for arg in json_loads_args:
+            self.assertNotIn("corrupt json", str(arg))
+            self.assertNotIn('"boxes"', str(arg))
+
+        by_id = {item["id"]: item for item in listed}
+        self.assertEqual(
+            set(by_id[cp_three["id"]].keys()),
+            {"id", "project_id", "name", "created", "sequence", "active_takes", "boxes"},
+        )
+        self.assertEqual(by_id[cp_three["id"]]["boxes"], 3)
+        self.assertEqual(by_id[cp_empty["id"]]["boxes"], 0)
+        self.assertEqual(by_id["cp_scalar"]["boxes"], 7)
+        self.assertIsNone(by_id["cp_scalar"]["active_takes"])
+        self.assertEqual(by_id["cp_malformed"]["boxes"], 0)
+        self.assertEqual(by_id["cp_malformed"]["active_takes"], {})
+
+        # Ordering remains newest first (created DESC, id DESC).
+        self.assertEqual([item["id"] for item in listed[-2:]], ["cp_scalar", "cp_malformed"])
+
+        # Single-checkpoint reads still return the full timeline unchanged.
+        full = project_store.get_checkpoint(pid, cp_three["id"])
+        self.assertEqual(len(full["timeline"]["boxes"]), 3)
+
 
 if __name__ == "__main__":
     unittest.main()
