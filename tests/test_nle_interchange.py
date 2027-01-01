@@ -3627,6 +3627,20 @@ class NleExportFailFastAndOtioPathModeTests(unittest.TestCase):
             setattr(tl, k, v)
         return tl
 
+    @staticmethod
+    def _patch_stacks(fake_stacks):
+        import contextlib
+        from unittest import mock
+        import h3_continuity
+
+        @contextlib.contextmanager
+        def _cm():
+            with mock.patch.dict(sys.modules, {"h3_continuity.stacks": fake_stacks}), \
+                 mock.patch.object(h3_continuity, "stacks", fake_stacks, create=True):
+                yield fake_stacks
+
+        return _cm()
+
     def test_prepare_manifest_propagates_stack_errors_and_rejects_stale_stack_files(self):
         from unittest import mock
 
@@ -3659,7 +3673,7 @@ class NleExportFailFastAndOtioPathModeTests(unittest.TestCase):
 
             # 1. host_stacks.substitute exception propagates under materialize_stacks=True
             fake_err = SimpleNamespace(substitute=mock.Mock(side_effect=RuntimeError("stack build failed")))
-            with mock.patch.dict(sys.modules, {"h3_continuity.stacks": fake_err}):
+            with self._patch_stacks(fake_err):
                 with self.assertRaisesRegex(RuntimeError, "stack build failed"):
                     nle_export._prepare_manifest_and_audio(
                         parsed, folder=str(tmp), manifest=None, materialize_stacks=True, audio_roots=None
@@ -3667,7 +3681,7 @@ class NleExportFailFastAndOtioPathModeTests(unittest.TestCase):
 
             # 2. Omitted stack entry fails under materialize_stacks=True and never falls back to stale stack@c1.mp4
             fake_omit = SimpleNamespace(substitute=mock.Mock(return_value=(base_manifest, [])))
-            with mock.patch.dict(sys.modules, {"h3_continuity.stacks": fake_omit}):
+            with self._patch_stacks(fake_omit):
                 with self.assertRaisesRegex(ValueError, "c1"):
                     nle_export._prepare_manifest_and_audio(
                         parsed, folder=str(tmp), manifest=None, materialize_stacks=True, audio_roots=None
@@ -3693,7 +3707,7 @@ class NleExportFailFastAndOtioPathModeTests(unittest.TestCase):
                 patches=[[{"id": "p1", "kind": "audio_patch", "audio_mode": "mute", "in_frame": 0, "out_frame": 24}]],
             )
             fake_boom = SimpleNamespace(substitute=mock.Mock(side_effect=AssertionError("must not call substitute")))
-            with mock.patch.dict(sys.modules, {"h3_continuity.stacks": fake_boom}):
+            with self._patch_stacks(fake_boom):
                 res = nle_export.export_timeline(
                     offline_tl, format="otio", folder=str(offline_dir), materialize_stacks=True
                 )
@@ -3736,7 +3750,7 @@ class NleExportFailFastAndOtioPathModeTests(unittest.TestCase):
                 patches=[[], [{"id": "p2", "kind": "audio_patch", "audio_mode": "mute", "in_frame": 0, "out_frame": 24}]],
             )
             fake_omit = SimpleNamespace(substitute=mock.Mock(return_value=(st_manifest, [])))
-            with mock.patch.dict(sys.modules, {"h3_continuity.stacks": fake_omit}):
+            with self._patch_stacks(fake_omit):
                 ok_range = nle_export.export_timeline(
                     st_tl, format="otio", folder=str(st_dir), materialize_stacks=True, in_frame=0, out_frame=48
                 )
@@ -3762,7 +3776,7 @@ class NleExportFailFastAndOtioPathModeTests(unittest.TestCase):
                 },
             )
             fake_mt_omit = SimpleNamespace(substitute=mock.Mock(return_value=(st_manifest, [])))
-            with mock.patch.dict(sys.modules, {"h3_continuity.stacks": fake_mt_omit}):
+            with self._patch_stacks(fake_mt_omit):
                 mt_ok = nle_export.export_timeline(
                     mt_tl, format="otio", folder=str(st_dir), materialize_stacks=True, in_frame=0, out_frame=48
                 )
