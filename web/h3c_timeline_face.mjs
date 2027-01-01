@@ -1,5 +1,5 @@
 // The Timeline face and native advanced widgets share the Studio editor's saved state.
-import {clipControlState} from './h3c_timeline_model.mjs?v=5700b163df21';
+import {clipControlState} from './h3c_timeline_model.mjs?v=70cf752b5ccc';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable} from './h3c_batch_client.mjs?v=9c57b8fd1a7e';
 import {FLF_REFMODS_COPY, OPTIONAL_SOCKET_COPY, formatUserError} from './h3c_copy.mjs?v=9c6375399648';
