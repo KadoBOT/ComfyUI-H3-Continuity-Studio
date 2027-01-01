@@ -902,5 +902,189 @@ class WaveletOTEndingAnchorTest(unittest.TestCase):
             self.assertEqual(kw['end_feather'], 0)
 
 
+class BatchedRankQuantileOTTest(unittest.TestCase):
+    def test_same_shot_seam_feather_invokes_swd_ot_once_per_active_phase(self):
+        h, w = 24, 32
+        u_perp = wavelet_ot.H3_ORTHO_NULLSPACE_BASIS
+        root_lat = _latent_from_rgb_map(torch.full((1, 3, 5, h, w), 0.12))
+        tail_lat = _latent_from_rgb_map(torch.full((1, 3, 5, h, w), -0.14))
+        gen_lat = _latent_from_rgb_map(torch.full((1, 3, 10, h, w), -0.05))
+        r_st = wavelet_ot.compute_wavelet_phase_stats(root_lat, abs_offset=0)
+        t_st = wavelet_ot.compute_carried_tail_wavelet_stats(tail_lat)
+
+        with mock.patch.object(
+            wavelet_ot, 'apply_trimmed_swd_ot_ll2', wraps=wavelet_ot.apply_trimmed_swd_ot_ll2,
+        ) as swd_spy:
+            out_lat = wavelet_ot.stabilize_wavelet_ot(
+                gen_lat, r_st, abs_offset=12, strength=1.0,
+                tail_stats=t_st, end_stats=None, same_shot=True,
+                seam_feather=8, end_feather=0, seam_ramp=2, end_ramp=0,
+            )
+            self.assertEqual(swd_spy.call_count, 2)
+
+        out_luma = _rgb_map_luma(_latent_to_rgb_map(out_lat)).mean(dim=(0, 2, 3))
+        self.assertLess(abs(float(out_luma[0].item()) - (-0.14)), 0.04)
+        self.assertLess(abs(float(out_luma[-1].item()) - 0.12), 0.03)
+        ortho_err = torch.einsum('bcthw,ck->bthwk', out_lat - gen_lat, u_perp).abs().max().item()
+        self.assertLess(float(ortho_err), 1e-5)
+
+    def test_batched_masked_rank_quantiles_match_reference_torch_quantile_across_edge_cases(self):
+        torch.manual_seed(202612)
+        g_count, n_pts, s_dim = 5, 36, wavelet_ot.SWD_NUM_DIRECTIONS
+        vals_2d = torch.randn(g_count, n_pts, dtype=torch.float32) * 0.25
+        vals_3d = torch.randn(g_count, s_dim, n_pts, dtype=torch.float32) * 0.25
+        vals_2d[2].fill_(0.125)
+        vals_3d[2].fill_(-0.075)
+
+        mask = torch.ones(g_count, n_pts, dtype=torch.bool)
+        mask[1, :8] = False     # high-outlier group (28/36 inliers)
+        mask[3, 3:] = False     # < 4 inliers (3/36 valid)
+        mask[4, 1:] = False     # single valid element (1/36 valid)
+
+        q_bounds = torch.tensor([wavelet_ot.SWD_QUANTILE_LOW, wavelet_ot.SWD_QUANTILE_HIGH], dtype=torch.float32)
+        q_grid = wavelet_ot.SWD_QUANTILE_GRID
+
+        got_2d = wavelet_ot._batched_masked_quantiles(vals_2d, mask, q_bounds)
+        got_3d = wavelet_ot._batched_masked_quantiles(vals_3d, mask, q_grid)
+        for gi in range(g_count):
+            ref_2d = torch.quantile(vals_2d[gi, mask[gi]], q_bounds)
+            ref_3d = torch.quantile(vals_3d[gi, :, mask[gi]], q_grid, dim=-1).T
+            self.assertLess(float((got_2d[gi] - ref_2d).abs().max().item()), 1e-5)
+            self.assertLess(float((got_3d[gi] - ref_3d).abs().max().item()), 1e-5)
+
+        # End-to-end parity of apply_trimmed_swd_ot_ll2 against the reference scalar per-group quantile loop.
+        def _reference_apply_swd_ot(ll2, target, *, alpha=1.0, temporal_smooth=False, pool_tokens=False):
+            b, _, t, h2, w2 = ll2.shape
+            hw2 = h2 * w2
+            rgb_map = wavelet_ot.ll2_to_rgb(ll2)
+            luma_map = wavelet_ot._rgb_luma(rgb_map)
+            anc_p50 = target.luma_p50.to(device=ll2.device, dtype=torch.float32)
+            anc_p85 = target.luma_p85.to(device=ll2.device, dtype=torch.float32)
+            anc_cut = target.outlier_cut.to(device=ll2.device, dtype=torch.float32)
+            s_hi = (1.25 * (anc_p85 - anc_p50)).clamp_min(0.06)
+            rgb2opp = wavelet_ot.H3_RGB_TO_OPPONENT.to(device=ll2.device, dtype=torch.float32)
+            opp2rgb = wavelet_ot.H3_OPPONENT_TO_RGB.to(device=ll2.device, dtype=torch.float32)
+            theta = wavelet_ot.FIBONACCI_SPHERE_16.to(device=ll2.device, dtype=torch.float32)
+            whiten_inv = wavelet_ot.FIBONACCI_WHITEN_INV_16.to(device=ll2.device, dtype=torch.float32)
+            qg = wavelet_ot.SWD_QUANTILE_GRID.to(device=ll2.device, dtype=torch.float32)
+            knots_y = target.knots_y.to(device=ll2.device, dtype=torch.float32)
+            per_token_target = knots_y.ndim == 3
+            per_token = (not pool_tokens) and (hw2 >= 16)
+            x_groups = rgb_map.reshape(b * t, hw2, 3) if per_token else rgb_map.reshape(b, t * hw2, 3)
+            luma_groups = luma_map.reshape(b * t, hw2) if per_token else luma_map.reshape(b, t * hw2)
+            g_n = int(x_groups.shape[0])
+            anc_cut_pooled = anc_cut.mean() if anc_cut.ndim > 0 else anc_cut
+            s_hi_pooled = s_hi.mean() if s_hi.ndim > 0 else s_hi
+            knots_list, lp10_list, lp85_list, cut_list = [], [], [], []
+            for gi in range(g_n):
+                xg, lg = x_groups[gi], luma_groups[gi]
+                cur_p50 = torch.quantile(lg, 0.50)
+                if (per_token and anc_cut.ndim > 0 and int(anc_cut.shape[0]) == t
+                        and s_hi.ndim > 0 and int(s_hi.shape[0]) == t):
+                    anc_cut_g, s_hi_g = anc_cut[gi % t], s_hi[gi % t]
+                else:
+                    anc_cut_g, s_hi_g = anc_cut_pooled, s_hi_pooled
+                dyn_cut = torch.maximum(anc_cut_g, cur_p50 + 1.25 * s_hi_g)
+                inlier = lg <= dyn_cut
+                has_in = int(inlier.sum().item()) >= 4
+                x_in = xg[inlier] if has_in else xg
+                l_in = lg[inlier] if has_in else lg
+                x_mid, lp10, lp85 = wavelet_ot._extract_trimmed_midtone_pool(x_in, l_in)
+                proj_mid = (x_mid @ rgb2opp) @ theta.T
+                knots_list.append(torch.quantile(proj_mid, qg, dim=0))
+                lp10_list.append(lp10)
+                lp85_list.append(lp85)
+                cut_list.append(dyn_cut)
+            knots_x = torch.stack(knots_list, dim=0)
+            l_p10_all = torch.stack(lp10_list, dim=0)
+            l_p85_all = torch.stack(lp85_list, dim=0)
+            cut_all = torch.stack(cut_list, dim=0)
+            if per_token and temporal_smooth and t >= 2:
+                k_c = int(knots_x.shape[1])
+                knots_x = wavelet_ot._smooth_temporal_series(
+                    knots_x.reshape(b, t, k_c, wavelet_ot.SWD_NUM_DIRECTIONS)
+                ).reshape(g_n, k_c, wavelet_ot.SWD_NUM_DIRECTIONS)
+            if per_token_target:
+                k_c = int(knots_x.shape[1])
+                knots_y_eval = knots_y.unsqueeze(0).expand(b, t, k_c, wavelet_ot.SWD_NUM_DIRECTIONS).reshape(
+                    b * t, k_c, wavelet_ot.SWD_NUM_DIRECTIONS)
+                if not per_token:
+                    x_groups = rgb_map.reshape(b * t, hw2, 3)
+                    luma_groups = luma_map.reshape(b * t, hw2)
+                    knots_x = knots_x.unsqueeze(1).expand(b, t, k_c, wavelet_ot.SWD_NUM_DIRECTIONS).reshape(
+                        b * t, k_c, wavelet_ot.SWD_NUM_DIRECTIONS)
+                    l_p10_all = l_p10_all.unsqueeze(1).expand(b, t).reshape(b * t)
+                    l_p85_all = l_p85_all.unsqueeze(1).expand(b, t).reshape(b * t)
+                    cut_all = cut_all.unsqueeze(1).expand(b, t).reshape(b * t)
+            else:
+                knots_y_eval = knots_y
+            delta_g = wavelet_ot._eval_swd_rgb_delta(
+                x_groups, luma_groups, knots_x, knots_y_eval, l_p10_all, l_p85_all, cut_all,
+                rgb2opp=rgb2opp, opp2rgb=opp2rgb, theta=theta, whiten_inv=whiten_inv,
+                alpha=alpha, max_rgb_step=wavelet_ot.SWD_MAX_RGB_STEP,
+            )
+            return ll2 + wavelet_ot.rgb_delta_to_ll2(delta_g.reshape(b, t, h2, w2, 3)).to(dtype=ll2.dtype)
+
+        anc_rgb = torch.randn(1, 3, 4, 6, 6) * 0.20 + 0.05
+        anc_ll2 = _latent_from_rgb_map(anc_rgb) * wavelet_ot.HAAR_2LEVEL_DC_GAIN
+        swd_a = wavelet_ot.compute_trimmed_swd_target(anc_ll2)
+        swd_b = wavelet_ot.compute_trimmed_swd_target(_latent_from_rgb_map(anc_rgb + 0.12) * wavelet_ot.HAAR_2LEVEL_DC_GAIN)
+        swd_per_tok = wavelet_ot._interpolate_swd_targets(swd_a, swd_b, torch.linspace(0.0, 1.0, 4))
+
+        # Mix normal, high-outlier, flat-luma, and bright-shifted tokens across B=2.
+        cur_rgb = torch.randn(2, 3, 4, 6, 6) * 0.22 - 0.10
+        cur_rgb[:, :, 1, :2, :4] = 1.60   # high-outlier highlights (> dyn_cut)
+        cur_rgb[:, :, 2, :, :] = 0.05     # flat-luma token (l_hi - l_lo < 1e-5)
+        cur_ll2 = _latent_from_rgb_map(cur_rgb) * wavelet_ot.HAAR_2LEVEL_DC_GAIN
+
+        for tgt, smooth, pool in (
+            (swd_a, False, False),
+            (swd_a, True, False),
+            (swd_per_tok, True, False),
+            (swd_per_tok, False, True),
+        ):
+            with self.subTest(per_token_target=(tgt.knots_y.ndim == 3), smooth=smooth, pool=pool):
+                got = wavelet_ot.apply_trimmed_swd_ot_ll2(
+                    cur_ll2, tgt, alpha=0.85, temporal_smooth=smooth, pool_tokens=pool)
+                ref = _reference_apply_swd_ot(
+                    cur_ll2, tgt, alpha=0.85, temporal_smooth=smooth, pool_tokens=pool)
+                self.assertLess(float((got - ref).abs().max().item()), 1e-5)
+
+        # Tiny grid (< 4 inliers: N=3) and small midtone pool (mid_mask.sum() < 4: 2 of 5 points in [p10, p85]).
+        tiny_ll2 = _latent_from_rgb_map(torch.randn(1, 3, 1, 1, 3) * 0.2) * wavelet_ot.HAAR_2LEVEL_DC_GAIN
+        got_tiny = wavelet_ot.apply_trimmed_swd_ot_ll2(tiny_ll2, swd_a, alpha=0.90)
+        ref_tiny = _reference_apply_swd_ot(tiny_ll2, swd_a, alpha=0.90)
+        self.assertLess(float((got_tiny - ref_tiny).abs().max().item()), 1e-5)
+
+        small_mid_rgb = torch.tensor([-2.0, 0.0, 0.0, 2.0, 2.0]).view(1, 1, 1, 1, 5).expand(1, 3, 1, 1, 5).clone()
+        small_mid_ll2 = _latent_from_rgb_map(small_mid_rgb) * wavelet_ot.HAAR_2LEVEL_DC_GAIN
+        got_sm = wavelet_ot.apply_trimmed_swd_ot_ll2(small_mid_ll2, swd_a, alpha=0.90, pool_tokens=True)
+        ref_sm = _reference_apply_swd_ot(small_mid_ll2, swd_a, alpha=0.90, pool_tokens=True)
+        self.assertLess(float((got_sm - ref_sm).abs().max().item()), 1e-5)
+
+    def test_apply_trimmed_swd_ot_ll2_has_zero_tensor_item_syncs(self):
+        torch.manual_seed(303)
+        anc_ll2 = _latent_from_rgb_map(torch.randn(1, 3, 4, 6, 6) * 0.2) * wavelet_ot.HAAR_2LEVEL_DC_GAIN
+        swd_a = wavelet_ot.compute_trimmed_swd_target(anc_ll2)
+        swd_b = wavelet_ot.compute_trimmed_swd_target(anc_ll2 + 0.1)
+        swd_per_tok = wavelet_ot._interpolate_swd_targets(swd_a, swd_b, torch.linspace(0.0, 1.0, 4))
+
+        cur_rgb = torch.randn(2, 3, 4, 6, 6) * 0.25 - 0.08
+        cur_rgb[:, :, 1, :2, :4] = 1.50
+        cur_rgb[:, :, 2, :, :] = 0.05
+        cur_ll2 = _latent_from_rgb_map(cur_rgb) * wavelet_ot.HAAR_2LEVEL_DC_GAIN
+        tiny_ll2 = _latent_from_rgb_map(torch.randn(1, 3, 1, 1, 3) * 0.2) * wavelet_ot.HAAR_2LEVEL_DC_GAIN
+
+        def _forbid_item(self_tensor):
+            raise AssertionError('Unexpected Tensor.item() host sync inside apply_trimmed_swd_ot_ll2')
+
+        with mock.patch.object(torch.Tensor, 'item', _forbid_item):
+            wavelet_ot.apply_trimmed_swd_ot_ll2(cur_ll2, swd_a, alpha=0.85, temporal_smooth=False)
+            wavelet_ot.apply_trimmed_swd_ot_ll2(cur_ll2, swd_a, alpha=0.85, temporal_smooth=True)
+            wavelet_ot.apply_trimmed_swd_ot_ll2(cur_ll2, swd_per_tok, alpha=0.85, temporal_smooth=True)
+            wavelet_ot.apply_trimmed_swd_ot_ll2(cur_ll2, swd_per_tok, alpha=0.85, pool_tokens=True)
+            wavelet_ot.apply_trimmed_swd_ot_ll2(tiny_ll2, swd_a, alpha=0.85)
+
+
 if __name__ == '__main__':
     unittest.main()
