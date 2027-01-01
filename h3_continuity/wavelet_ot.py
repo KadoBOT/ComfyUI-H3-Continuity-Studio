@@ -873,13 +873,17 @@ def _guard_ortho_subspace(
                 else:
                     m_ramp5 = e_fade5
         elif end_m is not None and end_feather > 0:
-            eff_end_feather = min(int(end_feather), max(1, t_span - 1))
-            if t_span <= 1:
-                alpha_end = torch.full_like(idx_t, 0.5)
+            if same_shot:
+                eff_end_feather = min(int(end_feather), max(1, t_span - 1))
+                if t_span <= 1:
+                    alpha_end = torch.full_like(idx_t, 0.5)
+                else:
+                    frac_end = (dist_end / float(eff_end_feather)).clamp(0.0, 1.0)
+                    alpha_end = 0.5 * (1.0 - torch.cos(math.pi * frac_end))
+                target_m = end_m + alpha_end.view(1, 1, -1, 1, 1) * (anc_m - end_m)
             else:
-                frac_end = (dist_end / float(eff_end_feather)).clamp(0.0, 1.0)
-                alpha_end = 0.5 * (1.0 - torch.cos(math.pi * frac_end))
-            target_m = end_m + alpha_end.view(1, 1, -1, 1, 1) * (anc_m - end_m)
+                # Post-cut suffix-pinned run: anchor 21D orthogonal mean strictly to pinned ending.
+                target_m = end_m
             m_ramp5 = o_ramp5
         else:
             target_m = anc_m
@@ -1128,16 +1132,16 @@ def stabilize_wavelet_ot(
                     ll2 = apply_trimmed_swd_ot_ll2(
                         ll2, ph_stats.swd, alpha=color_w, token_ramp=end_fade, temporal_smooth=smooth_t)
             elif end_swd is not None and end_feather > 0:
-                eff_end_feather = min(int(end_feather), max(1, t - 1))
-                if t <= 1:
-                    alpha_end = torch.full_like(idx_t, 0.5)
+                if same_shot and ph_stats.swd is not None:
+                    eff_end_feather = min(int(end_feather), max(1, t - 1))
+                    if t <= 1:
+                        alpha_end = torch.full_like(idx_t, 0.5)
+                    else:
+                        frac_end = (dist_end / float(eff_end_feather)).clamp(0.0, 1.0)
+                        alpha_end = 0.5 * (1.0 - torch.cos(math.pi * frac_end))
+                    swd_target = _interpolate_swd_targets(end_swd, ph_stats.swd, alpha_end)
                 else:
-                    frac_end = (dist_end / float(eff_end_feather)).clamp(0.0, 1.0)
-                    alpha_end = 0.5 * (1.0 - torch.cos(math.pi * frac_end))
-                swd_target = (
-                    _interpolate_swd_targets(end_swd, ph_stats.swd, alpha_end)
-                    if ph_stats.swd is not None else end_swd
-                )
+                    swd_target = end_swd
                 ll2 = apply_trimmed_swd_ot_ll2(
                     ll2, swd_target, alpha=color_w, token_ramp=open_ramp,
                     temporal_smooth=smooth_t)
