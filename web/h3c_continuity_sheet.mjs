@@ -3,10 +3,10 @@
 // Plain DOM without ComfyUI imports or innerHTML so Node tests run directly with fake_dom.mjs.
 import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
-import * as model from './h3c_timeline_model.mjs?v=47a6c82dee82';
+import * as model from './h3c_timeline_model.mjs?v=fab153ce3afd';
 import * as tracks from './h3c_tracks.mjs?v=eda290d84150';
 import { promptSections, promptShots } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import { endpointGuide, endpointReference } from './h3c_shot_preview.mjs?v=47a6c82dee82';
+import { endpointGuide, endpointReference } from './h3c_shot_preview.mjs?v=fab153ce3afd';
 
 export const STYLE_ID = 'h3c-continuity-sheet-style';
 export const FILTER_MODES = ['all', 'flagged', 'current_scene'];

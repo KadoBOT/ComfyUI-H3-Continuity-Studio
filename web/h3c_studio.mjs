@@ -1,24 +1,24 @@
-import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=191a65ea3000';
+import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=614983894ecd';
 import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=dda89e891f8f';
-import {LibraryManager} from './h3c_library_manager.mjs?v=4a8c0a20200e';
+import {LibraryManager} from './h3c_library_manager.mjs?v=1603333355f9';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { classifyRenderFailure, estimateRemainingMs, formatDuration, formatRenderFailureForCopy, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=778a7265822b';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=73fc8d0981b9';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=aa6c11ae0b6b';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=3a38097f6450';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
-import { ideaImagesRow } from './h3c_idea_images.mjs?v=78c5ca466180';
+import { ideaImagesRow } from './h3c_idea_images.mjs?v=faeeaa8afefd';
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
-import { addBox, clampMarkers, clipAudioPitchPreserve, clipReverse, clipSpeed, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, reconcileMarkers, removeBridge, renderedFrames, resolveSpatialMaskAtFrame, serialize, setAudioClipMix, snapFrames, snapshotClipPlacements, soundtrackLine, soundtrackSlots, sourceFrameToTimelineOffset, timelineOffsetToSourceFrame, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=47a6c82dee82';
-import { addPictures } from './h3c_pictures.mjs?v=2983f23784f8';
+import { addBox, clampMarkers, clipAudioPitchPreserve, clipReverse, clipSpeed, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, reconcileMarkers, removeBridge, renderedFrames, resolveSpatialMaskAtFrame, serialize, setAudioClipMix, snapFrames, snapshotClipPlacements, soundtrackLine, soundtrackSlots, sourceFrameToTimelineOffset, timelineOffsetToSourceFrame, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=fab153ce3afd';
+import { addPictures } from './h3c_pictures.mjs?v=f4ee05135558';
 import * as tracks from './h3c_tracks.mjs?v=eda290d84150';
 
-import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame as partialTimelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=7c79ade9266b';
-import { buildSequencePlaylist, hasPlayableSequence, normalizeViewerGuide, normalizeViewerZoom, SequencePlayer } from './h3c_sequence_player.mjs?v=2350eb854539';
-import { ComparePlayer } from './h3c_compare_player.mjs?v=d43abb2388dd';
-import {historyShortcut} from './h3c_history.mjs?v=4a0d742e5a1b';
+import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame as partialTimelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=97fc9a03e11c';
+import { buildSequencePlaylist, hasPlayableSequence, normalizeViewerGuide, normalizeViewerZoom, SequencePlayer } from './h3c_sequence_player.mjs?v=2523855d081a';
+import { ComparePlayer } from './h3c_compare_player.mjs?v=c32e8fbe8c1a';
+import {historyShortcut} from './h3c_history.mjs?v=165c4f3d5c35';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
 import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=6ff91d818c20';
@@ -27,17 +27,18 @@ import {createModalFocusManager, getActiveModalLayers, openAccessibleModalDialog
 import {createConfirmDialog, createPromptDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=aeb8cd2731ed';
 import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=7bc0fb5e60f4';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=e29227297560';
-import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=cc9e867df43a';
-import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=c038f4acec4c';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=fb1f9bdf9589';
-import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=dd4eabee7497';
-import {NLE_EXPORT_URL, buildNleExportPayload} from './h3c_nle_export.mjs?v=931c23f0a218';
-import {executeMatchFrame, resolveLivePlayheadMatch} from './h3c_frame_capture.mjs?v=c8c11a9210c5';
+import {StageTransport} from './h3c_transport.mjs?v=852c4187a241';
+import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=c3110b9b0fc8';
+import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=00f64b46cb28';
+import {StoryboardView} from './h3c_storyboard_view.mjs?v=1c8f62bca708';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=ea1335a8f5a4';
+import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=78ce62ccf458';
+import {NLE_EXPORT_URL, buildNleExportPayload} from './h3c_nle_export.mjs?v=7759d9eecabc';
+import {executeMatchFrame, resolveLivePlayheadMatch} from './h3c_frame_capture.mjs?v=db296979265d';
 import {CACHED_REF_COPY, CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=9dd0303fc119';
 import {computeStudioCapabilities} from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=5130148a4442';
-import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=7d6d0b5abdb7';
+import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=d4f9de4ee5ca';
 import {
   SHORTCUT_MODE_OPTIONS,
   STUDIO_SHORTCUTS,
@@ -77,7 +78,7 @@ function findActiveNestedDialog(studio) {
 }
 
 const LIBRARY = ['references', 'cast', 'story', 'prepare', 'pictures', 'refmods', 'assets'];
-const CENTER = ['viewer', 'story', 'cast', 'assets'];
+const CENTER = ['viewer', 'story', 'cast', 'assets', 'storyboard'];
 const FOCUS = ['cast', 'story', 'assets', 'project'];
 const CORE_HINT = 'For a moving preview, add KJNodes’ Model Preview Override before the sampler.';
 const OLDER_TAKE = 'Outdated take: this clip changed after it rendered. It still plays in the full video; regenerate the clip to update it.';
@@ -929,6 +930,8 @@ const CSS = `
 .h3cx-studio.h3cx-timeline-expanded .h3cx-story-quick { display:none; }
 .h3cx-studio.h3cx-timeline-expanded > .h3cx-track { flex:1 1 auto; min-height:0; max-height:none; width:100%; border-top:0; display:flex; flex-direction:column; overflow:hidden; padding:6px 10px 0; }
 .h3cx-studio.h3cx-timeline-expanded > .h3cx-track > :not(.h3cet-root) { flex-shrink:0; }
+.h3cx-storyboard-host { flex:1 1 auto; min-width:0; min-height:0; display:flex; flex-direction:column; overflow:hidden; }
+.h3cx-storyboard-host[hidden] { display:none !important; }
 @media ${MOBILE_QUERY} { .h3cx-expand-track, .h3cx-minimize-track { display:none !important; } }
 `;
 
@@ -2317,13 +2320,24 @@ export class Studio {
       this.pages[name] = el('div', 'h3cx-page');
       this.pages[name].dataset.page = name;
     }
+    this.storyboardActive = false;
+    this.storyboardHost = el('section', 'h3cx-storyboard-host');
+    this.storyboardHost.id = 'h3cx-page-storyboard';
+    this.storyboardHost.setAttribute('aria-label', 'Storyboard');
+    this.storyboardHost.hidden = true;
+    this.storyboardView = new StoryboardView({ studio: this });
+    this.storyboardHost.append(this.storyboardView.root);
     const workspaceTabEntries = [];
     for (const name of CENTER) {
       const label=name==='assets'?'References':name[0].toUpperCase()+name.slice(1);
-      const tab = this.pageButtons[name] = button(label, `Open ${label}`, () => name === 'viewer' ? this.backToViewer() : this.openFocus(name));
-      decorateIcon(tab,{viewer:'viewer',story:'story',cast:'cast',assets:'refs'}[name],label,{text:true});
+      const tab = this.pageButtons[name] = button(label, `Open ${label}`, () => (
+        name === 'viewer' ? this.backToViewer()
+          : name === 'storyboard' ? this.setStoryboardActive(true)
+            : this.openFocus(name)
+      ));
+      decorateIcon(tab,{viewer:'viewer',story:'story',cast:'cast',assets:'refs',storyboard:'storyboard'}[name],label,{text:true});
       tab.id = `h3cx-tab-${name}`;
-      const panel = name === 'viewer' ? this.player : this.pages[name];
+      const panel = name === 'viewer' ? this.player : name === 'storyboard' ? this.storyboardHost : this.pages[name];
       if (panel) panel.id = `h3cx-page-${name}`;
       workspaceTabEntries.push({key: name, tab, panel});
       nav.append(tab);
@@ -2336,6 +2350,7 @@ export class Studio {
       label: 'Workspace views',
       onSelect: (name, meta) => {
         if (name === 'viewer') this.backToViewer({restoreFocus: !meta?.viaKeyboard});
+        else if (name === 'storyboard') this.setStoryboardActive(true, {moveFocus: !meta?.viaKeyboard});
         else this.openFocus(name, {moveFocus: !meta?.viaKeyboard});
       },
     });
@@ -2503,7 +2518,7 @@ export class Studio {
       section('Graph settings', notes, this.projectTextGeneratorBanner, back));
     this.focus.append(focusHead, this.focusBody);
     const center = this.center = el('section', 'h3cx-center');
-    center.append(player, this.focus);
+    center.append(player, this.focus, this.storyboardHost);
     const main = this.main = el('div', 'h3cx-main');
     main.append(this.library, center, this.inspector);
     this.mobileMore = el('section', 'h3cx-mobile-more');
@@ -2565,13 +2580,16 @@ export class Studio {
       () => this.setPage('box'), 'h3cx-mobile-edit-clip');
     this.minimizeTrackBtn = button('', 'Hide timeline', () => this.setTimelineMinimized(true), 'h3cx-minimize-track');
     decorateIcon(this.minimizeTrackBtn, 'expand', 'Hide timeline');
-    this.expandTrackBtn = button('', 'Expand timeline', () => this.setTimelineExpanded(this.focusPage ? true : !this.layout.expanded), 'h3cx-expand-track');
+    this.storyboardTrackBtn = button('', 'Storyboard view', () => this.setStoryboardActive(!this.isStoryboardActive()), 'h3cx-storyboard-track');
+    decorateIcon(this.storyboardTrackBtn, 'storyboard', 'Storyboard view');
+    this.storyboardTrackBtn.setAttribute('aria-pressed', 'false');
+    this.expandTrackBtn = button('', 'Expand timeline', () => this.setTimelineExpanded(this.focusPage || this.isStoryboardActive() ? true : !this.layout.expanded), 'h3cx-expand-track');
     decorateIcon(this.expandTrackBtn, 'maximize', 'Expand timeline');
     this.expandTrackBtn.dataset.icon = 'maximize';
     this.expandTrackBtn.setAttribute('aria-pressed', 'false');
     this.trackToolbar = toolbar;
     this.searchSlot = el('span', 'h3cx-slot h3cx-search-slot');
-    toolbar.append(el('h2', 'h3cx-title', 'Timeline'), toolbarActions, this.searchSlot, this.mobileEditClipBtn, zoom, this.minimizeTrackBtn, this.expandTrackBtn);
+    toolbar.append(el('h2', 'h3cx-title', 'Timeline'), toolbarActions, this.searchSlot, this.mobileEditClipBtn, zoom, this.minimizeTrackBtn, this.storyboardTrackBtn, this.expandTrackBtn);
     this.track.append(toolbar, this.transport.root);
     this._splitters = [];
     main.append(this.splitter('lib', 'v', 'Slots width'), this.splitter('insp', 'v', 'Inspector width'));
@@ -2675,6 +2693,48 @@ export class Studio {
     return Boolean(this.root?.classList?.contains('h3cx-timeline-hidden'));
   }
 
+  isStoryboardActive() {
+    return Boolean(this.storyboardActive && !this.focusPage && !this.isTimelineExpanded());
+  }
+
+  setStoryboardActive(on, { moveFocus = false } = {}) {
+    const next = Boolean(on);
+    if (next) {
+      this.closeToolsMenu?.();
+      this.transport?.closeTimecodeInput?.();
+      this.closeStageOverlays?.({ restoreFocus: false });
+      this._stopReverseShuttle?.();
+      this._clearRegionPlayback?.();
+      const active = this.activePlayer?.();
+      const media = this._mediaOf?.(active) ?? null;
+      media?._h3cReverseStepper?.stop?.();
+      if (media && !media.paused) media.pause?.();
+      this._hideStageMaskPreview?.();
+      this.focusPage = null;
+      this.page = 'box';
+      if (this.layout?.expanded || this.isTimelineExpanded()) {
+        this.layout.expanded = false;
+        this.applyTimelineExpanded();
+        this.saveLayout();
+      }
+      this.storyboardActive = true;
+      this.root?.classList?.add?.('h3cx-storyboard-active');
+      this.storyboardView?.setActive?.(true, { render: true });
+      if (this.mobileMedia?.matches) this.setMobilePage('viewer');
+      this.renderNavigation();
+      if (moveFocus) focusSurface(this.storyboardHost, { preferred: this.storyboardView?.titleEl });
+      return;
+    }
+    const wasActive = Boolean(this.storyboardActive);
+    this.storyboardActive = false;
+    this.root?.classList?.remove?.('h3cx-storyboard-active');
+    this.storyboardView?.setActive?.(false);
+    if (wasActive) {
+      this.renderNavigation();
+      this.refresh();
+    }
+  }
+
   currentZoom() {
     if (this.isTimelineExpanded()) {
       if (this.layout.expandedZoom != null) return this.layout.expandedZoom;
@@ -2765,11 +2825,17 @@ export class Studio {
     if (next) {
       this.closeStageOverlays({restoreFocus: false});
       this._hideStageMaskPreview?.();
+      if (this.storyboardActive) {
+        this.storyboardActive = false;
+        this.root?.classList?.remove?.('h3cx-storyboard-active');
+        this.storyboardView?.setActive?.(false);
+      }
     }
     const leavingFocus = next && Boolean(this.focusPage);
     if (next && this.layout.minimized) this.layout.minimized = false;
     if (this.layout.expanded === next && !leavingFocus) {
       this.applyTimelineMinimized();
+      this.renderNavigation();
       return;
     }
     this.layout.expanded = next;
@@ -4270,6 +4336,7 @@ export class Studio {
     this._resetLivePip?.();
     this._clearStageMaskImageCache?.();
     this.invalidateSequencePlaylist?.();
+    this.storyboardView?.stopInlineVideo?.();
   }
 
   onProjectSwitched() {
@@ -4682,7 +4749,7 @@ export class Studio {
               try {
                 const [loaded, {openCheckpointDiffModal}] = await Promise.all([
                   host.projectStore.loadCheckpoint(cp.id),
-                  import('./h3c_checkpoint_diff.mjs?v=b49c8123efd2'),
+                  import('./h3c_checkpoint_diff.mjs?v=f032e0d247a2'),
                 ]);
                 if (!loaded) throw new Error('Checkpoint not found.');
                 return {loaded, openCheckpointDiffModal};
@@ -4741,7 +4808,7 @@ export class Studio {
             const loaded = await runAsyncAction({button: compareFileBtn, busyLabel: 'Loading…', lock: projectLock}, async () => {
               try {
                 const [{openCheckpointDiffModal, extractTimelinePayload}, rawText] = await Promise.all([
-                  import('./h3c_checkpoint_diff.mjs?v=b49c8123efd2'),
+                  import('./h3c_checkpoint_diff.mjs?v=f032e0d247a2'),
                   file.text(),
                 ]);
                 const extracted = extractTimelinePayload(rawText);
@@ -4882,6 +4949,9 @@ export class Studio {
       this.historySignature = null;
       this.libraryPage = 'references';
       this.focusPage = null;
+      this.storyboardActive = false;
+      this.root?.classList?.remove?.('h3cx-storyboard-active');
+      this.storyboardView?.setActive?.(false);
       this.mobilePage = 'viewer';
       this.inspectorTarget = {kind:'clip', box:host.editor.box()?.id ?? null};
       this.view = this.chosen = this.candidate = this.bridgeBox = this.resumeAt = this.pendingRegion = this.inUseSeen = null;
@@ -4936,7 +5006,7 @@ export class Studio {
     const activeMedia = this._mediaOf(active);
     const activeTime = activeMedia ? activeMedia.currentTime : null;
     return {
-      libraryPage:this.libraryPage, focusPage:this.focusPage, referencesTab:this.referencesTab,
+      libraryPage:this.libraryPage, focusPage:this.focusPage, storyboardActive:Boolean(this.storyboardActive), referencesTab:this.referencesTab,
       inspectorTarget:{...this.inspectorTarget},
       referencesVisible:this.referencesVisible,
       referencesUserToggled:Boolean(this._referencesUserToggled),
@@ -4982,6 +5052,9 @@ export class Studio {
     this.setLibrary(snapshot.libraryPage ?? 'references', {link, refreshCast: false});
     if (FOCUS.includes(focus)) {
       this.openFocus(focus === 'assets' ? targetRefTab : focus, {link, refreshCast: false});
+    } else if (snapshot.storyboardActive) {
+      this.setStoryboardActive(true);
+      this.setReferencesTab(targetRefTab);
     } else {
       this.backToViewer();
       this.setReferencesTab(targetRefTab);
@@ -5371,6 +5444,11 @@ export class Studio {
     if (page === 'project') this.refreshProjectActions();
     if (page === 'story') this.refreshNativeStory();
     this.focusPage = page;
+    if (this.storyboardActive) {
+      this.storyboardActive = false;
+      this.root?.classList?.remove?.('h3cx-storyboard-active');
+      this.storyboardView?.setActive?.(false);
+    }
     // Flush deferred hidden views (RefMods/Pictures/Cast/Inspector) BEFORE focus page inspects or refreshes them.
     if (this.isTimelineExpanded()) this.applyTimelineExpanded();
     this.libraryPage = page === 'project' ? 'references' : page;
@@ -5394,6 +5472,11 @@ export class Studio {
     const wasFocus = this.focusPage;
     this.closeToolsMenu?.();
     this.focusPage = null;
+    if (this.storyboardActive) {
+      this.storyboardActive = false;
+      this.root?.classList?.remove?.('h3cx-storyboard-active');
+      this.storyboardView?.setActive?.(false);
+    }
     this.page = 'box';
     this.libraryPage = 'references';
     if (!keepExpanded && this.layout?.expanded) {
@@ -5470,12 +5553,15 @@ export class Studio {
 
   renderNavigation() {
     const focused = !!this.focusPage;
+    const storyboard = this.isStoryboardActive();
     this.focus.hidden = !focused;
-    this.player.hidden = focused;
+    if (this.storyboardHost) this.storyboardHost.hidden = !storyboard;
+    this.player.hidden = focused || storyboard;
     this.syncPaneVisibility();
     this.pages.timeline.hidden = false;
     this.syncCapabilities();
-    this.workspaceTabs?.sync(this.focusPage ?? 'viewer');
+    this.workspaceTabs?.sync(this.focusPage ?? (storyboard ? 'storyboard' : 'viewer'));
+    if (this.storyboardTrackBtn) this.storyboardTrackBtn.setAttribute('aria-pressed', String(storyboard));
     if (this.storyQuickButton) this.storyQuickButton.setAttribute('aria-pressed', String(this.focusPage === 'story'));
     if (this.projectButton) this.projectButton.setAttribute('aria-pressed', String(this.focusPage === 'project'));
     for (const name of FOCUS) this.pages[name].hidden = name !== this.focusPage;
@@ -7980,6 +8066,11 @@ export class Studio {
       this._syncExpandedLivePreview?.(watch);
       this._syncLivePip?.(watch);
       this.syncTransport?.();
+      this._hideStageMaskPreview?.();
+    } else if (this.isStoryboardActive?.()) {
+      this._playerDirty = true;
+      this.storyboardView?.render?.();
+      this._syncLivePip?.(watch);
       this._hideStageMaskPreview?.();
     } else {
       this._playerDirty = false;

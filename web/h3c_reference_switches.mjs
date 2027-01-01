@@ -1,6 +1,6 @@
 // Shared controls; the linked Timeline owns the saved reference selection.
 import { setAccessibleLabel } from './h3c_dom.mjs?v=59dbfd6fe908';
-import { decorateIcon, icon } from './h3c_icons.mjs?v=191a65ea3000';
+import { decorateIcon, icon } from './h3c_icons.mjs?v=614983894ecd';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
 import { CACHED_REF_COPY } from './h3c_copy.mjs?v=9dd0303fc119';
 

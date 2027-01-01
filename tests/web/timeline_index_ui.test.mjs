@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { installDom, findAll } from './fake_dom.mjs';
-import * as model from '../../web/h3c_timeline_model.mjs?v=47a6c82dee82';
+import * as model from '../../web/h3c_timeline_model.mjs?v=fab153ce3afd';
 import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs';
 import { Studio, STUDIO_SHORTCUTS } from '../../web/h3c_studio.mjs';
 

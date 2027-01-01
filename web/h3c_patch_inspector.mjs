@@ -2,18 +2,18 @@
 // (`Studio.inspect({ kind: 'patch', boxId, patchId })`).
 // Exposes clean extension registries (`registerAudioMode`, `registerKindSection`) so Milestone 2 cleanly plugs in
 // audio-only modes (`mute`, `duck`, `ai_audio_only`) and `keyframe_chunk` without rewriting the inspector shell.
-import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=191a65ea3000';
-import * as model from './h3c_timeline_model.mjs?v=47a6c82dee82';
+import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=614983894ecd';
+import * as model from './h3c_timeline_model.mjs?v=fab153ce3afd';
 import * as tracks from './h3c_tracks.mjs?v=eda290d84150';
-import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=e21be2e2a215';
+import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=43f100e96280';
 import {parseJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {ensureFocusStyle, setAccessibleLabel, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {captureFocusOrigin, restoreFocus} from './h3c_focus.mjs?v=6ff91d818c20';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
 import {createModalFocusManager, getActiveModalLayers} from './h3c_focus_trap.mjs?v=b350e23a78be';
-import {markCommittedNumberInput} from './h3c_history.mjs?v=4a0d742e5a1b';
+import {markCommittedNumberInput} from './h3c_history.mjs?v=165c4f3d5c35';
 import {OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError, missingSocketFromError} from './h3c_copy.mjs?v=9dd0303fc119';
-import {normalizeVisualBoxes} from './h3c_stage_annotations.mjs?v=c038f4acec4c';
+import {normalizeVisualBoxes} from './h3c_stage_annotations.mjs?v=00f64b46cb28';
 import {bindLabeledControl} from './h3c_a11y.mjs?v=07682f0adb7b';
 
 const STYLE_ID = 'h3c-patch-inspector-style';
