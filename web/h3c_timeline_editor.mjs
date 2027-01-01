@@ -1,6 +1,6 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
-import {TrackEditor} from './h3c_track_editor.mjs?v=ca4504683e07';
+import {TrackEditor} from './h3c_track_editor.mjs?v=5e18e9c4488e';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=fd4800ad45aa';
 import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
@@ -13,7 +13,7 @@ import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=9480cfd15ef0';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import * as model from './h3c_timeline_model.mjs?v=683c00463447';
 import * as videoLayers from './h3c_layers.mjs?v=683c00463447';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=472c71707cdd';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=129a69ab8cbe';
 import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=683c00463447';
 import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=95d522a88c70';
 import {StillBatchControl} from './h3c_still_batch.mjs?v=67b952f28c22';
@@ -38,10 +38,10 @@ import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
 import { createContinuityBadge, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=3e36ad4ba136';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=a87dfa68b3d8';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=00edb492fe7c';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=e29c7b05e040';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=2a86f2f0a59d';
 import { applyCutawayRecipe, cutawayBlockedReason, openCutawayAssistantDialog } from './h3c_cutaway_assistant.mjs?v=a35a68ad8a22';
 import { TimelineIndex } from './h3c_timeline_index.mjs?v=95210273bf28';
-import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=82ab213d1cf8';
+import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=3cdf9eedd1c9';
 import { normalizeVisualBoxes } from './h3c_stage_annotations.mjs?v=02e6ecbdfc3c';
 import { formatTriggerWordsNotice, hasActiveStillJob, hasStillData, hasStillImageCapability } from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import { describeContinuityLoraBadge, findContinuityWeight, listContinuityLoraSummaries } from './h3c_continuity_weights.mjs?v=24a5c4cbe455';
@@ -6285,8 +6285,12 @@ export class TimelineEditor {
 
   // The Timeline frame nearest `frame` on a detected beat of an audio clip, within `reach` frames, or null.
   nearestBeat(frame, reach) {
+    const audioLanes = this.audioLanes;
+    const beats = typeof audioLanes?.snapBeatFrames === 'function'
+      ? audioLanes.snapBeatFrames()
+      : (audioLanes?.snapping && typeof audioLanes.beatFrames === 'function' ? audioLanes.beatFrames() : null);
     let best = null;
-    for (const at of this.audioLanes.beatFrames()) {
+    for (const at of beats ?? []) {
       if (Math.abs(at - frame) <= reach && (best == null || Math.abs(at - frame) < Math.abs(best - frame))) best = at;
     }
     return best;
@@ -7752,12 +7756,12 @@ export class TimelineEditor {
       let frame;
       if (isRetimed) {
         let visOffset = (move.clientX - rect.left) * perPixel;
-        const beat = this.audioLanes.snapping && !isSnapBypass(move) ? this.nearestBeat(start + visOffset, 12 * perPixel) : null;
+        const beat = !isSnapBypass(move) ? this.nearestBeat(start + visOffset, 12 * perPixel) : null;
         if (beat != null) visOffset = beat - start;
         frame = model.timelineOffsetToSourceFrame(this.state, index, visOffset);
       } else {
         frame = tIn + (move.clientX - rect.left) * perPixel;
-        const beat = this.audioLanes.snapping && !isSnapBypass(move) ? this.nearestBeat(start + (frame - tIn), 12 * perPixel) : null;
+        const beat = !isSnapBypass(move) ? this.nearestBeat(start + (frame - tIn), 12 * perPixel) : null;
         if (beat != null) frame = tIn + (beat - start);
       }
       const before = box.switch.cuts[cut].at;
