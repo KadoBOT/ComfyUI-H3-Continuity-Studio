@@ -1,12 +1,12 @@
 // The Box page's takes: the take in use and the saved takes of the selected box, then of the bridge before it, with
 // Play, Use and Delete, Delete other takes and Delete unusable takes in this sequence. Plain DOM without ComfyUI
 // imports; the editor's host sends the requests, and Play asks the Studio to show the take.
-import * as model from './h3c_timeline_model.mjs?v=a0ba26695203';
+import * as model from './h3c_timeline_model.mjs?v=8c648cf63d65';
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=13b1a5354f5a';
 import {drawsSame, ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {decorateIcon, icon} from './h3c_icons.mjs?v=614983894ecd';
-import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=2548fd3ec35f';
-import {canCompareTakes, openTakeCompare} from './h3c_take_compare.mjs?v=ed38b8887a70';
+import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=0385513c83aa';
+import {canCompareTakes, openTakeCompare} from './h3c_take_compare.mjs?v=ae19977d52a7';
 import {formatUserError} from './h3c_copy.mjs?v=9c6375399648';
 
 export const MAX_TAKES = 6;
