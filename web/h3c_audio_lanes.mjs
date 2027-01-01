@@ -1,16 +1,16 @@
 import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
-import * as model from './h3c_timeline_model.mjs?v=dea0626920ce';
-import { MAX_SUBTITLE_BYTES, importSubtitles, isSubtitleFile, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=3d6c11ca7901';
-import { TranscriptPanel } from './h3c_transcript_panel.mjs?v=95b6e0157975';
+import * as model from './h3c_timeline_model.mjs?v=9accb76a117e';
+import { MAX_SUBTITLE_BYTES, importSubtitles, isSubtitleFile, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=f8111437cdc0';
+import { TranscriptPanel } from './h3c_transcript_panel.mjs?v=42c06cb8c526';
 import { loadAudio, loaded, beatTimes, drawWave } from './h3c_waveform.mjs?v=162256e10b5b';
 import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=902bbd746f22';
 import {replaceChanged, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindSelectableGroup} from './h3c_a11y.mjs?v=07682f0adb7b';
 import {attachAccessibleSlider, formatFrameTime, preserveHandleFocus} from './h3c_accessible_handle.mjs?v=623d7a13445c';
-import {freeAudioSlot} from './h3c_voices.mjs?v=04593949389f';
-import {BeatEditControls} from './h3c_beat_edit.mjs?v=030cb5d03802';
+import {freeAudioSlot} from './h3c_voices.mjs?v=3b7377cb4622';
+import {BeatEditControls} from './h3c_beat_edit.mjs?v=e88f2a6cc343';
 import {markCommittedNumberInput} from './h3c_history.mjs?v=7da2b17301a2';
-import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=2489a717fc2c';
+import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=79bf7b188a1f';
 import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=436057b1a295';
 import {formatUserError} from './h3c_copy.mjs?v=9c6375399648';
 import {
@@ -26,7 +26,7 @@ import {
   nudgeAudioClipGain,
   nudgeAudioClipFade,
   clearAudioClipKeyframes,
-} from './h3c_audio_mix_overlay.mjs?v=3d9c7c2883c4';
+} from './h3c_audio_mix_overlay.mjs?v=cf53828c29ca';
 
 export {gainDbToPercent, percentToGainDb};
 

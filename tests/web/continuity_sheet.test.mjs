@@ -275,10 +275,10 @@ const {
   formatSequenceTimecode,
   renderStoryboardReportHtml,
   sanitizeReportImageSrc,
-} = await import('../../web/h3c_continuity_sheet.mjs?v=55221e7e4c1f');
-const { CheckPanel } = await import('../../web/h3c_check.mjs?v=73604e2c2dc6');
-const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs?v=c17fb6dd3e66');
-const { Studio } = await import('../../web/h3c_studio.mjs?v=309a8f94d8b3');
+} = await import('../../web/h3c_continuity_sheet.mjs?v=be858e41dad8');
+const { CheckPanel } = await import('../../web/h3c_check.mjs?v=b3ffcbc0178d');
+const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs?v=fe9cc33cd7e3');
+const { Studio } = await import('../../web/h3c_studio.mjs?v=652dd81454bc');
 
 const thumbFile = (filename, v = '2026-12-26T05:00:00') => ({
   filename,
@@ -1046,4 +1046,276 @@ test('ContinuitySheetModal Identity Consistency Matrix displays cast/location dr
   assert.deepEqual(state.boxes[2].memories, [{ box: 'c1', frame: 24, label: 'Mara root look' }]);
   assert.equal(pinBtn.textContent, 'Pinned');
   modalOk.close({ restoreFocus: false });
+});
+
+function buildManyClipSheetModel(clipCount) {
+  const boxes = Array.from({ length: clipCount }, (_, idx) => ({
+    id: `perf_${idx + 1}`,
+    frames: idx === 0 ? 73 : 68,
+    cut: idx === 0,
+    prompt: `Clip ${idx + 1} continuity frame.`,
+  }));
+  const status = {
+    ok: true,
+    boxes: boxes.map((box, idx) => ({
+      id: box.id,
+      status: 'done',
+      first_thumb: thumbFile(`perf_${String(idx + 1).padStart(3, '0')}_first.png`),
+      thumb: thumbFile(`perf_${String(idx + 1).padStart(3, '0')}_last.png`),
+    })),
+  };
+  return buildContinuitySheetModel({ state: { boxes }, status });
+}
+
+test('exportStoryboardReportHtml enforces bounded concurrency, preserves identical HTML/embeddedCount on out-of-order completion, and clamps invalid concurrency values', async () => {
+  const sheetModel = buildManyClipSheetModel(10); // 20 unique URLs
+  const fixedTimestamp = '2026-12-30 12:00:00';
+
+  const makeMockFetch = ({ reverseDelay = false } = {}) => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let callCount = 0;
+    const fetchImpl = async (url) => {
+      callCount += 1;
+      inFlight += 1;
+      if (inFlight > maxInFlight) maxInFlight = inFlight;
+      const idx = callCount;
+      const delayMs = reverseDelay ? Math.max(1, 22 - idx) : 10;
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      inFlight -= 1;
+      // Distinct bytes per URL so any mis-keyed map entry would alter the output HTML.
+      const bytes = new Uint8Array([137, 80, 78, 71, ...Array.from(String(url).slice(-8), (ch) => ch.charCodeAt(0))]);
+      return {
+        ok: true,
+        headers: { get: () => 'image/png; charset=binary' },
+        arrayBuffer: async () => bytes.buffer,
+      };
+    };
+    return { fetchImpl, stats: () => ({ maxInFlight, callCount }) };
+  };
+
+  // Serial baseline (concurrency: 1)
+  const serialMock = makeMockFetch();
+  const serialResult = await exportStoryboardReportHtml(sheetModel, {
+    download: false,
+    generatedAt: fixedTimestamp,
+    concurrency: 1,
+    fetchImpl: serialMock.fetchImpl,
+  });
+  assert.equal(serialMock.stats().maxInFlight, 1);
+  assert.equal(serialMock.stats().callCount, 20);
+  assert.equal(serialResult.embeddedCount, 20);
+
+  // Bounded concurrency (concurrency: 4) with reverse delays forcing out-of-order completion
+  const boundedMock = makeMockFetch({ reverseDelay: true });
+  const boundedResult = await exportStoryboardReportHtml(sheetModel, {
+    download: false,
+    generatedAt: fixedTimestamp,
+    concurrency: 4,
+    fetchImpl: boundedMock.fetchImpl,
+  });
+  assert.equal(boundedMock.stats().callCount, 20);
+  assert.equal(boundedMock.stats().maxInFlight, 4);
+  assert.equal(boundedResult.embeddedCount, serialResult.embeddedCount);
+  assert.equal(boundedResult.html, serialResult.html);
+
+  // Invalid concurrency values (0, negative, NaN) clamp cleanly to default cap of 6
+  for (const invalidConcurrency of [0, -3, Number.NaN]) {
+    const mock = makeMockFetch();
+    const res = await exportStoryboardReportHtml(sheetModel, {
+      download: false,
+      generatedAt: fixedTimestamp,
+      concurrency: invalidConcurrency,
+      fetchImpl: mock.fetchImpl,
+    });
+    assert.equal(mock.stats().maxInFlight, 6, `invalid concurrency ${String(invalidConcurrency)} should clamp to 6`);
+    assert.equal(res.embeddedCount, 20);
+    assert.equal(res.html, serialResult.html);
+  }
+});
+
+test('exportStoryboardReportHtml handles data URLs, duplicates, failed/non-OK/empty fetches, embedImages=false, missing fetchImpl, and empty URL sets', async () => {
+  const inlineDataUrl = 'data:image/png;base64,iVBORw0KGgo=';
+  const sheetModel = {
+    projectTitle: 'Edge Cases',
+    fps: 24,
+    totalClips: 3,
+    totalScenes: 1,
+    totalFrames: 200,
+    totalTimecode: '00:00:08:08',
+    renderedCount: 2,
+    flaggedCount: 0,
+    currentSceneNumber: 1,
+    clips: [
+      {
+        id: 'c1',
+        clipNumber: 1,
+        sceneNumber: 1,
+        sceneRootClipNumber: 1,
+        isSceneRoot: true,
+        isRendered: true,
+        isFlagged: false,
+        startFrame: 0,
+        visibleFrames: 73,
+        startTimecode: '00:00:00:00',
+        durationText: '3.0s',
+        join: { label: 'New scene', disconnected: false },
+        memory: { label: 'Off' },
+        castPills: [],
+        promptSummary: 'Inline data + valid PNG',
+        telemetry: { allWarnings: [], seamWarnings: [], visionProblems: [], holdWarnings: [] },
+        incomingThumb: { kind: 'rendered', url: inlineDataUrl, fallbackText: '' },
+        outgoingThumb: { kind: 'rendered', url: '/view?filename=ok.png', fallbackText: '' },
+      },
+      {
+        id: 'c2',
+        clipNumber: 2,
+        sceneNumber: 1,
+        sceneRootClipNumber: 1,
+        isSceneRoot: false,
+        isRendered: true,
+        isFlagged: false,
+        startFrame: 73,
+        visibleFrames: 68,
+        startTimecode: '00:00:03:01',
+        durationText: '2.8s',
+        join: { label: 'Continue', disconnected: false },
+        memory: { label: 'Off' },
+        castPills: [],
+        promptSummary: 'Duplicate valid PNG + rejecting URL',
+        telemetry: { allWarnings: [], seamWarnings: [], visionProblems: [], holdWarnings: [] },
+        incomingThumb: { kind: 'rendered', url: '/view?filename=ok.png', fallbackText: '' },
+        outgoingThumb: { kind: 'rendered', url: '/view?filename=reject.png', fallbackText: '' },
+      },
+      {
+        id: 'c3',
+        clipNumber: 3,
+        sceneNumber: 1,
+        sceneRootClipNumber: 1,
+        isSceneRoot: false,
+        isRendered: false,
+        isFlagged: false,
+        startFrame: 141,
+        visibleFrames: 59,
+        startTimecode: '00:00:05:21',
+        durationText: '2.5s',
+        join: { label: 'Continue', disconnected: false },
+        memory: { label: 'Off' },
+        castPills: [],
+        promptSummary: 'Non-OK + empty buffer',
+        telemetry: { allWarnings: [], seamWarnings: [], visionProblems: [], holdWarnings: [] },
+        incomingThumb: { kind: 'rendered', url: '/view?filename=not_found.png', fallbackText: '' },
+        outgoingThumb: { kind: 'rendered', url: '/view?filename=empty.png', fallbackText: '' },
+      },
+    ],
+    scenes: [],
+  };
+  sheetModel.scenes = [{
+    sceneNumber: 1,
+    title: 'Scene 1',
+    startTimecode: '00:00:00:00',
+    endTimecode: '00:00:08:08',
+    rootClip: sheetModel.clips[0],
+    clips: sheetModel.clips,
+  }];
+
+  const fetchedUrls = [];
+  const validBytes = new Uint8Array([1, 2, 3, 4]);
+  const res = await exportStoryboardReportHtml(sheetModel, {
+    download: false,
+    generatedAt: '2026-12-30 12:00:00',
+    concurrency: 3,
+    fetchImpl: async (url) => {
+      fetchedUrls.push(url);
+      if (url.includes('ok.png')) {
+        return { ok: true, headers: { get: () => 'image/webp' }, arrayBuffer: async () => validBytes.buffer };
+      }
+      if (url.includes('reject.png')) {
+        throw new Error('network error');
+      }
+      if (url.includes('not_found.png')) {
+        return { ok: false, status: 404, headers: { get: () => 'text/plain' }, arrayBuffer: async () => validBytes.buffer };
+      }
+      if (url.includes('empty.png')) {
+        return { ok: true, headers: { get: () => 'image/png' }, arrayBuffer: async () => new Uint8Array(0).buffer };
+      }
+      throw new Error(`unexpected url ${url}`);
+    },
+  });
+
+  // Deduplicated: ok.png fetched once, data:image/ never fetched
+  assert.deepEqual(
+    fetchedUrls.slice().sort(),
+    ['/view?filename=empty.png', '/view?filename=not_found.png', '/view?filename=ok.png', '/view?filename=reject.png'],
+  );
+  // 2 embedded data URIs: inlineDataUrl + ok.png; failed/non-OK/empty fall back to their resolved URLs
+  assert.equal(res.embeddedCount, 2);
+  assert.ok(res.html.includes('data:image/webp;base64,AQIDBA=='));
+  assert.ok(res.html.includes('/view?filename=reject.png'));
+  assert.ok(res.html.includes('/view?filename=not_found.png'));
+  assert.ok(res.html.includes('/view?filename=empty.png'));
+
+  // embedImages: false and missing fetchImpl skip fetching altogether
+  let calledWhenDisabled = 0;
+  const noEmbedRes = await exportStoryboardReportHtml(sheetModel, {
+    download: false,
+    embedImages: false,
+    fetchImpl: async () => { calledWhenDisabled += 1; throw new Error('should not fetch'); },
+  });
+  assert.equal(calledWhenDisabled, 0);
+  assert.equal(noEmbedRes.embeddedCount, 1); // only pre-existing data:image/ URL
+
+  const noFetchRes = await exportStoryboardReportHtml(sheetModel, {
+    download: false,
+    embedImages: true,
+    fetchImpl: null,
+  });
+  assert.equal(noFetchRes.embeddedCount, 1);
+
+  // Empty URL set completes cleanly
+  const emptyModel = buildContinuitySheetModel({
+    state: { boxes: [{ id: 'u1', frames: 73, cut: true, prompt: 'Unrendered clip' }] },
+    status: { ok: true, boxes: [{ id: 'u1', status: 'pending' }] },
+  });
+  let calledOnEmpty = 0;
+  const emptyRes = await exportStoryboardReportHtml(emptyModel, {
+    download: false,
+    fetchImpl: async () => { calledOnEmpty += 1; throw new Error('should not fetch'); },
+  });
+  assert.equal(calledOnEmpty, 0);
+  assert.equal(emptyRes.embeddedCount, 0);
+});
+
+test('exportStoryboardReportHtml beats serial latency on 50 clips (100 unique URLs) with bounded default concurrency', async () => {
+  const sheetModel = buildManyClipSheetModel(50); // 100 unique URLs
+  const mockLatencyMs = 15;
+  let inFlight = 0;
+  let maxInFlight = 0;
+  let fetched = 0;
+  const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+
+  const startMs = performance.now();
+  const result = await exportStoryboardReportHtml(sheetModel, {
+    download: false,
+    generatedAt: '2026-12-30 12:00:00',
+    fetchImpl: async () => {
+      fetched += 1;
+      inFlight += 1;
+      if (inFlight > maxInFlight) maxInFlight = inFlight;
+      await new Promise((resolve) => setTimeout(resolve, mockLatencyMs));
+      inFlight -= 1;
+      return {
+        ok: true,
+        headers: { get: () => 'image/png' },
+        arrayBuffer: async () => pngBytes.buffer,
+      };
+    },
+  });
+  const elapsedMs = performance.now() - startMs;
+
+  assert.equal(fetched, 100);
+  assert.equal(result.embeddedCount, 100);
+  assert.equal(maxInFlight, 6);
+  // Serial 100 * 15ms >= 1500ms; default concurrency 6 takes ~17 * 15ms (~260ms).
+  assert.ok(elapsedMs < 900, `expected concurrent export (<900ms) to beat serial ~1500ms, got ${elapsedMs.toFixed(1)}ms`);
 });
