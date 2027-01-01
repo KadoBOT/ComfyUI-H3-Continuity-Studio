@@ -335,10 +335,22 @@ function hasNonEmptyObject(value) {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length > 0);
 }
 
+export const REFERENCE_SOCKET_GROUPS = Object.freeze([
+  'images',
+  'audios',
+  'videos',
+  'video_audios',
+]);
+
+export function unwiredReferenceGroups(connected) {
+  const src = connected && typeof connected === 'object' ? connected : {};
+  return REFERENCE_SOCKET_GROUPS.filter((group) => !hasNonEmptyArray(src[group]));
+}
+
 export function hasConnectedReferences(host) {
   const connected = host?.connected?.();
   if (!connected || typeof connected !== 'object') return false;
-  return ['images', 'audios', 'videos', 'video_audios'].some((key) => hasNonEmptyArray(connected[key]));
+  return REFERENCE_SOCKET_GROUPS.some((key) => hasNonEmptyArray(connected[key]));
 }
 
 export function hasReferencesData(host, state) {

@@ -1,49 +1,49 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
-import {TrackEditor} from './h3c_track_editor.mjs?v=df0ba11e02e8';
+import {TrackEditor} from './h3c_track_editor.mjs?v=2e7de1ef3f04';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
-import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=605c9c356611';
+import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=1918af52d9a3';
 import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
-import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=e878ae02d85d';
+import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=165deff81670';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=91af392df1a6';
-import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=680da01961b7';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=a50fc15d6d12';
+import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=8c8ee86013fc';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
-import * as model from './h3c_timeline_model.mjs?v=6f800b646033';
-import * as videoLayers from './h3c_layers.mjs?v=6f800b646033';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=e1ee4fa80f18';
-import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=6f800b646033';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=9e6844e7936b';
-import {StillBatchControl} from './h3c_still_batch.mjs?v=f340d62c8579';
-import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=10fa272ece4e';
-import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=2ba513e79686';
-import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=7c587147354b';
+import * as model from './h3c_timeline_model.mjs?v=4aa63574a8e3';
+import * as videoLayers from './h3c_layers.mjs?v=4aa63574a8e3';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=4c9eb57a2cc7';
+import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=4aa63574a8e3';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=49306046b4c1';
+import {StillBatchControl} from './h3c_still_batch.mjs?v=9bec3b8d0aa4';
+import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=9244fac84446';
+import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=728a32811206';
+import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=37e24092cac0';
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=65d1611bd9dc';
-import { CastPage } from './h3c_cast.mjs?v=e566d677a7b0';
-import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=53ec2dca1924';
-import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=347a6be2f344';
-import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=d94c8c2c207a';
-import { canInspectSeam } from './h3c_seam_inspector.mjs?v=b2784980dd53';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=4f778a495b76';
-import { ChainSettings } from './h3c_chain_settings.mjs?v=cddfbacbb473';
-import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=92d3d00667f0';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=9416af25c847';
+import { CastPage } from './h3c_cast.mjs?v=f4b44c7178dc';
+import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=7750d0ceee10';
+import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=85bb3b073b84';
+import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=5637576ea260';
+import { canInspectSeam } from './h3c_seam_inspector.mjs?v=78601335e1dd';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=aa891f11caed';
+import { ChainSettings } from './h3c_chain_settings.mjs?v=e9dad70c950d';
+import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=9d2554983a5a';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=ccdca0474521';
 import { drawsSame, replaceChanged, setAccessibleLabel, setText, showImages, syncChildren } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { bindLabeledControl, bindSelectableGroup } from './h3c_a11y.mjs?v=07682f0adb7b';
 import { focusSurface } from './h3c_focus.mjs?v=6ff91d818c20';
 import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandleFocus, syncAccessibleSlider } from './h3c_accessible_handle.mjs?v=623d7a13445c';
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
-import { createContinuityBadge, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=fafac065d12a';
-import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=a3c51e946d28';
+import { createContinuityBadge, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=3c0fb3f9b04c';
+import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=5a0dd14b0630';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=00edb492fe7c';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=746b2811bd58';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=88da76c522ae';
 import { applyCutawayRecipe, cutawayBlockedReason, openCutawayAssistantDialog } from './h3c_cutaway_assistant.mjs?v=a35a68ad8a22';
-import { TimelineIndex } from './h3c_timeline_index.mjs?v=b5fc802fb25b';
-import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=1e640b051fde';
+import { TimelineIndex } from './h3c_timeline_index.mjs?v=6e53bd3494b1';
+import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=ea39ab4e8b72';
 import { normalizeVisualBoxes } from './h3c_stage_annotations.mjs?v=02e6ecbdfc3c';
-import { formatTriggerWordsNotice, hasActiveStillJob, hasStillData, hasStillImageCapability } from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
+import { formatTriggerWordsNotice, hasActiveStillJob, hasStillData, hasStillImageCapability, unwiredReferenceGroups } from './h3c_timeline_sockets.mjs?v=d4640a6e2a7b';
 import { describeContinuityLoraBadge, findContinuityWeight, listContinuityLoraSummaries } from './h3c_continuity_weights.mjs?v=24a5c4cbe455';
 import {
   buildLoraChoiceSet,
@@ -89,25 +89,26 @@ function clipRenderStamp(entry) {
   if (!active || (!active.filename && !active.download_url)) return '';
   return `${stackFile ? 'stack' : 'base'}:${active.download_url ?? active.filename ?? ''}:${active.subfolder ?? ''}:${active.v ?? ''}:${entry?.created ?? ''}:${entry?.take ?? ''}`;
 }
-import { markCommittedNumberInput } from './h3c_history.mjs?v=e2199d9c7b98';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=eea07c10cae9';
 import {
   BRIDGE_COPY,
   CACHED_REF_COPY,
   FLATTEN_COPY,
   FLF_REFMODS_COPY,
   H3_MODE_LABELS,
+  OPTIONAL_SOCKET_COPY,
   PROMPT_MODE_LABELS,
   describeBridgeMode,
   describeH3Mode,
   formatUserError,
-} from './h3c_copy.mjs?v=d89bc6b31170';
+} from './h3c_copy.mjs?v=72b17599e9c3';
 import {
   BulkInspector,
   applyPasteAttributes,
   extractClipAttributes,
   openPasteAttributesDialog,
   selectedBoxIndices,
-} from './h3c_bulk_inspector.mjs?v=240aef8680d1';
+} from './h3c_bulk_inspector.mjs?v=da6e6abde654';
 
 export { MAX_TAKES, H3_MODE_LABELS, describeH3Mode };
 
@@ -907,6 +908,15 @@ const CSS = `
 .h3ct-raw-prompt { display: flex; flex-direction: column; min-width: 0; }
 .h3ct-structure[hidden], .h3ct-raw-prompt[hidden], .h3ct-panel .h3cm-wrap[hidden] { display: none; }
 .h3ct-raw-banner[hidden], .h3ct-trigger-notice[hidden] { display: none !important; }
+.h3ct-trigger-notice { position: relative; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; padding: 6px 9px; border: 1px solid #354155; border-left: 2px solid #4fdbc8; border-radius: 6px; background: #1a1b21; font-size: 11px; line-height: 1.4; color: #bbcac6; }
+.h3ct-trigger-badge { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 4px; background: rgba(79,219,200,0.14); border: 1px solid rgba(79,219,200,0.35); color: #4fdbc8; font-size: 10px; font-weight: 600; letter-spacing: 0.03em; white-space: nowrap; flex: none; }
+.h3ct-trigger-source { color: #e2e2e9; font-weight: 500; }
+.h3ct-trigger-tokens { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #4fdbc8; }
+.h3ct-trigger-notice[data-state="unwired"] { flex-wrap: nowrap; padding: 4px 8px; border-left-color: #5b84c9; }
+.h3ct-trigger-notice[data-state="unwired"] .h3ct-trigger-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #9aa5b6; }
+.h3ct-trigger-reveal { flex: none; margin-left: auto; padding: 2px 8px; min-height: var(--h3c-target-min, 24px); font-size: 11px; line-height: 1.25; white-space: nowrap; }
+.h3ct-chip-reveal-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.h3ct-chip-reveal { padding: 2px 8px; min-height: var(--h3c-target-min, 24px); font-size: 11px; line-height: 1.25; white-space: nowrap; }
 .h3ct-structure > .h3sw-section { border-top: 0; }
 .h3ct-structure > .h3sw-section > .h3sw-head { min-height: 30px; padding: 2px 0; font-size: 12px; color: #aab1bd; }
 .h3ct-structure > .h3sw-section > .h3sw-body { padding-left: 0; }
@@ -2870,22 +2880,26 @@ export class TimelineEditor {
     const root = el('div', 'h3ct-trigger-notice');
     root.setAttribute('role', 'note');
     root.setAttribute('aria-label', 'Trigger words');
-    root.style.cssText = 'position:relative;z-index:1;display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:6px;padding:6px 9px;border:1px solid #354155;border-left:2px solid #4fdbc8;border-radius:6px;background:#1a1b21;font-size:11px;line-height:1.4;color:#bbcac6';
     const badge = el('span', 'h3ct-trigger-badge', 'Trigger words');
-    badge.style.cssText = 'display:inline-flex;align-items:center;padding:1px 6px;border-radius:4px;background:rgba(79,219,200,0.14);border:1px solid rgba(79,219,200,0.35);color:#4fdbc8;font-size:10px;font-weight:600;letter-spacing:0.03em;white-space:nowrap';
     const text = el('span', 'h3ct-trigger-text');
     const lead = el('span', 'h3ct-trigger-lead');
     const source = el('strong', 'h3ct-trigger-source');
-    source.style.cssText = 'color:#e2e2e9;font-weight:500';
     const tokensPrefix = el('span', 'h3ct-trigger-tokens-prefix');
     const tokens = el('code', 'h3ct-trigger-tokens');
-    tokens.style.cssText = 'font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:#4fdbc8';
     const tokensSuffix = el('span', 'h3ct-trigger-tokens-suffix');
     const tail = el('span', 'h3ct-trigger-tail');
     text.append(lead, source, tokensPrefix, tokens, tokensSuffix, tail);
-    root.append(badge, text);
+    const revealBtn = button(
+      OPTIONAL_SOCKET_COPY.trigger_words.revealLabel,
+      OPTIONAL_SOCKET_COPY.trigger_words.revealTooltip,
+      () => this.host?.revealOptionalSocket?.('trigger_words'),
+      'h3ct-trigger-reveal',
+    );
+    revealBtn.dataset.revealSocket = 'trigger_words';
+    revealBtn.hidden = true;
+    root.append(badge, text, revealBtn);
     root.hidden = true;
-    this._triggerNoticeSlot = { root, lead, source, tokensPrefix, tokens, tokensSuffix, tail, sig: '' };
+    this._triggerNoticeSlot = { root, lead, source, tokensPrefix, tokens, tokensSuffix, tail, revealBtn, sig: '' };
     return this._triggerNoticeSlot;
   }
 
@@ -2901,11 +2915,33 @@ export class TimelineEditor {
       }
       const info = structured ? null : this.host?.triggerWordsInfo?.();
       const formatted = formatTriggerWordsNotice(info);
+      const canReveal = !structured && typeof this.host?.revealOptionalSocket === 'function';
       if (!formatted.visible) {
-        slot.root.hidden = true;
-        slot.sig = 'hidden';
+        if (!canReveal) {
+          slot.root.hidden = true;
+          slot.root.dataset.state = 'hidden';
+          slot.revealBtn.hidden = true;
+          slot.sig = 'hidden';
+        } else {
+          slot.root.hidden = false;
+          slot.root.dataset.state = 'unwired';
+          slot.revealBtn.hidden = false;
+          if (slot.sig !== 'unwired-reveal') {
+            slot.sig = 'unwired-reveal';
+            setText(slot.lead, OPTIONAL_SOCKET_COPY.trigger_words.unwiredHint);
+            setText(slot.source, '');
+            slot.source.hidden = true;
+            setText(slot.tokensPrefix, '');
+            setText(slot.tokens, '');
+            slot.tokens.hidden = true;
+            setText(slot.tokensSuffix, '');
+            setText(slot.tail, '');
+          }
+        }
       } else {
         slot.root.hidden = false;
+        slot.root.dataset.state = 'wired';
+        slot.revealBtn.hidden = true;
         if (slot.sig !== formatted.signature) {
           slot.sig = formatted.signature;
           setText(slot.lead, formatted.lead);
@@ -6242,11 +6278,13 @@ export class TimelineEditor {
     root.replaceChildren(el('summary', null, CACHED_REF_COPY.sectionTitle(refs.length)));
     root.open = opened;
     const connected = this.host.connected();
+    const canRevealSocket = typeof this.host.revealOptionalSocket === 'function';
     fillReferenceSwitches(this.referencesEl, this.referenceOptions(), this.state.disabled_refs ?? [],
       (names, enabled) => this.setReferencesEnabled(names, enabled), {
         replace:ref=>this.replacements.open(ref.name),restore:ref=>this.replacements.restore(ref.name),preview:ref=>this.replacements.preview(ref),
         clearDescriptions:this.host.describeImage?()=>this.replacements.clearAll():undefined,
-        revealReferences:typeof this.host.revealOptionalSocket==='function'?()=>this.host.revealOptionalSocket('images'):undefined,
+        revealSocket:canRevealSocket?(group)=>this.host.revealOptionalSocket(group):undefined,
+        unwiredGroups:unwiredReferenceGroups(connected),
       });
     const occupied = new Set([...connected.images, ...connected.audios].filter(ref => !ref.refmod).map(ref => ref.name));
     const images = Math.max(99, highestSlot(this.state) + 1);
@@ -10397,12 +10435,31 @@ export class TimelineEditor {
 
   renderChips(connected) {
     const refs = [...connected.images, ...connected.audios, ...(connected.videos ?? []), ...(connected.video_audios ?? [])];
-    const sig = refs.map((ref) => `${ref.name}|${ref.title ?? ''}|${ref.preview ?? ''}`).join('\n');
+    const canReveal = typeof this.host?.revealOptionalSocket === 'function';
+    const sig = `${canReveal ? '1' : '0'}\n${refs.map((ref) => `${ref.name}|${ref.title ?? ''}|${ref.preview ?? ''}`).join('\n')}`;
     if (this._chipsSig === sig && this.chipsEl.firstChild) return;
     this._chipsSig = sig;
     this.chipsEl.replaceChildren();
     if (!refs.length) {
       this.chipsEl.append(el('span', 'h3ct-hint', 'Connect images, videos, paired video audio or standalone audio. Mention @image1, @video1, @video_audio1 or @audio1.'));
+      if (canReveal) {
+        const actions = el('div', 'h3ct-chip-reveal-actions');
+        actions.setAttribute('role', 'group');
+        actions.setAttribute('aria-label', 'Reveal reference sockets');
+        for (const group of ['images', 'videos', 'video_audios', 'audios']) {
+          const copy = OPTIONAL_SOCKET_COPY[group];
+          if (!copy) continue;
+          const revealBtn = button(
+            copy.revealLabel,
+            copy.revealTooltip,
+            () => this.host.revealOptionalSocket(group),
+            'h3ct-chip-reveal',
+          );
+          revealBtn.dataset.revealSocket = group;
+          actions.append(revealBtn);
+        }
+        this.chipsEl.append(actions);
+      }
       return;
     }
     this.chipsEl.append(el('span', 'h3ct-label', 'References'));
