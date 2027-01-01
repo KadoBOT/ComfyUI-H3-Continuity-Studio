@@ -1,6 +1,6 @@
 ---
 title: Feature Wizard
-description: Interactive Feature Wizard for H3 Continuity Studio — guided project recipes, all 29 custom ComfyUI nodes, Views/Joins/Memory matrix, and all 82 MCP tools.
+description: Interactive Feature Wizard for H3 Continuity Studio — guided project recipes, all 29 custom ComfyUI nodes, Views/Joins/Memory matrix, and all 84 MCP tools.
 hide:
   - navigation
   - toc
@@ -8,7 +8,7 @@ hide:
 
 # Feature Wizard
 
-Choose what you are building, explore all **29 ComfyUI nodes**, compare **Studio views, joins, bridges, and visual memory**, or configure **MCP automation** across all **82 `h3_*` tools**.
+Choose what you are building, explore all **29 ComfyUI nodes**, compare **Studio views, joins, bridges, and visual memory**, or configure **MCP automation** across all **84 `h3_*` tools**.
 
 <link rel="stylesheet" href="../assets/wizard/wizard.css">
 
