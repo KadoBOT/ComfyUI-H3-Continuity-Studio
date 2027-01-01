@@ -60,6 +60,7 @@ import {
   bindPointerDrag,
 } from './h3c_timeline_interactions.mjs?v=4f6f6d6e0229';
 import { placeClip } from './h3c_track_editor.mjs?v=9ce35b60c7e5';
+import { formatLabelWithShortcut, normalizeShortcutMode } from './h3c_shortcuts.mjs?v=170573f7fdcc';
 import {
   applyClipRetimeEdit,
   commitCustomSpeedInput,
@@ -1157,33 +1158,35 @@ const COMPACT_OVERFLOW_HYSTERESIS = 16;
 const CSS = `
 .h3cet-root { position: relative; display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; min-width: 0; overflow: hidden; background: #10131a; color: #e2e6ef; font-size: 12px; contain: layout style; }
 .h3cet-root[hidden], .h3cet-root [hidden] { display: none !important; }
-.h3cet-bar { display: flex; align-items: center; gap: 8px; padding: 5px 10px; min-height: 36px; background: #171b24; border-bottom: 1px solid #282e3c; flex-shrink: 0; overflow-x: auto; }
+.h3cet-bar { display: flex; align-items: center; gap: 6px; padding: 5px 8px; min-height: 36px; background: #171b24; border-bottom: 1px solid #282e3c; flex-shrink: 0; overflow-x: auto; }
 .h3cet-bar > .h3cti-bar { flex: 0 1 auto; min-width: auto; }
-.h3cet-bar > .h3cti-bar .h3cti-search-wrap { min-width: 112px; }
+.h3cet-bar > .h3cti-bar .h3cti-search-wrap { min-width: 96px; flex: 1 1 128px; }
 .h3cet-bar > .h3cti-bar .h3cti-search-icon { left: 6px; }
 .h3cet-bar > .h3cti-bar .h3cti-search,
 .h3cx-studio .h3cet-bar > .h3cti-bar .h3cti-search { padding: 3px 4px 3px 22px; font-size: 11.5px; }
 .h3cet-bar > .h3cti-bar .h3cti-count,
 .h3cet-bar > .h3cti-bar .h3cti-toggle { flex-shrink: 0; }
-.h3cet-group { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.h3cet-group { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
 .h3cet-lbl { font-size: 11px; color: var(--h3c-text-muted, #9ca5b5); white-space: nowrap; }
 .h3cet-seg { display: inline-flex; align-items: center; background: #0f1219; border: 1px solid #2e3444; border-radius: 6px; padding: 2px; gap: 2px; }
-.h3cet-root .h3cet-seg-btn { display: inline-flex; align-items: center; justify-content: center; min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); box-sizing: border-box; border: none; background: transparent; color: #a7b1c4; font-family: inherit; font-weight: 500; font-size: 11px; line-height: 1.2; padding: 3px 8px; border-radius: 4px; cursor: pointer; white-space: nowrap; }
+.h3cet-root .h3cet-seg-btn { display: inline-flex; align-items: center; justify-content: center; min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); box-sizing: border-box; border: none; background: transparent; color: #a7b1c4; font-family: inherit; font-weight: 500; font-size: 11px; line-height: 1.2; padding: 3px 6px; border-radius: 4px; cursor: pointer; white-space: nowrap; }
 .h3cet-root .h3cet-seg-btn:hover:not(.is-active) { color: #e8edf7; background: rgba(255,255,255,0.05); }
 .h3cet-root .h3cet-seg-btn.is-active { background: #293954; color: #e6f0ff; box-shadow: inset 0 0 0 1px #5278b8; }
-.h3cet-ctx { margin-left: auto; display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; }
-.h3cet-clip-tag { font-size: 11px; font-weight: 600; color: #cfe0ff; background: #222e44; border: 1px solid #3c547c; border-radius: 999px; padding: 2px 8px; white-space: nowrap; }
+.h3cet-ctx { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.h3cet-clip-tag { font-size: 11px; font-weight: 600; color: #cfe0ff; background: #222e44; border: 1px solid #3c547c; border-radius: 999px; padding: 2px 6px; white-space: nowrap; }
 .h3cet-root .h3cet-btn { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); box-sizing: border-box; border: 1px solid #343b4c; background: #1e232e; color: #dce2ee; font-family: inherit; font-weight: 500; font-size: 11px; line-height: 1.2; padding: 3px 8px; border-radius: 5px; cursor: pointer; white-space: nowrap; }
+.h3cet-root .h3cet-ctx .h3cet-btn { padding: 3px 6px; }
 .h3cet-root .h3cet-btn svg { width: 13px; height: 13px; flex-shrink: 0; }
 .h3cet-root .h3cet-btn:hover:not(:disabled) { border-color: #54617d; background: #272e3c; color: #fff; }
 .h3cet-root .h3cet-btn:disabled { opacity: 0.42; cursor: default; }
 .h3cet-root .h3cet-btn.is-danger { background: #331e20; border-color: #7c4240; color: #ffb3ad; }
 .h3cet-root .h3cet-btn.is-danger:hover:not(:disabled) { background: #472527; border-color: #a95a54; }
 .h3cet-root .h3cet-btn.is-primary { background: #2b456d; border-color: #5e89cc; color: #f2f7ff; }
-.h3cet-root .h3cet-btn.is-open { border-color: var(--h3c-state-active-border, #5e89cc); background: #25344f; color: #eef5ff; }
+.h3cet-root .h3cet-btn.is-open, .h3cet-root .h3cet-btn.is-active { border-color: var(--h3c-state-active-border, #5e89cc); background: #25344f; color: #eef5ff; }
+.h3cet-root .h3cet-btn.is-active:hover:not(:disabled) { border-color: #7eaaf0; background: #2d4060; color: #ffffff; }
 .h3cet-root .h3cet-btn.is-icon { padding: 3px 5px; }
 .h3cet-stepper { display: inline-flex; align-items: center; background: #1b202a; border: 1px solid #343b4c; border-radius: 5px; overflow: hidden; }
-.h3cet-root .h3cet-stepper button { display: inline-flex; align-items: center; justify-content: center; min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); box-sizing: border-box; border: none; background: transparent; color: #d0d7e5; padding: 3px 6px; cursor: pointer; font-size: 11px; line-height: 1.2; }
+.h3cet-root .h3cet-stepper button { display: inline-flex; align-items: center; justify-content: center; min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); box-sizing: border-box; border: none; background: transparent; color: #d0d7e5; padding: 3px 5px; cursor: pointer; font-size: 11px; line-height: 1.2; }
 .h3cet-root .h3cet-stepper button:hover:not(:disabled) { background: rgba(255,255,255,0.08); }
 .h3cet-root .h3cet-stepper button:disabled { opacity: 0.35; cursor: default; }
 .h3cet-stepper-lbl { padding: 0 5px; font-size: 11px; font-variant-numeric: tabular-nums; color: #dce3f0; white-space: nowrap; }
@@ -1347,7 +1350,11 @@ const CSS = `
 .h3cet-clip-card.is-disabled { background: var(--h3c-surface-low, #181c23); border-style: dashed; border-color: var(--h3c-border-control, #6b768c); }
 .h3cet-clip-card.is-disabled .h3cet-clip-head { background: var(--h3c-surface, #1d2027); color: var(--h3c-text-muted, #9ca5b5); }
 .h3cet-clip-card.is-disabled .h3cet-clip-thumb img { filter: grayscale(0.85) brightness(0.46); }
-.h3cet-thumb-badge.is-disabled { color: var(--h3c-text-strong, #f0f3f8); background: var(--h3c-surface-elevated, #222630); border: 1px dashed var(--h3c-border-control, #6b768c); }
+.h3cet-thumb-badge.is-disabled { color: var(--h3c-text-strong, #f0f3f8); background: var(--h3c-surface-elevated, #222630); border: 1px dashed var(--h3c-border-control, #6b768c); border-radius: 999px; font-weight: 600; line-height: 1.25; }
+.h3cet-root button.h3cet-thumb-badge.is-disabled { pointer-events: auto; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); padding: 0 7px; font-family: inherit; font-size: 9.5px; transition: background-color 120ms ease, border-color 120ms ease; }
+.h3cet-root button.h3cet-thumb-badge.is-disabled:hover:not(:disabled) { background: #2c3445; border-style: solid; border-color: #7eaaf0; color: #ffffff; }
+.h3cet-root button.h3cet-thumb-badge.is-disabled:focus-visible { outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color, #8cb8ff); outline-offset: var(--h3c-focus-offset, 1px); }
+.h3cet-root button.h3cet-thumb-badge.is-disabled:disabled { opacity: 0.45; cursor: default; }
 .h3cet-prompt-cell.is-dimmed { opacity: 0.35; }
 .h3cet-clip-card.is-multi-selected:not(.is-selected) { border-color: #6ea5ff; border-style: dashed; }
 .h3cet-clip-card.is-mem-scene { border-color: #56cc8a; }
@@ -3586,6 +3593,17 @@ export class ExpandedTimeline {
     });
     this._ctxTakeGroup.append(this._ctxTakePrev, this._ctxTakeLbl, this._ctxTakeNext);
 
+    this._ctxDisableBtn = el('button', 'h3cet-btn', 'Disable');
+    this._ctxDisableBtn.type = 'button';
+    this._ctxDisableBtn.dataset.action = 'toggle-disable';
+    this._ctxDisableBtn.setAttribute('aria-pressed', 'false');
+    this._ctxDisableBtn.title = formatLabelWithShortcut('Disable clip non-destructively', 'toggleDisable', this._shortcutMode());
+    this._ctxDisableBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (guardEdit()) return;
+      editor.toggleSelectedClipsDisabled?.();
+    });
+
     this._ctxAddVidBtn = el('button', 'h3cet-btn', '+ Video');
     this._ctxAddVidBtn.type = 'button';
     this._ctxAddVidBtn.addEventListener('click', (e) => {
@@ -3688,6 +3706,7 @@ export class ExpandedTimeline {
       this._ctxEditBtn,
       this._ctxMoveGroup,
       this._ctxTakeGroup,
+      this._ctxDisableBtn,
       this._ctxAddVidBtn,
       this._ctxDupBtn,
       this._ctxCopyAttrsBtn,
@@ -3698,6 +3717,38 @@ export class ExpandedTimeline {
       this._ctxDeselBtn,
       this._ctxAddClipBtn,
     );
+  }
+
+  _shortcutMode() {
+    const mode = typeof this.editor?.shortcutMode === 'function'
+      ? this.editor.shortcutMode()
+      : (typeof this.editor?.host?.shortcutMode === 'function'
+        ? this.editor.host.shortcutMode()
+        : (this.editor?.host?.shortcutMode ?? 'single'));
+    return normalizeShortcutMode(mode);
+  }
+
+  _disabledBadgeTooltip(mode = this._shortcutMode()) {
+    return formatLabelWithShortcut('Clip is disabled. Click to re-enable', 'toggleDisable', mode);
+  }
+
+  _syncDisableButtonTitle(allDisabled = this._ctxDisableBtn?.getAttribute('aria-pressed') === 'true', multiCount = this._lastDisableMultiCount ?? 0) {
+    if (!this._ctxDisableBtn) return;
+    const base = allDisabled
+      ? (multiCount ? `Re-enable ${multiCount} selected clips in playback and delivery` : 'Re-enable clip in playback and delivery')
+      : (multiCount ? `Disable ${multiCount} selected clips non-destructively` : 'Disable clip non-destructively');
+    this._ctxDisableBtn.title = formatLabelWithShortcut(base, 'toggleDisable', this._shortcutMode());
+  }
+
+  syncShortcutMode() {
+    const mode = this._shortcutMode();
+    this._syncDisableButtonTitle();
+    this._syncCtxMoreMenu();
+    const badgeTip = this._disabledBadgeTooltip(mode);
+    const badges = this.root?.querySelectorAll?.('button.h3cet-thumb-badge.is-disabled') ?? [];
+    for (const badge of badges) {
+      badge.title = badgeTip;
+    }
   }
 
   _triggerDuplicate(guardEdit) {
@@ -3757,9 +3808,18 @@ export class ExpandedTimeline {
         },
       },
       {
-        btn: this._ctxDupBtn,
+        btn: this._ctxDisableBtn,
         danger: false,
         sepBefore: true,
+        run: () => {
+          this._closeSubPopover({ restoreFocus: true });
+          if (guardEdit()) return;
+          editor.toggleSelectedClipsDisabled?.();
+        },
+      },
+      {
+        btn: this._ctxDupBtn,
+        danger: false,
         run: () => {
           this._closeSubPopover({ restoreFocus: true });
           this._triggerDuplicate(guardEdit);
@@ -3881,6 +3941,7 @@ export class ExpandedTimeline {
 
     const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
     const secondaryInlineBtns = [
+      this._ctxDisableBtn,
       this._ctxDupBtn,
       this._ctxCopyAttrsBtn,
       this._ctxPasteAttrsBtn,
@@ -3911,6 +3972,20 @@ export class ExpandedTimeline {
       setText(this._ctxDupBtn, multiCount ? `Duplicate (${multiCount})` : 'Duplicate');
       setText(this._ctxDelBtn, multiCount ? `Delete (${multiCount})` : 'Delete');
       const draftsBlocked = Boolean(editor.promptForm?.hasDrafts?.());
+      const targetIndices = multiCount ? selIndices : [selIdx];
+      const allDisabled = targetIndices.length > 0 && targetIndices.every((i) => model.clipDisabled(state.boxes[i]));
+      const someDisabled = targetIndices.some((i) => model.clipDisabled(state.boxes[i]));
+      this._lastDisableMultiCount = multiCount;
+      setText(
+        this._ctxDisableBtn,
+        allDisabled
+          ? (multiCount ? `Enable (${multiCount})` : 'Enable')
+          : (multiCount ? `Disable (${multiCount})` : 'Disable'),
+      );
+      this._ctxDisableBtn.setAttribute('aria-pressed', allDisabled ? 'true' : (someDisabled ? 'mixed' : 'false'));
+      this._ctxDisableBtn.classList.toggle('is-active', allDisabled);
+      this._ctxDisableBtn.disabled = readOnly || draftsBlocked;
+      this._syncDisableButtonTitle(allDisabled, multiCount);
       this._ctxCopyAttrsBtn.disabled = false;
       this._ctxPasteAttrsBtn.disabled = readOnly || draftsBlocked || !editor.attributeClipboard;
       this._ctxRenderSelBtn.disabled = readOnly || draftsBlocked || Boolean(editor.batchBusy) || Boolean(editor.queuing)
@@ -3943,6 +4018,10 @@ export class ExpandedTimeline {
 
     this._ctxAddClipBtn.disabled = readOnly;
     if (this.roughCutBtn) this.roughCutBtn.disabled = !(state?.boxes?.length > 0);
+    const badgeDisabled = readOnly || Boolean(editor.promptForm?.hasDrafts?.());
+    for (const badge of this.root?.querySelectorAll?.('button.h3cet-thumb-badge.is-disabled') ?? []) {
+      badge.disabled = badgeDisabled;
+    }
 
     if (!compact && hasSel && this.controlBar?.clientWidth > 0 && this.controlBar.scrollWidth > this.controlBar.clientWidth) {
       this._compactOverflowWidth = this.controlBar.scrollWidth + COMPACT_OVERFLOW_HYSTERESIS;
@@ -3963,7 +4042,7 @@ export class ExpandedTimeline {
     }
 
     if ((focusInMorePopover && (!hasSel || !compact)) || (focusOnMoreBtn && this._ctxMoreBtn.hidden)) {
-      const nextFocus = [this._ctxCopyAttrsBtn, this._ctxEditBtn, this._ctxAddClipBtn]
+      const nextFocus = [this._ctxCopyAttrsBtn, this._ctxDisableBtn, this._ctxEditBtn, this._ctxAddClipBtn]
         .find((btn) => btn && !btn.hidden && !btn.disabled);
       nextFocus?.focus?.();
     } else if (focusOnMoreBtn && !this._ctxMoreBtn.hidden && typeof document !== 'undefined' && document.activeElement !== this._ctxMoreBtn) {
@@ -4587,9 +4666,25 @@ export class ExpandedTimeline {
 
       const tags = el('div', 'h3cet-thumb-tags');
       if (isDisabled) {
-        const db = el('span', 'h3cet-thumb-badge is-disabled', 'Disabled');
-        db.title = 'Clip is disabled (skipped in playback and delivery; press D to re-enable)';
-        tags.append(db);
+        if (!readOnly) {
+          const db = el('button', 'h3cet-thumb-badge is-disabled', 'Disabled');
+          db.type = 'button';
+          db.dataset.disabledBadge = box.id;
+          db.disabled = Boolean(editor.promptForm?.hasDrafts?.());
+          db.setAttribute('aria-label', `Re-enable Clip ${idx + 1}`);
+          db.title = this._disabledBadgeTooltip();
+          db.addEventListener('click', (event) => {
+            event.stopPropagation();
+            if (editor.readOnly?.length || editor.promptDraftsReady?.() === false) return;
+            editor.setClipsDisabled?.([idx], false);
+          });
+          tags.append(db);
+        } else {
+          const db = el('span', 'h3cet-thumb-badge is-disabled', 'Disabled');
+          db.dataset.disabledBadge = box.id;
+          db.title = 'Clip is disabled (skipped in playback and delivery; read-only timeline)';
+          tags.append(db);
+        }
       }
       if (stName === 'next') tags.append(el('span', 'h3cet-thumb-badge is-next', 'Next up'));
       else if (stName === 'outdated') tags.append(el('span', 'h3cet-thumb-badge is-next', 'Outdated'));
