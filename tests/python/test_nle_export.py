@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import io
 import json
@@ -91,13 +92,14 @@ class NleExportFormatsTest(unittest.TestCase):
                 },
                 {
                     "index": 3,
-                    "stem": "seg_0003",
-                    "frames": 73,
+                    "stem": "stack@b3",
+                    "stack": True,
+                    "frames": 39,
                     "context_frames": 0,
                     "created": "2026-12-25T10:10:00Z",
                     "audio_sample_rate": 48000,
                     "timeline": {"box": "b3", "seed": 33},
-                    "video": {"file": "seg_0003.mp4", "played_frames": 73, "width": 1280, "height": 720, "fps": 24},
+                    "video": {"file": "stack@b3.mp4", "played_frames": 39, "width": 1280, "height": 720, "fps": 24},
                 },
             ],
             "bridges": [
@@ -535,6 +537,349 @@ class NleExportFormatsTest(unittest.TestCase):
                 hashlib.sha256(b"ARCHIVED_SPLIT_TAKE_BYTES").hexdigest(),
             )
 
+        # Disk-path return mode (return_file_path=True) returns managed temp file without buffering raw_bytes
+        stage_dir = self.root / "zip_stage"
+        disk_res = nle_export.export_timeline(
+            split_tl,
+            format="zip",
+            include_media=True,
+            folder=str(self.seq_dir),
+            return_file_path=True,
+            temp_dir=stage_dir,
+        )
+        self.assertNotIn("raw_bytes", disk_res)
+        self.assertTrue(disk_res["temp_file"])
+        disk_zip = Path(disk_res["file_path"])
+        try:
+            self.assertTrue(disk_zip.is_file())
+            disk_bytes = disk_zip.read_bytes()
+            self.assertEqual(disk_res["size"], len(disk_bytes))
+            self.assertEqual(disk_res["sha256"], hashlib.sha256(disk_bytes).hexdigest())
+            with zipfile.ZipFile(disk_zip, "r") as zf:
+                self.assertEqual(zf.read("media/seg_0001.mp4"), b"ARCHIVED_SPLIT_TAKE_BYTES")
+        finally:
+            if disk_zip.exists():
+                disk_zip.unlink()
+
+        # Direct programmatic return_bytes=True cleans up its temporary file automatically
+        before_stage = set(os.listdir(stage_dir))
+        bytes_res = nle_export.export_timeline(
+            split_tl,
+            format="zip",
+            include_media=False,
+            folder=str(self.seq_dir),
+            return_bytes=True,
+            temp_dir=stage_dir,
+        )
+        self.assertIsInstance(bytes_res["raw_bytes"], bytes)
+        self.assertEqual(bytes_res["sha256"], hashlib.sha256(bytes_res["raw_bytes"]).hexdigest())
+        self.assertEqual(set(os.listdir(stage_dir)), before_stage)
+
+        # return_file_path=True with output_path returns a request-private temp file decoupled from saved_path
+        shared_dest = self.root / "shared_export.zip"
+        private_res = nle_export.export_timeline(
+            split_tl,
+            format="zip",
+            include_media=True,
+            folder=str(self.seq_dir),
+            output_path=shared_dest,
+            return_file_path=True,
+            temp_dir=stage_dir,
+        )
+        self.assertTrue(private_res["temp_file"])
+        self.assertEqual(Path(private_res["saved_path"]), shared_dest)
+        private_zip = Path(private_res["file_path"])
+        try:
+            self.assertNotEqual(private_zip.resolve(), shared_dest.resolve())
+            self.assertTrue(private_zip.is_file())
+            self.assertTrue(shared_dest.is_file())
+            original_bytes = shared_dest.read_bytes()
+            # Mutating or replacing shared_dest later must not affect the request-private file
+            shared_dest.write_bytes(b"OVERWRITTEN_BY_ANOTHER_EXPORT")
+            private_bytes = private_zip.read_bytes()
+            self.assertEqual(private_bytes, original_bytes)
+            self.assertEqual(private_res["size"], len(private_bytes))
+            self.assertEqual(private_res["sha256"], hashlib.sha256(private_bytes).hexdigest())
+        finally:
+            if private_zip.exists():
+                private_zip.unlink()
+
+    def test_corrupt_manifest_raises_while_missing_manifest_preserves_offline_export(self) -> None:
+        simple_tl = {
+            "version": 1,
+            "boxes": [{"id": "b1", "frames": 48, "exact": True, "cut": True, "seed": 1, "prompt": "Shot"}],
+        }
+
+        # Missing manifest.json on an unrendered sequence still succeeds with offline media,
+        # including when a clip requires compositing and materialize_stacks=True
+        unrendered_dir = self.seq_root / "unrendered_seq"
+        unrendered_dir.mkdir()
+        ok_res = nle_export.export_timeline(simple_tl, format="otio", folder=str(unrendered_dir))
+        self.assertTrue(ok_res["ok"])
+        self.assertEqual(ok_res["summary"]["online_assets"], 0)
+
+        offline_comp_tl = {
+            "version": 1,
+            "requires": ["clip-edits-1"],
+            "boxes": [
+                {
+                    "id": "b1",
+                    "frames": 48,
+                    "exact": True,
+                    "cut": True,
+                    "seed": 1,
+                    "prompt": "Offline composited shot",
+                    "patches": [{"id": "p1", "kind": "audio_patch", "audio_mode": "mute", "in_frame": 0, "out_frame": 24}],
+                }
+            ],
+        }
+        (unrendered_dir / "stack@b1.mp4").write_bytes(b"STALE_OFFLINE_STACK")
+        with mock.patch("h3_continuity.stacks.substitute", side_effect=AssertionError("should not materialize offline clip")):
+            offline_comp_res = nle_export.export_timeline(
+                offline_comp_tl, format="otio", folder=str(unrendered_dir), materialize_stacks=True
+            )
+        self.assertTrue(offline_comp_res["ok"])
+        self.assertEqual(offline_comp_res["summary"]["online_assets"], 0)
+        self.assertNotIn("stack@b1.mp4", offline_comp_res["content"])
+
+        # Invalid JSON in manifest.json fails fast with manifest path in error
+        bad_json_dir = self.seq_root / "bad_json_seq"
+        bad_json_dir.mkdir()
+        (bad_json_dir / "manifest.json").write_text("{corrupt json", encoding="utf-8")
+        with self.assertRaises(ValueError) as ctx:
+            nle_export.export_timeline(simple_tl, format="fcpxml", folder=str(bad_json_dir))
+        self.assertIn("manifest.json", str(ctx.exception))
+
+        # Non-object JSON in manifest.json fails fast
+        bad_type_dir = self.seq_root / "bad_type_seq"
+        bad_type_dir.mkdir()
+        (bad_type_dir / "manifest.json").write_text("[]", encoding="utf-8")
+        with self.assertRaises(ValueError) as ctx_type:
+            nle_export.export_timeline(simple_tl, format="otio", folder=str(bad_type_dir))
+        self.assertIn("manifest.json", str(ctx_type.exception))
+
+        # Unreadable manifest.json (directory) raises OSError
+        dir_manifest_seq = self.seq_root / "dir_manifest_seq"
+        (dir_manifest_seq / "manifest.json").mkdir(parents=True)
+        with self.assertRaises(OSError) as ctx_os:
+            nle_export.export_timeline(simple_tl, format="edl", folder=str(dir_manifest_seq))
+        self.assertIn("manifest.json", str(ctx_os.exception))
+
+    def test_stack_compositing_failure_and_stale_stack_file_rejection(self) -> None:
+        comp_dir = self.seq_root / "comp_fail_seq"
+        comp_dir.mkdir()
+        (comp_dir / "seg_0001.mp4").write_bytes(b"RAW_BASE_CLIP")
+        (comp_dir / "stack@c1.mp4").write_bytes(b"STALE_UNVALIDATED_STACK")
+        base_manifest = {
+            "version": 1,
+            "name": "comp_fail_seq",
+            "segments": [
+                {
+                    "index": 1,
+                    "stem": "seg_0001",
+                    "frames": 48,
+                    "context_frames": 0,
+                    "audio_sample_rate": 48000,
+                    "timeline": {"box": "c1", "seed": 1},
+                    "video": {"file": "seg_0001.mp4", "played_frames": 48, "width": 1280, "height": 720, "fps": 24},
+                }
+            ],
+            "bridges": [],
+            "patches": [],
+        }
+        (comp_dir / "manifest.json").write_text(json.dumps(base_manifest), encoding="utf-8")
+        comp_tl = {
+            "version": 1,
+            "requires": ["clip-edits-1"],
+            "boxes": [
+                {
+                    "id": "c1",
+                    "frames": 48,
+                    "exact": True,
+                    "cut": True,
+                    "seed": 1,
+                    "prompt": "Comp shot",
+                    "patches": [{"id": "p1", "kind": "audio_patch", "audio_mode": "mute", "in_frame": 0, "out_frame": 24}],
+                }
+            ],
+        }
+
+        # 1. host_stacks.substitute exception propagates when materialize_stacks=True
+        with mock.patch("h3_continuity.stacks.substitute", side_effect=RuntimeError("stack compose boom")):
+            with self.assertRaisesRegex(RuntimeError, "stack compose boom"):
+                nle_export.export_timeline(comp_tl, format="otio", folder=str(comp_dir), materialize_stacks=True)
+
+        # 2. When host_stacks.substitute omits a validated stack entry, materialize_stacks=True fails
+        #    instead of exporting stale stack@c1.mp4 or raw seg_0001.mp4
+        with mock.patch("h3_continuity.stacks.substitute", return_value=(base_manifest, [])):
+            with self.assertRaisesRegex(ValueError, "c1"):
+                nle_export.export_timeline(comp_tl, format="fcpxml", folder=str(comp_dir), materialize_stacks=True)
+
+            # Under materialize_stacks=False, stale unvalidated stack@c1.mp4 is still never exported
+            pure_res = nle_export.export_timeline(comp_tl, format="fcpxml", folder=str(comp_dir), materialize_stacks=False)
+            self.assertNotIn("stack@c1.mp4", pure_res["content"])
+            self.assertIn("seg_0001.mp4", pure_res["content"])
+
+        # 3. Out-of-range composited clip is ignored under In/Out range export even when its stack fails,
+        #    while an in-range rendered composited clip still fails fast
+        range_dir = self.seq_root / "range_comp_seq"
+        range_dir.mkdir()
+        (range_dir / "seg_0001.mp4").write_bytes(b"CLIP_ONE")
+        (range_dir / "seg_0002.mp4").write_bytes(b"CLIP_TWO_NEEDS_STACK")
+        range_manifest = {
+            "version": 1,
+            "name": "range_comp_seq",
+            "segments": [
+                {
+                    "index": 1,
+                    "stem": "seg_0001",
+                    "frames": 48,
+                    "context_frames": 0,
+                    "audio_sample_rate": 48000,
+                    "timeline": {"box": "r1", "seed": 1},
+                    "video": {"file": "seg_0001.mp4", "played_frames": 48, "width": 1280, "height": 720, "fps": 24},
+                },
+                {
+                    "index": 2,
+                    "stem": "seg_0002",
+                    "frames": 48,
+                    "context_frames": 0,
+                    "audio_sample_rate": 48000,
+                    "timeline": {"box": "r2", "seed": 2},
+                    "video": {"file": "seg_0002.mp4", "played_frames": 48, "width": 1280, "height": 720, "fps": 24},
+                },
+            ],
+            "bridges": [],
+            "patches": [],
+        }
+        (range_dir / "manifest.json").write_text(json.dumps(range_manifest), encoding="utf-8")
+        range_tl = {
+            "version": 1,
+            "requires": ["clip-edits-1"],
+            "boxes": [
+                {"id": "r1", "frames": 48, "exact": True, "cut": True, "seed": 1, "prompt": "Clean in-range shot"},
+                {
+                    "id": "r2",
+                    "frames": 48,
+                    "exact": True,
+                    "cut": True,
+                    "seed": 2,
+                    "prompt": "Out-of-range draft stack shot",
+                    "patches": [{"id": "p2", "kind": "audio_patch", "audio_mode": "mute", "in_frame": 0, "out_frame": 24}],
+                },
+            ],
+        }
+        with mock.patch("h3_continuity.stacks.substitute", side_effect=RuntimeError("out-of-range stack boom")) as mock_sub:
+            in_range_ok = nle_export.export_timeline(
+                range_tl,
+                format="otio",
+                folder=str(range_dir),
+                materialize_stacks=True,
+                in_frame=0,
+                out_frame=48,
+            )
+            self.assertTrue(in_range_ok["ok"])
+            self.assertEqual(in_range_ok["summary"]["clips"], 1)
+            self.assertEqual(in_range_ok["summary"]["online_assets"], 1)
+            mock_sub.assert_not_called()
+
+            # Including r2 in the requested range still fails fast
+            with self.assertRaisesRegex(RuntimeError, "out-of-range stack boom"):
+                nle_export.export_timeline(
+                    range_tl,
+                    format="otio",
+                    folder=str(range_dir),
+                    materialize_stacks=True,
+                    in_frame=48,
+                    out_frame=96,
+                )
+
+        # 4. Unrendered clip with a patch alongside a rendered plain clip preserves offline placeholder
+        draft_dir = self.seq_root / "draft_comp_seq"
+        draft_dir.mkdir()
+        (draft_dir / "seg_0001.mp4").write_bytes(b"CLIP_ONE")
+        draft_manifest = {
+            "version": 1,
+            "name": "draft_comp_seq",
+            "segments": [range_manifest["segments"][0]],
+            "bridges": [],
+            "patches": [],
+        }
+        (draft_dir / "manifest.json").write_text(json.dumps(draft_manifest), encoding="utf-8")
+        with mock.patch("h3_continuity.stacks.substitute", side_effect=AssertionError("should not materialize unrendered clip")):
+            draft_ok = nle_export.export_timeline(
+                range_tl,
+                format="otio",
+                folder=str(draft_dir),
+                materialize_stacks=True,
+            )
+        self.assertTrue(draft_ok["ok"])
+        self.assertEqual(draft_ok["summary"]["clips"], 2)
+        self.assertEqual(draft_ok["summary"]["online_assets"], 1)
+
+    def test_standalone_otio_honors_relative_vs_absolute_media_path_mode_and_preserves_zip(self) -> None:
+        def _collect_target_urls(otio_doc: dict) -> list[str]:
+            urls: list[str] = []
+            for track in otio_doc["tracks"]["children"]:
+                for child in track.get("children") or ():
+                    ref = child.get("media_reference") or {}
+                    if ref.get("OTIO_SCHEMA") == "ExternalReference.1":
+                        urls.append(ref["target_url"])
+            return urls
+
+        rel_res = nle_export.export_timeline(
+            self.timeline,
+            format="otio",
+            folder=str(self.seq_dir),
+            audio_roots={"input": str(self.input_dir)},
+            media_path_mode="relative",
+        )
+        rel_urls = _collect_target_urls(json.loads(rel_res["content"]))
+        self.assertTrue(rel_urls)
+        for url in rel_urls:
+            self.assertFalse(url.startswith("file://"), f"Unexpected absolute URI in relative OTIO: {url}")
+            self.assertFalse(os.path.isabs(url), f"Unexpected absolute path in relative OTIO: {url}")
+        self.assertIn("seg_0001.mp4", rel_urls)
+        self.assertIn("stack@b3.mp4", rel_urls)
+
+        # Even without a sequence folder, relative mode must not leak host-absolute file:/// URIs
+        no_folder_rel = nle_export.export_timeline(
+            self.timeline,
+            format="otio",
+            folder=None,
+            audio_roots={"input": str(self.input_dir)},
+            media_path_mode="relative",
+        )
+        for url in _collect_target_urls(json.loads(no_folder_rel["content"])):
+            self.assertFalse(url.startswith("file://"), f"Leaked absolute URI without folder: {url}")
+
+        # Absolute mode emits file:// URIs for online media
+        abs_res = nle_export.export_timeline(
+            self.timeline,
+            format="otio",
+            folder=str(self.seq_dir),
+            audio_roots={"input": str(self.input_dir)},
+            media_path_mode="absolute",
+        )
+        abs_urls = _collect_target_urls(json.loads(abs_res["content"]))
+        self.assertTrue(all(url.startswith("file://") for url in abs_urls), abs_urls)
+
+        # ZIP bundle OTIO continues to use media/... portable archive paths
+        zip_res = nle_export.export_timeline(
+            self.timeline,
+            format="zip",
+            include_media=False,
+            folder=str(self.seq_dir),
+            audio_roots={"input": str(self.input_dir)},
+            media_path_mode="relative",
+            return_bytes=True,
+        )
+        with zipfile.ZipFile(io.BytesIO(zip_res["raw_bytes"]), "r") as zf:
+            zip_otio = json.loads(zf.read("Neo_Noir_Cut.otio").decode("utf-8"))
+            zip_urls = _collect_target_urls(zip_otio)
+            self.assertTrue(zip_urls)
+            self.assertTrue(all(url.startswith("media/") for url in zip_urls), zip_urls)
+
 
 class NleExportRouteIntegrationTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
@@ -654,6 +999,395 @@ class NleExportRouteIntegrationTest(unittest.IsolatedAsyncioTestCase):
             resp_503 = await routes.timeline_export_nle(_FakeJsonRequest(direct_body))
             self.assertEqual(resp_503.status, 503)
             self.assertIn("Retry-After", resp_503.headers)
+
+        # 6. Corrupt manifest.json returns HTTP 400 error instead of ok: True
+        corrupt_dir = self.seq_root / "corrupt_seq"
+        corrupt_dir.mkdir(parents=True)
+        (corrupt_dir / "manifest.json").write_text("{not valid json", encoding="utf-8")
+        resp_corrupt = await routes.timeline_export_nle(
+            _FakeJsonRequest({
+                "name": "corrupt_seq",
+                "timeline": direct_body["timeline"],
+                "format": "otio",
+            })
+        )
+        self.assertEqual(resp_corrupt.status, 400)
+        corrupt_payload = json.loads(resp_corrupt.body.decode("utf-8"))
+        self.assertFalse(corrupt_payload["ok"])
+        self.assertIn("manifest.json", corrupt_payload["error"])
+
+        # 7. Standalone OTIO via HTTP route honors media_path_mode="relative"
+        rel_seq_dir = self.seq_root / "rel_otio_seq"
+        rel_seq_dir.mkdir(parents=True)
+        (rel_seq_dir / "seg_0001.mp4").write_bytes(b"FAKE_MP4")
+        (rel_seq_dir / "manifest.json").write_text(
+            json.dumps({
+                "version": 1,
+                "name": "rel_otio_seq",
+                "segments": [
+                    {
+                        "index": 1,
+                        "frames": 48,
+                        "context_frames": 0,
+                        "timeline": {"box": "a"},
+                        "video": {"file": "seg_0001.mp4", "played_frames": 48, "width": 1280, "height": 720, "fps": 24},
+                    }
+                ],
+                "bridges": [],
+            }),
+            encoding="utf-8",
+        )
+        resp_rel = await routes.timeline_export_nle(
+            _FakeJsonRequest({
+                "name": "rel_otio_seq",
+                "timeline": direct_body["timeline"],
+                "format": "otio",
+                "media_path_mode": "relative",
+            })
+        )
+        self.assertEqual(resp_rel.status, 200)
+        rel_otio = json.loads(json.loads(resp_rel.body.decode("utf-8"))["content"])
+        v1_ref = rel_otio["tracks"]["children"][0]["children"][0]["media_reference"]
+        self.assertEqual(v1_ref["target_url"], "seg_0001.mp4")
+
+        # 8. HTTP route (handle_export_request, materialize_stacks=True) preserves offline placeholder
+        #    for an unrendered timeline whose clip requires compositing
+        offline_comp_dir = self.seq_root / "offline_comp_route_seq"
+        offline_comp_dir.mkdir(parents=True)
+        offline_comp_tl = {
+            "version": 1,
+            "requires": ["clip-edits-1"],
+            "boxes": [
+                {
+                    "id": "oc1",
+                    "frames": 48,
+                    "exact": True,
+                    "cut": True,
+                    "seed": 1,
+                    "prompt": "Offline comp shot",
+                    "patches": [{"id": "p1", "kind": "audio_patch", "audio_mode": "mute", "in_frame": 0, "out_frame": 24}],
+                }
+            ],
+        }
+        with mock.patch("h3_continuity.stacks.substitute", side_effect=AssertionError("offline route should not build stack")):
+            resp_offline_comp = await routes.timeline_export_nle(
+                _FakeJsonRequest({
+                    "name": "offline_comp_route_seq",
+                    "timeline": offline_comp_tl,
+                    "format": "otio",
+                })
+            )
+        self.assertEqual(resp_offline_comp.status, 200)
+        offline_payload = json.loads(resp_offline_comp.body.decode("utf-8"))
+        self.assertTrue(offline_payload["ok"])
+        self.assertEqual(offline_payload["summary"]["online_assets"], 0)
+
+        # 9. HTTP route In/Out range export ignores an out-of-range clip with a missing/failing stack,
+        #    while failing fast (HTTP 400) when the rendered failing stack is in-range
+        range_route_dir = self.seq_root / "range_route_seq"
+        range_route_dir.mkdir(parents=True)
+        (range_route_dir / "seg_0001.mp4").write_bytes(b"ROUTE_CLIP_1")
+        (range_route_dir / "seg_0002.mp4").write_bytes(b"ROUTE_CLIP_2")
+        range_route_manifest = {
+            "version": 1,
+            "name": "range_route_seq",
+            "segments": [
+                {
+                    "index": 1,
+                    "frames": 48,
+                    "context_frames": 0,
+                    "timeline": {"box": "rc1"},
+                    "video": {"file": "seg_0001.mp4", "played_frames": 48, "width": 1280, "height": 720, "fps": 24},
+                },
+                {
+                    "index": 2,
+                    "frames": 48,
+                    "context_frames": 0,
+                    "timeline": {"box": "rc2"},
+                    "video": {"file": "seg_0002.mp4", "played_frames": 48, "width": 1280, "height": 720, "fps": 24},
+                },
+            ],
+            "bridges": [],
+        }
+        (range_route_dir / "manifest.json").write_text(json.dumps(range_route_manifest), encoding="utf-8")
+        range_route_tl = {
+            "version": 1,
+            "requires": ["clip-edits-1"],
+            "boxes": [
+                {"id": "rc1", "frames": 48, "exact": True, "cut": True, "seed": 1, "prompt": "In-range clip"},
+                {
+                    "id": "rc2",
+                    "frames": 48,
+                    "exact": True,
+                    "cut": True,
+                    "seed": 2,
+                    "prompt": "Out-of-range composited clip",
+                    "patches": [{"id": "p2", "kind": "audio_patch", "audio_mode": "mute", "in_frame": 0, "out_frame": 24}],
+                },
+            ],
+        }
+        with mock.patch("h3_continuity.stacks.substitute", return_value=(range_route_manifest, [])) as mock_route_sub:
+            resp_excl = await routes.timeline_export_nle(
+                _FakeJsonRequest({
+                    "name": "range_route_seq",
+                    "timeline": range_route_tl,
+                    "format": "otio",
+                    "in_frame": 0,
+                    "out_frame": 48,
+                })
+            )
+            self.assertEqual(resp_excl.status, 200)
+            excl_payload = json.loads(resp_excl.body.decode("utf-8"))
+            self.assertTrue(excl_payload["ok"])
+            self.assertEqual(excl_payload["summary"]["clips"], 1)
+            mock_route_sub.assert_not_called()
+
+            resp_incl = await routes.timeline_export_nle(
+                _FakeJsonRequest({
+                    "name": "range_route_seq",
+                    "timeline": range_route_tl,
+                    "format": "otio",
+                    "in_frame": 48,
+                    "out_frame": 96,
+                })
+            )
+            self.assertEqual(resp_incl.status, 400)
+            incl_payload = json.loads(resp_incl.body.decode("utf-8"))
+            self.assertFalse(incl_payload["ok"])
+            self.assertIn("rc2", incl_payload["error"])
+            mock_route_sub.assert_called_once()
+            self.assertEqual(mock_route_sub.call_args.kwargs.get("indices"), {1})
+
+    async def test_route_streams_zip_download_in_chunks_and_cleans_up_temp_on_completion_and_cancellation(self) -> None:
+        seq_dir = self.seq_root / "stream_seq"
+        seq_dir.mkdir(parents=True)
+        # > 1 MiB incompressible-ish payload so chunked streaming writes multiple 1 MiB chunks
+        media_payload = os.urandom(1_200_000)
+        (seq_dir / "seg_0001.mp4").write_bytes(media_payload)
+        manifest = {
+            "version": 1,
+            "name": "stream_seq",
+            "segments": [
+                {
+                    "index": 1,
+                    "stem": "seg_0001",
+                    "frames": 48,
+                    "context_frames": 0,
+                    "created": "2026-12-25T10:00:00Z",
+                    "audio_sample_rate": 48000,
+                    "timeline": {"box": "a", "seed": 1},
+                    "video": {"file": "seg_0001.mp4", "played_frames": 48, "width": 1280, "height": 720, "fps": 24},
+                }
+            ],
+            "bridges": [],
+            "patches": [],
+        }
+        (seq_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+        zip_body = {
+            "name": "stream_seq",
+            "timeline": json.dumps({
+                "version": 1,
+                "story": {"title": "Streamed Bundle"},
+                "boxes": [{"id": "a", "frames": 48, "exact": True, "cut": True, "seed": 1, "prompt": "Hello"}],
+            }),
+            "settings": {"width": 1280, "height": 720},
+            "format": "zip",
+            "include_media": True,
+            "download": True,
+        }
+
+        class _CapturingStreamResponse:
+            def __init__(self, status=200, headers=None):
+                self.status = status
+                self.headers = dict(headers or {})
+                self.chunks = []
+                self.prepared = False
+                self.eof = False
+
+            async def prepare(self, request):
+                self.prepared = True
+                return self
+
+            async def write(self, chunk):
+                self.chunks.append(bytes(chunk))
+
+            async def write_eof(self):
+                self.eof = True
+
+        # 1. Normal completion streams valid ZIP in <= 1 MiB chunks with matching headers & removes temp file
+        before_files = set(os.listdir(self.seq_root))
+        with mock.patch.object(routes.web, "StreamResponse", _CapturingStreamResponse):
+            resp = await routes.timeline_export_nle(_FakeJsonRequest(zip_body))
+
+        self.assertEqual(resp.status, 200)
+        self.assertTrue(resp.prepared)
+        self.assertTrue(resp.eof)
+        self.assertGreaterEqual(len(resp.chunks), 2)
+        self.assertTrue(all(len(c) <= 1024 * 1024 for c in resp.chunks))
+        streamed_bytes = b"".join(resp.chunks)
+        expected_sha = hashlib.sha256(streamed_bytes).hexdigest()
+        self.assertEqual(resp.headers.get("Content-Type"), "application/zip")
+        self.assertEqual(resp.headers.get("Content-Disposition"), 'attachment; filename="Streamed_Bundle_nle_bundle.zip"')
+        self.assertEqual(resp.headers.get("Content-Length"), str(len(streamed_bytes)))
+        self.assertEqual(resp.headers.get("X-H3C-Export-Filename"), "Streamed_Bundle_nle_bundle.zip")
+        self.assertEqual(resp.headers.get("X-H3C-Export-SHA256"), expected_sha)
+        with zipfile.ZipFile(io.BytesIO(streamed_bytes), "r") as zf:
+            self.assertEqual(zf.read("media/seg_0001.mp4"), media_payload)
+        self.assertEqual(set(os.listdir(self.seq_root)), before_files)
+
+        # 2. Client cancellation mid-stream closes handle and deletes temp ZIP file
+        class _CancellingStreamResponse(_CapturingStreamResponse):
+            async def write(self, chunk):
+                self.chunks.append(bytes(chunk))
+                raise asyncio.CancelledError()
+
+        with mock.patch.object(routes.web, "StreamResponse", _CancellingStreamResponse):
+            with self.assertRaises(asyncio.CancelledError):
+                await routes.timeline_export_nle(_FakeJsonRequest(zip_body))
+        self.assertEqual(set(os.listdir(self.seq_root)), before_files)
+
+        # 3. Download with explicit output_path streams the saved ZIP without deleting output_path
+        saved_zip = self.out_dir / "exports" / "kept_bundle.zip"
+        with mock.patch("folder_paths.get_output_directory", return_value=str(self.out_dir)), \
+             mock.patch.object(routes.web, "StreamResponse", _CapturingStreamResponse):
+            resp_saved = await routes.timeline_export_nle(
+                _FakeJsonRequest({**zip_body, "output_path": str(saved_zip)})
+            )
+        self.assertEqual(resp_saved.status, 200)
+        self.assertTrue(saved_zip.is_file())
+        saved_bytes = saved_zip.read_bytes()
+        self.assertEqual(b"".join(resp_saved.chunks), saved_bytes)
+        self.assertEqual(resp_saved.headers.get("X-H3C-Export-SHA256"), hashlib.sha256(saved_bytes).hexdigest())
+        self.assertEqual(set(os.listdir(self.seq_root)), before_files)
+
+    async def test_route_interleaved_downloads_to_same_output_path_preserve_per_request_archive_identity(self) -> None:
+        # Regression test: two downloads targeting the exact same output_path must never
+        # stream one archive's bytes with the other archive's Content-Length or SHA-256 digest.
+        seq_a = self.seq_root / "race_seq_a"
+        seq_b = self.seq_root / "race_seq_b"
+        seq_a.mkdir(parents=True)
+        seq_b.mkdir(parents=True)
+        payload_a = b"ALPHA_" + os.urandom(1_150_000)
+        payload_b = b"BETA__" + os.urandom(1_380_000)
+        (seq_a / "seg_0001.mp4").write_bytes(payload_a)
+        (seq_b / "seg_0001.mp4").write_bytes(payload_b)
+        for name, sdir in (("race_seq_a", seq_a), ("race_seq_b", seq_b)):
+            manifest = {
+                "version": 1,
+                "name": name,
+                "segments": [
+                    {
+                        "index": 1,
+                        "stem": "seg_0001",
+                        "frames": 48,
+                        "context_frames": 0,
+                        "created": "2026-12-25T10:00:00Z",
+                        "audio_sample_rate": 48000,
+                        "timeline": {"box": "a", "seed": 1},
+                        "video": {"file": "seg_0001.mp4", "played_frames": 48, "width": 1280, "height": 720, "fps": 24},
+                    }
+                ],
+                "bridges": [],
+                "patches": [],
+            }
+            (sdir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+        shared_zip = self.out_dir / "exports" / "shared_bundle.zip"
+        body_a = {
+            "name": "race_seq_a",
+            "timeline": json.dumps({
+                "version": 1,
+                "story": {"title": "Archive Alpha"},
+                "boxes": [{"id": "a", "frames": 48, "exact": True, "cut": True, "seed": 1, "prompt": "Alpha shot"}],
+            }),
+            "settings": {"width": 1280, "height": 720},
+            "format": "zip",
+            "include_media": True,
+            "download": True,
+            "output_path": str(shared_zip),
+        }
+        body_b = {
+            "name": "race_seq_b",
+            "timeline": json.dumps({
+                "version": 1,
+                "story": {"title": "Archive Beta"},
+                "boxes": [{"id": "a", "frames": 48, "exact": True, "cut": True, "seed": 2, "prompt": "Beta shot"}],
+            }),
+            "settings": {"width": 1280, "height": 720},
+            "format": "zip",
+            "include_media": True,
+            "download": True,
+            "output_path": str(shared_zip),
+        }
+
+        first_prepared = asyncio.Event()
+        second_finished = asyncio.Event()
+
+        class _InterleavingStreamResponse:
+            def __init__(self, status=200, headers=None):
+                self.status = status
+                self.headers = dict(headers or {})
+                self.chunks = []
+                self.prepared = False
+                self.eof = False
+
+            async def prepare(self, request):
+                self.prepared = True
+                # Pause request A right after headers (Content-Length & SHA-256) are prepared
+                # and right BEFORE timeline_export_nle opens file_path for streaming, allowing
+                # request B to overwrite shared_zip completely before request A reads its archive.
+                if self.headers.get("X-H3C-Export-Filename") == "Archive_Alpha_nle_bundle.zip":
+                    first_prepared.set()
+                    await second_finished.wait()
+                return self
+
+            async def write(self, chunk):
+                self.chunks.append(bytes(chunk))
+
+            async def write_eof(self):
+                self.eof = True
+
+        before_files = set(os.listdir(self.seq_root))
+
+        async def _run_second_after_first_prepares():
+            await first_prepared.wait()
+            try:
+                return await routes.timeline_export_nle(_FakeJsonRequest(body_b))
+            finally:
+                second_finished.set()
+
+        with mock.patch("folder_paths.get_output_directory", return_value=str(self.out_dir)), \
+             mock.patch.object(routes.web, "StreamResponse", _InterleavingStreamResponse):
+            resp_a, resp_b = await asyncio.gather(
+                routes.timeline_export_nle(_FakeJsonRequest(body_a)),
+                _run_second_after_first_prepares(),
+            )
+
+        bytes_a = b"".join(resp_a.chunks)
+        bytes_b = b"".join(resp_b.chunks)
+        self.assertEqual(resp_a.status, 200)
+        self.assertEqual(resp_b.status, 200)
+        self.assertTrue(resp_a.eof)
+        self.assertTrue(resp_b.eof)
+        self.assertNotEqual(len(bytes_a), len(bytes_b))
+        self.assertNotEqual(resp_a.headers.get("X-H3C-Export-SHA256"), resp_b.headers.get("X-H3C-Export-SHA256"))
+
+        # Each response's streamed bytes must match its own Content-Length, SHA-256, and media payload
+        self.assertEqual(resp_a.headers.get("Content-Length"), str(len(bytes_a)))
+        self.assertEqual(resp_a.headers.get("X-H3C-Export-SHA256"), hashlib.sha256(bytes_a).hexdigest())
+        with zipfile.ZipFile(io.BytesIO(bytes_a), "r") as zf_a:
+            self.assertEqual(zf_a.read("media/seg_0001.mp4"), payload_a)
+
+        self.assertEqual(resp_b.headers.get("Content-Length"), str(len(bytes_b)))
+        self.assertEqual(resp_b.headers.get("X-H3C-Export-SHA256"), hashlib.sha256(bytes_b).hexdigest())
+        with zipfile.ZipFile(io.BytesIO(bytes_b), "r") as zf_b:
+            self.assertEqual(zf_b.read("media/seg_0001.mp4"), payload_b)
+
+        # Shared destination still exists with the last writer's archive, and no temp files leak
+        self.assertTrue(shared_zip.is_file())
+        self.assertEqual(shared_zip.read_bytes(), bytes_b)
+        self.assertEqual(set(os.listdir(self.seq_root)), before_files)
 
 
 if __name__ == "__main__":
