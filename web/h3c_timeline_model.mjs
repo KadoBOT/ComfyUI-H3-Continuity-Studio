@@ -1,15 +1,15 @@
-import * as tracks from './h3c_tracks.mjs?v=159367391c18';
-import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=5ed3abed3046';
+import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
+import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=1264025414f1';
 import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // H3 Timeline editor model: the timeline JSON, lengths on the H3 frame grid, edits, and the rules that
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=13b1a5354f5a';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=7263945970d0';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=a8d94bf08c82';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=79c2a7cb0963';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=7263945970d0';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=a8d94bf08c82';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
-import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=abeb0719d3de';
+import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=d4d528502571';
 import {CACHED_REF_COPY, CONTINUITY_PROMPT_COPY} from './h3c_copy.mjs?v=9c6375399648';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
@@ -1913,7 +1913,12 @@ export function serialize(state) {
   return stringifyJSON({
     version: 1,
     ...(requires.length ? { requires } : {}),
-    ...(tracks.enabled(state) ? {tracks:state.tracks} : {}),
+    ...(tracks.enabled(state) ? {tracks:state.tracks.map((t) => {
+      if (!t || typeof t !== 'object' || t.locked !== false) return t;
+      const copy = { ...t };
+      delete copy.locked;
+      return copy;
+    })} : {}),
     ...(state.text_lanes ? {text_lanes:state.text_lanes} : {}),
     ...(state.overlap_switches ? {overlap_switches:state.overlap_switches} : {}),
     prompt: state.prompt,
@@ -3294,6 +3299,10 @@ export function addImportedBox(state, { id = null, frames, importName = '', star
 }
 
 export function removeBox(state, index, context) {
+  const targetBox = state?.boxes?.[index];
+  if (tracks.isBoxOnLockedTrack(state, targetBox)) {
+    throw new Error(tracks.trackLockedMessage(state, targetBox.track));
+  }
   const beforeMarkers = captureMarkersBefore(state);
   const isTracks = tracks.enabled(state);
   let next = null;
@@ -5278,6 +5287,9 @@ function shiftTrackClips(state, trackId, fromStart, delta, excludeIds = new Set(
 export function setClipRetime(state, index, { speed, reverse, audio_pitch_preserve, reset = false, rippleMarkers } = {}) {
   const box = state?.boxes?.[index];
   if (!box || box.freeze) return null;
+  if (tracks.isBoxOnLockedTrack(state, box)) {
+    throw new Error(tracks.trackLockedMessage(state, box.track));
+  }
   const beforeMarkers = captureMarkersBefore(state, rippleMarkers);
   if (reset) {
     delete box.speed;
@@ -5326,6 +5338,9 @@ export function setClipRetime(state, index, { speed, reverse, audio_pitch_preser
 export function trimClip(state, index, { trim_in, trim_out, rippleMarkers } = {}) {
   const box = state?.boxes?.[index];
   if (!box) throw new Error(`Clip ${index + 1} not found.`);
+  if (tracks.isBoxOnLockedTrack(state, box)) {
+    throw new Error(tracks.trackLockedMessage(state, box.track));
+  }
   const rendered = renderedFrames(state, index);
   if (rendered < 1) throw new Error(`Clip ${index + 1} has no frames to trim.`);
   const beforeMarkers = captureMarkersBefore(state, rippleMarkers);
@@ -5464,6 +5479,9 @@ export function setVisibleFramesByTrim(state, index, targetVisibleFrames, { ripp
 export function slipClip(state, index, deltaFrames) {
   const box = state?.boxes?.[index];
   if (!box) throw new Error(`Clip ${index + 1} not found.`);
+  if (tracks.isBoxOnLockedTrack(state, box)) {
+    throw new Error(tracks.trackLockedMessage(state, box.track));
+  }
   const rendered = renderedFrames(state, index);
   const prevIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
   const prevOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
@@ -5480,6 +5498,12 @@ export function slideSeam(state, leftIndex, rightIndex, deltaFrames) {
   const left = state?.boxes?.[leftIndex];
   const right = state?.boxes?.[rightIndex];
   if (!left || !right || leftIndex === rightIndex) throw new Error('Slide seam requires two distinct clips.');
+  if (tracks.isBoxOnLockedTrack(state, left)) {
+    throw new Error(tracks.trackLockedMessage(state, left.track));
+  }
+  if (tracks.isBoxOnLockedTrack(state, right)) {
+    throw new Error(tracks.trackLockedMessage(state, right.track));
+  }
   const leftRendered = renderedFrames(state, leftIndex);
   const rightRendered = renderedFrames(state, rightIndex);
   const leftIn = Number.isInteger(left.trim_in) && left.trim_in > 0 ? left.trim_in : 0;
@@ -5527,6 +5551,9 @@ export function slideSeam(state, leftIndex, rightIndex, deltaFrames) {
 export function splitClipAt(state, index, clipLocalFrame, activeTakeCreated = null, patchCreatedById = null) {
   const box = state?.boxes?.[index];
   if (!box) throw new Error(`Clip ${index + 1} not found.`);
+  if (tracks.isBoxOnLockedTrack(state, box)) {
+    throw new Error(tracks.trackLockedMessage(state, box.track));
+  }
   const rendered = renderedFrames(state, index);
   const tIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
   const tOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;

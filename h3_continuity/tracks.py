@@ -300,6 +300,8 @@ def validate_data(data, duration=None):
     for track in data["tracks"]:
         if not isinstance(track, dict) or track.get("type") not in TYPES or not isinstance(track.get("name"), str):
             _error("invalid track")
+        if "locked" in track and type(track["locked"]) is not bool:
+            _error("track locked must be a boolean")
         identity(track.get("id")); kinds[track["id"]] = track["type"]
     for box in data["boxes"]:
         identity(box.get("id")); kind(box.get("track"), "video")
@@ -352,6 +354,25 @@ def validate_data(data, duration=None):
         if any(s < end and start < e and pair & existing for s, e, existing in windows):
             _error("conflicting overlap switches")
         windows.append((start, end, pair))
+
+
+def is_track_locked(data, track_id):
+    if not isinstance(data, dict) or not track_id:
+        return False
+    for track in data.get("tracks") or ():
+        if isinstance(track, dict) and track.get("id") == track_id:
+            return track.get("locked") is True
+    return False
+
+
+def locked_track_ids(data):
+    if not isinstance(data, dict):
+        return set()
+    return {
+        track["id"]
+        for track in (data.get("tracks") or ())
+        if isinstance(track, dict) and track.get("locked") is True and isinstance(track.get("id"), str)
+    }
 
 
 def validate(parsed, data, duration=None):
