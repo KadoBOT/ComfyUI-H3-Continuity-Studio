@@ -729,15 +729,14 @@ def _video_t_grid(n: int, origin: float) -> torch.Tensor:
 
 def _call_linear_safe(mod: nn.Module, x: torch.Tensor) -> torch.Tensor:
     if isinstance(mod, nn.Linear):
+        dt = x.dtype
         w = mod.weight
-        if w.dtype in (torch.float8_e4m3fn, torch.float8_e5m2):
-            b = mod.bias.to(x.dtype) if mod.bias is not None else None
-            return F.linear(x, w.to(x.dtype), b)
-        return F.linear(
-            x.to(w.dtype),
-            w,
-            mod.bias.to(w.dtype) if mod.bias is not None else None,
-        ).to(x.dtype)
+        if w.dtype != dt:
+            w = w.to(dt)
+        b = mod.bias
+        if b is not None and b.dtype != dt:
+            b = b.to(dt)
+        return F.linear(x, w, b)
     return mod(x).to(x.dtype)
 
 
@@ -794,9 +793,7 @@ class StandaloneAdalnProj(nn.Module):
 
     def forward(self, t_emb: torch.Tensor) -> tuple[torch.Tensor, ...]:
         x = F.silu(t_emb) if self.apply_silu else t_emb
-        w_dt = self.linear.weight.dtype
-        b = self.linear.bias.to(w_dt) if self.linear.bias is not None else None
-        out = F.linear(x.to(w_dt), self.linear.weight, b)
+        out = _call_linear_safe(self.linear, x)
         out = out.view(out.shape[0] * self.modalities, self.expand * self.hidden)
         return out.chunk(self.expand, dim=-1)
 
