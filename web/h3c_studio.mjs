@@ -17,7 +17,13 @@ import * as tracks from './h3c_tracks.mjs?v=cb9837041661';
 
 import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame as partialTimelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=d5fd500758ba';
 import { buildSequencePlaylist, hasPlayableSequence, normalizeViewerGuide, normalizeViewerZoom, SequencePlayer } from './h3c_sequence_player.mjs?v=78f15bcb64f4';
-import { ComparePlayer } from './h3c_compare_player.mjs?v=99ce0a152e0a';
+import {
+  ComparePlayer,
+  describeCandidate,
+  pickDefaultPair,
+  resolvePrecedingLeadIn,
+  resolveSectionCandidates,
+} from './h3c_compare_player.mjs?v=a862acbd02bb';
 import {historyShortcut} from './h3c_history.mjs?v=18841db663a1';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
@@ -28,7 +34,7 @@ import {createConfirmDialog, createPromptDialog, openConfirmDialog} from './h3c_
 import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=436057b1a295';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
 import {StageTransport} from './h3c_transport.mjs?v=4aaa3c3f911e';
-import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=0b66eafe0668';
+import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=73fdcdfddf7d';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=abeb0719d3de';
 import {StoryboardView} from './h3c_storyboard_view.mjs?v=c18e2e2aaa31';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=71418e8e953d';
@@ -487,6 +493,37 @@ const CSS = `
 .h3cx-export-results:empty { display:none; }
 .h3cx-export-results a { color:#adc6ff; text-decoration:none; }
 .h3cx-export-results a:hover { text-decoration:underline; }
+.h3cx-export-queue { border-top:1px solid var(--h3c-border-strong,#414754); padding-top:12px; display:flex; flex-direction:column; gap:10px; }
+.h3cx-export-queue-head { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+.h3cx-export-queue-title-wrap { display:inline-flex; align-items:center; gap:8px; }
+.h3cx-export-queue-title { margin:0; font-size:13px; font-weight:600; color:var(--h3c-text-strong,#f0f3f8); }
+.h3cx-export-queue-count { font-size:11px; color:var(--h3b-muted,#aab1bd); padding:1px 7px; border-radius:999px;
+  border:1px solid var(--h3c-border,#2c313c); background:var(--h3c-surface-recessed,#12151b); }
+.h3cx-export-queue-controls { display:inline-flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.h3cx-export-queue-controls .h3ct-button { min-height:var(--h3c-target-min,24px); }
+.h3cx-export-queue-list { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:6px; max-height:190px; overflow-y:auto; }
+.h3cx-export-queue-empty { margin:0; font-size:12px; color:var(--h3b-muted,#aab1bd); padding:8px 10px;
+  border-radius:6px; border:1px dashed var(--h3c-border,#2c313c); background:var(--h3c-surface-recessed,#12151b); }
+.h3cx-export-queue-item { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;
+  padding:8px 10px; border-radius:8px; border:1px solid var(--h3c-border,#2c313c); background:var(--h3c-surface-recessed,#12151b); }
+.h3cx-export-queue-meta { display:flex; flex-direction:column; gap:3px; min-width:0; flex:1 1 200px; }
+.h3cx-export-queue-primary { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:12px; font-weight:500; color:var(--h3c-text-strong,#f0f3f8); }
+.h3cx-export-queue-details { font-size:11px; color:var(--h3b-muted,#aab1bd); }
+.h3cx-export-queue-error { font-size:11px; color:var(--h3c-danger-text,var(--h3b-error)); overflow-wrap:anywhere; }
+.h3cx-export-queue-badge { display:inline-flex; align-items:center; font-size:10px; font-weight:600; text-transform:uppercase;
+  letter-spacing:.04em; padding:1px 6px; border-radius:999px; border:1px solid var(--h3c-border-strong,#414754);
+  color:var(--h3c-text,#dfe3ea); background:var(--h3c-surface,#1d2027); }
+.h3cx-export-queue-badge[data-state="running"] { border-color:var(--h3c-state-active-border,#5b84c9); color:var(--h3c-text-strong,#f0f3f8); }
+.h3cx-export-queue-badge[data-state="succeeded"] { border-color:var(--h3c-success-border,var(--h3c-border-strong)); }
+.h3cx-export-queue-badge[data-state="failed"] { border-color:var(--h3c-danger-border,var(--h3c-border-strong)); }
+.h3cx-export-queue-item-actions { display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap; flex:0 0 auto; }
+.h3cx-export-queue-item-actions .h3ct-button { min-height:var(--h3c-target-min,24px); padding:2px 8px; font-size:11px; }
+.h3cx-export-queue-item-actions a.h3cx-export-link { font-size:11px; color:var(--h3c-link,var(--h3c-text-strong)); text-decoration:none; padding:2px 6px; }
+.h3cx-export-queue-item-actions a.h3cx-export-link:hover { text-decoration:underline; }
+@media (pointer: coarse) {
+  .h3cx-export-queue-controls .h3ct-button,
+  .h3cx-export-queue-item-actions .h3ct-button { min-height:var(--h3c-target-coarse,44px); }
+}
 .h3cx-links { display: inline-flex; flex-wrap:wrap; align-items:center; min-width:0; max-width:100%; gap: 2px; margin-left: auto; }
 .h3cx-links.h3cx-pin-menu { margin-left: 4px; gap: var(--h3c-target-gap, 4px); padding: 2px 4px; border-radius: 6px; background: #1a1c22; border: 1px solid #2c313c; }
 .h3cx-links.h3cx-pin-menu .h3ct-button { min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); padding: 2px 8px; font-size: 12px; }
@@ -1169,6 +1206,7 @@ export class Studio {
     this._compareWipe = 50;
     this._compareAudio = 'a';
     this._compareSwapped = false;
+    this._compareLeadIn = false;
     this._compareReturnView = null;
     this.bridgeBox = null;
     // The take Play chose on the Box page, {box, bridge, video, label}; Switch flips between it and the take in use.
@@ -1338,12 +1376,15 @@ export class Studio {
     });
     root.addEventListener('h3c-compare-take', (event) => {
       const detail = event.detail ?? null;
-      if (!detail?.video || detail.openedModal) return;
+      if (!detail?.video) return;
       const cur = this.activePlayer();
       const curMedia = this._mediaOf(cur);
       const sameBox = curMedia && cur?.kind !== 'sequence'
         && (curMedia.dataset?.box === detail.box || this.host?.editor?.box?.()?.id === detail.box);
-      this.chosen = detail;
+      this.chosen = {
+        ...detail,
+        videoA: detail.videoA ?? detail.inUseVideo ?? null,
+      };
       this._compareReturnView = this.view === 'compare'
         ? (this._compareReturnView ?? 'chosen')
         : (this.view === 'chosen' ? 'chosen' : detail.bridge ? 'bridge' : 'take');
@@ -1378,11 +1419,17 @@ export class Studio {
       else if (kind === 'out') editor.setRangeOut(frame);
       else if (kind === 'clear') editor.clearRange();
       this.syncRangeLoopPlayback();
+      if (this.view === 'compare' && this.comparePlayer) {
+        this.comparePlayer.setRange?.(this._compareRangeFor(this.chosen));
+      }
       this.syncVideoLoop();
       this.syncTransport();
     });
     root.addEventListener('h3c-range-changed', () => {
       this.syncRangeLoopPlayback();
+      if (this.view === 'compare' && this.comparePlayer) {
+        this.comparePlayer.setRange?.(this._compareRangeFor(this.chosen));
+      }
       this.syncVideoLoop();
       this.syncTransport();
     });
@@ -7042,7 +7089,27 @@ export class Studio {
     );
     const stemsRow = el('label', 'h3cx-autosave-row');
     stemsRow.append(stemsCheckbox, el('span', null, 'Also export lossless audio stems (uses Audio Stems routing, gains, and format)'));
-    videoPanel.append(scopeField, videoGrid, stemsRow);
+
+    const deliveryQueueSection = el('div', 'h3cx-export-queue');
+    deliveryQueueSection.setAttribute('data-delivery-queue', 'true');
+    const deliveryQueueHead = el('div', 'h3cx-export-queue-head');
+    const deliveryQueueTitleWrap = el('div', 'h3cx-export-queue-title-wrap');
+    const deliveryQueueTitle = el('h3', 'h3cx-export-queue-title', 'Render Queue');
+    const deliveryQueueCount = el('span', 'h3cx-export-queue-count', '0');
+    deliveryQueueTitleWrap.append(deliveryQueueTitle, deliveryQueueCount);
+    const deliveryQueueControls = el('div', 'h3cx-export-queue-controls');
+    const addToQueueBtn = button('Add to Queue', 'Add the current delivery settings to the server render queue', () => {});
+    addToQueueBtn.setAttribute('data-delivery-queue-add', 'true');
+    const renderAllBtn = button('Render All', 'Encode all queued delivery jobs sequentially on the server', () => {});
+    renderAllBtn.setAttribute('data-delivery-queue-start', 'true');
+    deliveryQueueControls.append(addToQueueBtn, renderAllBtn);
+    deliveryQueueHead.append(deliveryQueueTitleWrap, deliveryQueueControls);
+    const deliveryQueueEmpty = el('p', 'h3cx-export-queue-empty', 'Queue multiple formats, loudness targets, or ranges to encode sequentially.');
+    const deliveryQueueList = el('ul', 'h3cx-export-queue-list');
+    deliveryQueueList.setAttribute('aria-label', 'Delivery render queue');
+    deliveryQueueSection.append(deliveryQueueHead, deliveryQueueEmpty, deliveryQueueList);
+
+    videoPanel.append(scopeField, videoGrid, stemsRow, deliveryQueueSection);
 
     const stemsPanel = el('div', 'h3cx-export-panel');
     stemsPanel.dataset.exportPanel = 'stems';
@@ -7471,6 +7538,254 @@ export class Studio {
     let cancelExportBtn;
     let closeBtn;
 
+    let queueJobs = [];
+    let queueRunning = false;
+    let queueActionBusy = false;
+    let queuePollTimer = null;
+
+    const currentSequenceName = () => {
+      if (typeof host.sequenceName === 'function') {
+        const s = host.sequenceName();
+        if (s) return s;
+      }
+      return editor?.status?.name || host.node?.widgets?.find?.((w) => w.name === 'name')?.value || '';
+    };
+
+    const formatQueueProfileLabel = (spec) => {
+      if (!spec || typeof spec !== 'object') return 'Video delivery';
+      const profId = spec.profile;
+      if (profId && profiles[profId]?.label) return profiles[profId].label;
+      const codec = spec.video_codec || 'H.264';
+      const cont = spec.container ? `.${spec.container}` : '';
+      return cont ? `${codec} (${cont})` : codec;
+    };
+
+    const formatQueueLoudnessLabel = (spec) => {
+      const preset = spec?.loudness_preset || 'off';
+      if (preset === 'off' && spec?.loudness_target_lufs == null) return 'Loudness: Off';
+      if (loudnessPresets[preset]?.label) return loudnessPresets[preset].label;
+      if (spec?.loudness_target_lufs != null) return `Loudness: ${Number(spec.loudness_target_lufs).toFixed(1)} LUFS`;
+      return `Loudness: ${preset}`;
+    };
+
+    const formatQueueRangeLabel = (spec) => {
+      if (spec?.in_frame != null && spec?.out_frame != null) {
+        return `Range f${spec.in_frame}–f${spec.out_frame}`;
+      }
+      return 'Full timeline';
+    };
+
+    const formatQueueStateLabel = (state) => ({
+      queued: 'Queued',
+      running: 'Running',
+      succeeded: 'Succeeded',
+      failed: 'Failed',
+      cancelled: 'Cancelled',
+    }[state] || String(state || 'Queued'));
+
+    const updateQueueControlsState = () => {
+      const queuedCount = queueJobs.filter((j) => j?.state === 'queued').length;
+      const runningCount = queueJobs.filter((j) => j?.state === 'running').length;
+      const totalCount = queueJobs.length;
+      setText(
+        deliveryQueueCount,
+        runningCount > 0
+          ? `${runningCount} running · ${queuedCount} queued`
+          : (queuedCount > 0 ? `${queuedCount} queued` : String(totalCount)),
+      );
+      const exportBlocked = isExportBlocked();
+      addToQueueBtn.disabled = queueActionBusy || exportBlocked || typeof host.enqueueDeliveryJob !== 'function';
+      renderAllBtn.disabled = queueActionBusy || queueRunning || queuedCount === 0 || typeof host.startDeliveryQueue !== 'function';
+    };
+
+    const scheduleQueuePoll = () => {
+      if (queuePollTimer != null) {
+        clearTimeout(queuePollTimer);
+        queuePollTimer = null;
+      }
+      if (dialogClosed) return;
+      const hasActive = queueRunning || queueJobs.some((j) => j?.state === 'running');
+      if (!hasActive || typeof host.listDeliveryQueue !== 'function') return;
+      queuePollTimer = setTimeout(() => {
+        queuePollTimer = null;
+        if (!dialogClosed) refreshDeliveryQueue();
+      }, 2000);
+    };
+
+    const renderDeliveryQueue = () => {
+      deliveryQueueList.textContent = '';
+      deliveryQueueEmpty.hidden = queueJobs.length > 0;
+      for (const job of queueJobs) {
+        const li = el('li', 'h3cx-export-queue-item');
+        li.setAttribute('data-job-id', String(job.id || ''));
+        li.setAttribute('data-job-state', String(job.state || ''));
+        const meta = el('div', 'h3cx-export-queue-meta');
+        const primary = el('div', 'h3cx-export-queue-primary');
+        const titleSpan = el('span', null, formatQueueProfileLabel(job.delivery_spec));
+        const badge = el('span', 'h3cx-export-queue-badge', formatQueueStateLabel(job.state));
+        badge.setAttribute('data-state', String(job.state || 'queued'));
+        primary.append(titleSpan, badge);
+        const detailParts = [
+          formatQueueLoudnessLabel(job.delivery_spec),
+          formatQueueRangeLabel(job.delivery_spec),
+        ];
+        if (job.delivery_spec?.export_stems) detailParts.push('Stems');
+        if (job.delivery_spec?.export_subtitles) detailParts.push('Subtitles');
+        const details = el('span', 'h3cx-export-queue-details', detailParts.join(' · '));
+        meta.append(primary, details);
+        if (job.error) {
+          meta.append(el('span', 'h3cx-export-queue-error', formatUserError(job.error, 'Delivery encode failed.')));
+        }
+        const itemActions = el('div', 'h3cx-export-queue-item-actions');
+        if (job.state === 'succeeded' && job.output) {
+          const outLinks = deliveryLinksFrom(job.output);
+          for (const item of outLinks) {
+            const a = renderLink(item.label, item.fileObj, item.fallbackName);
+            if (a) {
+              a.setAttribute('data-delivery-queue-download', String(job.id || ''));
+              itemActions.append(a);
+            }
+          }
+        }
+        if (job.state === 'queued' || job.state === 'running') {
+          const cancelJobBtn = button(
+            job.cancel_requested ? 'Cancelling…' : 'Cancel',
+            job.state === 'running' ? 'Cancel active delivery encode' : 'Remove job from render queue',
+            async () => {
+              if (typeof host.cancelDeliveryJob !== 'function') return;
+              queueActionBusy = true;
+              updateQueueControlsState();
+              try {
+                const res = await host.cancelDeliveryJob(job.id);
+                if (dialogClosed) return;
+                if (!res || res.ok === false) {
+                  setTabStatus('video', formatUserError(res?.error, 'Could not cancel delivery job.'), {error: true});
+                } else {
+                  await refreshDeliveryQueue();
+                }
+              } finally {
+                if (!dialogClosed) {
+                  queueActionBusy = false;
+                  updateQueueControlsState();
+                  updateBusyState();
+                }
+              }
+            },
+          );
+          cancelJobBtn.setAttribute('data-delivery-queue-cancel', String(job.id || ''));
+          cancelJobBtn.disabled = Boolean(job.cancel_requested);
+          itemActions.append(cancelJobBtn);
+        }
+        if (job.state === 'failed' || job.state === 'cancelled') {
+          const retryJobBtn = button('Retry', 'Re-enqueue and encode this delivery job', async () => {
+            if (typeof host.retryDeliveryJob !== 'function') return;
+            queueActionBusy = true;
+            updateQueueControlsState();
+            try {
+              const res = await host.retryDeliveryJob(job.id, {start: true});
+              if (dialogClosed) return;
+              if (!res || res.ok === false) {
+                setTabStatus('video', formatUserError(res?.error, 'Could not retry delivery job.'), {error: true});
+              } else {
+                setTabStatus('video', 'Re-queued delivery job.', {error: false});
+                await refreshDeliveryQueue();
+              }
+            } finally {
+              if (!dialogClosed) {
+                queueActionBusy = false;
+                updateQueueControlsState();
+                updateBusyState();
+              }
+            }
+          });
+          retryJobBtn.setAttribute('data-delivery-queue-retry', String(job.id || ''));
+          itemActions.append(retryJobBtn);
+        }
+        li.append(meta, itemActions);
+        deliveryQueueList.append(li);
+      }
+      updateQueueControlsState();
+      scheduleQueuePoll();
+    };
+
+    const refreshDeliveryQueue = async () => {
+      if (dialogClosed || typeof host.listDeliveryQueue !== 'function') {
+        renderDeliveryQueue();
+        return;
+      }
+      try {
+        const res = await host.listDeliveryQueue(currentSequenceName());
+        if (dialogClosed) return;
+        if (res && res.ok !== false && Array.isArray(res.jobs)) {
+          queueJobs = res.jobs;
+          queueRunning = Boolean(res.running) || queueJobs.some((j) => j?.state === 'running');
+          renderDeliveryQueue();
+          updateBusyState();
+        }
+      } catch {
+        // Ignore transient network errors during background refresh
+      }
+    };
+
+    addToQueueBtn.addEventListener('click', async () => {
+      if (addToQueueBtn.disabled || typeof host.enqueueDeliveryJob !== 'function') return;
+      const opts = collectOptions();
+      queueActionBusy = true;
+      updateQueueControlsState();
+      try {
+        const res = await host.enqueueDeliveryJob(opts);
+        if (dialogClosed) return;
+        if (!res || res.ok === false) {
+          setTabStatus('video', formatUserError(res?.error, 'Could not add delivery job to queue.'), {error: true});
+          return;
+        }
+        const added = Array.isArray(res.jobs) ? res.jobs : (res.job ? [res.job] : []);
+        if (added.length) {
+          const existingIds = new Set(queueJobs.map((j) => j.id));
+          for (const item of added) {
+            if (!existingIds.has(item.id)) queueJobs = [...queueJobs, item];
+          }
+        }
+        queueRunning = Boolean(res.running) || queueRunning;
+        setTabStatus('video', `Added ${formatQueueProfileLabel(added[0]?.delivery_spec || opts)} to Render Queue.`, {error: false});
+        renderDeliveryQueue();
+        await refreshDeliveryQueue();
+      } finally {
+        if (!dialogClosed) {
+          queueActionBusy = false;
+          updateQueueControlsState();
+          updateBusyState();
+        }
+      }
+    });
+
+    renderAllBtn.addEventListener('click', async () => {
+      if (renderAllBtn.disabled || typeof host.startDeliveryQueue !== 'function') return;
+      queueActionBusy = true;
+      updateQueueControlsState();
+      try {
+        const res = await host.startDeliveryQueue({sequence: currentSequenceName()});
+        if (dialogClosed) return;
+        if (!res || res.ok === false) {
+          setTabStatus('video', formatUserError(res?.error, 'Could not start Render Queue.'), {error: true});
+          return;
+        }
+        if (Array.isArray(res.jobs)) {
+          queueJobs = res.jobs;
+        }
+        queueRunning = Boolean(res.running) || queueJobs.some((j) => j?.state === 'running');
+        setTabStatus('video', 'Render Queue started. Encoding queued jobs sequentially…', {error: false});
+        renderDeliveryQueue();
+        updateBusyState();
+      } finally {
+        if (!dialogClosed) {
+          queueActionBusy = false;
+          updateQueueControlsState();
+          updateBusyState();
+        }
+      }
+    });
+
     const activePrimaryButton = () => ({
       video: exportVideoBtn,
       stems: exportStemsBtn,
@@ -7521,12 +7836,15 @@ export class Studio {
       const cancelWasFocused = Boolean(cancelExportBtn && activeEl === cancelExportBtn);
       const primaryWasFocused = Boolean(activePrimaryBtn && activeEl === activePrimaryBtn);
       if (exportVideoBtn) {
-        exportVideoBtn.disabled = videoLocked || exportBlocked;
-        exportVideoBtn.setAttribute('aria-busy', String(videoLocked));
+        exportVideoBtn.disabled = videoLocked || exportBlocked || queueRunning;
+        exportVideoBtn.setAttribute('aria-busy', String(videoLocked || queueRunning));
         exportVideoBtn.title = exportBlocked
           ? blockedTitle
-          : 'Build and download the selected delivery format';
+          : (queueRunning
+            ? 'Render Queue is currently encoding. Wait for it to finish or cancel it first.'
+            : 'Build and download the selected delivery format');
       }
+      updateQueueControlsState();
       if (exportStemsBtn) {
         exportStemsBtn.disabled = stemsLocked || exportBlocked;
         exportStemsBtn.setAttribute('aria-busy', String(stemsLocked));
@@ -7708,7 +8026,7 @@ export class Studio {
     };
 
     exportVideoBtn = button('Export video', 'Build and download the selected delivery format', async () => {
-      if (isTabBusy('video') || isExportBlocked()) return;
+      if (isTabBusy('video') || isExportBlocked() || queueRunning) return;
       if (activeTab !== 'video') setActiveTab('video');
       const opts = collectOptions();
       const state = tabState.video;
@@ -8115,8 +8433,36 @@ export class Studio {
 
     this.exportDialog = dialog;
     this._exportDialogSync = (status) => syncFromStatus(status);
+    this._exportDialogQueueSync = (detail) => {
+      if (dialogClosed) return;
+      if (detail && typeof detail === 'object') {
+        if (typeof detail.running === 'boolean') {
+          queueRunning = detail.running;
+        }
+        if (detail.job && typeof detail.job === 'object') {
+          const seq = currentSequenceName();
+          if (!seq || !detail.job.sequence || detail.job.sequence === seq) {
+            const idx = queueJobs.findIndex((j) => j.id === detail.job.id);
+            if (idx >= 0) {
+              queueJobs = queueJobs.map((j, i) => (i === idx ? detail.job : j));
+            } else {
+              queueJobs = [...queueJobs, detail.job];
+            }
+            renderDeliveryQueue();
+            updateBusyState();
+            return;
+          }
+        }
+      }
+      refreshDeliveryQueue();
+    };
     this._exportDialogCleanup = () => {
       dialogClosed = true;
+      if (queuePollTimer != null) {
+        clearTimeout(queuePollTimer);
+        queuePollTimer = null;
+      }
+      this._exportDialogQueueSync = null;
       for (const state of Object.values(tabState)) {
         const ctrl = state.controller;
         state.controller = null;
@@ -8125,6 +8471,8 @@ export class Studio {
       }
       tablistController?.destroy();
     };
+    renderDeliveryQueue();
+    refreshDeliveryQueue();
     const initialFocusTarget = initialTab === 'interchange'
       ? interchangeFormatSelect
       : initialTab === 'stems'
@@ -8150,6 +8498,10 @@ export class Studio {
     focusManager.activate({previousFocus, initialFocus: initialFocusTarget});
     this._resyncExportToast?.();
     return dialog;
+  }
+
+  notifyDeliveryQueueUpdated(detail) {
+    this._exportDialogQueueSync?.(detail);
   }
 
   refresh() {
@@ -10409,6 +10761,55 @@ export class Studio {
         this.toggleShortcutsDialog();
         return;
       }
+      if (this.view === 'compare' && this.comparePlayer && !this.focusPage && !event.repeat) {
+        const cmp = this.comparePlayer;
+        const digitLayout = (() => {
+          if (shortcutMode === 'off') return null;
+          if (shortcutMode === 'single') {
+            if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return null;
+            if (event.key === '1' || event.code === 'Digit1') return 'side-by-side';
+            if (event.key === '2' || event.code === 'Digit2') return 'wipe';
+            if (event.key === '3' || event.code === 'Digit3') return 'flip';
+            return null;
+          }
+          if (shortcutMode === 'modifier' && event.altKey && event.shiftKey && !event.ctrlKey && !event.metaKey) {
+            if (event.code === 'Digit1') return 'side-by-side';
+            if (event.code === 'Digit2') return 'wipe';
+            if (event.code === 'Digit3') return 'flip';
+          }
+          return null;
+        })();
+        if (digitLayout) {
+          event.preventDefault();
+          event.stopPropagation();
+          cmp.setLayout?.(digitLayout);
+          return;
+        }
+        if (matchesCharacterShortcut(event, 'frameCapture', shortcutMode)) {
+          event.preventDefault();
+          event.stopPropagation();
+          cmp.flipAB?.();
+          return;
+        }
+        if (matchesCharacterShortcut(event, 'split', shortcutMode)) {
+          event.preventDefault();
+          event.stopPropagation();
+          cmp.toggleSwap?.();
+          return;
+        }
+        if (matchesCharacterShortcut(event, 'auditionSeam', shortcutMode)) {
+          event.preventDefault();
+          event.stopPropagation();
+          cmp.toggleLeadIn?.();
+          return;
+        }
+        if (matchesCharacterShortcut(event, 'marker', shortcutMode)) {
+          event.preventDefault();
+          event.stopPropagation();
+          cmp.setAudioSource?.(cmp.audioSource === 'mute' ? 'a' : 'mute');
+          return;
+        }
+      }
       if (handleExtraStudioKey(this, event, {editable, inModal})) return;
       if (!this.focusPage) {
         // Alt+X (or macOS Option+X / KeyX) clears active [In, Out] range
@@ -10417,6 +10818,9 @@ export class Studio {
           event.stopPropagation();
           this.host?.editor?.clearRange?.();
           this.syncRangeLoopPlayback?.();
+          if (this.view === 'compare' && this.comparePlayer) {
+            this.comparePlayer.setRange?.(this._compareRangeFor(this.chosen));
+          }
           this.syncTransport?.();
           return;
         }
@@ -10425,6 +10829,9 @@ export class Studio {
           event.stopPropagation();
           this.host?.editor?.setRangeIn?.(this.currentPlayheadFrame());
           this.syncRangeLoopPlayback?.();
+          if (this.view === 'compare' && this.comparePlayer) {
+            this.comparePlayer.setRange?.(this._compareRangeFor(this.chosen));
+          }
           this.syncTransport?.();
           return;
         }
@@ -10433,6 +10840,9 @@ export class Studio {
           event.stopPropagation();
           this.host?.editor?.setRangeOut?.(this.currentPlayheadFrame());
           this.syncRangeLoopPlayback?.();
+          if (this.view === 'compare' && this.comparePlayer) {
+            this.comparePlayer.setRange?.(this._compareRangeFor(this.chosen));
+          }
           this.syncTransport?.();
           return;
         }
@@ -12123,8 +12533,9 @@ export class Studio {
     if (list?.box !== chosen.box || !list.found || list.found.ok === false || list.found.busy) return true;
     const section = list.found[chosen.bridge ? 'bridge' : 'box'];
     if (list.found.ok !== true && !Array.isArray(section?.takes)) return true;
-    return (section?.takes ?? []).some(take => take.video?.filename === chosen.video.filename
-      && take.video?.subfolder === chosen.video.subfolder && take.video?.type === chosen.video.type);
+    const matches = (video) => video?.filename === chosen.video.filename
+      && video?.subfolder === chosen.video.subfolder && video?.type === chosen.video.type;
+    return matches(section?.in_use?.video) || (section?.takes ?? []).some(take => matches(take.video));
   }
 
   // A candidate stays playable while the status lists one of its files; before the status arrives it is kept.
@@ -12338,8 +12749,8 @@ export class Studio {
     // A chosen take plays only while its box is selected.
     const chosen = box && this.chosen?.box === box.id ? this.chosen : null;
     if ((this.view === 'chosen' || this.view === 'compare') && !chosen) this.view = 'take';
-    const compareInUseFile = chosen ? this._activeTakeVideoFor(chosen, box) : null;
-    const compareSrcA = compareInUseFile ? this.host.viewUrl(compareInUseFile) : null;
+    const compareFileA = chosen ? (chosen.videoA ?? this._activeTakeVideoFor(chosen, box)) : null;
+    const compareSrcA = compareFileA ? this.host.viewUrl(compareFileA) : null;
     const compareSrcB = chosen?.video ? this.host.viewUrl(chosen.video) : null;
     if (this.view === 'compare' && (!compareSrcA || !compareSrcB)) {
       this.view = compareSrcB ? 'chosen' : (chosen?.bridge ? 'bridge' : 'take');
@@ -12524,13 +12935,17 @@ export class Studio {
       this.bridgeViewButton.setAttribute('aria-pressed', String(view === 'bridge'));
       if (showBridgeBtn) setText(this.bridgeViewButton, `Bridge → Clip ${editor.selected + 1}`);
     }
-    const canCompare = Boolean(chosen && compareSrcA && compareSrcB);
-    this.switchButton.hidden = !canCompare || !['chosen', 'compare', chosen.bridge ? 'bridge' : 'take'].includes(view);
+    const defaultComparePair = !chosen && box ? this._defaultComparePairForView(box, view) : null;
+    const canCompare = Boolean((chosen && compareSrcA && compareSrcB) || defaultComparePair);
+    const compareAllowedViews = chosen
+      ? ['chosen', 'compare', chosen.bridge ? 'bridge' : 'take']
+      : ['take', 'bridge', 'compare'];
+    this.switchButton.hidden = !canCompare || !compareAllowedViews.includes(view);
     this.switchButton.setAttribute?.('aria-pressed', String(view === 'compare'));
     setText(this.switchButton, view === 'compare' ? 'Exit compare' : 'Compare A/B');
     this.switchButton.title = view === 'compare'
       ? 'Exit A/B comparison and return to single-take view from the same moment'
-      : 'Compare this take against the active take in split-wipe or side-by-side mode from the same moment';
+      : 'Compare takes inline in split-wipe, side-by-side, or rapid flip mode from the same moment';
     this.fullLinks.hidden = view !== 'full' || !fullUrl;
     this.takeLinks.hidden = view === 'full' || view === 'compare' || !takeUrl;
     for (const node of [this.takeOpen, this.takeDownload]) {
@@ -12930,6 +13345,7 @@ export class Studio {
   _canUseComparedTake(chosen = this.chosen) {
     const editor = this.host?.editor;
     if (!chosen || !editor) return false;
+    if (chosen.isActiveB === true) return false;
     if (editor.readOnly?.length || editor.host?.projectAttached === true) return false;
     if (editor.stale || editor.status?.ok !== true || editor.status?.unavailable) return false;
     const found = this._findComparedTakeRecord(chosen);
@@ -12939,6 +13355,7 @@ export class Studio {
 
   _useComparedTakeTitle(chosen = this.chosen) {
     const editor = this.host?.editor;
+    if (chosen?.isActiveB === true) return 'Take B is already the active take';
     if (editor?.host?.projectAttached === true) return 'Take activation is disabled while a project is attached';
     if (editor?.readOnly?.length) return 'This Timeline is read-only';
     if (editor?.stale || editor?.status?.ok !== true || editor?.status?.unavailable) {
@@ -12948,6 +13365,96 @@ export class Studio {
     if (found && !found.take.usable) return `Can’t be used: ${found.take.why ?? 'incompatible take'}`;
     if (chosen?.usable === false) return chosen.unusableReason || 'This take can’t be promoted to active';
     return 'Promote Take B to be the active take';
+  }
+
+  _defaultComparePairForView(box, view = 'take') {
+    const editor = this.host?.editor;
+    if (!box || !editor) return null;
+    const isBridge = view === 'bridge';
+    const panel = editor.takes;
+    const list = panel?.list;
+    if (!list || list.box !== box.id || !list.found) return null;
+    const part = list.found[isBridge ? 'bridge' : 'box'];
+    const section = isBridge ? panel.bridgeSection : panel.boxSection;
+    if (!part || !section) return null;
+    const candidates = resolveSectionCandidates(section, part);
+    if (candidates.length < 2) return null;
+    const { indexA, indexB } = pickDefaultPair(candidates);
+    return {
+      box: box.id,
+      bridge: isBridge,
+      candidates,
+      indexA,
+      indexB,
+      takeA: candidates[indexA],
+      takeB: candidates[indexB],
+    };
+  }
+
+  _compareCandidatesFor(chosen) {
+    const editor = this.host?.editor;
+    if (!chosen || !editor) return { candidates: [], indexA: 0, indexB: 1 };
+    const panel = chosen.patch ? this.patchInspector?.takesPanel : editor.takes;
+    const list = panel?.list;
+    const listMatches = chosen.patch
+      ? list?.box === chosen.box && list?.patch === chosen.patch
+      : list?.box === chosen.box;
+    const livePart = listMatches
+      ? (chosen.patch ? list?.found?.patch : list?.found?.[chosen.bridge ? 'bridge' : 'box'])
+      : null;
+    const section = chosen.patch
+      ? panel?.patchSection
+      : (chosen.bridge ? panel?.bridgeSection : panel?.boxSection);
+    let candidates = (livePart && section)
+      ? resolveSectionCandidates(section, livePart)
+      : [];
+    if (candidates.length < 2 && Array.isArray(chosen.candidates) && chosen.candidates.length >= 2) {
+      candidates = chosen.candidates.map((item) => ({
+        ...item,
+        url: item.url || (item.video ? this.host.viewUrl(item.video) : ''),
+      })).filter((item) => Boolean(item.url));
+    }
+    if (candidates.length < 2) return { candidates: [], indexA: 0, indexB: 1 };
+    const sameVideo = (a, b) => Boolean(
+      a && b && a.filename === b.filename && a.subfolder === b.subfolder && a.type === b.type,
+    );
+    const fileA = chosen.videoA ?? chosen.inUseVideo ?? null;
+    let indexA = fileA ? candidates.findIndex((c) => sameVideo(c.video, fileA)) : -1;
+    if (indexA < 0 && Number.isInteger(chosen.indexA) && chosen.indexA >= 0 && chosen.indexA < candidates.length) {
+      indexA = chosen.indexA;
+    }
+    if (indexA < 0) indexA = 0;
+    let indexB = chosen.video ? candidates.findIndex((c) => sameVideo(c.video, chosen.video)) : -1;
+    if (indexB < 0 && Number.isInteger(chosen.indexB) && chosen.indexB >= 0 && chosen.indexB < candidates.length) {
+      indexB = chosen.indexB;
+    }
+    if (indexB < 0) indexB = indexA === 0 ? 1 : 0;
+    return { candidates, indexA, indexB };
+  }
+
+  _compareLeadInFor(chosen) {
+    if (!chosen || !this.host?.editor) return null;
+    return resolvePrecedingLeadIn(this.host.editor, {
+      kind: chosen.patch ? 'patch' : chosen.bridge ? 'bridge' : 'box',
+      boxId: chosen.box,
+      patchId: chosen.patch ?? null,
+    });
+  }
+
+  _compareRangeFor(chosen) {
+    const editor = this.host?.editor;
+    const rawRange = editor?.activeRange?.();
+    if (!rawRange || !chosen || chosen.bridge || chosen.patch) return null;
+    const cls = editor.classifyActiveRange?.(rawRange);
+    if (cls?.kind !== 'clip') return null;
+    const box = editor.state?.boxes?.[cls.boxIndex];
+    if (!box || box.id !== chosen.box) return null;
+    const startF = boxStart(editor.state, cls.boxIndex);
+    const fps = Number(editor.state?.fps) || 24;
+    const inFrame = Math.max(0, Math.round(rawRange.inFrame - startF));
+    const outFrame = Math.max(inFrame, Math.round(rawRange.outFrame - startF));
+    if (!(outFrame > inFrame)) return null;
+    return { inFrame, outFrame, fps };
   }
 
   _notifyCompare(message) {
@@ -13082,7 +13589,30 @@ export class Studio {
       if (back === 'bridge' && this.chosen?.box) this.bridgeBox = this.chosen.box;
       return this.setView(back);
     }
-    if (!this.chosen) return;
+    if (!this.chosen) {
+      const box = this.host?.editor?.box?.();
+      const pair = box ? this._defaultComparePairForView(box, this.view ?? 'take') : null;
+      if (!pair) return;
+      const { takeA, takeB, candidates, indexA, indexB, bridge } = pair;
+      this.chosen = {
+        box: box.id,
+        bridge,
+        patch: null,
+        videoA: takeA.video,
+        inUseVideo: takeA.video,
+        inUseLabel: `A · ${describeCandidate(takeA)}`,
+        video: takeB.video,
+        label: describeCandidate(takeB),
+        take: takeB.folder ?? null,
+        created: takeB.created ?? null,
+        seed: takeB.seed ?? null,
+        usable: takeB.isActive ? false : (takeB.usable !== false),
+        isActiveB: Boolean(takeB.isActive),
+        candidates,
+        indexA,
+        indexB,
+      };
+    }
     this._compareReturnView = this.view === 'chosen' ? 'chosen' : this.chosen.bridge ? 'bridge' : 'take';
     this.setView('compare');
   }
@@ -13911,6 +14441,9 @@ export class Studio {
   showCompare(srcA, srcB, {chosen = null, boxId = '', stacked = false, canUseB = true, useBTitle = ''} = {}) {
     const resume = this.resumeAt;
     this.resumeAt = null;
+    const { candidates, indexA, indexB } = this._compareCandidatesFor(chosen);
+    const leadIn = this._compareLeadInFor(chosen);
+    const range = this._compareRangeFor(chosen);
     const labelA = chosen?.inUseLabel || 'A · Active';
     const labelB = chosen ? `B · ${this.chosenLabel(chosen)}` : 'B · Saved';
     const dataset = {
@@ -13919,6 +14452,25 @@ export class Studio {
       bridge: chosen?.bridge ? '1' : '',
       patch: chosen?.patch ? String(chosen.patch) : '',
       stacked: stacked ? '1' : '',
+    };
+    const handleCandidatesChange = ({ indexA: nextA, indexB: nextB, takeA, takeB }) => {
+      if (!this.chosen || !takeA || !takeB) return;
+      this.chosen = {
+        ...this.chosen,
+        videoA: takeA.video ?? this.chosen.videoA,
+        inUseLabel: `A · ${describeCandidate(takeA)}`,
+        video: takeB.video ?? this.chosen.video,
+        label: describeCandidate(takeB),
+        take: takeB.folder ?? null,
+        created: takeB.created ?? null,
+        seed: takeB.seed ?? null,
+        usable: takeB.isActive ? false : (takeB.usable !== false),
+        unusableReason: takeB.why ? `Can’t be used: ${takeB.why}` : '',
+        isActiveB: Boolean(takeB.isActive),
+        indexA: nextA,
+        indexB: nextB,
+      };
+      this._syncCompareUseButton(this.chosen);
     };
     let player = this.comparePlayer;
     let mountedFresh = false;
@@ -13933,6 +14485,12 @@ export class Studio {
         wipe: this._compareWipe ?? 50,
         audioSource: this._compareAudio ?? 'a',
         swapped: Boolean(this._compareSwapped),
+        candidates,
+        indexA,
+        indexB,
+        leadIn,
+        leadInEnabled: Boolean(this._compareLeadIn),
+        range,
         canUseB,
         useBTitle,
         dataset,
@@ -13960,6 +14518,8 @@ export class Studio {
         onAudioChange: (audio) => { this._compareAudio = audio; },
         onSwapChange: (swapped) => { this._compareSwapped = swapped; },
         onWipeChange: (wipe) => { this._compareWipe = wipe; },
+        onLeadInChange: (enabled) => { this._compareLeadIn = Boolean(enabled); },
+        onCandidatesChange: handleCandidatesChange,
       });
       this.comparePlayer = player;
       const syncReady = () => this.syncTransport?.();
@@ -13972,7 +14532,21 @@ export class Studio {
       sameClip = (player.dataset?.box ?? '') === (dataset.box ?? '')
         && (player.dataset?.bridge ?? '') === (dataset.bridge ?? '')
         && (player.dataset?.patch ?? '') === (dataset.patch ?? '');
-      player.updateSources({srcA, srcB, labelA, labelB, canUseB, useBTitle, dataset, preserveTime: sameClip});
+      player.updateSources({
+        srcA,
+        srcB,
+        labelA,
+        labelB,
+        candidates,
+        indexA,
+        indexB,
+        leadIn,
+        range,
+        canUseB,
+        useBTitle,
+        dataset,
+        preserveTime: sameClip,
+      });
     }
     this.syncVideoLoop(player);
     const preservingForwardShuttle = !mountedFresh && !player.paused && (this.shuttleSpeed ?? 0) >= 1;

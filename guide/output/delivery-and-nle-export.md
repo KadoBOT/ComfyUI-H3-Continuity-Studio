@@ -44,6 +44,20 @@ Choose a **Delivery preset** to populate **Container**, **Video codec**, **CRF**
 - **Audio format:** Supports `AAC`, `24-bit PCM (WAV/MOV)`, `16-bit PCM`, and `FLAC (Lossless)`.
 - **Also export lossless audio stems:** Generates aligned stem files alongside the exported video using your settings from the **Audio Stems** tab.
 
+### Render Queue
+
+At the bottom of the **Video Delivery** tab, the **Render Queue** lets you queue multiple delivery exports—such as an H.264 review copy, a ProRes 422 HQ mezzanine, different loudness targets, or marked `[in_frame, out_frame)` ranges—and encode them sequentially on the ComfyUI server without blocking the browser tab.
+
+- **Add to Queue:** Validates your current **Video Delivery** settings, **Export scope**, and enabled **Audio Stems** / **Subtitles** options, then appends a `Queued` job to the server-side queue without starting an encode immediately.
+- **Render All:** Starts the server's single-flight sequential worker to encode queued jobs one at a time in FIFO order (never running overlapping ffmpeg encodes). While the queue worker is active, single-click **Export video** is disabled to prevent contention; once a job finishes, direct download links appear inline on the job row.
+- **Job scope and persistence:** Each queued job snapshots its sequence name, delivery preset/overrides, mastering options, and **Export scope** (`Full timeline` or `[in_frame, out_frame)`) in Studio's server-side SQLite database. The **Render Queue** list displays jobs for the currently open sequence and hydrates automatically whenever you reopen the **Export** dialog or reload the browser, updating live over WebSocket (with automatic polling fallback while active).
+- **Cancel and Retry:**
+  - **Cancel** on a `Queued` job removes it from the pending queue immediately and marks it `Cancelled`. **Cancel** on a `Running` job requests cooperative cancellation (`Cancelling…`) and marks it `Cancelled` once the active encode exits.
+  - **Retry** on a `Failed` or `Cancelled` job resets it back to `Queued` and automatically schedules it on the sequential worker—if another job is already encoding (even on another sequence), the retried job runs automatically once the active encode finishes without needing another click.
+- **Restart recovery:** If the ComfyUI server restarts while a job is `Running`, startup recovery transitions any interrupted `Running` jobs to `Failed` with a restart notice so nothing is left stuck in progress, while keeping all remaining `Queued` jobs intact. Use **Retry** on recovered jobs or **Render All** to resume queued work.
+
+For headless or scripted queue management, the same server-side queue is exposed via the `h3_delivery_queue` MCP tool ([MCP automation](../automation/mcp.md)).
+
 ### Audio Stems and ITU-R BS.1770-4 loudness mastering
 
 Switch to the **Audio Stems** tab to configure mixing, lossless stem output, and loudness targeting. Settings here also apply to **Video Delivery** and FCPXML stem exports:
