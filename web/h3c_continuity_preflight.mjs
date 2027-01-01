@@ -1,9 +1,13 @@
 // Zero-GPU pre-render sequence continuity preflight guard & 1-click undo-safe auto-fix engine.
 // Mirrored 1-to-1 with h3_continuity/continuity_preflight.py.
 // Pure DOM + stdlib JS (zero ComfyUI imports) so tests run directly under node --test with fake_dom.mjs.
+import {createLiveAnnouncer} from './h3c_a11y.mjs?v=07682f0adb7b';
+import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
+import {openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
 
 export const STYLE_ID = 'h3c-continuity-preflight-style';
+let preflightDialogSeq = 0;
 
 export const GRID = 17;
 export const MIN_FRESH_FRAMES = 22;
@@ -235,6 +239,94 @@ const CSS = `
   border-color: var(--h3b-pressed-line); background: var(--h3c-accent-surface); color: var(--h3c-accent-text);
 }
 .h3ccp-toggle:focus-visible { outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color); outline-offset: var(--h3c-focus-offset, 1px); }
+
+.h3ccp-dialog:not([open]) { display: none; }
+.h3ccp-dialog[open] {
+  position: fixed; inset: 0; margin: auto; padding: 0;
+  width: min(560px, calc(100vw - 32px)); max-width: calc(100vw - 32px);
+  max-height: min(640px, 84dvh);
+  display: flex; flex-direction: column; overflow: hidden;
+  background: var(--h3c-surface); color: var(--h3c-text);
+  border: 1px solid var(--h3c-border-strong); border-radius: var(--h3c-dialog-radius);
+  font: 14px/1.45 system-ui, sans-serif;
+  box-shadow: var(--h3c-dialog-shadow);
+}
+.h3ccp-dialog:modal { overscroll-behavior: contain; }
+.h3ccp-dialog::backdrop {
+  background: var(--h3c-backdrop);
+  backdrop-filter: var(--h3c-backdrop-blur);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+.h3ccp-dialog * { box-sizing: border-box; }
+.h3ccp-dialog [hidden] { display: none !important; }
+.h3ccp-dialog-head {
+  flex: 0 0 auto; display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+  padding: 16px 20px 14px; border-bottom: 1px solid var(--h3c-border-strong);
+  background: var(--h3c-surface);
+}
+.h3ccp-dialog-title {
+  margin: 0; font-size: 15px; font-weight: 600; line-height: 1.3;
+  color: var(--h3c-text-strong);
+}
+.h3ccp-dialog-subtitle {
+  margin: 3px 0 0; font-size: 12px; color: var(--h3c-text-muted);
+}
+.h3ccp-dialog-close {
+  flex: 0 0 auto; min-width: 28px; min-height: 28px; padding: 0 6px;
+  border: 1px solid transparent; border-radius: var(--h3c-control-radius);
+  background: transparent; color: var(--h3c-text-muted); font-size: 18px; line-height: 1; cursor: pointer;
+}
+.h3ccp-dialog-close:hover {
+  background: var(--h3b-hover); color: var(--h3c-text-strong);
+}
+.h3ccp-dialog-close:focus-visible {
+  outline: var(--h3c-focus-width) solid var(--h3c-focus-color);
+  outline-offset: var(--h3c-focus-offset);
+}
+.h3ccp-dialog-body {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto;
+  padding: 18px 20px; display: flex; flex-direction: column; gap: 12px;
+}
+.h3ccp-dialog .h3ccp-guard {
+  padding: 14px; gap: 12px; border-radius: 8px;
+}
+.h3ccp-dialog .h3ccp-list {
+  gap: 10px; max-height: 320px;
+}
+.h3ccp-dialog .h3ccp-item {
+  padding: 10px 12px; gap: 5px; border-radius: 6px;
+  border-left: 3px solid var(--h3c-warning-border);
+}
+.h3ccp-dialog .h3ccp-item-error {
+  border-left-color: var(--h3c-danger-surface-border);
+}
+.h3ccp-dialog-foot {
+  flex: 0 0 auto; display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap;
+  padding: 12px 20px; border-top: 1px solid var(--h3c-border-strong);
+  background: var(--h3c-surface-low);
+}
+.h3ccp-dialog-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-height: 32px; padding: 5px 14px; border-radius: var(--h3c-control-radius);
+  border: 1px solid var(--h3b-line); background: var(--h3b-bg); color: var(--h3b-text);
+  font: 500 13px/1.25 system-ui, sans-serif; cursor: pointer; white-space: nowrap;
+}
+.h3ccp-dialog-btn:hover:not(:disabled) {
+  background: var(--h3b-hover); border-color: var(--h3b-hover-line);
+}
+.h3ccp-dialog-btn:focus-visible {
+  outline: var(--h3c-focus-width) solid var(--h3c-focus-color);
+  outline-offset: var(--h3c-focus-offset);
+}
+.h3ccp-dialog-btn:disabled { opacity: 0.45; cursor: default; }
+.h3ccp-dialog-btn-primary {
+  background: var(--h3b-accent); border-color: var(--h3b-accent-line);
+  color: var(--h3c-text-on-accent); font-weight: 600;
+}
+.h3ccp-dialog-btn-primary:hover:not(:disabled) {
+  background: var(--h3b-accent-hover); border-color: var(--h3b-accent-hover-line);
+}
 `;
 
 export function ensureContinuityPreflightStyle() {
@@ -2070,6 +2162,7 @@ export function applyContinuityAutoFixes(
     selection_expanded: addedKeys.length > 0,
     added_keys: addedKeys,
     selected_keys: selectedKeys instanceof Set ? selectedKeys : [...nextSelectedSet],
+    steps: simSteps ? simSteps.map((s) => ({...s})) : null,
     preflight: post,
     undo,
   };
@@ -2138,6 +2231,7 @@ export function createContinuityPreflightPanel({
   onUndoAutoFix = null,
   onQueueAnyway = null,
   onToggleIncludeUpstream = null,
+  autoFixLabel = 'Auto-Fix Safe Continuity Gaps',
 } = {}) {
   ensureContinuityPreflightStyle();
 
@@ -2163,7 +2257,7 @@ export function createContinuityPreflightPanel({
   const actionsLeft = el('div', 'h3ccp-actions-left');
   const actionsRight = el('div', 'h3ccp-actions-right');
 
-  const autoFixBtn = el('button', 'h3ccp-btn h3ccp-btn-autofix', 'Auto-Fix Safe Continuity Gaps');
+  const autoFixBtn = el('button', 'h3ccp-btn h3ccp-btn-autofix', autoFixLabel);
   autoFixBtn.type = 'button';
   autoFixBtn.dataset.action = 'autofix-continuity';
   autoFixBtn.addEventListener('click', () => {
@@ -2293,4 +2387,258 @@ export function createContinuityPreflightPanel({
     },
     update,
   };
+}
+
+export function openContinuityPreflightDialog({
+  timeline = null,
+  steps = [],
+  boxStatuses = null,
+  contextFrames = null,
+  title = 'Continuity Preflight',
+  subtitle = 'Review continuity and timing issues before queueing this render.',
+  opener = null,
+  mount = typeof document !== 'undefined' ? document.body : null,
+  editor = null,
+  history = null,
+  undoStep = null,
+  commit = null,
+  canMutateTimeline = true,
+  onAutoFix = null,
+} = {}) {
+  const baseSteps = Array.isArray(steps) ? steps.map((s) => ({...s})) : [];
+  const activeTimeline = timeline ?? editor?.state ?? null;
+  if (!mount || typeof document === 'undefined' || !activeTimeline) {
+    return Promise.resolve({
+      action: 'proceed',
+      steps: baseSteps,
+      autoFixed: false,
+      appliedFixes: [],
+      promotedUpstream: false,
+    });
+  }
+
+  ensureContinuityPreflightStyle();
+  ensureFocusStyle();
+
+  let currentSteps = baseSteps.map((s) => ({...s}));
+  let currentReport = null;
+  let lastAutoFix = null;
+  let promotedUpstream = false;
+  let confirmRender = null;
+
+  const titleId = `h3ccp-dialog-title-${++preflightDialogSeq}`;
+  const dialog = el('dialog', 'h3ccp-dialog');
+  dialog.tabIndex = -1;
+  dialog.setAttribute('data-h3c-surface', '');
+  dialog.setAttribute('aria-labelledby', titleId);
+  dialog.setAttribute('closedby', 'any');
+
+  const head = el('div', 'h3ccp-dialog-head');
+  const titleWrap = el('div');
+  const titleEl = el('h2', 'h3ccp-dialog-title', title);
+  titleEl.id = titleId;
+  const subtitleEl = el('p', 'h3ccp-dialog-subtitle', subtitle);
+  titleWrap.append(titleEl, subtitleEl);
+  const closeBtn = el('button', 'h3ccp-dialog-close', '×');
+  closeBtn.type = 'button';
+  closeBtn.setAttribute('aria-label', 'Close');
+  head.append(titleWrap, closeBtn);
+
+  const body = el('div', 'h3ccp-dialog-body');
+  const foot = el('div', 'h3ccp-dialog-foot');
+  const cancelBtn = el('button', 'h3ccp-dialog-btn', 'Cancel');
+  cancelBtn.type = 'button';
+  const renderBtn = el('button', 'h3ccp-dialog-btn h3ccp-dialog-btn-primary', 'Render');
+  renderBtn.type = 'button';
+  renderBtn.dataset.action = 'confirm-preflight-render';
+  renderBtn.hidden = true;
+  renderBtn.disabled = true;
+  foot.append(cancelBtn, renderBtn);
+
+  const preflightPanel = createContinuityPreflightPanel({
+    autoFixLabel: 'Apply Safe Fixes',
+    onAutoFix: ({includeUpstream}) => {
+      const fixRes = applyContinuityAutoFixes(activeTimeline, {
+        steps: currentSteps,
+        contextFrames,
+        boxStatuses,
+        includeUpstream,
+        mutateTimeline: canMutateTimeline,
+        editor,
+        history,
+        undoStep,
+        commit,
+      });
+      if (fixRes.added_keys.length > 0 && Array.isArray(fixRes.steps) && fixRes.steps.length > 0) {
+        currentSteps = fixRes.steps.map((s) => ({...s}));
+        promotedUpstream = true;
+      }
+      if (fixRes.applied.length > 0) {
+        lastAutoFix = fixRes;
+        onAutoFix?.(fixRes);
+      }
+      render();
+      const focusTarget = (!renderBtn.hidden && !renderBtn.disabled)
+        ? renderBtn
+        : (!preflightPanel.queueAnywayButton.hidden && !preflightPanel.queueAnywayButton.disabled)
+          ? preflightPanel.queueAnywayButton
+          : (!preflightPanel.undoButton.hidden ? preflightPanel.undoButton : cancelBtn);
+      focusTarget?.focus?.();
+    },
+    onUndoAutoFix: () => {
+      if (!lastAutoFix) return;
+      lastAutoFix.undo();
+      lastAutoFix = null;
+      currentSteps = baseSteps.map((s) => ({...s}));
+      promotedUpstream = false;
+      render();
+      const focusTarget = (!preflightPanel.autoFixButton.hidden && !preflightPanel.autoFixButton.disabled)
+        ? preflightPanel.autoFixButton
+        : (!preflightPanel.queueAnywayButton.hidden && !preflightPanel.queueAnywayButton.disabled)
+          ? preflightPanel.queueAnywayButton
+          : cancelBtn;
+      focusTarget?.focus?.();
+    },
+    onQueueAnyway: () => {
+      confirmRender?.();
+    },
+    onToggleIncludeUpstream: () => {
+      render();
+      preflightPanel.upstreamToggleButton?.focus?.();
+    },
+  });
+
+  body.append(preflightPanel.root);
+  dialog.append(head, body, foot);
+  const announcer = createLiveAnnouncer({container: dialog});
+  let hasRendered = false;
+  let lastAnnouncement = '';
+
+  function render() {
+    currentReport = runContinuityPreflight(activeTimeline, {
+      steps: currentSteps,
+      contextFrames,
+      boxStatuses,
+    });
+    preflightPanel.update({
+      report: currentReport,
+      stepsCount: currentSteps.length,
+      lastAutoFix,
+      canMutateTimeline,
+    });
+
+    const warningsCount = currentReport.warnings.length;
+    if (warningsCount === 0) {
+      renderBtn.hidden = false;
+      renderBtn.disabled = currentSteps.length === 0;
+      renderBtn.textContent = promotedUpstream && currentSteps.length > 1
+        ? `Render ${currentSteps.length} clips in order`
+        : 'Render';
+    } else {
+      renderBtn.hidden = true;
+      renderBtn.disabled = true;
+    }
+
+    const announcement = warningsCount === 0
+      ? 'Continuity preflight issues resolved. Ready to render.'
+      : `${warningsCount} continuity preflight ${warningsCount === 1 ? 'issue' : 'issues'} found.`;
+    if (hasRendered && announcement !== lastAnnouncement) {
+      announcer.announce(announcement, {politeness: 'polite', dedupe: true});
+    }
+    lastAnnouncement = announcement;
+    hasRendered = true;
+  }
+
+  render();
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let controller = null;
+    const docRef = typeof document !== 'undefined' ? document : null;
+    const winRef = typeof globalThis.window !== 'undefined' && globalThis.window !== docRef
+      ? globalThis.window
+      : null;
+    const hasWinEvents = Boolean(
+      winRef
+      && typeof winRef.addEventListener === 'function'
+      && typeof winRef.removeEventListener === 'function',
+    );
+    const hasDocEvents = Boolean(
+      docRef
+      && typeof docRef.addEventListener === 'function'
+      && typeof docRef.removeEventListener === 'function',
+    );
+    const onCaptureKeyDown = (event) => {
+      if (settled || !dialog.open) return;
+      if (event.key === 'Escape') {
+        event.preventDefault?.();
+        event.stopPropagation?.();
+        event.stopImmediatePropagation?.();
+        finish({action: 'cancel'});
+        return;
+      }
+      if (!dialog.contains(event.target)) {
+        const keyLower = typeof event.key === 'string' ? event.key.toLowerCase() : '';
+        if (
+          event.key === ' '
+          || event.key === 'Spacebar'
+          || event.key === 'Backspace'
+          || event.key === 'Delete'
+          || ((event.ctrlKey || event.metaKey) && ['z', 'y', 'k', 's'].includes(keyLower))
+        ) {
+          event.preventDefault?.();
+        }
+        event.stopPropagation?.();
+        event.stopImmediatePropagation?.();
+        dialog.focus?.({preventScroll: true});
+      }
+    };
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      if (hasWinEvents) winRef.removeEventListener('keydown', onCaptureKeyDown, true);
+      if (hasDocEvents) docRef.removeEventListener('keydown', onCaptureKeyDown, true);
+      announcer.destroy();
+      dialog.returnValue = '';
+      controller?.close({restoreFocus: true});
+      resolve(result);
+    };
+
+    confirmRender = () => {
+      if (!currentSteps.length) return;
+      finish({
+        action: promotedUpstream ? 'promote_steps' : 'proceed',
+        steps: currentSteps.map((s) => ({...s})),
+        autoFixed: Boolean(lastAutoFix?.applied?.length),
+        appliedFixes: lastAutoFix?.applied ?? [],
+        promotedUpstream,
+      });
+    };
+
+    closeBtn.addEventListener('click', () => finish({action: 'cancel'}));
+    cancelBtn.addEventListener('click', () => finish({action: 'cancel'}));
+    renderBtn.addEventListener('click', () => {
+      if (!renderBtn.disabled) confirmRender();
+    });
+
+    if (hasWinEvents) winRef.addEventListener('keydown', onCaptureKeyDown, true);
+    if (hasDocEvents) docRef.addEventListener('keydown', onCaptureKeyDown, true);
+    controller = openAccessibleModalDialog(dialog, {
+      mount,
+      previousFocus: opener,
+      initialFocus: () => (
+        (!preflightPanel.autoFixButton.hidden && !preflightPanel.autoFixButton.disabled)
+          ? preflightPanel.autoFixButton
+          : (!preflightPanel.queueAnywayButton.hidden && !preflightPanel.queueAnywayButton.disabled)
+            ? preflightPanel.queueAnywayButton
+            : (!renderBtn.hidden && !renderBtn.disabled)
+              ? renderBtn
+              : cancelBtn
+      ),
+      fallbackFocus: () => mount,
+      stopKeydownPropagation: true,
+      removeOnClose: true,
+      onClose: () => finish({action: 'cancel'}),
+    });
+  });
 }

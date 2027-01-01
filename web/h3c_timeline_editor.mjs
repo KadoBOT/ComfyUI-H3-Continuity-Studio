@@ -37,7 +37,8 @@ import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandle
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
 import { createContinuityBadge, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=fafac065d12a';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=a3c51e946d28';
-import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=00edb492fe7c';
+import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=29b8d10ea6a4';
+import { openContinuityPreflightDialog, runContinuityPreflight } from './h3c_continuity_preflight.mjs?v=a73d2068d00c';
 import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=746b2811bd58';
 import { applyCutawayRecipe, cutawayBlockedReason, openCutawayAssistantDialog } from './h3c_cutaway_assistant.mjs?v=a35a68ad8a22';
 import { TimelineIndex } from './h3c_timeline_index.mjs?v=b5fc802fb25b';
@@ -5091,6 +5092,57 @@ export class TimelineEditor {
     this.seamBannerEl.replaceChildren(...rows);
   }
 
+  runSingleOrFreshPreflightGate({ steps = [], title = 'Continuity Preflight', opener = null, manageBatchBusy = false } = {}) {
+    const normalizedSteps = Array.isArray(steps) ? steps.map((s) => ({ ...s })) : [];
+    if (this.readOnly?.length || !normalizedSteps.length || !this.state?.boxes?.length) {
+      return { action: 'proceed', steps: normalizedSteps };
+    }
+    const boxStatuses = new Map();
+    if (this.statusById) {
+      for (const box of this.state.boxes) {
+        const status = this.statusOf(box)?.status;
+        if (typeof status === 'string' && status) {
+          boxStatuses.set(box.id, status);
+        }
+      }
+    }
+    const contextFrames = this.host?.context?.() ?? null;
+    const report = runContinuityPreflight(this.state, {
+      steps: normalizedSteps,
+      contextFrames,
+      boxStatuses,
+    });
+    if (!report?.warnings?.length) {
+      return { action: 'proceed', steps: normalizedSteps, report };
+    }
+    return (async () => {
+      if (manageBatchBusy) {
+        this.batchBusy = true;
+        this.expandedTimeline?.syncQueuingState?.();
+        this.renderHead();
+      }
+      try {
+        const result = await openContinuityPreflightDialog({
+          timeline: this.state,
+          steps: normalizedSteps,
+          boxStatuses,
+          contextFrames,
+          title,
+          opener,
+          editor: this,
+          canMutateTimeline: !this.readOnly?.length,
+        });
+        return result ?? { action: 'cancel', steps: normalizedSteps };
+      } finally {
+        if (manageBatchBusy) {
+          this.batchBusy = false;
+          this.expandedTimeline?.syncQueuingState?.();
+          this.renderHead();
+        }
+      }
+    })();
+  }
+
   async queue() {
     if (this.promptDraftsReady?.() === false) return;
     if (this.readOnly?.length || this.batchBusy || this.queuing || this.host.feeding?.()) return;
@@ -5105,7 +5157,43 @@ export class TimelineEditor {
       return;
     }
     if (!outdated && !rerenderable) {
-      await this.submit(remaining);
+      const unrenderedSteps = [];
+      const staleOrMissing = this.stale || !this.status?.ok;
+      for (let i = 0; i < (this.state.boxes?.length ?? 0); i += 1) {
+        const box = this.state.boxes[i];
+        const boxStatus = this.statusOf(box);
+        const include = staleOrMissing
+          ? box.imported !== true
+          : (needsAutoRender(box, boxStatus) || videosToRender(box, boxStatus).length > 0);
+        if (include) {
+          unrenderedSteps.push({
+            kind: 'box',
+            id: box.id,
+            number: i + 1,
+            role: boxStatus?.status === 'outdated' ? 'outdated' : 'unrendered',
+          });
+        }
+      }
+      if (unrenderedSteps.length > 0) {
+        const opener = (typeof document !== 'undefined' && document.activeElement?.tagName === 'BUTTON')
+          ? document.activeElement
+          : this.renderButton;
+        const gate = await this.runSingleOrFreshPreflightGate({
+          steps: unrenderedSteps,
+          title: unrenderedSteps.length === 1
+            ? `Continuity Preflight · Clip ${unrenderedSteps[0].number}`
+            : 'Continuity Preflight · Sequence',
+          opener,
+          manageBatchBusy: true,
+        });
+        if (gate.action === 'cancel') return;
+        if (gate.action === 'promote_steps' && gate.steps?.length && typeof this.host.queueSteps === 'function') {
+          await this.submitSteps(gate.steps);
+          return;
+        }
+      }
+      const nextRemaining = this.remaining();
+      if (nextRemaining > 0) await this.submit(nextRemaining);
       return;
     }
     if (typeof this.host.batchPreflight !== 'function') {
@@ -5266,8 +5354,35 @@ export class TimelineEditor {
   }
 
   async queueNext() {
-    if(this.promptDraftsReady?.()===false)return;
+    if (this.promptDraftsReady?.() === false) return;
+    if (this.readOnly?.length || this.batchBusy || this.queuing || this.host.feeding?.()) return;
     if (this.stale || !this.status?.ok || this.status.unavailable) await this.host.refresh?.();
+    if (this.promptDraftsReady?.() === false || this.readOnly?.length || this.batchBusy || this.queuing || this.host.feeding?.()) return;
+    if (this.remaining() <= 0) return;
+    const nextNum = this.nextBox();
+    const nextBoxObj = nextNum != null ? this.state.boxes[nextNum - 1] : null;
+    if (nextBoxObj) {
+      const opener = (typeof document !== 'undefined' && document.activeElement?.tagName === 'BUTTON')
+        ? document.activeElement
+        : this.renderNextButton;
+      const targetStatus = this.statusOf(nextBoxObj)?.status;
+      const gate = await this.runSingleOrFreshPreflightGate({
+        steps: [{
+          kind: 'box',
+          id: nextBoxObj.id,
+          number: nextNum,
+          role: targetStatus === 'outdated' ? 'outdated' : 'unrendered',
+        }],
+        title: `Continuity Preflight · Clip ${nextNum}`,
+        opener,
+        manageBatchBusy: true,
+      });
+      if (gate.action === 'cancel') return;
+      if (gate.action === 'promote_steps' && gate.steps?.length && typeof this.host.queueSteps === 'function') {
+        await this.submitSteps(gate.steps);
+        return;
+      }
+    }
     if (this.remaining() > 0) await this.submit(1);
   }
 
@@ -5327,6 +5442,42 @@ export class TimelineEditor {
         this.host.undoStep?.();
         model.commitClipEditsForRender(this.state, boxIndex, this.host.context());
         this.commit();
+      }
+      if (patchId == null) {
+        const opener = (typeof document !== 'undefined' && document.activeElement?.tagName === 'BUTTON')
+          ? document.activeElement
+          : (rebuild ? this.boxRebuildButton : this.boxRenderButton);
+        const targetStatus = this.statusById ? this.statusOf(box)?.status : null;
+        const gateOrPromise = this.runSingleOrFreshPreflightGate({
+          steps: [{
+            kind: 'box',
+            id: box.id,
+            number: boxIndex + 1,
+            role: targetStatus === 'outdated' ? 'outdated' : 'unrendered',
+          }],
+          title: `Continuity Preflight · Clip ${boxIndex + 1}`,
+          opener,
+        });
+        const gate = typeof gateOrPromise?.then === 'function' ? await gateOrPromise : gateOrPromise;
+        if (gate.action === 'cancel') {
+          restoreEditBackup();
+          return outcome;
+        }
+        if (!same()) {
+          restoreEditBackup();
+          this.setStatus({ ok: false, error: `Queued 0 of ${clamped} takes. The selected clip changed; ${clamped} takes were not queued.` });
+          return outcome;
+        }
+        if (gate.action === 'promote_steps' && gate.steps?.length && typeof this.host.queueSteps === 'function') {
+          const ok = await this.submitSteps(gate.steps);
+          if (ok) {
+            outcome.queued = clamped;
+            outcome.remaining = 0;
+          } else {
+            restoreEditBackup();
+          }
+          return outcome;
+        }
       }
       // Only whole-clip box renders can replace a continuation; layers always pass rebuild=false, and patches skip box preflight.
       const approval = patchId == null

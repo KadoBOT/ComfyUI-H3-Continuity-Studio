@@ -1289,7 +1289,7 @@ test('editor render gating distinguishes paused batch (feeding only) from runnin
     version: 1,
     boxes: [
       {id: 'b1', frames: 39, prompt: 'One', seed: 10},
-      {id: 'b2', frames: 39, cut: true, prompt: 'Two', seed: 20},
+      {id: 'b2', frames: 39, cut: true, memory: 'scene', prompt: 'Two', seed: 20},
     ],
     bridges: [{before: 'b2', mode: 'insert', frames: 22, prompt: 'Smooth transition'}],
   };
