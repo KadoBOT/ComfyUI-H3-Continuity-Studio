@@ -7,7 +7,7 @@ This walkthrough renders two clips and checks the join between them. Keep the cl
 Load `examples/h3c_first_sequence_starter.json` from the node pack through ComfyUI's workflow loader. It wires core ComfyUI MiniMax H3 nodes with **H3 Timeline**, **H3 Continuity Protection**, **H3 Context AV Decode**, and **H3 Save Segment**, with two short continuing clips pre-filled. Then, in the four loader nodes, select the H3 **diffusion model**, **text encoder**, **video VAE**, and **audio VAE** that exist on *your* installation. The model names in the example come from its original environment, and nothing is downloaded for you.
 
 !!! note "The red outlines"
-    Until you pick models that you have installed, ComfyUI outlines the loader nodes in red. That is expected.
+    Until you pick models that you have installed, ComfyUI outlines the loader nodes in red. That is expected. If you open Studio and start a render before picking them, the Studio preflight banner lets you relink installed models inline with per-row **Apply** or **Relink All Suggested** — see [Missing model files block a render](../reference/troubleshooting.md#missing-model-files-block-a-render-model-preflight).
 
 For an advanced example that adds ComfyUI's native **Generate Text** node and a still-image subgraph (used to generate [first and last frame guides](../build/frame-guides.md)), see `examples/h3c_timeline_generate_text_editing.json`.
 
