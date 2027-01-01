@@ -7,16 +7,16 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { classifyRenderFailure, estimateRemainingMs, formatDuration, formatRenderFailureForCopy, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=778a7265822b';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=9c57b8fd1a7e';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=365a3d53f2bf';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=09c3f3bf3dff';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=62c0e42cdf0b';
 import { formatCastChanges } from './h3c_story_client.mjs?v=db42e5830af3';
-import { addBox, clampMarkers, clipAudioPitchPreserve, clipReverse, clipSpeed, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, reconcileMarkers, removeBridge, renderedFrames, resolveSpatialMaskAtFrame, serialize, setAudioClipMix, snapFrames, snapshotClipPlacements, soundtrackLine, soundtrackSlots, sourceFrameToTimelineOffset, timelineOffsetToSourceFrame, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=172abeaa1e26';
-import { addPictures } from './h3c_pictures.mjs?v=3abacb94e714';
-import * as tracks from './h3c_tracks.mjs?v=1d1ca8649681';
+import { addBox, clampMarkers, clipAudioPitchPreserve, clipReverse, clipSpeed, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, reconcileMarkers, removeBridge, renderedFrames, resolveSpatialMaskAtFrame, serialize, setAudioClipMix, snapFrames, snapshotClipPlacements, soundtrackLine, soundtrackSlots, sourceFrameToTimelineOffset, timelineOffsetToSourceFrame, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=6a18d55389ec';
+import { addPictures } from './h3c_pictures.mjs?v=6991d5734f9a';
+import * as tracks from './h3c_tracks.mjs?v=cb9837041661';
 
-import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame as partialTimelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=d9eb0455d10c';
-import { buildSequencePlaylist, hasPlayableSequence, normalizeViewerGuide, normalizeViewerZoom, SequencePlayer } from './h3c_sequence_player.mjs?v=30354286e9c2';
+import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame as partialTimelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=38dd970662ce';
+import { buildSequencePlaylist, hasPlayableSequence, normalizeViewerGuide, normalizeViewerZoom, SequencePlayer } from './h3c_sequence_player.mjs?v=8f4e884d4bdf';
 import { ComparePlayer } from './h3c_compare_player.mjs?v=91cc72754777';
 import {historyShortcut} from './h3c_history.mjs?v=d3aeb8b22891';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -27,18 +27,18 @@ import {createModalFocusManager, getActiveModalLayers, openAccessibleModalDialog
 import {createConfirmDialog, createPromptDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=aeb8cd2731ed';
 import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=436057b1a295';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
-import {StageTransport} from './h3c_transport.mjs?v=0f63e4385448';
-import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=6bb11f3ad080';
+import {StageTransport} from './h3c_transport.mjs?v=ec15fb59207b';
+import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=502f3ea3c03c';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=58d3d64301fd';
-import {StoryboardView} from './h3c_storyboard_view.mjs?v=13f82476a0a9';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=080a34a0a4a5';
-import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=38f127ced4e7';
-import {NLE_EXPORT_URL, buildNleExportPayload} from './h3c_nle_export.mjs?v=e799c0c3383c';
-import {executeMatchFrame, resolveLivePlayheadMatch} from './h3c_frame_capture.mjs?v=138b8a905d5a';
+import {StoryboardView} from './h3c_storyboard_view.mjs?v=5bc487f34258';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=773903c9be6d';
+import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=552802571de9';
+import {NLE_EXPORT_URL, buildNleExportPayload} from './h3c_nle_export.mjs?v=f7eeff1be3a3';
+import {executeMatchFrame, resolveLivePlayheadMatch} from './h3c_frame_capture.mjs?v=e4316a313c06';
 import {CACHED_REF_COPY, CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=9c6375399648';
 import {computeStudioCapabilities} from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=47a24a90c256';
-import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=3f5b18aef444';
+import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=3448806f549b';
 import {
   SHORTCUT_MODE_OPTIONS,
   STUDIO_SHORTCUTS,
@@ -4868,7 +4868,7 @@ export class Studio {
               try {
                 const [loaded, {openCheckpointDiffModal}] = await Promise.all([
                   host.projectStore.loadCheckpoint(cp.id),
-                  import('./h3c_checkpoint_diff.mjs?v=e50a4249f89f'),
+                  import('./h3c_checkpoint_diff.mjs?v=359ceccf024a'),
                 ]);
                 if (!loaded) throw new Error('Checkpoint not found.');
                 return {loaded, openCheckpointDiffModal};
@@ -4927,7 +4927,7 @@ export class Studio {
             const loaded = await runAsyncAction({button: compareFileBtn, busyLabel: 'Loading…', lock: projectLock}, async () => {
               try {
                 const [{openCheckpointDiffModal, extractTimelinePayload}, rawText] = await Promise.all([
-                  import('./h3c_checkpoint_diff.mjs?v=e50a4249f89f'),
+                  import('./h3c_checkpoint_diff.mjs?v=359ceccf024a'),
                   file.text(),
                 ]);
                 const extracted = extractTimelinePayload(rawText);
@@ -11004,6 +11004,9 @@ export class Studio {
     }
     const next = (this.shuttleSpeed ?? 0) <= -1 ? Math.max(-4, this.shuttleSpeed * 2) : -1;
     this.shuttleSpeed = next;
+    const shuttleMag = Math.abs(next);
+    const framesPerTick = shuttleMag >= 4 ? 2 : 1;
+    const intervalMs = Math.max(16, Math.round((1000 * framesPerTick) / (FPS * shuttleMag)));
     const stepReverse = () => {
       const cur = this.activePlayer();
       const curMedia = this._mediaOf(cur);
@@ -11012,11 +11015,24 @@ export class Studio {
         this.syncTransport?.();
         return;
       }
-      const nextTime = Math.max(0, (Number(curMedia.currentTime) || 0) - 1 / FPS);
+      const durMax = Number.isFinite(curMedia.duration) && curMedia.duration > 0 ? curMedia.duration : Infinity;
+      const retime = cur.kind === 'video' ? this._videoRetimeFor(curMedia) : null;
+      let nextTime;
+      let atBoundary;
+      if (retime?.box && !retime.trimmed) {
+        const minTime = retime.trimIn / FPS;
+        const maxTime = Number.isFinite(retime.trimOut) ? Math.min(durMax, retime.trimOut / FPS) : durMax;
+        const stepSec = (retime.reverse ? 1 : -1) * retime.speed * framesPerTick / FPS;
+        nextTime = Math.max(minTime, Math.min(maxTime, (Number(curMedia.currentTime) || 0) + stepSec));
+        atBoundary = retime.reverse ? (nextTime >= maxTime - 1e-6) : (nextTime <= minTime + 1e-6);
+      } else {
+        nextTime = Math.max(0, Math.min(durMax, (Number(curMedia.currentTime) || 0) - framesPerTick / FPS));
+        atBoundary = nextTime <= 1e-6;
+      }
       if (cur.kind === 'sequence' || cur.kind === 'compare') curMedia.seek(nextTime);
       else curMedia.currentTime = nextTime;
       this.syncPlayhead(curMedia);
-      if (nextTime <= 0) {
+      if (atBoundary) {
         this._stopReverseShuttle();
         this.syncTransport?.();
       }
@@ -11025,8 +11041,8 @@ export class Studio {
     media.pause();
     media.playbackRate = active?.kind === 'video' ? this._videoPlaybackRate(media, baseRate) : baseRate;
     stepReverse();
-    if (this.shuttleSpeed < 0 && (media.currentTime || 0) > 0) {
-      this._reverseTimer = setInterval(stepReverse, Math.max(16, Math.round(1000 / (FPS * Math.abs(next)))));
+    if (this.shuttleSpeed < 0) {
+      this._reverseTimer = setInterval(stepReverse, intervalMs);
       this._reverseTimer.unref?.();
     }
     this.syncTransport?.();
@@ -13586,7 +13602,12 @@ export class Studio {
     } else {
       const globalFrame = this.currentPlayheadFrame();
       const {clipStart, visible} = span;
-      if (!Number.isFinite(globalFrame) || globalFrame < clipStart || globalFrame >= clipStart + visible) {
+      if (
+        !Number.isFinite(globalFrame)
+        || globalFrame < clipStart
+        || globalFrame >= clipStart + visible
+        || (videoView === 'full' && !tracks.isClipVisibleAtFrame(editor.state, boxId, globalFrame, (_item, i) => visibleFrames(editor.state, i)))
+      ) {
         this._hideStageMaskPreview();
         return;
       }

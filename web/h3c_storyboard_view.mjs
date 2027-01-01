@@ -5,18 +5,18 @@
 // Add/Duplicate/Delete actions, inline <video> preview, and Studio Inspector sync.
 // Zero-dependency ES module safe in browsers and Node fake_dom tests.
 
-import * as model from './h3c_timeline_model.mjs?v=172abeaa1e26';
-import * as tracks from './h3c_tracks.mjs?v=1d1ca8649681';
-import * as videoLayers from './h3c_layers.mjs?v=172abeaa1e26';
+import * as model from './h3c_timeline_model.mjs?v=6a18d55389ec';
+import * as tracks from './h3c_tracks.mjs?v=cb9837041661';
+import * as videoLayers from './h3c_layers.mjs?v=6a18d55389ec';
 import {
   buildContinuitySheetModel,
   sanitizeReportImageSrc,
-} from './h3c_continuity_sheet.mjs?v=23b88079cc6a';
+} from './h3c_continuity_sheet.mjs?v=afbe7460aa95';
 import {
   applyVideoPitchPreserve,
   clampPlaybackRate,
   createReverseVideoStepper,
-} from './h3c_partial_video.mjs?v=d9eb0455d10c';
+} from './h3c_partial_video.mjs?v=38dd970662ce';
 import { openConfirmDialog } from './h3c_confirm_dialog.mjs?v=aeb8cd2731ed';
 import { PROMPT_MODE_LABELS } from './h3c_copy.mjs?v=9c6375399648';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=f6b3f1bd27c2';

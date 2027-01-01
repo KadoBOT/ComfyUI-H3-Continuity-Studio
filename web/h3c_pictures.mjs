@@ -1,7 +1,7 @@
 // Studio pictures: files uploaded into the Timeline itself, in slots numbered after the node's 16 wired inputs,
 // with no last slot. Every picture list shows them through the host's connected(), and the node loads them with
 // ComfyUI's Load Image.
-import * as model from './h3c_timeline_model.mjs?v=172abeaa1e26';
+import * as model from './h3c_timeline_model.mjs?v=6a18d55389ec';
 import { openImageLightbox } from './h3c_reference_pictures.mjs?v=930935229f1d';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=f6b3f1bd27c2';
 
