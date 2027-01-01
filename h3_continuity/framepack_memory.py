@@ -1051,11 +1051,28 @@ def potential_sources(timeline, index: int) -> list[int]:
     return sorted(found)
 
 
+@dataclass(frozen=True)
+class _ResolvedSource:
+    source: int
+    entry_dir: str
+    entry: dict[str, Any]
+    pinned_source: str | None
+    layer_id: str | None
+    raw_frame: int
+    is_imported: bool
+    speed: float
+    reverse: bool
+    trim_in: int
+    trim_end: int
+    is_retimed: bool
+
+
 def _resolve_source_entry(
     timeline,
     index: int,
     source: int,
     frame: int,
+    label: str,
     folder: str,
     entries: dict[int, dict[str, Any]],
     is_done,
@@ -1063,11 +1080,17 @@ def _resolve_source_entry(
     height: int | None,
     layer_entries: dict[str, dict[str, Any]] | None,
     manifest_box: list[dict[str, Any] | None],
-) -> tuple[str, dict[str, Any], str | None, str | None, int, bool]:
+    take_index_box: list[Any],
+    *,
+    is_selected: bool = False,
+) -> _ResolvedSource:
     """Validate and resolve a memory source box/layer/pinned-take exactly as `visual_memory.records` does."""
     from . import stacks, visual_memory
 
-    video = layers.on_screen(timeline, source, frame)
+    trim_in, trim_end, _base_frames, speed, reverse, is_retimed, clamped_frame = (
+        visual_memory._resolve_source_edit_frame(timeline, source, frame, label, is_selected=is_selected)
+    )
+    video = layers.on_screen(timeline, source, clamped_frame)
     entry_dir = folder
     pinned_source: str | None = None
     layer_id: str | None = None
@@ -1090,7 +1113,11 @@ def _resolve_source_entry(
         if pinned_source is not None:
             if manifest_box[0] is None:
                 manifest_box[0] = store.load_manifest(folder)
-            resolved = stacks._find_take_by_created(folder, manifest_box[0], pinned_source)
+            if take_index_box[0] is None and folder:
+                take_index_box[0] = stacks.TakeIndex(folder)
+            resolved = stacks._find_take_by_created(
+                folder, manifest_box[0], pinned_source, take_index=take_index_box[0]
+            )
             if resolved is None or not (
                 store.has_segment_latents(resolved[0], resolved[1])
                 or store.has_segment_media(resolved[0], resolved[1])
@@ -1128,12 +1155,21 @@ def _resolve_source_entry(
     ):
         raise ValueError(f"H3 Timeline: memory source box {source + 1} has a different resolution; render it again")
 
-    trim_in, trim_end, base_frames = stacks._box_trim(timeline, source)
-    clamped_frame = frame
-    if trim_in > 0 or trim_end < base_frames:
-        clamped_frame = max(trim_in, min(frame, max(trim_in, trim_end - 5)))
-    raw_frame = visual_memory.window_frame(entry, clamped_frame)
-    return entry_dir, entry, pinned_source, layer_id, raw_frame, is_imported
+    raw_frame = visual_memory._raw_frame_for_source(entry_dir, entry, clamped_frame, trim_in, is_imported, is_retimed)
+    return _ResolvedSource(
+        source=source,
+        entry_dir=entry_dir,
+        entry=entry,
+        pinned_source=pinned_source,
+        layer_id=layer_id,
+        raw_frame=int(raw_frame),
+        is_imported=is_imported,
+        speed=speed,
+        reverse=reverse,
+        trim_in=trim_in,
+        trim_end=trim_end,
+        is_retimed=is_retimed,
+    )
 
 
 _PHASE0_TOKEN_CACHE: OrderedDict[tuple[str, int, int, int], torch.Tensor] = OrderedDict()
@@ -1141,26 +1177,77 @@ _PHASE0_CACHE_LOCK = threading.Lock()
 _PHASE0_CACHE_MAX = 512
 
 
-def _try_load_phase0_disk_token(entry_dir: str, entry: dict[str, Any], raw_frame: int, is_imported: bool) -> torch.Tensor | None:
-    if is_imported or not entry_dir:
+def _try_load_phase0_disk_token(
+    folder: str,
+    timeline,
+    resolved: _ResolvedSource,
+    *,
+    width: int | None = None,
+    height: int | None = None,
+    manifest_box: list[dict[str, Any] | None],
+    take_index_box: list[Any],
+) -> torch.Tensor | None:
+    if resolved.is_imported or resolved.is_retimed or not resolved.entry_dir:
         return None
+    from . import visual_memory
+
     try:
-        if not store.has_segment_latents(entry_dir, entry):
+        target_dir = resolved.entry_dir
+        target_entry = resolved.entry
+        start_tok = (int(resolved.raw_frame) // timing.GRID_STEP) * 5
+
+        if resolved.layer_id is None:
+            probe_record = {"frame": int(resolved.raw_frame), "tokens": 1}
+            overlapping = visual_memory._overlapping_visual_patches(
+                folder,
+                timeline,
+                resolved.source,
+                resolved.entry_dir,
+                resolved.entry,
+                probe_record,
+                manifest_box,
+                take_index_box,
+            )
+            if overlapping:
+                if len(overlapping) != 1:
+                    return None
+                win_start_clip, win_end_clip, _, _ = visual_memory._record_clip_window(
+                    resolved.entry_dir, resolved.entry, probe_record
+                )
+                patch_slice = visual_memory._resolve_single_patch_latent_slice(
+                    folder,
+                    resolved.entry_dir,
+                    resolved.entry,
+                    resolved.raw_frame,
+                    win_start_clip,
+                    win_end_clip,
+                    1,
+                    overlapping[0],
+                    is_imported=resolved.is_imported,
+                    width=width,
+                    height=height,
+                    manifest_box=manifest_box,
+                    take_index_box=take_index_box,
+                )
+                if patch_slice is None:
+                    return None
+                target_dir, target_entry, start_tok = patch_slice
+
+        if not store.has_segment_latents(target_dir, target_entry):
             return None
-        start_tok = (int(raw_frame) // timing.GRID_STEP) * 5
-        stem = entry.get("stem")
+        stem = target_entry.get("stem")
         cache_key: tuple[str, int, int, int] | None = None
         if isinstance(stem, str) and stem:
-            lat_path = os.path.normcase(os.path.abspath(os.path.join(entry_dir, stem + ".safetensors")))
+            lat_path = os.path.normcase(os.path.abspath(os.path.join(target_dir, stem + ".safetensors")))
             if os.path.isfile(lat_path):
-                mtime_ns, size = store.latent_stamp(entry_dir, entry)
+                mtime_ns, size = store.latent_stamp(target_dir, target_entry)
                 cache_key = (lat_path, int(mtime_ns), int(size), int(start_tok))
                 with _PHASE0_CACHE_LOCK:
                     cached = _PHASE0_TOKEN_CACHE.get(cache_key)
                     if cached is not None:
                         _PHASE0_TOKEN_CACHE.move_to_end(cache_key)
                         return cached
-        tok = store.load_video_window(entry_dir, entry, start_tok, 1)
+        tok = store.load_video_window(target_dir, target_entry, start_tok, 1)
         if isinstance(tok, torch.Tensor) and tok.ndim == 5 and tok.shape[1] == 24 and tok.shape[2] == 1:
             cpu_tok = tok.detach().cpu()
             if cache_key is not None:
@@ -1188,8 +1275,12 @@ def build_records(
     max_full_frame_tokens: float = DEFAULT_MAX_FULL_FRAME_TOKENS,
     max_tier1_landmarks: int = DEFAULT_MAX_TIER1_LANDMARKS,
     tier1_scale: int = TIER1_SPATIAL_SCALE,
+    manifest: dict[str, Any] | None = None,
+    take_index=None,
 ) -> list[dict[str, Any]]:
     """Build 3-tier O(1) FramePack visual-memory records for `timeline.boxes[index]`."""
+    from . import visual_memory
+
     spec = _collect_plan_candidates(timeline, index)
     tier0_spec = spec["tier0"]
     tier2_spec = spec["tier2"]
@@ -1198,16 +1289,12 @@ def build_records(
     if tier0_spec is None and tier2_spec is None and not pool_specs:
         return []
 
-    manifest_box: list[dict[str, Any] | None] = [None]
+    manifest_box: list[dict[str, Any] | None] = [manifest]
+    take_index_box: list[Any] = [take_index]
     by_id = _bible_entities_by_id(timeline)
 
     def _make_record(
-        source: int,
-        entry_dir: str,
-        entry: dict[str, Any],
-        pinned_source: str | None,
-        layer_id: str | None,
-        raw_frame: int,
+        resolved: _ResolvedSource,
         label: str,
         *,
         tier: int,
@@ -1216,61 +1303,92 @@ def build_records(
         stabilize_to_root: bool,
     ) -> dict[str, Any]:
         rec: dict[str, Any] = {
-            "box": timeline.boxes[source].id,
-            "index": source + 1,
-            "frame": int(raw_frame),
+            "box": timeline.boxes[resolved.source].id,
+            "index": resolved.source + 1,
+            "frame": int(resolved.raw_frame),
             "tokens": int(tokens),
             "label": label,
-            "created": entry.get("created"),
-            "layout": (entry.get("timeline") or {}).get("layout"),
-            "file_stamp": store.latent_stamp(entry_dir, entry),
+            "created": resolved.entry.get("created"),
+            "layout": (resolved.entry.get("timeline") or {}).get("layout"),
+            "file_stamp": store.latent_stamp(resolved.entry_dir, resolved.entry),
             "framepack_tier": int(tier),
             "spatial_scale": int(scale),
             "stabilize_to_root": bool(stabilize_to_root),
         }
         if int(tokens) > 2:
             rec["frames"] = timing.frames_for_tokens(int(tokens))
-        if pinned_source is not None:
-            rec["source_take"] = pinned_source
-        if layer_id is not None:
-            rec["layer"] = layer_id
+        if resolved.is_retimed:
+            rec["speed"] = resolved.speed
+            rec["reverse"] = resolved.reverse
+            rec["trim_in"] = resolved.trim_in
+            rec["trim_end"] = resolved.trim_end
+        if resolved.pinned_source is not None:
+            rec["source_take"] = resolved.pinned_source
+        if resolved.layer_id is not None:
+            rec["layer"] = resolved.layer_id
+        else:
+            overlapping = visual_memory._overlapping_visual_patches(
+                folder,
+                timeline,
+                resolved.source,
+                resolved.entry_dir,
+                resolved.entry,
+                rec,
+                manifest_box,
+                take_index_box,
+            )
+            if overlapping:
+                rec["patches"] = overlapping
         return rec
 
     # Resolve latent grid dimensions `(lat_h, lat_w)` for exact O(1) DiT patch-token budgeting.
     lat_h = (int(height) // 16) if height else None
     lat_w = (int(width) // 16) if width else None
 
-    tier0_resolved = None
+    tier0_resolved: tuple[_ResolvedSource, str] | None = None
     root_disk_tok: torch.Tensor | None = None
     if tier0_spec is not None:
         s0, f0, l0 = tier0_spec
-        ed0, e0, pin0, lay0, raw0, imp0 = _resolve_source_entry(
-            timeline, index, s0, f0, folder, entries, is_done, width, height, layer_entries, manifest_box
+        res0 = _resolve_source_entry(
+            timeline, index, s0, f0, l0, folder, entries, is_done, width, height, layer_entries,
+            manifest_box, take_index_box,
         )
-        root_disk_tok = _try_load_phase0_disk_token(ed0, e0, raw0, imp0)
+        root_disk_tok = _try_load_phase0_disk_token(
+            folder, timeline, res0, width=width, height=height,
+            manifest_box=manifest_box, take_index_box=take_index_box,
+        )
         if root_disk_tok is not None:
             lat_h, lat_w = int(root_disk_tok.shape[3]), int(root_disk_tok.shape[4])
         elif lat_h is None or lat_w is None:
-            if e0.get("latent_height") and e0.get("latent_width"):
-                lat_h = max(2, int(e0["latent_height"]) // 16)
-                lat_w = max(2, int(e0["latent_width"]) // 16)
-        tier0_resolved = (s0, ed0, e0, pin0, lay0, raw0, l0, imp0)
+            if res0.entry.get("latent_height") and res0.entry.get("latent_width"):
+                lat_h = max(2, int(res0.entry["latent_height"]) // 16)
+                lat_w = max(2, int(res0.entry["latent_width"]) // 16)
+        tier0_resolved = (res0, l0)
 
-    tier2_resolved = None
+    tier2_resolved: tuple[_ResolvedSource, str] | None = None
     tier2_disk_tok: torch.Tensor | None = None
     if tier2_spec is not None:
         s2, f2, l2 = tier2_spec
-        ed2, e2, pin2, lay2, raw2, imp2 = _resolve_source_entry(
-            timeline, index, s2, f2, folder, entries, is_done, width, height, layer_entries, manifest_box
+        res2 = _resolve_source_entry(
+            timeline, index, s2, f2, l2, folder, entries, is_done, width, height, layer_entries,
+            manifest_box, take_index_box,
         )
-        if tier0_resolved is not None and s2 == tier0_resolved[0] and lay2 == tier0_resolved[4] and raw2 == tier0_resolved[5]:
+        if (
+            tier0_resolved is not None
+            and res2.source == tier0_resolved[0].source
+            and res2.layer_id == tier0_resolved[0].layer_id
+            and res2.raw_frame == tier0_resolved[0].raw_frame
+        ):
             # Same exact 17-frame window on a very short single-cycle root clip: collapse cleanly.
             tier2_resolved = None
         else:
-            tier2_disk_tok = _try_load_phase0_disk_token(ed2, e2, raw2, imp2)
+            tier2_disk_tok = _try_load_phase0_disk_token(
+                folder, timeline, res2, width=width, height=height,
+                manifest_box=manifest_box, take_index_box=take_index_box,
+            )
             if tier2_disk_tok is not None and root_disk_tok is None:
                 lat_h, lat_w = int(tier2_disk_tok.shape[3]), int(tier2_disk_tok.shape[4])
-            tier2_resolved = (s2, ed2, e2, pin2, lay2, raw2, l2, imp2)
+            tier2_resolved = (res2, l2)
 
     eff_h = lat_h if lat_h is not None else 48
     eff_w = lat_w if lat_w is not None else 84
@@ -1288,16 +1406,18 @@ def build_records(
     seed_sigs: list[torch.Tensor] = []
 
     if tier0_resolved is not None:
-        occupied_keys.add((tier0_resolved[0], tier0_resolved[5], tier0_resolved[4]))
-        occupied_boxes.add(tier0_resolved[0])
-        covered_ent.update(_box_entities(timeline, tier0_resolved[0], by_id))
+        r0 = tier0_resolved[0]
+        occupied_keys.add((r0.source, r0.raw_frame, r0.layer_id))
+        occupied_boxes.add(r0.source)
+        covered_ent.update(_box_entities(timeline, r0.source, by_id))
         if root_disk_tok is not None:
             seed_sigs.append(rgb8_signature(root_disk_tok))
 
     if tier2_resolved is not None:
-        occupied_keys.add((tier2_resolved[0], tier2_resolved[5], tier2_resolved[4]))
-        occupied_boxes.add(tier2_resolved[0])
-        covered_ent.update(_box_entities(timeline, tier2_resolved[0], by_id))
+        r2 = tier2_resolved[0]
+        occupied_keys.add((r2.source, r2.raw_frame, r2.layer_id))
+        occupied_boxes.add(r2.source)
+        covered_ent.update(_box_entities(timeline, r2.source, by_id))
         if tier2_disk_tok is not None:
             seed_sigs.append(rgb8_signature(tier2_disk_tok, root=root_disk_tok))
 
@@ -1305,7 +1425,7 @@ def build_records(
         src for src, _, _ in plan_sources(timeline, index, max_tier1_landmarks=max_tier1_landmarks)
     }
     mid_candidates: list[FramePackCandidate] = []
-    mid_meta_by_key: dict[tuple[int, int], tuple[str, dict[str, Any], str | None, str | None, int, str]] = {}
+    mid_meta_by_key: dict[tuple[int, int], tuple[_ResolvedSource, str]] = {}
 
     for item in pool_specs:
         src = item["source"]
@@ -1313,33 +1433,40 @@ def build_records(
             continue
         is_required = bool(item["pinned"] or src in required_sources)
         if is_required:
-            ed, e, pin, lay, raw, imp = _resolve_source_entry(
-                timeline, index, src, item["frame"], folder, entries, is_done, width, height, layer_entries, manifest_box
+            res = _resolve_source_entry(
+                timeline, index, src, item["frame"], item["label"], folder, entries, is_done,
+                width, height, layer_entries, manifest_box, take_index_box,
+                is_selected=bool(item["pinned"]),
             )
         else:
             try:
-                ed, e, pin, lay, raw, imp = _resolve_source_entry(
-                    timeline, index, src, item["frame"], folder, entries, is_done, width, height, layer_entries, manifest_box
+                res = _resolve_source_entry(
+                    timeline, index, src, item["frame"], item["label"], folder, entries, is_done,
+                    width, height, layer_entries, manifest_box, take_index_box,
+                    is_selected=bool(item["pinned"]),
                 )
             except ValueError:
                 continue
-        if (src, raw, lay) in occupied_keys:
+        if (src, res.raw_frame, res.layer_id) in occupied_keys:
             continue
-        if (src, raw) in mid_meta_by_key and not item["pinned"]:
+        if (src, res.raw_frame) in mid_meta_by_key and not item["pinned"]:
             continue
-        disk_tok = _try_load_phase0_disk_token(ed, e, raw, imp)
+        disk_tok = _try_load_phase0_disk_token(
+            folder, timeline, res, width=width, height=height,
+            manifest_box=manifest_box, take_index_box=take_index_box,
+        )
         sig = rgb8_signature(disk_tok, root=root_disk_tok) if disk_tok is not None else None
         mid_candidates.append(
             FramePackCandidate(
                 clip_index=src,
-                frame=raw,
+                frame=res.raw_frame,
                 entities=item["entities"],
                 pinned=item["pinned"],
                 label=item["label"],
                 signature=sig,
             )
         )
-        mid_meta_by_key[(src, raw)] = (ed, e, pin, lay, raw, item["label"])
+        mid_meta_by_key[(src, res.raw_frame)] = (res, item["label"])
 
     # Compute Tier-0 / Tier-2 token allocation with adaptive H/2 x W/2 fallback under tight budgets.
     tier0_scale = 1
@@ -1378,30 +1505,30 @@ def build_records(
     has_tier0 = tier0_resolved is not None
 
     if tier0_resolved is not None:
-        s0, ed0, e0, pin0, lay0, raw0, l0, _ = tier0_resolved
+        res0, l0 = tier0_resolved
         # If there is no separate Tier-2 clip on a cut to a single-cycle root clip, give Tier 0 2 tokens (5f) when budget permits.
         t0_toks = 2 if (tier2_resolved is None and tier2_spec is not None and 2 * tok_1x <= budget_tokens) else 1
         records.append(
             _make_record(
-                s0, ed0, e0, pin0, lay0, raw0, l0,
+                res0, l0,
                 tier=0, tokens=t0_toks, scale=tier0_scale, stabilize_to_root=False,
             )
         )
 
     for cand in chosen_mid:
-        ed, e, pin, lay, raw, lbl = mid_meta_by_key[(cand.clip_index, cand.frame)]
+        res, lbl = mid_meta_by_key[(cand.clip_index, cand.frame)]
         records.append(
             _make_record(
-                cand.clip_index, ed, e, pin, lay, raw, lbl,
+                res, lbl,
                 tier=1, tokens=1, scale=tier1_scale, stabilize_to_root=has_tier0,
             )
         )
 
     if tier2_resolved is not None:
-        s2, ed2, e2, pin2, lay2, raw2, l2, _ = tier2_resolved
+        res2, l2 = tier2_resolved
         records.append(
             _make_record(
-                s2, ed2, e2, pin2, lay2, raw2, l2,
+                res2, l2,
                 tier=2, tokens=tier2_tokens, scale=tier2_scale, stabilize_to_root=False,
             )
         )
@@ -1419,49 +1546,31 @@ def load_packed_latents(
     width: int | None = None,
     height: int | None = None,
     stabilize_strength: float = DEFAULT_STABILIZE_STRENGTH,
+    manifest: dict[str, Any] | None = None,
+    take_index=None,
+    timeline=None,
 ) -> list[torch.Tensor]:
     """Load, Phase-0-stabilize (Tier 1 -> Tier 0), and spatially area-pool FramePack memory windows."""
-    from . import imported_videos, stacks
+    from . import visual_memory
 
     raw_windows: list[torch.Tensor] = []
-    manifest = None
+    manifest_box: list[dict[str, Any] | None] = [manifest]
+    take_index_box: list[Any] = [take_index]
 
     for record in records:
-        tokens = int(record.get("tokens", 1))
-        entry_dir = folder
-        if "layer" in record:
-            entry = (layer_entries or {})[record["layer"]]
-        elif record.get("source_take"):
-            if manifest is None:
-                manifest = store.load_manifest(folder)
-            resolved = stacks._find_take_by_created(folder, manifest, record["source_take"])
-            if resolved is None:
-                raise ValueError(f"H3 Timeline: memory source box {record['index']} pinned take is missing")
-            entry_dir, entry = resolved
-        else:
-            entry = entries[record["index"]]
-
-        is_imported = bool(entry.get("imported") or (entry.get("timeline") or {}).get("imported"))
-        if is_imported or (not store.has_segment_latents(entry_dir, entry) and store.has_segment_media(entry_dir, entry)):
-            if vae is None:
-                raise ValueError(
-                    f"H3 Timeline: connect vae to load visual memory from imported clip {record['index']}"
-                )
-            vid = entry.get("video") or {}
-            target_w = int(width or vid.get("width") or 0)
-            target_h = int(height or vid.get("height") or 0)
-            want_frames = max(5, timing.frames_for_tokens(tokens))
-            video, _, _ = imported_videos.encode_clip_window(
-                entry_dir, entry, int(record["frame"]), want_frames, target_w, target_h, vae, carry_audio=False
-            )
-            if video.shape[2] > tokens:
-                video = video[:, :, :tokens].clone()
-        else:
-            start_tok = (int(record["frame"]) // timing.GRID_STEP) * 5
-            video = store.load_video_window(entry_dir, entry, start_tok, tokens)
-
-        if video.ndim != 5 or video.shape[1] != 24 or video.shape[2] != tokens:
-            raise ValueError(f"H3 Timeline: memory source box {record['index']} has an invalid H3 latent window")
+        video = visual_memory.load_record_latent(
+            folder,
+            entries,
+            record,
+            layer_entries=layer_entries,
+            vae=vae,
+            width=width,
+            height=height,
+            manifest_box=manifest_box,
+            take_index_box=take_index_box,
+            timeline=timeline,
+            default_tokens=1,
+        )
         raw_windows.append(video)
 
     root_raw: torch.Tensor | None = None
