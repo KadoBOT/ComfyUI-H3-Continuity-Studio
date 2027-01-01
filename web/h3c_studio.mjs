@@ -27,7 +27,7 @@ import {createModalFocusManager, getActiveModalLayers, openAccessibleModalDialog
 import {createConfirmDialog, createPromptDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=5497b187c813';
 import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=7bc0fb5e60f4';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=b07da71bf94f';
+import {StageTransport} from './h3c_transport.mjs?v=33e1c9430142';
 import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=139f894303ab';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=abeb0719d3de';
 import {StoryboardView} from './h3c_storyboard_view.mjs?v=2629718ee6ae';
@@ -1340,6 +1340,10 @@ export class Studio {
     root.addEventListener('h3c-transport-seek', (event) => this.seekTransportFrame(event.detail?.frame));
     root.addEventListener('h3c-transport-shuttle', (event) => this.shuttle(event.detail?.dir ?? 0));
     root.addEventListener('h3c-transport-rate', (event) => this.setPlaybackRate(event.detail?.rate));
+    root.addEventListener('h3c-transport-timecode-error', (event) => {
+      const message = event.detail?.message;
+      if (message) this.announcer?.announce(message, {politeness: 'assertive'});
+    });
     root.addEventListener('h3c-range-set', (event) => {
       const editor = this.host?.editor;
       if (!editor) return;
