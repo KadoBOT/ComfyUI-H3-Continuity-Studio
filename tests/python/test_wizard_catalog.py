@@ -5,13 +5,30 @@ from __future__ import annotations
 import ast
 import json
 import re
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from tools.ast_node_schemas import (  # noqa: E402
+    _AstModuleCache,
+    _extract_input_spec,
+    discover_ast_node_schemas,
+)
+from tools.sync_wizard_catalog import (  # noqa: E402
+    format_catalog_json,
+    sync_catalog_dict,
+)
+
 GUIDE_DIR = ROOT / "guide"
 WIZARD_DIR = GUIDE_DIR / "assets" / "wizard"
 CATALOG_PATH = WIZARD_DIR / "catalog.json"
+NODES_DOC_PATH = GUIDE_DIR / "reference" / "nodes.md"
+SYNC_SCRIPT_PATH = ROOT / "tools" / "sync_wizard_catalog.py"
 EXTENSION_PATH = ROOT / "h3_continuity" / "extension.py"
 COVERAGE_PATH = ROOT / "h3_continuity" / "agent_api" / "coverage.json"
 MCP_TOOLS_DIR = ROOT / "mcp_adapter" / "src" / "h3c_mcp" / "tools"
@@ -107,6 +124,7 @@ class WizardCatalogTests(unittest.TestCase):
         cls.coverage = json.loads(COVERAGE_PATH.read_text(encoding="utf-8"))
         cls.extension_nodes = _extract_extension_nodes()
         cls.mcp_tools = _extract_mcp_tools()
+        cls.ast_schemas = discover_ast_node_schemas()
 
     def test_29_nodes_exact_parity(self) -> None:
         self.assertEqual(len(self.extension_nodes), 29)
@@ -127,10 +145,10 @@ class WizardCatalogTests(unittest.TestCase):
             self.assertTrue(node["when_to_skip"], node["id"])
             self.assertTrue(node["guide_url"].startswith("../"), node["id"])
 
-    def test_82_mcp_tools_exact_parity(self) -> None:
-        self.assertEqual(len(self.mcp_tools), 82)
+    def test_83_mcp_tools_exact_parity(self) -> None:
+        self.assertEqual(len(self.mcp_tools), 83)
         catalog_tools = self.catalog["tools"]
-        self.assertEqual(len(catalog_tools), 82)
+        self.assertEqual(len(catalog_tools), 83)
         self.assertEqual(
             {t["name"] for t in catalog_tools},
             set(self.mcp_tools.keys()),
@@ -220,6 +238,83 @@ class WizardCatalogTests(unittest.TestCase):
         self.assertTrue((WIZARD_DIR / "wizard.js").is_file())
         self.assertIn("Feature Wizard: wizard.md", (ROOT / "mkdocs.yml").read_text(encoding="utf-8"))
         self.assertIn("(wizard.md)", (GUIDE_DIR / "index.md").read_text(encoding="utf-8"))
+
+    def test_catalog_schemas_match_ast_extractor(self) -> None:
+        synced = sync_catalog_dict(self.catalog, self.ast_schemas)
+        self.assertEqual(
+            self.catalog,
+            synced,
+            "guide/assets/wizard/catalog.json drifted from Python define_schema() contracts. "
+            "Run 'python3 tools/sync_wizard_catalog.py' to regenerate it.",
+        )
+        self.assertEqual(
+            CATALOG_PATH.read_text(encoding="utf-8"),
+            format_catalog_json(synced),
+            "guide/assets/wizard/catalog.json formatting differs from canonical 2-space JSON output.",
+        )
+
+    def test_no_unresolved_python_expressions_in_catalog(self) -> None:
+        raw = CATALOG_PATH.read_text(encoding="utf-8")
+        for forbidden in ("SCOPES[0]", "WRITING_MODES[0]", "*THINKING", "*enhancers()", "native_ref2v_inputs"):
+            self.assertNotIn(forbidden, raw, f"Unresolved/placeholder expression {forbidden!r} found in catalog.json")
+
+        # Verify the AST extractor fails loudly on unresolved default expressions instead of writing raw source.
+        bad_call = ast.parse("io.Combo.Input('mode', options=['a'], default=UNKNOWN_CONST[0])").body[0].value
+        assert isinstance(bad_call, ast.Call)
+        with self.assertRaises(ValueError):
+            _extract_input_spec(bad_call, "H3C_Synthetic", Path("<synthetic>"), {}, _AstModuleCache())
+
+    def test_sync_script_check_mode_exits_zero(self) -> None:
+        proc = subprocess.run(
+            [sys.executable, str(SYNC_SCRIPT_PATH), "--check"],
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"tools/sync_wizard_catalog.py --check failed (exit {proc.returncode}):\n{proc.stdout}\n{proc.stderr}",
+        )
+
+    def test_every_non_deprecated_node_has_parameter_table_in_nodes_md(self) -> None:
+        text = NODES_DOC_PATH.read_text(encoding="utf-8")
+        # Split guide/reference/nodes.md into heading-scoped blocks (`## ...` or `### ...`),
+        # and also support combined headings like `## H3 Context Windows, H3 Join Chain`
+        # where bold sub-blocks (`**H3 Context Windows** (\`H3C_ContextWindows\`)`) each precede a table.
+        sections = re.split(r"(?m)^(?=#{2,3}\s+)", text)
+
+        def _has_param_table_for(node_id: str) -> bool:
+            token = f"`{node_id}`"
+            for section in sections:
+                if token not in section:
+                    continue
+                # Skip the overview table under `## Still and reference nodes` (which has `| Node | ID | Purpose |`)
+                lines = section.splitlines()
+                heading = lines[0] if lines else ""
+                if heading.startswith("## Still and reference nodes"):
+                    continue
+                idx = section.find(token)
+                tail = section[idx:]
+                # If another `**...** (\`H3C_...\`)` block starts before the table, limit to this node's sub-block.
+                next_bold = re.search(r"\n\*\*[^*]+\*\*\s*\(`H3C_[A-Za-z0-9_]+`\)", tail[len(token):])
+                sub = tail[: len(token) + next_bold.start()] if next_bold else tail
+                if re.search(r"(?m)^\|\s*Input\s*\|", sub):
+                    return True
+            return False
+
+        missing: list[str] = []
+        for node_id, spec in sorted(self.ast_schemas.items()):
+            if spec.is_deprecated:
+                continue
+            if not _has_param_table_for(node_id):
+                missing.append(node_id)
+        self.assertEqual(
+            missing,
+            [],
+            f"Non-deprecated node(s) missing an Input parameter table in guide/reference/nodes.md: {missing}",
+        )
 
 
 if __name__ == "__main__":
