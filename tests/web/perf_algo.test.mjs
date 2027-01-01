@@ -2209,6 +2209,88 @@ test('withoutDisabledRefs, assemblePrompt, and describeBox preserve exact output
   );
 });
 
+test('TimelineEditor.describe and pickedInfo preserve alternate-video parity with box-locked audio when base renderIndex is passed', () => {
+  // Two 30-frame clips (first cut, second continuation) where layerView synthesizes a cut/exact clip
+  // with different effective duration (34 frames vs 30 frames), so a box-locked audio1 window at
+  // offset 1.3s / duration 0.6s is active in layerView but dropped in baseState's renderIndex.
+  const baseState = model.parseState(JSON.stringify({
+    version: 1,
+    audio_clips: [{
+      slot: 'audio1',
+      file: {filename: 'a1.wav', subfolder: '', type: 'input'},
+      start: 0,
+      source_start: 0,
+      duration: 3,
+      source_duration: 3,
+      box_windows: {by_box: {b2: {offset: 1.3, duration: 0.6, source_start: 0}}},
+    }],
+    boxes: [
+      {id: 'b1', frames: 30, cut: true, prompt: 'First clip'},
+      {
+        id: 'b2',
+        frames: 30,
+        cut: false,
+        prompt: 'Second clip @audio1',
+        layers: [{
+          id: 'b2_alt',
+          seed: 42,
+          prompt: 'Alt video @audio1',
+          first: '',
+          last: '',
+          previews: [],
+          memory: 'off',
+        }],
+      },
+    ],
+  }));
+
+  const unconnected = {
+    images: new Set(),
+    audios: new Set(),
+    videos: new Set(),
+    video_audios: new Set(),
+    problems: new Map(),
+    conflicts: new Map(),
+  };
+  const connectedWithAudio = {
+    ...unconnected,
+    audios: new Set(['audio1']),
+  };
+
+  const baseRi = model.buildAudioIndex(baseState);
+  const fakeEditor = Object.create(TimelineEditor.prototype);
+  fakeEditor.state = baseState;
+  fakeEditor.selected = 1;
+  fakeEditor.picked = 'b2_alt';
+  fakeEditor.host = {
+    context: () => 39,
+    connected: () => ({images: [], audios: [], videos: [], video_audios: []}),
+  };
+
+  // Unconnected audio1: alternate video must report missing-audio diagnostic and <Audio 1> tag
+  // identically whether or not a base timeline renderIndex is passed.
+  const pickedDirect = fakeEditor.pickedInfo(unconnected, 39);
+  const pickedWithBaseRi = fakeEditor.pickedInfo(unconnected, 39, baseRi);
+  assert.deepEqual(pickedWithBaseRi, pickedDirect);
+  assert.ok(pickedWithBaseRi.problems.includes('@audio1 is not connected.'), 'pickedInfo must keep missing-audio diagnostic for alternate video');
+  assert.ok(pickedWithBaseRi.tags.some((t) => t.name === 'audio1'), 'pickedInfo must keep audio1 prompt tag for alternate video');
+
+  const descDirect = fakeEditor.describe(1, unconnected, 39);
+  const descWithBaseRi = fakeEditor.describe(1, unconnected, 39, baseRi);
+  assert.deepEqual(descWithBaseRi, descDirect);
+  assert.ok(
+    descWithBaseRi.problems.some((p) => p.includes('@audio1 is not connected.')),
+    'describe must surface alternate video missing-audio diagnostic even with base renderIndex',
+  );
+
+  // Connected audio1: alternate video must still include audio1 tag with no missing-audio problem.
+  const pickedConnectedDirect = fakeEditor.pickedInfo(connectedWithAudio, 39);
+  const pickedConnectedWithBaseRi = fakeEditor.pickedInfo(connectedWithAudio, 39, baseRi);
+  assert.deepEqual(pickedConnectedWithBaseRi, pickedConnectedDirect);
+  assert.ok(pickedConnectedWithBaseRi.tags.some((t) => t.name === 'audio1'));
+  assert.equal(pickedConnectedWithBaseRi.problems.length, 0);
+});
+
 test('describeBox x 100 with renderIndex stays fast on a 100-clip multi-track timeline with audio clips and overlaps', () => {
   const state = richState({withTracks: true, count: 100});
   const riWarm = model.buildAudioIndex(state);

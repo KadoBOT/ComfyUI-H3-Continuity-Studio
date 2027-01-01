@@ -2376,12 +2376,10 @@ export class TimelineEditor {
 
   // Clip `index` as describeBox sees it, with the problems of its other videos named by their labels.
   describe(index, connected = this.connectedSets(), context = this.host.context(), renderIndex = null) {
-    const videos = videoLayers.videosOf(this.state, index);
-    const ri = renderIndex ?? (videos.length > 1 ? model.buildAudioIndex(this.state) : null);
-    const info = model.describeBox(this.state, index, connected, context, ri);
-    for (const video of videos.slice(1)) {
+    const info = model.describeBox(this.state, index, connected, context, renderIndex);
+    for (const video of videoLayers.videosOf(this.state, index).slice(1)) {
       const view = videoLayers.layerView(this.state, index, video.id);
-      for (const problem of model.describeBox(view, index, connected, context, ri).problems) {
+      for (const problem of model.describeBox(view, index, connected, context).problems) {
         if (!info.problems.includes(problem)) info.problems.push(`${video.label}: ${problem}`);
       }
     }
@@ -2404,7 +2402,7 @@ export class TimelineEditor {
     const layer = this.pickedLayer();
     if (!layer) return model.describeBox(this.state, this.selected, connected, context, renderIndex);
     const info = model.describeBox(videoLayers.layerView(this.state, this.selected, layer.id), this.selected, connected,
-      context, renderIndex);
+      context);
     if (!videoLayers.switchFits(this.state, this.selected)) info.problems.push(videoLayers.SWAPS_DONT_FIT);
     info.warnings = model.swapWarnings(this.state, this.selected, renderIndex);
     return info;
