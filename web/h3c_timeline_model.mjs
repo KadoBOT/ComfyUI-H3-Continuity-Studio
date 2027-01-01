@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=fab153ce3afd';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=faed7af3ea67';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=49bd0359f011';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=fab153ce3afd';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=faed7af3ea67';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=00f64b46cb28';
 import {CACHED_REF_COPY} from './h3c_copy.mjs?v=9dd0303fc119';
@@ -52,6 +52,44 @@ export const MARKER_COLORS = Object.freeze([
   Object.freeze({ color: '#A78BFA', name: 'Purple' }),
   Object.freeze({ color: '#E5A97C', name: 'Sand' }),
 ]);
+export const CLIP_COLORS = MARKER_COLORS;
+const CLIP_COLOR_RE = /^#[0-9A-Fa-f]{6}$/;
+const CLIP_COLOR_NAMES = new Map(MARKER_COLORS.map((preset) => [preset.color.toUpperCase(), preset.name]));
+
+export function normalizeClipColor(raw) {
+  if (typeof raw !== 'string') return '';
+  const cleaned = raw.trim();
+  if (!cleaned || !CLIP_COLOR_RE.test(cleaned)) return '';
+  return cleaned.toUpperCase();
+}
+
+export function clipColor(box) {
+  return normalizeClipColor(box?.color);
+}
+
+export function clipColorName(raw) {
+  const norm = normalizeClipColor(raw);
+  if (!norm) return '';
+  return CLIP_COLOR_NAMES.get(norm) ?? norm;
+}
+
+export function setClipColor(state, indexOrIndices, color) {
+  const indices = Array.isArray(indexOrIndices) ? indexOrIndices : [indexOrIndices];
+  const wantsClear = color == null || (typeof color === 'string' && color.trim() === '');
+  const norm = wantsClear ? '' : normalizeClipColor(color);
+  if (!wantsClear && !norm) return { changed: false, color: '' };
+  let changed = false;
+  for (const idx of indices) {
+    const box = state?.boxes?.[idx];
+    if (!box) continue;
+    const prev = clipColor(box);
+    if (prev === norm && (norm ? box.color === norm : !Object.hasOwn(box, 'color'))) continue;
+    if (norm) box.color = norm;
+    else delete box.color;
+    changed = true;
+  }
+  return { changed, color: norm };
+}
 const MENTION = /(?<![\w@])@(image|audio|video_audio|video)(\d+)(?!\w)/gi;
 const IMAGE_SLOT = /^@?image(\d+)$/i;
 const FILE_WIDGETS = { LoadImage: 'image', LoadImageOutput: 'image', LoadAudio: 'audio' };
@@ -1860,6 +1898,7 @@ export function parseState(text) {
       ...(record(box.scene_map) ? { scene_map: normalizeSceneMap(box.scene_map) } : {}),
       ...(Array.isArray(box.lora_overrides) && box.lora_overrides.length
         ? { lora_overrides: normalizeLoraOverrides(box.lora_overrides) } : {}),
+      ...(clipColor(box) ? { color: clipColor(box) } : {}),
       ...parseClipEdits(box),
       ...parseLayers(box),
     };}),
@@ -1943,6 +1982,7 @@ export function serialize(state) {
       ...(box.scene_map ? { scene_map: box.scene_map } : {}),
       ...(Array.isArray(box.lora_overrides) && box.lora_overrides.length
         ? { lora_overrides: normalizeLoraOverrides(box.lora_overrides) } : {}),
+      ...(clipColor(box) ? { color: clipColor(box) } : {}),
       ...serializeClipEdits(box),
       ...(box.layers?.length ? {
         layers: box.layers.map((layer) => {
@@ -5079,6 +5119,7 @@ function cloneClipMeta(box) {
     ...(!box.freeze && box.reverse === true ? { reverse: true } : {}),
     ...(!box.freeze && box.audio_pitch_preserve === false ? { audio_pitch_preserve: false } : {}),
     ...(loraOverrides.length ? { lora_overrides: loraOverrides } : {}),
+    ...(clipColor(box) ? { color: clipColor(box) } : {}),
   };
 }
 

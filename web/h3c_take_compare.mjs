@@ -11,7 +11,7 @@ import {
   matchesCharacterShortcut,
   normalizeShortcutMode,
 } from './h3c_shortcuts.mjs?v=62b097868bb8';
-import * as model from './h3c_timeline_model.mjs?v=fab153ce3afd';
+import * as model from './h3c_timeline_model.mjs?v=faed7af3ea67';
 import * as tracks from './h3c_tracks.mjs?v=eda290d84150';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {decorateIcon} from './h3c_icons.mjs?v=614983894ecd';
