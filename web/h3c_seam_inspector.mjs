@@ -109,7 +109,8 @@ const CSS = `
 .h3csi-tag.tag-a { top: 8px; left: 8px; }
 .h3csi-tag.tag-b { top: 8px; right: 8px; }
 .h3csi-tag.tag-b.horizontal-bottom { top: auto; bottom: 8px; left: 8px; right: auto; }
-.h3csi-empty { padding: 28px 20px; text-align: center; color: var(--h3c-text-muted); border: 1px dashed var(--h3c-border-strong); border-radius: 8px;
+.h3csi-empty { display: flex; flex-direction: column; align-items: center; gap: 10px;
+  padding: 28px 20px; text-align: center; color: var(--h3c-text-muted); border: 1px dashed var(--h3c-border-strong); border-radius: 8px;
   max-width: 520px; background: var(--h3c-surface-recessed); }
 .h3csi-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
   padding: 10px 16px; border-top: 1px solid var(--h3c-border); background: var(--h3c-surface-low); flex: none; }
@@ -1735,13 +1736,28 @@ export class SeamInspectorModal {
     if (this.loading) {
       this.canvasBoxEl.hidden = true;
       this.emptyEl.hidden = false;
-      this.emptyEl.textContent = 'Loading boundary frames…';
+      this.emptyEl.replaceChildren('Loading boundary frames…');
       return;
     }
     if (!res?.ok || this.loadError || !this.frameA || !this.frameB) {
       this.canvasBoxEl.hidden = true;
       this.emptyEl.hidden = false;
-      this.emptyEl.textContent = this.loadError || res?.reason || 'Render both adjacent clips to inspect their boundary frames.';
+      const msg = this.loadError || res?.reason || 'Render both adjacent clips to inspect their boundary frames.';
+      const children = [el('div', 'h3csi-empty-msg', msg)];
+      if (this.loadError) {
+        const retryBtn = el('button', 'h3csi-btn', 'Retry');
+        retryBtn.type = 'button';
+        retryBtn.dataset.action = 'retry-seam-frames';
+        retryBtn.addEventListener('click', (event) => {
+          event.preventDefault?.();
+          event.stopPropagation?.();
+          if (this.loading) return;
+          retryBtn.disabled = true;
+          void this.refresh();
+        });
+        children.push(retryBtn);
+      }
+      this.emptyEl.replaceChildren(...children);
       return;
     }
 

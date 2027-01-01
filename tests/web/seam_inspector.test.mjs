@@ -826,3 +826,106 @@ test('SeamInspectorModal isolates document/window capture-phase keyboard shortcu
   }
 });
 
+test('SeamInspectorModal renders an inline Retry button on frame-load error, clears it while reloading, and recovers to canvas', async () => {
+  setupDom();
+  const putCalls = [];
+  const origCreate = document.createElement.bind(document);
+  document.createElement = (tag) => {
+    const node = origCreate(tag);
+    if (tag === 'canvas') {
+      node.getContext = () => ({
+        createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4), width: w, height: h }),
+        putImageData: (imgData) => { putCalls.push({ width: imgData.width, height: imgData.height }); },
+      });
+    }
+    return node;
+  };
+
+  try {
+    const state = model.parseState(JSON.stringify({
+      version: 1,
+      boxes: [
+        { id: 'a', frames: 90, cut: true, prompt: 'A.' },
+        { id: 'b', frames: 90, cut: false, prompt: 'B.' },
+      ],
+    }));
+    const file = (filename) => ({ filename, type: 'output' });
+    const editor = {
+      state,
+      selected: 1,
+      stale: false,
+      readOnly: [],
+      status: {
+        ok: true,
+        boxes: [
+          { id: 'a', status: 'done', thumb: file('a_last.png') },
+          { id: 'b', status: 'done', first_thumb: file('b_first.png') },
+        ],
+      },
+      statusOf(b) { return this.status.boxes.find((x) => x.id === b?.id); },
+      bridgeStatusOf: () => null,
+      host: { viewUrl: (f) => `/view?filename=${f.filename}` },
+    };
+
+    let attempt = 0;
+    let releaseRetry = null;
+    const modal = new SeamInspectorModal(editor, {
+      frameLoader: async (desc) => {
+        attempt += 1;
+        if (attempt <= 2) {
+          throw new Error('Failed to decode boundary PNG');
+        }
+        await new Promise((resolve) => {
+          if (!releaseRetry) {
+            releaseRetry = resolve;
+          } else {
+            const prev = releaseRetry;
+            releaseRetry = () => { prev(); resolve(); };
+          }
+        });
+        return desc.imageUrl?.includes('a_last')
+          ? makeSolidFrame(20, 12, [90, 95, 100])
+          : makeSolidFrame(20, 12, [92, 96, 102]);
+      },
+    });
+
+    await modal.open({ index: 1 });
+    assert.equal(modal.isOpen(), true);
+    assert.equal(modal.canvasBoxEl.hidden, true);
+    assert.equal(modal.emptyEl.hidden, false);
+    assert.match(modal.emptyEl.textContent, /Failed to decode boundary PNG/);
+
+    const retryBtn = findAll(modal.emptyEl, (n) => n.tagName === 'BUTTON' && n.dataset?.action === 'retry-seam-frames')[0];
+    assert.ok(retryBtn, 'renders inline Retry button inside emptyEl');
+    assert.equal(retryBtn.textContent, 'Retry');
+    assert.equal(retryBtn.classList.contains('h3csi-btn'), true);
+
+    // Click Retry: enters loading state and clears Retry button while in flight
+    retryBtn.click();
+    assert.equal(modal.loading, true);
+    assert.match(modal.emptyEl.textContent, /Loading boundary frames/);
+    assert.equal(
+      findAll(modal.emptyEl, (n) => n.tagName === 'BUTTON' && n.dataset?.action === 'retry-seam-frames').length,
+      0,
+      'Retry button is cleared while loading is in flight',
+    );
+
+    // Resolve retried frameLoader -> recovers to canvas with metrics
+    releaseRetry();
+    await new Promise((r) => setTimeout(r, 10));
+
+    assert.equal(modal.loading, false);
+    assert.equal(modal.loadError, '');
+    assert.equal(modal.emptyEl.hidden, true);
+    assert.equal(modal.canvasBoxEl.hidden, false);
+    assert.equal(modal.metrics?.ok, true);
+    assert.ok(putCalls.length >= 1, 'canvas redrew recovered boundary frames');
+    assert.equal(attempt, 4, 'frameLoader re-ran for both A and B frames on retry');
+
+    modal.close();
+  } finally {
+    document.createElement = origCreate;
+  }
+});
+
+

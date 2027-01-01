@@ -275,10 +275,10 @@ const {
   formatSequenceTimecode,
   renderStoryboardReportHtml,
   sanitizeReportImageSrc,
-} = await import('../../web/h3c_continuity_sheet.mjs?v=1338fbbe12d1');
-const { CheckPanel } = await import('../../web/h3c_check.mjs?v=426472aa2349');
-const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs?v=5a0ebdec89b3');
-const { Studio } = await import('../../web/h3c_studio.mjs?v=67d653d84417');
+} = await import('../../web/h3c_continuity_sheet.mjs?v=836c7c8f1725');
+const { CheckPanel } = await import('../../web/h3c_check.mjs?v=cb981f334a14');
+const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs?v=09e25b91fa7e');
+const { Studio } = await import('../../web/h3c_studio.mjs?v=fe56ee34a9e3');
 
 const thumbFile = (filename, v = '2026-12-26T05:00:00') => ({
   filename,
@@ -1319,3 +1319,212 @@ test('exportStoryboardReportHtml beats serial latency on 50 clips (100 unique UR
   // Serial 100 * 15ms >= 1500ms; default concurrency 6 takes ~17 * 15ms (~260ms).
   assert.ok(elapsedMs < 900, `expected concurrent export (<900ms) to beat serial ~1500ms, got ${elapsedMs.toFixed(1)}ms`);
 });
+
+test('ContinuitySheetModal renders inline Retry button on matrix error and recovers on click', async () => {
+  setupContinuityDom();
+  const state = {
+    version: 1,
+    boxes: [
+      { id: 'c1', frames: 73, cut: true, prompt: 'Shot 1.' },
+      { id: 'c2', frames: 68, cut: false, prompt: 'Shot 2.' },
+    ],
+  };
+  const status = {
+    ok: true,
+    boxes: [
+      { id: 'c1', status: 'done', video: { file: 'c1.mp4', frames: 73, fps: 24 } },
+      { id: 'c2', status: 'done', video: { file: 'c2.mp4', frames: 68, fps: 24 } },
+    ],
+  };
+  const editor = {
+    state,
+    status,
+    selected: 0,
+    readOnly: [],
+    statusOf: (box) => status.boxes.find((b) => b.id === box.id) ?? null,
+    host: { project: { name: 'retry-proj' }, context: () => 39, connected: () => ({ images: [] }) },
+  };
+
+  let calls = 0;
+  let resolveSecond = null;
+  const modal = new ContinuitySheetModal(editor, {
+    fetchImpl: async (url) => {
+      assert.equal(url, '/h3c/timeline/identity-matrix');
+      calls += 1;
+      if (calls === 1) {
+        return { ok: false, status: 500, json: async () => ({ ok: false, error: 'Identity analyzer timed out.' }) };
+      }
+      await new Promise((resolve) => { resolveSecond = resolve; });
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          drifted: false,
+          drift_onset_index: null,
+          flagged_indices: [],
+          cast_clusters: {
+            mara: {
+              cluster_kind: 'cast',
+              cluster_id: 'Mara',
+              clip_indices: [0, 1],
+              root_fidelity: [1.0, 0.96],
+              adjacent_fidelity: [1.0, 0.96],
+              quality_health: [0.98, 0.97],
+              cusum_curve: [0.0, 0.01],
+              drifted: false,
+            },
+          },
+          alerts: [],
+          recommendations: [],
+        }),
+      };
+    },
+  });
+
+  modal.open();
+  modal.viewMode = 'matrix';
+  await modal.loadIdentityMatrix();
+
+  assert.equal(calls, 1);
+  assert.match(modal.bodyEl.textContent, /Identity analyzer timed out\./);
+  const retryBtn = findAll(modal.bodyEl, (n) => n.tagName === 'BUTTON' && n.dataset?.action === 'retry-identity-matrix')[0];
+  assert.ok(retryBtn, 'renders inline Retry button inside error box');
+  assert.equal(retryBtn.textContent, 'Retry');
+  assert.equal(retryBtn.classList.contains('h3ccs-btn'), true);
+
+  let defaultPrevented = false;
+  let propagationStopped = false;
+  retryBtn.dispatchEvent({
+    type: 'click',
+    bubbles: true,
+    preventDefault() { defaultPrevented = true; },
+    stopPropagation() { propagationStopped = true; },
+  });
+  assert.equal(defaultPrevented, true);
+  assert.equal(propagationStopped, true);
+  assert.equal(modal.identityMatrixLoading, true);
+  assert.equal(calls, 2);
+
+  resolveSecond();
+  await new Promise((r) => setTimeout(r, 10));
+
+  assert.equal(modal.identityMatrixLoading, false);
+  assert.equal(modal.identityMatrixError, '');
+  assert.ok(modal.identityMatrix);
+  assert.match(modal.bodyEl.textContent, /Consistent/);
+  modal.close({ restoreFocus: false });
+});
+
+test('ContinuitySheetModal drops out-of-order, post-switch, and post-close identity matrix responses without clobbering state or loading', async () => {
+  setupContinuityDom();
+  const state = {
+    version: 1,
+    boxes: [
+      { id: 'c1', frames: 73, cut: true, prompt: 'Shot 1.' },
+      { id: 'c2', frames: 68, cut: false, prompt: 'Shot 2.' },
+    ],
+  };
+  const status = {
+    ok: true,
+    boxes: [
+      { id: 'c1', status: 'done' },
+      { id: 'c2', status: 'done' },
+    ],
+  };
+  const editor = {
+    state,
+    status,
+    selected: 0,
+    readOnly: [],
+    statusOf: (box) => status.boxes.find((b) => b.id === box.id) ?? null,
+    host: { project: { id: 'proj-a', name: 'Project A' }, context: () => 39, connected: () => ({ images: [] }) },
+  };
+
+  const pending = [];
+  const modal = new ContinuitySheetModal(editor, {
+    fetchImpl: () => new Promise((resolve, reject) => {
+      pending.push({ resolve, reject });
+    }),
+  });
+
+  modal.open();
+  modal.viewMode = 'matrix';
+
+  // 1) Out-of-order concurrent requests: req1 rejects after req2 starts; req2 stays loading and wins
+  const p1 = modal.loadIdentityMatrix();
+  const p2 = modal.loadIdentityMatrix();
+  assert.equal(pending.length, 2);
+  assert.equal(modal.identityMatrixLoading, true);
+
+  pending[0].reject(new Error('stale network failure'));
+  await p1;
+  assert.equal(modal.identityMatrixLoading, true, 'older rejection must not clear loading for newer request');
+  assert.equal(modal.identityMatrixError, '', 'older rejection must not write stale error');
+
+  pending[1].resolve({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      ok: true,
+      drifted: false,
+      clips: [{ id: 'c1' }, { id: 'c2' }],
+      cast_clusters: {},
+      alerts: [],
+      recommendations: [],
+    }),
+  });
+  await p2;
+  assert.equal(modal.identityMatrixLoading, false);
+  assert.equal(modal.identityMatrixError, '');
+  assert.equal(modal.identityMatrix?.drifted, false);
+
+  // 2) Project switch while request is in flight: late response from Project A is ignored
+  const p3 = modal.loadIdentityMatrix();
+  assert.equal(pending.length, 3);
+  assert.equal(modal.identityMatrixLoading, true);
+
+  editor.host.project = { id: 'proj-b', name: 'Project B' };
+  pending[2].resolve({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      ok: true,
+      drifted: true,
+      clips: [{ id: 'stale-a' }],
+      cast_clusters: {},
+      alerts: [],
+      recommendations: [],
+    }),
+  });
+  await p3;
+  assert.equal(modal.identityMatrix?.clips?.[0]?.id, 'c1', 'stale Project A response must not overwrite matrix');
+  assert.equal(modal.identityMatrixLoading, true, 'stale Project A finally must not clear loading');
+
+  // Re-opening on Project B resets cached matrix, error, and loading
+  modal.open();
+  assert.equal(modal.identityMatrix, null);
+  assert.equal(modal.identityMatrixError, '');
+  assert.equal(modal.identityMatrixLoading, false);
+
+  // 3) Closing modal invalidates in-flight request
+  const p4 = modal.loadIdentityMatrix();
+  assert.equal(pending.length, 4);
+  assert.equal(modal.identityMatrixLoading, true);
+  modal.close({ restoreFocus: false });
+  assert.equal(modal.identityMatrixLoading, false);
+
+  pending[3].resolve({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      ok: true,
+      drifted: true,
+      clips: [{ id: 'after-close' }],
+    }),
+  });
+  await p4;
+  assert.equal(modal.identityMatrix, null, 'response arriving after close must be dropped');
+  assert.equal(modal.identityMatrixError, '');
+});
+
