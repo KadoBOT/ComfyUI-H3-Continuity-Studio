@@ -47,7 +47,7 @@ import {
 } from './h3c_queue_feed.mjs?v=21397ccc972f';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=5130148a4442';
 import { createAsyncLock } from './h3c_async.mjs?v=2ead2e4b939d';
-import { studio } from './h3c_studio.mjs?v=f020a3e92b11';
+import { studio } from './h3c_studio.mjs?v=a929921c3a79';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=ce0ff2aa139f';
 import { computeStudioCapabilities, optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=3663aac9052f';
