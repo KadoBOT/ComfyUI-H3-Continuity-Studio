@@ -24,7 +24,7 @@ import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
 import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=6ff91d818c20';
 import {bindActionButton, bindLabeledControl, bindMenuPopover, bindSplitter, bindTablist, createLiveAnnouncer, wireRadioGroup} from './h3c_a11y.mjs?v=07682f0adb7b';
 import {createModalFocusManager, getActiveModalLayers, openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
-import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=68dd422a5a91';
+import {createConfirmDialog, createPromptDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=aeb8cd2731ed';
 import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=2ead2e4b939d';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=8872a8295523';
@@ -4129,6 +4129,8 @@ export class Studio {
   }
 
   async refreshProjectActions() {
+    this._savePromptDialog?.close?.(null);
+    this._savePromptDialog = null;
     const host = this.host;
     if (!host?.projectStore) return;
     const projectLock = this._projectBusyLock();
@@ -4138,15 +4140,35 @@ export class Studio {
       this.openLibrary();
     }, 'h3ct-primary');
     libraryBtn.hidden = attached;
-    const saveCp = button('Save checkpoint…', 'Save a lightweight JSON checkpoint of this timeline and its active takes', () => {
-      if (projectLock.busy) return;
-      const name = globalThis.prompt?.('Checkpoint name:', host.title?.() || 'Checkpoint');
-      if (!name || !name.trim()) return;
+    const saveCp = button('Save checkpoint…', 'Save a lightweight JSON checkpoint of this timeline and its active takes', async () => {
+      if (projectLock.busy || this._savePromptDialog) return;
+      const expectedPid = host.projectStore?.projectId;
+      const dialogHandle = createPromptDialog({
+        title: 'Save checkpoint',
+        label: 'Checkpoint name',
+        defaultValue: host.title?.() || 'Checkpoint',
+        placeholder: 'Enter checkpoint name',
+        confirmLabel: 'Save checkpoint',
+        cancelLabel: 'Cancel',
+        emptyError: 'Enter a checkpoint name.',
+        container: this.root,
+        fallbackFocus: () => saveCp,
+      });
+      this._savePromptDialog = dialogHandle;
+      let name = null;
+      try {
+        name = await dialogHandle.promise;
+      } finally {
+        if (this._savePromptDialog === dialogHandle) this._savePromptDialog = null;
+      }
+      if (!name || !name.trim() || projectLock.busy) return;
+      if (host !== this.host || host.projectStore?.projectId !== expectedPid) return;
+      const trimmed = name.trim();
       return runAsyncAction({button: saveCp, busyLabel: 'Saving…', lock: projectLock}, async () => {
         try {
           await host.saved.flush();
-          await host.projectStore.saveCheckpoint(name.trim(), host.projectPayload());
-          this.projectActionNote.textContent = `Checkpoint “${name.trim()}” saved.`;
+          await host.projectStore.saveCheckpoint(trimmed, host.projectPayload());
+          this.projectActionNote.textContent = `Checkpoint “${trimmed}” saved.`;
           await this.refreshCheckpoints();
         } catch (err) { this.projectActionNote.textContent = formatUserError(err, 'Could not save checkpoint. Try again.'); }
       });
@@ -4166,7 +4188,7 @@ export class Studio {
       });
     });
     const exportArchiveBtn = button('Export archive', 'Download a self-contained .h3c-archive.zip backup with rendered takes, audio, stills, and scene maps', () => {
-      return runAsyncAction({button: exportArchiveBtn, busyLabel: 'Exporting…'}, async () => {
+      return runAsyncAction({button: exportArchiveBtn, busyLabel: 'Exporting…', lock: projectLock}, async () => {
         try {
           await host.saved.flush();
           const includeArchivedTakes = Boolean(this.archiveIncludeTakesInput?.checked);
@@ -4174,8 +4196,8 @@ export class Studio {
           const link = Object.assign(document.createElement('a'), {href: url, download: filename, rel: 'noopener'});
           document.body.append(link); link.click(); link.remove();
           this.projectActionNote.textContent = includeArchivedTakes
-            ? `Exporting project archive (${filename}) with archived takes…`
-            : `Exporting project archive (${filename})…`;
+            ? `Exported project archive (${filename}) with archived takes.`
+            : `Exported project archive (${filename}).`;
         } catch (err) { this.projectActionNote.textContent = formatUserError(err, 'Could not export project archive. Try again.'); }
       });
     });
@@ -4195,6 +4217,11 @@ export class Studio {
               this.projectActionNote.textContent = `Restored “${res.project.title}” (${res.project.sequence}; ${seqCount} sequence file(s), ${assetCount} asset(s)).`;
               this.refreshProjectTrigger();
               await this.refreshCheckpoints();
+            } else {
+              this.projectActionNote.textContent = formatUserError(
+                res?.error || null,
+                'Could not import project archive. The server returned an incomplete response.',
+              );
             }
           } catch (err) { this.projectActionNote.textContent = formatUserError(err, 'Could not import project archive. Try again.'); }
         });
@@ -4278,7 +4305,7 @@ export class Studio {
         } catch (err) { this.projectActionNote.textContent = formatUserError(err, 'Could not delete story. Try again.'); }
       });
     });
-    this._projectMutationButtons = [saveCp, dupBtn, importArchiveBtn, importBtn, deleteStoryBtn];
+    this._projectMutationButtons = [saveCp, dupBtn, exportArchiveBtn, importArchiveBtn, importBtn, deleteStoryBtn];
     this._syncProjectMutationButtons();
     this.projectFiles.append(libraryBtn, saveCp, dupBtn, exportArchiveBtn, importArchiveBtn, exportBtn, exportDatasetBtn, importBtn, migrateBtn, deleteStoryBtn);
     await this.refreshCheckpoints();
@@ -4332,23 +4359,32 @@ export class Studio {
           const row = el('div', 'h3ct-row');
           row.append(el('span', null, `${cp.name} (${cp.boxes} clips)`));
           const compareBtn = button('Compare…', 'Inspect differences and cherry-pick clips, prompts, Cast, or Story from this checkpoint', async () => {
-            try {
-              const [loaded, {openCheckpointDiffModal}] = await Promise.all([
-                host.projectStore.loadCheckpoint(cp.id),
-                import('./h3c_checkpoint_diff.mjs?v=c21742e94e77'),
-              ]);
-              if (!loaded) throw new Error('Checkpoint not found.');
-              openCheckpointDiffModal({
-                studio: this,
-                host,
-                snapshotLabel: loaded.name || cp.name || 'Checkpoint',
-                snapshotTimeline: loaded.timeline || {},
-                snapshotActiveTakes: loaded.active_takes ?? cp.active_takes ?? null,
-                checkpointId: cp.id,
-              });
-            } catch (err) {
-              if (this.projectActionNote) this.projectActionNote.textContent = err?.message ?? String(err);
-            }
+            const result = await runAsyncAction({button: compareBtn, busyLabel: 'Loading…', lock: projectLock}, async () => {
+              try {
+                const [loaded, {openCheckpointDiffModal}] = await Promise.all([
+                  host.projectStore.loadCheckpoint(cp.id),
+                  import('./h3c_checkpoint_diff.mjs?v=c21742e94e77'),
+                ]);
+                if (!loaded) throw new Error('Checkpoint not found.');
+                return {loaded, openCheckpointDiffModal};
+              } catch (err) {
+                if (this.projectActionNote) {
+                  this.projectActionNote.textContent = formatUserError(err, 'Could not load checkpoint to compare. Try again.');
+                }
+                return null;
+              }
+            });
+            if (!result) return;
+            if (host !== this.host || host.projectStore?.projectId !== expectedPid) return;
+            const {loaded, openCheckpointDiffModal} = result;
+            openCheckpointDiffModal({
+              studio: this,
+              host,
+              snapshotLabel: loaded.name || cp.name || 'Checkpoint',
+              snapshotTimeline: loaded.timeline || {},
+              snapshotActiveTakes: loaded.active_takes ?? cp.active_takes ?? null,
+              checkpointId: cp.id,
+            });
           });
           const restoreBtn = button('Restore', 'Restore this checkpoint (auto-saves a safety checkpoint first)', () => {
             return runAsyncAction({button: restoreBtn, busyLabel: 'Restoring…', lock: projectLock}, async () => {
@@ -4377,28 +4413,49 @@ export class Studio {
           container.append(row);
         }
         const fileRow = el('div', 'h3ct-row');
-        fileRow.append(button('Compare .h3c file…', 'Compare and cherry-pick from a local .h3c or .json snapshot export', async () => {
-          try {
-            const {openCheckpointDiffModal, pickAndCompareSnapshotFile} = await import('./h3c_checkpoint_diff.mjs?v=c21742e94e77');
-            pickAndCompareSnapshotFile({
-              onLoaded: ({label, timeline, activeTakes}) => {
-                openCheckpointDiffModal({
-                  studio: this,
-                  host,
-                  snapshotLabel: label,
-                  snapshotTimeline: timeline,
-                  snapshotActiveTakes: activeTakes,
-                  checkpointId: null,
-                });
-              },
-              onError: (err) => {
-                if (this.projectActionNote) this.projectActionNote.textContent = err.message;
-              },
+        const compareFileBtn = button('Compare .h3c file…', 'Compare and cherry-pick from a local .h3c or .json snapshot export', () => {
+          if (projectLock.busy) return;
+          const picker = Object.assign(document.createElement('input'), {type: 'file', accept: '.h3c,.json,application/json'});
+          picker.onchange = async () => {
+            const file = picker.files?.[0];
+            if (!file) return;
+            const loaded = await runAsyncAction({button: compareFileBtn, busyLabel: 'Loading…', lock: projectLock}, async () => {
+              try {
+                const [{openCheckpointDiffModal, extractTimelinePayload}, rawText] = await Promise.all([
+                  import('./h3c_checkpoint_diff.mjs?v=c21742e94e77'),
+                  file.text(),
+                ]);
+                const extracted = extractTimelinePayload(rawText);
+                const label = file.name ? `${extracted.label} (${file.name})` : extracted.label;
+                return {
+                  openCheckpointDiffModal,
+                  label,
+                  timeline: extracted.timeline,
+                  activeTakes: extracted.active_takes,
+                };
+              } catch (err) {
+                if (this.projectActionNote) {
+                  this.projectActionNote.textContent = formatUserError(err, 'Could not read snapshot file. Try again.');
+                }
+                return null;
+              }
             });
-          } catch (err) {
-            if (this.projectActionNote) this.projectActionNote.textContent = err.message;
-          }
-        }));
+            if (!loaded) return;
+            if (host !== this.host || host.projectStore?.projectId !== expectedPid) return;
+            loaded.openCheckpointDiffModal({
+              studio: this,
+              host,
+              snapshotLabel: loaded.label,
+              snapshotTimeline: loaded.timeline,
+              snapshotActiveTakes: loaded.activeTakes,
+              checkpointId: null,
+            });
+          };
+          picker.click();
+        });
+        compareFileBtn.disabled = projectLock.busy;
+        cpButtons.push(compareFileBtn);
+        fileRow.append(compareFileBtn);
         container.append(fileRow);
       };
       renderInto(this.checkpointList);
@@ -4795,6 +4852,8 @@ export class Studio {
     this.closeStageOverlays({restoreFocus: false});
     this.libraryManager?.close();
     this.datasetExportDialog?.close?.();
+    this._savePromptDialog?.close?.(null);
+    this._savePromptDialog = null;
     this.host?.editor?.closeMarkerPopover?.({ restoreFocus: false });
     this.closeHistory({ restoreFocus: false });
     this._newProjectController?.close({ restoreFocus: false });

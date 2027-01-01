@@ -530,6 +530,14 @@ def resolve_delivery_spec(
     else:
         raise ValueError("audio_clip_protection must be a boolean.")
 
+    rt_in = raw.get("room_tone_matching")
+    if rt_in is None:
+        room_tone_matching = True
+    elif isinstance(rt_in, bool):
+        room_tone_matching = rt_in
+    else:
+        raise ValueError("room_tone_matching must be a boolean.")
+
     raw_loudness_preset = raw.get("loudness_preset")
     raw_loudness_target = raw.get("loudness_target_lufs")
     has_loudness_target = raw_loudness_target is not None and raw_loudness_target != ""
@@ -630,6 +638,7 @@ def resolve_delivery_spec(
         and generated_gain_db == 0.0
         and soundtrack_gain_db == 0.0
         and audio_clip_protection
+        and room_tone_matching
         and loudness_preset == "off"
         and loudness_target_lufs is None
         and not export_stems
@@ -652,6 +661,7 @@ def resolve_delivery_spec(
         "generated_gain_db": round(generated_gain_db, 3),
         "soundtrack_gain_db": round(soundtrack_gain_db, 3),
         "audio_clip_protection": audio_clip_protection,
+        "room_tone_matching": room_tone_matching,
         "loudness_preset": loudness_preset,
         "loudness_target_lufs": loudness_target_lufs,
         "export_stems": export_stems,
@@ -682,6 +692,7 @@ def delivery_fingerprint_key(spec: dict[str, Any] | None) -> dict[str, Any] | No
         "generated_gain_db": spec["generated_gain_db"],
         "soundtrack_gain_db": spec["soundtrack_gain_db"],
         "audio_clip_protection": bool(spec.get("audio_clip_protection", True)),
+        "room_tone_matching": bool(spec.get("room_tone_matching", True)),
         "export_stems": spec["export_stems"],
         "stem_format": spec["stem_format"] if spec["export_stems"] else None,
     }
