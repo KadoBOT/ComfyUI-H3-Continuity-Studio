@@ -1236,11 +1236,11 @@ class LoadClipSampleStreamingTest(unittest.TestCase):
                     self.assertEqual(arr.shape[0], 3)
                     np.testing.assert_array_equal(arr, ref)
 
-            # Zero stream.frames metadata -> lightweight demux packet count fallback
-            zero_path = os.path.join(tmp, "clip_17.mp4")
-            ref_17 = self._reference_decode_3_frames(zero_path, max_side=256)
+            # Zero, underestimated, and overestimated stream.frames metadata must all match
+            # the exact full-decode reference [0, actual_n // 2, actual_n - 1]
+            clip17_path = os.path.join(tmp, "clip_17.mp4")
+            ref_17 = self._reference_decode_3_frames(clip17_path, max_side=256)
             real_open = av.open
-            demux_called = False
 
             class _StreamProxy:
                 def __init__(self, real_stream, fake_frames):
@@ -1270,39 +1270,42 @@ class LoadClipSampleStreamingTest(unittest.TestCase):
                         for s in self._real.streams
                     ]
 
-                def demux(self, stream):
-                    nonlocal demux_called
-                    demux_called = True
-                    target = stream._real if isinstance(stream, _StreamProxy) else stream
-                    return self._real.demux(target)
-
                 def decode(self, stream):
                     target = stream._real if isinstance(stream, _StreamProxy) else stream
                     return self._real.decode(target)
 
-                def seek(self, *args, **kwargs):
-                    return self._real.seek(*args, **kwargs)
+            # Cases:
+            # - 0: missing metadata (triggers second-pass midpoint fetch)
+            # - 1, 3: underestimated stream.frames (must not stop early at frame 0 or 2)
+            # - 16: slightly underestimated with same midpoint (16 // 2 == 8 -> single pass)
+            # - 25: overestimated with wrong midpoint (25 // 2 == 12 != 8)
+            # - 33: overestimated with hint_mid == last_idx (33 // 2 == 16 != 8)
+            # - 100: wildly overestimated with hint_mid past EOF (must not duplicate last frame)
+            for fake_frames, expected_opens in (
+                (0, 2),
+                (1, 2),
+                (3, 2),
+                (16, 1),
+                (17, 1),
+                (25, 2),
+                (33, 2),
+                (100, 2),
+            ):
+                with self.subTest(fake_stream_frames=fake_frames):
+                    open_count = 0
 
-            with mock.patch.object(av, "open", side_effect=lambda p, *a, **kw: _ContainerProxy(real_open(p, *a, **kw), 0)):
-                arr_zero, kind_zero = ic._load_clip_sample_from_disk(
-                    tmp, {"video": {"file": "clip_17.mp4"}}, max_side=256
-                )
-            self.assertTrue(demux_called, "Expected demux packet count fallback when stream.frames == 0")
-            self.assertEqual(kind_zero, "video")
-            np.testing.assert_array_equal(arr_zero, ref_17)
+                    def _fake_open(p, *a, _ff=fake_frames, **kw):
+                        nonlocal open_count
+                        open_count += 1
+                        return _ContainerProxy(real_open(p, *a, **kw), _ff)
 
-            # Over-reported stream.frames (metadata claims 25 frames, actual stream has 17)
-            # -> captures idx 0, idx 12 (25 // 2), and recovers final decoded frame (idx 16) via last_frame
-            with av.open(zero_path) as c:
-                s = next(st for st in c.streams if st.type == "video")
-                all_17 = [ic._resize_frame_rgb(f.to_ndarray(format="rgb24"), max_side=256) for f in c.decode(s)]
-            expected_trunc = np.stack([all_17[0], all_17[12], all_17[16]], axis=0)
-            with mock.patch.object(av, "open", side_effect=lambda p, *a, **kw: _ContainerProxy(real_open(p, *a, **kw), 25)):
-                arr_trunc, kind_trunc = ic._load_clip_sample_from_disk(
-                    tmp, {"video": {"file": "clip_17.mp4"}}, max_side=256
-                )
-            self.assertEqual(kind_trunc, "video")
-            np.testing.assert_array_equal(arr_trunc, expected_trunc)
+                    with mock.patch.object(av, "open", side_effect=_fake_open):
+                        arr_meta, kind_meta = ic._load_clip_sample_from_disk(
+                            tmp, {"video": {"file": "clip_17.mp4"}}, max_side=256
+                        )
+                    self.assertEqual(kind_meta, "video")
+                    self.assertEqual(open_count, expected_opens)
+                    np.testing.assert_array_equal(arr_meta, ref_17)
 
     def test_120_frame_mp4_converts_at_most_three_frames_with_bounded_memory(self):
         import os
