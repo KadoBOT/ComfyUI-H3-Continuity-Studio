@@ -1,12 +1,17 @@
-// Workspace & built-in prompt presets for H3 Continuity Studio.
+// Workspace & built-in prompt presets / visual style moodboards for H3 Continuity Studio.
 // Stores and applies partial canonical `prompt_spec` shot fields (style, composition,
-// camera_chain, lighting) without overwriting subject_state, action_chain, or dialogue.
+// camera_chain, lighting), optional workspace-stored style reference images, and optional
+// per-clip LoRA overrides without overwriting subject_state, action_chain, or dialogue.
 
 import {readPromptFields, writePromptField} from './h3c_prompt_fields.mjs?v=943fd306aba3';
-import {createEmptyPromptSpec, normalizePromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
-import {buildHttpError, readJsonResponseSafe} from './h3c_copy.mjs?v=d89bc6b31170';
+import {compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
+import {buildHttpError, readJsonResponseSafe} from './h3c_copy.mjs?v=9c6375399648';
+import {buildLoraChoiceSet, normalizeLoraName} from './h3c_lora_controls.mjs?v=54d8aa26e1c2';
 
 export const PROMPT_PRESETS_URL = '/h3c/prompt-presets';
+export const PROMPT_PRESETS_APPLY_URL = '/h3c/prompt-presets/apply';
+export const MAX_STYLE_IMAGES = 16;
+export const MAX_CLIP_LORAS = 16;
 
 export const PRESET_CATEGORIES = Object.freeze([
   {value: 'look', label: 'Look'},
@@ -28,6 +33,7 @@ const CAMERA_MOTION_RESET_KEYS = [
 const LIGHTING_KEYS = [
   'lighting', 'light_direction', 'colour_contrast', 'reflections', 'atmosphere', 'materials',
 ];
+const IMAGE_MENTION_RE = /(?<![\w@])@(image[1-9]\d*)(?!\w)/gi;
 
 export const BUILTIN_PROMPT_PRESETS = Object.freeze([
   Object.freeze({
@@ -50,6 +56,8 @@ export const BUILTIN_PROMPT_PRESETS = Object.freeze([
         depth_of_field: 'Shallow depth of field',
       }),
     }),
+    style_images: Object.freeze([]),
+    clip_loras: Object.freeze([]),
   }),
   Object.freeze({
     id: 'builtin:crisp-studio-product',
@@ -75,6 +83,8 @@ export const BUILTIN_PROMPT_PRESETS = Object.freeze([
         depth_of_field: 'Crisp focus on subject with softly separated background',
       }),
     }),
+    style_images: Object.freeze([]),
+    clip_loras: Object.freeze([]),
   }),
   Object.freeze({
     id: 'builtin:handheld-documentary',
@@ -95,6 +105,8 @@ export const BUILTIN_PROMPT_PRESETS = Object.freeze([
         focus: 'Natural reactive focus',
       }),
     }),
+    style_images: Object.freeze([]),
+    clip_loras: Object.freeze([]),
   }),
   Object.freeze({
     id: 'builtin:moody-neon-noir',
@@ -111,6 +123,8 @@ export const BUILTIN_PROMPT_PRESETS = Object.freeze([
         atmosphere: 'Light nocturnal mist',
       }),
     }),
+    style_images: Object.freeze([]),
+    clip_loras: Object.freeze([]),
   }),
   Object.freeze({
     id: 'builtin:locked-dialogue-frame',
@@ -129,8 +143,15 @@ export const BUILTIN_PROMPT_PRESETS = Object.freeze([
         depth_of_field: 'Shallow depth of field isolating the speaker',
       }),
     }),
+    style_images: Object.freeze([]),
+    clip_loras: Object.freeze([]),
   }),
 ]);
+
+export function promptPresetMediaUrl(presetId, filename) {
+  if (!presetId || !filename) return '';
+  return `/h3c/prompt-presets/${encodeURIComponent(String(presetId))}/media/${encodeURIComponent(String(filename))}`;
+}
 
 function cleanStr(value) {
   return typeof value === 'string' ? value.trim() : '';
@@ -160,13 +181,163 @@ export function normalizePresetFields(fields) {
   return out;
 }
 
-export function presetFieldBadges(fields) {
+export function normalizePresetClipLoras(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const name = cleanStr(item.name);
+    if (!name || name === 'None') continue;
+    const sm = typeof item.strength_model !== 'boolean' && Number.isFinite(Number(item.strength_model))
+      ? Number(item.strength_model) : 1.0;
+    const hasClip = item.strength_clip !== undefined && item.strength_clip !== null && item.strength_clip !== ''
+      && typeof item.strength_clip !== 'boolean' && Number.isFinite(Number(item.strength_clip));
+    out.push({
+      name,
+      strength_model: sm,
+      ...(hasClip ? {strength_clip: Number(item.strength_clip)} : {}),
+      enabled: item.enabled === false ? false : true,
+    });
+    if (out.length >= MAX_CLIP_LORAS) break;
+  }
+  return out;
+}
+
+export function normalizePresetStyleImages(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const filename = cleanStr(item.filename);
+    const file = item.file && typeof item.file === 'object' ? item.file : null;
+    if (!filename && !cleanStr(file?.filename)) continue;
+    const entry = {};
+    if (filename) entry.filename = filename;
+    if (cleanStr(item.original_filename)) entry.original_filename = cleanStr(item.original_filename);
+    if (cleanStr(item.title)) entry.title = cleanStr(item.title);
+    if (cleanStr(item.slot_hint || item.slot)) entry.slot_hint = cleanStr(item.slot_hint || item.slot);
+    if (cleanStr(item.media_url)) entry.media_url = cleanStr(item.media_url);
+    if (file) {
+      entry.file = {
+        filename: cleanStr(file.filename),
+        subfolder: cleanStr(file.subfolder),
+        type: cleanStr(file.type) || 'input',
+      };
+    }
+    out.push(entry);
+    if (out.length >= MAX_STYLE_IMAGES) break;
+  }
+  return out;
+}
+
+export function extractClipLorasFromClip(box) {
+  return normalizePresetClipLoras(box?.lora_overrides);
+}
+
+export function extractStyleImagesFromClip(video, pictures = []) {
+  const list = Array.isArray(pictures) ? pictures.filter(p => p && typeof p === 'object' && p.slot && p.file?.filename) : [];
+  if (!list.length) return {matched: [], available: []};
+  const mentioned = new Set();
+  const texts = [String(video?.prompt ?? '')];
+  if (video?.prompt_spec && typeof video.prompt_spec === 'object') {
+    try {
+      texts.push(compilePromptSpec(normalizePromptSpec(video.prompt_spec)));
+    } catch {
+      // ignore malformed spec
+    }
+  }
+  for (const text of texts) {
+    IMAGE_MENTION_RE.lastIndex = 0;
+    let m;
+    while ((m = IMAGE_MENTION_RE.exec(text)) !== null) {
+      mentioned.add(m[1].toLowerCase());
+    }
+  }
+  for (const slotKey of [video?.first, video?.last]) {
+    if (typeof slotKey === 'string' && slotKey.trim()) mentioned.add(slotKey.trim().toLowerCase());
+  }
+  const available = list.slice(0, MAX_STYLE_IMAGES).map(pic => ({
+    slot: pic.slot,
+    slot_hint: pic.slot,
+    title: cleanStr(pic.title) || cleanStr(pic.file.filename) || pic.slot,
+    file: {
+      filename: cleanStr(pic.file.filename),
+      subfolder: cleanStr(pic.file.subfolder),
+      type: cleanStr(pic.file.type) || 'input',
+    },
+  }));
+  const matched = available.filter(pic => mentioned.has(pic.slot.toLowerCase()));
+  return {matched, available};
+}
+
+export function findMissingPresetLoras(clipLoras, installedLoras) {
+  if (!Array.isArray(clipLoras) || !clipLoras.length || !Array.isArray(installedLoras)) return [];
+  const installedSet = buildLoraChoiceSet(installedLoras);
+  const missing = [];
+  const seen = new Set();
+  for (const item of clipLoras) {
+    const name = cleanStr(item?.name);
+    if (!name) continue;
+    const norm = normalizeLoraName(name);
+    if (!installedSet.has(norm) && !seen.has(norm)) {
+      seen.add(norm);
+      missing.push(name);
+    }
+  }
+  return missing;
+}
+
+export function applyPresetLorasToBox(box, clipLoras, {installedLoras = null} = {}) {
+  if (!box || typeof box !== 'object') return {changed: false, missingLoras: []};
+  const normalized = normalizePresetClipLoras(clipLoras);
+  if (!normalized.length) return {changed: false, missingLoras: []};
+  const prevSig = JSON.stringify(normalizePresetClipLoras(box.lora_overrides));
+  const nextSig = JSON.stringify(normalized);
+  box.lora_overrides = normalized.map(item => ({...item}));
+  const missingLoras = installedLoras ? findMissingPresetLoras(normalized, installedLoras) : [];
+  return {changed: prevSig !== nextSig, missingLoras};
+}
+
+function remapImageMentions(text, lowerMap) {
+  if (typeof text !== 'string' || !text || !lowerMap.size) return text;
+  return text.replace(IMAGE_MENTION_RE, (full, slot) => {
+    const mapped = lowerMap.get(String(slot).toLowerCase());
+    return mapped ? `@${mapped}` : full;
+  });
+}
+
+export function remapPresetFieldsSlots(fields, slotRemap) {
+  if (!fields || typeof fields !== 'object') return {};
+  if (!slotRemap || typeof slotRemap !== 'object') return structuredClone(fields);
+  const lowerMap = new Map(
+    Object.entries(slotRemap)
+      .filter(([k, v]) => cleanStr(k) && cleanStr(v))
+      .map(([k, v]) => [cleanStr(k).toLowerCase(), cleanStr(v)]),
+  );
+  if (!lowerMap.size) return structuredClone(fields);
+  const out = structuredClone(fields);
+  if (typeof out.style === 'string') out.style = remapImageMentions(out.style, lowerMap);
+  for (const group of ['composition', 'camera_chain', 'lighting']) {
+    if (out[group] && typeof out[group] === 'object') {
+      for (const [key, val] of Object.entries(out[group])) {
+        if (typeof val === 'string') out[group][key] = remapImageMentions(val, lowerMap);
+      }
+    }
+  }
+  return out;
+}
+
+export function presetFieldBadges(fields, preset = null) {
   const f = fields && typeof fields === 'object' ? fields : {};
   const parts = [];
   if (cleanStr(f.style)) parts.push('Style');
   if (f.lighting && Object.values(f.lighting).some(v => cleanStr(v))) parts.push('Lighting');
   if (f.camera_chain && Object.values(f.camera_chain).some(v => cleanStr(v))) parts.push('Camera');
   if (f.composition && Object.values(f.composition).some(v => cleanStr(v))) parts.push('Framing');
+  const imgCount = Array.isArray(preset?.style_images) ? preset.style_images.length : 0;
+  const loraCount = Array.isArray(preset?.clip_loras) ? preset.clip_loras.length : 0;
+  if (imgCount > 0) parts.push(`${imgCount} ${imgCount === 1 ? 'ref' : 'refs'}`);
+  if (loraCount > 0) parts.push(`${loraCount} ${loraCount === 1 ? 'LoRA' : 'LoRAs'}`);
   return parts.join(' + ') || 'Look';
 }
 
@@ -186,11 +357,13 @@ export function filterPresets(presets, {q = '', scope = 'all', category = ''} = 
       preset.title ?? '',
       preset.category ?? '',
       preset.description ?? '',
-      presetFieldBadges(f),
+      presetFieldBadges(f, preset),
       f.style ?? '',
       ...Object.values(f.composition ?? {}),
       ...Object.values(f.camera_chain ?? {}),
       ...Object.values(f.lighting ?? {}),
+      ...(Array.isArray(preset.style_images) ? preset.style_images.flatMap(i => [i?.title ?? '', i?.original_filename ?? '']) : []),
+      ...(Array.isArray(preset.clip_loras) ? preset.clip_loras.map(l => l?.name ?? '') : []),
     ];
     return parts.join(' ').toLowerCase().includes(needle);
   });
@@ -385,19 +558,43 @@ export async function savePromptPreset(fetchImpl, payload) {
   }
   const hasId = typeof payload?.id === 'string' && payload.id.trim().length > 0;
   const url = hasId ? `${PROMPT_PRESETS_URL}/${encodeURIComponent(payload.id.trim())}` : PROMPT_PRESETS_URL;
+  const body = {
+    title: payload.title,
+    category: payload.category || 'look',
+    description: payload.description || '',
+    fields: payload.fields ?? {},
+  };
+  if (Array.isArray(payload?.style_images)) body.style_images = payload.style_images;
+  if (Array.isArray(payload?.clip_loras)) body.clip_loras = payload.clip_loras;
   const response = await fetchImpl(url, {
     method: hasId ? 'PUT' : 'POST',
     headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({
-      title: payload.title,
-      category: payload.category || 'look',
-      description: payload.description || '',
-      fields: payload.fields,
-    }),
+    body: JSON.stringify(body),
   });
   const {data, rawText} = await readJsonResponseSafe(response);
   if (!response.ok || data?.ok === false) {
     throw buildHttpError(response, {data, rawText, fallback: 'Could not save prompt preset.'});
+  }
+  return data;
+}
+
+export async function applyPromptPresetMedia(fetchImpl, {presetId, timeline, boxIds = null} = {}) {
+  if (typeof fetchImpl !== 'function') {
+    throw new Error('Importing moodboard style images is unavailable while ComfyUI is offline. Start ComfyUI and try again.');
+  }
+  const body = {
+    preset_id: String(presetId ?? '').trim(),
+    timeline: timeline ?? {},
+  };
+  if (Array.isArray(boxIds)) body.box_ids = boxIds;
+  const response = await fetchImpl(PROMPT_PRESETS_APPLY_URL, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(body),
+  });
+  const {data, rawText} = await readJsonResponseSafe(response);
+  if (!response.ok || data?.ok === false) {
+    throw buildHttpError(response, {data, rawText, fallback: 'Could not import moodboard style images.'});
   }
   return data;
 }

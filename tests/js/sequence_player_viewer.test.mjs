@@ -1,0 +1,652 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {installDom, findAll} from '../web/fake_dom.mjs';
+
+installDom();
+
+// Track ResizeObserver instances for resize + destroy() assertions.
+const activeObservers = [];
+class FakeResizeObserver {
+  constructor(callback) {
+    this.callback = callback;
+    this.observed = new Set();
+    this.disconnected = false;
+    activeObservers.push(this);
+  }
+  observe(el) {
+    this.observed.add(el);
+  }
+  unobserve(el) {
+    this.observed.delete(el);
+  }
+  disconnect() {
+    this.disconnected = true;
+    this.observed.clear();
+  }
+  trigger() {
+    if (!this.disconnected) this.callback([]);
+  }
+}
+globalThis.ResizeObserver = FakeResizeObserver;
+
+// Enhance FakeElement with media element stubs, querySelector, and pointer capture tracking.
+const baseCreateElement = document.createElement;
+function enhanceNode(node, tag) {
+  node.matches = (selector) => {
+    if (selector === 'video') return node.tagName === 'VIDEO';
+    if (selector === 'audio') return node.tagName === 'AUDIO';
+    if (selector.startsWith('.')) return node.classList.contains(selector.slice(1));
+    return node.tagName === selector.toUpperCase();
+  };
+  node.querySelectorAll = (selector) => findAll(node, (n) => n !== node && n.matches?.(selector));
+  node.querySelector = (selector) => node.querySelectorAll(selector)[0] ?? null;
+  node.capturedPointers = [];
+  node.releasedPointers = [];
+  node.setPointerCapture = (id) => { node.capturedPointers.push(id); };
+  node.releasePointerCapture = (id) => { node.releasedPointers.push(id); };
+
+  if (tag === 'video' || tag === 'audio') {
+    node.paused = true;
+    node.ended = false;
+    node.muted = false;
+    node.volume = 1;
+    node.playbackRate = 1;
+    node.currentTime = 0;
+    node.readyState = 2;
+    node.videoWidth = 0;
+    node.videoHeight = 0;
+    node.playCalls = 0;
+    node.pauseCalls = 0;
+    Object.defineProperty(node, 'src', {
+      configurable: true,
+      get() { return this.getAttribute('src') ?? ''; },
+      set(val) { this.setAttribute('src', val); },
+    });
+    node.play = () => {
+      node.paused = false;
+      node.ended = false;
+      node.playCalls += 1;
+      return Promise.resolve();
+    };
+    node.pause = () => {
+      node.paused = true;
+      node.pauseCalls += 1;
+    };
+    node.load = () => {};
+  }
+  return node;
+}
+document.createElement = (tag) => enhanceNode(baseCreateElement(tag), tag);
+
+const docListeners = new Map();
+document.addEventListener = (type, fn) => {
+  if (!docListeners.has(type)) docListeners.set(type, []);
+  docListeners.get(type).push(fn);
+};
+document.removeEventListener = (type, fn) => {
+  docListeners.set(type, (docListeners.get(type) ?? []).filter((f) => f !== fn));
+};
+document.dispatchEvent = (event) => {
+  for (const fn of [...(docListeners.get(event.type) ?? [])]) fn(event);
+  return true;
+};
+
+const winListeners = new Map();
+globalThis.window = {
+  addEventListener(type, fn) {
+    if (!winListeners.has(type)) winListeners.set(type, []);
+    winListeners.get(type).push(fn);
+  },
+  removeEventListener(type, fn) {
+    winListeners.set(type, (winListeners.get(type) ?? []).filter((f) => f !== fn));
+  },
+  dispatchEvent(event) {
+    for (const fn of [...(winListeners.get(event.type) ?? [])]) fn(event);
+    return true;
+  },
+};
+
+const {
+  SequencePlayer,
+  VIEWER_ZOOM_MIN,
+  VIEWER_ZOOM_MAX,
+  VIEWER_ZOOM_PRESETS,
+  normalizeViewerZoom,
+  normalizeViewerGuide,
+  computeViewerContentRect,
+  clampViewerPan,
+} = await import('../../web/h3c_sequence_player.mjs');
+
+function makePlaylist(segments = null) {
+  const segs = segments ?? [
+    {
+      kind: 'clip',
+      boxId: 'c1',
+      label: 'Clip 1',
+      url: '/view/clip1.mp4',
+      sourceStartSec: 0,
+      sourceEndSec: 2,
+      outputStartSec: 0,
+      outputEndSec: 2,
+      speed: 1,
+      reverse: false,
+      audioPitchPreserve: true,
+    },
+  ];
+  return {
+    mode: 'full',
+    segments: segs,
+    audioTracks: [],
+    cutTransitions: [],
+    replacesClipAudio: false,
+    totalDuration: segs.length ? segs[segs.length - 1].outputEndSec : 0,
+    totalFrames: segs.length ? Math.round(segs[segs.length - 1].outputEndSec * 24) : 0,
+    renderedBoxes: segs.length,
+    totalBoxes: segs.length,
+    hasOverlapApprox: false,
+    hasPendingBridge: false,
+    clock: [],
+    key: `full|${segs.map((s) => s.url).join(',')}`,
+  };
+}
+
+function mockStageSize(player, width, height) {
+  player._stage.getBoundingClientRect = () => ({
+    left: 0,
+    top: 0,
+    width,
+    height,
+    right: width,
+    bottom: height,
+  });
+}
+
+function approx(actual, expected, eps = 1e-3) {
+  assert.ok(Math.abs(actual - expected) <= eps, `expected ${actual} ≈ ${expected} (eps=${eps})`);
+}
+
+// ============================================================================
+// Pure helper math
+// ============================================================================
+
+test('normalizeViewerZoom and normalizeViewerGuide clamp and fall back safely', () => {
+  assert.equal(normalizeViewerZoom('fit'), 'fit');
+  assert.equal(normalizeViewerZoom(undefined), 'fit');
+  assert.equal(normalizeViewerZoom('invalid'), 'fit');
+  assert.equal(normalizeViewerZoom(0), 'fit');
+  assert.equal(normalizeViewerZoom(-2), 'fit');
+  assert.equal(normalizeViewerZoom(0.1), VIEWER_ZOOM_MIN);
+  assert.equal(normalizeViewerZoom(0.5), 0.5);
+  assert.equal(normalizeViewerZoom('1'), 'fit');
+  assert.equal(normalizeViewerZoom(1), 'fit');
+  assert.equal(normalizeViewerZoom(1.5), 1.5);
+  assert.equal(normalizeViewerZoom(2), 2);
+  assert.equal(normalizeViewerZoom(4), 4);
+  assert.equal(normalizeViewerZoom(99), VIEWER_ZOOM_MAX);
+  assert.deepEqual([...VIEWER_ZOOM_PRESETS], ['fit', 0.5, 1.5, 2, 4]);
+
+  assert.equal(normalizeViewerGuide('off'), 'off');
+  assert.equal(normalizeViewerGuide('thirds'), 'thirds');
+  assert.equal(normalizeViewerGuide('SAFE'), 'safe');
+  assert.equal(normalizeViewerGuide('crosshair'), 'crosshair');
+  assert.equal(normalizeViewerGuide('bogus'), 'off');
+  assert.equal(normalizeViewerGuide(null), 'off');
+});
+
+test('computeViewerContentRect handles letterboxed, pillarboxed, exact, and unloaded video dimensions', () => {
+  // Exact 16:9 inside 800x450
+  const exact = computeViewerContentRect(800, 450, 1280, 720);
+  approx(exact.left, 0);
+  approx(exact.top, 0);
+  approx(exact.width, 800);
+  approx(exact.height, 450);
+
+  // Letterboxed ultrawide (2560x1080) inside 800x450
+  const letter = computeViewerContentRect(800, 450, 2560, 1080);
+  approx(letter.left, 0);
+  approx(letter.width, 800);
+  approx(letter.height, 800 / (2560 / 1080));
+  approx(letter.top, (450 - letter.height) / 2);
+
+  // Pillarboxed vertical (720x1280) inside 800x450
+  const pillar = computeViewerContentRect(800, 450, 720, 1280);
+  approx(pillar.top, 0);
+  approx(pillar.height, 450);
+  approx(pillar.width, 450 * (720 / 1280));
+  approx(pillar.left, (800 - pillar.width) / 2);
+
+  // Unloaded metadata (videoWidth === 0) falls back to full stage bounds
+  const fallback = computeViewerContentRect(800, 450, 0, 0);
+  assert.deepEqual(fallback, {left: 0, top: 0, width: 800, height: 450});
+});
+
+test('clampViewerPan keeps zoomed content within stage bounds for landscape and pillarboxed videos', () => {
+  // At or below 1x -> always (0, 0)
+  assert.deepEqual(clampViewerPan(100, -50, 1, 800, 450), {x: 0, y: 0});
+  assert.deepEqual(clampViewerPan(100, -50, 0.5, 800, 450), {x: 0, y: 0});
+
+  // 2x on 800x450 full-frame -> maxX = 400, maxY = 225
+  assert.deepEqual(clampViewerPan(900, -900, 2, 800, 450), {x: 400, y: -225});
+
+  // 2x on pillarboxed 9:16 video (content 253.125x450 inside 800x450):
+  // horizontal content*2 = 506.25 <= 800 -> maxX = 0; vertical content*2 = 900 -> maxY = 225
+  const pillarRect = computeViewerContentRect(800, 450, 720, 1280);
+  assert.deepEqual(clampViewerPan(200, 500, 2, 800, 450, pillarRect), {x: 0, y: 225});
+});
+
+// ============================================================================
+// SequencePlayer zoom, wheel, pan, click-vs-drag, dblclick, guides, cleanup
+// ============================================================================
+
+test('SequencePlayer wraps slots/gap/guides in .h3csp-viewport and supports zoom presets + wheel clamping', () => {
+  const prefEvents = [];
+  const player = new SequencePlayer(makePlaylist(), {
+    width: 1280,
+    height: 720,
+    onViewerPrefsChange: (prefs) => prefEvents.push(prefs),
+  });
+  mockStageSize(player, 800, 450);
+
+  // DOM structure: _stage > _viewport > [_slots[0], _slots[1], _gapOverlay, _guidesSvg]
+  assert.ok(player._viewport.classList.contains('h3csp-viewport'));
+  assert.ok(player._viewport.parentNode === player._stage);
+  assert.ok(player._slots[0].parentNode === player._viewport);
+  assert.ok(player._slots[1].parentNode === player._viewport);
+  assert.ok(player._gapOverlay.parentNode === player._viewport);
+  assert.ok(player._guidesSvg.parentNode === player._viewport);
+  assert.equal(player._guidesSvg.getAttribute('aria-hidden'), 'true');
+
+  // Preset selection via select element (Fit (100%) collapses 1x, plus 50%, 150%, 200%, 400%)
+  const presetValues = player._zoomSelect.children.filter((o) => o.value !== 'custom').map((o) => o.value);
+  assert.deepEqual(presetValues, ['fit', '0.5', '1.5', '2', '4']);
+  assert.equal(player._zoomSelect.children[0].textContent, 'Fit (100%)');
+
+  player._zoomSelect.value = '2';
+  player._zoomSelect.fire('change');
+  assert.equal(player.viewerZoom, 2);
+  assert.equal(player._viewport.style.transform, 'translate(0px, 0px) scale(2)');
+  assert.equal(player._stage.classList.contains('is-pannable'), true);
+  assert.deepEqual(prefEvents.at(-1), {viewerZoom: 2, viewerGuide: 'off'});
+
+  // Preset 150% and 400%
+  player._zoomSelect.value = '1.5';
+  player._zoomSelect.fire('change');
+  assert.equal(player.viewerZoom, 1.5);
+  player._zoomSelect.value = '4';
+  player._zoomSelect.fire('change');
+  assert.equal(player.viewerZoom, 4);
+
+  // Preset 50%
+  player._zoomSelect.value = '0.5';
+  player._zoomSelect.fire('change');
+  assert.equal(player.viewerZoom, 0.5);
+  assert.equal(player._stage.classList.contains('is-pannable'), false);
+
+  // Wheel deltaMode normalization (Firefox DOM_DELTA_LINE=1 and DOM_DELTA_PAGE=2)
+  player.setViewerZoom('fit');
+  player._stage.dispatchEvent({type: 'wheel', deltaY: -3, deltaMode: 0, preventDefault() {}});
+  const pixelZoom = player.viewerZoom;
+  player.setViewerZoom('fit');
+  player._stage.dispatchEvent({type: 'wheel', deltaY: -3, deltaMode: 1, preventDefault() {}});
+  const lineZoom = player.viewerZoom;
+  assert.ok(lineZoom > pixelZoom, `expected line-mode zoom (${lineZoom}) > pixel-mode zoom (${pixelZoom})`);
+  player.setViewerZoom('fit');
+  player._stage.dispatchEvent({type: 'wheel', deltaY: -1, deltaMode: 2, preventDefault() {}});
+  assert.ok(player.viewerZoom > lineZoom, 'expected page-mode zoom > line-mode zoom');
+
+  // Wheel zoom in repeatedly -> clamps at VIEWER_ZOOM_MAX (4)
+  for (let i = 0; i < 20; i++) {
+    player._stage.dispatchEvent({type: 'wheel', deltaY: -200, preventDefault() {}});
+  }
+  assert.equal(player.viewerZoom, VIEWER_ZOOM_MAX);
+
+  // Wheel zoom out repeatedly -> clamps at VIEWER_ZOOM_MIN (0.5)
+  for (let i = 0; i < 30; i++) {
+    player._stage.dispatchEvent({type: 'wheel', deltaY: 200, preventDefault() {}});
+  }
+  assert.equal(player.viewerZoom, VIEWER_ZOOM_MIN);
+
+  // Non-preset wheel zoom displays custom percentage in _zoomSelect
+  player.setViewerZoom(1.35);
+  assert.equal(player._zoomSelect.value, 'custom');
+  assert.equal(player._zoomCustomOption.hidden, false);
+  assert.equal(player._zoomCustomOption.textContent, '135%');
+
+  player.destroy();
+});
+
+test('SequencePlayer drag-to-pan clamps offsets, suppresses stage click toggle, and resets on dblclick', () => {
+  const player = new SequencePlayer(makePlaylist(), {width: 1280, height: 720});
+  mockStageSize(player, 800, 450);
+  player._activeSlot().videoWidth = 1280;
+  player._activeSlot().videoHeight = 720;
+  player.setViewerZoom(2);
+
+  // Dragging 150px right, 100px down -> pans and suppresses subsequent click
+  assert.equal(player.paused, true);
+  player._stage.dispatchEvent({type: 'pointerdown', button: 0, pointerId: 1, clientX: 200, clientY: 200});
+  assert.equal(player._stage.classList.contains('is-panning'), true);
+  player._stage.dispatchEvent({type: 'pointermove', pointerId: 1, clientX: 350, clientY: 300, preventDefault() {}});
+  assert.equal(player.panX, 150);
+  assert.equal(player.panY, 100);
+
+  // Drag far beyond bounds -> clamped to (400, 225)
+  player._stage.dispatchEvent({type: 'pointermove', pointerId: 1, clientX: 1200, clientY: 1200, preventDefault() {}});
+  assert.equal(player.panX, 400);
+  assert.equal(player.panY, 225);
+
+  player._stage.dispatchEvent({type: 'pointerup', pointerId: 1});
+  assert.equal(player._stage.classList.contains('is-panning'), false);
+
+  // Click immediately after drag must NOT toggle playback
+  player._stage.click();
+  assert.equal(player.paused, true);
+
+  // Next plain click DOES toggle playback
+  player._stage.click();
+  assert.equal(player.paused, false);
+  player._stage.click();
+  assert.equal(player.paused, true);
+
+  // Double-click resets zoom to 'fit' and pan to (0, 0)
+  player._stage.dispatchEvent({type: 'dblclick', preventDefault() {}});
+  assert.equal(player.viewerZoom, 'fit');
+  assert.equal(player.panX, 0);
+  assert.equal(player.panY, 0);
+  assert.equal(player._viewport.style.transform, '');
+
+  player.destroy();
+});
+
+test('SequencePlayer pan drag handles pointercancel, off-stage pointerup auto-expiry, re-entrancy, and release() teardown', async () => {
+  const player = new SequencePlayer(makePlaylist(), {width: 1280, height: 720});
+  mockStageSize(player, 800, 450);
+  player._activeSlot().videoWidth = 1280;
+  player._activeSlot().videoHeight = 720;
+  player.setViewerZoom(2);
+
+  // Re-entrancy guard: second pointerdown while already dragging is ignored
+  player._stage.dispatchEvent({type: 'pointerdown', button: 0, pointerId: 10, clientX: 100, clientY: 100});
+  player._stage.dispatchEvent({type: 'pointerdown', button: 0, pointerId: 11, clientX: 200, clientY: 200});
+  assert.deepEqual(player._stage.capturedPointers, [10]);
+
+  // pointercancel after movement must NOT suppress the next click
+  player._stage.dispatchEvent({type: 'pointermove', pointerId: 10, clientX: 150, clientY: 120, preventDefault() {}});
+  player._stage.dispatchEvent({type: 'pointercancel', pointerId: 10});
+  assert.deepEqual(player._stage.releasedPointers, [10]);
+  assert.equal(player.paused, true);
+  player._stage.click();
+  assert.equal(player.paused, false);
+  player.pause();
+
+  // Off-stage pointerup with no click auto-expires on next tick so future click is not swallowed
+  player._stage.dispatchEvent({type: 'pointerdown', button: 0, pointerId: 12, clientX: 100, clientY: 100});
+  player._stage.dispatchEvent({type: 'pointermove', pointerId: 12, clientX: 160, clientY: 130, preventDefault() {}});
+  player._stage.dispatchEvent({type: 'pointerup', pointerId: 12});
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  player._stage.click();
+  assert.equal(player.paused, false);
+  player.pause();
+
+  // release() during an active pan drag cancels drag and releases pointer capture
+  player._stage.dispatchEvent({type: 'pointerdown', button: 0, pointerId: 13, clientX: 100, clientY: 100});
+  assert.equal(player._stage.classList.contains('is-panning'), true);
+  player.release();
+  assert.equal(player._stage.classList.contains('is-panning'), false);
+  assert.equal(player._panDragging, false);
+  assert.ok(player._stage.releasedPointers.includes(13));
+
+  player.destroy();
+});
+
+test('SequencePlayer re-clamps pan on stage resize and aspect-ratio change via loadedmetadata', () => {
+  activeObservers.length = 0;
+  const player = new SequencePlayer(makePlaylist(), {width: 1280, height: 720});
+  mockStageSize(player, 800, 450);
+  player._activeSlot().videoWidth = 1280;
+  player._activeSlot().videoHeight = 720;
+  player.setViewerZoom(2);
+
+  // Pan to right edge (400, 225)
+  player._stage.dispatchEvent({type: 'pointerdown', button: 0, pointerId: 2, clientX: 0, clientY: 0});
+  player._stage.dispatchEvent({type: 'pointermove', pointerId: 2, clientX: 500, clientY: 500, preventDefault() {}});
+  player._stage.dispatchEvent({type: 'pointerup', pointerId: 2});
+  assert.equal(player.panX, 400);
+  assert.equal(player.panY, 225);
+
+  // Shrink stage to 400x225 and trigger ResizeObserver -> max pan shrinks to (200, 112.5)
+  mockStageSize(player, 400, 225);
+  assert.ok(activeObservers.length > 0);
+  activeObservers.at(-1).trigger();
+  approx(player.panX, 200);
+  approx(player.panY, 112.5);
+
+  // Switch active clip metadata to 9:16 portrait -> horizontal pan re-clamps to 0
+  player._activeSlot().videoWidth = 720;
+  player._activeSlot().videoHeight = 1280;
+  player._activeSlot().dispatchEvent({type: 'loadedmetadata'});
+  approx(player.panX, 0);
+  approx(player.panY, 112.5);
+
+  player.destroy();
+});
+
+test('SequencePlayer SVG framing guides align to letterboxed/pillarboxed video rects and fallback when unloaded', () => {
+  const player = new SequencePlayer(makePlaylist(), {width: 1280, height: 720});
+  mockStageSize(player, 800, 450);
+
+  // Off by default (uses hidden attribute for SVGElement compatibility in real browsers)
+  assert.equal(player._guidesSvg.getAttribute('hidden'), '');
+  assert.equal(player._guidesSvg.children.length, 0);
+
+  // Rule of thirds before metadata loads (videoWidth=0 -> stage bounds 800x450)
+  player._guideSelect.value = 'thirds';
+  player._guideSelect.fire('change');
+  assert.equal(player.viewerGuide, 'thirds');
+  assert.equal(player._guidesSvg.getAttribute('hidden'), null);
+  assert.equal(player._guidesSvg.getAttribute('viewBox'), '0 0 800 450');
+  assert.equal(player._guidesSvg.children.length, 4);
+  approx(Number(player._guidesSvg.children[0].getAttribute('x1')), 800 / 3);
+  approx(Number(player._guidesSvg.children[2].getAttribute('y1')), 450 / 3);
+
+  // Letterboxed ultrawide (2560x1080) -> loadedmetadata updates guide rect
+  player._activeSlot().videoWidth = 2560;
+  player._activeSlot().videoHeight = 1080;
+  player._activeSlot().dispatchEvent({type: 'loadedmetadata'});
+  const letterRect = player.getGuideRect();
+  approx(letterRect.left, 0);
+  approx(letterRect.width, 800);
+  approx(letterRect.height, 337.5);
+  approx(letterRect.top, 56.25);
+
+  // Safe 90% / 80% rects inside letterboxed rect
+  player.setViewerGuide('safe');
+  assert.equal(player._guidesSvg.children.length, 2);
+  const [actionSafe, titleSafe] = player._guidesSvg.children;
+  approx(Number(actionSafe.getAttribute('x')), letterRect.left + letterRect.width * 0.05);
+  approx(Number(actionSafe.getAttribute('y')), letterRect.top + letterRect.height * 0.05);
+  approx(Number(actionSafe.getAttribute('width')), letterRect.width * 0.9);
+  approx(Number(actionSafe.getAttribute('height')), letterRect.height * 0.9);
+  approx(Number(titleSafe.getAttribute('x')), letterRect.left + letterRect.width * 0.1);
+  approx(Number(titleSafe.getAttribute('y')), letterRect.top + letterRect.height * 0.1);
+  approx(Number(titleSafe.getAttribute('width')), letterRect.width * 0.8);
+  approx(Number(titleSafe.getAttribute('height')), letterRect.height * 0.8);
+
+  // Pillarboxed portrait (720x1280) + Crosshair
+  player._activeSlot().videoWidth = 720;
+  player._activeSlot().videoHeight = 1280;
+  player._activeSlot().dispatchEvent({type: 'loadedmetadata'});
+  player.setViewerGuide('crosshair');
+  const pillarRect = player.getGuideRect();
+  approx(pillarRect.top, 0);
+  approx(pillarRect.height, 450);
+  approx(pillarRect.width, 253.125);
+  assert.equal(player._guidesSvg.children.length, 3);
+  const [vLine, hLine, circle] = player._guidesSvg.children;
+  approx(Number(vLine.getAttribute('x1')), 400);
+  approx(Number(hLine.getAttribute('y1')), 225);
+  approx(Number(circle.getAttribute('cx')), 400);
+  approx(Number(circle.getAttribute('cy')), 225);
+
+  // Fullscreen change re-syncs layout
+  mockStageSize(player, 1600, 900);
+  document.dispatchEvent({type: 'fullscreenchange'});
+  assert.equal(player._guidesSvg.getAttribute('viewBox'), '0 0 1600 900');
+
+  // Switching back to 'off' sets hidden attribute again
+  player.setViewerGuide('off');
+  assert.equal(player._guidesSvg.getAttribute('hidden'), '');
+  assert.equal(player._guidesSvg.children.length, 0);
+
+  player.destroy();
+});
+
+test('SequencePlayer respects isViewerInteractionBlocked overlay guard and cleans up in destroy()', () => {
+  activeObservers.length = 0;
+  let blocked = false;
+  const prefEvents = [];
+  const player = new SequencePlayer(makePlaylist(), {
+    width: 1280,
+    height: 720,
+    viewerZoom: 2,
+    viewerGuide: 'thirds',
+    isViewerInteractionBlocked: () => blocked,
+    onViewerPrefsChange: (prefs) => prefEvents.push(prefs),
+  });
+  mockStageSize(player, 800, 450);
+
+  // Activate overlay guard: wheel, drag pan, dblclick, and stage click are ignored
+  blocked = true;
+  player._stage.dispatchEvent({type: 'wheel', deltaY: -200, preventDefault() {}});
+  assert.equal(player.viewerZoom, 2);
+
+  player._stage.dispatchEvent({type: 'pointerdown', button: 0, pointerId: 3, clientX: 0, clientY: 0});
+  player._stage.dispatchEvent({type: 'pointermove', pointerId: 3, clientX: 100, clientY: 100, preventDefault() {}});
+  player._stage.dispatchEvent({type: 'pointerup', pointerId: 3});
+  assert.equal(player.panX, 0);
+  assert.equal(player.panY, 0);
+
+  player._stage.dispatchEvent({type: 'dblclick', preventDefault() {}});
+  assert.equal(player.viewerZoom, 2);
+
+  // Resetting for overlay open resets to fit without overwriting persisted prefs when emit: false
+  player.resetViewerZoom({emit: false});
+  assert.equal(player.viewerZoom, 'fit');
+  assert.equal(prefEvents.length, 0);
+
+  // While blocked, _zoomSelect and non-'fit' setViewerZoom are ignored and select snaps back to 'fit'
+  player._zoomSelect.value = '2';
+  player._zoomSelect.fire('change');
+  assert.equal(player.viewerZoom, 'fit');
+  assert.equal(player._zoomSelect.value, 'fit');
+  player.setViewerZoom(2);
+  assert.equal(player.viewerZoom, 'fit');
+
+  // Fresh mount while blocked starts at 'fit' regardless of persisted viewerZoom
+  const blockedMount = new SequencePlayer(makePlaylist(), {
+    width: 1280,
+    height: 720,
+    viewerZoom: 2,
+    isViewerInteractionBlocked: () => true,
+  });
+  assert.equal(blockedMount.viewerZoom, 'fit');
+  blockedMount.destroy();
+
+  const obs = activeObservers.at(-2);
+  assert.equal(obs.disconnected, false);
+  const winMoveCountBefore = (winListeners.get('pointermove') ?? []).length;
+  assert.ok(winMoveCountBefore >= 1);
+
+  player.destroy();
+  assert.equal(obs.disconnected, true);
+  assert.equal((winListeners.get('pointermove') ?? []).length, winMoveCountBefore - 1);
+  assert.equal(player._slotListeners.length, 0);
+});
+
+test('Studio hides passive stageMaskPreview when SequencePlayer is zoomed or panned', async () => {
+  const {Studio} = await import('../../web/h3c_studio.mjs');
+  const transformEvents = [];
+  const player = new SequencePlayer(makePlaylist(), {
+    width: 1280,
+    height: 720,
+    onViewerTransformChange: (ev) => transformEvents.push(ev),
+  });
+  mockStageSize(player, 800, 450);
+
+  const studioStub = {
+    root: {hidden: false},
+    host: {editor: {}},
+    patchInspector: {_maskOpen: false},
+    inspectorTarget: {kind: 'patch', boxId: 'c1', patchId: 'p1'},
+    moving: false,
+    view: 'full',
+    isTimelineExpanded: () => false,
+    _isCompareMounted: () => false,
+    _isSequenceMounted: () => true,
+    screen: {querySelector: () => null},
+    sequencePlayer: player,
+  };
+
+  // At Fit (100%) with (0, 0) pan, passive stageMaskPreview is allowed
+  assert.equal(Studio.prototype._canShowStageMaskPreview.call(studioStub), true);
+
+  // Zooming to 200% fires onViewerTransformChange and hides passive stageMaskPreview
+  player.setViewerZoom(2);
+  assert.equal(transformEvents.at(-1)?.isZoomedOrPanned, true);
+  assert.equal(Studio.prototype._canShowStageMaskPreview.call(studioStub), false);
+
+  // Resetting to Fit (100%) re-enables passive stageMaskPreview
+  player.resetViewerZoom();
+  assert.equal(transformEvents.at(-1)?.isZoomedOrPanned, false);
+  assert.equal(Studio.prototype._canShowStageMaskPreview.call(studioStub), true);
+
+  player.destroy();
+});
+
+test('Studio loadLayout/saveLayout persists viewerZoom and viewerGuide and handles invalid storage safely', async () => {
+  const store = new Map();
+  const prevStorage = globalThis.localStorage;
+  globalThis.localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(k, String(v)); },
+  };
+  try {
+    const {Studio} = await import('../../web/h3c_studio.mjs');
+    const stub = {
+      layout: null,
+      _saveLayoutTimer: null,
+    };
+
+    // Empty storage -> defaults to fit / off
+    const defaults = Studio.prototype.loadLayout.call(stub);
+    assert.equal(defaults.viewerZoom, 'fit');
+    assert.equal(defaults.viewerGuide, 'off');
+
+    // Persist valid values
+    stub.layout = {...defaults, viewerZoom: 2, viewerGuide: 'safe'};
+    Studio.prototype.saveLayout.call(stub);
+    const reloaded = Studio.prototype.loadLayout.call(stub);
+    assert.equal(reloaded.viewerZoom, 2);
+    assert.equal(reloaded.viewerGuide, 'safe');
+
+    // Invalid values in localStorage -> safe fallback
+    for (const key of store.keys()) {
+      store.set(key, JSON.stringify({viewerZoom: 'not-a-zoom', viewerGuide: 'unknown'}));
+    }
+    const sanitized = Studio.prototype.loadLayout.call(stub);
+    assert.equal(sanitized.viewerZoom, 'fit');
+    assert.equal(sanitized.viewerGuide, 'off');
+
+    // Unavailable / throwing localStorage -> safe fallback
+    globalThis.localStorage = {
+      getItem() { throw new Error('SecurityError'); },
+      setItem() { throw new Error('QuotaExceededError'); },
+    };
+    const safeFallback = Studio.prototype.loadLayout.call(stub);
+    assert.equal(safeFallback.viewerZoom, 'fit');
+    assert.equal(safeFallback.viewerGuide, 'off');
+    assert.doesNotThrow(() => Studio.prototype.saveLayout.call(stub));
+  } finally {
+    globalThis.localStorage = prevStorage;
+  }
+});

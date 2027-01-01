@@ -708,26 +708,41 @@ class GraphHasher:
             for dyn_k in ('enabled', 'strength', 'rank', 'steps', 'lr', 'blocks', 'targets', 'spatial_crop', 'lora_path'):
                 if is_link(inputs.get(dyn_k)):
                     raise Uncacheable('scene memory LoRA dynamic link inputs cannot be pre-hashed')
-            enabled_flag = inputs.get('enabled', True) is not False
-            strength_val = inputs.get('strength', scene_lora.DEFAULT_STRENGTH)
-            segment = None
-            segment_link = inputs.get('segment')
-            if enabled_flag and float(strength_val) != 0.0 and is_link(segment_link):
-                segment = self._resolve_segment(segment_link)
-                if segment is _SEGMENT_UNAVAILABLE or segment is None:
-                    raise Uncacheable('scene memory LoRA requires evaluated Timeline segment')
+            enabled_raw = inputs.get('enabled', True)
+            if not isinstance(enabled_raw, bool):
+                raise Uncacheable(f'scene memory LoRA enabled is invalid: {enabled_raw!r}')
+            enabled_flag = enabled_raw is not False
             if enabled_flag:
+                strength_raw = inputs.get('strength', scene_lora.DEFAULT_STRENGTH)
+                try:
+                    if isinstance(strength_raw, bool):
+                        raise TypeError('boolean strength is invalid')
+                    strength_val = float(strength_raw)
+                    if not math.isfinite(strength_val):
+                        raise ValueError('non-finite strength is invalid')
+                except (TypeError, ValueError) as err:
+                    raise Uncacheable(f'scene memory LoRA uncacheable: {err}') from None
+                lora_path_raw = inputs.get('lora_path', '')
+                if lora_path_raw is not None and not isinstance(lora_path_raw, str):
+                    raise Uncacheable(f'scene memory LoRA lora_path is invalid: {lora_path_raw!r}')
+                lora_path_str = (lora_path_raw or '').strip()
+                segment = None
+                segment_link = inputs.get('segment')
+                if strength_val != 0.0 and not lora_path_str and is_link(segment_link):
+                    segment = self._resolve_segment(segment_link)
+                    if segment is _SEGMENT_UNAVAILABLE or segment is None:
+                        raise Uncacheable('scene memory LoRA requires evaluated Timeline segment')
                 try:
                     scene_lora_desc = scene_lora.cache_descriptor(
                         segment,
-                        strength=float(strength_val),
+                        strength=strength_val,
                         rank=int(inputs.get('rank', scene_lora.DEFAULT_RANK)),
                         steps=int(inputs.get('steps', scene_lora.DEFAULT_STEPS)),
                         lr=float(inputs.get('lr', scene_lora.DEFAULT_LR)),
                         blocks=str(inputs.get('blocks', scene_lora.DEFAULT_BLOCKS)),
                         targets=str(inputs.get('targets', 'attn')),
                         spatial_crop=int(inputs.get('spatial_crop', scene_lora.DEFAULT_SPATIAL_CROP)),
-                        lora_path=str(inputs.get('lora_path', '')),
+                        lora_path=lora_path_str,
                     )
                 except (TypeError, ValueError, OSError) as err:
                     raise Uncacheable(f'scene memory LoRA uncacheable: {err}') from None
@@ -1780,8 +1795,20 @@ def _unwrap(group, lazy):
     """Key values by name. check_lazy_status receives each dynamic input as (value, path)."""
     if not isinstance(group, dict):
         return {}
-    return {name: (value[0] if lazy and isinstance(value, tuple) and len(value) == 2 else value)
-            for name, value in group.items()}
+    return {
+        name: (
+            value[0]
+            if (
+                lazy
+                and isinstance(value, tuple)
+                and len(value) == 2
+                and isinstance(value[1], str)
+                and value[1] == f"{KEY_GROUP}.{name}"
+            )
+            else value
+        )
+        for name, value in group.items()
+    }
 
 
 class H3C_DiskCache(io.ComfyNode):

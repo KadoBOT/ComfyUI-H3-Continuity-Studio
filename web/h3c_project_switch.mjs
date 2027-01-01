@@ -1,6 +1,6 @@
 // Shared project-switching and creation logic for TimelineHost.
 // Pure DOM/store coordinator (zero ComfyUI imports) so unit tests exercise the real production path.
-import {parseJSON as defaultParseJSON, stringifyJSON as defaultStringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
+import {parseJSON as defaultParseJSON, stringifyJSON as defaultStringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
 
 export function generateProjectId() {
   return (globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`).replace(/-/g, '').slice(0, 16);
@@ -79,10 +79,19 @@ export function resetEditorForProject(editor) {
     editor.typingTimer = null;
   }
   editor.selected = 0;
+  editor.selectedIds?.clear?.();
+  editor.selectionAnchor = 0;
   editor.selectedShot = 1;
   editor.picked = null;
   editor.lastGoodStatus = null;
   editor.followNote = '';
+  editor._pendingSafetyDeleteToken = null;
+  editor._loraOpenForBox = null;
+  editor.loraError = '';
+  editor.pendingGpuFlattens?.clear?.();
+  editor.rangeIn = null;
+  editor.rangeOut = null;
+  editor.loopRange = false;
   if (editor.takes) {
     editor.takes.ticket = (editor.takes.ticket ?? 0) + 1;
     editor.takes.list = null;
@@ -92,7 +101,7 @@ export function resetEditorForProject(editor) {
       if (section) section.confirm = section.note = null;
     }
   }
-  editor.setStatus(null);
+  editor.setStatus?.(null);
 }
 
 export function resetHostProjectClients(host) {
@@ -223,7 +232,7 @@ export function resetToBlankDraft(host, {
 export async function switchTimelineProject(host, projectId, opts = {}) {
   if (host.project) throw new Error('Project switching is unavailable while attached to a Managed API project.');
   if (host.projectLoading) throw new Error('Another project operation is already in progress.');
-  const reason = host.newProjectBusy?.();
+  const reason = host.newProjectBusy?.('switch');
   if (reason) throw new Error(reason);
   const targetId = String(projectId ?? '').trim();
   if (!targetId) throw new Error('Choose a story to open.');
@@ -241,9 +250,13 @@ export async function switchTimelineProject(host, projectId, opts = {}) {
         host.saved?.syncConflictBanner?.();
         throw new Error('Resolve the saved draft conflict before switching stories.');
       }
+      const busyAfterFlush = host.newProjectBusy?.('switch');
+      if (busyAfterFlush) throw new Error(busyAfterFlush);
     }
     const data = await host.projectStore.loadProject(targetId);
     if (host.removed) return null;
+    const busyAfterLoad = host.newProjectBusy?.('switch');
+    if (busyAfterLoad) throw new Error(busyAfterLoad);
     const proj = data?.project ?? data;
     if (!proj || typeof proj !== 'object') throw new Error(`Project ${targetId} could not be loaded.`);
     const pid = String(proj.id ?? proj.project_id ?? targetId).trim();
@@ -262,7 +275,7 @@ export async function switchTimelineProject(host, projectId, opts = {}) {
 export async function createTimelineProject(host, title = '', opts = {}) {
   if (host.project) throw new Error('Creating a new local story is unavailable while attached to a Managed API project.');
   if (host.projectLoading) throw new Error('Another project operation is already in progress.');
-  const reason = host.newProjectBusy?.();
+  const reason = host.newProjectBusy?.('create');
   if (reason) throw new Error(reason);
   if (host.saved?.hasConflict) {
     host.saved?.syncConflictBanner?.();
@@ -277,10 +290,15 @@ export async function createTimelineProject(host, title = '', opts = {}) {
       host.saved?.syncConflictBanner?.();
       throw new Error('Resolve the saved draft conflict before creating a new story.');
     }
+    const busyAfterFlush = host.newProjectBusy?.('create');
+    if (busyAfterFlush) throw new Error(busyAfterFlush);
     const cleanTitle = String(title ?? '').trim().slice(0, 120);
     const cleanFolder = String(opts?.folder ?? '').trim();
     if (opts?.createFolder && cleanFolder && typeof host.libraryRequest === 'function') {
       await host.libraryRequest('/h3c/library/folders', {action: 'create', name: cleanFolder});
+      if (host.removed) return null;
+      const busyAfterFolder = host.newProjectBusy?.('create');
+      if (busyAfterFolder) throw new Error(busyAfterFolder);
     }
     if (!cleanTitle) {
       return resetToBlankDraft(host, {...opts, folder: cleanFolder});
@@ -350,6 +368,8 @@ export async function handleCurrentProjectRemoved(host, ids = [], action = 'tras
   host.projectStore?.cancelPending?.();
   resetHostProjectClients(host);
   abortHostStoryJobs(host);
+  host._resetBatchState?.();
+  resetEditorForProject(host.editor);
   host.projectStore?.bind?.(null, null);
 
   const removedSet = new Set((Array.isArray(ids) ? ids : [ids]).filter(Boolean).map(String));

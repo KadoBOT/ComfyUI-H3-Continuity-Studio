@@ -1,16 +1,16 @@
-import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
-import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=d297eb3989e9';
+import * as tracks from './h3c_tracks.mjs?v=cb9837041661';
+import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=e9700a4fe044';
 import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // H3 Timeline editor model: the timeline JSON, lengths on the H3 frame grid, edits, and the rules that
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
-import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
+import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=13b1a5354f5a';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=6f800b646033';
-import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=f5d57cea93c3';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=6f800b646033';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=70cf752b5ccc';
+import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=902bbd746f22';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=70cf752b5ccc';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
-import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=02e6ecbdfc3c';
-import {CACHED_REF_COPY} from './h3c_copy.mjs?v=d89bc6b31170';
+import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=abeb0719d3de';
+import {CACHED_REF_COPY, CONTINUITY_PROMPT_COPY} from './h3c_copy.mjs?v=9c6375399648';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
 export const MAX_FRAMES = 362;
@@ -52,6 +52,44 @@ export const MARKER_COLORS = Object.freeze([
   Object.freeze({ color: '#A78BFA', name: 'Purple' }),
   Object.freeze({ color: '#E5A97C', name: 'Sand' }),
 ]);
+export const CLIP_COLORS = MARKER_COLORS;
+const CLIP_COLOR_RE = /^#[0-9A-Fa-f]{6}$/;
+const CLIP_COLOR_NAMES = new Map(MARKER_COLORS.map((preset) => [preset.color.toUpperCase(), preset.name]));
+
+export function normalizeClipColor(raw) {
+  if (typeof raw !== 'string') return '';
+  const cleaned = raw.trim();
+  if (!cleaned || !CLIP_COLOR_RE.test(cleaned)) return '';
+  return cleaned.toUpperCase();
+}
+
+export function clipColor(box) {
+  return normalizeClipColor(box?.color);
+}
+
+export function clipColorName(raw) {
+  const norm = normalizeClipColor(raw);
+  if (!norm) return '';
+  return CLIP_COLOR_NAMES.get(norm) ?? norm;
+}
+
+export function setClipColor(state, indexOrIndices, color) {
+  const indices = Array.isArray(indexOrIndices) ? indexOrIndices : [indexOrIndices];
+  const wantsClear = color == null || (typeof color === 'string' && color.trim() === '');
+  const norm = wantsClear ? '' : normalizeClipColor(color);
+  if (!wantsClear && !norm) return { changed: false, color: '' };
+  let changed = false;
+  for (const idx of indices) {
+    const box = state?.boxes?.[idx];
+    if (!box) continue;
+    const prev = clipColor(box);
+    if (prev === norm && (norm ? box.color === norm : !Object.hasOwn(box, 'color'))) continue;
+    if (norm) box.color = norm;
+    else delete box.color;
+    changed = true;
+  }
+  return { changed, color: norm };
+}
 const MENTION = /(?<![\w@])@(image|audio|video_audio|video)(\d+)(?!\w)/gi;
 const IMAGE_SLOT = /^@?image(\d+)$/i;
 const FILE_WIDGETS = { LoadImage: 'image', LoadImageOutput: 'image', LoadAudio: 'audio' };
@@ -1701,6 +1739,7 @@ function parseClipEdits(box) {
     ...(box.audio_pitch_preserve === false ? { audio_pitch_preserve: false } : {}),
     ...(box.disabled === true ? { disabled: true } : {}),
     ...(patches.length ? { patches } : {}),
+    ...(record(box.generative_extend) ? { generative_extend: structuredClone(box.generative_extend) } : {}),
   };
 }
 
@@ -1721,6 +1760,7 @@ function serializeClipEdits(box) {
     ...(box.audio_pitch_preserve === false ? { audio_pitch_preserve: false } : {}),
     ...(box.disabled === true ? { disabled: true } : {}),
     ...(patches.length ? { patches } : {}),
+    ...(record(box.generative_extend) ? { generative_extend: structuredClone(box.generative_extend) } : {}),
   };
 }
 
@@ -1860,6 +1900,7 @@ export function parseState(text) {
       ...(record(box.scene_map) ? { scene_map: normalizeSceneMap(box.scene_map) } : {}),
       ...(Array.isArray(box.lora_overrides) && box.lora_overrides.length
         ? { lora_overrides: normalizeLoraOverrides(box.lora_overrides) } : {}),
+      ...(clipColor(box) ? { color: clipColor(box) } : {}),
       ...parseClipEdits(box),
       ...parseLayers(box),
     };}),
@@ -1938,6 +1979,7 @@ export function serialize(state) {
       ...(box.scene_map ? { scene_map: box.scene_map } : {}),
       ...(Array.isArray(box.lora_overrides) && box.lora_overrides.length
         ? { lora_overrides: normalizeLoraOverrides(box.lora_overrides) } : {}),
+      ...(clipColor(box) ? { color: clipColor(box) } : {}),
       ...serializeClipEdits(box),
       ...(box.layers?.length ? {
         layers: box.layers.map((layer) => {
@@ -2112,7 +2154,8 @@ export function hasClipEdits(state) {
     || isClipRetimed(box)
     || box?.audio_pitch_preserve === false
     || box?.disabled === true
-    || (Array.isArray(box?.patches) && box.patches.length > 0));
+    || (Array.isArray(box?.patches) && box.patches.length > 0)
+    || record(box?.generative_extend));
 }
 
 // What the Timeline needs a reader to understand: this editor's features in use, and any newer one it was given.
@@ -4418,7 +4461,7 @@ function lintScreenFxWithAllowed(texts, allowed) {
         code: 'unsolicited_screen_fx',
         token,
         match: matched,
-        message: `Unsolicited screen-FX trigger '${matched}' (${token}); under CFG=1 without a negative prompt this can introduce spontaneous vignette, grain, crackle, or overlays.`,
+        message: CONTINUITY_PROMPT_COPY.unsolicitedScreenFxMessage(matched, token),
       });
     }
     return warnings;
@@ -4435,7 +4478,7 @@ function lintScreenFxWithAllowed(texts, allowed) {
         code: 'unsolicited_screen_fx',
         token,
         match: matched,
-        message: `Unsolicited screen-FX trigger '${matched}' (${token}); under CFG=1 without a negative prompt this can introduce spontaneous vignette, grain, crackle, or overlays.`,
+        message: CONTINUITY_PROMPT_COPY.unsolicitedScreenFxMessage(matched, token),
       });
     }
   }
@@ -5070,6 +5113,7 @@ function cloneClipMeta(box) {
     ...(!box.freeze && box.reverse === true ? { reverse: true } : {}),
     ...(!box.freeze && box.audio_pitch_preserve === false ? { audio_pitch_preserve: false } : {}),
     ...(loraOverrides.length ? { lora_overrides: loraOverrides } : {}),
+    ...(clipColor(box) ? { color: clipColor(box) } : {}),
   };
 }
 
@@ -5107,6 +5151,34 @@ export function sourceFrameToTimelineOffset(state, index, sourceFrame, { inclusi
   const dist = rev ? (upperSrc - clampedSrc) : (clampedSrc - tIn);
   const scaled = spd === DEFAULT_CLIP_SPEED ? dist : Math.floor(dist / spd + 0.5);
   return Math.max(0, Math.min(upperVis, scaled));
+}
+
+// Shared clip-frame projection between timeline visible offsets, raw source frames, and stacked output frames.
+// Stacked media already bakes trims and retiming so output lookups stay linear in [0, visible - 1].
+export function projectClipFrame(
+  state,
+  index,
+  { mediaFrame = null, visibleOffset = null, stacked = false, inclusive = true } = {},
+) {
+  const box = state?.boxes?.[index];
+  if (!box) return { sourceFrame: 0, visibleFrame: 0, outputFrame: 0 };
+  const visible = Math.max(1, visibleFrames(state, index));
+  const rendered = Math.max(1, renderedFrames(state, index));
+  if (Number.isFinite(mediaFrame)) {
+    const mf = Math.max(0, Math.round(mediaFrame));
+    if (stacked) {
+      const visibleFrame = Math.max(0, Math.min(visible - 1, mf));
+      const sourceFrame = timelineOffsetToSourceFrame(state, index, visibleFrame, { inclusive });
+      return { sourceFrame, visibleFrame, outputFrame: visibleFrame };
+    }
+    const sourceFrame = Math.max(0, Math.min(rendered - 1, mf));
+    const visibleFrame = sourceFrameToTimelineOffset(state, index, sourceFrame, { inclusive });
+    return { sourceFrame, visibleFrame, outputFrame: sourceFrame };
+  }
+  const rawVis = Number.isFinite(visibleOffset) ? Math.round(visibleOffset) : 0;
+  const visibleFrame = Math.max(0, Math.min(visible - 1, rawVis));
+  const sourceFrame = timelineOffsetToSourceFrame(state, index, visibleFrame, { inclusive });
+  return { sourceFrame, visibleFrame, outputFrame: stacked ? visibleFrame : sourceFrame };
 }
 
 export function sourceSpanToTimelineRange(state, index, inFrame, outFrame) {
@@ -5148,7 +5220,7 @@ function shiftTrackClips(state, trackId, fromStart, delta, excludeIds = new Set(
 export function setClipRetime(state, index, { speed, reverse, audio_pitch_preserve, reset = false, rippleMarkers } = {}) {
   const box = state?.boxes?.[index];
   if (!box || box.freeze) return null;
-  const beforeMarkers = captureMarkersBefore(state);
+  const beforeMarkers = captureMarkersBefore(state, rippleMarkers);
   if (reset) {
     delete box.speed;
     delete box.reverse;
@@ -5198,7 +5270,7 @@ export function trimClip(state, index, { trim_in, trim_out, rippleMarkers } = {}
   if (!box) throw new Error(`Clip ${index + 1} not found.`);
   const rendered = renderedFrames(state, index);
   if (rendered < 1) throw new Error(`Clip ${index + 1} has no frames to trim.`);
-  const beforeMarkers = captureMarkersBefore(state);
+  const beforeMarkers = captureMarkersBefore(state, rippleMarkers);
   const prevIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
   const prevOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
 
@@ -5598,7 +5670,7 @@ export function branchFromFrame(state, index, clipLocalFrame, contextFrames = 39
         : `Branch frame ${clipLocalFrame} must lie inside (${tIn}, ${tOut}].`,
     );
   }
-  const beforeMarkers = captureMarkersBefore(state);
+  const beforeMarkers = captureMarkersBefore(state, rippleMarkers);
 
   const ctx = Number.isInteger(contextFrames) && contextFrames >= 0 ? contextFrames : 0;
   const savedCtx = isFresh(state, index) ? 0 : ctx;
@@ -5748,7 +5820,7 @@ export function insertFreezeFrame(state, index, clipLocalFrame, activeTakeCreate
   if (!Number.isInteger(f) || f < tIn || f > tOut) {
     throw new Error(`Freeze frame ${clipLocalFrame} must lie inside [${tIn}, ${tOut}].`);
   }
-  const beforeMarkers = captureMarkersBefore(state);
+  const beforeMarkers = captureMarkersBefore(state, options?.rippleMarkers);
   const rippleOpt = typeof options?.rippleMarkers === 'boolean' ? { ripple: options.rippleMarkers } : {};
   const holdFrames = Math.max(1, Math.round(Number(frames ?? FPS) || FPS));
   const sourceFrame = box.freeze && Number.isInteger(box.freeze.source_frame)
@@ -6355,12 +6427,13 @@ export function isMarkerReconcileSuppressed(state) {
 }
 
 export function snapshotClipPlacements(state) {
-  const duration = (_, i) => visibleFrames(state, i);
-  const raw = tracks.placements(state, duration);
+  const duration = (_, i, ti) => visibleFrames(state, i, ti);
+  const trackIndex = tracks.buildIndex(state, duration);
+  const raw = trackIndex.placements;
   const byId = new Map();
   const placements = raw.map((p, index) => {
     const box = state.boxes[index];
-    const rendered = renderedFrames(state, index);
+    const rendered = renderedFrames(state, index, trackIndex);
     const trimIn = Number.isInteger(box?.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
     const trimOut = Number.isInteger(box?.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
     const item = {
@@ -6379,22 +6452,28 @@ export function snapshotClipPlacements(state) {
     byId.set(item.id, item);
     return item;
   });
-  const isTracks = tracks.enabled(state);
-  const visibleSpans = isTracks ? tracks.visibleSpans(state, duration) : null;
+  const isTracks = trackIndex.enabled;
+  const visibleSpans = isTracks ? tracks.visibleSpans(state, trackIndex) : null;
   const trackPriority = isTracks
     ? new Map((state.tracks ?? []).map((t, i) => [t.id, i]))
     : null;
-  const total = totalFrames(state);
+  const total = totalFrames(state, trackIndex);
   return { placements, byId, isTracks, visibleSpans, trackPriority, total };
 }
 
-function captureMarkersBefore(state) {
+function captureMarkersBefore(state, rippleOverride = undefined) {
   if (!state?.markers?.length || _markerReconcileSuppressed.has(state)) return null;
+  const ripple = typeof rippleOverride === 'boolean' ? rippleOverride : getMarkerRipple(state);
+  if (!ripple) return null;
   return snapshotClipPlacements(state);
 }
 
 function autoReconcileMarkers(state, before, options = undefined) {
-  if (!before || !state?.markers?.length || _markerReconcileSuppressed.has(state)) return;
+  if (!state?.markers?.length || _markerReconcileSuppressed.has(state)) return;
+  if (!before) {
+    clampMarkers(state);
+    return;
+  }
   reconcileMarkers(state, before, options);
 }
 
@@ -6414,21 +6493,34 @@ export function clampMarkers(state) {
 export function reconcileMarkers(state, beforeSnapshot, options = {}) {
   if (!Array.isArray(state?.markers) || !state.markers.length) return [];
   const ripple = typeof options?.ripple === 'boolean' ? options.ripple : getMarkerRipple(state);
-  const maxFrame = Math.max(0, totalFrames(state) - 1);
   if (!ripple || !beforeSnapshot) {
     return clampMarkers(state);
   }
 
   const after = snapshotClipPlacements(state);
+  const maxFrame = Math.max(0, after.total - 1);
   const splitRanges = options?.splitRanges instanceof Map ? options.splitRanges : null;
   const bakedTrimIds = options?.bakedTrimIds instanceof Set ? options.bakedTrimIds : null;
 
+  const findSpanAt = (spans, frame) => {
+    let lo = 0;
+    let hi = spans.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const s = spans[mid];
+      if (frame < s.start) hi = mid - 1;
+      else if (frame >= s.end) lo = mid + 1;
+      else return s;
+    }
+    return null;
+  };
+
   const ownerAt = (frame) => {
     if (beforeSnapshot.isTracks && Array.isArray(beforeSnapshot.visibleSpans)) {
-      const span = beforeSnapshot.visibleSpans.find((s) => s.id && frame >= s.start && frame < s.end);
-      return span ? (beforeSnapshot.byId.get(span.id) ?? null) : null;
+      const span = findSpanAt(beforeSnapshot.visibleSpans, frame);
+      return span?.id ? (beforeSnapshot.byId.get(span.id) ?? null) : null;
     }
-    return beforeSnapshot.placements.find((p) => frame >= p.start && frame < p.end) ?? null;
+    return findSpanAt(beforeSnapshot.placements, frame);
   };
 
   const placementOffsetToMedia = (p, offset) => {

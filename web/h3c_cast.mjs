@@ -1,16 +1,16 @@
-import {ReferencePreparationPanel} from './h3c_reference_preparation.mjs?v=c796e0d48419';
+import {ReferencePreparationPanel} from './h3c_reference_preparation.mjs?v=3f7816fc4852';
 // The Studio's Cast page: a pure Entity Registry of characters, places and props, their reference pictures,
 // looks over time, voice clips, and pinned frames. Cast edits update the registry without rewriting clip prompts.
-import * as model from './h3c_timeline_model.mjs?v=6f800b646033';
-import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
-import { fillPicturePicker, openImageLightbox, referenceChip } from './h3c_reference_pictures.mjs?v=65d1611bd9dc';
-import { LONG_CLIP_SECONDS, dropVoiceClip, freeVoiceSlot, setVoiceClip, voiceClipOf } from './h3c_voices.mjs?v=8df6cc6b532b';
+import * as model from './h3c_timeline_model.mjs?v=70cf752b5ccc';
+import * as tracks from './h3c_tracks.mjs?v=cb9837041661';
+import { fillPicturePicker, openImageLightbox, referenceChip } from './h3c_reference_pictures.mjs?v=e99fe37305ae';
+import { LONG_CLIP_SECONDS, dropVoiceClip, freeVoiceSlot, setVoiceClip, voiceClipOf } from './h3c_voices.mjs?v=e99236390c3d';
 import { drawsSame, ensureFocusStyle, setAccessibleLabel, setText } from './h3c_dom.mjs?v=59dbfd6fe908';
-import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
+import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
-import { decorateIcon, icon } from './h3c_icons.mjs?v=e91c97b6efd3';
-import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
-import { formatUserError } from './h3c_copy.mjs?v=d89bc6b31170';
+import { decorateIcon, icon } from './h3c_icons.mjs?v=f6b3f1bd27c2';
+import { formatCastChanges } from './h3c_story_client.mjs?v=db42e5830af3';
+import { formatUserError } from './h3c_copy.mjs?v=9c6375399648';
 import {
   castAssetMediaUrl,
   fetchCastAssets,
@@ -18,7 +18,7 @@ import {
   formatImportSummary,
   importCastAssets,
   saveCastAsset,
-} from './h3c_cast_library.mjs?v=8e7f59dee8f4';
+} from './h3c_cast_library.mjs?v=3a780bfeb970';
 
 const EMPTY_CAST = 'Cast holds characters, places, and props with their reference pictures, looks, voice clips, and pinned frames.';
 const STALE = 'The Timeline changed while Cast was updating; try again.';
@@ -57,6 +57,7 @@ const CSS = `
   background: var(--h3c-surface-recessed, rgba(0, 0, 0, .18)); cursor: pointer; }
 .h3cc-library-item.is-selected { border-color: var(--h3b-accent); background: var(--h3b-pressed); }
 .h3cc-library-thumb { width: 36px; height: 36px; border-radius: 4px; object-fit: cover; background: var(--h3c-surface-low); }
+.h3cc-library-item .h3cc-mark { grid-row: auto; }
 .h3cc-library-info { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .h3cc-library-name-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .h3cc-library-kind { font-size: 11px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--h3c-border); color: var(--h3b-muted); text-transform: capitalize; }
@@ -64,6 +65,10 @@ const CSS = `
 .h3cc-library-tags { display: flex; flex-wrap: wrap; gap: 4px; }
 .h3cc-library-tag { font-size: 11px; padding: 0 5px; border-radius: 4px; background: var(--h3c-surface-elevated, rgba(255,255,255,.06)); color: var(--h3b-muted); }
 .h3cc-library-empty { margin: 0; padding: 12px 6px; text-align: center; font-size: 12px; color: var(--h3b-muted); }
+.h3cc-library-error { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 10px 8px;
+  border: 1px solid var(--h3c-danger-surface-border); border-radius: var(--h3c-control-radius);
+  background: var(--h3c-danger-surface); color: var(--h3c-danger-text); text-align: center; font-size: 12px; }
+.h3cc-library-error-msg { margin: 0; }
 .h3cc-library-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .h3cc-fields, .h3cc-pictures, .h3cc-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
 .h3cc-field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
@@ -1059,6 +1064,7 @@ export class CastPage {
     this.importQuery = '';
     this.importKind = '';
     this.importSelected = new Set();
+    this.importFailedThumbs = new Set();
     this.importSearchTimer = null;
     this.importLoadSeq = 0;
     this.castAssist = new CastFieldAssist(this);
@@ -2624,6 +2630,7 @@ export class CastPage {
     if (this.busy || this.aiBusy || this.editor.readOnly?.length) return;
     this.importPickerOpen = true;
     this.importSelected = new Set();
+    this.importFailedThumbs = new Set();
     this.importError = '';
     this.render();
     this.root.querySelector?.('[data-key="cast-library-search"]')?.focus?.();
@@ -2638,6 +2645,7 @@ export class CastPage {
     this.importLoadSeq += 1;
     this.importPickerOpen = false;
     this.importSelected = new Set();
+    this.importFailedThumbs = new Set();
     this.importError = '';
     this.importLoading = false;
     this.render();
@@ -2646,7 +2654,7 @@ export class CastPage {
     }
   }
 
-  async loadImportAssets() {
+  async loadImportAssets({restoreFocusFrom = null} = {}) {
     if (this.importSearchTimer) {
       clearTimeout(this.importSearchTimer);
       this.importSearchTimer = null;
@@ -2654,6 +2662,7 @@ export class CastPage {
     const seq = ++this.importLoadSeq;
     this.importLoading = true;
     this.importError = '';
+    this.importFailedThumbs = new Set();
     this.render();
     try {
       const data = await fetchCastAssets(this._castLibraryFetch(), {
@@ -2674,6 +2683,13 @@ export class CastPage {
       if (seq === this.importLoadSeq) {
         this.importLoading = false;
         this.render();
+        if (restoreFocusFrom && this.importPickerOpen && typeof document !== 'undefined') {
+          const active = document.activeElement;
+          if (!active || active === document.body || active === restoreFocusFrom) {
+            const targetKey = this.importError ? 'cast-library-retry' : 'cast-library-search';
+            this.root.querySelector?.(`[data-key="${targetKey}"]`)?.focus?.();
+          }
+        }
       }
     }
   }
@@ -2701,6 +2717,7 @@ export class CastPage {
       this.viewSignature = null;
       this.importPickerOpen = false;
       this.importSelected = new Set();
+      this.importFailedThumbs = new Set();
       if (res?.imported?.[0]?.entity_id) this.selectedId = res.imported[0].entity_id;
       this.note = formatImportSummary(res?.imported);
       this.editor.commit();
@@ -2766,7 +2783,17 @@ export class CastPage {
     panel.append(head, controls);
 
     if (this.importError) {
-      panel.append(el('p', 'h3cc-library-empty', this.importError));
+      const errBox = el('div', 'h3cc-library-error');
+      errBox.setAttribute('role', 'alert');
+      errBox.append(el('p', 'h3cc-library-error-msg', this.importError));
+      const retryBtn = button('Retry', 'Retry loading workspace Cast assets', () => {
+        if (this.importLoading) return;
+        this.loadImportAssets({restoreFocusFrom: retryBtn});
+      });
+      retryBtn.dataset.key = 'cast-library-retry';
+      retryBtn.disabled = Boolean(this.importLoading);
+      errBox.append(retryBtn);
+      panel.append(errBox);
       return panel;
     }
     if (this.importLoading) {
@@ -2800,13 +2827,25 @@ export class CastPage {
       const firstPic = Array.isArray(asset.pictures) ? asset.pictures[0] : null;
       const thumbUrl = firstPic?.media_url || (firstPic?.filename ? castAssetMediaUrl(asset.id, firstPic.filename) : '');
       let thumb;
-      if (thumbUrl) {
+      if (thumbUrl && !this.importFailedThumbs.has(thumbUrl)) {
         thumb = el('img', 'h3cc-library-thumb');
-        thumb.src = thumbUrl;
         thumb.alt = '';
         thumb.loading = 'lazy';
+        let failed = false;
+        thumb.addEventListener('error', () => {
+          if (failed) return;
+          failed = true;
+          this.importFailedThumbs.add(thumbUrl);
+          if (!thumb.parentNode) return;
+          const fallback = el('span', 'h3cc-mark', '◇');
+          fallback.setAttribute('aria-hidden', 'true');
+          if (typeof thumb.replaceWith === 'function') thumb.replaceWith(fallback);
+          else thumb.parentNode.replaceChild(fallback, thumb);
+        }, {once: true});
+        thumb.src = thumbUrl;
       } else {
         thumb = el('span', 'h3cc-mark', '◇');
+        thumb.setAttribute('aria-hidden', 'true');
       }
 
       const info = el('div', 'h3cc-library-info');

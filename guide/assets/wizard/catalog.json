@@ -49,7 +49,7 @@
       "inputs": [
         {
           "name": "segment",
-          "type": "SEGMENT",
+          "type": "H3C_SEGMENT",
           "optional": false,
           "advanced": false,
           "lazy": false
@@ -120,12 +120,12 @@
           "advanced": false,
           "lazy": false,
           "default": "sRGB",
-          "note": "Colorspace of the finished frames. HDR videos use 10-bit BT.2020.",
           "options": [
             "sRGB",
             "HDR",
             "HDR PQ"
-          ]
+          ],
+          "note": "Colorspace of the finished frames. HDR videos use 10-bit BT.2020."
         },
         {
           "name": "codec",
@@ -134,11 +134,15 @@
           "advanced": false,
           "lazy": false,
           "default": "H.264",
-          "note": "Codec of the saved videos. H.264 plays everywhere. HEVC (10-bit for HDR) is what phones decode in hardware for HDR and what Apple players need for HLG; a browser without HEVC support can't play it in the Studio. The full video keeps the codec of its segments.",
           "options": [
             "H.264",
-            "HEVC"
-          ]
+            "HEVC",
+            "ProRes 422",
+            "ProRes 422 HQ",
+            "DNxHR",
+            "FFV1"
+          ],
+          "note": "Codec of the saved videos. H.264 plays everywhere. HEVC (10-bit for HDR) is what phones decode in hardware for HDR and what Apple players need for HLG; a browser without HEVC support can't play it in the Studio. The full video keeps the codec of its segments."
         },
         {
           "name": "guide_frames",
@@ -205,6 +209,13 @@
           "note": "Audio VAE for @audio references; without it they only label the prompt."
         },
         {
+          "name": "negative",
+          "type": "CONDITIONING",
+          "optional": true,
+          "advanced": false,
+          "lazy": false
+        },
+        {
           "name": "name",
           "type": "STRING",
           "optional": false,
@@ -236,13 +247,13 @@
           "advanced": false,
           "lazy": false,
           "default": "39",
-          "note": "Frames each box carries from the box before it: 22 = 0.9 s, 39 = 1.6 s, 90 = 3.75 s, 141 = 5.9 s.",
           "options": [
             "22",
             "39",
             "90",
             "141"
-          ]
+          ],
+          "note": "Frames each box carries from the box before it: 22 = 0.9 s, 39 = 1.6 s, 90 = 3.75 s, 141 = 5.9 s."
         },
         {
           "name": "carry_audio",
@@ -257,14 +268,14 @@
           "name": "ref_image_size",
           "type": "COMBO",
           "optional": false,
-          "advanced": false,
+          "advanced": true,
           "lazy": false,
           "default": "match",
-          "note": "Reference image sizing, as in MiniMax H3 Reference to Video.",
           "options": [
             "match",
             "max"
-          ]
+          ],
+          "note": "Reference image sizing, as in MiniMax H3 Reference to Video."
         },
         {
           "name": "timeline",
@@ -272,7 +283,7 @@
           "optional": false,
           "advanced": false,
           "lazy": false,
-          "default": "{\"version\":1,\"boxes\":[]}",
+          "default": "{\"version\": 1, \"prompt\": \"\", \"boxes\": []}",
           "note": "The boxes as JSON, written by the timeline editor."
         },
         {
@@ -290,15 +301,22 @@
           "lazy": false
         },
         {
-          "name": "negative",
-          "type": "CONDITIONING",
+          "name": "videos",
+          "type": "IMAGE[]",
+          "optional": true,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "video_audios",
+          "type": "AUDIO[]",
           "optional": true,
           "advanced": false,
           "lazy": false
         },
         {
           "name": "still_recipe",
-          "type": "STILLRECIPE",
+          "type": "H3C_STILL_RECIPE",
           "optional": true,
           "advanced": false,
           "lazy": true,
@@ -314,31 +332,17 @@
         },
         {
           "name": "story",
-          "type": "STORY",
+          "type": "H3C_STORY",
           "optional": true,
           "advanced": false,
           "lazy": true,
           "note": "From H3 Story, which writes this Timeline's prompts. Renders never wait for it."
         },
         {
-          "name": "videos",
-          "type": "IMAGE[]",
-          "optional": true,
-          "advanced": false,
-          "lazy": false
-        },
-        {
-          "name": "video_audios",
-          "type": "AUDIO[]",
-          "optional": true,
-          "advanced": false,
-          "lazy": false
-        },
-        {
           "name": "audio_context_frames",
           "type": "INT",
           "optional": true,
-          "advanced": false,
+          "advanced": true,
           "lazy": false,
           "default": 0,
           "note": "Incoming audio context in 24 fps frames; 0 follows video. Bounded to video context. Following-neighbour ending pins stay full length."
@@ -364,7 +368,7 @@
           "name": "pin_target_audio",
           "type": "BOOLEAN",
           "optional": true,
-          "advanced": false,
+          "advanced": true,
           "lazy": false,
           "default": false,
           "note": "Pin the active audio lane (e.g. Stereo-Stem Packer on audio1) directly into the target audio latent with noise_mask = 0.0 (for Stereo-Stem AudioLock / audio-reactive LoRAs) instead of sending it as ref_audios."
@@ -403,7 +407,7 @@
         },
         {
           "name": "segment",
-          "type": "SEGMENTTYPE",
+          "type": "H3C_SEGMENT",
           "optional": false,
           "advanced": false,
           "lazy": false
@@ -565,7 +569,7 @@
         },
         {
           "name": "segment",
-          "type": "SEGMENT",
+          "type": "H3C_SEGMENT",
           "optional": false,
           "advanced": false,
           "lazy": false,
@@ -578,46 +582,6 @@
           "advanced": false,
           "lazy": false,
           "note": "The model for continuing boxes. Unconnected: every box uses model."
-        },
-        {
-          "name": "stg_scale",
-          "type": "FLOAT",
-          "optional": true,
-          "advanced": false,
-          "lazy": false,
-          "note": "Veda-compatible Context-Contrastive STG strength for CFG=1 distilled H3 (0.0 = off, exact pass-through)."
-        },
-        {
-          "name": "stg_mode",
-          "type": "COMBO",
-          "optional": true,
-          "advanced": false,
-          "lazy": false,
-          "note": "context_contrast (prefix-continuity contrast), temporal_skip (classic video STG), or hybrid."
-        },
-        {
-          "name": "stg_blocks",
-          "type": "STRING",
-          "optional": true,
-          "advanced": false,
-          "lazy": false,
-          "note": "DiT double_block indices or ranges perturbed during STG (default '28')."
-        },
-        {
-          "name": "stg_start",
-          "type": "FLOAT",
-          "optional": true,
-          "advanced": false,
-          "lazy": false,
-          "note": "Normalized sampling progress where STG starts (default 0.10)."
-        },
-        {
-          "name": "stg_end",
-          "type": "FLOAT",
-          "optional": true,
-          "advanced": false,
-          "lazy": false,
-          "note": "Normalized sampling progress where STG ends (default 0.38)."
         },
         {
           "name": "seam_lora_strength",
@@ -636,6 +600,56 @@
           "lazy": false,
           "default": false,
           "note": "Apply seam LoRA via quantized-safe seam-window-scoped FP32 sidecar hooks."
+        },
+        {
+          "name": "stg_scale",
+          "type": "FLOAT",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": 0.0,
+          "note": "Veda-compatible Context-Contrastive STG strength for CFG=1 distilled H3 (0.0 = off, exact pass-through)."
+        },
+        {
+          "name": "stg_mode",
+          "type": "COMBO",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": "context_contrast",
+          "options": [
+            "context_contrast",
+            "temporal_skip",
+            "hybrid"
+          ],
+          "note": "context_contrast (prefix-continuity contrast), temporal_skip (classic video STG), or hybrid."
+        },
+        {
+          "name": "stg_blocks",
+          "type": "STRING",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": "28",
+          "note": "DiT double_block indices or ranges perturbed during STG (default '28')."
+        },
+        {
+          "name": "stg_start",
+          "type": "FLOAT",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": 0.1,
+          "note": "Normalized sampling progress where STG starts (default 0.10)."
+        },
+        {
+          "name": "stg_end",
+          "type": "FLOAT",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": 0.38,
+          "note": "Normalized sampling progress where STG ends (default 0.38)."
         }
       ],
       "outputs": [
@@ -681,7 +695,7 @@
         },
         {
           "name": "segment",
-          "type": "SEGMENT",
+          "type": "H3C_SEGMENT",
           "optional": false,
           "advanced": false,
           "lazy": false,
@@ -717,6 +731,7 @@
           "optional": true,
           "advanced": true,
           "lazy": false,
+          "default": 0.0,
           "note": "Opt-in bundled H3 seam-continuity LoRA strength on continuing boxes (0 = off)."
         },
         {
@@ -725,6 +740,7 @@
           "optional": true,
           "advanced": true,
           "lazy": false,
+          "default": false,
           "note": "Apply seam LoRA via quantized-safe seam-window-scoped FP32 sidecar hooks."
         },
         {
@@ -733,6 +749,7 @@
           "optional": true,
           "advanced": true,
           "lazy": false,
+          "default": 0.0,
           "note": "Veda-compatible Context-Contrastive STG strength for CFG=1 distilled H3 (0.0 = off, exact pass-through)."
         },
         {
@@ -741,6 +758,12 @@
           "optional": true,
           "advanced": true,
           "lazy": false,
+          "default": "context_contrast",
+          "options": [
+            "context_contrast",
+            "temporal_skip",
+            "hybrid"
+          ],
           "note": "context_contrast (prefix-continuity contrast), temporal_skip (classic video STG), or hybrid."
         },
         {
@@ -749,6 +772,7 @@
           "optional": true,
           "advanced": true,
           "lazy": false,
+          "default": "28",
           "note": "DiT double_block indices or ranges perturbed during STG (default '28')."
         },
         {
@@ -757,6 +781,7 @@
           "optional": true,
           "advanced": true,
           "lazy": false,
+          "default": 0.1,
           "note": "Normalized sampling progress where STG starts (default 0.10)."
         },
         {
@@ -765,6 +790,7 @@
           "optional": true,
           "advanced": true,
           "lazy": false,
+          "default": 0.38,
           "note": "Normalized sampling progress where STG ends (default 0.38)."
         }
       ],
@@ -835,7 +861,7 @@
         },
         {
           "name": "segment",
-          "type": "SEGMENT",
+          "type": "H3C_SEGMENT",
           "optional": true,
           "advanced": false,
           "lazy": false,
@@ -931,7 +957,7 @@
         },
         {
           "name": "segment",
-          "type": "SEGMENT",
+          "type": "H3C_SEGMENT",
           "optional": true,
           "advanced": false,
           "lazy": false,
@@ -953,6 +979,11 @@
           "advanced": true,
           "lazy": false,
           "default": "off",
+          "options": [
+            "off",
+            "auto",
+            "on"
+          ],
           "note": "Opt-in RIFLEx temporal RoPE intrinsic-frequency extrapolation (off, auto, on) for windows > 362 frames."
         }
       ],
@@ -1027,6 +1058,10 @@
           "advanced": false,
           "lazy": false,
           "default": "full_chain",
+          "options": [
+            "full_chain",
+            "seams_only"
+          ],
           "note": "full_chain (unmasked joined latent) or seams_only (raised-cosine partial noise_mask across segment seams only)."
         },
         {
@@ -1035,7 +1070,7 @@
           "optional": true,
           "advanced": true,
           "lazy": false,
-          "default": 0.45,
+          "default": 0.35,
           "note": "Peak partial denoise strength at segment seams in seams_only mode."
         },
         {
@@ -1045,6 +1080,10 @@
           "advanced": true,
           "lazy": false,
           "default": "56",
+          "options": [
+            "39",
+            "56"
+          ],
           "note": "H3-phase-aligned seam window span in frames (39 = 12 tokens, 56 = 17 tokens)."
         },
         {
@@ -1103,7 +1142,7 @@
           "note": "The sampler's output. Asked for only when no saved result matches."
         },
         {
-          "name": "any[]",
+          "name": "keys",
           "type": "ANY[]",
           "optional": false,
           "advanced": false,
@@ -1117,12 +1156,12 @@
           "advanced": false,
           "lazy": false,
           "default": "use",
-          "note": "use: load a matching saved result, else sample and save. refresh: sample and replace the saved result. off: sample, never load or save.",
           "options": [
             "use",
             "refresh",
             "off"
-          ]
+          ],
+          "note": "use: load a matching saved result, else sample and save. refresh: sample and replace the saved result. off: sample, never load or save."
         },
         {
           "name": "namespace",
@@ -1190,7 +1229,7 @@
         },
         {
           "name": "segment",
-          "type": "SEGMENT",
+          "type": "H3C_SEGMENT",
           "optional": false,
           "advanced": false,
           "lazy": false
@@ -1219,19 +1258,19 @@
           "advanced": false,
           "lazy": false,
           "default": "full",
-          "note": "'full' (default) aligns 24-channel mean, contrast, and dual-scale HF. 'photometric' anchors only the 3D linear RGB highlight/shadow subspace (leaving 21 geometry/motion channels untouched, auto-gating on scene shifts). 'contrast_only' caps contrast/HF overshoot without pulling exposure. 'wavelet_ot' stabilizes 2-level Haar LL2 midtones [p10..p85] via 3D RGB Sliced-Wasserstein OT, radial corner vignette equalization, and anisotropic HH1 crackle damping.",
           "options": [
             "full",
             "photometric",
             "contrast_only",
             "wavelet_ot"
-          ]
+          ],
+          "note": "'full' (default) aligns 24-channel mean, contrast, and dual-scale HF. 'photometric' anchors only the 3D linear RGB highlight/shadow subspace (leaving 21 geometry/motion channels untouched, auto-gating on scene shifts). 'contrast_only' caps contrast/HF overshoot without pulling exposure. 'wavelet_ot' stabilizes 2-level Haar LL2 midtones [p10..p85] via 3D RGB Sliced-Wasserstein OT, radial corner vignette equalization, and anisotropic HH1 crackle damping."
         },
         {
           "name": "attention_balance",
           "type": "FLOAT",
           "optional": true,
-          "advanced": false,
+          "advanced": true,
           "lazy": false,
           "default": 1.0,
           "note": "Experimental (native attention only). 1 = unchanged."
@@ -1240,7 +1279,7 @@
           "name": "attention_blocks",
           "type": "STRING",
           "optional": true,
-          "advanced": false,
+          "advanced": true,
           "lazy": false,
           "default": "31-33, 36-44, 47",
           "note": "Transformer blocks (0-49) attention_balance applies to."
@@ -1249,7 +1288,7 @@
           "name": "feature_guard",
           "type": "FLOAT",
           "optional": true,
-          "advanced": false,
+          "advanced": true,
           "lazy": false,
           "default": 0.55,
           "note": "Veda-compatible DiT mid-late double_block spatial HF damping on carried prefix hidden tokens only (default 0.55; 0 = off)."
@@ -1258,10 +1297,19 @@
           "name": "tail_noise_aug",
           "type": "FLOAT",
           "optional": true,
-          "advanced": false,
+          "advanced": true,
           "lazy": false,
           "default": 0.0,
           "note": "Opt-in zero-VAE in-loop tapered Flow-Matching noise augmentation on carried prefix tokens (0 = off; try 0.04-0.10 on long chains)."
+        },
+        {
+          "name": "seam_adapter_strength",
+          "type": "FLOAT",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": 0.0,
+          "note": "Opt-in bundled H3SeamTransitionAdapter post-sampling seam smoother (0.0-1.0)."
         },
         {
           "name": "on_context_windows",
@@ -1275,15 +1323,6 @@
             "error"
           ],
           "note": "Policy when Context Windows are attached (upstream or downstream): 'auto' (default) strips unused context windows on single-window clips so full protection runs and switches to windowed protection (full-tensor x0 and visual-memory reference stabilization, feature_guard, tail_noise_aug, seam_adapter, exact restoration; attention_balance skipped) on multi-window clips; 'error' raises ValueError."
-        },
-        {
-          "name": "seam_adapter_strength",
-          "type": "FLOAT",
-          "optional": true,
-          "advanced": true,
-          "lazy": false,
-          "default": 0.0,
-          "note": "Opt-in bundled H3SeamTransitionAdapter post-sampling seam smoother (0.0-1.0)."
         }
       ],
       "outputs": [
@@ -1303,7 +1342,7 @@
         },
         {
           "name": "segment",
-          "type": "SEGMENT",
+          "type": "H3C_SEGMENT",
           "optional": false,
           "advanced": false,
           "lazy": false
@@ -1349,7 +1388,7 @@
         },
         {
           "name": "segment",
-          "type": "SEGMENT",
+          "type": "H3C_SEGMENT",
           "optional": true,
           "advanced": false,
           "lazy": false,
@@ -1415,12 +1454,12 @@
           "advanced": false,
           "lazy": false,
           "default": "attn",
-          "note": "DiT linear projections to adapt: 'attn' (qkv_proj + out_proj), 'attn_mlp' (+ mlp.fc1/fc2), or 'qkv_only'.",
           "options": [
             "attn",
             "attn_mlp",
             "qkv_only"
-          ]
+          ],
+          "note": "DiT linear projections to adapt: 'attn' (qkv_proj + out_proj), 'attn_mlp' (+ mlp.fc1/fc2), or 'qkv_only'."
         },
         {
           "name": "spatial_crop",
@@ -1502,7 +1541,7 @@
         },
         {
           "name": "segment",
-          "type": "SEGMENT",
+          "type": "H3C_SEGMENT",
           "optional": true,
           "advanced": false,
           "lazy": false
@@ -1521,12 +1560,7 @@
           "optional": false,
           "advanced": false,
           "lazy": false,
-          "default": "h3_vae_roundtrip_calibrator_v1.safetensors",
-          "options": [
-            "h3_vae_roundtrip_calibrator_v1.safetensors",
-            "h3_seam_continuity_lora_v1.safetensors",
-            "h3_seam_transition_adapter_v1.safetensors"
-          ]
+          "default": "h3_vae_roundtrip_calibrator_v1.safetensors"
         },
         {
           "name": "calibrator_blend",
@@ -1550,12 +1584,7 @@
           "optional": false,
           "advanced": false,
           "lazy": false,
-          "default": "h3_seam_continuity_lora_v1.safetensors",
-          "options": [
-            "h3_vae_roundtrip_calibrator_v1.safetensors",
-            "h3_seam_continuity_lora_v1.safetensors",
-            "h3_seam_transition_adapter_v1.safetensors"
-          ]
+          "default": "h3_seam_continuity_lora_v1.safetensors"
         },
         {
           "name": "seam_lora_strength",
@@ -1630,7 +1659,7 @@
         },
         {
           "name": "segment",
-          "type": "SEGMENT",
+          "type": "H3C_SEGMENT",
           "optional": true,
           "advanced": false,
           "lazy": false
@@ -1649,12 +1678,7 @@
           "optional": false,
           "advanced": false,
           "lazy": false,
-          "default": "h3_seam_transition_adapter_v1.safetensors",
-          "options": [
-            "h3_seam_transition_adapter_v1.safetensors",
-            "h3_seam_continuity_lora_v1.safetensors",
-            "h3_vae_roundtrip_calibrator_v1.safetensors"
-          ]
+          "default": "h3_seam_transition_adapter_v1.safetensors"
         },
         {
           "name": "seam_adapter_strength",
@@ -1754,8 +1778,8 @@
       ],
       "outputs": [
         {
-          "name": "stillrecipe",
-          "type": "STILLRECIPE",
+          "name": "still_recipe",
+          "type": "H3C_STILL_RECIPE",
           "optional": false,
           "advanced": false,
           "lazy": false
@@ -1783,12 +1807,97 @@
       "description": "Adapts MiniMaxH3ReferenceToVideo conditioning with source_pin for still examples",
       "inputs": [
         {
-          "name": "native_ref2v_inputs",
-          "type": "REF2V_SCHEMA",
+          "name": "clip",
+          "type": "CLIP",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "prompt",
+          "type": "STRING",
           "optional": false,
           "advanced": false,
           "lazy": false,
-          "note": "Inherited MiniMaxH3ReferenceToVideo inputs (prompt, clip, vae, frames, references)."
+          "default": ""
+        },
+        {
+          "name": "width",
+          "type": "INT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": 1024
+        },
+        {
+          "name": "height",
+          "type": "INT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": 576
+        },
+        {
+          "name": "length",
+          "type": "INT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": 124
+        },
+        {
+          "name": "ref_image_size",
+          "type": "COMBO",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": "match",
+          "options": [
+            "match",
+            "max"
+          ]
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "optional": true,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "audio_vae",
+          "type": "VAE",
+          "optional": true,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "ref_images",
+          "type": "IMAGE[]",
+          "optional": true,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "ref_videos",
+          "type": "IMAGE[]",
+          "optional": true,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "ref_video_audios",
+          "type": "AUDIO[]",
+          "optional": true,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "ref_audios",
+          "type": "AUDIO[]",
+          "optional": true,
+          "advanced": false,
+          "lazy": false
         },
         {
           "name": "source_pin",
@@ -1888,8 +1997,8 @@
           "optional": false,
           "advanced": false,
           "lazy": false,
-          "note": "p-h3-image diffusion model: bf16, int8_convrot or w4a8. From ComfyUI/models/diffusion_models.",
-          "options": "(installed models)"
+          "options": "(installed models)",
+          "note": "p-h3-image diffusion model: bf16, int8_convrot or w4a8. From ComfyUI/models/diffusion_models."
         },
         {
           "name": "text_encoder",
@@ -1897,8 +2006,8 @@
           "optional": false,
           "advanced": false,
           "lazy": false,
-          "note": "p-h3-image text encoder, from ComfyUI/models/text_encoders.",
-          "options": "(installed models)"
+          "options": "(installed models)",
+          "note": "p-h3-image text encoder, from ComfyUI/models/text_encoders."
         },
         {
           "name": "vae",
@@ -1906,8 +2015,8 @@
           "optional": false,
           "advanced": false,
           "lazy": false,
-          "note": "p-h3-image VAE, from ComfyUI/models/vae.",
-          "options": "(installed models)"
+          "options": "(installed models)",
+          "note": "p-h3-image VAE, from ComfyUI/models/vae."
         },
         {
           "name": "prompt",
@@ -1959,8 +2068,8 @@
           "advanced": false,
           "lazy": false,
           "default": "off",
-          "note": "Off sends the prompt as written, which suits the Studio's prepared still prompts. Choose a p-h3-image prompt upsampler file to expand short requests (extra VRAM and time; not available with reference images yet).",
-          "options": "(installed models)"
+          "options": "(installed models)",
+          "note": "Off sends the prompt as written, which suits the Studio's prepared still prompts. Choose a p-h3-image prompt upsampler file to expand short requests (extra VRAM and time; not available with reference images yet)."
         },
         {
           "name": "studio_resolution",
@@ -1969,12 +2078,12 @@
           "advanced": false,
           "lazy": false,
           "default": "8 MP",
-          "note": "Studio still frame: 8 MP for detail, 4 MP for less memory, or custom to use width and height exactly. Does not change video size or direct image generation.",
           "options": [
             "8 MP",
             "4 MP",
             "custom"
-          ]
+          ],
+          "note": "Studio still frame: 8 MP for detail, 4 MP for less memory, or custom to use width and height exactly. Does not change video size or direct image generation."
         },
         {
           "name": "images",
@@ -2003,7 +2112,7 @@
         },
         {
           "name": "still_recipe",
-          "type": "STILLRECIPE",
+          "type": "H3C_STILL_RECIPE",
           "optional": false,
           "advanced": false,
           "lazy": false
@@ -2197,12 +2306,8 @@
           "advanced": false,
           "lazy": false,
           "default": "off",
-          "note": "f'off (default) sends the prompt exactly as written. The official templates can instead rewrite it with a Qwen3.5 model and Generate Text before MiniMax H3 Image sees it. auto does this for reference edits, like the official edit template, using {OFFICIAL_ENHANCER} or another installed Qwen3.5 text model (none installed: prompt used as written). A model name also rewrites text-only prompts.'",
-          "options": [
-            "off",
-            "auto",
-            "*enhancers()"
-          ]
+          "options": "(installed models)",
+          "note": "f'off (default) sends the prompt exactly as written. The official templates can instead rewrite it with a Qwen3.5 model and Generate Text before MiniMax H3 Image sees it. auto does this for reference edits, like the official edit template, using {OFFICIAL_ENHANCER} or another installed Qwen3.5 text model (none installed: prompt used as written). A model name also rewrites text-only prompts.'"
         }
       ],
       "outputs": [
@@ -2215,7 +2320,7 @@
         },
         {
           "name": "still_recipe",
-          "type": "STILLRECIPE",
+          "type": "H3C_STILL_RECIPE",
           "optional": false,
           "advanced": false,
           "lazy": false
@@ -2298,7 +2403,7 @@
           "optional": false,
           "advanced": false,
           "lazy": false,
-          "default": "{\"markers\":[],\"camera\":{},\"legend\":[]}",
+          "default": "{\"version\":1,\"markers\":[],\"camera\":null,\"legend\":{\"show\":true,\"position\":\"bottom-left\"},\"scale\":1}",
           "note": "Markers, camera and legend as JSON; the editor sets it."
         },
         {
@@ -2501,10 +2606,15 @@
           "optional": false,
           "advanced": false,
           "lazy": false,
-          "default": "H.264",
+          "default": "auto",
           "options": [
+            "auto",
             "H.264",
-            "HEVC"
+            "HEVC",
+            "ProRes 422",
+            "ProRes 422 HQ",
+            "DNxHR",
+            "FFV1"
           ]
         },
         {
@@ -2514,11 +2624,11 @@
           "advanced": false,
           "lazy": false,
           "default": "raw",
-          "note": "raw: native BigVGAN [-1, 1] gain (matches H3 Context AV Decode). film_std5: ComfyUI VAEDecodeAudio max(1, std*5) computed once across the whole movie.",
           "options": [
             "raw",
             "film_std5"
-          ]
+          ],
+          "note": "raw: native BigVGAN [-1, 1] gain (matches H3 Context AV Decode). film_std5: ComfyUI VAEDecodeAudio max(1, std*5) computed once across the whole movie."
         },
         {
           "name": "first_segment",
@@ -2580,6 +2690,12 @@
           "advanced": true,
           "lazy": false,
           "default": "auto",
+          "options": [
+            "auto",
+            "mp4",
+            "mov",
+            "mkv"
+          ],
           "note": "Output container format (auto picks default for selected video codec)."
         },
         {
@@ -2589,6 +2705,13 @@
           "advanced": true,
           "lazy": false,
           "default": "auto",
+          "options": [
+            "auto",
+            "aac",
+            "pcm_s24le",
+            "pcm_s16le",
+            "flac"
+          ],
           "note": "Output audio codec (auto picks default for selected container)."
         },
         {
@@ -2607,6 +2730,11 @@
           "advanced": true,
           "lazy": false,
           "default": "auto",
+          "options": [
+            "auto",
+            "overlap_add",
+            "off"
+          ],
           "note": "Video VAE streaming mode: auto, overlap_add, or off."
         },
         {
@@ -2644,6 +2772,203 @@
           "lazy": false,
           "default": 0.0,
           "note": "Phase-matched seam micro-feather and low-frequency chromatic continuity (0.0-1.0)."
+        },
+        {
+          "name": "profile",
+          "type": "COMBO",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": "auto",
+          "options": [
+            "auto",
+            "h264_mp4",
+            "hevc_mp4",
+            "prores_422_mov",
+            "prores_422_hq_mov",
+            "dnxhr_mov",
+            "ffv1_mkv"
+          ],
+          "note": "Delivery profile preset (auto uses codec/container/audio_format directly; leave codec on auto to use the profile's video codec)."
+        },
+        {
+          "name": "video_bitrate",
+          "type": "INT",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": 0,
+          "note": "Target video bitrate in bits/sec (0 = auto / CRF)."
+        },
+        {
+          "name": "audio_bitrate",
+          "type": "INT",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": 0,
+          "note": "Target audio bitrate in bits/sec (0 = codec default)."
+        },
+        {
+          "name": "loudness_preset",
+          "type": "COMBO",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": "off",
+          "options": [
+            "off",
+            "streaming_14",
+            "podcast_16",
+            "broadcast_24",
+            "custom"
+          ],
+          "note": "ITU-R BS.1770-4 loudness mastering preset (off, streaming_14, podcast_16, broadcast_24, custom)."
+        },
+        {
+          "name": "loudness_target_lufs",
+          "type": "FLOAT",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": 0.0,
+          "note": "Custom BS.1770-4 integrated LUFS target (-36 to -5; 0.0 = unused / follow loudness_preset)."
+        },
+        {
+          "name": "audio_routing",
+          "type": "COMBO",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": "replace",
+          "options": [
+            "replace",
+            "mix",
+            "generated_only"
+          ],
+          "note": "Audio bus routing mode (replace, mix, generated_only)."
+        },
+        {
+          "name": "generated_gain_db",
+          "type": "FLOAT",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": 0.0,
+          "note": "Gain in dB applied to the generated audio bus (-60 to +24 dB)."
+        },
+        {
+          "name": "soundtrack_gain_db",
+          "type": "FLOAT",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": 0.0,
+          "note": "Gain in dB applied to the soundtrack audio bus (-60 to +24 dB)."
+        },
+        {
+          "name": "audio_clip_protection",
+          "type": "BOOLEAN",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": true,
+          "note": "Soft-knee peak limiter keeping audio samples within [-1, 1]."
+        },
+        {
+          "name": "export_stems",
+          "type": "BOOLEAN",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": false,
+          "note": "Export aligned lossless audio stems alongside the video."
+        },
+        {
+          "name": "stem_format",
+          "type": "COMBO",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": "wav",
+          "options": [
+            "wav",
+            "flac"
+          ],
+          "note": "Lossless stem format (wav or flac)."
+        },
+        {
+          "name": "export_subtitles",
+          "type": "BOOLEAN",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": false,
+          "note": "Export paired .srt / .vtt subtitle sidecar(s) when a timeline is supplied."
+        },
+        {
+          "name": "subtitle_format",
+          "type": "COMBO",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": "srt",
+          "options": [
+            "srt",
+            "vtt",
+            "both"
+          ],
+          "note": "Subtitle sidecar format (srt, vtt, or both)."
+        },
+        {
+          "name": "subtitle_source",
+          "type": "COMBO",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": "both",
+          "options": [
+            "dialogue",
+            "timed_text",
+            "both"
+          ],
+          "note": "Subtitle cue source (dialogue, timed_text, or both)."
+        },
+        {
+          "name": "subtitle_include_speakers",
+          "type": "BOOLEAN",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": false,
+          "note": "Prefix dialogue captions with speaker names."
+        },
+        {
+          "name": "burn_in_captions",
+          "type": "BOOLEAN",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": false,
+          "note": "Burn open captions directly into decoded video frames (requires Pillow)."
+        },
+        {
+          "name": "in_frame",
+          "type": "INT",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": -1,
+          "note": "Inclusive start frame for range export (-1 = full sequence)."
+        },
+        {
+          "name": "out_frame",
+          "type": "INT",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": -1,
+          "note": "Exclusive end frame for range export (-1 = full sequence)."
         }
       ],
       "outputs": [
@@ -2710,7 +3035,7 @@
         },
         {
           "name": "segment",
-          "type": "SEGMENT",
+          "type": "H3C_SEGMENT",
           "optional": true,
           "advanced": false,
           "lazy": false,
@@ -2723,11 +3048,11 @@
           "advanced": false,
           "lazy": false,
           "default": "raw",
-          "note": "raw (default): native BigVGAN [-1, 1] gain matching continuous export. std5: ComfyUI VAEDecodeAudio per-clip max(1, std*5) normalization.",
           "options": [
             "raw",
             "std5"
-          ]
+          ],
+          "note": "raw (default): native BigVGAN [-1, 1] gain matching continuous export. std5: ComfyUI VAEDecodeAudio per-clip max(1, std*5) normalization."
         },
         {
           "name": "halo_ticks",
@@ -2754,11 +3079,11 @@
           "advanced": true,
           "lazy": false,
           "default": "full_clip",
-          "note": "full_clip: full segment length for H3 Save Segment / RIFE / upscalers; new_frames_only: lightweight 1-chunk-warmed decode of only new frames for fast preview.",
           "options": [
             "full_clip",
             "new_frames_only"
-          ]
+          ],
+          "note": "full_clip: full segment length for H3 Save Segment / RIFE / upscalers; new_frames_only: lightweight 1-chunk-warmed decode of only new frames for fast preview."
         },
         {
           "name": "vae_calibrator_strength",
@@ -2776,6 +3101,11 @@
           "advanced": true,
           "lazy": false,
           "default": "auto",
+          "options": [
+            "auto",
+            "overlap_add",
+            "off"
+          ],
           "note": "Video VAE streaming mode: auto, overlap_add, or off."
         },
         {
@@ -2867,7 +3197,7 @@
           "optional": false,
           "advanced": false,
           "lazy": false,
-          "default": "-1",
+          "default": -1,
           "note": "-1 continues the latest segment. N continues segment N; saving replaces N+1 and later, keeping the old takes in takes/. 0 starts over as segment 1."
         },
         {
@@ -2891,7 +3221,7 @@
       "outputs": [
         {
           "name": "sequence",
-          "type": "SEQUENCE",
+          "type": "H3C_SEQUENCE",
           "optional": false,
           "advanced": false,
           "lazy": false
@@ -2941,7 +3271,7 @@
       "inputs": [
         {
           "name": "sequence",
-          "type": "SEQUENCE",
+          "type": "H3C_SEQUENCE",
           "optional": false,
           "advanced": false,
           "lazy": false
@@ -2961,13 +3291,13 @@
           "advanced": false,
           "lazy": false,
           "default": "39",
-          "note": "Frames carried from the previous segment: 22 = 0.9 s, 39 = 1.6 s, 90 = 3.75 s, 141 = 5.9 s. Longer carries more memory but leaves fewer new frames.",
           "options": [
             "22",
             "39",
             "90",
             "141"
-          ]
+          ],
+          "note": "Frames carried from the previous segment: 22 = 0.9 s, 39 = 1.6 s, 90 = 3.75 s, 141 = 5.9 s. Longer carries more memory but leaves fewer new frames."
         },
         {
           "name": "carry_audio",
@@ -3009,11 +3339,11 @@
           "advanced": false,
           "lazy": false,
           "default": "freeze",
-          "note": "freeze: freeze carried audio in the target latent. guide: keep target audio free (audio_mask=1.0) and condition via native cond_audio keyframe.",
           "options": [
             "freeze",
             "guide"
-          ]
+          ],
+          "note": "freeze: freeze carried audio in the target latent. guide: keep target audio free (audio_mask=1.0) and condition via native cond_audio keyframe."
         },
         {
           "name": "soft_prefix_sigma",
@@ -3032,6 +3362,14 @@
           "lazy": false,
           "default": 3,
           "note": "Trailing carried prefix video tokens ramped smoothly up to soft_prefix_sigma while leading anchor tokens stay frozen at 0.0."
+        },
+        {
+          "name": "model",
+          "type": "MODEL",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "note": "Optional model pass-through. When soft_prefix_sigma > 0, attaches a lightweight OUTER_SAMPLE wrapper that restores exact carried prefix tokens immediately after sampling so VAEDecode and H3C_SeamLatentPolish see zero prefix drift. Passed through untouched when soft_prefix_sigma == 0.0."
         }
       ],
       "outputs": [
@@ -3058,7 +3396,7 @@
         },
         {
           "name": "segment",
-          "type": "SEGMENT",
+          "type": "H3C_SEGMENT",
           "optional": false,
           "advanced": false,
           "lazy": false
@@ -3066,6 +3404,13 @@
         {
           "name": "info",
           "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "model",
+          "type": "MODEL",
           "optional": false,
           "advanced": false,
           "lazy": false
@@ -3152,13 +3497,12 @@
           "optional": false,
           "advanced": false,
           "lazy": false,
-          "default": "SCOPES[0]",
-          "note": "Legacy scope setting (retired).",
+          "default": "empty boxes",
           "options": [
-            "all",
-            "later",
-            "this box"
-          ]
+            "empty boxes",
+            "every unrendered box"
+          ],
+          "note": "Legacy scope setting (retired)."
         },
         {
           "name": "state",
@@ -3194,13 +3538,16 @@
           "advanced": true,
           "lazy": false,
           "default": "medium",
-          "note": "Legacy reasoning effort setting.",
           "options": [
             "off",
+            "minimal",
             "low",
             "medium",
-            "high"
-          ]
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "note": "Legacy reasoning effort setting."
         },
         {
           "name": "writing_mode",
@@ -3208,11 +3555,14 @@
           "optional": false,
           "advanced": false,
           "lazy": false,
-          "default": "WRITING_MODES[0]",
-          "note": "Retired setting kept for saved-workflow compatibility.",
+          "default": "fast",
           "options": [
-            "single_pass"
-          ]
+            "fast",
+            "reviewed (slow)",
+            "guide checked (fast)",
+            "guide enforced (experimental)"
+          ],
+          "note": "Retired setting kept for saved-workflow compatibility."
         },
         {
           "name": "vision_base_url",
@@ -3248,11 +3598,17 @@
           "advanced": true,
           "lazy": false,
           "default": "same as boxes",
-          "note": "Legacy initial story thinking setting.",
           "options": [
             "same as boxes",
-            "*THINKING"
-          ]
+            "off",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "note": "Legacy initial story thinking setting."
         },
         {
           "name": "idea_images",
@@ -3285,7 +3641,7 @@
       "outputs": [
         {
           "name": "story",
-          "type": "STORY",
+          "type": "H3C_STORY",
           "optional": false,
           "advanced": false,
           "lazy": false
@@ -3431,6 +3787,46 @@
       "description": "Human-attested close of a held managed job. Requires explicit reason and matching held prompt id."
     },
     {
+      "name": "h3_apply_prompt_preset",
+      "category": "presets",
+      "category_label": "Prompt Presets",
+      "routes": [
+        "POST /h3c/prompt-presets/apply"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": false,
+      "open_world": false,
+      "parameters": [
+        "preset_id",
+        "target",
+        "expected_revision",
+        "box_ids"
+      ],
+      "description": "Apply a workspace or built-in prompt preset / visual style moodboard to one or more clips in a saved project: imports style reference images into unused image17+ Studio picture slots, merges look text fields and clip_loras onto targeted clips (or all clips when box_ids is omitted), preserves subject_state/action_chain/dialogue, and reports any missing local LoRAs."
+    },
+    {
+      "name": "h3_backup_settings",
+      "category": "projects",
+      "category_label": "Projects & checkpoints",
+      "routes": [
+        "GET /h3c/projects/backup-settings",
+        "POST /h3c/projects/backup-settings"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "action",
+        "enabled",
+        "interval_minutes",
+        "max_auto_backups",
+        "pre_destructive_enabled"
+      ],
+      "description": "Read or update global automatic project backup preferences (enabled, interval_minutes, max_auto_backups, pre_destructive_enabled)."
+    },
+    {
       "name": "h3_batch_jobs",
       "category": "jobs",
       "category_label": "Jobs",
@@ -3508,6 +3904,7 @@
         "action",
         "project_id",
         "name",
+        "kind",
         "checkpoint_id",
         "target",
         "expected_revision",
@@ -3596,6 +3993,59 @@
         "preset_id"
       ],
       "description": "Delete a user-created workspace prompt preset by id (built-in presets are read-only and cannot be deleted)."
+    },
+    {
+      "name": "h3_delivery_queue",
+      "category": "timeline",
+      "category_label": "Timeline & render",
+      "routes": [
+        "POST /h3c/timeline/delivery-queue/jobs",
+        "GET /h3c/timeline/delivery-queue/jobs",
+        "POST /h3c/timeline/delivery-queue/start",
+        "POST /h3c/timeline/delivery-queue/jobs/{id}/cancel",
+        "POST /h3c/timeline/delivery-queue/jobs/{id}/retry"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": false,
+      "open_world": false,
+      "parameters": [
+        "action",
+        "target",
+        "expected_revision",
+        "job_id",
+        "sequence",
+        "state",
+        "auto_start",
+        "jobs",
+        "quality",
+        "color_match",
+        "loudness_preset",
+        "declick_seams",
+        "balance_clips",
+        "profile",
+        "container",
+        "video_codec",
+        "crf",
+        "video_bitrate",
+        "audio_format",
+        "audio_bitrate",
+        "audio_routing",
+        "generated_gain_db",
+        "soundtrack_gain_db",
+        "audio_clip_protection",
+        "loudness_target_lufs",
+        "export_stems",
+        "stem_format",
+        "export_subtitles",
+        "subtitle_format",
+        "subtitle_source",
+        "subtitle_include_speakers",
+        "burn_in_captions",
+        "in_frame",
+        "out_frame"
+      ],
+      "description": "Manage the persistent server-side sequential delivery render queue: enqueue one or more delivery presets, list jobs and finished outputs, start sequential Render All processing, cancel a queued or active job, or retry a failed/cancelled job."
     },
     {
       "name": "h3_download_media",
@@ -4302,7 +4752,7 @@
         "tags",
         "carry_ms"
       ],
-      "description": "Convert a raw H3 prompt or saved clip/layer into structured `prompt_spec` v1 JSON via `/h3c/prompts/convert` (`deterministic` instant parser or `ai` prose decomposition; read-only preview \u2014 save via `h3_timeline_edit` `set_prompt_spec`)."
+      "description": "Convert a raw H3 prompt or saved clip/layer into structured `prompt_spec` v1 JSON via `/h3c/prompts/convert` (`deterministic` instant parser or `ai` prose decomposition; read-only preview — save via `h3_timeline_edit` `set_prompt_spec`)."
     },
     {
       "name": "h3_prompt_fields",
@@ -4554,11 +5004,13 @@
       "parameters": [
         "title",
         "fields",
+        "style_images",
+        "clip_loras",
         "category",
         "description",
         "preset_id"
       ],
-      "description": "Create a new workspace prompt preset (when preset_id is omitted) or update an existing workspace preset with partial prompt_spec shot fields (style, composition, camera_chain, lighting)."
+      "description": "Create a new workspace prompt preset / visual style moodboard (when preset_id is omitted) or update an existing workspace preset with partial prompt_spec shot fields (style, composition, camera_chain, lighting), optional style_images (up to 16), and optional clip_loras."
     },
     {
       "name": "h3_scene_map_images",
@@ -5079,7 +5531,7 @@
         "operations",
         "ripple_markers"
       ],
-      "description": "Revision-checked, uint64-safe NLE, Structured Prompt JSON (prompt_spec), Join Bridges, Cast/Bible & Story editor: boxes, seamless loop, long-chain settings (set_chain_settings), trims, bidirectional generative extend (extend_clip head/tail), non-destructive retiming (retime_box), splits, freezes, patches (including `visual_boxes` and `lock_to_boxes`, which auto-compiles `spatial_mask` via `/h3c/patches/mask-from-boxes`), markers (with automatic `ripple_markers=True` marker rippling and sequence-bounds clamping across clip edits), layers, bridges (insert/flf2va/edit with 1- or 2-axis bridge_camera including optional secondary_movement_id/secondary_variant_id/secondary_movement/secondary_direction), prompt_spec (set/patch/detach incl. shots[].camera_chain secondary_* \u2014 default for new/advanced-mode clips; keep all camera/framing/lens/focus/bokeh strictly inside shots[].composition + shots[].camera_chain), audio, scene maps, Cast entities/style/links/schedules, and timeline.story. Native saves surface `prompt_warnings` whenever structured clips have lint warnings."
+      "description": "Revision-checked, uint64-safe NLE, Structured Prompt JSON (prompt_spec), Join Bridges, Cast/Bible & Story editor: boxes, seamless loop, long-chain settings (set_chain_settings), trims, bidirectional generative extend (extend_clip head/tail), non-destructive retiming (retime_box), splits, freezes, patches (including `visual_boxes` and `lock_to_boxes`, which auto-compiles `spatial_mask` via `/h3c/patches/mask-from-boxes`), markers (with automatic `ripple_markers=True` marker rippling and sequence-bounds clamping across clip edits), layers, bridges (insert/flf2va/edit with 1- or 2-axis bridge_camera including optional secondary_movement_id/secondary_variant_id/secondary_movement/secondary_direction), prompt_spec (set/patch/detach incl. shots[].camera_chain secondary_* — default for new/advanced-mode clips; keep all camera/framing/lens/focus/bokeh strictly inside shots[].composition + shots[].camera_chain), audio, scene maps, Cast entities/style/links/schedules, and timeline.story. Native saves surface `prompt_warnings` whenever structured clips have lint warnings."
     },
     {
       "name": "h3_timeline_export_nle",
@@ -5253,7 +5705,8 @@
           "h3_project_import_json",
           "h3_project_import_archive",
           "h3_project_manage",
-          "h3_checkpoints"
+          "h3_checkpoints",
+          "h3_backup_settings"
         ],
         "source": "docs/MCP.md"
       },
@@ -5351,6 +5804,7 @@
         ],
         "tools": [
           "h3_timeline_build_video",
+          "h3_delivery_queue",
           "h3_timeline_status"
         ],
         "source": "guide/output/full-video-and-projects.md"
@@ -5731,7 +6185,8 @@
         "tools": [
           "h3_list_prompt_presets",
           "h3_save_prompt_preset",
-          "h3_delete_prompt_preset"
+          "h3_delete_prompt_preset",
+          "h3_apply_prompt_preset"
         ],
         "source": "docs/MCP.md"
       },
@@ -5773,7 +6228,7 @@
         "source": "docs/research/2026-11-08-mcp-capability-audit.md"
       }
     },
-    "route_count": 134
+    "route_count": 143
   },
   "guided": {
     "goals": [
@@ -5825,7 +6280,7 @@
       {
         "id": "long_continuous",
         "title": "Long continuous sequence",
-        "subtitle": "Chain 5\u201312+ continuing clips or >15 s shots without color burn or contrast drift.",
+        "subtitle": "Chain 5–12+ continuing clips or >15 s shots without color burn or contrast drift.",
         "recommended_view": "classic",
         "nodes": [
           "H3C_Timeline",
@@ -5933,7 +6388,7 @@
           "carry_audio": "On",
           "join_mode": "Cut + Video Layers (+ Video / Overlaps switch) or Join Bridge (FLF2VA Insert / In-Place Replace)",
           "memory_mode": "selected (up to 3 pinned moments) or cast + scene",
-          "bridge_mode": "flf2va (37f) or edit (29f) with 1\u20132 axis Visual Camera Picker + AI Draft Bridge",
+          "bridge_mode": "flf2va (37f) or edit (29f) with 1–2 axis Visual Camera Picker + AI Draft Bridge",
           "cache_mode": "use"
         },
         "tools": [
@@ -6347,7 +6802,7 @@
         "schema_val": "scene_tail",
         "what_h3_sees": "Only the latest 5f moment of the preceding clip in the current scene (no frame-0 anchor, no 22f replay)",
         "new_scene_behavior": "Starts empty on New scene",
-        "speech_rule": "Always compact 5f window \u2014 safe around dialogue",
+        "speech_rule": "Always compact 5f window — safe around dialogue",
         "best_for": "Long continuing/cut chains where character posture or blocking has evolved since clip 1.",
         "guide_url": "../continuity/visual-memory/"
       },
@@ -6357,7 +6812,7 @@
         "schema_val": "framepack",
         "what_h3_sees": "O(1) 3-tier pyramid: 1x Phase-0 scene root + top-K H/2 x W/2 landmarks + 1x tail horizon",
         "new_scene_behavior": "Starts fresh pyramid at new scene root (or re-anchors recurring location)",
-        "speech_rule": "Compact 5f landmark tokens \u2014 safe around dialogue",
+        "speech_rule": "Compact 5f landmark tokens — safe around dialogue",
         "best_for": "10-50+ clip multi-angle scenes without Qwen3-VL / Veda reference token blowup.",
         "guide_url": "../continuity/visual-memory/"
       },
