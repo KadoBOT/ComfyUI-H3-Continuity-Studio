@@ -5,7 +5,7 @@ import * as tracks from '../../web/h3c_tracks.mjs';
 import * as model from '../../web/h3c_timeline_model.mjs';
 import * as shotPreview from '../../web/h3c_shot_preview.mjs';
 import {overlapPairs, visibleSpans} from '../../web/h3c_track_editor.mjs';
-import {captureWindows, resolveWindows, outputWindows, timelineAudioParts} from '../../web/h3c_audio_windows.mjs';
+import {captureWindows, resolveWindows, indexAudioParts, outputWindows, timelineAudioParts} from '../../web/h3c_audio_windows.mjs';
 import {buildSequencePlaylist} from '../../web/h3c_sequence_player.mjs';
 import {applyBulkFrames, applyBulkExact, summarizeBulkSelection} from '../../web/h3c_bulk_inspector.mjs';
 
@@ -2307,6 +2307,152 @@ test('describeBox x 100 with renderIndex stays fast on a 100-clip multi-track ti
   times.sort((a, b) => a - b);
   const medianMs = times[Math.floor(times.length / 2)];
   assert.ok(medianMs < 15, `describeBox x 100 with renderIndex should stay well under 15ms, got ${medianMs.toFixed(2)}ms`);
+});
+
+test('indexAudioParts + outputWindows matches unindexed outputWindows across unmapped, unsorted/duplicate, reversed/retimed, box_locked, and through_bridges cases', () => {
+  const parts = [
+    {frames: 0, coverage: []},
+    {frames: 12, coverage: [], inserted: false},
+    {frames: 96, coverage: [{box: 'a', first: 0, frames: 96}]},
+    {frames: 12, coverage: []},
+    {frames: 48, coverage: [{box: 'b', first: 0, frames: 48}]},
+    {frames: 48, coverage: [{box: 'b', first: 48, frames: 48}]},
+    {frames: 12, coverage: []},
+    {frames: 96, coverage: [{box: 'rev', first: 0, frames: 96, speed: 1.0, reverse: true, source_start: 0, source_end: 96, visible_frames: 96}]},
+    {frames: 0, coverage: []},
+    {frames: 96, coverage: [{box: 'c', first: 0, frames: 96}]},
+  ];
+  const partsIndex = indexAudioParts(parts);
+
+  // Unmapped clips across edge cases: normal, crossing bridges, non-inserted gap, negative start, zero duration, past end
+  const unmappedClips = [
+    {slot: 'audio1', start: 0, source_start: 0, duration: 15},
+    {slot: 'audio1', start: 0.25, source_start: 1.5, duration: 8},
+    {slot: 'audio1', start: 4.5, source_start: 2, duration: 5},
+    {slot: 'audio1', start: -1, source_start: 0, duration: 3},
+    {slot: 'audio1', start: -5, source_start: 0, duration: 2},
+    {slot: 'audio1', start: 0, source_start: 0, duration: 0},
+    {slot: 'audio1', start: 50, source_start: 0, duration: 4},
+  ];
+  for (const clip of unmappedClips) {
+    const wins = [{box: null, offset: 0, start: clip.start, source_start: clip.source_start, duration: clip.duration}];
+    assert.deepEqual(
+      outputWindows(clip, wins, parts, partsIndex),
+      outputWindows(clip, wins, parts),
+    );
+  }
+
+  // Duplicate and unsorted box windows + through_bridges with 1e-9 boundaries
+  const unsortedWindows = [
+    {box: 'c', offset: 0, source_start: 14, duration: 4},
+    {box: 'b', offset: 2, source_start: 12, duration: 2 - 5e-10},
+    {box: 'a', offset: 0, source_start: 0, duration: 4 - 5e-10},
+    {box: 'b', offset: 4e-10, source_start: 4.5, duration: 2},
+    {box: 'b', offset: 0, source_start: 99, duration: 1},
+  ];
+  for (const clip of [
+    {slot: 'audio1', start: 0, source_start: 0, duration: 15, through_bridges: true},
+    {slot: 'audio1', start: 0, source_start: 0, duration: 15, box_locked: true},
+    {slot: 'audio1', start: 0, source_start: 0, duration: 15, box_windows: {version: 1, by_box: {}}},
+  ]) {
+    assert.deepEqual(
+      outputWindows(clip, unsortedWindows, parts, partsIndex),
+      outputWindows(clip, unsortedWindows, parts),
+    );
+  }
+
+  // Single-box locked reversed clip
+  const revClip = {
+    slot: 'audio1',
+    start: 0,
+    source_start: 0,
+    duration: 4,
+    box_windows: {
+      version: 1,
+      source: {source: 'audio1'},
+      placement: {start: 0, source_start: 0, duration: 4},
+      by_box: {rev: {offset: 0.5, source_start: 10.0, duration: 1.5}},
+    },
+  };
+  const revWins = [{box: 'rev', offset: 0.5, start: 0.5, source_start: 10.0, duration: 1.5}];
+  assert.deepEqual(
+    outputWindows(revClip, revWins, parts, partsIndex),
+    outputWindows(revClip, revWins, parts),
+  );
+});
+
+test('tracks.visibleClipAt and tracks.isBridgeOccluded with visibleSpans match unindexed results and avoid per-bridge allocations', () => {
+  const baseState = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: '',
+    tracks: [
+      {id: 'v1', type: 'video', name: 'Video 1'},
+      {id: 'v2', type: 'video', name: 'Video 2'},
+    ],
+    boxes: [
+      {id: 'A', track: 'v1', start: 0, frames: 48, exact: true, cut: true, prompt: 'A', seed: 1},
+      {id: 'B', track: 'v1', start: 48, frames: 72, exact: true, cut: true, prompt: 'B', seed: 2},
+      {id: 'D', track: 'v1', start: 144, frames: 48, exact: true, cut: true, prompt: 'D', seed: 4},
+      {id: 'E', track: 'v1', start: 192, frames: 48, exact: true, cut: true, prompt: 'E', seed: 5},
+      {id: 'C', track: 'v2', start: 24, frames: 48, exact: true, cut: true, prompt: 'C', seed: 3},
+      {id: 'F', track: 'v2', start: 168, frames: 48, exact: true, cut: true, prompt: 'F', seed: 6, disabled: true},
+    ],
+    bridges: [
+      {before: 'B', frames: 12},
+      {before: 'E', frames: 12},
+    ],
+  }));
+
+  const variants = [
+    baseState,
+    // overlap_switch holding B visible across cut=48 even when C starts at 48
+    (() => {
+      const s = structuredClone(baseState);
+      s.boxes.find(b => b.id === 'C').start = 48;
+      s.overlap_switches = [{id: 'sw1', from: 'B', to: 'C', at: 72, fade: 0, sound: 'screen'}];
+      return s;
+    })(),
+    // cutaway ending exactly at cut=48
+    (() => {
+      const s = structuredClone(baseState);
+      s.boxes.find(b => b.id === 'C').start = 0;
+      return s;
+    })(),
+  ];
+
+  const probeFrames = [-5, -1, NaN, 0, 23, 24, 47, 48, 71, 72, 119, 120, 130, 143, 144, 168, 191, 192, 239, 240, 300];
+  for (const state of variants) {
+    const idxNoSpans = tracks.buildIndex(state);
+    const idxWithSpans = tracks.buildIndex(state);
+    idxWithSpans.visibleSpans = tracks.visibleSpans(state, idxWithSpans);
+
+    for (const frame of probeFrames) {
+      const expected = tracks.visibleClipAt(state, frame);
+      assert.equal(tracks.visibleClipAt(state, frame, idxNoSpans), expected, `lazy-cached visibleClipAt mismatch at frame ${frame}`);
+      assert.equal(tracks.visibleClipAt(state, frame, idxWithSpans), expected, `visibleSpans visibleClipAt mismatch at frame ${frame}`);
+    }
+    assert.ok(idxNoSpans.disabledIds instanceof Set, 'lazy cache should populate disabledIds on trackIndex');
+    assert.ok(idxNoSpans.priority instanceof Map, 'lazy cache should populate priority on trackIndex');
+
+    for (const boxId of ['A', 'B', 'C', 'D', 'E', 'F', 'missing']) {
+      const expected = tracks.isBridgeOccluded(state, boxId);
+      assert.equal(tracks.isBridgeOccluded(state, boxId, idxNoSpans), expected, `lazy-cached isBridgeOccluded mismatch for ${boxId}`);
+      assert.equal(tracks.isBridgeOccluded(state, boxId, idxWithSpans), expected, `visibleSpans isBridgeOccluded mismatch for ${boxId}`);
+    }
+
+    // Verify zero state scans / Set / Map allocations when visibleSpans is present on trackIndex
+    const guardedState = new Proxy(state, {
+      get(_target, prop) {
+        throw new Error(`isBridgeOccluded with visibleSpans should not read state.${String(prop)}`);
+      },
+    });
+    for (const boxId of ['A', 'B', 'E', 'missing']) {
+      assert.equal(
+        tracks.isBridgeOccluded(guardedState, boxId, idxWithSpans),
+        tracks.isBridgeOccluded(state, boxId),
+      );
+    }
+  }
 });
 
 test('snapshotClipPlacements matches unindexed placement calculations and scales near-linearly with reconcileMarkers from 100 to 400 multi-track clips', () => {
