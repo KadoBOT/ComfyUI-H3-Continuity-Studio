@@ -133,8 +133,10 @@ def _decode_container_audio(audio_path: str) -> tuple[torch.Tensor | None, int]:
                 return None, rate
             merged = np.concatenate(chunks, axis=1)
             return torch.from_numpy(np.ascontiguousarray(merged)).float(), rate
-    except (OSError, ValueError, av.error.FFmpegError):
-        return None, DEFAULT_AUDIO_SAMPLE_RATE
+    except (OSError, ValueError, av.error.FFmpegError) as exc:
+        raise ValueError(
+            f"H3 Chunk Media Source: failed to decode audio from {os.path.basename(audio_path)}: {exc}"
+        ) from exc
 
 
 def _normalize_waveform_2d(wave: torch.Tensor) -> torch.Tensor:

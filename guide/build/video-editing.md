@@ -38,6 +38,18 @@ Plain-key shortcuts stay active across the Studio whenever focus is outside text
 | ++ctrl+z++ / ++ctrl+y++ (++cmd+z++ / ++cmd+shift+z++) | Undo / Redo (covers trims, splits, patches, bypass, comping, promote, flatten, and markers). |
 | ++ctrl++ + wheel | Zoom the Timeline (up to 16×). |
 
+When the Stage bounding-box overlay (**Draw boxes on Stage**) is open, focus-aware keyboard and single-pointer controls adjust boxes without dragging:
+
+| Stage box control | Action |
+| --- | --- |
+| ++enter++ / ++space++ | Select the focused bounding box on Stage. |
+| ++esc++ | Dismiss an active single-pointer edge stepper first, or close the Stage box overlay. |
+| Arrow keys (++arrow-left++ / ++arrow-right++ / ++arrow-up++ / ++arrow-down++) | Nudge the selected box by `0.5%`, or resize a focused edge/corner handle by `0.5%`. |
+| ++shift++ + Arrow keys / ++page-up++ / ++page-down++ | Resize by `5%` on a focused edge/corner handle (`PageUp` / `PageDown` also resizes the selected box by `5%`; `Shift` + Arrow on a selected box resizes its right/bottom edges by `0.5%`). |
+| ++home++ / ++end++ | Jump a focused edge handle to its minimum or maximum bounds. |
+| Click an edge handle | Open single-pointer stepper buttons for fine (`0.5%`) and coarse (`5%`) resizing without dragging. |
+| ++delete++ / ++backspace++ | Remove the selected Stage box. |
+
 !!! tip "Marking across a cut"
     If **In** falls inside clip *N* and **Out** falls inside the adjacent clip *N+1*, clicking **Edit range** detects the cross-cut selection and opens the **Join & Bridge** panel for that cut instead of showing an error.
 
@@ -45,7 +57,7 @@ Plain-key shortcuts stay active across the Studio whenever focus is outside text
 
 Every structural edit below runs without copying MP4 or `.safetensors` files and without invalidating rendered takes:
 
-- **Left and right source trim (`trim_in` / `trim_out`):** Dragging either edge of a *rendered* clip trims its visible span instantly while keeping the full rendered take recoverable up to its full length. In expanded track mode, dragging the left edge advances the clip's start position in lockstep so the right edge stays anchored without marking the take outdated. To change an unrendered clip's target generation length, drag its right edge or edit **Frames** in **Settings**.
+- **Left and right source trim (`trim_in` / `trim_out`):** Dragging either edge of a *rendered* clip trims its visible span instantly while keeping the full rendered take recoverable up to its full length. In expanded track mode, dragging the left edge advances the clip's start position in lockstep so the right edge stays anchored without marking the take outdated. To change an unrendered clip's target generation length, drag its right edge or edit **Frames** in **Continuity**.
 - **Slip and Slide (++shift++ + drag):** Hold ++shift++ and drag the body of a trimmed clip to **slip** its `[trim_in, trim_out]` window inside the rendered take without changing its visible duration or position. Hold ++shift++ and drag a shared cut seam between two trimmed clips to **slide** the cut point (`A.trim_out` and `B.trim_in`, plus `B.start` in expanded track mode, move together).
 - **Razor Split (++s++):** Splits a rendered clip at the playhead. The left half keeps the native manifest segment and trims `trim_out`; the right half becomes an independent clip referencing the original immutable take via `source_take` (`cut: true`) with zero file duplication. Patches wholly before or after the split stay with their half, and a patch straddling the split crops cleanly across both halves. Re-rendering the right half later turns it into its own native segment; ++ctrl+z++ restores the single clip.
 - **Branch clip (Branch from frame):** Click **Branch clip** in the transport bar while parked inside a rendered clip. Studio trims the clip's `trim_out` to the playhead (snapping to a zero-VAE carry boundary when needed) and inserts a fresh continuing clip (`Continue`) anchored directly to the kept prefix—no re-render of the original clip and no flattening required.
@@ -156,6 +168,7 @@ Both **Visual AI** (`ai_chunk`) and **Fix frame** (`keyframe_chunk`) patches inc
 1. **Draw boxes on Stage (AI feedback & moving-camera keyframes):** Click **Draw boxes on Stage** to draw up to 8 numbered, letterbox-accurate boxes (`#1`–`#8`) directly over the clip's base take video:
     - Tag each box as red **Change** (what to alter or remove) or green **Keep** (what to preserve), with an optional short inline **Note** (`<= 200` chars).
     - Scrub or step frames with the Timeline transport (`Space`, `J`/`K`/`L`, `←`/`→`) while the overlay is open and drag/resize a box on another frame to add automatic linear keyframes, or click **Hide at fN** to mark temporary occlusions cleanly.
+    - Use full keyboard and single-pointer controls on any Stage box: press **Enter** or **Space** to select a focused box, **Esc** to dismiss an open edge stepper or close the overlay, **Arrow** keys to nudge by `0.5%` (or resize a focused edge/corner handle by `0.5%`), **Shift+Arrow** and **PageUp** / **PageDown** for `5%` resizing, **Home** / **End** to jump a focused edge handle to its bounds, click any edge handle for single-pointer stepper buttons, and press **Delete** or **Backspace** to remove the selected box.
     - Drawn boxes persist on the patch (`patch.visual_boxes`, full Undo/Redo) without invalidating rendered takes until you lock pixels or re-render, and are immediately burned onto frames/video sent to **AI Assist** (never onto MiniMax H3 pixels).
 2. **Try before locking — 1-click "Lock pixels outside Change boxes":** Test an unmasked AI-drafted patch first, or tick **Lock pixels outside Change boxes** (`patch.lock_to_boxes`, off by default) and set **Feather px** (`0`–`128` px, default `16`). Studio compiles your red **Change** box(es)—including multi-frame keyframes and occlusions, ignoring green **Keep** boxes—via `POST /h3c/patches/mask-from-boxes` into an immutable keyframed `patch.spatial_mask` under `output/h3_previews/`. Unchecking the toggle clears `spatial_mask` while keeping your drawn boxes intact. When removing an object with region lock enabled and `@chunk` still active, consider enabling **Allow major motion or lip-sync changes (drop `@chunk` video lock)** in **Settings** so `<Video 1>` does not re-draw the removed object inside the box.
 3. **Advanced brush mask (optional freehand / PNG upload):** Expand **Advanced brush mask** inside the same card to paint freehand masks directly on Stage (**Edit brush mask on Stage** with **Brush**, **Eraser**, **Rectangle**, **Brush px**, and **Invert**) or click **Upload mask** to attach an existing grayscale PNG. Saving a custom painted or uploaded mask turns off `lock_to_boxes` so box edits never overwrite your hand-painted mask.
@@ -186,11 +199,11 @@ Studio automatically selects the fastest lossless path and labels the button acc
 
 | Mode | Button label | When it runs | How it works |
 | --- | --- | --- | --- |
-| **Instant Flatten (CPU)** | **Bake edits (instant)** | All active spans align on the 17-frame grid with `Fade In = 0`, `Fade Out = 0`, and no gain envelopes, freezes, or legacy layers (including a single full-clip unfaded AI patch). | Stitches H3 `.safetensors` latents and media directly on CPU with zero VAE loss. |
-| **GPU Flatten** | **Bake edits** | The comp includes edge fades, off-grid trims/spans, CPU Mute/Duck gain envelopes, a freeze hold, or legacy video layers. | Queues a short ComfyUI pass (~5 s) that encodes the composited video and audio through the VAEs so the flattened take stays a full first-class anchor for **Continue**, future patches, **H3 Continuity Protection** (passed through during flatten), and visual memory. |
+| **Instant Flatten (CPU)** | **Bake edits (instant)** | All active spans align on the 17-frame grid with `Fade In = 0`, `Fade Out = 0`, normal playback (`speed == 1.0`, `reverse: false`), and no spatial masks, gain envelopes, freezes, or legacy layers (including a single full-clip unfaded, unmasked AI patch). | Stitches H3 `.safetensors` latents and media directly on CPU with zero VAE loss. |
+| **GPU Flatten** | **Bake edits** | The comp includes retimed or reversed clips (`speed != 1.0`, `reverse: true`), active spatial masks (`spatial_mask`), edge fades, off-grid trims/spans, CPU Mute/Duck gain envelopes, a freeze hold, or legacy video layers. | Queues a short ComfyUI pass (~5 s) that encodes the composited video and audio through the VAEs so the flattened take stays a full first-class anchor for **Continue**, future patches, **H3 Continuity Protection** (passed through during flatten), and visual memory. |
 
 !!! info "Unrendered-draft protection"
-    If an active (non-bypassed) AI patch on the clip has not been rendered yet, **Bake edits** stays disabled and names the draft patch. Render, bypass, or delete that draft first so unrendered work is never silently discarded.
+    Unrendered-draft blocking runs **first**—before legacy video layers, freeze holds, or retiming are evaluated. If an active (non-bypassed) AI patch on the clip has not been rendered yet, **Bake edits** stays disabled and names the draft patch. Render, bypass, or delete that draft first so unrendered work is never silently discarded.
 
 ## Unblocked Insertion Bridges and AI Draft Bridge
 
@@ -199,6 +212,6 @@ Insertion bridges no longer require an unedited, grid-exact clip on either side:
 - **Works across edited clips:** You can insert a bridge between trimmed (`trim_in`/`trim_out`), razor-split (`source_take`), exact-length (dropped-frame), outdated (`kept`), patched, or stacked clips as long as each side has at least **5 visible frames** (and no [locked recording](../sound/dialogue.md#lock-a-recording) forbids adding time).
 - **Automatic edge extraction:** On-grid intact edges slice latents directly with zero VAE re-encode; off-grid or faded/composited edges decode and encode the edge automatically through `H3C_Timeline.vae` (and `H3C_Timeline.audio_vae` when `carry_audio` is on).
 - **Edge-stale indicators:** Bridges track fingerprints of both adjacent edges (`before_edge_digest`, `after_edge_digest`). If you trim or patch an edge next to a rendered bridge, the Bridge panel shows an **Edge stale · re-render** badge so you know when to update it.
-- **AI Draft Bridge:** Inside **Settings → Bridge**, click **AI Draft Bridge** to have your wired `Generate Text` node (or HTTP AI backend) inspect both clips' boundary frames and prompts (across **Continuation Insert**, **First-to-Last Insert**, and **In-Place Replace (0s)** modes) and propose a transition prompt. Like chunk AI Assist, it never auto-renders.
+- **AI Draft Bridge:** Inside **Continuity → Bridge**, click **AI Draft Bridge** to have your wired `Generate Text` node (or HTTP AI backend) inspect both clips' boundary frames and prompts (across **Continuation Insert**, **First-to-Last Insert**, and **In-Place Replace (0s)** modes) and propose a transition prompt. Like chunk AI Assist, it never auto-renders.
 
 For zero-time cut transitions that keep total duration and locked audio intact, use **In-Place Replace (0s)** (`mode: "edit"`); legacy `mode: "replace"` bridges remain disabled—see [Joins and bridges](../continuity/joins-and-bridges.md#replacement-bridges).

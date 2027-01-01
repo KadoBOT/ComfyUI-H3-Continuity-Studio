@@ -21,9 +21,11 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 import copy
+import functools
 import logging
 import math
 import os
+import sys
 import threading
 import weakref
 from pathlib import Path
@@ -262,6 +264,53 @@ def _frame_center_time(token_idx: int) -> float:
 
 _REPLICA_LOCK = threading.Lock()
 _DEVICE_REPLICAS: weakref.WeakKeyDictionary[nn.Module, dict[str, nn.Module]] = weakref.WeakKeyDictionary()
+_SIDECAR_RUNNERS_LOCK = threading.Lock()
+_SIDECAR_RUNNERS: weakref.WeakSet[Any] = weakref.WeakSet()
+_UNLOAD_HOOK_LOCK = threading.Lock()
+_UNLOAD_HOOK_MARKER = "_h3c_learned_continuity_unload_hook"
+
+
+def clear_device_caches() -> None:
+    """Clear all GPU/device replicas and live sidecar LoRA device caches while keeping CPU singletons intact."""
+    with _REPLICA_LOCK:
+        _DEVICE_REPLICAS.clear()
+    with _SIDECAR_RUNNERS_LOCK:
+        runners = list(_SIDECAR_RUNNERS)
+    for runner in runners:
+        runner.clear_device_cache()
+
+
+def install_comfy_unload_hook(model_management_mod: Any | None = None) -> bool:
+    """Idempotently wrap ``comfy.model_management.unload_all_models`` to flush learned-continuity device caches.
+
+    Returns ``True`` when the unload hook is installed (or already installed), ``False`` if
+    ``comfy.model_management.unload_all_models`` is unavailable.
+    """
+    mm = model_management_mod
+    if mm is None:
+        try:
+            import comfy.model_management as mm  # type: ignore[import-not-found]
+        except Exception:
+            return False
+
+    with _UNLOAD_HOOK_LOCK:
+        orig = getattr(mm, "unload_all_models", None)
+        if not callable(orig):
+            return False
+        if getattr(orig, _UNLOAD_HOOK_MARKER, False):
+            return True
+
+        @functools.wraps(orig)
+        def _h3c_unload_all_models(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return orig(*args, **kwargs)
+            finally:
+                clear_device_caches()
+
+        setattr(_h3c_unload_all_models, _UNLOAD_HOOK_MARKER, True)
+        setattr(_h3c_unload_all_models, "_h3c_wrapped_unload_all_models", orig)
+        mm.unload_all_models = _h3c_unload_all_models
+        return True
 
 
 def _pause_malloc_graph():
@@ -292,6 +341,7 @@ def _module_for_device(mod: nn.Module, target_device: torch.device) -> Any:
     if _module_device(mod) == target_device:
         return mod
     dev_key = str(target_device)
+    created = False
     with _REPLICA_LOCK:
         per_dev = _DEVICE_REPLICAS.get(mod)
         if per_dev is None:
@@ -303,7 +353,10 @@ def _module_for_device(mod: nn.Module, target_device: torch.device) -> Any:
                 replica = copy.deepcopy(mod).to(target_device)
                 replica.eval()
             per_dev[dev_key] = replica
-        return replica
+            created = True
+    if created and "comfy.model_management" in sys.modules:
+        install_comfy_unload_hook()
+    return replica
 
 
 def _extract_leading_frozen_tokens(denoise_mask: torch.Tensor | None, t_tok: int) -> int:
@@ -389,6 +442,8 @@ class _SidecarLoRARunner:
         self._targets: tuple[tuple[nn.Module, str, torch.Tensor, torch.Tensor, float], ...] = tuple(targets)
         self.matched_keys: tuple[str, ...] = tuple(matched_keys)
         self.skipped_keys: tuple[str, ...] = tuple(unmatched_keys)
+        with _SIDECAR_RUNNERS_LOCK:
+            _SIDECAR_RUNNERS.add(self)
 
     @property
     def matched_count(self) -> int:
@@ -398,6 +453,11 @@ class _SidecarLoRARunner:
     def skipped_count(self) -> int:
         return len(self.skipped_keys)
 
+    def clear_device_cache(self) -> None:
+        """Release all cached device-resident LoRA weight tensors while keeping CPU source weights intact."""
+        with self._lock:
+            self._dev_cache.clear()
+
     def _get_device_weights(
         self,
         layer_key: str,
@@ -406,6 +466,7 @@ class _SidecarLoRARunner:
         device: torch.device,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         dev_key = str(device)
+        created = False
         with self._lock:
             per_dev = self._dev_cache.get(dev_key)
             if per_dev is None:
@@ -416,7 +477,10 @@ class _SidecarLoRARunner:
                 with _pause_malloc_graph():
                     pair = (down_cpu.to(device=device), up_cpu.to(device=device))
                 per_dev[layer_key] = pair
-            return pair
+                created = True
+        if created and "comfy.model_management" in sys.modules:
+            install_comfy_unload_hook()
+        return pair
 
     def run(
         self,
@@ -1071,7 +1135,7 @@ def _weight_cache_key(path: Path) -> tuple[str, int | None, int | None, int | No
 
 
 def clear_weight_caches() -> None:
-    """Clear all in-memory bundled weight caches in a thread-safe manner."""
+    """Clear all in-memory bundled weight caches and device replicas in a thread-safe manner."""
     global _CACHED_CALIBRATOR_PAIR, _CACHED_CALIBRATOR_KEY
     global _CACHED_SEAM_ADAPTER, _CACHED_SEAM_ADAPTER_KEY
     global _CACHED_SEAM_LORA, _CACHED_SEAM_LORA_KEY
@@ -1082,6 +1146,7 @@ def clear_weight_caches() -> None:
         _CACHED_SEAM_ADAPTER_KEY = None
         _CACHED_SEAM_LORA = None
         _CACHED_SEAM_LORA_KEY = None
+    clear_device_caches()
 
 
 def _strip_prefix(sd: dict[str, torch.Tensor], prefix: str) -> dict[str, torch.Tensor]:
@@ -1458,6 +1523,12 @@ def apply_seam_continuity_lora(
                 transformer_options,
             )
 
+        def _outer_sample_wrapper(executor: Any, *args: Any, **kwargs: Any) -> Any:
+            try:
+                return executor(*args, **kwargs)
+            finally:
+                runner.clear_device_cache()
+
         pe.add_wrapper_with_key(
             pe.WrappersMP.DIFFUSION_MODEL,
             "h3c_seam_continuity_lora_v1",
@@ -1469,6 +1540,13 @@ def apply_seam_continuity_lora(
             "matched": runner.matched_count,
             "skipped": runner.skipped_count,
         }
+        pe.add_wrapper_with_key(
+            pe.WrappersMP.OUTER_SAMPLE,
+            "h3c_seam_continuity_lora_v1",
+            _outer_sample_wrapper,
+            cloned.model_options,
+            is_model_options=True,
+        )
         return cloned
 
     if isinstance(model, nn.Module):
@@ -2533,3 +2611,6 @@ if _comfy_io is not None:
             summary = "; ".join(notes) if notes else "no active polish stages"
             info = f"{SEAM_POLISH_WHO}: {summary} (carryErr=0.0)."
             return _comfy_io.NodeOutput(out_latent, info)
+
+
+install_comfy_unload_hook()

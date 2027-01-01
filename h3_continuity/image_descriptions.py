@@ -840,7 +840,10 @@ def _run_local_textgen_vl(model_name, png_list, system_prompt, user_prompt, *, t
                 owns_gpu = turn is None or turn.owns_gpu.is_set()
                 if owns_gpu:
                     local_clip = None
-                    comfy.model_management.unload_all_models()
+                    try:
+                        comfy.model_management.unload_all_models()
+                    finally:
+                        story_vram._clear_learned_continuity_device_caches()
                     comfy.model_management.soft_empty_cache()
                     cleanup_ephemeral = getattr(comfy.model_management, 'cleanup_ephemeral_models', None)
                     if callable(cleanup_ephemeral):
