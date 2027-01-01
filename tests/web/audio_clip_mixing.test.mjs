@@ -1876,3 +1876,100 @@ test('addKeyframeAtPlayhead maps box_windows clips via resolveWindows segSpanSta
   );
 });
 
+test('AudioLanes.render and repeated renderLanes use read-only hasDrafts() without invoking promptDraftsReady() or canLeave()', () => {
+  const state = model.parseState(JSON.stringify({
+    boxes: [{id: 'b1', frames: 120, exact: true}],
+    audio_clips: [{
+      slot: 'audio1',
+      title: 'Score',
+      file: {type: 'input', filename: 'score.wav'},
+      start: 0,
+      source_start: 0,
+      duration: 5.0,
+      source_duration: 10.0,
+      in_full_video: true,
+      gain_db: 0,
+    }],
+  }));
+  let hasDraftsValue = false;
+  let canLeaveCalls = 0;
+  let promptDraftsReadyCalls = 0;
+  const editor = {
+    state,
+    readOnly: [],
+    playheadFrame: 48,
+    promptForm: {
+      hasDrafts: () => hasDraftsValue,
+      canLeave: () => {
+        canLeaveCalls += 1;
+        return !hasDraftsValue;
+      },
+    },
+    promptDraftsReady() {
+      promptDraftsReadyCalls += 1;
+      return this.promptForm.canLeave();
+    },
+    host: {
+      connected: () => ({audios: []}),
+      viewUrl: () => '',
+      undoStep() {},
+    },
+    commit() {
+      lanes.render(120);
+    },
+    inspect() {},
+  };
+  const lanes = new AudioLanes(editor);
+
+  // Initial render and repeated unchanged redraws must never invoke promptDraftsReady() / canLeave()
+  lanes.render(120);
+  const firstKfBtn = all(lanes.lanes).find((n) => n.classList?.contains('h3ct-audio-kf-add'));
+  assert.ok(firstKfBtn, 'renders +◆ button on initial render');
+  assert.equal(firstKfBtn.disabled, false, '+◆ button enabled when hasDrafts() is false');
+  assert.equal(canLeaveCalls, 0, 'initial render must not call promptForm.canLeave()');
+  assert.equal(promptDraftsReadyCalls, 0, 'initial render must not call promptDraftsReady()');
+
+  lanes.renderLanes();
+  lanes.render(120);
+  lanes.render(120);
+  const sameKfBtn = all(lanes.lanes).find((n) => n.classList?.contains('h3ct-audio-kf-add'));
+  assert.equal(sameKfBtn, firstKfBtn, 'unchanged repeated renders hit renderLanes cache key');
+  assert.equal(canLeaveCalls, 0, 'repeated unchanged renders must not call promptForm.canLeave()');
+  assert.equal(promptDraftsReadyCalls, 0, 'repeated unchanged renders must not call promptDraftsReady()');
+
+  // Toggling promptForm.hasDrafts() updates render cache key and disabled state without calling canLeave()
+  hasDraftsValue = true;
+  lanes.render(120);
+  const disabledLaneKfBtn = all(lanes.lanes).find((n) => n.classList?.contains('h3ct-audio-kf-add'));
+  const disabledInspectorAddBtn = all(lanes.settings).find((n) => n.classList?.contains('h3ct-audio-kf-add-btn'));
+  assert.equal(disabledLaneKfBtn?.disabled, true, '+◆ lane button disables when hasDrafts() is true');
+  assert.equal(disabledInspectorAddBtn?.disabled, true, '+ Add keyframe inspector button disables when hasDrafts() is true');
+  assert.equal(canLeaveCalls, 0, 'hasDrafts() transition must not call promptForm.canLeave()');
+  assert.equal(promptDraftsReadyCalls, 0, 'hasDrafts() transition must not call promptDraftsReady()');
+
+  // Toggling hasDrafts() back to false re-enables controls without calling canLeave()
+  hasDraftsValue = false;
+  lanes.render(120);
+  const reenabledLaneKfBtn = all(lanes.lanes).find((n) => n.classList?.contains('h3ct-audio-kf-add'));
+  const reenabledInspectorAddBtn = all(lanes.settings).find((n) => n.classList?.contains('h3ct-audio-kf-add-btn'));
+  assert.equal(reenabledLaneKfBtn?.disabled, false, '+◆ lane button re-enables when hasDrafts() returns to false');
+  assert.equal(reenabledInspectorAddBtn?.disabled, false, '+ Add keyframe inspector button re-enables when hasDrafts() returns to false');
+  assert.equal(canLeaveCalls, 0, 're-enabling render must not call promptForm.canLeave()');
+  assert.equal(promptDraftsReadyCalls, 0, 're-enabling render must not call promptDraftsReady()');
+
+  // Mutations still run promptDraftsReady()
+  assert.equal(lanes.addKeyframeAtPlayhead('audio1'), true);
+  assert.ok(promptDraftsReadyCalls >= 1, 'mutation runs promptDraftsReady()');
+  assert.ok(canLeaveCalls >= 1, 'mutation runs promptForm.canLeave()');
+  assert.equal(state.audio_clips[0].volume_keyframes.length, 1);
+
+  // Subsequent repeated renders after mutation still never call promptDraftsReady() / canLeave()
+  const callsAfterMutation = canLeaveCalls;
+  const readyCallsAfterMutation = promptDraftsReadyCalls;
+  lanes.render(120);
+  lanes.renderLanes();
+  assert.equal(canLeaveCalls, callsAfterMutation, 'post-mutation renders must not call promptForm.canLeave()');
+  assert.equal(promptDraftsReadyCalls, readyCallsAfterMutation, 'post-mutation renders must not call promptDraftsReady()');
+});
+
+

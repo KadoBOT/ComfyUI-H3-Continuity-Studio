@@ -8,7 +8,7 @@ import {replaceChanged, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindSelectableGroup} from './h3c_a11y.mjs?v=07682f0adb7b';
 import {attachAccessibleSlider, formatFrameTime, preserveHandleFocus} from './h3c_accessible_handle.mjs?v=623d7a13445c';
 import {freeAudioSlot} from './h3c_voices.mjs?v=8df6cc6b532b';
-import {BeatEditControls} from './h3c_beat_edit.mjs?v=34ad125257fa';
+import {BeatEditControls} from './h3c_beat_edit.mjs?v=df5ce9b8d517';
 import {markCommittedNumberInput} from './h3c_history.mjs?v=e2199d9c7b98';
 import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=1e640b051fde';
 import {
@@ -509,11 +509,21 @@ export class AudioLanes {
     this.renderSettings();
   }
 
+  _isReadOnlyForRender() {
+    if ((this.editor?.readOnly?.length ?? 0) > 0) return true;
+    if (this.editor?.promptForm?.hasDrafts?.()) return true;
+    if (typeof this.editor?.promptForm?.hasDrafts === 'function') return false;
+    if (typeof this.editor?.promptDraftsReady === 'function' && Object.hasOwn(this.editor, 'promptDraftsReady')) {
+      return this.editor.promptDraftsReady() === false;
+    }
+    return false;
+  }
+
   renderLanes(laneWidth = this.width()) {
     this.renderText();
     // Drawn again only when what the lanes show changed: every redraw restyles the whole ComfyUI page.
     const refs = this.editor.host.connected().audios;
-    const isReadOnly = (this.editor.readOnly?.length ?? 0) > 0 || this.editor.promptDraftsReady?.() === false;
+    const isReadOnly = this._isReadOnlyForRender();
     const key = JSON.stringify([this.clips, this.clips.map(clip => {
       const reference = refs.find(ref => ref.name === clip.slot);
       return [reference?.replaced, reference?.title, this.sourceUrl(clip)];
@@ -655,7 +665,7 @@ export class AudioLanes {
         segmentIndex: segIdx,
         touchesPrevSegment,
         handleKeyPrefix: mixHandlePrefix,
-        isDisabled: () => (this.editor.readOnly?.length ?? 0) > 0 || this.editor.promptDraftsReady?.() === false,
+        isDisabled: () => this._isReadOnlyForRender(),
         getClip: (s) => this.clips.find(c => c.slot === s),
         getFallbackWidth: (dur) => ((this.laneTrackWidth() || 800) * dur * model.FPS) / Math.max(1, Number(this.span) || 1),
         dragTarget: this.root,
@@ -683,7 +693,7 @@ export class AudioLanes {
           handleKey: `audio-trim-${edge}-${slot}`,
           label: `Audio @${slot} trim ${edge}`,
           hintKind: 'audio',
-          isDisabled: () => (this.editor.readOnly?.length ?? 0) > 0 || this.editor.promptDraftsReady?.() === false,
+          isDisabled: () => this._isReadOnlyForRender(),
           getMin: () => {
             const live = this.clips.find(c => c.slot === slot);
             if (!live) return 0;
@@ -987,7 +997,7 @@ export class AudioLanes {
     const clip = this.clips.find(clip => clip.slot === this.selected) ?? this.clips[0];
     const reference = this.editor.host.connected().audios.find(ref => ref.name === clip?.slot);
     const file = this.sourceFile(clip);
-    const isReadOnly = (this.editor.readOnly?.length ?? 0) > 0 || this.editor.promptDraftsReady?.() === false;
+    const isReadOnly = this._isReadOnlyForRender();
     const signature = JSON.stringify([this.clips, clip?.slot, this.editor.state.boxes.map(b=>[b.id,b.frames]),this.editor.state.bridges,this.auditionBox,file,reference?.replaced,isReadOnly]);
     const typing = this.settingsClip === clip && this.settingsState === this.editor.state
       && this.settings.contains(document.activeElement) && document.activeElement.tagName === 'TEXTAREA';
@@ -1130,7 +1140,7 @@ export class AudioLanes {
       input.disabled = isReadOnly;
       markCommittedNumberInput(input);
       input.addEventListener('change', () => {
-        if (isReadOnly) return;
+        if (isReadOnly || this.editor.promptDraftsReady?.() === false) return;
         const raw = Number(input.value);
         if (!Number.isFinite(raw)) {
           input.value = String(Number((Number(clip[key]) || 0).toFixed(4)));
@@ -1153,7 +1163,7 @@ export class AudioLanes {
     muteInput.disabled = isReadOnly;
     muteInput.setAttribute('aria-label', 'Mute clip');
     muteInput.addEventListener('change', () => {
-      if (isReadOnly) return;
+      if (isReadOnly || this.editor.promptDraftsReady?.() === false) return;
       model.setAudioClipMix(clip, { muted: muteInput.checked });
       this.commitUndoStep();
     });
@@ -1165,7 +1175,7 @@ export class AudioLanes {
     soloInput.disabled = isReadOnly;
     soloInput.setAttribute('aria-label', 'Solo clip');
     soloInput.addEventListener('change', () => {
-      if (isReadOnly) return;
+      if (isReadOnly || this.editor.promptDraftsReady?.() === false) return;
       model.setAudioClipMix(clip, { solo: soloInput.checked });
       this.commitUndoStep();
     });
