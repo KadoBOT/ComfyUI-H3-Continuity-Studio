@@ -95,6 +95,13 @@ export function createSilentAudioLevel() {
   };
 }
 
+export const PLAYBACK_RESOLUTIONS = Object.freeze(['full', 'half', 'quarter']);
+
+export function normalizePlaybackResolution(value) {
+  const key = String(value ?? '').trim().toLowerCase();
+  return PLAYBACK_RESOLUTIONS.includes(key) ? key : 'full';
+}
+
 const CSS = `
 .h3csp-root {
   position: relative; display: flex; flex-direction: column;
@@ -156,9 +163,23 @@ const CSS = `
 }
 .h3csp-clip { color: #9aa3b2; }
 .h3csp-clip:empty { display: none; }
+.h3csp-resolution {
+  flex: 0 0 auto; min-height: 28px; padding: 2px 6px;
+  border: 1px solid #3a4150; border-radius: 5px;
+  background: #1b1f27; color: #dfe3ea; color-scheme: dark;
+  font: 500 11px/1.2 system-ui, sans-serif; cursor: pointer;
+}
+.h3csp-resolution:hover:not(:disabled) {
+  border-color: #5b667a; background: #242a35;
+}
+.h3csp-resolution:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
+.h3csp-resolution.is-proxy {
+  border-color: #6ea8fe; color: #b8d6ff; background: #1b2535;
+}
 .h3csp-audio-bin { display: none; }
 @media (pointer: coarse) {
   .h3csp-btn { min-width: 40px; min-height: 40px; }
+  .h3csp-resolution { min-height: 40px; padding: 4px 8px; }
 }
 @media (max-width: 600px) {
   .h3csp-root .h3csp-controls {
@@ -172,6 +193,9 @@ const CSS = `
   }
   .h3csp-root .h3csp-btn {
     min-width: 44px; min-height: 44px; padding: 6px;
+  }
+  .h3csp-root .h3csp-resolution {
+    min-height: 44px; padding: 4px 8px;
   }
   .h3csp-root .h3csp-mute {
     margin-left: auto;
@@ -790,10 +814,11 @@ export function hasPlayableSequence(state, status) {
  * Pure playlist builder mirroring timeline playback order, trims, stacks, bridges, loop trim,
  * multi-track visibleSpans (gaps & overlap switches), contiguous rendered prefix, and soundtrack windows.
  */
-export function buildSequencePlaylist(state, status, viewUrl) {
+export function buildSequencePlaylist(state, status, viewUrl, options = {}) {
   const boxes = Array.isArray(state?.boxes) ? state.boxes : [];
   if (!boxes.length) return emptyPlaylist(0);
   const toUrl = typeof viewUrl === 'function' ? viewUrl : (file) => file?.download_url ?? file?.filename ?? '';
+  const toFullUrl = typeof options?.fullViewUrl === 'function' ? options.fullViewUrl : toUrl;
 
   const statusById = new Map();
   const statusBoxes = Array.isArray(status?.boxes) ? status.boxes : [];
@@ -888,6 +913,7 @@ export function buildSequencePlaylist(state, status, viewUrl) {
         left,
         right,
         url: toUrl(bFile),
+        fullUrl: toFullUrl(bFile),
       });
     } else {
       if (boxes[targetIdx]?.disabled === true) continue;
@@ -908,6 +934,7 @@ export function buildSequencePlaylist(state, status, viewUrl) {
         seamFrame,
         frames,
         url: toUrl(bFile),
+        fullUrl: toFullUrl(bFile),
       });
     }
   }
@@ -966,6 +993,7 @@ export function buildSequencePlaylist(state, status, viewUrl) {
             boxId: eb.afterId,
             clipNumber: eb.clipNumber,
             url: eb.url,
+            fullUrl: eb.fullUrl,
             sourceStartFrames: ovStart - eb.ebStart,
             eb,
           });
@@ -1041,6 +1069,7 @@ export function buildSequencePlaylist(state, status, viewUrl) {
         boxId: ib.boxId,
         clipNumber: ib.clipNumber,
         url: ib.url,
+        fullUrl: ib.fullUrl ?? ib.url,
         sourceStartSec: 0,
         sourceEndSec: frames / FPS,
         outputStartSec: outputFrameCursor / FPS,
@@ -1062,6 +1091,7 @@ export function buildSequencePlaylist(state, status, viewUrl) {
         boxId: piece.boxId,
         clipNumber: piece.clipNumber,
         url: piece.url,
+        fullUrl: piece.fullUrl ?? piece.url,
         sourceStartSec: srcStart / FPS,
         sourceEndSec: (srcStart + frames) / FPS,
         outputStartSec: outputFrameCursor / FPS,
@@ -1146,6 +1176,7 @@ export function buildSequencePlaylist(state, status, viewUrl) {
         boxId: piece.boxId,
         clipNumber: boxIdx + 1,
         url: toUrl(file),
+        fullUrl: toFullUrl(file),
         sourceStartSec: srcStart / FPS,
         sourceEndSec: srcEnd / FPS,
         sourceDurationSec: totalSourceFrames / FPS,
@@ -1508,6 +1539,8 @@ export class SequencePlayer {
     this.onPlayStateChange = typeof options.onPlayStateChange === 'function' ? options.onPlayStateChange : null;
     this.onEnded = typeof options.onEnded === 'function' ? options.onEnded : null;
     this.onAudioLevel = typeof options.onAudioLevel === 'function' ? options.onAudioLevel : null;
+    this.onPlaybackResolutionChange = typeof options.onPlaybackResolutionChange === 'function'
+      ? options.onPlaybackResolutionChange : null;
 
     const width = Number.isInteger(options.width) && options.width > 0 ? options.width : DEFAULT_VIDEO_WIDTH;
     const height = Number.isInteger(options.height) && options.height > 0 ? options.height : DEFAULT_VIDEO_HEIGHT;
@@ -1519,6 +1552,7 @@ export class SequencePlayer {
     this._volume = Number.isFinite(Number(options.volume)) ? clamp(Number(options.volume), 0, 1) : 1;
     this._playbackRate = Number.isFinite(Number(options.playbackRate)) && Number(options.playbackRate) > 0
       ? clamp(Number(options.playbackRate), 0.25, 4) : 1;
+    this._playbackResolution = normalizePlaybackResolution(options.playbackResolution);
 
     this._outputTime = 0;
     this._activeIndex = -1;
@@ -1653,6 +1687,30 @@ export class SequencePlayer {
     this._clipEl = document.createElement('span');
     this._clipEl.className = 'h3csp-clip';
 
+    this._resolutionSelect = document.createElement('select');
+    this._resolutionSelect.className = 'h3csp-resolution';
+    this._resolutionSelect.setAttribute('aria-label', 'Playback resolution');
+    this._resolutionSelect.title = 'Playback resolution (Full, Half, or Quarter proxy)';
+    for (const [value, label] of [['full', 'Full'], ['half', 'Half'], ['quarter', 'Quarter']]) {
+      const opt = document.createElement('option');
+      opt.value = value;
+      opt.textContent = label;
+      this._resolutionSelect.append(opt);
+    }
+    this._syncResolutionControl();
+    const onResolutionChange = () => {
+      const next = normalizePlaybackResolution(this._resolutionSelect.value);
+      if (next === this._playbackResolution) {
+        this._syncResolutionControl();
+        return;
+      }
+      this._playbackResolution = next;
+      this._syncResolutionControl();
+      this.onPlaybackResolutionChange?.(next);
+    };
+    this._resolutionSelect.addEventListener('change', onResolutionChange);
+    this._slotListeners.push([this._resolutionSelect, 'change', onResolutionChange]);
+
     this._captureBtn = document.createElement('button');
     this._captureBtn.type = 'button';
     this._captureBtn.className = 'h3csp-btn h3csp-capture';
@@ -1705,6 +1763,7 @@ export class SequencePlayer {
       this._scrubberWrap,
       this._timeEl,
       this._clipEl,
+      this._resolutionSelect,
       this._captureBtn,
       this._muteBtn,
       this._fullscreenBtn,
@@ -1794,6 +1853,22 @@ export class SequencePlayer {
 
   get duration() { return this.playlist?.totalDuration ?? 0; }
   get paused() { return !this._playing; }
+
+  get playbackResolution() { return this._playbackResolution; }
+  set playbackResolution(value) {
+    const next = normalizePlaybackResolution(value);
+    this._playbackResolution = next;
+    this._syncResolutionControl();
+  }
+
+  _syncResolutionControl() {
+    if (this.root?.dataset) {
+      this.root.dataset.playbackResolution = this._playbackResolution;
+    }
+    if (!this._resolutionSelect) return;
+    this._resolutionSelect.value = this._playbackResolution;
+    this._resolutionSelect.classList?.toggle?.('is-proxy', this._playbackResolution !== 'full');
+  }
 
   get playbackRate() { return this._playbackRate; }
   set playbackRate(rate) {

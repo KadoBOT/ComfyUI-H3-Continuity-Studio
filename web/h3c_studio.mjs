@@ -16,7 +16,7 @@ import { addPictures } from './h3c_pictures.mjs?v=53ec2dca1924';
 import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
 
 import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame as partialTimelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=92d3d00667f0';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=cc9711c43a49';
+import { buildSequencePlaylist, hasPlayableSequence, normalizePlaybackResolution, SequencePlayer } from './h3c_sequence_player.mjs?v=d44e3850203f';
 import { ComparePlayer } from './h3c_compare_player.mjs?v=03ffd4931b14';
 import {historyShortcut} from './h3c_history.mjs?v=e2199d9c7b98';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -2502,6 +2502,7 @@ export class Studio {
       expandedZoom: number(saved.expandedZoom, 1, ZOOM_MAX),
       expanded,
       minimized,
+      playbackResolution: normalizePlaybackResolution(saved.playbackResolution),
     };
   }
 
@@ -5213,6 +5214,45 @@ export class Studio {
     this._sequencePlaylistCache = null;
   }
 
+  getPlaybackResolution() {
+    return normalizePlaybackResolution(this.layout?.playbackResolution);
+  }
+
+  setPlaybackResolution(resolution) {
+    const next = normalizePlaybackResolution(resolution);
+    const current = this.getPlaybackResolution();
+    if (this.layout) {
+      this.layout.playbackResolution = next;
+    } else {
+      this.layout = { playbackResolution: next };
+    }
+    if (next === current) {
+      if (this.sequencePlayer) this.sequencePlayer.playbackResolution = next;
+      return next;
+    }
+    this.saveLayout();
+    this.invalidateSequencePlaylist();
+    if (this.sequencePlayer) {
+      this.sequencePlayer.playbackResolution = next;
+    }
+    if (this._isSequenceMounted() && this.sequencePlayer) {
+      const playlist = this.currentSequencePlaylist();
+      if (playlist && playlist.segments.length > 0) {
+        this.showSequence(playlist);
+      }
+    }
+    return next;
+  }
+
+  _sequenceViewUrl(file, resolution = this.getPlaybackResolution()) {
+    const mode = normalizePlaybackResolution(resolution);
+    if (mode !== 'full') {
+      const proxyUrl = this._proxyViewUrl(file, mode);
+      if (proxyUrl) return proxyUrl;
+    }
+    return this.host?.viewUrl?.(file) ?? this._defaultViewUrl(file);
+  }
+
   currentSequencePlaylist() {
     const host = this.host ?? null;
     const editor = host?.editor ?? null;
@@ -5221,6 +5261,7 @@ export class Studio {
     const canCache = state == null || typeof editor?.editRevision === 'number';
     const stateVersion = typeof editor?.editRevision === 'number' ? editor.editRevision : null;
     const viewUrl = host?.viewUrl ?? null;
+    const playbackResolution = this.getPlaybackResolution();
     if (canCache) {
       const cache = this._sequencePlaylistCache;
       if (
@@ -5231,13 +5272,29 @@ export class Studio {
         && cache.stateVersion === stateVersion
         && cache.status === status
         && cache.viewUrl === viewUrl
+        && cache.playbackResolution === playbackResolution
       ) {
         return cache.playlist;
       }
     }
-    const playlist = buildSequencePlaylist(state, status, (file) => this.host?.viewUrl?.(file) ?? '');
+    const toFullUrl = (file) => this.host?.viewUrl?.(file) ?? this._defaultViewUrl(file);
+    const playlist = buildSequencePlaylist(
+      state,
+      status,
+      (file) => this._sequenceViewUrl(file, playbackResolution),
+      { fullViewUrl: toFullUrl },
+    );
     if (canCache) {
-      this._sequencePlaylistCache = {host, editor, state, stateVersion, status, viewUrl, playlist};
+      this._sequencePlaylistCache = {
+        host,
+        editor,
+        state,
+        stateVersion,
+        status,
+        viewUrl,
+        playbackResolution,
+        playlist,
+      };
     } else {
       this._sequencePlaylistCache = null;
     }
@@ -10980,14 +11037,131 @@ export class Studio {
     anchor.remove?.();
   }
 
-  _defaultViewUrl(file) {
+  _proxyViewUrl(file, scale) {
+    const mode = normalizePlaybackResolution(scale);
+    if (mode === 'full' || !file?.filename) return '';
+    const fileType = file.type || 'output';
+    if (fileType !== 'output') return '';
+    const subfolder = String(file.subfolder || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    if (!subfolder.startsWith('h3_sequences/')) return '';
+    if (!/\.(?:mp4|mov|mkv|webm|m4v|avi)$/i.test(String(file.filename))) return '';
+    const q = new URLSearchParams({
+      subfolder,
+      filename: file.filename,
+      scale: mode,
+    });
+    if (file.v != null && file.v !== '') q.set('v', String(file.v));
+    return `/h3c/timeline/proxy?${q.toString()}`;
+  }
+
+  _defaultViewUrl(file, { resolution = 'full' } = {}) {
     if (!file?.filename) return '';
+    const mode = normalizePlaybackResolution(resolution);
+    if (mode !== 'full') {
+      const proxyUrl = this._proxyViewUrl(file, mode);
+      if (proxyUrl) return proxyUrl;
+    }
     const q = new URLSearchParams({
       filename: file.filename,
       type: file.type || 'output',
       subfolder: file.subfolder || '',
     });
+    if (file.v != null && file.v !== '') q.set('v', String(file.v));
     return `/view?${q.toString()}`;
+  }
+
+  _proxyScaleOfVideo(video) {
+    const src = String(video?.getAttribute?.('src') || video?.src || '');
+    if (!src.includes('/h3c/timeline/proxy')) return null;
+    try {
+      const parsed = new URL(src, 'http://localhost');
+      if (parsed.pathname !== '/h3c/timeline/proxy') return null;
+      const scale = normalizePlaybackResolution(parsed.searchParams.get('scale'));
+      return scale === 'full' ? null : scale;
+    } catch {
+      return null;
+    }
+  }
+
+  _fullSourceUrlForVideo(video) {
+    const seg = this._isSequenceMounted()
+      ? this.sequencePlayer?.playlist?.segments?.[this.sequencePlayer._activeIndex]
+      : null;
+    if (seg?.fullUrl && seg.fullUrl !== seg.url) return seg.fullUrl;
+    const src = String(video?.getAttribute?.('src') || video?.src || '');
+    if (!src.includes('/h3c/timeline/proxy')) return null;
+    try {
+      const parsed = new URL(src, 'http://localhost');
+      if (parsed.pathname !== '/h3c/timeline/proxy') return null;
+      const filename = parsed.searchParams.get('filename') || '';
+      const subfolder = parsed.searchParams.get('subfolder') || '';
+      const v = parsed.searchParams.get('v') || '';
+      if (!filename) return null;
+      const file = { filename, subfolder, type: 'output', ...(v ? { v } : {}) };
+      return this.host?.viewUrl?.(file) ?? this._defaultViewUrl(file);
+    } catch {
+      return null;
+    }
+  }
+
+  async _captureFullSourceFramePng(fullUrl, seekTimeSec, timeoutMs = 4000) {
+    if (!fullUrl || typeof document?.createElement !== 'function') return null;
+    const probe = document.createElement('video');
+    if (!probe || typeof probe.addEventListener !== 'function') return null;
+    probe.muted = true;
+    probe.playsInline = true;
+    probe.preload = 'auto';
+    probe.crossOrigin = 'anonymous';
+    const targetTime = Number.isFinite(Number(seekTimeSec)) && Number(seekTimeSec) > 0 ? Number(seekTimeSec) : 0;
+    try {
+      await new Promise((resolve, reject) => {
+        let settled = false;
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          reject(new Error('Full-resolution source timed out.'));
+        }, timeoutMs);
+        timer?.unref?.();
+        const finish = (err) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          probe.removeEventListener?.('loadeddata', onLoaded);
+          probe.removeEventListener?.('seeked', onSeeked);
+          probe.removeEventListener?.('error', onError);
+          if (err) reject(err);
+          else resolve();
+        };
+        const onError = () => finish(new Error('Could not load full-resolution source.'));
+        const onSeeked = () => finish(null);
+        const onLoaded = () => {
+          if (targetTime > 0 && Math.abs((Number(probe.currentTime) || 0) - targetTime) > 1e-3) {
+            try {
+              probe.currentTime = targetTime;
+              return;
+            } catch {
+              /* fall through */
+            }
+          }
+          finish(null);
+        };
+        probe.addEventListener('loadeddata', onLoaded);
+        probe.addEventListener('seeked', onSeeked);
+        probe.addEventListener('error', onError);
+        probe.src = fullUrl;
+        probe.load?.();
+      });
+      if (!(Number(probe.videoWidth) > 0 && Number(probe.videoHeight) > 0)) return null;
+      return await this._captureVideoFramePng(probe);
+    } catch {
+      return null;
+    } finally {
+      try {
+        probe.pause?.();
+        probe.removeAttribute?.('src');
+        probe.load?.();
+      } catch { /* ignore */ }
+    }
   }
 
   async _captureVideoFramePng(video) {
@@ -11063,7 +11237,28 @@ export class Studio {
 
       const frameNum = Math.max(0, this.currentPlayheadFrame());
       const filename = `frame_f${frameNum}.png`;
-      const { blob, dataUrl } = await this._captureVideoFramePng(videoEl);
+      const proxyScale = this._proxyScaleOfVideo(videoEl);
+      let capturedFromProxy = false;
+      let captureResult = null;
+      if (proxyScale) {
+        const fullUrl = this._fullSourceUrlForVideo(videoEl);
+        if (fullUrl) {
+          captureResult = await this._captureFullSourceFramePng(fullUrl, videoEl.currentTime);
+          if (isStale()) return null;
+        }
+        if (!captureResult) {
+          const scaleLabel = proxyScale === 'quarter' ? 'Quarter' : 'Half';
+          if (isSlotsMode) {
+            this._announceGrabStatus(
+              `Switch playback resolution to Full before saving a frame to Slots (currently playing ${scaleLabel} proxy).`,
+              { error: true },
+            );
+            return null;
+          }
+          capturedFromProxy = true;
+        }
+      }
+      const { blob, dataUrl } = captureResult ?? await this._captureVideoFramePng(videoEl);
       if (isStale()) return null;
       if (isSlotsMode) {
         if (editor?.readOnly?.length) {
@@ -11115,6 +11310,13 @@ export class Studio {
         this._downloadFileUrl(dataUrl, filename);
       } else {
         throw new Error('Could not create PNG download URL.');
+      }
+      if (capturedFromProxy) {
+        const scaleLabel = proxyScale === 'quarter' ? 'Quarter' : 'Half';
+        this._announceGrabStatus(
+          `Downloaded frame f${frameNum} as PNG (${scaleLabel} proxy — switch to Full resolution for full-res capture).`,
+        );
+        return { filename, source: 'canvas', proxy: proxyScale };
       }
       this._announceGrabStatus(`Downloaded frame f${frameNum} as PNG.`);
       return { filename, source: 'canvas' };
@@ -13050,6 +13252,7 @@ export class Studio {
     let player = this._isSequenceMounted() ? this.sequencePlayer : null;
     const mountedFresh = !player;
     if (player) {
+      player.playbackResolution = this.getPlaybackResolution();
       player.updatePlaylist(playlist);
     } else {
       const editor = this.host?.editor;
@@ -13061,6 +13264,10 @@ export class Studio {
         height,
         loop: this.effectiveLoopPlayback('full'),
         playbackRate: this._effectivePlaybackRate(),
+        playbackResolution: this.getPlaybackResolution(),
+        onPlaybackResolutionChange: (resolution) => {
+          this.setPlaybackResolution(resolution);
+        },
         onTimeUpdate: () => {
           if (!player._region && this._clearRegionPlayback) this._clearRegionPlayback();
           this.syncPlayhead(player);

@@ -2221,3 +2221,143 @@ def stitch_extended_video_frames(
 
     return torch.from_numpy(stitched_np), len(prior_frames)
 
+
+PROXY_SCALES = {"half": 2, "quarter": 4}
+PROXY_MIN_DIMENSION = 64
+
+
+def proxy_dimensions(width: int, height: int, scale: str) -> tuple[int, int]:
+    """Compute downscaled even H.264-safe (width, height) >= 64px for `scale` ('half' or 'quarter')."""
+    key = str(scale or "").strip().lower()
+    divisor = PROXY_SCALES.get(key)
+    if divisor is None:
+        raise ValueError(f"Unknown proxy scale {scale!r}; choose one of {', '.join(PROXY_SCALES)}.")
+    w = int(width)
+    h = int(height)
+    if w <= 0 or h <= 0:
+        raise ValueError(f"Invalid source video dimensions: {w}x{h}")
+    out_w = max(PROXY_MIN_DIMENSION, (w // divisor) & ~1)
+    out_h = max(PROXY_MIN_DIMENSION, (h // divisor) & ~1)
+    return out_w, out_h
+
+
+def transcode_proxy_video(
+    source_path: str,
+    output_path: str,
+    scale: str,
+    *,
+    check_cancel=None,
+    crf: int = 26,
+    preset: str = "veryfast",
+) -> dict:
+    """Transcode `source_path` into an even-dimension H.264 proxy MP4 (`max_b_frames=0`) at `output_path` atomically.
+
+    Preserves the first audio stream (re-encoded to AAC via PyAV) when present and writes via a sibling temp file
+    before committing with `os.replace`.
+    """
+    key = str(scale or "").strip().lower()
+    if key not in PROXY_SCALES:
+        raise ValueError(f"Unknown proxy scale {scale!r}; choose one of {', '.join(PROXY_SCALES)}.")
+    if not source_path or not os.path.isfile(source_path):
+        raise FileNotFoundError(f"Proxy source video not found: {source_path}")
+    if check_cancel is not None:
+        check_cancel()
+
+    out_dir = os.path.dirname(os.path.abspath(output_path))
+    os.makedirs(out_dir, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(dir=out_dir, prefix=".proxy_", suffix=".mp4")
+    os.close(fd)
+    committed = False
+    try:
+        with av.open(source_path) as src:
+            if not src.streams.video:
+                raise ValueError(f"{os.path.basename(source_path)} has no video stream")
+            src_video = src.streams.video[0]
+            out_w, out_h = proxy_dimensions(src_video.width, src_video.height, key)
+            fps = src_video.average_rate or src_video.guessed_rate or Fraction(24, 1)
+            if fps <= 0:
+                fps = Fraction(24, 1)
+            src_audio = src.streams.audio[0] if src.streams.audio else None
+
+            with av.open(tmp_path, mode="w", options={"movflags": "faststart"}) as dst:
+                dst_video = _add_video_stream(
+                    dst,
+                    fps,
+                    out_w,
+                    out_h,
+                    crf,
+                    color_space="sRGB",
+                    codec="H.264",
+                    preset=preset,
+                    threads=_export_encoder_threads(),
+                )
+                dst_video.codec_context.gop_size = max(1, int(round(float(fps))))
+
+                dst_audio = None
+                resampler = None
+                if src_audio is not None:
+                    audio_rate = int(src_audio.rate or 48000)
+                    audio_channels = int(getattr(src_audio, "channels", 0) or (src_audio.layout.nb_channels if src_audio.layout else 2) or 2)
+                    audio_layout = _layout(audio_channels)
+                    dst_audio = dst.add_stream("aac", rate=audio_rate, layout=audio_layout)
+                    dst_audio.bit_rate = min(AUDIO_BIT_RATE, 128000)
+                    resampler = av.AudioResampler(format="fltp", layout=audio_layout, rate=audio_rate)
+
+                demux_streams = [src_video, src_audio] if src_audio is not None else [src_video]
+                video_frames = 0
+                for packet in src.demux(demux_streams):
+                    if packet.dts is None:
+                        continue
+                    if packet.stream.type == "video":
+                        for frame in packet.decode():
+                            if check_cancel is not None and (video_frames % _CANCEL_CHECK_INTERVAL == 0):
+                                check_cancel()
+                            reformatted = frame.reformat(
+                                width=out_w,
+                                height=out_h,
+                                format=dst_video.pix_fmt,
+                                dst_colorspace=dst_video.codec_context.colorspace,
+                            )
+                            reformatted.pts = None
+                            for out_pkt in dst_video.encode(reformatted):
+                                dst.mux(out_pkt)
+                            video_frames += 1
+                    elif packet.stream.type == "audio" and dst_audio is not None and resampler is not None:
+                        for aframe in packet.decode():
+                            for resampled in resampler.resample(aframe):
+                                resampled.pts = None
+                                for out_pkt in dst_audio.encode(resampled):
+                                    dst.mux(out_pkt)
+
+                if check_cancel is not None:
+                    check_cancel()
+                if video_frames == 0:
+                    raise ValueError(f"{os.path.basename(source_path)} has no decodable video frames")
+                for out_pkt in dst_video.encode(None):
+                    dst.mux(out_pkt)
+                if dst_audio is not None and resampler is not None:
+                    for resampled in resampler.resample(None):
+                        resampled.pts = None
+                        for out_pkt in dst_audio.encode(resampled):
+                            dst.mux(out_pkt)
+                    for out_pkt in dst_audio.encode(None):
+                        dst.mux(out_pkt)
+
+        os.replace(tmp_path, output_path)
+        committed = True
+        return {
+            "path": output_path,
+            "width": out_w,
+            "height": out_h,
+            "scale": key,
+            "frames": video_frames,
+            "has_audio": src_audio is not None,
+        }
+    finally:
+        if not committed and tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+
+

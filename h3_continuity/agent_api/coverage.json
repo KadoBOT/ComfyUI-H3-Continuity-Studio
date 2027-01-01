@@ -269,6 +269,11 @@
       "tools": [],
       "reason": "Mirrored into the host agent catalog as h3c://instructions and served via MCP resources and h3_read_guidance."
     },
+    "GET /h3c/timeline/proxy": {
+      "status": "ui_only",
+      "tools": [],
+      "reason": "Streams on-demand downscaled proxy MP4 segments for smooth Studio SequencePlayer scrubbing."
+    },
     "POST /h3c/agent/projects/context": {
       "status": "internal_mcp",
       "tools": [],
