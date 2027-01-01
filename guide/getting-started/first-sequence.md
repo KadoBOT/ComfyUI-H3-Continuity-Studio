@@ -13,7 +13,7 @@ For an advanced example that adds ComfyUI's native **Generate Text** node and a 
 
 ## 2. Understand the wiring
 
-At its core the starter graph connects four H3 Continuity nodes around ComfyUI's loaders and sampler (with optional **H3 Story** when writing prompts with a model):
+At its core the starter graph connects four H3 Continuity nodes around ComfyUI's loaders and sampler (with optional native **Generate Text** wired to `H3C_Timeline.text_generator` when writing prompts with a model):
 
 ```mermaid
 flowchart LR
@@ -23,7 +23,7 @@ flowchart LR
         AVAE[Load audio VAE]
         MODEL[Load model and LoRA] --> SIGMA[MiniMax H3 sigma shift]
     end
-    STORY[H3 Story]:::opt -- story --> TL[H3 Timeline]
+    TEXTGEN[Generate Text]:::opt -- text_generator --> TL[H3 Timeline]
     CLIP --> TL
     VAE --> TL
     AVAE --> TL
@@ -53,7 +53,7 @@ flowchart LR
 - The **sampler section** is ordinary ComfyUI: guider, scheduler, noise, sampler. The Timeline's `seed` output feeds the noise.
 - **H3 Context AV Decode** replaces stock `VAEDecode` and `VAEDecodeAudio`, decoding video and audio with native raw gain and a 40-tick audio overlap-discard halo so continuing clips join without loudness jumps or seam pops.
 - **H3 Save Segment** stores the clip's video and its latents under `output/h3_sequences/<name>/` so that the next clip can continue from them. When every clip is done it also writes the full video.
-- **H3 Story** is optional and only needed to [write prompts with a model](../story/writer.md). Renders never wait for it.
+- **Generate Text** *(optional)* connects to `H3C_Timeline.text_generator` when you want to [write prompts with a local ComfyUI model](../story/writer.md) inside Studio's built-in **Story** workspace (you can also use an OpenAI-compatible HTTP endpoint without wiring a node). Because `text_generator` is lazy, video renders never wait for it.
 
 ## 3. Set the Timeline node
 
@@ -75,11 +75,13 @@ Unconnected optional sockets (`images`, `audios`, `videos`, `video_audios`, `sti
 
 The status line (for example *6 clips · 30.8 s · 1 bridge, +1.9 s · All 6 boxes are rendered.*) and the **Open Studio**, **Render next**, **Render N remaining** and **Generate clip N** buttons sit underneath.
 
-## 4. Draw the first two clips
+## 4. Inspect or edit the two pre-filled clips
 
-1. Press **Open Studio** on the Timeline node.
-2. Press **+ Clip** in the Timeline toolbar at the bottom (or drag after the last clip to draw one). Write a prompt in the **Prompt** tab on the right.
-3. Add a second clip. In its **Settings** tab, leave the join on **Continue** so it carries the first clip's last frames, or tick **Cut** for a new camera angle. See [Joins and bridges](../continuity/joins-and-bridges.md).
+The starter workflow already includes two short continuing clips so you can render right away or customize them first:
+
+1. Press **Open Studio** on the **H3 Timeline** node.
+2. Select **Clip 1** in the Timeline and review or edit its prompt in the **Prompt** tab on the right.
+3. Select **Clip 2** and review or edit its prompt. In its **Settings** tab, leave the join on **Continue** so it carries the first clip's last frames, or tick **Cut** for a new camera angle. You can also press **+ Clip** in the Timeline toolbar later to add more clips. See [Joins and bridges](../continuity/joins-and-bridges.md).
 
 Everything you do in the Studio is saved in the Timeline node, so it saves with the workflow.
 
