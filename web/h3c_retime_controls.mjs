@@ -2,8 +2,8 @@
 // for Compact view (h3c_timeline_editor.mjs), Expanded Timeline (h3c_expanded_timeline.mjs),
 // and Bulk Inspector (h3c_bulk_inspector.mjs).
 // Zero ComfyUI imports so Node DOM tests run directly with tests/web/fake_dom.mjs.
-import * as model from './h3c_timeline_model.mjs?v=177f694f0ed8';
-import { markCommittedNumberInput } from './h3c_history.mjs?v=17357de87d13';
+import * as model from './h3c_timeline_model.mjs?v=0a073bd2a9b6';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=d3aeb8b22891';
 
 export function parseCustomSpeedInput(rawValue) {
   if (rawValue === null || rawValue === undefined) return null;
