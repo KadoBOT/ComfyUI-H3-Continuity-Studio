@@ -297,7 +297,10 @@ class Artifacts:
         else:
             found = index["bridges"].get(unit["box_id"])
             entry = index["manifest_bridges"].get(unit["box_id"])
-        if found is None or found["status"] != "done" or not found.get("video") or entry is None:
+        is_done = found is not None and (
+            found["status"] == "done" or (found["status"] == "disabled" and bool(found.get("rendered")))
+        )
+        if not is_done or not found.get("video") or entry is None:
             raise APIError("native_media_stale", "Required native unit is missing, stale or lacks decoded media.", status=409)
         descriptor = copy.deepcopy(found["video"]["file"])
         descriptor["unit_id"] = unit["id"]
