@@ -822,9 +822,9 @@ class VisualMemoryRetimedLoadingTest(unittest.TestCase):
             )
             recs_slow = visual_memory.records(tl_slow, 1, folder, entries, lambda _i, _e: True, width=32, height=32)
             self.assertEqual(len(recs_slow), 2)
-            # User-selected visible frame 85 at 0.5x maps to mid-clip (~42).
+            # User-selected visible frame 85 at 0.5x maps to mid-clip (floor(85 * 0.5 + 0.5) == 43).
             self.assertEqual(recs_slow[0]["label"], "visual continuity")
-            self.assertEqual(recs_slow[0]["frame"], 42)
+            self.assertEqual(recs_slow[0]["frame"], 43)
             # Auto-appended cut tail maps to true tail: 90 - _retimed_window_span(5, 0.5) = 90 - 3 = 87.
             self.assertEqual(recs_slow[1]["label"], "the moment before this cut")
             self.assertEqual(recs_slow[1]["frame"], 87)
