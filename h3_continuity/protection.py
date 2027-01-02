@@ -98,6 +98,54 @@ _H3_RGB_RIDGE_PINV = torch.linalg.solve(
 )  # [3, 24]
 
 
+class _PhotoDeviceConsts(NamedTuple):
+    a: torch.Tensor           # [24, 3]
+    bias: torch.Tensor        # [3]
+    pinv: torch.Tensor        # [3, 24]
+    y_weights: torch.Tensor   # [3]
+    gray_ridge: torch.Tensor  # [24]
+    ridge_y: torch.Tensor     # [3]
+    q_15_20_80: torch.Tensor  # [3]
+    q_20_80: torch.Tensor     # [2]
+
+
+_PHOTO_DEVICE_CONSTS_CACHE: dict[torch.device, _PhotoDeviceConsts] = {}
+_PHOTO_DEVICE_CONSTS_LOCK = threading.Lock()
+
+
+def _photo_device_consts(device) -> _PhotoDeviceConsts:
+    """Return cached immutable float32 photometric projection constants resident on `device`."""
+    dev = device if isinstance(device, torch.device) else torch.device(device)
+    cached = _PHOTO_DEVICE_CONSTS_CACHE.get(dev)
+    if cached is not None:
+        return cached
+    with _PHOTO_DEVICE_CONSTS_LOCK:
+        cached = _PHOTO_DEVICE_CONSTS_CACHE.get(dev)
+        if cached is not None:
+            return cached
+        with torch.no_grad():
+            a = _H3_LATENT_RGB_FACTORS.detach().to(device=dev, dtype=torch.float32)
+            bias = _H3_LATENT_RGB_BIAS.detach().to(device=dev, dtype=torch.float32)
+            pinv = _H3_RGB_RIDGE_PINV.detach().to(device=dev, dtype=torch.float32)
+            y_weights = torch.tensor([0.299, 0.587, 0.114], device=dev, dtype=torch.float32)
+            gray_ridge = pinv.sum(dim=0)
+            ridge_y = (pinv @ a) @ y_weights
+            q_15_20_80 = torch.tensor([0.15, 0.20, 0.80], device=dev, dtype=torch.float32)
+            q_20_80 = torch.tensor([0.20, 0.80], device=dev, dtype=torch.float32)
+            cached = _PhotoDeviceConsts(
+                a=a,
+                bias=bias,
+                pinv=pinv,
+                y_weights=y_weights,
+                gray_ridge=gray_ridge,
+                ridge_y=ridge_y,
+                q_15_20_80=q_15_20_80,
+                q_20_80=q_20_80,
+            )
+            _PHOTO_DEVICE_CONSTS_CACHE[dev] = cached
+        return cached
+
+
 class PhaseStats(NamedTuple):
     mean: torch.Tensor
     std: torch.Tensor
@@ -972,6 +1020,52 @@ def _spatial_bool_mask(spatial_mask, target):
     return m
 
 
+def _compute_rgb_photometric_stats_tensors(x_f, consts, spatial_mask=None, m_f_in=None):
+    """Device-resident branchless helper returning (rgb_mid[3], y_p15[1], rgb_std[], y_map[B,1,T,H,W], has_active[])."""
+    b, _, t_len, h, w = x_f.shape
+    flat = x_f.permute(0, 2, 3, 4, 1).reshape(-1, 24)
+    rgb = flat @ consts.a + consts.bias  # [N, 3]
+    y_flat = rgb @ consts.y_weights  # [N]
+    y_map = y_flat.view(b, t_len, h, w).unsqueeze(1)  # [B, 1, T, H, W]
+    if spatial_mask is not None:
+        m_flat = spatial_mask.permute(0, 2, 3, 4, 1).reshape(-1)
+        m_f = m_f_in.permute(0, 2, 3, 4, 1).reshape(-1) if m_f_in is not None else m_flat.float()
+        inv_m = ~m_flat
+        active_count = m_f.sum()
+        has_active = active_count > 0.0
+        safe_count = active_count.clamp_min(1.0)
+        rgb_clean = rgb.masked_fill(inv_m.unsqueeze(-1), 0.0)
+        rgb_mean = rgb_clean.sum(dim=0) / safe_count  # [3]
+        rgb_diff = (rgb_clean - rgb_mean) * m_f.unsqueeze(-1)
+        rgb_var = (rgb_diff * rgb_diff).sum(dim=0) / safe_count  # [3]
+        rgb_std_t = torch.where(
+            has_active,
+            torch.sqrt(rgb_var.clamp_min(0.0)).mean(),
+            active_count.new_zeros(()),
+        )
+        y_masked = y_flat.masked_fill(inv_m, float('nan'))
+        qs = torch.nanquantile(y_masked, consts.q_15_20_80)  # [3]
+        y_p15 = torch.where(has_active, qs[0:1], qs.new_zeros((1,)))
+        mid_mask = m_flat & (y_flat >= qs[1] - 1e-6) & (y_flat <= qs[2] + 1e-6)
+        mid_f = mid_mask.float()
+        mid_count = mid_f.sum()
+        mid_rgb = (rgb_clean * mid_f.unsqueeze(-1)).sum(dim=0) / mid_count.clamp_min(1.0)
+        rgb_mid = torch.where(mid_count > 0.0, mid_rgb, rgb_mean)
+        rgb_mid = torch.where(has_active, rgb_mid, torch.zeros_like(rgb_mid))
+        return rgb_mid, y_p15, rgb_std_t, y_map, has_active
+
+    qs = torch.quantile(y_flat, consts.q_15_20_80)  # [3]
+    y_p15 = qs[0:1]
+    mid_mask = (y_flat >= qs[1] - 1e-6) & (y_flat <= qs[2] + 1e-6)
+    mid_f = mid_mask.float()
+    mid_count = mid_f.sum()
+    mid_rgb = (rgb * mid_f.unsqueeze(-1)).sum(dim=0) / mid_count.clamp_min(1.0)
+    rgb_mid = torch.where(mid_count > 0.0, mid_rgb, rgb.mean(dim=0))
+    rgb_std_t = rgb.std(dim=0, unbiased=False).mean()
+    has_active = torch.ones((), device=x_f.device, dtype=torch.bool)
+    return rgb_mid, y_p15, rgb_std_t, y_map, has_active
+
+
 def _compute_rgb_photometric_stats(z, spatial_mask=None):
     """Project 24ch H3 video latent into [-1, +1] linear RGB subspace -> (rgb_mid[3], y_p15[1], rgb_std).
 
@@ -980,71 +1074,71 @@ def _compute_rgb_photometric_stats(z, spatial_mask=None):
     """
     if z is None or z.ndim != 5 or int(z.shape[1]) != 24 or z.numel() == 0:
         return None, None, 0.0
-    a = _H3_LATENT_RGB_FACTORS.to(device=z.device, dtype=torch.float32)
-    bias = _H3_LATENT_RGB_BIAS.to(device=z.device, dtype=torch.float32)
-    flat = z.float().permute(0, 2, 3, 4, 1).reshape(-1, 24)
-    if spatial_mask is not None:
-        m_flat = _spatial_bool_mask(spatial_mask, z).permute(0, 2, 3, 4, 1).reshape(-1)
-        if not bool(m_flat.any()):
-            return None, None, 0.0
-        flat = flat[m_flat]
-    rgb = flat @ a + bias
-    y = 0.299 * rgb[:, 0] + 0.587 * rgb[:, 1] + 0.114 * rgb[:, 2]
-    q = torch.tensor([0.15, 0.20, 0.80], device=y.device, dtype=torch.float32)
-    qs = torch.quantile(y, q)
-    y_p15 = qs[0:1]
-    mid_mask = (y >= qs[1] - 1e-6) & (y <= qs[2] + 1e-6)
-    rgb_mid = rgb[mid_mask].mean(dim=0) if bool(mid_mask.any()) else rgb.mean(dim=0)
-    rgb_std = float(rgb.std(dim=0, unbiased=False).mean().item())
-    return rgb_mid, y_p15, rgb_std
+    x_f = z if z.dtype == torch.float32 else z.float()
+    consts = _photo_device_consts(x_f.device)
+    m_sp = _spatial_bool_mask(spatial_mask, x_f) if spatial_mask is not None else None
+    rgb_mid, y_p15, rgb_std_t, _, has_active = _compute_rgb_photometric_stats_tensors(
+        x_f, consts, spatial_mask=m_sp
+    )
+    if m_sp is not None and not bool(has_active.item()):
+        return None, None, 0.0
+    return rgb_mid, y_p15, float(rgb_std_t.item())
 
 
-def _compute_per_token_rgb_mid(x_sub, spatial_mask=None):
-    """Compute per-token trimmed [p20, p80] midtone linear RGB ([T, 3]) and global rgb_std."""
-    a = _H3_LATENT_RGB_FACTORS.to(device=x_sub.device, dtype=torch.float32)
-    bias = _H3_LATENT_RGB_BIAS.to(device=x_sub.device, dtype=torch.float32)
-    t_len = int(x_sub.shape[2])
+def _compute_per_token_rgb_mid_tensors(x_f, consts, spatial_mask=None, m_f_in=None):
+    """Device-resident branchless helper returning (rgb_mid[T,3], rgb_std[], y_tok[T,N_tok], tok_has_active[T], m_tok)."""
+    t_len = int(x_f.shape[2])
     # [B, C, T, H, W] -> [T, B*H*W, 24]
-    tok_flat = x_sub.float().permute(2, 0, 3, 4, 1).reshape(t_len, -1, 24)
-    rgb = tok_flat @ a + bias  # [T, N_tok, 3]
+    tok_flat = x_f.permute(2, 0, 3, 4, 1).reshape(t_len, -1, 24)
+    rgb = tok_flat @ consts.a + consts.bias  # [T, N_tok, 3]
+    y_tok = rgb @ consts.y_weights  # [T, N_tok]
     if spatial_mask is not None:
-        m_tok = _spatial_bool_mask(spatial_mask, x_sub).permute(2, 0, 3, 4, 1).reshape(t_len, -1)
-        m_f = m_tok.to(dtype=torch.float32)  # [T, N_tok]
+        m_tok = spatial_mask.permute(2, 0, 3, 4, 1).reshape(t_len, -1)
+        m_f = m_f_in.permute(2, 0, 3, 4, 1).reshape(t_len, -1) if m_f_in is not None else m_tok.float()
+        inv_m = ~m_tok
         m_f3 = m_f.unsqueeze(-1)  # [T, N_tok, 1]
         tok_count = m_f.sum(dim=-1, keepdim=True)  # [T, 1]
-        tok_has_active = tok_count > 0  # [T, 1]
+        tok_has_active_2d = tok_count > 0.0  # [T, 1]
         total_count = tok_count.sum()
         safe_total = total_count.clamp_min(1.0)
-        rgb_clean = rgb.masked_fill(~m_tok.unsqueeze(-1), 0.0)
+        rgb_clean = rgb.masked_fill(inv_m.unsqueeze(-1), 0.0)
         rgb_mean = rgb_clean.sum(dim=(0, 1)) / safe_total  # [3]
         rgb_diff = (rgb_clean - rgb_mean) * m_f3
         rgb_var = (rgb_diff * rgb_diff).sum(dim=(0, 1)) / safe_total  # [3]
         rgb_std_t = torch.where(
-            total_count > 0,
+            total_count > 0.0,
             torch.sqrt(rgb_var.clamp_min(0.0)).mean(),
-            torch.zeros((), device=x_sub.device, dtype=torch.float32),
+            total_count.new_zeros(()),
         )
-        rgb_std = float(rgb_std_t.item())
-        y = 0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2]  # [T, N_tok]
-        y_masked = y.masked_fill(~m_tok, float('nan'))
-        q = torch.tensor([0.20, 0.80], device=y.device, dtype=torch.float32)
-        qs = torch.nanquantile(y_masked, q, dim=-1)  # [2, T]
-        mid_mask = m_tok & (y >= qs[0].unsqueeze(-1) - 1e-6) & (y <= qs[1].unsqueeze(-1) + 1e-6)  # [T, N_tok]
-        mid_count = mid_mask.sum(dim=-1, keepdim=True)  # [T, 1]
-        mid_rgb = (rgb_clean * mid_mask.unsqueeze(-1)).sum(dim=1) / mid_count.clamp_min(1)  # [T, 3]
+        y_masked = y_tok.masked_fill(inv_m, float('nan'))
+        qs = torch.nanquantile(y_masked, consts.q_20_80, dim=-1)  # [2, T]
+        mid_mask = m_tok & (y_tok >= qs[0].unsqueeze(-1) - 1e-6) & (y_tok <= qs[1].unsqueeze(-1) + 1e-6)  # [T, N_tok]
+        mid_f = mid_mask.float()
+        mid_count = mid_f.sum(dim=-1, keepdim=True)  # [T, 1]
+        mid_rgb = (rgb_clean * mid_f.unsqueeze(-1)).sum(dim=1) / mid_count.clamp_min(1.0)  # [T, 3]
         fallback_rgb = rgb_clean.sum(dim=1) / tok_count.clamp_min(1.0)  # [T, 3]
-        rgb_mid = torch.where(mid_count > 0, mid_rgb, fallback_rgb)
-        rgb_mid = torch.where(tok_has_active, rgb_mid, torch.zeros_like(rgb_mid))
-        return rgb_mid, rgb_std
-    rgb_std = float(rgb.reshape(-1, 3).std(dim=0, unbiased=False).mean().item())
-    y = 0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2]  # [T, N_tok]
-    q = torch.tensor([0.20, 0.80], device=y.device, dtype=torch.float32)
-    qs = torch.quantile(y, q, dim=-1)  # [2, T]
-    mid_mask = (y >= qs[0].unsqueeze(-1) - 1e-6) & (y <= qs[1].unsqueeze(-1) + 1e-6)  # [T, N_tok]
-    count = mid_mask.sum(dim=-1, keepdim=True)  # [T, 1]
-    rgb_mid = (rgb * mid_mask.unsqueeze(-1)).sum(dim=1) / count.clamp_min(1)
-    rgb_mid = torch.where(count > 0, rgb_mid, rgb.mean(dim=1))
-    return rgb_mid, rgb_std
+        rgb_mid = torch.where(mid_count > 0.0, mid_rgb, fallback_rgb)
+        rgb_mid = torch.where(tok_has_active_2d, rgb_mid, torch.zeros_like(rgb_mid))
+        return rgb_mid, rgb_std_t, y_tok, tok_has_active_2d.squeeze(-1), m_tok
+
+    rgb_std_t = rgb.reshape(-1, 3).std(dim=0, unbiased=False).mean()
+    qs = torch.quantile(y_tok, consts.q_20_80, dim=-1)  # [2, T]
+    mid_mask = (y_tok >= qs[0].unsqueeze(-1) - 1e-6) & (y_tok <= qs[1].unsqueeze(-1) + 1e-6)  # [T, N_tok]
+    mid_f = mid_mask.float()
+    count = mid_f.sum(dim=-1, keepdim=True)  # [T, 1]
+    rgb_mid = (rgb * mid_f.unsqueeze(-1)).sum(dim=1) / count.clamp_min(1.0)
+    rgb_mid = torch.where(count > 0.0, rgb_mid, rgb.mean(dim=1))
+    tok_has_active = torch.ones((t_len,), device=x_f.device, dtype=torch.bool)
+    return rgb_mid, rgb_std_t, y_tok, tok_has_active, None
+
+
+def _compute_per_token_rgb_mid(x_sub, spatial_mask=None):
+    """Compute per-token trimmed [p20, p80] midtone linear RGB ([T, 3]) and global rgb_std."""
+    x_f = x_sub if x_sub.dtype == torch.float32 else x_sub.float()
+    consts = _photo_device_consts(x_f.device)
+    m_sp = _spatial_bool_mask(spatial_mask, x_f) if spatial_mask is not None else None
+    rgb_mid, rgb_std_t, _, _, _ = _compute_per_token_rgb_mid_tensors(x_f, consts, spatial_mask=m_sp)
+    return rgb_mid, float(rgb_std_t.item())
 
 
 def _compute_per_token_rgb_photometric_targets(x_sub, spatial_mask):
@@ -1055,28 +1149,28 @@ def _compute_per_token_rgb_photometric_targets(x_sub, spatial_mask):
             torch.zeros((0, 3), device=x_sub.device, dtype=torch.float32),
             torch.zeros((0,), device=x_sub.device, dtype=torch.float32),
         )
-    a = _H3_LATENT_RGB_FACTORS.to(device=x_sub.device, dtype=torch.float32)
-    bias = _H3_LATENT_RGB_BIAS.to(device=x_sub.device, dtype=torch.float32)
-    tok_flat = x_sub.float().permute(2, 0, 3, 4, 1).reshape(t_len, -1, 24)
-    rgb = tok_flat @ a + bias  # [T, N_tok, 3]
-    y = 0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2]  # [T, N_tok]
-    m_tok = _spatial_bool_mask(spatial_mask, x_sub).permute(2, 0, 3, 4, 1).reshape(t_len, -1)
-    tok_count = m_tok.sum(dim=-1, keepdim=True).to(dtype=torch.float32)  # [T, 1]
-    tok_has_active = tok_count > 0  # [T, 1]
+    x_f = x_sub if x_sub.dtype == torch.float32 else x_sub.float()
+    consts = _photo_device_consts(x_f.device)
+    tok_flat = x_f.permute(2, 0, 3, 4, 1).reshape(t_len, -1, 24)
+    rgb = tok_flat @ consts.a + consts.bias  # [T, N_tok, 3]
+    y = rgb @ consts.y_weights  # [T, N_tok]
+    m_tok = _spatial_bool_mask(spatial_mask, x_f).permute(2, 0, 3, 4, 1).reshape(t_len, -1)
+    tok_count = m_tok.float().sum(dim=-1, keepdim=True)  # [T, 1]
+    tok_has_active = tok_count > 0.0  # [T, 1]
     rgb_clean = rgb.masked_fill(~m_tok.unsqueeze(-1), 0.0)
     y_masked = y.masked_fill(~m_tok, float('nan'))
-    q = torch.tensor([0.15, 0.20, 0.80], device=y.device, dtype=torch.float32)
-    qs = torch.nanquantile(y_masked, q, dim=-1)  # [3, T]
+    qs = torch.nanquantile(y_masked, consts.q_15_20_80, dim=-1)  # [3, T]
     y_p15 = torch.where(
         tok_has_active.squeeze(-1),
         qs[0],
-        torch.zeros((t_len,), device=x_sub.device, dtype=torch.float32),
+        torch.zeros((t_len,), device=x_f.device, dtype=torch.float32),
     )
     mid_mask = m_tok & (y >= qs[1].unsqueeze(-1) - 1e-6) & (y <= qs[2].unsqueeze(-1) + 1e-6)  # [T, N_tok]
-    mid_count = mid_mask.sum(dim=-1, keepdim=True)  # [T, 1]
-    mid_rgb = (rgb_clean * mid_mask.unsqueeze(-1)).sum(dim=1) / mid_count.clamp_min(1)  # [T, 3]
+    mid_f = mid_mask.float()
+    mid_count = mid_f.sum(dim=-1, keepdim=True)  # [T, 1]
+    mid_rgb = (rgb_clean * mid_f.unsqueeze(-1)).sum(dim=1) / mid_count.clamp_min(1.0)  # [T, 3]
     fallback_rgb = rgb_clean.sum(dim=1) / tok_count.clamp_min(1.0)  # [T, 3]
-    rgb_mid = torch.where(mid_count > 0, mid_rgb, fallback_rgb)
+    rgb_mid = torch.where(mid_count > 0.0, mid_rgb, fallback_rgb)
     rgb_mid = torch.where(tok_has_active, rgb_mid, torch.zeros_like(rgb_mid))
     return rgb_mid, y_p15
 
@@ -1113,124 +1207,161 @@ def _apply_rgb_photometric_anchor(x_sub, root_mid, root_y_p15, alpha, *,
     if (root_mid is None or alpha <= 1e-5 or x_sub.ndim != 5
             or int(x_sub.shape[1]) != 24 or x_sub.shape[2] == 0):
         return x_sub
-    t_len = int(x_sub.shape[2])
-    m_sp = _spatial_bool_mask(spatial_mask, x_sub) if spatial_mask is not None else None
-    if m_sp is not None and not spatial_mask_verified and not bool(m_sp.any()):
-        return x_sub
-    m_f = m_sp.to(dtype=torch.float32) if m_sp is not None else None
+    b, _, t_len, h, w = x_sub.shape
+    x_f = x_sub if x_sub.dtype == torch.float32 else x_sub.float()
+    consts = _photo_device_consts(x_f.device)
+    m_sp = _spatial_bool_mask(spatial_mask, x_f) if spatial_mask is not None else None
+    m_f = m_sp.float() if m_sp is not None else None
+    gate_span = max(1e-5, PHOTO_GATE_ZERO - PHOTO_GATE_FULL)
     per_token = root_mid.ndim == 2 and int(root_mid.shape[0]) == t_len and int(root_mid.shape[1]) == 3
+
     if per_token:
-        curr_mid, rgb_std = _compute_per_token_rgb_mid(x_sub, spatial_mask=m_sp)
-        if rgb_std < PHOTO_MIN_RGB_STD:
-            return x_sub
-        tok_has_active = (
-            m_sp.permute(2, 0, 1, 3, 4).reshape(t_len, -1).any(dim=-1)
-            if m_sp is not None else
-            torch.ones(t_len, device=x_sub.device, dtype=torch.bool)
+        curr_mid, rgb_std_t, y_tok, tok_has_active, m_tok = _compute_per_token_rgb_mid_tensors(
+            x_f, consts, spatial_mask=m_sp, m_f_in=m_f
         )
-        target_mid = root_mid.to(device=x_sub.device, dtype=torch.float32)  # [T, 3]
+        std_ok = rgb_std_t >= PHOTO_MIN_RGB_STD  # [] bool
+        tok_active = tok_has_active & std_ok  # [T] bool
+        target_mid = (
+            root_mid if (root_mid.device == x_f.device and root_mid.dtype == torch.float32)
+            else root_mid.to(device=x_f.device, dtype=torch.float32)
+        )  # [T, 3]
         d_rgb = target_mid - curr_mid  # [T, 3]
         norm_d = d_rgb.norm(dim=-1)  # [T]
-        gate = ((PHOTO_GATE_ZERO - norm_d) / max(1e-5, PHOTO_GATE_ZERO - PHOTO_GATE_FULL)).clamp(0.0, 1.0)  # [T]
-        gate = torch.where(tok_has_active, gate, torch.zeros_like(gate))
-        if bool((gate <= 0.0).all()):
-            return x_sub
+        gate = ((PHOTO_GATE_ZERO - norm_d) / gate_span).clamp(0.0, 1.0)  # [T]
+        gate = torch.where(tok_active, gate, torch.zeros_like(gate))
         eff_alpha = float(alpha) * gate  # [T]
-        pinv = _H3_RGB_RIDGE_PINV.to(device=x_sub.device, dtype=torch.float32)
 
-        out = x_sub.float()
-        active_shift = tok_has_active & (norm_d >= 1e-4) & (eff_alpha > 1e-5)
-        if bool(active_shift.any()):
-            d_clamped = torch.where(
-                active_shift.unsqueeze(-1),
-                d_rgb.clamp(-PHOTO_MAX_RGB_STEP, PHOTO_MAX_RGB_STEP) * eff_alpha.unsqueeze(-1),
-                torch.zeros_like(d_rgb),
-            )  # [T, 3]
-            dz = (d_clamped @ pinv).transpose(0, 1).view(1, 24, t_len, 1, 1)
-            step_dz = dz * ramp_sub if ramp_sub is not None else dz
-            if m_f is not None:
-                step_dz = step_dz * m_f
-            out = out + step_dz
+        active_shift = tok_active & (norm_d >= 1e-4) & (eff_alpha > 1e-5)  # [T] bool
+        d_clamped = torch.where(
+            active_shift.unsqueeze(-1),
+            d_rgb.clamp(-PHOTO_MAX_RGB_STEP, PHOTO_MAX_RGB_STEP) * eff_alpha.unsqueeze(-1),
+            torch.zeros_like(d_rgb),
+        )  # [T, 3]
+        dz = (d_clamped @ consts.pinv).transpose(0, 1).view(1, 24, t_len, 1, 1)
+        step_dz = dz * ramp_sub if ramp_sub is not None else dz
+        if m_f is not None:
+            step_dz = step_dz * m_f
+        out = x_f + step_dz
 
-        if root_y_p15 is not None and shadow_alpha > 1e-4 and bool((gate > PHOTO_SHADOW_MIN_GATE).any()):
-            a = _H3_LATENT_RGB_FACTORS.to(device=out.device, dtype=torch.float32)
-            bias = _H3_LATENT_RGB_BIAS.to(device=out.device, dtype=torch.float32)
-            rgb_map = torch.einsum('bcthw,cd->bdthw', out, a) + bias.view(1, 3, 1, 1, 1)
-            y_map = 0.299 * rgb_map[:, 0:1] + 0.587 * rgb_map[:, 1:2] + 0.114 * rgb_map[:, 2:3]
-            if m_sp is not None:
-                y_tok = y_map.permute(2, 0, 1, 3, 4).reshape(t_len, -1)
-                m_tok = m_sp.permute(2, 0, 1, 3, 4).reshape(t_len, -1)
-                y_masked = y_tok.masked_fill(~m_tok, float('nan'))
+        if root_y_p15 is not None and shadow_alpha > 1e-4:
+            dy_mid_vec = d_clamped @ consts.ridge_y  # [T]
+            if (ramp_sub is None or (
+                ramp_sub.ndim == 5 and ramp_sub.shape[0] == 1 and ramp_sub.shape[1] == 1
+                and ramp_sub.shape[3] == 1 and ramp_sub.shape[4] == 1
+            )):
+                dy_tok = (
+                    dy_mid_vec.unsqueeze(-1) * ramp_sub.view(-1, 1)
+                    if ramp_sub is not None else dy_mid_vec.unsqueeze(-1)
+                )
+                y_post_tok = y_tok + dy_tok
+                y_post = y_post_tok.view(t_len, b, 1, h, w).permute(1, 2, 0, 3, 4)
+            else:
+                y_map = y_tok.view(t_len, b, 1, h, w).permute(1, 2, 0, 3, 4)
+                dy_mid_step = dy_mid_vec.view(1, 1, t_len, 1, 1) * ramp_sub
+                if m_f is not None:
+                    dy_mid_step = dy_mid_step * m_f
+                y_post = y_map + dy_mid_step
+                y_post_tok = y_post.permute(2, 0, 1, 3, 4).reshape(t_len, -1)
+            if m_tok is not None:
+                y_masked = y_post_tok.masked_fill(~m_tok, float('nan'))
                 post_y_p15 = torch.nanquantile(y_masked, 0.15, dim=-1)
                 post_y_p15 = torch.where(tok_has_active, post_y_p15, torch.zeros_like(post_y_p15))
             else:
-                post_y_p15 = torch.quantile(
-                    y_map.permute(2, 0, 1, 3, 4).reshape(t_len, -1), 0.15, dim=-1
-                )  # [T]
-            r_y15 = root_y_p15.to(device=out.device, dtype=torch.float32).flatten()
+                post_y_p15 = torch.quantile(y_post_tok, 0.15, dim=-1)  # [T]
+            r_y15_src = (
+                root_y_p15 if (root_y_p15.device == out.device and root_y_p15.dtype == torch.float32)
+                else root_y_p15.to(device=out.device, dtype=torch.float32)
+            )
+            r_y15 = r_y15_src.flatten()
             if r_y15.numel() == 1:
                 r_y15 = r_y15.expand(t_len)
             else:
                 r_y15 = r_y15[:t_len]
             crush = (r_y15 - post_y_p15 - PHOTO_SHADOW_MARGIN).clamp_min(0.0)
-            active_shadow = tok_has_active & (gate > PHOTO_SHADOW_MIN_GATE) & (crush > 0.0)
-            if bool(active_shadow.any()):
-                dy = torch.where(
-                    active_shadow,
-                    (crush * float(shadow_alpha) * gate).clamp(max=PHOTO_SHADOW_MAX_DY),
-                    torch.zeros_like(crush),
-                )  # [T]
-                denom = (PHOTO_SHADOW_Y_MID - post_y_p15).clamp_min(0.50).view(1, 1, t_len, 1, 1)
-                w_dark = ((PHOTO_SHADOW_Y_MID - y_map) / denom).clamp(0.0, 1.0)
-                dz_gray = (dy.unsqueeze(-1).expand(-1, 3) @ pinv).transpose(0, 1).view(1, 24, t_len, 1, 1)
-                delta_dark = dz_gray * w_dark
-                step_dark = delta_dark * ramp_sub if ramp_sub is not None else delta_dark
-                if m_f is not None:
-                    step_dark = step_dark * m_f
-                out = out + step_dark
-        return out.to(dtype=x_sub.dtype)
-
-    curr_mid, _, rgb_std = _compute_rgb_photometric_stats(x_sub, spatial_mask=m_sp)
-    if curr_mid is None or rgb_std < PHOTO_MIN_RGB_STD:
-        return x_sub
-    target_mid = root_mid.to(device=x_sub.device, dtype=torch.float32).flatten()[:3]
-    d_rgb = target_mid - curr_mid
-    norm_d = float(d_rgb.norm().item())
-    if norm_d >= PHOTO_GATE_ZERO:
-        return x_sub
-    gate = (1.0 if norm_d <= PHOTO_GATE_FULL
-            else max(0.0, 1.0 - (norm_d - PHOTO_GATE_FULL) / max(1e-5, PHOTO_GATE_ZERO - PHOTO_GATE_FULL)))
-    eff_alpha = float(alpha) * gate
-    pinv = _H3_RGB_RIDGE_PINV.to(device=x_sub.device, dtype=torch.float32)
-
-    out = x_sub.float()
-    if norm_d >= 1e-4 and eff_alpha > 1e-5:
-        d_clamped = d_rgb.clamp(-PHOTO_MAX_RGB_STEP, PHOTO_MAX_RGB_STEP) * eff_alpha
-        dz = (d_clamped @ pinv).view(1, 24, 1, 1, 1)
-        step_dz = dz * ramp_sub if ramp_sub is not None else dz
-        if m_f is not None:
-            step_dz = step_dz * m_f
-        out = out + step_dz
-
-    if root_y_p15 is not None and shadow_alpha > 1e-4 and gate > PHOTO_SHADOW_MIN_GATE:
-        a = _H3_LATENT_RGB_FACTORS.to(device=out.device, dtype=torch.float32)
-        bias = _H3_LATENT_RGB_BIAS.to(device=out.device, dtype=torch.float32)
-        rgb_map = torch.einsum('bcthw,cd->bdthw', out, a) + bias.view(1, 3, 1, 1, 1)
-        y_map = 0.299 * rgb_map[:, 0:1] + 0.587 * rgb_map[:, 1:2] + 0.114 * rgb_map[:, 2:3]
-        y_vals = y_map[m_sp] if m_sp is not None else y_map.flatten()
-        post_y_p15 = float(torch.quantile(y_vals, 0.15).item())
-        r_y15 = float(root_y_p15.flatten()[0].item())
-        crush = r_y15 - post_y_p15 - PHOTO_SHADOW_MARGIN
-        if crush > 0.0:
-            dy = min(PHOTO_SHADOW_MAX_DY, crush * float(shadow_alpha) * gate)
-            w_dark = ((PHOTO_SHADOW_Y_MID - y_map) / max(0.50, PHOTO_SHADOW_Y_MID - post_y_p15)).clamp(0.0, 1.0)
-            dz_gray = (torch.tensor([dy, dy, dy], device=out.device, dtype=torch.float32) @ pinv).view(1, 24, 1, 1, 1)
+            active_shadow = tok_active & (gate > PHOTO_SHADOW_MIN_GATE) & (crush > 0.0)
+            dy = torch.where(
+                active_shadow,
+                (crush * float(shadow_alpha) * gate).clamp(max=PHOTO_SHADOW_MAX_DY),
+                torch.zeros_like(crush),
+            )  # [T]
+            denom = (PHOTO_SHADOW_Y_MID - post_y_p15).clamp_min(0.50).view(1, 1, t_len, 1, 1)
+            w_dark = ((PHOTO_SHADOW_Y_MID - y_post) / denom).clamp(0.0, 1.0)
+            dz_gray = consts.gray_ridge.view(1, 24, 1, 1, 1) * dy.view(1, 1, t_len, 1, 1)
             delta_dark = dz_gray * w_dark
             step_dark = delta_dark * ramp_sub if ramp_sub is not None else delta_dark
             if m_f is not None:
                 step_dark = step_dark * m_f
             out = out + step_dark
-    return out.to(dtype=x_sub.dtype)
+
+        out_typed = out if x_sub.dtype == torch.float32 else out.to(dtype=x_sub.dtype)
+        tok_gate_mask = (gate > 0.0).view(1, 1, t_len, 1, 1)
+        if m_sp is not None:
+            return torch.where(m_sp & tok_gate_mask, out_typed, x_sub)
+        return torch.where(tok_gate_mask, out_typed, x_sub)
+
+    curr_mid, _, rgb_std_t, y_map, has_active = _compute_rgb_photometric_stats_tensors(
+        x_f, consts, spatial_mask=m_sp, m_f_in=m_f
+    )
+    target_mid = (
+        root_mid if (root_mid.device == x_f.device and root_mid.dtype == torch.float32)
+        else root_mid.to(device=x_f.device, dtype=torch.float32)
+    ).flatten()[:3]
+    d_rgb = target_mid - curr_mid
+    norm_d = d_rgb.norm()
+    valid_global = has_active & (rgb_std_t >= PHOTO_MIN_RGB_STD) & (norm_d < PHOTO_GATE_ZERO)
+    gate = ((PHOTO_GATE_ZERO - norm_d) / gate_span).clamp(0.0, 1.0)
+    gate = torch.where(valid_global, gate, gate.new_zeros(()))
+    eff_alpha = float(alpha) * gate
+
+    active_shift = valid_global & (norm_d >= 1e-4) & (eff_alpha > 1e-5)
+    d_clamped = torch.where(
+        active_shift,
+        d_rgb.clamp(-PHOTO_MAX_RGB_STEP, PHOTO_MAX_RGB_STEP) * eff_alpha,
+        d_rgb.new_zeros((3,)),
+    )  # [3]
+    dz = (d_clamped @ consts.pinv).view(1, 24, 1, 1, 1)
+    step_dz = dz * ramp_sub if ramp_sub is not None else dz
+    if m_f is not None:
+        step_dz = step_dz * m_f
+    out = x_f + step_dz
+
+    if root_y_p15 is not None and shadow_alpha > 1e-4:
+        dy_mid = (d_clamped * consts.ridge_y).sum().view(1, 1, 1, 1, 1)
+        dy_mid_step = dy_mid * ramp_sub if ramp_sub is not None else dy_mid
+        if m_f is not None:
+            dy_mid_step = dy_mid_step * m_f
+        y_post = y_map + dy_mid_step
+        if m_sp is not None:
+            y_masked = y_post.masked_fill(~m_sp, float('nan')).reshape(-1)
+            post_y_p15 = torch.nanquantile(y_masked, 0.15)
+            post_y_p15 = torch.where(has_active, post_y_p15, post_y_p15.new_zeros(()))
+        else:
+            post_y_p15 = torch.quantile(y_post.reshape(-1), 0.15)
+        r_y15_src = (
+            root_y_p15 if (root_y_p15.device == out.device and root_y_p15.dtype == torch.float32)
+            else root_y_p15.to(device=out.device, dtype=torch.float32)
+        )
+        r_y15 = r_y15_src.flatten()[0]
+        crush = (r_y15 - post_y_p15 - PHOTO_SHADOW_MARGIN).clamp_min(0.0)
+        active_shadow = valid_global & (gate > PHOTO_SHADOW_MIN_GATE) & (crush > 0.0)
+        dy = torch.where(
+            active_shadow,
+            (crush * float(shadow_alpha) * gate).clamp(max=PHOTO_SHADOW_MAX_DY),
+            crush.new_zeros(()),
+        )
+        denom = (PHOTO_SHADOW_Y_MID - post_y_p15).clamp_min(0.50)
+        w_dark = ((PHOTO_SHADOW_Y_MID - y_post) / denom).clamp(0.0, 1.0)
+        dz_gray = (dy * consts.gray_ridge).view(1, 24, 1, 1, 1)
+        delta_dark = dz_gray * w_dark
+        step_dark = delta_dark * ramp_sub if ramp_sub is not None else delta_dark
+        if m_f is not None:
+            step_dark = step_dark * m_f
+        out = out + step_dark
+
+    out_typed = out if x_sub.dtype == torch.float32 else out.to(dtype=x_sub.dtype)
+    if m_sp is not None:
+        return torch.where(m_sp & valid_global, out_typed, x_sub)
+    return torch.where(valid_global, out_typed, x_sub)
 
 
 def _weighted_hf_rms(high, flat_mask):

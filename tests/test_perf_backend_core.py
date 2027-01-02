@@ -873,6 +873,117 @@ class ProtectionSpatialMaskPerfTests(unittest.TestCase):
                             if bool(frozen.any()):
                                 self.assertTrue(torch.equal(act.masked_select(frozen), x_sub.masked_select(frozen)))
 
+    def test_photometric_anchor_branchless_cached_constants_and_single_projection(self):
+        import torch
+
+        torch.manual_seed(37)
+        t_len, h, w = 8, 6, 6
+        x_f32 = torch.randn(1, 24, t_len, h, w, dtype=torch.float32) * 0.9 - 0.3
+        x_bf16 = x_f32.to(torch.bfloat16)
+        x_flat = torch.full((1, 24, t_len, h, w), 0.1, dtype=torch.float32)
+        ramp = torch.linspace(0.4, 1.0, t_len, dtype=torch.float32).view(1, 1, t_len, 1, 1)
+        masks = self._build_masks(t_len, h, w)
+
+        # Verify public stats helpers keep their exact return types.
+        g_mid, g_y15, g_std = protection._compute_rgb_photometric_stats(x_f32)
+        self.assertIsInstance(g_mid, torch.Tensor)
+        self.assertIsInstance(g_y15, torch.Tensor)
+        self.assertIsInstance(g_std, float)
+        none_mid, none_y15, none_std = protection._compute_rgb_photometric_stats(x_f32, spatial_mask=masks["all_empty"])
+        self.assertIsNone(none_mid)
+        self.assertIsNone(none_y15)
+        self.assertEqual(none_std, 0.0)
+        pt_mid, pt_std = protection._compute_per_token_rgb_mid(x_f32)
+        self.assertEqual(tuple(pt_mid.shape), (t_len, 3))
+        self.assertIsInstance(pt_std, float)
+
+        # Warm the per-device constant cache once on CPU.
+        consts_a = protection._photo_device_consts(x_f32.device)
+        consts_b = protection._photo_device_consts(x_f32.device)
+        self.assertIs(consts_a, consts_b)
+        self.assertEqual(tuple(consts_a.gray_ridge.shape), (24,))
+        self.assertEqual(tuple(consts_a.ridge_y.shape), (3,))
+        self.assertFalse(consts_a.a.requires_grad)
+
+        root_mid_global = g_mid + 0.08
+        root_mid_global_cut = g_mid + 0.60
+        root_y15_global = g_y15 + 0.25
+        root_mid_pt = pt_mid + 0.08
+        root_mid_pt_cut = pt_mid + 0.60
+        root_y15_pt = torch.full((t_len,), float(g_y15.item()) + 0.25, dtype=torch.float32)
+
+        orig_item = torch.Tensor.item
+        orig_to = torch.Tensor.to
+        orig_bool = torch.Tensor.__bool__
+        orig_einsum = torch.einsum
+
+        const_ids = {
+            id(protection._H3_LATENT_RGB_FACTORS),
+            id(protection._H3_LATENT_RGB_BIAS),
+            id(protection._H3_RGB_RIDGE_PINV),
+        }
+
+        cases = [
+            ("global_unmasked_active", x_f32, root_mid_global, root_y15_global, ramp, None),
+            ("global_unmasked_no_ramp", x_f32, root_mid_global, root_y15_global, None, None),
+            ("global_unmasked_scene_cut", x_f32, root_mid_global_cut, root_y15_global, ramp, None),
+            ("global_unmasked_flat", x_flat, root_mid_global, root_y15_global, ramp, None),
+            ("global_masked_partial", x_f32, root_mid_global, root_y15_global, ramp, masks["partial"]),
+            ("global_masked_all_empty", x_f32, root_mid_global, root_y15_global, ramp, masks["all_empty"]),
+            ("per_token_unmasked_active", x_f32, root_mid_pt, root_y15_pt, ramp, None),
+            ("per_token_unmasked_scene_cut", x_f32, root_mid_pt_cut, root_y15_pt, ramp, None),
+            ("per_token_unmasked_flat", x_flat, root_mid_pt, root_y15_pt, ramp, None),
+            ("per_token_masked_partial", x_f32, root_mid_pt, root_y15_pt, ramp, masks["partial"]),
+            ("per_token_masked_empty_tokens", x_f32, root_mid_pt, root_y15_pt, ramp, masks["empty_tokens"]),
+            ("per_token_masked_all_empty", x_f32, root_mid_pt, root_y15_pt, ramp, masks["all_empty"]),
+            ("global_bf16_masked", x_bf16, root_mid_global, root_y15_global, ramp, masks["partial"]),
+            ("per_token_bf16_masked", x_bf16, root_mid_pt, root_y15_pt, ramp, masks["partial"]),
+        ]
+
+        for label, x_in, r_mid, r_y15, r_sub, sp_mask in cases:
+            counts = {"item": 0, "bool": 0, "to_all": 0, "to_const": 0, "einsum": 0}
+
+            def spy_item(self_t, *args, **kwargs):
+                counts["item"] += 1
+                return orig_item(self_t, *args, **kwargs)
+
+            def spy_bool(self_t):
+                counts["bool"] += 1
+                return orig_bool(self_t)
+
+            def spy_to(self_t, *args, **kwargs):
+                counts["to_all"] += 1
+                if id(self_t) in const_ids or "device" in kwargs:
+                    counts["to_const"] += 1
+                return orig_to(self_t, *args, **kwargs)
+
+            def spy_einsum(*args, **kwargs):
+                counts["einsum"] += 1
+                return orig_einsum(*args, **kwargs)
+
+            with self.subTest(case=label):
+                with mock.patch.object(torch.Tensor, "item", spy_item), \
+                     mock.patch.object(torch.Tensor, "__bool__", spy_bool), \
+                     mock.patch.object(torch.Tensor, "to", spy_to), \
+                     mock.patch.object(torch, "einsum", spy_einsum):
+                    out = protection._apply_rgb_photometric_anchor(
+                        x_in, r_mid, r_y15, alpha=0.8, ramp_sub=r_sub, spatial_mask=sp_mask
+                    )
+                self.assertEqual(out.dtype, x_in.dtype)
+                self.assertTrue(bool(torch.isfinite(out).all()))
+                self.assertEqual(counts["item"], 0, f"{label}: unexpected .item() host sync")
+                self.assertEqual(counts["bool"], 0, f"{label}: unexpected bool(tensor) host sync")
+                self.assertEqual(counts["to_const"], 0, f"{label}: unexpected constant/device .to() transfer")
+                if x_in.dtype == torch.float32:
+                    self.assertEqual(counts["to_all"], 0, f"{label}: unexpected .to() call on float32 same-device path")
+                self.assertEqual(counts["einsum"], 0, f"{label}: redundant torch.einsum RGB projection")
+                if "scene_cut" in label or "flat" in label or "all_empty" in label:
+                    self.assertTrue(torch.equal(out, x_in), f"{label}: gated-out case must be bitwise no-op")
+                if sp_mask is not None:
+                    frozen = (sp_mask < 0.5).expand_as(out)
+                    if bool(frozen.any()):
+                        self.assertTrue(torch.equal(out.masked_select(frozen), x_in.masked_select(frozen)))
+
     def test_masked_photometric_avoids_per_token_quantile_loops(self):
         import torch
 
