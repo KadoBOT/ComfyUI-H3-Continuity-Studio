@@ -3358,7 +3358,7 @@ def expected_video_export(body, manifest, delivery_spec):
     return False, [("full_video", master_fp), ("draft_video", draft_fp)]
 
 
-def request_video_build(body, *, managed_owner=None, cancelled=None):
+def request_video_build(body, *, managed_owner=None, cancelled=None, background_check_cancel=None, unique_filename=False):
     """Explicitly trigger an on-demand background build of the draft preview, video so far, partial video, master,
     or custom mezzanine/delivery export."""
     if not isinstance(body, dict):
@@ -3483,15 +3483,18 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
             build_q = quality if mode == 'full' else 'draft'
             if mode == 'full' and build_q == 'draft' and is_default_mp4:
                 m_rec, _, _ = track_output.ensure(folder, name, parsed, manifest, effective_crf, 'full', make=False, quality='master',
-                                                  active_bridges=active_bridge_ids, mastering=mastering_opts, delivery=delivery_spec)
+                                                  active_bridges=active_bridge_ids, mastering=mastering_opts, delivery=delivery_spec,
+                                                  check_cancel=background_check_cancel)
                 if m_rec is None:
                     rec, bld, note = track_output.ensure(folder, name, parsed, manifest, effective_crf, 'full', make=True, quality='draft',
-                                                         active_bridges=active_bridge_ids, mastering=mastering_opts, delivery=delivery_spec)
+                                                         active_bridges=active_bridge_ids, mastering=mastering_opts, delivery=delivery_spec,
+                                                         check_cancel=background_check_cancel)
                     if rec is None and not bld and note:
                         sync_error = note
             else:
                 rec, bld, note = track_output.ensure(folder, name, parsed, manifest, effective_crf, mode, make=True, quality=build_q,
-                                                     active_bridges=active_bridge_ids, mastering=mastering_opts, delivery=delivery_spec)
+                                                     active_bridges=active_bridge_ids, mastering=mastering_opts, delivery=delivery_spec,
+                                                     check_cancel=background_check_cancel)
                 if rec is None and not bld and note:
                     sync_error = note
         else:
@@ -3516,6 +3519,8 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
                     saved_master = store.current_full_video(folder, joined, [*use_spliced, *use_replaced], sources,
                                                             key="full_video", blend_seams=True, loop_trim=loop_trim,
                                                             mastering=mastering_opts, cut_transitions=ct_fp)
+                    if unique_filename and saved_master is not None and saved_master.get("file") == f"{name}{continuity.VIDEO_KINDS['full'][1]}":
+                        saved_master = None
                 else:
                     saved_master = store.current_full_video(folder, joined, [*use_spliced, *use_replaced], sources,
                                                             key="delivery_video", blend_seams=(quality == "master"),
@@ -3527,12 +3532,16 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
                                     store.current_full_video(folder, joined, [*use_spliced, *use_replaced], sources,
                                                              key="draft_video", blend_seams=False, loop_trim=loop_trim,
                                                              mastering=mastering_opts, cut_transitions=ct_fp))
+                    if unique_filename and saved_target is not None and saved_target.get("file") == f"{name}{continuity.VIDEO_KINDS['draft'][1]}":
+                        saved_target = None
                     if saved_target is None:
                         note = continuity.rebuild_full_video(folder, name, joined, effective_crf, use_spliced, soundtrack,
                                                              managed_owner=managed_owner, replaced=use_replaced, background=True,
                                                              kind=kind, restack=restack, loop_trim=loop_trim, timeline=parsed,
                                                              mastering=mastering_opts, delivery=delivery_spec,
-                                                             layout_spliced=spliced if has_range else None)
+                                                             check_cancel=background_check_cancel,
+                                                             layout_spliced=spliced if has_range else None,
+                                                             unique_filename=unique_filename)
                         check_kind = kind if is_default_mp4 else "delivery"
                         if not continuity.full_video_state(folder, check_kind)["building"] and note != continuity.BUILDING and not note.startswith("Full video:"):
                             sync_error = note

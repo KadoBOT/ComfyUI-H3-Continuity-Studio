@@ -1329,6 +1329,8 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                     _emit_rgb(a_rgb)
             container.mux(video.encode(None))
             if audio is not None: media._mux_audio(container,audio,*sound,audio_format=target_audio_fmt)
+        if check_cancel is not None:
+            check_cancel()
         os.replace(temporary,path)
     finally:
         for stream in streams.values(): stream.close()
@@ -1422,6 +1424,53 @@ def delivery_state(folder):
         return {'building': False, 'error': error}
 
 
+def clear_errors(folder):
+    """Clear cached non-running track output error entries for `folder` so retries run a fresh encode."""
+    if not isinstance(folder, str) or not folder.strip():
+        return 0
+    norm = os.path.normcase(os.path.normpath(folder))
+    try:
+        real = os.path.normcase(os.path.realpath(folder))
+    except OSError:
+        real = norm
+    cleared = 0
+    with _LOCK:
+        to_delete = []
+        for key, job in _JOBS.items():
+            if not isinstance(job, dict):
+                continue
+            thread = job.get('thread')
+            if thread is not None and thread.is_alive():
+                continue
+            if not job.get('error'):
+                continue
+            job_folder = key[0] if isinstance(key, tuple) and key else key
+            if not isinstance(job_folder, str):
+                continue
+            if os.path.normcase(os.path.normpath(job_folder)) == norm:
+                to_delete.append(key)
+            else:
+                try:
+                    if os.path.normcase(os.path.realpath(job_folder)) == real:
+                        to_delete.append(key)
+                except OSError:
+                    pass
+        for key in to_delete:
+            _JOBS.pop(key, None)
+            cleared += 1
+    return cleared
+
+
+def _queue_pinned_files(sequence):
+    if not isinstance(sequence, str) or not sequence.strip():
+        return set()
+    try:
+        from . import delivery_queue
+        return delivery_queue.pinned_output_files(sequence)
+    except Exception:
+        return set()
+
+
 def _is_request_cancelled(exc):
     try:
         from .takes import RequestCancelled
@@ -1461,9 +1510,13 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
             cancelled_exc = False
             try:
                 record, error = build(folder, name, parsed, snapshot, effective_crf, mode, quality=quality,
-                                      active_bridges=active_bridges, mastering=opts, delivery=spec)
+                                      active_bridges=active_bridges, mastering=opts, delivery=spec,
+                                      check_cancel=check_cancel)
+                if check_cancel is not None:
+                    check_cancel()
                 if record:
                     from .nodes import sequence_lock
+                    pinned = _queue_pinned_files(name)
                     discard_file = None
                     discard_stems = []
                     discard_subtitles = []
@@ -1483,8 +1536,8 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
                                 )
                             if master_current:
                                 discard_file = os.path.join(folder, record['file'])
-                                kept_stems = _kept_stem_files(latest)
-                                kept_subtitles = _kept_subtitle_files(latest)
+                                kept_stems = _kept_stem_files(latest) | pinned
+                                kept_subtitles = _kept_subtitle_files(latest) | pinned
                                 discard_stems = [
                                     os.path.join(folder, s['file'])
                                     for s in (record.get('stems') or ())
@@ -1503,11 +1556,11 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
                                     if not sequence_mastering.options_match(latest['track_full'].get('mastering'), opts):
                                         latest.pop('track_full', None)
                                 store.write_manifest(folder, latest)
-                                discard_superseded(folder, latest)
+                                discard_superseded(folder, latest, pinned_files=pinned)
                         else:
                             discard_file = os.path.join(folder, record['file'])
-                            kept_stems = _kept_stem_files(latest)
-                            kept_subtitles = _kept_subtitle_files(latest)
+                            kept_stems = _kept_stem_files(latest) | pinned
+                            kept_subtitles = _kept_subtitle_files(latest) | pinned
                             discard_stems = [
                                 os.path.join(folder, s['file'])
                                 for s in (record.get('stems') or ())
@@ -1568,13 +1621,17 @@ def _kept_subtitle_files(manifest):
     return kept
 
 
-def discard_superseded(folder, manifest):
+def discard_superseded(folder, manifest, *, pinned_files=None):
     """Outputs are named by content, so every edit writes a new file; only the recorded ones are kept. A file a
     player still holds (Windows) stays until a later edit."""
     kept = {record['file'] for key, record in manifest.items()
             if key.startswith('track_') and isinstance(record, dict) and record.get('file')}
     kept.update(_kept_stem_files(manifest))
     kept.update(_kept_subtitle_files(manifest))
+    if pinned_files is None:
+        pinned_files = _queue_pinned_files(os.path.basename(folder))
+    if pinned_files:
+        kept.update(pinned_files)
     try:
         entries = os.listdir(folder)
     except OSError:

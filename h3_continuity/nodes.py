@@ -3405,7 +3405,8 @@ def write_previews(folder, manifest, candidate, crf, spliced=(), soundtrack=()):
 def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *, managed_owner=None, replaced=(),
                        background=False, kind="full", restack=None, blend_seams=None, preset=None, loop_trim=False,
                        timeline=None, mastering=None, color_match=None, loudness_preset=None, declick_seams=None,
-                       balance_clips=None, delivery=None, check_cancel=None, layout_spliced=None):
+                       balance_clips=None, delivery=None, check_cancel=None, layout_spliced=None,
+                       unique_filename=False):
     """Joins the saved segments, each `spliced` bridge before the segment of its box and each `replaced` candidate in
     place of the frames it covers. With `soundtrack` clips (`audio_tracks.marked`), it routes audio according to
     `delivery['audio_routing']` (`replace`, `mix`, or `generated_only`).
@@ -3460,7 +3461,7 @@ def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *
             existing_master = store.current_full_video(folder, manifest, [*spliced, *replaced], sources,
                                                        key="full_video", blend_seams=True,
                                                        loop_trim=effective_loop_trim, mastering=mastering_opts, cut_transitions=ct_fp)
-            if existing_master is not None:
+            if existing_master is not None and not (unique_filename and existing_master.get("file") == f"{name}{VIDEO_KINDS['full'][1]}"):
                 return f"Full video: {os.path.join(folder, existing_master['file'])}."
         if background:
             plan, note = _plan_full_video(folder, name, manifest, effective_crf, spliced, soundtrack, replaced,
@@ -3475,7 +3476,8 @@ def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *
         if plan is not None:
             plan["kind"] = kind if spec.get("is_default_mp4", True) else "delivery"
             plan["restack"] = restack
-            if not background and check_cancel is not None:
+            plan["unique_filename"] = bool(unique_filename)
+            if check_cancel is not None:
                 plan["check_cancel"] = check_cancel
         if plan is None:
             return note
@@ -3607,6 +3609,50 @@ def wait_full_video(folder, timeout=None):
                 return
 
 
+def clear_video_build_errors(folder):
+    """Clear cached non-running video build error entries for `folder` so retries run a fresh encode."""
+    if not isinstance(folder, str) or not folder.strip():
+        return 0
+    cleared = 0
+    with _BUILDS_LOCK:
+        to_delete = []
+        for key, build in _BUILDS.items():
+            if not isinstance(build, dict):
+                continue
+            thread = build.get("thread")
+            if thread is not None and thread.is_alive():
+                continue
+            if not build.get("error"):
+                continue
+            build_folder = key[0] if isinstance(key, tuple) and key else key
+            if _same_folder(build_folder, folder):
+                to_delete.append(key)
+        for key in to_delete:
+            _BUILDS.pop(key, None)
+            cleared += 1
+    return cleared
+
+
+def _is_request_cancelled(exc):
+    try:
+        from .takes import RequestCancelled
+        if isinstance(exc, RequestCancelled):
+            return True
+    except Exception:
+        pass
+    return type(exc).__name__ == "RequestCancelled"
+
+
+def _queue_pinned_files(sequence):
+    if not isinstance(sequence, str) or not sequence.strip():
+        return set()
+    try:
+        from . import delivery_queue
+        return delivery_queue.pinned_output_files(sequence)
+    except Exception:
+        return set()
+
+
 def _start_full_video(plan):
     key = (os.path.normcase(plan["folder"]), plan.get("kind", "full"))
     build_fp = plan.get("build_fingerprint") or plan["fingerprint"]
@@ -3620,6 +3666,7 @@ def _start_full_video(plan):
 
         def run():
             stale = False
+            cancelled_exc = False
             try:
                 note = _finish_full_video(plan)
                 if note == _STALE_FULL_VIDEO or note.startswith("Full video not recorded:"):
@@ -3628,9 +3675,13 @@ def _start_full_video(plan):
                 else:
                     error = None if note.startswith("Full video:") else note
             except Exception as failure:  # an encode error must not kill ComfyUI's server thread
-                error = f"Full video could not be saved: {failure}"
+                if _is_request_cancelled(failure):
+                    cancelled_exc = True
+                    error = None
+                else:
+                    error = f"Full video could not be saved: {failure}"
             with _BUILDS_LOCK:
-                if stale:
+                if stale or cancelled_exc:
                     if (_BUILDS.get(key) or {}).get("thread") is thread:
                         _BUILDS.pop(key, None)
                 else:
@@ -3988,9 +4039,12 @@ def _finish_full_video(plan):
     dkey = media.delivery_fingerprint_key(spec)
     key, base_suffix = VIDEO_KINDS[kind]
     ext = spec.get("extension", ".mp4")
+    unique_filename = bool(plan.get("unique_filename", False))
     if kind == "delivery":
         profile_tag = spec.get("profile") or spec.get("video_codec", "custom").lower().replace(" ", "_")
         suffix = f"_{profile_tag}_{plan['fingerprint'][:8]}{ext}"
+    elif unique_filename:
+        suffix = f"{base_suffix.removesuffix(ext)}_{plan['fingerprint'][:8]}{ext}"
     else:
         suffix = base_suffix
     loop_trim = bool(plan.get("loop_trim", False))
@@ -4048,6 +4102,9 @@ def _finish_full_video(plan):
         )
         if spec.get("burn_in_captions") else None
     )
+    check_cancel = plan.get("check_cancel")
+    if check_cancel is not None:
+        check_cancel()
     stems = []
     if spec.get("export_stems"):
         stems = media.export_audio_stems(
@@ -4108,6 +4165,8 @@ def _finish_full_video(plan):
         )
         if staged is None:
             return note
+        if check_cancel is not None:
+            check_cancel()
         if spec.get("export_subtitles") and plan.get("timeline") is not None:
             subtitles_out = _subtitles.export_delivery_subtitles(
                 folder,
@@ -4116,12 +4175,23 @@ def _finish_full_video(plan):
                 spec,
                 active_bridges=plan.get("active_bridges"),
             )
+        if check_cancel is not None:
+            check_cancel()
+        pinned = _queue_pinned_files(name)
         promoted = (kind == "draft" and spec.get("is_default_mp4", True) and report.get("copy") is True
                     and not plan.get("has_active_seams") and not plan.get("has_active_transitions")
                     and plan.get("master_fingerprint") is not None)
         expected_fp = plan["master_fingerprint"] if promoted else plan["fingerprint"]
         verify_blend = True if promoted else plan.get("blend_seams", kind == "full")
-        target_key, target_suffix = VIDEO_KINDS["full"] if promoted else (key, suffix)
+        if promoted:
+            target_key, target_base = VIDEO_KINDS["full"]
+            target_suffix = (
+                f"{target_base.removesuffix(ext)}_{expected_fp[:8]}{ext}"
+                if unique_filename
+                else target_base
+            )
+        else:
+            target_key, target_suffix = key, suffix
         with sequence_lock(folder):
             latest = store.load_manifest(folder)
             restack = plan.get("restack")
@@ -4136,16 +4206,16 @@ def _finish_full_video(plan):
                     folder, {**view, "segments": joined}, plan["bridges"], plan["sources"],
                     blend_seams=verify_blend, loop_trim=loop_trim, cut_transitions=ct_fp, delivery_key=dkey) != expected_fp):
                 discarded_written = True
-                kept_stems = _kept_manifest_stems(latest)
-                kept_subtitles = _kept_manifest_subtitles(latest)
+                kept_stems = _kept_manifest_stems(latest) | pinned
+                kept_subtitles = _kept_manifest_subtitles(latest) | pinned
                 _remove_unreferenced_sidecars(folder, stems, kept_stems, subtitles_out, kept_subtitles)
             elif kind == "draft" and store.current_full_video(
                     folder, {**view, "segments": joined}, plan["bridges"], plan["sources"],
                     key="full_video", blend_seams=True, loop_trim=loop_trim,
                     mastering=mastering_opts, cut_transitions=ct_fp) is not None:
                 superseded_existing = latest["full_video"]["file"]
-                kept_stems = _kept_manifest_stems(latest)
-                kept_subtitles = _kept_manifest_subtitles(latest)
+                kept_stems = _kept_manifest_stems(latest) | pinned
+                kept_subtitles = _kept_manifest_subtitles(latest) | pinned
                 _remove_unreferenced_sidecars(folder, stems, kept_stems, subtitles_out, kept_subtitles)
             else:
                 dest_path = os.path.join(folder, f"{name}{target_suffix}")
@@ -4182,11 +4252,12 @@ def _finish_full_video(plan):
                 elif pruned_superseded_master:
                     plan["manifest"].pop("full_video", None)
                 plan["manifest"][key] = record
-                kept_videos = _kept_manifest_videos(latest)
-                kept_stems = _kept_manifest_stems(latest)
-                kept_subtitles = _kept_manifest_subtitles(latest)
+                kept_videos = _kept_manifest_videos(latest) | pinned
+                kept_stems = _kept_manifest_stems(latest) | pinned
+                kept_subtitles = _kept_manifest_subtitles(latest) | pinned
                 if kind != "delivery":
-                    _prune_video_files(folder, name, suffix, keep_file=record["file"], keep_files=kept_videos)
+                    prune_suffix = VIDEO_KINDS["full"][1] if key == "full_video" else base_suffix
+                    _prune_video_files(folder, name, prune_suffix, keep_file=record["file"], keep_files=kept_videos)
                 if key == "full_video":
                     _prune_video_files(folder, name, VIDEO_KINDS["draft"][1], keep_file=None, keep_files=kept_videos)
                 elif pruned_superseded_master:

@@ -6,6 +6,7 @@ import asyncio
 import functools
 import json
 import logging
+import os
 import threading
 import time
 import uuid
@@ -576,10 +577,120 @@ def _extract_output_from_status(
     return None, "Master video build finished without producing an output file."
 
 
+def _extract_output_filenames(output: Any) -> set[str]:
+    """Extract video, stem, and subtitle basenames from a persisted delivery queue output dict."""
+    names: set[str] = set()
+    if not isinstance(output, dict):
+        return names
+
+    def _add(val: Any) -> None:
+        if isinstance(val, str):
+            base = os.path.basename(val.strip())
+            if base:
+                names.add(base)
+
+    file_ref = output.get("file")
+    if isinstance(file_ref, dict):
+        _add(file_ref.get("filename") or file_ref.get("file"))
+    else:
+        _add(file_ref)
+
+    for key in ("stems", "subtitles"):
+        items = output.get(key)
+        if not isinstance(items, (list, tuple)):
+            continue
+        for item in items:
+            if isinstance(item, dict):
+                _add(item.get("file") or item.get("filename"))
+                view = item.get("view")
+                if isinstance(view, dict):
+                    _add(view.get("filename") or view.get("file"))
+            else:
+                _add(item)
+    return names
+
+
+def _resolve_existing_db_path(db_path: str | None) -> str | None:
+    """Return an existing SQLite path without creating a new database file on read-only probes."""
+    if db_path is not None:
+        return db_path if os.path.isfile(db_path) else None
+    try:
+        resolved = studio_db.db_path()
+    except Exception:
+        return None
+    return resolved if isinstance(resolved, str) and os.path.isfile(resolved) else None
+
+
+def pinned_output_files(sequence: str, *, db_path: str | None = None) -> set[str]:
+    """Return all video, stem, and subtitle filenames referenced by succeeded queue rows for `sequence`."""
+    if not isinstance(sequence, str) or not sequence.strip():
+        return set()
+    resolved = _resolve_existing_db_path(db_path)
+    if resolved is None:
+        return set()
+    try:
+        with studio_db.connect(resolved) as db:
+            rows = db.execute(
+                """
+                SELECT output_json FROM delivery_queue_jobs
+                WHERE sequence = ? AND state = 'succeeded'
+                  AND output_json IS NOT NULL AND output_json != ''
+                """,
+                (sequence.strip(),),
+            ).fetchall()
+    except Exception:
+        logger.debug("delivery_queue: failed to read pinned outputs for %r", sequence, exc_info=True)
+        return set()
+    pinned: set[str] = set()
+    for row in rows:
+        output = _decode_json(row["output_json"], None)
+        pinned.update(_extract_output_filenames(output))
+    return pinned
+
+
+def is_cancel_requested(job_id: str, *, db_path: str | None = None) -> bool:
+    """Return True if SQLite shows `cancel_requested=1` or `state='cancelled'` for `job_id`."""
+    if not isinstance(job_id, str) or not job_id.strip():
+        return False
+    resolved = _resolve_existing_db_path(db_path)
+    if resolved is None:
+        return False
+    try:
+        with studio_db.connect(resolved) as db:
+            row = db.execute(
+                "SELECT state, cancel_requested FROM delivery_queue_jobs WHERE id = ?",
+                (job_id.strip(),),
+            ).fetchone()
+    except Exception:
+        logger.debug("delivery_queue: failed to check cancel_requested for %r", job_id, exc_info=True)
+        return False
+    if row is None:
+        return False
+    return bool(row["cancel_requested"]) or row["state"] == "cancelled"
+
+
+def _make_check_cancel(cancelled: threading.Event | None) -> Callable[[], None] | None:
+    if cancelled is None:
+        return None
+
+    def _check_cancel() -> None:
+        if cancelled.is_set():
+            from .takes import RequestCancelled
+
+            raise RequestCancelled()
+
+    return _check_cancel
+
+
 def _default_build_fn(body: dict[str, Any], *, cancelled: threading.Event | None = None) -> dict[str, Any]:
     from . import timeline_node
 
-    return timeline_node.request_video_build(body, cancelled=cancelled)
+    return timeline_node.request_video_build(
+        body,
+        cancelled=cancelled,
+        background_check_cancel=_make_check_cancel(cancelled),
+        unique_filename=True,
+    )
 
 
 def _default_status_fn(body: dict[str, Any], *, cancelled: threading.Event | None = None) -> dict[str, Any]:
@@ -609,6 +720,23 @@ def _default_is_building_folder_fn(folder: str) -> bool:
     return bool(continuity.has_active_video_build(folder))
 
 
+def _default_clear_errors_fn(folder: str) -> None:
+    if not isinstance(folder, str) or not folder.strip():
+        return
+    try:
+        from . import nodes as continuity
+
+        continuity.clear_video_build_errors(folder)
+    except Exception:
+        logger.debug("delivery_queue: failed to clear nodes build errors for %r", folder, exc_info=True)
+    try:
+        from . import track_output
+
+        track_output.clear_errors(folder)
+    except Exception:
+        logger.debug("delivery_queue: failed to clear track_output errors for %r", folder, exc_info=True)
+
+
 class DeliveryQueueRunner:
     """Single-flight sequential background worker for persistent delivery render queue jobs."""
 
@@ -623,6 +751,7 @@ class DeliveryQueueRunner:
         wait_fn: Callable[[str, float], None] | None = None,
         is_building_folder_fn: Callable[[str], bool] | None = None,
         folder_fn: Callable[[str], str | None] | None = None,
+        clear_errors_fn: Callable[[str], None] | None = None,
         check_available: bool = True,
     ) -> None:
         self._server = server
@@ -633,6 +762,7 @@ class DeliveryQueueRunner:
         self._wait_fn = wait_fn or _default_wait_fn
         self._is_building_folder_fn = is_building_folder_fn or _default_is_building_folder_fn
         self._folder_fn = folder_fn or _default_folder_for_sequence
+        self._clear_errors_fn = clear_errors_fn or _default_clear_errors_fn
         self._check_available = check_available
 
         self._state_lock = threading.Lock()
@@ -785,9 +915,13 @@ class DeliveryQueueRunner:
             job_id,
             db_path=self._db_path,
         )
+        seq = str(summary.get("sequence") or "").strip() or None
+        if seq:
+            folder = self._folder_fn(seq)
+            if folder:
+                self._clear_errors_fn(folder)
         self._emit_updated(summary)
         if auto_start:
-            seq = str(summary.get("sequence") or "").strip() or None
             await self.start_queue(sequence=seq)
         return summary
 
@@ -826,7 +960,9 @@ class DeliveryQueueRunner:
                     return "cancelled", None, ""
                 self._wait_fn(folder, 0.25)
 
-        if cancel_event.is_set() or self._closing:
+        job_id = str(job.get("id") or "")
+        if cancel_event.is_set() or self._closing or (job_id and is_cancel_requested(job_id, db_path=self._db_path)):
+            cancel_event.set()
             return "cancelled", None, ""
 
         try:
@@ -906,6 +1042,8 @@ class DeliveryQueueRunner:
                 with self._state_lock:
                     self._active_job_id = job_id
                     self._active_cancel_event = cancel_event
+                if await self._run_db(is_cancel_requested, job_id, db_path=self._db_path):
+                    cancel_event.set()
                 public_running = {k: v for k, v in job.items() if k != "request"}
                 self._emit_updated(public_running)
 
