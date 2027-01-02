@@ -84,34 +84,35 @@ def _retimed_frame_indices(record, entry, entry_dir, delivered):
 def _load_retimed_video_frames(video_path, local_indices, width, height):
     """Decode exact 24fps clip-local `local_indices` from `video_path` as float32 sRGB `[N, H, W, 3]`."""
     from fractions import Fraction
-    import av
     import numpy as np
     import torch
     from . import color as color_mod, media
 
-    _, _, src_w, src_h, src_rate, src_space = media._signature(video_path)
-    target_w = int(width or src_w)
-    target_h = int(height or src_h)
-    src_count = media._source_frames(video_path, 0, None)
-    picks, _ = media._picks(0, src_count, src_rate, Fraction(timing.FPS), Fraction(0))
-    if not picks:
-        raise ValueError(f"H3 Timeline: {video_path!r} has no decodable frames")
-    max_pick = len(picks) - 1
-    pkt_indices = [picks[min(max(0, int(idx)), max_pick)] for idx in local_indices]
-    needed = set(pkt_indices)
-    max_needed = max(needed)
-    decoded_by_pkt = {}
-    last_rgb = None
-    with av.open(video_path) as container:
-        for number, frame in enumerate(container.decode(video=0)):
-            if number > max_needed:
-                break
-            if number in needed:
-                last_rgb = media._frame_to_rgb(frame, src_space, "sRGB", target_w, target_h, color_mod)
-                decoded_by_pkt[number] = last_rgb
+    state = {}
+
+    def _select_indices(sig, src_count):
+        _, _, src_w, src_h, src_rate, src_space = sig
+        state["target_w"] = int(width or src_w)
+        state["target_h"] = int(height or src_h)
+        state["src_space"] = src_space
+        picks, _ = media._picks(0, src_count, src_rate, Fraction(timing.FPS), Fraction(0))
+        if not picks:
+            raise ValueError(f"H3 Timeline: {video_path!r} has no decodable frames")
+        max_pick = len(picks) - 1
+        pkt_indices = [picks[min(max(0, int(idx)), max_pick)] for idx in local_indices]
+        state["pkt_indices"] = pkt_indices
+        return pkt_indices
+
+    _, _, decoded_by_pkt = media.read_video_frames(
+        video_path,
+        _select_indices,
+        converter=lambda frame: media._frame_to_rgb(
+            frame, state["src_space"], "sRGB", state["target_w"], state["target_h"], color_mod
+        ),
+    )
     if not decoded_by_pkt:
         raise ValueError(f"H3 Timeline: failed to decode frames from {video_path!r}")
-    ordered = [decoded_by_pkt.get(pkt, last_rgb) for pkt in pkt_indices]
+    ordered = [decoded_by_pkt[pkt] for pkt in state["pkt_indices"]]
     return torch.from_numpy(np.stack(ordered, axis=0)).float()
 
 DEFINITIONS = re.compile(r"(?m)^subject_definitions:.*$")

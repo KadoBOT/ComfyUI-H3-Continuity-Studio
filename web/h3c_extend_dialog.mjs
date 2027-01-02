@@ -2,7 +2,7 @@
 // (Clip Inspector, Classic Timeline, Storyboard, Expanded Timeline, and Command Palette).
 // Zero-dependency ES module safe in browsers and Node fake_dom tests.
 
-import * as model from './h3c_timeline_model.mjs?v=7318073ec1d4';
+import * as model from './h3c_timeline_model.mjs?v=7fbfe6e40e3c';
 import * as tracks from './h3c_tracks.mjs?v=9ff01949afc2';
 import {
   DEFAULT_HALO_TICKS,
@@ -11,9 +11,9 @@ import {
   coalescePendingExtend,
   planGenerativeExtend,
   specFingerprint,
-} from './h3c_generative_extend.mjs?v=6e9f3c778a02';
+} from './h3c_generative_extend.mjs?v=887ec8765996';
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
-import { icon } from './h3c_icons.mjs?v=614983894ecd';
+import { icon } from './h3c_icons.mjs?v=16b364896c84';
 import { openAccessibleModalDialog } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 
