@@ -529,8 +529,11 @@ export function recordRenderStepTiming(
   return record;
 }
 
+let lastCapturedStepKey = null;
+
 export function clearRenderStepTiming({ storage = null } = {}) {
   memoryRenderTiming = null;
+  lastCapturedStepKey = null;
   const store = resolveTimingStorage(storage);
   if (store && typeof store.removeItem === 'function') {
     try {
@@ -541,10 +544,20 @@ export function clearRenderStepTiming({ storage = null } = {}) {
   }
 }
 
-export function captureWatchStepTiming(watch, { storage = null, nowMs = Date.now(), preview = null } = {}) {
+export function captureWatchStepTiming(watch, { storage = null, nowMs = Date.now(), preview = null, force = false } = {}) {
   const msPerStep = effectiveStepMs(watch, preview);
   if (!msPerStep) return null;
   const total = count(preview?.total, count(watch?.total));
+  const stepKey = [
+    watch?.promptId ?? '',
+    watch?.nodeId ?? '',
+    count(watch?.lastStep),
+    count(watch?.stepSamples),
+    count(preview?.step),
+    total,
+  ].join('|');
+  if (!force && stepKey === lastCapturedStepKey) return null;
+  lastCapturedStepKey = stepKey;
   return recordRenderStepTiming(
     {
       ms_per_step: msPerStep,

@@ -15,7 +15,8 @@ GIB = 1024 ** 3
 _DEFAULT_FREE_VRAM_BYTES = 16 * GIB
 IMAGE_SAFETY_MARGIN_BYTES = 4 * GIB
 VIDEO_SAFETY_MARGIN_BYTES = 6 * GIB
-_DEFAULT_MIN_INFERENCE_BYTES = int(1.5 * GIB)
+DEFAULT_MIN_INFERENCE_BYTES = int(1.5 * GIB)
+_DEFAULT_MIN_INFERENCE_BYTES = DEFAULT_MIN_INFERENCE_BYTES
 
 INTERNAL_CONTROL_TYPES = frozenset({"H3C_StoryTurn", "H3C_ReleaseLocalAI"})
 
@@ -1292,7 +1293,9 @@ def _estimate_duration_ms(workload: dict | None, timing: dict | None) -> int | N
         else (timing.get("totalSteps") if "totalSteps" in timing else wl.get("total_steps"))
     )
     if ms_per_step is not None and total_steps is not None:
-        return int(round(ms_per_step * total_steps))
+        product = ms_per_step * total_steps
+        if math.isfinite(product):
+            return int(round(product))
 
     steps_per_clip = _coerce_positive_int(
         timing.get("steps_per_clip") if "steps_per_clip" in timing else timing.get("stepsPerClip")
@@ -1303,7 +1306,9 @@ def _estimate_duration_ms(workload: dict | None, timing: dict | None) -> int | N
         else (wl.get("stepCount") if "stepCount" in wl else wl.get("clip_count"))
     )
     if ms_per_step is not None and steps_per_clip is not None and clip_count is not None:
-        return int(round(ms_per_step * steps_per_clip * clip_count))
+        product = ms_per_step * steps_per_clip * clip_count
+        if math.isfinite(product):
+            return int(round(product))
 
     ms_per_frame = _coerce_positive_float(
         timing.get("ms_per_frame") if "ms_per_frame" in timing else timing.get("msPerFrame")
@@ -1312,7 +1317,9 @@ def _estimate_duration_ms(workload: dict | None, timing: dict | None) -> int | N
         wl.get("total_frames") if "total_frames" in wl else wl.get("totalFrames")
     )
     if ms_per_frame is not None and total_frames is not None:
-        return int(round(ms_per_frame * total_frames))
+        product = ms_per_frame * total_frames
+        if math.isfinite(product):
+            return int(round(product))
 
     return None
 
@@ -1485,16 +1492,21 @@ def estimate_render_vram(
         if is_video and not vae_chunking:
             mitigations.append({
                 "id": "enable_vae_chunking",
-                "label": "Enable VAE chunking",
-                "reason": "Reduce peak video VAE decode memory overhead.",
+                "label": "Tip: Enable VAE chunking / tiled decode in workflow",
+                "reason": "Set vae_streaming to 'overlap_add' on your H3 decode node or use tiled VAE decode to reduce peak video decode memory.",
+                "actionable": False,
             })
-        if (max_clip_frames is not None and max_clip_frames > 22) or (
-            total_frames is not None and total_frames > 22
-        ):
+        can_lower_duration = (
+            max_clip_frames > 22
+            if max_clip_frames is not None
+            else (total_frames is not None and total_frames > 22)
+        )
+        if can_lower_duration:
             mitigations.append({
                 "id": "lower_clip_duration",
                 "label": "Lower clip duration",
                 "reason": "Shorten selected clips by one 17-frame grid step to reduce activation memory.",
+                "actionable": True,
             })
 
     return {

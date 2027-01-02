@@ -5,15 +5,16 @@ import {createLiveAnnouncer} from './h3c_a11y.mjs?v=07682f0adb7b';
 import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
-import {loadRenderStepTiming} from './h3c_render_watch.mjs?v=2bb43b03a4ff';
+import {loadRenderStepTiming} from './h3c_render_watch.mjs?v=c033ae1dc0b3';
 import {
   canAutoFetchVram,
   createVramMeter,
   fetchVramEstimate,
+  findShortenableClips,
   formatVramBytes,
   lowerClipDurationsInTimeline,
   releaseLocalLlm,
-} from './h3c_vram_meter.mjs?v=13cb45319255';
+} from './h3c_vram_meter.mjs?v=8c88327620a0';
 
 export const STYLE_ID = 'h3c-continuity-preflight-style';
 let preflightDialogSeq = 0;
@@ -2432,6 +2433,7 @@ export function createContinuityPreflightPanel({
   onQueueAnyway = null,
   onToggleIncludeUpstream = null,
   onVramMitigate = null,
+  onVramFocusFallback = null,
   showVramMeter = true,
   autoFixLabel = 'Auto-Fix Safe Continuity Gaps',
   allowIncludeUpstream = true,
@@ -2459,6 +2461,9 @@ export function createContinuityPreflightPanel({
         compact: true,
         onMitigate: (mitigationId, meta) => {
           onVramMitigate?.(mitigationId, meta);
+        },
+        onFocusFallback: () => {
+          onVramFocusFallback?.();
         },
       })
     : null;
@@ -2527,6 +2532,7 @@ export function createContinuityPreflightPanel({
     vramEstimate = null,
     vramLoading = false,
     vramMitigationBusy = null,
+    vramMitigationError = '',
     vaeChunking = false,
     canLowerDuration = true,
   } = {}) {
@@ -2541,6 +2547,7 @@ export function createContinuityPreflightPanel({
       busyMitigationId: vramMitigationBusy,
       vaeChunking,
       canLowerDuration: Boolean(canMutateTimeline && canLowerDuration),
+      mitigationError: vramMitigationError,
     });
 
     if (warnings.length === 0 && !hasApplied && !hasVramUi) {
@@ -2653,7 +2660,9 @@ export function openContinuityPreflightDialog({
   allowUpstreamPromotion = true,
   onAutoFix = null,
   estimateVram = null,
+  initialVramEstimate = null,
   onVramMitigate = null,
+  releaseLocalLlm: releaseLocalLlmFn = null,
   promptGraph = null,
   timing = null,
   vaeChunking: initialVaeChunking = false,
@@ -2661,6 +2670,7 @@ export function openContinuityPreflightDialog({
 } = {}) {
   const baseSteps = Array.isArray(steps) ? steps.map((s) => ({...s})) : [];
   const activeTimeline = timeline ?? editor?.state ?? null;
+  const effectiveCanMutate = Boolean(canMutateTimeline && !editor?.readOnly?.length);
   if (!mount || typeof document === 'undefined' || !activeTimeline) {
     return Promise.resolve({
       action: 'proceed',
@@ -2676,10 +2686,11 @@ export function openContinuityPreflightDialog({
 
   let currentSteps = baseSteps.map((s) => ({...s}));
   let currentReport = null;
-  let currentVramEstimate = null;
+  let currentVramEstimate = isRecord(initialVramEstimate) ? initialVramEstimate : null;
   let vramLoading = false;
   let vramMitigationBusy = null;
-  let vaeChunking = Boolean(initialVaeChunking);
+  let vramMitigationError = '';
+  const vaeChunking = Boolean(initialVaeChunking);
   let vramReqSeq = 0;
   let dialogSettled = false;
   const autoFixHistory = [];
@@ -2761,6 +2772,7 @@ export function openContinuityPreflightDialog({
       currentSteps = baseSteps.map((s) => ({...s}));
       promotedUpstream = false;
       render();
+      void refreshVramEstimate();
       const focusTarget = (!preflightPanel.autoFixButton.hidden && !preflightPanel.autoFixButton.disabled)
         ? preflightPanel.autoFixButton
         : (!preflightPanel.queueAnywayButton.hidden && !preflightPanel.queueAnywayButton.disabled)
@@ -2777,6 +2789,14 @@ export function openContinuityPreflightDialog({
     },
     onVramMitigate: (mitigationId) => {
       void handleVramMitigate(mitigationId);
+    },
+    onVramFocusFallback: () => {
+      const target = (!renderBtn.hidden && !renderBtn.disabled)
+        ? renderBtn
+        : (!preflightPanel.queueAnywayButton.hidden && !preflightPanel.queueAnywayButton.disabled)
+          ? preflightPanel.queueAnywayButton
+          : cancelBtn;
+      target?.focus?.();
     },
   });
 
@@ -2812,18 +2832,15 @@ export function openContinuityPreflightDialog({
   }
 
   function hasShortenableClip() {
-    const queuedSet = new Set(
-      currentSteps.filter((s) => isRecord(s) && s.kind === 'box' && typeof s.id === 'string').map((s) => s.id),
-    );
-    const clips = Array.isArray(activeTimeline?.boxes) ? activeTimeline.boxes : [];
-    for (let i = 0; i < clips.length; i += 1) {
-      const clip = clips[i];
-      if (!isRecord(clip) || clip.imported === true || clip.disabled === true) continue;
-      if (queuedSet.size > 0 && !queuedSet.has(clip.id)) continue;
-      const minF = (i === 0 || clip.cut) ? MIN_FRESH_FRAMES : MIN_CONTINUING_FRAMES;
-      if (Number(clip.frames) > minF) return true;
-    }
-    return false;
+    if (!effectiveCanMutate) return false;
+    const queuedIds = currentSteps
+      .filter((s) => isRecord(s) && s.kind === 'box' && typeof s.id === 'string')
+      .map((s) => s.id);
+    return findShortenableClips(activeTimeline, {
+      clipIds: queuedIds.length > 0 ? queuedIds : null,
+      editor,
+      contextFrames,
+    }).length > 0;
   }
 
   async function refreshVramEstimate() {
@@ -2867,20 +2884,27 @@ export function openContinuityPreflightDialog({
 
   async function handleVramMitigate(mitigationId) {
     if (vramMitigationBusy || dialogSettled) return;
+    if (mitigationId === 'enable_vae_chunking') return;
     vramMitigationBusy = mitigationId;
+    vramMitigationError = '';
     render();
     try {
-      if (mitigationId === 'enable_vae_chunking') {
-        vaeChunking = true;
-        await onVramMitigate?.({id: mitigationId, vaeChunking});
-      } else if (mitigationId === 'unload_local_llm') {
-        if (typeof onVramMitigate === 'function') {
-          await onVramMitigate({id: mitigationId});
+      if (mitigationId === 'unload_local_llm') {
+        const res = typeof onVramMitigate === 'function'
+          ? await onVramMitigate({id: mitigationId})
+          : (typeof releaseLocalLlmFn === 'function'
+            ? await releaseLocalLlmFn()
+            : await releaseLocalLlm({fetchImpl}));
+        if (res && typeof res === 'object' && res.ok === false) {
+          vramMitigationError = (typeof res.error === 'string' && res.error)
+            ? res.error
+            : 'Could not unload local LLM.';
+          announcer.announce(vramMitigationError, {politeness: 'assertive', dedupe: false});
         } else {
-          await releaseLocalLlm({fetchImpl});
+          announcer.announce('Local LLM unloaded. Re-checking GPU VRAM.', {politeness: 'polite', dedupe: false});
         }
       } else if (mitigationId === 'lower_clip_duration') {
-        if (canMutateTimeline && activeTimeline) {
+        if (effectiveCanMutate && activeTimeline) {
           const clipIds = currentSteps
             .filter((s) => isRecord(s) && s.kind === 'box' && typeof s.id === 'string')
             .map((s) => s.id);
@@ -2890,14 +2914,25 @@ export function openContinuityPreflightDialog({
             history,
             undoStep,
             commit,
+            contextFrames,
           });
           if (lowerRes.mutated && lowerRes.applied.length > 0) {
             autoFixHistory.push(lowerRes);
             onAutoFix?.(lowerRes);
+            const n = lowerRes.applied.length;
+            announcer.announce(
+              `Shortened ${n} ${n === 1 ? 'clip' : 'clips'} to reduce VRAM usage.`,
+              {politeness: 'polite', dedupe: false},
+            );
           }
         }
         await onVramMitigate?.({id: mitigationId});
       }
+    } catch (err) {
+      vramMitigationError = (err && typeof err.message === 'string' && err.message)
+        ? err.message
+        : 'VRAM mitigation failed.';
+      announcer.announce(vramMitigationError, {politeness: 'assertive', dedupe: false});
     } finally {
       vramMitigationBusy = null;
       if (!dialogSettled) {
@@ -2917,10 +2952,11 @@ export function openContinuityPreflightDialog({
       report: currentReport,
       stepsCount: currentSteps.length,
       lastAutoFix: aggregatedAutoFix(),
-      canMutateTimeline,
+      canMutateTimeline: effectiveCanMutate,
       vramEstimate: currentVramEstimate,
       vramLoading,
       vramMitigationBusy,
+      vramMitigationError,
       vaeChunking,
       canLowerDuration: hasShortenableClip(),
     });
@@ -2948,7 +2984,9 @@ export function openContinuityPreflightDialog({
   }
 
   render();
-  void refreshVramEstimate();
+  if (!currentVramEstimate) {
+    void refreshVramEstimate();
+  }
 
   return new Promise((resolve) => {
     let settled = false;
@@ -3013,7 +3051,6 @@ export function openContinuityPreflightDialog({
         autoFixed: Boolean(summaryFix?.applied?.length),
         appliedFixes: summaryFix?.applied ?? [],
         promotedUpstream: Boolean(allowUpstreamPromotion && promotedUpstream),
-        vaeChunking,
       });
     };
 

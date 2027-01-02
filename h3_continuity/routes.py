@@ -1647,7 +1647,7 @@ async def timeline_vram_estimate(request):
             "raw_free_vram_bytes": None,
             "total_vram_bytes": None,
             "estimated_peak_vram_bytes": None,
-            "minimum_inference_bytes": vram_fit._DEFAULT_MIN_INFERENCE_BYTES,
+            "minimum_inference_bytes": vram_fit.DEFAULT_MIN_INFERENCE_BYTES,
             "safety_margin_bytes": vram_fit.VIDEO_SAFETY_MARGIN_BYTES,
             "required_vram_bytes": None,
             "headroom_bytes": None,
@@ -1682,7 +1682,7 @@ async def timeline_vram_release_llm(request):
         return web.json_response({
             "ok": False,
             "released": False,
-            "error": str(exc),
+            "error": diagnostics.redact_text(str(exc)),
             "local_llm_resident": story_vram.get_resident() is not None,
         }, status=500)
 

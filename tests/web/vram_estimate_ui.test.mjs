@@ -22,6 +22,7 @@ import {
   runContinuityPreflight,
 } from '../../web/h3c_continuity_preflight.mjs';
 import {openBatchRenderDialog} from '../../web/h3c_batch_render.mjs';
+import {TimelineEditor} from '../../web/h3c_timeline_editor.mjs';
 
 const GIB = 1024 ** 3;
 const flushMicrotasks = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -71,6 +72,10 @@ test('render watch persists recent step timings and estimates pre-render duratio
   assert.equal(saved.ms_per_step, 1500);
   assert.equal(saved.steps_per_clip, 20);
   assert.ok(storage.getItem(RENDER_TIMING_STORAGE_KEY));
+
+  // Duplicate WS progress tick for the same completed step must NOT double-EWMA
+  assert.equal(captureWatchStepTiming(w, {storage, nowMs: 5050}), null);
+  assert.equal(loadRenderStepTiming({storage, nowMs: 5100}).sample_count, 1);
 
   const loaded = loadRenderStepTiming({storage, nowMs: 6000});
   assert.equal(loaded.ms_per_step, 1500);
@@ -149,7 +154,10 @@ test('createVramMeter renders headroom meter, risk badge, ETA, and mitigation ch
   assert.equal(formatVramBytes(12 * GIB), '12.0 GiB');
 
   const chips = findAll(meter.chipsEl, (n) => n.tagName === 'BUTTON');
-  assert.equal(chips.length, 3);
+  assert.equal(chips.length, 2);
+  const advisory = findAll(meter.chipsEl, (n) => n.dataset?.mitigationAdvisory === 'enable_vae_chunking');
+  assert.equal(advisory.length, 1);
+  assert.equal(advisory[0].tagName, 'SPAN');
   chips[0].click();
   assert.deepEqual(clicked, ['unload_local_llm']);
 });
@@ -360,4 +368,332 @@ test('ContinuityPreflight surfaces VRAM risk warning, lowers clip duration undoa
   const res = await promise;
   assert.equal(res.action, 'proceed');
   assert.equal(res.autoFixed, true);
+});
+
+test('lowerClipDurationsInTimeline respects read-only, locked tracks, and protected clip invariants', () => {
+  const lockedTimeline = {
+    tracks: [
+      {id: 'v1', name: 'V1', locked: true},
+      {id: 'v2', name: 'V2', locked: false},
+    ],
+    boxes: [
+      {id: 'locked_clip', track: 'v1', start: 0, frames: 73, cut: true},
+      {id: 'freeze_clip', track: 'v2', start: 0, frames: 73, cut: true, freeze: {source_take: 't1', source_frame: 0, frames: 73}},
+      {id: 'retimed_clip', track: 'v2', start: 73, frames: 73, cut: true, speed: 2},
+      {id: 'trimmed_clip', track: 'v2', start: 146, frames: 73, cut: true, trim_in: 5},
+      {id: 'patched_clip', track: 'v2', start: 219, frames: 73, cut: true, patches: [{id: 'p1', kind: 'ai_chunk', start: 0, end: 17}]},
+      {id: 'source_take_clip', track: 'v2', start: 292, frames: 73, cut: true, source_take: 'take_1'},
+      {id: 'audio_take_clip', track: 'v2', start: 365, frames: 73, cut: true, audio_source_take: 'atake_1'},
+      {id: 'source_box_clip', track: 'v2', start: 438, frames: 73, cut: true, source_box: 'orig_1'},
+      {id: 'editable_clip', track: 'v2', start: 511, frames: 73, cut: true},
+    ],
+  };
+
+  // Read-only editor blocks all lowering
+  const roRes = lowerClipDurationsInTimeline(lockedTimeline, {editor: {readOnly: ['Read-only sequence']}});
+  assert.equal(roRes.mutated, false);
+  assert.equal(lockedTimeline.boxes[8].frames, 73);
+
+  // Only editable_clip on unlocked track is shortened
+  const res = lowerClipDurationsInTimeline(lockedTimeline);
+  assert.equal(res.mutated, true);
+  assert.equal(res.applied.length, 1);
+  assert.equal(res.applied[0].clip_id, 'editable_clip');
+  assert.equal(lockedTimeline.boxes[0].frames, 73);
+  assert.equal(lockedTimeline.boxes[1].frames, 73);
+  assert.equal(lockedTimeline.boxes[2].frames, 73);
+  assert.equal(lockedTimeline.boxes[3].frames, 73);
+  assert.equal(lockedTimeline.boxes[4].frames, 73);
+  assert.equal(lockedTimeline.boxes[5].frames, 73);
+  assert.equal(lockedTimeline.boxes[6].frames, 73);
+  assert.equal(lockedTimeline.boxes[7].frames, 73);
+  assert.equal(lockedTimeline.boxes[8].frames, 56);
+
+  assert.equal(res.undo(), true);
+  assert.equal(lockedTimeline.boxes[8].frames, 73);
+});
+
+test('BatchRenderDialog Undo restores box_meta and re-estimates VRAM, and surfaces LLM unload errors', async () => {
+  const body = setupDialogDom();
+  const timeline = {
+    boxes: [
+      {id: 'b1', frames: 73, cut: true, prompt: 'Wide shot'},
+    ],
+  };
+  const plan = {
+    ok: true,
+    fps: 24,
+    order: ['b1'],
+    box_meta: {
+      b1: {id: 'b1', number: 1, status: 'outdated', frames: 73, reason: 'Prompt edited', deferred: false},
+    },
+    outdated_items: [
+      {key: 'box:b1', kind: 'box', id: 'b1', number: 1, label: 'Clip 1', frames: 73, reason: 'Prompt edited', deferred: false},
+    ],
+    unrendered_count: 0,
+  };
+
+  const seenMaxFrames = [];
+  const estimateVram = async ({workload}) => {
+    seenMaxFrames.push(workload.max_clip_frames);
+    if ((workload.max_clip_frames ?? 73) > 60) {
+      return {
+        ok: true,
+        telemetry_available: true,
+        free_vram_bytes: 13 * GIB,
+        total_vram_bytes: 24 * GIB,
+        estimated_peak_vram_bytes: 10 * GIB,
+        safety_margin_bytes: 6 * GIB,
+        required_vram_bytes: 17.5 * GIB,
+        risk: 'tight',
+        risk_reason: 'Tight VRAM',
+        local_llm_resident: true,
+        mitigations: [
+          {id: 'unload_local_llm', label: 'Unload local LLM', reason: 'Free VRAM', actionable: true},
+          {id: 'lower_clip_duration', label: 'Lower clip duration', reason: 'Shorten clip', actionable: true},
+        ],
+      };
+    }
+    return {
+      ok: true,
+      telemetry_available: true,
+      free_vram_bytes: 18 * GIB,
+      total_vram_bytes: 24 * GIB,
+      estimated_peak_vram_bytes: 9 * GIB,
+      safety_margin_bytes: 6 * GIB,
+      required_vram_bytes: 16.5 * GIB,
+      risk: 'safe',
+      risk_reason: 'Safe VRAM',
+      local_llm_resident: false,
+      mitigations: [],
+    };
+  };
+
+  const promise = openBatchRenderDialog({
+    plan,
+    mount: body,
+    timeline,
+    estimateVram,
+    releaseLocalLlm: async () => ({ok: false, released: false, error: 'Ollama daemon busy'}),
+  });
+  await flushMicrotasks();
+  await flushMicrotasks();
+
+  const dialog = findAll(body, (n) => n.tagName === 'DIALOG')[0];
+  const meterEl = findAll(dialog, (n) => n.dataset?.role === 'vram-meter')[0];
+  const bannerEl = findAll(dialog, (n) => n.dataset?.role === 'vram-warning-banner')[0];
+
+  // Failing Unload local LLM surfaces error with role="alert"
+  const unloadBtn = findAll(dialog, (n) => n.dataset?.mitigation === 'unload_local_llm')[0];
+  unloadBtn.click();
+  await flushMicrotasks();
+  await flushMicrotasks();
+  assert.equal(bannerEl.hidden, false);
+  assert.equal(bannerEl.getAttribute('role'), 'alert');
+  assert.match(bannerEl.textContent, /Ollama daemon busy/);
+
+  // Lower clip duration -> updates timeline + box_meta and turns safe
+  const lowerBtn = findAll(dialog, (n) => n.dataset?.mitigation === 'lower_clip_duration')[0];
+  lowerBtn.click();
+  await flushMicrotasks();
+  await flushMicrotasks();
+  assert.equal(timeline.boxes[0].frames, 56);
+  assert.equal(plan.box_meta.b1.frames, 56);
+  assert.equal(meterEl.dataset.risk, 'safe');
+
+  // Undo restores timeline + box_meta and re-estimates back to tight
+  const undoBtn = findAll(dialog, (n) => n.dataset?.action === 'undo-autofix')[0];
+  assert.ok(undoBtn && !undoBtn.hidden);
+  undoBtn.click();
+  await flushMicrotasks();
+  await flushMicrotasks();
+  assert.equal(timeline.boxes[0].frames, 73);
+  assert.equal(plan.box_meta.b1.frames, 73);
+  assert.equal(meterEl.dataset.risk, 'tight');
+  assert.equal(seenMaxFrames.at(-1), 73);
+
+  const cancelBtn = findAll(dialog, (n) => n.textContent === 'Cancel')[0];
+  cancelBtn.click();
+  await promise;
+});
+
+test('ContinuityPreflight Undo re-estimates VRAM and restores warning', async () => {
+  const body = setupDialogDom();
+  const timeline = {boxes: [{id: 'b1', frames: 90, cut: true, prompt: 'A quiet room'}]};
+  let calls = 0;
+  const estimateVram = async ({workload}) => {
+    calls += 1;
+    const tight = (workload.max_clip_frames ?? 90) > 80;
+    return {
+      ok: true,
+      telemetry_available: true,
+      free_vram_bytes: tight ? 13 * GIB : 18 * GIB,
+      total_vram_bytes: 24 * GIB,
+      estimated_peak_vram_bytes: 10 * GIB,
+      safety_margin_bytes: 6 * GIB,
+      required_vram_bytes: 17.5 * GIB,
+      risk: tight ? 'tight' : 'safe',
+      risk_reason: tight ? 'Tight VRAM' : 'Safe VRAM',
+      local_llm_resident: false,
+      mitigations: tight ? [{id: 'lower_clip_duration', label: 'Lower clip duration', actionable: true}] : [],
+    };
+  };
+
+  const promise = openContinuityPreflightDialog({
+    timeline,
+    steps: [{kind: 'box', id: 'b1', number: 1}],
+    mount: body,
+    estimateVram,
+  });
+  await flushMicrotasks();
+  await flushMicrotasks();
+
+  const dialog = findAll(body, (n) => n.tagName === 'DIALOG')[0];
+  const lowerBtn = findAll(dialog, (n) => n.dataset?.mitigation === 'lower_clip_duration')[0];
+  lowerBtn.click();
+  await flushMicrotasks();
+  await flushMicrotasks();
+  assert.equal(timeline.boxes[0].frames, 73);
+  assert.equal(findAll(dialog, (n) => n.dataset?.warningKind === 'vram_headroom').length, 0);
+
+  const callsBeforeUndo = calls;
+  const undoBtn = findAll(dialog, (n) => n.dataset?.action === 'undo-autofix')[0];
+  undoBtn.click();
+  await flushMicrotasks();
+  await flushMicrotasks();
+  assert.equal(timeline.boxes[0].frames, 90);
+  assert.ok(calls > callsBeforeUndo);
+  assert.equal(findAll(dialog, (n) => n.dataset?.warningKind === 'vram_headroom').length, 1);
+
+  const cancelBtn = findAll(dialog, (n) => n.textContent === 'Cancel')[0];
+  cancelBtn.click();
+  await promise;
+});
+
+test('createVramMeter invokes onFocusFallback when focused mitigation chip is removed', () => {
+  setupDialogDom();
+  let fallbackCalled = 0;
+  const meter = createVramMeter({
+    onFocusFallback: () => { fallbackCalled += 1; },
+  });
+  meter.update({
+    estimate: {
+      ok: true,
+      telemetry_available: true,
+      free_vram_bytes: 12 * GIB,
+      total_vram_bytes: 24 * GIB,
+      estimated_peak_vram_bytes: 10 * GIB,
+      safety_margin_bytes: 6 * GIB,
+      required_vram_bytes: 17.5 * GIB,
+      risk: 'tight',
+      mitigations: [{id: 'lower_clip_duration', label: 'Lower clip duration', actionable: true}],
+    },
+  });
+  const btn = findAll(meter.chipsEl, (n) => n.dataset?.mitigation === 'lower_clip_duration')[0];
+  btn.focus();
+  assert.equal(document.activeElement, btn);
+
+  // Transition to safe removes all chips -> onFocusFallback must fire
+  meter.update({
+    estimate: {
+      ok: true,
+      telemetry_available: true,
+      free_vram_bytes: 20 * GIB,
+      total_vram_bytes: 24 * GIB,
+      estimated_peak_vram_bytes: 10 * GIB,
+      safety_margin_bytes: 6 * GIB,
+      required_vram_bytes: 17.5 * GIB,
+      risk: 'safe',
+      mitigations: [],
+    },
+  });
+  assert.equal(fallbackCalled, 1);
+});
+
+test('TimelineEditor.queue() refreshes preflight snapshot after Lower clip duration so Render submits cleanly', async () => {
+  const body = setupDialogDom();
+  const state = {
+    boxes: [
+      {id: 'b1', frames: 73, cut: true, prompt: 'A city street'},
+    ],
+  };
+  let statusError = null;
+  const submitted = [];
+  const capture = () => JSON.stringify(state);
+  let snapshot = capture();
+
+  const editor = Object.create(TimelineEditor.prototype);
+  editor.state = state;
+  Object.defineProperty(editor, 'readOnly', {value: [], configurable: true});
+  editor.batchBusy = false;
+  editor.queuing = false;
+  editor.stale = false;
+  editor.status = {ok: true, unavailable: false};
+  editor.renderButton = document.createElement('button');
+  editor.expandedTimeline = null;
+  editor.promptDraftsReady = () => true;
+  editor.remaining = () => 0;
+  editor.outdatedCount = () => 1;
+  editor.rerenderableCount = () => 0;
+  editor.renderHead = () => {};
+  editor.setStatus = (s) => { if (s?.error) statusError = s.error; };
+  editor.commit = () => {};
+  editor.submit = async () => {};
+  editor.submitSteps = async (steps) => { submitted.push(steps); };
+  editor.host = {
+    feeding: () => false,
+    isManaged: () => false,
+    context: () => 39,
+    undoStep: () => {},
+    batchPreflight: async () => {
+      snapshot = capture();
+      return {
+        plan: {
+          ok: true,
+          fps: 24,
+          order: ['b1'],
+          box_meta: {b1: {id: 'b1', number: 1, status: 'outdated', frames: 73, reason: 'Prompt edited', deferred: false}},
+          outdated_items: [{key: 'box:b1', kind: 'box', id: 'b1', number: 1, label: 'Clip 1', frames: 73, reason: 'Prompt edited', deferred: false}],
+          unrendered_count: 0,
+        },
+        isUnchanged: () => capture() === snapshot,
+        refreshSnapshot: () => { snapshot = capture(); },
+      };
+    },
+    estimateVram: async ({workload}) => ({
+      ok: true,
+      telemetry_available: true,
+      free_vram_bytes: (workload.max_clip_frames ?? 73) > 60 ? 12 * GIB : 20 * GIB,
+      total_vram_bytes: 24 * GIB,
+      estimated_peak_vram_bytes: 10 * GIB,
+      safety_margin_bytes: 6 * GIB,
+      required_vram_bytes: 17.5 * GIB,
+      risk: (workload.max_clip_frames ?? 73) > 60 ? 'tight' : 'safe',
+      mitigations: (workload.max_clip_frames ?? 73) > 60
+        ? [{id: 'lower_clip_duration', label: 'Lower clip duration', actionable: true}]
+        : [],
+    }),
+  };
+
+  const queuePromise = editor.queue();
+  await flushMicrotasks();
+  await flushMicrotasks();
+  await flushMicrotasks();
+
+  const dialog = findAll(body, (n) => n.tagName === 'DIALOG')[0];
+  assert.ok(dialog);
+  const lowerBtn = findAll(dialog, (n) => n.dataset?.mitigation === 'lower_clip_duration')[0];
+  assert.ok(lowerBtn);
+  lowerBtn.click();
+  await flushMicrotasks();
+  await flushMicrotasks();
+  assert.equal(state.boxes[0].frames, 56);
+
+  const primaryBtn = findAll(dialog, (n) => n.classList?.contains?.('h3cb-btn-primary'))[0];
+  primaryBtn.click();
+  await queuePromise;
+
+  assert.equal(statusError, null);
+  assert.equal(submitted.length, 1);
+  assert.equal(submitted[0].length, 1);
 });

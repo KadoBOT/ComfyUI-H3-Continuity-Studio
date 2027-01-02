@@ -5,15 +5,16 @@ import { createLiveAnnouncer } from './h3c_a11y.mjs?v=07682f0adb7b';
 import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
-import {loadRenderStepTiming} from './h3c_render_watch.mjs?v=2bb43b03a4ff';
+import {loadRenderStepTiming} from './h3c_render_watch.mjs?v=c033ae1dc0b3';
 import {
   canAutoFetchVram,
   createVramMeter,
   fetchVramEstimate,
+  findShortenableClips,
   formatRenderEta,
   lowerClipDurationsInTimeline,
   releaseLocalLlm,
-} from './h3c_vram_meter.mjs?v=13cb45319255';
+} from './h3c_vram_meter.mjs?v=8c88327620a0';
 
 import {
   ensureContinuityPreflightStyle,
@@ -21,7 +22,7 @@ import {
   applyContinuityAutoFixes,
   filterStaticPreflightWarnings,
   createContinuityPreflightPanel,
-} from './h3c_continuity_preflight.mjs?v=de460b0e4335';
+} from './h3c_continuity_preflight.mjs?v=434de5f0a711';
 
 const STYLE_ID = 'h3cb-batch-style';
 const AUTO_LAYER_STATUSES = new Set(['pending', 'waiting', 'next']);
@@ -678,6 +679,8 @@ export function openBatchRenderDialog({
   onAutoFix = null,
   estimateVram = null,
   onVramMitigate = null,
+  onTimelineMutated = null,
+  releaseLocalLlm: releaseLocalLlmFn = null,
   promptGraph = null,
   timing = null,
   vaeChunking: initialVaeChunking = false,
@@ -692,19 +695,25 @@ export function openBatchRenderDialog({
   const order = plan?.order ?? [];
   const boxMeta = plan?.box_meta ?? {};
   const bridgePrevById = new Map((plan?.bridges_meta ?? []).map((b) => [b.id, b.prev_id ?? null]));
-  const hasLiveTimeline = Boolean(editor?.state || state || timeline);
+  const hasLiveTimeline = Boolean((editor?.state || state || timeline) && !editor?.readOnly?.length);
   const activeTimeline = editor?.state
     ?? state
     ?? timeline
     ?? (plan?.preflight_timeline ? structuredClone(plan.preflight_timeline) : null);
   const effectiveContext = context ?? editor?.host?.context?.() ?? activeTimeline?.context_frames ?? null;
-  let lastAutoFix = null;
+  const autoFixHistory = [];
+  const aggregatedAutoFix = () => (
+    autoFixHistory.length > 0
+      ? {applied: autoFixHistory.flatMap((entry) => entry.applied ?? [])}
+      : null
+  );
   let currentPreflight = null;
   let confirmRender = null;
   let currentVramEstimate = null;
   let vramLoading = false;
   let vramMitigationBusy = null;
-  let vaeChunking = Boolean(initialVaeChunking);
+  let vramMitigationError = '';
+  const vaeChunking = Boolean(initialVaeChunking);
   let vramReqSeq = 0;
   let lastVramKey = '';
   let dialogSettled = false;
@@ -855,7 +864,8 @@ export function openBatchRenderDialog({
         }
       }
       if (fixRes.applied.length > 0) {
-        lastAutoFix = fixRes;
+        autoFixHistory.push(fixRes);
+        if (fixRes.mutated) onTimelineMutated?.();
         onAutoFix?.(fixRes);
       }
       render();
@@ -865,10 +875,14 @@ export function openBatchRenderDialog({
       focusTarget?.focus?.();
     },
     onUndoAutoFix: () => {
-      if (!lastAutoFix) return;
-      lastAutoFix.undo();
-      lastAutoFix = null;
+      if (!autoFixHistory.length) return;
+      for (let i = autoFixHistory.length - 1; i >= 0; i -= 1) {
+        autoFixHistory[i].undo?.();
+      }
+      autoFixHistory.length = 0;
+      onTimelineMutated?.();
       render();
+      void refreshVramEstimate({force: true});
       const focusTarget = (!preflightPanel.autoFixButton.hidden && !preflightPanel.autoFixButton.disabled)
         ? preflightPanel.autoFixButton
         : primaryBtn;
@@ -926,6 +940,10 @@ export function openBatchRenderDialog({
     onMitigate: (mitigationId) => {
       void handleVramMitigate(mitigationId);
     },
+    onFocusFallback: () => {
+      const target = !primaryBtn.disabled ? primaryBtn : cancelBtn;
+      target?.focus?.();
+    },
   });
   vramSlotEl.append(vramMeter.root);
 
@@ -967,17 +985,14 @@ export function openBatchRenderDialog({
 
   function hasShortenableSelectedClip(steps) {
     if (!hasLiveTimeline || !Array.isArray(activeTimeline?.boxes)) return false;
-    const selectedClipIds = new Set(
-      steps.filter((s) => s && s.kind === 'box' && typeof s.id === 'string').map((s) => s.id),
-    );
-    for (let i = 0; i < activeTimeline.boxes.length; i += 1) {
-      const clip = activeTimeline.boxes[i];
-      if (!clip || clip.imported === true || clip.disabled === true) continue;
-      if (selectedClipIds.size > 0 && !selectedClipIds.has(clip.id)) continue;
-      const minF = (i === 0 || clip.cut) ? 22 : 17;
-      if (Number(clip.frames) > minF) return true;
-    }
-    return false;
+    const selectedClipIds = steps
+      .filter((s) => s && s.kind === 'box' && typeof s.id === 'string')
+      .map((s) => s.id);
+    return findShortenableClips(activeTimeline, {
+      clipIds: selectedClipIds.length > 0 ? selectedClipIds : null,
+      editor,
+      contextFrames: effectiveContext,
+    }).length > 0;
   }
 
   async function refreshVramEstimate({force = false} = {}) {
@@ -1033,6 +1048,7 @@ export function openBatchRenderDialog({
       busyMitigationId: vramMitigationBusy,
       vaeChunking,
       canLowerDuration: hasShortenableSelectedClip(steps),
+      mitigationError: vramMitigationError,
     });
     if (showVram && currentVramEstimate) {
       summaryEtaEl.textContent = formatRenderEta(currentVramEstimate.estimated_duration_ms);
@@ -1048,17 +1064,24 @@ export function openBatchRenderDialog({
 
   async function handleVramMitigate(mitigationId) {
     if (vramMitigationBusy || dialogSettled) return;
+    if (mitigationId === 'enable_vae_chunking') return;
     vramMitigationBusy = mitigationId;
+    vramMitigationError = '';
     updateVramDisplay(currentResolved?.steps ?? []);
     try {
-      if (mitigationId === 'enable_vae_chunking') {
-        vaeChunking = true;
-        await onVramMitigate?.({id: mitigationId, vaeChunking});
-      } else if (mitigationId === 'unload_local_llm') {
-        if (typeof onVramMitigate === 'function') {
-          await onVramMitigate({id: mitigationId});
+      if (mitigationId === 'unload_local_llm') {
+        const res = typeof onVramMitigate === 'function'
+          ? await onVramMitigate({id: mitigationId})
+          : (typeof releaseLocalLlmFn === 'function'
+            ? await releaseLocalLlmFn()
+            : await releaseLocalLlm({fetchImpl}));
+        if (res && typeof res === 'object' && res.ok === false) {
+          vramMitigationError = (typeof res.error === 'string' && res.error)
+            ? res.error
+            : 'Could not unload local LLM.';
+          announcer.announce(vramMitigationError, {politeness: 'assertive', dedupe: false});
         } else {
-          await releaseLocalLlm({fetchImpl});
+          announcer.announce('Local LLM unloaded. Re-checking GPU VRAM.', {politeness: 'polite', dedupe: false});
         }
       } else if (mitigationId === 'lower_clip_duration') {
         if (hasLiveTimeline && activeTimeline) {
@@ -1071,19 +1094,55 @@ export function openBatchRenderDialog({
             history,
             undoStep,
             commit,
+            contextFrames: effectiveContext,
           });
           if (lowerRes.mutated && lowerRes.applied.length > 0) {
+            const prevBoxMeta = [];
+            const prevListedItems = [];
             for (const entry of lowerRes.applied) {
               if (boxMeta[entry.clip_id]) {
+                prevBoxMeta.push({id: entry.clip_id, meta: boxMeta[entry.clip_id]});
                 boxMeta[entry.clip_id] = {...boxMeta[entry.clip_id], frames: entry.to};
               }
+              for (let i = 0; i < listedItems.length; i += 1) {
+                const item = listedItems[i];
+                if (item && item.kind === 'box' && item.id === entry.clip_id) {
+                  prevListedItems.push({index: i, frames: item.frames});
+                  item.frames = entry.to;
+                }
+              }
             }
-            lastAutoFix = lowerRes;
-            onAutoFix?.(lowerRes);
+            const origUndo = lowerRes.undo;
+            const wrappedRes = {
+              ...lowerRes,
+              undo: () => {
+                const ok = origUndo();
+                for (let i = prevBoxMeta.length - 1; i >= 0; i -= 1) {
+                  boxMeta[prevBoxMeta[i].id] = prevBoxMeta[i].meta;
+                }
+                for (let i = prevListedItems.length - 1; i >= 0; i -= 1) {
+                  listedItems[prevListedItems[i].index].frames = prevListedItems[i].frames;
+                }
+                return ok;
+              },
+            };
+            autoFixHistory.push(wrappedRes);
+            onTimelineMutated?.();
+            onAutoFix?.(wrappedRes);
+            const n = lowerRes.applied.length;
+            announcer.announce(
+              `Shortened ${n} ${n === 1 ? 'clip' : 'clips'} to reduce VRAM usage.`,
+              {politeness: 'polite', dedupe: false},
+            );
           }
         }
         await onVramMitigate?.({id: mitigationId});
       }
+    } catch (err) {
+      vramMitigationError = (err && typeof err.message === 'string' && err.message)
+        ? err.message
+        : 'VRAM mitigation failed.';
+      announcer.announce(vramMitigationError, {politeness: 'assertive', dedupe: false});
     } finally {
       vramMitigationBusy = null;
       if (!dialogSettled) {
@@ -1349,7 +1408,7 @@ export function openBatchRenderDialog({
     preflightPanel.update({
       report: currentPreflight,
       stepsCount: steps.length,
-      lastAutoFix,
+      lastAutoFix: aggregatedAutoFix(),
       canMutateTimeline: hasLiveTimeline,
     });
     updateVramDisplay(steps);
@@ -1418,8 +1477,9 @@ export function openBatchRenderDialog({
 
     confirmRender = () => {
       if (primaryBtn.disabled || currentResolved.steps.length === 0) return;
-      const autoFixMeta = lastAutoFix?.applied?.length
-        ? {autoFixed: true, appliedFixes: lastAutoFix.applied}
+      const summaryFix = aggregatedAutoFix();
+      const autoFixMeta = summaryFix?.applied?.length
+        ? {autoFixed: true, appliedFixes: summaryFix.applied}
         : {};
       const finalSteps = keepSeeds
         ? currentResolved.steps.map((step) => (
@@ -1433,7 +1493,6 @@ export function openBatchRenderDialog({
         steps: finalSteps,
         selectedKeys: new Set(selectedKeys),
         keepSeeds,
-        vaeChunking,
         ...autoFixMeta,
       });
     };

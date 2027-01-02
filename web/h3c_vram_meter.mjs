@@ -3,7 +3,9 @@
 // Zero ComfyUI imports so Node unit tests run directly with tests/web/fake_dom.mjs.
 import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
-import {formatDuration} from './h3c_render_watch.mjs?v=2bb43b03a4ff';
+import {formatDuration} from './h3c_render_watch.mjs?v=c033ae1dc0b3';
+import * as model from './h3c_timeline_model.mjs?v=a857f59032fa';
+import {isBoxOnLockedTrack} from './h3c_tracks.mjs?v=f03e4eec6bae';
 
 export const VRAM_ESTIMATE_ENDPOINT = '/h3c/timeline/vram/estimate';
 export const VRAM_RELEASE_LLM_ENDPOINT = '/h3c/timeline/vram/release-llm';
@@ -82,7 +84,8 @@ const CSS = `
   padding: 6px 8px; border-radius: 5px; font-size: 11.5px;
   border: 1px solid var(--h3c-warning-border); background: var(--h3c-bg); color: var(--h3c-warning-text);
 }
-.h3cv-wrap[data-risk="high_risk"] .h3cv-banner {
+.h3cv-wrap[data-risk="high_risk"] .h3cv-banner,
+.h3cv-banner-error {
   border-color: var(--h3c-danger-surface-border); color: var(--h3c-danger-text);
 }
 .h3cv-chips {
@@ -100,8 +103,10 @@ const CSS = `
   outline-offset: var(--h3c-focus-offset, 1px);
 }
 .h3cv-chip:disabled { opacity: 0.55; cursor: default; }
-.h3cv-chip-applied {
-  border-color: var(--h3c-success-border); background: var(--h3c-success-surface); color: var(--h3c-success-text);
+.h3cv-chip-advisory {
+  border-style: dashed; border-color: var(--h3c-border-strong);
+  background: var(--h3c-surface); color: var(--h3c-text-muted);
+  cursor: default;
 }
 `;
 
@@ -220,7 +225,7 @@ export async function fetchVramEstimate({
 export async function releaseLocalLlm({fetchImpl = null} = {}) {
   const fn = typeof fetchImpl === 'function' ? fetchImpl : globalThis.fetch;
   if (typeof fn !== 'function') {
-    return {ok: false, released: false};
+    return {ok: false, released: false, error: 'Fetch API unavailable.'};
   }
   try {
     const res = await fn(VRAM_RELEASE_LLM_ENDPOINT, {
@@ -228,12 +233,88 @@ export async function releaseLocalLlm({fetchImpl = null} = {}) {
       headers: {'Content-Type': 'application/json'},
       body: '{}',
     });
-    if (!res || res.ok === false) return {ok: false, released: false};
-    const data = await res.json();
-    return data && typeof data === 'object' ? data : {ok: false, released: false};
-  } catch {
-    return {ok: false, released: false};
+    let data = null;
+    if (res && typeof res.json === 'function') {
+      try {
+        data = await res.json();
+      } catch {
+        data = null;
+      }
+    }
+    if (!res || res.ok === false) {
+      const errMsg = (data && typeof data === 'object' && typeof data.error === 'string' && data.error)
+        ? data.error
+        : `Failed to unload local LLM (HTTP ${res?.status ?? 'error'}).`;
+      return {ok: false, released: false, error: errMsg};
+    }
+    if (data && typeof data === 'object') {
+      return data.ok === false
+        ? {ok: false, released: false, error: data.error || 'Failed to unload local LLM.', ...data}
+        : data;
+    }
+    return {ok: false, released: false, error: 'Invalid response while unloading local LLM.'};
+  } catch (err) {
+    return {
+      ok: false,
+      released: false,
+      error: (err && typeof err.message === 'string' && err.message) ? err.message : 'Failed to unload local LLM.',
+    };
   }
+}
+
+function isProtectedClipForDurationLowering(timeline, idx, rawClip) {
+  if (!rawClip || typeof rawClip !== 'object') return true;
+  if (rawClip.imported === true || rawClip.disabled === true) return true;
+  if (rawClip.freeze != null) return true;
+  if (typeof rawClip.source_box === 'string' && rawClip.source_box.trim().length > 0) return true;
+  if (Array.isArray(rawClip.patches) && rawClip.patches.length > 0) return true;
+  if (model.hasRenderableClipEdits(timeline, idx)) return true;
+  return false;
+}
+
+export function findShortenableClips(
+  timeline,
+  {
+    clipIds = null,
+    editor = null,
+    contextFrames = null,
+    stepFrames = H3_GRID,
+  } = {},
+) {
+  if (editor?.readOnly?.length) return [];
+  const targetTimeline = timeline ?? editor?.state ?? null;
+  if (!targetTimeline || typeof targetTimeline !== 'object' || !Array.isArray(targetTimeline.boxes)) {
+    return [];
+  }
+  const effectiveContext = contextFrames ?? editor?.host?.context?.() ?? targetTimeline?.context_frames ?? null;
+  const filterSet = clipIds ? new Set(clipIds) : null;
+  const step = Number.isFinite(Number(stepFrames)) && Number(stepFrames) > 0 ? Math.round(Number(stepFrames)) : H3_GRID;
+  const most = model.maxFrames(targetTimeline);
+  const planned = [];
+
+  for (let idx = 0; idx < targetTimeline.boxes.length; idx += 1) {
+    const rawClip = targetTimeline.boxes[idx];
+    if (isProtectedClipForDurationLowering(targetTimeline, idx, rawClip)) continue;
+    if (filterSet && !filterSet.has(rawClip.id)) continue;
+    if (isBoxOnLockedTrack(targetTimeline, rawClip)) continue;
+    const fresh = model.isFresh(targetTimeline, idx);
+    const {min: minFrames} = model.limits(fresh, effectiveContext, most);
+    const curFrames = Number(rawClip.frames);
+    if (!Number.isFinite(curFrames) || curFrames <= minFrames) continue;
+    const target = Math.max(minFrames, curFrames - step);
+    const nextFrames = rawClip.exact
+      ? model.fitExact(target, fresh, effectiveContext, most)
+      : model.snapFrames(target, fresh, effectiveContext, most);
+    if (!Number.isFinite(nextFrames) || nextFrames >= curFrames) continue;
+    planned.push({
+      idx,
+      clipId: rawClip.id,
+      clipNumber: idx + 1,
+      from: curFrames,
+      to: nextFrames,
+    });
+  }
+  return planned;
 }
 
 /**
@@ -248,36 +329,25 @@ export function lowerClipDurationsInTimeline(
     history = null,
     undoStep = null,
     commit = null,
+    contextFrames = null,
     stepFrames = H3_GRID,
   } = {},
 ) {
+  if (editor?.readOnly?.length) {
+    return {mutated: false, applied: [], undo() { return false; }};
+  }
   const targetTimeline = timeline ?? editor?.state ?? null;
   if (!targetTimeline || typeof targetTimeline !== 'object' || !Array.isArray(targetTimeline.boxes)) {
     return {mutated: false, applied: [], undo() { return false; }};
   }
 
-  const filterSet = clipIds ? new Set(clipIds) : null;
-  const step = Number.isFinite(Number(stepFrames)) && Number(stepFrames) > 0 ? Math.round(Number(stepFrames)) : H3_GRID;
-  const planned = [];
-
-  for (let idx = 0; idx < targetTimeline.boxes.length; idx += 1) {
-    const rawClip = targetTimeline.boxes[idx];
-    if (!rawClip || typeof rawClip !== 'object' || rawClip.imported === true || rawClip.disabled === true) continue;
-    if (filterSet && !filterSet.has(rawClip.id)) continue;
-    const isFresh = idx === 0 || Boolean(rawClip.cut);
-    const minFrames = isFresh ? MIN_FRESH_CLIP_FRAMES : MIN_CONT_CLIP_FRAMES;
-    const curFrames = Number(rawClip.frames);
-    if (!Number.isFinite(curFrames) || curFrames <= minFrames) continue;
-    const nextFrames = Math.max(minFrames, curFrames - step);
-    if (nextFrames >= curFrames) continue;
-    planned.push({
-      idx,
-      clipId: rawClip.id,
-      clipNumber: idx + 1,
-      from: curFrames,
-      to: nextFrames,
-    });
-  }
+  const effectiveContext = contextFrames ?? editor?.host?.context?.() ?? targetTimeline?.context_frames ?? null;
+  const planned = findShortenableClips(targetTimeline, {
+    clipIds,
+    editor,
+    contextFrames: effectiveContext,
+    stepFrames,
+  });
 
   if (planned.length === 0) {
     return {mutated: false, applied: [], undo() { return false; }};
@@ -306,15 +376,17 @@ export function lowerClipDurationsInTimeline(
   const applied = [];
   beginTx();
   for (const mut of planned) {
-    targetTimeline.boxes[mut.idx].frames = mut.to;
+    model.setFrames(targetTimeline, mut.idx, mut.to, effectiveContext);
+    const actualFrames = Number(targetTimeline.boxes[mut.idx]?.frames);
+    const appliedTo = Number.isFinite(actualFrames) ? actualFrames : mut.to;
     applied.push({
       kind: 'vram_lower_clip_duration',
       clip_id: mut.clipId,
       clip_number: mut.clipNumber,
       field: 'frames',
       from: mut.from,
-      to: mut.to,
-      summary: `Shortened Clip ${mut.clipNumber} from ${mut.from}f to ${mut.to}f`,
+      to: appliedTo,
+      summary: `Shortened Clip ${mut.clipNumber} from ${mut.from}f to ${appliedTo}f`,
     });
   }
   commitTx();
@@ -332,7 +404,7 @@ export function lowerClipDurationsInTimeline(
     for (let i = planned.length - 1; i >= 0; i -= 1) {
       const mut = planned[i];
       if (targetTimeline.boxes[mut.idx]) {
-        targetTimeline.boxes[mut.idx].frames = mut.from;
+        model.setFrames(targetTimeline, mut.idx, mut.from, effectiveContext);
       }
     }
     commitTx();
@@ -350,7 +422,7 @@ const RISK_LABELS = {
   unknown: 'Unknown',
 };
 
-export function createVramMeter({onMitigate = null, compact = false} = {}) {
+export function createVramMeter({onMitigate = null, onFocusFallback = null, compact = false} = {}) {
   ensureVramMeterStyle();
 
   const root = el('div', compact ? 'h3cv-wrap h3cv-wrap-compact' : 'h3cv-wrap');
@@ -390,6 +462,8 @@ export function createVramMeter({onMitigate = null, compact = false} = {}) {
 
   const bannerEl = el('div', 'h3cv-banner');
   bannerEl.dataset.role = 'vram-warning-banner';
+  bannerEl.setAttribute('role', 'status');
+  bannerEl.setAttribute('aria-live', 'polite');
   bannerEl.hidden = true;
 
   const chipsEl = el('div', 'h3cv-chips');
@@ -398,12 +472,42 @@ export function createVramMeter({onMitigate = null, compact = false} = {}) {
 
   root.append(topRow, track, metricsEl, bannerEl, chipsEl);
 
+  function isNodeInsideChips(node) {
+    if (!node) return false;
+    if (typeof chipsEl.contains === 'function') return chipsEl.contains(node);
+    const kids = chipsEl.children ?? [];
+    for (let i = 0; i < kids.length; i += 1) {
+      if (kids[i] === node) return true;
+    }
+    return false;
+  }
+
+  function replaceChipsPreservingFocus(chipNodes) {
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    const hadFocusInChips = isNodeInsideChips(active);
+    const focusedMitigationId = hadFocusInChips ? (active?.dataset?.mitigation ?? null) : null;
+    chipsEl.replaceChildren(...chipNodes);
+    chipsEl.hidden = chipNodes.length === 0;
+    if (!hadFocusInChips) return;
+    const enabledButtons = chipNodes.filter((n) => n.tagName === 'BUTTON' && !n.disabled);
+    const sameBtn = focusedMitigationId
+      ? enabledButtons.find((n) => n.dataset?.mitigation === focusedMitigationId)
+      : null;
+    const nextFocus = sameBtn ?? enabledButtons[0] ?? null;
+    if (nextFocus && typeof nextFocus.focus === 'function') {
+      nextFocus.focus();
+    } else {
+      onFocusFallback?.();
+    }
+  }
+
   function update({
     estimate = null,
     loading = false,
     busyMitigationId = null,
     vaeChunking = false,
     canLowerDuration = true,
+    mitigationError = '',
   } = {}) {
     if (!estimate && !loading) {
       root.hidden = true;
@@ -422,9 +526,11 @@ export function createVramMeter({onMitigate = null, compact = false} = {}) {
       fill.style.width = '0%';
       track.setAttribute('aria-valuenow', '0');
       track.setAttribute('aria-valuetext', 'Checking GPU VRAM headroom');
+      bannerEl.className = 'h3cv-banner';
+      bannerEl.setAttribute('role', 'status');
+      bannerEl.setAttribute('aria-live', 'polite');
       bannerEl.hidden = true;
-      chipsEl.hidden = true;
-      chipsEl.replaceChildren();
+      replaceChipsPreservingFocus([]);
       return;
     }
 
@@ -483,15 +589,31 @@ export function createVramMeter({onMitigate = null, compact = false} = {}) {
     track.setAttribute('aria-valuetext', `${RISK_LABELS[risk]}: ${freeTextEl.textContent}`);
 
     const showWarning = risk === 'tight' || risk === 'high_risk';
-    if (showWarning) {
+    const errText = typeof mitigationError === 'string' ? mitigationError.trim() : '';
+    if (errText) {
+      const warnPrefix = showWarning && typeof est.risk_reason === 'string' && est.risk_reason
+        ? `${est.risk_reason} `
+        : '';
+      bannerEl.className = 'h3cv-banner h3cv-banner-error';
+      bannerEl.setAttribute('role', 'alert');
+      bannerEl.setAttribute('aria-live', 'assertive');
+      bannerEl.textContent = `${warnPrefix}${errText}`;
+      bannerEl.hidden = false;
+    } else if (showWarning) {
       const baseMsg = typeof est.risk_reason === 'string' && est.risk_reason
         ? est.risk_reason
         : (risk === 'high_risk'
           ? 'Estimated peak VRAM exceeds available GPU memory. Render may fail with CUDA OOM.'
           : 'GPU VRAM headroom is below the recommended safety margin.');
+      bannerEl.className = 'h3cv-banner';
+      bannerEl.setAttribute('role', risk === 'high_risk' ? 'alert' : 'status');
+      bannerEl.setAttribute('aria-live', risk === 'high_risk' ? 'assertive' : 'polite');
       bannerEl.textContent = `${baseMsg} Advisory only — you can still queue this render.`;
       bannerEl.hidden = false;
     } else {
+      bannerEl.className = 'h3cv-banner';
+      bannerEl.setAttribute('role', 'status');
+      bannerEl.setAttribute('aria-live', 'polite');
       bannerEl.textContent = '';
       bannerEl.hidden = true;
     }
@@ -503,9 +625,14 @@ export function createVramMeter({onMitigate = null, compact = false} = {}) {
       const effectiveMitigations = mitigations.length > 0
         ? mitigations
         : [
-            ...(hasLlm ? [{id: 'unload_local_llm', label: 'Unload local LLM', reason: 'Release resident local story model.'}] : []),
-            ...(!vaeChunking ? [{id: 'enable_vae_chunking', label: 'Enable VAE chunking', reason: 'Reduce peak video VAE decode memory.'}] : []),
-            ...(canLowerDuration ? [{id: 'lower_clip_duration', label: 'Lower clip duration', reason: 'Shorten clips by one 17-frame grid step.'}] : []),
+            ...(hasLlm ? [{id: 'unload_local_llm', label: 'Unload local LLM', reason: 'Release resident local story model.', actionable: true}] : []),
+            ...(!vaeChunking ? [{
+              id: 'enable_vae_chunking',
+              label: 'Tip: Enable VAE chunking / tiled decode in workflow',
+              reason: 'Set vae_streaming to overlap_add on your H3 decode node or use tiled VAE decode to reduce peak video decode memory.',
+              actionable: false,
+            }] : []),
+            ...(canLowerDuration ? [{id: 'lower_clip_duration', label: 'Lower clip duration', reason: 'Shorten clips by one 17-frame grid step.', actionable: true}] : []),
           ];
 
       for (const m of effectiveMitigations) {
@@ -513,6 +640,14 @@ export function createVramMeter({onMitigate = null, compact = false} = {}) {
         if (m.id === 'lower_clip_duration' && !canLowerDuration) continue;
         if (m.id === 'enable_vae_chunking' && vaeChunking) continue;
         seen.add(m.id);
+        const isAdvisoryOnly = m.actionable === false || m.id === 'enable_vae_chunking';
+        if (isAdvisoryOnly) {
+          const tip = el('span', 'h3cv-chip h3cv-chip-advisory', m.label || 'Tip: Enable VAE chunking / tiled decode in workflow');
+          tip.dataset.mitigationAdvisory = m.id;
+          if (m.reason) tip.title = m.reason;
+          chipNodes.push(tip);
+          continue;
+        }
         const btn = el('button', 'h3cv-chip', busyMitigationId === m.id ? `${m.label}…` : m.label);
         btn.type = 'button';
         btn.dataset.mitigation = m.id;
@@ -525,14 +660,7 @@ export function createVramMeter({onMitigate = null, compact = false} = {}) {
       }
     }
 
-    if (vaeChunking && (showWarning || risk === 'safe')) {
-      const activeChip = el('span', 'h3cv-chip h3cv-chip-applied', 'VAE chunking enabled');
-      activeChip.dataset.mitigationState = 'vae-chunking-on';
-      chipNodes.push(activeChip);
-    }
-
-    chipsEl.replaceChildren(...chipNodes);
-    chipsEl.hidden = chipNodes.length === 0;
+    replaceChipsPreservingFocus(chipNodes);
   }
 
   return {
