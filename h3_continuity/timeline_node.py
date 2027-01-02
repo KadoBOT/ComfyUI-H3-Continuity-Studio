@@ -3207,10 +3207,23 @@ def _single_track_range_inputs(
         )
     wanted_indices = {i + 1 for i in range_boxes}
     from . import cut_transitions as _ct
-    pad_fn = getattr(_ct, "audio_range_pad", None)
-    audio_pad = pad_fn(getattr(parsed, "cut_transitions", None)) if callable(pad_fn) else 0
-    if audio_pad > 0 and total_frames:
-        pad_in, pad_out = _ct.padded_audio_range(in_frame, out_frame, total_frames, pad=audio_pad)
+    audio_pad_fn = getattr(_ct, "audio_range_pad", None)
+    audio_pad = audio_pad_fn(getattr(parsed, "cut_transitions", None)) if callable(audio_pad_fn) else 0
+    visual_pad_fn = getattr(_ct, "visual_range_pad", None)
+    visual_pad = visual_pad_fn(getattr(parsed, "cut_transitions", None)) if callable(visual_pad_fn) else 0
+    if (audio_pad > 0 or visual_pad > 0) and total_frames:
+        a_in, a_out = (
+            _ct.padded_audio_range(in_frame, out_frame, total_frames, pad=audio_pad)
+            if audio_pad > 0
+            else (in_frame, out_frame)
+        )
+        v_in, v_out = (
+            _ct.padded_visual_range(in_frame, out_frame, total_frames, pad=visual_pad)
+            if visual_pad > 0
+            else (in_frame, out_frame)
+        )
+        pad_in = min(a_in, v_in)
+        pad_out = max(a_out, v_out)
         _, pad_boxes, pad_spliced, pad_replaced = _range_scope(
             parsed, view, spliced, replaced, pad_in, pad_out
         )
@@ -5163,6 +5176,16 @@ class H3C_Timeline(io.ComfyNode):
             from . import generative_extend
             ge_fp = generative_extend.spec_fingerprint(ge_spec)
             prior_entry = by_index.get(next_index + 1)
+            ge_new_frames = int(ge_spec["generated_new_frames"])
+            ge_prev_rendered = ge_spec.get("previous_rendered_frames")
+            ge_dir_check = str(ge_spec.get("direction") or "")
+            prior_played = store.played_frames(prior_entry) if prior_entry is not None else None
+            prior_base_ctx_check = int(prior_entry.get("context_frames") or 0) if prior_entry is not None else 0
+            expected_base_frames = (
+                generative_extend.ceiling_grid_frames(prior_played, True)
+                if prior_played is not None and ge_dir_check == "head" and prior_base_ctx_check > 0
+                else prior_played
+            )
             can_stitch_prior = (
                 ge_fp is not None
                 and prior_entry is not None
@@ -5171,13 +5194,15 @@ class H3C_Timeline(io.ComfyNode):
                 and store.has_segment_latents(folder, prior_entry)
                 and prior_entry.get("latent_width") == width
                 and prior_entry.get("latent_height") == height
-                and store.played_frames(prior_entry)
-                == int(prior_entry.get("frames") or 0) - int(prior_entry.get("context_frames") or 0)
+                and type(ge_prev_rendered) is int
+                and expected_base_frames is not None
+                and int(ge_prev_rendered) in (prior_played, expected_base_frames)
+                and expected_base_frames + ge_new_frames == int(box.frames)
+                and prior_played == int(prior_entry.get("frames") or 0) - prior_base_ctx_check
             )
             if can_stitch_prior:
                 prior_video, prior_audio = store.load_segment_latents(folder, prior_entry)
                 ge_dir = str(ge_spec["direction"])
-                ge_new_frames = int(ge_spec["generated_new_frames"])
                 ge_anchor_ctx = int(ge_spec.get("anchor_context_frames") or context)
                 ge_carry_audio = bool(ge_spec.get("carry_audio", effective_carry_audio))
                 ge_audio_cont = str(ge_spec.get("audio_continuation") or parsed.audio_continuation)
@@ -5189,6 +5214,9 @@ class H3C_Timeline(io.ComfyNode):
                 base_valid = (
                     prior_audio is not None
                     and prior_played == prior_total_frames - prior_base_ctx
+                    and expected_base_frames is not None
+                    and int(ge_prev_rendered) in (prior_played, expected_base_frames)
+                    and expected_base_frames + ge_new_frames == int(box.frames)
                 )
                 eff_anchor_ctx = ge_anchor_ctx
                 base_video = prior_video
