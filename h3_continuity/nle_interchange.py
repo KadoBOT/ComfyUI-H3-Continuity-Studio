@@ -702,21 +702,25 @@ def _format_db(db: float) -> str:
     return f"{round(clamped, 4):g}dB"
 
 
-def _coalesce_audio_segments(segments: list[tuple[int, int, int]]) -> list[tuple[int, int, int]]:
-    """Merge adjacent output- and source-continuous `(out_start, src_start, duration)` tuples."""
-    merged: list[tuple[int, int, int]] = []
-    for out_s, src_s, dur in sorted(segments, key=lambda item: item[0]):
+def _coalesce_audio_segments(
+    segments: list[tuple[int, int, int, bool]],
+) -> list[tuple[int, int, int, bool]]:
+    """Merge adjacent forward output- and source-continuous `(out_start, src_start, duration, reverse)` tuples."""
+    merged: list[tuple[int, int, int, bool]] = []
+    for out_s, src_s, dur, rev in sorted(segments, key=lambda item: item[0]):
         if dur <= 0:
             continue
         if (
             merged
+            and not merged[-1][3]
+            and not rev
             and merged[-1][0] + merged[-1][2] == out_s
             and merged[-1][1] + merged[-1][2] == src_s
         ):
-            prev_out, prev_src, prev_dur = merged[-1]
-            merged[-1] = (prev_out, prev_src, prev_dur + dur)
+            prev_out, prev_src, prev_dur, _ = merged[-1]
+            merged[-1] = (prev_out, prev_src, prev_dur + dur, False)
         else:
-            merged.append((out_s, src_s, dur))
+            merged.append((out_s, src_s, dur, rev))
     return merged
 
 
@@ -810,6 +814,9 @@ def _piece_volume_keyframes(
     clip_src_start_f: int,
     clip_dur_f: int,
     fps: float,
+    *,
+    source_offset_sec: float | None = None,
+    reverse: bool = False,
 ) -> list[tuple[int, str]]:
     """Compute clip-local `(frame, dB_str)` keyframes combining `volume_keyframes` and fades."""
     vkfs = _normalize_volume_keyframes(volume_keyframes)
@@ -829,8 +836,18 @@ def _piece_volume_keyframes(
     if clip_dur_f <= 0 or seg_end_sec <= seg_start_sec:
         return []
 
+    src_off = (
+        float(source_offset_sec)
+        if source_offset_sec is not None and math.isfinite(float(source_offset_sec))
+        else max(0.0, seg_start_sec - span_start_sec)
+    )
+    is_rev = bool(reverse)
+
     def _eval_base_db(t_abs: float) -> float:
-        rel_t = max(0.0, t_abs - span_start_sec)
+        if is_rev:
+            rel_t = max(0.0, src_off + (seg_end_sec - t_abs))
+        else:
+            rel_t = max(0.0, src_off + (t_abs - seg_start_sec))
         if rel_t <= vkfs[0][0]:
             return vkfs[0][1]
         if rel_t >= vkfs[-1][0]:
@@ -872,7 +889,7 @@ def _piece_volume_keyframes(
         if seg_start_sec < fo_start < seg_end_sec:
             points.append(fo_start)
     for kt, _ in vkfs:
-        t_abs = span_start_sec + kt
+        t_abs = (seg_end_sec - (kt - src_off)) if is_rev else (seg_start_sec + (kt - src_off))
         if seg_start_sec < t_abs < seg_end_sec:
             points.append(t_abs)
     points.sort()
@@ -1137,8 +1154,8 @@ def _project_soundtrack_segments(
     sc: dict[str, Any],
     projector: _BridgeProjector,
     coverage_parts: list[dict[str, Any]] | None = None,
-) -> list[tuple[int, int, int]]:
-    """Project a soundtrack clip (with optional `windows` and `through_bridges`) into output `(out_start, src_start, dur)` pieces."""
+) -> list[tuple[int, int, int, bool]]:
+    """Project a soundtrack clip (with optional `windows` and `through_bridges`) into output `(out_start, src_start, dur, reverse)` pieces."""
     through = sc.get("through_bridges") is True
     raw_windows = sc.get("windows")
     if isinstance(raw_windows, list) and raw_windows:
@@ -1149,7 +1166,7 @@ def _project_soundtrack_segments(
         if has_box_offsets:
             coalesced_parts = _coalesce_coverage_parts(coverage_parts)
             out_wins = audio_windows.on_output(sc, raw_windows, coalesced_parts)
-            projected_cov: list[tuple[int, int, int]] = []
+            projected_cov: list[tuple[int, int, int, bool]] = []
             for win in out_wins:
                 w_start = _finite_float(win.get("start"), 0.0)
                 w_dur = _finite_float(win.get("duration"), 0.0)
@@ -1160,20 +1177,21 @@ def _project_soundtrack_segments(
                 if dur_f <= 0:
                     continue
                 src_s = max(0, round(w_src * float(FPS)))
-                projected_cov.append((out_s, src_s, dur_f))
+                projected_cov.append((out_s, src_s, dur_f, bool(win.get("reverse"))))
             return _coalesce_audio_segments(projected_cov)
 
-        projected: list[tuple[int, int, int]] = []
+        projected: list[tuple[int, int, int, bool]] = []
         for win in raw_windows:
             if not isinstance(win, dict):
                 continue
             w_start_f = max(0, round(_finite_float(win.get("start"), 0.0) * float(FPS)))
             w_src_f = max(0, round(_finite_float(win.get("source_start"), 0.0) * float(FPS)))
             w_dur_f = max(0, round(_finite_float(win.get("duration"), 0.0) * float(FPS)))
+            w_rev = bool(win.get("reverse"))
             if w_dur_f <= 0:
                 continue
             for out_s, seg_tl_s, seg_tl_e in projector.split_interval(w_start_f, w_start_f + w_dur_f):
-                projected.append((out_s, w_src_f + (seg_tl_s - w_start_f), seg_tl_e - seg_tl_s))
+                projected.append((out_s, w_src_f + (seg_tl_s - w_start_f), seg_tl_e - seg_tl_s, w_rev))
         if through and projected:
             bridge_runs: list[tuple[int, int]] = []
             for span in projector.spans:
@@ -1191,7 +1209,7 @@ def _project_soundtrack_segments(
                 after = next((seg for seg in projected if seg[0] == b_end), None)
                 before = next((seg for seg in projected if seg[0] + seg[2] == b_start), None)
                 if after is not None and before is not None:
-                    projected.append((b_start, max(0, after[1] - b_dur), b_dur))
+                    projected.append((b_start, max(0, after[1] - b_dur), b_dur, False))
         return _coalesce_audio_segments(projected)
 
     sc_start_sec = _finite_float(sc.get("start"), 0.0)
@@ -1207,7 +1225,7 @@ def _project_soundtrack_segments(
     sc_dur_f = max(1, round(sc_dur_sec * float(FPS)))
     pieces = projector.split_interval(sc_start_f, sc_start_f + sc_dur_f, through_bridges=through)
     return [
-        (out_s, sc_src_f + (seg_tl_s - sc_start_f), seg_tl_e - seg_tl_s)
+        (out_s, sc_src_f + (seg_tl_s - sc_start_f), seg_tl_e - seg_tl_s, False)
         for out_s, seg_tl_s, seg_tl_e in pieces
         if seg_tl_e > seg_tl_s
     ]
@@ -2159,7 +2177,7 @@ def _collect_interchange_model(
             continue
         if has_range:
             assert resolved_in is not None and resolved_out is not None
-            if not any(out_s < resolved_out and (out_s + dur_f) > resolved_in for out_s, _, dur_f in projected_segs):
+            if not any(out_s < resolved_out and (out_s + dur_f) > resolved_in for out_s, _, dur_f, _ in projected_segs):
                 continue
         resolved_sc: str | None = None
         if sc_path:
@@ -2177,7 +2195,7 @@ def _collect_interchange_model(
                 raise ValueError(f"H3 Interchange: missing media file for soundtrack slot {sc.get('slot', 'audio')!r}: {sc_path}")
         slot_name = str(sc.get("slot") or f"audio{abs(audio_lane_cursor)}")
         pref_audio_fn = str(sc.get("filename") or (os.path.basename(resolved_sc) if resolved_sc else f"{slot_name}.wav"))
-        max_src_end = max(src_s + dur for _, src_s, dur in projected_segs)
+        max_src_end = max(src_s + dur for _, src_s, dur, _ in projected_segs)
         aid = register_asset(
             f"soundtrack:{slot_name}:{resolved_sc or pref_audio_fn}",
             resolved_sc,
@@ -2192,6 +2210,7 @@ def _collect_interchange_model(
         )
         audible = _is_soundtrack_audible(sc, sc_list)
         gain_db = max(-60.0, min(24.0, _finite_float(sc.get("gain_db"), 0.0)))
+        clip_src_start_sec = _finite_float(sc.get("source_start"), 0.0)
         span_start_sec = projected_segs[0][0] / float(FPS)
         span_end_sec = (projected_segs[-1][0] + projected_segs[-1][2]) / float(FPS)
         clamped_fin, clamped_fout = _clamp_audio_fades(
@@ -2200,8 +2219,9 @@ def _collect_interchange_model(
             max(0.0, span_end_sec - span_start_sec),
         )
         raw_vkfs = sc.get("volume_keyframes")
-        for out_s, src_s, dur_f in projected_segs:
-            connected_audio.append({
+        for out_s, src_s, dur_f, is_rev in projected_segs:
+            seg_src_start_sec = src_s / float(FPS)
+            item: dict[str, Any] = {
                 "asset_id": aid,
                 "name": f"Soundtrack ({slot_name})",
                 "slot": slot_name,
@@ -2219,7 +2239,11 @@ def _collect_interchange_model(
                 "volume_keyframes": list(raw_vkfs) if isinstance(raw_vkfs, list) else None,
                 "span_start_sec": span_start_sec,
                 "span_end_sec": span_end_sec,
-            })
+                "source_offset_sec": seg_src_start_sec - clip_src_start_sec,
+            }
+            if is_rev:
+                item["reverse"] = True
+            connected_audio.append(item)
         audio_lane_cursor -= 1
 
     markers_out: list[dict[str, Any]] = []
@@ -2401,10 +2425,15 @@ def _collect_interchange_model(
             hi = min(resolved_out, ac_end)
             if hi <= lo:
                 continue
+            lead_trim = lo - ac_start
+            trail_trim = ac_end - hi
             new_ac = dict(ac)
             new_ac["timeline_start"] = lo - resolved_in
             new_ac["duration"] = hi - lo
-            new_ac["source_start"] = ac.get("source_start", 0) + (lo - ac_start)
+            src_trim = trail_trim if ac.get("reverse") else lead_trim
+            new_ac["source_start"] = ac.get("source_start", 0) + src_trim
+            if "source_offset_sec" in ac and ac["source_offset_sec"] is not None:
+                new_ac["source_offset_sec"] = ac["source_offset_sec"] + (src_trim / float(FPS))
             if "span_start_sec" in ac:
                 new_ac["span_start_sec"] = ac["span_start_sec"] - (resolved_in / float(FPS))
             if "span_end_sec" in ac:
@@ -3044,6 +3073,8 @@ def _render_fcpxml(
                     child_src_start,
                     child_dur,
                     fps,
+                    source_offset_sec=child.get("source_offset_sec"),
+                    reverse=c_reverse,
                 )
                 has_gain = abs(gain_db) > 1e-9
                 if has_gain or kfs:

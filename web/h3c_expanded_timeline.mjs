@@ -11,7 +11,7 @@ import {
 import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=8d1c68c06a4e';
 import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=526f1f2ac757';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=33fd225a7b54';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=c51110d64000';
+import { removeAudioClip, setAudioClipSourceStart } from './h3c_audio_lanes.mjs?v=680677891fc2';
 import { isSubtitleFile } from './h3c_timed_text.mjs?v=108c84884148';
 import {
   addAudioClipKeyframeAtPlayhead,
@@ -26,7 +26,7 @@ import {
   toggleAudioClipMute,
   toggleAudioClipSolo,
   toggleAudioTrackLock,
-} from './h3c_audio_mix_overlay.mjs?v=1288fe174584';
+} from './h3c_audio_mix_overlay.mjs?v=9e41afc32e31';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import { shotTiming } from './h3c_prompt_shots.mjs?v=abe0757f0ca0';
@@ -6762,7 +6762,7 @@ export class ExpandedTimeline {
         if (mode === 'source') {
           if (Math.abs(nextSourceStart - (before.source_start ?? 0)) > 1e-6) {
             editor.host?.undoStep?.();
-            liveClip.source_start = nextSourceStart;
+            setAudioClipSourceStart(liveClip, nextSourceStart);
             editor.commit();
             editor.host?.undoStep?.();
           }
@@ -7440,10 +7440,14 @@ export class ExpandedTimeline {
     const span = this._audioLaneSpans?.get?.(slot) ?? null;
     const clipStartSec = span?.clipStartSec;
     const maxDuration = span?.maxDuration;
+    const segments = span?.segments;
+    const clipSourceStartSec = span?.clipSourceStartSec;
     const added = addAudioClipKeyframeAtPlayhead(editorRef, slot, {
       playheadFrame: outputFrame,
       clipStartSec,
       maxDuration,
+      segments,
+      clipSourceStartSec,
       onCommit: () => commitAudioMixEdit(editorRef),
     });
     if (added && this.audioTrack?.querySelectorAll) {
@@ -7452,6 +7456,8 @@ export class ExpandedTimeline {
         playheadFrame: outputFrame,
         clipStartSec,
         maxDuration,
+        segments,
+        clipSourceStartSec,
       });
     }
     return added;
@@ -7505,25 +7511,29 @@ export class ExpandedTimeline {
       const segments = [];
       for (const w of windows) {
         if (parts) {
-          segments.push({ start: w.start, duration: w.duration, sourceStart: w.source_start, boxId: w.box ?? null });
+          segments.push({ start: w.start, duration: w.duration, sourceStart: w.source_start, boxId: w.box ?? null, reverse: Boolean(w.reverse) });
         } else if (isBoxLocked) {
           const boxSpan = spans.boxSpans[w.box];
           const b = state.boxes.find((item) => item.id === w.box);
+          const isRev = model.clipReverse(b);
           const trimInSec = (!model.isClipRetimed(b) && Number.isInteger(b?.trim_in) && b.trim_in > 0 ? b.trim_in : 0) / model.FPS;
           const clipStart = boxSpan ? boxSpan.startFrame / model.FPS : shiftAudioStart(w.start);
           const clipEnd = boxSpan ? boxSpan.endFrame / model.FPS : clipStart + w.duration;
           const clipDur = clipEnd - clipStart;
-          const effOffset = b?.reverse === true ? (clipDur - w.offset - w.duration) : w.offset;
+          const effOffset = isRev ? (clipDur - w.offset - w.duration) : w.offset;
           const rawStart = boxSpan ? clipStart + effOffset - trimInSec : shiftAudioStart(w.start);
           const left = Math.max(clipStart, rawStart);
           const right = Math.min(clipEnd, rawStart + w.duration);
           if (right - left <= 1e-6) continue;
-          segments.push({ start: left, duration: right - left, sourceStart: w.source_start + (left - rawStart), boxId: w.box });
+          const srcStart = isRev
+            ? w.source_start + ((rawStart + w.duration) - right)
+            : w.source_start + (left - rawStart);
+          segments.push({ start: left, duration: right - left, sourceStart: srcStart, boxId: w.box, reverse: isRev });
         } else {
           const start = shiftAudioStart(w.start);
           const duration = Math.min(w.duration, Math.max(0, totalSec - start));
           if (duration <= 1e-6) continue;
-          segments.push({ start, duration, sourceStart: w.source_start, boxId: null });
+          segments.push({ start, duration, sourceStart: w.source_start, boxId: null, reverse: false });
         }
       }
       const srcDur = Number.isFinite(Number(clip.source_duration)) && Number(clip.source_duration) > 0
@@ -7562,9 +7572,15 @@ export class ExpandedTimeline {
           ? Math.max(...m.segments.map((s) => (Number(s.start) || 0) + (Number(s.duration) || 0)))
           : 0;
         const totalSpanDuration = Math.max(0, segSpanEnd - segSpanStart);
+        const clipSourceStart = Number.isFinite(Number(m.clip.source_start)) ? Number(m.clip.source_start) : 0;
+        const clipDuration = Number.isFinite(Number(m.clip.duration)) && Number(m.clip.duration) > 0
+          ? Number(m.clip.duration)
+          : totalSpanDuration;
         this._audioLaneSpans.set(m.clip.slot, {
           clipStartSec: m.segments.length > 0 ? segSpanStart : undefined,
-          maxDuration: totalSpanDuration > 0 ? totalSpanDuration : undefined,
+          maxDuration: clipDuration > 0 ? clipDuration : undefined,
+          segments: m.segments,
+          clipSourceStartSec: clipSourceStart,
         });
         const trackLocked = tracks.isAudioClipOnLockedTrack(state, m.clip);
         const laneHead = el('div', 'h3cet-audio-lane-head');
@@ -7627,15 +7643,24 @@ export class ExpandedTimeline {
           });
           bar.classList.toggle('is-disabled', m.disabled);
           bar.append(audioSelectBtn, buildAudioWaveSvg(m.peaks, seg.sourceStart, seg.duration, m.srcDur));
+          const segKfOffset = Math.max(0, (Number(seg.sourceStart) || 0) - clipSourceStart);
           const prevSeg = segIdx > 0 ? m.segments[segIdx - 1] : null;
           const prevSegEnd = prevSeg ? (Number(prevSeg.start) || 0) + (Number(prevSeg.duration) || 0) : -Infinity;
-          const touchesPrevSegment = segIdx > 0 && prevSegEnd >= (Number(seg.start) || 0) - 1e-6;
+          const prevSegSrcEnd = prevSeg ? (Number(prevSeg.sourceStart) || 0) + (Number(prevSeg.duration) || 0) : -Infinity;
+          const touchesPrevSegment = segIdx > 0
+            && !prevSeg?.reverse
+            && !seg.reverse
+            && prevSegEnd >= (Number(seg.start) || 0) - 1e-6
+            && Math.abs(prevSegSrcEnd - (Number(seg.sourceStart) || 0)) < 1e-6;
           const mixOverlay = attachAudioMixOverlay({
             clipEl: bar,
             recording: m.clip,
             clipDuration: seg.duration,
             segmentOffsetSec: Math.max(0, (Number(seg.start) || 0) - segSpanStart),
             totalDurationSec: totalSpanDuration > 0 ? totalSpanDuration : seg.duration,
+            keyframeOffsetSec: segKfOffset,
+            keyframeDurationSec: clipDuration > 0 ? clipDuration : seg.duration,
+            reverse: seg.reverse === true,
             segmentIndex: segIdx,
             touchesPrevSegment,
             handleKeyPrefix: m.segments.length > 1 ? `expanded-audio-${segIdx}` : 'expanded-audio',

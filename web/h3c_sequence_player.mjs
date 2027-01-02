@@ -600,22 +600,84 @@ export function evaluateVolumeKeyframesGain(kfs, localTimeSec, {side = 'right'} 
   return p0.gain + (p1.gain - p0.gain) * ((t - p0.tSec) / dt);
 }
 
+function _windowLocalKeyframeTime(win, fallbackClipSourceStart, t, side) {
+  const baseSrc = Number.isFinite(Number(win.clipSourceStartSec))
+    ? Number(win.clipSourceStartSec)
+    : fallbackClipSourceStart;
+  const winSrc = Number.isFinite(Number(win.sourceStartSec)) ? Number(win.sourceStartSec) : baseSrc;
+  const winStart = Number(win.outputStartSec) || 0;
+  const winEnd = Number(win.outputEndSec) || winStart;
+  const winDur = Math.max(0, winEnd - winStart);
+  const elapsed = t - winStart;
+  if (win.reverse) {
+    const localTimeSec = (winSrc - baseSrc) + winDur - elapsed;
+    return {localTimeSec, effectiveSide: side === 'left' ? 'right' : 'left'};
+  }
+  return {localTimeSec: (winSrc - baseSrc) + elapsed, effectiveSide: side};
+}
+
+function resolveTrackKeyframeTime(windows, spanStart, clipSourceStartSec, outputTimeSec, {side = 'right'} = {}) {
+  const len = Array.isArray(windows) ? windows.length : 0;
+  if (!len) {
+    return {localTimeSec: outputTimeSec - spanStart, effectiveSide: side};
+  }
+  const fallbackBase = Number.isFinite(Number(clipSourceStartSec))
+    ? Number(clipSourceStartSec)
+    : (Number.isFinite(Number(windows[0]?.clipSourceStartSec))
+      ? Number(windows[0].clipSourceStartSec)
+      : (Number.isFinite(Number(windows[0]?.sourceStartSec)) ? Number(windows[0].sourceStartSec) : 0));
+  let win = null;
+  if (side === 'left') {
+    for (let i = 0; i < len; i++) {
+      const w = windows[i];
+      if (outputTimeSec > w.outputStartSec - 1e-6 && outputTimeSec <= w.outputEndSec + 1e-6) {
+        win = w;
+        if (outputTimeSec <= w.outputEndSec + 1e-9 && outputTimeSec > w.outputStartSec + 1e-9) break;
+      }
+    }
+  } else {
+    win = findAudioWindow(windows, outputTimeSec, 1e-6, -1e-9) || findAudioWindow(windows, outputTimeSec, 1e-6, 1e-6);
+  }
+  if (!win) {
+    let fallback = null;
+    for (let i = 0; i < len; i++) {
+      if (windows[i].outputStartSec <= outputTimeSec) fallback = windows[i];
+      else break;
+    }
+    if (!fallback) fallback = windows[0];
+    const clampedT = clamp(outputTimeSec, fallback.outputStartSec, fallback.outputEndSec);
+    return _windowLocalKeyframeTime(fallback, fallbackBase, clampedT, side);
+  }
+  return _windowLocalKeyframeTime(win, fallbackBase, outputTimeSec, side);
+}
+
 export function computeTrackMixGain(track, tracksList, outputTimeSec, options = {}) {
   if (!isAudioTrackAudible(track, tracksList)) return 0;
+  const windows = Array.isArray(track.windows) ? track.windows : [];
   const spanStart = Number.isFinite(Number(track.spanStartSec))
     ? Number(track.spanStartSec)
-    : (track.windows?.[0]?.outputStartSec ?? 0);
+    : (windows[0]?.outputStartSec ?? 0);
   const spanEnd = Number.isFinite(Number(track.spanEndSec))
     ? Number(track.spanEndSec)
-    : (track.windows?.[track.windows.length - 1]?.outputEndSec ?? spanStart);
+    : (windows[windows.length - 1]?.outputEndSec ?? spanStart);
   const dur = Math.max(0, spanEnd - spanStart);
   const t = Number.isFinite(Number(outputTimeSec)) ? Number(outputTimeSec) : spanStart;
   const kfs = Array.isArray(track.volumeKeyframes) && track.volumeKeyframes.length > 0
     ? track.volumeKeyframes
     : null;
-  const baseGain = kfs
-    ? evaluateVolumeKeyframesGain(kfs, t - spanStart, options)
-    : dbToLinear(track.gainDb ?? 0);
+  let baseGain;
+  if (kfs) {
+    const {localTimeSec, effectiveSide} = resolveTrackKeyframeTime(
+      windows,
+      spanStart,
+      track.clipSourceStartSec,
+      t,
+      options,
+    );
+    baseGain = evaluateVolumeKeyframesGain(kfs, localTimeSec, {side: effectiveSide});
+  } else {
+    baseGain = dbToLinear(track.gainDb ?? 0);
+  }
   const {fadeInSec, fadeOutSec} = clampFadeDurations(track.fadeInSec ?? 0, track.fadeOutSec ?? 0, dur);
   if (fadeInSec <= 1e-9 && fadeOutSec <= 1e-9) return baseGain;
   let env = 1;
@@ -774,6 +836,12 @@ function buildAudioTracks(state, status, viewUrl, trackIndex, parts, totalDurati
       useFull ? fullProjected : projected,
       useFull,
     );
+    const clipSourceStartSec = Number.isFinite(Number(clip.source_start)) ? Number(clip.source_start) : 0;
+    const clipDurationSec = Number.isFinite(Number(clip.duration)) && Number(clip.duration) > 0
+      ? Number(clip.duration)
+      : Math.max(0, spanEndSec - spanStartSec);
+    const volumeKeyframes = normalizeTrackVolumeKeyframes(clip.volume_keyframes, clipDurationSec);
+    const hasKeyframes = volumeKeyframes.length > 0;
     const windows = [];
     for (const w of projected) {
       const rawStart = Number(w.start) || 0;
@@ -782,19 +850,27 @@ function buildAudioTracks(state, status, viewUrl, trackIndex, parts, totalDurati
       const outputStartSec = clamp(rawStart, 0, totalDuration);
       const outputEndSec = clamp(rawEnd, 0, totalDuration);
       if (outputEndSec <= outputStartSec + 1e-6) continue;
-      const sourceStartSec = (Number(w.source_start) || 0) + (outputStartSec - rawStart);
-      windows.push({outputStartSec, outputEndSec, sourceStartSec});
+      const reverse = Boolean(w.reverse);
+      const sourceStartSec = reverse
+        ? (Number(w.source_start) || 0) + (rawEnd - outputEndSec)
+        : (Number(w.source_start) || 0) + (outputStartSec - rawStart);
+      const winObj = {outputStartSec, outputEndSec, sourceStartSec};
+      if (reverse || hasKeyframes) {
+        winObj.reverse = reverse;
+        winObj.clipSourceStartSec = clipSourceStartSec;
+      }
+      windows.push(winObj);
     }
     const gainDb = Number.isFinite(Number(clip.gain_db)) ? clamp(Number(clip.gain_db), -60, 24) : 0;
     const fadeInSec = Number.isFinite(Number(clip.fade_in_sec)) && Number(clip.fade_in_sec) > 0 ? Number(clip.fade_in_sec) : 0;
     const fadeOutSec = Number.isFinite(Number(clip.fade_out_sec)) && Number(clip.fade_out_sec) > 0 ? Number(clip.fade_out_sec) : 0;
-    const volumeKeyframes = normalizeTrackVolumeKeyframes(clip.volume_keyframes, Math.max(0, spanEndSec - spanStartSec));
     audioTracks.push({
       slot: clip.slot,
       url,
       windows,
       spanStartSec,
       spanEndSec,
+      clipSourceStartSec,
       gainDb,
       fadeInSec,
       fadeOutSec,
@@ -2279,8 +2355,36 @@ export class SequencePlayer {
       pushTime(spanEnd - fadeOutSec);
       pushTime(spanEnd);
     }
-    for (const kf of kfs) {
-      pushTime(spanStart + kf.tSec);
+    const windows = Array.isArray(track.windows) ? track.windows : [];
+    if (windows.length > 0 && kfs.length > 0) {
+      const fallbackBase = Number.isFinite(Number(track.clipSourceStartSec))
+        ? Number(track.clipSourceStartSec)
+        : (Number.isFinite(Number(windows[0]?.clipSourceStartSec))
+          ? Number(windows[0].clipSourceStartSec)
+          : (Number.isFinite(Number(windows[0]?.sourceStartSec)) ? Number(windows[0].sourceStartSec) : 0));
+      for (const w of windows) {
+        const wStart = Number(w.outputStartSec) || 0;
+        const wEnd = Number(w.outputEndSec) || wStart;
+        const wDur = Math.max(0, wEnd - wStart);
+        if (wDur <= 1e-9) continue;
+        pushTime(wStart);
+        pushTime(wEnd);
+        const baseSrc = Number.isFinite(Number(w.clipSourceStartSec)) ? Number(w.clipSourceStartSec) : fallbackBase;
+        const winSrc = Number.isFinite(Number(w.sourceStartSec)) ? Number(w.sourceStartSec) : baseSrc;
+        const localStart = winSrc - baseSrc;
+        const localEnd = localStart + wDur;
+        for (const kf of kfs) {
+          if (kf.tSec < localStart - 1e-6 || kf.tSec > localEnd + 1e-6) continue;
+          const outT = w.reverse
+            ? wStart + (localEnd - kf.tSec)
+            : wStart + (kf.tSec - localStart);
+          pushTime(clamp(outT, wStart, wEnd));
+        }
+      }
+    } else {
+      for (const kf of kfs) {
+        pushTime(spanStart + kf.tSec);
+      }
     }
     pushTime(horizon);
     eventTimes.sort((a, b) => a - b);
@@ -2650,6 +2754,8 @@ export class SequencePlayer {
       if (hasFade || (audible && volumeKeyframes !== null)) hasActiveFades = true;
       bySlot.set(track.slot, {
         track,
+        windows,
+        clipSourceStartSec: track.clipSourceStartSec,
         audible,
         baseGain,
         volumeKeyframes,
@@ -2676,9 +2782,19 @@ export class SequencePlayer {
     if (!meta.audible) return 0;
     if (!meta.hasFade && !meta.volumeKeyframes) return meta.baseGain;
     const t = Number.isFinite(Number(outputTimeSec)) ? Number(outputTimeSec) : meta.spanStart;
-    const baseGain = meta.volumeKeyframes
-      ? evaluateVolumeKeyframesGain(meta.volumeKeyframes, t - meta.spanStart, options)
-      : meta.baseGain;
+    let baseGain;
+    if (meta.volumeKeyframes) {
+      const {localTimeSec, effectiveSide} = resolveTrackKeyframeTime(
+        meta.windows,
+        meta.spanStart,
+        meta.clipSourceStartSec,
+        t,
+        options,
+      );
+      baseGain = evaluateVolumeKeyframesGain(meta.volumeKeyframes, localTimeSec, {side: effectiveSide});
+    } else {
+      baseGain = meta.baseGain;
+    }
     if (!meta.hasFade) return baseGain;
     let env = 1;
     if (meta.fadeInSec > 1e-9 && t < meta.fadeInEnd) {

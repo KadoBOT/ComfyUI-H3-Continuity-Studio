@@ -13,7 +13,7 @@ import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=d2bc62d20de9';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import * as model from './h3c_timeline_model.mjs?v=8d1c68c06a4e';
 import * as videoLayers from './h3c_layers.mjs?v=8d1c68c06a4e';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=c51110d64000';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=680677891fc2';
 import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=8d1c68c06a4e';
 import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=87f81df5c6fe';
 import {StillBatchControl} from './h3c_still_batch.mjs?v=0cc912e74876';
@@ -39,7 +39,7 @@ import { createContinuityBadge, evaluateTimelineContinuity, openClipContinuityPa
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=c9c2da1786e2';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=fd14cc58b712';
 import { openContinuityPreflightDialog, runContinuityPreflight } from './h3c_continuity_preflight.mjs?v=93ba0dd994dc';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=420d5a7edb4a';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=517196190237';
 import { applyCutawayRecipe, cutawayBlockedReason, openCutawayAssistantDialog } from './h3c_cutaway_assistant.mjs?v=82394d7a2c76';
 import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=7ecf88641374';
 import { TimelineIndex } from './h3c_timeline_index.mjs?v=d08193ac15af';

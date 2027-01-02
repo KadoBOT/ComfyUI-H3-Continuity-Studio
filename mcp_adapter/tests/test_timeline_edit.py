@@ -3080,6 +3080,96 @@ class TimelineEditTest(unittest.TestCase):
         switches = {sw['id']: sw for sw in saved['overlap_switches']}
         self.assertEqual(switches['sw_r'], {'id': 'sw_r', 'from': 'b1_r', 'to': 'b2', 'at': 70, 'fade': 4, 'sound': 'b1_r'})
 
+    def test_upsert_audio_clip_trims_rebase_keyframes_and_clamp_fades_while_keeping_explicit_validation(self):
+        self.doc['timeline'] = {
+            'version': 1,
+            'requires': ['audio-mix-1'],
+            'boxes': [{'id': 'b1', 'frames': 144, 'exact': True, 'seed': 1, 'prompt': 'Scene'}],
+            'audio_clips': [
+                {
+                    'slot': 'audio4',
+                    'file': {'type': 'input', 'filename': 'music.wav'},
+                    'start': 0.0,
+                    'source_start': 0.0,
+                    'duration': 6.0,
+                    'in_full_video': True,
+                    'fade_in_sec': 2.0,
+                    'fade_out_sec': 2.0,
+                    'volume_keyframes': [
+                        {'t_sec': 1.0, 'gain_db': -6.0},
+                        {'t_sec': 4.0, 'gain_db': -24.0},
+                        {'t_sec': 5.5, 'gain_db': -12.0},
+                    ],
+                },
+            ],
+        }
+        # 1) Shortening duration without explicit fades or volume_keyframes clamps fades and prunes out-of-range keyframes
+        res = self.tools.h3_timeline_edit(
+            self.target,
+            copy.deepcopy(self.rev),
+            [TimelineOperation(op='upsert_audio_clip', audio_slot='audio4', audio_clip={'duration': 3.0})],
+        )
+        saved = json.loads(res['document_json'])['timeline']
+        clip = saved['audio_clips'][0]
+        self.assertEqual(clip['duration'], 3.0)
+        self.assertAlmostEqual(clip['fade_in_sec'], 1.5, places=4)
+        self.assertAlmostEqual(clip['fade_out_sec'], 1.5, places=4)
+        self.assertEqual(clip['volume_keyframes'], [{'t_sec': 1.0, 'gain_db': -6.0}])
+
+        # 2) Advancing source_start shifts remaining keyframes by old_source_start - new_source_start
+        self.doc['timeline'] = saved
+        res2 = self.tools.h3_timeline_edit(
+            self.target,
+            copy.deepcopy(self.rev),
+            [TimelineOperation(op='upsert_audio_clip', audio_slot='audio4', audio_clip={'source_start': 0.5})],
+        )
+        saved2 = json.loads(res2['document_json'])['timeline']
+        clip2 = saved2['audio_clips'][0]
+        self.assertEqual(clip2['source_start'], 0.5)
+        self.assertEqual(clip2['volume_keyframes'], [{'t_sec': 0.5, 'gain_db': -6.0}])
+
+        # 3) Advancing source_start past all keyframes deletes volume_keyframes
+        self.doc['timeline'] = saved2
+        res3 = self.tools.h3_timeline_edit(
+            self.target,
+            copy.deepcopy(self.rev),
+            [TimelineOperation(op='upsert_audio_clip', audio_slot='audio4', audio_clip={'source_start': 2.0})],
+        )
+        saved3 = json.loads(res3['document_json'])['timeline']
+        clip3 = saved3['audio_clips'][0]
+        self.assertNotIn('volume_keyframes', clip3)
+
+        # 4) Explicitly passing out-of-range volume_keyframes still raises StudioError
+        self.doc['timeline'] = saved3
+        with self.assertRaises(StudioError) as ctx:
+            self.tools.h3_timeline_edit(
+                self.target,
+                copy.deepcopy(self.rev),
+                [
+                    TimelineOperation(
+                        op='upsert_audio_clip',
+                        audio_slot='audio4',
+                        audio_clip={'duration': 3.0, 'volume_keyframes': [{'t_sec': 4.5, 'gain_db': -12.0}]},
+                    )
+                ],
+            )
+        self.assertEqual(ctx.exception.code, 'invalid_arguments')
+
+        # 5) Explicitly passing fades exceeding duration still raises StudioError
+        with self.assertRaises(StudioError) as ctx_fade:
+            self.tools.h3_timeline_edit(
+                self.target,
+                copy.deepcopy(self.rev),
+                [
+                    TimelineOperation(
+                        op='upsert_audio_clip',
+                        audio_slot='audio4',
+                        audio_clip={'fade_in_sec': 2.5, 'fade_out_sec': 2.0},
+                    )
+                ],
+            )
+        self.assertEqual(ctx_fade.exception.code, 'invalid_arguments')
+
     def test_delete_box_prunes_locked_audio_windows_and_preserves_other_bindings(self):
         self.doc['timeline'] = {
             'version': 1,
