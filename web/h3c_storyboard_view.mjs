@@ -5,23 +5,23 @@
 // Add/Duplicate/Delete actions, inline <video> preview, and Studio Inspector sync.
 // Zero-dependency ES module safe in browsers and Node fake_dom tests.
 
-import * as model from './h3c_timeline_model.mjs?v=2630ebce6f3d';
+import * as model from './h3c_timeline_model.mjs?v=eba1d196aa3f';
 import * as tracks from './h3c_tracks.mjs?v=f03e4eec6bae';
-import * as videoLayers from './h3c_layers.mjs?v=2630ebce6f3d';
+import * as videoLayers from './h3c_layers.mjs?v=eba1d196aa3f';
 import {
   buildContinuitySheetModel,
   sanitizeReportImageSrc,
-} from './h3c_continuity_sheet.mjs?v=2798d6039760';
+} from './h3c_continuity_sheet.mjs?v=a62ee11a1f6b';
 import {
   applyVideoPitchPreserve,
   clampPlaybackRate,
   createReverseVideoStepper,
-} from './h3c_partial_video.mjs?v=f09841942bed';
+} from './h3c_partial_video.mjs?v=1ba096d97e3f';
 import { openConfirmDialog } from './h3c_confirm_dialog.mjs?v=5497b187c813';
 import { PROMPT_MODE_LABELS } from './h3c_copy.mjs?v=57ebc74834cd';
-import { canGenerativeExtend } from './h3c_generative_extend.mjs?v=e5b8d17395cc';
-import { formatExtendButtonTooltip, formatPendingExtendBadge } from './h3c_extend_dialog.mjs?v=8fe82c009d41';
-import { decorateIcon, icon } from './h3c_icons.mjs?v=614983894ecd';
+import { canGenerativeExtend } from './h3c_generative_extend.mjs?v=0d498b1d29ba';
+import { formatExtendButtonTooltip, formatPendingExtendBadge } from './h3c_extend_dialog.mjs?v=183b675896b1';
+import { decorateIcon, icon } from './h3c_icons.mjs?v=16b364896c84';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 
 export const STYLE_ID = 'h3c-storyboard-view-style';
