@@ -766,6 +766,167 @@ test('mobile Storyboard navigation appears in More drawer, avoids highlighting V
   assert.equal(studio.mobileButtons.viewer.getAttribute('aria-pressed'), 'true');
 });
 
+test('card DOM identity and aria-current transfer cleanly on unselected card click and Play click', () => {
+  setupStudioDom();
+  const { studio, editor } = makeStudioHarness(sampleState(), sampleStatus());
+  studio.setStoryboardActive(true);
+
+  const cards = findAll(studio.storyboardView.root, (n) => n.classList?.contains('h3csb-card'));
+  assert.equal(cards[0].getAttribute('aria-current'), 'true');
+  assert.equal(cards[1].getAttribute('aria-current'), null);
+
+  // Clicking unselected card 1 preserves DOM identity and transfers aria-current + .is-selected
+  cards[1].click();
+  assert.equal(cards[1].isConnected, true, 'Unselected card remains connected in DOM on click');
+  assert.equal(cards[0].isConnected, true, 'Previously selected card remains connected in DOM');
+  assert.equal(editor.selected, 1);
+  assert.equal(cards[0].classList.contains('is-selected'), false);
+  assert.equal(cards[0].getAttribute('aria-current'), null);
+  assert.equal(cards[1].classList.contains('is-selected'), true);
+  assert.equal(cards[1].getAttribute('aria-current'), 'true');
+
+  // Clicking Play on unselected card 0 preserves card DOM identity, transfers aria-current, and starts playback
+  const playBtn0 = findAll(cards[0], (n) => n.classList?.contains('h3csb-play-btn'))[0];
+  playBtn0.click();
+  assert.equal(cards[0].isConnected, true, 'Card remains connected in DOM when clicking Play on unselected card');
+  assert.equal(editor.selected, 0);
+  assert.equal(cards[0].getAttribute('aria-current'), 'true');
+  assert.equal(cards[1].getAttribute('aria-current'), null);
+  assert.equal(cards[0].classList.contains('is-playing'), true);
+  assert.ok(studio.storyboardView._inlineVideoEl, 'Inline video starts playing on unselected card');
+});
+
+test('combined status+color empty state, clearFilters(), auto-clearing removed colorFilter, and single-track vs V1+1 track badges', () => {
+  setupStudioDom();
+  // Single-track unstacked sequence hides track badges
+  const singleState = sampleState();
+  singleState.boxes[0].color = '#4EA1F3';
+  singleState.boxes[1].color = '#4FD1C5';
+  singleState.boxes[2].disabled = true;
+  const { studio, editor } = makeStudioHarness(singleState, sampleStatus());
+  studio.setStoryboardActive(true);
+  const sb = studio.storyboardView;
+
+  let cards = findAll(sb.root, (n) => n.classList?.contains('h3csb-card'));
+  assert.equal(findAll(sb.root, (n) => n.classList?.contains('h3csb-badge-track')).length, 0, 'Single-track unstacked sequence hides track badges');
+
+  // Combined status (disabled) + color (#4EA1F3) yields empty state; clicking Show all shots clears both filters
+  sb.filterButtons.disabled.click();
+  sb.colorFilterButtons['#4EA1F3'].click();
+  assert.equal(findAll(sb.root, (n) => n.classList?.contains('h3csb-card')).length, 0);
+  const emptyBox = findAll(sb.root, (n) => n.classList?.contains('h3csb-empty'))[0];
+  assert.ok(emptyBox, 'Combined status+color mismatch renders empty state');
+  const resetBtn = findAll(emptyBox, (n) => n.tagName === 'BUTTON')[0];
+  assert.ok(resetBtn, 'Empty state provides Show all shots button');
+  resetBtn.click();
+  assert.equal(sb.filter, 'all');
+  assert.equal(sb.colorFilter, '');
+  assert.equal(findAll(sb.root, (n) => n.classList?.contains('h3csb-card')).length, 3);
+
+  // Removing the active colorFilter's color from boxes auto-clears colorFilter on re-render
+  sb.colorFilterButtons['#4FD1C5'].click();
+  assert.equal(sb.colorFilter, '#4FD1C5');
+  assert.equal(findAll(sb.root, (n) => n.classList?.contains('h3csb-card')).length, 1);
+  delete editor.state.boxes[1].color;
+  sb.render();
+  assert.equal(sb.colorFilter, '', 'Removed colorFilter is auto-cleared on render');
+  assert.equal(findAll(sb.root, (n) => n.classList?.contains('h3csb-card')).length, 3);
+
+  // Adding a stacked video layer shows V1+1 track badge on that clip and V1 on siblings
+  editor.state.boxes[0].layers = [{ id: 'L1', mode: 'replace', start: 0, end: 24, file: { filename: 'layer1.mp4', type: 'output' } }];
+  sb.render();
+  cards = findAll(sb.root, (n) => n.classList?.contains('h3csb-card'));
+  assert.equal(cards[0].dataset.track, 'V1+1');
+  assert.equal(findAll(cards[0], (n) => n.classList?.contains('h3csb-badge-track'))[0]?.textContent, 'V1+1');
+  assert.equal(cards[1].dataset.track, 'V1');
+  assert.equal(findAll(cards[1], (n) => n.classList?.contains('h3csb-badge-track'))[0]?.textContent, 'V1');
+});
+
+test('inline video error clears on re-render, blocks hover re-entry, and stopInlineVideo suppresses synchronous load() errors', () => {
+  setupStudioDom();
+  const { studio } = makeStudioHarness(sampleState(), sampleStatus());
+  studio.setStoryboardActive(true);
+  const sb = studio.storyboardView;
+
+  let cards = findAll(sb.root, (n) => n.classList?.contains('h3csb-card'));
+  let stage0 = findAll(cards[0], (n) => n.classList?.contains('h3csb-stage'))[0];
+  let playBtn0 = findAll(cards[0], (n) => n.classList?.contains('h3csb-play-btn'))[0];
+
+  // Start playback and verify stopInlineVideo() suppresses synchronous load() error events without recursion or error banner
+  playBtn0.click();
+  const vid = sb._inlineVideoEl;
+  assert.ok(vid);
+  let loadCalls = 0;
+  vid.load = () => {
+    loadCalls += 1;
+    vid.dispatchEvent({ type: 'error' });
+  };
+  sb.stopInlineVideo();
+  assert.equal(loadCalls, 1, 'load() ran once without recursion');
+  assert.equal(sb._inlineVideoEl, null);
+  assert.equal(findAll(stage0, (n) => n.classList?.contains('h3csb-video-error')).length, 0, 'Synchronous load() error during stopInlineVideo does not flash error banner');
+
+  // Trigger a genuine playback error -> hover must skip active error cards
+  playBtn0.click();
+  sb._inlineVideoEl.dispatchEvent({ type: 'error' });
+  assert.equal(findAll(stage0, (n) => n.classList?.contains('h3csb-video-error')).length, 1);
+  stage0.dispatchEvent({ type: 'mouseenter' });
+  assert.equal(sb._hoverTimer, null, 'Hover skips cards with an active inline video error banner');
+  assert.equal(sb._inlineVideoEl, null);
+
+  // Re-render (e.g., take change or status refresh) clears stale error banner cleanly
+  sb.render();
+  cards = findAll(sb.root, (n) => n.classList?.contains('h3csb-card'));
+  stage0 = findAll(cards[0], (n) => n.classList?.contains('h3csb-stage'))[0];
+  assert.equal(findAll(stage0, (n) => n.classList?.contains('h3csb-video-error')).length, 0, 'Stale error banner clears on re-render');
+});
+
+test('mobile Storyboard backToViewer refreshes stale Viewer, tab switch stops inline video, and Live PiP / Timeline toggle stay synced', () => {
+  setupStudioDom();
+  const { studio } = makeStudioHarness(sampleState(), sampleStatus());
+  studio.mobileMedia.matches = true;
+  studio.renderMobile();
+
+  // Open Storyboard on mobile and start inline video
+  studio.setStoryboardActive(true);
+  assert.equal(studio.mobilePage, 'storyboard');
+  const cards = findAll(studio.storyboardView.root, (n) => n.classList?.contains('h3csb-card'));
+  const playBtn0 = findAll(cards[0], (n) => n.classList?.contains('h3csb-play-btn'))[0];
+  playBtn0.click();
+  assert.ok(studio.storyboardView._inlineVideoEl, 'Inline video active in mobile Storyboard');
+
+  // Switching mobile tab away from Storyboard stops inline video/audio immediately
+  studio.setMobilePage('timeline');
+  assert.equal(studio.mobilePage, 'timeline');
+  assert.equal(studio.storyboardView._inlineVideoEl, null, 'Switching mobile tab away from Storyboard stops inline video');
+
+  // Timeline toolbar Storyboard toggle opens Storyboard when on another mobile tab
+  studio.storyboardTrackBtn.click();
+  assert.equal(studio.isStoryboardActive(), true);
+  assert.equal(studio.mobilePage, 'storyboard');
+
+  // Exiting Storyboard via backToViewer() calls studio.refresh() so Viewer is not left stale
+  studio._playerDirty = true;
+  let refreshCount = 0;
+  const origRefresh = studio.refresh.bind(studio);
+  studio.refresh = (...args) => {
+    refreshCount += 1;
+    return origRefresh(...args);
+  };
+  studio.storyboardView.backToViewerBtn.click();
+  assert.equal(studio.isStoryboardActive(), false);
+  assert.equal(studio.mobilePage, 'viewer');
+  assert.ok(refreshCount >= 1, 'backToViewer() refreshes Viewer when exiting Storyboard');
+  assert.equal(studio._playerDirty, false, 'Viewer dirty flag is cleared after backToViewer() refresh');
+
+  // Live PiP jump exits Storyboard cleanly
+  studio.setStoryboardActive(true);
+  assert.equal(studio.isStoryboardActive(), true);
+  studio._jumpLivePipToViewer();
+  assert.equal(studio.isStoryboardActive(), false, 'Live PiP jump exits Storyboard');
+  assert.equal(studio.mobilePage, 'viewer');
+});
+
 test('source guardrails: zero innerHTML in h3c_storyboard_view.mjs and ContinuitySheetModal stays intact', () => {
   const src = fs.readFileSync(path.join(ROOT, 'web', 'h3c_storyboard_view.mjs'), 'utf8');
   assert.doesNotMatch(src, /\.innerHTML\s*=/, 'h3c_storyboard_view.mjs must not use innerHTML');

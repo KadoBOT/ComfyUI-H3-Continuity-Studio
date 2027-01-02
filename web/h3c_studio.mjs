@@ -36,7 +36,7 @@ import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
 import {StageTransport} from './h3c_transport.mjs?v=56aed558dfa3';
 import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=f32c4a25871c';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=d4d528502571';
-import {StoryboardView} from './h3c_storyboard_view.mjs?v=83549dac81f9';
+import {StoryboardView} from './h3c_storyboard_view.mjs?v=657a2031fad1';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=2bba31bcee72';
 import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=b6261f7cf66e';
 import {NLE_EXPORT_URL, buildNleExportPayload} from './h3c_nle_export.mjs?v=148a77f3f442';
@@ -2746,7 +2746,13 @@ export class Studio {
       () => this.setPage('box'), 'h3cx-mobile-edit-clip');
     this.minimizeTrackBtn = button('', 'Hide timeline', () => this.setTimelineMinimized(true), 'h3cx-minimize-track');
     decorateIcon(this.minimizeTrackBtn, 'expand', 'Hide timeline');
-    this.storyboardTrackBtn = button('', 'Storyboard view', () => this.setStoryboardActive(!this.isStoryboardActive()), 'h3cx-storyboard-track');
+    this.storyboardTrackBtn = button('', 'Storyboard view', () => {
+      if (this.mobileMedia?.matches && this.mobilePage !== 'storyboard') {
+        this.setStoryboardActive(true, { moveFocus: true });
+        return;
+      }
+      this.setStoryboardActive(!this.isStoryboardActive());
+    }, 'h3cx-storyboard-track');
     decorateIcon(this.storyboardTrackBtn, 'storyboard', 'Storyboard view');
     this.storyboardTrackBtn.setAttribute('aria-pressed', 'false');
     this.expandTrackBtn = button('', 'Expand timeline', () => this.setTimelineExpanded(this.focusPage || this.isStoryboardActive() ? true : !this.layout.expanded), 'h3cx-expand-track');
@@ -5693,6 +5699,9 @@ export class Studio {
       if (page !== 'timeline') {
         this.transport?.closeTimecodeInput?.();
       }
+      if (prevPage === 'storyboard' && page !== 'storyboard') {
+        this.storyboardView?.stopInlineVideo?.();
+      }
     }
     if (this.mobileMedia?.matches && page === 'clip' && prevPage !== 'clip' && !this.inspector?.contains?.(document.activeElement)) {
       this._mobileDrawerReturnEl = captureFocusOrigin(document.activeElement) ?? this._mobileDrawerReturnEl ?? null;
@@ -5836,6 +5845,7 @@ export class Studio {
 
   backToViewer({keepExpanded = false, restoreFocus: shouldRestoreFocus = true} = {}) {
     const wasFocus = this.focusPage;
+    const wasStoryboard = Boolean(this.storyboardActive);
     this.closeToolsMenu?.();
     this.focusPage = null;
     if (this.storyboardActive) {
@@ -5851,6 +5861,7 @@ export class Studio {
     }
     if (this.mobileMedia.matches) this.setMobilePage('viewer');
     this.renderNavigation();
+    if (wasStoryboard || this._playerDirty) this.refresh();
     if (wasFocus) {
       const origin = this._focusReturnEl;
       this._focusReturnEl = null;
@@ -9103,7 +9114,7 @@ export class Studio {
     const target = this._resolveActiveLive(this.host?.watch?.() ?? null) ?? this._livePipLastTarget;
     const editor = this.host?.editor;
     if (this.isTimelineExpanded?.()) this.setTimelineExpanded(false);
-    if (this.focusPage) this.backToViewer();
+    if (this.focusPage || this.isStoryboardActive?.()) this.backToViewer();
     else if (this.mobileMedia?.matches && this.mobilePage !== 'viewer') this.setMobilePage('viewer');
     if (target && editor) {
       const idx = editor.state?.boxes?.findIndex?.((b) => b.id === target.id) ?? -1;

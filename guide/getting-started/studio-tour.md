@@ -40,10 +40,11 @@ Top tabs switch the centre workspace while the Timeline dock and its transport b
 
 ### Storyboard view
 
-Open **Storyboard** from the **Storyboard** tab in the top workspace bar or the **Storyboard view** (2×2 grid) icon button beside **Expand timeline** in the bottom Timeline toolbar. Click **Viewer** (or toggle **Storyboard view** off) to return to the player. Cards are grouped by scene chapters and stay synced with both the right **Contextual Inspector** and the bottom Timeline strip.
+Open **Storyboard** from the **Storyboard** tab in the top workspace bar, the **Storyboard view** (2×2 grid) icon button beside **Expand timeline** in the bottom Timeline toolbar, or **More → Storyboard** on mobile. Click **Viewer** (or **Back to Viewer** on mobile, or toggle **Storyboard view** off) to return to the player. Cards are grouped by scene chapters and stay synced with both the right **Contextual Inspector** and the bottom Timeline strip.
 
-- **Filter and add clips:** Filter the grid by **All**, **Flagged**, or **Unrendered** in the Storyboard header, or click **+ Add Clip** to append a new shot.
-- **Select and inline preview:** Click a shot card to select it in the Inspector and Timeline. On rendered clips, click the play control over the incoming/outgoing frame thumbnails to play an inline video preview (respecting non-destructive trim, speed, reverse, and stacked video rules; playback stops automatically when you play another card, leave Storyboard view, switch projects, or close Studio).
+- **Filter and add clips:** Filter the grid by **All**, **Flagged**, **Unrendered**, or **Disabled** in the Storyboard header, combine with dynamic **clip color** filter chips (populated automatically from colors assigned in the sequence), or click **+ Add Clip** to append a new shot.
+- **Clip status, color, and track parity:** Each card displays a two-row header (clip number, join badge, health status, **Disabled** badge/dimming when disabled, and compact video track badges such as `V1`, `V2`, or `V1+N` on multi-track or stacked sequences, with full unclipped start timecode and duration on row 2) plus a top color accent stripe when a clip color label is set.
+- **Select and inline preview:** Click a shot card to select it in the Inspector and Timeline. On rendered clips, click **Play** / **Stop** in the card control bar beside the join selector (or hover the thumbnail stage on desktop) to play an inline video preview (respecting non-destructive trim, speed, reverse, and stacked video rules; playback stops automatically when you play another card, leave Storyboard view, switch mobile tabs, switch projects, or close Studio). If a preview fails to load, the boundary stills stay restored with an inline error notice and **Retry** button.
 - **Join mode selector:** Change a clip's join between **Continue**, **Cut**, and **New Scene** (or keep **Transition** when already configured); **Continue** is disabled on Clip 1 and after multi-video stacks, and downstream clips are marked outdated when affected.
 - **Reorder shots:** Drag and drop cards—or click **Move Clip N earlier** / **Move Clip N later**—to reorder clips with full Undo/Redo history, marker reconciliation, and stack-to-Cut safety.
 - **Insert, duplicate, and delete:** Use **Add clip after Clip N** (`+`), **Duplicate Clip N**, and **Delete Clip N** on any card to insert a following shot, copy a shot with a new seed, or remove it.
@@ -97,7 +98,7 @@ The bottom Timeline dock stays visible across every workspace tab and combines f
 
 ## Mobile layout
 
-On phones (`<= 600px`) and short landscape viewports, the workspace switches to a **5-tab bottom bar** (**Viewer | Clip | Slots | Timeline | More**) with **44px** minimum touch targets and zero horizontal overflow. **Story**, **Cast**, **References**, **Undo/Redo/History**, and **Project settings** remain reachable under **More**.
+On phones (`<= 600px`) and short landscape viewports, the workspace switches to a **5-tab bottom bar** (**Viewer | Clip | Slots | Timeline | More**) with **44px** minimum touch targets and zero horizontal overflow. **Story**, **Cast**, **References**, **Storyboard** (with a **Back to Viewer** header pill), **Undo/Redo/History**, and **Project settings** remain reachable under **More**.
 
 ## Undo, redo and history
 

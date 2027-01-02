@@ -307,8 +307,10 @@ const CSS = `
 }
 .h3csb-card.is-disabled {
   opacity: 0.62;
-  background: var(--h3c-surface-low, #171b24);
   border-style: dashed;
+}
+.h3csb-card.is-disabled:not(.is-selected) {
+  background: var(--h3c-surface-low, #171b24);
   border-color: var(--h3c-border-control, #6b768c);
 }
 .h3csb-card.is-disabled:hover {
@@ -947,11 +949,12 @@ export class StoryboardView {
       this._inlineReverseStepper = null;
     }
     if (this._inlineVideoEl) {
-      try { this._inlineVideoEl.pause?.(); } catch { /* ignore */ }
-      try { this._inlineVideoEl.removeAttribute?.('src'); } catch { /* ignore */ }
-      try { this._inlineVideoEl.load?.(); } catch { /* ignore */ }
-      try { this._inlineVideoEl.remove?.(); } catch { /* ignore */ }
+      const vid = this._inlineVideoEl;
       this._inlineVideoEl = null;
+      try { vid.pause?.(); } catch { /* ignore */ }
+      try { vid.removeAttribute?.('src'); } catch { /* ignore */ }
+      try { vid.load?.(); } catch { /* ignore */ }
+      try { vid.remove?.(); } catch { /* ignore */ }
     }
     if (this._playingCardEl) {
       this._playingCardEl.classList.remove('is-playing');
@@ -1025,6 +1028,14 @@ export class StoryboardView {
       this._showVideoError(clip, cardEl, stageEl, playBtn);
     });
 
+    this._inlineVideoEl = vid;
+    this._playingBoxId = box.id;
+    this._playingCardEl = cardEl;
+    this._playingPlayBtn = playBtn;
+    this._playingByHover = viaHover;
+    cardEl?.classList?.add('is-playing');
+    this._updatePlayBtnLabel(playBtn, true);
+
     if (isReversed) {
       const startReverse = () => {
         if (this._inlineVideoEl !== vid) return;
@@ -1039,7 +1050,6 @@ export class StoryboardView {
         isActive: () => this._inlineVideoEl === vid && vid.isConnected !== false,
       });
       stageEl.append(vid);
-      this._inlineVideoEl = vid;
       if ((vid.readyState ?? 0) >= 1 || vid.readyState === undefined) startReverse();
       else vid.addEventListener('loadedmetadata', startReverse, { once: true });
     } else {
@@ -1067,16 +1077,9 @@ export class StoryboardView {
       }
       stageEl.append(vid);
       vid.play?.()?.catch?.(() => {});
-      this._inlineVideoEl = vid;
     }
 
-    this._playingBoxId = box.id;
-    this._playingCardEl = cardEl;
-    this._playingPlayBtn = playBtn;
-    this._playingByHover = viaHover;
-    cardEl?.classList?.add('is-playing');
-    this._updatePlayBtnLabel(playBtn, true);
-    return true;
+    return this._inlineVideoEl === vid;
   }
 
   _clearVideoError(stageEl) {
