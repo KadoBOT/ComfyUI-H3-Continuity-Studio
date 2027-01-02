@@ -989,6 +989,9 @@ class ContinuousExportDeliveryAndRetimingTest(unittest.TestCase):
 
             # Both SRT and VTT sidecars contain ONLY Scene 2 cue at 0-based timestamps
             self.assertEqual(len(art_s2["subtitles"]), 2)
+            for sub_item in art_s2["subtitles"]:
+                self.assertIsNone(sub_item["in_frame"])
+                self.assertIsNone(sub_item["out_frame"])
             by_fmt = {s["format"]: Path(s["path"]).read_text(encoding="utf-8") for s in art_s2["subtitles"]}
             self.assertIn("SCENE TWO CAPTION", by_fmt["srt"])
             self.assertNotIn("SCENE ONE CAPTION", by_fmt["srt"])
@@ -1263,6 +1266,203 @@ class ContinuousExportDeliveryAndRetimingTest(unittest.TestCase):
             self.assertIn("00:00:02,000 --> 00:00:02,750", srt_spd)
             self.assertIn("subtitle/caption timing projected onto raw decoded segment frames", info_spd)
             self.assertIn("speed", info_spd)
+
+    def test_sparse_manifest_unrendered_preceding_segment_shifts_global_cues_and_notes(self):
+        """Exporting segment 2 from a sparse manifest where segment 1 is unrendered uses
+        rules.played_frames(parsed_timeline, 0) for the preceding offset and detects preceding timing edits."""
+        torch = self.torch
+        timing = self.timing
+        store = self.store
+        cd = self.continuous_decode
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = os.path.join(tmp, "sparse_seq")
+            os.makedirs(folder, exist_ok=True)
+            width, height = 160, 96
+            n_frames = 39
+            v_lat = torch.zeros((1, 24, timing.tokens_for_frames(n_frames), height // 16, width // 16), dtype=torch.float32)
+            a_lat = torch.zeros((1, 32, 2, timing.ticks_for_frames(n_frames)), dtype=torch.float32)
+            entry_2 = {
+                "index": 2,
+                "stem": "seg_0002",
+                "frames": n_frames,
+                "context_frames": 0,
+                "carried_audio": False,
+                "latent_width": width,
+                "latent_height": height,
+                "audio_sample_rate": 32000,
+                "created": "2026-12-29T10:00:02",
+                "timeline": {"box": "box_2"},
+            }
+            store.save_segment(folder, entry_2, v_lat, a_lat, None)
+            store.write_manifest(folder, {"segments": [entry_2]})
+
+            audio_file = {"type": "input", "subfolder": "", "filename": "unanchored.wav"}
+            # Unrendered box_1 has 39 frames (1.625s) and trim_in=12; rendered box_2 has 39 frames (cut=True).
+            tl = {
+                "version": 1,
+                "boxes": [
+                    {"id": "box_1", "frames": 39, "prompt": "harbor dusk", "trim_in": 12},
+                    {"id": "box_2", "frames": 39, "prompt": "lighthouse beam", "cut": True},
+                ],
+                "audio_clips": [
+                    {
+                        "slot": "audio1",
+                        "file": audio_file,
+                        "start": 0.0,
+                        "source_start": 0.0,
+                        "duration": 3.25,
+                    }
+                ],
+                "dialogue": {
+                    "version": 1,
+                    "cues": [
+                        {
+                            "id": "d1",
+                            "recording": {"slot": "audio1", "file": audio_file},
+                            "start": 0.25,
+                            "end": 1.0,
+                            "text": "UNRENDERED BOX ONE DLG",
+                            "speaker": "",
+                            "portrayal": "voiceover",
+                        },
+                        {
+                            "id": "d2",
+                            "recording": {"slot": "audio1", "file": audio_file},
+                            "start": 2.0,
+                            "end": 2.75,
+                            "text": "SPARSE BOX TWO DLG",
+                            "speaker": "",
+                            "portrayal": "voiceover",
+                        },
+                    ],
+                    "observed": [],
+                },
+                "timed_text": {
+                    "version": 1,
+                    "source_name": "sparse.srt",
+                    "source_sha256": "4" * 64,
+                    "direction": "ltr",
+                    "enabled": True,
+                    "sync_audio": False,
+                    "audio_slot": "audio1",
+                    "start": 0.0,
+                    "source_start": 0.0,
+                    "duration": 3.25,
+                    "cues": [
+                        {"id": "c1", "start": 0.25, "end": 1.0, "text": "UNRENDERED BOX ONE TT"},
+                        {"id": "c2", "start": 2.0, "end": 2.75, "text": "SPARSE BOX TWO TT"},
+                    ],
+                },
+            }
+
+            pf = cd.preflight_continuous_export(
+                folder,
+                "sparse_seq",
+                first_segment=2,
+                last_segment=2,
+                timeline=tl,
+                export_subtitles=True,
+                burn_in_captions=True,
+            )
+            self.assertTrue(pf["eligible"])
+            self.assertTrue(
+                any("subtitle/caption timing" in n and "trim_in" in n for n in pf["notes"]),
+                f"Expected raw-clock note for unrendered box_1 trim_in: {pf['notes']}",
+            )
+
+            vae = self._make_mock_video_vae(width=width, height=height)
+            audio_vae = self._make_mock_audio_vae(sample_rate=32000, amplitude=0.06)
+            artifacts = {}
+            out_path, info = cd.export_continuous_latent(
+                folder,
+                "sparse_seq",
+                vae,
+                audio_vae=audio_vae,
+                first_segment=2,
+                last_segment=2,
+                export_subtitles=True,
+                subtitle_format="srt",
+                subtitle_source="both",
+                burn_in_captions=True,
+                timeline=tl,
+                output_suffix="_sparse_s2",
+                artifacts=artifacts,
+            )
+            frames = self._decode_video_frames(out_path)
+            self.assertEqual(len(frames), 39)
+            self.assertLess(float(frames[6].max()), 80.0)
+            self.assertGreater(float(frames[18].max()), 180.0)
+            self.assertIn("subtitle/caption timing projected onto raw decoded segment frames", info)
+            self.assertIn("trim_in", info)
+
+            self.assertEqual(len(artifacts["subtitles"]), 1)
+            self.assertIsNone(artifacts["subtitles"][0]["in_frame"])
+            self.assertIsNone(artifacts["subtitles"][0]["out_frame"])
+            srt_text = Path(artifacts["subtitles"][0]["path"]).read_text(encoding="utf-8")
+            self.assertIn("SPARSE BOX TWO TT", srt_text)
+            self.assertIn("SPARSE BOX TWO DLG", srt_text)
+            self.assertNotIn("UNRENDERED BOX ONE TT", srt_text)
+            self.assertNotIn("UNRENDERED BOX ONE DLG", srt_text)
+            self.assertIn("00:00:00,375 --> 00:00:01,125", srt_text)
+
+    def test_loop_trim_clips_subtitles_at_trimmed_final_frame(self):
+        """loop_trim=True trims the final frame (78 -> 77 frames = 3.208s) and clips subtitle cues cleanly."""
+        cd = self.continuous_decode
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = os.path.join(tmp, "loop_trim_seq")
+            self._create_two_scene_sequence(folder, width=160, height=96)
+
+            tl = {
+                "version": 1,
+                "boxes": [
+                    {"id": "box_1", "frames": 39, "prompt": "harbor dusk"},
+                    {"id": "box_2", "frames": 39, "prompt": "lighthouse beam", "cut": True},
+                ],
+                "timed_text": {
+                    "version": 1,
+                    "source_name": "loop_trim.srt",
+                    "source_sha256": "5" * 64,
+                    "direction": "ltr",
+                    "enabled": True,
+                    "sync_audio": False,
+                    "audio_slot": "audio1",
+                    "start": 0.0,
+                    "source_start": 0.0,
+                    "duration": 3.5,
+                    "cues": [
+                        {"id": "c_tail", "start": 2.5, "end": 3.25, "text": "CLIPPED AT LOOP TRIM"},
+                        {"id": "c_after", "start": 3.21, "end": 3.4, "text": "DROPPED AFTER TRIM"},
+                    ],
+                },
+            }
+
+            vae = self._make_mock_video_vae(width=160, height=96)
+            audio_vae = self._make_mock_audio_vae(sample_rate=32000, amplitude=0.06)
+            artifacts = {}
+            out_path, _info = cd.export_continuous_latent(
+                folder,
+                "loop_trim_seq",
+                vae,
+                audio_vae=audio_vae,
+                loop_trim=True,
+                export_subtitles=True,
+                subtitle_format="srt",
+                subtitle_source="timed_text",
+                timeline=tl,
+                output_suffix="_loop_trim",
+                artifacts=artifacts,
+            )
+            frames = self._decode_video_frames(out_path)
+            self.assertEqual(len(frames), 77)
+            self.assertEqual(artifacts["output_frames"], 77)
+            self.assertEqual(len(artifacts["subtitles"]), 1)
+            self.assertIsNone(artifacts["subtitles"][0]["in_frame"])
+            self.assertIsNone(artifacts["subtitles"][0]["out_frame"])
+            srt_text = Path(artifacts["subtitles"][0]["path"]).read_text(encoding="utf-8")
+            self.assertIn("CLIPPED AT LOOP TRIM", srt_text)
+            self.assertNotIn("DROPPED AFTER TRIM", srt_text)
+            # 77 / 24 = 3.208333...s -> 3208ms
+            self.assertIn("00:00:02,500 --> 00:00:03,208", srt_text)
 
 
 if __name__ == "__main__":

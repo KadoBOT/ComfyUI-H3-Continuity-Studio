@@ -516,6 +516,144 @@ class PurePythonSubtitlesTest(unittest.TestCase):
         self.assertEqual((full_raw["tt_b1"]["start_ms"], full_raw["tt_b1"]["end_ms"]), (500, 1000))
         self.assertEqual((full_raw["tt_b2"]["start_ms"], full_raw["tt_b2"]["end_ms"]), (2250, 3250))
 
+    def test_raw_clock_sync_audio_timed_text_ignores_reverse_and_multitrack_gaps(self):
+        from h3_continuity import subtitles
+
+        audio_file = {"type": "input", "subfolder": "", "filename": "synced.wav"}
+        # Two 48-frame (2.0s) raw boxes, placed on separate tracks with a 24-frame (1.0s) gap
+        # and reverse=True on b2 in the NLE timeline.
+        tl = SimpleNamespace(
+            tracks=[
+                {"id": "v1", "type": "video", "name": "V1"},
+                {"id": "v2", "type": "video", "name": "V2"},
+            ],
+            placements={
+                "b1": {"id": "b1", "track": "v1", "start": 0, "end": 48},
+                "b2": {"id": "b2", "track": "v2", "start": 72, "end": 120},
+            },
+            boxes=[
+                SimpleNamespace(id="b1", frames=48),
+                SimpleNamespace(id="b2", frames=48),
+            ],
+            trim_in=[0, 0],
+            trim_out=[None, None],
+            freeze=[None, None],
+            speed=[1.0, 1.0],
+            reverse=[False, True],
+            disabled=[False, False],
+            all_bridges=[],
+            bridges=[],
+            overlap_switches=[],
+            audio_clips=[
+                {
+                    "slot": "audio1",
+                    "file": audio_file,
+                    "start": 0.0,
+                    "source_start": 0.0,
+                    "duration": 4.0,
+                    "box_windows": {
+                        "version": 1,
+                        "source": audio_file,
+                        "placement": {"start": 0.0, "source_start": 0.0, "duration": 4.0},
+                        "by_box": {
+                            "b1": {"offset": 0.0, "source_start": 0.0, "duration": 2.0},
+                            "b2": {"offset": 0.0, "source_start": 2.0, "duration": 2.0},
+                        },
+                    },
+                }
+            ],
+            disabled_refs=set(),
+            reference_replacements={},
+            pictures=[],
+            voice_clips=[],
+            dialogue={"version": 1, "cues": [], "observed": []},
+            timed_text={
+                "version": 1,
+                "enabled": True,
+                "sync_audio": True,
+                "audio_slot": "audio1",
+                "start": 0.0,
+                "source_start": 0.0,
+                "duration": 4.0,
+                "cues": [
+                    {"id": "tt_b1", "start": 0.25, "end": 0.75, "text": "Synced box 1"},
+                    # Source [2.25, 2.75) in b2 [2.0, 4.0): forward offset is [0.25, 0.75),
+                    # whereas reversed offset in b2 at [3.0, 5.0) is [4.25, 4.75).
+                    {"id": "tt_b2", "start": 2.25, "end": 2.75, "text": "Synced box 2"},
+                ],
+            },
+            text_lanes=[],
+        )
+
+        # Standard NLE projection reflects the multi-track gap (b2 starts at 3.0s) and reverse=True.
+        edited = {c["id"]: c for c in subtitles.collect_cues(tl, source="timed_text")}
+        self.assertEqual((edited["tt_b1"]["start_ms"], edited["tt_b1"]["end_ms"]), (250, 750))
+        self.assertEqual((edited["tt_b2"]["start_ms"], edited["tt_b2"]["end_ms"]), (4250, 4750))
+
+        # Raw clock for b2 only (0-based forward 48 frames, ignoring track gap and reverse=True).
+        raw_clock_b2 = {
+            "box_placements": [
+                {
+                    "id": "b2",
+                    "track": None,
+                    "start": 0,
+                    "end": 48,
+                    "trim_in": 0,
+                    "trim_out": 48,
+                    "base_start": 0,
+                    "played": 48,
+                    "visible": 48,
+                    "speed": 1.0,
+                    "reverse": False,
+                    "disabled": False,
+                }
+            ],
+            "timeline_offset_frames": 48,
+            "duration_frames": 48,
+        }
+        raw_b2 = {c["id"]: c for c in subtitles.collect_cues(tl, source="timed_text", raw_clock=raw_clock_b2)}
+        self.assertEqual(set(raw_b2), {"tt_b2"})
+        self.assertEqual((raw_b2["tt_b2"]["start_ms"], raw_b2["tt_b2"]["end_ms"]), (250, 750))
+
+        # Raw clock for full raw sequence (b1 [0, 48), b2 [48, 96)): no track gap, forward b2.
+        raw_clock_full = {
+            "box_placements": [
+                {
+                    "id": "b1",
+                    "track": None,
+                    "start": 0,
+                    "end": 48,
+                    "trim_in": 0,
+                    "trim_out": 48,
+                    "base_start": 0,
+                    "played": 48,
+                    "visible": 48,
+                    "speed": 1.0,
+                    "reverse": False,
+                    "disabled": False,
+                },
+                {
+                    "id": "b2",
+                    "track": None,
+                    "start": 48,
+                    "end": 96,
+                    "trim_in": 0,
+                    "trim_out": 48,
+                    "base_start": 48,
+                    "played": 48,
+                    "visible": 48,
+                    "speed": 1.0,
+                    "reverse": False,
+                    "disabled": False,
+                },
+            ],
+            "timeline_offset_frames": 0,
+            "duration_frames": 96,
+        }
+        raw_full = {c["id"]: c for c in subtitles.collect_cues(tl, source="timed_text", raw_clock=raw_clock_full)}
+        self.assertEqual((raw_full["tt_b1"]["start_ms"], raw_full["tt_b1"]["end_ms"]), (250, 750))
+        self.assertEqual((raw_full["tt_b2"]["start_ms"], raw_full["tt_b2"]["end_ms"]), (2250, 2750))
+
     def test_missing_pillow_probed_and_rejected_upfront(self):
         from h3_continuity import subtitles
 

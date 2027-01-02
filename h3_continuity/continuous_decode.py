@@ -984,11 +984,13 @@ def _build_continuous_subtitle_clock(
     full_movie_frames: int,
 ) -> dict[str, Any]:
     """Build a 0-based raw segment frame clock for subtitle burn-in and sidecar export."""
-    preceding_frames = sum(
-        int(store.played_frames(by_index[idx]))
-        for idx in sorted(by_index)
-        if idx < first_segment
-    )
+    boxes = getattr(parsed_timeline, "boxes", None) or () if parsed_timeline is not None else ()
+    preceding_frames = 0
+    for idx in range(1, first_segment):
+        if idx in by_index:
+            preceding_frames += int(store.played_frames(by_index[idx]))
+        elif idx - 1 < len(boxes):
+            preceding_frames += int(rules.played_frames(parsed_timeline, idx - 1))
     box_index_by_id = (
         {box.id: i for i, box in enumerate(parsed_timeline.boxes)}
         if (parsed_timeline is not None and getattr(parsed_timeline, "boxes", None))
@@ -1035,7 +1037,13 @@ def _subtitle_raw_clock_note(
     """Return a transparency note when ignored timeline timing edits affect raw-frame subtitle projection."""
     if parsed_timeline is None or not (spec.get("burn_in_captions") or spec.get("export_subtitles")):
         return None
-    scope_entries = [by_index[idx] for idx in sorted(by_index) if idx <= last_segment]
+    boxes = getattr(parsed_timeline, "boxes", None) or ()
+    scope_entries: list[dict] = []
+    for idx in range(1, last_segment + 1):
+        if idx in by_index:
+            scope_entries.append(by_index[idx])
+        elif idx - 1 < len(boxes):
+            scope_entries.append({"index": idx})
     timing_edits = [
         c for c in _timeline_non_latent_constructs(parsed_timeline, scope_entries)
         if c in _SUBTITLE_TIMING_EDITS
@@ -1662,12 +1670,11 @@ def export_continuous_latent(
         if parsed_timeline is not None
         else None
     )
-    if has_range:
-        sub_spec = {**spec, "in_frame": int(range_in), "out_frame": int(effective_out)}
-    elif full_movie_frames > 0:
-        sub_spec = {**spec, "in_frame": 0, "out_frame": int(full_movie_frames)}
-    else:
-        sub_spec = spec
+    sub_spec = (
+        {**spec, "in_frame": int(range_in), "out_frame": int(effective_out)}
+        if has_range
+        else spec
+    )
     subtitle_clock_note = _subtitle_raw_clock_note(parsed_timeline, by_index, last, spec)
     if subtitle_clock_note:
         notes.append(subtitle_clock_note)
