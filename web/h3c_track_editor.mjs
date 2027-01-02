@@ -9,7 +9,7 @@ import {attachAccessibleSlider,formatFrameTime,preserveHandleFocus} from './h3c_
 import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=2bba31bcee72';
 import {resolveSnap,resolveSnapFrame,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=6417426bb14a';
 import {canGenerativeExtend} from './h3c_generative_extend.mjs?v=b25e54dd8982';
-import {formatExtendButtonTooltip,formatPendingExtendBadge} from './h3c_extend_dialog.mjs?v=3d911e955fbc';
+import {formatExtendButtonTooltip,formatPendingExtendBadge} from './h3c_extend_dialog.mjs?v=bc71f383f44d';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
 // A lane's type as an icon and its number, with the full name for screen readers and as a tooltip.
 function laneLabel(track) {

@@ -1,6 +1,6 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=614983894ecd';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
-import {TrackEditor} from './h3c_track_editor.mjs?v=8941a5f00677';
+import {TrackEditor} from './h3c_track_editor.mjs?v=aa6372426689';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=6d1047eaf8d1';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
@@ -38,13 +38,13 @@ import { formatCastChanges } from './h3c_story_client.mjs?v=db42e5830af3';
 import { createContinuityBadge, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=7cdb79cebb32';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=2bba31bcee72';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=0a220fd6149e';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=2525f34b9060';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=bd44cb0e3429';
 import { applyCutawayRecipe, cutawayBlockedReason, openCutawayAssistantDialog } from './h3c_cutaway_assistant.mjs?v=81176a644c16';
 import { TimelineIndex } from './h3c_timeline_index.mjs?v=1192f15a77a8';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=6417426bb14a';
 import { normalizeVisualBoxes } from './h3c_stage_annotations.mjs?v=d4d528502571';
 import { applyExtendClipToTimeline, canGenerativeExtend } from './h3c_generative_extend.mjs?v=b25e54dd8982';
-import { closeExtendDialog, formatExtendButtonTooltip, formatPendingExtendBadge, openExtendDialog } from './h3c_extend_dialog.mjs?v=3d911e955fbc';
+import { closeExtendDialog, formatExtendButtonTooltip, formatPendingExtendBadge, openExtendDialog } from './h3c_extend_dialog.mjs?v=bc71f383f44d';
 import { formatTriggerWordsNotice, hasActiveStillJob, hasStillData, hasStillImageCapability } from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import { describeContinuityLoraBadge, findContinuityWeight } from './h3c_continuity_weights.mjs?v=83d56831e039';
 import {

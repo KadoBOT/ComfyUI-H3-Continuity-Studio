@@ -283,12 +283,12 @@ export function formatPendingExtendBadge(clip, statusName) {
     addedFrames,
     label,
     ariaLabel(clipNumber) {
-      return `${label} — adjust or render Clip ${clipNumber}`;
+      return `${label} — review or render Clip ${clipNumber}`;
     },
     title({ readOnly = false, trackLocked = false, trackLockedMessage = '' } = {}) {
       if (readOnly) return `${label} pending (read-only timeline)`;
       if (trackLocked) return trackLockedMessage || `${label} pending (locked track)`;
-      return `${label} pending. Click to adjust or render.`;
+      return `${label} pending. Click to review or render.`;
     },
   };
 }
@@ -539,6 +539,12 @@ export function populateExtendDialog({
     syncUi();
   });
 
+  const reportPostCloseRenderError = (err) => {
+    const msg = err?.message || 'Could not queue render.';
+    editor.host?.showToast?.(msg);
+    editor.setStatus?.({ ok: false, error: msg });
+  };
+
   const queueClipRender = async (curIdx, curClipId) => {
     const attached = Boolean(editor.host?.isManaged?.() && typeof editor.host?.renderProjectClip === 'function');
     if (attached) {
@@ -566,18 +572,11 @@ export function populateExtendDialog({
       syncUi();
       return;
     }
-    busy = true;
-    errorMsg = '';
-    syncUi();
+    onClose({ restoreFocus: false, reason: 'extend-render' });
     try {
-      busy = false;
-      onBusyChange?.(false);
-      onClose({ restoreFocus: false, reason: 'extend-render' });
       await queueClipRender(curIdx, curClip.id);
     } catch (err) {
-      busy = false;
-      errorMsg = err?.message || 'Could not queue render.';
-      syncUi();
+      reportPostCloseRenderError(err);
     }
   };
 
@@ -600,8 +599,9 @@ export function populateExtendDialog({
     busy = true;
     errorMsg = '';
     syncUi();
+    let result = null;
     try {
-      const result = await editor.extendClip(curIdx, {
+      result = await editor.extendClip(curIdx, {
         direction,
         deltaFrames,
         snapMode,
@@ -612,22 +612,27 @@ export function populateExtendDialog({
         extendPrompt: extendPrompt.trim(),
         andRender: compact ? andRender : false,
       });
-      if (!result || result.ok === false) {
-        busy = false;
-        errorMsg = result?.error || 'Could not extend clip.';
-        syncUi();
-        return;
-      }
-      busy = false;
-      onBusyChange?.(false);
-      onClose({ restoreFocus: !andRender, reason: andRender ? 'extend-render' : 'extend' });
-      if (!compact && andRender && result.plan?.needs_generation !== false) {
-        await queueClipRender(curIdx, curClip.id);
-      }
     } catch (err) {
       busy = false;
       errorMsg = err?.message || 'Could not extend clip.';
       syncUi();
+      return;
+    }
+    if (!result || result.ok === false) {
+      busy = false;
+      errorMsg = result?.error || 'Could not extend clip.';
+      syncUi();
+      return;
+    }
+    busy = false;
+    onBusyChange?.(false);
+    onClose({ restoreFocus: !andRender, reason: andRender ? 'extend-render' : 'extend' });
+    if (!compact && andRender && result.plan?.needs_generation !== false) {
+      try {
+        await queueClipRender(curIdx, curClip.id);
+      } catch (err) {
+        reportPostCloseRenderError(err);
+      }
     }
   };
 

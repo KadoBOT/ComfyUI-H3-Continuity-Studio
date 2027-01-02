@@ -1129,3 +1129,80 @@ test('Extend modal closes on Studio teardown, validates empty input, blocks busy
   studio.close();
   assert.equal(document.body.querySelector('dialog[data-extend-dialog="1"]'), null, 'Studio.close() must close open Extend modal');
 });
+
+test('Post-close renderProjectClip rejections surface errors via showToast and setStatus', async () => {
+  const doc = {
+    version: 1,
+    boxes: [
+      { id: 'c1', frames: 90, prompt: 'Opening shot' },
+      {
+        id: 'c2',
+        frames: 85,
+        prompt: 'Pending extend shot',
+        generative_extend: {
+          direction: 'tail',
+          mode: 'tail_continuation',
+          generated_new_frames: 34,
+          previous_rendered_frames: 51,
+        },
+      },
+    ],
+  };
+  const toasts = [];
+  const renderCalls = [];
+  let renderError = new Error('HTTP 409: render already queued');
+  const { editor, et, host } = makeStudioFixture(doc, {
+    statusById: { c1: 'done', c2: 'outdated' },
+    hostOverrides: {
+      isManaged: () => true,
+      showToast: (msg) => toasts.push(msg),
+      extendClip: async (clipId, payload) => ({
+        ok: true,
+        extend_plan: { needs_generation: true, direction: payload.direction, added_frames: payload.delta_frames },
+      }),
+      renderProjectClip: async (clipId) => {
+        renderCalls.push({
+          clipId,
+          dialogStillOpen: Boolean(document.body.querySelector('dialog[data-extend-dialog="1"]')),
+        });
+        throw renderError;
+      },
+    },
+  });
+  host.editor = editor;
+  et.setActive(false);
+  document.body.append(editor.root);
+
+  // Verify pending badge tooltip copy uses "review or render"
+  const badge = formatPendingExtendBadge(editor.state.boxes[1], 'outdated');
+  assert.ok(badge);
+  assert.match(badge.title(), /review or render/i);
+  assert.match(badge.ariaLabel(2), /review or render/i);
+
+  // 1. runRenderPending: rejected renderProjectClip after dialog closes surfaces error via toast & status
+  assert.ok(editor.openExtendDialog(1, { direction: 'tail' }));
+  const pendingDlg = document.body.querySelector('dialog[data-extend-dialog="1"]');
+  assert.ok(pendingDlg && pendingDlg.open);
+  pendingDlg.querySelector('[data-extend-and-render="c2"]').click();
+  await new Promise((r) => setTimeout(r, 15));
+
+  assert.equal(renderCalls.length, 1);
+  assert.equal(renderCalls[0].clipId, 'c2');
+  assert.equal(renderCalls[0].dialogStillOpen, false, 'Dialog must close before renderProjectClip runs');
+  assert.equal(toasts.at(-1), 'HTTP 409: render already queued');
+  assert.equal(editor.status?.unavailable, 'HTTP 409: render already queued');
+
+  // 2. runExtend({ andRender: true }): rejected renderProjectClip after dialog closes surfaces error via toast & status
+  renderError = new Error('Network error while starting clip render');
+  assert.ok(editor.openExtendDialog(0, { direction: 'tail' }));
+  const extendDlg = document.body.querySelector('dialog[data-extend-dialog="1"]');
+  assert.ok(extendDlg && extendDlg.open);
+  extendDlg.querySelector('[data-extend-and-render="c1"]').click();
+  await new Promise((r) => setTimeout(r, 15));
+
+  assert.equal(renderCalls.length, 2);
+  assert.equal(renderCalls[1].clipId, 'c1');
+  assert.equal(renderCalls[1].dialogStillOpen, false, 'Dialog must close before renderProjectClip runs');
+  assert.equal(toasts.at(-1), 'Network error while starting clip render');
+  assert.equal(editor.status?.unavailable, 'Network error while starting clip render');
+});
