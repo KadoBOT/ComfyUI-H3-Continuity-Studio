@@ -37,7 +37,7 @@ import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
 import {StageTransport} from './h3c_transport.mjs?v=fca3522a5751';
 import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=340223ee95c9';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=d3da7e713b25';
-import {StoryboardView} from './h3c_storyboard_view.mjs?v=8c8adb7556b4';
+import {StoryboardView} from './h3c_storyboard_view.mjs?v=864cec3318ea';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=84a1477bf77b';
 import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=8a7a0eba05df';
 import {NLE_EXPORT_URL, buildNleExportPayload} from './h3c_nle_export.mjs?v=28e7fc1d35a8';
@@ -5333,6 +5333,7 @@ export class Studio {
     host.editor?.clearReviseBoxes?.();
     this._hideStageMaskPreview?.();
     this.setScreen();
+    this.storyboardView?.resetForProject?.();
     this.view = this.chosen = this.candidate = this.bridgeBox = this.resumeAt = this.remembered = this.inUseSeen = null;
     this.historySignature = null;
     this.pinNote.textContent = '';
@@ -12306,6 +12307,8 @@ export class Studio {
         this.closeStageBoxOverlay();
         return;
       } else if (this.host?.editor?.closeMarkerPopover?.({ restoreFocus: true })) {
+        return;
+      } else if (this.storyboardView?.closeColorPopover?.({ restoreFocus: true })) {
         return;
       } else if (this.host?.editor?.expandedTimeline?.closePopover?.()) {
         return;

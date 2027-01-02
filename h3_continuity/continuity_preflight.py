@@ -553,12 +553,24 @@ def _build_layout(norm: dict) -> dict:
         )
         first_clip_idx = render_order[0] if render_order else None
 
+    active_prev_same_scene: list[int | None] = [None] * n
+    for group in track_groups.values():
+        last_active_in_scene: int | None = None
+        for p, i in enumerate(group):
+            b = boxes[i]
+            if p == 0 or (b["cut"] and b["new_scene"]):
+                last_active_in_scene = None
+            active_prev_same_scene[i] = last_active_in_scene
+            if not b.get("disabled"):
+                last_active_in_scene = i
+
     return {
         "is_tracks": is_tracks,
         "index_by_id": index_by_id,
         "track_groups": track_groups,
         "pos_in_track": pos_in_track,
         "prev_any": prev_any,
+        "active_prev_same_scene": active_prev_same_scene,
         "next_any": next_any,
         "prev_adj": prev_adj,
         "next_adj": next_adj,
@@ -938,8 +950,10 @@ def _build_scan_index(norm: dict, layout: dict) -> dict[str, Any]:
         place_id = sched.get("place") if isinstance(sched, dict) else None
         box_place.append(place_id if isinstance(place_id, str) and place_id else None)
 
+    scene_key = [0] * n
     scene_start = [0] * n
     scene_start_pos = [0] * n
+    scene_prev_active: list[int | None] = [None] * n
     scene_ent_before: list[frozenset[str]] = [frozenset()] * n
     scene_buckets: dict[int, list[tuple[frozenset[str], list[int], list[int] | None, bool]]] = {}
     track_place_clips: dict[str, dict[str, tuple[list[int], list[int], list[int]]]] = {}
@@ -953,26 +967,39 @@ def _build_scan_index(norm: dict, layout: dict) -> dict[str, Any]:
         p_raw_buckets: dict[str, dict[frozenset[str], tuple[list[int], list[int]]]] = {}
         c_clips: dict[str, tuple[list[int], list[int]]] = {}
 
-        cur_scene_start = group[0]
+        cur_scene_key = group[0]
         cur_scene_pos = 0
+        cur_first_active: int | None = None
+        cur_last_active: int | None = None
         running_ent: frozenset[str] = frozenset()
         cur_scene_raw: dict[frozenset[str], tuple[list[int], list[int]]] = {}
 
         for pos, idx in enumerate(group):
             b = boxes[idx]
             if pos > 0 and ((b["cut"] and b["new_scene"]) or b["plate_changes"]):
-                scene_buckets[cur_scene_start] = _finalize_entity_buckets(cur_scene_raw)
-                cur_scene_start = idx
+                scene_buckets[cur_scene_key] = _finalize_entity_buckets(cur_scene_raw)
+                cur_scene_key = idx
                 cur_scene_pos = pos
+                cur_first_active = None
+                cur_last_active = None
                 running_ent = frozenset()
                 cur_scene_raw = {}
             elif pos == 0 and ((b["cut"] and b["new_scene"]) or b["plate_changes"]):
-                cur_scene_start = idx
+                cur_scene_key = idx
                 cur_scene_pos = 0
 
-            scene_start[idx] = cur_scene_start
+            scene_key[idx] = cur_scene_key
+            scene_start[idx] = cur_first_active if cur_first_active is not None else idx
             scene_start_pos[idx] = cur_scene_pos
+            scene_prev_active[idx] = cur_last_active
             scene_ent_before[idx] = running_ent
+
+            if b.get("disabled"):
+                continue
+
+            if cur_first_active is None:
+                cur_first_active = idx
+            cur_last_active = idx
 
             ents = box_entities[idx]
             if ents and not ents.issubset(running_ent):
@@ -1014,7 +1041,7 @@ def _build_scan_index(norm: dict, layout: dict) -> dict[str, Any]:
                     cl[0].append(idx)
                     cl[1].append(pos)
 
-        scene_buckets[cur_scene_start] = _finalize_entity_buckets(cur_scene_raw)
+        scene_buckets[cur_scene_key] = _finalize_entity_buckets(cur_scene_raw)
         track_place_clips[track_key] = p_clips
         track_place_buckets[track_key] = {
             pid: _finalize_entity_buckets(raw_b) for pid, raw_b in p_raw_buckets.items()
@@ -1029,8 +1056,10 @@ def _build_scan_index(norm: dict, layout: dict) -> dict[str, Any]:
         "mentioned_images": [None] * n,
         "box_track": box_track,
         "box_place": box_place,
+        "scene_key": scene_key,
         "scene_start": scene_start,
         "scene_start_pos": scene_start_pos,
+        "scene_prev_active": scene_prev_active,
         "scene_ent_before": scene_ent_before,
         "scene_buckets": scene_buckets,
         "track_place_clips": track_place_clips,
@@ -1055,6 +1084,8 @@ def _memory_source_dependencies(
     def add_dep(src_idx: int | None, kind: str) -> None:
         if src_idx is None or src_idx == index or src_idx < 0 or src_idx >= len(boxes):
             return
+        if boxes[src_idx].get("disabled"):
+            return
         if src_idx in seen:
             return
         seen.add(src_idx)
@@ -1067,23 +1098,25 @@ def _memory_source_dependencies(
     track_key = (box["track"] or "v1") if is_tracks else "legacy"
     group = layout["track_groups"].get(track_key, [])
     pos = layout["pos_in_track"][index]
+    scene_key = scan_index["scene_key"][index]
     scene_start = scan_index["scene_start"][index]
     scene_pos = scan_index["scene_start_pos"][index]
-    prev_any = layout["prev_any"][index]
+    scene_prev_active = scan_index["scene_prev_active"][index]
+    prev_active = layout["active_prev_same_scene"][index]
 
     mem = box["memory"]
     if mem == "scene":
-        if scene_start != index:
+        if scene_prev_active is not None:
             add_dep(scene_start, "memory")
-            add_dep(prev_any, "memory")
+            add_dep(scene_prev_active, "memory")
     elif mem == "scene_tail":
-        if scene_start != index:
-            add_dep(prev_any, "memory")
+        if scene_prev_active is not None:
+            add_dep(scene_prev_active, "memory")
     elif mem == "selected":
         for item in box["memories"]:
             add_dep(layout["index_by_id"].get(item["box"]), "memory")
         if box["cut"] and not box["new_scene"]:
-            add_dep(prev_any, "memory")
+            add_dep(prev_active, "memory")
     elif mem == "cast":
         sched = box.get("schedule")
         if norm["bible_entities"] and isinstance(sched, dict):
@@ -1095,21 +1128,27 @@ def _memory_source_dependencies(
                 if ent is None or ent["kind"] != "character":
                     continue
                 look_start = _look_scope.active_look_start(ent, (), index, position=index_by_id, scope=scope)
-                valid_pins = _look_scope.valid_entity_pins(
-                    ent,
-                    (),
-                    index,
-                    position=index_by_id,
-                    scope=scope,
-                    look_start=look_start,
-                    played_frames_fn=lambda src: played[src],
-                )
+                valid_pins = [
+                    pin
+                    for pin in _look_scope.valid_entity_pins(
+                        ent,
+                        (),
+                        index,
+                        position=index_by_id,
+                        scope=scope,
+                        look_start=look_start,
+                        played_frames_fn=lambda src: played[src],
+                    )
+                    if not boxes[pin[1]].get("disabled")
+                ]
                 if valid_pins:
                     best_pin = max(valid_pins)
                     add_dep(best_pin[1], "memory")
                 else:
                     for p in range(pos):
                         cand = group[p]
+                        if boxes[cand].get("disabled"):
+                            continue
                         if not _look_scope.in_look_window(cand, index, look_start, scope=scope):
                             continue
                         c_sched = boxes[cand].get("schedule")
@@ -1134,10 +1173,10 @@ def _memory_source_dependencies(
                             add_dep(cand, "memory")
                             break
             if box["cut"] and not box["new_scene"]:
-                add_dep(prev_any, "memory")
-        elif scene_start != index:
+                add_dep(prev_active, "memory")
+        elif scene_prev_active is not None:
             add_dep(scene_start, "memory")
-            add_dep(prev_any, "memory")
+            add_dep(scene_prev_active, "memory")
     elif mem == "framepack":
         by_id = norm["bible_entities"]
         index_by_id = layout["index_by_id"]
@@ -1162,9 +1201,9 @@ def _memory_source_dependencies(
         entities_in_active_place: set[str] | frozenset[str] = frozenset()
 
         if not is_new_scene_cut:
-            if pos > scene_pos:
+            if scene_prev_active is not None:
                 tier0 = (scene_start, 0)
-                prev_scene = group[pos - 1]
+                prev_scene = scene_prev_active
                 prev_played = effective_frames[prev_scene]
                 if box["cut"]:
                     tier2 = (prev_scene, max(0, prev_played - 5))
@@ -1174,7 +1213,7 @@ def _memory_source_dependencies(
                         tier2 = (prev_scene, max(0, pre_carry_end - 5))
 
                 entities_in_active_place = scan_index["scene_ent_before"][index]
-                for b_ents, b_sources, b_positions, b_mono in scan_index["scene_buckets"].get(scene_start, ()):
+                for b_ents, b_sources, b_positions, b_mono in scan_index["scene_buckets"].get(scene_key, ()):
                     if b_mono and b_positions is not None:
                         b_hi = bisect.bisect_left(b_positions, pos)
                         if b_hi > 0:
@@ -1252,15 +1291,19 @@ def _memory_source_dependencies(
                 )
                 chosen_src_frame: tuple[int, int] | None = None
                 if has_pins:
-                    valid_pins = _look_scope.valid_entity_pins(
-                        ent,
-                        (),
-                        index,
-                        position=index_by_id,
-                        scope=scope,
-                        look_start=look_start,
-                        played_frames_fn=lambda src: effective_frames[src],
-                    )
+                    valid_pins = [
+                        pin
+                        for pin in _look_scope.valid_entity_pins(
+                            ent,
+                            (),
+                            index,
+                            position=index_by_id,
+                            scope=scope,
+                            look_start=look_start,
+                            played_frames_fn=lambda src: effective_frames[src],
+                        )
+                        if not boxes[pin[1]].get("disabled")
+                    ]
                     if valid_pins:
                         best_pin = max(valid_pins)
                         chosen_src_frame = (best_pin[1], best_pin[3])
@@ -1290,7 +1333,7 @@ def _memory_source_dependencies(
                         continue
                     in_base = False
                     if not is_new_scene_cut:
-                        if pos > scene_pos:
+                        if scene_prev_active is not None:
                             same_track = True if not is_tracks else (box_track is not None and box_track[c_src] == track_key)
                             if same_track and scene_pos <= pos_in_track[c_src] < pos:
                                 in_base = True
@@ -1316,7 +1359,7 @@ def _memory_source_dependencies(
         overwritten_unpinned: set[int] = set()
         for item in box["memories"]:
             p_idx = index_by_id.get(item["box"])
-            if p_idx is None:
+            if p_idx is None or boxes[p_idx].get("disabled"):
                 continue
             p_frame = item["frame"]
             if not is_tracks:
@@ -1749,8 +1792,11 @@ def run_continuity_preflight(
         warnings.append(warning)
 
     subjects_by_idx = [extract_clip_subjects(norm, i) for i in range(len(boxes))]
+    has_disabled_box = any(b.get("disabled") for b in boxes)
     has_unqueued_blocking = any(
-        b["id"] not in queued_ids and statuses.get(b["id"], "done") in ("pending", "outdated")
+        not b.get("disabled")
+        and b["id"] not in queued_ids
+        and statuses.get(b["id"], "done") in ("pending", "outdated")
         for b in boxes
     )
     scan_index: dict[str, Any] | None = None
@@ -1763,20 +1809,24 @@ def run_continuity_preflight(
         for pos, idx in enumerate(group):
             box = boxes[idx]
             if box.get("disabled"):
+                if box["cut"] and box["new_scene"]:
+                    active_place = None
+                    scene_on_set = {}
                 continue
             prev_any = layout["prev_any"][idx]
+            prev_active = layout["active_prev_same_scene"][idx]
             prev_adj = layout["prev_adj"][idx]
             next_adj = layout["next_adj"][idx]
             fresh = layout["fresh"][idx]
-            is_new_scene = pos == 0 or (box["cut"] and box["new_scene"])
-            join = "start" if pos == 0 else ("new_scene" if is_new_scene else ("cut" if box["cut"] else "continue"))
+            is_new_scene = prev_active is None or (box["cut"] and box["new_scene"])
+            join = "start" if pos == 0 else ("new_scene" if (box["cut"] and box["new_scene"]) else ("cut" if box["cut"] else "continue"))
 
             if is_new_scene:
                 active_place = None
                 scene_on_set = {}
-            elif prev_any is not None and has_exit_cue(boxes[prev_any]):
-                # Characters absent from `prev_any` or exiting in `prev_any` leave the active scene roster.
-                prev_keys = {s["key"] for s in subjects_by_idx[prev_any]}
+            elif prev_active is not None and has_exit_cue(boxes[prev_active]):
+                # Characters absent from `prev_active` or exiting in `prev_active` leave the active scene roster.
+                prev_keys = {s["key"] for s in subjects_by_idx[prev_active]}
                 scene_on_set = {k: v for k, v in scene_on_set.items() if k in prev_keys}
 
             curr_sched = box.get("schedule")
@@ -1854,7 +1904,35 @@ def run_continuity_preflight(
                         if up_box["id"] in queued_ids:
                             break
                         up_status = statuses.get(up_box["id"], "done")
-                        if up_status in ("pending", "outdated") and up_box["id"] not in queued_ids:
+                        if up_box.get("disabled"):
+                            seen_upstream_for_box.add(up_box["id"])
+                            is_pending = up_status == "pending"
+                            push({
+                                "id": f"upstream_prerequisite_missing:disabled_continuation:{box['id']}<-{up_box['id']}",
+                                "kind": "upstream_prerequisite_missing",
+                                "severity": "error" if is_pending else "warning",
+                                "box_id": box["id"],
+                                "box_number": box["number"],
+                                "prev_box_id": up_box["id"],
+                                "prev_box_number": up_box["number"],
+                                "title": "Disabled upstream continuation clip",
+                                "message": (
+                                    f"Clip {box['number']} continues from Clip {up_box['number']}, which is muted (disabled)."
+                                ),
+                                "suggestion": (
+                                    f"Switch Clip {box['number']} to a Cut or unmute Clip {up_box['number']}."
+                                ),
+                                "auto_fixable": False,
+                                "fix_action": None,
+                                "fix_target": None,
+                                "details": {
+                                    "dependency_kind": "continuation",
+                                    "disabled_box_id": up_box["id"],
+                                    "disabled_box_number": up_box["number"],
+                                    "upstream_status": up_status,
+                                },
+                            })
+                        elif up_status in ("pending", "outdated") and up_box["id"] not in queued_ids:
                             seen_upstream_for_box.add(up_box["id"])
                             can_include = not _is_excluded(up_box)
                             is_pending = up_status == "pending"
@@ -1891,6 +1969,162 @@ def run_continuity_preflight(
                         if layout["fresh"][chain_cursor]:
                             break
                         chain_cursor = layout["prev_adj"][chain_cursor]
+
+                # Flag disabled `loop_to_start` anchor clip (runtime requires raw first_clip_index).
+                first_idx = layout["first_clip_idx"]
+                if box["loop_to_start"] and first_idx is not None and first_idx != idx:
+                    loop_box = boxes[first_idx]
+                    if (
+                        loop_box.get("disabled")
+                        and loop_box["id"] not in queued_ids
+                        and loop_box["id"] not in seen_upstream_for_box
+                    ):
+                        seen_upstream_for_box.add(loop_box["id"])
+                        up_status = statuses.get(loop_box["id"], "done")
+                        is_pending = up_status == "pending"
+                        push({
+                            "id": f"upstream_prerequisite_missing:disabled_loop:{box['id']}<-{loop_box['id']}",
+                            "kind": "upstream_prerequisite_missing",
+                            "severity": "error" if is_pending else "warning",
+                            "box_id": box["id"],
+                            "box_number": box["number"],
+                            "prev_box_id": loop_box["id"],
+                            "prev_box_number": loop_box["number"],
+                            "title": "Disabled loop-to-start anchor clip",
+                            "message": (
+                                f"Clip {box['number']} loops back to Clip {loop_box['number']}, which is muted (disabled)."
+                            ),
+                            "suggestion": (
+                                f"Turn off Loop to start on Clip {box['number']} or unmute Clip {loop_box['number']}."
+                            ),
+                            "auto_fixable": False,
+                            "fix_action": None,
+                            "fix_target": None,
+                            "details": {
+                                "dependency_kind": "loop",
+                                "disabled_box_id": loop_box["id"],
+                                "disabled_box_number": loop_box["number"],
+                                "upstream_status": up_status,
+                            },
+                        })
+
+                # Warn (non-blocking) when an active clip explicitly pins a disabled clip.
+                if has_disabled_box:
+                    if box["memory"] in ("selected", "framepack"):
+                        for item in box["memories"]:
+                            pin_idx = layout["index_by_id"].get(item["box"])
+                            if pin_idx is None or not boxes[pin_idx].get("disabled"):
+                                continue
+                            pin_box = boxes[pin_idx]
+                            push({
+                                "id": f"upstream_prerequisite_missing:disabled_pin:{box['id']}<-{pin_box['id']}",
+                                "kind": "upstream_prerequisite_missing",
+                                "severity": "warning",
+                                "box_id": box["id"],
+                                "box_number": box["number"],
+                                "prev_box_id": pin_box["id"],
+                                "prev_box_number": pin_box["number"],
+                                "title": "Pinned visual memory clip is muted",
+                                "message": (
+                                    f"Clip {box['number']} explicitly pins Clip {pin_box['number']} for visual memory, "
+                                    f"but Clip {pin_box['number']} is muted (disabled) and will be skipped."
+                                ),
+                                "suggestion": (
+                                    f"Unmute Clip {pin_box['number']} to restore this pin, or remove the pin from Clip {box['number']}."
+                                ),
+                                "auto_fixable": False,
+                                "fix_action": None,
+                                "fix_target": None,
+                                "details": {
+                                    "dependency_kind": "disabled_pin",
+                                    "pin_source": "box_memories",
+                                    "disabled_box_id": pin_box["id"],
+                                    "disabled_box_number": pin_box["number"],
+                                },
+                            })
+                    if box["memory"] in ("cast", "framepack") and norm["bible_entities"]:
+                        if scan_index is None:
+                            scan_index = _build_scan_index(norm, layout)
+                        pin_entity_ids: list[str] = []
+                        if box["memory"] == "cast":
+                            if isinstance(curr_sched, dict):
+                                pin_entity_ids.extend(curr_sched.get("entities") or ())
+                                if not box["new_scene"] and curr_sched.get("place"):
+                                    pin_entity_ids.append(curr_sched["place"])
+                        else:
+                            pin_entity_ids.extend(sorted(scan_index["box_entities"][idx]))
+                        if pin_entity_ids:
+                            pin_scope = scan_index["track_scope"]
+                            pin_index_by_id = layout["index_by_id"]
+                            pin_played = (
+                                scan_index["effective_frames"]
+                                if box["memory"] == "framepack"
+                                else layout["played"]
+                            )
+                            pin_mentioned = scan_index["mentioned_images"]
+                            for ent_id in dict.fromkeys(pin_entity_ids):
+                                ent = norm["bible_entities"].get(ent_id)
+                                if (
+                                    ent is None
+                                    or not ent.get("pins")
+                                    or _shown_by_picture(
+                                        box,
+                                        pin_index_by_id,
+                                        idx,
+                                        ent,
+                                        scope=pin_scope,
+                                        mentioned_cache=pin_mentioned,
+                                    )
+                                ):
+                                    continue
+                                look_start = _look_scope.active_look_start(
+                                    ent, (), idx, position=pin_index_by_id, scope=pin_scope
+                                )
+                                all_valid_pins = _look_scope.valid_entity_pins(
+                                    ent,
+                                    (),
+                                    idx,
+                                    position=pin_index_by_id,
+                                    scope=pin_scope,
+                                    look_start=look_start,
+                                    played_frames_fn=lambda src: pin_played[src],
+                                )
+                                if not all_valid_pins:
+                                    continue
+                                winning_pin = max(all_valid_pins)
+                                pin_idx = winning_pin[1]
+                                if not boxes[pin_idx].get("disabled"):
+                                    continue
+                                pin_box = boxes[pin_idx]
+                                push({
+                                    "id": f"upstream_prerequisite_missing:disabled_entity_pin:{box['id']}<-{pin_box['id']}:{ent_id}",
+                                    "kind": "upstream_prerequisite_missing",
+                                    "severity": "warning",
+                                    "box_id": box["id"],
+                                    "box_number": box["number"],
+                                    "prev_box_id": pin_box["id"],
+                                    "prev_box_number": pin_box["number"],
+                                    "title": "Pinned Story bible clip is muted",
+                                    "message": (
+                                        f"Clip {box['number']} references {ent['name']}, whose Story bible pin targets "
+                                        f"muted (disabled) Clip {pin_box['number']} and will be skipped."
+                                    ),
+                                    "suggestion": (
+                                        f"Unmute Clip {pin_box['number']} to restore the pin for {ent['name']}, "
+                                        f"or update the Story bible pin."
+                                    ),
+                                    "auto_fixable": False,
+                                    "fix_action": None,
+                                    "fix_target": None,
+                                    "details": {
+                                        "dependency_kind": "disabled_pin",
+                                        "pin_source": "story_bible",
+                                        "entity_id": ent_id,
+                                        "entity_name": ent["name"],
+                                        "disabled_box_id": pin_box["id"],
+                                        "disabled_box_number": pin_box["number"],
+                                    },
+                                })
 
                 if has_unqueued_blocking:
                     if scan_index is None:
@@ -1937,8 +2171,8 @@ def run_continuity_preflight(
                             })
 
                 # --- Rule 1: Disconnected Same-Scene Cut (cut: true, new_scene: false, memory: 'off') ---
-                if prev_any is not None and box["cut"] and not box["new_scene"] and box["memory"] == "off":
-                    prev_box = boxes[prev_any]
+                if prev_active is not None and box["cut"] and not box["new_scene"] and box["memory"] == "off":
+                    prev_box = boxes[prev_active]
                     carried_place = active_place if not curr_place else curr_place
                     target_mem = "cast" if _has_cast_binding(box, carried_place) else "scene"
                     push({
@@ -1970,8 +2204,8 @@ def run_continuity_preflight(
                     })
 
                 # --- Rule 2: Same-Scene Place / Cast Drop or Unannounced Subject Pop-In ---
-                if prev_any is not None and not is_new_scene:
-                    prev_box = boxes[prev_any]
+                if prev_active is not None and not is_new_scene:
+                    prev_box = boxes[prev_active]
                     # 2A & 2B: schedule.place vanished or jumped without new_scene
                     if active_place and not curr_place:
                         place_ent = norm["bible_entities"].get(active_place)
@@ -2035,7 +2269,7 @@ def run_continuity_preflight(
                         })
 
                     # 2C: Unannounced Subject Pop-In ("person showing from nowhere")
-                    prev_subjects = subjects_by_idx[prev_any]
+                    prev_subjects = subjects_by_idx[prev_active]
                     prev_subject_keys = {s["key"] for s in prev_subjects}
                     baseline_keys = prev_subject_keys if join == "continue" else (prev_subject_keys | set(scene_on_set.keys()))
                     if curr_subjects and (prev_subjects or scene_on_set):
