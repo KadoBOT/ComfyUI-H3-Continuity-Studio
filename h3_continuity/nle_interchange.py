@@ -1363,7 +1363,9 @@ def _collect_interchange_model(
         entry = seg_map.get(box.id) or seg_map.get(f"__idx_{idx}")
         played = _entry_played_frames(entry) if entry else 0
         if entry and entry.get("stack"):
-            ti = 0
+            head_h = max(0, int(entry.get("trim_head_handle") or 0))
+            tail_h = max(0, int(entry.get("trim_tail_handle") or 0))
+            ti = head_h
             audio_trim_in = int(entry.get("trim_in") or 0)
             _, _, fallback_vis, _, _, _ = _trim_bounds(parsed, idx, int(getattr(box, "frames", 0) or 0))
             vis = played if played > 0 else fallback_vis
@@ -1371,7 +1373,7 @@ def _collect_interchange_model(
             speed = 1.0
             reverse = False
             pitch = True
-            full_src_frames = max(1, vis)
+            full_src_frames = max(1, head_h + vis + tail_h)
         else:
             played = played or int(getattr(box, "frames", 0) or 0)
             ti, trimmed_src, vis, speed, reverse, pitch = _trim_bounds(

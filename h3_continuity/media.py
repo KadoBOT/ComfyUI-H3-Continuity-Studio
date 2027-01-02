@@ -433,9 +433,14 @@ def assemble_entry_audio(
         context = int(entry.get("context_frames") or 0) if entry is not None else 0
         trim_start = int(entry.get("trim_start_frames") or 0) if entry is not None else 0
         front = context + trim_start
+        prev_head = (
+            max(0, int(prev_entry.get("trim_head_handle") or 0))
+            if (prev_entry is not None and "stack" in prev_entry)
+            else 0
+        )
         contiguous = (continues_prev and prev_entry is not None and not break_seam and not prev_break
                       and entry is not None and first == 0 and prev_played is not None
-                      and prev_first + prev_count == prev_played)
+                      and prev_first + prev_count == prev_head + prev_played)
         local = (carried_local_sample(prev_entry, prev_end_sample, entry, first, sr)
                  if contiguous and wave is not None else None)
         if wave is not None and sr:

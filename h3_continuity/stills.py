@@ -726,7 +726,7 @@ def resolve_pixel_source(resolved, pin):
             raise ValueError(f"H3 still source {pin['box']!r} has no composited video")
         path = _file(seq_folder, stack_entry, True)
         fps = (stack_entry.get('video') or {}).get('fps') or pin.get('fps') or rules.FPS
-        video_frame = int(resolved['video_frame'])
+        video_frame = stacks.head_handle_frames(stack_entry) + max(0, int(resolved['video_frame']))
         return path, False, stack_entry, fps, video_frame
     path, is_last_png = _pixel_source_path(directory, entry, pin)
     fps = (entry.get('video') or {}).get('fps') or pin.get('fps') or rules.FPS

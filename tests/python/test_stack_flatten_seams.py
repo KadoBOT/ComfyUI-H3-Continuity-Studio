@@ -223,6 +223,8 @@ class StackAndFlattenSeamTests(unittest.TestCase):
         self.assertEqual(stack_trim["context_frames"], 22)
         self.assertEqual(stack_trim["frames"], 22 + 24)
         self.assertEqual(stack_trim["played"], 24)
+        self.assertEqual(stack_trim["trim_head_handle"], 0)
+        self.assertEqual(stack_trim["trim_tail_handle"], 10)
         self.assertTrue(stack_trim.get("carried_audio"))
         self.assertEqual(stack_trim.get("carried_from"), seg1_t["created"])
         self.assertEqual(stack_trim.get("audio_pin"), {"start_tick": 2, "ticks": 8})
@@ -232,11 +234,11 @@ class StackAndFlattenSeamTests(unittest.TestCase):
         self.assertNotIn("base_frames", stack_trim)
 
         w_trim = store.load_waveform(self.folder, stack_trim)
-        self.assertEqual(w_trim.shape[1], ctx_s + timing.sample_at_frame(24, RATE))
+        self.assertEqual(w_trim.shape[1], ctx_s + timing.sample_at_frame(24 + 10, RATE))
         self.assertTrue(torch.allclose(w_trim[:, :ctx_s], torch.full((2, ctx_s), 0.25)))
 
         mp4_trim_samples, mp4_trim_sr = _decode_mp4_audio_samples(os.path.join(self.folder, stack_trim["video"]["file"]))
-        expected_trim_mp4 = round(timing.sample_at_frame(24, RATE) * mp4_trim_sr / RATE)
+        expected_trim_mp4 = round(timing.sample_at_frame(24 + 10, RATE) * mp4_trim_sr / RATE)
         self.assertAlmostEqual(mp4_trim_samples, expected_trim_mp4, delta=2500)
 
     def test_all_three_stitchers_detect_overlap_seam_for_eligible_stack(self):
@@ -380,11 +382,13 @@ class StackAndFlattenSeamTests(unittest.TestCase):
         st_ti = view_ti["segments"][1]
         self.assertEqual(st_ti["context_frames"], 0)
         self.assertEqual(st_ti["frames"], 28)
+        self.assertEqual(st_ti["trim_head_handle"], 6)
+        self.assertEqual(st_ti["trim_tail_handle"], 0)
         self.assertNotIn("overlap", st_ti["video"])
         self.assertNotIn("carried_audio", st_ti)
         self.assertNotIn("carried_from", st_ti)
         self.assertNotIn("audio_pin", st_ti)
-        self.assertEqual(store.load_waveform(self.folder, st_ti).shape[1], timing.sample_at_frame(28, RATE))
+        self.assertEqual(store.load_waveform(self.folder, st_ti).shape[1], timing.sample_at_frame(6 + 28, RATE))
 
         # 2. Visual patch replacing frame 0 disables incoming continuity.
         tl_p, manifest_p, _, seg2_p = self._two_clip_continuing_setup()
@@ -942,14 +946,14 @@ class StackAndFlattenSeamTests(unittest.TestCase):
         self.assertGreaterEqual(stacks.STACK_FORMAT_VERSION, 3)
         duck_patch = {"id": "p_duck", "kind": "audio_patch", "in_frame": 4, "out_frame": 20, "audio_mode": "duck", "gain_db": -6.0}
         tl, manifest, _, seg2 = self._two_clip_continuing_setup(clip2_patches=[duck_patch])
-        v3_digest = stacks.sources(self.folder, tl, 1, seg2, manifest=manifest)
-        self.assertIsNotNone(v3_digest)
+        cur_digest = stacks.sources(self.folder, tl, 1, seg2, manifest=manifest)
+        self.assertIsNotNone(cur_digest)
         with mock.patch.object(stacks, "STACK_FORMAT_VERSION", 2):
             v2_digest = stacks.sources(self.folder, tl, 1, seg2, manifest=manifest)
-        self.assertNotEqual(v2_digest, v3_digest)
+        self.assertNotEqual(v2_digest, cur_digest)
 
     def test_stack_format_version_4_and_exit_mode_invalidate_cached_stack(self):
-        self.assertEqual(stacks.STACK_FORMAT_VERSION, 4)
+        self.assertGreaterEqual(stacks.STACK_FORMAT_VERSION, 4)
         tl_keep, manifest_keep, _, seg2, _ = self._three_clip_fast_patch_setup(
             {"kind": "ai_chunk", "in_frame": 17, "out_frame": 34, "exit_mode": "keep_ending", "audio_mode": "keep_original"},
             f2=51,
@@ -972,6 +976,16 @@ class StackAndFlattenSeamTests(unittest.TestCase):
         cont_digest = stacks.sources(self.folder, tl_cont, 1, seg2, manifest=manifest_cont)
         self.assertIsNotNone(cont_digest)
         self.assertNotEqual(v4_digest, cont_digest)
+
+    def test_stack_format_version_5_invalidates_v4_cached_stack(self):
+        self.assertEqual(stacks.STACK_FORMAT_VERSION, 5)
+        duck_patch = {"id": "p_duck", "kind": "audio_patch", "in_frame": 4, "out_frame": 20, "audio_mode": "duck", "gain_db": -6.0}
+        tl, manifest, _, seg2 = self._two_clip_continuing_setup(clip2_patches=[duck_patch])
+        v5_digest = stacks.sources(self.folder, tl, 1, seg2, manifest=manifest)
+        self.assertIsNotNone(v5_digest)
+        with mock.patch.object(stacks, "STACK_FORMAT_VERSION", 4):
+            v4_digest = stacks.sources(self.folder, tl, 1, seg2, manifest=manifest)
+        self.assertNotEqual(v4_digest, v5_digest)
 
     def test_archived_takes_mismatched_length_and_silent_audio_source_take(self):
         t1 = "2026-12-01T15:00:00"
@@ -1501,6 +1515,8 @@ class StackAndFlattenSeamTests(unittest.TestCase):
 
         self.assertEqual(st_ti["context_frames"], 0)
         self.assertEqual(st_ti["played"], f2 - 6)
+        self.assertEqual(st_ti["trim_head_handle"], 6)
+        self.assertEqual(st_ti["trim_tail_handle"], 0)
         self.assertNotIn("carried_from", st_ti)
         self.assertNotIn("carried_audio", st_ti)
         self.assertNotIn("overlap", st_ti["video"])
@@ -1509,10 +1525,10 @@ class StackAndFlattenSeamTests(unittest.TestCase):
 
         self.assertEqual(st_ti.get("base_created"), seg2_ti["created"])
         self.assertEqual(st_ti.get("base_frames"), seg2_ti["frames"])
-        self.assertEqual(st_ti.get("base_offset_frames"), ctx + 6)
+        self.assertEqual(st_ti.get("base_offset_frames"), ctx)
         self.assertTrue(media.continuation_seam_eligible(st_ti, seg3_ti))
         self.assertAlmostEqual(
-            media.carried_local_sample(st_ti, timing.sample_at_frame(f2 - 6, RATE), seg3_ti, 0, RATE),
+            media.carried_local_sample(st_ti, timing.sample_at_frame(6 + (f2 - 6), RATE), seg3_ti, 0, RATE),
             media.carried_local_sample(seg2_ti, native_end2, seg3_ti, 0, RATE),
             delta=1,
         )
