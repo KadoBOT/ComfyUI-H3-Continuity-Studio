@@ -134,6 +134,38 @@ def for_box(timeline, index, context, sources):
     return result
 
 
+def slice_window(timeline, slot, start_sec, end_sec, sources):
+    """Slice `slot` from `sources` over timeline window `[start_sec, end_sec)`.
+
+    Timed `timeline.audio_clips` are sampled via `samples` on the same absolute sample clock as `for_box`.
+    Raw wired inputs (`audio1`..`audio3` without a timed audio clip) are sliced directly to `[start_sec, end_sec)`
+    with zero-padding for out-of-range samples.
+    """
+    source = sources.get(slot)
+    if source is None:
+        return None
+    rate = int(source["sample_rate"])
+    first, last = round(start_sec * rate), round(end_sec * rate)
+    if last < first:
+        last = first
+    clip = next((item for item in timeline.audio_clips if item["slot"] == slot), None)
+    if clip is not None:
+        windows = audio_windows.resolve(clip, rules.base_audio_box_spans(timeline))
+        chunk = samples(source, windows, first, last, audio_windows.clock(clip, windows))
+        return {"waveform": chunk, "sample_rate": rate}
+    wave = source["waveform"]
+    if wave.ndim == 2:
+        wave = wave.unsqueeze(0)
+    elif wave.ndim == 1:
+        wave = wave.unsqueeze(0).unsqueeze(0)
+    chunk = wave.new_zeros((*wave.shape[:-1], last - first))
+    lo = max(0, first)
+    hi = min(wave.shape[-1], last)
+    if hi > lo:
+        chunk[..., lo - first : hi - first] = wave[..., lo:hi]
+    return {"waveform": chunk, "sample_rate": rate}
+
+
 def samples(source, windows, first, last, placement=None):
     """Sample mapped windows on one absolute clock, retaining the captured source rounding phase."""
     rate, wave = source['sample_rate'], source['waveform']

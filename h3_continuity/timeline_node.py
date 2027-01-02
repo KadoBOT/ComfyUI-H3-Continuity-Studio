@@ -5217,7 +5217,7 @@ class H3C_Timeline(io.ComfyNode):
                 prior_video, prior_audio = store.load_segment_latents(folder, prior_entry)
                 ge_dir = str(ge_spec["direction"])
                 ge_anchor_ctx = int(ge_spec.get("anchor_context_frames") or context)
-                ge_carry_audio = bool(ge_spec.get("carry_audio", effective_carry_audio))
+                ge_carry_audio = False if pin_target_audio else bool(ge_spec.get("carry_audio", effective_carry_audio))
                 ge_audio_cont = str(ge_spec.get("audio_continuation") or parsed.audio_continuation)
                 ge_audio_feather = int(ge_spec.get("audio_feather", parsed.audio_feather) or 0)
                 ge_halo_ticks = int(ge_spec.get("halo_ticks", generative_extend.DEFAULT_HALO_TICKS) or generative_extend.DEFAULT_HALO_TICKS)
@@ -5522,7 +5522,22 @@ class H3C_Timeline(io.ComfyNode):
                 raise ValueError(f"H3 Timeline: box {next_index + 2} has no compatible saved overlap; "
                                  "render the remaining boxes to rebuild continuity")
         if pin_slot is not None:
-            latent = latents.pin_target_audio(latent, effective_audios[next_index][pin_slot], audio_vae, node="H3 Timeline")
+            pin_audio = effective_audios[next_index][pin_slot]
+            if ge_active and ge_stitch_meta is not None:
+                base_start = rules.base_start(parsed, next_index)
+                ext_anchor_ctx = int(ge_stitch_meta["anchor_context_frames"])
+                ext_new_frames = int(ge_stitch_meta["generated_new_frames"])
+                ext_base_played = int(ge_stitch_meta["base_played"])
+                if ge_dir == "head":
+                    pin_start_sec = base_start
+                    pin_end_sec = base_start + (ext_new_frames + ext_anchor_ctx) / timing.FPS
+                else:
+                    pin_start_sec = base_start + (ext_base_played - ext_anchor_ctx) / timing.FPS
+                    pin_end_sec = base_start + (ext_base_played + ext_new_frames) / timing.FPS
+                sliced_pin = audio_tracks.slice_window(parsed, pin_slot, pin_start_sec, pin_end_sec, audios)
+                if sliced_pin is not None:
+                    pin_audio = sliced_pin
+            latent = latents.pin_target_audio(latent, pin_audio, audio_vae, node="H3 Timeline")
             box.notes.append(f"Target audio pinned from {pin_slot} (audio_noise_mask = 0.0).")
         from . import protection, scene_lora
         base_protection = protection.source_info(
