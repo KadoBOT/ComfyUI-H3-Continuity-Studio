@@ -295,6 +295,7 @@ Streaming scene-aware continuous latent master exporter (`H3C_ExportContinuousLa
 | `export_stems`, `stem_format` | bool, combo, advanced | Export aligned lossless audio stems (`wav` or `flac`) alongside the continuous movie. |
 | `export_subtitles`, `subtitle_format`, `subtitle_source`, `subtitle_include_speakers`, `burn_in_captions` | bool, combo, advanced | Paired `.srt`/`.vtt` sidecar export and streaming per-frame Pillow caption burn-in when a timeline is supplied. |
 | `in_frame`, `out_frame` | int, advanced | Frame-accurate `[in_frame, out_frame)` range export (`-1` = full sequence). |
+| `timeline` | string, optional, advanced | Optional Timeline JSON for paired `.srt`/`.vtt` subtitle sidecars and burned-in captions (default `""`; required when `export_subtitles` or `burn_in_captions` is enabled on an unlinked standalone node). |
 
 `H3C_ExportContinuousLatent` exposes no ComfyUI node widget input for `room_tone_matching`—room-tone cross-bedding runs by default and falls back to raw de-click only when `room_tone_matching=False` is supplied through the delivery/API spec (see [Room-Tone Matching](../output/delivery-and-nle-export.md#room-tone-matching)).
 
