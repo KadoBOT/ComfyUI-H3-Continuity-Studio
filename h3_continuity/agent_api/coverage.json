@@ -810,6 +810,12 @@
         "h3_timeline_status"
       ]
     },
+    "GET /h3c/timeline/generations/history": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_generations_history"
+      ]
+    },
     "POST /h3c/timeline/takes": {
       "status": "mcp_covered",
       "tools": [
@@ -1170,7 +1176,8 @@
         "h3_takes_use",
         "h3_takes_clear",
         "h3_takes_rate",
-        "h3_takes_delete"
+        "h3_takes_delete",
+        "h3_generations_history"
       ],
       "source": "docs/MCP.md"
     },
