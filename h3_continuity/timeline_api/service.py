@@ -615,7 +615,8 @@ class TimelineAPI:
             native = next((take for take in sequence.saved if take["folder"] == chosen["folder"]),None)
             if native is None or sequence.why(native): raise APIError("take_incompatible","Take no longer fits this Timeline and its saved neighbours.",status=409)
             unit_id = body["kind"]+":"+body["box"]
-            unit = next(item for item in self.planner._units(updated) if item["id"] == unit_id)
+            include_kw = {"include_box_ids": (body["box"],)} if body["kind"] == "box" else {"include_bridge_ids": (body["box"],)}
+            unit = next(item for item in self.planner._units(updated, **include_kw) if item["id"] == unit_id)
             inspector = self.artifacts or Artifacts(self.records,self.assets.roots["output"])
             inspector._inspect(folder/chosen["folder"]/native["entry"]["video"]["file"],updated,
                 {"audio_sample_rate":native["entry"].get("audio_sample_rate")},unit["frames"])
@@ -663,7 +664,12 @@ class TimelineAPI:
                 if isinstance(error,APIError): raise
                 raise uncertain from None
         # The native lock is released; the durable lease excludes other writers.
-        unit = next(item for item in self.planner._units(updated) if item["id"] == intent["unit_id"])
+        include_kw = (
+            {"include_box_ids": (chosen["box_id"],)}
+            if chosen["kind"] == "box"
+            else {"include_bridge_ids": (chosen["box_id"],)}
+        )
+        unit = next(item for item in self.planner._units(updated, **include_kw) if item["id"] == intent["unit_id"])
         self.records.put_blob_record("unit",{"id":project["id"]+":"+unit["id"],"verified":True,
             "input_sha256":unit["input_sha256"],"native_sha256":after["unit_evidence"][unit["id"]],"take_id":chosen["id"]})
         return self._project_dto(self.records.finish_mutation(operation["id"],intent["body"],intent["prepared"]))

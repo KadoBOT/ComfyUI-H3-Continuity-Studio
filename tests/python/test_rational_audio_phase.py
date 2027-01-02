@@ -66,14 +66,25 @@ def _build_comfy_stubs():
     input_impl_mod.__path__ = []
     video_types_mod = types.ModuleType("comfy_api.latest._input_impl.video_types")
     video_types_mod.set_video_color_properties = lambda *a, **kw: None
+    video_types_mod.video_stream_color_space = lambda *a, **kw: None
 
     comfy_extras_mod = types.ModuleType("comfy_extras")
     comfy_extras_mod.__path__ = []
     nodes_audio_mod = types.ModuleType("comfy_extras.nodes_audio")
     nodes_audio_mod.load = lambda *a, **kw: None
+    nodes_video_mod = types.ModuleType("comfy_extras.nodes_video")
+    nodes_video_mod.LoadVideo = type("LoadVideo", (), {})
+    nodes_video_mod.GetVideoComponents = type("GetVideoComponents", (), {})
+    nodes_h3_mod = types.ModuleType("comfy_extras.nodes_minimax_h3")
+    comfy_extras_mod.nodes_minimax_h3 = nodes_h3_mod
 
     server_mod = types.ModuleType("server")
     server_mod.PromptServer = types.SimpleNamespace(instance=None)
+
+    nodes_mod = types.ModuleType("nodes")
+    nodes_mod.LoadImage = type("LoadImage", (), {})
+    nodes_mod.SaveImage = type("SaveImage", (), {})
+    nodes_mod.NODE_CLASS_MAPPINGS = {}
 
     execution_mod = types.ModuleType("comfy_execution")
     graph_utils_mod = types.ModuleType("comfy_execution.graph_utils")
@@ -92,6 +103,9 @@ def _build_comfy_stubs():
         "comfy_api.latest._input_impl.video_types": video_types_mod,
         "comfy_extras": comfy_extras_mod,
         "comfy_extras.nodes_audio": nodes_audio_mod,
+        "comfy_extras.nodes_video": nodes_video_mod,
+        "comfy_extras.nodes_minimax_h3": nodes_h3_mod,
+        "nodes": nodes_mod,
         "server": server_mod,
         "comfy_execution": execution_mod,
         "comfy_execution.graph_utils": graph_utils_mod,
@@ -662,6 +676,452 @@ class RationalAudioTickPhaseTest(unittest.TestCase):
         self.assertGreater(float(sa[..., t1:t2].abs().max()), 0.0)
         self.assertEqual(float(sa[..., t2:].abs().max()), 0.0)
         self.assertEqual(stats["silent_frame_spans"], [(56, 90), (124, 158)])
+
+    def test_clip_edits_preserve_audio_tail_helper(self):
+        import json
+        from h3_continuity import patches, stacks
+        from h3_continuity import timeline as rules
+
+        def _parse_doc(box0_extra=None):
+            b0 = {"id": "b1", "frames": 141, "prompt": "Scene 1.", "cut": True}
+            if box0_extra:
+                b0.update(box0_extra)
+            doc = {
+                "version": 1,
+                "prompt": "",
+                "requires": [patches.FEATURE],
+                "boxes": [
+                    b0,
+                    {"id": "b2", "frames": 119, "prompt": "Scene 2.", "cut": False},
+                ],
+            }
+            return rules.parse(json.dumps(doc))
+
+        def _patch(
+            in_f,
+            out_f,
+            *,
+            kind="ai_chunk",
+            bypass=False,
+            audio_mode="keep_original",
+            exit_mode="keep_ending",
+            snapped_start=None,
+            snapped_end=None,
+        ):
+            p = {
+                "id": f"p_{in_f}_{out_f}",
+                "kind": kind,
+                "in_frame": in_f,
+                "out_frame": out_f,
+                "bypass": bypass,
+                "audio_mode": audio_mode,
+            }
+            if kind in ("ai_chunk", "keyframe_chunk"):
+                p["exit_mode"] = exit_mode
+                if snapped_start is not None:
+                    p["snapped_start"] = snapped_start
+                if snapped_end is not None:
+                    p["snapped_end"] = snapped_end
+            if kind == "keyframe_chunk":
+                p["keyframe_image"] = {"filename": "kf.png", "subfolder": "", "type": "input"}
+            return p
+
+        # Unedited clip preserves tail
+        tl_plain = _parse_doc()
+        self.assertTrue(stacks.clip_edits_preserve_audio_tail(tl_plain, 0, 22, expected_played_frames=141))
+        self.assertFalse(stacks.has_clip_edits(tl_plain, 0))
+
+        # Interior patch [20, 60) and exact non-overlapping boundary [0, 119) preserve tail while has_clip_edits stays True
+        for p in (_patch(20, 60), _patch(0, 119), _patch(10, 50, kind="audio_patch", audio_mode="mute")):
+            tl_int = _parse_doc({"patches": [p]})
+            self.assertTrue(stacks.has_clip_edits(tl_int, 0))
+            self.assertTrue(stacks.clip_edits_preserve_audio_tail(tl_int, 0, 22, expected_played_frames=141))
+
+        # Bypassed patch covering the tail preserves tail
+        tl_bypass = _parse_doc({"patches": [_patch(119, 141, bypass=True)]})
+        self.assertFalse(stacks.has_clip_edits(tl_bypass, 0))
+        self.assertTrue(stacks.clip_edits_preserve_audio_tail(tl_bypass, 0, 22, expected_played_frames=141))
+
+        # audio_pitch_preserve=False at default speed 1.0 preserves tail while has_clip_edits stays True
+        tl_pitch = _parse_doc({"audio_pitch_preserve": False})
+        self.assertTrue(stacks.has_clip_edits(tl_pitch, 0))
+        self.assertTrue(stacks.clip_edits_preserve_audio_tail(tl_pitch, 0, 22, expected_played_frames=141))
+
+        # Reset cases: trim_in, trim_out, speed, reverse, freeze, source_take, audio_source_take, overlapping patches
+        reset_cases = [
+            ("trim_in", {"trim_in": 1}),
+            ("trim_out", {"trim_out": 140}),
+            ("speed", {"speed": 1.25}),
+            ("reverse", {"reverse": True}),
+            ("freeze", {"freeze": {"source_take": "t0", "source_frame": 10, "frames": 141}}),
+            ("source_take", {"source_take": "t_alt"}),
+            ("audio_source_take", {"audio_source_take": "t_aud"}),
+            ("tail_patch_1f_overlap", {"patches": [_patch(118, 120)]}),
+            ("tail_patch_full", {"patches": [_patch(119, 141)]}),
+            ("tail_audio_patch", {"patches": [_patch(120, 130, kind="audio_patch", audio_mode="duck")]}),
+            ("continue_to_end_ai_chunk", {"patches": [_patch(20, 60, exit_mode="continue_to_end")]}),
+            (
+                "continue_to_end_keyframe_chunk",
+                {"patches": [_patch(20, 60, kind="keyframe_chunk", exit_mode="continue_to_end")]},
+            ),
+            ("snapped_end_crosses_tail", {"patches": [_patch(20, 118, snapped_end=124)]}),
+            ("snapped_end_crosses_tail_boundary", {"patches": [_patch(20, 119, snapped_end=124)]}),
+        ]
+        for label, extra in reset_cases:
+            with self.subTest(case=label):
+                tl = _parse_doc(extra)
+                self.assertFalse(stacks.clip_edits_preserve_audio_tail(tl, 0, 22, expected_played_frames=141))
+
+        # Suffix smaller than patches.GRID_BASE regenerates through tail even when raw out_frame == tail_start_clip
+        tl_short_suffix = _parse_doc({"patches": [_patch(20, 141 - (patches.GRID_BASE - 1))]})
+        self.assertFalse(
+            stacks.clip_edits_preserve_audio_tail(
+                tl_short_suffix, 0, patches.GRID_BASE - 1, expected_played_frames=141
+            )
+        )
+
+        # Bypassed continue_to_end patch still preserves tail
+        tl_bypass_cte = _parse_doc({"patches": [_patch(20, 60, exit_mode="continue_to_end", bypass=True)]})
+        self.assertTrue(stacks.clip_edits_preserve_audio_tail(tl_bypass_cte, 0, 22, expected_played_frames=141))
+
+        # Expected played frames mismatch returns False
+        self.assertFalse(stacks.clip_edits_preserve_audio_tail(tl_plain, 0, 22, expected_played_frames=124))
+        # Out-of-range index returns False
+        self.assertFalse(stacks.clip_edits_preserve_audio_tail(tl_plain, 99, 22))
+
+    def _run_timeline_execute_continuation(
+        self,
+        folder,
+        name,
+        manifest,
+        doc,
+        *,
+        context_frames=22,
+        target_frames=141,
+        tail_carry_override=None,
+    ):
+        import json
+        from h3_continuity import conditioning, timeline_node
+
+        target_lat, _, _ = _make_av_latent(target_frames, seed=4242)
+
+        def _fake_encode(box, *_a, **_kw):
+            return [], target_lat
+
+        patchers = [
+            mock.patch.object(store, "sequence_dir", return_value=folder),
+            mock.patch.object(conditioning, "encode", side_effect=_fake_encode),
+            mock.patch.object(timeline_node, "resolve_continuation_guide", return_value=(False, None)),
+        ]
+        if tail_carry_override is not None:
+            patchers.append(mock.patch.object(timeline_node, "_resolve_tail_carry", return_value=tail_carry_override))
+        store.write_manifest(folder, manifest)
+        with patchers[0], patchers[1], patchers[2]:
+            if len(patchers) == 4:
+                with patchers[3]:
+                    out = timeline_node.H3C_Timeline.execute(
+                        clip=object(),
+                        vae=object(),
+                        name=name,
+                        width=32,
+                        height=32,
+                        context_frames=context_frames,
+                        carry_audio=True,
+                        timeline=json.dumps(doc),
+                    )
+            else:
+                out = timeline_node.H3C_Timeline.execute(
+                    clip=object(),
+                    vae=object(),
+                    name=name,
+                    width=32,
+                    height=32,
+                    context_frames=context_frames,
+                    carry_audio=True,
+                    timeline=json.dumps(doc),
+                )
+        # NodeOutput returns tuple: (positive, negative, latent, segment, seed, prompt, info)
+        args = out.args if hasattr(out, "args") else out
+        return args[2], args[3]
+
+    def _save_base_segment(self, folder, *, index, box_id, frames, context_frames, created, carried_from=None, seed=100):
+        stem = f"seg_{index:04d}"
+        _, v, a = _make_av_latent(frames, seed=seed)
+        entry = {
+            "index": index,
+            "stem": stem,
+            "frames": frames,
+            "context_frames": context_frames,
+            "carried_audio": context_frames > 0,
+            "latent_width": 32,
+            "latent_height": 32,
+            "created": created,
+            "timeline": {"box": box_id},
+        }
+        if carried_from is not None:
+            entry["carried_from"] = carried_from
+        store.save_segment(folder, entry, v, a, None)
+        return entry, v, a
+
+    def test_timeline_execute_preserves_and_resets_cumulative_frames(self):
+        from h3_continuity import patches
+
+        with tempfile.TemporaryDirectory() as folder:
+            seg1, v1, a1 = self._save_base_segment(
+                folder, index=1, box_id="b1", frames=141, context_frames=0, created="2026-12-29T10:00:01", seed=101
+            )
+            manifest = {"version": 1, "name": "seq_edit_clock", "segments": [seg1], "takes": []}
+
+            def _doc_for(box0_extra=None):
+                b0 = {"id": "b1", "frames": 141, "prompt": "Shot 1.", "cut": True}
+                if box0_extra:
+                    b0.update(box0_extra)
+                return {
+                    "version": 1,
+                    "prompt": "",
+                    "requires": [patches.FEATURE],
+                    "boxes": [
+                        b0,
+                        {"id": "b2", "frames": 119, "prompt": "Shot 2.", "cut": False},
+                    ],
+                }
+
+            # Preserved cases: interior patch, bypassed tail patch, audio_pitch_preserve=False at speed 1.0
+            preserved_cases = [
+                ("interior_patch", {
+                    "patches": [{
+                        "id": "p_int",
+                        "kind": "ai_chunk",
+                        "in_frame": 20,
+                        "out_frame": 60,
+                        "exit_mode": "keep_ending",
+                        "audio_mode": "keep_original",
+                        "bypass": False,
+                    }],
+                }),
+                ("bypassed_tail_patch", {
+                    "patches": [{
+                        "id": "p_byp",
+                        "kind": "ai_chunk",
+                        "in_frame": 119,
+                        "out_frame": 141,
+                        "exit_mode": "keep_ending",
+                        "audio_mode": "keep_original",
+                        "bypass": True,
+                    }],
+                }),
+                ("pitch_preserve_false_default_speed", {"audio_pitch_preserve": False}),
+            ]
+            for label, extra in preserved_cases:
+                with self.subTest(preserved=label):
+                    with mock.patch.object(timing, "seam_overlap_ticks", wraps=timing.seam_overlap_ticks) as seam_spy:
+                        _, plan = self._run_timeline_execute_continuation(
+                            folder, "seq_edit_clock", manifest, _doc_for(extra), context_frames=22, target_frames=141
+                        )
+                    self.assertEqual(plan.sequence.cumulative_frames, 141)
+                    self.assertIsNotNone(plan.carried_audio_source_start)
+                    self.assertGreater(seam_spy.call_count, 0)
+
+            # Reset cases: trim_in, trim_out, speed, reverse, freeze, audio_source_take, active tail patch
+            _, cropped_v, cropped_a = _make_av_latent(22, seed=202)
+            reset_cases = [
+                ("trim_in", {"trim_in": 4}, (v1, a1, None)),
+                ("trim_out", {"trim_out": 124}, (cropped_v, cropped_a, None)),
+                ("speed", {"speed": 1.25}, (cropped_v, cropped_a, None)),
+                ("reverse", {"reverse": True}, (cropped_v, cropped_a, None)),
+                ("freeze", {"freeze": {"source_take": seg1["created"], "source_frame": 10, "frames": 141}}, (cropped_v, cropped_a, None)),
+                ("source_take", {"source_take": seg1["created"]}, (v1, a1, None)),
+                ("audio_source_take", {"audio_source_take": seg1["created"]}, (v1, a1, None)),
+                ("active_tail_patch", {
+                    "patches": [{
+                        "id": "p_tail",
+                        "kind": "audio_patch",
+                        "in_frame": 118,
+                        "out_frame": 135,
+                        "audio_mode": "mute",
+                        "bypass": False,
+                    }],
+                }, (v1, a1, None)),
+                ("continue_to_end_patch", {
+                    "patches": [{
+                        "id": "p_cte",
+                        "kind": "ai_chunk",
+                        "in_frame": 20,
+                        "out_frame": 60,
+                        "exit_mode": "continue_to_end",
+                        "audio_mode": "keep_original",
+                        "bypass": False,
+                    }],
+                }, (v1, a1, None)),
+                ("snapped_end_tail_patch", {
+                    "patches": [{
+                        "id": "p_snap",
+                        "kind": "ai_chunk",
+                        "in_frame": 20,
+                        "out_frame": 118,
+                        "snapped_end": 124,
+                        "exit_mode": "keep_ending",
+                        "audio_mode": "keep_original",
+                        "bypass": False,
+                    }],
+                }, (v1, a1, None)),
+                ("cropped_tail_carry", {
+                    "patches": [{
+                        "id": "p_int_cropped",
+                        "kind": "ai_chunk",
+                        "in_frame": 20,
+                        "out_frame": 60,
+                        "exit_mode": "keep_ending",
+                        "audio_mode": "keep_original",
+                        "bypass": False,
+                    }],
+                }, (cropped_v, cropped_a, None)),
+            ]
+            for label, extra, carry_override in reset_cases:
+                with self.subTest(reset=label):
+                    with mock.patch.object(timing, "seam_overlap_ticks", wraps=timing.seam_overlap_ticks) as seam_spy:
+                        _, plan = self._run_timeline_execute_continuation(
+                            folder,
+                            "seq_edit_clock",
+                            manifest,
+                            _doc_for(extra),
+                            context_frames=22,
+                            target_frames=141,
+                            tail_carry_override=carry_override,
+                        )
+                    self.assertEqual(plan.sequence.cumulative_frames, 0)
+                    self.assertIsNone(plan.carried_audio_source_start)
+                    self.assertEqual(seam_spy.call_count, 0)
+
+            # Existing _layers_affect_tail guard still resets cumulative_frames even with an interior patch
+            from h3_continuity import timeline_node
+            with (
+                mock.patch.object(timeline_node, "_layers_affect_tail", return_value=True),
+                mock.patch.object(timing, "seam_overlap_ticks", wraps=timing.seam_overlap_ticks) as seam_spy,
+            ):
+                _, plan = self._run_timeline_execute_continuation(
+                    folder,
+                    "seq_edit_clock",
+                    manifest,
+                    _doc_for(preserved_cases[0][1]),
+                    context_frames=22,
+                    target_frames=141,
+                    tail_carry_override=(v1, a1, None),
+                )
+            self.assertEqual(plan.sequence.cumulative_frames, 0)
+            self.assertIsNone(plan.carried_audio_source_start)
+            self.assertEqual(seam_spy.call_count, 0)
+
+    def test_12_clip_141f_chain_with_interior_patches_stays_within_8_3ms_drift(self):
+        from h3_continuity import patches
+
+        context_frames = 22
+        clip_frames = 141
+        new_frames = clip_frames - context_frames  # 119
+        num_clips = 12
+
+        with tempfile.TemporaryDirectory() as folder:
+            seg1, v1, a1 = self._save_base_segment(
+                folder,
+                index=1,
+                box_id="b1",
+                frames=clip_frames,
+                context_frames=0,
+                created="2026-12-29T10:00:01",
+                seed=3001,
+            )
+            manifest = {"version": 1, "name": "seq_12_patched", "segments": [seg1], "takes": []}
+            boxes = [{
+                "id": "b1",
+                "frames": clip_frames,
+                "prompt": "Clip 1.",
+                "cut": True,
+                "patches": [{
+                    "id": "p_b1",
+                    "kind": "ai_chunk",
+                    "in_frame": 20,
+                    "out_frame": 60,
+                    "exit_mode": "keep_ending",
+                    "audio_mode": "keep_original",
+                    "bypass": False,
+                }],
+            }]
+            parts = [(v1, a1, 0)]
+            seam_calls = 0
+
+            for clip_num in range(2, num_clips + 1):
+                prev_box = boxes[-1]
+                # Every predecessor clip carries an interior patch well before [tail_start_clip, trim_end)
+                if "patches" not in prev_box:
+                    prev_box["patches"] = [{
+                        "id": f"p_b{clip_num - 1}",
+                        "kind": "ai_chunk",
+                        "in_frame": 17,
+                        "out_frame": 51,
+                        "exit_mode": "keep_ending",
+                        "audio_mode": "keep_original",
+                        "bypass": False,
+                    }]
+                boxes.append({
+                    "id": f"b{clip_num}",
+                    "frames": new_frames,
+                    "prompt": f"Clip {clip_num}.",
+                    "cut": False,
+                })
+                doc = {
+                    "version": 1,
+                    "prompt": "",
+                    "requires": [patches.FEATURE],
+                    "boxes": boxes,
+                }
+                expected_cum = clip_frames + (clip_num - 2) * new_frames
+                with mock.patch.object(timing, "seam_overlap_ticks", wraps=timing.seam_overlap_ticks) as seam_spy:
+                    out_lat, plan = self._run_timeline_execute_continuation(
+                        folder,
+                        "seq_12_patched",
+                        manifest,
+                        doc,
+                        context_frames=context_frames,
+                        target_frames=clip_frames,
+                    )
+                self.assertEqual(plan.sequence.cumulative_frames, expected_cum)
+                self.assertGreater(seam_spy.call_count, 0)
+                seam_calls += seam_spy.call_count
+
+                v_out, a_out = latents.split_h3_latent(out_lat, "test")
+                stem = f"seg_{clip_num:04d}"
+                created = f"2026-12-29T10:00:{clip_num:02d}"
+                entry = {
+                    "index": clip_num,
+                    "stem": stem,
+                    "frames": clip_frames,
+                    "context_frames": context_frames,
+                    "carried_audio": True,
+                    "carried_from": manifest["segments"][-1]["created"],
+                    "latent_width": 32,
+                    "latent_height": 32,
+                    "created": created,
+                    "timeline": {"box": f"b{clip_num}"},
+                }
+                store.save_segment(folder, entry, v_out, a_out, None)
+                manifest["segments"].append(entry)
+                parts.append((v_out, a_out, context_frames))
+
+                # Check cumulative audio drift at every step of the chain
+                sv, sa, _ = latents.stitch_scene_latents(parts)
+                total_frames = timing.frames_for_tokens(int(sv.shape[2]))
+                video_sec = total_frames / timing.FPS
+                audio_sec = int(sa.shape[-1]) / timing.AUDIO_TICKS_PER_SECOND
+                drift_ms = abs(audio_sec - video_sec) * 1000.0
+                self.assertLessEqual(drift_ms, 8.34, f"clip {clip_num}: drift_ms={drift_ms:.3f}")
+
+            self.assertGreaterEqual(seam_calls, num_clips - 1)
+            sv_final, sa_final, stats = latents.stitch_scene_latents(parts)
+            total_frames = timing.frames_for_tokens(int(sv_final.shape[2]))
+            self.assertEqual(total_frames, clip_frames + (num_clips - 1) * new_frames)  # 1450 frames
+            self.assertEqual(int(sa_final.shape[-1]), timing.cumulative_ticks_for_frames(total_frames))
+            self.assertEqual(stats["exact_seams"], num_clips - 1)
+            self.assertEqual(stats["crossfaded_seams"], 0)
 
 
 if __name__ == "__main__":

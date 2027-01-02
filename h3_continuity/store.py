@@ -176,6 +176,145 @@ def played_frames(entry):
     return entry["played"] if "played" in entry else entry["frames"] - int(entry.get("context_frames", 0) or 0)
 
 
+def _normalize_audio_lineage_aliases(raw_aliases, *, seen=None):
+    """Return deduplicated `{"created", "frames", "offset_frames"}` records from a raw alias list."""
+    out = []
+    seen_ids = set(seen) if seen is not None else set()
+    if not isinstance(raw_aliases, (list, tuple)):
+        return out
+    for item in raw_aliases:
+        if not isinstance(item, dict):
+            continue
+        created = item.get("created")
+        if not isinstance(created, str) or not created or created in seen_ids:
+            continue
+        try:
+            frames = int(item.get("frames") or 0)
+            offset_frames = int(item.get("offset_frames") or 0)
+        except (TypeError, ValueError):
+            continue
+        if frames <= 0:
+            continue
+        seen_ids.add(created)
+        out.append({"created": created, "frames": frames, "offset_frames": offset_frames})
+    return out
+
+
+def video_lineage_ids(entry):
+    """Return ordered, deduplicated video lineage `created` timestamps represented by `entry`."""
+    if not isinstance(entry, dict):
+        return ()
+    ids = []
+    seen = set()
+
+    def _add(val):
+        if isinstance(val, str) and val and val not in seen:
+            seen.add(val)
+            ids.append(val)
+
+    if entry.get("stack"):
+        base_created = entry.get("base_created")
+        if not base_created:
+            return ()
+        _add(base_created)
+    else:
+        _add(entry.get("created"))
+
+    raw_aliases = entry.get("lineage_aliases")
+    if isinstance(raw_aliases, (list, tuple)):
+        for alias in raw_aliases:
+            _add(alias)
+    return tuple(ids)
+
+
+def audio_lineage_records(entry):
+    """Return ordered, deduplicated audio lineage records `{"created", "frames", "offset_frames"}` for `entry`."""
+    if not isinstance(entry, dict):
+        return []
+    records = []
+    seen = set()
+    if entry.get("stack"):
+        if entry.get("audio_base_created") and entry.get("audio_base_frames"):
+            created = entry["audio_base_created"]
+            frames = int(entry["audio_base_frames"])
+            offset = int(entry.get("audio_base_offset_frames") or 0)
+            if isinstance(created, str) and created and frames > 0:
+                seen.add(created)
+                records.append({"created": created, "frames": frames, "offset_frames": offset})
+        elif entry.get("audio_tail_intact") is False:
+            return []
+        elif entry.get("base_created") and entry.get("base_frames"):
+            created = entry["base_created"]
+            frames = int(entry["base_frames"])
+            offset = int(entry.get("base_offset_frames") or 0)
+            if isinstance(created, str) and created and frames > 0:
+                seen.add(created)
+                records.append({"created": created, "frames": frames, "offset_frames": offset})
+        else:
+            return []
+    else:
+        created = entry.get("created")
+        frames = int(entry.get("frames") or 0)
+        if isinstance(created, str) and created and frames > 0:
+            seen.add(created)
+            records.append({"created": created, "frames": frames, "offset_frames": 0})
+    records.extend(_normalize_audio_lineage_aliases(entry.get("audio_lineage_aliases"), seen=seen))
+    return records
+
+
+def matches_lineage(prev_entry, carried_from, *, channel="video"):
+    """True when `carried_from` matches `prev_entry`'s primary timestamp or recorded lineage aliases."""
+    if not isinstance(prev_entry, dict) or not isinstance(carried_from, str) or not carried_from:
+        return False
+    if channel == "audio":
+        return any(rec["created"] == carried_from for rec in audio_lineage_records(prev_entry))
+    return carried_from in video_lineage_ids(prev_entry)
+
+
+def resolve_audio_lineage(prev_entry, carried_from):
+    """Resolve `(source_frames, offset_frames)` for 40 Hz audio alignment against `prev_entry`, or None."""
+    if not isinstance(prev_entry, dict):
+        return None
+    records = audio_lineage_records(prev_entry)
+    if carried_from:
+        for rec in records:
+            if rec["created"] == carried_from:
+                return rec["frames"], rec["offset_frames"]
+        # Preserve legacy/synthetic non-stack entries that omit `created` altogether.
+        if not prev_entry.get("stack") and not prev_entry.get("created"):
+            frames = int(prev_entry.get("frames") or 0)
+            if frames > 0:
+                return frames, 0
+        return None
+    if records:
+        return records[0]["frames"], records[0]["offset_frames"]
+    if not prev_entry.get("stack"):
+        frames = int(prev_entry.get("frames") or 0)
+        if frames > 0:
+            return frames, 0
+    return None
+
+
+def collect_video_lineage_aliases(base_entry, *, exclude_created=None):
+    """Collect deduplicated video lineage alias timestamps from `base_entry` for an intact outgoing tail."""
+    return [cid for cid in video_lineage_ids(base_entry) if cid != exclude_created]
+
+
+def collect_audio_lineage_aliases(audio_entry, *, offset_delta=0, exclude_created=None):
+    """Collect deduplicated audio lineage alias records from `audio_entry` with `offset_delta` applied."""
+    delta = int(offset_delta or 0)
+    aliases = []
+    for rec in audio_lineage_records(audio_entry):
+        if rec["created"] == exclude_created:
+            continue
+        new_offset = rec["offset_frames"] + delta
+        alias = {"created": rec["created"], "frames": rec["frames"]}
+        if new_offset != 0:
+            alias["offset_frames"] = new_offset
+        aliases.append(alias)
+    return aliases
+
+
 def scene_cumulative_frames(manifest, base_entry):
     """Total video frames of the contiguous same-scene chain ending at `base_entry`."""
     if not base_entry or base_entry.get("has_latents") is False:
@@ -187,6 +326,9 @@ def scene_cumulative_frames(manifest, base_entry):
     segments = (manifest or {}).get("segments") or []
     by_index = {entry.get("index"): entry for entry in segments if entry.get("index") is not None}
     by_created = {entry["created"]: entry for entry in segments if entry.get("created")}
+    for entry in segments:
+        for alias in video_lineage_ids(entry):
+            by_created.setdefault(alias, entry)
     chain = [base_entry]
     seen = {id(base_entry)}
     cur = base_entry
@@ -194,7 +336,7 @@ def scene_cumulative_frames(manifest, base_entry):
         cur_idx = cur.get("index")
         prev = by_index.get(cur_idx - 1) if isinstance(cur_idx, int) else None
         carried_from = cur.get("carried_from")
-        if carried_from and (prev is None or (prev.get("created") and prev["created"] != carried_from)):
+        if carried_from and (prev is None or (prev.get("created") and not matches_lineage(prev, carried_from))):
             matched = by_created.get(carried_from)
             if matched is not None:
                 prev = matched
@@ -203,7 +345,7 @@ def scene_cumulative_frames(manifest, base_entry):
         lineage_break = bool(
             carried_from
             and prev.get("created")
-            and carried_from != prev["created"]
+            and not matches_lineage(prev, carried_from)
         )
         res_break = (
             cur.get("latent_width") is not None

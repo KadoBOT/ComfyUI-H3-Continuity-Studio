@@ -285,6 +285,9 @@ class SegmentPlan:
     soft_prefix: object = None
     freenoise_window: int = 0
     lora_overrides: list = field(default_factory=list)
+    # Stripped fresh base latents for generative head-extend stitching (runtime-only, never persisted).
+    ge_base_video: torch.Tensor | None = None
+    ge_base_audio: torch.Tensor | None = None
 
     def get(self, key: str, default=None):
         """Read optional runtime/patch metadata from timeline, patch_meta, or dataclass attributes."""
@@ -1250,7 +1253,11 @@ class H3C_SaveSegment(io.ComfyNode):
             if isinstance(ge_stitch, dict) and ge_stitch.get("base_stem"):
                 from . import generative_extend
                 base_stub = {"stem": ge_stitch["base_stem"]}
-                base_video, base_audio = store.load_segment_latents(folder, base_stub)
+                if segment.ge_base_video is not None:
+                    base_video = segment.ge_base_video
+                    base_audio = segment.ge_base_audio
+                else:
+                    base_video, base_audio = store.load_segment_latents(folder, base_stub)
                 stitched = generative_extend.stitch_extended_latents(
                     base_video,
                     base_audio,
@@ -1275,6 +1282,15 @@ class H3C_SaveSegment(io.ComfyNode):
                 base_frames = int(ge_stitch.get("base_frames") or timing.frames_for_tokens(int(base_video.shape[2])))
                 base_waveform = store.load_waveform(folder, base_stub)
                 base_sr = ge_stitch.get("base_audio_sample_rate")
+                strip_ctx = int(ge_stitch.get("base_strip_context_frames") or 0)
+                strip_sr = int(base_sr or sample_rate or 0)
+                if strip_ctx > 0 and base_waveform is not None and strip_sr > 0:
+                    strip_samples = timing.sample_at_frame(strip_ctx, strip_sr)
+                    base_waveform = (
+                        base_waveform[..., strip_samples:]
+                        if strip_samples < base_waveform.shape[-1]
+                        else base_waveform[..., :0]
+                    )
                 if base_waveform is not None or waveform is not None:
                     waveform, sample_rate = media.stitch_extended_waveform(
                         base_waveform,
@@ -2097,6 +2113,23 @@ class H3C_SaveSegment(io.ComfyNode):
                     entry["audio_carried_from"] = flatten_meta["audio_carried_from"]
                 if out_ctx > 0 and flatten_meta.get("audio_pin") is not None:
                     entry["audio_pin"] = copy.deepcopy(flatten_meta["audio_pin"])
+                raw_v_aliases = flatten_meta.get("lineage_aliases")
+                if isinstance(raw_v_aliases, list):
+                    v_aliases = [a for a in raw_v_aliases if isinstance(a, str) and a and a != created]
+                    if v_aliases:
+                        entry["lineage_aliases"] = v_aliases
+                raw_a_aliases = flatten_meta.get("audio_lineage_aliases")
+                if isinstance(raw_a_aliases, list):
+                    a_aliases = [
+                        copy.deepcopy(a)
+                        for a in raw_a_aliases
+                        if isinstance(a, dict)
+                        and isinstance(a.get("created"), str)
+                        and a["created"]
+                        and a["created"] != created
+                    ]
+                    if a_aliases:
+                        entry["audio_lineage_aliases"] = a_aliases
                 if "played" in record and record["played"] is not None:
                     entry["played"] = int(record["played"])
 
@@ -2397,7 +2430,9 @@ def _write_ge_stitched_video(folder, entry, images, fps, crf, waveform, sample_r
     trim_start = int(entry.get("trim_start_frames") or 0)
     front = context + trim_start
     base_frames = int(ge_stitch["base_frames"])
-    base_played = max(1, base_frames - context)
+    base_played = int(ge_stitch.get("base_played") or 0)
+    if base_played < 1:
+        base_played = max(1, base_frames - context)
 
     stitched_images, prior_frame_count = media.stitch_extended_video_frames(
         prior_video_path,
@@ -2411,11 +2446,11 @@ def _write_ge_stitched_video(folder, entry, images, fps, crf, waveform, sample_r
         notes=notes,
         check_cancel=check_cancel,
     )
-    expected_prior_frames = timing.frames_at_fps(base_frames - context, fps)
+    expected_prior_frames = timing.frames_at_fps(base_played, fps)
     if abs(int(prior_frame_count) - expected_prior_frames) > 1:
         raise ValueError(
             f"H3 Save Segment: prior take video {base_video_file!r} decoded to {prior_frame_count} frames at "
-            f"{float(fps):g} fps, expected {expected_prior_frames} (±1) for {base_frames - context} base frames; "
+            f"{float(fps):g} fps, expected {expected_prior_frames} (±1) for {base_played} base frames; "
             f"cannot stitch generative {direction} extend video."
         )
 
@@ -2523,6 +2558,8 @@ def _save_ge_stitched_guides_and_memory(folder, entry, guide_frames, stitched_im
     base_stub = {"stem": ge_stitch["base_stem"]}
     base_frames = int(ge_stitch["base_frames"])
     base_context = int(ge_stitch.get("base_context_frames") or 0)
+    strip_ctx = int(ge_stitch.get("base_strip_context_frames") or 0)
+    base_played = int(ge_stitch.get("base_played") or 0)
     added_frames = int(ge_stitch["added_frames"])
     ext_run_frames = int(ge_stitch["ext_run_frames"])
     context = int(entry["context_frames"])
@@ -2577,15 +2614,16 @@ def _save_ge_stitched_guides_and_memory(folder, entry, guide_frames, stitched_im
                 if idx < added_frames and idx < raw_ext.shape[0]:
                     frame_map[idx] = raw_ext[idx]
                 else:
-                    prior_idx = idx - added_frames
+                    prior_context = base_context + strip_ctx
+                    prior_idx = (idx - added_frames) + strip_ctx
                     if prior_idx in prior_mem_bytes:
                         frame_map[idx] = prior_mem_bytes[prior_idx]
                     elif idx < raw_ext.shape[0]:
                         frame_map[idx] = raw_ext[idx]
                     elif use_stitched_24 and idx >= front and (idx - front) < stitched_images.shape[0]:
                         frame_map[idx] = stitched_images[idx - front]
-                    elif prior_idx >= base_context:
-                        missing_prior_24[idx] = prior_idx - base_context
+                    elif prior_idx >= prior_context:
+                        missing_prior_24[idx] = prior_idx - prior_context
 
         base_video_file = ge_stitch.get("base_video_file")
         prior_video_path = os.path.join(folder, base_video_file) if base_video_file else None
@@ -2665,7 +2703,10 @@ def _save_ge_stitched_guides_and_memory(folder, entry, guide_frames, stitched_im
                 ext_end = min(ext_run_frames, end_idx - ext_start)
                 entry["exit_motion"] = round(media.exit_motion_score(guide_frames[:ext_end], fps=24.0), 4)
         else:
-            if end_idx == total_frames:
+            at_base_tail = end_idx == total_frames or (
+                base_played > 0 and end_idx == front + added_frames + base_played
+            )
+            if at_base_tail:
                 g_last = store.load_continuation_frame(folder, base_stub)
                 if g_last is None and stitched_images is not None and stitched_images.shape[0] > 0:
                     g_last = stitched_images[-1]
