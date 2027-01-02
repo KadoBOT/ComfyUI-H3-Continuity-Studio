@@ -8,8 +8,8 @@ import {replaceChanged} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {attachAccessibleSlider,formatFrameTime,preserveHandleFocus} from './h3c_accessible_handle.mjs?v=623d7a13445c';
 import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=d66c6bc285c6';
 import {resolveSnap,resolveSnapFrame,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=1f4d1c3bea59';
-import {canGenerativeExtend} from './h3c_generative_extend.mjs?v=34783ae76136';
-import {formatExtendButtonTooltip,formatPendingExtendBadge} from './h3c_extend_dialog.mjs?v=5e0a025587d4';
+import {canGenerativeExtend} from './h3c_generative_extend.mjs?v=6e9f3c778a02';
+import {formatExtendButtonTooltip,formatPendingExtendBadge} from './h3c_extend_dialog.mjs?v=933d7cb2265e';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
 // A lane's type as an icon and its number, with the full name for screen readers and as a tooltip.
 function laneLabel(track) {

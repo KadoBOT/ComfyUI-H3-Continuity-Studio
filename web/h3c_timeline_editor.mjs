@@ -1,6 +1,6 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=614983894ecd';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
-import {TrackEditor} from './h3c_track_editor.mjs?v=af2f3d9edd00';
+import {TrackEditor} from './h3c_track_editor.mjs?v=bf3590668c07';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=6805d153ba12';
 import * as tracks from './h3c_tracks.mjs?v=9ff01949afc2';
@@ -39,14 +39,14 @@ import { createContinuityBadge, evaluateTimelineContinuity, openClipContinuityPa
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=d66c6bc285c6';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=d07fa7fc25dc';
 import { openContinuityPreflightDialog, runContinuityPreflight } from './h3c_continuity_preflight.mjs?v=a1e80ff2e85c';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=80d88da6dd8e';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=7a6cba8317d7';
 import { applyCutawayRecipe, cutawayBlockedReason, openCutawayAssistantDialog } from './h3c_cutaway_assistant.mjs?v=82394d7a2c76';
 import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=bb0cc749aed6';
 import { TimelineIndex } from './h3c_timeline_index.mjs?v=aa2c47ba1670';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=1f4d1c3bea59';
 import { normalizeVisualBoxes } from './h3c_stage_annotations.mjs?v=d4d528502571';
-import { applyExtendClipToTimeline, canGenerativeExtend } from './h3c_generative_extend.mjs?v=34783ae76136';
-import { closeExtendDialog, formatExtendButtonTooltip, formatPendingExtendBadge, openExtendDialog } from './h3c_extend_dialog.mjs?v=5e0a025587d4';
+import { applyExtendClipToTimeline, canGenerativeExtend } from './h3c_generative_extend.mjs?v=6e9f3c778a02';
+import { closeExtendDialog, formatExtendButtonTooltip, formatPendingExtendBadge, openExtendDialog } from './h3c_extend_dialog.mjs?v=933d7cb2265e';
 import { formatTriggerWordsNotice, hasActiveStillJob, hasStillData, hasStillImageCapability, unwiredReferenceGroups } from './h3c_timeline_sockets.mjs?v=ee9372d4ee7a';
 import { describeContinuityLoraBadge, findContinuityWeight } from './h3c_continuity_weights.mjs?v=b02ef5521e06';
 import {
@@ -6155,6 +6155,7 @@ export class TimelineEditor {
       haloTicks,
       extendPrompt,
       seed,
+      renderedExtendDone: this.statusOf(box)?.generative_extend_done ?? null,
     });
     this.commit();
     this.host?.undoStep?.();
