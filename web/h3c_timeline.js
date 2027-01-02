@@ -47,18 +47,18 @@ import {
 } from './h3c_queue_feed.mjs?v=21397ccc972f';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=344fd0974f7d';
 import { createAsyncLock } from './h3c_async.mjs?v=0bfe6bac6bbe';
-import { studio } from './h3c_studio.mjs?v=1f6abf45e03e';
+import { studio } from './h3c_studio.mjs?v=c000e237d017';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=e550551e8034';
 import { computeStudioCapabilities, optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=ee9372d4ee7a';
 import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=57ebc74834cd';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=0969b17e8a26';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=83f6d44c8be9';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=796ef0204613';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=e4517fa97604';
-import { pictureRefs } from './h3c_pictures.mjs?v=040ecf89cc25';
+import { pictureRefs } from './h3c_pictures.mjs?v=40ae6560223f';
 import { voiceRefs } from './h3c_voices.mjs?v=750896ed2eb1';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=484d42e99041';
 import {StillBatchClient} from './h3c_still_batch.mjs?v=6725fc0a7c6f';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=30cf4d6c0c1c';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=73c93305b24d';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=64e47611fb54';
 import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=2f037ddadd9f';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
@@ -3675,7 +3675,7 @@ export class TimelineHost {
     return this.project ? this.uploadProjectAsset(file, 'whisper', hash) : undefined;
   }
 
-  async importVideo(file, { boxId, seed } = {}) {
+  async importVideo(file, { boxId, seed, activateTake = true } = {}) {
     if (this.project) throw new Error('Video import is available on the H3 Timeline node’s own sequence.');
     const sequence = this.sequenceName();
     if (!sequence) throw new Error('Set a Timeline sequence name before importing videos.');
@@ -3692,7 +3692,7 @@ export class TimelineHost {
     if (!response.ok || !result?.ok) {
       throw new Error(result?.error || `Could not import ${file?.name || 'video'} (HTTP ${response.status}).`);
     }
-    if (typeof result.entry?.created === 'string' && result.entry.created) {
+    if (activateTake !== false && typeof result.entry?.created === 'string' && result.entry.created) {
       this.setActiveTake(result.box_id || boxId, result.entry.created);
     }
     return result;

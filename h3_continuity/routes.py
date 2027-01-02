@@ -3678,6 +3678,8 @@ async def project_media_pool_assets_index(request):
         return web.json_response(result)
     except (studio_db.StudioStorageError, sqlite3.Error) as error:
         return _storage_error_response(error, route="project_media_pool_assets_index")
+    except studio_db.MediaPoolConflictError as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=409)
     except LookupError as error:
         return web.json_response({"ok": False, "error": str(error)}, status=404)
     except (ValueError, OSError, KeyError, TypeError, APIError) as error:

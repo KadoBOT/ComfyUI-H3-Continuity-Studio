@@ -5694,8 +5694,8 @@
     },
     {
       "name": "h3_media_pool_list",
-      "category": "media",
-      "category_label": "Media & visual review",
+      "category": "library",
+      "category_label": "Library Manager",
       "routes": [
         "GET /h3c/projects/{id}/media-pool"
       ],
@@ -5705,23 +5705,23 @@
       "open_world": false,
       "parameters": [
         "project_id",
-        "bin_id",
+        "q",
         "kind",
-        "query",
+        "bin_id",
         "unused_only",
         "sync"
       ],
-      "description": "List project Media Pool bins and indexed assets (videos, audio, stills, Cast) with live timeline usage counts."
+      "description": "List a project's Media Pool bins and unified assets (imported video, audio, stills, linked Cast) with search, type/bin filters, and live timeline usage counts."
     },
     {
       "name": "h3_media_pool_bins",
-      "category": "media",
-      "category_label": "Media & visual review",
+      "category": "library",
+      "category_label": "Library Manager",
       "routes": [
         "POST /h3c/projects/{id}/media-pool/bins"
       ],
       "read_only": false,
-      "destructive": false,
+      "destructive": true,
       "idempotent": false,
       "open_world": false,
       "parameters": [
@@ -5729,33 +5729,33 @@
         "action",
         "bin_id",
         "name",
+        "new_name",
         "parent_id"
       ],
-      "description": "Create, rename, nest, or delete project Media Pool bins (deleting moves assets to Master without deleting disk files)."
+      "description": "Create, rename, nest, or delete a project Media Pool bin ('Master' is protected; deleting a bin moves its child assets to 'Master' without deleting media on disk)."
     },
     {
       "name": "h3_media_pool_assets",
-      "category": "media",
-      "category_label": "Media & visual review",
+      "category": "library",
+      "category_label": "Library Manager",
       "routes": [
         "POST /h3c/projects/{id}/media-pool/assets",
         "POST /h3c/projects/{id}/media-pool/assets/move",
         "DELETE /h3c/projects/{id}/media-pool/assets/{asset_id}"
       ],
       "read_only": false,
-      "destructive": false,
+      "destructive": true,
       "idempotent": false,
       "open_world": false,
       "parameters": [
         "project_id",
         "action",
         "bin_id",
-        "assets",
         "asset_ids",
         "asset_id",
-        "sync"
+        "assets"
       ],
-      "description": "Stage/index, move between bins, or unlink project Media Pool assets without deleting files on disk."
+      "description": "Index staged assets into a bin, sync timeline/Cast media, move assets between bins, or remove an asset entry from the project Media Pool."
     }
   ],
   "coverage": {

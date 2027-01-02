@@ -4,7 +4,7 @@ import * as model from './h3c_timeline_model.mjs?v=796ef0204613';
 import * as tracks from './h3c_tracks.mjs?v=f03e4eec6bae';
 import { VIDEO_ACCEPT, VIDEO_EXTENSIONS, aspectMismatch, isVideoFile, recommendedSize } from './h3c_video_import.mjs?v=84a1477bf77b';
 import { freeAudioSlot } from './h3c_voices.mjs?v=750896ed2eb1';
-import { addPictures } from './h3c_pictures.mjs?v=040ecf89cc25';
+import { addPictures } from './h3c_pictures.mjs?v=40ae6560223f';
 import { icon, decorateIcon } from './h3c_icons.mjs?v=16b364896c84';
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { bindTablist, createLiveAnnouncer } from './h3c_a11y.mjs?v=07682f0adb7b';
@@ -564,13 +564,22 @@ export function insertMediaPoolAsset(
 
   const kind = String(asset.kind ?? '').toLowerCase();
   const meta = asset.meta && typeof asset.meta === 'object' ? asset.meta : {};
+  const notifyToast = (msg) => (host?.showToast || host?.showStatusToast)?.call(host, msg);
 
   if (kind === 'video') {
+    if (trackId && tracks.enabled(state)) {
+      const targetTrack = (state.tracks ?? []).find((t) => t.id === trackId);
+      if (targetTrack && targetTrack.type !== 'video') {
+        const msg = 'Video clips can only be placed on video tracks.';
+        notifyToast(msg);
+        return { ok: false, reason: 'invalid_track_type', error: msg };
+      }
+    }
     const resolvedTrackId = trackId
-      || (tracks.enabled(state) ? tracks.defaultTrack(state, 'video')?.id ?? null : null);
+      || (tracks.enabled(state) ? (state.tracks ?? []).find((t) => t.type === 'video')?.id ?? null : null);
     if (resolvedTrackId && tracks.isTrackLocked(state, resolvedTrackId)) {
       const msg = tracks.trackLockedMessage(state, resolvedTrackId);
-      host?.showToast?.(msg);
+      notifyToast(msg);
       return { ok: false, reason: 'track_locked', error: msg };
     }
     const rawFrames = Number(meta.frames);
@@ -579,9 +588,18 @@ export function insertMediaPoolAsset(
       ? Math.max(1, Math.round(rawFrames))
       : model.snapFrames(model.defaultFrames?.(state) ?? 49);
     const importName = String(meta.source_name || asset.filename || asset.label || 'clip.mp4').trim();
-    const clipId = model.newId(state);
-    const seed = model.newSeed();
-    const idx = model.addImportedBox(state, {
+    const stagedBoxId = typeof meta.box_id === 'string' ? meta.box_id.trim() : '';
+    const existingIndex = stagedBoxId
+      ? (state.boxes ?? []).findIndex((b) => b.id === stagedBoxId)
+      : -1;
+    if (stagedBoxId && existingIndex >= 0) {
+      const msg = `"${importName}" is already placed on the timeline.`;
+      notifyToast(msg);
+      return { ok: false, reason: 'already_placed', index: existingIndex, id: stagedBoxId, error: msg };
+    }
+    const clipId = stagedBoxId || model.newId(state);
+    const seed = Number.isFinite(Number(meta.seed)) ? Number(meta.seed) : model.newSeed();
+    let idx = model.addImportedBox(state, {
       id: clipId,
       frames,
       importName,
@@ -589,14 +607,32 @@ export function insertMediaPoolAsset(
       seed,
     });
     const placed = state.boxes[idx];
-    if (placed && Number.isFinite(Number(playheadFrame)) && Number(playheadFrame) >= 0 && tracks.enabled(state)) {
-      placed.start = Math.max(0, Math.round(Number(playheadFrame)));
-      tracks.resolveOverlaps(state, {
-        trackId: placed.track,
-        duration: (_, i) => model.visibleFrames(state, i),
-      });
+    if (placed && Number.isFinite(Number(playheadFrame)) && Number(playheadFrame) >= 0) {
+      const targetFrame = Math.max(0, Math.round(Number(playheadFrame)));
+      if (tracks.enabled(state)) {
+        placed.start = targetFrame;
+        tracks.resolveOverlaps(state, {
+          trackId: placed.track,
+          duration: (_, i) => model.visibleFrames(state, i),
+        });
+      } else if (idx > 0) {
+        let cursor = 0;
+        let insertIdx = idx;
+        for (let i = 0; i < idx; i += 1) {
+          if (targetFrame <= cursor) {
+            insertIdx = i;
+            break;
+          }
+          cursor += model.visibleFrames(state, i);
+        }
+        if (insertIdx < idx) {
+          state.boxes.splice(idx, 1);
+          state.boxes.splice(insertIdx, 0, placed);
+          idx = insertIdx;
+        }
+      }
     }
-    if (typeof meta.take_created === 'string' && meta.take_created) {
+    if (stagedBoxId && typeof meta.take_created === 'string' && meta.take_created) {
       host?.setActiveTake?.(clipId, meta.take_created);
     }
 
@@ -631,11 +667,19 @@ export function insertMediaPoolAsset(
     if (!file) {
       return { ok: false, error: 'This audio asset has no file attached. Use Relink first.' };
     }
+    if (trackId && tracks.enabled(state)) {
+      const targetTrack = (state.tracks ?? []).find((t) => t.id === trackId);
+      if (targetTrack && targetTrack.type !== 'audio') {
+        const msg = 'Audio assets can only be placed on audio tracks.';
+        notifyToast(msg);
+        return { ok: false, reason: 'invalid_track_type', error: msg };
+      }
+    }
     const resolvedAudioTrack = trackId
-      || (tracks.enabled(state) ? tracks.defaultTrack(state, 'audio')?.id ?? null : null);
+      || (tracks.enabled(state) ? (state.tracks ?? []).find((t) => t.type === 'audio')?.id ?? null : null);
     if (resolvedAudioTrack && tracks.isTrackLocked(state, resolvedAudioTrack)) {
       const msg = tracks.trackLockedMessage(state, resolvedAudioTrack);
-      host?.showToast?.(msg);
+      notifyToast(msg);
       return { ok: false, reason: 'track_locked', error: msg };
     }
     const slot = freeAudioSlot(state);
@@ -695,6 +739,7 @@ export class MediaPoolDrawer {
     this.searchQuery = '';
     this.loading = false;
     this.error = '';
+    this._loadToken = 0;
     this._pendingBinAction = null;
     this._relinkAsset = null;
 
@@ -735,7 +780,13 @@ export class MediaPoolDrawer {
     this.importBtn = el('button', 'h3ct-button', '+ Import');
     this.importBtn.type = 'button';
     this.importBtn.title = 'Stage video, audio, or still files into the selected bin without adding to the timeline';
-    this.importBtn.addEventListener('click', () => this.stageInput.click());
+    this.importBtn.addEventListener('click', () => {
+      if (this._isReadOnly()) {
+        this._setStatus('Timeline is currently read-only.', { isError: true, announce: true });
+        return;
+      }
+      this.stageInput.click();
+    });
 
     this.syncBtn = el('button', 'h3ct-button');
     this.syncBtn.type = 'button';
@@ -828,6 +879,34 @@ export class MediaPoolDrawer {
     this.binTreeEl = el('div', 'h3cmp-bin-tree');
     this.binTreeEl.setAttribute('role', 'tree');
     this.binTreeEl.setAttribute('aria-label', 'Project bins');
+    this.binTreeEl.addEventListener('keydown', (event) => {
+      const key = event.key;
+      if (key !== 'ArrowDown' && key !== 'ArrowUp' && key !== 'Home' && key !== 'End') return;
+      const items = [...(this.binTreeEl.children ?? [])].filter(
+        (node) => node.getAttribute?.('role') === 'treeitem',
+      );
+      if (!items.length) return;
+      const active = document.activeElement;
+      let idx = items.indexOf(active);
+      if (idx < 0) idx = items.findIndex((node) => node.dataset?.binId === this.selectedBinId);
+      if (idx < 0) idx = 0;
+      let nextIdx = idx;
+      if (key === 'ArrowDown') nextIdx = Math.min(items.length - 1, idx + 1);
+      else if (key === 'ArrowUp') nextIdx = Math.max(0, idx - 1);
+      else if (key === 'Home') nextIdx = 0;
+      else if (key === 'End') nextIdx = items.length - 1;
+      event.preventDefault();
+      const target = items[nextIdx];
+      const nextBinId = target?.dataset?.binId;
+      if (!nextBinId) return;
+      this.selectedBinId = nextBinId;
+      this.renderBins();
+      this.renderAssets();
+      const refreshed = [...(this.binTreeEl.children ?? [])].find((node) => node.dataset?.binId === nextBinId);
+      refreshed?.focus?.();
+      const nextBin = this.bins.find((b) => b.id === nextBinId);
+      if (nextBin) this.announcer.announce(`Selected bin ${nextBin.name}.`);
+    });
 
     this.binActionsEl = el('div', 'h3cmp-bin-actions');
     this.binActionsEl.hidden = true;
@@ -857,6 +936,7 @@ export class MediaPoolDrawer {
     this.assetsEl.setAttribute('role', 'list');
     this.assetsEl.setAttribute('aria-label', 'Media Pool assets');
     this.assetsEl.addEventListener('dragover', (event) => {
+      if (this._isReadOnly()) return;
       if (!event.dataTransfer?.types?.includes?.('Files')) return;
       event.preventDefault();
       event.stopPropagation();
@@ -870,6 +950,7 @@ export class MediaPoolDrawer {
     });
     this.assetsEl.addEventListener('drop', (event) => {
       this.assetsEl.classList.remove('is-drop-over');
+      if (this._isReadOnly()) return;
       const files = [...(event.dataTransfer?.files ?? [])];
       if (!files.length) return;
       event.preventDefault();
@@ -889,6 +970,29 @@ export class MediaPoolDrawer {
 
   _currentState() {
     return this.studio?.host?.editor?.state ?? null;
+  }
+
+  _isReadOnly() {
+    const editor = this.studio?.host?.editor ?? null;
+    return (editor?.readOnly?.length ?? 0) > 0 || editor?.promptDraftsReady?.() === false;
+  }
+
+  resetForProject(projectId = null) {
+    this._loadToken = (this._loadToken ?? 0) + 1;
+    this.projectId = projectId || null;
+    this.masterBinId = '';
+    this.bins = [];
+    this.assets = [];
+    this.selectedBinId = '';
+    this.activeFilter = 'all';
+    this.searchQuery = '';
+    if (this.searchInput) this.searchInput.value = '';
+    this.loading = false;
+    this.error = '';
+    this._relinkAsset = null;
+    this.closeBinForm({ restoreFocus: false });
+    this.render();
+    this._setStatus(this.projectId ? '' : 'Save or open a project to use the Media Pool.');
   }
 
   _setStatus(text, { isError = false, announce = false } = {}) {
@@ -925,6 +1029,7 @@ export class MediaPoolDrawer {
 
   async load({ projectId = null, sync = true } = {}) {
     const pid = projectId || this._currentProjectId();
+    const token = ++this._loadToken;
     this.projectId = pid;
     if (!pid) {
       this.bins = [];
@@ -940,16 +1045,19 @@ export class MediaPoolDrawer {
     this._setStatus('Loading Media Pool…');
     try {
       const data = await this._apiJson(`/h3c/projects/${encodeURIComponent(pid)}/media-pool?sync=${sync ? '1' : '0'}`);
-      if (this._currentProjectId() && this._currentProjectId() !== pid) return null;
+      if (token !== this._loadToken || (this._currentProjectId() && this._currentProjectId() !== pid)) {
+        return null;
+      }
       this._applyPayload(data);
       this._setStatus(`${this.assets.length} asset${this.assets.length === 1 ? '' : 's'} in ${this.bins.length} bin${this.bins.length === 1 ? '' : 's'}.`);
       return data;
     } catch (error) {
+      if (token !== this._loadToken) return null;
       this.error = formatUserError(error, 'Could not load Media Pool.');
       this._setStatus(this.error, { isError: true });
       return null;
     } finally {
-      this.loading = false;
+      if (token === this._loadToken) this.loading = false;
     }
   }
 
@@ -1063,6 +1171,10 @@ export class MediaPoolDrawer {
   }
 
   async stageFiles(files, { binId = null } = {}) {
+    if (this._isReadOnly()) {
+      this._setStatus('Timeline is currently read-only.', { isError: true, announce: true });
+      return { ok: false, staged: [], failed: [], error: 'Timeline is currently read-only.' };
+    }
     const pid = this._currentProjectId();
     const host = this.studio?.host;
     if (!pid) {
@@ -1073,6 +1185,7 @@ export class MediaPoolDrawer {
     const list = Array.from(files ?? []);
     const staged = [];
     const failed = [];
+    const reservedClipIds = [];
 
     for (let i = 0; i < list.length; i += 1) {
       const file = list[i];
@@ -1088,12 +1201,18 @@ export class MediaPoolDrawer {
           if (typeof host?.importVideo !== 'function') {
             throw new Error('Video import is unavailable on this host.');
           }
-          const state = this._currentState() || { boxes: [] };
-          const stagedClipId = model.newId(state);
+          const baseState = this._currentState() || { boxes: [] };
+          const idPoolState = {
+            ...baseState,
+            boxes: [...(baseState.boxes ?? []), ...reservedClipIds.map((id) => ({ id }))],
+          };
+          const stagedClipId = model.newId(idPoolState);
+          reservedClipIds.push(stagedClipId);
           const seed = model.newSeed();
-          const res = await host.importVideo(file, { boxId: stagedClipId, seed });
+          const res = await host.importVideo(file, { boxId: stagedClipId, seed, activateTake: false });
           if (!res || res.ok === false) throw new Error(res?.error || 'Video upload failed.');
           const importName = String(res.entry?.source_name || name).trim();
+          const boundBoxId = res.box_id || stagedClipId;
           staged.push({
             kind: 'video',
             label: importName,
@@ -1101,7 +1220,8 @@ export class MediaPoolDrawer {
             source_key: `video:${importName.toLowerCase()}`,
             file: {},
             meta: {
-              box_id: res.box_id || stagedClipId,
+              box_id: boundBoxId,
+              seed,
               source_name: importName,
               frames: Math.max(1, Math.round(Number(res.frames) || 1)),
               width: Number(res.width) || 0,
@@ -1180,6 +1300,10 @@ export class MediaPoolDrawer {
 
   triggerRelink(asset) {
     if (!asset) return;
+    if (this._isReadOnly()) {
+      this._setStatus('Timeline is currently read-only.', { isError: true, announce: true });
+      return;
+    }
     this._relinkAsset = asset;
     if (asset.kind === 'video') this.relinkInput.accept = VIDEO_ACCEPT;
     else if (asset.kind === 'audio') this.relinkInput.accept = 'audio/*,.wav,.mp3,.flac,.ogg,.m4a,.aac,.opus,.aiff';
@@ -1190,30 +1314,89 @@ export class MediaPoolDrawer {
   async relinkAssetWithFile(asset, file) {
     const pid = this._currentProjectId();
     const host = this.studio?.host;
-    const editor = host?.editor;
+    const editor = host?.editor ?? null;
+    const editHost = editor?.host ?? host;
+    const notifyToast = (msg) => (editHost?.showToast || editHost?.showStatusToast)?.call(editHost, msg);
     if (!pid || !asset || !file) return { ok: false };
+    if (this._isReadOnly()) {
+      const msg = 'Timeline is currently read-only.';
+      this._setStatus(msg, { isError: true, announce: true });
+      return { ok: false, error: msg };
+    }
+    const state = this._currentState();
+    if (asset.kind === 'video' && state) {
+      const clipId = asset.meta?.box_id || '';
+      const existingClip = clipId ? (state.boxes ?? []).find((b) => b.id === clipId) : null;
+      if (existingClip?.track && tracks.isTrackLocked(state, existingClip.track)) {
+        const msg = tracks.trackLockedMessage(state, existingClip.track);
+        notifyToast(msg);
+        this._setStatus(msg, { isError: true, announce: true });
+        return { ok: false, reason: 'track_locked', error: msg };
+      }
+    } else if (asset.kind === 'audio' && state) {
+      const oldKey = mediaFileKey(asset.file);
+      if (oldKey) {
+        const lockedClip = (state.audio_clips ?? []).find(
+          (clip) => mediaFileKey(clip.file) === oldKey && clip.track && tracks.isTrackLocked(state, clip.track),
+        );
+        if (lockedClip) {
+          const msg = tracks.trackLockedMessage(state, lockedClip.track);
+          notifyToast(msg);
+          this._setStatus(msg, { isError: true, announce: true });
+          return { ok: false, reason: 'track_locked', error: msg };
+        }
+      }
+    }
     this._setStatus(`Relinking ${asset.label || asset.filename}…`);
     try {
       let updatedAsset = null;
       if (asset.kind === 'video') {
         if (typeof host?.importVideo !== 'function') throw new Error('Video import is unavailable.');
-        const state = this._currentState();
         const clipId = asset.meta?.box_id || model.newId(state || { boxes: [] });
-        const existingClip = (state?.boxes ?? []).find((b) => b.id === clipId);
-        const seed = existingClip?.seed ?? model.newSeed();
-        const res = await host.importVideo(file, { boxId: clipId, seed });
+        const existingIndex = (state?.boxes ?? []).findIndex((b) => b.id === clipId);
+        const existingClip = existingIndex >= 0 ? state.boxes[existingIndex] : null;
+        const seed = existingClip?.seed ?? (Number.isFinite(Number(asset.meta?.seed)) ? Number(asset.meta.seed) : model.newSeed());
+        const res = await host.importVideo(file, { boxId: clipId, seed, activateTake: Boolean(existingClip) });
         if (!res || res.ok === false) throw new Error(res?.error || 'Video relink failed.');
         const importName = String(res.entry?.source_name || file.name || asset.filename).trim();
         const frames = Math.max(1, Math.round(Number(res.frames) || existingClip?.frames || 1));
-        if (existingClip) {
+        if (existingClip && state) {
+          const canReconcileMarkers = Boolean(state.markers?.length && !model.isMarkerReconcileSuppressed(state));
+          const beforeMarkers = canReconcileMarkers && model.getMarkerRipple(state)
+            ? model.snapshotClipPlacements(state)
+            : null;
+          const prevVisible = tracks.enabled(state) ? model.visibleFrames(state, existingIndex) : 0;
+          editHost?.undoStep?.();
           existingClip.frames = frames;
           existingClip.exact = true;
           existingClip.imported = true;
-          existingClip.import_name = importName;
+          if (importName) existingClip.import_name = importName;
+          else delete existingClip.import_name;
+          if (Number.isInteger(existingClip.trim_in) && existingClip.trim_in >= frames) delete existingClip.trim_in;
+          if (Number.isInteger(existingClip.trim_out) && existingClip.trim_out > frames) delete existingClip.trim_out;
+          if (
+            Number.isInteger(existingClip.trim_in)
+            && Number.isInteger(existingClip.trim_out)
+            && existingClip.trim_out <= existingClip.trim_in
+          ) {
+            delete existingClip.trim_in;
+            delete existingClip.trim_out;
+          }
+          if (tracks.enabled(state) && model.visibleFrames(state, existingIndex) > prevVisible) {
+            tracks.resolveOverlaps(state, {
+              trackId: existingClip.track,
+              duration: (_, idx) => model.visibleFrames(state, idx),
+            });
+          }
+          if (canReconcileMarkers) {
+            if (beforeMarkers) model.reconcileMarkers(state, beforeMarkers);
+            else model.clampMarkers(state);
+          }
           if (typeof res.entry?.created === 'string' && res.entry.created) {
-            host.setActiveTake?.(clipId, res.entry.created);
+            editHost?.setActiveTake?.(clipId, res.entry.created);
           }
           editor?.commit?.();
+          editHost?.undoStep?.();
         }
         updatedAsset = {
           id: asset.id,
@@ -1225,6 +1408,7 @@ export class MediaPoolDrawer {
           meta: {
             ...(asset.meta || {}),
             box_id: res.box_id || clipId,
+            seed,
             source_name: importName,
             frames,
             width: Number(res.width) || 0,
@@ -1238,12 +1422,14 @@ export class MediaPoolDrawer {
         const fileRef = uploaded?.file || uploaded;
         if (!fileRef?.filename) throw new Error('Audio upload failed.');
         const oldKey = mediaFileKey(asset.file);
-        const state = this._currentState();
         if (oldKey && state) {
-          for (const clip of state.audio_clips ?? []) {
-            if (mediaFileKey(clip.file) === oldKey) clip.file = { ...fileRef };
+          const matching = (state.audio_clips ?? []).filter((clip) => mediaFileKey(clip.file) === oldKey);
+          if (matching.length) {
+            editHost?.undoStep?.();
+            for (const clip of matching) clip.file = { ...fileRef };
+            editor?.commit?.();
+            editHost?.undoStep?.();
           }
-          editor?.commit?.();
         }
         updatedAsset = {
           id: asset.id,
@@ -1261,12 +1447,14 @@ export class MediaPoolDrawer {
         const fileRef = uploaded?.file || uploaded;
         if (!fileRef?.filename) throw new Error('Image upload failed.');
         const oldKey = mediaFileKey(asset.file);
-        const state = this._currentState();
         if (oldKey && state) {
-          for (const pic of state.pictures ?? []) {
-            if (mediaFileKey(pic.file) === oldKey) pic.file = { ...fileRef };
+          const matching = (state.pictures ?? []).filter((pic) => mediaFileKey(pic.file) === oldKey);
+          if (matching.length) {
+            editHost?.undoStep?.();
+            for (const pic of matching) pic.file = { ...fileRef };
+            editor?.commit?.();
+            editHost?.undoStep?.();
           }
-          editor?.commit?.();
         }
         updatedAsset = {
           id: asset.id,
@@ -1295,7 +1483,7 @@ export class MediaPoolDrawer {
   insertAtPlayhead(asset, { trackId = null } = {}) {
     const editor = this.studio?.host?.editor ?? null;
     const state = editor?.state ?? null;
-    const host = this.studio?.host ?? null;
+    const host = editor?.host ?? this.studio?.host ?? null;
     const playheadFrame = Number.isFinite(Number(editor?.playheadFrame))
       ? Number(editor.playheadFrame)
       : (Number.isFinite(Number(this.studio?.currentFrame?.())) ? Number(this.studio.currentFrame()) : null);
@@ -1310,8 +1498,10 @@ export class MediaPoolDrawer {
       this._setStatus(res.error || 'Could not insert media.', { isError: true, announce: true });
       return res;
     }
-    if (res.mismatch && typeof this.studio?.showSizeMatchBanner === 'function') {
-      this.studio.showSizeMatchBanner(res.mismatch);
+    if (res.mismatch) {
+      if (editor) editor.lastImportMismatch = res.mismatch;
+      else if (this.studio) this.studio.emptyImportMismatch = res.mismatch;
+      this.studio?.syncSizeMatchNotice?.();
     }
     this.refreshUsage();
     this._setStatus(`Inserted "${asset.label || asset.filename}" at playhead.`, { announce: true });
@@ -1344,11 +1534,16 @@ export class MediaPoolDrawer {
       countByBin.set(bid, (countByBin.get(bid) ?? 0) + 1);
     }
     const nodes = [];
-    for (const bin of ordered) {
-      const row = el('button', `h3cmp-bin-row${bin.id === this.selectedBinId ? ' is-active' : ''}`);
+    const hasSelected = ordered.some((b) => b.id === this.selectedBinId);
+    for (let i = 0; i < ordered.length; i += 1) {
+      const bin = ordered[i];
+      const isSelected = bin.id === this.selectedBinId;
+      const row = el('button', `h3cmp-bin-row${isSelected ? ' is-active' : ''}`);
       row.type = 'button';
       row.setAttribute('role', 'treeitem');
-      row.setAttribute('aria-selected', String(bin.id === this.selectedBinId));
+      row.setAttribute('aria-selected', String(isSelected));
+      row.setAttribute('aria-level', String((bin.depth ?? 0) + 1));
+      row.tabIndex = (isSelected || (!hasSelected && i === 0)) ? 0 : -1;
       row.style.paddingLeft = `${6 + bin.depth * 14}px`;
       row.dataset.binId = bin.id;
       const ic = icon('folder');
@@ -1465,6 +1660,7 @@ export class MediaPoolDrawer {
 
       const relinkBtn = el('button', 'h3ct-button', 'Relink');
       relinkBtn.type = 'button';
+      relinkBtn.disabled = this._isReadOnly();
       relinkBtn.addEventListener('click', () => this.triggerRelink(asset));
 
       const moveSel = el('select', 'h3cmp-move-select');
@@ -1490,6 +1686,7 @@ export class MediaPoolDrawer {
   }
 
   render() {
+    if (this.importBtn) this.importBtn.disabled = this._isReadOnly();
     this.renderFilters();
     this.renderBins();
     this.renderAssets();

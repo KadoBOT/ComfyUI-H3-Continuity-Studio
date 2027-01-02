@@ -11,7 +11,7 @@ import {
 import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=796ef0204613';
 import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=78c022d4a07c';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=33fd225a7b54';
-import { removeAudioClip, setAudioClipSourceStart } from './h3c_audio_lanes.mjs?v=87eb28408cdb';
+import { removeAudioClip, setAudioClipSourceStart } from './h3c_audio_lanes.mjs?v=31753892d43e';
 import { isSubtitleFile } from './h3c_timed_text.mjs?v=1d7420127ad8';
 import {
   addAudioClipKeyframeAtPlayhead,
@@ -44,7 +44,7 @@ import { createContinuityBadge, decorateJoinPillContinuity, evaluateTimelineCont
 import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=796ef0204613';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
 import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=84a1477bf77b';
-import { hasMediaPoolDrag, parseMediaPoolDrag, insertMediaPoolAsset } from './h3c_media_pool.mjs?v=3fa92f89fe05';
+import { hasMediaPoolDrag, parseMediaPoolDrag, insertMediaPoolAsset } from './h3c_media_pool.mjs?v=e2e3d4765b7b';
 import {
   GRID_STEP as EXTEND_GRID_STEP,
   canGenerativeExtend,
@@ -5556,6 +5556,10 @@ export class ExpandedTimeline {
             event._h3cVideoDropHandled = true;
             event.preventDefault();
             event.stopPropagation();
+            if (poolAsset.kind !== 'video') {
+              editor.host?.showToast?.('Drop video clips onto video tracks. Audio goes on audio lanes, and stills go in Pictures.');
+              return;
+            }
             if (tracks.isTrackLocked(editor.state, track.id)) {
               editor.host?.showToast?.(tracks.trackLockedMessage(editor.state, track.id));
               return;

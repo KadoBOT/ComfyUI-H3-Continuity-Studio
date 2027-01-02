@@ -285,6 +285,90 @@ class MediaPoolBackendTest(unittest.TestCase):
         self.assertEqual(bins_left, 0)
         self.assertEqual(assets_left, 0)
 
+    def test_file_reference_path_confinement_and_type_validation(self):
+        self._insert_project("proj_sec", {"boxes": []})
+        bad_files = [
+            {"filename": "../secret.png", "type": "input"},
+            {"filename": "sub/escape.png", "type": "input"},
+            {"filename": "sub\\escape.png", "type": "input"},
+            {"filename": "bad\x00.png", "type": "input"},
+            {"filename": "C:evil.png", "type": "input"},
+            {"filename": "ok.png", "subfolder": "../outside", "type": "input"},
+            {"filename": "ok.png", "subfolder": "/abs/path", "type": "input"},
+            {"filename": "ok.png", "subfolder": "win\\path", "type": "input"},
+            {"filename": "ok.png", "subfolder": "bad\x00sub", "type": "input"},
+            {"filename": "ok.png", "type": "custom_dir"},
+            {"subfolder": "only_sub", "type": "input"},
+            "not-a-dict",
+        ]
+        for bad_file in bad_files:
+            with self.subTest(bad_file=bad_file):
+                with self.assertRaises(ValueError):
+                    self.library_service.index_project_media_assets(
+                        "proj_sec",
+                        assets=[
+                            {
+                                "kind": "still",
+                                "label": "Bad File",
+                                "filename": "ok.png",
+                                "file": bad_file,
+                            }
+                        ],
+                        db_path=self.db_path,
+                    )
+
+        # Valid confined file reference succeeds and normalizes subfolder/type
+        ok_res = self.library_service.index_project_media_assets(
+            "proj_sec",
+            assets=[
+                {
+                    "kind": "still",
+                    "label": "Good Plate",
+                    "filename": "plate.png",
+                    "file": {"filename": "plate.png", "subfolder": "broll/day1/", "type": "INPUT"},
+                }
+            ],
+            db_path=self.db_path,
+        )
+        self.assertEqual(
+            ok_res["indexed"][0]["file"],
+            {"filename": "plate.png", "subfolder": "broll/day1", "type": "input"},
+        )
+
+    def test_cross_project_asset_id_collision_raises_conflict(self):
+        self._insert_project("proj_a", {"boxes": []})
+        self._insert_project("proj_b", {"boxes": []})
+        res_a = self.library_service.index_project_media_assets(
+            "proj_a",
+            assets=[
+                {
+                    "id": "mpa_shared_id_01",
+                    "kind": "still",
+                    "label": "Project A Plate",
+                    "filename": "a.png",
+                    "file": {"filename": "a.png", "type": "input"},
+                }
+            ],
+            db_path=self.db_path,
+        )
+        self.assertEqual(res_a["indexed"][0]["id"], "mpa_shared_id_01")
+
+        # Passing Project A's asset ID into Project B must raise MediaPoolConflictError (HTTP 409), not 500 IntegrityError
+        with self.assertRaises(self.studio_db.MediaPoolConflictError):
+            self.library_service.index_project_media_assets(
+                "proj_b",
+                assets=[
+                    {
+                        "id": "mpa_shared_id_01",
+                        "kind": "still",
+                        "label": "Project B Collision",
+                        "filename": "b.png",
+                        "file": {"filename": "b.png", "type": "input"},
+                    }
+                ],
+                db_path=self.db_path,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

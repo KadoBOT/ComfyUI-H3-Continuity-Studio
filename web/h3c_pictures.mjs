@@ -186,6 +186,7 @@ export class PicturesPanel {
       if (!filename) return;
       event.preventDefault();
       event.stopPropagation();
+      this.editor.host?.undoStep?.();
       const [slot] = addPictures(this.state, [{
         file: {
           filename,
@@ -193,9 +194,12 @@ export class PicturesPanel {
           type: String(asset.file?.type ?? 'input'),
         },
       }]);
-      if (slot && asset.label) {
+      if (slot) {
         const pic = this.state.pictures?.find((item) => item.slot === slot);
-        if (pic) pic.title = String(asset.label);
+        if (pic) {
+          if (asset.label) pic.title = String(asset.label);
+          if (asset.kind === 'cast' && asset.meta?.cast_id) pic.cast_asset_id = String(asset.meta.cast_id);
+        }
       }
       this.note = slot ? `Added to @${slot}.` : '';
       this.problem = false;

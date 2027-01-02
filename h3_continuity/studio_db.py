@@ -2423,6 +2423,74 @@ def _validate_bin_name(raw_name: Any) -> str:
     return cleaned
 
 
+class MediaPoolConflictError(ValueError):
+    """Raised when a Media Pool asset ID collides with an entry owned by another project."""
+
+
+VALID_MEDIA_FILE_TYPES = frozenset({"input", "output", "temp"})
+
+
+def validate_media_pool_file_ref(file_obj: Any) -> dict[str, str]:
+    """Validate and confine a Media Pool file reference dict (`filename`, `subfolder`, `type`)."""
+    if file_obj is None:
+        return {}
+    if not isinstance(file_obj, dict):
+        raise ValueError("Asset file reference must be an object.")
+    if not file_obj:
+        return {}
+    raw_filename = file_obj.get("filename")
+    raw_subfolder = file_obj.get("subfolder")
+    raw_type = file_obj.get("type")
+    if raw_filename is None:
+        filename = ""
+    elif isinstance(raw_filename, str):
+        filename = raw_filename.strip()
+    else:
+        raise ValueError("Asset file.filename must be a string.")
+    if not filename:
+        if raw_subfolder not in (None, "") or raw_type not in (None, ""):
+            raise ValueError("Asset file.filename is required when file metadata is provided.")
+        return {}
+    if (
+        "\x00" in filename
+        or "/" in filename
+        or "\\" in filename
+        or ":" in filename
+        or filename in (".", "..")
+        or ".." in filename
+        or os.path.basename(filename) != filename
+    ):
+        raise ValueError("Asset file.filename contains invalid path characters.")
+    out: dict[str, str] = {"filename": filename}
+    if raw_subfolder is not None and raw_subfolder != "":
+        if not isinstance(raw_subfolder, str):
+            raise ValueError("Asset file.subfolder must be a string.")
+        subfolder = raw_subfolder.strip()
+        if subfolder:
+            if (
+                "\x00" in subfolder
+                or "\\" in subfolder
+                or ":" in subfolder
+                or subfolder.startswith("/")
+            ):
+                raise ValueError("Asset file.subfolder contains invalid path characters.")
+            parts = [part for part in subfolder.rstrip("/").split("/") if part != ""]
+            if any(part in (".", "..") for part in parts):
+                raise ValueError("Asset file.subfolder cannot contain path traversal segments.")
+            normalized_sub = "/".join(parts)
+            if normalized_sub:
+                out["subfolder"] = normalized_sub
+    if raw_type is not None and raw_type != "":
+        if not isinstance(raw_type, str):
+            raise ValueError("Asset file.type must be a string.")
+        ftype = raw_type.strip().lower()
+        if ftype:
+            if ftype not in VALID_MEDIA_FILE_TYPES:
+                raise ValueError("Asset file.type must be 'input', 'output', or 'temp'.")
+            out["type"] = ftype
+    return out
+
+
 def _validate_media_kind(raw_kind: Any) -> str:
     kind = str(raw_kind or "").strip().lower()
     if kind not in VALID_MEDIA_POOL_KINDS:
@@ -2817,7 +2885,7 @@ def media_pool_upsert_assets(
             filename = str(raw.get("filename") or "").strip()
             label = str(raw.get("label") or filename or "Untitled asset").strip()
             source_key = str(raw.get("source_key") or "").strip()
-            file_obj = raw.get("file") if isinstance(raw.get("file"), dict) else {}
+            file_obj = validate_media_pool_file_ref(raw.get("file"))
             meta_obj = raw.get("meta") if isinstance(raw.get("meta"), dict) else {}
             req_bin_id = str(raw.get("bin_id") or "").strip() or default_bin_id
             if req_bin_id not in (master["id"], default_bin_id):
@@ -2842,6 +2910,15 @@ def media_pool_upsert_assets(
                     """,
                     (raw_id, project_id),
                 ).fetchone()
+                if existing is None:
+                    owner = db.execute(
+                        "SELECT project_id FROM project_media_assets WHERE id = ?",
+                        (raw_id,),
+                    ).fetchone()
+                    if owner is not None and owner["project_id"] != project_id:
+                        raise MediaPoolConflictError(
+                            f"Asset id {raw_id!r} belongs to another project."
+                        )
             if existing is None and source_key:
                 existing = db.execute(
                     """

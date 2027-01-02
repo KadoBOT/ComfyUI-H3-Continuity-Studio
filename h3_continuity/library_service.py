@@ -951,19 +951,10 @@ def _file_ref_key(file_obj: Any) -> str:
 
 
 def _clean_file_ref(file_obj: Any) -> dict[str, str]:
-    if not isinstance(file_obj, dict):
+    try:
+        return studio_db.validate_media_pool_file_ref(file_obj)
+    except ValueError:
         return {}
-    filename = str(file_obj.get("filename") or "").strip()
-    if not filename:
-        return {}
-    out: dict[str, str] = {"filename": filename}
-    subfolder = str(file_obj.get("subfolder") or "").strip()
-    if subfolder:
-        out["subfolder"] = subfolder
-    ftype = str(file_obj.get("type") or "").strip()
-    if ftype:
-        out["type"] = ftype
-    return out
 
 
 def _ref_slot_media_kind(slot: str) -> str:
@@ -1524,9 +1515,17 @@ def index_project_media_assets(
 ) -> dict[str, Any]:
     indexed: list[dict[str, Any]] = []
     if assets:
+        validated_assets: list[dict[str, Any]] = []
+        for raw in assets:
+            if not isinstance(raw, dict):
+                raise ValueError("Each media pool asset entry must be an object.")
+            cleaned = dict(raw)
+            if "file" in cleaned:
+                cleaned["file"] = studio_db.validate_media_pool_file_ref(cleaned.get("file"))
+            validated_assets.append(cleaned)
         indexed = studio_db.media_pool_upsert_assets(
             project_id,
-            assets,
+            validated_assets,
             bin_id=bin_id,
             overwrite_bin=bool(bin_id),
             path=db_path,

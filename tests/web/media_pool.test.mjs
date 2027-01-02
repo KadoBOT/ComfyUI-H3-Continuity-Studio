@@ -341,3 +341,343 @@ test('MediaPoolDrawer stages uploads into selected bin without mutating timeline
     globalThis.fetch = prevFetch;
   }
 });
+
+test('staged video placement binds to staged box_id/take without mutating activeTakes early and prevents duplicate orphan placement', async () => {
+  installDom();
+  const body = document.createElement('body');
+  document.body = body;
+  const proto = Object.getPrototypeOf(document.createElement('div'));
+  proto.focus ??= () => {};
+  proto.scrollIntoView ??= () => {};
+
+  const state = makeTimelineState();
+  const poolData = {
+    project_id: 'proj-1',
+    master_bin_id: 'b-master',
+    bins: [{ id: 'b-master', name: 'Master', parent_id: null, is_master: true }],
+    assets: [],
+  };
+  const fetchMock = async (url, options = {}) => {
+    const method = (options.method || 'GET').toUpperCase();
+    if (String(url).includes('/media-pool/assets') && method === 'POST') {
+      const payload = JSON.parse(options.body);
+      for (const item of payload.assets) {
+        poolData.assets.push({
+          id: `asset-${poolData.assets.length + 1}`,
+          project_id: 'proj-1',
+          bin_id: payload.bin_id || 'b-master',
+          ...item,
+          usage_count: 0,
+        });
+      }
+    }
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: () => 'application/json' },
+      async json() { return structuredClone(poolData); },
+      async text() { return JSON.stringify(poolData); },
+    };
+  };
+
+  const importCalls = [];
+  const activeTakes = {};
+  let undoSteps = 0;
+  let sizeMatchSynced = 0;
+  const toasts = [];
+  const editorHost = {
+    undoStep() { undoSteps += 1; },
+    showToast(msg) { toasts.push(msg); },
+    timelineSize: () => [1280, 720],
+    setActiveTake(boxId, created) { activeTakes[boxId] = created; },
+  };
+  const editor = {
+    state,
+    host: editorHost,
+    readOnly: [],
+    playheadFrame: 49,
+    lastImportMismatch: null,
+    select() {},
+    commit() {},
+    renderRefmods() {},
+  };
+  // TimelineHost intentionally lacks undoStep() and showToast() (those live on editor.host)
+  const timelineHost = {
+    editor,
+    importVideo: async (file, opts) => {
+      importCalls.push({ name: file.name, opts });
+      if (opts.activateTake !== false) activeTakes[opts.boxId] = '2027-01-01T00:00:00';
+      return {
+        ok: true,
+        box_id: opts.boxId,
+        frames: 65,
+        width: 720,
+        height: 1280,
+        entry: { source_name: file.name, created: '2027-01-01T00:00:00' },
+      };
+    },
+  };
+  const studio = {
+    _currentProjectId: () => 'proj-1',
+    host: timelineHost,
+    syncSizeMatchNotice() { sizeMatchSynced += 1; },
+    setMediaPoolVisible() {},
+  };
+
+  const drawer = new MediaPoolDrawer(studio, { fetchImpl: fetchMock });
+  document.body.append(drawer.root);
+  await drawer.load({ projectId: 'proj-1' });
+
+  await drawer.stageFiles([{ name: 'portrait_broll.mp4', type: 'video/mp4' }]);
+  assert.equal(importCalls.length, 1);
+  assert.equal(importCalls[0].opts.activateTake, false);
+  // Staging must NOT mutate activeTakes before placement
+  assert.deepEqual(activeTakes, {});
+
+  const stagedAsset = drawer.assets[0];
+  assert.ok(stagedAsset.meta.box_id);
+  const placeRes = drawer.insertAtPlayhead(stagedAsset);
+  assert.equal(placeRes.ok, true);
+  assert.equal(placeRes.id, stagedAsset.meta.box_id);
+  const placedBox = state.boxes.find((b) => b.id === stagedAsset.meta.box_id);
+  assert.ok(placedBox);
+  assert.equal(placedBox.frames, 65);
+  assert.equal(activeTakes[stagedAsset.meta.box_id], '2027-01-01T00:00:00');
+  // Insert at Playhead must use editor.host for undoStep and update editor.lastImportMismatch + syncSizeMatchNotice
+  assert.equal(undoSteps, 2);
+  assert.ok(editor.lastImportMismatch);
+  assert.equal(editor.lastImportMismatch.clipW, 720);
+  assert.equal(sizeMatchSynced, 1);
+
+  // Attempting to place the same already-placed video asset again rejects cleanly instead of creating an orphan clip
+  const dupRes = drawer.insertAtPlayhead(stagedAsset);
+  assert.equal(dupRes.ok, false);
+  assert.equal(dupRes.reason, 'already_placed');
+  assert.equal(state.boxes.length, 2);
+  assert.ok(toasts.some((m) => m.includes('already placed')));
+});
+
+test('insertMediaPoolAsset rejects mismatched track types and respects single-track playheadFrame', () => {
+  const state = makeTimelineState();
+  const toasts = [];
+  const editor = { state, readOnly: [], select() {}, commit() {} };
+  const host = { undoStep() {}, showToast(msg) { toasts.push(msg); }, timelineSize: () => [1280, 720] };
+
+  // Audio asset onto video track v1 must be rejected
+  const badAudio = insertMediaPoolAsset(
+    { id: 'a-1', kind: 'audio', filename: 'vo.wav', file: { filename: 'vo.wav', type: 'input' } },
+    { editor, state, host, trackId: 'v1' },
+  );
+  assert.equal(badAudio.ok, false);
+  assert.equal(badAudio.reason, 'invalid_track_type');
+  assert.equal(state.audio_clips.length, 1);
+
+  // Video asset onto audio track a1 must be rejected
+  const badVideo = insertMediaPoolAsset(
+    { id: 'v-1', kind: 'video', filename: 'shot.mp4', meta: { frames: 49 } },
+    { editor, state, host, trackId: 'a1' },
+  );
+  assert.equal(badVideo.ok, false);
+  assert.equal(badVideo.reason, 'invalid_track_type');
+
+  // Single-track mode respects playheadFrame instead of always appending to the end
+  const singleState = {
+    version: 3,
+    boxes: [
+      { id: 'c1', frames: 49, prompt: 'First' },
+      { id: 'c2', frames: 49, prompt: 'Second' },
+    ],
+  };
+  const singleEditor = { state: singleState, readOnly: [], select() {}, commit() {} };
+  const inserted = insertMediaPoolAsset(
+    { id: 'v-mid', kind: 'video', filename: 'mid.mp4', meta: { box_id: 'c-mid', frames: 25 } },
+    { editor: singleEditor, state: singleState, host, playheadFrame: 49 },
+  );
+  assert.equal(inserted.ok, true);
+  assert.equal(inserted.index, 1);
+  assert.deepEqual(singleState.boxes.map((b) => b.id), ['c1', 'c-mid', 'c2']);
+});
+
+test('MediaPoolDrawer resetForProject clears stale state and ignores in-flight loads from previous project', async () => {
+  installDom();
+  const body = document.createElement('body');
+  document.body = body;
+  const proto = Object.getPrototypeOf(document.createElement('div'));
+  proto.focus ??= () => {};
+  proto.scrollIntoView ??= () => {};
+
+  let resolveOldLoad = null;
+  let currentPid = 'proj-a';
+  const payloadA = {
+    project_id: 'proj-a',
+    master_bin_id: 'bin-a-master',
+    bins: [{ id: 'bin-a-master', name: 'Master', is_master: true }],
+    assets: [{ id: 'asset-a', bin_id: 'bin-a-master', kind: 'still', label: 'A', filename: 'a.png' }],
+  };
+  const payloadB = {
+    project_id: 'proj-b',
+    master_bin_id: 'bin-b-master',
+    bins: [{ id: 'bin-b-master', name: 'Master', is_master: true }],
+    assets: [{ id: 'asset-b', bin_id: 'bin-b-master', kind: 'still', label: 'B', filename: 'b.png' }],
+  };
+  const fetchMock = (url) => {
+    const u = String(url);
+    if (u.includes('proj-a')) {
+      return new Promise((resolve) => {
+        resolveOldLoad = () => resolve({
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          async json() { return structuredClone(payloadA); },
+          async text() { return JSON.stringify(payloadA); },
+        });
+      });
+    }
+    return Promise.resolve({
+      ok: true,
+      status: 200,
+      headers: { get: () => 'application/json' },
+      async json() { return structuredClone(payloadB); },
+      async text() { return JSON.stringify(payloadB); },
+    });
+  };
+
+  const studio = { _currentProjectId: () => currentPid, host: null };
+  const drawer = new MediaPoolDrawer(studio, { fetchImpl: fetchMock });
+  drawer.bins = [{ id: 'old-bin', name: 'Old', is_master: false }];
+  drawer.assets = [{ id: 'old-asset', bin_id: 'old-bin', kind: 'still', label: 'Old', filename: 'old.png' }];
+  drawer.selectedBinId = 'old-bin';
+  drawer.searchQuery = 'old';
+
+  const oldPromise = drawer.load({ projectId: 'proj-a' });
+  // Switch to proj-b while proj-a is still in flight
+  currentPid = 'proj-b';
+  drawer.resetForProject('proj-b');
+  assert.equal(drawer.bins.length, 0);
+  assert.equal(drawer.assets.length, 0);
+  assert.equal(drawer.selectedBinId, '');
+  assert.equal(drawer.searchQuery, '');
+
+  await drawer.load({ projectId: 'proj-b' });
+  assert.equal(drawer.assets.length, 1);
+  assert.equal(drawer.assets[0].id, 'asset-b');
+
+  // Late response from proj-a must be ignored
+  resolveOldLoad();
+  await oldPromise;
+  assert.equal(drawer.assets.length, 1);
+  assert.equal(drawer.assets[0].id, 'asset-b');
+});
+
+test('relinkAssetWithFile enforces read-only, track locks, undoStep, trim clamping, and marker clamping', async () => {
+  installDom();
+  const body = document.createElement('body');
+  document.body = body;
+  const proto = Object.getPrototypeOf(document.createElement('div'));
+  proto.focus ??= () => {};
+  proto.scrollIntoView ??= () => {};
+
+  const state = makeTimelineState();
+  state.boxes[0].trim_in = 10;
+  state.boxes[0].trim_out = 45;
+  state.markers = [{ id: 'm1', frame: 40, label: 'Beat' }];
+
+  let undoSteps = 0;
+  let importCalls = 0;
+  const editorHost = {
+    undoStep() { undoSteps += 1; },
+    showToast() {},
+    setActiveTake() {},
+  };
+  const editor = {
+    state,
+    host: editorHost,
+    readOnly: ['Rendering'],
+    commit() {},
+  };
+  const timelineHost = {
+    editor,
+    importVideo: async (file, opts) => {
+      importCalls += 1;
+      return { ok: true, box_id: opts.boxId, frames: 25, width: 1280, height: 720, entry: { source_name: file.name, created: '2027-01-01T00:01:00' } };
+    },
+  };
+  const fetchMock = async () => ({
+    ok: true,
+    status: 200,
+    headers: { get: () => 'application/json' },
+    async json() { return { project_id: 'proj-1', master_bin_id: 'b-master', bins: [{ id: 'b-master', name: 'Master', is_master: true }], assets: [] }; },
+    async text() { return '{}'; },
+  });
+  const studio = { _currentProjectId: () => 'proj-1', host: timelineHost };
+  const drawer = new MediaPoolDrawer(studio, { fetchImpl: fetchMock });
+
+  const videoAsset = {
+    id: 'a-v1',
+    bin_id: 'b-master',
+    kind: 'video',
+    label: 'alley_broll.mp4',
+    filename: 'alley_broll.mp4',
+    meta: { box_id: 'clip-1', frames: 49 },
+  };
+
+  // Read-only blocks both stageFiles and relinkAssetWithFile
+  const roStage = await drawer.stageFiles([{ name: 'x.png', type: 'image/png' }]);
+  assert.equal(roStage.ok, false);
+  const roRelink = await drawer.relinkAssetWithFile(videoAsset, { name: 'short.mp4', type: 'video/mp4' });
+  assert.equal(roRelink.ok, false);
+  assert.equal(importCalls, 0);
+
+  // Locked track blocks relink before upload
+  editor.readOnly = [];
+  state.boxes[0].track = 'v2'; // v2 is locked in makeTimelineState()
+  const lockedRelink = await drawer.relinkAssetWithFile(videoAsset, { name: 'short.mp4', type: 'video/mp4' });
+  assert.equal(lockedRelink.ok, false);
+  assert.equal(lockedRelink.reason, 'track_locked');
+  assert.equal(importCalls, 0);
+
+  // Unlocked track relinks with undoStep, trim_out clamped/removed, and marker clamped to new duration
+  state.boxes[0].track = 'v1';
+  const okRelink = await drawer.relinkAssetWithFile(videoAsset, { name: 'short.mp4', type: 'video/mp4' });
+  assert.equal(okRelink.ok, true);
+  assert.equal(state.boxes[0].frames, 25);
+  assert.equal(state.boxes[0].trim_out, undefined);
+  assert.ok(state.markers[0].frame <= 24);
+  assert.equal(undoSteps, 2);
+});
+
+test('bin tree exposes aria-level and supports ArrowDown/ArrowUp/Home/End keyboard navigation', () => {
+  installDom();
+  const body = document.createElement('body');
+  document.body = body;
+  const proto = Object.getPrototypeOf(document.createElement('div'));
+  proto.focus ??= () => {};
+  proto.scrollIntoView ??= () => {};
+
+  const drawer = new MediaPoolDrawer({ _currentProjectId: () => 'proj-1', host: null });
+  drawer.masterBinId = 'b-master';
+  drawer.bins = [
+    { id: 'b-master', name: 'Master', parent_id: null, is_master: true },
+    { id: 'b-broll', name: 'B-Roll', parent_id: 'b-master', is_master: false },
+    { id: 'b-drone', name: 'Drone', parent_id: 'b-broll', is_master: false },
+  ];
+  drawer.selectedBinId = 'b-master';
+  drawer.renderBins();
+
+  const items = [...drawer.binTreeEl.children];
+  assert.deepEqual(items.map((n) => n.getAttribute('aria-level')), ['1', '2', '3']);
+  assert.deepEqual(items.map((n) => n.tabIndex), [0, -1, -1]);
+
+  drawer.binTreeEl.dispatchEvent({ type: 'keydown', key: 'ArrowDown', preventDefault() {} });
+  assert.equal(drawer.selectedBinId, 'b-broll');
+
+  drawer.binTreeEl.dispatchEvent({ type: 'keydown', key: 'End', preventDefault() {} });
+  assert.equal(drawer.selectedBinId, 'b-drone');
+
+  drawer.binTreeEl.dispatchEvent({ type: 'keydown', key: 'ArrowUp', preventDefault() {} });
+  assert.equal(drawer.selectedBinId, 'b-broll');
+
+  drawer.binTreeEl.dispatchEvent({ type: 'keydown', key: 'Home', preventDefault() {} });
+  assert.equal(drawer.selectedBinId, 'b-master');
+});
+
