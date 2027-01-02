@@ -350,9 +350,12 @@ def states(folder, timeline, manifest, taken, known, context, upto=None):
     clip before `upto` (the next box to render, or every clip) is next."""
     found = []
     for index, box in enumerate(timeline.boxes):
+        disabled = rules.clip_disabled(timeline, index)
         for item in timeline.layers.get(box.id, []):
             entry = saved(manifest, item["id"])
-            if index not in taken:
+            if disabled:
+                found.append(State(item, index, "disabled", "Clip is disabled.", entry))
+            elif index not in taken:
                 note = f"render clip {index + 1} first; its video {label(timeline, index, item['id'])} plays inside it"
                 found.append(State(item, index, "waiting", note, entry))
             elif entry is None:

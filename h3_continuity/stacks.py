@@ -128,6 +128,62 @@ def has_clip_edits(timeline, index: int) -> bool:
     return any(not p.get("bypass", False) for p in _box_patches(timeline, index))
 
 
+def clip_edits_preserve_audio_tail(
+    timeline,
+    index: int,
+    context_frames: int,
+    *,
+    expected_played_frames: int | None = None,
+) -> bool:
+    """Whether non-destructive clip-edits-1 settings on box `index` preserve played duration and outgoing audio tail.
+
+    Returns True when the clip has no freeze hold, no speed/reverse retiming, no `source_take` or
+    `audio_source_take` override, `trim_in == 0`, `trim_end` matches the clip's unedited played duration
+    (and `expected_played_frames` when supplied), and no active non-bypassed patch overlaps
+    `[tail_start_clip, trim_end)` (accounting for `snapped_start`/`snapped_end`, `continue_to_end`,
+    and `< patches.GRID_BASE` suffix snapping on `ai_chunk`/`keyframe_chunk` patches).
+    """
+    if not 0 <= index < len(timeline.boxes):
+        return False
+    if _box_freeze(timeline, index) is not None:
+        return False
+    if _is_retimed(timeline, index):
+        return False
+    if _box_source_take(timeline, index) is not None:
+        return False
+    if _box_audio_source_take(timeline, index) is not None:
+        return False
+    trim_in, trim_end, base_frames = _box_trim(timeline, index)
+    if trim_in != 0 or trim_end != base_frames:
+        return False
+    if expected_played_frames is not None and trim_end != int(expected_played_frames):
+        return False
+    tail_start_clip = max(0, trim_end - max(0, int(context_frames)))
+    for patch in _box_patches(timeline, index):
+        if not isinstance(patch, dict):
+            return False
+        if patch.get("bypass", False):
+            continue
+        p_in = patch.get("in_frame")
+        p_out = patch.get("out_frame")
+        if p_in is None or p_out is None:
+            return False
+        eff_in = int(p_in)
+        eff_out = int(p_out)
+        snapped_start = patch.get("snapped_start")
+        if snapped_start is not None:
+            eff_in = min(eff_in, int(snapped_start))
+        snapped_end = patch.get("snapped_end")
+        if snapped_end is not None:
+            eff_out = max(eff_out, int(snapped_end))
+        if patch.get("kind") in ("ai_chunk", "keyframe_chunk"):
+            if patch.get("exit_mode") == "continue_to_end" or (trim_end - eff_out) < patches.GRID_BASE:
+                eff_out = trim_end
+        if eff_out > tail_start_clip and eff_in < trim_end:
+            return False
+    return True
+
+
 class TakeIndex:
     """Lazy request-scoped index of archived takes in `folder`, mapping `created` -> `(take_dir, entry)`.
 
@@ -1990,6 +2046,9 @@ def _apply_continuity_metadata(
         offset_frames = (base_ctx - out_ctx) + int(trim_in or 0)
         if offset_frames > 0:
             out_entry["base_offset_frames"] = offset_frames
+        v_aliases = store.collect_video_lineage_aliases(main_entry, exclude_created=main_entry["created"])
+        if v_aliases:
+            out_entry["lineage_aliases"] = v_aliases
     if a_tail_intact and eff_audio.get("created") and eff_audio.get("frames"):
         out_entry["audio_base_created"] = eff_audio["created"]
         out_entry["audio_base_frames"] = int(eff_audio["frames"])
@@ -1997,6 +2056,13 @@ def _apply_continuity_metadata(
         audio_offset_frames = (audio_base_ctx - out_ctx) + int(trim_in or 0)
         if audio_offset_frames != 0:
             out_entry["audio_base_offset_frames"] = audio_offset_frames
+        a_aliases = store.collect_audio_lineage_aliases(
+            eff_audio,
+            offset_delta=audio_offset_frames,
+            exclude_created=eff_audio["created"],
+        )
+        if a_aliases:
+            out_entry["audio_lineage_aliases"] = a_aliases
     elif v_tail_intact:
         out_entry["audio_tail_intact"] = False
 
