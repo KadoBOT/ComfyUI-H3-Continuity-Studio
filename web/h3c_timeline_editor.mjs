@@ -123,7 +123,7 @@ import {
   extractClipAttributes,
   openPasteAttributesDialog,
   selectedBoxIndices,
-} from './h3c_bulk_inspector.mjs?v=8f158d0cd9bd';
+} from './h3c_bulk_inspector.mjs?v=0fd837ef5ba4';
 import {
   applyClipRetimeEdit,
   commitCustomSpeedInput,
@@ -2673,7 +2673,6 @@ export class TimelineEditor {
     if (this.promptForm?.dispose) this.promptForm.dispose();
     else this.promptForm?.destroy?.();
     this.promptPresetsBar?.destroy?.();
-    this.bulkInspector?.destroy?.();
     clearTimeout(this.typingTimer);
     this.frameImages.destroy();
     this.stillBatch?.destroy?.();

@@ -1571,10 +1571,6 @@ export class BulkInspector {
     this.root.append(head, this.lockBannerEl, this.noticeEl, grid, this.excludedNote);
   }
 
-  destroy() {
-    this._loraCatalog?.destroy?.();
-  }
-
   mountDrawer(hostEl, { open = false } = {}) {
     if (!hostEl) return;
     const isCompact = hostEl === this.compactHost;
@@ -2249,6 +2245,7 @@ export class BulkInspector {
   }
 
   destroy() {
+    this._loraCatalog?.destroy?.();
     this.moodboardBar?.destroy?.();
   }
 }
