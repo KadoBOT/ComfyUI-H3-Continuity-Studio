@@ -113,6 +113,22 @@ H3 Continuity is a ComfyUI custom node pack. You lay a film out as **clips** on 
 
     [:octicons-arrow-right-24: Timeline HTTP API](automation/api.md)
 
+-   :material-robot-outline: **Control Studio via MCP**
+
+    ---
+
+    Connect Codex, Claude Code, or Antigravity over stdio (`h3c-mcp`) to edit timelines, author prompts, inspect frames, and run renders headlessly.
+
+    [:octicons-arrow-right-24: MCP for AI agents](automation/mcp.md)
+
+-   :material-export-variant: **Deliver masters and NLE timelines**
+
+    ---
+
+    Export ProRes, DNxHR, FFV1, or loudness-targeted masters, lossless audio stems, SRT/WebVTT subtitles, and FCPXML, OTIO, or EDL timelines.
+
+    [:octicons-arrow-right-24: Delivery and NLE export](output/delivery-and-nle-export.md)
+
 </div>
 
 ## The Studio at a glance
