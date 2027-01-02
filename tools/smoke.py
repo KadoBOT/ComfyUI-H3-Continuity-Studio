@@ -141,10 +141,25 @@ def _normalize_continuity_inputs(inputs, node_specs):
     normalized = dict(inputs) if isinstance(inputs, dict) else {}
     timeline_fields = {}
     for spec in node_specs:
+        link_keys = [
+            spec.enabled_input,
+            spec.strength_input,
+            spec.scoped_input,
+            spec.filename_input,
+            spec.path_input,
+        ]
+        if spec.timeline_json:
+            link_keys.append("timeline")
+        for key in link_keys:
+            if key and key in normalized and _is_smoke_selector_link(normalized.get(key)):
+                normalized[key] = ["__smoke_placeholder__", 0]
         if spec.timeline_json:
             raw_tl = normalized.get("timeline")
             if isinstance(raw_tl, dict):
-                normalized["timeline"] = json.dumps(raw_tl, default=str)
+                tl_copy = dict(raw_tl)
+                if spec.strength_input and _is_smoke_selector_link(tl_copy.get(spec.strength_input)):
+                    tl_copy[spec.strength_input] = ["__smoke_placeholder__", 0]
+                normalized["timeline"] = json.dumps(tl_copy, default=str)
             elif "timeline" not in normalized and spec.strength_input in normalized:
                 timeline_fields[spec.strength_input] = normalized[spec.strength_input]
         if spec.requires_linked_input:
@@ -177,11 +192,23 @@ def extract_typed_weight_references(spec, *, arms=None, root=ROOT):
             return set()
         normalized = _normalize_continuity_inputs(inputs, node_specs)
         for resolved in resolve_node_bundled_weights(
-            class_type, normalized, continues=True, include_invalid=True
+            class_type,
+            normalized,
+            continues=True,
+            include_invalid=True,
+            allow_host_only_relative=True,
         ):
             if resolved.invalid_input is not None:
+                is_timeline_json_field = any(
+                    spec_item.timeline_json
+                    and spec_item.kind == resolved.kind
+                    and spec_item.strength_input == resolved.invalid_input
+                    for spec_item in node_specs
+                )
                 offending = normalized.get(resolved.invalid_input)
-                if resolved.invalid_input not in normalized and isinstance(normalized.get("timeline"), str):
+                if (is_timeline_json_field or resolved.invalid_input not in normalized) and isinstance(
+                    normalized.get("timeline"), str
+                ):
                     try:
                         parsed_tl = json.loads(normalized["timeline"])
                         if isinstance(parsed_tl, dict) and resolved.invalid_input in parsed_tl:
@@ -194,7 +221,13 @@ def extract_typed_weight_references(spec, *, arms=None, root=ROOT):
                 )
             if resolved.name:
                 _add_weight(resolved.name, is_base_checkpoint=False)
-        return {spec_item.filename_input for spec_item in node_specs if spec_item.filename_input}
+        handled = set()
+        for spec_item in node_specs:
+            if spec_item.filename_input:
+                handled.add(spec_item.filename_input)
+            if spec_item.path_input:
+                handled.add(spec_item.path_input)
+        return handled
 
     def _scan_timeline_config(timeline_cfg, settings_cfg):
         timeline_dict = timeline_cfg if isinstance(timeline_cfg, dict) else {}

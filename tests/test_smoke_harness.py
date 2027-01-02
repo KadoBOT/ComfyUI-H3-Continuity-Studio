@@ -1997,6 +1997,94 @@ class ImplicitBundledWeightsTest(unittest.TestCase):
                     "lora_path": "../evil.safetensors",
                 },
             ),
+            (
+                "scene_memory_lora_traversal_windows",
+                "H3C_SceneMemoryLoRA",
+                "lora_path",
+                "sub\\..\\evil.safetensors",
+                {
+                    "enabled": True,
+                    "strength": 0.5,
+                    "lora_path": "sub\\..\\evil.safetensors",
+                },
+            ),
+            (
+                "scene_memory_lora_non_safetensors",
+                "H3C_SceneMemoryLoRA",
+                "lora_path",
+                "my_scene_lora.pt",
+                {
+                    "enabled": True,
+                    "strength": 0.5,
+                    "lora_path": "my_scene_lora.pt",
+                },
+            ),
+            (
+                "scene_memory_lora_null_byte",
+                "H3C_SceneMemoryLoRA",
+                "lora_path",
+                "my_scene\x00.safetensors",
+                {
+                    "enabled": True,
+                    "strength": 0.5,
+                    "lora_path": "my_scene\x00.safetensors",
+                },
+            ),
+            (
+                "scene_memory_lora_win32_device",
+                "H3C_SceneMemoryLoRA",
+                "lora_path",
+                "\\\\?\\C:\\loras\\evil.safetensors",
+                {
+                    "enabled": True,
+                    "strength": 0.5,
+                    "lora_path": "\\\\?\\C:\\loras\\evil.safetensors",
+                },
+            ),
+            (
+                "scene_memory_lora_abs_posix",
+                "H3C_SceneMemoryLoRA",
+                "lora_path",
+                "/etc/evil.safetensors",
+                {
+                    "enabled": True,
+                    "strength": 0.5,
+                    "lora_path": "/etc/evil.safetensors",
+                },
+            ),
+            (
+                "scene_memory_lora_unc",
+                "H3C_SceneMemoryLoRA",
+                "lora_path",
+                "\\\\server\\share\\evil.safetensors",
+                {
+                    "enabled": True,
+                    "strength": 0.5,
+                    "lora_path": "\\\\server\\share\\evil.safetensors",
+                },
+            ),
+            (
+                "scene_memory_lora_drive",
+                "H3C_SceneMemoryLoRA",
+                "lora_path",
+                "C:\\loras\\evil.safetensors",
+                {
+                    "enabled": True,
+                    "strength": 0.5,
+                    "lora_path": "C:\\loras\\evil.safetensors",
+                },
+            ),
+            (
+                "scene_memory_lora_non_string",
+                "H3C_SceneMemoryLoRA",
+                "lora_path",
+                123,
+                {
+                    "enabled": True,
+                    "strength": 0.5,
+                    "lora_path": 123,
+                },
+            ),
         ]
 
         for label, class_type, input_name, bad_val, node_inputs in invalid_cases:
@@ -2050,6 +2138,25 @@ class ImplicitBundledWeightsTest(unittest.TestCase):
             smoke.extract_typed_weight_references(patch_spec)
         with self.assertRaises(ValueError):
             smoke.validate_spec_weights(patch_spec)
+
+        # When settings has a valid value overridden by an invalid timeline JSON value,
+        # the error must report the offending timeline JSON value rather than the stale setting.
+        timeline_override_spec = {
+            "scene": SCENE,
+            "arms": {
+                "bad_tl": {
+                    "settings": {"vae_calibrator_strength": 0.5},
+                    "timeline": {"vae_calibrator_strength": "not-a-number"},
+                }
+            },
+        }
+        with self.assertRaises(ValueError) as ctx_tl:
+            smoke.extract_typed_weight_references(timeline_override_spec)
+        tl_msg = str(ctx_tl.exception)
+        self.assertIn("H3C_Timeline", tl_msg)
+        self.assertIn("vae_calibrator_strength", tl_msg)
+        self.assertIn("'not-a-number'", tl_msg)
+        self.assertNotIn("0.5", tl_msg)
 
         # CLI --check-weights must fail closed (non-zero exit code) on each category
         cli_cases = [
@@ -2159,6 +2266,59 @@ class ImplicitBundledWeightsTest(unittest.TestCase):
                                 "lora_path": ["20", 0],
                             },
                         },
+                        "scene_lora_disabled_valid_path": {
+                            "class_type": "H3C_SceneMemoryLoRA",
+                            "inputs": {
+                                "enabled": False,
+                                "strength": 0.8,
+                                "lora_path": "inactive_scene_lora.safetensors",
+                            },
+                        },
+                        "scene_lora_disabled_invalid_path": {
+                            "class_type": "H3C_SceneMemoryLoRA",
+                            "inputs": {
+                                "enabled": False,
+                                "strength": 0.8,
+                                "lora_path": "../evil.safetensors",
+                            },
+                        },
+                        "scene_lora_zero_strength_valid_path": {
+                            "class_type": "H3C_SceneMemoryLoRA",
+                            "inputs": {
+                                "enabled": True,
+                                "strength": 0.0,
+                                "lora_path": "zero_strength_scene_lora.safetensors",
+                            },
+                        },
+                        "scene_lora_zero_strength_invalid_path": {
+                            "class_type": "H3C_SceneMemoryLoRA",
+                            "inputs": {
+                                "enabled": True,
+                                "strength": 0.0,
+                                "lora_path": "../evil.safetensors",
+                            },
+                        },
+                        "lc_selector_links": {
+                            "class_type": "H3C_LearnedContinuity",
+                            "inputs": {
+                                "vae": {"$select": {"role": "vae"}},
+                                "enable_vae_calibrator": {"$link": ["30", 0]},
+                                "calibrator_blend": [{"$select": {"class_type": "PrimitiveFloat"}}, 0],
+                                "calibrator_weights": {"$select": {"class_type": "PrimitiveString"}},
+                                "enable_seam_lora": {"$link": ["31", 0]},
+                                "seam_lora_strength": {"$select": {"class_type": "PrimitiveFloat"}},
+                                "seam_scoped": [{"$select": {"class_type": "PrimitiveBoolean"}}, 0],
+                                "lora_weights": {"$link": ["32", 0]},
+                            },
+                        },
+                        "scene_lora_selector_links": {
+                            "class_type": "H3C_SceneMemoryLoRA",
+                            "inputs": {
+                                "enabled": {"$link": ["40", 0]},
+                                "strength": [{"$select": {"class_type": "PrimitiveFloat"}}, 0],
+                                "lora_path": {"$select": {"class_type": "PrimitiveString"}},
+                            },
+                        },
                     }
                 }
             },
@@ -2168,6 +2328,68 @@ class ImplicitBundledWeightsTest(unittest.TestCase):
             {"managed": [], "base_checkpoint": []},
         )
         self.assertEqual(smoke.validate_spec_weights(spec), {"ok": True, "weights": []})
+
+        # Smoke selector link markers on H3C_Timeline's timeline input must also normalize
+        # to a ComfyUI link (resolving the bundled calibrator rather than failing closed).
+        tl_selector_spec = {
+            "scene": SCENE,
+            "arms": {
+                "tl_link": {
+                    "graph": {
+                        "tl_node": {
+                            "class_type": "H3C_Timeline",
+                            "inputs": {
+                                "timeline": {"$link": ["50", 0]},
+                            },
+                        },
+                        "tl_node_select": {
+                            "class_type": "H3C_Timeline",
+                            "inputs": {
+                                "timeline": [{"$select": {"class_type": "PrimitiveString"}}, 0],
+                            },
+                        },
+                    }
+                }
+            },
+        }
+        self.assertEqual(
+            smoke.extract_typed_weight_references(tl_selector_spec),
+            {"managed": [self.VAE_CALIBRATOR], "base_checkpoint": []},
+        )
+
+    def test_scene_memory_lora_host_only_relative_paths_resolve(self):
+        spec = {
+            "scene": SCENE,
+            "arms": {
+                "active": {
+                    "graph": {
+                        "scene_lora_plain": {
+                            "class_type": "H3C_SceneMemoryLoRA",
+                            "inputs": {
+                                "enabled": True,
+                                "strength": 0.6,
+                                "lora_path": "my_scene_lora.safetensors",
+                            },
+                        },
+                        "scene_lora_subdir": {
+                            "class_type": "H3C_SceneMemoryLoRA",
+                            "inputs": {
+                                "enabled": True,
+                                "strength": 0.6,
+                                "lora_path": "scenes/angle_b_lora.safetensors",
+                            },
+                        },
+                    }
+                }
+            },
+        }
+        self.assertEqual(
+            smoke.extract_typed_weight_references(spec),
+            {
+                "managed": ["angle_b_lora.safetensors", "my_scene_lora.safetensors"],
+                "base_checkpoint": [],
+            },
+        )
 
     def test_validate_spec_weights_and_cli_fail_on_corrupt_manifest_missing_file_and_missing_recipe(self):
         import subprocess
