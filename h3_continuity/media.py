@@ -1,5 +1,6 @@
 """Segment videos and full-movie assembly with PyAV."""
 
+import bisect
 import contextlib
 import datetime
 import json
@@ -60,6 +61,9 @@ OVERLAP_MAX_RAW_MAD = 0.25
 _BT709 = np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
 _BT2020 = np.array([0.2627, 0.6780, 0.0593], dtype=np.float32)
 _CANCEL_CHECK_INTERVAL = 16
+_SEQUENTIAL_READ_MAX_FRAME = 48
+_SEEK_CLUSTER_GAP = 48
+_CLUSTER_SEEK_OVERHEAD_FRAMES = 4
 
 
 def _layout(channels):
@@ -312,24 +316,289 @@ def write_segment_video(path, images, fps, crf, audio=None, color_space="sRGB", 
     return out_width, out_height
 
 
-def read_frames(path, indices):
-    """The frames at `indices` of the video at `path`, as RGB uint8 arrays by index, decoded in order up to the last
-    one wanted. An index past the end gets the last frame."""
-    wanted = set(indices)
+def _default_rgb24_converter(frame):
+    return frame.to_ndarray(format="rgb24")
+
+
+def _build_video_pts_index(container, video_stream=None):
+    """Build a presentation-order PTS and keyframe index without decoding.
+
+    Returns `(video_stream, sorted_pts, pts_to_index, kf_pts, kf_dts)` or `None` if the container cannot
+    be indexed cleanly (non-keyframe start, leading RASL B-frames, missing/duplicate/discarded/corrupt PTS,
+    unexpected 0-byte coded packets, or demux error).
+    """
+    av_error = getattr(getattr(av, "error", None), "FFmpegError", None)
+    index_errors = (
+        (av_error, OSError, ValueError, RuntimeError)
+        if isinstance(av_error, type)
+        else (OSError, ValueError, RuntimeError)
+    )
+    try:
+        if video_stream is None:
+            video_streams = getattr(getattr(container, "streams", None), "video", None)
+            if not video_streams:
+                return None
+            video_stream = video_streams[0]
+        pts_list = []
+        keyframes = []
+        first_kf_pts = None
+        for packet in container.demux(video_stream):
+            if packet.dts is None and packet.pts is None and getattr(packet, "size", 0) == 0:
+                continue
+            if packet.pts is None or getattr(packet, "size", 1) == 0:
+                return None
+            if getattr(packet, "is_discard", False) or getattr(packet, "is_corrupt", False):
+                return None
+            pkt_pts = int(packet.pts)
+            is_kf = bool(getattr(packet, "is_keyframe", False))
+            if first_kf_pts is None:
+                if not is_kf:
+                    return None
+                first_kf_pts = pkt_pts
+            elif pkt_pts < first_kf_pts:
+                return None
+            pts_list.append(pkt_pts)
+            if is_kf:
+                pkt_dts = int(packet.dts) if packet.dts is not None else pkt_pts
+                keyframes.append((pkt_pts, pkt_dts))
+    except index_errors:
+        return None
+    if not pts_list or not keyframes:
+        return None
+    sorted_pts = sorted(pts_list)
+    pts_to_index = {}
+    for idx, pts in enumerate(sorted_pts):
+        if pts in pts_to_index:
+            return None
+        pts_to_index[pts] = idx
+    keyframes.sort(key=lambda item: item[0])
+    kf_pts = [item[0] for item in keyframes]
+    kf_dts = [item[1] for item in keyframes]
+    return video_stream, sorted_pts, pts_to_index, kf_pts, kf_dts
+
+
+def _should_use_sequential(
+    wanted, *, max_seq_frame=_SEQUENTIAL_READ_MAX_FRAME, max_gap=_SEEK_CLUSTER_GAP
+):
+    """Return True when sequential decoding from frame 0 is faster or safer than PTS-indexed seeking."""
+    if not wanted:
+        return True
+    if any(i < 0 for i in wanted):
+        return True
+    ordered = sorted(wanted)
+    if ordered[-1] < max_seq_frame:
+        return True
+    if ordered[0] >= max_seq_frame:
+        return False
+    return all((b - a) <= max_gap for a, b in zip(ordered, ordered[1:]))
+
+
+def _cluster_indices_by_gop(effective_needed, sorted_pts, pts_to_index, kf_pts):
+    """Group sorted clamped frame indices into `(cluster_set, kf_idx)` seek clusters."""
+    clusters = []
+    current_set = None
+    current_kf = None
+    prev_idx = None
+    for idx in effective_needed:
+        kf_idx = max(0, bisect.bisect_right(kf_pts, sorted_pts[idx]) - 1)
+        if current_set is None:
+            current_set = {idx}
+            current_kf = kf_idx
+        else:
+            kf_start_idx = pts_to_index[kf_pts[kf_idx]]
+            if kf_idx == current_kf or (kf_start_idx - prev_idx) <= _CLUSTER_SEEK_OVERHEAD_FRAMES:
+                current_set.add(idx)
+            else:
+                clusters.append((current_set, current_kf))
+                current_set = {idx}
+                current_kf = kf_idx
+        prev_idx = idx
+    if current_set is not None:
+        clusters.append((current_set, current_kf))
+    return clusters
+
+
+def _decode_frames_sequential(container, video_stream, wanted, converter, path):
+    """Decode `wanted` frames sequentially from frame 0 with exact out-of-range tail clamping."""
     end = max(wanted)
-    found, last = {}, None
-    with av.open(path) as container:
-        for number, frame in enumerate(container.decode(video=0)):
-            if number in wanted:
-                found[number] = frame.to_ndarray(format="rgb24")
-            if number >= end:
+    found = {}
+    last_frame = None
+    last_number = -1
+    decoded_count = 0
+    for number, frame in enumerate(container.decode(video_stream)):
+        decoded_count = number + 1
+        last_frame = frame
+        last_number = number
+        if number in wanted:
+            found[number] = converter(frame)
+        if number >= end:
+            break
+    missing = wanted - found.keys()
+    if missing:
+        if last_frame is None:
+            raise ValueError(f"{os.path.basename(path)} has no frames")
+        final = found[last_number] if last_number in found else converter(last_frame)
+        for index in missing:
+            found[index] = final
+    return found, decoded_count
+
+
+def _decode_frames_indexed(container, index, wanted, converter):
+    """Decode `wanted` frames using a PTS keyframe index with GOP clustering and overshoot retries.
+
+    Returns `(found_by_requested_index, ok)`. When `ok` is False, the caller should fall back to
+    sequential decoding.
+    """
+    video_stream, sorted_pts, pts_to_index, kf_pts, kf_dts = index
+    total_frames = len(sorted_pts)
+    if total_frames <= 0:
+        return {}, False
+    av_error = getattr(getattr(av, "error", None), "FFmpegError", None)
+    seek_errors = (
+        (av_error, OSError, ValueError, RuntimeError)
+        if isinstance(av_error, type)
+        else (OSError, ValueError, RuntimeError)
+    )
+    effective_needed = sorted({min(idx, total_frames - 1) for idx in wanted})
+    clusters = _cluster_indices_by_gop(effective_needed, sorted_pts, pts_to_index, kf_pts)
+    decoded_effective = {}
+
+    for cluster_needed, kf_idx in clusters:
+        min_needed = min(cluster_needed)
+        max_needed = max(cluster_needed)
+        seek_candidates = [kf_pts[kf_idx]]
+        alt_ts = min(kf_pts[kf_idx], kf_dts[kf_idx])
+        if alt_ts < seek_candidates[-1]:
+            seek_candidates.append(alt_ts)
+        if kf_idx > 0:
+            prev_ts = min(kf_pts[kf_idx - 1], kf_dts[kf_idx - 1])
+            if prev_ts < seek_candidates[-1]:
+                seek_candidates.append(prev_ts)
+
+        cluster_decoded = {}
+        cluster_ok = False
+        for seek_ts in seek_candidates:
+            cluster_decoded.clear()
+            overshot = False
+            stream_ok = True
+            try:
+                container.seek(seek_ts, backward=True, any_frame=False, stream=video_stream)
+                prev_pts = None
+                for frame in container.decode(video_stream):
+                    if frame.pts is None:
+                        stream_ok = False
+                        break
+                    frame_pts = int(frame.pts)
+                    is_first = prev_pts is None
+                    if not is_first and frame_pts <= prev_pts:
+                        stream_ok = False
+                        break
+                    prev_pts = frame_pts
+                    number = pts_to_index.get(frame_pts)
+                    if number is None:
+                        stream_ok = False
+                        break
+                    if is_first and number > min_needed:
+                        overshot = True
+                        break
+                    if number > max_needed:
+                        break
+                    if number in cluster_needed:
+                        cluster_decoded[number] = converter(frame)
+                        if len(cluster_decoded) == len(cluster_needed):
+                            break
+            except seek_errors:
+                stream_ok = False
+            if not stream_ok:
+                return {}, False
+            if len(cluster_decoded) == len(cluster_needed):
+                cluster_ok = True
                 break
-            last = frame
-        if wanted - found.keys():
-            if last is None:
-                raise ValueError(f"{os.path.basename(path)} has no frames")
-            final = last.to_ndarray(format="rgb24")
-            found.update({index: final for index in wanted - found.keys()})
+            if not overshot:
+                break
+
+        if not cluster_ok:
+            return {}, False
+        decoded_effective.update(cluster_decoded)
+
+    found = {idx: decoded_effective[min(idx, total_frames - 1)] for idx in wanted}
+    return found, True
+
+
+def read_video_frames(path, indices, *, converter=None):
+    """Open `path` once and return `(signature, total_frames, frames_by_index)`.
+
+    `indices` may be an iterable of target frame indices, or a callable
+    `indices(signature, total_frames) -> iterable[int]` evaluated after inspecting the open video stream.
+    Each decoded PyAV frame is converted with `converter(frame)` (defaulting to RGB24 uint8 ndarray).
+    Out-of-range indices clamp to the last frame; audio-only files raise `IndexError`; empty video streams
+    raise `ValueError`.
+    """
+    convert = _default_rgb24_converter if converter is None else converter
+    with av.open(path) as container:
+        video_stream = container.streams.video[0]
+        sig = _stream_signature(video_stream)
+        meta_frames = int(getattr(video_stream, "frames", 0) or 0)
+        can_index = hasattr(container, "demux") and hasattr(container, "seek")
+        index = None
+        demuxed = False
+        total_frames = meta_frames if meta_frames > 0 else None
+
+        if callable(indices):
+            if total_frames is None:
+                if can_index:
+                    index = _build_video_pts_index(container, video_stream)
+                    demuxed = True
+                if index is not None:
+                    total_frames = len(index[1])
+                else:
+                    if demuxed:
+                        with av.open(path) as count_container:
+                            total_frames = _stream_frame_count(count_container)
+                    else:
+                        total_frames = _stream_frame_count(container, video_stream)
+                        demuxed = True
+            wanted = set(indices(sig, total_frames))
+        else:
+            wanted = set(indices)
+
+        # Preserve ValueError on empty `indices`.
+        max(wanted)
+
+        if index is None and not demuxed and _should_use_sequential(wanted):
+            found, decoded_total = _decode_frames_sequential(
+                container, video_stream, wanted, convert, path
+            )
+            return sig, (total_frames if total_frames is not None else decoded_total), found
+
+        if index is None and can_index and not demuxed and not any(i < 0 for i in wanted):
+            index = _build_video_pts_index(container, video_stream)
+            demuxed = True
+
+        if index is not None and not any(i < 0 for i in wanted):
+            found, ok = _decode_frames_indexed(container, index, wanted, convert)
+            if ok:
+                return sig, len(index[1]), found
+
+        if not demuxed:
+            found, decoded_total = _decode_frames_sequential(
+                container, video_stream, wanted, convert, path
+            )
+            return sig, (total_frames if total_frames is not None else decoded_total), found
+
+    with av.open(path) as seq_container:
+        seq_stream = seq_container.streams.video[0]
+        found, decoded_total = _decode_frames_sequential(
+            seq_container, seq_stream, wanted, convert, path
+        )
+    return sig, (total_frames if total_frames is not None else decoded_total), found
+
+
+def read_frames(path, indices):
+    """The frames at `indices` of the video at `path`, as RGB uint8 arrays by index, using PTS-indexed
+    keyframe seeking for sparse/late reads and fast sequential decoding for short/dense reads.
+    An index past the end gets the last frame."""
+    _, _, found = read_video_frames(path, indices)
     return found
 
 
@@ -1319,12 +1588,21 @@ def stream_copy_video_with_audio(
     }
 
 
+def _stream_signature(stream):
+    context = stream.codec_context
+    return (
+        context.name,
+        bytes(context.extradata or b""),
+        context.width,
+        context.height,
+        stream.average_rate,
+        video_stream_color_space(stream) or "sRGB",
+    )
+
+
 def _signature(path):
     with av.open(path) as container:
-        stream = container.streams.video[0]
-        context = stream.codec_context
-        return (context.name, bytes(context.extradata or b""), context.width, context.height, stream.average_rate,
-                video_stream_color_space(stream) or "sRGB")
+        return _stream_signature(container.streams.video[0])
 
 
 def _replace_with_retry(src, dst, attempts=5, delay=0.02):
@@ -1402,12 +1680,21 @@ def staged_replace(staged, dest_path):
         raise
 
 
+def _stream_frame_count(container, video_stream=None):
+    """Return total video frames from `video_stream.frames` in O(1), falling back to packet demuxing."""
+    stream = container.streams.video[0] if video_stream is None else video_stream
+    meta_frames = int(getattr(stream, "frames", 0) or 0)
+    if meta_frames > 0:
+        return meta_frames
+    return sum(1 for packet in container.demux(stream) if packet.pts is not None and packet.size)
+
+
 def _source_frames(path, start, frames):
     """How many frames a window of video `path` from `start` holds: `frames`, or the rest of the video."""
     if frames is not None:
         return frames
     with av.open(path) as container:
-        count = sum(1 for packet in container.demux(video=0) if packet.pts is not None and packet.size)
+        count = _stream_frame_count(container)
     return max(0, count - start)
 
 
