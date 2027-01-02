@@ -1,7 +1,7 @@
 // Descript-style Interactive Transcript & Paper-Edit Panel for H3 Continuity Studio.
 // Pure client-side DOM over existing `timed_text` / `text_lanes`, `TimelineEditor`, and `h3c_timed_text.mjs`.
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
-import * as model from './h3c_timeline_model.mjs?v=e33bac67b714';
+import * as model from './h3c_timeline_model.mjs?v=a8d94bf08c82';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
 import {
   conformTimedText,
@@ -9,7 +9,7 @@ import {
   formatVtt,
   textClock,
   validateTimedText,
-} from './h3c_timed_text.mjs?v=47329dc96b01';
+} from './h3c_timed_text.mjs?v=690557b38fc1';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {RANGE_EDIT_COPY} from './h3c_copy.mjs?v=9c6375399648';
 
@@ -811,16 +811,18 @@ export class TranscriptPanel {
     const isMultiTrack = tracks.enabled(editor.state);
     const visible = isMultiTrack ? tracks.visibleSpans(editor.state, trackIndex) : null;
     const candidates = edge === 'end'
-      ? [range.outFrame, range.inFrame]
+      ? [{frame: range.outFrame, isEnd: true}, {frame: range.inFrame, isEnd: false}]
       : edge === 'start'
-        ? [range.inFrame]
-        : [range.inFrame, range.outFrame];
+        ? [{frame: range.inFrame, isEnd: false}]
+        : [{frame: range.inFrame, isEnd: false}, {frame: range.outFrame, isEnd: true}];
 
     let splitTarget = null;
-    for (const candidate of candidates) {
+    for (const {frame: candidate, isEnd} of candidates) {
       let idx = -1;
       if (isMultiTrack) {
-        const visHit = visible.find((s) => s.id != null && s.start <= candidate && candidate < s.end);
+        const visHit = isEnd
+          ? visible.find((s) => s.id != null && s.start < candidate && candidate <= s.end)
+          : visible.find((s) => s.id != null && s.start <= candidate && candidate < s.end);
         if (visHit) {
           const candIdx = trackIndex.indexById.get(visHit.id) ?? -1;
           const p = candIdx >= 0 ? placements[candIdx] : null;
@@ -833,12 +835,19 @@ export class TranscriptPanel {
         idx = placements.findIndex((p, i) => editor.state.boxes[i]?.disabled !== true && p.start < candidate && candidate < p.end);
       }
       if (idx >= 0) {
-        splitTarget = {
-          frame: candidate,
-          boxIndex: idx,
-          localFrame: model.timelineOffsetToSourceFrame(editor.state, idx, candidate - placements[idx].start),
-        };
-        break;
+        const box = editor.state.boxes[idx];
+        const rendered = model.renderedFrames(editor.state, idx);
+        const tIn = Number.isInteger(box?.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+        const tOut = Number.isInteger(box?.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
+        const localFrame = model.timelineOffsetToSourceFrame(editor.state, idx, candidate - placements[idx].start);
+        if (localFrame > tIn && localFrame < tOut) {
+          splitTarget = {
+            frame: candidate,
+            boxIndex: idx,
+            localFrame,
+          };
+          break;
+        }
       }
     }
 
@@ -853,7 +862,7 @@ export class TranscriptPanel {
     this._seekFrame(splitTarget.frame);
     let res = null;
     if (typeof editor.splitAtPlayhead === 'function') {
-      res = editor.splitAtPlayhead(splitTarget.frame);
+      res = editor.splitAtPlayhead(splitTarget.frame, {boxIndex: splitTarget.boxIndex});
       if (!res && editor.followNote) {
         this.showError(editor.followNote);
         return null;

@@ -13,6 +13,7 @@ import {
   importWhisper,
 } from '../../web/h3c_timed_text.mjs';
 import {AudioLanes} from '../../web/h3c_audio_lanes.mjs';
+import {TimelineEditor} from '../../web/h3c_timeline_editor.mjs';
 import {TranscriptPanel, findMatchingWordIndices} from '../../web/h3c_transcript_panel.mjs';
 
 installDom();
@@ -752,6 +753,11 @@ test('Disabled clips in single-track and multi-track modes produce zero words an
   const singleConf = conformTimedText(singleState);
   assert.deepEqual(singleConf.words.map((w) => w.text), ['Active', 'dialogue']);
   assert.deepEqual(singleConf.cues.map((c) => c.id), ['c2']);
+  // Disabled clip A occupies a 4.0s gap, so clip B's cue stays at [4.5, 6.5) rather than shifting early to [0.5, 2.5)
+  assert.equal(singleConf.cues[0].outputStartSec, 4.5);
+  assert.equal(singleConf.cues[0].outputEndSec, 6.5);
+  assert.equal(singleConf.words[0].outputStartSec, 4.5);
+  assert.equal(singleConf.words[1].outputEndSec, 6.5);
   assert.ok(!formatSrt(singleState).includes('Muted dialogue'));
   assert.ok(!formatVtt(singleState).includes('Muted dialogue'));
 
@@ -763,7 +769,7 @@ test('Disabled clips in single-track and multi-track modes produce zero words an
   assert.equal(formatSrt(singleState), '');
   assert.equal(formatVtt(singleState), 'WEBVTT\n');
 
-  // Multi-track with disabled clip produces zero words and empty SRT/VTT
+  // Multi-track with disabled clip A followed by active clip B preserves gap timing at [4.5, 6.5)
   const multiState = model.parseState(JSON.stringify({
     version: 1,
     prompt: '',
@@ -771,12 +777,20 @@ test('Disabled clips in single-track and multi-track modes produce zero words an
     tracks: [{id: 'v1', type: 'video', name: 'V1'}],
     boxes: [
       {id: 'a', frames: 96, exact: true, cut: true, track: 'v1', start: 0, disabled: true, prompt: 'Disabled V1'},
+      {id: 'b', frames: 96, exact: true, cut: true, track: 'v1', start: 96, prompt: 'Enabled V1'},
     ],
     timed_text: tt,
   }));
   const multiConf = conformTimedText(multiState);
-  assert.equal(multiConf.words.length, 0);
-  assert.equal(multiConf.cues.length, 0);
+  assert.deepEqual(multiConf.cues.map((c) => c.id), ['c2']);
+  assert.equal(multiConf.cues[0].outputStartSec, 4.5);
+  assert.equal(multiConf.cues[0].outputEndSec, 6.5);
+
+  // Multi-track with all clips disabled produces zero words and empty SRT/VTT
+  multiState.boxes[1].disabled = true;
+  const allDisabledMulti = conformTimedText(multiState);
+  assert.equal(allDisabledMulti.words.length, 0);
+  assert.equal(allDisabledMulti.cues.length, 0);
   assert.equal(formatSrt(multiState), '');
   assert.equal(formatVtt(multiState), 'WEBVTT\n');
 });
@@ -834,14 +848,17 @@ test('Unsynced and sync_audio conformance preserve trim_in, scale speed (0.5x/2.
     ],
   );
 
-  // 2. sync_audio: true with locked box_windows on trimmed 0.5x, 2.0x, and reversed 2.0x clips
-  const baseSpans = [
+  // 2. sync_audio: true with locked box_windows keeps 1.0x visible-timeline soundtrack rate (matching subtitles.py)
+  //    a: trimmed [24..72) at 0.5x -> visible 4s [0..4s)
+  //    b: 96f at 2.0x -> visible 2s [4..6s)
+  //    c: 96f at 2.0x reversed -> visible 2s [6..8s)
+  const visibleSpans = [
     {id: 'a', start: 0, duration: 4},
-    {id: 'b', start: 4, duration: 4},
-    {id: 'c', start: 8, duration: 4},
+    {id: 'b', start: 4, duration: 2},
+    {id: 'c', start: 6, duration: 2},
   ];
-  const audioClip = {slot: 'audio1', file: AUDIO_FILE, start: 0, source_start: 0, duration: 12, in_full_video: true};
-  audioClip.box_windows = captureWindows(audioClip, baseSpans, {file: AUDIO_FILE});
+  const audioClip = {slot: 'audio1', file: AUDIO_FILE, start: 0, source_start: 0, duration: 8, in_full_video: true};
+  audioClip.box_windows = captureWindows(audioClip, visibleSpans, {file: AUDIO_FILE});
 
   const syncedState = model.parseState(JSON.stringify({
     version: 1,
@@ -856,14 +873,12 @@ test('Unsynced and sync_audio conformance preserve trim_in, scale speed (0.5x/2.
     timed_text: makeTimedText({
       sync_audio: true,
       audio_slot: 'audio1',
-      duration: 12,
+      duration: 8,
       cues: [
-        {id: 's_head', start: 0.2, end: 0.8, text: 'Trimmed head'},
-        {id: 's_slow', start: 1.5, end: 2.5, text: 'Slowed kept'},
-        {id: 's_fast1', start: 4.0, end: 6.0, text: 'Fast one'},
-        {id: 's_fast2', start: 6.0, end: 8.0, text: 'Fast two'},
-        {id: 's_rev1', start: 8.0, end: 9.0, text: 'Rev early'},
-        {id: 's_rev2', start: 11.0, end: 12.0, text: 'Rev late'},
+        {id: 's_slow_tail', start: 3.0, end: 4.0, text: 'Slow tail'},
+        {id: 's_fast', start: 4.5, end: 5.5, text: 'Fast mid'},
+        {id: 's_rev1', start: 6.0, end: 6.5, text: 'Rev early'},
+        {id: 's_rev2', start: 7.5, end: 8.0, text: 'Rev late'},
       ],
     }),
   }));
@@ -872,13 +887,59 @@ test('Unsynced and sync_audio conformance preserve trim_in, scale speed (0.5x/2.
   assert.deepEqual(
     synced.cues.map((c) => [c.id, Number(c.outputStartSec.toFixed(3)), Number(c.outputEndSec.toFixed(3))]),
     [
-      ['s_slow', 1.0, 3.0],
-      ['s_fast1', 4.0, 5.0],
-      ['s_fast2', 5.0, 6.0],
+      ['s_slow_tail', 3.0, 4.0],
+      ['s_fast', 4.5, 5.5],
       ['s_rev2', 6.0, 6.5],
       ['s_rev1', 7.5, 8.0],
     ],
   );
+
+  // 3. sync_audio: true + through_bridges: true on 0.5x clip (vis=8s, rendered=4s) retains [4..8s) cues
+  const throughState = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: '',
+    requires: ['clip-edits-1', 'audio-through-bridges-1'],
+    boxes: [
+      {id: 'slow8', frames: 96, exact: true, cut: true, speed: 0.5, prompt: 'Slow 8s'},
+      {id: 'b2', frames: 48, exact: true, cut: true, prompt: 'Next 2s'},
+    ],
+    bridges: [{before: 'b2', frames: 24, mode: 'insert', status: 'done'}],
+    audio_clips: [
+      {slot: 'audio1', file: AUDIO_FILE, start: 0, source_start: 0, duration: 11, through_bridges: true, in_full_video: true},
+    ],
+    timed_text: makeTimedText({
+      sync_audio: true,
+      audio_slot: 'audio1',
+      duration: 11,
+      cues: [{id: 'c_tail', start: 5.0, end: 7.0, text: 'Tail on slowed clip'}],
+    }),
+  }));
+  const throughConf = conformTimedText(throughState);
+  assert.equal(throughConf.cues.length, 1);
+  assert.equal(throughConf.cues[0].outputStartSec, 5.0);
+  assert.equal(throughConf.cues[0].outputEndSec, 7.0);
+
+  // 4. computeFrames on slowed (0.25x) clip guarantees localOutFrame > localInFrame even for 1-frame visible words
+  const slowMicroState = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: '',
+    requires: ['clip-edits-1'],
+    boxes: [{id: 's025', frames: 96, exact: true, cut: true, speed: 0.25, prompt: 'Quarter speed'}],
+    timed_text: makeTimedText({
+      duration: 4,
+      cues: [{id: 'c_micro', start: 0, end: 4, text: 'Head Tail'}],
+      words: [
+        {id: 'w_head', start: 0.0, end: 0.01, text: 'Head'},
+        {id: 'w_tail', start: 3.99, end: 4.0, text: 'Tail'},
+      ],
+    }),
+  }));
+  const slowMicro = conformTimedText(slowMicroState);
+  assert.equal(slowMicro.words.length, 2);
+  for (const w of slowMicro.words) {
+    assert.ok(w.localOutFrame > w.localInFrame, `expected non-zero local frame span for ${w.id}, got [${w.localInFrame}, ${w.localOutFrame})`);
+    assert.ok(w.localInFrame >= 0 && w.localOutFrame <= 96);
+  }
 });
 
 test('splitAtSelection ignores disabled and occluded clips and splits retimed/reversed clips at exact timelineOffsetToSourceFrame', () => {
@@ -991,4 +1052,95 @@ test('splitAtSelection ignores disabled and occluded clips and splits retimed/re
   const noSplit = disabledPanel.splitAtSelection('start');
   assert.deepEqual(noSplit, {split: false, positionedFrame: 24});
   assert.equal(disabledEditor.state.boxes.length, 1);
+
+  // 4. Real TimelineEditor.splitAtPlayhead honors explicit {boxIndex} even when editor.selected points to occluded V1 or disabled clip
+  const realSplitEditor = makeEditor({
+    requires: ['tracks-1', 'clip-edits-1'],
+    tracks: [
+      {id: 'v1', type: 'video', name: 'V1'},
+      {id: 'v2', type: 'video', name: 'V2'},
+      {id: 'v3', type: 'video', name: 'V3'},
+    ],
+    boxes: [
+      {id: 'v1_base', frames: 96, exact: true, cut: true, track: 'v1', start: 0, source_take: 'T1', prompt: 'V1 base'},
+      {id: 'v3_dis', frames: 48, exact: true, cut: true, track: 'v3', start: 24, disabled: true, source_take: 'T2', prompt: 'V3 disabled'},
+      {id: 'v2_top', frames: 48, exact: true, cut: true, track: 'v2', start: 24, speed: 2.0, source_take: 'T3', prompt: 'V2 active'},
+    ],
+    timed_text: makeTimedText({
+      duration: 4,
+      cues: [{id: 'c1', start: 1.0, end: 3.0, text: 'Cutaway line'}],
+      words: [
+        {id: 'w1', start: 1.0, end: 2.0, text: 'Cutaway'},
+        {id: 'w2', start: 2.0, end: 3.0, text: 'line'},
+      ],
+    }),
+  });
+  realSplitEditor.selected = 0; // occluded V1 clip is selected!
+  realSplitEditor.renderHint = () => {};
+  realSplitEditor.inspectClip = () => {};
+  realSplitEditor.activeTakeCreatedFor = () => null;
+  realSplitEditor.patchCreatedMapFor = () => null;
+  realSplitEditor.locateClipAtFrame = TimelineEditor.prototype.locateClipAtFrame.bind(realSplitEditor);
+  realSplitEditor.splitAtPlayhead = TimelineEditor.prototype.splitAtPlayhead.bind(realSplitEditor);
+  // Direct locateClipAtFrame skips disabled selected clip
+  realSplitEditor.selected = 1; // v3_dis (disabled)
+  const loc = realSplitEditor.locateClipAtFrame(36, {preferSplitInterior: true});
+  assert.equal(loc?.box?.id, 'v2_top', 'locateClipAtFrame must skip disabled selected clip');
+  // TranscriptPanel.splitAtSelection passes {boxIndex} so occluded editor.selected=0 (V1) is NOT split
+  realSplitEditor.selected = 0;
+  const realPanel = new TranscriptPanel(realSplitEditor);
+  realPanel.render(realSplitEditor.state.timed_text);
+  const realLineIdx = realPanel.conformed().words.findIndex((w) => w.text === 'line');
+  assert.ok(realLineIdx >= 0);
+  realPanel.selectWordRange(realLineIdx, realLineIdx);
+  const realSplit = realPanel.splitAtSelection('start');
+  assert.ok(realSplit && realSplit.rightId);
+  assert.equal(realSplitEditor.state.boxes[0].id, 'v1_base');
+  assert.equal(realSplitEditor.state.boxes[0].trim_out, undefined, 'occluded V1 must not be split when selected');
+  assert.equal(realSplitEditor.state.boxes[2].id, 'v2_top');
+  assert.equal(realSplitEditor.state.boxes[2].trim_out, 24);
+
+  // 5. Multi-track edge='end' on word ending at V2 cutaway boundary (f48) must NOT split underlying V1 clip
+  const endEdgeEditor = makeEditor({
+    requires: ['tracks-1', 'clip-edits-1'],
+    tracks: [
+      {id: 'v1', type: 'video', name: 'V1'},
+      {id: 'v2', type: 'video', name: 'V2'},
+    ],
+    boxes: [
+      {id: 'v1_base', frames: 96, exact: true, cut: true, track: 'v1', start: 0, source_take: 'T1', prompt: 'V1'},
+      {id: 'v2_cut', frames: 24, exact: true, cut: true, track: 'v2', start: 24, source_take: 'T2', prompt: 'V2'},
+    ],
+    timed_text: makeTimedText({
+      duration: 4,
+      cues: [{id: 'c1', start: 1.0, end: 2.0, text: 'Cutaway'}],
+      words: [{id: 'w1', start: 1.0, end: 2.0, text: 'Cutaway'}], // inFrame=24, outFrame=48 (exact V2 boundaries)
+    }),
+  });
+  const endEdgePanel = new TranscriptPanel(endEdgeEditor);
+  endEdgePanel.render(endEdgeEditor.state.timed_text);
+  endEdgePanel.selectWordRange(0, 0);
+  const endEdgeRes = endEdgePanel.splitAtSelection('end');
+  assert.deepEqual(endEdgeRes, {split: false, positionedFrame: 48});
+  assert.equal(endEdgeEditor.state.boxes.length, 2, 'underlying V1 clip must not be split at V2 end boundary');
+
+  // 6. Slowed-clip (0.25x) boundary quantization: candidate at p.start + 1 quantizes to localFrame === tIn (0) and must not throw
+  const quantEditor = makeEditor({
+    requires: ['clip-edits-1'],
+    boxes: [{id: 'slow_q', frames: 96, exact: true, cut: true, speed: 0.25, source_take: 'T1', prompt: 'Quarter speed'}],
+    timed_text: makeTimedText({
+      duration: 4,
+      cues: [{id: 'c1', start: 0.0, end: 0.1, text: 'Tiny'}],
+      words: [
+        {id: 'w0', start: 0.0, end: 0.01, text: 'A'},
+        {id: 'w1', start: 0.01, end: 0.02, text: 'B'}, // inFrame = 1 -> timelineOffsetToSourceFrame(0.25x, 1) === 0 === tIn
+      ],
+    }),
+  });
+  const quantPanel = new TranscriptPanel(quantEditor);
+  quantPanel.render(quantEditor.state.timed_text);
+  quantPanel.selectWordRange(1, 1);
+  const quantRes = quantPanel.splitAtSelection('start');
+  assert.deepEqual(quantRes, {split: false, positionedFrame: 1});
+  assert.equal(quantEditor.state.boxes.length, 1);
 });

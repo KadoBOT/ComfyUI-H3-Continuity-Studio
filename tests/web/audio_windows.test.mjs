@@ -140,33 +140,33 @@ test('audioBoxSpans and outputWindows handle slowed, sped-up, reversed, trimmed,
   const revOut = outputWindows(revClip, revWindows, revParts);
   assert.deepEqual(revOut, [{ box: 'rev', offset: 0.5, start: 2.5, source_start: 10.0, duration: 1.0, reverse: true }]);
 
-  // Speed-retimed locked clips scale source intervals by speed and preserve trim_in/trim_out
+  // Retimed locked clips resolve box_windows in visible timeline seconds at 1.0x soundtrack rate (matching audio_windows.py)
   const speedClip = {
-    slot: 'audio1', start: 0, source_start: 0, duration: 8,
+    slot: 'audio1', start: 0, source_start: 0, duration: 6,
     box_windows: {
       version: 1,
       source: { source: 'audio1' },
-      placement: { start: 0, source_start: 0, duration: 8 },
+      placement: { start: 0, source_start: 0, duration: 6 },
       by_box: {
         slow: { offset: 0, source_start: 0, duration: 4 },
-        fast: { offset: 0, source_start: 4, duration: 4 },
+        fast: { offset: 0, source_start: 4, duration: 2 },
       },
     },
   };
   const speedWindows = resolveWindows(speedClip, [
     { id: 'slow', start: 0, duration: 4 },
-    { id: 'fast', start: 4, duration: 4 },
+    { id: 'fast', start: 4, duration: 2 },
   ]);
-  // slow: trim_in=24 (1s), trim_out=72 (3s), speed=0.5 -> visible 96f (4s) playing source [1..3s)
-  // fast: full 96f (4s), speed=2.0, reverse=true -> visible 48f (2s) playing source [4..8s) in reverse
+  // slow: trim_in=24, trim_out=72, speed=0.5 -> visible 96f (4s) at 1.0x soundtrack rate
+  // fast: full 96f, speed=2.0, reverse=true -> visible 48f (2s) inverted in visible seconds at 1.0x soundtrack rate
   const speedParts = [
     { frames: 96, coverage: [{ box: 'slow', first: 0, frames: 96, speed: 0.5, reverse: false, source_start: 24, source_end: 72, visible_frames: 96 }] },
     { frames: 48, coverage: [{ box: 'fast', first: 0, frames: 48, speed: 2.0, reverse: true, source_start: 0, source_end: 96, visible_frames: 48 }] },
   ];
   const speedOut = outputWindows(speedClip, speedWindows, speedParts);
   assert.deepEqual(speedOut, [
-    { box: 'slow', offset: 1.0, start: 0, source_start: 1.0, duration: 4.0, speed: 0.5 },
-    { box: 'fast', offset: 0, start: 4.0, source_start: 4.0, duration: 2.0, reverse: true, speed: 2.0 },
+    { box: 'slow', offset: 0, start: 0, source_start: 0, duration: 4.0 },
+    { box: 'fast', offset: 0, start: 4.0, source_start: 4.0, duration: 2.0, reverse: true },
   ]);
 
   // Callers omitting speed/reverse on coverage items default to speed=1.0, reverse=false

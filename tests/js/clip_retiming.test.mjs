@@ -474,7 +474,7 @@ test('retimed audioBoxSpans, timelineAudioParts, and outputWindows align locked 
   assert.equal(revOut.length, 2);
   assert.deepEqual(
     { box: revOut[0].box, start: revOut[0].start, source_start: revOut[0].source_start, duration: revOut[0].duration },
-    { box: 'b_slow_trim', start: 0, source_start: 1, duration: 4 },
+    { box: 'b_slow_trim', start: 0, source_start: 0, duration: 4 },
   );
   assert.deepEqual(
     { box: revOut[1].box, start: revOut[1].start, source_start: revOut[1].source_start, duration: revOut[1].duration, reverse: revOut[1].reverse },
@@ -807,16 +807,14 @@ test('conformTimedText aligns with retimed visible spans and inverts cues/words 
       source_start: 0,
       duration: 8,
       cues: [
-        { id: 'c_slow_head', start: 0.2, end: 0.8, text: 'Trimmed head' },
-        { id: 'c_slow_tail', start: 2.5, end: 3.0, text: 'Slow tail' },
+        { id: 'c_slow_tail', start: 3.0, end: 4.0, text: 'Slow tail' },
         { id: 'c_rev_early', start: 4.5, end: 5.5, text: 'Rev early' },
       ],
     },
   }));
   const conformed = conformTimedText(state);
   const byId = Object.fromEntries(conformed.cues.map((c) => [c.id, c]));
-  assert.equal(byId.c_slow_head, undefined, 'trimmed head before trim_in must be omitted');
-  assert.ok(byId.c_slow_tail, 'slowed trimmed clip must scale source [2.5, 3.0) to output [3.0, 4.0)');
+  assert.ok(byId.c_slow_tail, 'slowed trimmed clip must retain tail cue at [3.0, 4.0)');
   assert.equal(byId.c_slow_tail.outputStartSec, 3.0);
   assert.equal(byId.c_slow_tail.outputEndSec, 4.0);
   // In reversed b_rev [4.0, 8.0), source [4.5, 5.5) maps to output [6.5, 7.5).

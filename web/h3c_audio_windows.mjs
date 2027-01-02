@@ -104,17 +104,7 @@ export function coalesceWindows(windows) {
   const result = [];
   for (const window of [...windows].sort((a,b)=>a.start-b.start)) {
     const last = result.at(-1);
-    const lastSpeed = last?.speed ?? 1;
-    const winSpeed = window.speed ?? 1;
-    if (
-      last
-      && last.slot === window.slot
-      && !last.reverse
-      && !window.reverse
-      && lastSpeed === winSpeed
-      && Math.abs(last.start + last.duration - window.start) < 1e-9
-      && Math.abs(last.source_start + last.duration * lastSpeed - window.source_start) < 1e-9
-    ) last.duration += window.duration;
+    if (last && last.slot === window.slot && !last.reverse && !window.reverse && ['start','source_start'].every(key=>Math.abs(last[key]+last.duration-window[key])<1e-9)) last.duration += window.duration;
     else result.push({...window});
   }
   return result;
@@ -176,39 +166,20 @@ function appendCoverWindows(result, output, cursor, cover, boxWindowsList, isLoc
   const speed = typeof cover.speed === 'number' && Number.isFinite(cover.speed) && cover.speed > 0 ? cover.speed : 1.0;
   const reverse = cover.reverse === true;
   const first = cover.first / 24, last = (cover.first + cover.frames) / 24;
-  if (isLocked && (reverse || speed !== 1.0)) {
-    const hasSourceBounds = typeof cover.source_start === 'number' && Number.isFinite(cover.source_start)
-      && typeof cover.source_end === 'number' && Number.isFinite(cover.source_end);
-    const srcOrigin = hasSourceBounds ? cover.source_start / 24 : 0;
-    const srcLimit = hasSourceBounds ? cover.source_end / 24 : Infinity;
-    let srcFirst;
-    let srcLast;
-    if (reverse) {
-      if (hasSourceBounds) {
-        srcFirst = Math.max(srcOrigin, srcLimit - last * speed);
-        srcLast = Math.max(srcOrigin, srcLimit - first * speed);
-      } else {
-        const visTotal = coverVisibleFrames(cover, speed) / 24;
-        srcFirst = (visTotal - last) * speed;
-        srcLast = (visTotal - first) * speed;
-      }
-    } else {
-      srcFirst = Math.min(srcLimit, srcOrigin + first * speed);
-      srcLast = Math.min(srcLimit, srcOrigin + last * speed);
-    }
+  if (reverse && isLocked) {
+    const visTotal = coverVisibleFrames(cover, speed) / 24;
+    const invFirst = visTotal - last, invLast = visTotal - first;
     for (let i = 0; i < boxWindowsList.length; i++) {
       const window = boxWindowsList[i];
-      const left = Math.max(srcFirst, window.offset), right = Math.min(srcLast, window.offset + window.duration);
+      const left = Math.max(invFirst, window.offset), right = Math.min(invLast, window.offset + window.duration);
       if (right > left) {
-        const startOffset = reverse ? (srcLast - right) / speed : (left - srcFirst) / speed;
         result.push({
           box: window.box,
           offset: left,
-          start: output + cursor / 24 + startOffset,
+          start: output + cursor / 24 + (invLast - right),
           source_start: window.source_start + left - window.offset,
-          duration: (right - left) / speed,
-          ...(reverse ? {reverse: true} : {}),
-          ...(speed !== 1.0 ? {speed} : {}),
+          duration: right - left,
+          reverse: true,
         });
       }
     }

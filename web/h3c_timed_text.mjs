@@ -5,14 +5,15 @@ import {
   resolvedAudio,
   visibleFrames,
   renderedFrames,
+  isClipRetimed,
   timelineOffsetToSourceFrame,
   keptBridges,
   bridgeMode,
   isZeroTimeBridge,
   isBypassedBridge,
   isLoopTrimActive,
-} from './h3c_timeline_model.mjs?v=e33bac67b714';
-import {coalesceWindows, outputWindows, resolveWindows} from './h3c_audio_windows.mjs?v=c8fe79ebf67b';
+} from './h3c_timeline_model.mjs?v=a8d94bf08c82';
+import {coalesceWindows, outputWindows, resolveWindows} from './h3c_audio_windows.mjs?v=79c2a7cb0963';
 
 function error(field, message) {
   return new Error(`timed_text.${field} ${message}`);
@@ -647,15 +648,9 @@ function buildSequenceLayout(state) {
     }))
     .sort((a, b) => a.seamFrame - b.seamFrame);
 
-  const rawPieces = tracks.enabled(state)
-    ? tracks.visibleSpans(state, trackIndex)
-      .filter((s) => s.end > s.start)
-      .map((s) => ({kind: s.id == null ? 'gap' : 'box', start: s.start, end: s.end, boxId: s.id}))
-    : boxes.flatMap((box, idx) => {
-        if (box?.disabled === true) return [];
-        const p = trackIndex.placements[idx];
-        return p.end > p.start ? [{kind: 'box', start: p.start, end: p.end, boxId: box.id}] : [];
-      });
+  const rawPieces = tracks.visibleSpans(state, trackIndex)
+    .filter((s) => s.end > s.start)
+    .map((s) => ({kind: s.id == null ? 'gap' : 'box', start: s.start, end: s.end, boxId: s.id}));
 
   const orderedPieces = [];
   let bridgeCursor = 0;
@@ -833,8 +828,9 @@ function conformSingleAttachment(state, value, layout) {
     const isTracks = tracks.enabled(state);
     const boxSpans = boxes.map((box, i) => {
       const p = trackIndex.placements[i];
-      const trimIn = isTracks && Number.isInteger(box?.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
-      const dur = renderedFrames(state, i);
+      const retimed = isClipRetimed(box);
+      const trimIn = !retimed && isTracks && Number.isInteger(box?.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+      const dur = retimed ? Math.max(0, p.end - p.start) : renderedFrames(state, i);
       const inserted = activeBridges.reduce((acc, br) => (br.seamFrame <= p.start ? acc + br.frames : acc), 0);
       return {
         id: box.id,
@@ -855,10 +851,9 @@ function conformSingleAttachment(state, value, layout) {
         const ov1 = Math.min(partOut1, w1);
         if (ov1 <= ov0 + TIME_EPSILON) continue;
         const wSrc = Number(w.source_start) || 0;
-        const wSpd = typeof w.speed === 'number' && Number.isFinite(w.speed) && w.speed > 0 ? w.speed : 1.0;
         const isRev = w.reverse === true;
-        const src0 = isRev ? wSrc + (w1 - ov1) * wSpd : wSrc + (ov0 - w0) * wSpd;
-        const src1 = isRev ? wSrc + (w1 - ov0) * wSpd : wSrc + (ov1 - w0) * wSpd;
+        const src0 = isRev ? wSrc + (w1 - ov1) : wSrc + (ov0 - w0);
+        const src1 = isRev ? wSrc + (w1 - ov0) : wSrc + (ov1 - w0);
         const moves = part.kind !== 'bridge';
         const tl0 = moves ? part.timelineStartFrame / FPS + (ov0 - partOut0) : part.seamFrame / FPS;
         const tl1 = moves ? part.timelineStartFrame / FPS + (ov1 - partOut0) : part.seamFrame / FPS;
@@ -872,7 +867,6 @@ function conformSingleAttachment(state, value, layout) {
           movesTimeline: moves,
           boxIndex: part.boxIndex ?? null,
           boxId: part.boxId ?? null,
-          ...(wSpd !== 1.0 ? {speed: wSpd} : {}),
           ...(isRev ? {reverse: true} : {}),
         });
       }
@@ -942,18 +936,26 @@ function conformSingleAttachment(state, value, layout) {
     }
     if (slice.boxIndex != null) {
       const p = trackIndex.placements[slice.boxIndex];
+      const box = boxes[slice.boxIndex];
       const visStart = p.start;
       const visEnd = p.end;
       if (visEnd > visStart) {
         const inFrame = Math.max(visStart, Math.min(visEnd - 1, Math.round(tl0 * FPS)));
         const outFrame = Math.max(inFrame + 1, Math.min(visEnd, Math.round(tl1 * FPS)));
+        const rendered = renderedFrames(state, slice.boxIndex);
+        const tIn = Number.isInteger(box?.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+        const tOut = Number.isInteger(box?.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
         const srcA = timelineOffsetToSourceFrame(state, slice.boxIndex, inFrame - visStart);
         const srcB = timelineOffsetToSourceFrame(state, slice.boxIndex, outFrame - visStart);
+        const rawLo = Math.min(srcA, srcB);
+        const rawHi = Math.max(srcA, srcB);
+        const localInFrame = tOut > tIn ? Math.max(tIn, Math.min(tOut - 1, rawLo)) : rawLo;
+        const localOutFrame = tOut > tIn ? Math.max(localInFrame + 1, Math.min(tOut, rawHi)) : rawHi;
         return {
           inFrame,
           outFrame,
-          localInFrame: Math.min(srcA, srcB),
-          localOutFrame: Math.max(srcA, srcB),
+          localInFrame,
+          localOutFrame,
         };
       }
     }
