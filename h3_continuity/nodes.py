@@ -589,6 +589,62 @@ def _lookup_dynprompt_node(dynprompt, unique_id):
     return None
 
 
+def _validate_stg_inputs(
+    *,
+    stg_scale=None,
+    stg_mode=None,
+    stg_blocks=None,
+    stg_start=None,
+    stg_end=None,
+    node: str,
+) -> str | None:
+    """Validate optional STG parameters for ComfyUI preflight while preserving the ``None``-safe contract."""
+    from . import continuity_stg
+
+    scale_err = validation.validate_float_range(
+        stg_scale, label="stg_scale", min_value=0.0, max_value=5.0, node=node,
+    )
+    mode_err = validation.validate_choice(
+        stg_mode, continuity_stg.STG_MODES, label="stg_mode", node=node,
+    )
+
+    blocks_err = None
+    if stg_blocks is not None:
+        if not isinstance(stg_blocks, str):
+            blocks_err = f"{node}: stg_blocks must be a string; got {stg_blocks!r}."
+        else:
+            try:
+                parsed_blocks = continuity_stg.parse_stg_blocks(stg_blocks, who=node)
+            except ValueError as error:
+                blocks_err = str(error)
+            else:
+                if (
+                    scale_err is None
+                    and stg_scale is not None
+                    and float(stg_scale) > 0.0
+                    and not parsed_blocks
+                ):
+                    blocks_err = f"{node}: stg_blocks must specify at least one DiT block when stg_scale > 0."
+
+    start_err = validation.validate_float_range(
+        stg_start, label="stg_start", min_value=0.0, max_value=1.0, node=node,
+    )
+    end_err = validation.validate_float_range(
+        stg_end, label="stg_end", min_value=0.0, max_value=1.0, node=node,
+    )
+    window_err = None
+    if start_err is None and end_err is None and stg_start is not None and stg_end is not None:
+        start = float(stg_start)
+        end = float(stg_end)
+        if start > end:
+            window_err = f"{node}: stg_start ({start:g}) must be <= stg_end ({end:g})."
+
+    for err in (scale_err, mode_err, blocks_err, start_err, end_err, window_err):
+        if err:
+            return err
+    return None
+
+
 class H3C_ContinuationModel(io.ComfyNode):
     @classmethod
     def define_schema(cls):
@@ -635,29 +691,20 @@ class H3C_ContinuationModel(io.ComfyNode):
         )
 
     @classmethod
-    def validate_inputs(cls, stg_scale=None, stg_mode=None, stg_start=None, stg_end=None,
+    def validate_inputs(cls, stg_scale=None, stg_mode=None, stg_blocks=None, stg_start=None, stg_end=None,
                         seam_lora_strength=None, seam_lora_scoped=None, **kwargs):
-        from . import continuity_stg
         scoped_err = (
             f"H3 Continuation Model: seam_lora_scoped must be a boolean; got {seam_lora_scoped!r}."
             if seam_lora_scoped is not None and not isinstance(seam_lora_scoped, bool)
             else None
         )
         return validation.first_error(
-            validation.validate_float_range(
-                stg_scale, label="stg_scale", min_value=0.0, max_value=5.0,
-                node="H3 Continuation Model",
-            ),
-            validation.validate_choice(
-                stg_mode, continuity_stg.STG_MODES, label="stg_mode",
-                node="H3 Continuation Model",
-            ),
-            validation.validate_float_range(
-                stg_start, label="stg_start", min_value=0.0, max_value=1.0,
-                node="H3 Continuation Model",
-            ),
-            validation.validate_float_range(
-                stg_end, label="stg_end", min_value=0.0, max_value=1.0,
+            _validate_stg_inputs(
+                stg_scale=stg_scale,
+                stg_mode=stg_mode,
+                stg_blocks=stg_blocks,
+                stg_start=stg_start,
+                stg_end=stg_end,
                 node="H3 Continuation Model",
             ),
             validation.validate_float_range(
@@ -917,8 +964,7 @@ class H3C_ClipLoraRouter(io.ComfyNode):
 
     @classmethod
     def validate_inputs(cls, seam_lora_strength=None, seam_lora_scoped=None,
-                        stg_scale=None, stg_mode=None, stg_start=None, stg_end=None, **kwargs):
-        from . import continuity_stg
+                        stg_scale=None, stg_mode=None, stg_blocks=None, stg_start=None, stg_end=None, **kwargs):
         scoped_err = (
             f"H3 Clip LoRA Router: seam_lora_scoped must be a boolean; got {seam_lora_scoped!r}."
             if seam_lora_scoped is not None and not isinstance(seam_lora_scoped, bool)
@@ -930,20 +976,12 @@ class H3C_ClipLoraRouter(io.ComfyNode):
                 node="H3 Clip LoRA Router",
             ),
             scoped_err,
-            validation.validate_float_range(
-                stg_scale, label="stg_scale", min_value=0.0, max_value=5.0,
-                node="H3 Clip LoRA Router",
-            ),
-            validation.validate_choice(
-                stg_mode, continuity_stg.STG_MODES, label="stg_mode",
-                node="H3 Clip LoRA Router",
-            ),
-            validation.validate_float_range(
-                stg_start, label="stg_start", min_value=0.0, max_value=1.0,
-                node="H3 Clip LoRA Router",
-            ),
-            validation.validate_float_range(
-                stg_end, label="stg_end", min_value=0.0, max_value=1.0,
+            _validate_stg_inputs(
+                stg_scale=stg_scale,
+                stg_mode=stg_mode,
+                stg_blocks=stg_blocks,
+                stg_start=stg_start,
+                stg_end=stg_end,
                 node="H3 Clip LoRA Router",
             ),
         )
