@@ -885,6 +885,136 @@ class VisualMemoryRetimedLoadingTest(unittest.TestCase):
             self.assertEqual(ctx, 0)
             self.assertEqual(local_indices, [39, 39, 39, 39, 39])
 
+    def test_map_retimed_moment_explicit_is_tail_override_and_fallback(self):
+        # Explicit is_tail=True overrides non-tail label and short visible frame offset on sped-up/reversed clips.
+        # Sped-up 2.0x over [10, 80): span = 9 -> upper = 71; reversed -> trim_in = 10.
+        self.assertEqual(
+            visual_memory._map_retimed_moment(
+                30, 10, 80, 90, 2.0, False, "earlier landmark showing Kira", is_tail=True
+            ),
+            71,
+        )
+        self.assertEqual(
+            visual_memory._map_retimed_moment(
+                65, 10, 80, 90, 1.0, True, "earlier landmark showing Kira", is_tail=True
+            ),
+            10,
+        )
+        # Explicit is_tail=False prevents tail hijack even when frame >= base_frames - 5 and label matches tail labels.
+        # Slow-motion 0.5x over [0, 41) -> 82 visible frames; visible frame 60 maps to 30, not upper=38.
+        self.assertEqual(
+            visual_memory._map_retimed_moment(
+                60, 0, 41, 41, 0.5, False, "the moment before this cut", is_tail=False
+            ),
+            30,
+        )
+        # Omitting is_tail preserves label-based fallback for cast/scene/scene_tail callers.
+        self.assertEqual(
+            visual_memory._map_retimed_moment(
+                85, 10, 80, 90, 0.5, True, "showing <Subject 1>", is_selected=False
+            ),
+            10,
+        )
+        self.assertEqual(
+            visual_memory._map_retimed_moment(
+                85, 10, 80, 90, 0.5, False, "the moment before this cut", is_selected=False
+            ),
+            77,
+        )
+
+    def test_framepack_retimed_pins_midpoints_and_cast_tails(self):
+        # 1) Slow-motion 0.5x 41f clip (82 visible frames): explicit pin at 60 maps to source 30.
+        tl_slow = parse(
+            [
+                box("b1", 41, exact=True, prompt="Slow hall.", cut=True, new_scene=True, memory="off", speed=0.5),
+                box(
+                    "b2", 22, prompt="Next scene.", cut=True, new_scene=True, memory="framepack",
+                    memories=[{"box": "b1", "frame": 60, "label": "pinned slow"}],
+                ),
+            ],
+            requires=["clip-edits-1"],
+        )
+        entries_41 = {1: _make_entry(1, "b1", 41)}
+        with mock.patch.object(store, "has_segment_latents", return_value=True), \
+                mock.patch.object(store, "latent_stamp", return_value=[1, 1]):
+            recs_slow = visual_memory.records(tl_slow, 1, "", entries_41, lambda _i, _e: True)
+        self.assertEqual(len(recs_slow), 1)
+        self.assertEqual(recs_slow[0]["frame"], 30)
+
+        # 2) Sped-up 2.0x 121f clip (61 visible frames): continuation pre-carry resolves to interior source 34.
+        tl_fast_cont = parse(
+            [
+                box("b1", 121, exact=True, prompt="Fast hall.", cut=True, new_scene=True, memory="off", speed=2.0),
+                box("b2", 22, prompt="Continue.", cut=False, memory="framepack"),
+            ],
+            requires=["clip-edits-1"],
+        )
+        entries_121 = {1: _make_entry(1, "b1", 121)}
+        with mock.patch.object(store, "has_segment_latents", return_value=True), \
+                mock.patch.object(store, "latent_stamp", return_value=[1, 1]):
+            recs_cont = visual_memory.records(tl_fast_cont, 1, "", entries_121, lambda _i, _e: True)
+        self.assertEqual([r["frame"] for r in recs_cont], [0, 34])
+
+        # 3) Reversed recurring cast tail resolves to trim_in while bible entity pin maps as a pin.
+        bible_tail = {
+            "entities": [
+                {"id": "e1", "kind": "character", "name": "Kira", "pictures": [], "description": "Coat.", "looks": []},
+                {"id": "e2", "kind": "place", "name": "Hall", "pictures": [], "description": "Marble.", "looks": []},
+                {"id": "e3", "kind": "place", "name": "Street", "pictures": [], "description": "Rain.", "looks": []},
+            ]
+        }
+        tl_cast_rev = parse(
+            [
+                box(
+                    "b1", 90, prompt="Kira in hall.", cut=True, new_scene=True, memory="off",
+                    reverse=True, trim_in=15, trim_out=85,
+                    schedule={"entities": ["e1"], "place": "e2"},
+                ),
+                box(
+                    "b2", 22, prompt="Kira on street.", cut=True, new_scene=True, memory="framepack",
+                    schedule={"entities": ["e1"], "place": "e3"},
+                ),
+            ],
+            requires=["clip-edits-1"],
+            bible=bible_tail,
+        )
+        entries_90 = {1: _make_entry(1, "b1", 90)}
+        with mock.patch.object(store, "has_segment_latents", return_value=True), \
+                mock.patch.object(store, "latent_stamp", return_value=[1, 1]):
+            recs_cast = visual_memory.records(tl_cast_rev, 1, "", entries_90, lambda _i, _e: True)
+        self.assertEqual(len(recs_cast), 1)
+        self.assertEqual(recs_cast[0]["frame"], 15)
+
+        bible_pin = {
+            "entities": [
+                {
+                    "id": "e1", "kind": "character", "name": "Kira", "pictures": [],
+                    "description": "Coat.", "looks": [], "pins": [{"box": "b1", "frame": 60}],
+                },
+                {"id": "e2", "kind": "place", "name": "Hall", "pictures": [], "description": "Marble.", "looks": []},
+                {"id": "e3", "kind": "place", "name": "Street", "pictures": [], "description": "Rain.", "looks": []},
+            ]
+        }
+        tl_bible_pin = parse(
+            [
+                box(
+                    "b1", 41, exact=True, prompt="Kira in hall.", cut=True, new_scene=True, memory="off",
+                    speed=0.5, schedule={"entities": ["e1"], "place": "e2"},
+                ),
+                box(
+                    "b2", 22, prompt="Kira on street.", cut=True, new_scene=True, memory="framepack",
+                    schedule={"entities": ["e1"], "place": "e3"},
+                ),
+            ],
+            requires=["clip-edits-1"],
+            bible=bible_pin,
+        )
+        with mock.patch.object(store, "has_segment_latents", return_value=True), \
+                mock.patch.object(store, "latent_stamp", return_value=[1, 1]):
+            recs_pin = visual_memory.records(tl_bible_pin, 1, "", entries_41, lambda _i, _e: True)
+        self.assertEqual(len(recs_pin), 1)
+        self.assertEqual(recs_pin[0]["frame"], 30)
+
 
 class RetimedAudioExportAndLayoutKeyTest(unittest.TestCase):
     def test_layout_key_and_base_dialogue_invariant_under_retiming(self):
