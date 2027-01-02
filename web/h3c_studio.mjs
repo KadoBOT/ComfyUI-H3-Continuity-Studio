@@ -16,7 +16,7 @@ import { addPictures } from './h3c_pictures.mjs?v=62ec91db3677';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
 
 import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame as partialTimelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=5811a77080bc';
-import { buildSequencePlaylist, hasPlayableSequence, normalizePlaybackResolution, normalizeViewerGuide, normalizeViewerZoom, SequencePlayer } from './h3c_sequence_player.mjs?v=eaad7f575595';
+import { buildSequencePlaylist, hasPlayableSequence, normalizePlaybackResolution, normalizeViewerGuide, normalizeViewerZoom, SequencePlayer } from './h3c_sequence_player.mjs?v=0a0a57dc8aae';
 import {
   ComparePlayer,
   describeCandidate,
@@ -12465,11 +12465,16 @@ export class Studio {
     const fileType = file.type || 'output';
     if (fileType !== 'output') return '';
     const subfolder = String(file.subfolder || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
-    if (!subfolder.startsWith('h3_sequences/')) return '';
-    if (!/\.(?:mp4|mov|mkv|webm|m4v|avi)$/i.test(String(file.filename))) return '';
+    const parts = subfolder.split('/').filter(Boolean);
+    if (parts.length !== 2 || parts[0] !== 'h3_sequences' || parts[1] === '.' || parts[1] === '..') return '';
+    const filename = String(file.filename).trim();
+    if (!filename || filename.includes('/') || filename.includes('\\') || filename.includes('\0') || filename.startsWith('.')) {
+      return '';
+    }
+    if (!/\.(?:mp4|mov|mkv|webm|m4v|avi)$/i.test(filename)) return '';
     const q = new URLSearchParams({
-      subfolder,
-      filename: file.filename,
+      subfolder: `${parts[0]}/${parts[1]}`,
+      filename,
       scale: mode,
     });
     if (file.v != null && file.v !== '') q.set('v', String(file.v));

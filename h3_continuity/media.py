@@ -2500,6 +2500,9 @@ def stitch_extended_video_frames(
 
 PROXY_SCALES = {"half": 2, "quarter": 4}
 PROXY_MIN_DIMENSION = 64
+_AAC_SUPPORTED_SAMPLE_RATES = frozenset({
+    8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000, 64000, 88200, 96000,
+})
 
 
 def proxy_dimensions(width: int, height: int, scale: str) -> tuple[int, int]:
@@ -2512,8 +2515,15 @@ def proxy_dimensions(width: int, height: int, scale: str) -> tuple[int, int]:
     h = int(height)
     if w <= 0 or h <= 0:
         raise ValueError(f"Invalid source video dimensions: {w}x{h}")
-    out_w = max(PROXY_MIN_DIMENSION, (w // divisor) & ~1)
-    out_h = max(PROXY_MIN_DIMENSION, (h // divisor) & ~1)
+    scaled_w = w / divisor
+    scaled_h = h / divisor
+    min_side = min(scaled_w, scaled_h)
+    if min_side < PROXY_MIN_DIMENSION:
+        boost = PROXY_MIN_DIMENSION / min_side
+        scaled_w *= boost
+        scaled_h *= boost
+    out_w = max(PROXY_MIN_DIMENSION, int(scaled_w) & ~1)
+    out_h = max(PROXY_MIN_DIMENSION, int(scaled_h) & ~1)
     return out_w, out_h
 
 
@@ -2554,6 +2564,11 @@ def transcode_proxy_video(
             if fps <= 0:
                 fps = Fraction(24, 1)
             src_audio = src.streams.audio[0] if src.streams.audio else None
+            source_space = video_stream_color_space(src_video) or "sRGB"
+            is_hdr_source = source_space in ("HDR", "HDR PQ")
+            color_mod = None
+            if is_hdr_source:
+                from . import color as color_mod
 
             with av.open(tmp_path, mode="w", options={"movflags": "faststart"}) as dst:
                 dst_video = _add_video_stream(
@@ -2572,7 +2587,8 @@ def transcode_proxy_video(
                 dst_audio = None
                 resampler = None
                 if src_audio is not None:
-                    audio_rate = int(src_audio.rate or 48000)
+                    raw_audio_rate = int(src_audio.rate or 48000)
+                    audio_rate = raw_audio_rate if raw_audio_rate in _AAC_SUPPORTED_SAMPLE_RATES else 48000
                     audio_channels = int(getattr(src_audio, "channels", 0) or (src_audio.layout.nb_channels if src_audio.layout else 2) or 2)
                     audio_layout = _layout(audio_channels)
                     dst_audio = dst.add_stream("aac", rate=audio_rate, layout=audio_layout)
@@ -2582,18 +2598,21 @@ def transcode_proxy_video(
                 demux_streams = [src_video, src_audio] if src_audio is not None else [src_video]
                 video_frames = 0
                 for packet in src.demux(demux_streams):
-                    if packet.dts is None:
-                        continue
                     if packet.stream.type == "video":
                         for frame in packet.decode():
                             if check_cancel is not None and (video_frames % _CANCEL_CHECK_INTERVAL == 0):
                                 check_cancel()
-                            reformatted = frame.reformat(
-                                width=out_w,
-                                height=out_h,
-                                format=dst_video.pix_fmt,
-                                dst_colorspace=dst_video.codec_context.colorspace,
-                            )
+                            if is_hdr_source:
+                                rgb = _frame_to_rgb(frame, source_space, "sRGB", out_w, out_h, color_mod)
+                                reformatted = _rgb_to_frame(rgb, dst_video, "sRGB", False)
+                            else:
+                                reformatted = frame.reformat(
+                                    width=out_w,
+                                    height=out_h,
+                                    format=dst_video.pix_fmt,
+                                    dst_colorspace=dst_video.codec_context.colorspace,
+                                )
+                                set_video_color_properties(reformatted, "sRGB")
                             reformatted.pts = None
                             for out_pkt in dst_video.encode(reformatted):
                                 dst.mux(out_pkt)

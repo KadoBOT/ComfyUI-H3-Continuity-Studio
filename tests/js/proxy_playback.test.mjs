@@ -317,3 +317,80 @@ test('Studio frame capture guard never silently saves a downscaled proxy frame t
 
   studio.host = null;
 });
+
+test('SequencePlayer falls back once to fullUrl when a proxy video source errors, preserving seek and play state', () => {
+  const { state, status } = makeTimelineAndStatus();
+  const fullUrl = (f) => `/view?filename=${f.filename}&subfolder=${f.subfolder}&v=${f.v}`;
+  const halfUrl = (f) => (f.filename.endsWith('.mp4')
+    ? `/h3c/timeline/proxy?subfolder=${f.subfolder}&filename=${f.filename}&scale=half&v=${f.v}`
+    : fullUrl(f));
+
+  const halfPlaylist = buildSequencePlaylist(state, status, halfUrl, { fullViewUrl: fullUrl });
+  const player = new SequencePlayer(halfPlaylist, { playbackResolution: 'half' });
+
+  player.seek(0.75);
+  player.play();
+  const active = player._activeSlot();
+  assert.ok(active.src.startsWith('/h3c/timeline/proxy?'));
+  const playCallsBefore = active.playCalls;
+
+  // Proxy source fails -> falls back to seg.fullUrl, preserves seek & play state
+  active.dispatchEvent({ type: 'error' });
+  assert.equal(active.src, halfPlaylist.segments[0].fullUrl);
+  assert.ok(Math.abs(active.currentTime - 0.75) < 1e-4);
+  assert.equal(active.playCalls, playCallsBefore + 1);
+
+  // If fullUrl also errors, it does not loop or replay again
+  active.dispatchEvent({ type: 'error' });
+  assert.equal(active.src, halfPlaylist.segments[0].fullUrl);
+  assert.equal(active.playCalls, playCallsBefore + 1);
+
+  // Standby slot also falls back once to fullUrl when preloaded proxy errors
+  active.readyState = 2;
+  player._maybePreloadStandby();
+  const standby = player._standbySlot();
+  assert.ok(standby.src.startsWith('/h3c/timeline/proxy?'));
+  standby.dispatchEvent({ type: 'error' });
+  assert.equal(standby.src, halfPlaylist.segments[1].fullUrl);
+  const standbyMetaUrl = player._standbyMeta.url;
+  assert.equal(standbyMetaUrl, halfPlaylist.segments[1].fullUrl);
+  standby.dispatchEvent({ type: 'error' });
+  assert.equal(standby.src, halfPlaylist.segments[1].fullUrl);
+
+  // destroy() removes error listeners cleanly
+  player.destroy();
+  active.setAttribute('src', halfPlaylist.segments[0].url);
+  active.dispatchEvent({ type: 'error' });
+  assert.equal(active.src, halfPlaylist.segments[0].url);
+});
+
+test('Studio._proxyViewUrl matches backend subfolder/filename rules and falls through to /view for nested takes', () => {
+  fakeStorage.clear();
+  const studio = new Studio();
+
+  // Valid top-level sequence video uses /h3c/timeline/proxy
+  const valid = studio._defaultViewUrl(
+    { filename: 'seg_0001.mp4', subfolder: 'h3_sequences/my_seq', type: 'output', v: 'v1' },
+    { resolution: 'half' },
+  );
+  assert.ok(valid.startsWith('/h3c/timeline/proxy?'));
+
+  // Nested archived take subfolder falls through to /view
+  const nestedTake = studio._defaultViewUrl(
+    { filename: 'seg_0001.mp4', subfolder: 'h3_sequences/my_seq/takes/seg_0001_20261229-120000', type: 'output', v: 'v1' },
+    { resolution: 'half' },
+  );
+  assert.ok(nestedTake.startsWith('/view?'));
+
+  // Traversal or hidden/nested filenames fall through to /view
+  for (const badFile of [
+    { filename: '../seg_0001.mp4', subfolder: 'h3_sequences/my_seq', type: 'output' },
+    { filename: 'sub/seg_0001.mp4', subfolder: 'h3_sequences/my_seq', type: 'output' },
+    { filename: 'sub\\seg_0001.mp4', subfolder: 'h3_sequences/my_seq', type: 'output' },
+    { filename: '.hidden.mp4', subfolder: 'h3_sequences/my_seq', type: 'output' },
+    { filename: 'seg_0001.mp4', subfolder: 'h3_sequences/..', type: 'output' },
+  ]) {
+    assert.equal(studio._proxyViewUrl(badFile, 'half'), '');
+    assert.ok(studio._defaultViewUrl(badFile, { resolution: 'half' }).startsWith('/view?'));
+  }
+});

@@ -653,9 +653,9 @@ def _resolve_proxy_request(query):
 
     version = str(query.get("v", "")).strip()
     st = os.stat(source_path)
-    key_material = f"{filename}|{scale}|{version}|{st.st_mtime_ns}|{st.st_size}".encode("utf-8")
+    key_material = f"{filename}|{scale}|{st.st_mtime_ns}|{st.st_size}".encode("utf-8")
     digest = hashlib.sha256(key_material).hexdigest()[:16]
-    safe_stem = _PROXY_SAFE_STEM_RE.sub("_", os.path.splitext(filename)[0]).strip("._") or "segment"
+    safe_stem = (_PROXY_SAFE_STEM_RE.sub("_", os.path.splitext(filename)[0]).strip("._") or "segment")[:64].rstrip("._") or "segment"
     cache_path = os.path.join(folder_real, ".proxies", scale, f"{safe_stem}_{digest}.mp4")
     return folder_real, source_path, cache_path, scale, version
 
@@ -704,7 +704,7 @@ async def timeline_proxy(request):
             cache_path = await _single_flight("timeline_proxy", body, _SEQUENCE_EXECUTOR, _ensure_timeline_proxy)
     except FileNotFoundError as error:
         return web.json_response({"ok": False, "error": str(error)}, status=404)
-    except (ValueError, av.error.FFmpegError, OSError) as error:
+    except (ValueError, av.AVError, OSError) as error:
         logger.warning("Timeline proxy transcode failed for %s (%s): %s", source_path, scale, error)
         return web.json_response({"ok": False, "error": str(error)}, status=500)
 

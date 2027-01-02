@@ -1522,7 +1522,7 @@ export function buildSequencePlaylist(state, status, viewUrl, options = {}) {
     && !hasPendingBridge && editBridges.length === 0 && !loopTrimApplied;
   const audioParts = hasMarkedAudio && canUseTimelineParts ? timelineAudioParts(state) : segmentAudioParts;
   const {audioTracks, replacesClipAudio} = hasMarkedAudio
-    ? buildAudioTracks(state, status, toUrl, trackIndex, audioParts, totalDuration, canUseTimelineParts)
+    ? buildAudioTracks(state, status, toFullUrl, trackIndex, audioParts, totalDuration, canUseTimelineParts)
     : {audioTracks: [], replacesClipAudio: false};
 
   // 9. Deterministic signature for live updatePlaylist() diffing.
@@ -2110,14 +2110,39 @@ export class SequencePlayer {
         if (this._playing) this._startTick();
       }
     };
+    const onError = () => {
+      if (this._destroyed) return;
+      const currentSrc = video.getAttribute('src') || '';
+      if (!currentSrc) return;
+      if (video === this._activeSlot()) {
+        const seg = this.playlist?.segments?.[this._activeIndex];
+        if (!seg || seg.kind === 'gap' || !seg.fullUrl || currentSrc === seg.fullUrl) return;
+        const targetSourceSec = this._pendingActiveSeek
+          ?? this._segOutputToSource(seg, Math.max(0, this._outputTime - seg.outputStartSec));
+        this._pendingActiveSeek = targetSourceSec;
+        setMediaSrc(video, seg.fullUrl);
+        safeSetCurrentTime(video, targetSourceSec);
+        if (this._playing && !seg.reverse) {
+          safePlay(video);
+        }
+      } else if (video === this._standbySlot() && this._standbyMeta) {
+        const seg = this.playlist?.segments?.[this._standbyMeta.index];
+        if (!seg || seg.kind === 'gap' || !seg.fullUrl || currentSrc === seg.fullUrl) return;
+        this._standbyMeta.url = seg.fullUrl;
+        setMediaSrc(video, seg.fullUrl);
+        if ((video.readyState ?? 0) >= 1) safeSetCurrentTime(video, this._standbyMeta.sourceStartSec);
+      }
+    };
     video.addEventListener('loadedmetadata', onLoadedMetadata);
     video.addEventListener('loadeddata', onReady);
     video.addEventListener('canplay', onReady);
     video.addEventListener('ended', onEnded);
+    video.addEventListener('error', onError);
     this._slotListeners.push([video, 'loadedmetadata', onLoadedMetadata],
       [video, 'loadeddata', onReady],
       [video, 'canplay', onReady],
-      [video, 'ended', onEnded]);
+      [video, 'ended', onEnded],
+      [video, 'error', onError]);
     return video;
   }
 
