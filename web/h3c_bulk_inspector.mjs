@@ -20,7 +20,7 @@ import {
   resolveLoraOptions,
   syncLoraSelectOptions,
 } from './h3c_lora_controls.mjs?v=a14c7870aa13';
-import { PromptPresetsBar } from './h3c_prompt_presets_bar.mjs?v=f4182389662c';
+import { PromptPresetsBar } from './h3c_prompt_presets_bar.mjs?v=e68638e872f5';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=74751a8609f1';
 import { formatClipSpeedInputValue, parseCustomSpeedInput } from './h3c_retime_controls.mjs?v=9e1c30001008';
 
@@ -1554,9 +1554,9 @@ export class BulkInspector {
       this.loraRouterWrap,
     );
 
-    // 7. Visual Look / Moodboards
+    // 7. Moodboards
     const moodboardSec = el('section', 'h3ct-bulk-section');
-    moodboardSec.append(el('div', 'h3ct-bulk-section-title', 'Visual look / Moodboards'));
+    moodboardSec.append(el('div', 'h3ct-bulk-section-title', 'Moodboards'));
     this.moodboardBar = new PromptPresetsBar(this.editor, { bulk: true });
     moodboardSec.append(
       this.moodboardBar.root,

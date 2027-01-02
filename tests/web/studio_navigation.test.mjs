@@ -135,11 +135,11 @@ test('test_mobile_more_page_buttons_have_icons_labels_and_round_trip_to_desktop'
   const originalSrSpans = actionButtons.map((btn) => findAll(btn, (n) => n.classList?.contains('h3ci-sr'))[0]);
   assert.ok(originalSrSpans.every(Boolean), 'Every projectActions button starts with a .h3ci-sr span');
 
-  // Workspace buttons in .h3cx-mobile-more: Story, Cast, References each have <svg> icon + .h3ci-caption label.
+  // Workspace buttons in .h3cx-mobile-more: Story, Cast, References, Storyboard each have <svg> icon + .h3ci-caption label.
   const workspaceButtons = findAll(studio.mobileMore, (n) => n.tagName === 'BUTTON');
   assert.deepEqual(
     workspaceButtons.map((btn) => btn.textContent),
-    ['Story', 'Cast', 'References'],
+    ['Story', 'Cast', 'References', 'Storyboard'],
   );
   for (const btn of workspaceButtons) {
     const svg = findAll(btn, (n) => n.tagName === 'SVG')[0];
@@ -156,7 +156,7 @@ test('test_mobile_more_page_buttons_have_icons_labels_and_round_trip_to_desktop'
   assert.equal(studio.projectActions.parentNode, studio.mobileMore);
   assert.equal(studio.mobileMore.contains(studio.projectActions), true);
   const allMoreButtons = findAll(studio.mobileMore, (n) => n.tagName === 'BUTTON');
-  assert.equal(allMoreButtons.length, 10, 'Mobile More holds 3 workspace + 7 project action buttons');
+  assert.equal(allMoreButtons.length, 11, 'Mobile More holds 4 workspace + 7 project action buttons');
 
   // Verify injected Studio CSS reveals .h3ci-sr and unifies .h3cx-project-actions .h3ct-button rows.
   const css = document.getElementById('h3cx-style')?.textContent ?? '';
@@ -935,7 +935,7 @@ test('Studio renames left sidebar to Slots, unifies Prepare/Pictures/RefMods in 
   const mobileNavLabels = findAll(studio.mobileNav, (n) => n.tagName === 'BUTTON').map((b) => b.textContent);
   assert.deepEqual(mobileNavLabels, ['Viewer', 'Clip', 'Slots', 'Timeline', 'More']);
   const mobileMoreWorkspaceLabels = findAll(studio.mobileMore, (n) => n.tagName === 'BUTTON').map((b) => b.textContent);
-  assert.deepEqual(mobileMoreWorkspaceLabels, ['Story', 'Cast', 'References']);
+  assert.deepEqual(mobileMoreWorkspaceLabels, ['Story', 'Cast', 'References', 'Storyboard']);
 
   // 4. References sub-tab bar has Prepare, Pictures, Cached references with ARIA tablist/tabpanel semantics and keyboard nav
   assert.equal(studio.referencesTabs.getAttribute('role'), 'tablist');

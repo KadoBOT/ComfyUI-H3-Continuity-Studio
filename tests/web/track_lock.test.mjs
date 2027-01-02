@@ -737,3 +737,161 @@ test('Clip Inspector subsections (LoRAs, bridge, cut transition, refmod, memory)
   editor.destroy();
 });
 
+test('ExpandedTimeline Floating Composer body, Pinned Moments, and More drawer respect and guard track lock', async () => {
+  const { ExpandedTimeline } = await import('../../web/h3c_expanded_timeline.mjs');
+  const state = makeMultitrackState();
+  state.boxes[1].seed = 54321;
+  state.boxes[1].beat = 'original beat';
+  state.boxes[1].memory = 'selected';
+  state.boxes[1].memories = [{ box: 'b1', frame: 0, label: 'keep hat' }];
+  tracks.setTrackLocked(state, 'v1', true);
+  const { editor, toasts } = await createEditorHarness(state);
+  editor.select(1);
+
+  const et = new ExpandedTimeline(editor, { onMinimize: () => {} });
+  et.active = true;
+  document.body.append(et.root);
+  et.render();
+  const promptCard = findAll(et.promptGrid, (n) => n.dataset?.promptClip === 'b2')[0];
+  assert.ok(promptCard, 'prompt card for b2 rendered');
+  promptCard.click();
+
+  // Open More drawer
+  et._composerMore = true;
+  et._renderComposer();
+
+  // Prompt textarea in One-Box body is disabled and _writeClipField is guarded
+  const ta = findAll(et._composerEl, (n) => n.dataset?.laneTa === 'b2')[0];
+  assert.ok(ta, 'prompt textarea rendered');
+  assert.equal(ta.disabled, true, 'prompt textarea disabled on locked track');
+  toasts.length = 0;
+  et._writeClipField(1, null, 'beat', 'mutated beat', { structural: true });
+  assert.equal(editor.state.boxes[1].beat, 'original beat', '_writeClipField blocked on locked clip');
+  assert.match(toasts.at(-1) ?? '', /Video 1 is locked/i);
+
+  // Pinned Moments inputs and buttons are disabled and guarded
+  const pinnedWrap = findAll(et._composerEl, (n) => n.dataset?.pinnedMoments === 'b2')[0];
+  assert.ok(pinnedWrap, 'Pinned Moments section rendered');
+  const pinLabelIn = findAll(pinnedWrap, (n) => n.tagName === 'INPUT' && n.value === 'keep hat')[0];
+  const pinRmBtn = findAll(pinnedWrap, (n) => n.tagName === 'BUTTON' && n.textContent === 'Remove')[0];
+  const pinAddBtn = findAll(pinnedWrap, (n) => n.dataset?.action === 'add-moment')[0];
+  assert.ok(pinLabelIn && pinRmBtn && pinAddBtn, 'Pinned Moments controls rendered');
+  assert.equal(pinLabelIn.disabled, true);
+  assert.equal(pinRmBtn.disabled, true);
+  assert.equal(pinAddBtn.disabled, true);
+
+  // More drawer controls are disabled
+  const moreSeed = findAll(et._composerEl, (n) => n.dataset?.moreSeed === 'b2')[0];
+  const moreRoll = findAll(et._composerEl, (n) => n.dataset?.moreRollSeed === 'b2')[0];
+  const moreFrames = findAll(et._composerEl, (n) => n.dataset?.setFrames === 'b2')[0];
+  const moreExact = findAll(et._composerEl, (n) => n.dataset?.moreExact === 'b2')[0];
+  assert.ok(moreSeed && moreRoll && moreFrames && moreExact, 'More drawer controls rendered');
+  assert.equal(moreSeed.disabled, true);
+  assert.equal(moreRoll.disabled, true);
+  assert.equal(moreFrames.disabled, true);
+  assert.equal(moreExact.disabled, true);
+
+  // Non-retry Generate button remains enabled on locked clip when not readOnly
+  const goBtn = findAll(et._composerEl, (n) => n.dataset?.goClip === 'b2')[0];
+  assert.ok(goBtn, 'Generate button rendered');
+  assert.equal(goBtn.disabled, false, 'non-retry Generate button stays enabled on locked track');
+
+  et.destroy?.();
+  editor.destroy();
+});
+
+test('BridgePanel, CutTransitionPanel, and Loop to start controls respect and guard track lock', async () => {
+  const state = makeMultitrackState();
+  state.boxes[1].cut = true;
+  model.setCutTransition(state, 1, { type: 'cross_dissolve', frames: 12 });
+  state.bridges = [{ before: 'b2', mode: 'edit', left: 14, right: 15, prompt: 'smooth pan' }];
+  tracks.setTrackLocked(state, 'v1', true);
+  const { editor, toasts } = await createEditorHarness(state);
+  editor.select(1);
+  editor.activeTab = 'box';
+  editor.renderPanel();
+
+  // Expanded BridgePanel controls disabled & edit() guarded
+  assert.equal(editor.bridges.modeSelect.disabled, true, 'BridgePanel modeSelect disabled');
+  assert.equal(editor.bridges.bypassButton.disabled, true, 'BridgePanel bypassButton disabled');
+  assert.equal(editor.bridges.removeButton.disabled, true, 'BridgePanel removeButton disabled');
+  assert.equal(editor.bridges.promptEl.disabled, true, 'BridgePanel promptEl disabled');
+  assert.equal(editor.bridges.lengthSelect.disabled, true, 'BridgePanel lengthSelect disabled');
+  toasts.length = 0;
+  editor.bridges.edit((br) => { br.prompt = 'mutated'; });
+  assert.equal(editor.state.bridges[0].prompt, 'smooth pan', 'BridgePanel.edit blocked on locked track');
+  assert.match(toasts.at(-1) ?? '', /Video 1 is locked/i);
+
+  // Expanded CutTransitionPanel controls disabled & handlers guarded
+  assert.equal(editor.cutTransitions.typeSelect.disabled, true, 'CutTransitionPanel typeSelect disabled');
+  assert.equal(editor.cutTransitions.framesInput.disabled, true, 'CutTransitionPanel framesInput disabled');
+  assert.equal(editor.cutTransitions.bypassButton.disabled, true, 'CutTransitionPanel bypassButton disabled');
+  assert.equal(editor.cutTransitions.removeButton.disabled, true, 'CutTransitionPanel removeButton disabled');
+  assert.equal(editor.cutTransitions.audioOffsetInput.disabled, true, 'CutTransitionPanel audioOffsetInput disabled');
+  toasts.length = 0;
+  editor.cutTransitions.typeSelect.value = 'wipe';
+  editor.cutTransitions.typeSelect.dispatchEvent(new Event('change'));
+  assert.equal(model.cutTransitionOf(editor.state, 1)?.type, 'cross_dissolve', 'CutTransitionPanel change blocked on locked track');
+  assert.match(toasts.at(-1) ?? '', /Video 1 is locked/i);
+
+  // Loop to start on locked last clip is disabled & setLoopToStart blocked
+  const loopState = makeMultitrackState();
+  loopState.boxes = loopState.boxes.slice(0, 2); // b2 (on v1) is now the last clip
+  tracks.setTrackLocked(loopState, 'v1', true);
+  const { editor: loopEd, toasts: loopToasts } = await createEditorHarness(loopState);
+  loopEd.select(1);
+  loopEd.activeTab = 'box';
+  loopEd.renderPanel();
+  assert.equal(loopEd.loopSection.head.disabled, true, 'Loop to start disabled on locked last clip');
+  assert.match(loopEd.loopSection.head.title, /Video 1 is locked/i);
+  loopToasts.length = 0;
+  assert.equal(loopEd.setLoopToStart(true, 1), false, 'setLoopToStart blocked on locked last clip');
+  assert.equal(loopEd.state.boxes[1].loop_to_start, undefined);
+  assert.match(loopToasts.at(-1) ?? '', /Video 1 is locked/i);
+
+  loopEd.destroy();
+  editor.destroy();
+});
+
+test('PromptPresetsBar cancels async media apply if target track becomes locked while in-flight', async () => {
+  const { PromptPresetsBar } = await import('../../web/h3c_prompt_presets_bar.mjs');
+  const state = makeMultitrackState();
+  const { editor, toasts } = await createEditorHarness(state);
+  editor.select(0); // b1 on v1 (initially unlocked)
+
+  let resolveFetch;
+  const fetchImpl = async () => new Promise((resolve) => {
+    resolveFetch = () => resolve({
+      ok: true,
+      json: async () => ({
+        fields: { lighting: 'neon rain' },
+        pictures: [{ slot: 'pic1', file: 'mood.png' }],
+      }),
+    });
+  });
+  editor.host.promptPresetFetch = fetchImpl;
+
+  const bar = new PromptPresetsBar(editor);
+  const preset = {
+    id: 'mood-1',
+    title: 'Neon Rain',
+    fields: { lighting: 'neon rain' },
+    style_images: [{ filename: 'mood.png', title: 'Mood' }],
+  };
+
+  const applyPromise = bar.applyPreset(preset);
+  // Lock track v1 while media fetch is in-flight
+  tracks.setTrackLocked(editor.state, 'v1', true);
+  resolveFetch();
+  const applied = await applyPromise;
+
+  assert.equal(applied, false, 'async moodboard apply cancelled after track was locked in-flight');
+  assert.equal(editor.state.boxes[0].prompt, 'clip 1', 'clip prompt unchanged');
+  assert.match(bar._warning, /Video 1 is locked/i);
+  assert.match(toasts.at(-1) ?? '', /Video 1 is locked/i);
+
+  bar.destroy();
+  editor.destroy();
+});
+
+

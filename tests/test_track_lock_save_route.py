@@ -2,6 +2,7 @@
 
 import asyncio
 import copy
+import gc
 import importlib
 import json
 import os
@@ -12,6 +13,7 @@ import types
 import unittest
 from unittest import mock
 
+import h3_continuity
 from h3_continuity import tracks
 
 
@@ -108,6 +110,22 @@ class SharedTrackLockValidationTests(unittest.TestCase):
         self.assertEqual(v_del["track_id"], "v1")
 
 
+_MISSING = object()
+
+
+def _snapshot_pkg_attrs(pkg, names):
+    return {name: getattr(pkg, name, _MISSING) for name in names}
+
+
+def _restore_pkg_attrs(pkg, saved):
+    for name, orig in saved.items():
+        if orig is _MISSING:
+            if hasattr(pkg, name):
+                delattr(pkg, name)
+        else:
+            setattr(pkg, name, orig)
+
+
 def _load_project_store_with_temp_db(tmp_dir):
     """Import h3_continuity.project_store backed by a temporary SQLite studio_db."""
     fp = types.ModuleType("folder_paths")
@@ -117,6 +135,7 @@ def _load_project_store_with_temp_db(tmp_dir):
     fp.get_temp_directory = lambda: os.path.join(tmp_dir, "temp")
 
     stub_modules = {"folder_paths": fp}
+    submod_names = ["studio_db", "project_store"]
     for name in (
         "h3_continuity.nodes",
         "h3_continuity.store",
@@ -128,19 +147,46 @@ def _load_project_store_with_temp_db(tmp_dir):
             if name == "h3_continuity.store":
                 mod.validate_name = lambda s: s
             stub_modules[name] = mod
+            submod_names.append(name.split(".", 1)[1])
 
+    saved_attrs = _snapshot_pkg_attrs(h3_continuity, submod_names)
     patcher = mock.patch.dict(sys.modules, stub_modules)
     patcher.start()
-    for mod_name in ("h3_continuity.studio_db", "h3_continuity.project_store"):
-        if mod_name in sys.modules:
-            del sys.modules[mod_name]
-    studio_db = importlib.import_module("h3_continuity.studio_db")
-    project_store = importlib.import_module("h3_continuity.project_store")
-    return project_store, studio_db, patcher
+    try:
+        for mod_name in ("h3_continuity.studio_db", "h3_continuity.project_store"):
+            sys.modules.pop(mod_name, None)
+        studio_db = importlib.import_module("h3_continuity.studio_db")
+        project_store = importlib.import_module("h3_continuity.project_store")
+    except Exception:
+        patcher.stop()
+        _restore_pkg_attrs(h3_continuity, saved_attrs)
+        raise
+
+    def cleanup():
+        try:
+            close_fn = getattr(studio_db, "close_all", None) or getattr(studio_db, "close_connections", None)
+            if callable(close_fn):
+                close_fn()
+            for cache_name in ("_SCHEMA_READY", "_MIGRATED_PATHS", "_WAL_PATHS", "_DB_LOCKS"):
+                cache = getattr(studio_db, cache_name, None)
+                if hasattr(cache, "clear"):
+                    cache.clear()
+        finally:
+            patcher.stop()
+            _restore_pkg_attrs(h3_continuity, saved_attrs)
+            gc.collect()
+
+    return project_store, studio_db, cleanup
 
 
 def _import_routes_with_stubs():
     """Import h3_continuity.routes even in offline sandboxes without aiohttp/av/ComfyUI."""
+    try:
+        from h3_continuity import routes
+        return routes, (lambda: None)
+    except ImportError:
+        pass
+
     class _FakeResponse:
         def __init__(self, payload, status=200):
             self.status = status
@@ -158,6 +204,7 @@ def _import_routes_with_stubs():
         "aiohttp.web": fake_web,
         "av": types.ModuleType("av"),
     }
+    submod_names = ["routes"]
     for name in (
         "h3_continuity.audio_tracks",
         "h3_continuity.cast_library",
@@ -201,24 +248,38 @@ def _import_routes_with_stubs():
             if name == "h3_continuity.timeline_api.contracts":
                 mod.APIError = type("APIError", (Exception,), {})
             stub_modules[name] = mod
+            parts = name.split(".")
+            if len(parts) == 2 and parts[0] == "h3_continuity":
+                submod_names.append(parts[1])
 
-    with mock.patch.dict(sys.modules, stub_modules):
-        if "h3_continuity.routes" in sys.modules:
-            del sys.modules["h3_continuity.routes"]
+    saved_attrs = _snapshot_pkg_attrs(h3_continuity, submod_names)
+    patcher = mock.patch.dict(sys.modules, stub_modules)
+    patcher.start()
+    try:
+        sys.modules.pop("h3_continuity.routes", None)
         routes = importlib.import_module("h3_continuity.routes")
-        return routes
+    except Exception:
+        patcher.stop()
+        _restore_pkg_attrs(h3_continuity, saved_attrs)
+        raise
+
+    def cleanup():
+        patcher.stop()
+        _restore_pkg_attrs(h3_continuity, saved_attrs)
+
+    return routes, cleanup
 
 
 class ProjectStoreSaveTrackLockTests(unittest.TestCase):
     def setUp(self):
         self.tmp_dir = tempfile.mkdtemp(prefix="h3c_track_lock_test_")
-        self.project_store, self.studio_db, self.patcher = _load_project_store_with_temp_db(self.tmp_dir)
+        self.project_store, self.studio_db, self._cleanup_store = _load_project_store_with_temp_db(self.tmp_dir)
 
     def tearDown(self):
-        for mod_name in ("h3_continuity.project_store", "h3_continuity.studio_db"):
-            sys.modules.pop(mod_name, None)
-        self.patcher.stop()
-        shutil.rmtree(self.tmp_dir, ignore_errors=True)
+        try:
+            self._cleanup_store()
+        finally:
+            shutil.rmtree(self.tmp_dir, ignore_errors=True)
 
     def test_first_time_save_normalizes_locked_false(self):
         first_tl = _base_timeline()
@@ -395,7 +456,8 @@ class ProjectSaveRouteTrackLockTests(unittest.TestCase):
         return FakeRequest({"id": pid}, payload)
 
     def test_project_save_route_delegates_enforce_track_locks_and_maps_409(self):
-        routes = _import_routes_with_stubs()
+        routes, cleanup_routes = _import_routes_with_stubs()
+        self.addCleanup(cleanup_routes)
         captured_kwargs = []
 
         def fake_save_current(pid, **kwargs):
@@ -437,6 +499,25 @@ class ProjectSaveRouteTrackLockTests(unittest.TestCase):
 
         with mock.patch.object(routes.project_store, "save_current", side_effect=fake_save_current, create=True):
             asyncio.run(run_checks())
+
+    def test_stub_helpers_do_not_poison_h3_continuity_package_attributes(self):
+        before = {
+            name: getattr(h3_continuity, name, _MISSING)
+            for name in ("studio_db", "project_store", "routes", "nodes", "store")
+        }
+        tmp_dir = tempfile.mkdtemp(prefix="h3c_iso_test_")
+        try:
+            _ps, _db, cleanup_store = _load_project_store_with_temp_db(tmp_dir)
+            cleanup_store()
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+        _routes, cleanup_routes = _import_routes_with_stubs()
+        cleanup_routes()
+
+        for name, orig in before.items():
+            current = getattr(h3_continuity, name, _MISSING)
+            self.assertIs(current, orig, f"h3_continuity.{name} was not restored cleanly")
 
 
 if __name__ == "__main__":

@@ -9,7 +9,7 @@ import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
 import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=362aef240a07';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
 import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=a1f388d2b133';
-import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=f4182389662c';
+import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=e68638e872f5';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import * as model from './h3c_timeline_model.mjs?v=a8d94bf08c82';
 import * as videoLayers from './h3c_layers.mjs?v=a8d94bf08c82';
@@ -24,7 +24,7 @@ import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_ref
 import { CastPage } from './h3c_cast.mjs?v=a8b68285b495';
 import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=62ec91db3677';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=426472aa2349';
-import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=ebe081b3759a';
+import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=f587d5a54aa6';
 import { canInspectSeam } from './h3c_seam_inspector.mjs?v=c2b8a76eaaa6';
 import { DialoguePanel } from './h3c_dialogue.mjs?v=5a108eb83191';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=d7876427c753';
@@ -38,7 +38,7 @@ import { formatCastChanges } from './h3c_story_client.mjs?v=db42e5830af3';
 import { createContinuityBadge, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=7cdb79cebb32';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=2bba31bcee72';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=0a220fd6149e';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=24b4e6b2cf0b';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=ea674bdebb5b';
 import { applyCutawayRecipe, cutawayBlockedReason, openCutawayAssistantDialog } from './h3c_cutaway_assistant.mjs?v=81176a644c16';
 import { TimelineIndex } from './h3c_timeline_index.mjs?v=1192f15a77a8';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=6417426bb14a';
@@ -118,7 +118,7 @@ import {
   extractClipAttributes,
   openPasteAttributesDialog,
   selectedBoxIndices,
-} from './h3c_bulk_inspector.mjs?v=8edd44b2f905';
+} from './h3c_bulk_inspector.mjs?v=333b9c69a5ee';
 import {
   applyClipRetimeEdit,
   commitCustomSpeedInput,
@@ -8378,6 +8378,7 @@ export class TimelineEditor {
       }
     }
     if (!box) return false;
+    if (!this.guardTrackLock(box)) return false;
     if (next) {
       if (!model.isLastClip(this.state, targetIndex)) return false;
       if (model.loopDisallowedReason(this.state, targetIndex)) return false;
@@ -8773,14 +8774,17 @@ export class TimelineEditor {
       trackIndex,
       boxIndex: this.selected,
     });
-    const locked = this.readOnly.length > 0;
+    const trackLocked = tracks.isBoxOnLockedTrack(this.state, box);
+    const locked = this.readOnly.length > 0 || trackLocked;
     const on = box.loop_to_start === true;
     const disallowed = info?.disallowed || '';
     const disabled = locked || (!on && Boolean(disallowed));
-    const title = disallowed
-      || (on
-        ? 'Turn off Loop to start (your saved Last frame is restored).'
-        : `Link Clip ${this.selected + 1}’s final frame to Clip ${info?.clipNumber ?? 1}’s opening frame for a seamless loop.`);
+    const title = trackLocked
+      ? tracks.trackLockedMessage(this.state, box.track)
+      : (disallowed
+        || (on
+          ? 'Turn off Loop to start (your saved Last frame is restored).'
+          : `Link Clip ${this.selected + 1}’s final frame to Clip ${info?.clipNumber ?? 1}’s opening frame for a seamless loop.`));
     this.loopSection.set(on, {
       disabled,
       state: info?.headerState ?? (on ? 'On' : 'Off'),
