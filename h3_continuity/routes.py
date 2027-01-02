@@ -50,6 +50,7 @@ from . import (
     takes,
     timeline_prepare as preparation,
     visual_boxes,
+    vram_fit,
     weights_manifest,
 )
 from .timeline_api.contracts import APIError
@@ -220,6 +221,8 @@ FLATTEN_ROUTE = "/h3c/timeline/flatten"
 EXPORT_NLE_ROUTE = "/h3c/timeline/export-nle"
 IDENTITY_MATRIX_ROUTE = "/h3c/timeline/identity-matrix"
 CONTINUOUS_EXPORT_PREFLIGHT_ROUTE = "/h3c/timeline/continuous-export/preflight"
+VRAM_ESTIMATE_ROUTE = "/h3c/timeline/vram/estimate"
+VRAM_RELEASE_LLM_ROUTE = "/h3c/timeline/vram/release-llm"
 TAKES_ROUTE = "/h3c/timeline/takes"
 USE_TAKE_ROUTE = "/h3c/timeline/takes/use"
 CLEAR_TAKE_ROUTE = "/h3c/timeline/takes/clear"
@@ -1333,6 +1336,92 @@ async def timeline_continuous_export_preflight(request):
     except (ValueError, TypeError) as err:
         return web.json_response({"ok": False, "error": str(err)}, status=400)
     return web.json_response(result)
+
+
+def _vram_estimate_sync(body: dict) -> dict:
+    prompt = body.get("prompt")
+    if prompt is None and isinstance(body.get("workflow"), dict):
+        prompt = body.get("workflow")
+    if prompt is not None and not isinstance(prompt, dict):
+        raise ValueError("prompt must be a JSON object.")
+    partial_targets = body.get("partial_execution_targets")
+    if partial_targets is not None and not isinstance(partial_targets, (list, tuple)):
+        raise ValueError("partial_execution_targets must be a list.")
+    workload = body.get("workload")
+    if workload is not None and not isinstance(workload, dict):
+        raise ValueError("workload must be a JSON object.")
+    timing = body.get("timing")
+    if timing is not None and not isinstance(timing, dict):
+        raise ValueError("timing must be a JSON object.")
+    resident = None
+    try:
+        resident = story_vram.get_resident()
+    except Exception:
+        resident = None
+    return vram_fit.estimate_render_vram(
+        prompt,
+        partial_execution_targets=partial_targets,
+        workload=workload,
+        timing=timing,
+        resident_llm=resident,
+    )
+
+
+async def timeline_vram_estimate(request):
+    body = await _object(request)
+    if body is None:
+        return web.json_response({"ok": False, "error": "Request body must be a JSON object."}, status=400)
+    try:
+        result = await _run(_FAST_EXECUTOR, _vram_estimate_sync, body)
+    except (ValueError, TypeError) as err:
+        return web.json_response({"ok": False, "error": str(err)}, status=400)
+    except Exception as exc:
+        logger.warning("timeline_vram_estimate degraded: %s", exc)
+        return web.json_response({
+            "ok": True,
+            "telemetry_available": False,
+            "free_vram_bytes": None,
+            "raw_free_vram_bytes": None,
+            "total_vram_bytes": None,
+            "estimated_peak_vram_bytes": None,
+            "minimum_inference_bytes": vram_fit._DEFAULT_MIN_INFERENCE_BYTES,
+            "safety_margin_bytes": vram_fit.VIDEO_SAFETY_MARGIN_BYTES,
+            "required_vram_bytes": None,
+            "headroom_bytes": None,
+            "is_video": True,
+            "needs_gpu": True,
+            "estimate_unknown": True,
+            "estimate_reason": "VRAM estimate failed",
+            "risk": "unknown",
+            "risk_reason": "GPU VRAM telemetry unavailable",
+            "local_llm_resident": False,
+            "local_llm_model": None,
+            "local_llm_host": None,
+            "vae_chunking": False,
+            "estimated_duration_ms": None,
+            "estimated_duration_seconds": None,
+            "mitigations": [],
+        })
+    return web.json_response(result)
+
+
+async def timeline_vram_release_llm(request):
+    try:
+        released = bool(await story_vram.release_if_needed(force=True, reason="user pre-render VRAM mitigation"))
+        resident = story_vram.get_resident()
+        return web.json_response({
+            "ok": True,
+            "released": released,
+            "local_llm_resident": resident is not None,
+        })
+    except Exception as exc:
+        logger.warning("timeline_vram_release_llm failed: %s", exc)
+        return web.json_response({
+            "ok": False,
+            "released": False,
+            "error": str(exc),
+            "local_llm_resident": story_vram.get_resident() is not None,
+        }, status=500)
 
 
 async def _takes_request(request, action):
@@ -3642,6 +3731,8 @@ def register():
     routes.post(EXPORT_NLE_ROUTE)(timeline_export_nle)
     routes.post(IDENTITY_MATRIX_ROUTE)(timeline_identity_matrix)
     routes.post(CONTINUOUS_EXPORT_PREFLIGHT_ROUTE)(timeline_continuous_export_preflight)
+    routes.post(VRAM_ESTIMATE_ROUTE)(timeline_vram_estimate)
+    routes.post(VRAM_RELEASE_LLM_ROUTE)(timeline_vram_release_llm)
     routes.post(TAKES_ROUTE)(timeline_takes)
     routes.post(USE_TAKE_ROUTE)(timeline_use_take)
     routes.post(CLEAR_TAKE_ROUTE)(timeline_clear_take)

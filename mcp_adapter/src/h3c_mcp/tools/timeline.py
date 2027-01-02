@@ -5934,3 +5934,31 @@ class TimelineTools(ToolGroup):
             )
             return {**result, 'gpu_job': gpu_job}
         return result
+
+    @studio_tool(
+        'h3_vram_estimate',
+        read_only=True,
+        destructive=False,
+        idempotent=True,
+        open_world=False,
+        routes=('POST /h3c/timeline/vram/estimate',),
+    )
+    def h3_vram_estimate(
+        self,
+        prompt: dict[str, Any] | None = None,
+        partial_execution_targets: list[str] | None = None,
+        workload: dict[str, Any] | None = None,
+        timing: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Estimate live GPU VRAM headroom, OOM risk tier, resident local LLM state, and pre-render duration without queueing GPU work."""
+        body: dict[str, Any] = {}
+        if prompt is not None:
+            body['prompt'] = prompt
+        if partial_execution_targets is not None:
+            body['partial_execution_targets'] = partial_execution_targets
+        if workload is not None:
+            body['workload'] = workload
+        if timing is not None:
+            body['timing'] = timing
+        return self.post('/h3c/timeline/vram/estimate', body)
+

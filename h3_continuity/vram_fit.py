@@ -1252,3 +1252,274 @@ def should_unload_local_llm(
     if free_bytes >= required:
         return (False, f"fit ({free_bytes / GIB:.1f} GiB free >= {required / GIB:.1f} GiB needed)")
     return (True, f"unload ({free_bytes / GIB:.1f} GiB free < {required / GIB:.1f} GiB needed)")
+
+
+_VAE_CHUNKING_MARGIN_SAVINGS_BYTES = 2 * GIB
+_EXTRA_FRAME_ACTIVATION_BYTES = 16 * (1024 ** 2)
+_BASELINE_VIDEO_FRAMES = 81
+
+
+def _coerce_positive_float(value) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    val = float(value)
+    if not math.isfinite(val) or val <= 0:
+        return None
+    return val
+
+
+def _coerce_positive_int(value) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    val = float(value)
+    if not math.isfinite(val) or val <= 0:
+        return None
+    return int(round(val))
+
+
+def _estimate_duration_ms(workload: dict | None, timing: dict | None) -> int | None:
+    """Compute pre-render duration estimate in milliseconds from recent step timings."""
+    if not isinstance(timing, dict):
+        return None
+    wl = workload if isinstance(workload, dict) else {}
+
+    ms_per_step = _coerce_positive_float(
+        timing.get("ms_per_step") if "ms_per_step" in timing else timing.get("msPerStep")
+    )
+    total_steps = _coerce_positive_int(
+        timing.get("total_steps")
+        if "total_steps" in timing
+        else (timing.get("totalSteps") if "totalSteps" in timing else wl.get("total_steps"))
+    )
+    if ms_per_step is not None and total_steps is not None:
+        return int(round(ms_per_step * total_steps))
+
+    steps_per_clip = _coerce_positive_int(
+        timing.get("steps_per_clip") if "steps_per_clip" in timing else timing.get("stepsPerClip")
+    )
+    clip_count = _coerce_positive_int(
+        wl.get("step_count")
+        if "step_count" in wl
+        else (wl.get("stepCount") if "stepCount" in wl else wl.get("clip_count"))
+    )
+    if ms_per_step is not None and steps_per_clip is not None and clip_count is not None:
+        return int(round(ms_per_step * steps_per_clip * clip_count))
+
+    ms_per_frame = _coerce_positive_float(
+        timing.get("ms_per_frame") if "ms_per_frame" in timing else timing.get("msPerFrame")
+    )
+    total_frames = _coerce_positive_int(
+        wl.get("total_frames") if "total_frames" in wl else wl.get("totalFrames")
+    )
+    if ms_per_frame is not None and total_frames is not None:
+        return int(round(ms_per_frame * total_frames))
+
+    return None
+
+
+def estimate_render_vram(
+    prompt=None,
+    *,
+    partial_execution_targets=None,
+    workload: dict | None = None,
+    timing: dict | None = None,
+    resident_llm=None,
+    effective_free_info: tuple[int, int] | None = None,
+    raw_free_bytes: int | None = None,
+    min_inference_bytes: int | None = None,
+    probe_telemetry: bool = True,
+) -> dict:
+    """Estimate pre-render VRAM headroom, OOM risk tier, local LLM residency, and render duration.
+
+    Degrades gracefully on CPU, MPS, or headless environments without raising.
+    """
+    wl = workload if isinstance(workload, dict) else {}
+    has_prompt = isinstance(prompt, dict) and bool(prompt)
+    est = (
+        estimate_prompt_vram(prompt, partial_execution_targets=partial_execution_targets)
+        if has_prompt
+        else None
+    )
+
+    eff_info = effective_free_info
+    raw_free = raw_free_bytes
+    if probe_telemetry:
+        if eff_info is None:
+            try:
+                eff_info = effective_free_vram()
+            except Exception as exc:
+                _log.debug("[H3C VRAM] effective_free_vram probe failed: %s", exc)
+                eff_info = None
+        if raw_free is None:
+            try:
+                raw_free = raw_free_vram()
+            except Exception as exc:
+                _log.debug("[H3C VRAM] raw_free_vram probe failed: %s", exc)
+                raw_free = None
+
+    free_vram_bytes: int | None = None
+    total_vram_bytes: int | None = None
+    if isinstance(eff_info, (tuple, list)) and len(eff_info) == 2:
+        free_vram_bytes = _coerce_nonneg_bytes(eff_info[0])
+        total_vram_bytes = _coerce_positive_bytes(eff_info[1])
+    raw_free_clean = _coerce_nonneg_bytes(raw_free)
+    if free_vram_bytes is None and raw_free_clean is not None:
+        free_vram_bytes = raw_free_clean
+
+    telemetry_available = free_vram_bytes is not None
+
+    if est is not None:
+        is_video = bool(est.is_video)
+    else:
+        raw_is_video = wl.get("is_video")
+        is_video = True if raw_is_video is None else bool(raw_is_video)
+
+    vae_chunking = bool(wl.get("vae_chunking") or wl.get("vaeChunking"))
+    max_clip_frames = _coerce_positive_int(
+        wl.get("max_clip_frames")
+        if "max_clip_frames" in wl
+        else (wl.get("maxClipFrames") if "maxClipFrames" in wl else wl.get("total_frames"))
+    )
+    total_frames = _coerce_positive_int(
+        wl.get("total_frames") if "total_frames" in wl else wl.get("totalFrames")
+    )
+
+    base_safety_margin = VIDEO_SAFETY_MARGIN_BYTES if is_video else IMAGE_SAFETY_MARGIN_BYTES
+    safety_margin_bytes = (
+        max(IMAGE_SAFETY_MARGIN_BYTES, base_safety_margin - _VAE_CHUNKING_MARGIN_SAVINGS_BYTES)
+        if (is_video and vae_chunking)
+        else base_safety_margin
+    )
+    min_inf = (
+        _coerce_nonneg_bytes(min_inference_bytes)
+        if min_inference_bytes is not None
+        else _minimum_inference_bytes()
+    )
+    if min_inf is None:
+        min_inf = _DEFAULT_MIN_INFERENCE_BYTES
+
+    activation_overhead_bytes = 0
+    if is_video and max_clip_frames is not None and max_clip_frames > _BASELINE_VIDEO_FRAMES:
+        extra_frames = max_clip_frames - _BASELINE_VIDEO_FRAMES
+        per_frame = _EXTRA_FRAME_ACTIVATION_BYTES // 2 if vae_chunking else _EXTRA_FRAME_ACTIVATION_BYTES
+        activation_overhead_bytes = extra_frames * per_frame
+
+    estimated_peak_bytes: int | None = None
+    estimate_unknown = False
+    estimate_reason = ""
+    needs_gpu = True
+
+    if est is not None:
+        needs_gpu = bool(est.needs_gpu)
+        estimate_unknown = bool(est.unknown)
+        estimate_reason = str(est.reason or "")
+        if not est.needs_gpu:
+            estimated_peak_bytes = 0
+        elif not est.unknown:
+            estimated_peak_bytes = int(est.peak_stage_bytes) + activation_overhead_bytes
+    else:
+        estimate_unknown = True
+        estimate_reason = "no workflow prompt provided"
+
+    required_bytes: int | None = None
+    headroom_bytes: int | None = None
+    if estimated_peak_bytes is not None:
+        if not needs_gpu:
+            required_bytes = 0
+        else:
+            required_bytes = estimated_peak_bytes + min_inf + safety_margin_bytes
+        if free_vram_bytes is not None:
+            headroom_bytes = free_vram_bytes - required_bytes
+
+    if not telemetry_available:
+        risk = "unknown"
+        risk_reason = "GPU VRAM telemetry unavailable"
+    elif not needs_gpu:
+        risk = "safe"
+        risk_reason = estimate_reason or "no GPU nodes"
+    elif estimate_unknown or estimated_peak_bytes is None:
+        risk = "unknown"
+        risk_reason = estimate_reason or "unknown model memory footprint"
+    else:
+        bare_required = estimated_peak_bytes + min_inf
+        if free_vram_bytes < bare_required:
+            risk = "high_risk"
+            risk_reason = (
+                f"Free VRAM ({free_vram_bytes / GIB:.1f} GiB) is below estimated peak + inference "
+                f"({bare_required / GIB:.1f} GiB)"
+            )
+        elif free_vram_bytes < required_bytes:
+            risk = "tight"
+            risk_reason = (
+                f"Free VRAM ({free_vram_bytes / GIB:.1f} GiB) is below recommended safety margin "
+                f"({required_bytes / GIB:.1f} GiB)"
+            )
+        else:
+            risk = "safe"
+            risk_reason = (
+                f"Free VRAM ({free_vram_bytes / GIB:.1f} GiB) meets estimated requirement "
+                f"({required_bytes / GIB:.1f} GiB)"
+            )
+
+    local_llm_resident = resident_llm is not None
+    local_llm_model = str(getattr(resident_llm, "model", "") or "") or None if local_llm_resident else None
+    local_llm_host = str(getattr(resident_llm, "host", "") or "") or None if local_llm_resident else None
+
+    estimated_duration_ms = _estimate_duration_ms(wl, timing)
+    estimated_duration_seconds = (
+        round(estimated_duration_ms / 1000.0, 2) if estimated_duration_ms is not None else None
+    )
+
+    mitigations: list[dict] = []
+    if risk in ("tight", "high_risk"):
+        if local_llm_resident:
+            mitigations.append({
+                "id": "unload_local_llm",
+                "label": "Unload local LLM",
+                "reason": (
+                    f"Release resident local story model ({local_llm_model}) to reclaim GPU VRAM."
+                    if local_llm_model
+                    else "Release resident local story model to reclaim GPU VRAM."
+                ),
+            })
+        if is_video and not vae_chunking:
+            mitigations.append({
+                "id": "enable_vae_chunking",
+                "label": "Enable VAE chunking",
+                "reason": "Reduce peak video VAE decode memory overhead.",
+            })
+        if (max_clip_frames is not None and max_clip_frames > 22) or (
+            total_frames is not None and total_frames > 22
+        ):
+            mitigations.append({
+                "id": "lower_clip_duration",
+                "label": "Lower clip duration",
+                "reason": "Shorten selected clips by one 17-frame grid step to reduce activation memory.",
+            })
+
+    return {
+        "ok": True,
+        "telemetry_available": telemetry_available,
+        "free_vram_bytes": free_vram_bytes,
+        "raw_free_vram_bytes": raw_free_clean,
+        "total_vram_bytes": total_vram_bytes,
+        "estimated_peak_vram_bytes": estimated_peak_bytes,
+        "minimum_inference_bytes": min_inf,
+        "safety_margin_bytes": safety_margin_bytes,
+        "required_vram_bytes": required_bytes,
+        "headroom_bytes": headroom_bytes,
+        "is_video": is_video,
+        "needs_gpu": needs_gpu,
+        "estimate_unknown": estimate_unknown,
+        "estimate_reason": estimate_reason,
+        "risk": risk,
+        "risk_reason": risk_reason,
+        "local_llm_resident": local_llm_resident,
+        "local_llm_model": local_llm_model,
+        "local_llm_host": local_llm_host,
+        "vae_chunking": vae_chunking,
+        "estimated_duration_ms": estimated_duration_ms,
+        "estimated_duration_seconds": estimated_duration_seconds,
+        "mitigations": mitigations,
+    }
+

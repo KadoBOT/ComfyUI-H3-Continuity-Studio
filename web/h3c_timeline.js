@@ -16,7 +16,8 @@ import { StoryClient } from './h3c_story_client.mjs?v=db42e5830af3';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import { freezeContinuityWeights } from './h3c_continuity_weights.mjs?v=83d56831e039';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
-import { WATCH_EVENTS, estimateRemainingMs, formatDuration, idleWatch, progressText, stageLabel, statusRetryDelay, watchEvent, watchForPrompt, watchStatus } from './h3c_render_watch.mjs?v=778a7265822b';
+import { WATCH_EVENTS, captureWatchStepTiming, estimateRemainingMs, formatDuration, idleWatch, progressText, stageLabel, statusRetryDelay, watchEvent, watchForPrompt, watchStatus } from './h3c_render_watch.mjs?v=2bb43b03a4ff';
+import { fetchVramEstimate } from './h3c_vram_meter.mjs?v=13cb45319255';
 import {
   batchProgressText,
   createBatch,
@@ -33,7 +34,7 @@ import {
   pauseBatch as pauseServerBatch,
   resumeBatch as resumeServerBatch,
   stopScopedRuns,
-} from './h3c_batch_client.mjs?v=133a9cd803f0';
+} from './h3c_batch_client.mjs?v=efd813fdfd5c';
 import {
   DEFAULT_AHEAD,
   DirectRunMonitor,
@@ -47,17 +48,17 @@ import {
 } from './h3c_queue_feed.mjs?v=21397ccc972f';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=344fd0974f7d';
 import { createAsyncLock } from './h3c_async.mjs?v=0bfe6bac6bbe';
-import { studio } from './h3c_studio.mjs?v=d0a1c82c358d';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=c25eb3192a78';
+import { studio } from './h3c_studio.mjs?v=e647a5718fa7';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=eb0da21a4bbd';
 import { computeStudioCapabilities, optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=ee9372d4ee7a';
 import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=57ebc74834cd';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=a161568c7c9f';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=6c571512bd3e';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=8c63eb7e0297';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=7bff175f5416';
 import { pictureRefs } from './h3c_pictures.mjs?v=130d46306e48';
 import { voiceRefs } from './h3c_voices.mjs?v=d69587ca8850';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=484d42e99041';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=3836233532b1';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=f61d5093823a';
 import {boundarySnapshot} from './h3c_frame_images.mjs?v=d2ddfabd0052';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=066a6097e68d';
 import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=76fd80252a3a';
@@ -508,6 +509,7 @@ export class TimelineHost {
       relinkWorkflowModels: (updates) => this.relinkWorkflowModels(updates),
       focusWorkflowNode: (nodeId) => this.focusWorkflowNode(nodeId),
       batchPreflight: (opts) => this.batchPreflight(opts),
+      estimateVram: (opts) => this.estimateVram(opts),
       queueSteps: (steps) => this.queueSteps(steps),
       queue: (count, box, bridge, receipt, layer, patch, options) => this.queue(count, box, bridge, receipt, layer, patch, options),
       preflight: (box, count, rebuild) => this.prepareRegeneration(box, count, rebuild),
@@ -4301,6 +4303,25 @@ export class TimelineHost {
     };
   }
 
+  async estimateVram({prompt = null, partialExecutionTargets = null, workload = null, timing = null} = {}) {
+    let activePrompt = prompt;
+    if (!activePrompt) {
+      try {
+        const graphSnapshot = await app.graphToPrompt();
+        activePrompt = graphSnapshot?.output ?? null;
+      } catch {
+        activePrompt = null;
+      }
+    }
+    return fetchVramEstimate({
+      prompt: activePrompt,
+      partialExecutionTargets,
+      workload,
+      timing,
+      fetchImpl: (url, init) => api.fetchApi(url, init),
+    });
+  }
+
   loadObjectInfoMetadata({ force = false } = {}) {
     if (force) {
       this._objectInfoMetaPromise = null;
@@ -5279,6 +5300,9 @@ app.registerExtension({
         const priorPromptId = watch.promptId;
         try { watch = watchEvent(watch, type, event.detail); }
         catch (error) { console.error(`[H3C Timeline] Watch event error (${type}):`, error); return; }
+        if (type === 'progress' || type === 'progress_state' || type === 'b_preview_with_metadata') {
+          captureWatchStepTiming(watch);
+        }
         const eventPromptId = event.detail?.prompt_id ?? null;
         const endedPromptId = eventPromptId ?? priorPromptId;
         if (type === 'execution_start') {

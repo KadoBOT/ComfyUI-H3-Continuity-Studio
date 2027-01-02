@@ -45,7 +45,7 @@ class DomainTest(unittest.TestCase):
 
     def test_registry_exposes_all_tools_annotations_and_routes(self):
         defs = get_tool_definitions()
-        self.assertEqual(len(defs), 85)
+        self.assertEqual(len(defs), 86)
         self.assertTrue(defs['h3_continuity_identity_matrix'].annotations.read_only_hint)
         self.assertFalse(defs['h3_continuity_identity_matrix'].annotations.destructive_hint)
         self.assertTrue(defs['h3_continuity_identity_matrix'].annotations.idempotent_hint)

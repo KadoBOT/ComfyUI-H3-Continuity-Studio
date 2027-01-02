@@ -5659,6 +5659,25 @@
         "asset_id"
       ],
       "description": "Fetch an image from ComfyUI /view, RefMod thumbnail, or managed asset/artifact and return MCP ImageContent + metadata."
+    },
+    {
+      "name": "h3_vram_estimate",
+      "category": "timeline",
+      "category_label": "Timeline & render",
+      "routes": [
+        "POST /h3c/timeline/vram/estimate"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "prompt",
+        "partial_execution_targets",
+        "workload",
+        "timing"
+      ],
+      "description": "Estimate live GPU VRAM headroom, OOM risk tier, resident local LLM state, and pre-render duration without queueing GPU work."
     }
   ],
   "coverage": {
@@ -5783,6 +5802,7 @@
           "h3_save_project",
           "h3_timeline_edit",
           "h3_plan_video",
+          "h3_vram_estimate",
           "h3_render_video"
         ],
         "source": "guide/build/video-layers.md"
@@ -6229,7 +6249,7 @@
         "source": "docs/research/2026-11-08-mcp-capability-audit.md"
       }
     },
-    "route_count": 144
+    "route_count": 146
   },
   "guided": {
     "goals": [

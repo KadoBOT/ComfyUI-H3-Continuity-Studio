@@ -427,6 +427,153 @@ export function estimateRemainingMs(watch, preview = null) {
   return null;
 }
 
+export const RENDER_TIMING_STORAGE_KEY = 'h3c.render_step_timing.v1';
+export const RENDER_TIMING_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+let memoryRenderTiming = null;
+
+function resolveTimingStorage(storage) {
+  if (storage && typeof storage.getItem === 'function' && typeof storage.setItem === 'function') {
+    return storage;
+  }
+  try {
+    const ls = globalThis.localStorage;
+    if (ls && typeof ls.getItem === 'function' && typeof ls.setItem === 'function') {
+      return ls;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function positiveFinite(value) {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+export function loadRenderStepTiming({ storage = null, nowMs = Date.now(), maxAgeMs = RENDER_TIMING_MAX_AGE_MS } = {}) {
+  const store = resolveTimingStorage(storage);
+  let parsed = null;
+  if (store) {
+    try {
+      const raw = store.getItem(RENDER_TIMING_STORAGE_KEY);
+      if (raw) parsed = JSON.parse(raw);
+    } catch {
+      parsed = null;
+    }
+  } else {
+    parsed = memoryRenderTiming;
+  }
+  if (!parsed || typeof parsed !== 'object') return null;
+  const msPerStep = positiveFinite(parsed.ms_per_step ?? parsed.msPerStep);
+  const msPerFrame = positiveFinite(parsed.ms_per_frame ?? parsed.msPerFrame);
+  if (msPerStep == null && msPerFrame == null) return null;
+  const updatedAt = Number(parsed.updated_at ?? parsed.updatedAt);
+  if (
+    Number.isFinite(maxAgeMs)
+    && maxAgeMs > 0
+    && Number.isFinite(updatedAt)
+    && Number.isFinite(nowMs)
+    && (nowMs - updatedAt) > maxAgeMs
+  ) {
+    return null;
+  }
+  const stepsPerClip = positiveFinite(parsed.steps_per_clip ?? parsed.stepsPerClip);
+  const sampleCount = Math.max(1, Math.round(positiveFinite(parsed.sample_count ?? parsed.sampleCount) ?? 1));
+  return {
+    ms_per_step: msPerStep,
+    steps_per_clip: stepsPerClip != null ? Math.round(stepsPerClip) : null,
+    ms_per_frame: msPerFrame,
+    sample_count: sampleCount,
+    updated_at: Number.isFinite(updatedAt) ? updatedAt : nowMs,
+  };
+}
+
+export function recordRenderStepTiming(
+  sample = {},
+  { storage = null, nowMs = Date.now() } = {},
+) {
+  if (!sample || typeof sample !== 'object') return null;
+  const nextMsPerStep = positiveFinite(sample.ms_per_step ?? sample.msPerStep);
+  const nextMsPerFrame = positiveFinite(sample.ms_per_frame ?? sample.msPerFrame);
+  if (nextMsPerStep == null && nextMsPerFrame == null) return null;
+
+  const prev = loadRenderStepTiming({ storage, nowMs, maxAgeMs: RENDER_TIMING_MAX_AGE_MS });
+  const prevMsPerStep = positiveFinite(prev?.ms_per_step);
+  const blendedMsPerStep = nextMsPerStep != null
+    ? (prevMsPerStep != null ? (EWMA_ALPHA * nextMsPerStep) + ((1 - EWMA_ALPHA) * prevMsPerStep) : nextMsPerStep)
+    : prevMsPerStep;
+  const prevMsPerFrame = positiveFinite(prev?.ms_per_frame);
+  const blendedMsPerFrame = nextMsPerFrame != null
+    ? (prevMsPerFrame != null ? (EWMA_ALPHA * nextMsPerFrame) + ((1 - EWMA_ALPHA) * prevMsPerFrame) : nextMsPerFrame)
+    : prevMsPerFrame;
+  const rawSteps = positiveFinite(sample.steps_per_clip ?? sample.stepsPerClip ?? sample.totalSteps ?? prev?.steps_per_clip);
+  const record = {
+    ms_per_step: blendedMsPerStep != null ? Math.round(blendedMsPerStep * 100) / 100 : null,
+    steps_per_clip: rawSteps != null ? Math.round(rawSteps) : null,
+    ms_per_frame: blendedMsPerFrame != null ? Math.round(blendedMsPerFrame * 100) / 100 : null,
+    sample_count: (prev?.sample_count ?? 0) + 1,
+    updated_at: Number.isFinite(nowMs) ? nowMs : Date.now(),
+  };
+
+  const store = resolveTimingStorage(storage);
+  if (store) {
+    try {
+      store.setItem(RENDER_TIMING_STORAGE_KEY, JSON.stringify(record));
+    } catch {
+      memoryRenderTiming = record;
+    }
+  } else {
+    memoryRenderTiming = record;
+  }
+  return record;
+}
+
+export function clearRenderStepTiming({ storage = null } = {}) {
+  memoryRenderTiming = null;
+  const store = resolveTimingStorage(storage);
+  if (store && typeof store.removeItem === 'function') {
+    try {
+      store.removeItem(RENDER_TIMING_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors in restricted environments.
+    }
+  }
+}
+
+export function captureWatchStepTiming(watch, { storage = null, nowMs = Date.now(), preview = null } = {}) {
+  const msPerStep = effectiveStepMs(watch, preview);
+  if (!msPerStep) return null;
+  const total = count(preview?.total, count(watch?.total));
+  return recordRenderStepTiming(
+    {
+      ms_per_step: msPerStep,
+      steps_per_clip: total > 0 ? total : null,
+    },
+    { storage, nowMs },
+  );
+}
+
+export function estimatePreRenderDurationMs({ totalSteps = null, stepCount = null, totalFrames = null, timing = null } = {}) {
+  if (!timing || typeof timing !== 'object') return null;
+  const msPerStep = positiveFinite(timing.ms_per_step ?? timing.msPerStep);
+  const directSteps = positiveFinite(totalSteps ?? timing.total_steps ?? timing.totalSteps);
+  if (msPerStep != null && directSteps != null) {
+    return Math.round(msPerStep * directSteps);
+  }
+  const stepsPerClip = positiveFinite(timing.steps_per_clip ?? timing.stepsPerClip);
+  const clips = positiveFinite(stepCount);
+  if (msPerStep != null && stepsPerClip != null && clips != null) {
+    return Math.round(msPerStep * stepsPerClip * clips);
+  }
+  const msPerFrame = positiveFinite(timing.ms_per_frame ?? timing.msPerFrame);
+  const frames = positiveFinite(totalFrames);
+  if (msPerFrame != null && frames != null) {
+    return Math.round(msPerFrame * frames);
+  }
+  return null;
+}
+
 export function watchStatus(watch, { nowMs, stallMs = DEFAULT_STALL_MS } = {}) {
   const now = resolveNow(nowMs);
   if (watch?.connection === 'reconnecting') {

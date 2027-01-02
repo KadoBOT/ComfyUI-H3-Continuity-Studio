@@ -16,7 +16,7 @@ import * as videoLayers from './h3c_layers.mjs?v=8c63eb7e0297';
 import { AudioLanes } from './h3c_audio_lanes.mjs?v=4f84f6b12471';
 import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=8c63eb7e0297';
 import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=d2ddfabd0052';
-import {StillBatchControl} from './h3c_still_batch.mjs?v=3836233532b1';
+import {StillBatchControl} from './h3c_still_batch.mjs?v=f61d5093823a';
 import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=56e39df01e9d';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=570f01a87c05';
 import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=a45f6d2f4df7';
@@ -37,8 +37,8 @@ import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandle
 import { formatCastChanges } from './h3c_story_client.mjs?v=db42e5830af3';
 import { createContinuityBadge, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=cd4625524b59';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=f47d5c069896';
-import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=fd14cc58b712';
-import { openContinuityPreflightDialog, runContinuityPreflight } from './h3c_continuity_preflight.mjs?v=93ba0dd994dc';
+import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=4be2e0dd9061';
+import { openContinuityPreflightDialog, runContinuityPreflight } from './h3c_continuity_preflight.mjs?v=4e9d5d3332ed';
 import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=bbe9c6d587c6';
 import { applyCutawayRecipe, cutawayBlockedReason, openCutawayAssistantDialog } from './h3c_cutaway_assistant.mjs?v=82394d7a2c76';
 import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=64304be2bade';
@@ -5840,6 +5840,9 @@ export class TimelineEditor {
           editor: this,
           canMutateTimeline: !this.readOnly?.length,
           allowUpstreamPromotion: Boolean(allowUpstreamPromotion),
+          estimateVram: typeof this.host?.estimateVram === 'function'
+            ? (payload) => this.host.estimateVram(payload)
+            : null,
         });
         return result ?? { action: 'cancel', steps: normalizedSteps };
       } finally {
@@ -5935,7 +5938,16 @@ export class TimelineEditor {
       }
       if (rerenderAll) {
         if (!preflight.plan.rendered_items?.length && !preflight.plan.steps?.length) return;
-        result = await openBatchRenderDialog({plan: preflight.plan, mode: 'rerender_all', opener});
+        result = await openBatchRenderDialog({
+          plan: preflight.plan,
+          mode: 'rerender_all',
+          opener,
+          timeline: this.state,
+          editor: this,
+          estimateVram: typeof this.host?.estimateVram === 'function'
+            ? (payload) => this.host.estimateVram(payload)
+            : null,
+        });
         if (!result || result.action === 'cancel') return;
         if (typeof preflight.isUnchanged === 'function' && !preflight.isUnchanged()) {
           this.setStatus({ok: false, error: 'The Timeline changed while reviewing the batch; press Render again.'});
@@ -5945,7 +5957,15 @@ export class TimelineEditor {
         fallbackRemaining = this.remaining();
         if (!fallbackRemaining) return;
       } else {
-        result = await openBatchRenderDialog({plan: preflight.plan, opener});
+        result = await openBatchRenderDialog({
+          plan: preflight.plan,
+          opener,
+          timeline: this.state,
+          editor: this,
+          estimateVram: typeof this.host?.estimateVram === 'function'
+            ? (payload) => this.host.estimateVram(payload)
+            : null,
+        });
         if (!result || result.action === 'cancel') return;
         if (typeof preflight.isUnchanged === 'function' && !preflight.isUnchanged()) {
           this.setStatus({ok: false, error: 'The Timeline changed while reviewing the batch; press Render again.'});
@@ -6013,6 +6033,11 @@ export class TimelineEditor {
         mode: 'selected',
         initialSelectedIds: ids,
         opener,
+        timeline: this.state,
+        editor: this,
+        estimateVram: typeof this.host?.estimateVram === 'function'
+          ? (payload) => this.host.estimateVram(payload)
+          : null,
       });
       if (!result || result.action === 'cancel') return;
       if (typeof preflight.isUnchanged === 'function' && !preflight.isUnchanged()) {
