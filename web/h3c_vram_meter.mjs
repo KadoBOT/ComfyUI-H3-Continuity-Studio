@@ -103,6 +103,12 @@ const CSS = `
   outline-offset: var(--h3c-focus-offset, 1px);
 }
 .h3cv-chip:disabled { opacity: 0.55; cursor: default; }
+.h3cv-wrap[hidden],
+.h3cv-badge[hidden],
+.h3cv-banner[hidden],
+.h3cv-chips[hidden] {
+  display: none;
+}
 .h3cv-chip-advisory {
   border-style: dashed; border-color: var(--h3c-border-strong);
   background: var(--h3c-surface); color: var(--h3c-text-muted);
@@ -244,20 +250,20 @@ export async function releaseLocalLlm({fetchImpl = null} = {}) {
     if (!res || res.ok === false) {
       const errMsg = (data && typeof data === 'object' && typeof data.error === 'string' && data.error)
         ? data.error
-        : `Failed to unload local LLM (HTTP ${res?.status ?? 'error'}).`;
+        : `Failed to free the story model (HTTP ${res?.status ?? 'error'}).`;
       return {ok: false, released: false, error: errMsg};
     }
     if (data && typeof data === 'object') {
       return data.ok === false
-        ? {ok: false, released: false, error: data.error || 'Failed to unload local LLM.', ...data}
+        ? {ok: false, released: false, error: data.error || 'Failed to free the story model.', ...data}
         : data;
     }
-    return {ok: false, released: false, error: 'Invalid response while unloading local LLM.'};
+    return {ok: false, released: false, error: 'Invalid response while freeing the story model.'};
   } catch (err) {
     return {
       ok: false,
       released: false,
-      error: (err && typeof err.message === 'string' && err.message) ? err.message : 'Failed to unload local LLM.',
+      error: (err && typeof err.message === 'string' && err.message) ? err.message : 'Failed to free the story model.',
     };
   }
 }
@@ -416,13 +422,76 @@ export function lowerClipDurationsInTimeline(
 }
 
 const RISK_LABELS = {
-  safe: 'Safe',
-  tight: 'Tight VRAM',
-  high_risk: 'High OOM risk',
-  unknown: 'Unknown',
+  safe: 'Ready',
+  tight: 'Memory tight',
+  high_risk: 'Memory likely full',
+  unknown: 'Check unavailable',
 };
 
-export function createVramMeter({onMitigate = null, onFocusFallback = null, compact = false} = {}) {
+function sanitizeUserCopy(text) {
+  if (typeof text !== 'string' || !text.trim()) return '';
+  return text
+    .replace(/\bCUDA\s+OOM\b/gi, 'running out of GPU memory')
+    .replace(/\bOOM\b/gi, 'out of memory')
+    .replace(/\bCUDA\b/gi, 'GPU')
+    .replace(/\blocal\s+LLM\b/gi, 'story model')
+    .replace(/\bvae_streaming\b/gi, 'tiled video decode')
+    .trim();
+}
+
+function formatRiskBannerText(est, risk, telemetryUnavailable, {hasFree = false, freeBytes = 0} = {}) {
+  if (telemetryUnavailable) {
+    return "Couldn't check available GPU memory right now. Retry the check or continue queuing this render.";
+  }
+  if (risk === 'high_risk') {
+    const freeNote = hasFree ? ` (${formatVramBytes(freeBytes)} free)` : '';
+    return `This render may need more GPU memory than is currently free${freeNote}. Freeing memory or shortening clips can help prevent a failed render.`;
+  }
+  if (risk === 'tight') {
+    const freeNote = hasFree ? ` (${formatVramBytes(freeBytes)} free)` : '';
+    return `Available GPU memory${freeNote} is close to the limit for this render. Freeing memory or shortening clips can give you more headroom.`;
+  }
+  return '';
+}
+
+function normalizeMitigation(m, est) {
+  if (!m || typeof m.id !== 'string') return null;
+  if (m.id === 'unload_local_llm') {
+    const modelSuffix = est?.local_llm_model ? ` (${est.local_llm_model})` : '';
+    return {
+      ...m,
+      id: 'unload_local_llm',
+      label: 'Free story model',
+      reason: `Unload the story model${modelSuffix} to free GPU memory.`,
+      actionable: m.actionable !== false,
+    };
+  }
+  if (m.id === 'lower_clip_duration') {
+    return {
+      ...m,
+      id: 'lower_clip_duration',
+      label: 'Shorten clips',
+      reason: 'Shorten selected clips by one step to reduce GPU memory usage.',
+      actionable: m.actionable !== false,
+    };
+  }
+  if (m.id === 'enable_vae_chunking') {
+    return {
+      ...m,
+      id: 'enable_vae_chunking',
+      label: 'Tip: Enable tiled video decode in workflow',
+      reason: 'Enable chunked or tiled video decode on your decode node to reduce peak GPU memory during export.',
+      actionable: false,
+    };
+  }
+  return {
+    ...m,
+    label: sanitizeUserCopy(m.label) || m.id,
+    reason: sanitizeUserCopy(m.reason),
+  };
+}
+
+export function createVramMeter({onMitigate = null, onRetry = null, onFocusFallback = null, compact = false} = {}) {
   ensureVramMeterStyle();
 
   const root = el('div', compact ? 'h3cv-wrap h3cv-wrap-compact' : 'h3cv-wrap');
@@ -432,10 +501,10 @@ export function createVramMeter({onMitigate = null, onFocusFallback = null, comp
 
   const topRow = el('div', 'h3cv-row');
   const labelGroup = el('div', 'h3cv-label-group');
-  const titleEl = el('span', 'h3cv-title', 'GPU VRAM');
+  const titleEl = el('span', 'h3cv-title', 'GPU Memory');
   const riskBadge = el('span', 'h3cv-badge', 'Checking…');
   riskBadge.dataset.role = 'vram-risk-badge';
-  const llmBadge = el('span', 'h3cv-badge h3cv-badge-llm', 'Local LLM resident');
+  const llmBadge = el('span', 'h3cv-badge h3cv-badge-llm', 'Story model loaded');
   llmBadge.dataset.role = 'vram-llm-badge';
   llmBadge.hidden = true;
   labelGroup.append(titleEl, riskBadge, llmBadge);
@@ -446,7 +515,7 @@ export function createVramMeter({onMitigate = null, onFocusFallback = null, comp
 
   const track = el('div', 'h3cv-track');
   track.setAttribute('role', 'meter');
-  track.setAttribute('aria-label', 'GPU VRAM usage estimate');
+  track.setAttribute('aria-label', 'GPU memory usage estimate');
   track.setAttribute('aria-valuemin', '0');
   track.setAttribute('aria-valuemax', '100');
   track.setAttribute('aria-valuenow', '0');
@@ -472,6 +541,9 @@ export function createVramMeter({onMitigate = null, onFocusFallback = null, comp
 
   root.append(topRow, track, metricsEl, bannerEl, chipsEl);
 
+  let pendingRetryFocus = false;
+  let retryFallbackActiveEl = null;
+
   function isNodeInsideChips(node) {
     if (!node) return false;
     if (typeof chipsEl.contains === 'function') return chipsEl.contains(node);
@@ -482,22 +554,54 @@ export function createVramMeter({onMitigate = null, onFocusFallback = null, comp
     return false;
   }
 
-  function replaceChipsPreservingFocus(chipNodes) {
+  function chipFocusKey(node) {
+    return node?.dataset?.mitigation ?? node?.dataset?.action ?? null;
+  }
+
+  function replaceChipsPreservingFocus(chipNodes, {loading = false} = {}) {
     const active = typeof document !== 'undefined' ? document.activeElement : null;
     const hadFocusInChips = isNodeInsideChips(active);
-    const focusedMitigationId = hadFocusInChips ? (active?.dataset?.mitigation ?? null) : null;
+    const focusedKey = hadFocusInChips ? chipFocusKey(active) : null;
+    const shouldRestoreRetryFocus = !loading && pendingRetryFocus && (
+      hadFocusInChips
+      || !active
+      || active === document?.body
+      || active === retryFallbackActiveEl
+    );
+
     chipsEl.replaceChildren(...chipNodes);
     chipsEl.hidden = chipNodes.length === 0;
-    if (!hadFocusInChips) return;
+
     const enabledButtons = chipNodes.filter((n) => n.tagName === 'BUTTON' && !n.disabled);
-    const sameBtn = focusedMitigationId
-      ? enabledButtons.find((n) => n.dataset?.mitigation === focusedMitigationId)
+
+    if (!loading && pendingRetryFocus) {
+      pendingRetryFocus = false;
+      retryFallbackActiveEl = null;
+      if (shouldRestoreRetryFocus) {
+        const retryBtn = enabledButtons.find((n) => n.dataset?.action === 'retry-vram-check');
+        const nextFocus = retryBtn ?? enabledButtons[0] ?? null;
+        if (nextFocus && typeof nextFocus.focus === 'function') {
+          nextFocus.focus();
+        } else if (hadFocusInChips) {
+          onFocusFallback?.();
+        }
+        return;
+      }
+    }
+
+    if (!hadFocusInChips) return;
+
+    const sameBtn = focusedKey
+      ? enabledButtons.find((n) => chipFocusKey(n) === focusedKey)
       : null;
     const nextFocus = sameBtn ?? enabledButtons[0] ?? null;
     if (nextFocus && typeof nextFocus.focus === 'function') {
       nextFocus.focus();
     } else {
       onFocusFallback?.();
+      if (loading && pendingRetryFocus) {
+        retryFallbackActiveEl = typeof document !== 'undefined' ? document.activeElement : null;
+      }
     }
   }
 
@@ -521,21 +625,22 @@ export function createVramMeter({onMitigate = null, onFocusFallback = null, comp
       riskBadge.textContent = 'Checking…';
       llmBadge.hidden = true;
       etaEl.textContent = 'Estimating…';
-      freeTextEl.textContent = 'Querying GPU headroom…';
+      freeTextEl.textContent = 'Checking GPU memory…';
       peakTextEl.textContent = '';
       fill.style.width = '0%';
       track.setAttribute('aria-valuenow', '0');
-      track.setAttribute('aria-valuetext', 'Checking GPU VRAM headroom');
+      track.setAttribute('aria-valuetext', 'Checking GPU memory headroom');
       bannerEl.className = 'h3cv-banner';
       bannerEl.setAttribute('role', 'status');
       bannerEl.setAttribute('aria-live', 'polite');
       bannerEl.hidden = true;
-      replaceChipsPreservingFocus([]);
+      replaceChipsPreservingFocus([], {loading: true});
       return;
     }
 
     const est = estimate ?? {};
     const risk = typeof est.risk === 'string' && Object.hasOwn(RISK_LABELS, est.risk) ? est.risk : 'unknown';
+    const telemetryUnavailable = est.ok === false || est.telemetry_available === false;
     root.dataset.risk = risk;
 
     riskBadge.className = risk === 'unknown' ? 'h3cv-badge' : `h3cv-badge h3cv-badge-${risk}`;
@@ -543,9 +648,14 @@ export function createVramMeter({onMitigate = null, onFocusFallback = null, comp
 
     const hasLlm = Boolean(est.local_llm_resident);
     llmBadge.hidden = !hasLlm;
-    llmBadge.textContent = est.local_llm_model
-      ? `Local LLM: ${est.local_llm_model}`
-      : 'Local LLM resident';
+    llmBadge.textContent = 'Story model loaded';
+    if (est.local_llm_model) {
+      llmBadge.title = `Loaded story model: ${est.local_llm_model}`;
+    } else if (typeof llmBadge.removeAttribute === 'function') {
+      llmBadge.removeAttribute('title');
+    } else {
+      llmBadge.title = '';
+    }
 
     etaEl.textContent = formatRenderEta(est.estimated_duration_ms);
 
@@ -558,8 +668,8 @@ export function createVramMeter({onMitigate = null, onFocusFallback = null, comp
     const hasPeak = Number.isFinite(peakBytes) && peakBytes >= 0 && !est.estimate_unknown;
     const hasReq = Number.isFinite(requiredBytes) && requiredBytes >= 0;
 
-    if (est.telemetry_available === false || !hasFree) {
-      freeTextEl.textContent = 'GPU telemetry unavailable';
+    if (telemetryUnavailable || !hasFree) {
+      freeTextEl.textContent = 'GPU memory check unavailable';
     } else if (hasTotal) {
       freeTextEl.textContent = `${formatVramBytes(freeBytes)} free / ${formatVramBytes(totalBytes)} total`;
     } else {
@@ -572,8 +682,7 @@ export function createVramMeter({onMitigate = null, onFocusFallback = null, comp
         : '';
       peakTextEl.textContent = `Est. peak ${formatVramBytes(peakBytes)}${marginSuffix}`;
     } else if (est.estimate_unknown) {
-      const reason = typeof est.estimate_reason === 'string' && est.estimate_reason ? ` (${est.estimate_reason})` : '';
-      peakTextEl.textContent = `Peak VRAM unknown${reason}`;
+      peakTextEl.textContent = 'Estimated memory need unavailable';
     } else {
       peakTextEl.textContent = '';
     }
@@ -589,22 +698,24 @@ export function createVramMeter({onMitigate = null, onFocusFallback = null, comp
     track.setAttribute('aria-valuetext', `${RISK_LABELS[risk]}: ${freeTextEl.textContent}`);
 
     const showWarning = risk === 'tight' || risk === 'high_risk';
-    const errText = typeof mitigationError === 'string' ? mitigationError.trim() : '';
+    const errText = sanitizeUserCopy(typeof mitigationError === 'string' ? mitigationError.trim() : '');
     if (errText) {
-      const warnPrefix = showWarning && typeof est.risk_reason === 'string' && est.risk_reason
-        ? `${est.risk_reason} `
+      const warnPrefix = showWarning
+        ? `${formatRiskBannerText(est, risk, false, {hasFree, freeBytes})} `
         : '';
       bannerEl.className = 'h3cv-banner h3cv-banner-error';
       bannerEl.setAttribute('role', 'alert');
       bannerEl.setAttribute('aria-live', 'assertive');
       bannerEl.textContent = `${warnPrefix}${errText}`;
       bannerEl.hidden = false;
+    } else if (telemetryUnavailable) {
+      bannerEl.className = 'h3cv-banner';
+      bannerEl.setAttribute('role', 'status');
+      bannerEl.setAttribute('aria-live', 'polite');
+      bannerEl.textContent = formatRiskBannerText(est, risk, true, {hasFree, freeBytes});
+      bannerEl.hidden = false;
     } else if (showWarning) {
-      const baseMsg = typeof est.risk_reason === 'string' && est.risk_reason
-        ? est.risk_reason
-        : (risk === 'high_risk'
-          ? 'Estimated peak VRAM exceeds available GPU memory. Render may fail with CUDA OOM.'
-          : 'GPU VRAM headroom is below the recommended safety margin.');
+      const baseMsg = formatRiskBannerText(est, risk, false, {hasFree, freeBytes});
       bannerEl.className = 'h3cv-banner';
       bannerEl.setAttribute('role', risk === 'high_risk' ? 'alert' : 'status');
       bannerEl.setAttribute('aria-live', risk === 'high_risk' ? 'assertive' : 'polite');
@@ -625,24 +736,20 @@ export function createVramMeter({onMitigate = null, onFocusFallback = null, comp
       const effectiveMitigations = mitigations.length > 0
         ? mitigations
         : [
-            ...(hasLlm ? [{id: 'unload_local_llm', label: 'Unload local LLM', reason: 'Release resident local story model.', actionable: true}] : []),
-            ...(!vaeChunking ? [{
-              id: 'enable_vae_chunking',
-              label: 'Tip: Enable VAE chunking / tiled decode in workflow',
-              reason: 'Set vae_streaming to overlap_add on your H3 decode node or use tiled VAE decode to reduce peak video decode memory.',
-              actionable: false,
-            }] : []),
-            ...(canLowerDuration ? [{id: 'lower_clip_duration', label: 'Lower clip duration', reason: 'Shorten clips by one 17-frame grid step.', actionable: true}] : []),
+            ...(hasLlm ? [{id: 'unload_local_llm', actionable: true}] : []),
+            ...(!vaeChunking ? [{id: 'enable_vae_chunking', actionable: false}] : []),
+            ...(canLowerDuration ? [{id: 'lower_clip_duration', actionable: true}] : []),
           ];
 
-      for (const m of effectiveMitigations) {
-        if (!m || typeof m.id !== 'string' || seen.has(m.id)) continue;
+      for (const rawMitigation of effectiveMitigations) {
+        const m = normalizeMitigation(rawMitigation, est);
+        if (!m || seen.has(m.id)) continue;
         if (m.id === 'lower_clip_duration' && !canLowerDuration) continue;
         if (m.id === 'enable_vae_chunking' && vaeChunking) continue;
         seen.add(m.id);
         const isAdvisoryOnly = m.actionable === false || m.id === 'enable_vae_chunking';
         if (isAdvisoryOnly) {
-          const tip = el('span', 'h3cv-chip h3cv-chip-advisory', m.label || 'Tip: Enable VAE chunking / tiled decode in workflow');
+          const tip = el('span', 'h3cv-chip h3cv-chip-advisory', m.label);
           tip.dataset.mitigationAdvisory = m.id;
           if (m.reason) tip.title = m.reason;
           chipNodes.push(tip);
@@ -660,7 +767,23 @@ export function createVramMeter({onMitigate = null, onFocusFallback = null, comp
       }
     }
 
-    replaceChipsPreservingFocus(chipNodes);
+    if (telemetryUnavailable) {
+      const retryBtn = el('button', 'h3cv-chip', loading ? 'Checking...' : 'Retry check');
+      retryBtn.type = 'button';
+      retryBtn.dataset.action = 'retry-vram-check';
+      retryBtn.disabled = Boolean(loading || busyMitigationId);
+      retryBtn.addEventListener('click', () => {
+        if (retryBtn.disabled) return;
+        const active = typeof document !== 'undefined' ? document.activeElement : null;
+        if (active === retryBtn || isNodeInsideChips(active)) {
+          pendingRetryFocus = true;
+        }
+        onRetry?.();
+      });
+      chipNodes.push(retryBtn);
+    }
+
+    replaceChipsPreservingFocus(chipNodes, {loading});
   }
 
   return {

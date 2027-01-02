@@ -17,7 +17,7 @@ import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import { freezeContinuityWeights } from './h3c_continuity_weights.mjs?v=b02ef5521e06';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, captureWatchStepTiming, classifyRenderFailure, estimateRemainingMs, formatDuration, idleWatch, progressText, stageLabel, statusRetryDelay, watchEvent, watchForPrompt, watchStatus } from './h3c_render_watch.mjs?v=d0f0d995ed54';
-import { fetchVramEstimate, releaseLocalLlm } from './h3c_vram_meter.mjs?v=dd3436718268';
+import { fetchVramEstimate, releaseLocalLlm } from './h3c_vram_meter.mjs?v=9afc02af5723';
 import {
   batchProgressText,
   createBatch,
@@ -52,7 +52,7 @@ import { studio } from './h3c_studio.mjs?v=366587fdfd49';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=c1d75e30fd8e';
 import { computeStudioCapabilities, optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=ee9372d4ee7a';
 import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=57ebc74834cd';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=ba8abd06c359';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=9cc68e2e9cbd';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=8d5e03757ae6';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=cfa804fe10b2';
 import { pictureRefs } from './h3c_pictures.mjs?v=74dd3e8c0b65';

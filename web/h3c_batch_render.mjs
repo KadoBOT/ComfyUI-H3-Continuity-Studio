@@ -14,7 +14,7 @@ import {
   formatRenderEta,
   lowerClipDurationsInTimeline,
   releaseLocalLlm,
-} from './h3c_vram_meter.mjs?v=dd3436718268';
+} from './h3c_vram_meter.mjs?v=9afc02af5723';
 
 import {
   ensureContinuityPreflightStyle,
@@ -22,7 +22,7 @@ import {
   applyContinuityAutoFixes,
   filterStaticPreflightWarnings,
   createContinuityPreflightPanel,
-} from './h3c_continuity_preflight.mjs?v=364833cbd368';
+} from './h3c_continuity_preflight.mjs?v=38d2716a8115';
 
 const STYLE_ID = 'h3cb-batch-style';
 const AUTO_LAYER_STATUSES = new Set(['pending', 'waiting', 'next']);
@@ -940,6 +940,9 @@ export function openBatchRenderDialog({
     onMitigate: (mitigationId) => {
       void handleVramMitigate(mitigationId);
     },
+    onRetry: () => {
+      void refreshVramEstimate({force: true});
+    },
     onFocusFallback: () => {
       const target = !primaryBtn.disabled ? primaryBtn : cancelBtn;
       target?.focus?.();
@@ -1078,10 +1081,10 @@ export function openBatchRenderDialog({
         if (res && typeof res === 'object' && res.ok === false) {
           vramMitigationError = (typeof res.error === 'string' && res.error)
             ? res.error
-            : 'Could not unload local LLM.';
+            : 'Could not free the story model.';
           announcer.announce(vramMitigationError, {politeness: 'assertive', dedupe: false});
         } else {
-          announcer.announce('Local LLM unloaded. Re-checking GPU VRAM.', {politeness: 'polite', dedupe: false});
+          announcer.announce('Story model freed. Re-checking GPU memory.', {politeness: 'polite', dedupe: false});
         }
       } else if (mitigationId === 'lower_clip_duration') {
         if (hasLiveTimeline && activeTimeline) {
