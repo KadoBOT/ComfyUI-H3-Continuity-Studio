@@ -16,7 +16,7 @@ import * as model from './h3c_timeline_model.mjs?v=8d5e03757ae6';
 import * as videoLayers from './h3c_layers.mjs?v=8d5e03757ae6';
 import { AudioLanes } from './h3c_audio_lanes.mjs?v=9f67666dd58a';
 import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=8d5e03757ae6';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=54ced38d6034';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=3108a4dd6303';
 import {StillBatchControl} from './h3c_still_batch.mjs?v=0f449b65b589';
 import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=a959653b1cf2';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=30be713334be';
@@ -30,7 +30,7 @@ import { canInspectSeam } from './h3c_seam_inspector.mjs?v=f4c2901b69b7';
 import { DialoguePanel } from './h3c_dialogue.mjs?v=01d477e32669';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=dc1c9c280aac';
 import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=518cf47e3c98';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=f53a0da81abd';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=7faba510e157';
 import { drawsSame, replaceChanged, setAccessibleLabel, setText, showImages, syncChildren } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { bindLabeledControl, bindSelectableGroup } from './h3c_a11y.mjs?v=07682f0adb7b';
 import { focusSurface } from './h3c_focus.mjs?v=6ff91d818c20';
@@ -42,7 +42,7 @@ import { hasMediaPoolDrag, parseMediaPoolDrag, insertMediaPoolAsset } from './h3
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=be4dcbf7db55';
 import { openContinuityPreflightDialog, runContinuityPreflight } from './h3c_continuity_preflight.mjs?v=364833cbd368';
 import { loadRenderStepTiming } from './h3c_render_watch.mjs?v=d0f0d995ed54';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=4c7cf5d96e65';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=fa4a4cf5bf43';
 import { applyCutawayRecipe, cutawayBlockedReason, openCutawayAssistantDialog } from './h3c_cutaway_assistant.mjs?v=82394d7a2c76';
 import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=106e07ec7488';
 import { TimelineIndex } from './h3c_timeline_index.mjs?v=69f9f1aab01b';
@@ -57,7 +57,7 @@ import {
   formatShortcutHint,
   normalizeShortcutMode,
   resolvePrefsInput,
-} from './h3c_shortcuts.mjs?v=3b3385518055';
+} from './h3c_shortcuts.mjs?v=2b57540a84a1';
 import {
   buildLoraChoiceSet,
   createContinuityWeightCatalog,

@@ -18,7 +18,7 @@ import { addPictures } from './h3c_pictures.mjs?v=74dd3e8c0b65';
 import * as tracks from './h3c_tracks.mjs?v=9ff01949afc2';
 
 import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame as partialTimelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=518cf47e3c98';
-import { buildSequencePlaylist, hasPlayableSequence, normalizePlaybackResolution, SequencePlayer } from './h3c_sequence_player.mjs?v=2738334e2324';
+import { buildSequencePlaylist, hasPlayableSequence, normalizePlaybackResolution, SequencePlayer } from './h3c_sequence_player.mjs?v=17942330aebb';
 import { normalizeViewerGuide, normalizeViewerZoom, SingleClipStage } from './h3c_stage_viewport.mjs?v=19b6361a6830';
 import {
   ComparePlayer,
@@ -26,7 +26,7 @@ import {
   pickDefaultPair,
   resolvePrecedingLeadIn,
   resolveSectionCandidates,
-} from './h3c_compare_player.mjs?v=65a7ee02e8ab';
+} from './h3c_compare_player.mjs?v=5a5b22a8d76e';
 import {historyShortcut} from './h3c_history.mjs?v=357d9cc23bca';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
@@ -36,14 +36,14 @@ import {createModalFocusManager, getActiveModalLayers, openAccessibleModalDialog
 import {createConfirmDialog, createPromptDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=5497b187c813';
 import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=0bfe6bac6bbe';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
-import {StageTransport} from './h3c_transport.mjs?v=c8cb174ba936';
-import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=bc7ba44c67d5';
+import {StageTransport} from './h3c_transport.mjs?v=1f9639ff554f';
+import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=66304629a4b8';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=84af68d3bbc0';
 import {StoryboardView} from './h3c_storyboard_view.mjs?v=87fa9075e279';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=b6c337ab4125';
-import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=566bc9cda886';
+import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=64afbad7c799';
 import {NLE_EXPORT_URL, buildNleExportPayload} from './h3c_nle_export.mjs?v=4759ede0c05e';
-import {executeMatchFrame, resolveLivePlayheadMatch} from './h3c_frame_capture.mjs?v=ea1c6d9cfd7e';
+import {executeMatchFrame, resolveLivePlayheadMatch} from './h3c_frame_capture.mjs?v=f86edb88fbc4';
 import {CACHED_REF_COPY, CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=57ebc74834cd';
 import {computeStudioCapabilities} from './h3c_timeline_sockets.mjs?v=ee9372d4ee7a';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=344fd0974f7d';
@@ -86,7 +86,7 @@ import {
   shortcutsButtonLabel,
   shortcutsDialogNote,
   shouldNativeSpacePassThrough,
-} from './h3c_shortcuts.mjs?v=3b3385518055';
+} from './h3c_shortcuts.mjs?v=2b57540a84a1';
 
 export { STUDIO_SHORTCUTS, isEditableTarget, isPlaybackScrubber, shouldNativeSpacePassThrough };
 
@@ -2433,7 +2433,7 @@ export class Studio {
     this.projectButton.setAttribute('aria-pressed', 'false');
     this.undoButton = button('Undo', 'Undo the last Timeline edit (Ctrl/Cmd+Z outside text fields)', () => this.host?.undo());
     this.redoButton = button('Redo', 'Redo the last undone edit (Ctrl/Cmd+Shift+Z or Ctrl+Y outside text fields)', () => this.host?.redo());
-    this.historyButton = button('History', 'Jump to an earlier or later Timeline state', () => this.openHistory());
+    this.historyButton = button('Undo History', 'Undo History — jump to an earlier or later Timeline state', () => this.openHistory());
     this.genHistoryToggle = button('Generation History', 'Browse and reuse past prompts, seeds, and renders across projects', () => this.toggleGenerationHistory(), 'h3cx-gen-history-toggle');
     this.genHistoryToggle.setAttribute('aria-controls', 'h3cx-gen-history');
     this.genHistoryToggle.setAttribute('aria-expanded', 'false');
@@ -2516,7 +2516,7 @@ export class Studio {
     this.paneToggles = el('div', 'h3cx-pane-toggles');
     this.paneToggles.setAttribute('role', 'group');
     this.paneToggles.setAttribute('aria-label', 'Panels');
-    for(const [control,name,label] of [[close,'close','Close the Studio'],[this.undoButton,'undo','Undo'],[this.redoButton,'redo','Redo'],[this.historyButton,'history','History'],[this.genHistoryToggle,'takes','Generation History'],[this.newProjectButton,'new','New project'],[this.projectButton,'settings','Project settings'],[this.downloadVideo,'download','Download video'],[this.checklistToggleBtn,'check','First-Sequence Checklist'],[this.shortcutsButton,'help',shortcutsLabel],[this.mediaPoolToggle,'folder','Toggle Media Pool drawer'],[this.libraryToggle,'panelLeft','Toggle Slots sidebar'],[this.timelineToggle,'panelBottom','Toggle timeline dock'],[this.inspectorToggle,'panelRight','Toggle inspector sidebar']])decorateIcon(control,name,label);
+    for(const [control,name,label] of [[close,'close','Close the Studio'],[this.undoButton,'undo','Undo'],[this.redoButton,'redo','Redo'],[this.historyButton,'history','Undo History'],[this.genHistoryToggle,'takes','Generation History'],[this.newProjectButton,'new','New project'],[this.projectButton,'settings','Project settings'],[this.downloadVideo,'download','Download video'],[this.checklistToggleBtn,'check','First-Sequence Checklist'],[this.shortcutsButton,'help',shortcutsLabel],[this.mediaPoolToggle,'folder','Toggle Media Pool drawer'],[this.libraryToggle,'panelLeft','Toggle Slots sidebar'],[this.timelineToggle,'panelBottom','Toggle timeline dock'],[this.inspectorToggle,'panelRight','Toggle inspector sidebar']])decorateIcon(control,name,label);
     this.projectActions.append(this.undoButton, this.redoButton, this.historyButton,
       this.newProjectButton, this.projectButton, this.shortcutsButton, this.downloadVideo);
     this.paneToggles.append(this.mediaPoolToggle, this.libraryToggle, this.timelineToggle, this.inspectorToggle, this.genHistoryToggle);
@@ -6654,14 +6654,14 @@ export class Studio {
   buildHistory() {
     const dialog = this.historyDialog = el('dialog', 'h3c-dialog h3cx-history');
     dialog.setAttribute('data-h3c-surface', '');
-    dialog.setAttribute('aria-label', 'Timeline history');
+    dialog.setAttribute('aria-label', 'Undo History');
     const head = el('div', 'h3c-dialog-head h3cx-history-head');
     const closeBtn = this._historyCloseBtn = el('button', 'h3c-dialog-close', '×');
     closeBtn.type = 'button';
-    closeBtn.title = 'Close history';
-    closeBtn.setAttribute('aria-label', 'Close history');
+    closeBtn.title = 'Close undo history';
+    closeBtn.setAttribute('aria-label', 'Close undo history');
     closeBtn.addEventListener('click', () => this.closeHistory());
-    head.append(el('h2', 'h3c-dialog-title', 'History'), closeBtn);
+    head.append(el('h2', 'h3c-dialog-title', 'Undo History'), closeBtn);
     const body = el('div', 'h3c-dialog-body');
     this.historyList = el('ol', 'h3cx-history-list');
     body.append(
@@ -6895,6 +6895,55 @@ export class Studio {
   toggleGenerationHistory() {
     if (!this.genHistoryDrawer) return null;
     return this.genHistoryDrawer.toggle({returnFocusTo: this.genHistoryToggle});
+  }
+
+  toggleVideoScopes() {
+    if (!this.sequencePlayer || typeof this.sequencePlayer.toggleScopes !== 'function') return false;
+    return this.sequencePlayer.toggleScopes();
+  }
+
+  openColorGrading() {
+    const editor = this.host?.editor;
+    if (!editor) return false;
+    if (this.focusPage) this.backToViewer?.();
+    if (!this.inspectorVisible) this.setInspectorVisible?.(true);
+    if (this.mobileMedia?.matches) this.setMobilePage?.('inspector');
+    editor.setTab?.('color');
+    return true;
+  }
+
+  _canMutateSelectedColorGrade() {
+    const editor = this.host?.editor;
+    const ci = editor?.colorInspector;
+    if (!editor || !ci || editor.readOnly?.length || ci._locked) return false;
+    const sel = ci._selectedClip?.() ?? null;
+    if (!sel?.clip) return false;
+    if (tracks.isBoxOnLockedTrack(editor.state, sel.clip)) return false;
+    return true;
+  }
+
+  toggleColorBypass() {
+    if (!this._canMutateSelectedColorGrade()) return false;
+    this.host.editor.colorInspector._toggleBypass?.();
+    return true;
+  }
+
+  copyColorGrade() {
+    const ci = this.host?.editor?.colorInspector;
+    if (!ci || !ci._selectedClip?.()) return null;
+    return ci.copyCurrentGrade?.() ?? null;
+  }
+
+  pasteColorGrade() {
+    if (!this._canMutateSelectedColorGrade()) return false;
+    const ci = this.host.editor.colorInspector;
+    if (!ci._copiedGrade) return false;
+    return Boolean(ci.pasteCopiedGrade?.());
+  }
+
+  resetColorGrade() {
+    if (!this._canMutateSelectedColorGrade()) return false;
+    return Boolean(this.host.editor.colorInspector.resetCurrentGrade?.());
   }
 
   clearHistoryPreview() {
@@ -13196,7 +13245,75 @@ export class Studio {
 
     if (!editable && !inModal && !event.defaultPrevented && !event.isComposing) {
       if (handleExtraStudioKey(this, event, {editable, inModal})) return;
+      if (matchesActionShortcut(event, 'toggleMediaPool', shortcutPrefs, 'studio')) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.setMediaPoolVisible(!this.mediaPoolVisible, { user: true });
+        return;
+      }
+      if (matchesActionShortcut(event, 'toggleGenerationHistory', shortcutPrefs, 'studio')) {
+        if (this.genHistoryDrawer) {
+          event.preventDefault();
+          event.stopPropagation();
+          this.toggleGenerationHistory();
+          return;
+        }
+      }
+      if (matchesActionShortcut(event, 'toggleChecklist', shortcutPrefs, 'studio')) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.toggleOnboardingChecklistVisibility();
+        return;
+      }
       if (!this.focusPage) {
+        if (matchesActionShortcut(event, 'toggleVideoScopes', shortcutPrefs, 'studio')) {
+          if (this.sequencePlayer && typeof this.sequencePlayer.toggleScopes === 'function') {
+            event.preventDefault();
+            event.stopPropagation();
+            this.toggleVideoScopes();
+            return;
+          }
+        }
+        if (matchesActionShortcut(event, 'openColorGrading', shortcutPrefs, 'studio')) {
+          if (this.host?.editor) {
+            event.preventDefault();
+            event.stopPropagation();
+            this.openColorGrading();
+            return;
+          }
+        }
+        if (matchesActionShortcut(event, 'toggleColorBypass', shortcutPrefs, 'studio')) {
+          if (this._canMutateSelectedColorGrade()) {
+            event.preventDefault();
+            event.stopPropagation();
+            this.toggleColorBypass();
+            return;
+          }
+        }
+        if (matchesActionShortcut(event, 'copyColorGrade', shortcutPrefs, 'studio')) {
+          if (this.host?.editor?.colorInspector?._selectedClip?.()) {
+            event.preventDefault();
+            event.stopPropagation();
+            this.copyColorGrade();
+            return;
+          }
+        }
+        if (matchesActionShortcut(event, 'pasteColorGrade', shortcutPrefs, 'studio')) {
+          if (this._canMutateSelectedColorGrade() && this.host?.editor?.colorInspector?._copiedGrade) {
+            event.preventDefault();
+            event.stopPropagation();
+            this.pasteColorGrade();
+            return;
+          }
+        }
+        if (matchesActionShortcut(event, 'resetColorGrade', shortcutPrefs, 'studio')) {
+          if (this._canMutateSelectedColorGrade()) {
+            event.preventDefault();
+            event.stopPropagation();
+            this.resetColorGrade();
+            return;
+          }
+        }
         if (matchesActionShortcut(event, 'clearRange', shortcutPrefs, 'studio')) {
           event.preventDefault();
           event.stopPropagation();
