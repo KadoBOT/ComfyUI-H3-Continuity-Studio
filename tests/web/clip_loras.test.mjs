@@ -1439,3 +1439,72 @@ test('createContinuityWeightCatalog copy buttons invoke clipboard callback and e
   assert.equal(copied[1], 'python -m tools.training train --config configs/training/seam_continuity_lora.yaml');
   catalog.destroy();
 });
+
+test('describeContinuityLoraBadge and listContinuityLoraSummaries downgrade bundled dit_lora when installed_sha256_verified is false', async () => {
+  const {
+    SEAM_LORA_FILENAME,
+    describeContinuityLoraBadge,
+    listContinuityLoraSummaries,
+  } = await import('../../web/h3c_continuity_weights.mjs');
+
+  const baseBundled = {
+    filename: SEAM_LORA_FILENAME,
+    kind: 'dit_lora',
+    storage: 'bundled',
+    available: true,
+    sha256_verified: true,
+    size_bytes: 2528872,
+    sha256: 'b354ea6c5ead0e6a4d1b160fd0e88bb1ddc728729d3c47a2a52bb51468f5c976',
+    compatible_nodes: ['H3C_ContinuationModel', 'H3C_ClipLoraRouter'],
+  };
+
+  // Corrupted models/loras/ copy: downgrade to Unverified with warning tone and re-copy guidance.
+  const corrupted = {
+    ...baseBundled,
+    installed_in_loras: true,
+    installed_sha256_verified: false,
+  };
+  const corruptedBadge = describeContinuityLoraBadge(corrupted);
+  assert.equal(corruptedBadge.tone, 'warn');
+  assert.equal(corruptedBadge.label, 'Unverified · Router');
+  assert.match(corruptedBadge.title, /models\/loras\//);
+  assert.match(corruptedBadge.title, /failed SHA-256 verification/i);
+  assert.match(corruptedBadge.title, /h3_continuity\/weights\//);
+
+  const corruptedSummaries = listContinuityLoraSummaries([corrupted], {
+    installedLoras: new Set([SEAM_LORA_FILENAME]),
+    choicesLoaded: true,
+  });
+  assert.equal(corruptedSummaries.length, 1);
+  assert.equal(corruptedSummaries[0].tone, 'warn');
+  assert.equal(corruptedSummaries[0].label, 'Seam LoRA: Unverified · Router');
+  assert.equal(corruptedSummaries[0].installedSha256Verified, false);
+  assert.match(corruptedSummaries[0].setupNotice, /models\/loras\//);
+  assert.match(corruptedSummaries[0].setupNotice, /failed SHA-256 verification/i);
+  assert.match(corruptedSummaries[0].setupNotice, /h3_continuity\/weights\//);
+
+  // Verified models/loras/ copy: shows Verified · Router.
+  const verified = {
+    ...baseBundled,
+    installed_in_loras: true,
+    installed_sha256_verified: true,
+  };
+  const verifiedBadge = describeContinuityLoraBadge(verified);
+  assert.equal(verifiedBadge.tone, 'verified');
+  assert.equal(verifiedBadge.label, 'Verified · Router');
+
+  // Legacy payload omitting installed_sha256_verified falls back to sha256_verified.
+  const legacyBadge = describeContinuityLoraBadge(baseBundled);
+  assert.equal(legacyBadge.tone, 'verified');
+  assert.equal(legacyBadge.label, 'Verified · Router');
+
+  // Bundled weight not installed in models/loras/ still reports Bundled · Not in models/loras.
+  const notInstalled = {
+    ...baseBundled,
+    installed_in_loras: false,
+    installed_sha256_verified: false,
+  };
+  const notInstalledBadge = describeContinuityLoraBadge(notInstalled);
+  assert.equal(notInstalledBadge.tone, 'warn');
+  assert.equal(notInstalledBadge.label, 'Bundled · Not in models/loras');
+});

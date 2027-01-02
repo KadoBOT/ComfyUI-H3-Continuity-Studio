@@ -6,7 +6,7 @@
 import {readPromptFields, writePromptField} from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import {compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {buildHttpError, readJsonResponseSafe} from './h3c_copy.mjs?v=57ebc74834cd';
-import {buildLoraChoiceSet, normalizeLoraName} from './h3c_lora_controls.mjs?v=a14c7870aa13';
+import {buildLoraChoiceSet, normalizeLoraName} from './h3c_lora_controls.mjs?v=9049605df24c';
 
 export const PROMPT_PRESETS_URL = '/h3c/prompt-presets';
 export const PROMPT_PRESETS_APPLY_URL = '/h3c/prompt-presets/apply';

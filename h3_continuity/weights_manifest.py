@@ -90,16 +90,17 @@ def sha256_file(path: str | os.PathLike[str], *, use_cache: bool = False) -> str
         return _sha256_stream(fh)
 
 
-def verify_bundled_weight_entry(
+def _validate_bundled_weight_path(
     filename: str,
-    entry: dict[str, Any],
     *,
     weights_dir: str | Path,
     resolved_weights_dir: Path | None = None,
-) -> dict[str, Any]:
-    """Verify a bundled weight file against its manifest entry (symlink/junction, containment, size, SHA-256)."""
+) -> Path:
+    """Validate bundled relative filename, reject symlinks/junctions, and enforce weights_dir containment."""
     if not isinstance(filename, str) or not filename.strip():
         raise ValueError(f"Bundled artifact filename must be a non-empty relative path, got {filename!r}")
+    if "\x00" in filename:
+        raise ValueError(f"Bundled artifact filename must not contain NUL bytes, got {filename!r}")
     rel_fp = Path(filename)
     if (
         rel_fp.is_absolute()
@@ -135,6 +136,23 @@ def verify_bundled_weight_entry(
         contained = False
     if not contained:
         raise ValueError(f"Bundled artifact escapes weights_dir: {fp}")
+
+    return fp
+
+
+def verify_bundled_weight_entry(
+    filename: str,
+    entry: dict[str, Any],
+    *,
+    weights_dir: str | Path,
+    resolved_weights_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Verify a bundled weight file against its manifest entry (symlink/junction, containment, size, SHA-256)."""
+    fp = _validate_bundled_weight_path(
+        filename,
+        weights_dir=weights_dir,
+        resolved_weights_dir=resolved_weights_dir,
+    )
 
     if not fp.is_file():
         raise FileNotFoundError(f"Bundled artifact missing on disk: {fp}")
@@ -554,7 +572,7 @@ def list_continuity_weights(
             )
         else:
             try:
-                candidate = root / filename
+                candidate = _validate_bundled_weight_path(filename, weights_dir=root)
             except (OSError, ValueError, TypeError):
                 candidate = None
             if candidate is not None and _safe_is_file(candidate):
@@ -586,6 +604,20 @@ def list_continuity_weights(
             "sha256": expected_sha256,
             "sha256_verified": sha256_verified,
         }
+        if storage != "external" and entry.get("kind") == "dit_lora":
+            installed_in_loras, installed_path = _resolve_external_path(
+                filename,
+                installed_loras,
+                lora_path_resolver,
+            )
+            installed_sha256_verified = False
+            if installed_in_loras and installed_path is not None and expected_sha256:
+                try:
+                    installed_sha256_verified = _file_sha256(installed_path).lower() == expected_sha256.lower()
+                except OSError:
+                    installed_sha256_verified = False
+            record["installed_in_loras"] = installed_in_loras
+            record["installed_sha256_verified"] = installed_sha256_verified
         if storage == "external" or "external_status" in entry:
             external_status = entry.get("external_status")
             if storage == "external" and available and not expected_sha256:
