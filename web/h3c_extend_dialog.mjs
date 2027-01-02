@@ -8,7 +8,7 @@ import {
   EXTEND_PRESETS,
   canGenerativeExtend,
   planGenerativeExtend,
-} from './h3c_generative_extend.mjs?v=6c7857e722ab';
+} from './h3c_generative_extend.mjs?v=4842945ab306';
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { icon } from './h3c_icons.mjs?v=614983894ecd';
 import { openAccessibleModalDialog } from './h3c_focus_trap.mjs?v=b350e23a78be';

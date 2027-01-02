@@ -7,7 +7,7 @@ import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { icon } from './h3c_icons.mjs?v=614983894ecd';
 import { exportedVideo, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=b37ba4844024';
 import { AUDIO_VOLUME_KEYFRAMES_MAX, FPS, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=a857f59032fa';
-import { canGenerativeExtend } from './h3c_generative_extend.mjs?v=6c7857e722ab';
+import { canGenerativeExtend } from './h3c_generative_extend.mjs?v=4842945ab306';
 import { addAudioClipKeyframeAtPlayhead, commitAudioMixEdit, highlightAudioKeyframeNode } from './h3c_audio_mix_overlay.mjs?v=ccc4032bc7c2';
 import * as tracks from './h3c_tracks.mjs?v=f03e4eec6bae';
 import {

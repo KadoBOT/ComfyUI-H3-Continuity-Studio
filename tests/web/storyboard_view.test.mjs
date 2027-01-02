@@ -933,3 +933,111 @@ test('source guardrails: zero innerHTML in h3c_storyboard_view.mjs and Continuit
   assert.equal(typeof ContinuitySheetModal, 'function');
   assert.equal(typeof StoryboardView, 'function');
 });
+
+test('keyed reconciliation reuses card DOM nodes and keeps inline video playing on unchanged refreshes', () => {
+  setupStudioDom();
+  const { studio } = makeStudioHarness(sampleState(), sampleStatus());
+  studio.setStoryboardActive(true);
+  const sb = studio.storyboardView;
+
+  const initialSections = findAll(sb.root, (n) => n.classList?.contains('h3csb-scene'));
+  const initialCards = findAll(sb.root, (n) => n.classList?.contains('h3csb-card'));
+  assert.equal(initialCards.length, 3);
+
+  // Start inline video on clip 0
+  const playBtn0 = findAll(initialCards[0], (n) => n.classList?.contains('h3csb-play-btn'))[0];
+  playBtn0.click();
+  const videoEl = sb._inlineVideoEl;
+  assert.ok(videoEl, 'Inline video should start playing');
+  assert.equal(videoEl.paused, false);
+  assert.equal(videoEl.isConnected, true);
+
+  let stopCalls = 0;
+  const origStop = sb.stopInlineVideo.bind(sb);
+  sb.stopInlineVideo = (...args) => {
+    stopCalls += 1;
+    return origStop(...args);
+  };
+
+  // Simulate repeated 1000 ms Studio refresh ticks on unchanged state
+  sb.render();
+  sb.render();
+
+  const nextSections = findAll(sb.root, (n) => n.classList?.contains('h3csb-scene'));
+  const nextCards = findAll(sb.root, (n) => n.classList?.contains('h3csb-card'));
+  assert.equal(stopCalls, 0, 'stopInlineVideo must not be called when playing clip remains rendered');
+  assert.equal(sb._inlineVideoEl, videoEl, 'Playing <video> element must remain the exact same instance');
+  assert.equal(videoEl.isConnected, true, 'Playing <video> element must remain attached in DOM');
+  assert.equal(videoEl.paused, false, 'Playing <video> element must keep playing');
+  assert.equal(nextSections.length, initialSections.length);
+  for (let i = 0; i < initialSections.length; i += 1) {
+    assert.equal(nextSections[i], initialSections[i], `Scene section ${i} DOM node must be reused`);
+  }
+  for (let i = 0; i < initialCards.length; i += 1) {
+    assert.equal(nextCards[i], initialCards[i], `Card ${i} DOM node must be reused on unchanged render`);
+  }
+});
+
+test('changing one clip updates only that card while deleting or filtering out the playing clip stops inline video', () => {
+  setupStudioDom();
+  const { studio, editor } = makeStudioHarness(sampleState(), sampleStatus());
+  studio.setStoryboardActive(true);
+  const sb = studio.storyboardView;
+
+  const cardsBefore = findAll(sb.root, (n) => n.classList?.contains('h3csb-card'));
+  assert.equal(cardsBefore.length, 3);
+
+  // Start playing clip 0
+  const playBtn0 = findAll(cardsBefore[0], (n) => n.classList?.contains('h3csb-play-btn'))[0];
+  playBtn0.click();
+  const playingVideo = sb._inlineVideoEl;
+  assert.ok(playingVideo);
+
+  // Mutate only clip 1's prompt and re-render
+  editor.state.boxes[1].prompt = 'Updated shot 2 prompt text';
+  sb.render();
+
+  const cardsAfterEdit = findAll(sb.root, (n) => n.classList?.contains('h3csb-card'));
+  assert.equal(cardsAfterEdit[0], cardsBefore[0], 'Unchanged playing card 0 must be reused');
+  assert.notEqual(cardsAfterEdit[1], cardsBefore[1], 'Modified card 1 must be re-rendered');
+  assert.equal(cardsAfterEdit[2], cardsBefore[2], 'Unchanged sibling card 2 must be reused');
+  assert.equal(sb._inlineVideoEl, playingVideo, 'Editing sibling clip must keep playing clip video active');
+  assert.equal(playingVideo.isConnected, true);
+
+  // Filtering out the playing clip (clip 0 is rendered, filter='unrendered' hides it) calls stopInlineVideo
+  let stopCount = 0;
+  const origStop = sb.stopInlineVideo.bind(sb);
+  sb.stopInlineVideo = (...args) => {
+    stopCount += 1;
+    return origStop(...args);
+  };
+  sb.setFilter('unrendered');
+  assert.ok(stopCount >= 1, 'Filtering out the playing clip must call stopInlineVideo');
+  assert.equal(sb._inlineVideoEl, null);
+  assert.equal(sb._playingBoxId, null);
+
+  // Switch back to All, start playing clip 0 again, then delete clip 0 -> must stopInlineVideo
+  sb.setFilter('all');
+  const cardsAll = findAll(sb.root, (n) => n.classList?.contains('h3csb-card'));
+  findAll(cardsAll[0], (n) => n.classList?.contains('h3csb-play-btn'))[0].click();
+  assert.ok(sb._inlineVideoEl);
+  stopCount = 0;
+  editor.state.boxes.splice(0, 1);
+  sb.render();
+  assert.ok(stopCount >= 1, 'Deleting the playing clip must call stopInlineVideo');
+  assert.equal(sb._inlineVideoEl, null);
+  assert.equal(sb._playingBoxId, null);
+});
+
+test('_buildThumbCell sets loading=lazy and decoding=async on rendered thumbnail images', () => {
+  setupStudioDom();
+  const { studio } = makeStudioHarness(sampleState(), sampleStatus());
+  studio.setStoryboardActive(true);
+  const imgs = findAll(studio.storyboardView.root, (n) => n.tagName === 'IMG');
+  assert.ok(imgs.length >= 2, 'Expected rendered storyboard thumbnail <img> elements');
+  for (const img of imgs) {
+    assert.equal(img.loading, 'lazy', 'Thumbnail <img> must set loading="lazy"');
+    assert.equal(img.decoding, 'async', 'Thumbnail <img> must set decoding="async"');
+  }
+});
+

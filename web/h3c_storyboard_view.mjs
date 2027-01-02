@@ -11,7 +11,7 @@ import * as videoLayers from './h3c_layers.mjs?v=a857f59032fa';
 import {
   buildContinuitySheetModel,
   sanitizeReportImageSrc,
-} from './h3c_continuity_sheet.mjs?v=cd597364c9e7';
+} from './h3c_continuity_sheet.mjs?v=6b2427d3cc13';
 import {
   applyVideoPitchPreserve,
   clampPlaybackRate,
@@ -19,8 +19,8 @@ import {
 } from './h3c_partial_video.mjs?v=b37ba4844024';
 import { openConfirmDialog } from './h3c_confirm_dialog.mjs?v=5497b187c813';
 import { PROMPT_MODE_LABELS } from './h3c_copy.mjs?v=57ebc74834cd';
-import { canGenerativeExtend } from './h3c_generative_extend.mjs?v=6c7857e722ab';
-import { formatExtendButtonTooltip, formatPendingExtendBadge } from './h3c_extend_dialog.mjs?v=f4ca2aa99048';
+import { canGenerativeExtend } from './h3c_generative_extend.mjs?v=4842945ab306';
+import { formatExtendButtonTooltip, formatPendingExtendBadge } from './h3c_extend_dialog.mjs?v=4272641cda04';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=614983894ecd';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 
@@ -914,6 +914,34 @@ export function setShotJoinMode(editor, index, nextKind) {
   return true;
 }
 
+function reconcileChildren(parent, desired) {
+  const desiredSet = new Set(desired);
+  for (const child of [...parent.childNodes]) {
+    if (!desiredSet.has(child)) {
+      parent.removeChild(child);
+    }
+  }
+  let prev = null;
+  for (let i = 0; i < desired.length; i += 1) {
+    const node = desired[i];
+    const currentAtIdx = parent.childNodes[i] ?? null;
+    if (currentAtIdx === node) {
+      prev = node;
+      continue;
+    }
+    if (prev === null) {
+      if (node.parentNode === parent) parent.removeChild(node);
+      if (typeof parent.prepend === 'function') parent.prepend(node);
+      else parent.append(node);
+    } else if (typeof prev.after === 'function') {
+      prev.after(node);
+    } else {
+      parent.append(node);
+    }
+    prev = node;
+  }
+}
+
 export class StoryboardView {
   constructor({ studio = null, editor = null, confirmFlatten = null } = {}) {
     this.studio = studio;
@@ -930,9 +958,13 @@ export class StoryboardView {
     this._playingCardEl = null;
     this._playingPlayBtn = null;
     this._playingByHover = false;
+    this._playingVideoKey = null;
     this._hoverTimer = null;
     this._editingPromptBoxId = null;
     this._selectingClip = false;
+    this._sceneCache = new Map();
+    this._cardCache = new Map();
+    this._videoErrorStages = new Set();
 
     injectStoryboardStyle();
     this.root = el('div', 'h3csb-root');
@@ -1085,6 +1117,7 @@ export class StoryboardView {
     }
     this._playingBoxId = null;
     this._playingByHover = false;
+    this._playingVideoKey = null;
   }
 
   _updatePlayBtnLabel(btn, playing) {
@@ -1159,6 +1192,7 @@ export class StoryboardView {
     this._playingCardEl = cardEl;
     this._playingPlayBtn = playBtn;
     this._playingByHover = viaHover;
+    this._playingVideoKey = this._cardCache.get(box.id)?.videoKey ?? null;
     cardEl?.classList?.add('is-playing');
     this._updatePlayBtnLabel(playBtn, true);
 
@@ -1213,6 +1247,7 @@ export class StoryboardView {
     for (const node of stageEl.querySelectorAll?.('.h3csb-video-error') ?? []) {
       node.remove?.();
     }
+    this._videoErrorStages.delete(stageEl);
   }
 
   _showVideoError(clip, cardEl, stageEl, playBtn) {
@@ -1228,10 +1263,12 @@ export class StoryboardView {
       event.preventDefault?.();
       event.stopPropagation?.();
       banner.remove?.();
+      this._videoErrorStages.delete(stageEl);
       this.playCardVideo(clip, cardEl, stageEl, playBtn, { viaHover: false });
     });
     banner.append(msg, retryBtn);
     stageEl.append(banner);
+    this._videoErrorStages.add(stageEl);
   }
 
   selectClip(index, { revealInspector = false } = {}) {
@@ -1260,10 +1297,15 @@ export class StoryboardView {
     const editor = this.editor;
     const selectedId = editor?.box?.()?.id ?? null;
     for (const card of this.bodyEl.querySelectorAll?.('.h3csb-card') ?? []) {
-      const isSel = Boolean(selectedId && card.dataset?.boxId === selectedId);
+      const boxId = card.dataset?.boxId ?? null;
+      const isSel = Boolean(selectedId && boxId === selectedId);
       card.classList.toggle('is-selected', isSel);
       if (isSel) card.setAttribute('aria-current', 'true');
       else card.removeAttribute?.('aria-current');
+      const cached = boxId ? this._cardCache.get(boxId) : null;
+      if (cached && cached.card === card) {
+        cached.isSelected = isSel;
+      }
     }
   }
 
@@ -1448,10 +1490,127 @@ export class StoryboardView {
     return layerCount > 0 ? `${base}+${layerCount}` : base;
   }
 
+  _computeCardState(clip, totalClips, locked, { showTrackBadge = false, trackIndex = null, ctxFrames = 39 } = {}) {
+    const editor = this.editor;
+    const box = editor.state.boxes[clip.index];
+    const trackLock = isShotTrackLocked(editor, box);
+    const cardLocked = locked || trackLock.locked;
+    const isDisabled = model.clipDisabled(box);
+    const clipColor = model.clipColor(box);
+    const colorName = clipColor ? model.clipColorName(clipColor) : '';
+    const trackLabel = this._clipTrackLabel(editor.state, box, showTrackBadge);
+    const trackLocked = tracks.isBoxOnLockedTrack(editor.state, box);
+    const trackLockedMessage = trackLocked ? tracks.trackLockedMessage(editor.state, box.track) : '';
+    const pendingExtend = formatPendingExtendBadge(box, clip.renderStatus);
+    const videoInfo = resolveCardVideoFile(editor, box);
+    const hasViewUrl = typeof editor.host?.viewUrl === 'function';
+    const currentJoin = model.joinKind(box);
+    const stackBlocksContinue = clip.index > 0 && videoLayers.continueAfterStack(editor.state, clip.index - 1);
+    const isRendered = Boolean(editor.isClipRendered ? editor.isClipRendered(clip.index) : clip.isRendered);
+    const headElig = canGenerativeExtend(editor.state, clip.index, 'head', { contextFrames: ctxFrames, trackIndex });
+    const tailElig = canGenerativeExtend(editor.state, clip.index, 'tail', { contextFrames: ctxFrames, trackIndex });
+    const isFirstClip = clip.index === 0;
+    const isLastClip = clip.index >= totalClips - 1;
+
+    const videoFileKey = typeof videoInfo.file === 'string'
+      ? videoInfo.file
+      : (videoInfo.file ? `${videoInfo.file.type ?? ''}:${videoInfo.file.subfolder ?? ''}:${videoInfo.file.filename ?? ''}` : '');
+    const videoKey = JSON.stringify([
+      videoFileKey,
+      hasViewUrl,
+      Boolean(videoInfo.isStacked),
+      videoInfo.headHandleFrames ?? 0,
+      videoInfo.tailHandleFrames ?? 0,
+      box.trim_in ?? null,
+      box.trim_out ?? null,
+      model.clipSpeed(box),
+      model.clipReverse(box),
+      model.clipAudioPitchPreserve(box),
+      Boolean(box.freeze),
+    ]);
+
+    const baseFingerprint = JSON.stringify([
+      clip.id,
+      clip.index,
+      clip.clipNumber,
+      isFirstClip,
+      isLastClip,
+      locked,
+      trackLock.locked,
+      trackLock.message,
+      trackLocked,
+      trackLockedMessage,
+      isDisabled,
+      clipColor,
+      trackLabel,
+      clip.isFlagged,
+      clip.renderStatus,
+      clip.isRendered,
+      isRendered,
+      clip.join.label,
+      pendingExtend ? [pendingExtend.label, pendingExtend.direction, pendingExtend.frames ?? 0] : null,
+      clip.startTimecode,
+      clip.durationSeconds,
+      clip.incomingThumb?.url ?? '',
+      clip.incomingThumb?.kind ?? '',
+      clip.incomingThumb?.fallbackText ?? '',
+      clip.outgoingThumb?.url ?? '',
+      clip.outgoingThumb?.kind ?? '',
+      clip.outgoingThumb?.fallbackText ?? '',
+      videoKey,
+      currentJoin,
+      stackBlocksContinue,
+      headElig.allowed,
+      headElig.canRevealHandle,
+      headElig.canGenerate,
+      headElig.handleFrames,
+      headElig.maxGenerativeFrames,
+      headElig.reason,
+      tailElig.allowed,
+      tailElig.canRevealHandle,
+      tailElig.canGenerate,
+      tailElig.handleFrames,
+      tailElig.maxGenerativeFrames,
+      tailElig.reason,
+      clip.castPills.map((p) => `${p.id}|${p.name}|${p.kind}|${p.lookLabel}`),
+      Boolean(box.prompt_spec),
+      box.prompt_spec ? clip.promptSummary : String(box.prompt ?? ''),
+      clip.telemetry.allWarnings.length,
+      clip.telemetry.allWarnings[0] ?? '',
+    ]);
+
+    return {
+      box,
+      trackLock,
+      cardLocked,
+      isDisabled,
+      clipColor,
+      colorName,
+      trackLabel,
+      trackLocked,
+      trackLockedMessage,
+      pendingExtend,
+      videoInfo,
+      hasViewUrl,
+      currentJoin,
+      stackBlocksContinue,
+      isRendered,
+      headElig,
+      tailElig,
+      videoKey,
+      baseFingerprint,
+      isSelected: Boolean(clip.isSelected),
+    };
+  }
+
   render() {
     this.syncMobileHeader();
     const editor = this.editor;
     if (!editor) {
+      this.stopInlineVideo();
+      this._sceneCache.clear();
+      this._cardCache.clear();
+      this._videoErrorStages.clear();
       this.summaryEl.textContent = '0 clips';
       this.addClipBtn.disabled = true;
       this.lockBannerEl.hidden = true;
@@ -1478,6 +1637,13 @@ export class StoryboardView {
       return;
     }
 
+    // Clear stale inline video error banners on re-render.
+    if (this._videoErrorStages.size > 0) {
+      for (const stageEl of [...this._videoErrorStages]) {
+        this._clearVideoError(stageEl);
+      }
+    }
+
     const locked = isEditorMutationLocked(editor);
     this.addClipBtn.disabled = locked;
     if (editor.readOnly?.length) {
@@ -1496,20 +1662,11 @@ export class StoryboardView {
     const showTrackBadge = this._sequenceShowsTrackBadges(editor.state);
 
     const sheet = buildContinuitySheetModel(editor);
+    const trackIndex = sheet.trackIndex ?? null;
     const totalClips = sheet.totalClips;
     const totalScenes = sheet.totalScenes;
     const flaggedCount = sheet.flaggedCount;
     this.summaryEl.textContent = `${totalClips} ${totalClips === 1 ? 'clip' : 'clips'} · ${totalScenes} ${totalScenes === 1 ? 'scene' : 'scenes'} · ${sheet.totalTimecode}${flaggedCount ? ` · ${flaggedCount} flagged` : ''}`;
-
-    // If playing box was deleted or lost its video, stop inline video cleanly.
-    if (this._playingBoxId) {
-      const stillExists = sheet.clips.some((c) => c.id === this._playingBoxId && c.isRendered);
-      if (!stillExists) this.stopInlineVideo();
-    }
-    // Always detach inline video DOM cleanly before rebuilding cards.
-    if (this._inlineVideoEl) {
-      this.stopInlineVideo();
-    }
 
     const filteredScenes = [];
     for (const scene of sheet.scenes) {
@@ -1526,9 +1683,11 @@ export class StoryboardView {
       }
     }
 
-    this.bodyEl.replaceChildren();
-
     if (!totalClips) {
+      if (this._playingBoxId || this._inlineVideoEl) this.stopInlineVideo();
+      this._sceneCache.clear();
+      this._cardCache.clear();
+      this.bodyEl.replaceChildren();
       const empty = el('div', 'h3csb-empty');
       empty.append(
         el('h3', 'h3csb-empty-title', 'No shots in this sequence yet'),
@@ -1544,6 +1703,10 @@ export class StoryboardView {
     }
 
     if (!filteredScenes.length) {
+      if (this._playingBoxId || this._inlineVideoEl) this.stopInlineVideo();
+      this._sceneCache.clear();
+      this._cardCache.clear();
+      this.bodyEl.replaceChildren();
       const empty = el('div', 'h3csb-empty');
       empty.append(
         el('h3', 'h3csb-empty-title', 'No shots match this filter'),
@@ -1557,32 +1720,146 @@ export class StoryboardView {
       return;
     }
 
+    const ctxFrames = editor.host?.context?.() ?? 39;
+    const nextSceneNumbers = new Set();
+    const nextBoxIds = new Set();
+    const desiredSections = [];
+    let playingClipStillValid = false;
+
     for (const scene of filteredScenes) {
-      const section = el('section', 'h3csb-scene');
-      section.dataset.sceneNumber = String(scene.sceneNumber);
-      const head = el('div', 'h3csb-scene-head');
-      head.append(
-        el('h3', 'h3csb-scene-title', scene.title),
-        el('span', 'h3csb-scene-meta', `${scene.clips.length} ${scene.clips.length === 1 ? 'shot' : 'shots'} · ${scene.startTimecode} – ${scene.endTimecode}`),
-      );
-      const grid = el('div', 'h3csb-grid');
-      for (const clip of scene.clips) {
-        grid.append(this._renderCard(clip, totalClips, locked, { showTrackBadge }));
+      nextSceneNumbers.add(scene.sceneNumber);
+      let sceneEntry = this._sceneCache.get(scene.sceneNumber);
+      const metaText = `${scene.clips.length} ${scene.clips.length === 1 ? 'shot' : 'shots'} · ${scene.startTimecode} – ${scene.endTimecode}`;
+      if (!sceneEntry) {
+        const section = el('section', 'h3csb-scene');
+        section.dataset.sceneNumber = String(scene.sceneNumber);
+        const head = el('div', 'h3csb-scene-head');
+        const titleEl = el('h3', 'h3csb-scene-title', scene.title);
+        const metaEl = el('span', 'h3csb-scene-meta', metaText);
+        head.append(titleEl, metaEl);
+        const grid = el('div', 'h3csb-grid');
+        section.append(head, grid);
+        sceneEntry = { section, titleEl, metaEl, grid, title: scene.title, metaText };
+        this._sceneCache.set(scene.sceneNumber, sceneEntry);
+      } else {
+        if (sceneEntry.title !== scene.title) {
+          sceneEntry.titleEl.textContent = scene.title;
+          sceneEntry.title = scene.title;
+        }
+        if (sceneEntry.metaText !== metaText) {
+          sceneEntry.metaEl.textContent = metaText;
+          sceneEntry.metaText = metaText;
+        }
       }
-      section.append(head, grid);
-      this.bodyEl.append(section);
+
+      const desiredCards = [];
+      for (const clip of scene.clips) {
+        nextBoxIds.add(clip.id);
+        const cardState = this._computeCardState(clip, totalClips, locked, {
+          showTrackBadge,
+          trackIndex,
+          ctxFrames,
+        });
+        const isPlayingThis = Boolean(this._playingBoxId && this._playingBoxId === clip.id);
+        if (isPlayingThis) {
+          const canKeepPlaying = Boolean(
+            clip.isRendered
+            && cardState.videoInfo.file
+            && cardState.hasViewUrl
+            && (!this._playingVideoKey || this._playingVideoKey === cardState.videoKey),
+          );
+          if (canKeepPlaying) {
+            playingClipStillValid = true;
+          } else {
+            this.stopInlineVideo();
+          }
+        }
+
+        const prev = this._cardCache.get(clip.id);
+        if (prev && prev.baseFingerprint === cardState.baseFingerprint) {
+          if (prev.isSelected !== cardState.isSelected) {
+            prev.card.classList.toggle('is-selected', cardState.isSelected);
+            if (cardState.isSelected) prev.card.setAttribute('aria-current', 'true');
+            else prev.card.removeAttribute?.('aria-current');
+            prev.isSelected = cardState.isSelected;
+          }
+          prev.videoKey = cardState.videoKey;
+          desiredCards.push(prev.card);
+        } else {
+          const card = this._renderCard(clip, totalClips, locked, {
+            showTrackBadge,
+            trackIndex,
+            cardState,
+          });
+          if (isPlayingThis && playingClipStillValid && this._inlineVideoEl) {
+            const newStage = card.querySelector?.('.h3csb-stage') ?? null;
+            const newPlayBtn = card.querySelector?.('.h3csb-play-btn') ?? null;
+            if (newStage && newPlayBtn) {
+              newStage.append(this._inlineVideoEl);
+              card.classList.add('is-playing');
+              this._updatePlayBtnLabel(newPlayBtn, true);
+              this._playingCardEl = card;
+              this._playingPlayBtn = newPlayBtn;
+              this._playingVideoKey = cardState.videoKey;
+            } else {
+              this.stopInlineVideo();
+            }
+          }
+          this._cardCache.set(clip.id, {
+            card,
+            baseFingerprint: cardState.baseFingerprint,
+            isSelected: cardState.isSelected,
+            videoKey: cardState.videoKey,
+          });
+          desiredCards.push(card);
+        }
+      }
+
+      reconcileChildren(sceneEntry.grid, desiredCards);
+      desiredSections.push(sceneEntry.section);
     }
+
+    if ((this._playingBoxId || this._inlineVideoEl) && !playingClipStillValid) {
+      this.stopInlineVideo();
+    }
+
+    for (const sceneNum of [...this._sceneCache.keys()]) {
+      if (!nextSceneNumbers.has(sceneNum)) this._sceneCache.delete(sceneNum);
+    }
+    for (const boxId of [...this._cardCache.keys()]) {
+      if (!nextBoxIds.has(boxId)) this._cardCache.delete(boxId);
+    }
+
+    reconcileChildren(this.bodyEl, desiredSections);
   }
 
-  _renderCard(clip, totalClips, locked, { showTrackBadge = false } = {}) {
+  _renderCard(clip, totalClips, locked, { showTrackBadge = false, trackIndex = null, cardState = null } = {}) {
     const editor = this.editor;
-    const box = editor.state.boxes[clip.index];
-    const trackLock = isShotTrackLocked(editor, box);
-    const cardLocked = locked || trackLock.locked;
-    const isDisabled = model.clipDisabled(box);
-    const clipColor = model.clipColor(box);
-    const colorName = clipColor ? model.clipColorName(clipColor) : '';
-    const trackLabel = this._clipTrackLabel(editor.state, box, showTrackBadge);
+    const ctxFrames = editor.host?.context?.() ?? 39;
+    const computed = cardState ?? this._computeCardState(clip, totalClips, locked, {
+      showTrackBadge,
+      trackIndex,
+      ctxFrames,
+    });
+    const {
+      box,
+      trackLock,
+      cardLocked,
+      isDisabled,
+      clipColor,
+      colorName,
+      trackLabel,
+      trackLocked,
+      trackLockedMessage,
+      pendingExtend,
+      videoInfo,
+      hasViewUrl,
+      currentJoin,
+      stackBlocksContinue,
+      isRendered,
+      headElig,
+      tailElig,
+    } = computed;
 
     const card = el(
       'article',
@@ -1697,9 +1974,6 @@ export class StoryboardView {
         : clip.isFlagged
           ? 'Flagged'
           : (clip.isRendered ? 'Rendered' : 'Unrendered');
-    const trackLocked = tracks.isBoxOnLockedTrack(editor.state, box);
-    const trackLockedMessage = trackLocked ? tracks.trackLockedMessage(editor.state, box.track) : '';
-    const pendingExtend = formatPendingExtendBadge(box, clip.renderStatus);
     if (pendingExtend) {
       if (!locked && !trackLocked) {
         const extBadge = el('button', 'h3csb-badge h3csb-badge-extend', pendingExtend.label);
@@ -1737,8 +2011,8 @@ export class StoryboardView {
     stage.append(frames);
 
     let playBtn = null;
-    const { file: videoFile } = resolveCardVideoFile(editor, box);
-    if (videoFile && typeof editor.host?.viewUrl === 'function') {
+    const { file: videoFile } = videoInfo;
+    if (videoFile && hasViewUrl) {
       playBtn = el('button', 'h3csb-play-btn');
       playBtn.type = 'button';
       playBtn.dataset.clipNumber = String(clip.clipNumber);
@@ -1787,11 +2061,9 @@ export class StoryboardView {
     const joinSelect = el('select', 'h3csb-join-select');
     joinSelect.setAttribute('aria-label', `Clip ${clip.clipNumber} join mode`);
     joinSelect.dataset.clipIndex = String(clip.index);
-    const currentJoin = model.joinKind(box);
     const opts = currentJoin === 'transition'
       ? [['continue', 'Continue'], ['transition', 'Transition'], ['cut', 'Cut'], ['new_scene', 'New Scene']]
       : JOIN_OPTIONS;
-    const stackBlocksContinue = clip.index > 0 && videoLayers.continueAfterStack(editor.state, clip.index - 1);
     for (const [val, lbl] of opts) {
       const opt = el('option', '', lbl);
       opt.value = val;
@@ -1862,10 +2134,6 @@ export class StoryboardView {
       this.deleteClip(clip.index);
     });
 
-    const ctxFrames = editor.host?.context?.() ?? 39;
-    const isRendered = Boolean(editor.isClipRendered ? editor.isClipRendered(clip.index) : clip.isRendered);
-    const headElig = canGenerativeExtend(editor.state, clip.index, 'head', { contextFrames: ctxFrames });
-    const tailElig = canGenerativeExtend(editor.state, clip.index, 'tail', { contextFrames: ctxFrames });
     const extendAllowed = isRendered && (headElig.allowed || tailElig.allowed);
     const defaultExtendDir = pendingExtend?.direction ?? (tailElig.allowed ? 'tail' : 'head');
     const defaultExtendElig = defaultExtendDir === 'head' ? headElig : tailElig;
@@ -2001,6 +2269,8 @@ export class StoryboardView {
       const img = el('img');
       img.src = safeSrc;
       img.alt = altText;
+      img.loading = 'lazy';
+      img.decoding = 'async';
       img.draggable = false;
       img.addEventListener('error', () => {
         cell.replaceChildren(
@@ -2018,6 +2288,9 @@ export class StoryboardView {
 
   destroy() {
     this.stopInlineVideo();
+    this._sceneCache.clear();
+    this._cardCache.clear();
+    this._videoErrorStages.clear();
     this.active = false;
   }
 }

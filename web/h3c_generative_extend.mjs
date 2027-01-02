@@ -410,7 +410,7 @@ function rawBoxFrames(box) {
   throw new Error(`Clip ${box.id ?? ''} requires frames or seconds.`);
 }
 
-export function canGenerativeExtend(state, idx, direction, { contextFrames = DEFAULT_CONTEXT_FRAMES } = {}) {
+export function canGenerativeExtend(state, idx, direction, { contextFrames = DEFAULT_CONTEXT_FRAMES, trackIndex = null } = {}) {
   const box = state?.boxes?.[idx];
   if (!box) {
     return {
@@ -428,10 +428,10 @@ export function canGenerativeExtend(state, idx, direction, { contextFrames = DEF
       reason: 'Clip not found.',
     };
   }
-  const fresh = model.isFresh(state, idx);
+  const fresh = model.isFresh(state, idx, trackIndex);
   const imported = box.imported === true;
   const hasFreeze = Boolean(box.freeze && typeof box.freeze === 'object');
-  const rendered = model.renderedFrames(state, idx);
+  const rendered = model.renderedFrames(state, idx, trackIndex);
   const trimIn = isInt(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
   const rawTrimOut = isInt(box.trim_out) ? Math.min(rendered, box.trim_out) : null;
   const effTrimOut = rawTrimOut === null ? rendered : rawTrimOut;
