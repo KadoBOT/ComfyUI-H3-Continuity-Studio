@@ -1,17 +1,17 @@
 import {readPromptFields,writePromptField,SECTION_TITLES,RETENTION_VISUAL,RETENTION_AUDIO,SUMMARY_TASKS,SHOT_FIELDS} from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import {promptSections,promptShots,replacePromptRanges} from './h3c_prompt_sections.mjs?v=1f35473e5668';
 import {SwitchSection} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
-import {MentionLayer} from './h3c_mentions.mjs?v=034d1aa41c53';
-import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=e5cf327c7d06';
+import {MentionLayer} from './h3c_mentions.mjs?v=6838ca5288b2';
+import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=b609c59b843e';
 import {decorateIcon,icon,iconButton} from './h3c_icons.mjs?v=614983894ecd';
-import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=4ffffaefd241';
-import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=fadc83b0b4fc';
+import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=8f0f5292b38e';
+import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=b6358c9752fb';
 import {compilePromptSpec,createEmptyPromptSpec,lintPromptSpec,normalizePromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
-import {renderContinuityPresenceBar} from './h3c_continuity_presence.mjs?v=0d8ca8068db2';
+import {renderContinuityPresenceBar} from './h3c_continuity_presence.mjs?v=48c5b7fbbb3c';
 import {setAccessibleLabel,setText,syncChildren} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindTablist} from './h3c_a11y.mjs?v=07682f0adb7b';
-import {formatTriggerWordsNotice} from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
-import {PROMPT_MODE_LABELS, formatUserError} from './h3c_copy.mjs?v=9c6375399648';
+import {formatTriggerWordsNotice} from './h3c_timeline_sockets.mjs?v=ee9372d4ee7a';
+import {OPTIONAL_SOCKET_COPY, PROMPT_MODE_LABELS, formatUserError} from './h3c_copy.mjs?v=57ebc74834cd';
 
 let nextPromptFormId = 0;
 const el=(tag,cls,text)=>{const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node;};
@@ -88,9 +88,12 @@ const style=()=>{
 .h3pf-legacy-banner,.h3pf-notice{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:0 0 8px;padding:7px 9px;border:1px solid #354155;border-radius:6px;background:#19202b;font-size:12px;color:#cdd6e5}
 .h3pf-legacy-banner>span,.h3pf-notice>span{margin-right:auto}
 .h3pf-trigger-notice{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:0 0 8px;padding:6px 9px;border:1px solid #354155;border-left:2px solid #4fdbc8;border-radius:6px;background:#1a1b21;font-size:11px;line-height:1.4;color:#bbcac6}
-.h3pf-trigger-badge{display:inline-flex;align-items:center;padding:1px 6px;border-radius:4px;background:rgba(79,219,200,.14);border:1px solid rgba(79,219,200,.35);color:#4fdbc8;font-size:10px;font-weight:600;letter-spacing:.03em;white-space:nowrap}
+.h3pf-trigger-notice[data-state="unwired"]{flex-wrap:nowrap;padding:4px 8px;border-left-color:#5b84c9}
+.h3pf-trigger-notice[data-state="unwired"] .h3pf-trigger-text{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#9aa5b6}
+.h3pf-trigger-badge{display:inline-flex;align-items:center;padding:1px 6px;border-radius:4px;background:rgba(79,219,200,.14);border:1px solid rgba(79,219,200,.35);color:#4fdbc8;font-size:10px;font-weight:600;letter-spacing:.03em;white-space:nowrap;flex:none}
 .h3pf-trigger-source{color:#e2e2e9;font-weight:500}
 .h3pf-trigger-tokens{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:#4fdbc8}
+.h3pf-trigger-reveal{flex:none;margin-left:auto;padding:2px 8px;min-height:var(--h3c-target-min,24px);font-size:11px;line-height:1.25;white-space:nowrap}
 .h3pf-warnings{display:flex;flex-wrap:wrap;gap:5px;margin:0 0 8px}
 .h3pf-warn-pill{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:12px;border:1px solid rgba(240,180,90,.48);background:rgba(240,180,90,.12);color:#f6cc86;font-size:11px;line-height:1.3;cursor:pointer;text-align:left}
 .h3pf-warn-pill:hover{background:rgba(240,180,90,.22);border-color:rgba(240,180,90,.75)}
@@ -486,7 +489,12 @@ export class PromptFormPanel {
     const triggerTokensSuffix=el('span','h3pf-trigger-tokens-suffix');
     const triggerTail=el('span','h3pf-trigger-tail');
     triggerText.append(triggerLead,triggerSource,triggerTokensPrefix,triggerTokens,triggerTokensSuffix,triggerTail);
-    triggerNotice.append(triggerBadge,triggerText);
+    const triggerRevealBtn=button(OPTIONAL_SOCKET_COPY.trigger_words.revealLabel,()=>this.editor?.host?.revealOptionalSocket?.('trigger_words'));
+    triggerRevealBtn.className='h3ct-button h3pf-trigger-reveal';
+    triggerRevealBtn.title=OPTIONAL_SOCKET_COPY.trigger_words.revealTooltip;
+    triggerRevealBtn.dataset.revealSocket='trigger_words';
+    triggerRevealBtn.hidden=true;
+    triggerNotice.append(triggerBadge,triggerText,triggerRevealBtn);
 
     const legacyBanner=el('div','h3pf-legacy-banner');
     legacyBanner.hidden=true;
@@ -535,7 +543,7 @@ export class PromptFormPanel {
     }
     this._shell={
       legend,advanced,tabsWrap,tabs,prevTabs,nextTabs,syncTabScroll,tabPool:new Map(),
-      triggerNotice,triggerLead,triggerSource,triggerTokensPrefix,triggerTokens,triggerTokensSuffix,triggerTail,triggerSig:'',
+      triggerNotice,triggerLead,triggerSource,triggerTokensPrefix,triggerTokens,triggerTokensSuffix,triggerTail,triggerRevealBtn,triggerSig:'',
       legacyBanner,convertBtn,aiBtn,noticeEl,noticeText,advPeekEl,panel,
     };
     return this._shell;
@@ -547,12 +555,34 @@ export class PromptFormPanel {
     if(!this._shell)return false;
     const shell=this._shell;
     const formatted=formatTriggerWordsNotice(this.editor?.host?.triggerWordsInfo?.());
+    const canReveal=typeof this.editor?.host?.revealOptionalSocket==='function';
     if(!formatted.visible) {
-      shell.triggerNotice.hidden=true;
-      shell.triggerSig='hidden';
-      return false;
+      if(!canReveal) {
+        shell.triggerNotice.hidden=true;
+        shell.triggerNotice.dataset.state='hidden';
+        shell.triggerRevealBtn.hidden=true;
+        shell.triggerSig='hidden';
+        return false;
+      }
+      shell.triggerNotice.hidden=false;
+      shell.triggerNotice.dataset.state='unwired';
+      shell.triggerRevealBtn.hidden=false;
+      if(shell.triggerSig!=='unwired-reveal') {
+        shell.triggerSig='unwired-reveal';
+        setText(shell.triggerLead,OPTIONAL_SOCKET_COPY.trigger_words.unwiredHint);
+        setText(shell.triggerSource,'');
+        shell.triggerSource.hidden=true;
+        setText(shell.triggerTokensPrefix,'');
+        setText(shell.triggerTokens,'');
+        shell.triggerTokens.hidden=true;
+        setText(shell.triggerTokensSuffix,'');
+        setText(shell.triggerTail,'');
+      }
+      return true;
     }
     shell.triggerNotice.hidden=false;
+    shell.triggerNotice.dataset.state='wired';
+    shell.triggerRevealBtn.hidden=true;
     if(shell.triggerSig!==formatted.signature) {
       shell.triggerSig=formatted.signature;
       setText(shell.triggerLead,formatted.lead);

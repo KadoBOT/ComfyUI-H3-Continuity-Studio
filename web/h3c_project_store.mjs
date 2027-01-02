@@ -2,8 +2,8 @@
 // Uses debounced event-driven writes (zero polling timers), serialized in-flight saves,
 // cross-project generation guards, and non-blocking revision mismatch checks.
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
-import {canonicalJson} from './h3c_project_switch.mjs?v=383dac9b8715';
-import {formatUserError, parseRetryAfterMs, readJsonResponseSafe} from './h3c_copy.mjs?v=9c6375399648';
+import {canonicalJson} from './h3c_project_switch.mjs?v=8ccc0cb01d7c';
+import {formatUserError, parseRetryAfterMs, readJsonResponseSafe} from './h3c_copy.mjs?v=57ebc74834cd';
 
 const MAX_ERROR_REASON_LEN = 160;
 // Fallback retry delays when no Retry-After header is present; when the server sends
@@ -181,6 +181,8 @@ export class ProjectStoreClient {
     this._inFlightSave = false;
     this._queuedPayload = null;
     this._queuedResolvers = [];
+    this._activeRestores = new Set();
+    this._deferredDebouncedSave = false;
     this._backupSettings = {...DEFAULT_BACKUP_SETTINGS};
     this._backupIntervalMsOverride = null;
     this._backupGetPayload = null;
@@ -220,6 +222,7 @@ export class ProjectStoreClient {
   _cancelPendingSaves() {
     this._clearDebounceTimer();
     this._clearRetryTimer();
+    this._deferredDebouncedSave = false;
     const pending = [...this._pendingResolvers, ...this._queuedResolvers];
     this._pendingPayload = null;
     this._pendingResolvers = [];
@@ -240,6 +243,16 @@ export class ProjectStoreClient {
 
   _isCurrentSave(pid, gen, saveEpoch) {
     return this._isCurrentBinding(pid, gen) && this._saveEpoch === saveEpoch;
+  }
+
+  _hasRestoreInFlight(pid = this.projectId, gen = this._bindGen) {
+    if (!pid) return false;
+    for (const active of this._activeRestores) {
+      if (active.pid === pid && active.gen === gen) {
+        return true;
+      }
+    }
+    return false;
   }
 
   _makeSaveEnvelope(payload, epoch = this._saveEpoch) {
@@ -430,15 +443,22 @@ export class ProjectStoreClient {
     const gen = this._bindGen;
     const saveEpoch = this._saveEpoch;
     this._pendingPayload = this._makeSaveEnvelope(payload, saveEpoch);
+    this._deferredDebouncedSave = false;
     this._markBackupDirty(payload);
     this._clearDebounceTimer();
     this._onStatus('Saving…');
     return new Promise((resolve, reject) => {
       this._pendingResolvers.push({resolve, reject});
       this._timer = setTimeout(() => {
+        this._timer = null;
+        if (this._hasRestoreInFlight() && this._isCurrentSave(pid, gen, saveEpoch)) {
+          if (this._pendingPayload) {
+            this._deferredDebouncedSave = true;
+          }
+          return;
+        }
         const nextEnvelope = this._pendingPayload;
         const waiters = this._pendingResolvers;
-        this._timer = null;
         this._pendingPayload = null;
         this._pendingResolvers = [];
         if (!nextEnvelope || !this._isCurrentSave(pid, gen, saveEpoch)) {
@@ -516,7 +536,14 @@ export class ProjectStoreClient {
     if (!this._backupSettings.enabled || !this._backupDirty || !this._isCurrentBinding(pid, gen)) {
       return null;
     }
-    if (this._inFlightSave || this._timer !== null || this._queuedPayload !== null || this._backupInFlight) {
+    if (
+      this._inFlightSave
+      || this._timer !== null
+      || this._queuedPayload !== null
+      || this._pendingPayload !== null
+      || this._hasRestoreInFlight()
+      || this._backupInFlight
+    ) {
       this._armBackupTimer(Math.min(2000, this._backupIntervalMs()));
       return null;
     }
@@ -701,6 +728,7 @@ export class ProjectStoreClient {
     const gen = this._bindGen;
     const saveEpoch = envelope.epoch;
     this._clearDebounceTimer();
+    this._deferredDebouncedSave = false;
     const debouncedWaiters = this._pendingResolvers;
     this._pendingPayload = null;
     this._pendingResolvers = [];
@@ -711,7 +739,7 @@ export class ProjectStoreClient {
       return Promise.resolve(cancelled);
     }
 
-    if (this._inFlightSave) {
+    if (this._inFlightSave || this._hasRestoreInFlight()) {
       // Coalesce overlapping edits into a single follow-up save that will run with the updated revision.
       this._queuedPayload = envelope;
       return new Promise((resolve, reject) => {
@@ -881,12 +909,43 @@ export class ProjectStoreClient {
       return;
     }
     this._inFlightSave = false;
+    if (this._hasRestoreInFlight()) {
+      return;
+    }
     if (this._queuedPayload !== null) {
       const nextEnvelope = this._queuedPayload;
       const waiters = this._queuedResolvers;
       this._queuedPayload = null;
       this._queuedResolvers = [];
       this._executeSave(pid, gen, saveEpoch, nextEnvelope, waiters).catch(() => {});
+    }
+  }
+
+  _resumeDeferredSaves(pid, gen, saveEpoch) {
+    if (!this._isCurrentSave(pid, gen, saveEpoch)) {
+      return;
+    }
+    if (!this._inFlightSave && this._queuedPayload !== null) {
+      const nextEnvelope = this._queuedPayload;
+      const waiters = this._queuedResolvers;
+      this._queuedPayload = null;
+      this._queuedResolvers = [];
+      this._executeSave(pid, gen, saveEpoch, nextEnvelope, waiters).catch(() => {});
+    }
+    if (this._deferredDebouncedSave) {
+      this._deferredDebouncedSave = false;
+      const nextEnvelope = this._pendingPayload;
+      const waiters = this._pendingResolvers;
+      this._pendingPayload = null;
+      this._pendingResolvers = [];
+      if (nextEnvelope && this._isCurrentSave(pid, gen, saveEpoch)) {
+        this._saveEnvelope(nextEnvelope).then(
+          result => waiters.forEach(w => w.resolve(result)),
+          error => waiters.forEach(w => w.reject(error)),
+        );
+      } else {
+        waiters.forEach(w => w.resolve({cancelled: true}));
+      }
     }
   }
 
@@ -967,23 +1026,33 @@ export class ProjectStoreClient {
   async restoreCheckpoint(cid) {
     const pid = this._requireProjectId();
     const gen = this._bindGen;
-    this._invalidateSaves();
-    const result = await this._request(
-      `/${encodeURIComponent(pid)}/checkpoints/${encodeURIComponent(cid)}/restore`,
-      {method: 'POST', body: {client_id: this.clientId}},
-    );
-    if (this._isCurrentBinding(pid, gen) && result?.project) {
-      this._invalidateSaves();
-      this._resetAutoBackupState();
-      this.lastLoaded = result.project;
-      if (typeof result.project.revision === 'number') {
-        this.revision = result.project.revision;
+    const restoreToken = {pid, gen};
+    let invalidated = false;
+    this._activeRestores.add(restoreToken);
+    try {
+      const result = await this._request(
+        `/${encodeURIComponent(pid)}/checkpoints/${encodeURIComponent(cid)}/restore`,
+        {method: 'POST', body: {client_id: this.clientId}},
+      );
+      if (this._isCurrentBinding(pid, gen) && result?.project) {
+        this._invalidateSaves();
+        invalidated = true;
+        this._resetAutoBackupState();
+        this.lastLoaded = result.project;
+        if (typeof result.project.revision === 'number') {
+          this.revision = result.project.revision;
+        }
+        if (typeof result.project.disk_sig === 'string' && result.project.disk_sig) {
+          this.diskSig = result.project.disk_sig;
+        }
       }
-      if (typeof result.project.disk_sig === 'string' && result.project.disk_sig) {
-        this.diskSig = result.project.disk_sig;
+      return result;
+    } finally {
+      this._activeRestores.delete(restoreToken);
+      if (this._isCurrentBinding(pid, gen) && !this._hasRestoreInFlight() && !invalidated) {
+        this._resumeDeferredSaves(pid, gen, this._saveEpoch);
       }
     }
-    return result;
   }
 
   async deleteCheckpoint(cid) {

@@ -3,11 +3,11 @@
 // across clips, bridges, and multi-track overlap switches, and quick seam loop / bridge actions.
 import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 import { openAccessibleModalDialog } from './h3c_focus_trap.mjs?v=b350e23a78be';
-import * as model from './h3c_timeline_model.mjs?v=dedea50e134e';
+import * as model from './h3c_timeline_model.mjs?v=8c63eb7e0297';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
-import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=ae4789bf71f9';
+import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=5443fe82f2be';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=614983894ecd';
-import { SEAM_METRIC_COPY } from './h3c_copy.mjs?v=9c6375399648';
+import { SEAM_METRIC_COPY } from './h3c_copy.mjs?v=57ebc74834cd';
 
 const STYLE_ID = 'h3csi-style';
 
@@ -109,7 +109,8 @@ const CSS = `
 .h3csi-tag.tag-a { top: 8px; left: 8px; }
 .h3csi-tag.tag-b { top: 8px; right: 8px; }
 .h3csi-tag.tag-b.horizontal-bottom { top: auto; bottom: 8px; left: 8px; right: auto; }
-.h3csi-empty { padding: 28px 20px; text-align: center; color: var(--h3c-text-muted); border: 1px dashed var(--h3c-border-strong); border-radius: 8px;
+.h3csi-empty { display: flex; flex-direction: column; align-items: center; gap: 10px;
+  padding: 28px 20px; text-align: center; color: var(--h3c-text-muted); border: 1px dashed var(--h3c-border-strong); border-radius: 8px;
   max-width: 520px; background: var(--h3c-surface-recessed); }
 .h3csi-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
   padding: 10px 16px; border-top: 1px solid var(--h3c-border); background: var(--h3c-surface-low); flex: none; }
@@ -1453,6 +1454,7 @@ export class SeamInspectorModal {
   _cleanupAfterClose() {
     const wasOpen = this._open;
     this._open = false;
+    this.loading = false;
     this._dialogController = null;
     this._loadToken += 1;
     this._draggingWipe = false;
@@ -1463,12 +1465,12 @@ export class SeamInspectorModal {
     if (wasOpen) this.onClose?.();
   }
 
-  close() {
+  close({ restoreFocus = true } = {}) {
     if (!this._open && !this._dialogController) return;
     const controller = this._dialogController;
     this._dialogController = null;
     if (controller) {
-      controller.close({ restoreFocus: true });
+      controller.close({ restoreFocus });
       return;
     }
     this._cleanupAfterClose();
@@ -1737,13 +1739,31 @@ export class SeamInspectorModal {
     if (this.loading) {
       this.canvasBoxEl.hidden = true;
       this.emptyEl.hidden = false;
-      this.emptyEl.textContent = 'Loading boundary frames…';
+      this.emptyEl.replaceChildren('Loading boundary frames…');
       return;
     }
     if (!res?.ok || this.loadError || !this.frameA || !this.frameB) {
       this.canvasBoxEl.hidden = true;
       this.emptyEl.hidden = false;
-      this.emptyEl.textContent = this.loadError || res?.reason || 'Render both adjacent clips to inspect their boundary frames.';
+      const msg = this.loadError || res?.reason || 'Render both adjacent clips to inspect their boundary frames.';
+      const children = [el('div', 'h3csi-empty-msg', msg)];
+      if (res?.ok && this.loadError) {
+        const retryBtn = el('button', 'h3csi-btn', 'Retry');
+        retryBtn.type = 'button';
+        retryBtn.dataset.action = 'retry-seam-frames';
+        retryBtn.addEventListener('click', (event) => {
+          event.preventDefault?.();
+          event.stopPropagation?.();
+          if (this.loading) return;
+          retryBtn.disabled = true;
+          if (typeof document !== 'undefined' && document.activeElement === retryBtn) {
+            this.dialogEl?.focus?.({ preventScroll: true });
+          }
+          void this.refresh();
+        });
+        children.push(retryBtn);
+      }
+      this.emptyEl.replaceChildren(...children);
       return;
     }
 
