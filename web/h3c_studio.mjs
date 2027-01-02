@@ -16,7 +16,7 @@ import { addPictures } from './h3c_pictures.mjs?v=ec67d3ee4a2c';
 import * as tracks from './h3c_tracks.mjs?v=f03e4eec6bae';
 
 import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame as partialTimelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=b37ba4844024';
-import { buildSequencePlaylist, hasPlayableSequence, normalizePlaybackResolution, SequencePlayer } from './h3c_sequence_player.mjs?v=c89df34540f6';
+import { buildSequencePlaylist, hasPlayableSequence, normalizePlaybackResolution, SequencePlayer } from './h3c_sequence_player.mjs?v=8985d815989d';
 import { normalizeViewerGuide, normalizeViewerZoom, SingleClipStage } from './h3c_stage_viewport.mjs?v=91c4a50e9bc7';
 import {
   ComparePlayer,
@@ -39,7 +39,7 @@ import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMe
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=d4d528502571';
 import {StoryboardView} from './h3c_storyboard_view.mjs?v=2d93551e6835';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=96d0a5637e7b';
-import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=694a4d641e73';
+import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=d4025976e963';
 import {NLE_EXPORT_URL, buildNleExportPayload} from './h3c_nle_export.mjs?v=8a38e169931d';
 import {executeMatchFrame, resolveLivePlayheadMatch} from './h3c_frame_capture.mjs?v=c53f6bdb7e77';
 import {CACHED_REF_COPY, CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=57ebc74834cd';
@@ -12571,6 +12571,12 @@ export class Studio {
         this.shuttle(1);
         return;
       }
+      if (matchesActionShortcut(event, 'toggleAudioScrub', shortcutPrefs, 'studio')) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.toggleAudioScrubbing(undefined, { announce: true });
+        return;
+      }
     }
 
     if (!editable && !inModal && !event.defaultPrevented && !event.isComposing) {
@@ -12607,12 +12613,6 @@ export class Studio {
             this.comparePlayer.setRange?.(this._compareRangeFor(this.chosen));
           }
           this.syncTransport?.();
-          return;
-        }
-        if (matchesActionShortcut(event, 'toggleAudioScrub', shortcutPrefs, 'studio')) {
-          event.preventDefault();
-          event.stopPropagation();
-          this.toggleAudioScrubbing(undefined, { announce: true });
           return;
         }
         if (matchesActionShortcut(event, 'split', shortcutPrefs, 'studio')) {

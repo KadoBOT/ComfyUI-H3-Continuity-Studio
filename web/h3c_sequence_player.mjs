@@ -1772,8 +1772,10 @@ function cancelRaf(handle) {
 const SCRUB_SETTLE_MS = 120;
 const SCRUB_GRAIN_DURATION_SEC = 0.06;
 const SCRUB_MIN_GRAIN_SEC = 0.005;
+const SCRUB_FADE_OUT_SEC = 0.004;
 const SCRUB_THROTTLE_MS = 35;
 const SCRUB_BUFFER_CACHE_LIMIT = 12;
+const SCRUB_MAX_CONCURRENT_FETCHES = 2;
 const SCRUB_HANN_POINTS = 17;
 const SCRUB_HANN_WINDOW = (() => {
   const curve = new Float32Array(SCRUB_HANN_POINTS);
@@ -1865,6 +1867,7 @@ export class SequencePlayer {
     this._scrubAudioFailed = new Set();
     this._activeScrubGrains = new Set();
     this._lastScrubGrainMs = -Infinity;
+    this._scrubPlaylistEpoch = 0;
     this._slotListeners = [];
     this._failedProxyUrls = new Set();
 
@@ -1956,12 +1959,12 @@ export class SequencePlayer {
     this._scrubber.value = '0';
     this._scrubber.setAttribute('aria-label', 'Seek timeline');
     const onScrubInput = () => {
-      this._scheduleScrubSeek(Number(this._scrubber.value));
+      this._scheduleScrubSeek(Number(this._scrubber.value), { audition: true });
     };
     const onScrubChange = () => {
       const target = Number(this._scrubber.value);
       this._cancelPendingScrub();
-      if (Number.isFinite(target)) this.seek(target);
+      if (Number.isFinite(target)) this.seek(target, { audition: true });
     };
     const onScrubKeyDown = (event) => {
       if (event.ctrlKey || event.metaKey || event.altKey) return;
@@ -1978,7 +1981,7 @@ export class SequencePlayer {
       event.preventDefault?.();
       event.stopPropagation?.();
       this._cancelPendingScrub();
-      this.seek(target);
+      this.seek(target, { audition: true });
     };
     this._scrubber.addEventListener('input', onScrubInput);
     this._scrubber.addEventListener('change', onScrubChange);
@@ -3491,19 +3494,41 @@ export class SequencePlayer {
     this.onTimeUpdate?.(this._outputTime);
   }
 
-  _cancelScrubGrains() {
+  _cancelScrubGrains({ immediate = false } = {}) {
     if (!this._activeScrubGrains?.size) return;
-    for (const grain of [...this._activeScrubGrains]) {
+    const ctx = this._audioCtx;
+    const canRamp = !immediate && ctx && ctx.state === 'running';
+    const now = Number.isFinite(Number(ctx?.currentTime)) ? Number(ctx.currentTime) : 0;
+    const grains = [...this._activeScrubGrains];
+    this._activeScrubGrains.clear();
+    for (const grain of grains) {
+      const gainParam = grain.gainNode?.gain;
+      if (canRamp && gainParam && typeof gainParam.linearRampToValueAtTime === 'function') {
+        try {
+          if (typeof gainParam.cancelScheduledValues === 'function') {
+            gainParam.cancelScheduledValues(now);
+          }
+          const currentVal = Number.isFinite(Number(gainParam.value)) ? Number(gainParam.value) : (grain.peakGain ?? 0);
+          if (typeof gainParam.setValueAtTime === 'function') {
+            gainParam.setValueAtTime(currentVal, now);
+          }
+          gainParam.linearRampToValueAtTime(0, now + SCRUB_FADE_OUT_SEC);
+          grain.source.stop?.(now + SCRUB_FADE_OUT_SEC);
+          continue;
+        } catch {
+          // Fall through to immediate cleanup if scheduling fails
+        }
+      }
       try { grain.source.onended = null; } catch { /* ignore */ }
       try { grain.source.stop?.(); } catch { /* ignore */ }
       try { grain.source.disconnect?.(); } catch { /* ignore */ }
       try { grain.gainNode.disconnect?.(); } catch { /* ignore */ }
     }
-    this._activeScrubGrains.clear();
   }
 
   _evictStaleScrubBuffers() {
-    if (!this._scrubAudioCache?.size && !this._scrubAudioFailed?.size) return;
+    this._scrubPlaylistEpoch += 1;
+    if (!this._scrubAudioCache?.size && !this._scrubAudioFailed?.size && !this._scrubAudioPending?.size) return;
     const activeUrls = new Set();
     for (const track of this.playlist?.audioTracks ?? []) {
       if (track?.url) activeUrls.add(track.url);
@@ -3514,12 +3539,25 @@ export class SequencePlayer {
       if (resolved) activeUrls.add(resolved);
       if (seg.url) activeUrls.add(seg.url);
       if (seg.fullUrl) activeUrls.add(seg.fullUrl);
+      if (seg.audioSource) {
+        const resolvedAudio = this._segUrl(seg.audioSource);
+        if (resolvedAudio) activeUrls.add(resolvedAudio);
+        if (seg.audioSource.url) activeUrls.add(seg.audioSource.url);
+        if (seg.audioSource.fullUrl) activeUrls.add(seg.audioSource.fullUrl);
+      }
     }
     for (const url of [...this._scrubAudioCache.keys()]) {
       if (!activeUrls.has(url)) this._scrubAudioCache.delete(url);
     }
     for (const url of [...this._scrubAudioFailed]) {
       if (!activeUrls.has(url)) this._scrubAudioFailed.delete(url);
+    }
+    for (const [url, pending] of [...this._scrubAudioPending.entries()]) {
+      if (!activeUrls.has(url)) {
+        pending.stale = true;
+        try { pending.controller?.abort?.(); } catch { /* ignore */ }
+        this._scrubAudioPending.delete(url);
+      }
     }
   }
 
@@ -3532,20 +3570,27 @@ export class SequencePlayer {
       return cached;
     }
     if (this._scrubAudioFailed.has(url) || this._scrubAudioPending.has(url)) return null;
+    if (this._scrubAudioPending.size >= SCRUB_MAX_CONCURRENT_FETCHES) return null;
     if (typeof globalThis.fetch !== 'function') return null;
     const ctx = this._ensureAudioContext();
-    if (!ctx || typeof ctx.decodeAudioData !== 'function') return null;
+    if (!ctx || ctx.state === 'closed' || typeof ctx.decodeAudioData !== 'function') return null;
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const pending = { promise: null, controller, stale: false, epoch: this._scrubPlaylistEpoch };
     const promise = (async () => {
       try {
-        const res = await globalThis.fetch(url);
+        const res = controller
+          ? await globalThis.fetch(url, { signal: controller.signal })
+          : await globalThis.fetch(url);
+        if (this._destroyed || pending.stale) return null;
         if (!res || !res.ok || typeof res.arrayBuffer !== 'function') {
           this._scrubAudioFailed.add(url);
           return null;
         }
         const raw = await res.arrayBuffer();
-        if (this._destroyed || !this._audioCtx) return null;
+        if (this._destroyed || pending.stale || !this._audioCtx || this._audioCtx.state === 'closed') return null;
         const decoded = await ctx.decodeAudioData(raw);
-        if (this._destroyed || !decoded || !(Number(decoded.duration) > 0)) {
+        if (this._destroyed || pending.stale || !this._audioCtx || this._audioCtx.state === 'closed') return null;
+        if (!decoded || !(Number(decoded.duration) > 0)) {
           this._scrubAudioFailed.add(url);
           return null;
         }
@@ -3557,27 +3602,38 @@ export class SequencePlayer {
           this._scrubAudioCache.delete(oldestKey);
         }
         return decoded;
-      } catch {
-        this._scrubAudioFailed.add(url);
+      } catch (err) {
+        if (!this._destroyed && !pending.stale && err?.name !== 'AbortError') {
+          this._scrubAudioFailed.add(url);
+        }
         return null;
       } finally {
-        this._scrubAudioPending.delete(url);
+        if (this._scrubAudioPending.get(url) === pending) {
+          this._scrubAudioPending.delete(url);
+        }
       }
     })();
-    this._scrubAudioPending.set(url, promise);
+    pending.promise = promise;
+    this._scrubAudioPending.set(url, pending);
     return null;
   }
 
   _auditionScrubAt(outputSec, { seg = null, localOffset = 0, scrubbing = false } = {}) {
-    if (this._destroyed || this._playing || !this._audioScrubbing || this._muted || this._volume <= 0) return;
+    if (this._destroyed || this._playing || !this._audioScrubbing || this._muted || this._volume <= 0) {
+      if (!scrubbing) this._cancelScrubGrains();
+      return false;
+    }
     const nowMs = typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now();
-    if (scrubbing && nowMs - this._lastScrubGrainMs < SCRUB_THROTTLE_MS) return;
+    if (scrubbing && nowMs - this._lastScrubGrainMs < SCRUB_THROTTLE_MS) return false;
 
     const ctx = this._ensureAudioContext();
-    if (!ctx || typeof ctx.createBufferSource !== 'function' || typeof ctx.createGain !== 'function') return;
+    if (!ctx || ctx.state === 'closed' || typeof ctx.createBufferSource !== 'function' || typeof ctx.createGain !== 'function') {
+      return false;
+    }
     if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
       try { void ctx.resume()?.catch?.(() => {}); } catch { /* ignore */ }
     }
+    if (ctx.state !== 'running') return false;
     if (this._masterGain) {
       this._setGainValue(this._masterGain, this._muted ? 0 : clamp(this._volume, 0, 1));
     }
@@ -3601,23 +3657,39 @@ export class SequencePlayer {
       }
     }
     if (!this.playlist?.replacesClipAudio && seg && seg.kind !== 'gap') {
-      const url = this._segUrl(seg);
+      const audioSeg = (seg.audioSource?.url || seg.audioSource?.fullUrl) ? seg.audioSource : seg;
+      const url = this._segUrl(audioSeg);
       if (url) {
-        const sourceOffset = this._segOutputToSource(seg, localOffset);
-        const remaining = seg.reverse
-          ? Math.max(0, sourceOffset - seg.sourceStartSec)
-          : Math.max(0, seg.sourceEndSec - sourceOffset);
-        candidates.push({ url, sourceOffset, remaining, gain: 1 });
+        const sourceOffset = this._segOutputToSource(audioSeg, localOffset);
+        if (audioSeg.reverse) {
+          const clipStart = Math.max(0, Number(audioSeg.sourceStartSec) || 0);
+          const clipEnd = Math.max(clipStart, Number(audioSeg.sourceEndSec) || 0);
+          const availBack = Math.max(0, sourceOffset - clipStart);
+          const grainSpan = Math.min(SCRUB_GRAIN_DURATION_SEC, availBack);
+          if (grainSpan >= SCRUB_MIN_GRAIN_SEC) {
+            const shiftedOffset = clamp(sourceOffset - grainSpan, clipStart, Math.max(clipStart, clipEnd - grainSpan));
+            const remaining = Math.min(grainSpan, Math.max(0, clipEnd - shiftedOffset));
+            candidates.push({ url, sourceOffset: shiftedOffset, remaining, gain: 1 });
+          }
+        } else {
+          const remaining = Math.max(0, audioSeg.sourceEndSec - sourceOffset);
+          candidates.push({ url, sourceOffset, remaining, gain: 1 });
+        }
       }
     }
-    if (!candidates.length) return;
+    if (!candidates.length) {
+      this._cancelScrubGrains();
+      if (scrubbing) this._lastScrubGrainMs = nowMs;
+      return false;
+    }
 
     const dest = this._mixBus ?? this._masterGain ?? ctx.destination;
-    if (!dest) return;
+    if (!dest) return false;
     const masterScale = (dest === this._mixBus || dest === this._masterGain) ? 1 : clamp(this._volume, 0, 1);
     const startTime = Number.isFinite(Number(ctx.currentTime)) ? Number(ctx.currentTime) : 0;
-    let startedAny = false;
+    this._lastScrubGrainMs = nowMs;
 
+    const playable = [];
     for (const cand of candidates) {
       const buffer = this._ensureScrubBuffer(cand.url);
       if (!buffer) continue;
@@ -3631,56 +3703,69 @@ export class SequencePlayer {
 
       const peakGain = Math.max(0, cand.gain * masterScale);
       if (!(peakGain > 1e-4)) continue;
+      playable.push({ buffer, offset, grainDur, peakGain });
+    }
 
+    if (!playable.length) {
+      if (!scrubbing) this._cancelScrubGrains();
+      return false;
+    }
+
+    this._cancelScrubGrains();
+    let startedAny = false;
+    for (const item of playable) {
       let source = null;
       let gainNode = null;
       try {
         source = ctx.createBufferSource();
         gainNode = ctx.createGain();
-        source.buffer = buffer;
+        source.buffer = item.buffer;
         source.connect(gainNode);
         gainNode.connect(dest);
         if (gainNode.gain && typeof gainNode.gain.setValueCurveAtTime === 'function') {
           const curve = new Float32Array(SCRUB_HANN_POINTS);
           for (let i = 0; i < SCRUB_HANN_POINTS; i++) {
-            curve[i] = SCRUB_HANN_WINDOW[i] * peakGain;
+            curve[i] = SCRUB_HANN_WINDOW[i] * item.peakGain;
           }
-          gainNode.gain.setValueCurveAtTime(curve, startTime, grainDur);
+          gainNode.gain.setValueCurveAtTime(curve, startTime, item.grainDur);
         } else if (gainNode.gain) {
           if (typeof gainNode.gain.setValueAtTime === 'function') {
             gainNode.gain.setValueAtTime(0, startTime);
           }
           if (typeof gainNode.gain.linearRampToValueAtTime === 'function') {
-            gainNode.gain.linearRampToValueAtTime(peakGain, startTime + grainDur * 0.5);
-            gainNode.gain.linearRampToValueAtTime(0, startTime + grainDur);
+            gainNode.gain.linearRampToValueAtTime(item.peakGain, startTime + item.grainDur * 0.5);
+            gainNode.gain.linearRampToValueAtTime(0, startTime + item.grainDur);
           } else {
-            gainNode.gain.value = peakGain;
+            gainNode.gain.value = item.peakGain;
           }
         }
-        const entry = { source, gainNode };
+        const entry = { source, gainNode, peakGain: item.peakGain };
         this._activeScrubGrains.add(entry);
         source.onended = () => {
           this._activeScrubGrains.delete(entry);
           try { source.disconnect?.(); } catch { /* ignore */ }
           try { gainNode.disconnect?.(); } catch { /* ignore */ }
         };
-        source.start(startTime, offset, grainDur);
+        source.start(startTime, item.offset, item.grainDur);
         startedAny = true;
       } catch {
         try { source?.disconnect?.(); } catch { /* ignore */ }
         try { gainNode?.disconnect?.(); } catch { /* ignore */ }
       }
     }
-    if (startedAny) {
-      this._lastScrubGrainMs = nowMs;
-    }
+    return startedAny;
   }
 
   _seekInternal(outputSec, {fromRegion = false, emit = true, scrubbing = false, audition = false} = {}) {
-    this._cancelScrubGrains();
-    if (!scrubbing) this._cancelPendingScrub();
+    if (!scrubbing) {
+      this._cancelPendingScrub();
+      if (!audition || this._playing || !this._audioScrubbing || this._muted || this._volume <= 0) {
+        this._cancelScrubGrains();
+      }
+    }
     const segments = this.playlist?.segments ?? [];
     if (!segments.length) {
+      this._cancelScrubGrains();
       this._outputTime = 0;
       this._activeIndex = -1;
       this._syncControls();
@@ -3729,6 +3814,7 @@ export class SequencePlayer {
       }
     } else if (scrubbing) {
       this._scrubDeferredTarget = target;
+      const auditionedNow = Boolean(audition && !this._playing && this._auditionScrubAt(target, { seg, localOffset, scrubbing: true }));
       if (this._scrubSettleTimer != null) clearTimeout(this._scrubSettleTimer);
       this._scrubSettleTimer = setTimeout(() => {
         this._scrubSettleTimer = null;
@@ -3736,13 +3822,10 @@ export class SequencePlayer {
         this._scrubDeferredTarget = null;
         this._scrubbing = false;
         if (!this._destroyed && deferred != null) {
-          this._seekInternal(deferred, {fromRegion: false, emit: true, scrubbing: false, audition});
+          this._seekInternal(deferred, {fromRegion: false, emit: true, scrubbing: false, audition: Boolean(audition && !auditionedNow)});
         }
       }, SCRUB_SETTLE_MS);
       this._scrubSettleTimer.unref?.();
-      if (audition && !this._playing) {
-        this._auditionScrubAt(target, { seg, localOffset, scrubbing: true });
-      }
       this._syncControls(idx);
       if (emit) this.onTimeUpdate?.(this._outputTime);
       return;
@@ -3766,7 +3849,7 @@ export class SequencePlayer {
     if (emit) this.onTimeUpdate?.(this._outputTime);
   }
 
-  _scheduleScrubSeek(outputSec, {audition = true} = {}) {
+  _scheduleScrubSeek(outputSec, {audition = false} = {}) {
     const target = Number(outputSec);
     if (!Number.isFinite(target)) return;
     this._scrubbing = true;
@@ -3784,7 +3867,7 @@ export class SequencePlayer {
   }
 
   seek(outputSec, options = {}) {
-    const audition = options?.audition !== false;
+    const audition = Boolean(options?.audition);
     if (options?.scrubbing) {
       this._scheduleScrubSeek(outputSec, {audition});
       return;
@@ -4247,7 +4330,7 @@ export class SequencePlayer {
 
   release() {
     closeSequencePlayerFrameCapture(this);
-    this._cancelScrubGrains();
+    this._cancelScrubGrains({ immediate: true });
     this._cancelPendingScrub();
     this._cancelPanDrag();
     this._clearStageClickSuppression();
@@ -4332,7 +4415,12 @@ export class SequencePlayer {
 
   destroy() {
     this._destroyed = true;
-    this._cancelScrubGrains();
+    this._scrubPlaylistEpoch += 1;
+    this._cancelScrubGrains({ immediate: true });
+    for (const pending of this._scrubAudioPending.values()) {
+      pending.stale = true;
+      try { pending.controller?.abort?.(); } catch { /* ignore */ }
+    }
     this._scrubAudioCache.clear();
     this._scrubAudioPending.clear();
     this._scrubAudioFailed.clear();

@@ -1694,6 +1694,19 @@ export function buildStudioCommands(studio) {
       isEnabled: () => hasBoxes(),
       run: (s) => { ensureViewerActive(s); s.toggleLoop?.(); },
     },
+    {
+      id: 'toggle-audio-scrub',
+      category: 'Playback & Shuttle',
+      label: 'Toggle audio scrubbing',
+      description: 'Audition short audio grains while dragging the paused playhead or stepping frames',
+      shortcuts: [['Shift', 'S']],
+      modifierKeys: ['Alt', 'Shift', 'U'],
+      characterKey: true,
+      action: 'toggleAudioScrub',
+      keywords: 'audio scrub scrubbing audition sound grain playhead drag step mute',
+      isEnabled: () => true,
+      run: (s) => { ensureViewerActive(s); s.toggleAudioScrubbing?.(undefined, { announce: true }); },
+    },
 
     // 2. Seam & Continuity
     {

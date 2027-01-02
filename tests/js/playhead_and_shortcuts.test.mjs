@@ -5213,6 +5213,63 @@ test('Audio scrubbing toggle: Shift+S shortcut (no conflict with S split), Stage
     assert.equal(seekCalls.length, 2);
     assert.equal(seekCalls[1].opts?.scrubbing, true);
     assert.equal(seekCalls[1].opts?.audition, true);
+
+    // 4) Shortcuts Modal / Command Palette exposes toggle-audio-scrub
+    const { buildStudioCommands } = await import('../../web/h3c_shortcuts_modal.mjs');
+    const cmds = buildStudioCommands(studioStub);
+    const scrubCmd = cmds.find((c) => c.id === 'toggle-audio-scrub');
+    assert.ok(scrubCmd, 'buildStudioCommands includes toggle-audio-scrub');
+    assert.equal(scrubCmd.action, 'toggleAudioScrub');
+    assert.equal(scrubCmd.category, 'Playback & Shuttle');
+    const prevState = studioStub.getAudioScrubbing();
+    scrubCmd.run(studioStub);
+    assert.equal(studioStub.getAudioScrubbing(), !prevState, 'command palette run() toggles audio scrubbing');
+
+    // 5) Studio.key() end-to-end Shift+S works both on stage and when focus is on .h3csp-scrubber
+    let splitCalls = 0;
+    const keyStudio = Object.assign(studioStub, {
+      isOpen: () => true,
+      shortcutMode: () => 'single',
+      shortcutPrefs: () => ({ mode: 'single', preset: 'h3', overrides: {} }),
+      focusPage: null,
+      splitAtPlayhead() { splitCalls += 1; },
+      activeModal: () => null,
+    });
+    const makeKeyEv = (target, extra = {}) => ({
+      key: 'S',
+      code: 'KeyS',
+      shiftKey: true,
+      altKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      repeat: false,
+      defaultPrevented: false,
+      isComposing: false,
+      target,
+      preventDefault() { this.defaultPrevented = true; },
+      stopPropagation() {},
+      ...extra,
+    });
+
+    const beforeStageKey = keyStudio.getAudioScrubbing();
+    const stageEv = makeKeyEv({ tagName: 'DIV', closest: () => null });
+    keyStudio.key(stageEv);
+    assert.equal(stageEv.defaultPrevented, true);
+    assert.equal(keyStudio.getAudioScrubbing(), !beforeStageKey, 'Studio.key(Shift+S) toggles audio scrubbing');
+    assert.equal(splitCalls, 0, 'Shift+S does not trigger splitAtPlayhead');
+
+    // Focus on .h3csp-scrubber (<input type="range">) still toggles audio scrubbing via Shift+S
+    const scrubberTarget = {
+      tagName: 'INPUT',
+      type: 'range',
+      classList: { contains: (cls) => cls === 'h3csp-scrubber' },
+      closest: (sel) => (sel === '.h3csp-scrubber' ? scrubberTarget : null),
+    };
+    const beforeScrubKey = keyStudio.getAudioScrubbing();
+    const scrubberEv = makeKeyEv(scrubberTarget);
+    keyStudio.key(scrubberEv);
+    assert.equal(scrubberEv.defaultPrevented, true);
+    assert.equal(keyStudio.getAudioScrubbing(), !beforeScrubKey, 'Shift+S works while .h3csp-scrubber has focus');
   } finally {
     globalThis.localStorage = prevStorage;
   }
