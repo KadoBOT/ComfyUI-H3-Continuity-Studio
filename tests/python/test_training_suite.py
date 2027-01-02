@@ -2738,6 +2738,170 @@ class H3CDatasetV1AndLineageTrainingTests(unittest.TestCase):
                     max_per_sequence=None,
                 )
 
+    def _make_raw_sequence_fixture(
+        self,
+        seq_dir: Path,
+        segments: list[object],
+        *,
+        valid_stems: tuple[str, ...] = (),
+    ) -> Path:
+        seq_dir.mkdir(parents=True, exist_ok=True)
+        for stem in valid_stems:
+            save_file(
+                {"video": torch.randn(1, 24, 5, 4, 4, dtype=torch.float16)},
+                str(seq_dir / f"{stem}.safetensors"),
+            )
+        (seq_dir / "manifest.json").write_text(
+            json.dumps({"segments": segments}, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        return seq_dir
+
+    def test_raw_sequence_stem_containment_blocks_escapes_and_allows_valid_stems(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            outside_canary = tmp_path / "outside_canary.safetensors"
+            save_file(
+                {"video": torch.full((1, 24, 5, 4, 4), 7.5, dtype=torch.float16)},
+                str(outside_canary),
+            )
+
+            # 1. Valid in-directory stem loads normally
+            valid_root = tmp_path / "ds_valid"
+            self._make_raw_sequence_fixture(
+                valid_root / "seq_ok",
+                segments=[{"index": 0, "stem": "seg_0001", "frames": 17}],
+                valid_stems=("seg_0001",),
+            )
+            valid_bundle = train_ds.build_dataset_bundle(valid_root, crop_h=2, crop_w=2, max_tokens=2)
+            self.assertEqual(valid_bundle["meta"]["dataset_format"], "raw-sequences")
+            self.assertEqual(len(valid_bundle["clips"]), 1)
+            self.assertEqual(valid_bundle["clips"][0]["seq"], "seq_ok")
+            self.assertEqual(valid_bundle["clips"][0]["stem"], "seg_0001")
+            self.assertEqual(valid_bundle["clips"][0]["sample_id"], "seg_0001")
+
+            # 2. Malicious / invalid stems are rejected and never load outside_canary
+            in_seq_abs_root = tmp_path / "ds_abs_in_seq"
+            in_seq_abs_dir = in_seq_abs_root / "seq_a"
+            malicious_cases: list[tuple[str, object]] = [
+                ("rel_traversal_two_up", "../../outside_canary"),
+                ("rel_traversal_one_up", "../outside_canary"),
+                ("subdir_posix", "sub/seg_0001"),
+                ("subdir_windows", "sub\\seg_0001"),
+                ("dot_self", "."),
+                ("dot_parent", ".."),
+                ("abs_outside", str(outside_canary.with_suffix("").resolve())),
+                ("abs_in_seq", str((in_seq_abs_dir / "valid_seg").resolve())),
+                ("rooted_posix", "/outside_canary"),
+                ("rooted_windows", "\\outside_canary"),
+                ("drive_relative", "C:outside_canary"),
+                ("drive_anchored_posix_sep", "C:/outside_canary"),
+                ("drive_anchored_win_sep", "C:\\outside_canary"),
+                ("unc_windows", "\\\\server\\share\\outside_canary"),
+                ("unc_posix", "//server/share/outside_canary"),
+                ("blank_empty", ""),
+                ("blank_spaces", "   "),
+                ("nul_byte", "valid_seg\x00"),
+                ("non_string_none", None),
+                ("non_string_int", 123),
+                ("non_string_list", ["valid_seg"]),
+            ]
+            for name, bad_stem in malicious_cases:
+                with self.subTest(case=name, stem=bad_stem):
+                    ds_root = in_seq_abs_root if name == "abs_in_seq" else (tmp_path / f"ds_{name}")
+                    seq_dir = self._make_raw_sequence_fixture(
+                        ds_root / "seq_a",
+                        segments=[{"index": 0, "stem": bad_stem, "frames": 17}],
+                        valid_stems=("valid_seg",),
+                    )
+                    if name == "drive_relative" and os.name != "nt":
+                        # Even if a literal file with this name exists on POSIX, drive-relative stems must be rejected.
+                        try:
+                            save_file(
+                                {"video": torch.randn(1, 24, 5, 4, 4, dtype=torch.float16)},
+                                str(seq_dir / "C:outside_canary.safetensors"),
+                            )
+                        except OSError:
+                            pass
+                    if name in ("subdir_posix", "subdir_windows"):
+                        sub = seq_dir / "sub"
+                        sub.mkdir(exist_ok=True)
+                        save_file(
+                            {"video": torch.randn(1, 24, 5, 4, 4, dtype=torch.float16)},
+                            str(sub / "seg_0001.safetensors"),
+                        )
+
+                    self.assertIsNone(train_ds._resolve_raw_sequence_latent_path(seq_dir, bad_stem))
+                    bundle = train_ds.build_dataset_bundle(ds_root, crop_h=2, crop_w=2, max_tokens=2)
+                    self.assertEqual(len(bundle["clips"]), 0)
+
+            # 3. Mixed manifest with malicious + non-dict entries still loads valid in-directory segment
+            mixed_root = tmp_path / "ds_mixed"
+            self._make_raw_sequence_fixture(
+                mixed_root / "seq_mix",
+                segments=[
+                    "not_a_dict_entry",
+                    {"index": 0, "stem": "../../outside_canary", "frames": 17},
+                    {"index": 1, "stem": str(outside_canary.with_suffix("").resolve()), "frames": 17},
+                    {"index": 2, "stem": "good_seg", "frames": 17},
+                ],
+                valid_stems=("good_seg",),
+            )
+            mixed_bundle = train_ds.build_dataset_bundle(mixed_root, crop_h=2, crop_w=2, max_tokens=2)
+            self.assertEqual(len(mixed_bundle["clips"]), 1)
+            self.assertEqual(mixed_bundle["clips"][0]["stem"], "good_seg")
+
+            # 4. Path.resolve() raising OSError or RuntimeError returns None safely
+            for exc_cls in (OSError, RuntimeError):
+                with self.subTest(resolve_error=exc_cls.__name__):
+                    with mock.patch.object(Path, "resolve", side_effect=exc_cls("resolve failed")):
+                        self.assertIsNone(
+                            train_ds._resolve_raw_sequence_latent_path(valid_root / "seq_ok", "seg_0001")
+                        )
+
+    def test_raw_sequence_stem_rejects_escaping_symlink(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            outside_canary = tmp_path / "outside_canary.safetensors"
+            save_file(
+                {"video": torch.full((1, 24, 5, 4, 4), 7.5, dtype=torch.float16)},
+                str(outside_canary),
+            )
+
+            ds_root = tmp_path / "ds_symlink"
+            seq_dir = self._make_raw_sequence_fixture(
+                ds_root / "seq_a",
+                segments=[
+                    {"index": 0, "stem": "sym_escape", "frames": 17},
+                    {"index": 1, "stem": "sym_broken", "frames": 17},
+                ],
+            )
+            sym_escape = seq_dir / "sym_escape.safetensors"
+            sym_broken = seq_dir / "sym_broken.safetensors"
+            try:
+                sym_escape.symlink_to(outside_canary)
+                sym_broken.symlink_to(seq_dir / "does_not_exist.safetensors")
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest(f"symlinks unavailable: {exc}")
+
+            self.assertIsNone(train_ds._resolve_raw_sequence_latent_path(seq_dir, "sym_escape"))
+            self.assertIsNone(train_ds._resolve_raw_sequence_latent_path(seq_dir, "sym_broken"))
+            bundle = train_ds.build_dataset_bundle(ds_root, crop_h=2, crop_w=2, max_tokens=2)
+            self.assertEqual(len(bundle["clips"]), 0)
+
+            # In-directory symlink remains allowed since resolved target stays inside seq_dir
+            in_dir_target = seq_dir / "real_seg.safetensors"
+            save_file(
+                {"video": torch.randn(1, 24, 5, 4, 4, dtype=torch.float16)},
+                str(in_dir_target),
+            )
+            sym_inside = seq_dir / "sym_inside.safetensors"
+            sym_inside.symlink_to(in_dir_target)
+            self.assertEqual(
+                train_ds._resolve_raw_sequence_latent_path(seq_dir, "sym_inside"),
+                in_dir_target.resolve(),
+            )
+
 
 class LoRAFormattingAndManifestTests(unittest.TestCase):
     def test_comfyui_lora_key_formatting_and_validation(self) -> None:

@@ -264,6 +264,7 @@ CREATE TABLE IF NOT EXISTS project_checkpoints (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'manual',
     sequence TEXT NOT NULL,
     box_count INTEGER NOT NULL DEFAULT 0,
     timeline_json TEXT NOT NULL,
@@ -371,6 +372,24 @@ CREATE TABLE IF NOT EXISTS pending_media_deletes (
     created REAL NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS delivery_queue_jobs (
+    id TEXT PRIMARY KEY,
+    sequence TEXT NOT NULL,
+    state TEXT NOT NULL,                  -- queued | running | succeeded | failed | cancelled
+    quality TEXT NOT NULL DEFAULT 'master',
+    request_json TEXT NOT NULL,
+    delivery_spec_json TEXT NOT NULL,
+    output_json TEXT,
+    error TEXT NOT NULL DEFAULT '',
+    cancel_requested INTEGER NOT NULL DEFAULT 0,
+    created REAL NOT NULL,
+    updated REAL NOT NULL,
+    started REAL,
+    finished REAL
+);
+CREATE INDEX IF NOT EXISTS idx_delivery_queue_state ON delivery_queue_jobs(state, created ASC);
+CREATE INDEX IF NOT EXISTS idx_delivery_queue_sequence ON delivery_queue_jobs(sequence, created ASC);
+
 PRAGMA user_version = 1;
 """
 
@@ -464,14 +483,27 @@ def _ensure_schema(target: str, real_path: str) -> None:
             checkpoint_cols = {
                 row["name"] for row in conn.execute("PRAGMA table_info(project_checkpoints)").fetchall()
             }
+            if "kind" not in checkpoint_cols:
+                conn.execute(
+                    "ALTER TABLE project_checkpoints ADD COLUMN kind TEXT NOT NULL DEFAULT 'manual'"
+                )
             if "box_count" not in checkpoint_cols:
                 conn.execute(
                     "ALTER TABLE project_checkpoints ADD COLUMN box_count INTEGER NOT NULL DEFAULT 0"
                 )
             conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_checkpoints_project_kind ON project_checkpoints(project_id, kind, created DESC)"
+            )
+            list_idx_cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA index_info(idx_checkpoints_project_list)").fetchall()
+            }
+            if list_idx_cols and "kind" not in list_idx_cols:
+                conn.execute("DROP INDEX IF EXISTS idx_checkpoints_project_list")
+            conn.execute(
                 """
                 CREATE INDEX IF NOT EXISTS idx_checkpoints_project_list
-                ON project_checkpoints(project_id, created DESC, id DESC, name, sequence, box_count, active_takes_json)
+                ON project_checkpoints(project_id, created DESC, id DESC, name, kind, sequence, box_count, active_takes_json)
                 """
             )
             conn.execute(

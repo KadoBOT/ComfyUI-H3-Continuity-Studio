@@ -115,6 +115,37 @@ def _resolve_bundle_manifest_path(bundle_dir: Path, meta: dict[str, Any]) -> Pat
         return None
 
 
+def _resolve_raw_sequence_latent_path(seq_dir: Path, stem: Any) -> Path | None:
+    """Resolve raw sequence ``<stem>.safetensors`` confined to ``seq_dir``, or return ``None``."""
+    if not isinstance(stem, str):
+        return None
+    cleaned = stem.strip()
+    if not cleaned or "\x00" in cleaned or "/" in cleaned or "\\" in cleaned:
+        return None
+    rel_path = Path(cleaned)
+    win_path = PureWindowsPath(cleaned)
+    if (
+        rel_path.is_absolute()
+        or bool(rel_path.anchor)
+        or bool(rel_path.drive)
+        or len(rel_path.parts) != 1
+        or rel_path.parts[0] in ("", ".", "..")
+        or win_path.is_absolute()
+        or bool(win_path.anchor)
+        or bool(win_path.drive)
+        or len(win_path.parts) != 1
+        or win_path.parts[0] in ("", ".", "..")
+    ):
+        return None
+    try:
+        seq_root = seq_dir.resolve()
+        candidate = (seq_root / f"{cleaned}.safetensors").resolve()
+        candidate.relative_to(seq_root)
+        return candidate if candidate.is_file() else None
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
 def is_h3c_dataset_bundle(path: str | Path) -> bool:
     """Return ``True`` if ``path`` is a valid ``h3c-dataset-v1`` bundle directory."""
     p = Path(path)
@@ -938,7 +969,13 @@ def _load_raw_sequences(
         seq_dir = root / seq_name
         mpath = seq_dir / "manifest.json"
         manifest = json.loads(mpath.read_text(encoding="utf-8"))
-        segs = sorted(manifest.get("segments", []), key=lambda s: int(s.get("index", 0)))[:limit]
+        raw_segs = manifest.get("segments", []) if isinstance(manifest, dict) else []
+        if not isinstance(raw_segs, list):
+            raw_segs = []
+        segs = sorted(
+            (s for s in raw_segs if isinstance(s, dict)),
+            key=lambda s: int(s.get("index", 0)),
+        )[:limit]
 
         has_lineage_fields = any("carried_from" in s for s in segs if isinstance(s, dict))
         seq_samples: list[dict[str, Any]] = []
@@ -946,14 +983,22 @@ def _load_raw_sequences(
         loaded_by_created: dict[str, dict[str, Any]] = {}
 
         for s in segs:
+            if not isinstance(s, dict):
+                continue
             latent_is_full_clip = _parse_latent_is_full_clip(s.get("latent_is_full_clip"))
             if not allow_partial_patches and latent_is_full_clip is False:
                 num_skipped_partial_patches += 1
                 continue
-            stem = s.get("stem")
-            st_path = seq_dir / f"{stem}.safetensors"
-            if not st_path.is_file():
+            raw_stem = s.get("stem")
+            st_path = _resolve_raw_sequence_latent_path(seq_dir, raw_stem)
+            if st_path is None:
+                logger.warning(
+                    "Skipping raw sequence segment with invalid or missing stem %r in sequence %r.",
+                    raw_stem,
+                    seq_name,
+                )
                 continue
+            stem = raw_stem.strip()
             loaded = _read_video_latent_crop(
                 st_path, crop_h=crop_h, crop_w=crop_w, max_tokens=max_tokens
             )

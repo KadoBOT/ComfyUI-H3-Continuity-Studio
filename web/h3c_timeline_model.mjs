@@ -1,15 +1,15 @@
-import * as tracks from './h3c_tracks.mjs?v=cb9837041661';
-import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=e9700a4fe044';
+import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
+import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=1264025414f1';
 import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // H3 Timeline editor model: the timeline JSON, lengths on the H3 frame grid, edits, and the rules that
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=13b1a5354f5a';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=5700b163df21';
-import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=902bbd746f22';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=5700b163df21';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=a8d94bf08c82';
+import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=79c2a7cb0963';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=a8d94bf08c82';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
-import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=58d3d64301fd';
+import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=d4d528502571';
 import {CACHED_REF_COPY, CONTINUITY_PROMPT_COPY} from './h3c_copy.mjs?v=9c6375399648';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
@@ -1913,7 +1913,12 @@ export function serialize(state) {
   return stringifyJSON({
     version: 1,
     ...(requires.length ? { requires } : {}),
-    ...(tracks.enabled(state) ? {tracks:state.tracks} : {}),
+    ...(tracks.enabled(state) ? {tracks:state.tracks.map((t) => {
+      if (!t || typeof t !== 'object' || t.locked !== false) return t;
+      const copy = { ...t };
+      delete copy.locked;
+      return copy;
+    })} : {}),
     ...(state.text_lanes ? {text_lanes:state.text_lanes} : {}),
     ...(state.overlap_switches ? {overlap_switches:state.overlap_switches} : {}),
     prompt: state.prompt,
@@ -2769,6 +2774,8 @@ export function buildAudioIndex(state, trackIndex = null) {
     sceneStarts: null,
     castAppearances: null,
     platePrefix: null,
+    trackOverlaps: null,
+    trackOverlapsByBoxId: null,
   };
 }
 
@@ -3292,6 +3299,10 @@ export function addImportedBox(state, { id = null, frames, importName = '', star
 }
 
 export function removeBox(state, index, context) {
+  const targetBox = state?.boxes?.[index];
+  if (tracks.isBoxOnLockedTrack(state, targetBox)) {
+    throw new Error(tracks.trackLockedMessage(state, targetBox.track));
+  }
   const beforeMarkers = captureMarkersBefore(state);
   const isTracks = tracks.enabled(state);
   let next = null;
@@ -3960,25 +3971,35 @@ export function mentions(text) {
 }
 
 export function assemblePrompt(state, index, renderIndex = null, precomputedActive = null, context = 0) {
-  const audioClips = state.audio_clips ?? [];
-  let view = state;
-  if (audioClips.length) {
-    const active = precomputedActive ?? activeAudioClips(state, index, 0, renderIndex);
-    const inactive = audioClips.filter(clip => !active.includes(clip)).map(clip => clip.slot);
-    if (inactive.length) view = {disabled_refs: [...state.disabled_refs ?? [], ...inactive]};
-  }
   const box = state.boxes[index];
   const carryMs = record(box?.prompt_spec) && context && !isFresh(state, index, renderIndex?.trackIndex ?? null)
     ? Math.round(context * 1000 / FPS)
     : 0;
   const rawBoxPrompt = record(box?.prompt_spec) ? compilePromptSpec(box.prompt_spec, { carryMs }) : box?.prompt;
-  const [shared, prompt] = [state.prompt, rawBoxPrompt].map((part) => withoutDisabledRefs((part ?? '').trim(), view));
+  const rawShared = (state.prompt ?? '').trim();
+  const rawPrompt = (rawBoxPrompt ?? '').trim();
+  const sharedHasAt = rawShared.includes('@');
+  const promptHasAt = rawPrompt.includes('@');
+  let view = state;
+  const audioClips = state.audio_clips ?? [];
+  if (audioClips.length && (sharedHasAt || promptHasAt)) {
+    const active = precomputedActive ?? activeAudioClips(state, index, 0, renderIndex);
+    const activeSet = active.length ? new Set(active) : null;
+    const inactive = [];
+    for (let i = 0; i < audioClips.length; i++) {
+      const clip = audioClips[i];
+      if (!activeSet || !activeSet.has(clip)) inactive.push(clip.slot);
+    }
+    if (inactive.length) view = {disabled_refs: [...state.disabled_refs ?? [], ...inactive]};
+  }
+  const shared = sharedHasAt ? withoutDisabledRefs(rawShared, view) : rawShared;
+  const prompt = promptHasAt ? withoutDisabledRefs(rawPrompt, view) : rawPrompt;
   if (shared && /^(integrated_multimodal_description:|detailed_description:|subject_definitions:|summary:|retention_analysis:|For the target video,|How the reference pictures align)/.test(prompt)
       && prompt.includes('\noverall_soundscape:') && prompt.includes('\nnon_diegetic_music:')
       && prompt.includes('[Shot 1] ')) {
     return prompt.replace('[Shot 1] ', () => `[Shot 1] ${shared} `);
   }
-  return [shared, prompt].filter(Boolean).join('\n\n');
+  return shared && prompt ? `${shared}\n\n${prompt}` : shared || prompt;
 }
 
 export function referenceEnabled(state, name) {
@@ -4286,7 +4307,7 @@ export function switchReference(state, from, to, pools) {
 }
 
 export function withoutDisabledRefs(text, state) {
-  if (!state?.disabled_refs?.length) return text;
+  if (!text || !text.includes('@') || !state?.disabled_refs?.length) return text;
   return text.replace(/(?<![\w@])@(image|audio|video_audio|video)(\d+)(?!\w)/gi, (tag, kind, number) =>
     referenceEnabled(state, `${kind.toLowerCase()}${Number(number)}`) ? tag
       : ['audio', 'video_audio'].includes(kind.toLowerCase()) ? 'the described sound' : 'the described subject');
@@ -4635,12 +4656,37 @@ export function describeBox(state, index, connected, context, renderIndex = null
   }
   const text = assemblePrompt(state, index, renderIndex, activeZero);
   const found = mentions(text);
-  const images = found.filter((item) => item.kind === 'image').map((item) => item.name);
-  const audios = [...new Set([...found.filter((item) => item.kind === 'audio').map((item) => item.name),
-    ...activeForAudios.map(clip => clip.slot)])];
-  const videoAudios = found.filter(item => item.kind === 'video_audio').map(item => item.name);
-  const videos = [...new Set([...found.filter(item => item.kind === 'video').map(item => item.name),
-    ...videoAudios.map(name => name.replace('video_audio', 'video'))])];
+  const images = [];
+  const audios = [];
+  const videoAudios = [];
+  const videos = [];
+  for (let i = 0; i < found.length; i++) {
+    const item = found[i];
+    if (item.kind === 'image') images.push(item.name);
+    else if (item.kind === 'audio') audios.push(item.name);
+    else if (item.kind === 'video_audio') videoAudios.push(item.name);
+    else if (item.kind === 'video') videos.push(item.name);
+  }
+  if (activeForAudios.length) {
+    if (audios.length + activeForAudios.length > 8) {
+      const seen = new Set(audios);
+      for (let i = 0; i < activeForAudios.length; i++) {
+        const slot = activeForAudios[i].slot;
+        if (!seen.has(slot)) { seen.add(slot); audios.push(slot); }
+      }
+    } else {
+      for (let i = 0; i < activeForAudios.length; i++) {
+        const slot = activeForAudios[i].slot;
+        if (!audios.includes(slot)) audios.push(slot);
+      }
+    }
+  }
+  if (videoAudios.length) {
+    for (let i = 0; i < videoAudios.length; i++) {
+      const vName = videoAudios[i].replace('video_audio', 'video');
+      if (!videos.includes(vName)) videos.push(vName);
+    }
+  }
   const refmodsList = renderIndex ? getEffectiveRefmods(state, renderIndex).refmods : effectiveRefmods(state);
   const mods = renderIndex ? renderIndex.refmodsMap : (refmodsList.length ? new Map(refmodsList.map(ref => [ref.slot, ref])) : EMPTY_MAP);
   const problems = [];
@@ -4775,18 +4821,39 @@ export function describeBox(state, index, connected, context, renderIndex = null
     blockers.push(carryBlocker);
   }
   if (tracks.enabled(state)) {
-    const overlaps = renderIndex
-      ? (renderIndex.trackOverlaps ??= tracks.findOverlaps(state, (_, i) => visibleFrames(state, i)))
-      : tracks.findOverlaps(state, (_, i) => visibleFrames(state, i));
-    for (const o of overlaps) {
-      if (o.leftId !== box.id && o.rightId !== box.id) continue;
-      const otherNum = (o.leftId === box.id ? o.rightIndex : o.leftIndex) + 1;
-      const unit = o.overlap === 1 ? 'frame' : 'frames';
-      const msg = `Overlaps Clip ${otherNum} on ${o.trackName} by ${o.overlap} ${unit}. Use Fix overlaps to separate them.`;
-      if (!problems.includes(msg)) {
-        problems.push(msg);
-        const action = { id: 'fix_overlaps', label: 'Fix overlaps', params: { trackId: o.trackId, leftIndex: o.leftIndex, rightIndex: o.rightIndex } };
-        blockers.push({ code: 'track_overlap', message: msg, action, actions: [action] });
+    let boxOverlaps;
+    if (renderIndex) {
+      if (!renderIndex.trackOverlapsByBoxId) {
+        const overlaps = (renderIndex.trackOverlaps ??= tracks.findOverlaps(state, (_, i) => visibleFrames(state, i, ti)));
+        const byId = new Map();
+        for (let i = 0; i < overlaps.length; i++) {
+          const o = overlaps[i];
+          let leftList = byId.get(o.leftId);
+          if (!leftList) { leftList = []; byId.set(o.leftId, leftList); }
+          leftList.push(o);
+          if (o.rightId !== o.leftId) {
+            let rightList = byId.get(o.rightId);
+            if (!rightList) { rightList = []; byId.set(o.rightId, rightList); }
+            rightList.push(o);
+          }
+        }
+        renderIndex.trackOverlapsByBoxId = byId;
+      }
+      boxOverlaps = renderIndex.trackOverlapsByBoxId.get(box.id);
+    } else {
+      boxOverlaps = tracks.findOverlaps(state, (_, i) => visibleFrames(state, i, ti));
+    }
+    if (boxOverlaps) {
+      for (const o of boxOverlaps) {
+        if (o.leftId !== box.id && o.rightId !== box.id) continue;
+        const otherNum = (o.leftId === box.id ? o.rightIndex : o.leftIndex) + 1;
+        const unit = o.overlap === 1 ? 'frame' : 'frames';
+        const msg = `Overlaps Clip ${otherNum} on ${o.trackName} by ${o.overlap} ${unit}. Use Fix overlaps to separate them.`;
+        if (!problems.includes(msg)) {
+          problems.push(msg);
+          const action = { id: 'fix_overlaps', label: 'Fix overlaps', params: { trackId: o.trackId, leftIndex: o.leftIndex, rightIndex: o.rightIndex } };
+          blockers.push({ code: 'track_overlap', message: msg, action, actions: [action] });
+        }
       }
     }
   }
@@ -4811,7 +4878,7 @@ export function describeBox(state, index, connected, context, renderIndex = null
     ? (renderIndex.allowedFxHits ??= fxHits(allowedContext))
     : fxHits(allowedContext);
   const warnings = [...swapWarnings(state, index, renderIndex), ...lintScreenFxWithAllowed(box.prompt ?? '', allowedFxHits).map((item) => item.message)];
-  const prevIndex = tracks.previousIndex(state, index, true, ti);
+  const prevIndex = (ti || !tracks.enabled(state)) ? prevAdj : tracks.previousIndex(state, index, true, null);
   if (prevIndex != null) {
     const prevBox = state.boxes[prevIndex];
     const continuous = !fresh;
@@ -5220,6 +5287,9 @@ function shiftTrackClips(state, trackId, fromStart, delta, excludeIds = new Set(
 export function setClipRetime(state, index, { speed, reverse, audio_pitch_preserve, reset = false, rippleMarkers } = {}) {
   const box = state?.boxes?.[index];
   if (!box || box.freeze) return null;
+  if (tracks.isBoxOnLockedTrack(state, box)) {
+    throw new Error(tracks.trackLockedMessage(state, box.track));
+  }
   const beforeMarkers = captureMarkersBefore(state, rippleMarkers);
   if (reset) {
     delete box.speed;
@@ -5268,6 +5338,9 @@ export function setClipRetime(state, index, { speed, reverse, audio_pitch_preser
 export function trimClip(state, index, { trim_in, trim_out, rippleMarkers } = {}) {
   const box = state?.boxes?.[index];
   if (!box) throw new Error(`Clip ${index + 1} not found.`);
+  if (tracks.isBoxOnLockedTrack(state, box)) {
+    throw new Error(tracks.trackLockedMessage(state, box.track));
+  }
   const rendered = renderedFrames(state, index);
   if (rendered < 1) throw new Error(`Clip ${index + 1} has no frames to trim.`);
   const beforeMarkers = captureMarkersBefore(state, rippleMarkers);
@@ -5406,6 +5479,9 @@ export function setVisibleFramesByTrim(state, index, targetVisibleFrames, { ripp
 export function slipClip(state, index, deltaFrames) {
   const box = state?.boxes?.[index];
   if (!box) throw new Error(`Clip ${index + 1} not found.`);
+  if (tracks.isBoxOnLockedTrack(state, box)) {
+    throw new Error(tracks.trackLockedMessage(state, box.track));
+  }
   const rendered = renderedFrames(state, index);
   const prevIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
   const prevOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
@@ -5422,6 +5498,12 @@ export function slideSeam(state, leftIndex, rightIndex, deltaFrames) {
   const left = state?.boxes?.[leftIndex];
   const right = state?.boxes?.[rightIndex];
   if (!left || !right || leftIndex === rightIndex) throw new Error('Slide seam requires two distinct clips.');
+  if (tracks.isBoxOnLockedTrack(state, left)) {
+    throw new Error(tracks.trackLockedMessage(state, left.track));
+  }
+  if (tracks.isBoxOnLockedTrack(state, right)) {
+    throw new Error(tracks.trackLockedMessage(state, right.track));
+  }
   const leftRendered = renderedFrames(state, leftIndex);
   const rightRendered = renderedFrames(state, rightIndex);
   const leftIn = Number.isInteger(left.trim_in) && left.trim_in > 0 ? left.trim_in : 0;
@@ -5469,6 +5551,9 @@ export function slideSeam(state, leftIndex, rightIndex, deltaFrames) {
 export function splitClipAt(state, index, clipLocalFrame, activeTakeCreated = null, patchCreatedById = null) {
   const box = state?.boxes?.[index];
   if (!box) throw new Error(`Clip ${index + 1} not found.`);
+  if (tracks.isBoxOnLockedTrack(state, box)) {
+    throw new Error(tracks.trackLockedMessage(state, box.track));
+  }
   const rendered = renderedFrames(state, index);
   const tIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
   const tOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
