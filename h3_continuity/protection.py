@@ -1946,6 +1946,8 @@ def cache_descriptor(
     }
     if str(context_windows_state) == 'windowed_multi_window':
         desc_out['windowed_x0_stabilization'] = bool(strength > 0.0)
+    if eff_mode == 'wavelet_ot' and _has_spatial_mask(owned):
+        desc_out['spatial_mask_fallback'] = 'photometric'
     if _is_prefixless_patch(owned):
         desc_out['has_prefix_pin'] = False
     if soft_desc is not None:
@@ -3047,6 +3049,15 @@ def _validate_cached_receipt(segment, receipt, cached_receipt, latent):
         raise ValueError(f'{WHO}: cached output spatial mask state does not match current segment; sample again.')
     if prep.get('has_spatial_mask') and (bool(desc.get('spatial_mask_empty', False)) != (not prep.get('spatial_edit_has_active', True))):
         raise ValueError(f'{WHO}: cached output spatial mask activity does not match current segment; sample again.')
+    expected_spatial_fallback = (
+        'photometric'
+        if (prep.get('protection_mode') == 'wavelet_ot'
+            and prep.get('has_spatial_mask')
+            and prep.get('spatial_edit_has_active', True))
+        else None
+    )
+    if desc.get('spatial_mask_fallback') != expected_spatial_fallback:
+        raise ValueError(f'{WHO}: cached output spatial mask fallback does not match current segment; sample again.')
     base_desc = prep.get('base_descriptor') or {}
     for k, v in base_desc.items():
         if desc.get(k) != v:

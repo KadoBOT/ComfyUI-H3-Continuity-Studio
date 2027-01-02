@@ -52,6 +52,8 @@ def make_spatial_patch(
                 spatial_grid[:, :, tok, :, w_lat // 2 :] = 1.0
     elif mask_pattern == "single_pixel":
         spatial_grid[:, :, ctx_tok:gen_end, 0, 0] = 1.0
+    elif mask_pattern == "all_ones":
+        spatial_grid[:, :, ctx_tok:gen_end] = 1.0
     else:
         raise ValueError(f"Unknown mask_pattern: {mask_pattern}")
 
@@ -1275,19 +1277,25 @@ class WaveletOTSpatialMaskFallbackTest(unittest.TestCase):
                             self.assertIs(call.kwargs.get("match_mean"), False)
                             self.assertIsNotNone(call.kwargs.get("spatial_photo_targets"))
 
-                    receipt = owned.protection_receipt
-                    self.assertTrue(receipt.complete)
-                    self.assertEqual(receipt.descriptor.get("protection_mode"), "wavelet_ot")
-                    self.assertIs(receipt.descriptor.get("spatial_mask"), True)
-                    self.assertEqual(receipt.descriptor.get("spatial_mask_reference"), "host_base")
-                    self.assertEqual(receipt.descriptor.get("spatial_mask_fallback"), "photometric")
-                    self.assertNotIn("spatial_mask_empty", receipt.descriptor)
+                        receipt = owned.protection_receipt
+                        self.assertTrue(receipt.complete)
+                        self.assertEqual(receipt.descriptor.get("protection_mode"), "wavelet_ot")
+                        self.assertIs(receipt.descriptor.get("spatial_mask"), True)
+                        self.assertEqual(receipt.descriptor.get("spatial_mask_reference"), "host_base")
+                        self.assertEqual(receipt.descriptor.get("spatial_mask_fallback"), "photometric")
+                        self.assertNotIn("spatial_mask_empty", receipt.descriptor)
 
-                    # Receipt serialization & validate_save round-trip preserves spatial_mask_fallback.
-                    raw_receipt = protection.serialize_receipt(receipt, normal["samples"])
-                    restored_receipt = protection.deserialize_receipt(raw_receipt)
-                    self.assertIsNotNone(restored_receipt)
-                    self.assertEqual(restored_receipt.descriptor.get("spatial_mask_fallback"), "photometric")
+                        # cache_descriptor, receipt serialization, and validate_save round-trip preserve spatial_mask_fallback.
+                        cache_desc = protection.cache_descriptor(owned, strength=0.80, mode="wavelet_ot")
+                        self.assertIs(cache_desc.get("has_spatial_mask"), True)
+                        self.assertEqual(cache_desc.get("spatial_mask_fallback"), "photometric")
+                        raw_receipt = protection.serialize_receipt(receipt, normal["samples"])
+                        restored_receipt = protection.deserialize_receipt(raw_receipt)
+                        self.assertIsNotNone(restored_receipt)
+                        self.assertEqual(restored_receipt.descriptor.get("spatial_mask_fallback"), "photometric")
+                        cached_latent = dict(normal, **{protection.RECEIPT_KEY: restored_receipt})
+                        validated = protection.validate_save(owned, cached_latent)
+                        self.assertEqual(validated.get("spatial_mask_fallback"), "photometric")
 
                     # Measurable RGB exposure error reduction on active pixels after _stabilize_packed.
                     expected_in = model.model.latent_format.process_in(base_video.float())
@@ -1336,6 +1344,8 @@ class WaveletOTSpatialMaskFallbackTest(unittest.TestCase):
                         patcher(), latent, plan, enabled=True, strength=0.70, mode=other_mode
                     ).args
                     run(model, prepared, steps=2)
+                    cache_desc = protection.cache_descriptor(owned, strength=0.70, mode=other_mode)
+                self.assertNotIn("spatial_mask_fallback", cache_desc)
                 self.assertNotIn("spatial_mask_fallback", owned.protection_receipt.descriptor)
                 self.assertNotIn("wavelet_ot spatial fallback", info)
 
@@ -1501,8 +1511,8 @@ class WaveletOTSpatialMaskFallbackTest(unittest.TestCase):
         self.assertEqual(owned.protection_receipt.descriptor.get("spatial_mask_fallback"), "photometric")
 
     def test_wavelet_ot_spatial_mask_edge_patterns_moving_partial_phase0_single_pixel_and_empty(self):
-        """Moving, partial-empty, phase0-empty, single-pixel, and all-empty masks run cleanly in wavelet_ot mode with bit-exact frozen pixels."""
-        for pattern in ("partial_empty_tokens", "phase0_empty", "single_pixel", "empty", "moving"):
+        """Moving, partial-empty, phase0-empty, single-pixel, all-ones, and all-empty masks run cleanly in wavelet_ot mode with bit-exact frozen pixels."""
+        for pattern in ("partial_empty_tokens", "phase0_empty", "single_pixel", "all_ones", "empty", "moving"):
             with self.subTest(pattern=pattern):
                 if pattern == "moving":
                     latent, plan, front, base_video, ctx_tok, gen_end = make_spatial_patch(
@@ -1566,6 +1576,85 @@ class WaveletOTSpatialMaskFallbackTest(unittest.TestCase):
                         self.assertTrue(
                             torch.equal(out_v[:, :, ctx_tok:gen_end].masked_select(frozen_edit), expected_frozen)
                         )
+
+    def test_wavelet_ot_spatial_mask_cache_descriptor_and_stale_cached_receipt_rejection(self):
+        """cache_descriptor records spatial_mask_fallback for spatially masked wavelet_ot and _validate_cached_receipt rejects stale pre-fallback receipts."""
+        import copy
+
+        latent, plan, front, _, _, _ = make_spatial_patch(ending=True, has_spatial_mask=True, mask_pattern="half")
+        descriptor = dict(method=protection.METHOD, source_box="box_1", source_index=1, source_stamp=[1, 2])
+        anchor_clip = torch.randn(1, 24, 12, 4, 4) * 0.35 + 0.2
+
+        # Unmasked wavelet_ot segment must NOT set spatial_mask_fallback in cache_descriptor.
+        unmasked_latent, unmasked_plan, unmasked_front = carried(context=39, ending=True)
+        unmasked_plan.timeline = {"patch": "patch_unmasked_1", "box": "box_1", "patch_kind": "ai_chunk"}
+
+        with (
+            mock.patch.object(protection, "load_anchors", return_value=(front, None, descriptor)),
+            mock.patch.object(protection, "load_anchor_clip", return_value=(anchor_clip, 0)),
+            mock.patch.object(protection, "_current_source"),
+        ):
+            # 1. cache_descriptor differentiates spatially masked wavelet_ot from unmasked and non-wavelet modes.
+            masked_wav_desc = protection.cache_descriptor(plan, strength=0.80, mode="wavelet_ot")
+            self.assertIs(masked_wav_desc.get("has_spatial_mask"), True)
+            self.assertEqual(masked_wav_desc.get("spatial_mask_fallback"), "photometric")
+
+            unmasked_wav_desc = protection.cache_descriptor(unmasked_plan, strength=0.80, mode="wavelet_ot")
+            self.assertIs(unmasked_wav_desc.get("has_spatial_mask"), False)
+            self.assertNotIn("spatial_mask_fallback", unmasked_wav_desc)
+
+            for other_mode in ("full", "photometric", "contrast_only"):
+                other_desc = protection.cache_descriptor(plan, strength=0.80, mode=other_mode)
+                self.assertIs(other_desc.get("has_spatial_mask"), True)
+                self.assertNotIn("spatial_mask_fallback", other_desc)
+
+            # 2. Live run + cached receipt round-trip through validate_save -> _validate_cached_receipt.
+            model, prepared, owned, _ = protection.H3C_ContinuityProtection.execute(
+                patcher(), latent, plan, enabled=True, strength=0.80, mode="wavelet_ot"
+            ).args
+            (normal, _), _ = run(model, prepared, steps=2)
+            raw_receipt = protection.serialize_receipt(owned.protection_receipt, normal["samples"])
+
+            # Valid cached receipt passes validate_save via _validate_cached_receipt.
+            valid_cached = protection.deserialize_receipt(copy.deepcopy(raw_receipt))
+            self.assertIs(valid_cached.from_cache, True)
+            validated = protection.validate_save(owned, dict(normal, **{protection.RECEIPT_KEY: valid_cached}))
+            self.assertEqual(validated.get("spatial_mask_fallback"), "photometric")
+
+            # Stale pre-PR-#785 cached receipt (missing spatial_mask_fallback) must be rejected.
+            stale_raw = copy.deepcopy(raw_receipt)
+            stale_raw["descriptor"].pop("spatial_mask_fallback", None)
+            stale_cached = protection.deserialize_receipt(stale_raw)
+            with self.assertRaisesRegex(ValueError, "spatial mask fallback"):
+                protection.validate_save(owned, dict(normal, **{protection.RECEIPT_KEY: stale_cached}))
+
+            # Mismatched fallback value must also be rejected.
+            wrong_raw = copy.deepcopy(raw_receipt)
+            wrong_raw["descriptor"]["spatial_mask_fallback"] = "contrast_only"
+            wrong_cached = protection.deserialize_receipt(wrong_raw)
+            with self.assertRaisesRegex(ValueError, "spatial mask fallback"):
+                protection.validate_save(owned, dict(normal, **{protection.RECEIPT_KEY: wrong_cached}))
+
+            # 3. Empty spatial mask in wavelet_ot omits spatial_mask_fallback and passes validate_save;
+            #    injecting spatial_mask_fallback='photometric' on an empty mask must be rejected.
+            empty_latent, empty_plan, empty_front, _, _, _ = make_spatial_patch(
+                ending=True, has_spatial_mask=True, mask_pattern="empty"
+            )
+            e_model, e_prepared, e_owned, _ = protection.H3C_ContinuityProtection.execute(
+                patcher(), empty_latent, empty_plan, enabled=True, strength=0.80, mode="wavelet_ot"
+            ).args
+            (e_normal, _), _ = run(e_model, e_prepared, steps=2)
+            e_raw = protection.serialize_receipt(e_owned.protection_receipt, e_normal["samples"])
+            self.assertNotIn("spatial_mask_fallback", e_raw["descriptor"])
+            e_valid = protection.deserialize_receipt(copy.deepcopy(e_raw))
+            e_validated = protection.validate_save(e_owned, dict(e_normal, **{protection.RECEIPT_KEY: e_valid}))
+            self.assertNotIn("spatial_mask_fallback", e_validated)
+
+            e_bad_raw = copy.deepcopy(e_raw)
+            e_bad_raw["descriptor"]["spatial_mask_fallback"] = "photometric"
+            e_bad = protection.deserialize_receipt(e_bad_raw)
+            with self.assertRaisesRegex(ValueError, "spatial mask fallback"):
+                protection.validate_save(e_owned, dict(e_normal, **{protection.RECEIPT_KEY: e_bad}))
 
 
 if __name__ == "__main__":
