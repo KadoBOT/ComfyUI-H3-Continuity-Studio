@@ -417,7 +417,7 @@ def joins(sequence, index, directory, entry):
 def _parent(child, parent):
     """Whether `child` recorded `parent` as the render it continued from. Context noise changes the carried frames,
     so such a child's latents never match its parent's end exactly."""
-    return bool(child.get("carried_from")) and child["carried_from"] == parent.get("created")
+    return bool(child.get("carried_from")) and store.matches_lineage(parent, child.get("carried_from"))
 
 
 def _window(folder, entry, tokens, first):
