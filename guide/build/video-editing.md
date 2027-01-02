@@ -36,7 +36,15 @@ Press ++enter++ to seek to the entered position (values outside the Timeline are
 
 ### Keyboard shortcuts and mouse gestures
 
-Plain-key shortcuts stay active across Studio whenever focus is outside text inputs, textareas, selects, and dialogs.
+Plain-key shortcuts stay active across Studio whenever focus is outside text inputs, textareas, selects, and dialogs. Press ++?++ or ++ctrl+slash++ to open the **Keyboard Shortcuts & Command Palette** modal, where you can:
+
+- **Switch NLE keymap presets:** Choose **H3 Default**, **DaVinci Resolve**, **Premiere Pro**, or **Final Cut Pro** from the **Keymap preset** selector. Presets update live key dispatch, keycap badges, and button tooltips across Studio immediately.
+- **Remap any action inline:** Switch between the **Studio** and **Take Compare** scope tabs, click any keycap button, and press a new key or modifier combination. Press ++esc++ to cancel capture without closing the dialog, or ++backspace++ to unbind an action. Customized rows show a per-row **Reset** button, and **Reset to preset** restores all bindings to the active preset. (`Esc` and `Ctrl+/` remain reserved so dialogs and the shortcut modal are always reachable.)
+- **Resolve conflicts safely:** Binding a key already used in the same scope shows an inline conflict banner with **Swap**, **Reassign**, and **Cancel** options. **Studio** and **Take Compare** scopes are isolated so each workspace can reuse keys without conflicting.
+- **Adjust character shortcut mode:** Choose **Single key**, **Require Alt+Shift**, or **Off** (WCAG 2.2 SC 2.1.4). All four NLE presets and custom single-character bindings honor the active shortcut mode.
+- **Back up or share keymaps:** Use **Export JSON** and **Import JSON** in the modal header to save or load your preset, shortcut mode, and custom overrides.
+
+The table below lists the **H3 Default** keymap:
 
 | Shortcut or gesture | Action |
 | --- | --- |

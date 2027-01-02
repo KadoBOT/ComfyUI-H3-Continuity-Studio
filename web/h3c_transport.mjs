@@ -4,8 +4,13 @@
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { decorateIcon, icon, setIconLabel } from './h3c_icons.mjs?v=614983894ecd';
 import { bindActionButton, syncToggleButton } from './h3c_a11y.mjs?v=07682f0adb7b';
-import { FrameCaptureController } from './h3c_frame_capture.mjs?v=a530004385c6';
-import { formatLabelWithShortcut, normalizeShortcutMode } from './h3c_shortcuts.mjs?v=62b097868bb8';
+import { FrameCaptureController } from './h3c_frame_capture.mjs?v=d7627579d6ab';
+import {
+  formatLabelWithShortcut,
+  formatShortcutHint,
+  normalizeShortcutMode,
+  resolvePrefsInput,
+} from './h3c_shortcuts.mjs?v=6b69e91a8cf8';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 import { RANGE_EDIT_COPY } from './h3c_copy.mjs?v=57ebc74834cd';
 
@@ -394,10 +399,11 @@ export function formatRangeBadge(range, rangeIn = null, rangeOut = null, fps = F
 }
 
 export class StageTransport {
-  constructor({ fps = FPS, shortcutMode = 'single' } = {}) {
+  constructor({ fps = FPS, shortcutMode = 'single', shortcutPrefs = null } = {}) {
     injectStyle();
     this.fps = fps;
-    this.shortcutMode = normalizeShortcutMode(shortcutMode);
+    this.shortcutPrefs = resolvePrefsInput(shortcutPrefs ?? shortcutMode);
+    this.shortcutMode = this.shortcutPrefs.mode;
     this.frame = null;
     this.totalFrames = null;
     this._editingTimecode = false;
@@ -490,7 +496,7 @@ export class StageTransport {
 
     this.timecodeEl = el('button', 'h3c-tr-timecode', formatTimecode(0, this.fps));
     this.timecodeEl.type = 'button';
-    this.timecodeEl.title = formatLabelWithShortcut('Jump to timecode or frame', 'jumpTimecode', this.shortcutMode);
+    this.timecodeEl.title = formatLabelWithShortcut('Jump to timecode or frame', 'jumpTimecode', this.shortcutPrefs ?? this.shortcutMode);
     this.timecodeEl.addEventListener('click', () => this.openTimecodeInput());
 
     this.timecodeInput = el('input', 'h3c-tr-timecode-input');
@@ -630,7 +636,7 @@ export class StageTransport {
     this.splitButton = iconBtn('scissors', 'Split clip at playhead', 'Split clip at playhead (S)', () => {
       emit('h3c-split', { frame: this.frame ?? 0 });
     }, 'h3c-tr-split');
-    this.setShortcutMode(this.shortcutMode);
+    this.setShortcutPrefs(this.shortcutPrefs);
     this.branchButton = iconBtn('branch', 'Branch clip', 'Branch new continuation from playhead', () => {
       emit('h3c-branch', { frame: this.frame ?? 0 });
     }, 'h3c-tr-branch');
@@ -685,10 +691,16 @@ export class StageTransport {
     if (!hasVideo) {
       return 'Capture unavailable: render a clip or load a video first';
     }
-    const mode = this.shortcutMode ?? 'single';
-    if (mode === 'off') return 'Capture current frame as PNG, save to Slots, pin to Cast, or Match Frame';
-    if (mode === 'modifier') return 'Capture frame or Match Frame (Alt+Shift+F · Alt+Shift+G PNG · Alt+Shift+R Match)';
-    return 'Capture frame or Match Frame (F · Shift+G PNG · Shift+F Match)';
+    const prefs = this.shortcutPrefs ?? resolvePrefsInput(this.shortcutMode ?? 'single');
+    const captureHint = formatShortcutHint('frameCapture', prefs);
+    const grabHint = formatShortcutHint('grabFrame', prefs);
+    const matchHint = formatShortcutHint('matchFrame', prefs);
+    const parts = [];
+    if (captureHint) parts.push(captureHint);
+    if (grabHint) parts.push(`${grabHint} PNG`);
+    if (matchHint) parts.push(`${matchHint} Match`);
+    if (!parts.length) return 'Capture current frame as PNG, save to Slots, pin to Cast, or Match Frame';
+    return `Capture frame or Match Frame (${parts.join(' · ')})`;
   }
 
   setAudioMeterAvailable(available) {
@@ -850,13 +862,18 @@ export class StageTransport {
     return true;
   }
 
-  setShortcutMode(mode = 'single') {
-    const normalized = normalizeShortcutMode(mode);
-    this.shortcutMode = normalized;
+  setShortcutPrefs(prefs = undefined) {
+    this._lastShortcutPrefsInput = prefs ?? this.shortcutPrefs ?? this.shortcutMode;
+    const normalized = resolvePrefsInput(this._lastShortcutPrefsInput);
+    this.shortcutPrefs = normalized;
+    this.shortcutMode = normalized.mode;
     setIconLabel(this.revButton, formatLabelWithShortcut('Rewind', 'shuttleBack', normalized));
     setIconLabel(this.fwdButton, formatLabelWithShortcut('Fast forward', 'shuttleForward', normalized));
     setIconLabel(this.inButton, formatLabelWithShortcut('Mark In at playhead', 'markIn', normalized));
     setIconLabel(this.outButton, formatLabelWithShortcut('Mark Out at playhead', 'markOut', normalized));
+    if (this.clearRangeButton) {
+      this.clearRangeButton.title = formatLabelWithShortcut('Clear marked range', 'clearRange', normalized);
+    }
     setIconLabel(this.splitButton, formatLabelWithShortcut('Split clip at playhead', 'split', normalized));
     if (this.timecodeEl) {
       this.timecodeEl.title = formatLabelWithShortcut('Jump to timecode or frame', 'jumpTimecode', normalized);
@@ -864,6 +881,22 @@ export class StageTransport {
     if (this.frameCaptureButton) {
       this.frameCaptureButton.title = this._captureTooltip(Boolean(this.hasVideo));
     }
+    if (this.playButton) {
+      syncToggleButton(this.playButton, {
+        pressed: this.playing,
+        label: 'Play',
+        title: formatLabelWithShortcut(this.playing ? 'Pause' : 'Play', 'togglePlayback', normalized),
+        iconKey: this.playing ? 'pause' : 'play',
+        createIcon: icon,
+      });
+    }
+    return normalized;
+  }
+
+  setShortcutMode(mode = 'single') {
+    const normalized = normalizeShortcutMode(mode);
+    const nextPrefs = { ...(this.shortcutPrefs ?? resolvePrefsInput(normalized)), mode: normalized };
+    this.setShortcutPrefs(nextPrefs);
     return normalized;
   }
 
@@ -953,7 +986,11 @@ export class StageTransport {
     if (Object.hasOwn(state, 'rangeOut')) this.rangeOut = Number.isFinite(state.rangeOut) ? state.rangeOut : null;
     if (Object.hasOwn(state, 'loop')) this.loop = Boolean(state.loop);
     if (Object.hasOwn(state, 'readOnly')) this.readOnly = Boolean(state.readOnly);
-    if (Object.hasOwn(state, 'shortcutMode')) {
+    if (Object.hasOwn(state, 'shortcutPrefs') && state.shortcutPrefs) {
+      if (state.shortcutPrefs !== this._lastShortcutPrefsInput && state.shortcutPrefs !== this.shortcutPrefs) {
+        this.setShortcutPrefs(state.shortcutPrefs);
+      }
+    } else if (Object.hasOwn(state, 'shortcutMode')) {
       const nextMode = normalizeShortcutMode(state.shortcutMode);
       if (nextMode !== this.shortcutMode) {
         this.setShortcutMode(nextMode);
@@ -972,7 +1009,7 @@ export class StageTransport {
     syncToggleButton(this.playButton, {
       pressed: this.playing,
       label: 'Play',
-      title: this.playing ? 'Pause (Space)' : 'Play (Space)',
+      title: formatLabelWithShortcut(this.playing ? 'Pause' : 'Play', 'togglePlayback', this.shortcutPrefs ?? this.shortcutMode),
       iconKey: this.playing ? 'pause' : 'play',
       createIcon: icon,
     });
