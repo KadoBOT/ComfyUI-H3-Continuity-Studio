@@ -287,6 +287,58 @@ class ProxyMediaTests(unittest.TestCase):
             self.assertFalse(os.path.exists(dst))
             self.assertEqual([f for f in os.listdir(out_dir) if f.startswith(".proxy_")], [])
 
+    def test_proxy_encoder_threads_bounded_and_passed_to_video_stream(self) -> None:
+        self.assertTrue(hasattr(self.media, "_proxy_encoder_threads"))
+        for cpu_count, expected in [(None, 2), (1, 1), (2, 1), (4, 2), (8, 2), (32, 2)]:
+            with mock.patch("h3_continuity.media.os.cpu_count", return_value=cpu_count):
+                threads = self.media._proxy_encoder_threads()
+                self.assertEqual(threads, expected)
+                self.assertGreaterEqual(threads, 1)
+                self.assertLessEqual(threads, 2)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            src = os.path.join(tmpdir, "seg_threads.mp4")
+            dst = os.path.join(tmpdir, ".proxies", "half", "seg_threads.mp4")
+            _make_synthetic_mp4(src, width=192, height=128, frames=6, fps=24, with_audio=False)
+            seen_threads = []
+            real_add = self.media._add_video_stream
+
+            def _spy_add_video_stream(*args, **kwargs):
+                seen_threads.append(kwargs.get("threads"))
+                return real_add(*args, **kwargs)
+
+            with (
+                mock.patch("h3_continuity.media.os.cpu_count", return_value=16),
+                mock.patch.object(self.media, "_add_video_stream", side_effect=_spy_add_video_stream),
+            ):
+                self.media.transcode_proxy_video(src, dst, "half")
+            self.assertEqual(seen_threads, [2])
+
+    def test_transcode_proxy_video_audio_loop_cancellation_leaves_no_temp_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            src = os.path.join(tmpdir, "seg_audio_cancel.mp4")
+            out_dir = os.path.join(tmpdir, ".proxies", "half")
+            dst = os.path.join(out_dir, "seg_audio_cancel.mp4")
+            # Keep video_frames < _CANCEL_CHECK_INTERVAL (16) so the video loop checks cancel only once (frame 0),
+            # while 0.5s of 48kHz AAC yields ~24 audio frames (> 16), ensuring call #4 occurs inside the audio loop.
+            _make_synthetic_mp4(src, width=192, height=128, frames=12, fps=24, with_audio=True, audio_rate=48000)
+
+            class _AudioCancelled(RuntimeError):
+                pass
+
+            checks = {"n": 0}
+
+            def cancel_in_audio():
+                checks["n"] += 1
+                if checks["n"] >= 4:
+                    raise _AudioCancelled("cancelled in audio loop")
+
+            with self.assertRaises(_AudioCancelled):
+                self.media.transcode_proxy_video(src, dst, "half", check_cancel=cancel_in_audio)
+            self.assertEqual(checks["n"], 4)
+            self.assertFalse(os.path.exists(dst))
+            self.assertEqual([f for f in os.listdir(out_dir) if f.startswith(".proxy_")], [])
+
     def test_transcode_proxy_video_uses_replace_with_retry_and_aborts_if_sequence_folder_missing(self) -> None:
         from h3_continuity import atomic_io
 
@@ -1046,6 +1098,12 @@ class ProxyBusyAndDuplicateTests(unittest.TestCase):
             {
                 "has_active_batch": lambda _f: False,
                 "has_active_draft_build": lambda _f: False,
+            },
+        )
+        _stub(
+            "h3_continuity.delivery_queue",
+            {
+                "has_active_job": lambda _f: False,
             },
         )
         self.addCleanup(lambda: [sys.modules.pop(n, None) for n in reversed(added)])
