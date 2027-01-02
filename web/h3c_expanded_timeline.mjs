@@ -9,9 +9,9 @@ import {
   sourceSecondsToTimelineFrame,
 } from './h3c_partial_video.mjs?v=5811a77080bc';
 import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=a8d94bf08c82';
-import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=71573da76125';
+import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=a9b99b6c030e';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=79c2a7cb0963';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=cadb6556ab61';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=d413857691b9';
 import { isSubtitleFile } from './h3c_timed_text.mjs?v=1ab01c6c87d1';
 import {
   addAudioClipKeyframeAtPlayhead,
@@ -69,7 +69,7 @@ import {
   createPixelTrackAdapter,
   bindPointerDrag,
 } from './h3c_timeline_interactions.mjs?v=6417426bb14a';
-import { placeClip } from './h3c_track_editor.mjs?v=18b835425606';
+import { placeClip } from './h3c_track_editor.mjs?v=1b88b14101c6';
 import { formatLabelWithShortcut, normalizeShortcutMode } from './h3c_shortcuts.mjs?v=62b097868bb8';
 import {
   applyClipRetimeEdit,
@@ -2110,21 +2110,12 @@ export class ExpandedTimeline {
       this.connSwitch.append(btn);
     }
     connGroup.append(this.connSwitch);
-    this.roughCutBtn = el('button', 'h3cet-btn');
-    this.roughCutBtn.type = 'button';
-    this.roughCutBtn.dataset.action = 'open-rough-cut-advisor';
-    this.roughCutBtn.title = 'Analyze shot pacing, frozen cut seams & dead air (Zero-GPU Rough-Cut Advisor)';
-    this.roughCutBtn.append(icon('scissors'), el('span', null, 'Rough-Cut'));
-    this.roughCutBtn.addEventListener('click', (event) => {
-      event.stopPropagation();
-      this.openRoughCutAdvisor();
-    });
     this.ctxBar = el('div', 'h3cet-ctx');
     this._buildPersistentCtxBar();
     if (this.editor?.timelineIndex?.expandedBar) {
-      this.controlBar.append(connGroup, this.roughCutBtn, this.editor.timelineIndex.expandedBar, this.ctxBar);
+      this.controlBar.append(connGroup, this.editor.timelineIndex.expandedBar, this.ctxBar);
     } else {
-      this.controlBar.append(connGroup, this.roughCutBtn, this.ctxBar);
+      this.controlBar.append(connGroup, this.ctxBar);
     }
 
     this.legendBar = buildLegendBar();
@@ -4389,7 +4380,6 @@ export class ExpandedTimeline {
     }
 
     this._ctxAddClipBtn.disabled = readOnly;
-    if (this.roughCutBtn) this.roughCutBtn.disabled = !(state?.boxes?.length > 0);
     const badgeDisabled = readOnly || Boolean(editor.promptForm?.hasDrafts?.());
     for (const badge of this.root?.querySelectorAll?.('button.h3cet-thumb-badge.is-disabled') ?? []) {
       badge.disabled = badgeDisabled;
@@ -12719,16 +12709,19 @@ export class ExpandedTimeline {
     return true;
   }
 
-  openRoughCutAdvisor() {
+  openRoughCutAdvisor({ opener = null } = {}) {
     const editor = this.editor;
     if (!editor || !(editor.state?.boxes?.length > 0)) return null;
-    this._closeRoughCutModal?.();
     this._stopInlineVideo();
     this._closeSubPopover();
+    if (typeof editor.openRoughCutAdvisor === 'function') {
+      return editor.openRoughCutAdvisor({ dispatcher: this.root, opener });
+    }
+    this._closeRoughCutModal?.();
     const promise = openRoughCutAdvisorModal({
       editor,
       dispatcher: this.root,
-      opener: this.roughCutBtn,
+      opener,
       onOpen: (closeFn) => { this._closeRoughCutModal = closeFn; },
     });
     promise.finally?.(() => {
@@ -12747,6 +12740,7 @@ export class ExpandedTimeline {
 
   destroy() {
     this._closeRoughCutModal?.();
+    this.editor?._closeRoughCutModal?.();
     this._closeRoughCutModal = null;
     this._endScrub?.();
     this._endDrag?.();
