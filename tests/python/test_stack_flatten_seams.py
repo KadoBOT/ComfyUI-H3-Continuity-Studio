@@ -1,6 +1,7 @@
 """Tests for preserving seam metadata, carried audio prefixes, and overlap assets on stack and CPU-flattened entries."""
 
 import copy
+from dataclasses import asdict
 import json
 import os
 import shutil
@@ -938,7 +939,7 @@ class StackAndFlattenSeamTests(unittest.TestCase):
         self.assertGreaterEqual(float(out_cutaway_jl[:, :join1 + timing.sample_at_frame(4, RATE)].min()), 0.19)
 
     def test_stack_format_version_3_invalidates_v2_cached_stack(self):
-        self.assertEqual(stacks.STACK_FORMAT_VERSION, 3)
+        self.assertGreaterEqual(stacks.STACK_FORMAT_VERSION, 3)
         duck_patch = {"id": "p_duck", "kind": "audio_patch", "in_frame": 4, "out_frame": 20, "audio_mode": "duck", "gain_db": -6.0}
         tl, manifest, _, seg2 = self._two_clip_continuing_setup(clip2_patches=[duck_patch])
         v3_digest = stacks.sources(self.folder, tl, 1, seg2, manifest=manifest)
@@ -946,6 +947,31 @@ class StackAndFlattenSeamTests(unittest.TestCase):
         with mock.patch.object(stacks, "STACK_FORMAT_VERSION", 2):
             v2_digest = stacks.sources(self.folder, tl, 1, seg2, manifest=manifest)
         self.assertNotEqual(v2_digest, v3_digest)
+
+    def test_stack_format_version_4_and_exit_mode_invalidate_cached_stack(self):
+        self.assertEqual(stacks.STACK_FORMAT_VERSION, 4)
+        tl_keep, manifest_keep, _, seg2, _ = self._three_clip_fast_patch_setup(
+            {"kind": "ai_chunk", "in_frame": 17, "out_frame": 34, "exit_mode": "keep_ending", "audio_mode": "keep_original"},
+            f2=51,
+            patch_id="p_v4_keep",
+        )
+        v4_digest = stacks.sources(self.folder, tl_keep, 1, seg2, manifest=manifest_keep)
+        self.assertIsNotNone(v4_digest)
+        with mock.patch.object(stacks, "STACK_FORMAT_VERSION", 3):
+            v3_digest = stacks.sources(self.folder, tl_keep, 1, seg2, manifest=manifest_keep)
+        self.assertNotEqual(v3_digest, v4_digest)
+
+        tl_cont, manifest_cont, _, seg2_c, _ = self._three_clip_fast_patch_setup(
+            {"kind": "ai_chunk", "in_frame": 17, "out_frame": 34, "exit_mode": "continue_to_end", "audio_mode": "keep_original"},
+            f2=51,
+            patch_id="p_v4_keep",
+        )
+        # Reuse the exact same patch file and timestamps so only exit_mode differs in the timeline.
+        manifest_cont["segments"] = manifest_keep["segments"]
+        manifest_cont["patches"] = manifest_keep["patches"]
+        cont_digest = stacks.sources(self.folder, tl_cont, 1, seg2, manifest=manifest_cont)
+        self.assertIsNotNone(cont_digest)
+        self.assertNotEqual(v4_digest, cont_digest)
 
     def test_archived_takes_mismatched_length_and_silent_audio_source_take(self):
         t1 = "2026-12-01T15:00:00"
@@ -1154,11 +1180,20 @@ class StackAndFlattenSeamTests(unittest.TestCase):
         self.assertTrue(media.continuation_seam_eligible(seg1, flat_entry))
         self.assertIsNone(media.carried_local_sample(seg1, timing.sample_at_frame(f1, RATE), flat_entry, 0, RATE))
 
-    def _three_clip_fast_patch_setup(self, patch_spec, *, trim_in=0, trim_out=None, patch_id="p_fast"):
+    def _three_clip_fast_patch_setup(
+        self,
+        patch_spec,
+        *,
+        f2=34,
+        trim_in=0,
+        trim_out=None,
+        patch_id="p_fast",
+        include_patch_window=True,
+    ):
         t1 = "2026-12-01T17:00:00"
         t2 = "2026-12-01T17:01:00"
         t3 = "2026-12-01T17:02:00"
-        f1, f2, f3, ctx = 56, 34, 34, 22
+        f1, f3, ctx = 56, 34, 22
         pin2 = {"start_tick": 2, "ticks": 8}
         pin3 = {"start_tick": 1, "ticks": 4}
 
@@ -1192,6 +1227,15 @@ class StackAndFlattenSeamTests(unittest.TestCase):
         )
         p_entry["patch"] = patch_id
         p_entry["base_take"] = t2
+        if include_patch_window:
+            win = patches.compute_window(
+                f2,
+                ctx,
+                int(patch_spec["in_frame"]),
+                int(patch_spec["out_frame"]),
+                patch_spec.get("exit_mode") or "keep_ending",
+            )
+            p_entry["patch_window"] = asdict(win)
 
         b2_kwargs = {"cut": False, "exact": True, "patches": [dict(patch_spec, id=patch_id)]}
         if trim_in:
@@ -1217,12 +1261,13 @@ class StackAndFlattenSeamTests(unittest.TestCase):
         return tl, manifest, seg1, seg2, seg3
 
     def test_single_pass_interior_ai_patch_preserves_continuity_and_stream_copy(self):
-        ctx, f1, f2 = 22, 56, 34
+        ctx, f1, f2 = 22, 56, 51
         for kind in ("ai_chunk", "keyframe_chunk"):
             with self.subTest(kind=kind):
                 patch_id = f"p_int_{kind}"
                 tl, manifest, seg1, seg2, seg3 = self._three_clip_fast_patch_setup(
-                    {"kind": kind, "in_frame": 4, "out_frame": 20, "audio_mode": "keep_original"},
+                    {"kind": kind, "in_frame": 17, "out_frame": 34, "audio_mode": "keep_original"},
+                    f2=f2,
                     patch_id=patch_id,
                 )
                 active = stacks._active_patches(self.folder, tl, manifest, 1, seg2)
@@ -1341,22 +1386,99 @@ class StackAndFlattenSeamTests(unittest.TestCase):
         self.assertNotIn("base_frames", st_tail)
         self.assertFalse(media.continuation_seam_eligible(st_tail, seg3_t))
 
+    def test_single_pass_snapped_boundaries_and_continue_to_end_gate_regenerated_ends(self):
+        ctx, f1 = 22, 56
+        end1 = timing.sample_at_frame(f1, RATE)
+
+        for include_window in (True, False):
+            suffix = "win" if include_window else "fallback"
+
+            # 1. exit_mode="continue_to_end" with out_frame < played regenerates the clip tail.
+            with self.subTest(case="continue_to_end", include_window=include_window):
+                tl_c, manifest_c, seg1_c, seg2_c, seg3_c = self._three_clip_fast_patch_setup(
+                    {
+                        "kind": "ai_chunk",
+                        "in_frame": 17,
+                        "out_frame": 34,
+                        "exit_mode": "continue_to_end",
+                        "audio_mode": "keep_original",
+                    },
+                    f2=51,
+                    patch_id=f"p_cte_{suffix}",
+                    include_patch_window=include_window,
+                )
+                view_c, _ = stacks.substitute(self.folder, tl_c, manifest_c, 3, 16)
+                st_c = view_c["segments"][1]
+                self.assertEqual(st_c["context_frames"], ctx)
+                self.assertTrue(media.continuation_seam_eligible(seg1_c, st_c))
+                self.assertEqual(
+                    media.carried_local_sample(seg1_c, end1, st_c, 0, RATE),
+                    media.carried_local_sample(seg1_c, end1, seg2_c, 0, RATE),
+                )
+                self.assertNotIn("base_created", st_c)
+                self.assertNotIn("base_frames", st_c)
+                self.assertFalse(media.continuation_seam_eligible(st_c, seg3_c))
+
+            # 2. Head-snapping: in_frame=4 on ctx=22 snaps edit_start_l=22 (snapped_start=0), regenerating frame 0.
+            with self.subTest(case="head_snap", include_window=include_window):
+                tl_h, manifest_h, seg1_h, seg2_h, seg3_h = self._three_clip_fast_patch_setup(
+                    {"kind": "ai_chunk", "in_frame": 4, "out_frame": 20, "audio_mode": "keep_original"},
+                    f2=34,
+                    patch_id=f"p_hsnap_{suffix}",
+                    include_patch_window=include_window,
+                )
+                view_h, _ = stacks.substitute(self.folder, tl_h, manifest_h, 3, 16)
+                st_h = view_h["segments"][1]
+                self.assertEqual(st_h["context_frames"], 0)
+                self.assertNotIn("carried_from", st_h)
+                self.assertNotIn("carried_audio", st_h)
+                self.assertNotIn("audio_pin", st_h)
+                self.assertNotIn("overlap", st_h["video"])
+                self.assertFalse(media.continuation_seam_eligible(seg1_h, st_h))
+                self.assertIsNone(media.carried_local_sample(seg1_h, end1, st_h, 0, RATE))
+                # Outgoing tail (frames 29..33) remains suffix-pinned and intact.
+                self.assertEqual(st_h.get("base_created"), seg2_h["created"])
+                self.assertEqual(st_h.get("base_frames"), seg2_h["frames"])
+                self.assertEqual(st_h.get("base_offset_frames"), ctx)
+                self.assertTrue(media.continuation_seam_eligible(st_h, seg3_h))
+
+            # 3. Tail-snapping: out_frame=30 on ctx=22, f2=34 leaves total_l - out_l = 4 < GRID_BASE, regenerating tail.
+            with self.subTest(case="tail_snap", include_window=include_window):
+                tl_t, manifest_t, seg1_t, seg2_t, seg3_t = self._three_clip_fast_patch_setup(
+                    {"kind": "ai_chunk", "in_frame": 17, "out_frame": 30, "audio_mode": "keep_original"},
+                    f2=34,
+                    patch_id=f"p_tsnap_{suffix}",
+                    include_patch_window=include_window,
+                )
+                view_t, _ = stacks.substitute(self.folder, tl_t, manifest_t, 3, 16)
+                st_t = view_t["segments"][1]
+                self.assertEqual(st_t["context_frames"], ctx)
+                self.assertTrue(media.continuation_seam_eligible(seg1_t, st_t))
+                self.assertEqual(
+                    media.carried_local_sample(seg1_t, end1, st_t, 0, RATE),
+                    media.carried_local_sample(seg1_t, end1, seg2_t, 0, RATE),
+                )
+                self.assertNotIn("base_created", st_t)
+                self.assertNotIn("base_frames", st_t)
+                self.assertFalse(media.continuation_seam_eligible(st_t, seg3_t))
+
     def test_single_pass_trimmed_fast_path_patches_respect_trim_boundaries(self):
-        ctx, f1, f2 = 22, 56, 34
+        ctx, f1, f2 = 22, 56, 51
         end1 = timing.sample_at_frame(f1, RATE)
         native_end2 = timing.sample_at_frame(ctx + f2, RATE)
 
         # 1. Tail-trimmed fast-path patch: incoming continuity preserved, outgoing tail lineage disabled.
         tl_to, manifest_to, seg1_to, seg2_to, seg3_to = self._three_clip_fast_patch_setup(
-            {"kind": "ai_chunk", "in_frame": 4, "out_frame": 20, "audio_mode": "keep_original"},
-            trim_out=24,
+            {"kind": "ai_chunk", "in_frame": 17, "out_frame": 34, "audio_mode": "keep_original"},
+            f2=f2,
+            trim_out=40,
             patch_id="p_trim_out",
         )
         view_to, _ = stacks.substitute(self.folder, tl_to, manifest_to, 3, 16)
         st_to = view_to["segments"][1]
 
         self.assertEqual(st_to["context_frames"], ctx)
-        self.assertEqual(st_to["played"], 24)
+        self.assertEqual(st_to["played"], 40)
         self.assertTrue(media.continuation_seam_eligible(seg1_to, st_to))
         self.assertEqual(
             media.carried_local_sample(seg1_to, end1, st_to, 0, RATE),
@@ -1365,11 +1487,12 @@ class StackAndFlattenSeamTests(unittest.TestCase):
         self.assertNotIn("base_created", st_to)
         self.assertNotIn("base_frames", st_to)
         self.assertFalse(media.continuation_seam_eligible(st_to, seg3_to))
-        self.assertIsNone(media.carried_local_sample(st_to, timing.sample_at_frame(ctx + 24, RATE), seg3_to, 0, RATE))
+        self.assertIsNone(media.carried_local_sample(st_to, timing.sample_at_frame(ctx + 40, RATE), seg3_to, 0, RATE))
 
         # 2. Head-trimmed fast-path patch: incoming continuity disabled, outgoing tail lineage preserved with offset.
         tl_ti, manifest_ti, seg1_ti, seg2_ti, seg3_ti = self._three_clip_fast_patch_setup(
-            {"kind": "ai_chunk", "in_frame": 8, "out_frame": 20, "audio_mode": "keep_original"},
+            {"kind": "ai_chunk", "in_frame": 17, "out_frame": 34, "audio_mode": "keep_original"},
+            f2=f2,
             trim_in=6,
             patch_id="p_trim_in",
         )
