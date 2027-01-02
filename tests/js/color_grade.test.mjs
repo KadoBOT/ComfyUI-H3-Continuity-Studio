@@ -11,6 +11,9 @@ import {
   buildCssFilterFallback,
   validateLutName,
   WebGL2ColorGradeRenderer,
+  CubeLutCache,
+  ColorGradeController,
+  LUT_RETRY_COOLDOWN_MS,
 } from '../../web/h3c_color_grade.mjs';
 import * as model from '../../web/h3c_timeline_model.mjs';
 
@@ -189,4 +192,97 @@ test('WebGL2ColorGradeRenderer handles webglcontextlost and webglcontextrestored
 
   renderer.destroy();
   assert.equal(listeners.size, 0);
+});
+
+test('CubeLutCache reports HTTP, parse, and network errors, respects 5s retry cooldown, and retries immediately on invalidate()', async () => {
+  let nowMs = 10000;
+  let mode = 'http404';
+  let fetchCount = 0;
+  const events = [];
+
+  const cache = new CubeLutCache({
+    now: () => nowMs,
+    retryCooldownMs: LUT_RETRY_COOLDOWN_MS,
+    fetchImpl: async (url) => {
+      fetchCount += 1;
+      if (mode === 'http404') return { ok: false, status: 404, async text() { return ''; } };
+      if (mode === 'parse') return { ok: true, status: 200, async text() { return 'LUT_3D_SIZE 99\n0 0 0\n'; } };
+      if (mode === 'network') throw new Error('ECONNREFUSED');
+      if (mode === 'ok') return { ok: true, status: 200, async text() { return makeIdentityCube3D(2); } };
+      throw new Error(`unexpected ${url}`);
+    },
+  });
+  cache.subscribe((ev) => events.push(ev));
+
+  // HTTP 404 error
+  await cache.ensureLoaded('missing.cube');
+  assert.equal(fetchCount, 1);
+  assert.equal(cache.getError('missing.cube')?.code, 'http');
+  assert.match(cache.getError('missing.cube')?.message ?? '', /missing\.cube/);
+  assert.match(cache.getError('missing.cube')?.message ?? '', /404/);
+
+  // Within 5s cooldown: does not refetch
+  nowMs += 2000;
+  assert.equal(cache.ensureLoaded('missing.cube'), null);
+  assert.equal(fetchCount, 1);
+
+  // Manual invalidate() clears cooldown and allows immediate retry
+  mode = 'parse';
+  cache.invalidate();
+  await cache.ensureLoaded('missing.cube');
+  assert.equal(fetchCount, 2);
+  assert.equal(cache.getError('missing.cube')?.code, 'parse');
+  assert.match(cache.getError('missing.cube')?.message ?? '', /LUT_3D_SIZE/);
+
+  // After 5s cooldown expires: retries automatically and handles network error
+  nowMs += LUT_RETRY_COOLDOWN_MS + 1;
+  mode = 'network';
+  await cache.ensureLoaded('missing.cube');
+  assert.equal(fetchCount, 3);
+  assert.equal(cache.getError('missing.cube')?.code, 'network');
+  assert.match(cache.getError('missing.cube')?.message ?? '', /ECONNREFUSED/);
+
+  // Recovery after invalidate() + valid LUT
+  mode = 'ok';
+  cache.invalidate();
+  const parsed = await cache.ensureLoaded('missing.cube');
+  assert.equal(fetchCount, 4);
+  assert.equal(parsed?.kind, '3D');
+  assert.equal(cache.get('missing.cube')?.size, 2);
+  assert.equal(cache.getError('missing.cube'), null);
+  assert.ok(events.some((ev) => ev.type === 'lut-loaded' && ev.lutName === 'missing.cube'));
+});
+
+test('ColorGradeController tracks fallback status and clears warnings when bypassed or neutral', () => {
+  const statuses = [];
+  const controller = new ColorGradeController({
+    onStatusChange: (status) => statuses.push(status),
+  });
+  const canvas = { hidden: true, width: 0, height: 0, getContext: () => null };
+  controller.mountPane('a', canvas);
+  const video = { style: { filter: '' }, videoWidth: 320, videoHeight: 180, readyState: 4 };
+
+  const resActive = controller.renderPane('a', video, {
+    grade: { exposure: 1.0, enabled: true },
+    lookLut: null,
+  });
+  controller.updateStatus([resActive]);
+  assert.equal(resActive.fallbackActive, true);
+  assert.equal(controller.status.fallbackActive, true);
+  assert.match(controller.status.message, /3D LUTs are inactive/i);
+  assert.match(video.style.filter, /brightness\(/);
+
+  controller.setBypass(true);
+  const resBypass = controller.renderPane('a', video, {
+    grade: { exposure: 1.0, enabled: true },
+    lookLut: null,
+  });
+  controller.updateStatus([resBypass]);
+  assert.equal(resBypass.fallbackActive, false);
+  assert.equal(controller.status.fallbackActive, false);
+  assert.equal(controller.status.message, '');
+  assert.equal(video.style.filter, '');
+  assert.equal(statuses.length, 2);
+
+  controller.destroy();
 });

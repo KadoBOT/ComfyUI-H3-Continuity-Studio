@@ -4,7 +4,7 @@
 import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
 import {formatDuration} from './h3c_render_watch.mjs?v=d0f0d995ed54';
-import * as model from './h3c_timeline_model.mjs?v=8d5e03757ae6';
+import * as model from './h3c_timeline_model.mjs?v=6d6580d5e2da';
 import {isBoxOnLockedTrack} from './h3c_tracks.mjs?v=9ff01949afc2';
 
 export const VRAM_ESTIMATE_ENDPOINT = '/h3c/timeline/vram/estimate';

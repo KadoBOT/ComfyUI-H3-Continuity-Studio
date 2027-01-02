@@ -697,3 +697,423 @@ export class WebGL2ColorGradeRenderer {
     this.webgl2Available = false;
   }
 }
+
+// ---------------------------------------------------------------------------
+// Shared .cube LUT cache & color-grade controller for SequencePlayer & ComparePlayer
+// ---------------------------------------------------------------------------
+
+export const LUT_RETRY_COOLDOWN_MS = 5000;
+export const WEBGL2_FALLBACK_WARNING =
+  'WebGL2 unavailable: using CSS filter fallback (3D LUTs are inactive and scopes show ungraded video).';
+
+export class CubeLutCache {
+  constructor({ fetchImpl = null, retryCooldownMs = LUT_RETRY_COOLDOWN_MS, now = () => Date.now() } = {}) {
+    this._fetchImpl = typeof fetchImpl === 'function'
+      ? fetchImpl
+      : (typeof fetch === 'function' ? fetch.bind(globalThis) : null);
+    this._retryCooldownMs = Math.max(0, Number(retryCooldownMs) || 0);
+    this._now = typeof now === 'function' ? now : () => Date.now();
+    this._cache = new Map();
+    this._inFlight = new Map();
+    this._failedAt = new Map();
+    this._errors = new Map();
+    this._listeners = new Set();
+  }
+
+  subscribe(listener) {
+    if (typeof listener !== 'function') return () => {};
+    this._listeners.add(listener);
+    return () => { this._listeners.delete(listener); };
+  }
+
+  _emit(event) {
+    for (const listener of Array.from(this._listeners)) {
+      try { listener(event); } catch {}
+    }
+  }
+
+  get(lutName) {
+    const valid = validateLutName(lutName);
+    if (!valid) return null;
+    const entry = this._cache.get(valid);
+    return entry && entry !== 'loading' ? entry : null;
+  }
+
+  has(lutName) {
+    const valid = validateLutName(lutName);
+    return Boolean(valid && this._cache.has(valid));
+  }
+
+  getError(lutName) {
+    const valid = validateLutName(lutName);
+    return valid ? (this._errors.get(valid) ?? null) : null;
+  }
+
+  setParsed(lutName, parsedLut) {
+    if (!lutName) return;
+    const key = validateLutName(lutName) ?? String(lutName);
+    this._failedAt.delete(key);
+    this._errors.delete(key);
+    this._inFlight.delete(key);
+    if (parsedLut) {
+      this._cache.set(key, parsedLut);
+      this._emit({ type: 'lut-loaded', lutName: key, lut: parsedLut });
+    } else {
+      this._cache.delete(key);
+      this._emit({ type: 'lut-cleared', lutName: key });
+    }
+  }
+
+  invalidate() {
+    this._cache.clear();
+    this._inFlight.clear();
+    this._failedAt.clear();
+    this._errors.clear();
+    this._emit({ type: 'lut-cache-invalidated' });
+  }
+
+  clear() {
+    this.invalidate();
+  }
+
+  ensureLoaded(lutName, { force = false, fetchImpl = null } = {}) {
+    const valid = validateLutName(lutName);
+    if (!valid) return null;
+    const existing = this._cache.get(valid);
+    if (existing && existing !== 'loading') return Promise.resolve(existing);
+    if (this._inFlight.has(valid)) return this._inFlight.get(valid);
+
+    const fetchFn = typeof fetchImpl === 'function' ? fetchImpl : this._fetchImpl;
+    if (!fetchFn) return null;
+
+    if (!force) {
+      const failedAt = this._failedAt.get(valid);
+      if (failedAt != null && (this._now() - failedAt) < this._retryCooldownMs) {
+        return null;
+      }
+    }
+
+    this._failedAt.delete(valid);
+    this._cache.set(valid, 'loading');
+    const url = `/h3c/api/v1/luts/${encodeURIComponent(valid)}`;
+
+    const recordError = (code, message, extra = {}) => {
+      if (this._cache.get(valid) === 'loading') this._cache.delete(valid);
+      this._inFlight.delete(valid);
+      this._failedAt.set(valid, this._now());
+      const errObj = { type: 'lut-error', lutName: valid, code, message, ...extra };
+      this._errors.set(valid, errObj);
+      this._emit(errObj);
+      return null;
+    };
+
+    const promise = Promise.resolve()
+      .then(() => fetchFn(url))
+      .then((res) => {
+        if (!res) {
+          return recordError('network', `Failed to load LUT "${valid}": no response from server.`);
+        }
+        if (!res.ok) {
+          const status = Number(res.status) || 0;
+          const statusText = status ? `HTTP ${status}` : 'request failed';
+          return recordError('http', `Failed to load LUT "${valid}" (${statusText}).`, { status });
+        }
+        return Promise.resolve(res.text()).then((text) => {
+          if (!this._inFlight.has(valid)) return null;
+          if (!text || !String(text).trim()) {
+            return recordError('empty', `Failed to load LUT "${valid}": file is empty.`);
+          }
+          try {
+            const parsed = parseCubeLut(text, { name: valid });
+            this._inFlight.delete(valid);
+            this._failedAt.delete(valid);
+            this._errors.delete(valid);
+            this._cache.set(valid, parsed);
+            this._emit({ type: 'lut-loaded', lutName: valid, lut: parsed });
+            return parsed;
+          } catch (err) {
+            const detail = String(err?.message || 'invalid .cube format');
+            return recordError('parse', `Failed to parse LUT "${valid}": ${detail}.`);
+          }
+        });
+      })
+      .catch((err) => {
+        if (!this._inFlight.has(valid)) return null;
+        const detail = String(err?.message || 'network error');
+        return recordError('network', `Failed to load LUT "${valid}": ${detail}.`);
+      });
+
+    this._inFlight.set(valid, promise);
+    return promise;
+  }
+}
+
+export class ColorGradeController {
+  constructor({
+    lutCache = null,
+    fetchImpl = null,
+    retryCooldownMs = LUT_RETRY_COOLDOWN_MS,
+    onRenderRequest = null,
+    onStatusChange = null,
+  } = {}) {
+    this._ownsLutCache = !lutCache;
+    this.lutCache = lutCache ?? new CubeLutCache({ fetchImpl, retryCooldownMs });
+    this._fetchImpl = typeof fetchImpl === 'function' ? fetchImpl : null;
+    this._onRenderRequest = typeof onRenderRequest === 'function' ? onRenderRequest : null;
+    this._onStatusChange = typeof onStatusChange === 'function' ? onStatusChange : null;
+    this._gradeOverrides = new Map();
+    this._lookLutOverride = undefined;
+    this._bypass = false;
+    this._panes = new Map();
+    this._destroyed = false;
+    this._lastStatusKey = '';
+    this._status = Object.freeze({
+      fallbackActive: false,
+      lutErrors: Object.freeze([]),
+      warnings: Object.freeze([]),
+      message: '',
+    });
+
+    this._unsubscribeLut = this.lutCache.subscribe((event) => {
+      if (this._destroyed) return;
+      if (event?.type === 'lut-cache-invalidated') {
+        for (const pane of this._panes.values()) {
+          pane.renderer?.invalidateLuts?.();
+        }
+      }
+      this._onRenderRequest?.(event);
+    });
+  }
+
+  mountPane(id, canvas) {
+    if (this._destroyed || !id || !canvas) return null;
+    if (this._panes.has(id)) {
+      this._panes.get(id)?.renderer?.destroy?.();
+      this._panes.delete(id);
+    }
+    const renderer = new WebGL2ColorGradeRenderer(canvas, {
+      onContextLost: () => {
+        if (!this._destroyed) this._onRenderRequest?.({ type: 'webgl-context-lost', paneId: id });
+      },
+      onContextRestored: () => {
+        if (!this._destroyed) this._onRenderRequest?.({ type: 'webgl-context-restored', paneId: id });
+      },
+    });
+    const entry = { id, canvas, renderer };
+    this._panes.set(id, entry);
+    return entry;
+  }
+
+  getPane(id) {
+    return this._panes.get(id) ?? null;
+  }
+
+  get webgl2Available() {
+    for (const pane of this._panes.values()) {
+      if (pane.renderer?.webgl2Available) return true;
+    }
+    return false;
+  }
+
+  get status() {
+    return this._status;
+  }
+
+  get bypass() {
+    return this._bypass;
+  }
+
+  setBypass(bypass) {
+    if (this._destroyed) return;
+    this._bypass = Boolean(bypass);
+  }
+
+  setSegmentGrade(boxId, grade) {
+    if (!boxId || this._destroyed) return;
+    if (grade == null) {
+      this._gradeOverrides.delete(boxId);
+      return;
+    }
+    const norm = normalizeColorGrade(grade);
+    if (!norm) {
+      this._gradeOverrides.delete(boxId);
+    } else {
+      this._gradeOverrides.set(boxId, norm);
+      if (norm.lut_name) this.ensureLutLoaded(norm.lut_name);
+    }
+  }
+
+  setLookLut(lookLut) {
+    if (this._destroyed) return;
+    this._lookLutOverride = lookLut === undefined ? undefined : normalizeLookLut(lookLut);
+    if (this._lookLutOverride?.lut_name) {
+      this.ensureLutLoaded(this._lookLutOverride.lut_name);
+    }
+  }
+
+  clearOverrides() {
+    if (this._destroyed) return;
+    this._gradeOverrides.clear();
+    this._lookLutOverride = undefined;
+  }
+
+  invalidateLutCache() {
+    if (this._destroyed) return;
+    for (const pane of this._panes.values()) {
+      pane.renderer?.invalidateLuts?.();
+    }
+    this.lutCache.invalidate();
+  }
+
+  setParsedLut(lutName, parsedLut) {
+    if (!lutName || this._destroyed) return;
+    this.lutCache.setParsed(lutName, parsedLut);
+  }
+
+  ensureLutLoaded(lutName, opts = {}) {
+    if (!lutName || this._destroyed) return null;
+    return this.lutCache.ensureLoaded(lutName, { fetchImpl: this._fetchImpl, ...opts });
+  }
+
+  resolveGrade(boxId, baseGrade = null) {
+    if (boxId && this._gradeOverrides.has(boxId)) {
+      return this._gradeOverrides.get(boxId);
+    }
+    return baseGrade ?? null;
+  }
+
+  resolveLookLut(baseLookLut = null) {
+    return this._lookLutOverride !== undefined ? this._lookLutOverride : (baseLookLut ?? null);
+  }
+
+  getActiveCanvas(paneId) {
+    const pane = this._panes.get(paneId);
+    if (!pane?.canvas) return null;
+    if (pane.canvas.hidden) return null;
+    if (!(Number(pane.canvas.width) > 0 && Number(pane.canvas.height) > 0)) return null;
+    return pane.canvas;
+  }
+
+  renderPane(paneId, videoEl, { grade = null, lookLut = null, standbyVideos = [] } = {}) {
+    const pane = this._panes.get(paneId);
+    for (const standby of standbyVideos) {
+      if (standby?.style) standby.style.filter = '';
+    }
+    if (!pane?.canvas) {
+      return { active: false, usedWebgl2: false, fallbackActive: false, lutErrors: [] };
+    }
+
+    const gradeActive = isColorGradeActive(grade);
+    const lookActive = isLookLutActive(lookLut);
+
+    if (this._bypass || !videoEl || (!gradeActive && !lookActive)) {
+      pane.canvas.hidden = true;
+      if (videoEl?.style) videoEl.style.filter = '';
+      return { active: false, usedWebgl2: false, fallbackActive: false, lutErrors: [] };
+    }
+
+    const clipLutName = gradeActive ? validateLutName(grade?.lut_name) : null;
+    const lookLutName = lookActive ? validateLutName(lookLut?.lut_name) : null;
+    if (clipLutName) this.ensureLutLoaded(clipLutName);
+    if (lookLutName) this.ensureLutLoaded(lookLutName);
+
+    const lutErrors = [];
+    const seenErrorLuts = new Set();
+    for (const name of [clipLutName, lookLutName]) {
+      if (!name || seenErrorLuts.has(name)) continue;
+      const err = this.lutCache.getError(name);
+      if (err) {
+        seenErrorLuts.add(name);
+        lutErrors.push(err);
+      }
+    }
+
+    const clipLut = clipLutName ? this.lutCache.get(clipLutName) : null;
+    const lookLutParsed = lookLutName ? this.lutCache.get(lookLutName) : null;
+
+    if (pane.renderer?.webgl2Available) {
+      const rendered = pane.renderer.renderFrame(videoEl, {
+        grade: gradeActive ? grade : null,
+        clipLut,
+        lookLut: lookLutParsed,
+        lookLutIntensity: lookActive ? Number(lookLut.lut_intensity ?? 1) : 0,
+      });
+      if (rendered) {
+        pane.canvas.hidden = false;
+        if (videoEl.style) videoEl.style.filter = '';
+        return { active: true, usedWebgl2: true, fallbackActive: false, lutErrors };
+      }
+    }
+
+    pane.canvas.hidden = true;
+    const cssFilter = gradeActive ? buildCssFilterFallback(grade) : '';
+    if (videoEl.style) {
+      videoEl.style.filter = cssFilter;
+    }
+    const fallbackActive = !pane.renderer?.webgl2Available;
+    return { active: true, usedWebgl2: false, fallbackActive, lutErrors };
+  }
+
+  updateStatus(paneResults = []) {
+    let fallbackActive = false;
+    const lutErrors = [];
+    const seenErrorLuts = new Set();
+
+    for (const res of paneResults) {
+      if (!res) continue;
+      if (res.fallbackActive) fallbackActive = true;
+      for (const err of (res.lutErrors ?? [])) {
+        if (!err?.lutName || seenErrorLuts.has(err.lutName)) continue;
+        seenErrorLuts.add(err.lutName);
+        lutErrors.push({ ...err });
+      }
+    }
+
+    const warnings = [];
+    for (const err of lutErrors) {
+      warnings.push({
+        kind: 'lut-error',
+        lutName: err.lutName,
+        code: err.code,
+        message: err.message,
+      });
+    }
+    if (fallbackActive) {
+      warnings.push({
+        kind: 'webgl2-fallback',
+        code: 'webgl2-unavailable',
+        message: WEBGL2_FALLBACK_WARNING,
+      });
+    }
+
+    const message = warnings.map((w) => w.message).join(' ');
+    const key = JSON.stringify([fallbackActive, warnings.map((w) => [w.kind, w.lutName ?? '', w.code ?? '', w.message])]);
+    if (key !== this._lastStatusKey) {
+      this._lastStatusKey = key;
+      this._status = Object.freeze({
+        fallbackActive,
+        lutErrors: Object.freeze(lutErrors),
+        warnings: Object.freeze(warnings),
+        message,
+      });
+      this._onStatusChange?.(this._status);
+    }
+    return this._status;
+  }
+
+  destroy() {
+    if (this._destroyed) return;
+    this._destroyed = true;
+    this._unsubscribeLut?.();
+    this._unsubscribeLut = null;
+    for (const pane of this._panes.values()) {
+      pane.renderer?.destroy?.();
+    }
+    this._panes.clear();
+    this._gradeOverrides.clear();
+    this._lookLutOverride = undefined;
+    if (this._ownsLutCache) {
+      this.lutCache.clear();
+    }
+  }
+}

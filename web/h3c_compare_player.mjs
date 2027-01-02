@@ -6,12 +6,18 @@ import { bindActionButton, syncToggleButton } from './h3c_a11y.mjs?v=07682f0adb7
 import { decorateIcon, icon } from './h3c_icons.mjs?v=9c4c93a4ede6';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 import { seedValue } from './h3c_project.mjs?v=13b1a5354f5a';
-import * as model from './h3c_timeline_model.mjs?v=8d5e03757ae6';
+import * as model from './h3c_timeline_model.mjs?v=6d6580d5e2da';
 import * as tracks from './h3c_tracks.mjs?v=9ff01949afc2';
-import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper } from './h3c_partial_video.mjs?v=518cf47e3c98';
+import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper } from './h3c_partial_video.mjs?v=cfde8d7471d6';
 import { createGuideSvgElement, StageViewportController } from './h3c_stage_viewport.mjs?v=19b6361a6830';
 import { formatLabelWithShortcut, formatShortcutHint, resolvePrefsInput } from './h3c_shortcuts.mjs?v=3b3385518055';
 import { VideoScopesDrawer } from './h3c_video_scopes.mjs?v=96af25537cd6';
+import {
+  normalizeColorGrade,
+  isColorGradeActive,
+  normalizeLookLut,
+  ColorGradeController,
+} from './h3c_color_grade.mjs?v=162dab8eee06';
 
 const STYLE_ID = 'h3ccmp-style';
 export const DRIFT_THRESHOLD_SEC = 0.06;
@@ -56,6 +62,18 @@ const CSS = `
   display: block; width: 100%; height: 100%;
   object-fit: contain; background: var(--h3c-media-bg);
 }
+.h3ccmp-grade-canvas {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  object-fit: contain; z-index: 4; pointer-events: none;
+}
+.h3ccmp-grade-banner {
+  position: absolute; left: 10px; right: 10px; bottom: 10px; z-index: 6;
+  padding: 5px 10px; border-radius: 6px; font-size: 11px; font-weight: 500;
+  line-height: 1.35; pointer-events: none;
+  background: var(--h3c-warning-surface);
+  border: 1px solid var(--h3c-warning-border);
+  color: var(--h3c-warning-text);
+}
 .h3ccmp-root[data-layout="wipe"] .h3ccmp-stage {
   cursor: col-resize;
 }
@@ -94,10 +112,11 @@ const CSS = `
 .h3ccmp-root[data-layout="flip"] .h3ccmp-divider { display: none !important; }
 .h3ccmp-root[data-layout="flip"] .h3ccmp-tag { max-width: calc(100% - 16px); left: 8px; right: auto; }
 .h3ccmp-lead-wrap {
-  position: absolute; inset: 0; z-index: 3;
+  position: absolute; inset: 0;
   background: var(--h3c-media-bg); pointer-events: none;
 }
 .h3ccmp-lead-video {
+  position: relative; z-index: 2;
   display: block; width: 100%; height: 100%;
   object-fit: contain; background: var(--h3c-media-bg);
 }
@@ -771,6 +790,7 @@ export function resolvePrecedingLeadIn(editor, sectionOrTarget, { leadInSec = DE
         const startSec = Math.max(curTrimIn / fps, endSec - windowSec);
         const durationSec = Math.max(0, endSec - startSec);
         if (durationSec > 1e-4) {
+          const curGrade = normalizeColorGrade(curBox?.color_grade);
           return {
             available: true,
             sourceKind: 'same_clip_prefix',
@@ -785,6 +805,7 @@ export function resolvePrecedingLeadIn(editor, sectionOrTarget, { leadInSec = DE
             reverse: false,
             pitchPreserve: true,
             takeEntryFrame: 0,
+            ...(curGrade && isColorGradeActive(curGrade) ? { colorGrade: curGrade } : {}),
             label: `Pre-roll Clip ${boxIndex + 1} (${durationSec.toFixed(1)}s)`,
             reason: '',
           };
@@ -895,6 +916,8 @@ export function resolvePrecedingLeadIn(editor, sectionOrTarget, { leadInSec = DE
     ? curBox.trim_in
     : 0;
 
+  const prevGrade = normalizeColorGrade(prevBox?.color_grade);
+
   return {
     available: true,
     sourceKind: 'preceding_clip',
@@ -909,6 +932,7 @@ export function resolvePrecedingLeadIn(editor, sectionOrTarget, { leadInSec = DE
     reverse,
     pitchPreserve,
     takeEntryFrame,
+    ...(prevGrade && isColorGradeActive(prevGrade) ? { colorGrade: prevGrade } : {}),
     label: `Pre-roll Clip ${prevIndex + 1} (${durationSec.toFixed(1)}s)`,
     reason: '',
   };
@@ -950,6 +974,12 @@ export class ComparePlayer {
     leadInEnabled = false,
     range = null,
     dataset = {},
+    colorGrade = null,
+    leadInColorGrade = null,
+    lookLut = null,
+    lutCache = null,
+    fetchImpl = null,
+    onColorGradeStatus = null,
     shortcutPrefs = null,
     onTimeChange = null,
     onStateChange = null,
@@ -980,7 +1010,15 @@ export class ComparePlayer {
     this._onWipeChange = onWipeChange;
     this._onCandidatesChange = onCandidatesChange;
     this._onLeadInChange = onLeadInChange;
+    this._onColorGradeStatus = typeof onColorGradeStatus === 'function' ? onColorGradeStatus : null;
     this.shortcutPrefs = resolvePrefsInput(shortcutPrefs);
+    this._colorGrade = normalizeColorGrade(colorGrade);
+    this._leadInColorGrade = normalizeColorGrade(leadInColorGrade);
+    this._lookLut = normalizeLookLut(lookLut);
+    this._gradeBypass = false;
+    this._fetchImpl = typeof fetchImpl === 'function'
+      ? fetchImpl
+      : (typeof fetch === 'function' ? fetch.bind(globalThis) : null);
 
     this._destroyed = false;
     this._rafId = null;
@@ -1051,12 +1089,37 @@ export class ComparePlayer {
     this.tagB = el('span', 'h3ccmp-tag h3ccmp-tag-b', this._labelB);
 
     this.viewportA = el('div', 'h3ccmp-viewport h3ccmp-viewport-a');
+    this.gradeCanvasA = document.createElement('canvas');
+    this.gradeCanvasA.className = 'h3ccmp-grade-canvas h3ccmp-grade-canvas-a';
+    this.gradeCanvasA.hidden = true;
+    this.gradeCanvasA.setAttribute('aria-hidden', 'true');
     this.guidesSvgA = createGuideSvgElement('h3csp-guides');
-    this.viewportA.append(this.videoA, this.leadWrapA, this.guidesSvgA);
+    this.viewportA.append(this.videoA, this.leadWrapA, this.gradeCanvasA, this.guidesSvgA);
 
     this.viewportB = el('div', 'h3ccmp-viewport h3ccmp-viewport-b');
+    this.gradeCanvasB = document.createElement('canvas');
+    this.gradeCanvasB.className = 'h3ccmp-grade-canvas h3ccmp-grade-canvas-b';
+    this.gradeCanvasB.hidden = true;
+    this.gradeCanvasB.setAttribute('aria-hidden', 'true');
     this.guidesSvgB = createGuideSvgElement('h3csp-guides');
-    this.viewportB.append(this.videoB, this.leadWrapB, this.guidesSvgB);
+    this.viewportB.append(this.videoB, this.leadWrapB, this.gradeCanvasB, this.guidesSvgB);
+
+    this._gradeWarningBanner = el('div', 'h3ccmp-grade-banner');
+    this._gradeWarningBanner.dataset.role = 'color-grade-warning';
+    this._gradeWarningBanner.setAttribute('role', 'status');
+    this._gradeWarningBanner.setAttribute('aria-live', 'polite');
+    this._gradeWarningBanner.hidden = true;
+
+    this._gradeController = new ColorGradeController({
+      lutCache,
+      fetchImpl: this._fetchImpl,
+      onRenderRequest: () => this.renderColorGradeFrame(),
+      onStatusChange: (status) => this._applyColorGradeStatus(status),
+    });
+    const paneAEntry = this._gradeController.mountPane('a', this.gradeCanvasA);
+    const paneBEntry = this._gradeController.mountPane('b', this.gradeCanvasB);
+    this._gradeRendererA = paneAEntry?.renderer ?? null;
+    this._gradeRendererB = paneBEntry?.renderer ?? null;
 
     const errA = this._createErrorOverlay('a');
     this.errorOverlayA = errA.overlay;
@@ -1086,7 +1149,7 @@ export class ComparePlayer {
     this.divider.append(this.handle);
     this._bindDivider();
 
-    stage.append(this.paneA, this.paneB, this.divider);
+    stage.append(this.paneA, this.paneB, this.divider, this._gradeWarningBanner);
 
     this._viewportController = new StageViewportController({
       root: this.root,
@@ -1314,7 +1377,10 @@ export class ComparePlayer {
 
     this._bindVideoEvents();
     const onScopeFrameEvent = () => {
-      if (!this._destroyed) this._scopesDrawer?.sampleNow();
+      if (!this._destroyed) {
+        this.renderColorGradeFrame({ refreshScopes: !this.paused ? false : true });
+        this._scopesDrawer?.sampleNow();
+      }
     };
     for (const vid of [this.videoA, this.videoB, this.leadVideoA, this.leadVideoB]) {
       if (!vid) continue;
@@ -2278,6 +2344,7 @@ export class ComparePlayer {
           }
           this._leadCursorSec = this._cursorForLeadTime(sec);
           this._syncLeadOverlay();
+          this.renderColorGradeFrame({ refreshScopes: false });
           this._syncScrubber(this._leadCursorSec);
           this._onTimeChange?.(this.currentTime);
         },
@@ -2329,6 +2396,7 @@ export class ComparePlayer {
       this._scopesDrawer?.notifyPlaybackState(false);
     }
     this._syncScrubber(this.virtualTime);
+    this.renderColorGradeFrame({ refreshScopes: true });
     this._scopesDrawer?.sampleNow();
     this._onTimeChange?.(this.currentTime);
   }
@@ -2361,6 +2429,7 @@ export class ComparePlayer {
         }
         this._leadCursorSec = this._cursorForLeadTime(t);
         this._syncLeadOverlay();
+        this.renderColorGradeFrame({ refreshScopes: false });
         this._syncScrubber(this._leadCursorSec);
         this._onTimeChange?.(this.currentTime);
         this._rafId = requestAnimationFrame(tick);
@@ -2389,6 +2458,7 @@ export class ComparePlayer {
         }
       }
       this._syncScrubber(this.virtualTime);
+      this.renderColorGradeFrame({ refreshScopes: false });
       this._onTimeChange?.(this.currentTime);
       this._rafId = requestAnimationFrame(tick);
     };
@@ -2404,10 +2474,22 @@ export class ComparePlayer {
 
   updateSources({
     srcA, srcB, labelA, labelB, canUseB, useBTitle,
-    candidates, indexA, indexB, leadIn, range, dataset, preserveTime = true,
+    candidates, indexA, indexB, leadIn, range, dataset,
+    colorGrade, leadInColorGrade, lookLut, preserveTime = true,
   } = {}) {
     if (this._destroyed) return;
     if (dataset) Object.assign(this.dataset, { view: 'compare', ...dataset });
+    if (colorGrade !== undefined) {
+      this._colorGrade = normalizeColorGrade(colorGrade);
+      this._gradeController?.clearOverrides();
+    }
+    if (leadInColorGrade !== undefined) {
+      this._leadInColorGrade = normalizeColorGrade(leadInColorGrade);
+    }
+    if (lookLut !== undefined) {
+      this._lookLut = normalizeLookLut(lookLut);
+      this._gradeController?.setLookLut(undefined);
+    }
     if (labelA != null) this._labelA = labelA;
     if (labelB != null) this._labelB = labelB;
     if (labelA != null || labelB != null) this._syncTags();
@@ -2507,6 +2589,7 @@ export class ComparePlayer {
       this._onStateChange?.();
     }
     this._syncScrubber(this._pendingTimeA != null ? this._pendingTimeA : this.virtualTime);
+    this.renderColorGradeFrame({ refreshScopes: true });
     this._scopesDrawer?.sampleNow();
   }
 
@@ -2527,6 +2610,7 @@ export class ComparePlayer {
       }
     }
     this._applyLayout();
+    this.renderColorGradeFrame({ refreshScopes: true });
     if (!this.paused) this._scopesDrawer?.notifyPlaybackState(true);
     this._scopesDrawer?.sampleNow();
     this._onLayoutChange?.(next);
@@ -2971,27 +3055,134 @@ export class ComparePlayer {
   _getScopeSources(selectedSource = 'both') {
     if (this._destroyed) return [];
     const inLead = this._leadInActive() && this._inLeadInPhase;
+    const gradedA = this._gradeController?.getActiveCanvas('a') ?? null;
+    const gradedB = this._gradeController?.getActiveCanvas('b') ?? null;
     if (inLead) {
       const leadLabel = this._leadIn?.label || 'Lead-in';
-      const leadA = { id: 'lead-a', slot: 'a', label: leadLabel, video: this.leadVideoA };
+      const leadA = { id: 'lead-a', slot: 'a', label: leadLabel, video: gradedA || this.leadVideoA };
       const hasLeadB = Boolean(this.leadVideoB?.getAttribute?.('src'));
       if (selectedSource === 'b' && hasLeadB) {
-        return [{ id: 'lead-b', slot: 'b', label: leadLabel, video: this.leadVideoB }];
+        return [{ id: 'lead-b', slot: 'b', label: leadLabel, video: gradedB || this.leadVideoB }];
       }
       if (selectedSource === 'both' && this._layout === 'side-by-side' && hasLeadB) {
-        const leadB = { id: 'lead-b', slot: 'b', label: leadLabel, video: this.leadVideoB };
+        const leadB = { id: 'lead-b', slot: 'b', label: leadLabel, video: gradedB || this.leadVideoB };
         return this._swapped ? [leadB, leadA] : [leadA, leadB];
       }
       return [leadA];
     }
-    const srcA = { id: 'a', slot: 'a', label: this._labelA, video: this.videoA };
-    const srcB = { id: 'b', slot: 'b', label: this._labelB, video: this.videoB };
+    const srcA = { id: 'a', slot: 'a', label: this._labelA, video: gradedA || this.videoA };
+    const srcB = { id: 'b', slot: 'b', label: this._labelB, video: gradedB || this.videoB };
     if (selectedSource === 'a') return [srcA];
     if (selectedSource === 'b') return [srcB];
     if (this._layout === 'flip') {
       return [this._flipSide === 'b' ? srcB : srcA];
     }
     return this._swapped ? [srcB, srcA] : [srcA, srcB];
+  }
+
+  // -------------------------------------------------------------------------
+  // Real-time per-pane WebGL2 primary color grading & 3D LUT preview
+  // -------------------------------------------------------------------------
+
+  get webgl2GradingAvailable() {
+    return Boolean(this._gradeController?.webgl2Available);
+  }
+
+  get colorGradeStatus() {
+    return this._gradeController?.status ?? { fallbackActive: false, lutErrors: [], warnings: [], message: '' };
+  }
+
+  _applyColorGradeStatus(status) {
+    const msg = status?.message || '';
+    if (this._gradeWarningBanner) {
+      setText(this._gradeWarningBanner, msg);
+      this._gradeWarningBanner.hidden = !msg;
+    }
+    this._onColorGradeStatus?.(status);
+  }
+
+  setSegmentGrade(boxId, grade) {
+    if (!boxId || this._destroyed) return;
+    this._gradeController?.setSegmentGrade(boxId, grade);
+    this.renderColorGradeFrame();
+  }
+
+  setLookLut(lookLut) {
+    if (this._destroyed) return;
+    this._gradeController?.setLookLut(lookLut);
+    this.renderColorGradeFrame();
+  }
+
+  clearGradeOverrides() {
+    if (this._destroyed) return;
+    this._gradeController?.clearOverrides();
+    this.renderColorGradeFrame();
+  }
+
+  invalidateLutCache() {
+    if (this._destroyed) return;
+    this._gradeController?.invalidateLutCache();
+    this.renderColorGradeFrame();
+  }
+
+  setGradeBypass(bypass) {
+    if (this._destroyed) return;
+    this._gradeBypass = Boolean(bypass);
+    this._gradeController?.setBypass(this._gradeBypass);
+    this.renderColorGradeFrame();
+  }
+
+  setParsedLut(lutName, parsedLut) {
+    if (!lutName || this._destroyed) return;
+    this._gradeController?.setParsedLut(lutName, parsedLut);
+    this.renderColorGradeFrame();
+  }
+
+  _effectiveCompareGrade({ inLead = false } = {}) {
+    if (inLead) {
+      const leadBoxId = this._leadIn?.boxId ?? null;
+      const baseLead = this._leadInColorGrade ?? normalizeColorGrade(this._leadIn?.colorGrade) ?? null;
+      return this._gradeController ? this._gradeController.resolveGrade(leadBoxId, baseLead) : baseLead;
+    }
+    const isBridge = this.dataset?.bridge === '1';
+    if (isBridge) return null;
+    const boxId = this.dataset?.box || null;
+    return this._gradeController ? this._gradeController.resolveGrade(boxId, this._colorGrade) : this._colorGrade;
+  }
+
+  _effectiveLookLut() {
+    return this._gradeController ? this._gradeController.resolveLookLut(this._lookLut) : this._lookLut;
+  }
+
+  renderColorGradeFrame({ refreshScopes = true } = {}) {
+    if (this._destroyed || !this._gradeController) return;
+    this._gradeController.setBypass(this._gradeBypass);
+    const inLead = this._leadInActive() && this._inLeadInPhase;
+    const grade = this._effectiveCompareGrade({ inLead });
+    const lookLut = this._effectiveLookLut();
+
+    const activeVideoA = inLead ? this.leadVideoA : this.videoA;
+    const standbyVideosA = inLead ? [this.videoA] : [this.leadVideoA];
+
+    const hasLeadB = Boolean(this.leadVideoB?.getAttribute?.('src'));
+    const useLeadB = inLead && this._layout === 'side-by-side' && hasLeadB;
+    const activeVideoB = inLead ? (useLeadB ? this.leadVideoB : null) : this.videoB;
+    const standbyVideosB = inLead
+      ? (useLeadB ? [this.videoB] : [this.videoB, this.leadVideoB])
+      : [this.leadVideoB];
+
+    const resA = this._gradeController.renderPane('a', activeVideoA, {
+      grade,
+      lookLut,
+      standbyVideos: standbyVideosA,
+    });
+    const resB = this._gradeController.renderPane('b', activeVideoB, {
+      grade,
+      lookLut,
+      standbyVideos: standbyVideosB,
+    });
+    this._gradeController.updateStatus([resA, resB]);
+    if (refreshScopes && this._scopesDrawer?.open) this._scopesDrawer.sampleNow();
   }
 
   get viewerZoom() { return this._viewportController?.viewerZoom ?? 'fit'; }
@@ -3087,6 +3278,10 @@ export class ComparePlayer {
     this._dividerListeners = [];
     this._scrubberListeners = [];
     this._overflowListeners = [];
+    this._gradeController?.destroy();
+    this._gradeController = null;
+    this._gradeRendererA = null;
+    this._gradeRendererB = null;
     this._viewportController?.destroy();
     this._viewportController = null;
   }
