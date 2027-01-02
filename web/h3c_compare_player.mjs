@@ -6,11 +6,11 @@ import { bindActionButton, syncToggleButton } from './h3c_a11y.mjs?v=07682f0adb7
 import { decorateIcon, icon } from './h3c_icons.mjs?v=614983894ecd';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 import { seedValue } from './h3c_project.mjs?v=13b1a5354f5a';
-import * as model from './h3c_timeline_model.mjs?v=8c63eb7e0297';
+import * as model from './h3c_timeline_model.mjs?v=5f5cb88e6617';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
-import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper } from './h3c_partial_video.mjs?v=5443fe82f2be';
+import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper } from './h3c_partial_video.mjs?v=1c31934192b7';
 import { createGuideSvgElement, StageViewportController } from './h3c_stage_viewport.mjs?v=91c4a50e9bc7';
-import { formatLabelWithShortcut, formatShortcutHint, resolvePrefsInput } from './h3c_shortcuts.mjs?v=6b69e91a8cf8';
+import { formatLabelWithShortcut, formatShortcutHint, resolvePrefsInput } from './h3c_shortcuts.mjs?v=58debefd3487';
 
 const STYLE_ID = 'h3ccmp-style';
 export const DRIFT_THRESHOLD_SEC = 0.06;

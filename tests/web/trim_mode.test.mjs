@@ -1,0 +1,404 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { installDom } from './fake_dom.mjs';
+import * as model from '../../web/h3c_timeline_model.mjs';
+import * as tracks from '../../web/h3c_tracks.mjs';
+import { ExpandedTimeline } from '../../web/h3c_expanded_timeline.mjs';
+import { TimelineHistory } from '../../web/h3c_history.mjs';
+import {
+  CHARACTER_SHORTCUTS,
+  DEFAULT_KEYMAP,
+  STUDIO_SHORTCUTS,
+  matchesActionShortcut,
+  resolvePrefsInput,
+} from '../../web/h3c_shortcuts.mjs';
+
+function setupDom() {
+  installDom();
+  const body = document.createElement('body');
+  document.body = body;
+  document.documentElement = document.createElement('html');
+  globalThis.window = document.createElement('div');
+  const proto = Object.getPrototypeOf(document.createElement('div'));
+  proto.getBoundingClientRect ??= () => ({ left: 0, top: 0, right: 200, bottom: 120, width: 200, height: 120 });
+  proto.matches ??= function matches(selector) {
+    const tag = this.tagName?.toLowerCase() ?? '';
+    return selector.split(',').some((raw) => {
+      const s = raw.trim();
+      if (!s) return false;
+      let rest = s;
+      const attrs = [];
+      rest = rest.replace(/\[([^\]=]+)(?:=(?:"([^"]*)"|'([^']*)'|([^\]]*)))?\]/g, (_, name, v1, v2, v3) => {
+        attrs.push([name.trim(), v1 ?? v2 ?? v3 ?? null]);
+        return '';
+      });
+      const classes = [];
+      rest = rest.replace(/\.([a-zA-Z0-9_-]+)/g, (_, cls) => {
+        classes.push(cls);
+        return '';
+      });
+      const wantTag = rest.trim().toLowerCase();
+      if (wantTag && wantTag !== '*' && wantTag !== tag) return false;
+      for (const cls of classes) if (!this.classList?.contains(cls)) return false;
+      for (const [name, expected] of attrs) {
+        const actual = this.getAttribute?.(name);
+        if (actual == null) return false;
+        if (expected !== null && actual !== expected) return false;
+      }
+      return Boolean(wantTag || classes.length || attrs.length);
+    });
+  };
+  proto.closest ??= function closest(selector) {
+    for (let cur = this; cur; cur = cur.parentNode) {
+      if (cur.matches?.(selector)) return cur;
+    }
+    return null;
+  };
+  proto.setPointerCapture ??= () => {};
+  proto.releasePointerCapture ??= () => {};
+}
+
+function makePointerEvent(type, { clientX = 0, clientY = 0, button = 0, altKey = false, shiftKey = false, target = null } = {}) {
+  return {
+    type,
+    pointerId: 1,
+    button,
+    clientX,
+    clientY,
+    altKey,
+    shiftKey,
+    ctrlKey: false,
+    metaKey: false,
+    target,
+    currentTarget: target,
+    preventDefault() {},
+    stopPropagation() {},
+  };
+}
+
+function makeMockExpandedTimeline(rawState, { renderedIds = null } = {}) {
+  setupDom();
+  let state = model.parseState(JSON.stringify(rawState));
+  const toasts = [];
+  let commits = 0;
+  let undoSteps = 0;
+
+  let et = null;
+  const history = new TimelineHistory({
+    read: () => JSON.stringify(state),
+    identity: () => 'proj-1',
+    apply: (text) => {
+      state = model.parseState(text);
+      et?.render?.();
+    },
+    notify: () => {},
+    group: () => null,
+    flush: () => {},
+  });
+
+  const renderedSet = new Set(renderedIds ?? state.boxes.map((b) => b.id));
+  const editor = {
+    get state() { return state; },
+    set state(next) { state = next; },
+    selected: 0,
+    picked: null,
+    readOnly: [],
+    zoom: 1,
+    playheadFrame: null,
+    audioLanes: [],
+    statusOf(box) {
+      return renderedSet.has(box.id) ? { status: 'done', frames: box.frames } : { status: 'pending' };
+    },
+    isClipRendered(idx) {
+      const b = state.boxes[idx];
+      return Boolean(b && renderedSet.has(b.id));
+    },
+    select(idx) { this.selected = idx; },
+    selectClip(idx) { this.selected = idx; },
+    commit() {
+      commits += 1;
+      history.capture();
+    },
+    host: {
+      showToast(msg) { toasts.push(msg); },
+      undoStep() { undoSteps += 1; },
+      context() { return 39; },
+      maxFrames() { return 362; },
+      shortcutMode() { return 'single'; },
+      getShortcutPrefs() { return resolvePrefsInput({ mode: 'single' }); },
+    },
+  };
+
+  et = new ExpandedTimeline(editor);
+  document.body.append(et.root);
+  et.setActive(true);
+  et.render();
+
+  const undo = () => {
+    const before = history.index;
+    history.undo();
+    return history.index < before;
+  };
+
+  return { et, editor, toasts, getState: () => state, getCommits: () => commits, history, undo };
+}
+
+test('model.slideSeam supports speed-retimed and reversed clips while preserving total duration and tracks alignment', () => {
+  const state = model.parseState(JSON.stringify({
+    version: 1,
+    requires: ['clip-edits-1', 'timeline-tracks-1'],
+    tracks: [{ id: 'v1', name: 'V1', type: 'video' }],
+    boxes: [
+      { id: 'c1', track: 'v1', start: 0, frames: 60, exact: true, speed: 0.5, trim_in: 5, trim_out: 45, prompt: 'A' },
+      { id: 'c2', track: 'v1', start: 80, frames: 60, exact: true, reverse: true, trim_in: 10, trim_out: 50, prompt: 'B' },
+    ],
+  }));
+  // c1 visible: retimed(40, 0.5) = 80; c2 visible: retimed(40, 1) = 40; total = 120
+  assert.equal(model.visibleFrames(state, 0), 80);
+  assert.equal(model.visibleFrames(state, 1), 40);
+
+  // Roll +6 timeline frames right: c1 (+3 src frames at 0.5x => +6 vis), c2 reversed (left edge is trim_out, -6 src frames => -6 vis)
+  const res = model.slideSeam(state, 0, 1, 6);
+  assert.equal(res.delta, 6);
+  assert.equal(state.boxes[0].trim_in, 5);
+  assert.equal(state.boxes[0].trim_out, 48);
+  assert.equal(state.boxes[1].trim_in, 10);
+  assert.equal(state.boxes[1].trim_out, 44);
+  assert.equal(model.visibleFrames(state, 0), 86);
+  assert.equal(model.visibleFrames(state, 1), 34);
+  assert.equal(state.boxes[1].start, 86);
+  assert.equal(model.visibleFrames(state, 0) + model.visibleFrames(state, 1), 120);
+
+  // Odd delta (+3) with 0.5x left clip snaps cleanly to +2 so total duration stays exact
+  const res2 = model.slideSeam(state, 0, 1, 3);
+  assert.equal(res2.delta, 2);
+  assert.equal(model.visibleFrames(state, 0) + model.visibleFrames(state, 1), 120);
+  assert.equal(state.boxes[1].start, model.visibleFrames(state, 0));
+});
+
+test('model.slideClip moves middle clip and trims left/right neighbors reciprocally without altering middle trim or total duration', () => {
+  const state = model.parseState(JSON.stringify({
+    version: 1,
+    requires: ['clip-edits-1', 'timeline-tracks-1'],
+    tracks: [{ id: 'v1', name: 'V1', type: 'video' }],
+    boxes: [
+      { id: 'c1', track: 'v1', start: 0, frames: 60, exact: true, trim_in: 0, trim_out: 40, prompt: 'Left' },
+      { id: 'c2', track: 'v1', start: 40, frames: 50, exact: true, trim_in: 5, trim_out: 35, prompt: 'Mid' },
+      { id: 'c3', track: 'v1', start: 70, frames: 60, exact: true, trim_in: 15, trim_out: 55, prompt: 'Right' },
+    ],
+  }));
+  const totalBefore = model.visibleFrames(state, 0) + model.visibleFrames(state, 1) + model.visibleFrames(state, 2);
+  assert.equal(totalBefore, 110);
+
+  // Slide middle clip +10 frames later
+  const res = model.slideClip(state, 1, 10);
+  assert.equal(res.delta, 10);
+  assert.equal(state.boxes[0].trim_out, 50);
+  assert.equal(state.boxes[1].start, 50);
+  assert.equal(state.boxes[1].trim_in, 5);
+  assert.equal(state.boxes[1].trim_out, 35);
+  assert.equal(state.boxes[2].start, 80);
+  assert.equal(state.boxes[2].trim_in, 25);
+  assert.equal(model.visibleFrames(state, 0) + model.visibleFrames(state, 1) + model.visibleFrames(state, 2), totalBefore);
+
+  // Slide back -25 frames (clamped by right neighbor headroom trim_in=25 -> 0)
+  const resBack = model.slideClip(state, 1, -30);
+  assert.equal(resBack.delta, -25);
+  assert.equal(state.boxes[0].trim_out, 25);
+  assert.equal(state.boxes[1].start, 25);
+  assert.equal(state.boxes[2].start, 55);
+  assert.equal(state.boxes[2].trim_in, undefined); // normalized to 0
+  assert.equal(model.visibleFrames(state, 0) + model.visibleFrames(state, 1) + model.visibleFrames(state, 2), totalBefore);
+
+  // First or last clip cannot slide (missing neighbor)
+  assert.throws(() => model.slideClip(state, 0, 5), /adjacent left and right/i);
+  assert.throws(() => model.slideClip(state, 2, -5), /adjacent left and right/i);
+
+  // Locked track rejects slideClip
+  tracks.setTrackLocked(state, 'v1', true);
+  assert.throws(() => model.slideClip(state, 1, 5), /locked/i);
+});
+
+test('toggleTrimMode shortcut (T) respects SHORTCUT_MODES, avoids Shift+T conflict, and appears in STUDIO_SHORTCUTS', () => {
+  assert.ok(CHARACTER_SHORTCUTS.toggleTrimMode, 'CHARACTER_SHORTCUTS registers toggleTrimMode');
+  assert.ok(DEFAULT_KEYMAP.toggleTrimMode, 'DEFAULT_KEYMAP registers toggleTrimMode');
+  const helpItem = STUDIO_SHORTCUTS.flatMap((g) => g.items).find((it) => it.action === 'toggleTrimMode');
+  assert.ok(helpItem, 'STUDIO_SHORTCUTS lists toggleTrimMode');
+  assert.deepEqual(helpItem.keys, ['T']);
+
+  const singlePrefs = resolvePrefsInput({ mode: 'single' });
+  const modPrefs = resolvePrefsInput({ mode: 'modifier' });
+  const offPrefs = resolvePrefsInput({ mode: 'off' });
+
+  const plainT = { key: 't', code: 'KeyT', shiftKey: false, altKey: false, ctrlKey: false, metaKey: false };
+  const shiftT = { key: 'T', code: 'KeyT', shiftKey: true, altKey: false, ctrlKey: false, metaKey: false };
+  const altShiftY = { key: 'Y', code: 'KeyY', shiftKey: true, altKey: true, ctrlKey: false, metaKey: false };
+
+  assert.equal(matchesActionShortcut(plainT, 'toggleTrimMode', singlePrefs, 'studio'), true);
+  assert.equal(matchesActionShortcut(plainT, 'jumpTimecode', singlePrefs, 'studio'), false);
+  assert.equal(matchesActionShortcut(shiftT, 'toggleTrimMode', singlePrefs, 'studio'), false);
+  assert.equal(matchesActionShortcut(shiftT, 'jumpTimecode', singlePrefs, 'studio'), true);
+
+  assert.equal(matchesActionShortcut(plainT, 'toggleTrimMode', modPrefs, 'studio'), false);
+  assert.equal(matchesActionShortcut(altShiftY, 'toggleTrimMode', modPrefs, 'studio'), true);
+
+  assert.equal(matchesActionShortcut(plainT, 'toggleTrimMode', offPrefs, 'studio'), false);
+});
+
+test('ExpandedTimeline Trim Mode toggle, hit-zone dispatch, and unrendered/frozen exclusion', () => {
+  const { et } = makeMockExpandedTimeline({
+    version: 1,
+    requires: ['clip-edits-1', 'timeline-tracks-1'],
+    tracks: [{ id: 'v1', name: 'V1', type: 'video' }],
+    boxes: [
+      { id: 'c1', track: 'v1', start: 0, frames: 60, exact: true, trim_out: 40, prompt: 'A' },
+      { id: 'c2', track: 'v1', start: 40, frames: 60, exact: true, trim_in: 10, trim_out: 50, prompt: 'B' },
+      { id: 'c3', track: 'v1', start: 80, frames: 60, exact: true, trim_in: 10, prompt: 'C' },
+      { id: 'c4', track: 'v1', start: 130, frames: 48, exact: true, freeze: { source_take: 'T1', source_frame: 0, frames: 48 }, prompt: 'Frozen' },
+      { id: 'c5', track: 'v1', start: 178, frames: 39, prompt: 'Unrendered' },
+    ],
+  }, { renderedIds: ['c1', 'c2', 'c3', 'c4'] });
+
+  assert.equal(et.isTrimMode(), false);
+  assert.equal(et.trimModeBtn.getAttribute('aria-pressed'), 'false');
+
+  et.toggleTrimMode();
+  assert.equal(et.isTrimMode(), true);
+  assert.equal(et.trimModeBtn.getAttribute('aria-pressed'), 'true');
+  assert.equal(et.root.classList.contains('is-trim-mode'), true);
+
+  const midCard = et._videoNodes.get('c2').card;
+  midCard.getBoundingClientRect = () => ({ left: 100, top: 50, right: 300, bottom: 170, width: 200, height: 120 });
+
+  // Near left seam -> Roll (0, 1)
+  assert.deepEqual(
+    et._resolveTrimHitZone({ clientX: 105, clientY: 80, shiftKey: false }, 1, midCard),
+    { mode: 'roll', leftIndex: 0, rightIndex: 1 },
+  );
+  // Near right seam -> Roll (1, 2)
+  assert.deepEqual(
+    et._resolveTrimHitZone({ clientX: 295, clientY: 80, shiftKey: false }, 1, midCard),
+    { mode: 'roll', leftIndex: 1, rightIndex: 2 },
+  );
+  // Upper clip body -> Slip
+  assert.deepEqual(
+    et._resolveTrimHitZone({ clientX: 200, clientY: 75, shiftKey: false }, 1, midCard),
+    { mode: 'slip', index: 1 },
+  );
+  // Lower clip body -> Slide
+  assert.deepEqual(
+    et._resolveTrimHitZone({ clientX: 200, clientY: 140, shiftKey: false }, 1, midCard),
+    { mode: 'slide', index: 1, leftIndex: 0, rightIndex: 2 },
+  );
+  // Upper clip body + Shift -> Slide
+  assert.deepEqual(
+    et._resolveTrimHitZone({ clientX: 200, clientY: 75, shiftKey: true }, 1, midCard),
+    { mode: 'slide', index: 1, leftIndex: 0, rightIndex: 2 },
+  );
+  // First clip lower body (no left neighbor) -> falls back to Slip
+  const firstCard = et._videoNodes.get('c1').card;
+  firstCard.getBoundingClientRect = () => ({ left: 0, top: 50, right: 100, bottom: 170, width: 100, height: 120 });
+  assert.deepEqual(
+    et._resolveTrimHitZone({ clientX: 50, clientY: 140, shiftKey: false }, 0, firstCard),
+    { mode: 'slip', index: 0 },
+  );
+  // Frozen and unrendered clips -> null
+  assert.equal(et._resolveTrimHitZone({ clientX: 50, clientY: 80 }, 3, et._videoNodes.get('c4').card), null);
+  assert.equal(et._resolveTrimHitZone({ clientX: 50, clientY: 80 }, 4, et._videoNodes.get('c5').card), null);
+});
+
+test('ExpandedTimeline Slip (Alt-drag & Trim Mode), Roll, Slide show live HUD, commit with single-step undo, and respect track locks', () => {
+  const { et, toasts, getState, undo } = makeMockExpandedTimeline({
+    version: 1,
+    requires: ['clip-edits-1', 'timeline-tracks-1'],
+    tracks: [{ id: 'v1', name: 'V1', type: 'video' }],
+    boxes: [
+      { id: 'c1', track: 'v1', start: 0, frames: 60, exact: true, trim_in: 0, trim_out: 40, prompt: 'A' },
+      { id: 'c2', track: 'v1', start: 40, frames: 60, exact: true, trim_in: 10, trim_out: 50, prompt: 'B' },
+      { id: 'c3', track: 'v1', start: 80, frames: 60, exact: true, trim_in: 15, trim_out: 55, prompt: 'C' },
+    ],
+  });
+
+  // 1) Alt-drag Slip in default Select mode (Trim Mode OFF)
+  const midCard = et._videoNodes.get('c2').card;
+  const pxPerFrame = Math.max(0.5, (et._layout.geom.c2.w || 160) / 40);
+  midCard.dispatchEvent(makePointerEvent('pointerdown', { clientX: 200, clientY: 70, altKey: true, target: midCard }));
+  globalThis.window.dispatchEvent(makePointerEvent('pointermove', { clientX: 200 + Math.round(5 * pxPerFrame), clientY: 70 }));
+  const slipReadout = et.canvasEl.childNodes.find((n) => n.classList?.contains?.('h3cet-drag-readout'));
+  assert.ok(slipReadout && !slipReadout.hidden, 'Slip drag shows live delta HUD');
+  assert.match(slipReadout.textContent, /^Slip \+5f · \[15, 55\)/);
+  globalThis.window.dispatchEvent(makePointerEvent('pointerup', { clientX: 200 + Math.round(5 * pxPerFrame), clientY: 70 }));
+
+  assert.equal(getState().boxes[1].trim_in, 15);
+  assert.equal(getState().boxes[1].trim_out, 55);
+  assert.equal(getState().boxes[1].start, 40);
+  assert.equal(getState().boxes[2].start, 80);
+
+  // Single-step undo reverts Slip
+  assert.equal(undo(), true);
+  assert.equal(getState().boxes[1].trim_in, 10);
+  assert.equal(getState().boxes[1].trim_out, 50);
+
+  // 2) Trim Mode Roll drag on seam between c1 and c2
+  et.setTrimMode(true);
+  const c2Card = et._videoNodes.get('c2').card;
+  c2Card.getBoundingClientRect = () => ({ left: 100, top: 50, right: 300, bottom: 170, width: 200, height: 120 });
+  const rollPxPerFrame = Math.max(0.5, (et._layout.geom.c1.w || 160) / 40);
+  c2Card.dispatchEvent(makePointerEvent('pointerdown', { clientX: 104, clientY: 80, target: c2Card }));
+  globalThis.window.dispatchEvent(makePointerEvent('pointermove', { clientX: 104 + Math.round(6 * rollPxPerFrame), clientY: 80 }));
+  const rollReadout = et.canvasEl.childNodes.find((n) => n.classList?.contains?.('h3cet-drag-readout'));
+  assert.ok(rollReadout && !rollReadout.hidden, 'Roll drag shows live delta HUD');
+  assert.match(rollReadout.textContent, /^Roll \+6f · L\[0, 46\) R\[16, 50\)/);
+  globalThis.window.dispatchEvent(makePointerEvent('pointerup', { clientX: 104 + Math.round(6 * rollPxPerFrame), clientY: 80 }));
+
+  assert.equal(getState().boxes[0].trim_out, 46);
+  assert.equal(getState().boxes[1].trim_in, 16);
+  assert.equal(getState().boxes[1].start, 46);
+  assert.equal(getState().boxes[2].start, 80);
+
+  // Single-step undo reverts Roll
+  assert.equal(undo(), true);
+  assert.equal(getState().boxes[0].trim_out, 40);
+  assert.equal(getState().boxes[1].trim_in, 10);
+  assert.equal(getState().boxes[1].start, 40);
+
+  // 3) Trim Mode Slide drag on lower half of c2
+  const c2CardSlide = et._videoNodes.get('c2').card;
+  c2CardSlide.getBoundingClientRect = () => ({ left: 100, top: 50, right: 300, bottom: 170, width: 200, height: 120 });
+  const slidePxPerFrame = Math.max(0.5, (et._layout.geom.c2.w || 160) / 40);
+  c2CardSlide.dispatchEvent(makePointerEvent('pointerdown', { clientX: 200, clientY: 145, target: c2CardSlide }));
+  globalThis.window.dispatchEvent(makePointerEvent('pointermove', { clientX: 200 + Math.round(8 * slidePxPerFrame), clientY: 145 }));
+  const slideReadout = et.canvasEl.childNodes.find((n) => n.classList?.contains?.('h3cet-drag-readout'));
+  assert.ok(slideReadout && !slideReadout.hidden, 'Slide drag shows live delta HUD');
+  assert.match(slideReadout.textContent, /^Slide \+8f · L\[0, 48\) R\[23, 55\)/);
+  globalThis.window.dispatchEvent(makePointerEvent('pointerup', { clientX: 200 + Math.round(8 * slidePxPerFrame), clientY: 145 }));
+
+  assert.equal(getState().boxes[0].trim_out, 48);
+  assert.equal(getState().boxes[1].start, 48);
+  assert.equal(getState().boxes[1].trim_in, 10);
+  assert.equal(getState().boxes[1].trim_out, 50);
+  assert.equal(getState().boxes[2].start, 88);
+  assert.equal(getState().boxes[2].trim_in, 23);
+
+  // Single-step undo reverts all 3 clips from Slide
+  assert.equal(undo(), true);
+  assert.equal(getState().boxes[0].trim_out, 40);
+  assert.equal(getState().boxes[1].start, 40);
+  assert.equal(getState().boxes[2].start, 80);
+  assert.equal(getState().boxes[2].trim_in, 15);
+
+  // 4) Locked track blocks Slip, Roll, and Slide and shows locked toast
+  tracks.setTrackLocked(getState(), 'v1', true);
+  et.render();
+  const lockedCard = et._videoNodes.get('c2').card;
+  lockedCard.getBoundingClientRect = () => ({ left: 100, top: 50, right: 300, bottom: 170, width: 200, height: 120 });
+  const prevToasts = toasts.length;
+  // Slip attempt
+  lockedCard.dispatchEvent(makePointerEvent('pointerdown', { clientX: 200, clientY: 70, target: lockedCard }));
+  // Roll attempt
+  lockedCard.dispatchEvent(makePointerEvent('pointerdown', { clientX: 104, clientY: 80, target: lockedCard }));
+  // Slide attempt
+  lockedCard.dispatchEvent(makePointerEvent('pointerdown', { clientX: 200, clientY: 145, target: lockedCard }));
+  assert.equal(toasts.length, prevToasts + 3);
+  assert.ok(toasts.slice(prevToasts).every((m) => /locked/i.test(m)));
+});

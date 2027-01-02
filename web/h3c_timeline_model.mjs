@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=13b1a5354f5a';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=8c63eb7e0297';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=5f5cb88e6617';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=33fd225a7b54';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=8c63eb7e0297';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=5f5cb88e6617';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=d4d528502571';
 import {CACHED_REF_COPY, CONTINUITY_PROMPT_COPY} from './h3c_copy.mjs?v=57ebc74834cd';
@@ -5522,7 +5522,121 @@ export function slipClip(state, index, deltaFrames) {
   return { trim_in: nextIn, trim_out: nextOut, delta: actual };
 }
 
-// Slide the shared cut seam between adjacent clips in lockstep (left.trim_out, right.trim_in, and right.start in tracks mode).
+function _hasInsertedBridgeBefore(state, index) {
+  const br = bridgeOf(state, index);
+  return Boolean(br && !br.bypass && bridgeMode(br) === 'insert');
+}
+
+// Find immediately adjacent left and right clips on the same video track (excluding inserted bridge spacers).
+export function findAdjacentNeighbors(state, index) {
+  const boxes = state?.boxes;
+  const mid = boxes?.[index];
+  if (!mid) return { leftIndex: null, rightIndex: null };
+  if (tracks.enabled(state)) {
+    const midStart = mid.start;
+    const midEnd = midStart + visibleFrames(state, index);
+    let leftIndex = null;
+    let rightIndex = null;
+    for (let i = 0; i < boxes.length; i += 1) {
+      if (i === index) continue;
+      const b = boxes[i];
+      if (!b || b.track !== mid.track) continue;
+      const bStart = b.start;
+      const bEnd = bStart + visibleFrames(state, i);
+      if (leftIndex === null && bEnd === midStart) leftIndex = i;
+      if (rightIndex === null && bStart === midEnd) rightIndex = i;
+    }
+    return { leftIndex, rightIndex };
+  }
+  const leftIndex = index > 0 && !_hasInsertedBridgeBefore(state, index) ? index - 1 : null;
+  const rightIndex = index + 1 < boxes.length && !_hasInsertedBridgeBefore(state, index + 1) ? index + 1 : null;
+  return { leftIndex, rightIndex };
+}
+
+function _findSourceLenForVisible(targetVis, minSrc, maxSrc, spd) {
+  if (targetVis < 1) return null;
+  if (spd === DEFAULT_CLIP_SPEED) {
+    return targetVis >= minSrc && targetVis <= maxSrc ? targetVis : null;
+  }
+  const center = Math.max(minSrc, Math.min(maxSrc, Math.round(targetVis * spd)));
+  const radius = Math.max(2, Math.ceil(spd) + 1);
+  for (let offset = 0; offset <= radius; offset += 1) {
+    const candA = center + offset;
+    if (candA >= minSrc && candA <= maxSrc && retimedFrames(candA, spd) === targetVis) return candA;
+    if (offset > 0) {
+      const candB = center - offset;
+      if (candB >= minSrc && candB <= maxSrc && retimedFrames(candB, spd) === targetVis) return candB;
+    }
+  }
+  return null;
+}
+
+function _computeReciprocalEdgeEdit(state, leftIndex, rightIndex, deltaFrames) {
+  const left = state.boxes[leftIndex];
+  const right = state.boxes[rightIndex];
+  const leftRendered = renderedFrames(state, leftIndex);
+  const rightRendered = renderedFrames(state, rightIndex);
+  const leftIn = Number.isInteger(left.trim_in) && left.trim_in > 0 ? left.trim_in : 0;
+  const leftOut = Number.isInteger(left.trim_out) ? Math.min(leftRendered, left.trim_out) : leftRendered;
+  const rightIn = Number.isInteger(right.trim_in) && right.trim_in > 0 ? right.trim_in : 0;
+  const rightOut = Number.isInteger(right.trim_out) ? Math.min(rightRendered, right.trim_out) : rightRendered;
+
+  const leftSpd = clipSpeed(left);
+  const leftRev = clipReverse(left);
+  const rightSpd = clipSpeed(right);
+  const rightRev = clipReverse(right);
+
+  const prevLeftVis = visibleFrames(state, leftIndex);
+  const prevRightVis = visibleFrames(state, rightIndex);
+  const leftMaxSrc = leftRev ? Math.max(1, leftOut) : Math.max(1, leftRendered - leftIn);
+  const rightMaxSrc = rightRev ? Math.max(1, rightRendered - rightIn) : Math.max(1, rightOut);
+
+  const leftMinVis = retimedFrames(1, leftSpd);
+  const leftMaxVis = retimedFrames(leftMaxSrc, leftSpd);
+  const rightMinVis = retimedFrames(1, rightSpd);
+  const rightMaxVis = retimedFrames(rightMaxSrc, rightSpd);
+
+  const minDelta = Math.max(leftMinVis - prevLeftVis, prevRightVis - rightMaxVis);
+  const maxDelta = Math.min(leftMaxVis - prevLeftVis, prevRightVis - rightMinVis);
+  const requested = Math.round(Number(deltaFrames) || 0);
+  const clamped = Math.max(minDelta, Math.min(maxDelta, requested));
+
+  let actual = 0;
+  let nextLeftSrc = leftOut - leftIn;
+  let nextRightSrc = rightOut - rightIn;
+
+  if (clamped !== 0) {
+    const step = clamped > 0 ? -1 : 1;
+    for (let d = clamped; d !== 0; d += step) {
+      const lSrc = _findSourceLenForVisible(prevLeftVis + d, 1, leftMaxSrc, leftSpd);
+      if (lSrc === null) continue;
+      const rSrc = _findSourceLenForVisible(prevRightVis - d, 1, rightMaxSrc, rightSpd);
+      if (rSrc === null) continue;
+      actual = d;
+      nextLeftSrc = lSrc;
+      nextRightSrc = rSrc;
+      break;
+    }
+  }
+
+  const nextLeftIn = leftRev ? leftOut - nextLeftSrc : leftIn;
+  const nextLeftOut = leftRev ? leftOut : leftIn + nextLeftSrc;
+  const nextRightIn = rightRev ? rightIn : rightOut - nextRightSrc;
+  const nextRightOut = rightRev ? rightIn + nextRightSrc : rightOut;
+
+  return {
+    actual,
+    leftRendered,
+    rightRendered,
+    nextLeftIn,
+    nextLeftOut,
+    nextRightIn,
+    nextRightOut,
+  };
+}
+
+// Slide the shared cut seam between adjacent clips in lockstep (left edge, right edge, and right.start in tracks mode).
+// Supports retimed clips (speed != 1 and/or reverse) by mapping timeline deltas through each clip's speed and direction.
 export function slideSeam(state, leftIndex, rightIndex, deltaFrames) {
   const left = state?.boxes?.[leftIndex];
   const right = state?.boxes?.[rightIndex];
@@ -5533,15 +5647,8 @@ export function slideSeam(state, leftIndex, rightIndex, deltaFrames) {
   if (tracks.isBoxOnLockedTrack(state, right)) {
     throw new Error(tracks.trackLockedMessage(state, right.track));
   }
-  const leftRendered = renderedFrames(state, leftIndex);
-  const rightRendered = renderedFrames(state, rightIndex);
-  const leftIn = Number.isInteger(left.trim_in) && left.trim_in > 0 ? left.trim_in : 0;
-  const leftOut = Number.isInteger(left.trim_out) ? Math.min(leftRendered, left.trim_out) : leftRendered;
-  const rightIn = Number.isInteger(right.trim_in) && right.trim_in > 0 ? right.trim_in : 0;
-  const rightOut = Number.isInteger(right.trim_out) ? Math.min(rightRendered, right.trim_out) : rightRendered;
-
-  if (isClipRetimed(left) || isClipRetimed(right)) {
-    throw new Error('Slide seam is not supported on retimed clips; trim each clip edge individually.');
+  if (left.freeze || right.freeze) {
+    throw new Error('Slide seam is not supported on frozen clips.');
   }
   if (tracks.enabled(state)) {
     if (left.track !== right.track || left.start + visibleFrames(state, leftIndex) !== right.start) {
@@ -5551,26 +5658,71 @@ export function slideSeam(state, leftIndex, rightIndex, deltaFrames) {
     throw new Error('Slide seam requires adjacent clips.');
   }
 
-  const minDelta = Math.max(leftIn - leftOut + 1, -rightIn);
-  const maxDelta = Math.min(leftRendered - leftOut, rightOut - rightIn - 1);
-  const requested = Math.round(Number(deltaFrames) || 0);
-  const actual = Math.max(minDelta, Math.min(maxDelta, requested));
+  const edit = _computeReciprocalEdgeEdit(state, leftIndex, rightIndex, deltaFrames);
 
   const beforeMarkers = captureMarkersBefore(state);
-  const nextLeftOut = leftOut + actual;
-  const nextRightIn = rightIn + actual;
-  setTrimFields(left, leftIn, nextLeftOut, leftRendered);
-  setTrimFields(right, nextRightIn, rightOut, rightRendered);
+  setTrimFields(left, edit.nextLeftIn, edit.nextLeftOut, edit.leftRendered);
+  setTrimFields(right, edit.nextRightIn, edit.nextRightOut, edit.rightRendered);
   if (tracks.enabled(state)) {
-    right.start += actual;
+    right.start += edit.actual;
     tracks.reconcileOverlapSwitches(state, { duration: (_, i) => visibleFrames(state, i) });
   }
   autoReconcileMarkers(state, beforeMarkers);
 
   return {
-    delta: actual,
-    left: { trim_in: leftIn, trim_out: nextLeftOut },
-    right: { trim_in: nextRightIn, trim_out: rightOut },
+    delta: edit.actual,
+    left: { trim_in: edit.nextLeftIn, trim_out: edit.nextLeftOut },
+    right: { trim_in: edit.nextRightIn, trim_out: edit.nextRightOut },
+  };
+}
+
+// 3-clip Slide: shift clip `index` earlier or later while reciprocally trimming left neighbor Out and right neighbor In,
+// keeping the middle clip's [trim_in, trim_out) and total sequence duration constant.
+export function slideClip(state, index, deltaFrames) {
+  const mid = state?.boxes?.[index];
+  if (!mid) throw new Error(`Clip ${index + 1} not found.`);
+  const { leftIndex, rightIndex } = findAdjacentNeighbors(state, index);
+  if (leftIndex === null || rightIndex === null) {
+    throw new Error('Slide clip requires adjacent left and right clips on the same video track.');
+  }
+  const left = state.boxes[leftIndex];
+  const right = state.boxes[rightIndex];
+  if (tracks.isBoxOnLockedTrack(state, left)) {
+    throw new Error(tracks.trackLockedMessage(state, left.track));
+  }
+  if (tracks.isBoxOnLockedTrack(state, mid)) {
+    throw new Error(tracks.trackLockedMessage(state, mid.track));
+  }
+  if (tracks.isBoxOnLockedTrack(state, right)) {
+    throw new Error(tracks.trackLockedMessage(state, right.track));
+  }
+  if (left.freeze || mid.freeze || right.freeze) {
+    throw new Error('Slide clip is not supported on frozen clips.');
+  }
+
+  const edit = _computeReciprocalEdgeEdit(state, leftIndex, rightIndex, deltaFrames);
+
+  const beforeMarkers = captureMarkersBefore(state);
+  setTrimFields(left, edit.nextLeftIn, edit.nextLeftOut, edit.leftRendered);
+  setTrimFields(right, edit.nextRightIn, edit.nextRightOut, edit.rightRendered);
+  if (tracks.enabled(state)) {
+    mid.start += edit.actual;
+    right.start += edit.actual;
+    tracks.reconcileOverlapSwitches(state, { duration: (_, i) => visibleFrames(state, i) });
+  }
+  autoReconcileMarkers(state, beforeMarkers);
+
+  const midRendered = renderedFrames(state, index);
+  const midIn = Number.isInteger(mid.trim_in) && mid.trim_in > 0 ? mid.trim_in : 0;
+  const midOut = Number.isInteger(mid.trim_out) ? Math.min(midRendered, mid.trim_out) : midRendered;
+
+  return {
+    delta: edit.actual,
+    leftIndex,
+    rightIndex,
+    left: { trim_in: edit.nextLeftIn, trim_out: edit.nextLeftOut },
+    mid: { start: tracks.enabled(state) ? mid.start : undefined, trim_in: midIn, trim_out: midOut },
+    right: { trim_in: edit.nextRightIn, trim_out: edit.nextRightOut },
   };
 }
 

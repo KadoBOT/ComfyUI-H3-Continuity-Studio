@@ -47,6 +47,7 @@ export const CHARACTER_SHORTCUTS = Object.freeze({
   grabFrame: Object.freeze({ key: 'g', code: 'KeyG', requireShiftInSingle: true }),
   frameCapture: Object.freeze({ key: 'f', code: 'KeyF', allowShiftInSingle: false }),
   matchFrame: Object.freeze({ key: 'f', code: 'KeyF', requireShiftInSingle: true, modifierKey: 'r', modifierCode: 'KeyR' }),
+  toggleTrimMode: Object.freeze({ key: 't', code: 'KeyT', allowShiftInSingle: false, modifierKey: 'y', modifierCode: 'KeyY' }),
   jumpTimecode: Object.freeze({ key: 't', code: 'KeyT', requireShiftInSingle: true }),
 });
 
@@ -309,6 +310,13 @@ export const DEFAULT_KEYMAP = Object.freeze({
     category: 'Editing & Patches',
     label: 'Split clip at playhead',
     binding: { key: 's', code: 'KeyS', allowShiftInSingle: false },
+  }),
+  toggleTrimMode: freezeAction({
+    id: 'toggleTrimMode',
+    scope: 'studio',
+    category: 'Editing & Patches',
+    label: 'Toggle Trim Mode (Slip, Roll, Slide)',
+    binding: { key: 't', code: 'KeyT', allowShiftInSingle: false, modifierKey: 'y', modifierCode: 'KeyY' },
   }),
   toggleDisable: freezeAction({
     id: 'toggleDisable',
@@ -655,6 +663,7 @@ export const STUDIO_SHORTCUTS = Object.freeze([
       Object.freeze({ keys: Object.freeze(['O']), characterKey: true, action: 'markOut', description: 'Mark Out point at playhead' }),
       Object.freeze({ keys: Object.freeze(['Alt', 'X']), action: 'clearRange', description: 'Clear marked In / Out range' }),
       Object.freeze({ keys: Object.freeze(['S']), characterKey: true, action: 'split', description: 'Split clip at playhead' }),
+      Object.freeze({ keys: Object.freeze(['T']), modifierKeys: Object.freeze(['Alt', 'Shift', 'Y']), characterKey: true, action: 'toggleTrimMode', description: 'Toggle Trim Mode (Slip, Roll, Slide) in Expanded Timeline' }),
       Object.freeze({ keys: Object.freeze(['D']), characterKey: true, action: 'toggleDisable', description: 'Enable or disable selected clip, audio clip, bridge, or patch' }),
       Object.freeze({ keys: Object.freeze(['Alt', 'L']), altKeys: Object.freeze(['Alt', 'Shift', 'L']), action: 'toggleTrackLock', description: 'Lock or unlock selected track' }),
       Object.freeze({ keys: Object.freeze(['M']), characterKey: true, action: 'marker', description: 'Add or edit marker at playhead' }),
