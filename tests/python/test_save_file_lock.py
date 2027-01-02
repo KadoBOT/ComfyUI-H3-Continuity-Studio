@@ -227,8 +227,11 @@ class SaveSegmentCases(Cases):
             self.assertEqual([item["timeline"]["seed"] for item in saved], [2])
             self.assertTrue(store.has_segment_media(self.folder, saved[0]))
             self.assertEqual(self.archived_seeds(), [1])
-        self.assertEqual(saved[0]["stem"], first["stem"])
-        self.assertIsNone(self.held())  # the file that stayed is the new bridge's video now
+            self.assertNotEqual(saved[0]["stem"], first["stem"])
+            self.assertEqual(self.held(), ([first["video"]["file"]], []))
+        store.write_manifest(self.folder, store.load_manifest(self.folder))
+        self.assertEqual(self.root_files(first["stem"]), [])
+        self.assertIsNone(self.held())
 
     def test_a_save_that_fails_leaves_the_earlier_take_in_place(self):
         self.save(1)

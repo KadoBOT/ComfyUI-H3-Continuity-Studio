@@ -1,6 +1,6 @@
 import { promptShots } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import { clampMarkers, clearNonLastLoop, FPS, getMarkerRipple, GRID, isFresh, isLoopClosing, isMarkerReconcileSuppressed, limits, newId, newSeed, reconcileMarkers, snapshotClipPlacements, visibleFrames } from './h3c_timeline_model.mjs?v=a94ec6a94ddb';
-import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
+import { clampMarkers, clearNonLastLoop, FPS, getMarkerRipple, GRID, isFresh, isLoopClosing, isMarkerReconcileSuppressed, limits, newId, newSeed, reconcileMarkers, snapshotClipPlacements, visibleFrames } from './h3c_timeline_model.mjs?v=76a8ce89d32c';
+import * as tracks from './h3c_tracks.mjs?v=f03e4eec6bae';
 import {splitWindows} from './h3c_audio_windows.mjs?v=33fd225a7b54';
 import {compilePromptSpec, normalizePromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 

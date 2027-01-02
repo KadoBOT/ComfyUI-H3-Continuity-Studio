@@ -1,4 +1,4 @@
-import {referencePools, referenceType, referenceMediaType, setReferenceReplacement, restoreReferenceReplacement, switchReference, applyImageDescription, effectiveRefmods} from './h3c_timeline_model.mjs?v=a94ec6a94ddb';
+import {referencePools, referenceType, referenceMediaType, setReferenceReplacement, restoreReferenceReplacement, switchReference, applyImageDescription, effectiveRefmods} from './h3c_timeline_model.mjs?v=76a8ce89d32c';
 import {stringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
 import {referenceChip} from './h3c_reference_pictures.mjs?v=71e417e74265';
 import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';

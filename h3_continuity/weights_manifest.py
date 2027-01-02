@@ -90,16 +90,17 @@ def sha256_file(path: str | os.PathLike[str], *, use_cache: bool = False) -> str
         return _sha256_stream(fh)
 
 
-def verify_bundled_weight_entry(
+def _validate_bundled_weight_path(
     filename: str,
-    entry: dict[str, Any],
     *,
     weights_dir: str | Path,
     resolved_weights_dir: Path | None = None,
-) -> dict[str, Any]:
-    """Verify a bundled weight file against its manifest entry (symlink/junction, containment, size, SHA-256)."""
+) -> Path:
+    """Validate bundled relative filename, reject symlinks/junctions, and enforce weights_dir containment."""
     if not isinstance(filename, str) or not filename.strip():
         raise ValueError(f"Bundled artifact filename must be a non-empty relative path, got {filename!r}")
+    if "\x00" in filename:
+        raise ValueError(f"Bundled artifact filename must not contain NUL bytes, got {filename!r}")
     rel_fp = Path(filename)
     if (
         rel_fp.is_absolute()
@@ -135,6 +136,23 @@ def verify_bundled_weight_entry(
         contained = False
     if not contained:
         raise ValueError(f"Bundled artifact escapes weights_dir: {fp}")
+
+    return fp
+
+
+def verify_bundled_weight_entry(
+    filename: str,
+    entry: dict[str, Any],
+    *,
+    weights_dir: str | Path,
+    resolved_weights_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Verify a bundled weight file against its manifest entry (symlink/junction, containment, size, SHA-256)."""
+    fp = _validate_bundled_weight_path(
+        filename,
+        weights_dir=weights_dir,
+        resolved_weights_dir=resolved_weights_dir,
+    )
 
     if not fp.is_file():
         raise FileNotFoundError(f"Bundled artifact missing on disk: {fp}")
@@ -535,6 +553,20 @@ def list_continuity_weights(
         storage = str(entry.get("storage") or "bundled")
         raw_sha256 = entry.get("sha256")
         expected_sha256 = raw_sha256.strip() if isinstance(raw_sha256, str) and raw_sha256.strip() else None
+        raw_recipe = entry.get("recipe")
+        recipe = raw_recipe.strip() if isinstance(raw_recipe, str) and raw_recipe.strip() else None
+        raw_download_url = entry.get("download_url")
+        download_url = (
+            raw_download_url.strip()
+            if isinstance(raw_download_url, str) and raw_download_url.strip()
+            else None
+        )
+        raw_storage_note = entry.get("storage_note")
+        storage_note = (
+            raw_storage_note.strip()
+            if isinstance(raw_storage_note, str) and raw_storage_note.strip()
+            else None
+        )
         raw_compatible = entry.get("compatible_nodes")
         compatible_nodes = (
             [item for item in raw_compatible if isinstance(item, str)]
@@ -546,6 +578,7 @@ def list_continuity_weights(
         sha256_verified = False
         file_path: Path | None = None
 
+        bundled_candidate: Path | None = None
         if storage == "external":
             available, file_path = _resolve_external_path(
                 filename,
@@ -554,12 +587,12 @@ def list_continuity_weights(
             )
         else:
             try:
-                candidate = root / filename
+                bundled_candidate = _validate_bundled_weight_path(filename, weights_dir=root)
             except (OSError, ValueError, TypeError):
-                candidate = None
-            if candidate is not None and _safe_is_file(candidate):
+                bundled_candidate = None
+            if bundled_candidate is not None and _safe_is_file(bundled_candidate):
                 available = True
-                file_path = candidate
+                file_path = bundled_candidate
 
         local_sha256: str | None = None
         if file_path is not None:
@@ -586,11 +619,33 @@ def list_continuity_weights(
             "sha256": expected_sha256,
             "sha256_verified": sha256_verified,
         }
+        if recipe is not None:
+            record["recipe"] = recipe
+        if storage != "external" and entry.get("kind") == "dit_lora":
+            installed_in_loras = False
+            installed_sha256_verified = False
+            if bundled_candidate is not None and ".." not in Path(filename.replace("\\", "/")).parts:
+                installed_in_loras, installed_path = _resolve_external_path(
+                    filename,
+                    installed_loras,
+                    lora_path_resolver,
+                )
+                if installed_in_loras and installed_path is not None and expected_sha256:
+                    try:
+                        installed_sha256_verified = _file_sha256(installed_path).lower() == expected_sha256.lower()
+                    except OSError:
+                        installed_sha256_verified = False
+            record["installed_in_loras"] = installed_in_loras
+            record["installed_sha256_verified"] = installed_sha256_verified
         if storage == "external" or "external_status" in entry:
             external_status = entry.get("external_status")
             if storage == "external" and available and not expected_sha256:
                 external_status = "local_installed"
             record["external_status"] = external_status
+        if storage == "external" or "download_url" in entry:
+            record["download_url"] = download_url
+        if storage_note is not None:
+            record["storage_note"] = storage_note
         if local_sha256 is not None:
             record["local_sha256"] = local_sha256
         results.append(record)
