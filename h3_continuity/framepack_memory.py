@@ -776,6 +776,19 @@ def _returned_place_indices(
     return matches[0], matches
 
 
+def _effective_source_frames(timeline, source: int) -> int:
+    """Effective clip span for FramePack pin bounds and landmark offsets.
+
+    Matches `timeline.memory_sources` (`selected` mode): returns `visible_frames` when the
+    source clip is retimed (`speed != 1.0` or `reverse`), and `played_frames` otherwise.
+    """
+    source_retimed = (
+        rules.clip_speed(timeline, source) != rules.DEFAULT_CLIP_SPEED
+        or rules.clip_reverse(timeline, source)
+    )
+    return int(rules.visible_frames(timeline, source) if source_retimed else rules.played_frames(timeline, source))
+
+
 def _validate_explicit_pins(timeline, index: int) -> list[tuple[int, int, str]]:
     """Validate explicit `box.memories` pins on box `index` with `timeline.memory_sources` semantics."""
     box = timeline.boxes[index]
@@ -794,7 +807,7 @@ def _validate_explicit_pins(timeline, index: int) -> list[tuple[int, int, str]]:
         if invalid_order:
             raise rules._error(f"box {index + 1} memory must refer to a unique earlier box; choose its source again")
         source = candidates[0]
-        played = rules.played_frames(timeline, source)
+        played = _effective_source_frames(timeline, source)
         if item["frame"] >= played:
             raise rules._error(
                 f"box {index + 1} remembers frame {item['frame']} of box {source + 1}, which plays "
@@ -825,6 +838,7 @@ def _collect_plan_candidates(timeline, index: int) -> dict[str, Any]:
     is_new_scene_cut = bool(box.cut and box.new_scene)
     tier0: tuple[int, int, str] | None = None
     tier2: tuple[int, int, str] | None = None
+    tier2_is_tail = False
     pool_map: dict[tuple[int, int], dict[str, Any]] = {}
 
     if not is_new_scene_cut:
@@ -837,10 +851,11 @@ def _collect_plan_candidates(timeline, index: int) -> dict[str, Any]:
             )
             tier0 = (start, 0, root_label)
             prev = earlier[-1]
-            prev_played = rules.played_frames(timeline, prev)
+            prev_played = _effective_source_frames(timeline, prev)
             if box.cut:
                 t2_frame = max(0, prev_played - 5)
                 tier2 = (prev, t2_frame, "the moment before this cut")
+                tier2_is_tail = True
             else:
                 # On continuations, carried_video already holds the trailing ~39f seam; place Tier 2
                 # on the pre-carry horizon when the predecessor is long enough to have frames ahead of it.
@@ -850,7 +865,7 @@ def _collect_plan_candidates(timeline, index: int) -> dict[str, Any]:
                     tier2 = (prev, t2_frame, "recent pre-seam scene state")
 
             for src in earlier:
-                src_played = rules.played_frames(timeline, src)
+                src_played = _effective_source_frames(timeline, src)
                 mid_frame = max(0, min(max(0, src_played - 5), src_played // 2))
                 ent_set = _box_entities(timeline, src, by_id)
                 matched_target = sorted(unshown_target_entities & ent_set)
@@ -865,6 +880,8 @@ def _collect_plan_candidates(timeline, index: int) -> dict[str, Any]:
                     "label": lbl,
                     "entities": ent_set,
                     "pinned": False,
+                    "is_pin": False,
+                    "is_tail": False,
                 }
     else:
         root_place_idx, place_matches = _returned_place_indices(
@@ -873,7 +890,7 @@ def _collect_plan_candidates(timeline, index: int) -> dict[str, Any]:
         if root_place_idx is not None:
             tier0 = (root_place_idx, 0, "returned location environment and lighting anchor")
             for src in place_matches[1:]:
-                src_played = rules.played_frames(timeline, src)
+                src_played = _effective_source_frames(timeline, src)
                 mid_frame = max(0, min(max(0, src_played - 5), src_played // 2))
                 pool_map[(src, mid_frame)] = {
                     "source": src,
@@ -881,6 +898,8 @@ def _collect_plan_candidates(timeline, index: int) -> dict[str, Any]:
                     "label": "earlier view at this location",
                     "entities": _box_entities(timeline, src, by_id),
                     "pinned": False,
+                    "is_pin": False,
+                    "is_tail": False,
                 }
 
     # Add active-look recurring Cast appearances across earlier scenes when not already covered by @image*
@@ -917,21 +936,25 @@ def _collect_plan_candidates(timeline, index: int) -> dict[str, Any]:
                     position=pos_by_id,
                     scope=scope,
                     look_start=look_start,
-                    played_frames_fn=lambda src: rules.played_frames(timeline, src),
+                    played_frames_fn=lambda src: _effective_source_frames(timeline, src),
                 )
                 if not rules.clip_disabled(timeline, pin[1])
             ]
             chosen_src_frame: tuple[int, int] | None = None
+            chosen_is_pin = False
+            chosen_is_tail = False
             if valid_pins:
                 best_pin = max(valid_pins)
                 chosen_src_frame = (best_pin[1], best_pin[3])
+                chosen_is_pin = True
             elif eid not in entities_in_active_place:
                 for src in reversed(track_before):
                     if not story_bible.in_look_window(src, index, look_start, scope=scope):
                         continue
                     if eid in _box_entities(timeline, src, by_id):
-                        src_played = rules.played_frames(timeline, src)
+                        src_played = _effective_source_frames(timeline, src)
                         chosen_src_frame = (src, max(0, src_played - 5))
+                        chosen_is_tail = True
                         break
             if chosen_src_frame is not None:
                 c_src, c_frame = chosen_src_frame
@@ -943,6 +966,8 @@ def _collect_plan_candidates(timeline, index: int) -> dict[str, Any]:
                         "label": f"earlier landmark showing {name}",
                         "entities": _box_entities(timeline, c_src, by_id) | frozenset({eid}),
                         "pinned": False,
+                        "is_pin": chosen_is_pin,
+                        "is_tail": chosen_is_tail,
                     }
 
     # Explicit user `box.memories` pins always enter the candidate pool with pin priority.
@@ -953,11 +978,14 @@ def _collect_plan_candidates(timeline, index: int) -> dict[str, Any]:
             "label": p_label,
             "entities": _box_entities(timeline, p_src, by_id),
             "pinned": True,
+            "is_pin": True,
+            "is_tail": False,
         }
 
     return {
         "tier0": tier0,
         "tier2": tier2,
+        "tier2_is_tail": tier2_is_tail,
         "pool": sorted(pool_map.values(), key=lambda d: (*story_bible.order_key(d["source"], scope), d["frame"])),
         "target_entities": unshown_target_entities,
         "is_new_scene_cut": is_new_scene_cut,
@@ -1085,12 +1113,15 @@ def _resolve_source_entry(
     take_index_box: list[Any],
     *,
     is_selected: bool = False,
+    is_tail: bool | None = None,
 ) -> _ResolvedSource:
     """Validate and resolve a memory source box/layer/pinned-take exactly as `visual_memory.records` does."""
     from . import stacks, visual_memory
 
     trim_in, trim_end, _base_frames, speed, reverse, is_retimed, clamped_frame = (
-        visual_memory._resolve_source_edit_frame(timeline, source, frame, label, is_selected=is_selected)
+        visual_memory._resolve_source_edit_frame(
+            timeline, source, frame, label, is_selected=is_selected, is_tail=is_tail
+        )
     )
     video = layers.on_screen(timeline, source, clamped_frame)
     entry_dir = folder
@@ -1354,6 +1385,7 @@ def build_records(
         res0 = _resolve_source_entry(
             timeline, index, s0, f0, l0, folder, entries, is_done, width, height, layer_entries,
             manifest_box, take_index_box,
+            is_tail=False,
         )
         root_disk_tok = _try_load_phase0_disk_token(
             folder, timeline, res0, width=width, height=height,
@@ -1374,6 +1406,7 @@ def build_records(
         res2 = _resolve_source_entry(
             timeline, index, s2, f2, l2, folder, entries, is_done, width, height, layer_entries,
             manifest_box, take_index_box,
+            is_tail=bool(spec.get("tier2_is_tail", False)),
         )
         if (
             tier0_resolved is not None
@@ -1434,18 +1467,22 @@ def build_records(
         if not item["pinned"] and src in occupied_boxes:
             continue
         is_required = bool(item["pinned"] or src in required_sources)
+        item_is_pin = bool(item.get("is_pin", item["pinned"]))
+        item_is_tail = bool(item.get("is_tail", False))
         if is_required:
             res = _resolve_source_entry(
                 timeline, index, src, item["frame"], item["label"], folder, entries, is_done,
                 width, height, layer_entries, manifest_box, take_index_box,
-                is_selected=bool(item["pinned"]),
+                is_selected=item_is_pin,
+                is_tail=item_is_tail,
             )
         else:
             try:
                 res = _resolve_source_entry(
                     timeline, index, src, item["frame"], item["label"], folder, entries, is_done,
                     width, height, layer_entries, manifest_box, take_index_box,
-                    is_selected=bool(item["pinned"]),
+                    is_selected=item_is_pin,
+                    is_tail=item_is_tail,
                 )
             except ValueError:
                 continue
