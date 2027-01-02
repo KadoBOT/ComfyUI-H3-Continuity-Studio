@@ -11,7 +11,7 @@ from typing import NamedTuple
 import torch
 import torch.nn.functional as F
 
-from . import anchor_bank, continuity_resolution, disk_cache, latents, store, timeline, timing, validation
+from . import anchor_bank, continuity_resolution, disk_cache, latents, store, take_resolution, timeline, timing, validation
 
 METHOD = 'h3c-continuity-protection-v1'
 WHO = 'H3 Continuity Protection'
@@ -240,41 +240,14 @@ def _resolve_root(parsed, index, seen=None, *, entries=None):
 
 
 def _entry_is_imported(parsed, box_index, source, *, pinned=False):
-    if source is not None and (
-        source.get('imported')
-        or (source.get('timeline') or {}).get('imported')
-        or source.get('has_latents') is False
-    ):
-        return True
-    return (not pinned) and timeline.is_imported(parsed, box_index)
+    return take_resolution.entry_is_imported(parsed, box_index, source, pinned=pinned)
 
 
 def _resolve_box_source(parsed, box_index, entries, folder, manifest_holder, take_index=None):
     """Resolve `(source, src_dir, is_imported, is_pinned)` for `box_index`."""
-    from . import stacks
-    freeze = stacks._box_freeze(parsed, box_index)
-    if isinstance(freeze, dict):
-        pinned = freeze.get('source_take')
-        is_pinned = True
-    else:
-        pinned = stacks._box_source_take(parsed, box_index)
-        is_pinned = pinned is not None
-    if is_pinned:
-        if not pinned:
-            return None, folder, False, True
-        if manifest_holder[0] is None:
-            manifest_holder[0] = (
-                store.load_manifest(folder)
-                if folder is not None
-                else {'segments': list(entries.values())}
-            )
-        resolved = stacks._find_take_by_created(folder, manifest_holder[0], pinned, take_index=take_index)
-        if resolved is None:
-            return None, folder, False, True
-        src_dir, source = resolved
-        return source, src_dir, _entry_is_imported(parsed, box_index, source, pinned=True), True
-    source = entries.get(box_index + 1)
-    return source, folder, _entry_is_imported(parsed, box_index, source, pinned=False), False
+    return take_resolution.resolve_box_source(
+        parsed, box_index, entries, folder, manifest_holder, take_index=take_index
+    )
 
 
 def _valid_fallback_candidate(parsed, cand, entries, is_done, is_cut, folder, manifest_holder, take_index=None):
@@ -392,10 +365,9 @@ def source_info(parsed, index, entries, is_done, guides, ending, *, folder=None,
     else:
         trim_in, trim_end, base_frames = stacks._box_trim(parsed, root)
         info.update(trim_in=trim_in, trim_end=trim_end, base_frames=base_frames)
-    if src_dir is not None and (
-        folder is None or os.path.normcase(os.path.abspath(src_dir)) != os.path.normcase(os.path.abspath(folder))
-    ):
-        info['source_dir'] = src_dir
+    ext_dir = take_resolution.external_source_dir(src_dir, folder)
+    if ext_dir is not None:
+        info['source_dir'] = ext_dir
     return info
 
 
@@ -422,7 +394,6 @@ def bridge_source_info(parsed, bridge_or_after, entries, is_done=None, *, folder
 def patch_source_info(parsed, index, base_entry, *, base_dir=None, folder=None, has_prefix_pin=True,
                       has_suffix_pin=False, has_spatial_mask=False):
     """Build `protection_source` for a chunk patch rooted directly at its host clip's own `seg_NNNN` latent."""
-    import os
     if not has_prefix_pin and not has_suffix_pin and not has_spatial_mask:
         return dict(status='skip', reason='Near-start chunk patch has no frozen prefix, suffix, or spatial mask.')
     if not isinstance(base_entry, dict):
@@ -445,10 +416,9 @@ def patch_source_info(parsed, index, base_entry, *, base_dir=None, folder=None, 
         info['has_prefix_pin'] = False
     if has_spatial_mask:
         info['has_spatial_mask'] = True
-    if base_dir is not None and (
-        folder is None or os.path.normcase(os.path.abspath(base_dir)) != os.path.normcase(os.path.abspath(folder))
-    ):
-        info['source_dir'] = base_dir
+    ext_dir = take_resolution.external_source_dir(base_dir, folder)
+    if ext_dir is not None:
+        info['source_dir'] = ext_dir
     return info
 
 
@@ -487,10 +457,9 @@ def generative_extend_source_info(parsed, index, prior_entry, direction, base_in
             context_noise=False if ge_dir == 'head' else bool(getattr(parsed, 'context_noise', False)),
             capstone_suppressed='',
         )
-        if prior_dir is not None and (
-            folder is None or os.path.normcase(os.path.abspath(prior_dir)) != os.path.normcase(os.path.abspath(folder))
-        ):
-            info['source_dir'] = prior_dir
+        ext_dir = take_resolution.external_source_dir(prior_dir, folder)
+        if ext_dir is not None:
+            info['source_dir'] = ext_dir
     if ge_dir == 'head':
         was_cut_memory = info.get('mode') == 'cut_memory'
         info['mode'] = 'generative_extend_head'
@@ -508,8 +477,7 @@ def generative_extend_source_info(parsed, index, prior_entry, direction, base_in
 
 
 def _identity(entry):
-    return {key: entry.get(key) for key in ('index', 'stem', 'created', 'frames', 'context_frames', 'played',
-                                           'latent_width', 'latent_height', 'timeline')}
+    return take_resolution.take_identity(entry)
 
 
 def _json_canonical(value):
@@ -534,17 +502,7 @@ def _json_canonical(value):
 
 def _is_valid_source_dir(folder, candidate):
     """Allow only `folder` itself or a subdirectory strictly inside `<folder>/takes`."""
-    if not isinstance(candidate, str) or not candidate or not folder:
-        return False
-    try:
-        root_real = os.path.realpath(folder)
-        cand_real = os.path.realpath(candidate)
-        if cand_real == root_real:
-            return True
-        takes_real = os.path.realpath(os.path.join(folder, 'takes'))
-        return os.path.commonpath([takes_real, cand_real]) == takes_real and cand_real != takes_real
-    except ValueError:
-        return False
+    return take_resolution.is_valid_source_dir(folder, candidate)
 
 
 def _current_source(segment, descriptor=None):
@@ -552,44 +510,11 @@ def _current_source(segment, descriptor=None):
     if info.get('status') != 'ready':
         raise ValueError(f"{WHO}: source unavailable. {info.get('reason', 'Use a native Timeline segment.')}")
     expected = info['source']
-    expected_id = _identity(expected)
     folder = segment.sequence.folder
-    src_dir = folder
-    current = None
-    hinted_dir = info.get('source_dir')
-    if _is_valid_source_dir(folder, hinted_dir) and os.path.realpath(hinted_dir) != os.path.realpath(folder):
-        if isinstance(expected.get('stem'), str) and expected['stem']:
-            from . import takes
-            hinted_entry = takes.read_entry(store._latent_path(hinted_dir, expected))
-            if hinted_entry is not None and _identity(hinted_entry) == expected_id:
-                src_dir, current = hinted_dir, hinted_entry
-    if current is None:
-        manifest = store.load_manifest(folder)
-        exp_box = store.box_of(expected)
-        if exp_box is not None:
-            candidate = next((e for e in manifest['segments'] if store.box_of(e) == exp_box), None)
-        else:
-            candidate = next((e for e in manifest['segments'] if e.get('index') == expected.get('index')), None)
-        if candidate is not None and _identity(candidate) == expected_id:
-            src_dir, current = folder, candidate
-        elif expected.get('created'):
-            created = expected.get('created')
-            for section in ('segments', 'patches', 'layers'):
-                for entry in manifest.get(section) or []:
-                    if isinstance(entry, dict) and entry.get('created') == created and _identity(entry) == expected_id:
-                        src_dir, current = folder, entry
-                        break
-                if current is not None:
-                    break
-            if current is None:
-                from . import takes
-                for item in takes.saved_takes(folder):
-                    entry = item.get('entry') if isinstance(item, dict) else None
-                    if isinstance(entry, dict) and entry.get('created') == created and _identity(entry) == expected_id:
-                        src_dir, current = os.path.join(folder, item['folder']), entry
-                        break
-    if current is None or _identity(current) != expected_id:
+    resolved = take_resolution.verify_current_take(folder, expected, hinted_dir=info.get('source_dir'))
+    if resolved is None:
         raise ValueError(f'{WHO}: source take changed; prepare the Timeline again.')
+    current, src_dir = resolved
     if (current.get('latent_height'), current.get('latent_width')) != tuple(d * 16 for d in segment.latent_size):
         raise ValueError(f'{WHO}: source resolution differs; render the chain at the same resolution.')
     try:
@@ -1946,6 +1871,8 @@ def cache_descriptor(
     }
     if str(context_windows_state) == 'windowed_multi_window':
         desc_out['windowed_x0_stabilization'] = bool(strength > 0.0)
+    if eff_mode == 'wavelet_ot' and _has_spatial_mask(owned):
+        desc_out['spatial_mask_fallback'] = 'photometric'
     if _is_prefixless_patch(owned):
         desc_out['has_prefix_pin'] = False
     if soft_desc is not None:
@@ -2542,7 +2469,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
             abs_offset=_ctx_tok,
             spatial_mask=edit_mask_init,
         )
-        if photometric:
+        if photometric or wavelet_mode:
             spatial_photo_targets = _compute_phase_rgb_photometric_targets(
                 spatial_base_edit_in,
                 edit_mask_init,
@@ -2621,6 +2548,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                     end_ramp=SEAM_RAMP_TOKENS if end_tok > 0 else 0,
                 )
             else:
+                use_photometric = photometric or (wavelet_mode and spatial_anc_stats is not None)
                 if spatial_anc_stats is not None:
                     dev_st = _stats_on_device(spatial_anc_stats, video_x0.device, dev_spatial_stats_cache)
                     dev_key = str(video_x0.device)
@@ -2629,7 +2557,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                             device=video_x0.device, dtype=torch.float32
                         )
                     dev_spatial_base = dev_spatial_base_cache[dev_key]
-                    if photometric and spatial_photo_targets is not None:
+                    if use_photometric and spatial_photo_targets is not None:
                         if dev_key not in dev_spatial_photo_cache:
                             dev_spatial_photo_cache[dev_key] = {
                                 p: (
@@ -2658,7 +2586,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                     seam_ramp=SEAM_RAMP_TOKENS if ctx_tok > 0 else 0,
                     end_ramp=SEAM_RAMP_TOKENS if end_tok > 0 else 0,
                     local_mean=True, phase1_std_headroom=PHASE1_STD_HEADROOM,
-                    photometric=photometric, spatial_mask=edit_spatial_mask,
+                    photometric=use_photometric, spatial_mask=edit_spatial_mask,
                     spatial_mask_verified=(edit_spatial_mask is not None),
                     spatial_base=dev_spatial_base,
                     spatial_photo_targets=dev_spatial_photo,
@@ -2927,6 +2855,8 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                     final_descriptor['spatial_mask_empty'] = True
                 elif spatial_anc_stats is not None:
                     final_descriptor['spatial_mask_reference'] = 'host_base'
+                    if wavelet_mode:
+                        final_descriptor['spatial_mask_fallback'] = 'photometric'
             if soft_cfg is not None:
                 final_descriptor['soft_prefix_sigma'] = round(float(getattr(soft_cfg, 'sigma', 0.0) or 0.0), 6)
                 if subspace_receipt is not None:
@@ -3044,6 +2974,15 @@ def _validate_cached_receipt(segment, receipt, cached_receipt, latent):
         raise ValueError(f'{WHO}: cached output spatial mask state does not match current segment; sample again.')
     if prep.get('has_spatial_mask') and (bool(desc.get('spatial_mask_empty', False)) != (not prep.get('spatial_edit_has_active', True))):
         raise ValueError(f'{WHO}: cached output spatial mask activity does not match current segment; sample again.')
+    expected_spatial_fallback = (
+        'photometric'
+        if (prep.get('protection_mode') == 'wavelet_ot'
+            and prep.get('has_spatial_mask')
+            and prep.get('spatial_edit_has_active', True))
+        else None
+    )
+    if desc.get('spatial_mask_fallback') != expected_spatial_fallback:
+        raise ValueError(f'{WHO}: cached output spatial mask fallback does not match current segment; sample again.')
     base_desc = prep.get('base_descriptor') or {}
     for k, v in base_desc.items():
         if desc.get(k) != v:
@@ -3349,6 +3288,11 @@ class H3C_ContinuityProtection(io.ComfyNode):
             gen_end = vm_edit.shape[2] - end_tok
             if ctx_tok < gen_end and not bool((vm_edit[:, :, ctx_tok:gen_end] > 0.5).any()):
                 message += ' Spatial mask empty: stabilization bypassed, frozen pixels preserved.'
+            elif eff_mode == 'wavelet_ot':
+                message += (
+                    ' Spatial mask active: wavelet_ot spatial fallback using host-base photometric anchoring '
+                    'on active pixels, frozen pixels preserved.'
+                )
             else:
                 message += ' Spatial mask active: stabilizing active pixels only, frozen pixels preserved.'
         t_opts = model.model_options.get('transformer_options', {})
