@@ -2791,3 +2791,126 @@ test('BulkInspector clears or rejects focused Custom speed draft when selection 
   assert.equal(editor.state.boxes[2].speed, 2);
   assert.equal(editor.state.boxes[3].speed, 2);
 });
+
+test('BulkInspector.destroy tears down _loraCatalog listeners/timers and moodboardBar once, idempotently, and null-safely', async (t) => {
+  const weights = [
+    {
+      filename: 'h3_seam_continuity_lora_v1.safetensors',
+      kind: 'dit_lora',
+      storage: 'bundled',
+      available: true,
+      sha256_verified: true,
+      size_bytes: 2528872,
+      sha256: 'b354ea6c5ead0e6a4d1b160fd0e88bb1ddc728729d3c47a2a52bb51468f5c976',
+      compatible_nodes: ['H3C_ContinuationModel', 'H3C_ClipLoraRouter'],
+    },
+  ];
+  const doc = {
+    version: 1,
+    prompt: '',
+    boxes: [
+      { id: 'b1', frames: 73, cut: true, prompt: 'Clip 1', seed: 1 },
+      { id: 'b2', frames: 68, cut: false, prompt: 'Clip 2', seed: 2 },
+    ],
+  };
+
+  const { editor } = makeHistoryEditor(doc, {
+    continuityWeights: () => weights,
+    listLoras: async () => ['h3_seam_continuity_lora_v1.safetensors'],
+  });
+
+  // Track capture-phase document listeners registered by the Continuity Weights popover.
+  const activeDocListeners = [];
+  document.addEventListener = (type, listener, options) => {
+    activeDocListeners.push({ type, listener, capture: Boolean(options) });
+  };
+  document.removeEventListener = (type, listener, options) => {
+    const capture = Boolean(options);
+    const idx = activeDocListeners.findIndex(
+      (entry) => entry.type === type && entry.listener === listener && entry.capture === capture,
+    );
+    if (idx !== -1) activeDocListeners.splice(idx, 1);
+  };
+
+  // Track feedback timers scheduled and cleared by _loraCatalog.
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  const feedbackTimers = new Set();
+  const clearedTimers = new Set();
+  globalThis.setTimeout = (fn, delay, ...args) => {
+    const handle = origSetTimeout(fn, delay, ...args);
+    if (delay === 2400) feedbackTimers.add(handle);
+    return handle;
+  };
+  globalThis.clearTimeout = (handle) => {
+    if (feedbackTimers.has(handle)) {
+      clearedTimers.add(handle);
+      feedbackTimers.delete(handle);
+    }
+    return origClearTimeout(handle);
+  };
+  t.after(() => {
+    for (const handle of feedbackTimers) origClearTimeout(handle);
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+  });
+
+  editor.loraChoices = ['h3_seam_continuity_lora_v1.safetensors'];
+  editor.setSelectedIds(['b1', 'b2']);
+  const bulk = editor.bulkInspector;
+
+  // Open Continuity Weights popover -> attaches capture-phase pointerdown and keydown listeners on document.
+  const chips = findAll(bulk.loraCatalogEl, (n) => n.tagName === 'BUTTON' && n.classList?.contains?.('h3ct-lora-weight-chip'));
+  assert.equal(chips.length, 1);
+  chips[0].click();
+  assert.equal(bulk._loraCatalog.popoverEl.hidden, false);
+  assert.equal(bulk._loraCatalog.getOpenFilename(), 'h3_seam_continuity_lora_v1.safetensors');
+  assert.equal(activeDocListeners.filter((e) => e.type === 'pointerdown' && e.capture).length, 1);
+  assert.equal(activeDocListeners.filter((e) => e.type === 'keydown' && e.capture).length, 1);
+
+  // Trigger copy feedback -> schedules 2400ms feedbackTimer and reveals copyFeedbackEl.
+  bulk._loraCatalog.copyPathBtn.click();
+  await flush();
+  assert.equal(bulk._loraCatalog.copyFeedbackEl.hidden, false);
+  assert.equal(feedbackTimers.size, 1);
+
+  // Spy on bulkInspector.destroy and moodboardBar.destroy to verify single invocation from TimelineEditor.destroy.
+  let bulkDestroyCalls = 0;
+  const origBulkDestroy = bulk.destroy.bind(bulk);
+  bulk.destroy = () => {
+    bulkDestroyCalls += 1;
+    origBulkDestroy();
+  };
+  let moodboardDestroyCalls = 0;
+  const origMoodboardDestroy = bulk.moodboardBar.destroy.bind(bulk.moodboardBar);
+  bulk.moodboardBar.destroy = () => {
+    moodboardDestroyCalls += 1;
+    origMoodboardDestroy();
+  };
+
+  editor.destroy();
+
+  assert.equal(bulkDestroyCalls, 1, 'TimelineEditor.destroy must invoke bulkInspector.destroy once');
+  assert.equal(moodboardDestroyCalls, 1, 'BulkInspector.destroy must tear down moodboardBar');
+  assert.equal(bulk._loraCatalog.popoverEl.hidden, true, 'BulkInspector.destroy must close _loraCatalog popover');
+  assert.equal(bulk._loraCatalog.getOpenFilename(), null);
+  assert.equal(activeDocListeners.length, 0, 'BulkInspector.destroy must detach document pointerdown/keydown listeners');
+  assert.equal(feedbackTimers.size, 0, 'BulkInspector.destroy must clear active feedbackTimer');
+  assert.equal(clearedTimers.size, 1);
+  assert.equal(bulk._loraCatalog.copyFeedbackEl.hidden, true);
+  assert.equal(bulk._loraCatalog.copyFeedbackEl.textContent, '');
+
+  // Repeated destroy calls stay idempotent when no popover is open.
+  assert.doesNotThrow(() => origBulkDestroy());
+  assert.equal(activeDocListeners.length, 0);
+
+  // Null/undefined sub-resources remain safe to destroy.
+  const savedCatalog = bulk._loraCatalog;
+  const savedMoodboard = bulk.moodboardBar;
+  bulk._loraCatalog = null;
+  bulk.moodboardBar = undefined;
+  assert.doesNotThrow(() => origBulkDestroy());
+  bulk._loraCatalog = savedCatalog;
+  bulk.moodboardBar = savedMoodboard;
+});
+
