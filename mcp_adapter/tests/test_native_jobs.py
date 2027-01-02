@@ -609,3 +609,186 @@ class NativeJobsTest(unittest.TestCase):
         self.assertEqual(self.jobs.status(handle)['state'], 'queued')
         paths = [r['path'] for r in self.host.requests]
         self.assertEqual(paths, ['/history/' + handle.id, '/queue'])
+
+    def test_fallback_plan_skips_standalone_disabled_boxes_and_adjacent_bridges(self):
+        self.line = dict(
+            version=1,
+            requires=['clip-edits-1'],
+            boxes=[
+                dict(id='a', frames=22, seed=1, prompt='A'),
+                dict(id='b', frames=22, seed=2, prompt='B', cut=True, disabled=True),
+                dict(id='c', frames=22, seed=3, prompt='C', cut=True, new_scene=True),
+            ],
+            bridges=[
+                dict(before='b', frames=22, seed=4, prompt='AB', mode='insert'),
+                dict(before='c', frames=22, seed=5, prompt='BC', mode='insert'),
+            ],
+        )
+        self.api['2']['inputs']['timeline'] = json.dumps(self.line)
+        self.context['timeline'] = self.line
+        self.context['native_status'] = {
+            'boxes': [
+                dict(id='a', status='done', index=1),
+                dict(id='b', status='disabled', index=2),
+                dict(id='c', status='done', index=3),
+            ],
+            'bridges': [
+                dict(box='b', mode='insert', status='disabled'),
+                dict(box='c', mode='insert', status='disabled'),
+            ],
+        }
+        planned = self.plan({'kind': 'all'})
+        self.assertIsNone(planned['plan']['unit'])
+
+        # Explicit selection of disabled box still works.
+        explicit_box = self.plan({'kind': 'boxes', 'ids': ['b']})
+        self.assertEqual(explicit_box['plan']['unit'], dict(kind='box', id='b', index=2))
+
+        # Explicit selection of disabled-adjacent bridge still works.
+        explicit_bridge = self.plan({'kind': 'bridges', 'ids': ['b']})
+        self.assertEqual(explicit_bridge['plan']['unit'], dict(kind='bridge', id='b'))
+
+    def test_fallback_plan_schedules_disabled_prerequisite_and_enabled_bridges(self):
+        self.line = dict(
+            version=1,
+            requires=['clip-edits-1'],
+            boxes=[
+                dict(id='a', frames=22, seed=1, prompt='A', disabled=True),
+                dict(id='b', frames=17, seed=2, prompt='B', cut=False),
+                dict(id='c', frames=22, seed=3, prompt='C', cut=True),
+            ],
+            bridges=[
+                dict(before='b', frames=22, seed=4, prompt='AB', mode='insert'),
+                dict(before='c', frames=22, seed=5, prompt='BC', mode='insert'),
+            ],
+        )
+        self.api['2']['inputs']['timeline'] = json.dumps(self.line)
+        self.context['timeline'] = self.line
+        self.context['native_status'] = {
+            'boxes': [
+                dict(id='a', status='next', index=1, disabled_prerequisite=True),
+                dict(id='b', status='pending', index=2),
+                dict(id='c', status='done', index=3),
+            ],
+            'bridges': [
+                dict(box='b', mode='insert', status='disabled'),
+                dict(box='c', mode='insert', status='pending'),
+            ],
+        }
+        planned = self.plan({'kind': 'all'})
+        self.assertEqual(planned['plan']['unit'], dict(kind='box', id='a', index=1))
+
+        # Once boxes a, b, c are done, fallback skips disabled-adjacent bridge 'b' and picks enabled bridge 'c'.
+        self.context['native_status']['boxes'][0]['status'] = 'done'
+        self.context['native_status']['boxes'][1]['status'] = 'done'
+        planned_br = self.plan({'kind': 'all'})
+        self.assertEqual(planned_br['plan']['unit'], dict(kind='bridge', id='c'))
+
+    def test_fallback_bfs_real_memories_layer_memories_and_same_scene_replay_without_preseeded_flag(self):
+        # Non-adjacent memories: [{"box": "a", "frame": 0}] with new_scene=True; native_status has NO disabled_prerequisite flag.
+        self.line = dict(
+            version=1,
+            requires=['clip-edits-1'],
+            boxes=[
+                dict(id='a', frames=22, seed=1, prompt='A', disabled=True),
+                dict(id='b', frames=22, seed=2, prompt='B', cut=True, new_scene=True),
+                dict(id='c', frames=22, seed=3, prompt='C', cut=True, new_scene=True,
+                     memory='selected', memories=[dict(box='a', frame=0)]),
+            ],
+            bridges=[],
+        )
+        self.api['2']['inputs']['timeline'] = json.dumps(self.line)
+        self.context['timeline'] = self.line
+        self.context['native_status'] = {
+            'boxes': [
+                dict(id='a', status='disabled', index=1),
+                dict(id='b', status='done', index=2),
+                dict(id='c', status='pending', index=3),
+            ],
+            'bridges': [],
+        }
+        planned = self.plan({'kind': 'all'})
+        self.assertEqual(planned['plan']['unit'], dict(kind='box', id='a', index=1))
+
+        # Enabled-clip layers[].memories referencing a non-adjacent disabled clip
+        self.line = dict(
+            version=1,
+            requires=['clip-edits-1', 'video-layers-1'],
+            boxes=[
+                dict(id='a', frames=22, seed=1, prompt='A', disabled=True),
+                dict(id='b', frames=22, seed=2, prompt='B', cut=True, new_scene=True),
+                dict(
+                    id='c', frames=22, seed=3, prompt='C', cut=True, new_scene=True, memory='off',
+                    layers=[dict(id='l1', prompt='Alt', seed=10, memory='selected', memories=[dict(box='a', frame=0)])],
+                ),
+            ],
+            bridges=[],
+        )
+        self.api['2']['inputs']['timeline'] = json.dumps(self.line)
+        self.context['timeline'] = self.line
+        planned_layer_mem = self.plan({'kind': 'all'})
+        self.assertEqual(planned_layer_mem['plan']['unit'], dict(kind='box', id='a', index=1))
+
+        # Same-scene predecessor replay (cut=True, new_scene=False, memory='scene') pulls disabled predecessor
+        self.line = dict(
+            version=1,
+            requires=['clip-edits-1'],
+            boxes=[
+                dict(id='a', frames=22, seed=1, prompt='A', disabled=True),
+                dict(id='b', frames=22, seed=2, prompt='B', cut=True, new_scene=False, memory='scene'),
+            ],
+            bridges=[],
+        )
+        self.api['2']['inputs']['timeline'] = json.dumps(self.line)
+        self.context['timeline'] = self.line
+        self.context['native_status'] = {
+            'boxes': [
+                dict(id='a', status='disabled', index=1),
+                dict(id='b', status='pending', index=2),
+            ],
+            'bridges': [],
+        }
+        planned_replay = self.plan({'kind': 'all'})
+        self.assertEqual(planned_replay['plan']['unit'], dict(kind='box', id='a', index=1))
+
+    def test_fallback_bfs_tracks_mode_gap_loop_priority_and_take_refs(self):
+        # Tracks mode: gap breaks cut:false continuation, loop_to_start uses track priority at frame 0,
+        # and box-id source_take / audio_source_take / freeze.source_take pull disabled prerequisites.
+        self.line = dict(
+            version=1,
+            requires=['clip-edits-1'],
+            tracks=[dict(id='v1', name='V1'), dict(id='v2', name='V2')],
+            boxes=[
+                dict(id='a_gap', track='v1', start=0, frames=22, seed=1, prompt='AG', disabled=True),
+                # Gap between 22 and 40 breaks continuation from a_gap
+                dict(id='a2', track='v1', start=40, frames=22, seed=2, prompt='A2', cut=False, new_scene=True, memory='off'),
+                # Higher priority track v2 at frame 0 pulled by loop_to_start on last clip b_last
+                dict(id='b_first', track='v2', start=0, frames=22, seed=3, prompt='BF', disabled=True),
+                dict(id='b_audio', track='v2', start=22, frames=22, seed=4, prompt='BA', cut=True, new_scene=True, disabled=True),
+                dict(id='b_last', track='v2', start=60, frames=22, seed=5, prompt='BL', cut=True, new_scene=True,
+                     memory='off', loop_to_start=True, audio_source_take='b_audio'),
+            ],
+            bridges=[],
+        )
+        self.api['2']['inputs']['timeline'] = json.dumps(self.line)
+        self.context['timeline'] = self.line
+        self.context['native_status'] = {
+            'boxes': [
+                dict(id='a_gap', status='disabled', index=1),
+                dict(id='a2', status='done', index=2),
+                dict(id='b_first', status='disabled', index=3),
+                dict(id='b_audio', status='disabled', index=4),
+                dict(id='b_last', status='pending', index=5),
+            ],
+            'bridges': [],
+        }
+        # a_gap is NOT scheduled (gap broke continuation); b_first IS scheduled (loop_to_start priority)
+        planned1 = self.plan({'kind': 'all'})
+        self.assertEqual(planned1['plan']['unit'], dict(kind='box', id='b_first', index=3))
+
+        # Once b_first is done, b_audio IS scheduled (audio_source_take)
+        self.context['native_status']['boxes'][2]['status'] = 'done'
+        planned2 = self.plan({'kind': 'all'})
+        self.assertEqual(planned2['plan']['unit'], dict(kind='box', id='b_audio', index=4))
+
+
