@@ -1379,22 +1379,36 @@ function expandPlanBoxes(plan, selectedKeys) {
   return order.filter((boxId) => included.has(boxId)).map((boxId) => ({kind: 'box', id: boxId}));
 }
 
+function normalizeBoxStatus(status) {
+  if (typeof status !== 'string') return '';
+  const normalized = status.trim().toLowerCase();
+  if (normalized === 'next' || normalized === 'waiting') return 'pending';
+  return normalized;
+}
+
 function resolveQueuedAndStatuses(norm, layout, {plan, steps, selectedKeys, boxStatuses}) {
   const statuses = new Map();
   if (isRecord(plan) && isRecord(plan.box_meta)) {
     for (const [boxId, meta] of Object.entries(plan.box_meta)) {
       if (isRecord(meta) && typeof meta.status === 'string') {
-        statuses.set(boxId, meta.status);
+        const normStatus = normalizeBoxStatus(meta.status);
+        if (normStatus) statuses.set(boxId, normStatus);
       }
     }
   }
   if (boxStatuses instanceof Map) {
     for (const [k, v] of boxStatuses.entries()) {
-      if (typeof k === 'string' && typeof v === 'string') statuses.set(k, v);
+      if (typeof k === 'string' && typeof v === 'string') {
+        const normStatus = normalizeBoxStatus(v);
+        if (normStatus) statuses.set(k, normStatus);
+      }
     }
   } else if (isRecord(boxStatuses)) {
     for (const [k, v] of Object.entries(boxStatuses)) {
-      if (typeof k === 'string' && typeof v === 'string') statuses.set(k, v);
+      if (typeof k === 'string' && typeof v === 'string') {
+        const normStatus = normalizeBoxStatus(v);
+        if (normStatus) statuses.set(k, normStatus);
+      }
     }
   }
 
@@ -2106,10 +2120,54 @@ export function applyContinuityAutoFixes(
     }
 
     if (simSteps) {
+      const renderPosById = new Map();
+      const layoutForOrder = buildLayout(norm);
+      layoutForOrder.renderOrder.forEach((boxIdx, pos) => {
+        renderPosById.set(norm.boxes[boxIdx].id, pos);
+      });
       simSteps.sort((a, b) => (
-        ((a.kind === 'box' ? (indexById.get(a.id) ?? 999999) : 999999))
-        - ((b.kind === 'box' ? (indexById.get(b.id) ?? 999999) : 999999))
+        ((a.kind === 'box' ? (renderPosById.get(a.id) ?? indexById.get(a.id) ?? 999999) : 999999))
+        - ((b.kind === 'box' ? (renderPosById.get(b.id) ?? indexById.get(b.id) ?? 999999) : 999999))
       ));
+      const {statuses: resolvedStatuses} = resolveQueuedAndStatuses(norm, layoutForOrder, {
+        plan,
+        steps: simSteps,
+        selectedKeys: (selectedKeys != null || addedKeys.length > 0) ? nextSelectedSet : null,
+        boxStatuses,
+      });
+      const boxLastPos = new Map();
+      simSteps.forEach((s, pos) => {
+        if (s.kind === 'box' && typeof s.id === 'string') boxLastPos.set(s.id, pos);
+      });
+      for (let pos = 0; pos < simSteps.length; pos += 1) {
+        const s = simSteps[pos];
+        if (s.kind !== 'box' || typeof s.id === 'string' === false) continue;
+        const boxIdx = indexById.get(s.id);
+        if (boxIdx == null) continue;
+        let followingId = isRecord(plan?.box_meta?.[s.id]) && typeof plan.box_meta[s.id].following_id === 'string'
+          ? plan.box_meta[s.id].following_id
+          : null;
+        if (!followingId) {
+          const nextIdx = layoutForOrder.nextAdj[boxIdx];
+          if (nextIdx != null && !layoutForOrder.fresh[nextIdx]) {
+            const nextBox = norm.boxes[nextIdx];
+            if (nextBox && !isExcluded(nextBox)) {
+              const nextStatus = resolvedStatuses.get(nextBox.id) ?? 'done';
+              if (nextStatus === 'done' || nextStatus === 'outdated') {
+                followingId = nextBox.id;
+              }
+            }
+          }
+        }
+        const followerScheduledAfter = Boolean(
+          followingId && (boxLastPos.get(followingId) ?? -1) > pos,
+        );
+        if (followerScheduledAfter) {
+          s.unfreeze_ending = true;
+        } else {
+          delete s.unfreeze_ending;
+        }
+      }
     }
   }
 
@@ -2232,10 +2290,11 @@ export function createContinuityPreflightPanel({
   onQueueAnyway = null,
   onToggleIncludeUpstream = null,
   autoFixLabel = 'Auto-Fix Safe Continuity Gaps',
+  allowIncludeUpstream = true,
 } = {}) {
   ensureContinuityPreflightStyle();
 
-  let includeUpstream = true;
+  let includeUpstream = Boolean(allowIncludeUpstream);
 
   const root = el('section', 'h3ccp-guard');
   root.setAttribute('aria-label', 'Continuity preflight guard');
@@ -2257,20 +2316,28 @@ export function createContinuityPreflightPanel({
   const actionsLeft = el('div', 'h3ccp-actions-left');
   const actionsRight = el('div', 'h3ccp-actions-right');
 
-  const autoFixBtn = el('button', 'h3ccp-btn h3ccp-btn-autofix', autoFixLabel);
+  const autoFixBtn = el('button', 'h3ccp-btn h3ccp-btn-autofix', 'Auto-Fix Safe Continuity Gaps');
+  if (autoFixLabel && autoFixLabel !== 'Auto-Fix Safe Continuity Gaps') {
+    autoFixBtn.textContent = autoFixLabel;
+  }
   autoFixBtn.type = 'button';
   autoFixBtn.dataset.action = 'autofix-continuity';
   autoFixBtn.addEventListener('click', () => {
-    if (!autoFixBtn.disabled) onAutoFix?.({includeUpstream});
+    if (!autoFixBtn.disabled) onAutoFix?.({includeUpstream: allowIncludeUpstream && includeUpstream});
   });
 
   // Button-based aria-pressed toggle (never an <input type="checkbox">) so clip-list checkbox selectors stay exact.
   const upstreamToggleBtn = el('button', 'h3ccp-toggle', 'Include missing upstream clips: On');
   upstreamToggleBtn.type = 'button';
   upstreamToggleBtn.dataset.action = 'toggle-include-upstream';
-  upstreamToggleBtn.setAttribute('aria-pressed', 'true');
+  upstreamToggleBtn.setAttribute('aria-pressed', includeUpstream ? 'true' : 'false');
+  if (!allowIncludeUpstream) {
+    upstreamToggleBtn.hidden = true;
+    upstreamToggleBtn.disabled = true;
+  }
   upstreamToggleBtn.title = 'Expand batch selection to include missing or outdated upstream continuation and memory prerequisites during Auto-Fix';
   upstreamToggleBtn.addEventListener('click', () => {
+    if (!allowIncludeUpstream || upstreamToggleBtn.disabled) return;
     includeUpstream = !includeUpstream;
     upstreamToggleBtn.setAttribute('aria-pressed', includeUpstream ? 'true' : 'false');
     upstreamToggleBtn.textContent = `Include missing upstream clips: ${includeUpstream ? 'On' : 'Off'}`;
@@ -2334,9 +2401,10 @@ export function createContinuityPreflightPanel({
       undoBtn.hidden = true;
     }
 
+    const effectiveIncludeUpstream = Boolean(allowIncludeUpstream && includeUpstream);
     const fixableWarnings = warnings.filter((w) => (
       w.auto_fixable
-      && (w.kind === 'upstream_prerequisite_missing' ? includeUpstream : canMutateTimeline)
+      && (w.kind === 'upstream_prerequisite_missing' ? effectiveIncludeUpstream : canMutateTimeline)
     ));
     const hasUpstreamWarnings = warnings.some((w) => w.kind === 'upstream_prerequisite_missing' && w.auto_fixable);
 
@@ -2353,7 +2421,7 @@ export function createContinuityPreflightPanel({
         el('span', 'h3ccp-kind-badge', KIND_BADGE_LABELS[w.kind] || w.kind),
       );
       const fixLabel = formatAutoFixBadge(w);
-      if (fixLabel && (w.kind === 'upstream_prerequisite_missing' ? includeUpstream : canMutateTimeline)) {
+      if (fixLabel && (w.kind === 'upstream_prerequisite_missing' ? effectiveIncludeUpstream : canMutateTimeline)) {
         top.append(el('span', 'h3ccp-fix-badge', fixLabel));
       }
       const msg = el('div', 'h3ccp-msg', w.message);
@@ -2370,7 +2438,7 @@ export function createContinuityPreflightPanel({
       ? `Apply ${fixableWarnings.length} undoable continuity ${fixableWarnings.length === 1 ? 'fix' : 'fixes'} in one transaction`
       : '';
 
-    upstreamToggleBtn.hidden = !(hasUpstreamWarnings || fixableWarnings.length > 0);
+    upstreamToggleBtn.hidden = !allowIncludeUpstream || !(hasUpstreamWarnings || fixableWarnings.length > 0);
 
     queueAnywayBtn.hidden = warnings.length === 0;
     queueAnywayBtn.disabled = stepsCount === 0;
@@ -2403,6 +2471,7 @@ export function openContinuityPreflightDialog({
   undoStep = null,
   commit = null,
   canMutateTimeline = true,
+  allowUpstreamPromotion = true,
   onAutoFix = null,
 } = {}) {
   const baseSteps = Array.isArray(steps) ? steps.map((s) => ({...s})) : [];
@@ -2422,7 +2491,12 @@ export function openContinuityPreflightDialog({
 
   let currentSteps = baseSteps.map((s) => ({...s}));
   let currentReport = null;
-  let lastAutoFix = null;
+  const autoFixHistory = [];
+  const aggregatedAutoFix = () => (
+    autoFixHistory.length > 0
+      ? {applied: autoFixHistory.flatMap((entry) => entry.applied ?? [])}
+      : null
+  );
   let promotedUpstream = false;
   let confirmRender = null;
 
@@ -2457,24 +2531,26 @@ export function openContinuityPreflightDialog({
 
   const preflightPanel = createContinuityPreflightPanel({
     autoFixLabel: 'Apply Safe Fixes',
+    allowIncludeUpstream: Boolean(allowUpstreamPromotion),
     onAutoFix: ({includeUpstream}) => {
+      const effectiveInclude = Boolean(allowUpstreamPromotion && includeUpstream);
       const fixRes = applyContinuityAutoFixes(activeTimeline, {
         steps: currentSteps,
         contextFrames,
         boxStatuses,
-        includeUpstream,
+        includeUpstream: effectiveInclude,
         mutateTimeline: canMutateTimeline,
         editor,
         history,
         undoStep,
         commit,
       });
-      if (fixRes.added_keys.length > 0 && Array.isArray(fixRes.steps) && fixRes.steps.length > 0) {
+      if (effectiveInclude && fixRes.added_keys.length > 0 && Array.isArray(fixRes.steps) && fixRes.steps.length > 0) {
         currentSteps = fixRes.steps.map((s) => ({...s}));
         promotedUpstream = true;
       }
       if (fixRes.applied.length > 0) {
-        lastAutoFix = fixRes;
+        autoFixHistory.push(fixRes);
         onAutoFix?.(fixRes);
       }
       render();
@@ -2486,9 +2562,11 @@ export function openContinuityPreflightDialog({
       focusTarget?.focus?.();
     },
     onUndoAutoFix: () => {
-      if (!lastAutoFix) return;
-      lastAutoFix.undo();
-      lastAutoFix = null;
+      if (!autoFixHistory.length) return;
+      for (let i = autoFixHistory.length - 1; i >= 0; i -= 1) {
+        autoFixHistory[i].undo?.();
+      }
+      autoFixHistory.length = 0;
       currentSteps = baseSteps.map((s) => ({...s}));
       promotedUpstream = false;
       render();
@@ -2523,7 +2601,7 @@ export function openContinuityPreflightDialog({
     preflightPanel.update({
       report: currentReport,
       stepsCount: currentSteps.length,
-      lastAutoFix,
+      lastAutoFix: aggregatedAutoFix(),
       canMutateTimeline,
     });
 
@@ -2606,12 +2684,13 @@ export function openContinuityPreflightDialog({
 
     confirmRender = () => {
       if (!currentSteps.length) return;
+      const summaryFix = aggregatedAutoFix();
       finish({
-        action: promotedUpstream ? 'promote_steps' : 'proceed',
+        action: (allowUpstreamPromotion && promotedUpstream) ? 'promote_steps' : 'proceed',
         steps: currentSteps.map((s) => ({...s})),
-        autoFixed: Boolean(lastAutoFix?.applied?.length),
-        appliedFixes: lastAutoFix?.applied ?? [],
-        promotedUpstream,
+        autoFixed: Boolean(summaryFix?.applied?.length),
+        appliedFixes: summaryFix?.applied ?? [],
+        promotedUpstream: Boolean(allowUpstreamPromotion && promotedUpstream),
       });
     };
 

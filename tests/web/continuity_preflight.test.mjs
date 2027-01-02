@@ -1312,3 +1312,355 @@ test('queueNext and fresh queue (!outdated && !rerenderable) invoke Continuity P
   assert.equal(findAll(body, (n) => n.tagName === 'DIALOG').length, 0);
 });
 
+test('status: next and waiting normalize to pending for upstream_prerequisite_missing in runContinuityPreflight and TimelineEditor gate', async () => {
+  const body = setupDialogDom();
+  const doc = {
+    version: 1,
+    boxes: [
+      {id: 'b1', frames: 56, cut: true, prompt: 'Shot 1.', seed: 1},
+      {id: 'b2', frames: 51, cut: false, prompt: 'Shot 2 next.', seed: 2},
+      {id: 'b3', frames: 51, cut: false, prompt: 'Shot 3 waiting.', seed: 3},
+    ],
+  };
+
+  // Direct runContinuityPreflight with 'next' and 'waiting' statuses
+  const direct = runContinuityPreflight(doc, {
+    steps: [{kind: 'box', id: 'b3', number: 3}],
+    boxStatuses: {b1: 'done', b2: 'next', b3: 'waiting'},
+    contextFrames: 39,
+  });
+  const directUpstream = direct.warnings.find((w) => w.kind === 'upstream_prerequisite_missing');
+  assert.ok(directUpstream, 'status: next must trigger upstream_prerequisite_missing');
+  assert.equal(directUpstream.prev_box_id, 'b2');
+  assert.equal(directUpstream.severity, 'error');
+  assert.equal(directUpstream.fix_target.upstream_status, 'pending');
+
+  // Live TimelineEditor status_payload with 'next' and 'waiting'
+  const gateCase = makeGateEditor(doc);
+  gateCase.editor.setStatus({
+    ok: true,
+    boxes: [
+      {id: 'b1', status: 'done'},
+      {id: 'b2', status: 'next'},
+      {id: 'b3', status: 'waiting'},
+    ],
+  });
+  gateCase.editor.select(2);
+  const pending = gateCase.editor.queueBox(1);
+  const dialog = findAll(body, (n) => n.tagName === 'DIALOG' && n.classList.contains('h3ccp-dialog'))[0];
+  assert.ok(dialog && dialog.open, 'live status: next must open preflight modal');
+  const kinds = findAll(dialog, (n) => n.dataset?.warningKind).map((n) => n.dataset.warningKind);
+  assert.ok(kinds.includes('upstream_prerequisite_missing'));
+  buttonNamed(dialog, 'Cancel').click();
+  const outcome = await pending;
+  assert.equal(outcome.queued, 0);
+});
+
+test('promoted native box batches set unfreeze_ending: true iff a continuing follower is saved and scheduled after it', async () => {
+  const body = setupDialogDom();
+  const doc = {
+    version: 1,
+    boxes: [
+      {id: 'b1', frames: 56, cut: true, prompt: 'Shot 1.', seed: 1},
+      {id: 'b2', frames: 51, cut: false, prompt: 'Shot 2 outdated.', seed: 2},
+      {id: 'b3', frames: 51, cut: false, prompt: 'Shot 3 continuing.', seed: 3},
+    ],
+  };
+
+  // Case A: follower b3 is already rendered ('done') -> promoted b2 MUST set unfreeze_ending: true
+  const savedFollower = makeGateEditor(doc);
+  savedFollower.editor.setStatus({
+    ok: true,
+    boxes: [
+      {id: 'b1', status: 'done'},
+      {id: 'b2', status: 'outdated'},
+      {id: 'b3', status: 'done'},
+    ],
+  });
+  savedFollower.editor.select(2);
+  const pA = savedFollower.editor.queueBox(1);
+  const dlgA = findAll(body, (n) => n.tagName === 'DIALOG' && n.classList.contains('h3ccp-dialog'))[0];
+  assert.ok(dlgA && dlgA.open);
+  buttonNamed(dlgA, 'Apply Safe Fixes').click();
+  buttonNamed(dlgA, 'Render 2 clips in order').click();
+  const outA = await pA;
+  assert.equal(outA.queued, 1);
+  assert.equal(savedFollower.queuedSteps.length, 1);
+  assert.deepEqual(savedFollower.queuedSteps[0].map((s) => s.id), ['b2', 'b3']);
+  assert.equal(savedFollower.queuedSteps[0][0].unfreeze_ending, true, 'outdated upstream with saved continuing follower must set unfreeze_ending: true');
+  assert.equal(savedFollower.queuedSteps[0][1].unfreeze_ending, undefined, 'final clip must not set unfreeze_ending');
+
+  // Case B: follower b3 is unrendered ('pending') -> promoted b2 must NOT set unfreeze_ending
+  const unrenderedFollower = makeGateEditor(doc);
+  unrenderedFollower.editor.setStatus({
+    ok: true,
+    boxes: [
+      {id: 'b1', status: 'done'},
+      {id: 'b2', status: 'outdated'},
+      {id: 'b3', status: 'pending'},
+    ],
+  });
+  unrenderedFollower.editor.select(2);
+  const pB = unrenderedFollower.editor.queueBox(1);
+  const dlgB = findAll(body, (n) => n.tagName === 'DIALOG' && n.classList.contains('h3ccp-dialog'))[0];
+  assert.ok(dlgB && dlgB.open);
+  buttonNamed(dlgB, 'Apply Safe Fixes').click();
+  buttonNamed(dlgB, 'Render 2 clips in order').click();
+  const outB = await pB;
+  assert.equal(outB.queued, 1);
+  assert.equal(unrenderedFollower.queuedSteps.length, 1);
+  assert.equal(unrenderedFollower.queuedSteps[0][0].unfreeze_ending, undefined, 'unrendered continuing follower must not set unfreeze_ending');
+});
+
+test('upstream step promotion is disabled for layerId, count > 1, rebuild: true, isManaged, and layer-only queueNext', async () => {
+  const body = setupDialogDom();
+  const baseDoc = {
+    version: 1,
+    boxes: [
+      {id: 'b1', frames: 56, cut: true, prompt: 'Shot 1.', seed: 1},
+      {id: 'b2', frames: 51, cut: false, prompt: 'Shot 2 outdated.', seed: 2},
+      {
+        id: 'b3',
+        frames: 51,
+        cut: false,
+        prompt: 'Shot 3.',
+        seed: 3,
+        layers: [{id: 'v1', label: 'Alt angle', prompt: 'Alt angle.', seed: 30}],
+      },
+    ],
+  };
+
+  // 1) layerId != null preserves layer target via host.queue, never promotes to queueSteps
+  const layerCase = makeGateEditor(baseDoc);
+  layerCase.editor.setStatus({
+    ok: true,
+    boxes: [
+      {id: 'b1', status: 'done'},
+      {id: 'b2', status: 'outdated'},
+      {id: 'b3', status: 'done', videos: [{id: 'v1', status: 'pending'}]},
+    ],
+  });
+  layerCase.editor.select(2);
+  const pLayer = layerCase.editor.queueBatchTarget({count: 1, boxIndex: 2, layerId: 'v1'});
+  const dlgLayer = findAll(body, (n) => n.tagName === 'DIALOG' && n.classList.contains('h3ccp-dialog'))[0];
+  assert.ok(dlgLayer && dlgLayer.open);
+  assert.equal(buttonNamed(dlgLayer, 'Include missing upstream clips: On').hidden, true, 'upstream toggle hidden for layerId');
+  buttonNamed(dlgLayer, 'Queue Render Anyway').click();
+  const outLayer = await pLayer;
+  assert.equal(outLayer.queued, 1);
+  assert.equal(layerCase.queuedSteps.length, 0);
+  assert.equal(layerCase.queued.length, 1);
+  assert.equal(layerCase.queued[0][4], 'v1', 'layerId must be preserved');
+
+  // 2) count > 1 preserves multi-take count via host.queue, never promotes to queueSteps
+  const multiCase = makeGateEditor(baseDoc);
+  multiCase.editor.setStatus({
+    ok: true,
+    boxes: [
+      {id: 'b1', status: 'done'},
+      {id: 'b2', status: 'outdated'},
+      {id: 'b3', status: 'pending'},
+    ],
+  });
+  multiCase.editor.select(2);
+  const pMulti = multiCase.editor.queueBatchTarget({count: 3, boxIndex: 2});
+  const dlgMulti = findAll(body, (n) => n.tagName === 'DIALOG' && n.classList.contains('h3ccp-dialog'))[0];
+  assert.ok(dlgMulti && dlgMulti.open);
+  assert.equal(buttonNamed(dlgMulti, 'Include missing upstream clips: On').hidden, true, 'upstream toggle hidden for count > 1');
+  buttonNamed(dlgMulti, 'Queue Render Anyway').click();
+  const outMulti = await pMulti;
+  assert.equal(outMulti.queued, 3);
+  assert.equal(multiCase.queuedSteps.length, 0);
+  assert.equal(multiCase.queued.length, 3, 'all 3 takes must be queued');
+
+  // 3) rebuild: true preserves host.preflight(..., rebuild=true) and receipt, never promotes to queueSteps
+  const preflightArgs = [];
+  const rebuildCase = makeGateEditor(baseDoc, {
+    preflight: async (boxNum, count, rebuild) => {
+      preflightArgs.push({boxNum, count, rebuild});
+      return {cancelled: false, receipt: {token: 'rebuild-rcpt'}};
+    },
+  });
+  rebuildCase.editor.setStatus({
+    ok: true,
+    boxes: [
+      {id: 'b1', status: 'done'},
+      {id: 'b2', status: 'outdated'},
+      {id: 'b3', status: 'done'},
+    ],
+  });
+  rebuildCase.editor.select(2);
+  const pRebuild = rebuildCase.editor.queueBatchTarget({count: 1, boxIndex: 2, rebuild: true});
+  const dlgRebuild = findAll(body, (n) => n.tagName === 'DIALOG' && n.classList.contains('h3ccp-dialog'))[0];
+  assert.ok(dlgRebuild && dlgRebuild.open);
+  assert.equal(buttonNamed(dlgRebuild, 'Include missing upstream clips: On').hidden, true, 'upstream toggle hidden for rebuild: true');
+  buttonNamed(dlgRebuild, 'Queue Render Anyway').click();
+  const outRebuild = await pRebuild;
+  assert.equal(outRebuild.queued, 1);
+  assert.equal(rebuildCase.queuedSteps.length, 0);
+  assert.equal(preflightArgs.length, 1);
+  assert.equal(preflightArgs[0].rebuild, true);
+  assert.deepEqual(rebuildCase.queued[0][3], {token: 'rebuild-rcpt'}, 'rebuild receipt must be passed to submit');
+
+  // 4) isManaged: () => true disables promotion and never calls host.queueSteps (which throws on managed projects)
+  const managedCase = makeGateEditor(baseDoc, {
+    isManaged: () => true,
+    queueSteps: async () => {
+      throw new Error('Managed jobs use queue() directly.');
+    },
+  });
+  managedCase.editor.setStatus({
+    ok: true,
+    boxes: [
+      {id: 'b1', status: 'done'},
+      {id: 'b2', status: 'outdated'},
+      {id: 'b3', status: 'pending'},
+    ],
+  });
+  managedCase.editor.select(2);
+  const pManaged = managedCase.editor.queueBox(1);
+  const dlgManaged = findAll(body, (n) => n.tagName === 'DIALOG' && n.classList.contains('h3ccp-dialog'))[0];
+  assert.ok(dlgManaged && dlgManaged.open);
+  assert.equal(buttonNamed(dlgManaged, 'Include missing upstream clips: On').hidden, true, 'upstream toggle hidden for managed projects');
+  buttonNamed(dlgManaged, 'Queue Render Anyway').click();
+  const outManaged = await pManaged;
+  assert.equal(outManaged.queued, 1);
+  assert.equal(managedCase.queued.length, 1);
+
+  // 5) layer-only queueNext disables promotion so host.queue(1) renders the layer
+  const nextLayerCase = makeGateEditor(baseDoc);
+  nextLayerCase.editor.setStatus({
+    ok: true,
+    boxes: [
+      {id: 'b1', status: 'done'},
+      {id: 'b2', status: 'outdated'},
+      {id: 'b3', status: 'done', videos: [{id: 'v1', status: 'pending'}]},
+    ],
+  });
+  const pNextLayer = nextLayerCase.editor.queueNext();
+  const dlgNextLayer = findAll(body, (n) => n.tagName === 'DIALOG' && n.classList.contains('h3ccp-dialog'))[0];
+  assert.ok(dlgNextLayer && dlgNextLayer.open);
+  assert.equal(buttonNamed(dlgNextLayer, 'Include missing upstream clips: On').hidden, true, 'upstream toggle hidden for layer-only queueNext');
+  buttonNamed(dlgNextLayer, 'Queue Render Anyway').click();
+  await pNextLayer;
+  assert.equal(nextLayerCase.queuedSteps.length, 0);
+  assert.equal(nextLayerCase.queued.length, 1);
+});
+
+test('fresh queue() does not emit box step for already-rendered clips with unrendered video layers', async () => {
+  const body = setupDialogDom();
+  const doc = {
+    version: 1,
+    boxes: [
+      {id: 'b1', frames: 56, cut: true, prompt: 'Shot 1.', seed: 1},
+      {
+        id: 'b2',
+        frames: 56,
+        cut: true,
+        memory: 'off',
+        prompt: 'Shot 2 already rendered with unrendered layer.',
+        seed: 2,
+        layers: [{id: 'v1', label: 'Alt angle', prompt: 'Alt.', seed: 20}],
+      },
+      {id: 'b3', frames: 51, cut: false, prompt: 'Shot 3 clean continuation.', seed: 3},
+    ],
+  };
+  const freshLayerCase = makeGateEditor(doc);
+  freshLayerCase.editor.setStatus({
+    ok: true,
+    boxes: [
+      {id: 'b1', status: 'done'},
+      {id: 'b2', status: 'done', videos: [{id: 'v1', status: 'pending'}]},
+      {id: 'b3', status: 'next'},
+    ],
+  });
+  await freshLayerCase.editor.queue();
+  assert.equal(findAll(body, (n) => n.tagName === 'DIALOG').length, 0, 'already-rendered Clip 2 with unrendered layer must not trigger disconnected_same_scene_cut box warning');
+  assert.equal(freshLayerCase.queued.length, 1);
+});
+
+test('double Apply Safe Fixes + Undo Auto-Fix reverts all stacked auto-fix transactions in reverse order', async () => {
+  const body = setupDialogDom();
+  const doc = {
+    version: 1,
+    boxes: [
+      {id: 'b1', frames: 56, cut: true, prompt: 'Shot 1.', seed: 1},
+      {id: 'b2', frames: 51, cut: false, prompt: 'Shot 2 unrendered.', seed: 2},
+      {id: 'b3', frames: 56, cut: true, memory: 'off', prompt: 'Shot 3 disconnected cut.', seed: 3},
+    ],
+  };
+  // b3 has disconnected_same_scene_cut (memory: 'off'); once memory is upgraded to 'scene',
+  // b3 references b1/b2 via scene visual memory -> b2 becomes an upstream_prerequisite_missing!
+  const stackCase = makeGateEditor(doc);
+  stackCase.editor.setStatus({
+    ok: true,
+    boxes: [
+      {id: 'b1', status: 'done'},
+      {id: 'b2', status: 'next'},
+      {id: 'b3', status: 'waiting'},
+    ],
+  });
+  stackCase.editor.select(2);
+  const pStack = stackCase.editor.queueBox(1);
+  const dialog = findAll(body, (n) => n.tagName === 'DIALOG' && n.classList.contains('h3ccp-dialog'))[0];
+  assert.ok(dialog && dialog.open);
+
+  // Pass 1: turn Include missing upstream clips Off and Apply Safe Fixes -> fixes memory only
+  buttonNamed(dialog, 'Include missing upstream clips: On').click();
+  assert.equal(buttonNamed(dialog, 'Include missing upstream clips: Off').getAttribute('aria-pressed'), 'false');
+  buttonNamed(dialog, 'Apply Safe Fixes').click();
+  assert.equal(stackCase.editor.state.boxes[2].memory, 'scene', 'pass 1 upgrades memory to scene');
+
+  // Pass 2: turn Include missing upstream clips On and Apply Safe Fixes -> includes unrendered upstream b2
+  buttonNamed(dialog, 'Include missing upstream clips: Off').click();
+  buttonNamed(dialog, 'Apply Safe Fixes').click();
+  const orderedBtn = buttonNamed(dialog, 'Render 2 clips in order');
+  assert.equal(orderedBtn.hidden, false, 'pass 2 promotes upstream Clip 2');
+
+  // Undo Auto-Fix must undo BOTH pass 2 (steps) AND pass 1 (memory back to 'off')
+  buttonNamed(dialog, 'Undo Auto-Fix').click();
+  assert.equal(stackCase.editor.state.boxes[2].memory, 'off', 'Undo Auto-Fix must revert earlier pass 1 memory edit');
+  assert.equal(orderedBtn.hidden, true, 'Undo Auto-Fix must revert pass 2 upstream promotion');
+
+  buttonNamed(dialog, 'Cancel').click();
+  const out = await pStack;
+  assert.equal(out.queued, 0);
+});
+
+test('Apply Safe Fixes + Cancel preserves applied fixes and leaves uncommitted clip-edits-1 trims untouched', async () => {
+  const body = setupDialogDom();
+  const doc = {
+    version: 1,
+    requires: ['clip-edits-1'],
+    boxes: [
+      {id: 'b1', frames: 56, cut: true, prompt: 'First.', seed: 1},
+      {id: 'b2', frames: 150, exact: true, cut: true, trim_out: 75, memory: 'off', prompt: 'Disconnected cut with trim.', seed: 2},
+    ],
+  };
+  const caseEdit = makeGateEditor(doc);
+  caseEdit.editor.setStatus({
+    ok: true,
+    boxes: [{id: 'b1', status: 'done'}, {id: 'b2', status: 'next'}],
+  });
+  caseEdit.editor.select(1);
+  const pending = caseEdit.editor.queueBox(1);
+  const dialog = findAll(body, (n) => n.tagName === 'DIALOG' && n.classList.contains('h3ccp-dialog'))[0];
+  assert.ok(dialog && dialog.open);
+
+  // Uncommitted trim must not have been baked yet while modal is open
+  assert.equal(caseEdit.editor.state.boxes[1].frames, 150);
+  assert.equal(caseEdit.editor.state.boxes[1].trim_out, 75);
+
+  buttonNamed(dialog, 'Apply Safe Fixes').click();
+  assert.equal(caseEdit.editor.state.boxes[1].memory, 'scene');
+
+  buttonNamed(dialog, 'Cancel').click();
+  const outcome = await pending;
+  assert.equal(outcome.queued, 0);
+  assert.equal(caseEdit.queued.length, 0);
+  assert.equal(caseEdit.editor.state.boxes[1].memory, 'scene', 'Cancel must not clobber Apply Safe Fixes via restoreEditBackup');
+  assert.equal(caseEdit.editor.state.boxes[1].frames, 150, 'uncommitted frames must remain unbaked');
+  assert.equal(caseEdit.editor.state.boxes[1].trim_out, 75, 'uncommitted trim_out must remain unbaked');
+});
+
+
