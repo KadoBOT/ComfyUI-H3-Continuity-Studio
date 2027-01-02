@@ -1483,16 +1483,6 @@ export function buildSequencePlaylist(state, status, viewUrl, options = {}) {
   const totalFrames = outputFrameCursor;
   const totalDuration = totalFrames / FPS;
 
-  const hasOverlapApprox = Boolean(
-    hasOverlapAudioApprox
-    || (
-      tracks.enabled(state)
-      && Array.isArray(state.overlap_switches)
-      && state.overlap_switches.some((sw) => (Number(sw?.fade) || 0) > 0
-        && (coveredBoxIds.has(sw.from) || coveredBoxIds.has(sw.to)))
-    ),
-  );
-
   // 7. Resolve active audio cut transitions (J-cut, L-cut, raised-cosine crossfade) on adjacent box boundaries.
   const activeBridgeBoxes = new Set();
   for (const bridge of Array.isArray(state.bridges) ? state.bridges : []) {
@@ -1517,6 +1507,20 @@ export function buildSequencePlaylist(state, status, viewUrl, options = {}) {
       const prevMeta = segmentMeta[i - 1];
       const currMeta = segmentMeta[i];
       if (!prevSeg || !currSeg || prevSeg.kind !== 'box' || currSeg.kind !== 'box') continue;
+      if (prevSeg.audioSource || currSeg.audioSource) {
+        const prevSoundId = prevSeg.audioSource?.boxId ?? prevSeg.boxId;
+        const currSoundId = currSeg.audioSource?.boxId ?? currSeg.boxId;
+        if (prevSoundId && currSoundId && prevSoundId !== currSoundId && !activeBridgeBoxes.has(currSoundId)) {
+          const prevSoundIdx = trackIndex.indexById.get(prevSoundId);
+          const currSoundIdx = trackIndex.indexById.get(currSoundId);
+          if (prevSoundIdx != null && currSoundIdx != null
+            && tracks.previousIndex(state, currSoundIdx, true, trackIndex) === prevSoundIdx
+            && activeCutByBefore.has(currSoundId)) {
+            hasOverlapAudioApprox = true;
+          }
+        }
+        continue;
+      }
       if (!currMeta?.isFirstSpan) continue;
       if (activeBridgeBoxes.has(currSeg.boxId)) continue;
       const prevIdx = trackIndex.indexById.get(prevSeg.boxId);
@@ -1604,6 +1608,16 @@ export function buildSequencePlaylist(state, status, viewUrl, options = {}) {
       currSeg.audioTransition = entry;
     }
   }
+
+  const hasOverlapApprox = Boolean(
+    hasOverlapAudioApprox
+    || (
+      tracks.enabled(state)
+      && Array.isArray(state.overlap_switches)
+      && state.overlap_switches.some((sw) => (Number(sw?.fade) || 0) > 0
+        && (coveredBoxIds.has(sw.from) || coveredBoxIds.has(sw.to)))
+    ),
+  );
 
   // 8. Resolve in_full_video soundtracks & output playback windows.
   const hasMarkedAudio = Array.isArray(state.audio_clips)
@@ -3297,7 +3311,10 @@ export class SequencePlayer {
       this._gapAnchorPerfMs = performance.now();
       this._gapAnchorTime = seg.outputStartSec + localOffsetSec;
       this._applyAudioSettings({applyTransitionGains: !deferSync});
-      if (!deferSync) this._maybePreloadStandby();
+      if (!deferSync) {
+        this._syncCutTransitionAudio({forceSeek: true, allowCurve: false});
+        this._maybePreloadStandby();
+      }
       this.syncViewerLayout();
       return;
     }
@@ -3341,7 +3358,18 @@ export class SequencePlayer {
       ? seg.audioSource
       : null;
     const overlapAudioUrl = overlapAudio ? this._segUrl(overlapAudio) : null;
-    const keepOverlapAudio = Boolean(overlapAudioUrl && oldActive.getAttribute('src') === overlapAudioUrl);
+    const expectedOverlapSourceSec = overlapAudio ? this._transitionSourceTime(overlapAudio, outSec) : null;
+    const oldActiveTime = Number(oldActive.currentTime);
+    const keepOverlapAudio = Boolean(
+      overlapAudio
+      && overlapAudioUrl
+      && prevSeg?.kind === 'box'
+      && prevSeg.boxId === overlapAudio.boxId
+      && !prevSeg.reverse
+      && oldActive.getAttribute('src') === overlapAudioUrl
+      && Number.isFinite(oldActiveTime)
+      && Math.abs(oldActiveTime - expectedOverlapSourceSec) <= CUT_AUDIO_DRIFT_SEC,
+    );
     const keepTrailing = Boolean(
       !overlapAudio
       && trIn
@@ -3767,10 +3795,19 @@ export class SequencePlayer {
       const needsTrailingSwap = Boolean(
         trIn && trIn.windowEndSec > trIn.cutSec + 1e-6 && nextSeg.kind !== 'gap' && nextUrl,
       );
+      const canSwapOverlapAudio = Boolean(
+        this._standbyMeta
+        && this._standbyMeta.role === 'overlap_audio'
+        && nextSeg.kind === 'box'
+        && this._standbyMeta.boxId === nextSeg.boxId
+        && this._standbyMeta.url === nextUrl
+        && !nextSeg.reverse,
+      );
       if (nextSeg.kind === 'gap') {
         this._loadSegmentIntoActive(nextSeg, nextIdx, 0);
-      } else if (this._standbyMeta && this._standbyMeta.role !== 'overlap_audio'
-        && this._standbyMeta.index === nextIdx && this._standbyMeta.url === nextUrl) {
+      } else if ((this._standbyMeta && this._standbyMeta.role !== 'overlap_audio'
+        && this._standbyMeta.index === nextIdx && this._standbyMeta.url === nextUrl)
+        || canSwapOverlapAudio) {
         this._swapToStandby(nextSeg, nextIdx, 0);
       } else if (needsTrailingSwap) {
         const standby = this._standbySlot();
