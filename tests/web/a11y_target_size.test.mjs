@@ -72,7 +72,10 @@ test('Timeline handles and markers keep 24px outer hit boxes without clip-path o
   assert.match(tl, /\.h3ct-handle\s*\{[^}]*width:\s*min\(var\(--h3c-target-min,\s*24px\),\s*35%\)/i);
   assert.match(tl, /\.h3ct-seam-handle\s*\{[^}]*width:\s*var\(--h3c-target-min,\s*24px\)/i);
   assert.match(tl, /\.h3ct-tile-relink\s*\{[^}]*min-width:\s*var\(--h3c-target-min,\s*24px\)[^}]*min-height:\s*var\(--h3c-target-min,\s*24px\)/i);
+  assert.match(tl, /\.h3ct-audio-clip\s+\.h3ct-tile-relink\s*\{[^}]*min-width:\s*var\(--h3c-target-min,\s*24px\)[^}]*min-height:\s*var\(--h3c-target-min,\s*24px\)/i);
   assert.doesNotMatch(tl, /\.h3ct-tile-relink\s*\{[^}]*!important/i);
+  const et = readWeb('h3c_expanded_timeline.mjs');
+  assert.match(et, /\.h3cet-audio-relink-btn\s*\{[^}]*min-width:\s*var\(--h3c-target-min,\s*24px\)[^}]*min-height:\s*var\(--h3c-target-min,\s*24px\)/i);
 });
 
 test('Shared theme checkboxes and Paste Attributes link buttons enforce 24px targets with forced-colors fallback', () => {

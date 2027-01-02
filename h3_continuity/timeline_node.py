@@ -439,6 +439,8 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                     })
                     if partial and partial.get("mastering"):
                         video_export["mastering"] = partial["mastering"]
+                elif export_error and not video_export.get("error"):
+                    video_export["error"] = export_error
             if not current and not unchecked and soundtrack is not None and video_export["mode"] == "none":
                 so_far_placed = store.placed(view, so_far_count) if so_far_count >= 1 else []
                 can_build_sf = (so_far_count >= 1 and len(so_far_placed) == so_far_count

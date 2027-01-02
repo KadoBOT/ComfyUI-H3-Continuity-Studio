@@ -3420,6 +3420,7 @@ def status_payload(name, timeline, segments, next_index, thumb, full_video, movi
             item["disabled_prerequisite"] = True
             item["prerequisite_reason"] = prereq_reason
         boxes.append(item)
+    disabled_refs = set(getattr(timeline, "disabled_refs", None) or ())
     audio_clips = []
     for clip in getattr(timeline, "audio_clips", None) or ():
         if not isinstance(clip, dict):
@@ -3427,7 +3428,9 @@ def status_payload(name, timeline, segments, next_index, thumb, full_video, movi
         slot = clip.get("slot")
         if not slot:
             continue
-        if slot in missing_audio_set:
+        if slot in disabled_refs:
+            audio_clips.append({"slot": slot, "status": "disabled"})
+        elif slot in missing_audio_set:
             audio_item = {"slot": slot, "status": "missing"}
             file = clip.get("file")
             if isinstance(file, dict) and file.get("filename"):
@@ -3455,7 +3458,7 @@ def status_payload(name, timeline, segments, next_index, thumb, full_video, movi
                    "Relink or re-import the video to continue.")
     elif missing_audio:
         message = (f"{missing_audio} audio clip{' is' if missing_audio == 1 else 's are'} missing media. "
-                   "Relink the audio file to continue.")
+                   f"Relink the audio {'file' if missing_audio == 1 else 'files'} to continue.")
     elif outdated:
         message = (f"Every box has a take; {outdated} {'is' if outdated == 1 else 'are'} outdated. Select an outdated "
                    "box and regenerate it to update it.")

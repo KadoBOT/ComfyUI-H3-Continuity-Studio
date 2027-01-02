@@ -13,7 +13,7 @@ import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=cc5c5d8c1570';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import * as model from './h3c_timeline_model.mjs?v=796ef0204613';
 import * as videoLayers from './h3c_layers.mjs?v=796ef0204613';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=872761a13f67';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=5fcd69a2e552';
 import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=796ef0204613';
 import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=0c77af623d23';
 import {StillBatchControl} from './h3c_still_batch.mjs?v=6725fc0a7c6f';
@@ -39,7 +39,7 @@ import { createContinuityBadge, evaluateTimelineContinuity, openClipContinuityPa
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=84a1477bf77b';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=e95da4b6dfbc';
 import { openContinuityPreflightDialog, runContinuityPreflight } from './h3c_continuity_preflight.mjs?v=775447bd5200';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=847e79933657';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=d33ce2f5f53a';
 import { applyCutawayRecipe, cutawayBlockedReason, openCutawayAssistantDialog } from './h3c_cutaway_assistant.mjs?v=82394d7a2c76';
 import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=36ce8d562d9d';
 import { TimelineIndex } from './h3c_timeline_index.mjs?v=06955c289ab8';
@@ -493,6 +493,10 @@ const CSS = `
 .h3ct-audio-video { position: absolute; inset: 0 auto 0 0; border-right: 1px dashed #aaa; background: #283339; }
 .h3ct-audio-clip { position: absolute; height: 44px; top: 2px; min-width: 4px; border: 1px solid #72b8ad;
   background: #205d54; border-radius: 3px; cursor: grab; touch-action: none; user-select: none; overflow: hidden; isolation: isolate; }
+.h3ct-audio-clip.missing { border-color: #d9a04a; background: #3b2a17; }
+.h3ct-audio-missing-bar { position: absolute; left: 9px; bottom: 2px; z-index: 4; display: inline-flex; align-items: center; gap: 4px; max-width: calc(100% - 18px); }
+.h3ct-audio-missing-bar .h3ct-missing-badge { margin-left: 0; white-space: nowrap; }
+.h3ct-audio-clip .h3ct-tile-relink { position: relative; margin: 0; padding: 1px 6px; min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); z-index: 4; white-space: nowrap; }
 .h3ct-audio-clip.disabled,
 .h3ct-audio-lane.is-muted .h3ct-audio-clip,
 .h3ct-audio-lane.is-dimmed .h3ct-audio-clip { background: #1f272b; border-color: #5c7078; border-style: dashed; }

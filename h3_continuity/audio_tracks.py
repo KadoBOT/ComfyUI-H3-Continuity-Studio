@@ -84,20 +84,15 @@ def missing_slots(timeline):
     """Slots of uploaded audio_clips whose files are missing on disk (non-throwing)."""
     missing = []
     replacements = getattr(timeline, "reference_replacements", None) or {}
+    disabled_refs = set(getattr(timeline, "disabled_refs", None) or ())
     for clip in getattr(timeline, "audio_clips", None) or ():
         if not isinstance(clip, dict) or not clip.get("file"):
             continue
         slot = clip.get("slot")
-        if not slot:
+        if not slot or slot in replacements or slot in disabled_refs:
             continue
-        if slot in replacements:
-            file = reference_replacements.file_for(timeline, slot)
-            if file is None:
-                continue
-        else:
-            file = clip["file"]
         try:
-            file_path(file)
+            file_path(clip["file"])
         except (ValueError, OSError):
             missing.append(slot)
     return missing

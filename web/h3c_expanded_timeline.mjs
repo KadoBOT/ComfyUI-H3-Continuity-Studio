@@ -11,7 +11,7 @@ import {
 import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=796ef0204613';
 import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=78c022d4a07c';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=33fd225a7b54';
-import { removeAudioClip, setAudioClipSourceStart } from './h3c_audio_lanes.mjs?v=872761a13f67';
+import { removeAudioClip, setAudioClipSourceStart } from './h3c_audio_lanes.mjs?v=5fcd69a2e552';
 import { isSubtitleFile } from './h3c_timed_text.mjs?v=1d7420127ad8';
 import {
   addAudioClipKeyframeAtPlayhead,
@@ -1534,6 +1534,10 @@ const CSS = `
 .h3cet-audio-empty { font-size: 11px; color: var(--h3c-text-subtle, #8e98ab); padding: 8px 4px; }
 .h3cet-audio-lane { position: relative; height: 48px; width: 100%; }
 .h3cet-audio-clip { position: absolute; top: 0; bottom: 0; background: rgba(79,167,196,0.14); border: 1px solid rgba(79,167,196,0.45); border-radius: 5px; overflow: hidden; cursor: grab; contain: layout style; touch-action: none; }
+.h3cet-audio-clip.missing { border-color: #d9a04a; background: #3b2a17; }
+.h3cet-audio-missing-bar { position: absolute; left: 8px; bottom: 2px; z-index: 5; display: inline-flex; align-items: center; gap: 4px; max-width: calc(100% - 16px); pointer-events: auto; }
+.h3cet-audio-missing-bar .h3cet-thumb-badge { white-space: nowrap; }
+.h3cet-audio-missing-bar .h3cet-audio-relink-btn { min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); padding: 1px 7px; font-size: 10px; line-height: 14px; white-space: nowrap; }
 .h3cet-audio-clip.is-disabled,
 .h3cet-audio-lane.is-muted .h3cet-audio-clip,
 .h3cet-audio-lane.is-dimmed .h3cet-audio-clip { background: #1f272b; border-color: #5c7078; border-style: dashed; }
@@ -7440,10 +7444,12 @@ export class ExpandedTimeline {
       const ref = connected?.audios?.find((r) => r?.name === clip.slot);
       const title = clip.title || ref?.title || clip.file?.filename || clip.slot;
       const isBoxLocked = Object.hasOwn(clip, 'box_windows');
+      const isMissing = Boolean(this.editor?.audioLanes?.isClipMissing?.(clip));
+      const isRelinking = this.editor?.audioLanes?.relinkingSlot === clip.slot;
       const url = ref?.replaced ? null : this.editor?.audioLanes?.sourceUrl?.(clip) ?? null;
       let peaks = clip.peaks;
       let decodedDuration = null;
-      if (url) {
+      if (url && !isMissing) {
         const analysis = loaded(url);
         if (analysis) {
           if (analysis.peaks?.length) peaks = analysis.peaks;
@@ -7452,7 +7458,15 @@ export class ExpandedTimeline {
           this._audioLoading.add(url);
           loadAudio(url).then(
             () => { this._audioLoading.delete(url); if (this.active) this.render(); },
-            () => { this._audioLoading.delete(url); },
+            () => {
+              this._audioLoading.delete(url);
+              const audioLanes = this.editor?.audioLanes;
+              if (clip.file && audioLanes?.failedAudioUrls && !audioLanes.failedAudioUrls.has(url)) {
+                audioLanes.failedAudioUrls.add(url);
+                audioLanes._scheduleMissingAudioRender?.();
+                if (this.active) this.render();
+              }
+            },
           );
         }
       }
@@ -7492,14 +7506,14 @@ export class ExpandedTimeline {
         ? Number(clip.source_duration)
         : (decodedDuration ?? totalSec);
       return {
-        clip, title, isBoxLocked, peaks, srcDur, segments,
+        clip, title, isBoxLocked, isMissing, isRelinking, peaks, srcDur, segments,
         disabled: !model.referenceEnabled(state, clip.slot),
       };
     });
 
     const readOnlyAudio = (this.editor?.readOnly?.length ?? 0) > 0 || Boolean(this.editor?.promptForm?.hasDrafts?.());
     const structKey = JSON.stringify([readOnlyAudio, clipModels.map((m) => [
-      m.clip.slot, m.title, m.isBoxLocked, m.disabled, Boolean(m.clip.in_full_video),
+      m.clip.slot, m.title, m.isBoxLocked, m.isMissing, m.isRelinking, m.disabled, Boolean(m.clip.in_full_video),
       Number.isFinite(Number(m.clip.gain_db)) ? Number(m.clip.gain_db) : 0,
       Number.isFinite(Number(m.clip.fade_in_sec)) ? Number(m.clip.fade_in_sec) : 0,
       Number.isFinite(Number(m.clip.fade_out_sec)) ? Number(m.clip.fade_out_sec) : 0,
@@ -7607,6 +7621,7 @@ export class ExpandedTimeline {
             selected: false,
           });
           bar.classList.toggle('is-disabled', m.disabled);
+          bar.classList.toggle('missing', m.isMissing);
           bar.append(audioSelectBtn, buildAudioWaveSvg(m.peaks, seg.sourceStart, seg.duration, m.srcDur));
           const segKfOffset = Math.max(0, (Number(seg.sourceStart) || 0) - clipSourceStart);
           const prevSeg = segIdx > 0 ? m.segments[segIdx - 1] : null;
@@ -7663,6 +7678,28 @@ export class ExpandedTimeline {
           const metaText = `@${m.clip.slot} · ${m.title} · ${seg.duration.toFixed(1)} s${flags.length ? ` · ${flags.join(' · ')}` : ''}`;
           bar.title = `${metaText}\nAlt/Option-click curve to add volume keyframe`;
           bar.append(el('span', 'h3cet-audio-meta', metaText));
+          if (m.isMissing && segIdx === 0) {
+            const missingBar = el('div', 'h3cet-audio-missing-bar');
+            missingBar.append(el('span', 'h3cet-thumb-badge is-warn', 'Missing audio'));
+            if (!readOnlyAudio && !trackLocked && typeof editorRef?.host?.uploadAudio === 'function' && typeof editorRef?.audioLanes?.chooseRelinkAudio === 'function') {
+              const relinkBtn = el('button', 'h3cet-btn is-danger h3cet-audio-relink-btn', m.isRelinking ? 'Relinking…' : 'Relink audio');
+              relinkBtn.type = 'button';
+              relinkBtn.dataset.audioSlot = m.clip.slot;
+              relinkBtn.dataset.audioRelink = m.clip.slot;
+              relinkBtn.dataset.handleKey = `expanded-audio-relink-${m.clip.slot}`;
+              relinkBtn.disabled = Boolean(editorRef.audioLanes.busy) || m.isRelinking;
+              relinkBtn.title = `Upload a replacement audio file for @${m.clip.slot}`;
+              relinkBtn.setAttribute('aria-label', `Relink audio for @${m.clip.slot}`);
+              relinkBtn.addEventListener('pointerdown', (event) => event.stopPropagation());
+              relinkBtn.addEventListener('click', (event) => {
+                event.stopPropagation();
+                editorRef.audioLanes.selectAudio?.(m.clip.slot, seg.boxId ?? null);
+                editorRef.audioLanes.chooseRelinkAudio(m.clip.slot);
+              });
+              missingBar.append(relinkBtn);
+            }
+            bar.append(missingBar);
+          }
           bar.append(mixOverlay.gainBar, mixOverlay.fadeInHandle, mixOverlay.fadeOutHandle, mixOverlay.keyframeLayer);
 
           if (!readOnlyAudio && !m.isBoxLocked) {
@@ -7715,14 +7752,14 @@ export class ExpandedTimeline {
               }
             }
             bar.addEventListener('pointerdown', (event) => {
-              if (event.altKey || event.button !== 0 || event.target?.closest?.('.h3cet-audio-handle, .h3ct-audio-gain-bar, .h3ct-audio-fade-handle, .h3ct-audio-kf-node')) return;
+              if (event.altKey || event.button !== 0 || event.target?.closest?.('.h3cet-audio-handle, .h3ct-audio-gain-bar, .h3ct-audio-fade-handle, .h3ct-audio-kf-node, .h3cet-audio-relink-btn')) return;
               this._audioDragStart(event, m.clip, event.shiftKey ? 'source' : 'move', bar);
             });
           }
 
           const onSelectAudio = (event) => {
             event.stopPropagation();
-            if (bar._suppressNextAudioClick || event.target?.closest?.('.h3cet-audio-handle, .h3ct-audio-gain-bar, .h3ct-audio-fade-handle, .h3ct-audio-kf-node')) return;
+            if (bar._suppressNextAudioClick || event.target?.closest?.('.h3cet-audio-handle, .h3ct-audio-gain-bar, .h3ct-audio-fade-handle, .h3ct-audio-kf-node, .h3cet-audio-relink-btn')) return;
             this._openAudioPopover(m.clip, m.title, seg, bar);
           };
           const onAudioKeyDown = (event) => {

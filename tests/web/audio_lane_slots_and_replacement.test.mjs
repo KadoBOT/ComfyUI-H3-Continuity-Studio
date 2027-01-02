@@ -737,3 +737,230 @@ test('relinkAudioClip respects locked audio track, read-only mode, and aborts if
   assert.equal(editor.commits, 0);
 });
 
+test('relinkAudioClip shifts box_windows.by_box when curSourceStart >= newDuration instead of emptying it', async () => {
+  const oldFile = {type: 'input', subfolder: 'h3_audio', filename: 'long_offset.wav'};
+  const clip = {
+    slot: 'audio4',
+    title: 'long_offset.wav',
+    file: oldFile,
+    start: 0,
+    source_start: 10.0,
+    duration: 8.0,
+    source_duration: 24.0,
+  };
+  const boxes = [{id: 'a', frames: 96, exact: true}, {id: 'b', frames: 96, exact: true, cut: true}];
+  const spans = [{id: 'a', start: 0, duration: 4}, {id: 'b', start: 4, duration: 4}];
+  clip.box_windows = captureWindows(clip, spans, {file: oldFile});
+
+  const editor = makeEditor({
+    boxes,
+    audio_clips: [clip],
+    requires: ['box-audio-windows-1'],
+  });
+  editor.host.uploadAudio = async (file) => ({
+    file: {type: 'input', subfolder: 'h3_audio', filename: file.name},
+    title: file.name,
+    duration: 6.0, // shorter than curSourceStart (10.0)
+    peaks: [0.4, 0.7],
+  });
+
+  const lanes = new AudioLanes(editor);
+  const ok = await lanes.relinkAudioClip('audio4', {name: 'shorter.wav'});
+  assert.equal(ok, true);
+
+  const updated = editor.state.audio_clips[0];
+  assert.equal(updated.source_start, 0);
+  assert.equal(updated.duration, 6.0);
+  assert.ok(updated.box_windows, 'box_windows must be preserved');
+  assert.deepEqual(updated.box_windows.placement, {start: 0, source_start: 0, duration: 6.0});
+  assert.equal(updated.box_windows.by_box.a.source_start, 0);
+  assert.equal(updated.box_windows.by_box.a.duration, 4.0);
+  assert.equal(updated.box_windows.by_box.a.offset, 0);
+  assert.equal(updated.box_windows.by_box.b.source_start, 4.0);
+  assert.equal(updated.box_windows.by_box.b.duration, 2.0);
+  assert.equal(updated.box_windows.by_box.b.offset, 0);
+  assert.doesNotThrow(() => validateWindows(updated, spans, sourceOrigin(editor.state, updated)));
+});
+
+test('AudioLanes handles disabled_refs, statusEntry.filename mismatch, !isMissing loadAudio gating, handleKey, and invalid upload file shape', async () => {
+  const originalFetch = globalThis.fetch;
+  const fetchedUrls = [];
+  globalThis.fetch = async (url) => {
+    fetchedUrls.push(String(url));
+    return {ok: false, status: 404};
+  };
+  try {
+    const editor = makeEditor({
+      boxes: [{id: 'a', frames: 96, exact: true}],
+      disabled_refs: ['audio5'],
+      audio_clips: [
+        {
+          slot: 'audio4',
+          title: 'missing_gated.wav',
+          file: {type: 'input', subfolder: 'h3_audio', filename: 'missing_gated.wav'},
+          start: 0,
+          source_start: 0,
+          duration: 3,
+          source_duration: 6,
+        },
+        {
+          slot: 'audio5',
+          title: 'disabled_missing.wav',
+          file: {type: 'input', subfolder: 'h3_audio', filename: 'disabled_missing.wav'},
+          start: 0,
+          source_start: 0,
+          duration: 3,
+          source_duration: 6,
+        },
+      ],
+    });
+    editor.status = {
+      ok: true,
+      audio_clips: [
+        {slot: 'audio4', status: 'missing', filename: 'missing_gated.wav'},
+        {slot: 'audio5', status: 'disabled'},
+      ],
+    };
+
+    const lanes = new AudioLanes(editor);
+    lanes.selected = 'audio4';
+    lanes.render(96, 800);
+
+    // Disabled audio5 is never reported missing.
+    assert.equal(lanes.isClipMissing(editor.state.audio_clips[1]), false);
+    // Backend-reported missing audio4 does not trigger a redundant loadAudio(url) fetch.
+    assert.equal(fetchedUrls.some((u) => u.includes('missing_gated.wav')), false);
+
+    // Relink buttons carry dataset.handleKey for focus preservation across polls.
+    const laneRelink = all(lanes.lanes).find((n) => n.tagName === 'BUTTON' && n.dataset?.audioRelink === 'audio4');
+    const settingsRelink = all(lanes.settings).find((n) => n.tagName === 'BUTTON' && n.dataset?.audioRelink === 'audio4');
+    assert.equal(laneRelink?.dataset?.handleKey, 'audio-relink-audio4');
+    assert.equal(settingsRelink?.dataset?.handleKey, 'audio-settings-relink-audio4');
+
+    // Invalid source.file shape is rejected cleanly without mutating clip.
+    editor.host.uploadAudio = async () => ({file: {}, duration: 5.0});
+    assert.equal(await lanes.relinkAudioClip('audio4', {name: 'bad.wav'}), false);
+    assert.equal(editor.state.audio_clips[0].file.filename, 'missing_gated.wav');
+
+    // Valid relink masks stale backend missing status for old filename,
+    // but does NOT mask backend missing status if backend reports the new filename itself as missing.
+    editor.host.uploadAudio = async (file) => ({
+      file: {type: 'input', subfolder: 'h3_audio', filename: file.name},
+      title: file.name,
+      duration: 5.0,
+      peaks: [0.5],
+    });
+    assert.equal(await lanes.relinkAudioClip('audio4', {name: 'relinked_missing.wav'}), true);
+    assert.equal(lanes.isClipMissing(editor.state.audio_clips[0]), false, 'stale old filename status should be masked');
+
+    editor.status = {
+      ok: true,
+      audio_clips: [{slot: 'audio4', status: 'missing', filename: 'relinked_missing.wav'}],
+    };
+    assert.equal(lanes.isClipMissing(editor.state.audio_clips[0]), true, 'new filename reported missing must not be masked');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('ExpandedTimeline renders missing-audio badge, inline relink button, and records 404 loadAudio failures', async () => {
+  const originalFetch = globalThis.fetch;
+  const fetchedUrls = [];
+  globalThis.fetch = async (url) => {
+    fetchedUrls.push(String(url));
+    return {ok: false, status: 404};
+  };
+  try {
+    const editor = makeEditor({
+      tracks: [
+        {id: 'v1', type: 'video', name: 'V1'},
+        {id: 'a1', type: 'audio', name: 'A1'},
+        {id: 'a2', type: 'audio', name: 'A2', locked: true},
+      ],
+      boxes: [{id: 'b1', frames: 96, exact: true, track: 'v1', start: 0}],
+      audio_clips: [
+        {
+          slot: 'audio4',
+          track: 'a1',
+          title: 'et_missing_status.wav',
+          file: {type: 'input', subfolder: 'h3_audio', filename: 'et_missing_status.wav'},
+          start: 0,
+          source_start: 0,
+          duration: 3,
+          source_duration: 6,
+          peaks: [0.2, 0.4],
+        },
+        {
+          slot: 'audio5',
+          track: 'a1',
+          title: 'et_missing_fetch.wav',
+          file: {type: 'input', subfolder: 'h3_audio', filename: 'et_missing_fetch.wav'},
+          start: 0,
+          source_start: 0,
+          duration: 3,
+          source_duration: 6,
+          peaks: [0.3, 0.6],
+        },
+        {
+          slot: 'audio6',
+          track: 'a2',
+          title: 'et_locked_missing.wav',
+          file: {type: 'input', subfolder: 'h3_audio', filename: 'et_locked_missing.wav'},
+          start: 0,
+          source_start: 0,
+          duration: 3,
+          source_duration: 6,
+          peaks: [0.2, 0.3],
+        },
+      ],
+    });
+    editor.status = {
+      ok: true,
+      audio_clips: [
+        {slot: 'audio4', status: 'missing', filename: 'et_missing_status.wav'},
+        {slot: 'audio5', status: 'ok'},
+        {slot: 'audio6', status: 'missing', filename: 'et_locked_missing.wav'},
+      ],
+    };
+    editor.statusById = new Map();
+    editor.selected = 0;
+    editor.select = () => {};
+    editor.audioLanes = new AudioLanes(editor);
+
+    const {ExpandedTimeline} = await import('../../web/h3c_expanded_timeline.mjs');
+    const et = new ExpandedTimeline(editor);
+    et.active = true;
+    et.render();
+
+    // Wait for rejected loadAudio(url) on audio5.
+    await new Promise((resolve) => setTimeout(resolve, 15));
+
+    // audio4 was already marked missing by backend, so ExpandedTimeline must not fetch it.
+    assert.equal(fetchedUrls.some((u) => u.includes('et_missing_status.wav')), false);
+    // audio5 failed 404 fetch and was recorded in audioLanes.failedAudioUrls.
+    const url5 = editor.audioLanes.sourceUrl(editor.state.audio_clips[1]);
+    assert.equal(editor.audioLanes.failedAudioUrls.has(url5), true);
+
+    const clip4 = all(et.audioTrack).find((n) => n.className?.includes('h3cet-audio-clip') && n.dataset?.audioSlot === 'audio4');
+    const clip5 = all(et.audioTrack).find((n) => n.className?.includes('h3cet-audio-clip') && n.dataset?.audioSlot === 'audio5');
+    const clip6 = all(et.audioTrack).find((n) => n.className?.includes('h3cet-audio-clip') && n.dataset?.audioSlot === 'audio6');
+
+    assert.ok(clip4?.classList?.contains('missing'), 'audio4 bar must have .missing class');
+    assert.ok(all(clip4).some((n) => n.className?.includes('h3cet-thumb-badge') && n.textContent === 'Missing audio'));
+    const relink4 = all(clip4).find((n) => n.tagName === 'BUTTON' && n.dataset?.audioRelink === 'audio4');
+    assert.ok(relink4, 'audio4 bar must render inline Relink audio button');
+    assert.equal(relink4.dataset.handleKey, 'expanded-audio-relink-audio4');
+
+    assert.ok(clip5?.classList?.contains('missing'), 'audio5 bar must have .missing class after 404');
+    assert.ok(all(clip5).some((n) => n.tagName === 'BUTTON' && n.dataset?.audioRelink === 'audio5'));
+
+    // Locked audio track a2 shows missing badge but hides inline relink button.
+    assert.ok(clip6?.classList?.contains('missing'), 'locked audio6 bar must still have .missing class');
+    assert.ok(all(clip6).some((n) => n.className?.includes('h3cet-thumb-badge') && n.textContent === 'Missing audio'));
+    assert.equal(all(clip6).some((n) => n.tagName === 'BUTTON' && n.dataset?.audioRelink === 'audio6'), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+
