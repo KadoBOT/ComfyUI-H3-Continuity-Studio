@@ -47,12 +47,12 @@ import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=05df5ab
 import {
   GRID_STEP as EXTEND_GRID_STEP,
   canGenerativeExtend,
-} from './h3c_generative_extend.mjs?v=7e2b37e1ac21';
+} from './h3c_generative_extend.mjs?v=d4a09d8efaa3';
 import {
   formatExtendButtonTooltip,
   formatPendingExtendBadge,
   populateExtendDialog,
-} from './h3c_extend_dialog.mjs?v=765b25def8fd';
+} from './h3c_extend_dialog.mjs?v=94b3a9c8cb68';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=1a2630e754ae';
 import { BRIDGE_COPY, CLIP_RETIME_COPY, FLATTEN_COPY, FLF_REFMODS_COPY, OPTIONAL_SOCKET_COPY, PROMPT_MODE_LABELS, RANGE_EDIT_COPY, describeBridgeBadge, describeBridgeMode } from './h3c_copy.mjs?v=57ebc74834cd';
 import { formatTriggerWordsNotice, unwiredReferenceGroups } from './h3c_timeline_sockets.mjs?v=ee9372d4ee7a';
@@ -76,7 +76,7 @@ import {
   createPixelTrackAdapter,
   bindPointerDrag,
 } from './h3c_timeline_interactions.mjs?v=fb19f6dd4f34';
-import { placeClip } from './h3c_track_editor.mjs?v=c82bcaf4a332';
+import { placeClip } from './h3c_track_editor.mjs?v=c6bd9afcf0f7';
 import { formatLabelWithShortcut, normalizeShortcutMode, resolvePrefsInput } from './h3c_shortcuts.mjs?v=6344eb6fa4ac';
 import {
   applyClipRetimeEdit,
