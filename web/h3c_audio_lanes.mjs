@@ -1,16 +1,16 @@
 import * as tracks from './h3c_tracks.mjs?v=f03e4eec6bae';
-import * as model from './h3c_timeline_model.mjs?v=861bc463e844';
-import { MAX_SUBTITLE_BYTES, importSubtitles, isSubtitleFile, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=451d1d79d7a8';
-import { TranscriptPanel } from './h3c_transcript_panel.mjs?v=b84dd5ab140b';
+import * as model from './h3c_timeline_model.mjs?v=796ef0204613';
+import { MAX_SUBTITLE_BYTES, importSubtitles, isSubtitleFile, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=1d7420127ad8';
+import { TranscriptPanel } from './h3c_transcript_panel.mjs?v=70d5b6e21dc1';
 import { loadAudio, loaded, beatTimes, drawWave } from './h3c_waveform.mjs?v=162256e10b5b';
 import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=33fd225a7b54';
 import {replaceChanged, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindSelectableGroup} from './h3c_a11y.mjs?v=07682f0adb7b';
 import {attachAccessibleSlider, formatFrameTime, preserveHandleFocus} from './h3c_accessible_handle.mjs?v=623d7a13445c';
-import {freeAudioSlot} from './h3c_voices.mjs?v=b427f29d8cd5';
-import {BeatEditControls} from './h3c_beat_edit.mjs?v=71eb8ab6d0e9';
+import {freeAudioSlot} from './h3c_voices.mjs?v=750896ed2eb1';
+import {BeatEditControls} from './h3c_beat_edit.mjs?v=55bfc07c0d64';
 import {markCommittedNumberInput} from './h3c_history.mjs?v=1a2630e754ae';
-import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=90f85b0ebcb4';
+import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=42115f00dcc6';
 import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=0bfe6bac6bbe';
 import {formatUserError} from './h3c_copy.mjs?v=57ebc74834cd';
 import {
@@ -31,7 +31,7 @@ import {
   commitAudioMixEdit,
   highlightAudioKeyframeNode,
   resolveAudioKeyframeLocalSec,
-} from './h3c_audio_mix_overlay.mjs?v=ba29ac3f4a6d';
+} from './h3c_audio_mix_overlay.mjs?v=8a1b07447f02';
 
 export {gainDbToPercent, percentToGainDb};
 
