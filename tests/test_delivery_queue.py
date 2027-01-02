@@ -1208,7 +1208,17 @@ class DeliveryQueueTest(unittest.TestCase):
             return job
 
         async def _run():
+            emitted_states: list[str] = []
+
+            class DummyServer:
+                def send_sync(self, event, payload):
+                    if event == "h3c-delivery-queue-updated" and isinstance(payload, dict):
+                        j = payload.get("job")
+                        if isinstance(j, dict) and j.get("state"):
+                            emitted_states.append(j["state"])
+
             runner = self.dq.DeliveryQueueRunner(
+                server=DummyServer(),
                 db_path=self.db_path,
                 build_fn=fake_build,
                 folder_fn=lambda seq: None,
@@ -1221,6 +1231,7 @@ class DeliveryQueueTest(unittest.TestCase):
                 await runner.wait_idle(timeout=5.0)
             final = self.dq.get_job(job["id"], db_path=self.db_path)
             self.assertEqual(final["state"], "cancelled")
+            self.assertNotIn("running", emitted_states)
 
         asyncio.run(_run())
         self.assertEqual(build_calls["count"], 0)
@@ -1260,6 +1271,539 @@ class DeliveryQueueTest(unittest.TestCase):
             cancel_ev.set()
             with self.assertRaises(RequestCancelled):
                 cb()
+
+    def test_queued_draft_default_mp4_returns_unique_filename_not_mutable_full(self) -> None:
+        import contextlib
+        from unittest import mock
+
+        extra = {}
+        for sub in (
+            "media",
+            "store",
+            "stacks",
+            "audio_tracks",
+            "bridges",
+            "color",
+            "sequence_mastering",
+            "subtitles",
+            "timeline",
+            "takes",
+            "run_record",
+            "context_noise",
+            "continuous_decode",
+            "chunked_encode",
+            "imported_videos",
+            "audio_halo",
+            "timeline_api",
+            "timeline_api.service",
+        ):
+            fq = f"h3_continuity.{sub}"
+            extra[fq] = types.ModuleType(fq)
+
+        media_stub = extra["h3_continuity.media"]
+        media_stub.resolve_delivery_spec = lambda spec, default_crf=18, check_available=False: {  # type: ignore[attr-defined]
+            "is_default_mp4": True,
+            "extension": ".mp4",
+            "crf": default_crf,
+        }
+        media_stub.delivery_fingerprint_key = lambda spec: "default"  # type: ignore[attr-defined]
+
+        def fake_build_full_video(dest, windows, audio, crf, stage_only=False, **kwargs):
+            tmp = kwargs["temporary"]
+            with open(tmp, "wb") as fh:
+                fh.write(b"draft-bytes")
+            return tmp, ""
+
+        @contextlib.contextmanager
+        def fake_staged_replace(staged, dest_path):
+            os.replace(staged, dest_path)
+            yield dest_path, ""
+
+        media_stub.build_full_video = fake_build_full_video  # type: ignore[attr-defined]
+        media_stub.staged_replace = fake_staged_replace  # type: ignore[attr-defined]
+
+        sm_stub = extra["h3_continuity.sequence_mastering"]
+        sm_stub.normalize_options = lambda opts=None, **kw: {}  # type: ignore[attr-defined]
+        sm_stub.is_active = lambda opts: False  # type: ignore[attr-defined]
+        sm_stub.is_video_active = lambda opts: False  # type: ignore[attr-defined]
+        sm_stub.is_audio_active = lambda opts: False  # type: ignore[attr-defined]
+        sm_stub.options_match = lambda a, b: True  # type: ignore[attr-defined]
+
+        seq_folder = os.path.join(self._tmpdir.name, "seq_draft_q")
+        os.makedirs(seq_folder, exist_ok=True)
+        mutable_full = os.path.join(seq_folder, "seq_draft_q_full.mp4")
+        with open(mutable_full, "wb") as fh:
+            fh.write(b"mutable-full")
+
+        manifest_state = {
+            "segments": [{"index": 1}],
+            "full_video": {"file": "seq_draft_q_full.mp4", "sources": "aaaaaaaa11111111"},
+        }
+        store_stub = extra["h3_continuity.store"]
+        store_stub.load_manifest = lambda folder: dict(manifest_state)  # type: ignore[attr-defined]
+        store_stub.write_manifest = lambda folder, data: manifest_state.update(data)  # type: ignore[attr-defined]
+        store_stub.full_video_fingerprint = lambda *a, **kw: "aaaaaaaa11111111"  # type: ignore[attr-defined]
+        store_stub.current_full_video = lambda *a, **kw: manifest_state.get("full_video")  # type: ignore[attr-defined]
+
+        nodes_mod = self._load_isolated_module("_test_nodes_draft_unique", "h3_continuity/nodes.py", extra)
+
+        def make_draft_plan(*, unique_filename: bool):
+            return {
+                "folder": seq_folder,
+                "name": "seq_draft_q",
+                "manifest": manifest_state,
+                "segments": [{"index": 1}],
+                "bridges": [],
+                "sources": (),
+                "fingerprint": "aaaaaaaa11111111",
+                "master_fingerprint": "aaaaaaaa11111111",
+                "build_fingerprint": "aaaaaaaa11111111",
+                "kind": "draft",
+                "unique_filename": unique_filename,
+                "delivery": {"is_default_mp4": True, "extension": ".mp4", "crf": 18},
+                "windows": [],
+                "audio": None,
+                "crf": 18,
+                "heard": "",
+                "timeline": object(),
+            }
+
+        with mock.patch.dict(
+            sys.modules,
+            {"h3_continuity.sequence_mastering": sm_stub, "h3_continuity.subtitles": extra["h3_continuity.subtitles"]},
+            clear=False,
+        ), mock.patch.object(self.studio_db, "db_path", return_value=self.db_path):
+            # Queued draft (unique_filename=True) must NOT return mutable seq_draft_q_full.mp4
+            note_queued = nodes_mod._finish_full_video(make_draft_plan(unique_filename=True))
+            self.assertIn("seq_draft_q_draft_aaaaaaaa.mp4", note_queued)
+            self.assertTrue(os.path.isfile(os.path.join(seq_folder, "seq_draft_q_draft_aaaaaaaa.mp4")))
+
+            # Interactive draft (unique_filename=False) still reuses current full_video
+            note_interactive = nodes_mod._finish_full_video(make_draft_plan(unique_filename=False))
+            self.assertIn("seq_draft_q_full.mp4", note_interactive)
+
+    def test_track_output_ensure_preserves_pinned_video_on_stale_discard_and_trailing_slash(self) -> None:
+        from unittest import mock
+
+        extra = {}
+        for sub in ("media", "store", "stacks", "audio_tracks", "bridges", "color", "sequence_mastering", "timeline", "takes"):
+            fq = f"h3_continuity.{sub}"
+            extra[fq] = types.ModuleType(fq)
+
+        sm_stub = extra["h3_continuity.sequence_mastering"]
+        sm_stub.normalize_options = lambda opts=None, **kw: {}  # type: ignore[attr-defined]
+        sm_stub.options_match = lambda a, b: True  # type: ignore[attr-defined]
+        sm_stub.cache_tag = lambda key, opts: key  # type: ignore[attr-defined]
+
+        media_stub = extra["h3_continuity.media"]
+        media_stub.resolve_delivery_spec = lambda spec, default_crf=18, check_available=False: {  # type: ignore[attr-defined]
+            "is_default_mp4": False,
+            "extension": ".mov",
+            "crf": None,
+        }
+
+        seq_folder = os.path.join(self._tmpdir.name, "seq_stale_pin")
+        os.makedirs(seq_folder, exist_ok=True)
+        pinned_video = "tracks@pinned11111111.mov"
+        unpinned_video = "tracks@unpinned222222.mov"
+        with open(os.path.join(seq_folder, pinned_video), "wb") as fh:
+            fh.write(b"pinned-video")
+        with open(os.path.join(seq_folder, unpinned_video), "wb") as fh:
+            fh.write(b"unpinned-video")
+
+        # Pin pinned_video in SQLite as succeeded
+        j1 = self.dq.enqueue_jobs(self._base_payload(name="seq_stale_pin", profile="prores_422_mov"), check_available=False, db_path=self.db_path)[0]
+        self.dq.complete_job(
+            j1["id"],
+            state="succeeded",
+            output={"kind": "delivery", "file": {"filename": pinned_video}},
+            db_path=self.db_path,
+        )
+
+        store_stub = extra["h3_continuity.store"]
+        store_stub.load_manifest = lambda folder: {"segments": []}  # type: ignore[attr-defined]
+        store_stub.write_manifest = lambda folder, data: None  # type: ignore[attr-defined]
+
+        nodes_stub = types.ModuleType("h3_continuity.nodes")
+        import contextlib
+
+        @contextlib.contextmanager
+        def noop_lock(_folder):
+            yield
+
+        nodes_stub.sequence_lock = noop_lock  # type: ignore[attr-defined]
+        nodes_stub._notify = lambda _name: None  # type: ignore[attr-defined]
+
+        to_mod = self._load_isolated_module("_test_to_stale_pin", "h3_continuity/track_output.py", extra)
+
+        # Verify discard_superseded with trailing slash still keeps pinned_video
+        with mock.patch.object(self.studio_db, "db_path", return_value=self.db_path):
+            to_mod.discard_superseded(seq_folder + os.sep, {})
+        self.assertTrue(os.path.isfile(os.path.join(seq_folder, pinned_video)))
+        self.assertFalse(os.path.exists(os.path.join(seq_folder, unpinned_video)))
+
+        # Verify ensure() stale discard does NOT delete pinned_video, while deleting an unpinned stale video
+        with open(os.path.join(seq_folder, unpinned_video), "wb") as fh:
+            fh.write(b"unpinned-video-2")
+
+        fp_calls = {"n": 0}
+
+        def changing_fp(*args, **kwargs):
+            fp_calls["n"] += 1
+            return "fp_initial" if fp_calls["n"] % 2 == 1 else "fp_changed"
+
+        with mock.patch.dict(sys.modules, {"h3_continuity.nodes": nodes_stub}, clear=False), mock.patch.object(
+            self.studio_db, "db_path", return_value=self.db_path
+        ), mock.patch.object(to_mod, "fingerprint", side_effect=changing_fp):
+            # Case A: stale discard matches a pinned video -> must NOT delete it
+            with mock.patch.object(to_mod, "build", return_value=({"file": pinned_video, "sources": "fp_initial"}, "")):
+                to_mod.ensure(
+                    seq_folder,
+                    "seq_stale_pin",
+                    object(),
+                    {"segments": []},
+                    18,
+                    mode="full",
+                    make=True,
+                    quality="master",
+                    delivery={"is_default_mp4": False, "extension": ".mov", "crf": None},
+                )
+                for _ in range(200):
+                    if not to_mod.delivery_state(seq_folder)["building"]:
+                        break
+                    time.sleep(0.01)
+            self.assertTrue(os.path.isfile(os.path.join(seq_folder, pinned_video)))
+
+            # Case B: stale discard is unpinned -> deleted
+            to_mod._JOBS.clear()
+            with mock.patch.object(to_mod, "build", return_value=({"file": unpinned_video, "sources": "fp_initial"}, "")):
+                to_mod.ensure(
+                    seq_folder,
+                    "seq_stale_pin",
+                    object(),
+                    {"segments": []},
+                    18,
+                    mode="full",
+                    make=True,
+                    quality="master",
+                    delivery={"is_default_mp4": False, "extension": ".mov", "crf": None},
+                )
+                for _ in range(200):
+                    if not to_mod.delivery_state(seq_folder)["building"]:
+                        break
+                    time.sleep(0.01)
+            self.assertFalse(os.path.exists(os.path.join(seq_folder, unpinned_video)))
+
+    def test_mid_encode_cancel_cleans_unrecorded_stems_subtitles_and_video_respecting_pinned(self) -> None:
+        import contextlib
+        from unittest import mock
+
+        class RequestCancelled(Exception):
+            pass
+
+        extra = {}
+        for sub in (
+            "media",
+            "store",
+            "stacks",
+            "audio_tracks",
+            "bridges",
+            "color",
+            "sequence_mastering",
+            "subtitles",
+            "timeline",
+            "takes",
+            "run_record",
+            "context_noise",
+            "continuous_decode",
+            "chunked_encode",
+            "imported_videos",
+            "audio_halo",
+            "timeline_api",
+            "timeline_api.service",
+        ):
+            fq = f"h3_continuity.{sub}"
+            extra[fq] = types.ModuleType(fq)
+
+        extra["h3_continuity.takes"].RequestCancelled = RequestCancelled  # type: ignore[attr-defined]
+        sm_stub = extra["h3_continuity.sequence_mastering"]
+        sm_stub.normalize_options = lambda opts=None, **kw: {}  # type: ignore[attr-defined]
+        sm_stub.is_active = lambda opts: False  # type: ignore[attr-defined]
+        sm_stub.is_video_active = lambda opts: False  # type: ignore[attr-defined]
+        sm_stub.is_audio_active = lambda opts: False  # type: ignore[attr-defined]
+        sm_stub.options_match = lambda a, b: True  # type: ignore[attr-defined]
+        sm_stub.cache_tag = lambda key, opts: key  # type: ignore[attr-defined]
+
+        seq_folder = os.path.join(self._tmpdir.name, "seq_cancel_sidecars")
+        os.makedirs(seq_folder, exist_ok=True)
+
+        # Pin one stem and one track video to ensure cancel cleanup respects pinned outputs
+        pinned_stem = "seq_cancel_sidecars_dddddddd_stem_pinned.wav"
+        unpinned_stem = "seq_cancel_sidecars_dddddddd_stem_mix.wav"
+        unpinned_srt = "seq_cancel_sidecars_dddddddd.srt"
+        j_pin = self.dq.enqueue_jobs(self._base_payload(name="seq_cancel_sidecars"), check_available=False, db_path=self.db_path)[0]
+        self.dq.complete_job(
+            j_pin["id"],
+            state="succeeded",
+            output={
+                "kind": "delivery",
+                "file": {"filename": "tracks@pinned_keep.mov"},
+                "stems": [{"file": pinned_stem}],
+            },
+            db_path=self.db_path,
+        )
+
+        media_stub = extra["h3_continuity.media"]
+        media_stub.resolve_delivery_spec = lambda spec, default_crf=18, check_available=False: spec or {  # type: ignore[attr-defined]
+            "is_default_mp4": False,
+            "extension": ".mov",
+            "crf": None,
+        }
+        media_stub.delivery_fingerprint_key = lambda spec: "custom"  # type: ignore[attr-defined]
+
+        def fake_export_stems(folder, prefix, **kwargs):
+            out = []
+            for fname in (pinned_stem, unpinned_stem):
+                fpath = os.path.join(folder, fname)
+                with open(fpath, "wb") as fh:
+                    fh.write(b"stem")
+                out.append({"file": fname, "path": fpath, "role": "mix"})
+            return out
+
+        def fake_build_full_video(dest, windows, audio, crf, stage_only=False, **kwargs):
+            tmp = kwargs["temporary"]
+            with open(tmp, "wb") as fh:
+                fh.write(b"staged")
+            return tmp, ""
+
+        media_stub.export_audio_stems = fake_export_stems  # type: ignore[attr-defined]
+        media_stub.build_full_video = fake_build_full_video  # type: ignore[attr-defined]
+
+        cancel_after_subs = {"trigger": False}
+
+        def fake_export_subtitles(folder, prefix, timeline, spec, **kwargs):
+            fpath = os.path.join(folder, unpinned_srt)
+            with open(fpath, "wb") as fh:
+                fh.write(b"1\n00:00:00,000 --> 00:00:01,000\nhi\n")
+            cancel_after_subs["trigger"] = True
+            return [{"file": unpinned_srt, "path": fpath, "format": "srt"}]
+
+        sub_stub = extra["h3_continuity.subtitles"]
+        sub_stub.make_burn_in_renderer = lambda *a, **kw: None  # type: ignore[attr-defined]
+        sub_stub.export_delivery_subtitles = fake_export_subtitles  # type: ignore[attr-defined]
+
+        store_stub = extra["h3_continuity.store"]
+        store_stub.load_manifest = lambda folder: {"segments": []}  # type: ignore[attr-defined]
+
+        nodes_mod = self._load_isolated_module("_test_nodes_cancel_sc", "h3_continuity/nodes.py", extra)
+        to_mod = self._load_isolated_module("_test_to_cancel_sc", "h3_continuity/track_output.py", extra)
+
+        def check_cancel_nodes():
+            if cancel_after_subs["trigger"]:
+                raise RequestCancelled()
+
+        plan = {
+            "folder": seq_folder,
+            "name": "seq_cancel_sidecars",
+            "manifest": {"segments": [{"index": 1}]},
+            "segments": [{"index": 1}],
+            "bridges": [],
+            "sources": (),
+            "fingerprint": "dddddddd11111111",
+            "build_fingerprint": "dddddddd11111111",
+            "kind": "delivery",
+            "unique_filename": True,
+            "delivery": {
+                "is_default_mp4": False,
+                "profile": "prores_422_mov",
+                "extension": ".mov",
+                "crf": None,
+                "export_stems": True,
+                "export_subtitles": True,
+            },
+            "windows": [],
+            "audio": None,
+            "crf": 18,
+            "heard": "",
+            "timeline": object(),
+            "check_cancel": check_cancel_nodes,
+        }
+
+        import h3_continuity.subtitles as real_subtitles
+
+        with mock.patch.dict(
+            sys.modules,
+            {
+                "h3_continuity.sequence_mastering": sm_stub,
+                "h3_continuity.subtitles": sub_stub,
+                "h3_continuity.takes": extra["h3_continuity.takes"],
+                "h3_continuity.nodes": nodes_mod,
+            },
+            clear=False,
+        ), mock.patch.object(
+            real_subtitles, "export_delivery_subtitles", side_effect=fake_export_subtitles
+        ), mock.patch.object(
+            real_subtitles, "make_burn_in_renderer", return_value=None
+        ), mock.patch.object(self.studio_db, "db_path", return_value=self.db_path):
+            with self.assertRaises(RequestCancelled):
+                nodes_mod._finish_full_video(plan)
+
+            # Unpinned stem, subtitle, and temp staged file must be removed; pinned stem preserved!
+            self.assertTrue(os.path.isfile(os.path.join(seq_folder, pinned_stem)))
+            self.assertFalse(os.path.exists(os.path.join(seq_folder, unpinned_stem)))
+            self.assertFalse(os.path.exists(os.path.join(seq_folder, unpinned_srt)))
+            self.assertFalse(any(f.endswith(".tmp.mov") for f in os.listdir(seq_folder)))
+
+            # Now verify track_output.ensure cleans up unrecorded video/stems/subtitles if cancelled right after build()
+            to_vid = "tracks@cancel_after_build.mov"
+            to_stem = "seq_cancel_sidecars_tracks_12345678_stem_mix.wav"
+            to_srt = "seq_cancel_sidecars_tracks_12345678.srt"
+            to_cancel_flag = {"set": False}
+
+            def fake_to_build(*args, **kwargs):
+                for fname in (to_vid, to_stem, to_srt):
+                    with open(os.path.join(seq_folder, fname), "wb") as fh:
+                        fh.write(b"data")
+                to_cancel_flag["set"] = True
+                return {
+                    "file": to_vid,
+                    "sources": "12345678abcdef00",
+                    "stems": [{"file": to_stem}, {"file": pinned_stem}],
+                    "subtitles": [{"file": to_srt}],
+                }, ""
+
+            def to_check_cancel():
+                if to_cancel_flag["set"]:
+                    raise RequestCancelled()
+
+            with mock.patch.object(to_mod, "fingerprint", return_value="12345678abcdef00"), mock.patch.object(
+                to_mod, "build", side_effect=fake_to_build
+            ):
+                to_mod.ensure(
+                    seq_folder,
+                    "seq_cancel_sidecars",
+                    object(),
+                    {"segments": []},
+                    18,
+                    mode="full",
+                    make=True,
+                    quality="master",
+                    delivery={"is_default_mp4": False, "extension": ".mov", "crf": None},
+                    check_cancel=to_check_cancel,
+                )
+                for _ in range(200):
+                    if not to_mod.delivery_state(seq_folder)["building"]:
+                        break
+                    time.sleep(0.01)
+
+            self.assertFalse(os.path.exists(os.path.join(seq_folder, to_vid)))
+            self.assertFalse(os.path.exists(os.path.join(seq_folder, to_stem)))
+            self.assertFalse(os.path.exists(os.path.join(seq_folder, to_srt)))
+            self.assertTrue(os.path.isfile(os.path.join(seq_folder, pinned_stem)))
+
+    def test_track_output_cancel_pops_jobs_by_thread_identity_not_build_key(self) -> None:
+        from unittest import mock
+
+        class RequestCancelled(Exception):
+            pass
+
+        extra = {}
+        for sub in ("media", "store", "stacks", "audio_tracks", "bridges", "color", "sequence_mastering", "timeline", "takes"):
+            fq = f"h3_continuity.{sub}"
+            extra[fq] = types.ModuleType(fq)
+
+        extra["h3_continuity.takes"].RequestCancelled = RequestCancelled  # type: ignore[attr-defined]
+        sm_stub = extra["h3_continuity.sequence_mastering"]
+        sm_stub.normalize_options = lambda opts=None, **kw: {}  # type: ignore[attr-defined]
+        sm_stub.cache_tag = lambda key, opts: key  # type: ignore[attr-defined]
+        media_stub = extra["h3_continuity.media"]
+        media_stub.resolve_delivery_spec = lambda spec, default_crf=18, check_available=False: {  # type: ignore[attr-defined]
+            "is_default_mp4": False,
+            "extension": ".mov",
+            "crf": None,
+        }
+        nodes_stub = types.ModuleType("h3_continuity.nodes")
+        nodes_stub._notify = lambda _name: None  # type: ignore[attr-defined]
+
+        to_mod = self._load_isolated_module("_test_to_tid", "h3_continuity/track_output.py", extra)
+        seq_folder = os.path.join(self._tmpdir.name, "seq_tid")
+        os.makedirs(seq_folder, exist_ok=True)
+
+        entered = threading.Event()
+        release_cancel = threading.Event()
+
+        def fake_build(*args, **kwargs):
+            entered.set()
+            release_cancel.wait(timeout=3.0)
+            raise RequestCancelled()
+
+        retry_ev = threading.Event()
+        retry_thread = threading.Thread(target=retry_ev.wait, daemon=True)
+        retry_thread.start()
+        try:
+            with mock.patch.dict(
+                sys.modules,
+                {"h3_continuity.takes": extra["h3_continuity.takes"], "h3_continuity.nodes": nodes_stub},
+                clear=False,
+            ), mock.patch.object(to_mod, "fingerprint", return_value="samekey123456789"), mock.patch.object(
+                to_mod, "build", side_effect=fake_build
+            ):
+                to_mod.ensure(
+                    seq_folder,
+                    "seq_tid",
+                    object(),
+                    {"segments": []},
+                    18,
+                    mode="full",
+                    make=True,
+                    quality="master",
+                    delivery={"is_default_mp4": False, "extension": ".mov", "crf": None},
+                )
+                self.assertTrue(entered.wait(timeout=3.0))
+                job_key = (os.path.normcase(seq_folder), "full", "delivery:samekey12345")
+                # Simulate a newly started retry thread taking over _JOBS[job_key] with the SAME build_key
+                with to_mod._LOCK:
+                    old_thread = to_mod._JOBS[job_key]["thread"]
+                    to_mod._JOBS[job_key] = {"key": "samekey123456789", "thread": retry_thread}
+                release_cancel.set()
+                old_thread.join(timeout=3.0)
+                # The cancelled old thread must NOT have evicted retry_thread's live entry!
+                with to_mod._LOCK:
+                    self.assertIs(to_mod._JOBS.get(job_key, {}).get("thread"), retry_thread)
+        finally:
+            retry_ev.set()
+            retry_thread.join(timeout=2.0)
+
+    def test_execute_one_job_sync_wait_loop_exits_promptly_on_cancel(self) -> None:
+        wait_calls = {"count": 0}
+        cancel_ev = threading.Event()
+
+        def fake_wait(_folder, _timeout):
+            wait_calls["count"] += 1
+            cancel_ev.set()
+
+        runner = self.dq.DeliveryQueueRunner(
+            db_path=self.db_path,
+            build_fn=lambda body, cancelled=None: {"ok": True, "delivery_video": {"building": True}},
+            folder_fn=lambda seq: "/tmp/fake_seq_wait",
+            is_building_folder_fn=lambda folder: True,
+            wait_fn=fake_wait,
+            check_available=False,
+        )
+        # First pre-build check is skipped by having is_building_folder_fn return False once, then True
+        calls = {"n": 0}
+
+        def building_after_start(_folder):
+            calls["n"] += 1
+            return calls["n"] > 1
+
+        runner._is_building_folder_fn = building_after_start
+        job = {"id": "j-wait", "sequence": "seq_wait", "request": {"name": "seq_wait"}, "delivery_spec": {"is_default_mp4": False}}
+        state, output, err = runner._execute_one_job_sync(job, cancel_ev)
+        self.assertEqual(state, "cancelled")
+        self.assertIsNone(output)
+        self.assertEqual(err, "")
+        self.assertEqual(wait_calls["count"], 1)
 
 
 if __name__ == "__main__":

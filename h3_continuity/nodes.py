@@ -4189,6 +4189,8 @@ def _finish_full_video(plan):
     discarded_written = False
     superseded_existing = None
     record = None
+    pinned = None
+    sidecars_handled = False
     kept_stems = set()
     kept_subtitles = set()
     pruned_superseded_master = False
@@ -4247,14 +4249,16 @@ def _finish_full_video(plan):
                 kept_stems = _kept_manifest_stems(latest) | pinned
                 kept_subtitles = _kept_manifest_subtitles(latest) | pinned
                 _remove_unreferenced_sidecars(folder, stems, kept_stems, subtitles_out, kept_subtitles)
-            elif kind == "draft" and store.current_full_video(
+                sidecars_handled = True
+            elif (not unique_filename and kind == "draft" and store.current_full_video(
                     folder, {**view, "segments": joined}, plan["bridges"], plan["sources"],
                     key="full_video", blend_seams=True, loop_trim=loop_trim,
-                    mastering=mastering_opts, cut_transitions=ct_fp) is not None:
+                    mastering=mastering_opts, cut_transitions=ct_fp) is not None):
                 superseded_existing = latest["full_video"]["file"]
                 kept_stems = _kept_manifest_stems(latest) | pinned
                 kept_subtitles = _kept_manifest_subtitles(latest) | pinned
                 _remove_unreferenced_sidecars(folder, stems, kept_stems, subtitles_out, kept_subtitles)
+                sidecars_handled = True
             else:
                 dest_path = os.path.join(folder, f"{name}{target_suffix}")
                 with media.staged_replace(staged, dest_path) as (written, replace_note):
@@ -4285,6 +4289,7 @@ def _finish_full_video(plan):
                             latest.pop("full_video", None)
                             pruned_superseded_master = True
                     store.write_manifest(folder, latest)
+                    sidecars_handled = True
                 if key == "full_video":
                     plan["manifest"].pop("draft_video", None)
                 elif pruned_superseded_master:
@@ -4308,6 +4313,20 @@ def _finish_full_video(plan):
                 os.remove(staged)
             except OSError:
                 pass
+        if not sidecars_handled and (stems or subtitles_out):
+            if pinned is None:
+                pinned = _queue_pinned_files(name)
+            try:
+                with sequence_lock(folder):
+                    latest_for_cleanup = store.load_manifest(folder)
+                    kept_stems = _kept_manifest_stems(latest_for_cleanup) | pinned
+                    kept_subtitles = _kept_manifest_subtitles(latest_for_cleanup) | pinned
+                    _remove_unreferenced_sidecars(folder, stems, kept_stems, subtitles_out, kept_subtitles)
+            except Exception:
+                latest_for_cleanup = plan.get("manifest") or {}
+                kept_stems = _kept_manifest_stems(latest_for_cleanup) | pinned
+                kept_subtitles = _kept_manifest_subtitles(latest_for_cleanup) | pinned
+                _remove_unreferenced_sidecars(folder, stems, kept_stems, subtitles_out, kept_subtitles)
     if superseded_existing is not None:
         return f"Full video: {os.path.join(folder, superseded_existing)}."
     if discarded_written:

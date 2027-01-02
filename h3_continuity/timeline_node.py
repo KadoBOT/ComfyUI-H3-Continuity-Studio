@@ -171,7 +171,7 @@ def _manifest_needs_master(folder, parsed, joined, spliced, replaced, track_mode
 
 
 def video_so_far(name, folder, parsed, manifest, playable, spliced, replaced, soundtrack, managed_owner=None,
-                 restack=None, *, make=True, mastering=None):
+                 restack=None, *, make=True, mastering=None, check_cancel=None):
     """The video so far: the boxes from the first up to the first one without a take, with their bridges and selected
     replacements, and the marked soundtrack (or their own audio), so timing can be checked before every box renders.
     A stacked clip plays the stack of the videos with takes; with every box rendered, it plays until the other
@@ -203,7 +203,7 @@ def video_so_far(name, folder, parsed, manifest, playable, spliced, replaced, so
             note = continuity.rebuild_full_video(folder, name, joined, FULL_VIDEO_CRF, inside, soundtrack,
                                                  managed_owner=managed_owner, replaced=kept, background=True,
                                                  kind="preview", restack=restack, timeline=parsed,
-                                                 mastering=mastering)
+                                                 mastering=mastering, check_cancel=check_cancel)
         except (OSError, ValueError) as error:
             note = f"Video so far could not be saved: {error}"
         building = continuity.full_video_state(folder, "preview")["building"]
@@ -3555,6 +3555,7 @@ def request_video_build(body, *, managed_owner=None, cancelled=None, background_
                 sf_rec, sf_bld, sf_note = video_so_far(
                     name, folder, parsed, view, done | kept, spliced, replaced, soundtrack,
                     managed_owner, restack, make=True, mastering=mastering_opts,
+                    check_cancel=background_check_cancel,
                 )
                 if sf_rec is None and not sf_bld and sf_note:
                     sync_error = sf_note

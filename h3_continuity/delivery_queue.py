@@ -984,6 +984,8 @@ class DeliveryQueueRunner:
             # Wait sequentially for the background ffmpeg thread to exit before starting any next job.
             if folder:
                 while self._is_building_folder_fn(folder):
+                    if cancel_event.is_set() or self._closing:
+                        return "cancelled", None, ""
                     self._wait_fn(folder, 0.25)
             else:
                 time.sleep(0.05)
@@ -1042,39 +1044,45 @@ class DeliveryQueueRunner:
                 with self._state_lock:
                     self._active_job_id = job_id
                     self._active_cancel_event = cancel_event
-                if await self._run_db(is_cancel_requested, job_id, db_path=self._db_path):
+                if cancel_event.is_set() or await self._run_db(is_cancel_requested, job_id, db_path=self._db_path):
                     cancel_event.set()
-                public_running = {k: v for k, v in job.items() if k != "request"}
-                self._emit_updated(public_running)
-
-                try:
-                    final_state, output, error = await loop.run_in_executor(
-                        self._executor,
-                        functools.partial(self._execute_one_job_sync, job, cancel_event),
-                    )
-                except asyncio.CancelledError:
-                    cancel_event.set()
-                    if not self._closing:
-                        try:
-                            completed = await self._run_db(
-                                complete_job,
-                                job_id,
-                                state="cancelled",
-                                output=None,
-                                error="",
-                                db_path=self._db_path,
-                            )
-                            self._emit_updated(completed)
-                        except Exception:
-                            logger.debug("delivery_queue: failed to mark cancelled job", exc_info=True)
-                    raise
-                except Exception as exc:
-                    final_state, output, error = "failed", None, str(exc)
-                finally:
                     with self._state_lock:
                         if self._active_job_id == job_id:
                             self._active_job_id = None
                             self._active_cancel_event = None
+                    final_state, output, error = "cancelled", None, ""
+                else:
+                    public_running = {k: v for k, v in job.items() if k != "request"}
+                    self._emit_updated(public_running)
+
+                    try:
+                        final_state, output, error = await loop.run_in_executor(
+                            self._executor,
+                            functools.partial(self._execute_one_job_sync, job, cancel_event),
+                        )
+                    except asyncio.CancelledError:
+                        cancel_event.set()
+                        if not self._closing:
+                            try:
+                                completed = await self._run_db(
+                                    complete_job,
+                                    job_id,
+                                    state="cancelled",
+                                    output=None,
+                                    error="",
+                                    db_path=self._db_path,
+                                )
+                                self._emit_updated(completed)
+                            except Exception:
+                                logger.debug("delivery_queue: failed to mark cancelled job", exc_info=True)
+                        raise
+                    except Exception as exc:
+                        final_state, output, error = "failed", None, str(exc)
+                    finally:
+                        with self._state_lock:
+                            if self._active_job_id == job_id:
+                                self._active_job_id = None
+                                self._active_cancel_event = None
 
                 if cancel_event.is_set() and final_state != "cancelled":
                     final_state = "cancelled"
