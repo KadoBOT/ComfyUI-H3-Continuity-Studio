@@ -1270,16 +1270,84 @@ class PinnedTakesAndTrimsTest(unittest.TestCase):
             b1_spd["speed"] = 1.5
             tl_spd = json.dumps(document([b1_spd, b2]))
             parsed_spd = rules.parse(tl_spd)
-            for test_pin in (pin_def, legacy_pin):
+            b1_rev_only = box("b1", 22, "Clip 1.", cut=True)
+            b1_rev_only["reverse"] = True
+            tl_rev_only = json.dumps(document([b1_rev_only, b2]))
+            parsed_rev_only = rules.parse(tl_rev_only)
+            for parsed_alt, tl_alt in ((parsed_spd, tl_spd), (parsed_rev_only, tl_rev_only)):
+                for test_pin in (pin_def, legacy_pin):
+                    self.assertIsNone(
+                        still_continuity._resolve_explicit_pin(
+                            parsed_alt, test_pin, {"b1": entry}, {}, folder, seq_name, False, manifest=manifest,
+                        )
+                    )
+                    with mock.patch.object(stills, "_sequence", return_value=(parsed_alt, folder, seq_name)), \
+                            mock.patch.object(stills, "_contained", side_effect=lambda root, *parts: os.path.join(root, *parts)):
+                        with self.assertRaises(ValueError):
+                            stills.resolve_pin({"name": seq_name, "timeline": tl_alt, "box": "b2"}, test_pin)
+
+            # Invalid moment values (bool, negative, >= played, non-int, missing) are rejected
+            invalid_moments = [True, False, -1, 22, 30, 1.5, "0", None]
+            bad_moment_pins = [dict(pin_def, moment=bad) for bad in invalid_moments]
+            bad_moment_pins.append({k: v for k, v in pin_def.items() if k != "moment"})
+            for bad_pin in bad_moment_pins:
                 self.assertIsNone(
                     still_continuity._resolve_explicit_pin(
-                        parsed_spd, test_pin, {"b1": entry}, {}, folder, seq_name, False, manifest=manifest,
-                    )
+                        parsed_def, bad_pin, {"b1": entry}, {}, folder, seq_name, False, manifest=manifest,
+                    ),
+                    msg=f"expected invalid moment pin to be rejected: {bad_pin!r}",
                 )
-                with mock.patch.object(stills, "_sequence", return_value=(parsed_spd, folder, seq_name)), \
+                with mock.patch.object(stills, "_sequence", return_value=(parsed_def, folder, seq_name)), \
                         mock.patch.object(stills, "_contained", side_effect=lambda root, *parts: os.path.join(root, *parts)):
                     with self.assertRaises(ValueError):
-                        stills.resolve_pin({"name": seq_name, "timeline": tl_spd, "box": "b2"}, test_pin)
+                        stills.resolve_pin({"name": seq_name, "timeline": tl_def, "box": "b2"}, bad_pin)
+
+            # Invalid speed / reverse values (bool, 0, negative, NaN, Inf, explicit None, non-bool reverse) are rejected
+            bad_retiming_pins = [
+                dict(pin_def, speed=True),
+                dict(pin_def, speed=False),
+                dict(pin_def, speed=0),
+                dict(pin_def, speed=-1.0),
+                dict(pin_def, speed=float("nan")),
+                dict(pin_def, speed=float("inf")),
+                dict(pin_def, speed=float("-inf")),
+                dict(pin_def, speed=None),
+                dict(pin_def, speed="1.0"),
+                dict(pin_def, reverse=None),
+                dict(pin_def, reverse=1),
+                dict(pin_def, reverse="false"),
+            ]
+            for bad_pin in bad_retiming_pins:
+                self.assertIsNone(
+                    still_continuity._resolve_explicit_pin(
+                        parsed_def, bad_pin, {"b1": entry}, {}, folder, seq_name, False, manifest=manifest,
+                    ),
+                    msg=f"expected invalid speed/reverse pin to be rejected: {bad_pin!r}",
+                )
+                with mock.patch.object(stills, "_sequence", return_value=(parsed_def, folder, seq_name)), \
+                        mock.patch.object(stills, "_contained", side_effect=lambda root, *parts: os.path.join(root, *parts)):
+                    with self.assertRaises(ValueError):
+                        stills.resolve_pin({"name": seq_name, "timeline": tl_def, "box": "b2"}, bad_pin)
+
+            # Freeze clips ignore leftover speed/reverse metadata
+            b1_freeze = box("b1", 22, "Clip 1.", cut=True)
+            b1_freeze["freeze"] = {"source_take": entry["created"], "source_frame": 0, "frames": 22}
+            b1_freeze["speed"] = 2.0
+            b1_freeze["reverse"] = True
+            tl_freeze = json.dumps(document([b1_freeze, b2]))
+            parsed_freeze = rules.parse(tl_freeze)
+            plan_freeze = still_continuity.resolve(
+                parsed_freeze, 1, {"kind": "first"}, manifest=manifest, folder=folder,
+            )
+            freeze_closing = plan_freeze["sources"][-1]
+            self.assertEqual(freeze_closing["frame"], 21)
+            self.assertEqual(freeze_closing["pin"]["speed"], 1.0)
+            self.assertFalse(freeze_closing["pin"]["reverse"])
+            self.assertIsNotNone(
+                still_continuity._resolve_explicit_pin(
+                    parsed_freeze, legacy_pin, {"b1": entry}, {}, folder, seq_name, False, manifest=manifest,
+                )
+            )
 
             # stills.sources suggests trim_in for reversed trimmed predecessor and includes speed/reverse metadata
             b1_rev = box("b1", 22, "Clip 1.", cut=True, trim_in=4, trim_out=18)
@@ -1295,6 +1363,58 @@ class PinnedTakesAndTrimsTest(unittest.TestCase):
             self.assertEqual(res["suggested"]["moment"], 4)
             self.assertEqual(res["suggested"]["speed"], 1.5)
             self.assertTrue(res["suggested"]["reverse"])
+
+    def test_retimed_framepack_and_cast_tail_labels_and_half_up_rounding(self):
+        from h3_continuity import cast_memory, visual_memory
+
+        # Half-up rounding parity with JS timelineOffsetToSourceFrame / sourceFrameToTimelineOffset
+        # On .5 midpoints (1 * 0.5 = 0.5, 5 * 0.5 = 2.5), banker's rounding gave 0/2; half-up gives 1/3.
+        self.assertEqual(rules.map_retimed_playback_frame(1, 0, 22, 0.5, False, delivered=1), 1)
+        self.assertEqual(rules.map_retimed_playback_frame(5, 0, 22, 0.5, False, delivered=1), 3)
+        self.assertEqual(rules.map_retimed_playback_frame(1, 0, 22, 0.5, True, delivered=1), 20)
+        self.assertEqual(rules.map_retimed_playback_frame(5, 0, 22, 0.5, True, delivered=1), 18)
+
+        b_spd = box("b1", 22, "Clip 1.", cut=True)
+        b_spd["speed"] = 2.0
+        parsed_spd = parse([b_spd])
+        # offset=1 / 2.0 = 0.5 -> half-up 1 (banker's rounding would give 0); offset=5 / 2.0 = 2.5 -> 3
+        self.assertEqual(still_continuity.stack_playback_frame(parsed_spd, 0, 1), 1)
+        self.assertEqual(still_continuity.stack_playback_frame(parsed_spd, 0, 5), 3)
+
+        # Shared tail-label predicate includes FramePack's "earlier landmark showing {name}"
+        self.assertTrue(rules.is_tail_memory_label("earlier landmark showing Hero"))
+        self.assertTrue(rules.is_tail_memory_label("showing Hero"))
+        self.assertFalse(rules.is_tail_memory_label("earlier scene landmark showing Hero"))
+
+        # visual_memory._map_retimed_moment promotes "earlier landmark showing Hero" to tail/closing
+        self.assertEqual(
+            visual_memory._map_retimed_moment(17, 2, 20, 22, 0.5, False, "earlier landmark showing Hero"),
+            17,  # trim_end(20) - span(3) = 17, not mid-clip
+        )
+        self.assertEqual(
+            visual_memory._map_retimed_moment(17, 2, 20, 22, 0.5, True, "earlier landmark showing Hero"),
+            2,  # trim_in(2) when reversed
+        )
+
+        # still_continuity.resolve promotes FramePack "earlier landmark showing Hero" and cast "showing Hero" on retimed clips
+        entry22 = _segment_entry(1, "b1", frames=22)
+        manifest22 = {"name": "seq", "segments": [entry22]}
+
+        for speed, reverse, expected_frame in ((0.5, False, 19), (0.5, True, 2)):
+            b1 = box("b1", 22, "Hero stands in hallway.", cut=True, trim_in=2, trim_out=20)
+            b1["speed"] = speed
+            b1["reverse"] = reverse
+            b2_fp = box("b2", 22, "Hero enters room.", cut=True, new_scene=True, memory="framepack")
+            parsed_fp = parse([b1, b2_fp])
+            with mock.patch.object(rules, "memory_sources", return_value=[(0, 17, "earlier landmark showing Hero")]):
+                plan_fp = still_continuity.resolve(parsed_fp, 1, {"kind": "first"}, manifest=manifest22)
+            self.assertEqual([s["frame"] for s in plan_fp["sources"]], [expected_frame])
+
+            b2_cast = box("b2", 22, "Hero enters room.", cut=True, new_scene=True, memory="cast")
+            parsed_cast = parse([b1, b2_cast])
+            with mock.patch.object(cast_memory, "windows", return_value=[(0, 17, "showing Hero")]):
+                plan_cast = still_continuity.resolve(parsed_cast, 1, {"kind": "first"}, manifest=manifest22)
+            self.assertEqual([s["frame"] for s in plan_cast["sources"]], [expected_frame])
 
     def test_still_continuity_module_avoids_heavy_top_level_imports(self):
         import ast

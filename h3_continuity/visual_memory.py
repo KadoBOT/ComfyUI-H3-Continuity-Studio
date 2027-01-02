@@ -5,12 +5,7 @@ import re
 
 from . import layers, store, timeline as rules, timing
 
-_TAIL_MEMORY_LABELS = (
-    "the moment before this cut",
-    "latest state of the current scene",
-    "outgoing state of the current scene",
-    "matching camera angle in the current scene",
-)
+_TAIL_MEMORY_LABELS = rules.TAIL_MEMORY_LABELS
 
 
 def _is_retimed_record(record):
@@ -29,7 +24,7 @@ def _is_tail_memory_moment(frame, base_frames, label, *, is_selected=False):
         return False
     if int(frame) < max(0, base_frames - 5):
         return False
-    return label in _TAIL_MEMORY_LABELS or (isinstance(label, str) and label.startswith("showing "))
+    return rules.is_tail_memory_label(label)
 
 
 def _retimed_window_span(delivered, speed):

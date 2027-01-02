@@ -5,6 +5,7 @@ import dataclasses
 import hashlib
 import io
 import json
+import math
 import os
 import re
 
@@ -294,16 +295,11 @@ def _same_scene_fallback_guide(parsed, index, context_frames, folder):
     return None
 
 
-_TAIL_MEMORY_LABELS = (
-    "the moment before this cut",
-    "latest state of the current scene",
-    "outgoing state of the current scene",
-    "matching camera angle in the current scene",
-)
+_TAIL_MEMORY_LABELS = rules.TAIL_MEMORY_LABELS
 
 
 def _is_tail_memory_label(label):
-    return label in _TAIL_MEMORY_LABELS or (isinstance(label, str) and label.startswith("showing "))
+    return rules.is_tail_memory_label(label)
 
 
 def _clip_retiming(parsed, source_idx):
@@ -319,19 +315,21 @@ def _pin_retiming_matches(parsed, source_idx, pin):
     if not isinstance(pin, dict):
         return False
     cur_speed, cur_reverse, _ = _clip_retiming(parsed, source_idx)
-    raw_speed = pin.get("speed")
-    if raw_speed is None:
+    if "speed" not in pin:
         pin_speed = float(rules.DEFAULT_CLIP_SPEED)
-    elif isinstance(raw_speed, bool) or not isinstance(raw_speed, (int, float)):
-        return False
     else:
+        raw_speed = pin["speed"]
+        if isinstance(raw_speed, bool) or not isinstance(raw_speed, (int, float)):
+            return False
         pin_speed = float(raw_speed)
-    raw_reverse = pin.get("reverse")
-    if raw_reverse is None:
+        if not math.isfinite(pin_speed) or pin_speed <= 0.0:
+            return False
+    if "reverse" not in pin:
         pin_reverse = False
-    elif not isinstance(raw_reverse, bool):
-        return False
     else:
+        raw_reverse = pin["reverse"]
+        if not isinstance(raw_reverse, bool):
+            return False
         pin_reverse = raw_reverse
     return abs(pin_speed - cur_speed) <= 1e-6 and pin_reverse == cur_reverse
 
@@ -388,7 +386,8 @@ def stack_playback_frame(parsed, source_idx, actual_frame):
     if abs(speed - 1.0) > 1e-6 or reverse:
         clamped = max(trim_in, min(trim_end - 1, int(actual_frame)))
         offset = (trim_end - 1 - clamped) if reverse else (clamped - trim_in)
-        return max(0, min(visible - 1, int(round(offset / speed))))
+        scaled = offset if abs(speed - 1.0) <= 1e-6 else math.floor(offset / speed + 0.5)
+        return max(0, min(visible - 1, scaled))
     return max(0, int(actual_frame) - trim_in)
 
 
@@ -815,9 +814,9 @@ def _resolve_explicit_pin(
         return None
     if not _pin_retiming_matches(parsed, src_idx, pin):
         return None
-    moment = pin.get("moment", 0)
-    if not isinstance(moment, int) or moment < 0:
-        moment = 0
+    moment = pin.get("moment")
+    if type(moment) is not int or moment < 0:
+        return None
     closing = bool(pin.get("closing"))
     video_id = pin.get("video_id")
     pinned_source = _box_source_take(parsed, src_idx)
@@ -863,7 +862,9 @@ def _resolve_explicit_pin(
         return None
     played = store.played_frames(entry) if ("frames" in entry or "played" in entry) else _box_played(parsed, src_idx)
     played = max(1, int(played))
-    actual_frame = min(moment, played - 1)
+    if moment >= played:
+        return None
+    actual_frame = moment
     speed, reverse, _ = _clip_retiming(parsed, src_idx)
     last_png_eligible = actual_frame == played - 1
     effective_closing = last_png_eligible and (closing or (not reverse and played > 1))

@@ -2400,6 +2400,25 @@ def retimed_window_span(delivered, speed):
     return max(1, int(math.floor(max(0, int(delivered) - 1) * float(speed))) + 1)
 
 
+TAIL_MEMORY_LABELS = (
+    "the moment before this cut",
+    "latest state of the current scene",
+    "outgoing state of the current scene",
+    "matching camera angle in the current scene",
+)
+_TAIL_MEMORY_LABEL_PREFIXES = (
+    "showing ",
+    "earlier landmark showing ",
+)
+
+
+def is_tail_memory_label(label):
+    """True when `label` identifies a source-tail visual memory moment (`played - 5`)."""
+    return label in TAIL_MEMORY_LABELS or (
+        isinstance(label, str) and label.startswith(_TAIL_MEMORY_LABEL_PREFIXES)
+    )
+
+
 def map_retimed_playback_frame(vis_offset, trim_in, trim_end, speed, reverse, *, delivered=1, closing=False):
     """Map a visible-playback offset (or closing moment) into trimmed source coordinates `[trim_in, max(trim_in, trim_end - span)]`."""
     trim_in_i = int(trim_in)
@@ -2411,10 +2430,12 @@ def map_retimed_playback_frame(vis_offset, trim_in, trim_end, speed, reverse, *,
     if closing:
         return trim_in_i if reverse else upper
     clamped_vis = max(0, min(int(vis_offset), max(0, vis_frames - int(delivered))))
+    rate = float(speed)
+    scaled = clamped_vis if rate == float(DEFAULT_CLIP_SPEED) else math.floor(clamped_vis * rate + 0.5)
     if reverse:
-        mapped = trim_end_i - int(round(clamped_vis * float(speed))) - span
+        mapped = trim_end_i - scaled - span
     else:
-        mapped = trim_in_i + int(round(clamped_vis * float(speed)))
+        mapped = trim_in_i + scaled
     return max(trim_in_i, min(mapped, upper))
 
 
