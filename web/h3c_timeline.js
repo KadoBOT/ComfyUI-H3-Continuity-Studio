@@ -1,9 +1,9 @@
 import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=dc6d86f468d6';
 // Mounts the H3 Timeline face on H3C_Timeline nodes, edits the Timeline in the Studio, and keeps its status in sync
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
-import { freshProject } from './h3c_new_project.mjs?v=5d9da1c751db';
+import { freshProject } from './h3c_new_project.mjs?v=2dfce4f683f7';
 import { app } from '../../scripts/app.js';
-import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=8504b1356777';
+import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=bb04aa051626';
 import { api } from '../../scripts/api.js';
 import {
   ProjectStoreClient,
@@ -16,7 +16,7 @@ import { StoryClient } from './h3c_story_client.mjs?v=db42e5830af3';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import { freezeContinuityWeights } from './h3c_continuity_weights.mjs?v=b02ef5521e06';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
-import { WATCH_EVENTS, classifyRenderFailure, estimateRemainingMs, formatDuration, idleWatch, progressText, stageLabel, statusRetryDelay, watchEvent, watchForPrompt, watchStatus } from './h3c_render_watch.mjs?v=778a7265822b';
+import { WATCH_EVENTS, classifyRenderFailure, estimateRemainingMs, formatDuration, idleWatch, progressText, stageLabel, statusRetryDelay, watchEvent, watchForPrompt, watchStatus } from './h3c_render_watch.mjs?v=c53d8b491e31';
 import {
   batchProgressText,
   createBatch,
@@ -33,7 +33,7 @@ import {
   pauseBatch as pauseServerBatch,
   resumeBatch as resumeServerBatch,
   stopScopedRuns,
-} from './h3c_batch_client.mjs?v=133a9cd803f0';
+} from './h3c_batch_client.mjs?v=cc460a3635f8';
 import {
   DEFAULT_AHEAD,
   DirectRunMonitor,
@@ -47,22 +47,22 @@ import {
 } from './h3c_queue_feed.mjs?v=21397ccc972f';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=344fd0974f7d';
 import { createAsyncLock } from './h3c_async.mjs?v=0bfe6bac6bbe';
-import { studio } from './h3c_studio.mjs?v=deb57fe1a2cf';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=95f374b75aea';
+import { studio } from './h3c_studio.mjs?v=45f758030f70';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=fd40db863217';
 import { computeStudioCapabilities, optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=ee9372d4ee7a';
 import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=57ebc74834cd';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=54ea1c0da69e';
-import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=00190009e96e';
-import {referenceImageFile} from './h3c_reference_sources.mjs?v=5f6db149263f';
-import { pictureRefs } from './h3c_pictures.mjs?v=6cb4b919d090';
-import { voiceRefs } from './h3c_voices.mjs?v=179c06081d13';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=3e2fe1ca0e91';
+import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=95f0aca13ff0';
+import {referenceImageFile} from './h3c_reference_sources.mjs?v=5dbfd8e3017a';
+import { pictureRefs } from './h3c_pictures.mjs?v=995de32e433d';
+import { voiceRefs } from './h3c_voices.mjs?v=d333b9f1ac6a';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=484d42e99041';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=12bc93a8888c';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=90039404148c';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=38b4ee34cd4b';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=78d40d4e1a7c';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=64e47611fb54';
-import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=08513c88726d';
+import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=5c0db229447e';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
-import {registerProjectAssets} from './h3c_project_assets.mjs?v=e94331abb532';
+import {registerProjectAssets} from './h3c_project_assets.mjs?v=e3b62e75dcc4';
 import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=1a2630e754ae';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
 import {openConfirmDialog} from './h3c_confirm_dialog.mjs?v=5497b187c813';
@@ -3675,7 +3675,7 @@ export class TimelineHost {
     return this.project ? this.uploadProjectAsset(file, 'whisper', hash) : undefined;
   }
 
-  async importVideo(file, { boxId, seed } = {}) {
+  async importVideo(file, { boxId, seed, activateTake = true } = {}) {
     if (this.project) throw new Error('Video import is available on the H3 Timeline node’s own sequence.');
     const sequence = this.sequenceName();
     if (!sequence) throw new Error('Set a Timeline sequence name before importing videos.');
@@ -3692,7 +3692,7 @@ export class TimelineHost {
     if (!response.ok || !result?.ok) {
       throw new Error(result?.error || `Could not import ${file?.name || 'video'} (HTTP ${response.status}).`);
     }
-    if (typeof result.entry?.created === 'string' && result.entry.created) {
+    if (activateTake !== false && typeof result.entry?.created === 'string' && result.entry.created) {
       this.setActiveTake(result.box_id || boxId, result.entry.created);
     }
     return result;

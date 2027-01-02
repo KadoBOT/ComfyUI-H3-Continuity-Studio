@@ -593,8 +593,12 @@ class BridgePreviewMetadataTest(unittest.TestCase):
         self.assertEqual(unrendered_summary["current_step"]["id"], "b")
         self.assertEqual(unrendered_summary["current_step"]["number"], 2)
 
-        # Terminal states emit current_step=None
-        for terminal in ("succeeded", "failed", "cancelled"):
+        # Failed batches preserve current_step metadata for recovery actions
+        failed_summary = studio_batches.public_summary({**row, "state": "failed"}, include_steps=False)
+        self.assertEqual(failed_summary["current_step"], summary["current_step"])
+
+        # Succeeded and cancelled terminal states emit current_step=None
+        for terminal in ("succeeded", "cancelled"):
             term_summary = studio_batches.public_summary({**row, "state": terminal}, include_steps=False)
             self.assertIsNone(term_summary["current_step"])
 

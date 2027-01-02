@@ -1,18 +1,19 @@
-import * as tracks from './h3c_tracks.mjs?v=f03e4eec6bae';
-import * as model from './h3c_timeline_model.mjs?v=00190009e96e';
-import { MAX_SUBTITLE_BYTES, importSubtitles, isSubtitleFile, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=283bbdc80431';
-import { TranscriptPanel } from './h3c_transcript_panel.mjs?v=d0ce7e5b443c';
+import * as tracks from './h3c_tracks.mjs?v=9ff01949afc2';
+import * as model from './h3c_timeline_model.mjs?v=95f0aca13ff0';
+import { MAX_SUBTITLE_BYTES, importSubtitles, isSubtitleFile, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=cab027877c64';
+import { TranscriptPanel } from './h3c_transcript_panel.mjs?v=b966475acb86';
 import { loadAudio, loaded, beatTimes, drawWave } from './h3c_waveform.mjs?v=162256e10b5b';
 import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=33fd225a7b54';
 import {replaceChanged, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindSelectableGroup} from './h3c_a11y.mjs?v=07682f0adb7b';
 import {attachAccessibleSlider, formatFrameTime, preserveHandleFocus} from './h3c_accessible_handle.mjs?v=623d7a13445c';
-import {freeAudioSlot} from './h3c_voices.mjs?v=179c06081d13';
-import {BeatEditControls} from './h3c_beat_edit.mjs?v=6e306f497cff';
+import {freeAudioSlot} from './h3c_voices.mjs?v=d333b9f1ac6a';
+import {BeatEditControls} from './h3c_beat_edit.mjs?v=f7beefb4502d';
 import {markCommittedNumberInput} from './h3c_history.mjs?v=1a2630e754ae';
-import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=57b975e5d45e';
+import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=179211836d1f';
 import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=0bfe6bac6bbe';
 import {formatUserError} from './h3c_copy.mjs?v=57ebc74834cd';
+import {hasMediaPoolDrag, parseMediaPoolDrag, insertMediaPoolAsset} from './h3c_media_pool.mjs?v=4450e74c8c0c';
 import {
   gainDbToPercent,
   percentToGainDb,
@@ -31,7 +32,7 @@ import {
   commitAudioMixEdit,
   highlightAudioKeyframeNode,
   resolveAudioKeyframeLocalSec,
-} from './h3c_audio_mix_overlay.mjs?v=787277e9c7cf';
+} from './h3c_audio_mix_overlay.mjs?v=4358c3c73337';
 
 export {gainDbToPercent, percentToGainDb};
 
@@ -211,10 +212,27 @@ export class AudioLanes {
     this.root.append(this.lanes, this.header, this.textLane, this.textSettings);
     this.root.addEventListener('dragover', event => {
       if (this.isReadOnly()) return;
-      if (event.dataTransfer?.types.includes('Files')) { event.preventDefault(); event.stopPropagation(); }
+      if (hasMediaPoolDrag(event.dataTransfer) || event.dataTransfer?.types.includes('Files')) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+      }
     });
     this.root.addEventListener('drop', event => {
       if (this.isReadOnly()) return;
+      const poolAsset = parseMediaPoolDrag(event.dataTransfer);
+      if (poolAsset && poolAsset.kind === 'audio') {
+        event.preventDefault();
+        event.stopPropagation();
+        const res = insertMediaPoolAsset(poolAsset, {
+          editor: this.editor,
+          state: this.editor.state,
+          host: this.editor.host,
+          playheadFrame: this.editor.playheadFrame,
+        });
+        if (!res.ok && res.error) this.editor.host?.showToast?.(res.error);
+        return;
+      }
       const file = event.dataTransfer?.files?.[0];
       if (file) {
         event.preventDefault(); event.stopPropagation();
