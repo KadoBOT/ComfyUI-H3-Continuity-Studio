@@ -370,17 +370,17 @@ export class AudioLanes {
     } finally {this.boxLockBusy=false;this.settingsKey=null;}
   }
 
-  selectAudio(slot, boxId = null) {
+  selectAudio(slot, boxId = null, { reveal = false } = {}) {
     if (!this.clips.some(clip => clip.slot === slot)) return;
     this.selected = slot; this.auditionBox=boxId; this.settings.open = true;
     this.renderSettings();
-    this.editor.inspect({kind: 'audio', slot});
+    this.editor.inspect({kind: 'audio', slot, ...(reveal ? {reveal: true} : {})});
   }
 
-  selectText() {
+  selectText({ reveal = false } = {}) {
     if (!this.text) return;
     this.textSettings.open = true;
-    this.editor.inspect({kind:'text',track:this.selectedTextTrack});
+    this.editor.inspect({kind:'text',track:this.selectedTextTrack, ...(reveal ? {reveal: true} : {})});
   }
 
   async importText(file) {
