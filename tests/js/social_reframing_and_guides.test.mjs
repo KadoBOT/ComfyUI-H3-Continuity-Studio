@@ -8,7 +8,7 @@ import {
   parseState,
   serialize,
   hasClipEdits,
-} from '../../web/h3c_timeline_model.mjs?v=1069e3e567bb';
+} from '../../web/h3c_timeline_model.mjs?v=fd59ea4524fd';
 import {
   VIEWER_GUIDE_MODES,
   SOCIAL_CROP_GUIDE_RATIOS,

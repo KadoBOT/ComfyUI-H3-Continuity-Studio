@@ -4,11 +4,11 @@ import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { wireRadioGroup } from './h3c_a11y.mjs?v=07682f0adb7b';
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
-import { icon } from './h3c_icons.mjs?v=614983894ecd';
-import { exportedVideo, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=3aa9bc213720';
-import { AUDIO_VOLUME_KEYFRAMES_MAX, FPS, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=1069e3e567bb';
-import { canGenerativeExtend } from './h3c_generative_extend.mjs?v=3f92796cd3c9';
-import { addAudioClipKeyframeAtPlayhead, commitAudioMixEdit, highlightAudioKeyframeNode } from './h3c_audio_mix_overlay.mjs?v=f54cb8ea325b';
+import { icon } from './h3c_icons.mjs?v=16b364896c84';
+import { exportedVideo, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=a97611be2eed';
+import { AUDIO_VOLUME_KEYFRAMES_MAX, FPS, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=fd59ea4524fd';
+import { canGenerativeExtend } from './h3c_generative_extend.mjs?v=0925aefd1806';
+import { addAudioClipKeyframeAtPlayhead, commitAudioMixEdit, highlightAudioKeyframeNode } from './h3c_audio_mix_overlay.mjs?v=dd53745ae272';
 import * as tracks from './h3c_tracks.mjs?v=f03e4eec6bae';
 import {
   DEFAULT_KEYMAP,
