@@ -1752,6 +1752,7 @@ export class SequencePlayer {
     this._webAudioArmed = false;
     this._webAudioUnavailable = false;
     this._slotListeners = [];
+    this._failedProxyUrls = new Set();
 
     // Build DOM: .h3csp-root > (.h3csp-stage + .h3csp-controls + hidden .h3csp-audio-bin)
     this.root = document.createElement('div');
@@ -2117,6 +2118,9 @@ export class SequencePlayer {
       if (video === this._activeSlot()) {
         const seg = this.playlist?.segments?.[this._activeIndex];
         if (!seg || seg.kind === 'gap' || !seg.fullUrl || currentSrc === seg.fullUrl) return;
+        if (seg.url && currentSrc === seg.url) {
+          this._failedProxyUrls.add(seg.url);
+        }
         const targetSourceSec = this._pendingActiveSeek
           ?? this._segOutputToSource(seg, Math.max(0, this._outputTime - seg.outputStartSec));
         this._pendingActiveSeek = targetSourceSec;
@@ -2128,6 +2132,9 @@ export class SequencePlayer {
       } else if (video === this._standbySlot() && this._standbyMeta) {
         const seg = this.playlist?.segments?.[this._standbyMeta.index];
         if (!seg || seg.kind === 'gap' || !seg.fullUrl || currentSrc === seg.fullUrl) return;
+        if (seg.url && currentSrc === seg.url) {
+          this._failedProxyUrls.add(seg.url);
+        }
         this._standbyMeta.url = seg.fullUrl;
         setMediaSrc(video, seg.fullUrl);
         if ((video.readyState ?? 0) >= 1) safeSetCurrentTime(video, this._standbyMeta.sourceStartSec);
@@ -2148,6 +2155,14 @@ export class SequencePlayer {
 
   _activeSlot() { return this._slots[this._activeSlotIdx]; }
   _standbySlot() { return this._slots[1 - this._activeSlotIdx]; }
+
+  _segUrl(seg) {
+    if (!seg) return '';
+    if (seg.fullUrl && seg.url && this._failedProxyUrls.has(seg.url)) {
+      return seg.fullUrl;
+    }
+    return seg.url ?? '';
+  }
 
   get currentTime() { return this._outputTime; }
   set currentTime(sec) { this.seek(sec); }
@@ -2689,11 +2704,12 @@ export class SequencePlayer {
     if (standby) {
       standby.playbackRate = standbyRate;
       applyVideoPitchPreserve(standby, ctx.standbySeg?.audioPitchPreserve !== false);
-      const sameUrl = standby.getAttribute('src') === ctx.standbySeg.url;
+      const standbyUrl = this._segUrl(ctx.standbySeg);
+      const sameUrl = standby.getAttribute('src') === standbyUrl;
       const sameRole = this._standbyMeta?.index === ctx.standbyIndex && this._standbyMeta?.role === roleTag;
       if (!sameUrl) {
         standby.preload = 'auto';
-        setMediaSrc(standby, ctx.standbySeg.url);
+        setMediaSrc(standby, standbyUrl);
         safeSetCurrentTime(standby, targetStandbySource);
       } else if (forceSeek || !sameRole || !this._playing) {
         if (forceSeek || Math.abs((Number(standby.currentTime) || 0) - targetStandbySource) > 0.02) {
@@ -2706,7 +2722,7 @@ export class SequencePlayer {
       }
       this._standbyMeta = {
         index: ctx.standbyIndex,
-        url: ctx.standbySeg.url,
+        url: standbyUrl,
         sourceStartSec: targetStandbySource,
         role: roleTag,
       };
@@ -3144,18 +3160,19 @@ export class SequencePlayer {
       return;
     }
     const nextSeg = segments[nextIdx];
-    if (!nextSeg?.url) {
+    const nextUrl = this._segUrl(nextSeg);
+    if (!nextUrl) {
       this._clearStandby();
       return;
     }
     if (this._standbyMeta && this._standbyMeta.role === 'pre_cut'
       && this._standbyMeta.index === nextIdx
-      && this._standbyMeta.url === nextSeg.url) {
+      && this._standbyMeta.url === nextUrl) {
       return;
     }
     const nextInitialSource = this._segOutputToSource(nextSeg, 0);
     if (this._standbyMeta && this._standbyMeta.index === nextIdx
-      && this._standbyMeta.url === nextSeg.url
+      && this._standbyMeta.url === nextUrl
       && Math.abs(this._standbyMeta.sourceStartSec - nextInitialSource) < 1e-4) {
       return;
     }
@@ -3165,11 +3182,11 @@ export class SequencePlayer {
     standby.muted = true;
     standby.preload = 'auto';
     applyVideoPitchPreserve(standby, nextSeg.audioPitchPreserve !== false);
-    this._standbyMeta = {index: nextIdx, url: nextSeg.url, sourceStartSec: nextInitialSource};
-    if (standby.getAttribute('src') === nextSeg.url) {
+    this._standbyMeta = {index: nextIdx, url: nextUrl, sourceStartSec: nextInitialSource};
+    if (standby.getAttribute('src') === nextUrl) {
       safeSetCurrentTime(standby, nextInitialSource);
     } else {
-      setMediaSrc(standby, nextSeg.url);
+      setMediaSrc(standby, nextUrl);
       if ((standby.readyState ?? 0) >= 1) safeSetCurrentTime(standby, nextInitialSource);
     }
   }
@@ -3199,10 +3216,11 @@ export class SequencePlayer {
       return;
     }
     this._gapOverlay.hidden = true;
-    const sameUrl = active.getAttribute('src') === seg.url;
+    const segUrl = this._segUrl(seg);
+    const sameUrl = active.getAttribute('src') === segUrl;
     active.preload = 'auto';
     if (!sameUrl) {
-      setMediaSrc(active, seg.url);
+      setMediaSrc(active, segUrl);
       this._pendingActiveSeek = (active.readyState ?? 0) === 0 ? targetSourceSec : null;
       safeSetCurrentTime(active, targetSourceSec);
     } else {
@@ -3228,10 +3246,11 @@ export class SequencePlayer {
       ? this._cutTransitionAtBoundary(idx)
       : null;
     const prevSeg = prevIdx >= 0 ? (this.playlist?.segments?.[prevIdx] ?? null) : null;
+    const prevUrl = this._segUrl(prevSeg);
     const outSec = seg.outputStartSec + localOffsetSec;
     const keepTrailing = Boolean(
       trIn
-      && prevSeg?.url && !prevSeg.reverse && !seg?.reverse
+      && prevUrl && !prevSeg.reverse && !seg?.reverse
       && trIn.windowEndSec > trIn.cutSec + 1e-6
       && outSec < trIn.windowEndSec - 1e-4,
     );
@@ -3247,7 +3266,7 @@ export class SequencePlayer {
     this._standbyMeta = keepTrailing
       ? {
           index: prevIdx,
-          url: prevSeg.url,
+          url: prevUrl,
           sourceStartSec: this._transitionSourceTime(prevSeg, outSec),
           role: 'trailing',
         }
@@ -3333,6 +3352,7 @@ export class SequencePlayer {
     if ((this.playlist?.audioTracks?.length ?? 0) > 0 && this._audioElements.size === 0) {
       this._syncAudioElements();
     }
+    const segUrl = this._segUrl(seg);
     if (seg.kind === 'gap') {
       if (this._scrubSettleTimer != null) {
         clearTimeout(this._scrubSettleTimer);
@@ -3340,7 +3360,7 @@ export class SequencePlayer {
         this._scrubDeferredTarget = null;
       }
       this._loadSegmentIntoActive(seg, idx, localOffset, {deferSync: true});
-    } else if (idx === this._activeIndex && this._activeSlot().getAttribute('src') === seg.url) {
+    } else if (idx === this._activeIndex && this._activeSlot().getAttribute('src') === segUrl) {
       if (this._scrubSettleTimer != null) {
         clearTimeout(this._scrubSettleTimer);
         this._scrubSettleTimer = null;
@@ -3375,7 +3395,7 @@ export class SequencePlayer {
       this._syncControls(idx);
       if (emit) this.onTimeUpdate?.(this._outputTime);
       return;
-    } else if (this._standbyMeta && this._standbyMeta.index === idx && this._standbyMeta.url === seg.url) {
+    } else if (this._standbyMeta && this._standbyMeta.index === idx && this._standbyMeta.url === segUrl) {
       this._swapToStandby(seg, idx, localOffset, {deferSync: true});
     } else {
       this._clearStandby();
@@ -3634,22 +3654,23 @@ export class SequencePlayer {
     const nextIdx = this._activeIndex + 1;
     if (nextIdx < segments.length) {
       const nextSeg = segments[nextIdx];
+      const nextUrl = this._segUrl(nextSeg);
       this._outputTime = nextSeg.outputStartSec;
       const trIn = !this.playlist?.replacesClipAudio ? this._cutTransitionAtBoundary(nextIdx) : null;
       const needsTrailingSwap = Boolean(
-        trIn && trIn.windowEndSec > trIn.cutSec + 1e-6 && nextSeg.kind !== 'gap' && nextSeg.url,
+        trIn && trIn.windowEndSec > trIn.cutSec + 1e-6 && nextSeg.kind !== 'gap' && nextUrl,
       );
       if (nextSeg.kind === 'gap') {
         this._loadSegmentIntoActive(nextSeg, nextIdx, 0);
-      } else if (this._standbyMeta && this._standbyMeta.index === nextIdx && this._standbyMeta.url === nextSeg.url) {
+      } else if (this._standbyMeta && this._standbyMeta.index === nextIdx && this._standbyMeta.url === nextUrl) {
         this._swapToStandby(nextSeg, nextIdx, 0);
       } else if (needsTrailingSwap) {
         const standby = this._standbySlot();
         const nextInitialSource = this._segOutputToSource(nextSeg, 0);
         standby.preload = 'auto';
-        setMediaSrc(standby, nextSeg.url);
+        setMediaSrc(standby, nextUrl);
         safeSetCurrentTime(standby, nextInitialSource);
-        this._standbyMeta = {index: nextIdx, url: nextSeg.url, sourceStartSec: nextInitialSource};
+        this._standbyMeta = {index: nextIdx, url: nextUrl, sourceStartSec: nextInitialSource};
         this._swapToStandby(nextSeg, nextIdx, 0);
       } else {
         this._clearStandby();
@@ -3732,7 +3753,7 @@ export class SequencePlayer {
       prevActiveSeg && newSeg
       && Math.abs(targetTime - prevTime) < 1e-4
       && prevActiveSeg.kind === newSeg.kind
-      && prevActiveSeg.url === newSeg.url
+      && this._segUrl(prevActiveSeg) === this._segUrl(newSeg)
       && Math.abs(prevActiveSeg.sourceStartSec - newSeg.sourceStartSec) < 1e-4
       && Math.abs(prevActiveSeg.sourceEndSec - newSeg.sourceEndSec) < 1e-4
       && Math.abs(prevActiveSeg.outputStartSec - newSeg.outputStartSec) < 1e-4
@@ -3749,7 +3770,7 @@ export class SequencePlayer {
         const expectedNext = this._nextPreloadIndex();
         const expectedSeg = expectedNext >= 0 ? nextPlaylist.segments[expectedNext] : null;
         if (!expectedSeg || !this._standbyMeta || this._standbyMeta.index !== expectedNext
-          || this._standbyMeta.url !== expectedSeg.url
+          || this._standbyMeta.url !== this._segUrl(expectedSeg)
           || Math.abs(this._standbyMeta.sourceStartSec - this._segOutputToSource(expectedSeg, 0)) >= 1e-4) {
           this._standbyMeta = null;
           this._maybePreloadStandby();
@@ -4237,6 +4258,7 @@ export class SequencePlayer {
     }
     for (const [el, type, fn] of this._slotListeners) el.removeEventListener(type, fn);
     this._slotListeners.length = 0;
+    this._failedProxyUrls.clear();
     this.root.remove?.();
   }
 }

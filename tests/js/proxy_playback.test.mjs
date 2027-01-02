@@ -352,13 +352,32 @@ test('SequencePlayer falls back once to fullUrl when a proxy video source errors
   assert.ok(standby.src.startsWith('/h3c/timeline/proxy?'));
   standby.dispatchEvent({ type: 'error' });
   assert.equal(standby.src, halfPlaylist.segments[1].fullUrl);
-  const standbyMetaUrl = player._standbyMeta.url;
-  assert.equal(standbyMetaUrl, halfPlaylist.segments[1].fullUrl);
+  assert.equal(player._standbyMeta.url, halfPlaylist.segments[1].fullUrl);
   standby.dispatchEvent({ type: 'error' });
   assert.equal(standby.src, halfPlaylist.segments[1].fullUrl);
 
-  // destroy() removes error listeners cleanly
+  // Subsequent _maybePreloadStandby() ticks must stay on fullUrl rather than reverting to the failed proxy URL
+  const standbyLoadCallsBefore = standby.loadCalls;
+  player._maybePreloadStandby();
+  player._maybePreloadStandby();
+  assert.equal(standby.src, halfPlaylist.segments[1].fullUrl);
+  assert.equal(player._standbyMeta.url, halfPlaylist.segments[1].fullUrl);
+  assert.equal(standby.loadCalls, standbyLoadCallsBefore);
+
+  // Advancing to the next segment swaps cleanly to the preloaded fullUrl standby slot
+  player._advanceSegment();
+  assert.equal(player._activeIndex, 1);
+  assert.equal(player._activeSlot(), standby);
+  assert.equal(player._activeSlot().src, halfPlaylist.segments[1].fullUrl);
+
+  // Seeking back to clip 0 keeps using its failed-proxy fullUrl fallback instead of retrying the failing proxy
+  player.seek(0.25);
+  assert.equal(player._activeIndex, 0);
+  assert.equal(player._activeSlot().src, halfPlaylist.segments[0].fullUrl);
+
+  // destroy() removes error listeners cleanly and clears failed proxy tracking
   player.destroy();
+  assert.equal(player._failedProxyUrls.size, 0);
   active.setAttribute('src', halfPlaylist.segments[0].url);
   active.dispatchEvent({ type: 'error' });
   assert.equal(active.src, halfPlaylist.segments[0].url);

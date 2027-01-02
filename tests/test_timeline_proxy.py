@@ -93,6 +93,18 @@ def _install_minimal_stubs(testcase: unittest.TestCase) -> None:
             torch_mod.Tensor = type("Tensor", (), {})
             _put("torch", torch_mod)
 
+    if "safetensors" not in sys.modules:
+        try:
+            importlib.import_module("safetensors")
+        except ImportError:
+            st_mod = types.ModuleType("safetensors")
+            st_mod.safe_open = object
+            st_torch_mod = types.ModuleType("safetensors.torch")
+            st_torch_mod.save_file = object
+            st_torch_mod.load_file = object
+            _put("safetensors", st_mod)
+            _put("safetensors.torch", st_torch_mod)
+
     if "folder_paths" not in sys.modules:
         try:
             importlib.import_module("folder_paths")
@@ -471,6 +483,22 @@ class TimelineProxyRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(cached_files), 1)
         # 64-char capped stem + "_" + 16-char digest + ".mp4" = 85 chars max
         self.assertLessEqual(len(cached_files[0]), 85)
+
+    async def test_proxy_route_corrupt_mp4_returns_500_without_temp_files(self) -> None:
+        bad_src = os.path.join(self.seq_folder, "corrupt_seg.mp4")
+        with open(bad_src, "wb") as f:
+            f.write(b"not a valid mp4 payload")
+        with mock.patch.object(self.routes.continuity, "sequences_root", return_value=self.seq_root):
+            url = "/h3c/timeline/proxy?subfolder=h3_sequences/demo_seq&filename=corrupt_seg.mp4&scale=half"
+            async with self.client.get(url) as resp:
+                self.assertEqual(resp.status, 500)
+                payload = await resp.json()
+                self.assertFalse(payload.get("ok"))
+                self.assertTrue(payload.get("error"))
+        half_dir = os.path.join(self.seq_folder, ".proxies", "half")
+        if os.path.isdir(half_dir):
+            self.assertEqual([f for f in os.listdir(half_dir) if f.startswith(".proxy_")], [])
+            self.assertEqual([f for f in os.listdir(half_dir) if f.startswith("corrupt_seg")], [])
 
     def test_delivery_profiles_remain_full_resolution(self) -> None:
         from h3_continuity import delivery

@@ -704,7 +704,7 @@ async def timeline_proxy(request):
             cache_path = await _single_flight("timeline_proxy", body, _SEQUENCE_EXECUTOR, _ensure_timeline_proxy)
     except FileNotFoundError as error:
         return web.json_response({"ok": False, "error": str(error)}, status=404)
-    except (ValueError, av.AVError, OSError) as error:
+    except (ValueError, av.error.FFmpegError, OSError) as error:
         logger.warning("Timeline proxy transcode failed for %s (%s): %s", source_path, scale, error)
         return web.json_response({"ok": False, "error": str(error)}, status=500)
 
