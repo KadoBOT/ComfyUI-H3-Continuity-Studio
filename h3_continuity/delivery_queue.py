@@ -286,6 +286,23 @@ def list_jobs(
     return [public_summary(dict(row)) for row in rows]
 
 
+def has_queued_jobs(
+    *,
+    sequence: str | None = None,
+    db_path: str | None = None,
+) -> bool:
+    """Return True if at least one queued delivery job exists (optionally scoped to `sequence`)."""
+    if sequence is not None and str(sequence).strip():
+        sql = "SELECT 1 FROM delivery_queue_jobs WHERE state = 'queued' AND sequence = ? LIMIT 1"
+        params: tuple[Any, ...] = (str(sequence).strip(),)
+    else:
+        sql = "SELECT 1 FROM delivery_queue_jobs WHERE state = 'queued' LIMIT 1"
+        params = ()
+    with studio_db.connect(db_path) as db:
+        row = db.execute(sql, params).fetchone()
+    return row is not None
+
+
 def recover_interrupted_jobs(*, db_path: str | None = None) -> list[dict[str, Any]]:
     """Transition any jobs left in 'running' state on startup to 'failed' so users can retry them."""
     now = time.time()
@@ -1016,8 +1033,8 @@ class DeliveryQueueRunner:
 
     async def close(self) -> None:
         """Signal any active job to cancel and stop the background worker on server shutdown."""
-        self._closing = True
         with self._state_lock:
+            self._closing = True
             cancel_ev = self._active_cancel_event
             task = self._worker_task
         if cancel_ev is not None:
@@ -1057,9 +1074,9 @@ class DeliveryQueueRunner:
                 seq = str(job.get("sequence") or "").strip()
                 if seq and seq not in seen:
                     seen.add(seq)
-                    await self.start_queue(sequence=seq)
+                    await self.start_queue(sequence=seq, include_jobs=False)
             if not seen:
-                await self.start_queue()
+                await self.start_queue(include_jobs=False)
         return jobs
 
     async def list_jobs(
@@ -1072,7 +1089,12 @@ class DeliveryQueueRunner:
             await self.start()
         return await self._run_db(list_jobs, sequence=sequence, state=state, db_path=self._db_path)
 
-    async def start_queue(self, *, sequence: str | None = None) -> tuple[bool, list[dict[str, Any]]]:
+    async def start_queue(
+        self,
+        *,
+        sequence: str | None = None,
+        include_jobs: bool = True,
+    ) -> tuple[bool, list[dict[str, Any]]]:
         """Ensure the single sequential background worker is running if queued jobs exist.
 
         When the worker is already encoding another sequence, accepted start intent for the
@@ -1085,19 +1107,24 @@ class DeliveryQueueRunner:
         loop = asyncio.get_running_loop()
         started = False
         intent_updated = False
-        jobs = await self._run_db(list_jobs, sequence=target_seq, db_path=self._db_path)
-        has_queued = any(j.get("state") == "queued" for j in jobs)
-        if has_queued and not self._closing:
+        if include_jobs:
+            jobs = await self._run_db(list_jobs, sequence=target_seq, db_path=self._db_path)
+            has_queued = any(j.get("state") == "queued" for j in jobs)
+        else:
+            jobs = []
+            has_queued = await self._run_db(has_queued_jobs, sequence=target_seq, db_path=self._db_path)
+        if has_queued:
             with self._state_lock:
-                if target_seq is None:
-                    self._run_all_sequences = True
-                else:
-                    self._requested_sequences.add(target_seq)
-                self._intent_generation += 1
-                intent_updated = True
-                if self._worker_task is None or self._worker_task.done():
-                    self._worker_task = loop.create_task(self._worker_loop())
-                    started = True
+                if not self._closing:
+                    if target_seq is None:
+                        self._run_all_sequences = True
+                    else:
+                        self._requested_sequences.add(target_seq)
+                    self._intent_generation += 1
+                    intent_updated = True
+                    if self._worker_task is None or self._worker_task.done():
+                        self._worker_task = loop.create_task(self._worker_loop())
+                        started = True
         if started or intent_updated:
             self._emit_updated()
         return started, jobs
@@ -1128,7 +1155,7 @@ class DeliveryQueueRunner:
                 self._clear_errors_fn(folder)
         self._emit_updated(summary)
         if auto_start:
-            await self.start_queue(sequence=seq)
+            await self.start_queue(sequence=seq, include_jobs=False)
         return summary
 
     async def wait_idle(self, timeout: float | None = None) -> None:
