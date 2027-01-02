@@ -4,13 +4,13 @@
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { decorateIcon, icon, setIconLabel } from './h3c_icons.mjs?v=614983894ecd';
 import { bindActionButton, syncToggleButton } from './h3c_a11y.mjs?v=07682f0adb7b';
-import { FrameCaptureController } from './h3c_frame_capture.mjs?v=0ae9cc561e2f';
+import { FrameCaptureController } from './h3c_frame_capture.mjs?v=624cc73572df';
 import {
   formatLabelWithShortcut,
   formatShortcutHint,
   normalizeShortcutMode,
   resolvePrefsInput,
-} from './h3c_shortcuts.mjs?v=9e81e0271cea';
+} from './h3c_shortcuts.mjs?v=6b69e91a8cf8';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 import { RANGE_EDIT_COPY } from './h3c_copy.mjs?v=9c6375399648';
 
@@ -870,6 +870,9 @@ export class StageTransport {
     setIconLabel(this.fwdButton, formatLabelWithShortcut('Fast forward', 'shuttleForward', normalized));
     setIconLabel(this.inButton, formatLabelWithShortcut('Mark In at playhead', 'markIn', normalized));
     setIconLabel(this.outButton, formatLabelWithShortcut('Mark Out at playhead', 'markOut', normalized));
+    if (this.clearRangeButton) {
+      this.clearRangeButton.title = formatLabelWithShortcut('Clear marked range', 'clearRange', normalized);
+    }
     setIconLabel(this.splitButton, formatLabelWithShortcut('Split clip at playhead', 'split', normalized));
     if (this.timecodeEl) {
       this.timecodeEl.title = formatLabelWithShortcut('Jump to timecode or frame', 'jumpTimecode', normalized);

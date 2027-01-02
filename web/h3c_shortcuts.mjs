@@ -62,6 +62,29 @@ const PRINTABLE_ASCII_KEY_RE = /^[\x21-\x7e]$/;
 
 const MODIFIER_ONLY_KEYS = new Set(['Control', 'Shift', 'Alt', 'Meta', 'AltGraph', 'CapsLock', 'NumLock', 'ScrollLock']);
 const RESERVED_KEYS = new Set(['Escape', 'Tab']);
+const REJECTED_RAW_KEYS = new Set(['Dead', 'Unidentified', 'Process', 'Compose']);
+
+const SHIFTED_ASCII_EQUIVALENTS = Object.freeze({
+  '1': '!', '2': '@', '3': '#', '4': '$', '5': '%', '6': '^', '7': '&', '8': '*', '9': '(', '0': ')',
+  '-': '_', '=': '+', '[': '{', ']': '}', '\\': '|', ';': ':', "'": '"', ',': '<', '.': '>', '/': '?', '`': '~',
+  '!': '1', '@': '2', '#': '3', '$': '4', '%': '5', '^': '6', '&': '7', '*': '8', '(': '9', ')': '0',
+  '_': '-', '+': '=', '{': '[', '}': ']', '|': '\\', ':': ';', '"': "'", '<': ',', '>': '.', '?': '/', '~': '`',
+});
+
+const UNSHIFTED_ASCII_BASE = Object.freeze({
+  '!': '1', '@': '2', '#': '3', '$': '4', '%': '5', '^': '6', '&': '7', '*': '8', '(': '9', ')': '0',
+  '_': '-', '+': '=', '{': '[', '}': ']', '|': '\\', ':': ';', '"': "'", '<': ',', '>': '.', '?': '/', '~': '`',
+});
+
+const SHIFTED_PUNCTUATION_KEYS = new Set(Object.keys(UNSHIFTED_ASCII_BASE));
+
+function hasOwn(obj, key) {
+  return Boolean(obj && typeof key === 'string' && Object.prototype.hasOwnProperty.call(obj, key));
+}
+
+function getDefaultAction(actionId) {
+  return hasOwn(DEFAULT_KEYMAP, actionId) ? DEFAULT_KEYMAP[actionId] : null;
+}
 
 const SPECIAL_KEY_LABELS = Object.freeze({
   ' ': 'Space',
@@ -398,6 +421,7 @@ export const DEFAULT_KEYMAP = Object.freeze({
     category: 'Project & View',
     label: 'Open command palette',
     binding: { key: '/', code: 'Slash', mod: true },
+    remappable: false,
   }),
   closeStudio: freezeAction({
     id: 'closeStudio',
@@ -488,21 +512,21 @@ export const DEFAULT_KEYMAP = Object.freeze({
     scope: 'takeCompare',
     category: 'Take Compare View & Marking',
     label: 'Side-by-side compare mode',
-    binding: { key: '1', code: 'Digit1', allowShiftInSingle: false },
+    binding: { key: '1', altKeyChar: '!', code: 'Digit1', allowShiftInSingle: false },
   }),
   tcModeWipe: freezeAction({
     id: 'tcModeWipe',
     scope: 'takeCompare',
     category: 'Take Compare View & Marking',
     label: 'Wipe curtain compare mode',
-    binding: { key: '2', code: 'Digit2', allowShiftInSingle: false },
+    binding: { key: '2', altKeyChar: '@', code: 'Digit2', allowShiftInSingle: false },
   }),
   tcModeFlip: freezeAction({
     id: 'tcModeFlip',
     scope: 'takeCompare',
     category: 'Take Compare View & Marking',
     label: 'Flip compare mode',
-    binding: { key: '3', code: 'Digit3', allowShiftInSingle: false },
+    binding: { key: '3', altKeyChar: '#', code: 'Digit3', allowShiftInSingle: false },
   }),
   tcMarkIn: freezeAction({
     id: 'tcMarkIn',
@@ -547,9 +571,9 @@ export const KEYMAP_PRESETS = Object.freeze({
       nextCut: freezeBinding({ key: 'ArrowDown', code: 'ArrowDown' }),
       prevMarker: freezeBinding({ key: 'ArrowUp', code: 'ArrowUp', shift: true }),
       nextMarker: freezeBinding({ key: 'ArrowDown', code: 'ArrowDown', shift: true }),
-      auditionSeam: freezeBinding({ key: '/', code: 'Slash' }),
+      auditionSeam: freezeBinding({ key: '/', altKeyChar: '?', code: 'Slash', modifierKey: 'a', modifierCode: 'KeyA' }),
       matchFrame: freezeBinding({ key: 'f', code: 'KeyF' }),
-      frameCapture: freezeBinding({ key: 'f', code: 'KeyF', shift: true, requireShiftInSingle: true }),
+      frameCapture: freezeBinding({ key: 'f', code: 'KeyF', shift: true, requireShiftInSingle: true, modifierKey: 'r', modifierCode: 'KeyR' }),
       pasteAttributes: freezeBinding({ key: 'v', code: 'KeyV', alt: true }),
     }),
   }),
@@ -562,10 +586,10 @@ export const KEYMAP_PRESETS = Object.freeze({
       prevCut: freezeBinding({ key: 'ArrowUp', code: 'ArrowUp' }),
       nextCut: freezeBinding({ key: 'ArrowDown', code: 'ArrowDown' }),
       prevMarker: freezeBinding({ key: 'm', code: 'KeyM', mod: true, shift: true }),
-      nextMarker: freezeBinding({ key: 'm', code: 'KeyM', shift: true, requireShiftInSingle: true }),
+      nextMarker: freezeBinding({ key: 'm', code: 'KeyM', shift: true, requireShiftInSingle: true, modifierKey: 'n', modifierCode: 'KeyN' }),
       toggleDisable: freezeBinding({ key: 'e', code: 'KeyE', shift: true, requireShiftInSingle: true }),
       matchFrame: freezeBinding({ key: 'f', code: 'KeyF' }),
-      frameCapture: freezeBinding({ key: 'f', code: 'KeyF', shift: true, requireShiftInSingle: true }),
+      frameCapture: freezeBinding({ key: 'f', code: 'KeyF', shift: true, requireShiftInSingle: true, modifierKey: 'r', modifierCode: 'KeyR' }),
       clearRange: freezeBinding({ key: 'x', code: 'KeyX', mod: true, shift: true }),
       pasteAttributes: freezeBinding({ key: 'v', code: 'KeyV', mod: true, alt: true }),
     }),
@@ -577,8 +601,8 @@ export const KEYMAP_PRESETS = Object.freeze({
     overrides: Object.freeze({
       split: freezeBinding({ key: 'b', code: 'KeyB' }),
       toggleDisable: freezeBinding({ key: 'v', code: 'KeyV' }),
-      prevCut: freezeBinding({ key: ';', code: 'Semicolon' }),
-      nextCut: freezeBinding({ key: "'", code: 'Quote' }),
+      prevCut: freezeBinding({ key: ';', altKeyChar: ':', code: 'Semicolon' }),
+      nextCut: freezeBinding({ key: "'", altKeyChar: '"', code: 'Quote' }),
       prevMarker: freezeBinding({ key: ';', code: 'Semicolon', mod: true }),
       nextMarker: freezeBinding({ key: "'", code: 'Quote', mod: true }),
       jumpTimecode: freezeBinding({ key: 'p', code: 'KeyP', mod: true }),
@@ -714,7 +738,7 @@ function normalizeBindingKey(rawKey) {
   if (typeof rawKey !== 'string' || !rawKey.length) return '';
   if (rawKey === ' ') return ' ';
   const trimmed = rawKey.trim();
-  if (!trimmed) return '';
+  if (!trimmed || REJECTED_RAW_KEYS.has(trimmed)) return '';
   const lower = trimmed.toLowerCase();
   if (Object.prototype.hasOwnProperty.call(CANONICAL_SPECIAL_KEYS, lower)) {
     return CANONICAL_SPECIAL_KEYS[lower];
@@ -722,10 +746,10 @@ function normalizeBindingKey(rawKey) {
   if (/^f([1-9]|1[0-2])$/i.test(trimmed)) {
     return trimmed.toUpperCase();
   }
-  if (trimmed.length === 1) {
+  if (trimmed.length === 1 && !/[\x00-\x1f\x7f]/.test(trimmed)) {
     return trimmed.toLowerCase();
   }
-  return trimmed;
+  return '';
 }
 
 export function isCharacterBinding(binding) {
@@ -741,13 +765,15 @@ export function sanitizeBinding(raw) {
   if (!key || MODIFIER_ONLY_KEYS.has(key) || RESERVED_KEYS.has(key)) return undefined;
   const mod = Boolean(raw.mod || raw.ctrl || raw.meta);
   const alt = Boolean(raw.alt);
-  const shift = Boolean(raw.shift || raw.requireShiftInSingle);
+  const isUnmodifiedShiftedPunct = !mod && !alt && SHIFTED_PUNCTUATION_KEYS.has(key);
+  const shift = Boolean(raw.shift || raw.requireShiftInSingle || isUnmodifiedShiftedPunct);
   const code = typeof raw.code === 'string' && raw.code.trim() ? raw.code.trim() : '';
   const out = { key };
   if (code) out.code = code;
   if (mod) out.mod = true;
   if (alt) out.alt = true;
   if (shift) out.shift = true;
+  if (raw.allowUnshiftedExactKey || isUnmodifiedShiftedPunct) out.allowUnshiftedExactKey = true;
   return out;
 }
 
@@ -766,6 +792,19 @@ export function bindingSignature(binding) {
   return parts.join('+');
 }
 
+function modifierModeSignature(binding) {
+  if (!binding || typeof binding !== 'object' || !binding.key) return '';
+  if (binding.skipInModifierMode) return '';
+  if (isCharacterBinding(binding)) {
+    if (binding.singleOnly) return '';
+    const modKey = normalizeBindingKey(binding.modifierKey ?? binding.key);
+    if (!modKey) return '';
+    const canonical = hasOwn(UNSHIFTED_ASCII_BASE, modKey) ? UNSHIFTED_ASCII_BASE[modKey] : modKey.toLowerCase();
+    return `alt+shift+${canonical}`;
+  }
+  return bindingSignature(binding);
+}
+
 export function bindingsEqual(a, b) {
   if (a === null && b === null) return true;
   if (!a || !b) return false;
@@ -778,7 +817,7 @@ export function normalizeShortcutPrefs(raw) {
   const overrides = {};
   if (raw?.overrides && typeof raw.overrides === 'object' && !Array.isArray(raw.overrides)) {
     for (const [actionId, rawBinding] of Object.entries(raw.overrides)) {
-      const action = DEFAULT_KEYMAP[actionId];
+      const action = getDefaultAction(actionId);
       if (!action || action.remappable === false) continue;
       if (rawBinding === null) {
         overrides[actionId] = null;
@@ -870,7 +909,7 @@ export function parseKeymapJson(rawText, { fallbackMode = 'single' } = {}) {
 }
 
 export function getPresetBinding(actionId, presetId = DEFAULT_PRESET_ID) {
-  const action = DEFAULT_KEYMAP[actionId];
+  const action = getDefaultAction(actionId);
   if (!action) return null;
   const preset = KEYMAP_PRESETS[normalizePresetId(presetId)];
   if (preset?.overrides && Object.prototype.hasOwnProperty.call(preset.overrides, actionId)) {
@@ -880,7 +919,7 @@ export function getPresetBinding(actionId, presetId = DEFAULT_PRESET_ID) {
 }
 
 export function getEffectiveBinding(actionId, prefsOrMode = undefined) {
-  const action = DEFAULT_KEYMAP[actionId];
+  const action = getDefaultAction(actionId);
   if (!action) {
     return { action: null, binding: null, altBindings: [], source: 'missing', isCustomized: false };
   }
@@ -915,7 +954,8 @@ export function findBindingConflicts(actionId, candidateBinding, prefsOrMode = u
   const sig = bindingSignature(candidateBinding);
   if (!sig) return [];
   const prefs = resolvePrefsInput(prefsOrMode);
-  const targetScope = scope ?? DEFAULT_KEYMAP[actionId]?.scope ?? 'studio';
+  const modSig = prefs.mode === 'modifier' ? modifierModeSignature(candidateBinding) : '';
+  const targetScope = scope ?? getDefaultAction(actionId)?.scope ?? 'studio';
   const conflicts = [];
   for (const action of Object.values(DEFAULT_KEYMAP)) {
     if (action.id === actionId || action.scope !== targetScope) continue;
@@ -924,7 +964,10 @@ export function findBindingConflicts(actionId, candidateBinding, prefsOrMode = u
       continue;
     }
     const { binding } = getEffectiveBinding(action.id, prefs);
-    if (binding && bindingSignature(binding) === sig) {
+    if (!binding) continue;
+    const samePrimary = bindingSignature(binding) === sig;
+    const sameModifier = Boolean(modSig && modifierModeSignature(binding) === modSig);
+    if (samePrimary || sameModifier) {
       conflicts.push({
         actionId: action.id,
         label: action.label,
@@ -939,16 +982,16 @@ export function findBindingConflicts(actionId, candidateBinding, prefsOrMode = u
 export function bindingFromKeyboardEvent(event) {
   if (!event || event.isComposing) return null;
   const rawKey = String(event.key ?? '');
-  if (!rawKey || MODIFIER_ONLY_KEYS.has(rawKey) || RESERVED_KEYS.has(rawKey)) return null;
+  if (!rawKey || REJECTED_RAW_KEYS.has(rawKey) || MODIFIER_ONLY_KEYS.has(rawKey) || RESERVED_KEYS.has(rawKey)) return null;
   const mod = Boolean(event.ctrlKey || event.metaKey);
   const alt = Boolean(event.altKey);
   const shift = Boolean(event.shiftKey);
   let key = normalizeBindingKey(rawKey);
   const code = typeof event.code === 'string' ? event.code : '';
   // Recover base ASCII key when Alt/Option composes a non-ASCII character (e.g. macOS Option+X -> '≈').
-  if ((alt || mod) && !PRINTABLE_ASCII_KEY_RE.test(key) && key.length === 1 && /^Key([A-Z])$/.test(code)) {
+  if ((alt || mod) && key && !PRINTABLE_ASCII_KEY_RE.test(key) && key.length === 1 && /^Key([A-Z])$/.test(code)) {
     key = code.slice(3).toLowerCase();
-  } else if ((alt || mod) && !PRINTABLE_ASCII_KEY_RE.test(key) && key.length === 1 && /^Digit([0-9])$/.test(code)) {
+  } else if ((alt || mod) && key && !PRINTABLE_ASCII_KEY_RE.test(key) && key.length === 1 && /^Digit([0-9])$/.test(code)) {
     key = code.slice(5);
   }
   if (!key || MODIFIER_ONLY_KEYS.has(key) || RESERVED_KEYS.has(key)) return null;
@@ -956,7 +999,11 @@ export function bindingFromKeyboardEvent(event) {
   if (code) out.code = code;
   if (mod) out.mod = true;
   if (alt) out.alt = true;
-  if (shift && !['?', '<', '>'].includes(key)) out.shift = true;
+  if (shift) out.shift = true;
+  if (!mod && !alt && SHIFTED_PUNCTUATION_KEYS.has(key)) {
+    out.shift = true;
+    out.allowUnshiftedExactKey = true;
+  }
   return out;
 }
 
@@ -976,6 +1023,9 @@ export function formatBindingKeys(binding, mode = 'single') {
     return { keys: [], disabled: false, unbound: true };
   }
   const normalizedMode = normalizeShortcutMode(mode);
+  if (binding.skipInModifierMode && normalizedMode === 'modifier') {
+    return { keys: [], disabled: true, unbound: false };
+  }
   const isChar = isCharacterBinding(binding);
   if (isChar) {
     if (normalizedMode === 'off' || (normalizedMode === 'modifier' && binding.singleOnly)) {
@@ -1000,7 +1050,7 @@ export function formatBindingKeys(binding, mode = 'single') {
   const keys = [];
   if (binding.mod) keys.push('Ctrl');
   if (binding.alt) keys.push('Alt');
-  if (binding.shift) keys.push('Shift');
+  if (binding.shift && !['?', '<', '>'].includes(binding.key)) keys.push('Shift');
   keys.push(keyDisplayLabel(binding.key));
   return { keys, disabled: false, unbound: false };
 }
@@ -1013,12 +1063,19 @@ export function formatActionCombos(actionId, prefsOrMode = undefined) {
   }
   const primary = formatBindingKeys(binding, prefs.mode);
   const combos = [];
-  if (!primary.disabled && primary.keys.length) combos.push(primary.keys);
+  const seen = new Set();
+  if (!primary.disabled && primary.keys.length) {
+    combos.push(primary.keys);
+    seen.add(primary.keys.join('+'));
+  }
   for (const alt of altBindings) {
     const formattedAlt = formatBindingKeys(alt, prefs.mode);
     if (!formattedAlt.disabled && formattedAlt.keys.length) {
       // Avoid listing the '=' alias badge in the modal to keep existing display concise.
       if (actionId === 'jumpTimecode' && alt.key === '=') continue;
+      const keyStr = formattedAlt.keys.join('+');
+      if (seen.has(keyStr)) continue;
+      seen.add(keyStr);
       combos.push(formattedAlt.keys);
     }
   }
@@ -1093,8 +1150,11 @@ export function matchesCharacterShortcut(event, actionOrKey, mode = 'single') {
   if (normalizedMode === 'off') return false;
   if (event.ctrlKey || event.metaKey) return false;
 
+  const lowerActionKey = typeof actionOrKey === 'string' ? actionOrKey.toLowerCase() : '';
   const spec = typeof actionOrKey === 'string'
-    ? (CHARACTER_SHORTCUTS[actionOrKey] ?? CHARACTER_SHORTCUT_BY_KEY[actionOrKey.toLowerCase()] ?? null)
+    ? (hasOwn(CHARACTER_SHORTCUTS, actionOrKey)
+      ? CHARACTER_SHORTCUTS[actionOrKey]
+      : (hasOwn(CHARACTER_SHORTCUT_BY_KEY, lowerActionKey) ? CHARACTER_SHORTCUT_BY_KEY[lowerActionKey] : null))
     : actionOrKey;
   if (!spec) return false;
 
@@ -1103,10 +1163,11 @@ export function matchesCharacterShortcut(event, actionOrKey, mode = 'single') {
   if (normalizedMode === 'modifier') {
     if (spec.singleOnly) return false;
     if (!event.altKey || !event.shiftKey) return false;
-    const modKey = spec.modifierKey ?? spec.key;
+    const modKey = String(spec.modifierKey ?? spec.key ?? '').toLowerCase();
     const modCode = spec.modifierCode ?? spec.code;
     if (lower === modKey) return true;
-    if (!spec.modifierKey && spec.altKeyChar && lower === spec.altKeyChar) return true;
+    if (!spec.modifierKey && spec.altKeyChar && lower === String(spec.altKeyChar).toLowerCase()) return true;
+    if (hasOwn(SHIFTED_ASCII_EQUIVALENTS, modKey) && lower === SHIFTED_ASCII_EQUIVALENTS[modKey]) return true;
     // Restrict event.code fallback to non-ASCII / composed / dead event.key values
     // (e.g. macOS Option+Shift symbols) so non-QWERTY layouts (Dvorak/Colemak/AZERTY/QWERTZ) never misfire.
     if (modCode && event.code === modCode && !PRINTABLE_ASCII_KEY_RE.test(lower)) return true;
@@ -1187,7 +1248,7 @@ export function matchesTrackLockShortcut(event, mode = 'single') {
 
 export function matchesActionShortcut(event, actionId, prefsOrMode = undefined, scope = undefined, options = {}) {
   if (!event || !actionId) return false;
-  const action = DEFAULT_KEYMAP[actionId];
+  const action = getDefaultAction(actionId);
   if (!action) return false;
   if (scope && action.scope !== scope) return false;
 
@@ -1245,7 +1306,7 @@ export function formatShortcutItemKeys(item, mode = 'single') {
 }
 
 export function formatShortcutHint(action, prefsOrMode = 'single') {
-  if (typeof action === 'string' && DEFAULT_KEYMAP[action]) {
+  if (typeof action === 'string' && hasOwn(DEFAULT_KEYMAP, action)) {
     const prefs = resolvePrefsInput(prefsOrMode);
     const { binding } = getEffectiveBinding(action, prefs);
     if (!binding) return '';
@@ -1253,7 +1314,9 @@ export function formatShortcutHint(action, prefsOrMode = 'single') {
     return formatted.disabled || !formatted.keys?.length ? '' : formatted.keys.join('+');
   }
   const mode = typeof prefsOrMode === 'object' ? normalizeShortcutMode(prefsOrMode?.mode) : prefsOrMode;
-  const item = typeof action === 'string' ? (STUDIO_SHORTCUT_BY_ACTION[action] ?? null) : action;
+  const item = typeof action === 'string'
+    ? (hasOwn(STUDIO_SHORTCUT_BY_ACTION, action) ? STUDIO_SHORTCUT_BY_ACTION[action] : null)
+    : action;
   if (!item) return '';
   const formatted = formatShortcutItemKeys(item, mode);
   return formatted.disabled || !formatted.keys?.length ? '' : formatted.keys.join('+');

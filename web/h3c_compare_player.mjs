@@ -9,6 +9,7 @@ import { seedValue } from './h3c_project.mjs?v=13b1a5354f5a';
 import * as model from './h3c_timeline_model.mjs?v=a8d94bf08c82';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
 import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper } from './h3c_partial_video.mjs?v=5811a77080bc';
+import { formatLabelWithShortcut, formatShortcutHint, resolvePrefsInput } from './h3c_shortcuts.mjs?v=6b69e91a8cf8';
 
 const STYLE_ID = 'h3ccmp-style';
 export const DRIFT_THRESHOLD_SEC = 0.06;
@@ -776,6 +777,7 @@ export class ComparePlayer {
     leadInEnabled = false,
     range = null,
     dataset = {},
+    shortcutPrefs = null,
     onTimeChange = null,
     onStateChange = null,
     onStep = null,
@@ -800,6 +802,7 @@ export class ComparePlayer {
     this._onWipeChange = onWipeChange;
     this._onCandidatesChange = onCandidatesChange;
     this._onLeadInChange = onLeadInChange;
+    this.shortcutPrefs = resolvePrefsInput(shortcutPrefs);
 
     this._destroyed = false;
     this._rafId = null;
@@ -1006,6 +1009,7 @@ export class ComparePlayer {
 
     controls.append(layoutGroup, wipeGroup, pickersGroup, this.leadInButton, audioGroup, this.swapButton, spacer, this.useBButton, this.exitButton);
     root.append(stage, scrubberBar, controls);
+    this._syncShortcutTooltips();
 
     this._bindVideoEvents();
     this._applyPaneSides();
@@ -1303,13 +1307,50 @@ export class ComparePlayer {
     return { startSec: 0, endSec: total, isSubRange: false };
   }
 
+  setShortcutPrefs(prefs = undefined) {
+    this.shortcutPrefs = resolvePrefsInput(prefs ?? this.shortcutPrefs);
+    this._syncShortcutTooltips();
+    return this.shortcutPrefs;
+  }
+
+  _syncShortcutTooltips() {
+    const prefs = this.shortcutPrefs ?? resolvePrefsInput('single');
+    this._syncPlayButton();
+    if (this.stepBackButton) {
+      this.stepBackButton.title = formatLabelWithShortcut('Previous frame (-1f)', 'tcStepPrevFrame', prefs);
+    }
+    if (this.stepForwardButton) {
+      this.stepForwardButton.title = formatLabelWithShortcut('Next frame (+1f)', 'tcStepNextFrame', prefs);
+    }
+    if (this.sideBySideButton) {
+      this.sideBySideButton.title = formatLabelWithShortcut('Equal-width side-by-side comparison', 'tcModeSide', prefs);
+    }
+    if (this.wipeButton) {
+      this.wipeButton.title = formatLabelWithShortcut('Split-wipe overlay with draggable divider', 'tcModeWipe', prefs);
+    }
+    if (this.flipButton) {
+      const flipKey = formatShortcutHint('tcFlipAB', prefs);
+      const flipBase = flipKey
+        ? `Full-frame Rapid A/B Flip — click stage or press ${flipKey} to toggle`
+        : 'Full-frame Rapid A/B Flip — click stage to toggle';
+      this.flipButton.title = formatLabelWithShortcut(flipBase, 'tcModeFlip', prefs);
+    }
+    if (this.swapButton) {
+      this.swapButton.title = formatLabelWithShortcut('Swap left and right takes', 'tcSwapAB', prefs);
+    }
+    if (this.audioMuteButton) {
+      this.audioMuteButton.title = formatLabelWithShortcut('Mute both takes', 'tcToggleMute', prefs);
+    }
+    this._syncLeadInControls();
+  }
+
   _syncPlayButton() {
     if (!this.playButton) return;
     const playing = !this.paused;
     syncToggleButton(this.playButton, {
       pressed: playing,
       label: 'Play',
-      title: playing ? 'Pause (Space)' : 'Play (Space)',
+      title: formatLabelWithShortcut(playing ? 'Pause' : 'Play', 'tcTogglePlay', this.shortcutPrefs ?? 'single'),
       iconKey: playing ? 'pause' : 'play',
       createIcon: icon,
     });
@@ -1547,7 +1588,11 @@ export class ComparePlayer {
     this.leadInButton.disabled = !available;
     this.leadInButton.setAttribute('aria-pressed', String(this._leadInActive()));
     this.leadInButton.title = available
-      ? `Play last ${(this._leadIn.durationSec ?? DEFAULT_LEAD_IN_SEC).toFixed(1)}s of Clip ${this._leadIn.clipNumber} into both takes across the cut (P)`
+      ? formatLabelWithShortcut(
+        `Play last ${(this._leadIn.durationSec ?? DEFAULT_LEAD_IN_SEC).toFixed(1)}s of Clip ${this._leadIn.clipNumber} into both takes across the cut`,
+        'tcToggleLeadIn',
+        this.shortcutPrefs ?? 'single',
+      )
       : (this._leadIn?.reason || 'No preceding clip available for lead-in');
   }
 

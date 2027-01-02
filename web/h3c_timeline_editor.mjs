@@ -15,7 +15,7 @@ import * as model from './h3c_timeline_model.mjs?v=a8d94bf08c82';
 import * as videoLayers from './h3c_layers.mjs?v=a8d94bf08c82';
 import { AudioLanes } from './h3c_audio_lanes.mjs?v=cadb6556ab61';
 import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=a8d94bf08c82';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=d6de48d52012';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=db2d04925c3a';
 import {StillBatchControl} from './h3c_still_batch.mjs?v=0ab78ea6e400';
 import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=d3f735d5caa1';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=5675108ac2ef';
@@ -29,7 +29,7 @@ import { canInspectSeam } from './h3c_seam_inspector.mjs?v=c2b8a76eaaa6';
 import { DialoguePanel } from './h3c_dialogue.mjs?v=5a108eb83191';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=d7876427c753';
 import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=5811a77080bc';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=177a0749e76e';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=904169190483';
 import { drawsSame, replaceChanged, setAccessibleLabel, setText, showImages, syncChildren } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { bindLabeledControl, bindSelectableGroup } from './h3c_a11y.mjs?v=07682f0adb7b';
 import { focusSurface } from './h3c_focus.mjs?v=6ff91d818c20';
@@ -38,7 +38,7 @@ import { formatCastChanges } from './h3c_story_client.mjs?v=db42e5830af3';
 import { createContinuityBadge, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=7cdb79cebb32';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=2bba31bcee72';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=0a220fd6149e';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=68d152ebaa51';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=370fda09f0f1';
 import { applyCutawayRecipe, cutawayBlockedReason, openCutawayAssistantDialog } from './h3c_cutaway_assistant.mjs?v=81176a644c16';
 import { TimelineIndex } from './h3c_timeline_index.mjs?v=1192f15a77a8';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=6417426bb14a';
@@ -50,7 +50,8 @@ import {
   formatLabelWithShortcut,
   formatShortcutHint,
   normalizeShortcutMode,
-} from './h3c_shortcuts.mjs?v=9e81e0271cea';
+  resolvePrefsInput,
+} from './h3c_shortcuts.mjs?v=6b69e91a8cf8';
 import {
   buildLoraChoiceSet,
   createContinuityWeightCatalog,
@@ -4415,6 +4416,7 @@ export class TimelineEditor {
   }
 
   shortcutMode() {
+    if (this._shortcutPrefs?.mode != null) return normalizeShortcutMode(this._shortcutPrefs.mode);
     if (this._shortcutMode != null) return this._shortcutMode;
     const hostMode = typeof this.host?.shortcutMode === 'function'
       ? this.host.shortcutMode()
@@ -4422,22 +4424,42 @@ export class TimelineEditor {
     return normalizeShortcutMode(hostMode ?? 'single');
   }
 
-  setShortcutMode(mode) {
-    const next = normalizeShortcutMode(mode);
-    this._shortcutMode = next;
+  shortcutPrefs() {
+    if (this._shortcutPrefs) return this._shortcutPrefs;
+    const hostPrefs = typeof this.host?.getShortcutPrefs === 'function'
+      ? this.host.getShortcutPrefs()
+      : this.host?.shortcutPrefs;
+    return resolvePrefsInput(hostPrefs ?? this.shortcutMode());
+  }
+
+  setShortcutPrefs(prefs) {
+    const next = resolvePrefsInput(prefs);
+    this._shortcutPrefs = next;
+    this._shortcutMode = next.mode;
     const box = this.state?.boxes?.[this.selected];
     this._syncClipEnabledCopy(Boolean(box && model.clipDisabled(box)));
-    this.expandedTimeline?.syncShortcutMode?.();
+    if (typeof this.expandedTimeline?.setShortcutPrefs === 'function') {
+      this.expandedTimeline.setShortcutPrefs(next);
+    } else {
+      this.expandedTimeline?.syncShortcutMode?.();
+    }
+    return next;
+  }
+
+  setShortcutMode(mode) {
+    const next = normalizeShortcutMode(mode);
+    const basePrefs = this._shortcutPrefs ?? this.shortcutPrefs();
+    this.setShortcutPrefs({ ...basePrefs, mode: next });
     return next;
   }
 
   _syncClipEnabledCopy(isClipDisabled = false) {
-    const mode = this.shortcutMode();
-    const hint = formatShortcutHint('toggleDisable', mode);
+    const prefs = this.shortcutPrefs();
+    const hint = formatShortcutHint('toggleDisable', prefs);
     const title = formatLabelWithShortcut(
       'Disable this clip non-destructively to skip it in playback and delivery while keeping its prompt and takes',
       'toggleDisable',
-      mode,
+      prefs,
     );
     if (this.clipEnabledRow) this.clipEnabledRow.title = title;
     this._clipEnabledBinding?.sync?.({ description: title });

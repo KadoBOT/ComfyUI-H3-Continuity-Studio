@@ -32,7 +32,7 @@ import {
   resolvePrefsInput,
   saveShortcutPrefs,
   shortcutsDialogNote,
-} from './h3c_shortcuts.mjs?v=9e81e0271cea';
+} from './h3c_shortcuts.mjs?v=6b69e91a8cf8';
 
 const STYLE_ID = 'h3c-shortcuts-modal-style';
 export const DEFAULT_SEAM_LOOP_LEAD_SEC = 1.5;
@@ -2550,6 +2550,11 @@ export class ShortcutsModal {
     searchInput.addEventListener('input', () => {
       this.setQuery(searchInput.value);
     });
+    searchInput.addEventListener('focus', () => {
+      if (this.capturingActionId) {
+        this.cancelCapture({ restoreFocus: false });
+      }
+    });
 
     const clearSearchBtn = this.clearSearchButton = el('button', 'h3c-sc-search-clear', '×');
     clearSearchBtn.type = 'button';
@@ -2599,6 +2604,9 @@ export class ShortcutsModal {
         event.stopPropagation?.();
         this.close();
         return;
+      }
+      if (this.capturingActionId && !event.target?.closest?.('.h3c-sc-keycap-btn')) {
+        this.cancelCapture({ restoreFocus: false });
       }
       const tag = String(event.target?.tagName || '').toUpperCase();
       if (tag !== 'INPUT' && tag !== 'BUTTON' && tag !== 'SELECT' && !event.target?.closest?.('button, input, select')) {
@@ -2710,7 +2718,7 @@ export class ShortcutsModal {
   }
 
   _resetAction(actionId) {
-    const action = DEFAULT_KEYMAP[actionId];
+    const action = Object.prototype.hasOwnProperty.call(DEFAULT_KEYMAP, actionId) ? DEFAULT_KEYMAP[actionId] : null;
     if (!action) return;
     if (this.capturingActionId === actionId) this.capturingActionId = null;
     if (this.pendingConflict?.actionId === actionId) this.pendingConflict = null;
@@ -2739,7 +2747,7 @@ export class ShortcutsModal {
   }
 
   startCapture(actionId) {
-    const action = DEFAULT_KEYMAP[actionId];
+    const action = Object.prototype.hasOwnProperty.call(DEFAULT_KEYMAP, actionId) ? DEFAULT_KEYMAP[actionId] : null;
     if (!action || action.remappable === false) return false;
     this.pendingConflict = null;
     this.capturingActionId = actionId;
@@ -2750,19 +2758,21 @@ export class ShortcutsModal {
     return true;
   }
 
-  cancelCapture({ announce = true } = {}) {
+  cancelCapture({ announce = true, restoreFocus = true } = {}) {
     if (!this.capturingActionId) return false;
     const prevId = this.capturingActionId;
     this.capturingActionId = null;
     this.render({ resetSelection: false });
-    const keycapBtn = this.gridEl?.querySelector?.(`[data-keycap-action="${prevId}"]`);
-    keycapBtn?.focus?.({ preventScroll: true });
+    if (restoreFocus) {
+      const keycapBtn = this.gridEl?.querySelector?.(`[data-keycap-action="${prevId}"]`);
+      keycapBtn?.focus?.({ preventScroll: true });
+    }
     if (announce) this._announceStatus('Key capture cancelled.');
     return true;
   }
 
   _applyCapturedBinding(actionId, binding) {
-    const action = DEFAULT_KEYMAP[actionId];
+    const action = Object.prototype.hasOwnProperty.call(DEFAULT_KEYMAP, actionId) ? DEFAULT_KEYMAP[actionId] : null;
     if (!action || action.remappable === false) return false;
     const prefs = this._currentShortcutPrefs();
     const conflicts = findBindingConflicts(actionId, binding, prefs, action.scope);
@@ -2789,7 +2799,7 @@ export class ShortcutsModal {
     const conflict = this.pendingConflict;
     if (!conflict) return false;
     const { actionId, binding, conflicts } = conflict;
-    const action = DEFAULT_KEYMAP[actionId];
+    const action = Object.prototype.hasOwnProperty.call(DEFAULT_KEYMAP, actionId) ? DEFAULT_KEYMAP[actionId] : null;
     const targetConflict = conflicts[0];
     this.pendingConflict = null;
     if (resolution === 'cancel' || !action || !targetConflict) {
