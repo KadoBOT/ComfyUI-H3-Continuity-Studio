@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping
+from pathlib import PurePosixPath, PureWindowsPath
 
 from . import store, timeline
 
@@ -106,6 +107,44 @@ def external_source_dir(src_dir: str | None, folder: str | None) -> str | None:
     return None
 
 
+def _is_bare_stem(stem: object) -> bool:
+    """Return True only when `stem` is a single non-empty bare path component with no traversal or anchor."""
+    if not isinstance(stem, str) or not stem:
+        return False
+    if stem in (".", "..") or "\x00" in stem or "/" in stem or "\\" in stem:
+        return False
+    if os.path.sep in stem or (os.path.altsep and os.path.altsep in stem):
+        return False
+    if os.path.isabs(stem) or os.path.splitdrive(stem)[0]:
+        return False
+    win_path = PureWindowsPath(stem)
+    if win_path.drive or win_path.root or len(win_path.parts) != 1:
+        return False
+    posix_path = PurePosixPath(stem)
+    if posix_path.root or len(posix_path.parts) != 1:
+        return False
+    return True
+
+
+def confined_latent_path(folder: str | None, src_dir: str | None, entry: Mapping | None) -> str | None:
+    """Return `store._latent_path(src_dir, entry)` only when `src_dir`, `stem`, and resolved file stay confined."""
+    if not isinstance(entry, Mapping):
+        return None
+    if not _is_bare_stem(entry.get("stem")):
+        return None
+    if not is_valid_source_dir(folder, src_dir):
+        return None
+    latent_path = store._latent_path(src_dir, entry)
+    try:
+        src_real = os.path.realpath(src_dir)
+        latent_real = os.path.realpath(latent_path)
+        if os.path.commonpath([src_real, latent_real]) != src_real or latent_real == src_real:
+            return None
+    except ValueError:
+        return None
+    return latent_path
+
+
 def verify_current_take(
     folder: str,
     expected: dict,
@@ -117,18 +156,23 @@ def verify_current_take(
 
     Returns `(current_entry, src_dir)` when a take matching `take_identity(expected)` is verified,
     or `None` otherwise. Always resets `src_dir` to `folder` when falling back to active manifest
-    entries.
+    entries, and enforces directory/stem/realpath confinement on every branch.
     """
     if not isinstance(expected, dict):
         return None
     expected_id = take_identity(expected)
 
     if is_valid_source_dir(folder, hinted_dir) and os.path.realpath(hinted_dir) != os.path.realpath(folder):
-        if isinstance(expected.get("stem"), str) and expected["stem"]:
+        hinted_latent = confined_latent_path(folder, hinted_dir, expected)
+        if hinted_latent is not None:
             from . import takes
 
-            hinted_entry = takes.read_entry(store._latent_path(hinted_dir, expected))
-            if hinted_entry is not None and take_identity(hinted_entry) == expected_id:
+            hinted_entry = takes.read_entry(hinted_latent)
+            if (
+                hinted_entry is not None
+                and take_identity(hinted_entry) == expected_id
+                and confined_latent_path(folder, hinted_dir, hinted_entry) is not None
+            ):
                 return hinted_entry, hinted_dir
 
     if manifest is None:
@@ -139,7 +183,11 @@ def verify_current_take(
         candidate = next((e for e in segments if store.box_of(e) == exp_box), None)
     else:
         candidate = next((e for e in segments if e.get("index") == expected.get("index")), None)
-    if candidate is not None and take_identity(candidate) == expected_id:
+    if (
+        candidate is not None
+        and take_identity(candidate) == expected_id
+        and confined_latent_path(folder, folder, candidate) is not None
+    ):
         return candidate, folder
 
     created = expected.get("created")
@@ -150,17 +198,23 @@ def verify_current_take(
                     isinstance(entry, dict)
                     and entry.get("created") == created
                     and take_identity(entry) == expected_id
+                    and confined_latent_path(folder, folder, entry) is not None
                 ):
                     return entry, folder
         from . import takes
 
         for item in takes.saved_takes(folder):
             entry = item.get("entry") if isinstance(item, dict) else None
+            rel_folder = item.get("folder") if isinstance(item, dict) else None
+            if not isinstance(rel_folder, str) or not rel_folder:
+                continue
+            cand_dir = os.path.join(folder, rel_folder)
             if (
                 isinstance(entry, dict)
                 and entry.get("created") == created
                 and take_identity(entry) == expected_id
+                and confined_latent_path(folder, cand_dir, entry) is not None
             ):
-                return entry, os.path.join(folder, item["folder"])
+                return entry, cand_dir
 
     return None

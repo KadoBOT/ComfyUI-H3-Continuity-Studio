@@ -6535,7 +6535,7 @@ class H3C_Timeline(io.ComfyNode):
             audio_context_frames=audio_context_frames, audio_feather=parsed.audio_feather)
         from . import scene_lora
         segment.scene_lora_source = scene_lora.layer_source_info(
-            parsed, index, by_index, is_done, folder=folder, manifest=manifest
+            parsed, index, by_index, is_done, folder=folder, manifest=manifest, take_index=take_index
         )
         segment.preserve_following = True
         segment.box_order = [box.id for box in parsed.boxes]

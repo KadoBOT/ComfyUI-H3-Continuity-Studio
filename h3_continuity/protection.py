@@ -365,10 +365,9 @@ def source_info(parsed, index, entries, is_done, guides, ending, *, folder=None,
     else:
         trim_in, trim_end, base_frames = stacks._box_trim(parsed, root)
         info.update(trim_in=trim_in, trim_end=trim_end, base_frames=base_frames)
-    if src_dir is not None and (
-        folder is None or os.path.normcase(os.path.abspath(src_dir)) != os.path.normcase(os.path.abspath(folder))
-    ):
-        info['source_dir'] = src_dir
+    ext_dir = take_resolution.external_source_dir(src_dir, folder)
+    if ext_dir is not None:
+        info['source_dir'] = ext_dir
     return info
 
 
@@ -395,7 +394,6 @@ def bridge_source_info(parsed, bridge_or_after, entries, is_done=None, *, folder
 def patch_source_info(parsed, index, base_entry, *, base_dir=None, folder=None, has_prefix_pin=True,
                       has_suffix_pin=False, has_spatial_mask=False):
     """Build `protection_source` for a chunk patch rooted directly at its host clip's own `seg_NNNN` latent."""
-    import os
     if not has_prefix_pin and not has_suffix_pin and not has_spatial_mask:
         return dict(status='skip', reason='Near-start chunk patch has no frozen prefix, suffix, or spatial mask.')
     if not isinstance(base_entry, dict):
@@ -418,10 +416,9 @@ def patch_source_info(parsed, index, base_entry, *, base_dir=None, folder=None, 
         info['has_prefix_pin'] = False
     if has_spatial_mask:
         info['has_spatial_mask'] = True
-    if base_dir is not None and (
-        folder is None or os.path.normcase(os.path.abspath(base_dir)) != os.path.normcase(os.path.abspath(folder))
-    ):
-        info['source_dir'] = base_dir
+    ext_dir = take_resolution.external_source_dir(base_dir, folder)
+    if ext_dir is not None:
+        info['source_dir'] = ext_dir
     return info
 
 
@@ -460,10 +457,9 @@ def generative_extend_source_info(parsed, index, prior_entry, direction, base_in
             context_noise=False if ge_dir == 'head' else bool(getattr(parsed, 'context_noise', False)),
             capstone_suppressed='',
         )
-        if prior_dir is not None and (
-            folder is None or os.path.normcase(os.path.abspath(prior_dir)) != os.path.normcase(os.path.abspath(folder))
-        ):
-            info['source_dir'] = prior_dir
+        ext_dir = take_resolution.external_source_dir(prior_dir, folder)
+        if ext_dir is not None:
+            info['source_dir'] = ext_dir
     if ge_dir == 'head':
         was_cut_memory = info.get('mode') == 'cut_memory'
         info['mode'] = 'generative_extend_head'

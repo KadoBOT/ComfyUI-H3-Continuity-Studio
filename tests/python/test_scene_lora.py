@@ -2075,6 +2075,198 @@ class SceneMemoryLoRATests(unittest.TestCase):
             self.assertEqual(cur_stamp, store.latent_stamp(seq_dir, e_active))
             self.assertEqual(cur_root_id, "b1")
 
+    def test_verify_current_take_rejects_traversed_stem_and_symlinked_take_dir_or_file(self):
+        """verify_current_take must reject non-bare stems and symlinked take dirs or latent files."""
+        from h3_continuity import take_resolution, takes
+
+        with tempfile.TemporaryDirectory() as tmp:
+            seq_dir = os.path.join(tmp, "confined_seq")
+            takes_dir = os.path.join(seq_dir, "takes")
+            valid_take_dir = os.path.join(takes_dir, "2026-12-30_05-00-00")
+            ext_dir = os.path.join(tmp, "external_escape")
+            os.makedirs(valid_take_dir, exist_ok=True)
+            os.makedirs(ext_dir, exist_ok=True)
+
+            v0 = torch.randn(1, 24, 7, 4, 4, dtype=torch.float32)
+            a0 = torch.randn(1, 32, 2, 16, dtype=torch.float32)
+            e_ext = {
+                "index": 1,
+                "stem": store.stem(1),
+                "frames": 22,
+                "context_frames": 0,
+                "carried_audio": False,
+                "latent_width": 64,
+                "latent_height": 64,
+                "created": "2026-12-30T05:00:00",
+                "timeline": {"box": "b1", "layout": "l_ext"},
+            }
+            store.save_segment(ext_dir, e_ext, v0, a0, None)
+            store.write_manifest(seq_dir, {"version": 1, "name": "confined_seq", "segments": [], "takes": []})
+
+            # 1. Crafted non-bare stems (traversal, absolute, drive-anchored, NUL, dots) must be rejected
+            #    before takes.read_entry is ever called.
+            bad_stems = [
+                "../../../external_escape/seg_0001",
+                r"..\..\..\external_escape\seg_0001",
+                os.path.join(ext_dir, "seg_0001"),
+                "C:seg_0001",
+                "seg_0001\x00evil",
+                ".",
+                "..",
+                "",
+            ]
+            with mock.patch.object(takes, "read_entry", side_effect=AssertionError("read_entry must not be called")):
+                for bad_stem in bad_stems:
+                    with self.subTest(bad_stem=bad_stem):
+                        crafted = dict(e_ext, stem=bad_stem)
+                        self.assertIsNone(take_resolution.confined_latent_path(seq_dir, valid_take_dir, crafted))
+                        self.assertIsNone(
+                            take_resolution.verify_current_take(seq_dir, crafted, hinted_dir=valid_take_dir)
+                        )
+
+            # 2. Symlinked .safetensors file inside takes/ or seq_dir AND symlinked takes/<dir> must be rejected
+            #    across both hinted_dir and takes.saved_takes fallback.
+            symlink_take_dir = os.path.join(takes_dir, "2026-12-30_05-00-01_linked_dir")
+            symlink_take_file = os.path.join(valid_take_dir, "seg_0001.safetensors")
+            symlink_active_file = os.path.join(seq_dir, "seg_0001.safetensors")
+            ext_latent = store._latent_path(ext_dir, e_ext)
+            try:
+                os.symlink(ext_dir, symlink_take_dir, target_is_directory=True)
+                os.symlink(ext_latent, symlink_take_file)
+                os.symlink(ext_latent, symlink_active_file)
+                has_symlinks = True
+            except (OSError, NotImplementedError):
+                has_symlinks = False
+
+            if has_symlinks:
+                # Symlinked take dir rejected via hinted_dir AND via saved_takes fallback
+                self.assertIsNone(
+                    take_resolution.verify_current_take(seq_dir, e_ext, hinted_dir=symlink_take_dir)
+                )
+                # Symlinked .safetensors inside valid_take_dir rejected via hinted_dir AND saved_takes fallback
+                self.assertIsNone(
+                    take_resolution.verify_current_take(seq_dir, e_ext, hinted_dir=valid_take_dir)
+                )
+                # Symlinked .safetensors in active seq_dir rejected even when manifest lists e_ext
+                manifest_with_symlink = {
+                    "version": 1,
+                    "name": "confined_seq",
+                    "segments": [e_ext],
+                    "takes": [],
+                }
+                self.assertIsNone(
+                    take_resolution.verify_current_take(seq_dir, e_ext, manifest=manifest_with_symlink)
+                )
+
+                # _resolve_root_entry surfaces the rejection cleanly as ValueError
+                seg = nodes.SegmentPlan(
+                    sequence=nodes.SequenceRef("confined_seq", seq_dir, 2, None, None, None),
+                    context_frames=0,
+                    carried_ticks=0,
+                    frames=22,
+                    latent_size=(4, 4),
+                    carried_video=None,
+                    carried_audio=None,
+                    scene_lora_source={
+                        "status": "ready",
+                        "root_index": 0,
+                        "root_box": "b1",
+                        "source": e_ext,
+                        "source_dir": symlink_take_dir,
+                    },
+                )
+                with self.assertRaisesRegex(ValueError, "prepare the Timeline again"):
+                    scene_lora._resolve_root_entry(seg)
+
+    def test_missing_and_imported_pinned_source_take_skip_without_active_fallback(self):
+        """Missing or imported pinned source_take must skip and never fall back to active manifest entries."""
+        with tempfile.TemporaryDirectory() as tmp:
+            seq_dir = os.path.join(tmp, "pinned_edge_seq")
+            os.makedirs(seq_dir, exist_ok=True)
+            v0 = torch.randn(1, 24, 7, 4, 4, dtype=torch.float32)
+            a0 = torch.randn(1, 32, 2, 16, dtype=torch.float32)
+
+            e_active = {
+                "index": 1,
+                "stem": store.stem(1),
+                "frames": 22,
+                "context_frames": 0,
+                "carried_audio": False,
+                "latent_width": 64,
+                "latent_height": 64,
+                "created": "2026-12-30T06:00:00",
+                "timeline": {"box": "b1", "layout": "l_active"},
+            }
+            store.save_segment(seq_dir, e_active, v0, a0, None)
+
+            # Archived take marked imported (no native H3 latents)
+            t_imported = "2026-12-30T05:30:00"
+            rel_imp = "takes/2026-12-30_05-30-00"
+            imp_dir = os.path.join(seq_dir, rel_imp)
+            e_imported = {
+                "index": 1,
+                "stem": store.stem(1),
+                "frames": 22,
+                "context_frames": 0,
+                "carried_audio": False,
+                "latent_width": 64,
+                "latent_height": 64,
+                "created": t_imported,
+                "imported": True,
+                "has_latents": False,
+                "timeline": {"box": "b1", "layout": "l_imp", "imported": True},
+            }
+            store.save_segment(imp_dir, e_imported, v0, a0, None)
+
+            entries = {1: e_active}
+            manifest = {
+                "version": 1,
+                "name": "pinned_edge_seq",
+                "segments": [e_active],
+                "takes": [{"index": 1, "archived": "2026-12-30T05:31:00", "folder": rel_imp}],
+            }
+            store.write_manifest(seq_dir, manifest)
+
+            # 1. Missing pinned source_take: must return status='skip' and never fall back to e_active
+            tl_missing = timeline.parse(json.dumps({
+                "version": 1,
+                "requires": ["clip-edits-1"],
+                "prompt": "",
+                "boxes": [
+                    {"id": "b1", "frames": 22, "prompt": "hero", "seed": 1, "cut": True, "source_take": "2026-12-30T01:00:00"},
+                    {"id": "b2", "frames": 17, "prompt": "cont", "seed": 2, "cut": False},
+                ],
+            }))
+            src_missing = scene_lora.source_info(
+                tl_missing, 1, entries, is_done=lambda i, e: True, folder=seq_dir, manifest=manifest
+            )
+            layer_missing = scene_lora.layer_source_info(
+                tl_missing, 0, entries, is_done=lambda i, e: True, folder=seq_dir, manifest=manifest
+            )
+            self.assertEqual(src_missing["status"], "skip")
+            self.assertEqual(layer_missing["status"], "skip")
+
+            # 2. Imported pinned source_take: must return status='skip' with Imported reason
+            tl_imported = timeline.parse(json.dumps({
+                "version": 1,
+                "requires": ["clip-edits-1"],
+                "prompt": "",
+                "boxes": [
+                    {"id": "b1", "frames": 22, "prompt": "hero", "seed": 1, "cut": True, "source_take": t_imported},
+                    {"id": "b2", "frames": 17, "prompt": "cont", "seed": 2, "cut": False},
+                ],
+            }))
+            src_imp = scene_lora.source_info(
+                tl_imported, 1, entries, is_done=lambda i, e: True, folder=seq_dir, manifest=manifest
+            )
+            layer_imp = scene_lora.layer_source_info(
+                tl_imported, 0, entries, is_done=lambda i, e: True, folder=seq_dir, manifest=manifest
+            )
+            self.assertEqual(src_imp["status"], "skip")
+            self.assertIn("Imported", src_imp["reason"])
+            self.assertEqual(layer_imp["status"], "skip")
+            self.assertIn("Imported", layer_imp["reason"])
+
     def test_get_or_adapt_propagates_load_models_gpu_interrupt_and_oom_and_calls_soft_empty_cache(self):
         import comfy.model_management as cmm
 
