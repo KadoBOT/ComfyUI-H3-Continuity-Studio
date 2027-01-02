@@ -1,8 +1,8 @@
 import {decorateIcon} from './h3c_icons.mjs?v=614983894ecd';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {shotTiming} from './h3c_prompt_shots.mjs?v=0f80036bed7b';
-import {lookAt} from './h3c_timeline_model.mjs?v=baa194cdc5dc';
-import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
+import {shotTiming} from './h3c_prompt_shots.mjs?v=ae4532a92a6a';
+import {lookAt} from './h3c_timeline_model.mjs?v=e95dbee643e5';
+import * as tracks from './h3c_tracks.mjs?v=f03e4eec6bae';
 
 export const ACTIVE_ASSIST_MESSAGE = 'Finish, discard, or cancel the active AI suggestion first.';
 export const LEAVE_ASSIST_MESSAGE = 'Accept, discard, or cancel the active AI suggestion before leaving this clip.';

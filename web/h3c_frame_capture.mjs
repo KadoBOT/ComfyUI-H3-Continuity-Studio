@@ -10,11 +10,11 @@ import {
   normalizeShortcutMode,
   resolvePrefsInput,
 } from './h3c_shortcuts.mjs?v=6b69e91a8cf8';
-import * as model from './h3c_timeline_model.mjs?v=baa194cdc5dc';
-import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
-import { addPictures, removePicture } from './h3c_pictures.mjs?v=5695b4757bf3';
-import { picturesAt, withLook, withLookPicture, withPin } from './h3c_cast.mjs?v=7e5675d64b77';
-import { applyFrameGuide, frameTargets } from './h3c_shot_preview.mjs?v=baa194cdc5dc';
+import * as model from './h3c_timeline_model.mjs?v=e95dbee643e5';
+import * as tracks from './h3c_tracks.mjs?v=f03e4eec6bae';
+import { addPictures, removePicture } from './h3c_pictures.mjs?v=4177fbd9dea6';
+import { picturesAt, withLook, withLookPicture, withPin } from './h3c_cast.mjs?v=4f92d44037f6';
+import { applyFrameGuide, frameTargets } from './h3c_shot_preview.mjs?v=e95dbee643e5';
 import { acceptSceneAnchor } from './h3c_still_scene.mjs?v=0906bb5de9d7';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=614983894ecd';
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';

@@ -622,6 +622,9 @@ class SceneLoRAPerAnchorLockTests(unittest.TestCase):
             fill_value=1.0,
             created="2026-12-30T12:00:01",
         )
+        # Exercise dynamic manifest re-resolution (legacy H3C_Continue path); prepared Timeline
+        # segments with scene_lora_source fail closed on unarchived take replacement.
+        seg.scene_lora_source = None
         model = _make_dummy_model()
         model_key = scene_lora.base_model_identity_key(model, blocks="24")
         stamp_a = store.latent_stamp(seq_dir, entry_a)
@@ -775,6 +778,9 @@ class SceneLoRAPerAnchorLockTests(unittest.TestCase):
             fill_value=1.0,
             created="2026-12-30T12:00:01",
         )
+        # Exercise dynamic manifest re-resolution (legacy H3C_Continue path); prepared Timeline
+        # segments with scene_lora_source fail closed on unarchived take replacement.
+        seg.scene_lora_source = None
         model = _make_dummy_model()
         model_key = scene_lora.base_model_identity_key(model, blocks="24")
         stamp_a = store.latent_stamp(seq_dir, entry_a)
@@ -1498,6 +1504,193 @@ class SceneLoRAPerAnchorLockTests(unittest.TestCase):
         self.assertEqual(dm_feat.forward_calls, 1)
         self.assertEqual(len(dm_feat.blocks[24].attn.qkv_proj._forward_hooks), 0)
         self.assertEqual(len(dm_feat.blocks[24].attn.out_proj._forward_hooks), 0)
+
+    def test_prepared_segment_concurrent_archival_resolves_archived_take_while_unarchived_overwrite_fails_closed(self):
+        # 1. Concurrent archival: take A is archived into takes/ and replaced by take B while caller waits on lock.
+        #    Prepared Timeline segment (scene_lora_source set) must follow take A into takes/ and train on take A (1.0).
+        seq_arch = os.path.join(self.tmpdir, "seq_prepared_concurrent_archive")
+        entry_a, seg_a = _write_root_segment(
+            seq_arch,
+            box_id="b1",
+            seed=101,
+            fill_value=1.0,
+            created="2026-12-30T12:00:01",
+        )
+        self.assertIsNotNone(seg_a.scene_lora_source)
+        model = _make_dummy_model()
+        model_key = scene_lora.base_model_identity_key(model, blocks="24")
+        stamp_a = store.latent_stamp(seq_arch, entry_a)
+        lock_path_a, _ = scene_lora.scene_anchor_path(
+            seq_arch, "b1", stamp_a, rank=4, steps=2, blocks="24", model_key=model_key
+        )
+
+        holder_acquired = threading.Event()
+        release_holder = threading.Event()
+        caller_waiting = threading.Event()
+
+        def hold_lock():
+            with scene_lora._anchor_lock(lock_path_a):
+                holder_acquired.set()
+                self.assertTrue(release_holder.wait(timeout=5.0))
+
+        orig_anchor_lock = scene_lora._anchor_lock
+
+        def wrapped_lock(path):
+            if scene_lora._normalize_anchor_lock_key(path) == scene_lora._normalize_anchor_lock_key(lock_path_a):
+                caller_waiting.set()
+            return orig_anchor_lock(path)
+
+        seen_x_roots: list[torch.Tensor] = []
+
+        def fake_adapt(diffusion_model, x_root, **kwargs):
+            seen_x_roots.append(x_root.detach().clone())
+            return _make_dummy_adapter(rank=kwargs.get("rank", 4), value=0.5, metadata=kwargs.get("metadata"))
+
+        res_arch: dict = {}
+        err_arch: list[BaseException] = []
+
+        def run_arch():
+            try:
+                res_arch["out"] = scene_lora.get_or_adapt_scene_lora(model, seg_a, rank=4, steps=2, blocks="24")
+            except BaseException as exc:
+                err_arch.append(exc)
+
+        holder = threading.Thread(target=hold_lock)
+        holder.start()
+        self.assertTrue(holder_acquired.wait(timeout=3.0))
+        try:
+            with (
+                mock.patch.object(scene_lora, "_anchor_lock", side_effect=wrapped_lock),
+                mock.patch.object(scene_lora, "adapt_scene_lora", side_effect=fake_adapt),
+            ):
+                caller = threading.Thread(target=run_arch)
+                caller.start()
+                self.assertTrue(caller_waiting.wait(timeout=3.0))
+
+                norm_a = scene_lora._normalize_anchor_lock_key(lock_path_a)
+                wait_ev = threading.Event()
+                for _ in range(200):
+                    with scene_lora._ANCHOR_LOCKS_GUARD:
+                        entry = scene_lora._ANCHOR_LOCKS.get(norm_a)
+                        if entry is not None and entry.refs >= 2:
+                            break
+                    wait_ev.wait(0.005)
+                else:
+                    self.fail("Caller never waited on lock_path_a")
+
+                # Archive take A under takes/ and overwrite active seg_0001 with take B (fill_value=2.0).
+                with nodes.sequence_lock(seq_arch):
+                    arch_rel = "takes/2026-12-30_12-00-01"
+                    arch_dir = os.path.join(seq_arch, arch_rel)
+                    os.makedirs(arch_dir, exist_ok=True)
+                    shutil.copy2(store._latent_path(seq_arch, entry_a), store._latent_path(arch_dir, entry_a))
+                    _write_root_segment(
+                        seq_arch,
+                        box_id="b1",
+                        seed=202,
+                        fill_value=2.0,
+                        created="2026-12-30T12:00:02",
+                        mtime_ns=stamp_a[0] + 1_000_000_000,
+                    )
+
+                release_holder.set()
+                holder.join(timeout=5.0)
+                caller.join(timeout=5.0)
+        finally:
+            release_holder.set()
+            holder.join(timeout=5.0)
+
+        self.assertEqual(err_arch, [])
+        self.assertEqual(len(seen_x_roots), 1)
+        self.assertTrue(torch.allclose(seen_x_roots[0], torch.full_like(seen_x_roots[0], 1.0)))
+        _, saved_path, was_cached = res_arch["out"]
+        self.assertFalse(was_cached)
+        self.assertTrue(os.path.isfile(saved_path))
+
+        # 2. Concurrent unarchived overwrite: take A is replaced in place without archiving.
+        #    Prepared Timeline segment must fail closed with ValueError and never call adapt_scene_lora.
+        seq_over = os.path.join(self.tmpdir, "seq_prepared_concurrent_overwrite")
+        entry_o1, seg_o1 = _write_root_segment(
+            seq_over,
+            box_id="b1",
+            seed=101,
+            fill_value=1.0,
+            created="2026-12-30T12:00:01",
+        )
+        stamp_o1 = store.latent_stamp(seq_over, entry_o1)
+        lock_path_o1, _ = scene_lora.scene_anchor_path(
+            seq_over, "b1", stamp_o1, rank=4, steps=2, blocks="24", model_key=model_key
+        )
+
+        holder_acquired2 = threading.Event()
+        release_holder2 = threading.Event()
+        caller_waiting2 = threading.Event()
+
+        def hold_lock2():
+            with scene_lora._anchor_lock(lock_path_o1):
+                holder_acquired2.set()
+                self.assertTrue(release_holder2.wait(timeout=5.0))
+
+        def wrapped_lock2(path):
+            if scene_lora._normalize_anchor_lock_key(path) == scene_lora._normalize_anchor_lock_key(lock_path_o1):
+                caller_waiting2.set()
+            return orig_anchor_lock(path)
+
+        err_over: list[BaseException] = []
+
+        def run_over():
+            try:
+                scene_lora.get_or_adapt_scene_lora(model, seg_o1, rank=4, steps=2, blocks="24")
+            except BaseException as exc:
+                err_over.append(exc)
+
+        holder2 = threading.Thread(target=hold_lock2)
+        holder2.start()
+        self.assertTrue(holder_acquired2.wait(timeout=3.0))
+        try:
+            with (
+                mock.patch.object(scene_lora, "_anchor_lock", side_effect=wrapped_lock2),
+                mock.patch.object(scene_lora, "adapt_scene_lora") as spy_adapt,
+            ):
+                caller2 = threading.Thread(target=run_over)
+                caller2.start()
+                self.assertTrue(caller_waiting2.wait(timeout=3.0))
+
+                norm_o1 = scene_lora._normalize_anchor_lock_key(lock_path_o1)
+                wait_ev2 = threading.Event()
+                for _ in range(200):
+                    with scene_lora._ANCHOR_LOCKS_GUARD:
+                        entry = scene_lora._ANCHOR_LOCKS.get(norm_o1)
+                        if entry is not None and entry.refs >= 2:
+                            break
+                    wait_ev2.wait(0.005)
+                else:
+                    self.fail("Caller never waited on lock_path_o1")
+
+                with nodes.sequence_lock(seq_over):
+                    _write_root_segment(
+                        seq_over,
+                        box_id="b1",
+                        seed=202,
+                        fill_value=2.0,
+                        created="2026-12-30T12:00:02",
+                        mtime_ns=stamp_o1[0] + 1_000_000_000,
+                    )
+
+                release_holder2.set()
+                holder2.join(timeout=5.0)
+                caller2.join(timeout=5.0)
+                spy_adapt.assert_not_called()
+        finally:
+            release_holder2.set()
+            holder2.join(timeout=5.0)
+
+        self.assertEqual(len(err_over), 1)
+        self.assertIsInstance(err_over[0], ValueError)
+        self.assertIn("prepare the Timeline again", str(err_over[0]))
+        self.assertFalse(os.path.exists(os.path.join(seq_over, scene_lora.ANCHORS_DIR)))
+        with scene_lora._ANCHOR_LOCKS_GUARD:
+            self.assertEqual(scene_lora._ANCHOR_LOCKS, {})
 
 
 if __name__ == "__main__":

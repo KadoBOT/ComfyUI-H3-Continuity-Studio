@@ -17,7 +17,16 @@ from tests.continuity_support import enable_comfy_cpu
 
 enable_comfy_cpu()
 
-from h3_continuity import image_descriptions, media, still_continuity, story_vram, story_writer, timeline as rules  # noqa: E402
+from h3_continuity import (  # noqa: E402
+    field_assist,
+    image_descriptions,
+    media,
+    still_continuity,
+    story_inputs,
+    story_vram,
+    story_writer,
+    timeline as rules,
+)
 
 from .helpers import box, document, parse  # noqa: E402
 
@@ -1098,6 +1107,315 @@ class PinnedTakesAndTrimsTest(unittest.TestCase):
         self.assertEqual([s["frame"] for s in plan_sel["sources"]], [29, 10])
         self.assertFalse(plan_sel["sources"][0]["closing"])
 
+    def test_reversed_predecessor_resolves_trim_in_skips_last_png_and_requires_mp4(self):
+        from h3_continuity import stills
+
+        with tempfile.TemporaryDirectory() as folder:
+            # Frame 0..9 green (played last when reversed), frame 38 red (_last.png)
+            frames = torch.zeros((39, 16, 16, 3), dtype=torch.float32)
+            frames[:10, :, :, 1] = 1.0   # green at trim_in=0..9
+            frames[10:, :, :, 0] = 1.0   # red at 10..38
+            video_path = os.path.join(folder, "seg_0001.mp4")
+            media.write_segment_video(video_path, frames, fps=24.0, crf=0)
+            _save_png(os.path.join(folder, "seg_0001_last.png"), (220, 20, 20))
+
+            entry = _segment_entry(1, "b1", frames=39)
+            manifest = {"name": "seq1", "segments": [entry]}
+            b1 = box("b1", 39, "Clip 1.", cut=True)
+            b1["reverse"] = True
+            b2 = box("b2", 39, "Clip 2.", cut=True, memory="scene_tail")
+            parsed = parse([b1, b2])
+
+            plan = still_continuity.resolve(parsed, 1, {"kind": "first"}, manifest=manifest, folder=folder)
+            self.assertTrue(plan["active"])
+            self.assertEqual(plan["missing"], [])
+            self.assertEqual(len(plan["sources"]), 2)
+            mid_src, close_src = plan["sources"]
+            # Mid-action at 40% of 39 = vis 15 -> reversed source 39 - 15 - 1 = 23
+            self.assertEqual(mid_src["frame"], 23)
+            self.assertFalse(mid_src["closing"])
+            # Closing frame on reversed clip is trim_in (0), not played - 1 (38)
+            self.assertEqual(close_src["frame"], 0)
+            self.assertFalse(close_src["closing"])
+            self.assertFalse(close_src["pin"]["closing"])
+            self.assertEqual(close_src["pin"]["speed"], 1.0)
+            self.assertTrue(close_src["pin"]["reverse"])
+            self.assertIsNone(close_src["file"])
+            self.assertEqual(close_src["video_path"], video_path)
+
+            # extract_frame_image decodes green frame 0 from mp4 instead of red _last.png
+            img = still_continuity.extract_frame_image(close_src, folder)
+            self.assertIsNotNone(img)
+            r, g, b = img.getpixel((8, 8))
+            self.assertGreater(g, 180)
+            self.assertLess(r, 80)
+
+            # stills._pixel_source_path skips _last.png even if closing were set on pin
+            forced_pin = dict(close_src["pin"], closing=True)
+            pixel_path, is_last_png = stills._pixel_source_path(folder, entry, forced_pin)
+            self.assertFalse(is_last_png)
+            self.assertEqual(os.path.realpath(pixel_path), os.path.realpath(video_path))
+
+            # Removing .mp4 leaves only _last.png: reversed closing frame must report as missing
+            os.remove(video_path)
+            plan_no_mp4 = still_continuity.resolve(parsed, 1, {"kind": "first"}, manifest=manifest, folder=folder)
+            self.assertEqual(plan_no_mp4["sources"], [])
+            self.assertEqual(len(plan_no_mp4["missing"]), 1)
+            self.assertEqual(plan_no_mp4["missing"][0]["box_id"], "b1")
+
+    def test_retimed_speed_and_reverse_mid_action_establishing_and_selected_mapping(self):
+        manifest = {
+            "name": "seq1",
+            "segments": [
+                _segment_entry(1, "b1", frames=22),
+                _segment_entry(2, "b2", frames=39),
+            ],
+        }
+
+        # 1. Sped-up clip (22f @ 2.0x -> 11 visible < MID_ACTION_MIN_FRAMES=15) suppresses mid-action
+        b1_fast = box("b1", 22, "Clip 1.", cut=True)
+        b1_fast["speed"] = 2.0
+        parsed_fast = parse([b1_fast, box("b2", 22, "Clip 2.", cut=True, memory="scene_tail")])
+        plan_fast = still_continuity.resolve(parsed_fast, 1, {"kind": "first"}, manifest=manifest)
+        self.assertEqual([s["frame"] for s in plan_fast["sources"]], [21])
+        self.assertEqual(plan_fast["sources"][0]["pin"]["speed"], 2.0)
+        self.assertFalse(plan_fast["sources"][0]["pin"]["reverse"])
+
+        # 2. Slowed-down short clip (10f @ 0.5x -> 20 visible >= 15) enables mid-action
+        manifest_short = {"name": "seq1", "segments": [_segment_entry(1, "b1", frames=22, played=10)]}
+        b1_slow = box("b1", 10, "Short clip.", cut=True, exact=True)
+        b1_slow["speed"] = 0.5
+        parsed_slow = parse([b1_slow, box("b2", 22, "Clip 2.", cut=True, memory="scene_tail")])
+        plan_slow = still_continuity.resolve(parsed_slow, 1, {"kind": "first"}, manifest=manifest_short)
+        # vis_len=20 -> mid_vis=8 -> source round(8 * 0.5) = 4, closing = 9
+        self.assertEqual([s["frame"] for s in plan_slow["sources"]], [4, 9])
+
+        # 3. Reversed + trimmed establishing frame 0 mirrors to trim_end - 1; mid-action & closing mirror
+        manifest39 = {
+            "name": "seq1",
+            "segments": [
+                _segment_entry(1, "b1", frames=39),
+                _segment_entry(2, "b2", frames=39),
+            ],
+        }
+        b1_rev_trim = box("b1", 39, "Lobby wide.", cut=True, trim_in=5, trim_out=35)
+        b1_rev_trim["reverse"] = True
+        b2_mid = box("b2", 39, "Lobby mid.", cut=True, memory="scene")
+        b3_cut = box("b3", 39, "Elevator.", cut=True, memory="scene")
+        parsed_rev_scene = parse([b1_rev_trim, b2_mid, b3_cut])
+        plan_b3 = still_continuity.resolve(parsed_rev_scene, 2, {"kind": "first"}, manifest=manifest39)
+        est = next(s for s in plan_b3["sources"] if s["box_id"] == "b1")
+        # Opening playback frame 0 of reversed [5, 35) is source frame 34
+        self.assertEqual(est["frame"], 34)
+        self.assertFalse(est["closing"])
+
+        plan_b2 = still_continuity.resolve(parsed_rev_scene, 1, {"kind": "first"}, manifest=manifest39)
+        # trimmed_len=30, mid_vis=12 -> reversed source 35 - 12 - 1 = 22; closing -> trim_in = 5
+        self.assertEqual([s["frame"] for s in plan_b2["sources"]], [22, 5])
+
+        # 4. Selected memory on reversed trimmed clip uses visible playback coordinates & near-end dedup
+        b2_sel_early = box(
+            "b2", 39, "Clip 2.", cut=True, memory="selected",
+            memories=[{"box": "b1", "frame": 2, "label": "early detail"}],
+        )
+        plan_sel_early = still_continuity.resolve(parse([b1_rev_trim, b2_sel_early]), 1, {"kind": "first"}, manifest=manifest39)
+        # Prepending closing (trim_in=5) + visible frame 2 (35 - 2 - 1 = 32)
+        self.assertEqual([s["frame"] for s in plan_sel_early["sources"]], [5, 32])
+
+        b2_sel_near_end = box(
+            "b2", 39, "Clip 2.", cut=True, memory="selected",
+            memories=[{"box": "b1", "frame": 28, "label": "near end"}],
+        )
+        plan_sel_near = still_continuity.resolve(parse([b1_rev_trim, b2_sel_near_end]), 1, {"kind": "first"}, manifest=manifest39)
+        # Visible frame 28 >= 30 - 5 = 25 -> suppresses redundant closing frame; maps to 35 - 28 - 1 = 6
+        self.assertEqual([s["frame"] for s in plan_sel_near["sources"]], [6])
+
+    def test_pin_retiming_invalidation_legacy_compat_and_stills_sources(self):
+        from h3_continuity import stills
+
+        with tempfile.TemporaryDirectory() as folder:
+            frames = torch.zeros((22, 16, 16, 3), dtype=torch.float32)
+            frames[:, :, :, 2] = 1.0
+            video_path = os.path.join(folder, "seg_0001.mp4")
+            media.write_segment_video(video_path, frames, fps=24.0, crf=0)
+            entry = _segment_entry(1, "b1", frames=22)
+            seq_name = os.path.basename(folder)
+            manifest = {"name": seq_name, "segments": [entry]}
+            with open(os.path.join(folder, "manifest.json"), "w", encoding="utf-8") as fh:
+                json.dump(manifest, fh)
+
+            # Default unretimed timeline
+            b1_def = box("b1", 22, "Clip 1.", cut=True)
+            b2 = box("b2", 22, "Clip 2.", cut=False, memory="off")
+            tl_def = json.dumps(document([b1_def, b2]))
+            parsed_def = rules.parse(tl_def)
+
+            plan_def = still_continuity.resolve(parsed_def, 1, {"kind": "first"}, manifest=manifest, folder=folder)
+            pin_def = plan_def["sources"][-1]["pin"]
+            self.assertEqual(pin_def["speed"], 1.0)
+            self.assertFalse(pin_def["reverse"])
+
+            # Legacy pin (no speed/reverse keys) stays valid on default clip
+            legacy_pin = {k: v for k, v in pin_def.items() if k not in ("speed", "reverse")}
+            resolved_legacy = still_continuity._resolve_explicit_pin(
+                parsed_def, legacy_pin, {"b1": entry}, {}, folder, seq_name, False, manifest=manifest,
+            )
+            self.assertIsNotNone(resolved_legacy)
+            with mock.patch.object(stills, "_sequence", return_value=(parsed_def, folder, seq_name)), \
+                    mock.patch.object(stills, "_contained", side_effect=lambda root, *parts: os.path.join(root, *parts)):
+                self.assertIsNotNone(stills.resolve_pin({"name": seq_name, "timeline": tl_def, "box": "b2"}, legacy_pin))
+
+            # Changing speed or toggling reverse rejects both new and legacy pins
+            b1_spd = box("b1", 22, "Clip 1.", cut=True)
+            b1_spd["speed"] = 1.5
+            tl_spd = json.dumps(document([b1_spd, b2]))
+            parsed_spd = rules.parse(tl_spd)
+            b1_rev_only = box("b1", 22, "Clip 1.", cut=True)
+            b1_rev_only["reverse"] = True
+            tl_rev_only = json.dumps(document([b1_rev_only, b2]))
+            parsed_rev_only = rules.parse(tl_rev_only)
+            for parsed_alt, tl_alt in ((parsed_spd, tl_spd), (parsed_rev_only, tl_rev_only)):
+                for test_pin in (pin_def, legacy_pin):
+                    self.assertIsNone(
+                        still_continuity._resolve_explicit_pin(
+                            parsed_alt, test_pin, {"b1": entry}, {}, folder, seq_name, False, manifest=manifest,
+                        )
+                    )
+                    with mock.patch.object(stills, "_sequence", return_value=(parsed_alt, folder, seq_name)), \
+                            mock.patch.object(stills, "_contained", side_effect=lambda root, *parts: os.path.join(root, *parts)):
+                        with self.assertRaises(ValueError):
+                            stills.resolve_pin({"name": seq_name, "timeline": tl_alt, "box": "b2"}, test_pin)
+
+            # Invalid moment values (bool, negative, >= played, non-int, missing) are rejected
+            invalid_moments = [True, False, -1, 22, 30, 1.5, "0", None]
+            bad_moment_pins = [dict(pin_def, moment=bad) for bad in invalid_moments]
+            bad_moment_pins.append({k: v for k, v in pin_def.items() if k != "moment"})
+            for bad_pin in bad_moment_pins:
+                self.assertIsNone(
+                    still_continuity._resolve_explicit_pin(
+                        parsed_def, bad_pin, {"b1": entry}, {}, folder, seq_name, False, manifest=manifest,
+                    ),
+                    msg=f"expected invalid moment pin to be rejected: {bad_pin!r}",
+                )
+                with mock.patch.object(stills, "_sequence", return_value=(parsed_def, folder, seq_name)), \
+                        mock.patch.object(stills, "_contained", side_effect=lambda root, *parts: os.path.join(root, *parts)):
+                    with self.assertRaises(ValueError):
+                        stills.resolve_pin({"name": seq_name, "timeline": tl_def, "box": "b2"}, bad_pin)
+
+            # Invalid speed / reverse values (bool, 0, negative, NaN, Inf, explicit None, non-bool reverse) are rejected
+            bad_retiming_pins = [
+                dict(pin_def, speed=True),
+                dict(pin_def, speed=False),
+                dict(pin_def, speed=0),
+                dict(pin_def, speed=-1.0),
+                dict(pin_def, speed=float("nan")),
+                dict(pin_def, speed=float("inf")),
+                dict(pin_def, speed=float("-inf")),
+                dict(pin_def, speed=None),
+                dict(pin_def, speed="1.0"),
+                dict(pin_def, reverse=None),
+                dict(pin_def, reverse=1),
+                dict(pin_def, reverse="false"),
+            ]
+            for bad_pin in bad_retiming_pins:
+                self.assertIsNone(
+                    still_continuity._resolve_explicit_pin(
+                        parsed_def, bad_pin, {"b1": entry}, {}, folder, seq_name, False, manifest=manifest,
+                    ),
+                    msg=f"expected invalid speed/reverse pin to be rejected: {bad_pin!r}",
+                )
+                with mock.patch.object(stills, "_sequence", return_value=(parsed_def, folder, seq_name)), \
+                        mock.patch.object(stills, "_contained", side_effect=lambda root, *parts: os.path.join(root, *parts)):
+                    with self.assertRaises(ValueError):
+                        stills.resolve_pin({"name": seq_name, "timeline": tl_def, "box": "b2"}, bad_pin)
+
+            # Freeze clips ignore leftover speed/reverse metadata
+            b1_freeze = box("b1", 22, "Clip 1.", cut=True)
+            b1_freeze["freeze"] = {"source_take": entry["created"], "source_frame": 0, "frames": 22}
+            b1_freeze["speed"] = 2.0
+            b1_freeze["reverse"] = True
+            tl_freeze = json.dumps(document([b1_freeze, b2]))
+            parsed_freeze = rules.parse(tl_freeze)
+            plan_freeze = still_continuity.resolve(
+                parsed_freeze, 1, {"kind": "first"}, manifest=manifest, folder=folder,
+            )
+            freeze_closing = plan_freeze["sources"][-1]
+            self.assertEqual(freeze_closing["frame"], 21)
+            self.assertEqual(freeze_closing["pin"]["speed"], 1.0)
+            self.assertFalse(freeze_closing["pin"]["reverse"])
+            self.assertIsNotNone(
+                still_continuity._resolve_explicit_pin(
+                    parsed_freeze, legacy_pin, {"b1": entry}, {}, folder, seq_name, False, manifest=manifest,
+                )
+            )
+
+            # stills.sources suggests trim_in for reversed trimmed predecessor and includes speed/reverse metadata
+            b1_rev = box("b1", 22, "Clip 1.", cut=True, trim_in=4, trim_out=18)
+            b1_rev["reverse"] = True
+            b1_rev["speed"] = 1.5
+            tl_rev = json.dumps(document([b1_rev, b2]))
+            parsed_rev = rules.parse(tl_rev)
+            with mock.patch.object(stills, "_sequence", return_value=(parsed_rev, folder, seq_name)), \
+                    mock.patch.object(stills, "_contained", side_effect=lambda root, *parts: os.path.join(root, *parts)):
+                res = stills.sources({"name": seq_name, "timeline": tl_rev, "box": "b2", "target": {"kind": "first"}})
+            self.assertTrue(res["ok"])
+            self.assertIsNotNone(res["suggested"])
+            self.assertEqual(res["suggested"]["moment"], 4)
+            self.assertEqual(res["suggested"]["speed"], 1.5)
+            self.assertTrue(res["suggested"]["reverse"])
+
+    def test_retimed_framepack_and_cast_tail_labels_and_half_up_rounding(self):
+        from h3_continuity import cast_memory, visual_memory
+
+        # Half-up rounding parity with JS timelineOffsetToSourceFrame / sourceFrameToTimelineOffset
+        # On .5 midpoints (1 * 0.5 = 0.5, 5 * 0.5 = 2.5), banker's rounding gave 0/2; half-up gives 1/3.
+        self.assertEqual(rules.map_retimed_playback_frame(1, 0, 22, 0.5, False, delivered=1), 1)
+        self.assertEqual(rules.map_retimed_playback_frame(5, 0, 22, 0.5, False, delivered=1), 3)
+        self.assertEqual(rules.map_retimed_playback_frame(1, 0, 22, 0.5, True, delivered=1), 20)
+        self.assertEqual(rules.map_retimed_playback_frame(5, 0, 22, 0.5, True, delivered=1), 18)
+
+        b_spd = box("b1", 22, "Clip 1.", cut=True)
+        b_spd["speed"] = 2.0
+        parsed_spd = parse([b_spd])
+        # offset=1 / 2.0 = 0.5 -> half-up 1 (banker's rounding would give 0); offset=5 / 2.0 = 2.5 -> 3
+        self.assertEqual(still_continuity.stack_playback_frame(parsed_spd, 0, 1), 1)
+        self.assertEqual(still_continuity.stack_playback_frame(parsed_spd, 0, 5), 3)
+
+        # Shared tail-label predicate includes FramePack's "earlier landmark showing {name}"
+        self.assertTrue(rules.is_tail_memory_label("earlier landmark showing Hero"))
+        self.assertTrue(rules.is_tail_memory_label("showing Hero"))
+        self.assertFalse(rules.is_tail_memory_label("earlier scene landmark showing Hero"))
+
+        # visual_memory._map_retimed_moment promotes "earlier landmark showing Hero" to tail/closing
+        self.assertEqual(
+            visual_memory._map_retimed_moment(17, 2, 20, 22, 0.5, False, "earlier landmark showing Hero"),
+            17,  # trim_end(20) - span(3) = 17, not mid-clip
+        )
+        self.assertEqual(
+            visual_memory._map_retimed_moment(17, 2, 20, 22, 0.5, True, "earlier landmark showing Hero"),
+            2,  # trim_in(2) when reversed
+        )
+
+        # still_continuity.resolve promotes FramePack "earlier landmark showing Hero" and cast "showing Hero" on retimed clips
+        entry22 = _segment_entry(1, "b1", frames=22)
+        manifest22 = {"name": "seq", "segments": [entry22]}
+
+        for speed, reverse, expected_frame in ((0.5, False, 19), (0.5, True, 2)):
+            b1 = box("b1", 22, "Hero stands in hallway.", cut=True, trim_in=2, trim_out=20)
+            b1["speed"] = speed
+            b1["reverse"] = reverse
+            b2_fp = box("b2", 22, "Hero enters room.", cut=True, new_scene=True, memory="framepack")
+            parsed_fp = parse([b1, b2_fp])
+            with mock.patch.object(rules, "memory_sources", return_value=[(0, 17, "earlier landmark showing Hero")]):
+                plan_fp = still_continuity.resolve(parsed_fp, 1, {"kind": "first"}, manifest=manifest22)
+            self.assertEqual([s["frame"] for s in plan_fp["sources"]], [expected_frame])
+
+            b2_cast = box("b2", 22, "Hero enters room.", cut=True, new_scene=True, memory="cast")
+            parsed_cast = parse([b1, b2_cast])
+            with mock.patch.object(cast_memory, "windows", return_value=[(0, 17, "showing Hero")]):
+                plan_cast = still_continuity.resolve(parsed_cast, 1, {"kind": "first"}, manifest=manifest22)
+            self.assertEqual([s["frame"] for s in plan_cast["sources"]], [expected_frame])
+
     def test_still_continuity_module_avoids_heavy_top_level_imports(self):
         import ast
         path = os.path.join(os.path.dirname(still_continuity.__file__), "still_continuity.py")
@@ -1722,6 +2040,105 @@ class VisionContinuityTest(unittest.TestCase):
         self.assertIn("Late.", out)
         self.assertEqual(events, [("load", model_name), ("exec",), "patcher_detach"])
         self.assertTrue(any("lost GPU ownership" in msg for msg in logs.output))
+
+    def test_providers_and_describe_continuity_respect_field_assist_lock(self):
+        linked_body = {
+            "story": "2",
+            "prompt": {
+                "2": {
+                    "class_type": "H3C_Story",
+                    "inputs": {
+                        "base_url": ["3", 0],
+                        "model": "qwen-vl",
+                        "free_vram": True,
+                    },
+                },
+                "3": {
+                    "class_type": "SomeDynamicStringNode",
+                    "inputs": {},
+                },
+            },
+        }
+
+        async def fake_resolve(comfy, prompt, links):
+            return {"base_url": "http://127.0.0.1:1234/v1"}
+
+        class _IdleComfy:
+            def busy(self):
+                return False
+
+        async def run_providers_check():
+            with (
+                mock.patch.object(story_vram, "Comfy", return_value=_IdleComfy()),
+                mock.patch.object(story_inputs, "resolve", side_effect=fake_resolve) as resolve_mock,
+            ):
+                # Real WRITER_JOBS.busy() refuses while FIELD_ASSIST_LOCK is held
+                async with field_assist.FIELD_ASSIST_LOCK:
+                    with self.assertRaises(ValueError) as ctx:
+                        await image_descriptions.providers(linked_body)
+                    self.assertEqual(str(ctx.exception), field_assist.BUSY_MESSAGE)
+                    resolve_mock.assert_not_called()
+
+                    # Even when WRITER_JOBS.busy is mocked to None, FIELD_ASSIST_LOCK still blocks providers()
+                    with mock.patch.object(story_writer.WRITER_JOBS, "busy", return_value=None):
+                        with self.assertRaises(ValueError) as ctx2:
+                            await image_descriptions.providers(linked_body)
+                        self.assertEqual(str(ctx2.exception), field_assist.BUSY_MESSAGE)
+                        resolve_mock.assert_not_called()
+
+                # After releasing FIELD_ASSIST_LOCK, providers() resolves normally
+                settings, notes = await image_descriptions.providers(linked_body)
+                self.assertEqual(settings["base_url"], "http://127.0.0.1:1234/v1")
+                self.assertEqual(notes, [])
+                resolve_mock.assert_called_once()
+
+        asyncio.run(run_providers_check())
+
+        wf = self._workflow(vision_model="qwen-vl")
+        png = _png_bytes((120, 90, 60))
+        calls = {"complete": 0}
+
+        @asynccontextmanager
+        async def fake_gpu_turn(candidates, free_vram):
+            yield True
+
+        async def fake_complete(url, model, messages, **kwargs):
+            calls["complete"] += 1
+            return json.dumps({
+                "continuity_facts": "Woman in olive coat holds brass lantern.",
+                "conflicting_phrases": [],
+            })
+
+        async def run_continuity_check():
+            with (
+                mock.patch.object(image_descriptions, "local_vision_models", return_value=[]),
+                mock.patch.object(image_descriptions, "gpu_turn", side_effect=fake_gpu_turn),
+                mock.patch.object(image_descriptions.llm, "complete", side_effect=fake_complete),
+                mock.patch.object(story_vram, "on_this_pc", return_value=False),
+                mock.patch.object(story_vram, "Comfy", side_effect=ImportError),
+            ):
+                async with field_assist.FIELD_ASSIST_LOCK:
+                    res_real = await image_descriptions.describe_continuity(
+                        [{"kind": "video_frame", "scope": "full"}], None, wf, state={}, extract_fn=lambda s, f: png
+                    )
+                    self.assertEqual(res_real, {"facts": "", "conflicting_phrases": []})
+
+                    # Even when WRITER_JOBS.busy is mocked to None, FIELD_ASSIST_LOCK still skips generation
+                    with mock.patch.object(story_writer.WRITER_JOBS, "busy", return_value=None):
+                        res_mocked = await image_descriptions.describe_continuity(
+                            [{"kind": "video_frame", "scope": "full"}], None, wf, state={}, extract_fn=lambda s, f: png
+                        )
+                    self.assertEqual(res_mocked, {"facts": "", "conflicting_phrases": []})
+                    self.assertEqual(calls["complete"], 0)
+
+                # Once FIELD_ASSIST_LOCK is released, vision continuity generation resumes
+                res_after = await image_descriptions.describe_continuity(
+                    [{"kind": "video_frame", "scope": "full"}], None, wf, state={}, extract_fn=lambda s, f: png
+                )
+                self.assertIn("brass lantern", res_after["facts"])
+                self.assertEqual(calls["complete"], 1)
+
+        asyncio.run(run_continuity_check())
 
 
 if __name__ == "__main__":
