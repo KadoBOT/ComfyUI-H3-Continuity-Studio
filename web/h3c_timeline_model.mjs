@@ -5,12 +5,21 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=13b1a5354f5a';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=534d21081bc4';
-import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=33fd225a7b54';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=534d21081bc4';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=8d5e03757ae6';
+import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=4a4a6c17f938';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=8d5e03757ae6';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
-import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=d3da7e713b25';
+import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=84af68d3bbc0';
 import {CACHED_REF_COPY, CONTINUITY_PROMPT_COPY} from './h3c_copy.mjs?v=57ebc74834cd';
+import {
+  DEFAULT_COLOR_GRADE,
+  cloneDefaultColorGrade,
+  normalizeColorGrade,
+  isColorGradeActive,
+  normalizeLookLut,
+  isLookLutActive,
+} from './h3c_color_grade.mjs?v=97d2bdafdae5';
+export { DEFAULT_COLOR_GRADE, normalizeColorGrade, isColorGradeActive, normalizeLookLut, isLookLutActive };
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
 export const MAX_FRAMES = 362;
@@ -1753,6 +1762,8 @@ function parseMarkers(raw) {
 function parseClipEdits(box) {
   const patches = parsePatches(box.patches);
   const freeze = parseFreeze(box.freeze);
+  const colorGrade = normalizeColorGrade(box.color_grade);
+  const keepGrade = colorGrade && (isColorGradeActive(colorGrade) || colorGrade.enabled === false);
   const rawSpeed = box.speed;
   const validSpeed = typeof rawSpeed === 'number' && Number.isFinite(rawSpeed) && rawSpeed >= MIN_CLIP_SPEED && rawSpeed <= MAX_CLIP_SPEED && rawSpeed !== DEFAULT_CLIP_SPEED;
   const cropX = normalizeCropX(box.crop_x);
@@ -1768,6 +1779,7 @@ function parseClipEdits(box) {
     ...(box.audio_pitch_preserve === false ? { audio_pitch_preserve: false } : {}),
     ...(box.disabled === true ? { disabled: true } : {}),
     ...(cropX !== 0 ? { crop_x: cropX } : {}),
+    ...(keepGrade ? { color_grade: colorGrade } : {}),
     ...(patches.length ? { patches } : {}),
     ...(record(box.generative_extend) ? { generative_extend: structuredClone(box.generative_extend) } : {}),
   };
@@ -1776,6 +1788,8 @@ function parseClipEdits(box) {
 function serializeClipEdits(box) {
   const patches = serializePatches(box.patches);
   const freeze = parseFreeze(box.freeze);
+  const colorGrade = normalizeColorGrade(box.color_grade);
+  const keepGrade = colorGrade && (isColorGradeActive(colorGrade) || colorGrade.enabled === false);
   const rawSpeed = box.speed;
   const validSpeed = typeof rawSpeed === 'number' && Number.isFinite(rawSpeed) && rawSpeed >= MIN_CLIP_SPEED && rawSpeed <= MAX_CLIP_SPEED && rawSpeed !== DEFAULT_CLIP_SPEED;
   const cropX = normalizeCropX(box.crop_x);
@@ -1791,6 +1805,7 @@ function serializeClipEdits(box) {
     ...(box.audio_pitch_preserve === false ? { audio_pitch_preserve: false } : {}),
     ...(box.disabled === true ? { disabled: true } : {}),
     ...(cropX !== 0 ? { crop_x: cropX } : {}),
+    ...(keepGrade ? { color_grade: colorGrade } : {}),
     ...(patches.length ? { patches } : {}),
     ...(record(box.generative_extend) ? { generative_extend: structuredClone(box.generative_extend) } : {}),
   };
@@ -1892,6 +1907,7 @@ export function parseState(text) {
     ...(record(data.dialogue) ? { dialogue: parseDialogue(data.dialogue) } : {}),
     ...(Array.isArray(data.requires) ? { requires: data.requires.filter((item) => typeof item === 'string') } : {}),
     ...(Number.isInteger(data.max_frames) ? { max_frames: data.max_frames } : {}),
+    ...(normalizeLookLut(data.look_lut) ? { look_lut: normalizeLookLut(data.look_lut) } : {}),
     ...(markers.length ? { markers } : {}),
     boxes: boxes.map((box, index) => {
       const promptSpec = record(box.prompt_spec) ? normalizePromptSpec(box.prompt_spec) : null;
@@ -1982,6 +1998,7 @@ export function serialize(state) {
     ...(keptCutTransitions(state).length ? { cut_transitions: keptCutTransitions(state) } : {}),
     ...(state.dialogue ? { dialogue: state.dialogue } : {}),
     ...(Number.isInteger(state.max_frames) ? { max_frames: state.max_frames } : {}),
+    ...(normalizeLookLut(state.look_lut) ? { look_lut: normalizeLookLut(state.look_lut) } : {}),
     ...(markers.length ? { markers } : {}),
     boxes: state.boxes.map((box) => {
       const boxSpec = record(box.prompt_spec) ? normalizePromptSpec(box.prompt_spec) : null;
@@ -2197,6 +2214,7 @@ export function hasStructuredPrompts(state) {
 
 export function hasClipEdits(state) {
   if ((state?.markers?.length ?? 0) > 0) return true;
+  if (normalizeLookLut(state?.look_lut)) return true;
   return (state?.boxes ?? []).some((box) =>
     (Number.isInteger(box?.trim_in) && box.trim_in > 0)
     || box?.trim_out != null
@@ -2207,6 +2225,7 @@ export function hasClipEdits(state) {
     || box?.audio_pitch_preserve === false
     || box?.disabled === true
     || clipCropX(box) !== 0
+    || (box?.color_grade != null && (isColorGradeActive(box.color_grade) || box.color_grade?.enabled === false))
     || (Array.isArray(box?.patches) && box.patches.length > 0)
     || record(box?.generative_extend));
 }
@@ -3258,11 +3277,17 @@ export function audioBoxSpans(state, index = null) {
     const box = state.boxes[i];
     const retimed = isClipRetimed(box);
     const trimIn = !retimed && isTracks && Number.isInteger(box?.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
-    const duration = retimed
-      ? Math.max(0, p.end - p.start)
-      : (box?.freeze && Number.isInteger(box.freeze.frames) ? box.freeze.frames : box.frames);
+    const rendered = box?.freeze && Number.isInteger(box.freeze.frames) ? box.freeze.frames : box.frames;
+    const vis = Math.max(0, p.end - p.start);
+    const duration = retimed ? vis : rendered;
     const inserted = bridges.reduce((frames, bridge) => at.get(bridge.before) <= p.start ? frames + bridge.frames : frames, 0);
-    return { id: p.id, start: (p.start - trimIn) / FPS, duration: duration / FPS, ...(inserted ? { inserted: inserted / FPS } : {}) };
+    return {
+      id: p.id,
+      start: (p.start - trimIn) / FPS,
+      duration: duration / FPS,
+      ...(retimed && rendered !== vis ? { base_duration: rendered / FPS } : {}),
+      ...(inserted ? { inserted: inserted / FPS } : {}),
+    };
   });
 }
 
@@ -5334,6 +5359,7 @@ function cloneClipMeta(box) {
     ...(!box.freeze && box.speed !== undefined && box.speed !== DEFAULT_CLIP_SPEED ? { speed: box.speed } : {}),
     ...(!box.freeze && box.reverse === true ? { reverse: true } : {}),
     ...(!box.freeze && box.audio_pitch_preserve === false ? { audio_pitch_preserve: false } : {}),
+    ...(normalizeColorGrade(box.color_grade) ? { color_grade: normalizeColorGrade(box.color_grade) } : {}),
     ...(loraOverrides.length ? { lora_overrides: loraOverrides } : {}),
     ...(clipColor(box) ? { color: clipColor(box) } : {}),
   };
@@ -5893,7 +5919,125 @@ export function slipClipByTimelineDelta(state, index, deltaTimelineFrames) {
   return slipClip(state, index, sourceDelta);
 }
 
-// Slide the shared cut seam between adjacent clips in lockstep (left.trim_out, right.trim_in, and right.start in tracks mode).
+function _hasInsertedBridgeBefore(state, index) {
+  const br = bridgeOf(state, index);
+  return Boolean(br && !br.bypass && !isZeroTimeBridge(br));
+}
+
+// Find immediately adjacent left and right clips on the same video track (excluding inserted bridge spacers).
+export function findAdjacentNeighbors(state, index) {
+  const boxes = state?.boxes;
+  const mid = boxes?.[index];
+  if (!mid) return { leftIndex: null, rightIndex: null };
+  if (tracks.enabled(state)) {
+    const midStart = mid.start;
+    const midEnd = midStart + visibleFrames(state, index);
+    const blockedBeforeMid = _hasInsertedBridgeBefore(state, index);
+    let leftIndex = null;
+    let rightIndex = null;
+    for (let i = 0; i < boxes.length; i += 1) {
+      if (i === index) continue;
+      const b = boxes[i];
+      if (!b || b.track !== mid.track) continue;
+      const bStart = b.start;
+      const bEnd = bStart + visibleFrames(state, i);
+      if (leftIndex === null && !blockedBeforeMid && bEnd === midStart) leftIndex = i;
+      if (rightIndex === null && bStart === midEnd && !_hasInsertedBridgeBefore(state, i)) rightIndex = i;
+    }
+    return { leftIndex, rightIndex };
+  }
+  const leftIndex = index > 0 && !_hasInsertedBridgeBefore(state, index) ? index - 1 : null;
+  const rightIndex = index + 1 < boxes.length && !_hasInsertedBridgeBefore(state, index + 1) ? index + 1 : null;
+  return { leftIndex, rightIndex };
+}
+
+function _findSourceLenForVisible(targetVis, minSrc, maxSrc, spd) {
+  if (targetVis < 1) return null;
+  if (spd === DEFAULT_CLIP_SPEED) {
+    return targetVis >= minSrc && targetVis <= maxSrc ? targetVis : null;
+  }
+  const center = Math.max(minSrc, Math.min(maxSrc, Math.round(targetVis * spd)));
+  const radius = Math.max(2, Math.ceil(spd) + 1);
+  for (let offset = 0; offset <= radius; offset += 1) {
+    const candA = center + offset;
+    if (candA >= minSrc && candA <= maxSrc && retimedFrames(candA, spd) === targetVis) return candA;
+    if (offset > 0) {
+      const candB = center - offset;
+      if (candB >= minSrc && candB <= maxSrc && retimedFrames(candB, spd) === targetVis) return candB;
+    }
+  }
+  return null;
+}
+
+function _computeReciprocalEdgeEdit(state, leftIndex, rightIndex, deltaFrames) {
+  const left = state.boxes[leftIndex];
+  const right = state.boxes[rightIndex];
+  const leftRendered = renderedFrames(state, leftIndex);
+  const rightRendered = renderedFrames(state, rightIndex);
+  if (leftRendered < 1 || rightRendered < 1) {
+    throw new Error('Reciprocal trim requires clips with at least 1 rendered frame.');
+  }
+  const leftIn = Number.isInteger(left.trim_in) && left.trim_in > 0 ? left.trim_in : 0;
+  const leftOut = Number.isInteger(left.trim_out) ? Math.min(leftRendered, left.trim_out) : leftRendered;
+  const rightIn = Number.isInteger(right.trim_in) && right.trim_in > 0 ? right.trim_in : 0;
+  const rightOut = Number.isInteger(right.trim_out) ? Math.min(rightRendered, right.trim_out) : rightRendered;
+
+  const leftSpd = clipSpeed(left);
+  const leftRev = clipReverse(left);
+  const rightSpd = clipSpeed(right);
+  const rightRev = clipReverse(right);
+
+  const prevLeftVis = visibleFrames(state, leftIndex);
+  const prevRightVis = visibleFrames(state, rightIndex);
+  const leftMaxSrc = leftRev ? Math.max(1, leftOut) : Math.max(1, leftRendered - leftIn);
+  const rightMaxSrc = rightRev ? Math.max(1, rightRendered - rightIn) : Math.max(1, rightOut);
+
+  const leftMinVis = retimedFrames(1, leftSpd);
+  const leftMaxVis = retimedFrames(leftMaxSrc, leftSpd);
+  const rightMinVis = retimedFrames(1, rightSpd);
+  const rightMaxVis = retimedFrames(rightMaxSrc, rightSpd);
+
+  const minDelta = Math.max(leftMinVis - prevLeftVis, prevRightVis - rightMaxVis);
+  const maxDelta = Math.min(leftMaxVis - prevLeftVis, prevRightVis - rightMinVis);
+  const requested = Math.round(Number(deltaFrames) || 0);
+  const clamped = Math.max(minDelta, Math.min(maxDelta, requested));
+
+  let actual = 0;
+  let nextLeftSrc = leftOut - leftIn;
+  let nextRightSrc = rightOut - rightIn;
+
+  if (clamped !== 0) {
+    const step = clamped > 0 ? -1 : 1;
+    for (let d = clamped; d !== 0; d += step) {
+      const lSrc = _findSourceLenForVisible(prevLeftVis + d, 1, leftMaxSrc, leftSpd);
+      if (lSrc === null) continue;
+      const rSrc = _findSourceLenForVisible(prevRightVis - d, 1, rightMaxSrc, rightSpd);
+      if (rSrc === null) continue;
+      actual = d;
+      nextLeftSrc = lSrc;
+      nextRightSrc = rSrc;
+      break;
+    }
+  }
+
+  const nextLeftIn = leftRev ? leftOut - nextLeftSrc : leftIn;
+  const nextLeftOut = leftRev ? leftOut : leftIn + nextLeftSrc;
+  const nextRightIn = rightRev ? rightIn : rightOut - nextRightSrc;
+  const nextRightOut = rightRev ? rightIn + nextRightSrc : rightOut;
+
+  return {
+    actual,
+    leftRendered,
+    rightRendered,
+    nextLeftIn,
+    nextLeftOut,
+    nextRightIn,
+    nextRightOut,
+  };
+}
+
+// Slide the shared cut seam between adjacent clips in lockstep (left edge, right edge, and right.start in tracks mode).
+// Supports retimed clips (speed != 1 and/or reverse) by mapping timeline deltas through each clip's speed and direction.
 export function slideSeam(state, leftIndex, rightIndex, deltaFrames) {
   const left = state?.boxes?.[leftIndex];
   const right = state?.boxes?.[rightIndex];
@@ -5904,15 +6048,8 @@ export function slideSeam(state, leftIndex, rightIndex, deltaFrames) {
   if (tracks.isBoxOnLockedTrack(state, right)) {
     throw new Error(tracks.trackLockedMessage(state, right.track));
   }
-  const leftRendered = renderedFrames(state, leftIndex);
-  const rightRendered = renderedFrames(state, rightIndex);
-  const leftIn = Number.isInteger(left.trim_in) && left.trim_in > 0 ? left.trim_in : 0;
-  const leftOut = Number.isInteger(left.trim_out) ? Math.min(leftRendered, left.trim_out) : leftRendered;
-  const rightIn = Number.isInteger(right.trim_in) && right.trim_in > 0 ? right.trim_in : 0;
-  const rightOut = Number.isInteger(right.trim_out) ? Math.min(rightRendered, right.trim_out) : rightRendered;
-
-  if (isClipRetimed(left) || isClipRetimed(right)) {
-    throw new Error('Slide seam is not supported on retimed clips; trim each clip edge individually.');
+  if (left.freeze || right.freeze) {
+    throw new Error('Slide seam is not supported on frozen clips.');
   }
   if (tracks.enabled(state)) {
     if (left.track !== right.track || left.start + visibleFrames(state, leftIndex) !== right.start) {
@@ -5921,27 +6058,78 @@ export function slideSeam(state, leftIndex, rightIndex, deltaFrames) {
   } else if (rightIndex !== leftIndex + 1) {
     throw new Error('Slide seam requires adjacent clips.');
   }
+  if (_hasInsertedBridgeBefore(state, rightIndex)) {
+    throw new Error('Slide seam is not supported across an active inserted bridge.');
+  }
 
-  const minDelta = Math.max(leftIn - leftOut + 1, -rightIn);
-  const maxDelta = Math.min(leftRendered - leftOut, rightOut - rightIn - 1);
-  const requested = Math.round(Number(deltaFrames) || 0);
-  const actual = Math.max(minDelta, Math.min(maxDelta, requested));
+  const edit = _computeReciprocalEdgeEdit(state, leftIndex, rightIndex, deltaFrames);
 
   const beforeMarkers = captureMarkersBefore(state);
-  const nextLeftOut = leftOut + actual;
-  const nextRightIn = rightIn + actual;
-  setTrimFields(left, leftIn, nextLeftOut, leftRendered);
-  setTrimFields(right, nextRightIn, rightOut, rightRendered);
+  setTrimFields(left, edit.nextLeftIn, edit.nextLeftOut, edit.leftRendered);
+  setTrimFields(right, edit.nextRightIn, edit.nextRightOut, edit.rightRendered);
   if (tracks.enabled(state)) {
-    right.start += actual;
+    right.start += edit.actual;
     tracks.reconcileOverlapSwitches(state, { duration: (_, i) => visibleFrames(state, i) });
   }
   autoReconcileMarkers(state, beforeMarkers);
 
   return {
-    delta: actual,
-    left: { trim_in: leftIn, trim_out: nextLeftOut },
-    right: { trim_in: nextRightIn, trim_out: rightOut },
+    delta: edit.actual,
+    left: { trim_in: edit.nextLeftIn, trim_out: edit.nextLeftOut },
+    right: { trim_in: edit.nextRightIn, trim_out: edit.nextRightOut },
+  };
+}
+
+// 3-clip Slide: shift clip `index` earlier or later while reciprocally trimming left neighbor Out and right neighbor In,
+// keeping the middle clip's [trim_in, trim_out) and total sequence duration constant.
+export function slideClip(state, index, deltaFrames) {
+  const mid = state?.boxes?.[index];
+  if (!mid) throw new Error(`Clip ${index + 1} not found.`);
+  const { leftIndex, rightIndex } = findAdjacentNeighbors(state, index);
+  if (leftIndex === null || rightIndex === null) {
+    throw new Error('Slide clip requires adjacent left and right clips on the same video track.');
+  }
+  const left = state.boxes[leftIndex];
+  const right = state.boxes[rightIndex];
+  if (tracks.isBoxOnLockedTrack(state, left)) {
+    throw new Error(tracks.trackLockedMessage(state, left.track));
+  }
+  if (tracks.isBoxOnLockedTrack(state, mid)) {
+    throw new Error(tracks.trackLockedMessage(state, mid.track));
+  }
+  if (tracks.isBoxOnLockedTrack(state, right)) {
+    throw new Error(tracks.trackLockedMessage(state, right.track));
+  }
+  if (left.freeze || mid.freeze || right.freeze) {
+    throw new Error('Slide clip is not supported on frozen clips.');
+  }
+  if (renderedFrames(state, index) < 1) {
+    throw new Error('Slide clip requires clips with at least 1 rendered frame.');
+  }
+
+  const edit = _computeReciprocalEdgeEdit(state, leftIndex, rightIndex, deltaFrames);
+
+  const beforeMarkers = captureMarkersBefore(state);
+  setTrimFields(left, edit.nextLeftIn, edit.nextLeftOut, edit.leftRendered);
+  setTrimFields(right, edit.nextRightIn, edit.nextRightOut, edit.rightRendered);
+  if (tracks.enabled(state)) {
+    mid.start += edit.actual;
+    right.start += edit.actual;
+    tracks.reconcileOverlapSwitches(state, { duration: (_, i) => visibleFrames(state, i) });
+  }
+  autoReconcileMarkers(state, beforeMarkers);
+
+  const midRendered = renderedFrames(state, index);
+  const midIn = Number.isInteger(mid.trim_in) && mid.trim_in > 0 ? mid.trim_in : 0;
+  const midOut = Number.isInteger(mid.trim_out) ? Math.min(midRendered, mid.trim_out) : midRendered;
+
+  return {
+    delta: edit.actual,
+    leftIndex,
+    rightIndex,
+    left: { trim_in: edit.nextLeftIn, trim_out: edit.nextLeftOut },
+    mid: { start: tracks.enabled(state) ? mid.start : undefined, trim_in: midIn, trim_out: midOut },
+    right: { trim_in: edit.nextRightIn, trim_out: edit.nextRightOut },
   };
 }
 
@@ -7309,3 +7497,45 @@ export function computeSnappedPatchWindow(
     is_full_clip: isFullClip,
   };
 }
+
+// --- Per-clip primary color grading & sequence look_lut (`clip-edits-1`) ---
+
+export function clipColorGrade(boxOrState, index) {
+  const box = (Number.isInteger(index) && Array.isArray(boxOrState?.boxes))
+    ? boxOrState.boxes[index]
+    : boxOrState;
+  return normalizeColorGrade(box?.color_grade) ?? cloneDefaultColorGrade();
+}
+
+export function setClipColorGrade(state, index, patch, { reset = false } = {}) {
+  const box = state?.boxes?.[index];
+  if (!box) return null;
+  if (reset || patch === null) {
+    delete box.color_grade;
+    return null;
+  }
+  const current = clipColorGrade(box);
+  const merged = normalizeColorGrade({ ...current, ...(patch && typeof patch === 'object' ? patch : {}) });
+  if (!merged || (!isColorGradeActive(merged) && merged.enabled !== false)) {
+    delete box.color_grade;
+    return null;
+  }
+  box.color_grade = merged;
+  return merged;
+}
+
+export function resetClipColorGrade(state, index) {
+  return setClipColorGrade(state, index, null, { reset: true });
+}
+
+export function setSequenceLookLut(state, lookLut) {
+  if (!state) return null;
+  const normalized = normalizeLookLut(lookLut);
+  if (!normalized) {
+    delete state.look_lut;
+    return null;
+  }
+  state.look_lut = normalized;
+  return normalized;
+}
+

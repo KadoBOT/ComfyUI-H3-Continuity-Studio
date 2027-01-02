@@ -3460,8 +3460,12 @@ class RetimedFCPXMLAndEDLTests(unittest.TestCase):
             root_seq = ET.fromstring(xml_seq.split("<!DOCTYPE fcpxml>\n", 1)[1])
             aud_seq = [el for el in root_seq.findall(".//spine//asset-clip") if el.attrib.get("lane") == "-1"]
             self.assertEqual(len(aud_seq), 1)
-            self.assertEqual(aud_seq[0].attrib["start"], "0s")
+            self.assertEqual(aud_seq[0].attrib["start"], "2400/2400s")
             self.assertEqual(aud_seq[0].attrib["duration"], "9600/2400s")
+            tm_seq = aud_seq[0].find("timeMap")
+            self.assertIsNotNone(tm_seq, "0.5x soundtrack clip must emit <timeMap>")
+            pts_seq = [(pt.attrib["time"], pt.attrib["value"]) for pt in tm_seq.findall("timept")]
+            self.assertEqual(pts_seq, [("0s", "2400/2400s"), ("9600/2400s", "7200/2400s")])
 
             # Multi-track: same clip on track v1 at [0, 96)
             parsed_mt = SimpleNamespace(
@@ -3488,8 +3492,155 @@ class RetimedFCPXMLAndEDLTests(unittest.TestCase):
             root_mt = ET.fromstring(xml_mt.split("<!DOCTYPE fcpxml>\n", 1)[1])
             aud_mt = [el for el in root_mt.findall(".//spine//asset-clip") if el.attrib.get("lane") == "-1"]
             self.assertEqual(len(aud_mt), 1)
-            self.assertEqual(aud_mt[0].attrib["start"], "0s")
+            self.assertEqual(aud_mt[0].attrib["start"], "2400/2400s")
             self.assertEqual(aud_mt[0].attrib["duration"], "9600/2400s")
+            tm_mt = aud_mt[0].find("timeMap")
+            self.assertIsNotNone(tm_mt, "multi-track 0.5x soundtrack clip must emit <timeMap>")
+            pts_mt = [(pt.attrib["time"], pt.attrib["value"]) for pt in tm_mt.findall("timept")]
+            self.assertEqual(pts_mt, [("0s", "2400/2400s"), ("9600/2400s", "7200/2400s")])
+
+    def test_nle_retimed_soundtrack_exports_timemap_otio_edl_keyframes_and_range_slice(self):
+        """2.0x retimed locked soundtrack preserves speed & source_duration in FCPXML (<timeMap> + keyframes), OTIO (LinearTimeWarp), EDL (M2), and range slicing."""
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            f1 = _touch_media(tmp, "fast2x.mp4")
+            sc_file = _touch_media(tmp, "score2x.wav")
+
+            parsed = SimpleNamespace(
+                boxes=[SimpleNamespace(id="b1", frames=96, cut=True)],
+                tracks=None,
+                placements={},
+                all_bridges=[],
+                bridges=[],
+                overlap_switches=[],
+                cut_transitions=[],
+                trim_in=[0],
+                trim_out=[96],
+                freeze=[None],
+                speed=[2.0],
+                reverse=[False],
+                audio_pitch_preserve=[True],
+                exact=[True],
+                imported=[],
+                audio_clips=[],
+            )
+            manifest = {
+                "segments": [
+                    {"index": 1, "timeline": {"box": "b1"}, "frames": 96, "video": {"file": f1, "fps": 24, "width": 1280, "height": 720}},
+                ],
+                "bridges": [],
+            }
+            sc_clip = {
+                "slot": "audio1",
+                "path": str(tmp / sc_file),
+                "start": 0.0,
+                "source_start": 0.0,
+                "duration": 4.0,
+                "in_full_video": True,
+                "box_locked": True,
+                "through_bridges": True,
+                "volume_keyframes": [
+                    {"t_sec": 0.0, "gain_db": 0.0},
+                    {"t_sec": 3.0, "gain_db": -12.0},
+                    {"t_sec": 4.0, "gain_db": 0.0},
+                ],
+                "windows": [{"box": "b1", "offset": 0.0, "start": 0.0, "source_start": 0.0, "duration": 4.0}],
+            }
+
+            # 1) Model preserves speed=2.0, duration=48f, source_duration=96f, and asset duration >= 96f
+            model = nle_interchange._collect_interchange_model(
+                str(tmp), "fast2x_sc", parsed, manifest, soundtrack_clips=[sc_clip]
+            )
+            self.assertEqual(len(model["connected_audio"]), 1)
+            ca = model["connected_audio"][0]
+            self.assertEqual(ca["duration"], 48)
+            self.assertEqual(ca["source_duration"], 96)
+            self.assertAlmostEqual(ca["speed"], 2.0, places=6)
+            asset = next(a for a in model["assets"] if a["id"] == ca["asset_id"])
+            self.assertGreaterEqual(asset["duration_frames"], 96)
+
+            # 2) FCPXML emits <timeMap> and speed-scaled <keyframe> at t_sec=3.0 -> output 1.5s (36f)
+            xml_text, _ = nle_interchange.build_fcpxml(
+                str(tmp), "fast2x_sc", parsed, manifest, soundtrack_clips=[sc_clip]
+            )
+            root = ET.fromstring(xml_text.split("<!DOCTYPE fcpxml>\n", 1)[1])
+            aud = [el for el in root.findall(".//spine//asset-clip") if el.attrib.get("lane") == "-1"]
+            self.assertEqual(len(aud), 1)
+            tm = aud[0].find("timeMap")
+            self.assertIsNotNone(tm)
+            pts = [(pt.attrib["time"], pt.attrib["value"]) for pt in tm.findall("timept")]
+            self.assertEqual(pts, [("0s", "0s"), ("4800/2400s", "9600/2400s")])
+            kfs = [(kf.attrib["time"], kf.attrib["value"]) for kf in aud[0].findall(".//adjust-volume//keyframe")]
+            self.assertIn(("3600/2400s", "-12dB"), kfs)
+
+            # 3) OTIO emits LinearTimeWarp.1 with time_scalar == 2.0 on the audio track clip
+            otio_text, _ = nle_interchange._render_otio(model)
+            otio_doc = json.loads(otio_text)
+            audio_tracks = [t for t in otio_doc["tracks"]["children"] if t["kind"] == "Audio"]
+            self.assertEqual(len(audio_tracks), 1)
+            audio_clip = audio_tracks[0]["children"][0]
+            warps = [e for e in audio_clip["effects"] if e.get("OTIO_SCHEMA") == "LinearTimeWarp.1"]
+            self.assertEqual(len(warps), 1)
+            self.assertAlmostEqual(warps[0]["time_scalar"], 2.0, places=6)
+
+            # 4) EDL with audio events emits M2 at 048.0 fps and 4s source span
+            edl_text, _ = nle_interchange._render_edl(model, include_audio_events=True)
+            self.assertIn("00:00:00:00 00:00:04:00 00:00:00:00 00:00:02:00", edl_text)
+            self.assertRegex(edl_text, r"M2\s+AUDIO1\s+048\.0\s+00:00:00:00")
+
+            # 5) In/Out range slicing [12, 36) (1.0s output) preserves speed=2.0, source_start=24, source_duration=48, source_offset_sec=1.0
+            sliced_model = nle_interchange._collect_interchange_model(
+                str(tmp), "fast2x_sc_slice", parsed, manifest, soundtrack_clips=[sc_clip], in_frame=12, out_frame=36
+            )
+            self.assertEqual(len(sliced_model["connected_audio"]), 1)
+            sca = sliced_model["connected_audio"][0]
+            self.assertEqual(sca["timeline_start"], 0)
+            self.assertEqual(sca["duration"], 24)
+            self.assertEqual(sca["source_start"], 24)
+            self.assertEqual(sca["source_duration"], 48)
+            self.assertAlmostEqual(sca["speed"], 2.0, places=6)
+            self.assertAlmostEqual(sca["source_offset_sec"], 1.0, places=6)
+
+    def test_nle_export_prepare_sets_box_locked_when_through_bridges_also_true(self):
+        """nle_export._prepare_manifest_and_audio emits box_locked=True on sc_entry when both box_windows and through_bridges are present."""
+        nle_export = importlib.import_module("h3_continuity.nle_export")
+        from h3_continuity import timeline as rules
+
+        rec_file = {"filename": "score.wav", "subfolder": "", "type": "input"}
+        parsed = rules.Timeline(
+            prompt="",
+            boxes=[rules.Box(id="b1", frames=96, prompt="Fast", seed=0, first="", last="", cut=True)],
+            exact=[True],
+            trim_in=[0],
+            trim_out=[96],
+            freeze=[None],
+            speed=[2.0],
+            reverse=[False],
+            audio_pitch_preserve=[True],
+            audio_clips=[
+                {
+                    "slot": "audio1",
+                    "file": rec_file,
+                    "start": 0.0,
+                    "source_start": 0.0,
+                    "duration": 4.0,
+                    "in_full_video": True,
+                    "through_bridges": True,
+                    "box_windows": {
+                        "version": 1,
+                        "source": {"file": rec_file},
+                        "placement": {"start": 0.0, "source_start": 0.0, "duration": 4.0},
+                        "by_box": {"b1": {"offset": 0.0, "source_start": 0.0, "duration": 4.0}},
+                    },
+                }
+            ],
+        )
+        _, sc_clips = nle_export._prepare_manifest_and_audio(
+            parsed, folder=None, manifest={"segments": [], "bridges": []}, materialize_stacks=False, audio_roots=None
+        )
+        self.assertEqual(len(sc_clips), 1)
+        self.assertTrue(sc_clips[0].get("box_locked"))
+        self.assertTrue(sc_clips[0].get("through_bridges"))
 
     def test_collect_captions_inverts_reversed_box_windows_cues(self):
         """Reversed clip with synced box_windows timed_text cues inverts caption output timestamps."""

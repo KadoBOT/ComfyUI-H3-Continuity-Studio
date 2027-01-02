@@ -1088,6 +1088,7 @@ def apply_clip_mix_envelope(
     source_offset_sec: float = 0.0,
     reverse: bool = False,
     keyframe_duration_sec: float | None = None,
+    speed: float = 1.0,
 ) -> Any:
     """Apply per-clip dB gain (or piecewise-linear `volume_keyframes`) and linear fade-in/fade-out ramps over `[clip_start_sec, clip_end_sec]`.
 
@@ -1113,6 +1114,14 @@ def apply_clip_mix_envelope(
         return waveform
     src_off = float(source_offset_sec or 0.0)
     is_rev = bool(reverse)
+    spd = (
+        float(speed)
+        if isinstance(speed, (int, float))
+        and not isinstance(speed, bool)
+        and math.isfinite(speed)
+        and float(speed) > 0.0
+        else 1.0
+    )
 
     if _is_torch_tensor(waveform):
         import torch
@@ -1124,7 +1133,7 @@ def apply_clip_mix_envelope(
             return t * gain
         times = float(window_start_sec) + torch.arange(num_samples, dtype=torch.float64, device=t.device) / float(sr)
         if has_kfs:
-            local_t = (src_off + (float(clip_end_sec) - times)) if is_rev else (src_off + (times - float(clip_start_sec)))
+            local_t = (src_off + (float(clip_end_sec) - times) * spd) if is_rev else (src_off + (times - float(clip_start_sec)) * spd)
             if len(kfs) == 1:
                 env = torch.full((num_samples,), float(kfs[0][1]), dtype=torch.float64, device=t.device)
             else:
@@ -1160,7 +1169,7 @@ def apply_clip_mix_envelope(
             return arr * np.float32(gain)
         times = float(window_start_sec) + np.arange(num_samples, dtype=np.float64) / float(sr)
         if has_kfs:
-            local_t = (src_off + (float(clip_end_sec) - times)) if is_rev else (src_off + (times - float(clip_start_sec)))
+            local_t = (src_off + (float(clip_end_sec) - times) * spd) if is_rev else (src_off + (times - float(clip_start_sec)) * spd)
             if len(kfs) == 1:
                 env = np.full(num_samples, float(kfs[0][1]), dtype=np.float64)
             else:
@@ -1202,7 +1211,7 @@ def apply_clip_mix_envelope(
         for i in range(num_samples):
             t_val = w_start + i * inv_sr
             if has_kfs:
-                local_t = (src_off + (c_end - t_val)) if is_rev else (src_off + (t_val - c_start))
+                local_t = (src_off + (c_end - t_val) * spd) if is_rev else (src_off + (t_val - c_start) * spd)
                 base = _eval_keyframe_gain_scalar(local_t, kfs)
             else:
                 base = gain

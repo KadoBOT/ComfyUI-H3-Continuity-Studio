@@ -194,8 +194,10 @@ def video_so_far(name, folder, parsed, manifest, playable, spliced, replaced, so
         return None, False, ""
     from . import cut_transitions as ct
     ct_fp = ct.fingerprint_payload(getattr(parsed, "cut_transitions", None))
+    cg_fp = sequence_mastering.grade_fingerprint(parsed)
     record = store.current_full_video(folder, joined, [*inside, *kept], sources, key="preview_video",
-                                      blend_seams=False, mastering=mastering, cut_transitions=ct_fp)
+                                      blend_seams=False, mastering=mastering, cut_transitions=ct_fp,
+                                      color_grade_hash=cg_fp)
     state = continuity.full_video_state(folder, "preview")
     note, building = "", bool(state["building"])
     if record is None and make:
@@ -208,14 +210,15 @@ def video_so_far(name, folder, parsed, manifest, playable, spliced, replaced, so
             note = f"Video so far could not be saved: {error}"
         building = continuity.full_video_state(folder, "preview")["building"]
         record = store.current_full_video(folder, joined, [*inside, *kept], sources, key="preview_video",
-                                          blend_seams=False, mastering=mastering, cut_transitions=ct_fp)
+                                          blend_seams=False, mastering=mastering, cut_transitions=ct_fp,
+                                          color_grade_hash=cg_fp)
         if building or note == continuity.BUILDING:
             note = ""
         else:
             note = note.replace("Full video", "Video so far", 1)
     elif record is None and not make:
         fp = store.full_video_fingerprint(folder, joined, [*inside, *kept], sources, blend_seams=False,
-                                          cut_transitions=ct_fp)
+                                          cut_transitions=ct_fp, color_grade_hash=cg_fp)
         if not building and state.get("error") and state.get("fingerprint") == fp:
             note = state["error"].replace("Full video", "Video so far", 1)
     if record is None and (building or (make and note == "")):
@@ -347,15 +350,16 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                         export_error = export_error or str(error)
                 from . import cut_transitions as ct
                 ct_fp = ct.fingerprint_payload(getattr(parsed, "cut_transitions", None))
+                cg_fp = sequence_mastering.grade_fingerprint(parsed)
                 can_build = bool(all_have_video and sources is not None)
                 saved_master = (store.current_full_video(folder, joined, [*spliced, *replaced], sources,
                                                          key="full_video", blend_seams=True, loop_trim=loop_trim,
-                                                         cut_transitions=ct_fp)
+                                                         cut_transitions=ct_fp, color_grade_hash=cg_fp)
                                 if can_build else None)
                 saved_draft = (None if saved_master is not None else
                                (store.current_full_video(folder, joined, [*spliced, *replaced], sources,
                                                          key="draft_video", blend_seams=False, loop_trim=loop_trim,
-                                                         cut_transitions=ct_fp)
+                                                         cut_transitions=ct_fp, color_grade_hash=cg_fp)
                                 if can_build else None))
                 if do_video and saved_master is None and soundtrack is not None:
                     from .timeline_api.service import authorize_sequence
@@ -371,7 +375,7 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                         export_error = note
                     saved_master = store.current_full_video(folder, joined, [*spliced, *replaced], sources,
                                                             key="full_video", blend_seams=True, loop_trim=loop_trim,
-                                                            cut_transitions=ct_fp)
+                                                            cut_transitions=ct_fp, color_grade_hash=cg_fp)
                 master_state = continuity.full_video_state(folder, "full")
                 draft_state = continuity.full_video_state(folder, "draft")
                 master_building = bool(master_state["building"])
@@ -388,13 +392,13 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                     if not master_building and master_state.get("error"):
                         fp_m = store.full_video_fingerprint(folder, joined, [*spliced, *replaced], sources,
                                                             blend_seams=True, loop_trim=loop_trim,
-                                                            cut_transitions=ct_fp)
+                                                            cut_transitions=ct_fp, color_grade_hash=cg_fp)
                         if master_state.get("fingerprint") == fp_m:
                             export_error = master_state["error"]
                     elif not draft_building and draft_state.get("error") and record is None:
                         fp_d = store.full_video_fingerprint(folder, joined, [*spliced, *replaced], sources,
                                                             blend_seams=False, loop_trim=loop_trim,
-                                                            cut_transitions=ct_fp)
+                                                            cut_transitions=ct_fp, color_grade_hash=cg_fp)
                         if draft_state.get("fingerprint") == fp_d:
                             export_error = draft_state["error"]
                 needs_master = (can_build and not master_ready
@@ -2960,11 +2964,12 @@ def _inspect_materialize_write(folder, parsed, manifest, aligned, is_done, bridg
         return False, precomputed_stacks
     from . import cut_transitions as ct
     ct_fp = ct.fingerprint_payload(getattr(parsed, "cut_transitions", None))
+    cg_fp = sequence_mastering.grade_fingerprint(parsed)
     if complete and not waiting:
         joined = {**view, "segments": store.placed(view, count)}
         needs_video = store.current_full_video(folder, joined, [*spliced, *replaced], sources,
                                                loop_trim=rules.is_loop_trim_active(parsed),
-                                               cut_transitions=ct_fp) is None
+                                               cut_transitions=ct_fp, color_grade_hash=cg_fp) is None
         return needs_video, None if needs_video else precomputed_stacks
     if parsed.video_slices and manifest.get("source"):
         return True, None
@@ -2980,7 +2985,7 @@ def _inspect_materialize_write(folder, parsed, manifest, aligned, is_done, bridg
     kept_r = [entry for entry in replaced if indices.get(entry.get("box"), so_far_count) < so_far_count]
     needs_video = store.current_full_video(folder, joined, [*inside, *kept_r], sources,
                                            key="preview_video", blend_seams=False,
-                                           cut_transitions=ct_fp) is None
+                                           cut_transitions=ct_fp, color_grade_hash=cg_fp) is None
     return needs_video, None if needs_video else precomputed_stacks
 
 
@@ -3333,6 +3338,7 @@ def expected_video_export(body, manifest, delivery_spec):
     loop_trim = False if has_range else rules.is_loop_trim_active(parsed)
     from . import cut_transitions as ct, subtitles as _subtitles
     ct_fp = ct.fingerprint_payload(getattr(parsed, "cut_transitions", None))
+    cg_fp = sequence_mastering.grade_fingerprint(parsed)
     active_bridge_ids = {e["box"] for e in spliced if isinstance(e, dict) and e.get("box")}
     delivery_spec = _subtitles.attach_subtitle_digest(
         delivery_spec, parsed, active_bridges=active_bridge_ids
@@ -3343,18 +3349,18 @@ def expected_video_export(body, manifest, delivery_spec):
         fp = store.full_video_fingerprint(
             folder, joined, [*use_spliced, *use_replaced], sources,
             blend_seams=(quality == "master"), loop_trim=loop_trim,
-            cut_transitions=ct_fp, delivery_key=dkey,
+            cut_transitions=ct_fp, delivery_key=dkey, color_grade_hash=cg_fp,
         )
         return False, [("delivery_video", fp)]
     master_fp = store.full_video_fingerprint(
         folder, joined, [*use_spliced, *use_replaced], sources,
-        blend_seams=True, loop_trim=loop_trim, cut_transitions=ct_fp,
+        blend_seams=True, loop_trim=loop_trim, cut_transitions=ct_fp, color_grade_hash=cg_fp,
     )
     if quality == "master":
         return False, [("full_video", master_fp)]
     draft_fp = store.full_video_fingerprint(
         folder, joined, [*use_spliced, *use_replaced], sources,
-        blend_seams=False, loop_trim=loop_trim, cut_transitions=ct_fp,
+        blend_seams=False, loop_trim=loop_trim, cut_transitions=ct_fp, color_grade_hash=cg_fp,
     )
     return False, [("full_video", master_fp), ("draft_video", draft_fp)]
 
@@ -3531,24 +3537,28 @@ def request_video_build(body, *, managed_owner=None, cancelled=None, build_cance
                 loop_trim = False if has_range else rules.is_loop_trim_active(parsed)
                 from . import cut_transitions as ct
                 ct_fp = ct.fingerprint_payload(getattr(parsed, "cut_transitions", None))
+                cg_fp = sequence_mastering.grade_fingerprint(parsed)
                 dkey = _delivery.delivery_fingerprint_key(delivery_spec)
                 if is_default_mp4:
                     saved_master = store.current_full_video(folder, joined, [*use_spliced, *use_replaced], sources,
                                                             key="full_video", blend_seams=True, loop_trim=loop_trim,
-                                                            mastering=mastering_opts, cut_transitions=ct_fp)
+                                                            mastering=mastering_opts, cut_transitions=ct_fp,
+                                                            color_grade_hash=cg_fp)
                     if unique_filename and saved_master is not None and saved_master.get("file") == f"{name}{continuity.VIDEO_KINDS['full'][1]}":
                         saved_master = None
                 else:
                     saved_master = store.current_full_video(folder, joined, [*use_spliced, *use_replaced], sources,
                                                             key="delivery_video", blend_seams=(quality == "master"),
                                                             loop_trim=loop_trim, mastering=mastering_opts,
-                                                            cut_transitions=ct_fp, delivery_key=dkey)
+                                                            cut_transitions=ct_fp, delivery_key=dkey,
+                                                            color_grade_hash=cg_fp)
                 if saved_master is None:
                     kind = "full" if quality == "master" else "draft"
                     saved_target = (None if (kind == "full" or not is_default_mp4) else
                                     store.current_full_video(folder, joined, [*use_spliced, *use_replaced], sources,
                                                              key="draft_video", blend_seams=False, loop_trim=loop_trim,
-                                                             mastering=mastering_opts, cut_transitions=ct_fp))
+                                                             mastering=mastering_opts, cut_transitions=ct_fp,
+                                                             color_grade_hash=cg_fp))
                     if unique_filename and saved_target is not None and saved_target.get("file") == f"{name}{continuity.VIDEO_KINDS['draft'][1]}":
                         saved_target = None
                     if saved_target is None:

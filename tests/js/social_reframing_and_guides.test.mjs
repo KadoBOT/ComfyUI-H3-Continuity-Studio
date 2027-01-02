@@ -8,7 +8,7 @@ import {
   parseState,
   serialize,
   hasClipEdits,
-} from '../../web/h3c_timeline_model.mjs?v=534d21081bc4';
+} from '../../web/h3c_timeline_model.mjs?v=8d5e03757ae6';
 import {
   VIEWER_GUIDE_MODES,
   SOCIAL_CROP_GUIDE_RATIOS,
@@ -176,7 +176,7 @@ test('StageViewportController getCropGuideRect tracks dynamic getActiveCropX', (
 });
 
 test('SequencePlayer._activeCropX prioritizes _cropXOverride, then active playing segment cropX, then _getActiveCropX fallback', async () => {
-  const {SequencePlayer} = await import('../../web/h3c_sequence_player.mjs?v=9a57fcbc708d');
+  const {SequencePlayer} = await import('../../web/h3c_sequence_player.mjs?v=2738334e2324');
   const fakePlayer = {
     _cropXOverride: null,
     _getActiveCropX: () => -0.8,

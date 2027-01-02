@@ -469,6 +469,9 @@ def fingerprint(folder, parsed, manifest, mode, crf=16, quality='master', *, act
     ct_fp = cut_transitions.fingerprint_payload(getattr(parsed, 'cut_transitions', None))
     if ct_fp:
         payload['cut_transitions'] = ct_fp
+    cg_fp = sequence_mastering.grade_fingerprint(parsed)
+    if cg_fp:
+        payload['color_grade'] = cg_fp
     from . import subtitles as _subtitles
     fp_entries = _entries(manifest) if isinstance(manifest, dict) and 'segments' in manifest else {}
     active_inserting = _active_inserting_bridges(parsed, fp_entries, active_bridges=active_bridges)
@@ -1163,15 +1166,21 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
             mixed=sound,
             stem_format=spec.get('stem_format', 'wav'),
         )
+    has_grades = rules.has_active_color_grades(parsed) if parsed is not None else False
     row_graders = (
         sequence_mastering.prepare_track_row_graders(
             folder, video_rows, entries, sig_by_id, width, height, color, parsed=parsed, color_match=opts['color_match']
         )
-        if sequence_mastering.is_video_active(opts)
+        if (sequence_mastering.is_video_active(opts) or has_grades)
         else None
     )
+    source_graders = (
+        sequence_mastering.prepare_track_source_graders(parsed)
+        if has_grades
+        else {}
+    )
     ext = spec.get('extension', '.mp4')
-    file_key = sequence_mastering.cache_tag(key, opts)
+    file_key = sequence_mastering.cache_tag(key, opts, timeline=parsed)
     filename = f'tracks@{file_key}{ext}'
     path = os.path.join(folder, filename)
     temporary = path+f'.{threading.get_ident()}.tmp{ext}'
@@ -1265,6 +1274,11 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                     if (active_cut is not None and active_cut[1] > 0 and curr_id is not None)
                     else []
                 )
+                if b_pre_handles and row_grader is not None and (not row_grader.is_identity or row_grader.has_user_grade):
+                    b_pre_handles = [
+                        row_grader.grade_in_space(h_rgb, target_space, color, frame_idx=0, total_frames=out_count)
+                        for h_rgb in b_pre_handles
+                    ]
                 for pos in range(out_count):
                     if check_cancel is not None and (pos % media._CANCEL_CHECK_INTERVAL == 0):
                         check_cancel()
@@ -1274,8 +1288,15 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                         if len(row['sources']) == 1 and row['sources'][0]['weight'] == 1:
                             rgb = next(streams[row['sources'][0]['id']])
                         else:
-                            rgb = sum(next(streams[s['id']]) * np.float32(s['weight']) for s in row['sources'])
-                        if row_grader is not None and (not row_grader.is_identity or (row_grader.boundary_ramp_frames > 0 and pos < row_grader.boundary_ramp_frames)):
+                            blended_parts = []
+                            for s in row['sources']:
+                                s_rgb = next(streams[s['id']])
+                                s_grader = source_graders.get(s['id'])
+                                if s_grader is not None and s_grader.has_user_grade:
+                                    s_rgb = s_grader.grade_in_space(s_rgb, target_space, color, frame_idx=pos, total_frames=out_count)
+                                blended_parts.append(s_rgb * np.float32(s['weight']))
+                            rgb = sum(blended_parts)
+                        if row_grader is not None and (not row_grader.is_identity or row_grader.has_user_grade or (row_grader.boundary_ramp_frames > 0 and pos < row_grader.boundary_ramp_frames)):
                             rgb = row_grader.grade_in_space(rgb, target_space, color, frame_idx=pos, total_frames=out_count)
                         if incoming_gain != 1.0 and decay_pos < decay_len:
                             w_decay = 0.5 * (1.0 + math.cos(math.pi * (decay_pos + 1) / (decay_len + 1)))
@@ -1330,6 +1351,13 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                         if (next_cut_span[1] > 0 and curr_id is not None)
                         else []
                     )
+                    if a_post_handles and row_grader is not None and (not row_grader.is_identity or row_grader.has_user_grade):
+                        a_post_handles = [
+                            row_grader.grade_in_space(
+                                h_rgb, target_space, color, frame_idx=max(0, out_count - 1), total_frames=out_count
+                            )
+                            for h_rgb in a_post_handles
+                        ]
                     a_edge = tail_buf[-1] if tail_buf else last_rgb
                     pending_cut = (next_cut_tr, next_cut_span[0], next_cut_span[1], tail_buf, a_post_handles, a_edge)
                 elif next_overlap is not None and tail_buf:
@@ -1555,7 +1583,7 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
             and sequence_mastering.options_match(saved.get('mastering'), mastering)):
         return saved, False, saved.get('note', '')
     opts = sequence_mastering.normalize_options(mastering)
-    build_key = sequence_mastering.cache_tag(key, opts)
+    build_key = sequence_mastering.cache_tag(key, opts, timeline=parsed)
     job_key = (os.path.normcase(folder), mode, quality if spec.get('is_default_mp4', True) else f'delivery:{key[:12]}')
     with _LOCK:
         job = _JOBS.get(job_key) or {}

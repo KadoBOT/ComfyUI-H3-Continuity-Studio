@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { installDom, findAll } from './fake_dom.mjs';
-import { Studio } from '../../web/h3c_studio.mjs?v=0fd6746ae560';
+import { Studio } from '../../web/h3c_studio.mjs?v=fa18b8d82d5c';
 import {
   MEDIA_POOL_DRAG_MIME,
   MediaPoolDrawer,

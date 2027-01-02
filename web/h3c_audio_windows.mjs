@@ -50,14 +50,16 @@ export function resolveWindows(clip, boxes) {
 
 // The same with a window per box for every clip: one not locked to its boxes is cut where the boxes meet.
 export function boxWindows(clip, boxes) {
-  const byBox = Object.hasOwn(clip, 'box_windows') ? clip.box_windows?.by_box : captureWindows(clip, boxes, null).by_box;
+  const locked = Object.hasOwn(clip, 'box_windows');
+  const byBox = locked ? clip.box_windows?.by_box : captureWindows(clip, boxes, null).by_box;
   if (!byBox || typeof byBox !== 'object' || Array.isArray(byBox)) return [];
   const result = [];
   for (let i = 0; i < boxes.length; i++) {
     const box = boxes[i];
     const window = Object.hasOwn(byBox, box.id) ? byBox[box.id] : null;
     if (!window) continue;
-    const duration = Math.min(window.duration, box.duration - window.offset);
+    const boxDur = locked && typeof box.base_duration === 'number' ? box.base_duration : box.duration;
+    const duration = Math.min(window.duration, boxDur - window.offset);
     if (duration > 0) result.push({box: box.id, ...window, start: box.start + window.offset, duration});
   }
   if (clip.through_bridges === true && result.length) {
@@ -104,8 +106,23 @@ export function coalesceWindows(windows) {
   const result = [];
   for (const window of [...windows].sort((a,b)=>a.start-b.start)) {
     const last = result.at(-1);
-    if (last && last.slot === window.slot && !last.reverse && !window.reverse && ['start','source_start'].every(key=>Math.abs(last[key]+last.duration-window[key])<1e-9)) last.duration += window.duration;
-    else result.push({...window});
+    if (last) {
+      const lastSpeed = last.speed ?? 1.0;
+      const curSpeed = window.speed ?? 1.0;
+      const lastSrcDur = last.source_duration ?? last.duration;
+      if (last.slot === window.slot
+          && !last.reverse && !window.reverse
+          && Math.abs(lastSpeed - curSpeed) < 1e-9
+          && Math.abs(last.start + last.duration - window.start) < 1e-9
+          && Math.abs(last.source_start + lastSrcDur - window.source_start) < 1e-9) {
+        last.duration += window.duration;
+        if (Object.hasOwn(last, 'source_duration') || Object.hasOwn(window, 'source_duration')) {
+          last.source_duration = lastSrcDur + (window.source_duration ?? window.duration);
+        }
+        continue;
+      }
+    }
+    result.push({...window});
   }
   return result;
 }
@@ -166,21 +183,39 @@ function appendCoverWindows(result, output, cursor, cover, boxWindowsList, isLoc
   const speed = typeof cover.speed === 'number' && Number.isFinite(cover.speed) && cover.speed > 0 ? cover.speed : 1.0;
   const reverse = cover.reverse === true;
   const first = cover.first / 24, last = (cover.first + cover.frames) / 24;
-  if (reverse && isLocked) {
-    const visTotal = coverVisibleFrames(cover, speed) / 24;
-    const invFirst = visTotal - last, invLast = visTotal - first;
+  if (isLocked && (reverse || speed !== 1.0)) {
+    const hasSrcS = typeof cover.source_start === 'number' && Number.isFinite(cover.source_start);
+    const hasSrcE = typeof cover.source_end === 'number' && Number.isFinite(cover.source_end);
+    const srcStartSec = hasSrcS ? cover.source_start / 24 : 0.0;
+    const srcEndSec = hasSrcE ? cover.source_end / 24 : srcStartSec + (coverVisibleFrames(cover, speed) / 24) * speed;
+    const baseFirst = reverse
+      ? Math.max(srcStartSec, srcEndSec - last * speed)
+      : Math.min(srcEndSec, srcStartSec + first * speed);
+    const baseLast = reverse
+      ? Math.max(srcStartSec, srcEndSec - first * speed)
+      : Math.min(srcEndSec, srcStartSec + last * speed);
     for (let i = 0; i < boxWindowsList.length; i++) {
       const window = boxWindowsList[i];
-      const left = Math.max(invFirst, window.offset), right = Math.min(invLast, window.offset + window.duration);
+      const left = Math.max(baseFirst, window.offset), right = Math.min(baseLast, window.offset + window.duration);
       if (right > left) {
-        result.push({
+        const srcDur = right - left;
+        const outDur = srcDur / speed;
+        const outStart = output + cursor / 24 + (reverse ? (baseLast - right) : (left - baseFirst)) / speed;
+        const entry = {
           box: window.box,
           offset: left,
-          start: output + cursor / 24 + (invLast - right),
+          start: outStart,
           source_start: window.source_start + left - window.offset,
-          duration: right - left,
-          reverse: true,
-        });
+          duration: outDur,
+        };
+        if (speed !== 1.0) {
+          entry.source_duration = srcDur;
+          entry.speed = speed;
+        }
+        if (reverse) {
+          entry.reverse = true;
+        }
+        result.push(entry);
       }
     }
   } else {
@@ -407,7 +442,13 @@ export function outputWindows(clip, windows, parts, partsIndex = null) {
 
 export function equivalentWindows(left,right) {
   left=coalesceWindows(left);right=coalesceWindows(right);
-  return left.length===right.length && left.every((a,i)=>keys.every(key=>Math.abs(a[key]-right[i][key])<1e-9));
+  return left.length===right.length && left.every((a,i)=>{
+    const b = right[i];
+    return keys.every(key=>Math.abs(a[key]-b[key])<1e-9)
+      && Math.abs((a.speed ?? 1.0) - (b.speed ?? 1.0)) < 1e-9
+      && Boolean(a.reverse) === Boolean(b.reverse)
+      && Math.abs((a.source_duration ?? a.duration) - (b.source_duration ?? b.duration)) < 1e-9;
+  });
 }
 
 function visibleBoxFrames(box) {

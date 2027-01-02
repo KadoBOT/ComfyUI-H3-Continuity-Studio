@@ -560,7 +560,7 @@ class SocialDeliveryRegressionTest(unittest.TestCase):
             fake_track_output = types.SimpleNamespace()
             fake_seq_mastering = types.SimpleNamespace(
                 normalize_options=lambda req: {},
-                cache_tag=lambda fp, opts: fp,
+                cache_tag=lambda fp, opts, **_kw: fp,
                 options_match=lambda a, b: True,
             )
 
