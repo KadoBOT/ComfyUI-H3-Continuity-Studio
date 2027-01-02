@@ -273,6 +273,48 @@ class MiniMaxImageTest(unittest.TestCase):
                 with self.subTest(overrides=overrides), self.assertRaisesRegex(ValueError, message):
                     image.H3C_MiniMaxH3ImageStill.execute(**{**ARGS, **overrides})
 
+    def test_validate_inputs_preflight_checks(self):
+        enhancer = 'qwen3.5_9b_int8_convrot.safetensors'
+        files_with_enhancer = {**FILES, 'text_encoders': [*FILES['text_encoders'], enhancer]}
+        pixels = torch.zeros(1, 8, 8, 3)
+
+        # Core ComfyUI node presence (MiniMaxH3ImageConditioning / TextGenerateV2) stays execution-only
+        # so lazily wired still nodes never block Timeline video runs during validate_prompt().
+        with mock.patch('folder_paths.get_filename_list', lambda folder: files_with_enhancer.get(folder, [])), \
+             mock.patch.dict('nodes.NODE_CLASS_MAPPINGS', {}, clear=True):
+            self.assertIs(image.H3C_MiniMaxH3ImageStill.validate_inputs(**ARGS, prompt_enhancer='off'), True)
+            self.assertIs(
+                image.H3C_MiniMaxH3ImageStill.validate_inputs(**ARGS, images={'image_1': pixels}, prompt_enhancer='auto'),
+                True,
+            )
+            self.assertIs(image.H3C_MiniMaxH3ImageStill.validate_inputs(**ARGS, prompt_enhancer=enhancer), True)
+
+        # Non-string instruction fails preflight; string and None pass.
+        err = image.H3C_MiniMaxH3ImageStill.validate_inputs(**{**ARGS, 'instruction': 123})
+        self.assertIsInstance(err, str)
+        self.assertIn('instruction', err)
+        self.assertIs(image.H3C_MiniMaxH3ImageStill.validate_inputs(**{**ARGS, 'instruction': 'Film still.'}), True)
+        self.assertIs(image.H3C_MiniMaxH3ImageStill.validate_inputs(**{**ARGS, 'instruction': None}), True)
+
+        # Missing explicit prompt_enhancer fails preflight, and OSError from folder_paths returns an error string.
+        err_missing = image.H3C_MiniMaxH3ImageStill.validate_inputs(**ARGS, prompt_enhancer='qwen3.5_missing.safetensors')
+        self.assertIsInstance(err_missing, str)
+        self.assertIn('prompt enhancer', err_missing)
+
+        def fail_text_encoders(folder):
+            if folder == 'text_encoders':
+                raise OSError('text_encoders directory unavailable')
+            return FILES.get(folder, [])
+
+        with mock.patch('folder_paths.get_filename_list', side_effect=fail_text_encoders):
+            err_io = image.H3C_MiniMaxH3ImageStill.validate_inputs(
+                diffusion_model=FILES['diffusion_models'][0],
+                vae=FILES['vae'][0],
+                prompt_enhancer=enhancer,
+            )
+            self.assertIsInstance(err_io, str)
+            self.assertIn('text_encoders directory unavailable', err_io)
+
     def test_scene_is_first_and_references_guide_a_new_image_at_the_requested_size(self):
         workflow = {'api': {'5': {'class_type': 'H3C_MiniMaxH3ImageStill', 'inputs': {**ARGS}}}}
         captured = {**recipe(), 'label': 'MiniMax H3 Image'}
