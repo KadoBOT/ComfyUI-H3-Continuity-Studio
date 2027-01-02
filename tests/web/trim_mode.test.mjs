@@ -402,3 +402,31 @@ test('ExpandedTimeline Slip (Alt-drag & Trim Mode), Roll, Slide show live HUD, c
   assert.equal(toasts.length, prevToasts + 3);
   assert.ok(toasts.slice(prevToasts).every((m) => /locked/i.test(m)));
 });
+
+test('ExpandedTimeline Slip drag on reversed + speed-retimed clip delegates to timeline-space slip helpers', () => {
+  const { et, getState } = makeMockExpandedTimeline({
+    version: 1,
+    requires: ['clip-edits-1', 'timeline-tracks-1'],
+    tracks: [{ id: 'v1', name: 'V1', type: 'video' }],
+    boxes: [
+      { id: 'c1', track: 'v1', start: 0, frames: 80, exact: true, trim_in: 20, trim_out: 60, speed: 2, reverse: true, prompt: 'Rev 2x' },
+    ],
+  });
+
+  // Visible duration = retimedFrames(40, 2) = 20f.
+  // Dragging +4 timeline frames on a 2x reversed clip shifts source by -8 frames: [20, 60) -> [12, 52).
+  et.setTrimMode(true);
+  const card = et._videoNodes.get('c1').card;
+  card.getBoundingClientRect = () => ({ left: 100, top: 50, right: 300, bottom: 170, width: 200, height: 120 });
+  const pxPerFrame = Math.max(0.5, (et._layout.geom.c1.w || 160) / 20);
+  card.dispatchEvent(makePointerEvent('pointerdown', { clientX: 200, clientY: 75, target: card }));
+  globalThis.window.dispatchEvent(makePointerEvent('pointermove', { clientX: 200 + Math.round(4 * pxPerFrame), clientY: 75 }));
+  const readout = et.canvasEl.childNodes.find((n) => n.classList?.contains?.('h3cet-drag-readout'));
+  assert.ok(readout && !readout.hidden, 'Reversed Slip drag shows live delta HUD');
+  assert.match(readout.textContent, /^Slip -8f · \[12, 52\)/);
+  globalThis.window.dispatchEvent(makePointerEvent('pointerup', { clientX: 200 + Math.round(4 * pxPerFrame), clientY: 75 }));
+
+  assert.equal(getState().boxes[0].trim_in, 12);
+  assert.equal(getState().boxes[0].trim_out, 52);
+});
+

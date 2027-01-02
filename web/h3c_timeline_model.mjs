@@ -5,11 +5,11 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=13b1a5354f5a';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=fcbe0fdabc3d';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=fcf14c2ab83e';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=33fd225a7b54';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=fcbe0fdabc3d';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=fcf14c2ab83e';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
-import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=d4d528502571';
+import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=d3da7e713b25';
 import {CACHED_REF_COPY, CONTINUITY_PROMPT_COPY} from './h3c_copy.mjs?v=57ebc74834cd';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
@@ -2020,6 +2020,7 @@ export const AUDIO_MIX_FEATURE = 'audio-mix-1';
 export const AUDIO_GAIN_MIN_DB = -60;
 export const AUDIO_GAIN_MAX_DB = 24;
 export const AUDIO_VOLUME_KEYFRAMES_MAX = 256;
+export const AUDIO_VOLUME_KEYFRAME_EPSILON_SEC = 1e-4;
 // Reader features this editor writes into "requires" when the file depends on them, as timeline.REQUIRES lists them.
 export const OWN_FEATURES = ['dialogue-cues-1', 'replacement-bridges-1', JOIN_BRIDGES_FEATURE, AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, LAYERS_FEATURE, tracks.FEATURE,
   SCENE_MAP_FEATURE, CLIP_EDITS_FEATURE, IMPORTED_VIDEOS_FEATURE, STRUCTURED_PROMPTS_FEATURE, CUT_TRANSITIONS_FEATURE, CLIP_LORAS_FEATURE, AUDIO_MIX_FEATURE];
@@ -2028,8 +2029,9 @@ export function normalizeVolumeKeyframes(raw, durationSec = null) {
   if (!Array.isArray(raw) || raw.length === 0) return [];
   const hasDur = durationSec !== null && durationSec !== undefined && Number.isFinite(Number(durationSec)) && Number(durationSec) > 0;
   const dur = hasDur ? Number(durationSec) : null;
-  const out = [];
-  for (const item of raw) {
+  const parsed = [];
+  for (let idx = 0; idx < raw.length; idx += 1) {
+    const item = raw[idx];
     if (!record(item)) continue;
     if (typeof item.t_sec === 'boolean' || typeof item.gain_db === 'boolean') continue;
     const rawT = Number(item.t_sec);
@@ -2039,12 +2041,25 @@ export function normalizeVolumeKeyframes(raw, durationSec = null) {
     const roundedT = Number(clampedT.toFixed(4));
     const safeT = Math.max(0, dur !== null ? Math.min(dur, roundedT) : roundedT);
     const clampedDb = Math.max(AUDIO_GAIN_MIN_DB, Math.min(AUDIO_GAIN_MAX_DB, rawDb));
-    out.push({
+    parsed.push({
       t_sec: safeT,
       gain_db: Number(clampedDb.toFixed(3)),
+      idx,
     });
   }
-  out.sort((a, b) => a.t_sec - b.t_sec);
+  parsed.sort((a, b) => (a.t_sec - b.t_sec) || (a.idx - b.idx));
+  const deduped = [];
+  for (const entry of parsed) {
+    const prev = deduped[deduped.length - 1];
+    if (prev && Math.abs(entry.t_sec - prev.t_sec) <= AUDIO_VOLUME_KEYFRAME_EPSILON_SEC + 1e-12) {
+      if (entry.idx > prev.idx) {
+        deduped[deduped.length - 1] = entry;
+      }
+    } else {
+      deduped.push(entry);
+    }
+  }
+  const out = deduped.map(({ t_sec, gain_db }) => ({ t_sec, gain_db }));
   return out.length > AUDIO_VOLUME_KEYFRAMES_MAX ? out.slice(0, AUDIO_VOLUME_KEYFRAMES_MAX) : out;
 }
 
@@ -3098,6 +3113,85 @@ export function activeInsertedAudioBridges(state, trackIndex = null) {
       && bridge.bypass !== true
       && !bridgeAdjacentDisabled(bridge),
   );
+}
+
+export function baseFrameToOutputFrame(state, baseFrame, trackIndex = null) {
+  const f = Math.max(0, Number(baseFrame) || 0);
+  if (!state || !(state.bridges ?? []).length) return f;
+  const bridges = activeInsertedAudioBridges(state, trackIndex);
+  if (!bridges.length) return f;
+  const list = trackIndex?.placements ?? tracks.placements(state, (_, i) => visibleFrames(state, i));
+  const at = new Map(list.map((p) => [p.id, p.start]));
+  let added = 0;
+  for (const bridge of bridges) {
+    const bridgeFrames = Number(bridge.frames) || 0;
+    if (bridgeFrames <= 0) continue;
+    const bridgeBase = at.get(bridge.before);
+    if (bridgeBase != null && bridgeBase <= f) added += bridgeFrames;
+  }
+  return f + added;
+}
+
+export function splitUnlockedAudioAcrossBridges(state, clip, { trackIndex = null, totalSec = null } = {}) {
+  const rawStart = Number.isFinite(Number(clip?.start)) ? Number(clip.start) : 0;
+  const rawDur = Number.isFinite(Number(clip?.duration)) ? Number(clip.duration) : 0;
+  const rawSrc = Number.isFinite(Number(clip?.source_start)) ? Number(clip.source_start) : 0;
+  if (rawDur <= 1e-6) return [];
+  const bridges = state && (state.bridges ?? []).length ? activeInsertedAudioBridges(state, trackIndex) : [];
+  const list = bridges.length
+    ? (trackIndex?.placements ?? tracks.placements(state, (_, i) => visibleFrames(state, i)))
+    : [];
+  const at = new Map(list.map((p) => [p.id, p.start]));
+  const bridgeEntries = [];
+  for (const bridge of bridges) {
+    const bridgeFrames = Number(bridge.frames) || 0;
+    if (bridgeFrames <= 0) continue;
+    const bridgeBase = at.get(bridge.before);
+    if (bridgeBase == null) continue;
+    bridgeEntries.push({ baseSec: bridgeBase / FPS, durSec: bridgeFrames / FPS });
+  }
+  bridgeEntries.sort((a, b) => a.baseSec - b.baseSec);
+
+  let baseShift = 0;
+  for (const b of bridgeEntries) {
+    if (b.baseSec <= rawStart + 1e-9) baseShift += b.durSec;
+  }
+  if (clip?.through_bridges === true) {
+    const start = rawStart + baseShift;
+    const duration = totalSec != null ? Math.min(rawDur, Math.max(0, totalSec - start)) : rawDur;
+    if (duration <= 1e-6) return [];
+    return [{ start, duration, sourceStart: rawSrc, boxId: null, reverse: false }];
+  }
+
+  const endBase = rawStart + rawDur;
+  let curBase = rawStart;
+  let shift = baseShift;
+  const segments = [];
+  const pushSeg = (b0, b1) => {
+    const rawSegDur = b1 - b0;
+    if (rawSegDur <= 1e-6) return;
+    const start = b0 + shift;
+    const duration = totalSec != null ? Math.min(rawSegDur, Math.max(0, totalSec - start)) : rawSegDur;
+    if (duration <= 1e-6) return;
+    segments.push({
+      start,
+      duration,
+      sourceStart: rawSrc + (b0 - rawStart),
+      boxId: null,
+      reverse: false,
+    });
+  };
+  for (const b of bridgeEntries) {
+    if (b.baseSec <= rawStart + 1e-9) continue;
+    if (b.baseSec >= endBase - 1e-9) break;
+    if (b.baseSec > curBase + 1e-9) {
+      pushSeg(curBase, b.baseSec);
+      curBase = b.baseSec;
+    }
+    shift += b.durSec;
+  }
+  pushSeg(curBase, endBase);
+  return segments;
 }
 
 // Un-retimed base-take spans `{id, start, duration[, inserted]}` in seconds for base generation callers,
@@ -5520,6 +5614,250 @@ export function slipClip(state, index, deltaFrames) {
   const nextOut = prevOut + actual;
   setTrimFields(box, nextIn, nextOut, rendered);
   return { trim_in: nextIn, trim_out: nextOut, delta: actual };
+}
+
+// Compute source trim bounds, effective speed/reverse (frozen clips use 1x forward),
+// tracks-mode neighbor headroom, and visual-edge slider bounds for left/right trim handles.
+export function visualEdgeTrimBounds(state, index) {
+  const box = state?.boxes?.[index];
+  if (!box) {
+    return {
+      rendered: 0,
+      trimIn: 0,
+      trimOut: 0,
+      visible: 0,
+      speed: DEFAULT_CLIP_SPEED,
+      reverse: false,
+      minIn: 0,
+      maxOut: 0,
+      trackMaxPlayed: Infinity,
+      left: { field: 'trim_in', min: 0, max: 0, value: 0 },
+      right: { field: 'trim_out', min: 0, max: 0, value: 0 },
+    };
+  }
+  const rendered = renderedFrames(state, index);
+  const speed = box.freeze ? DEFAULT_CLIP_SPEED : clipSpeed(box);
+  const reverse = box.freeze ? false : clipReverse(box);
+  if (rendered < 1) {
+    return {
+      rendered: 0,
+      trimIn: 0,
+      trimOut: 0,
+      visible: 0,
+      speed,
+      reverse,
+      minIn: 0,
+      maxOut: 0,
+      trackMaxPlayed: Infinity,
+      left: { field: reverse ? 'trim_out' : 'trim_in', min: 0, max: 0, value: 0 },
+      right: { field: reverse ? 'trim_in' : 'trim_out', min: 0, max: 0, value: 0 },
+    };
+  }
+  const trimIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+  const trimOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
+  const visible = visibleFrames(state, index);
+
+  let minIn = 0;
+  let maxOut = rendered;
+  let trackMaxPlayed = Infinity;
+  if (tracks.enabled(state)) {
+    const spans = tracks.placements(state, (_, i) => visibleFrames(state, i));
+    const curStart = box.start;
+    const curEnd = curStart + visible;
+    let minStart = 0;
+    let maxEnd = Infinity;
+    for (const p of spans) {
+      if (p.id === box.id || p.track !== box.track) continue;
+      if (p.end <= curStart && p.end > minStart) minStart = p.end;
+      if (p.start >= curEnd && p.start < maxEnd) maxEnd = p.start;
+    }
+    const leftHeadroomSrc = Math.floor(Math.max(0, curStart - minStart) * speed);
+    const rightHeadroomSrc = Number.isFinite(maxEnd) ? Math.floor(Math.max(0, maxEnd - curEnd) * speed) : Infinity;
+    if (reverse) {
+      maxOut = Math.min(rendered, trimOut + leftHeadroomSrc);
+      minIn = Number.isFinite(rightHeadroomSrc) ? Math.max(0, trimIn - rightHeadroomSrc) : 0;
+    } else {
+      minIn = Math.max(0, trimIn - leftHeadroomSrc);
+      maxOut = Number.isFinite(rightHeadroomSrc) ? Math.min(rendered, trimOut + rightHeadroomSrc) : rendered;
+    }
+    if (Number.isFinite(maxEnd)) trackMaxPlayed = Math.max(visible, maxEnd - curStart);
+  }
+
+  const leftMin = reverse ? (rendered - maxOut) : minIn;
+  const leftMax = Math.max(leftMin, reverse ? (rendered - (trimIn + 1)) : (trimOut - 1));
+  const leftVal = reverse ? (rendered - trimOut) : trimIn;
+
+  const rightMin = reverse ? (rendered - (trimOut - 1)) : (trimIn + 1);
+  const rightMax = Math.max(rightMin, reverse ? (rendered - minIn) : maxOut);
+  const rightVal = reverse ? (rendered - trimIn) : trimOut;
+
+  return {
+    rendered,
+    trimIn,
+    trimOut,
+    visible,
+    speed,
+    reverse,
+    minIn,
+    maxOut,
+    trackMaxPlayed,
+    left: {
+      field: reverse ? 'trim_out' : 'trim_in',
+      min: leftMin,
+      max: leftMax,
+      value: leftVal,
+    },
+    right: {
+      field: reverse ? 'trim_in' : 'trim_out',
+      min: rightMin,
+      max: rightMax,
+      value: rightVal,
+    },
+  };
+}
+
+// Convert a visual-edge slider value ('left' or 'right') into clamped source-frame trimClip args.
+export function visualEdgeValueToTrimArgs(state, index, edge, targetVisualValue) {
+  const isLeft = edge === 'left';
+  const bounds = visualEdgeTrimBounds(state, index);
+  const edgeBounds = isLeft ? bounds.left : bounds.right;
+  const field = edgeBounds.field;
+  const prevValue = field === 'trim_in' ? bounds.trimIn : bounds.trimOut;
+  const raw = Number(targetVisualValue);
+  if (!Number.isFinite(raw) || bounds.rendered < 1) {
+    return {
+      field,
+      value: prevValue,
+      prevValue,
+      changed: false,
+      trimArgs: field === 'trim_in' ? { trim_in: prevValue } : { trim_out: prevValue },
+      bounds,
+    };
+  }
+  const clampedVisual = Math.max(edgeBounds.min, Math.min(edgeBounds.max, Math.round(raw)));
+  const sourceValue = bounds.reverse ? (bounds.rendered - clampedVisual) : clampedVisual;
+  const trimArgs = field === 'trim_in' ? { trim_in: sourceValue } : { trim_out: sourceValue };
+  return {
+    field,
+    value: sourceValue,
+    prevValue,
+    changed: sourceValue !== prevValue,
+    trimArgs,
+    bounds,
+  };
+}
+
+// Commit a visual-edge slider value ('left' or 'right') through trimClip.
+export function trimClipVisualEdgeValue(state, index, edge, targetVisualValue, { rippleMarkers } = {}) {
+  const mapped = visualEdgeValueToTrimArgs(state, index, edge, targetVisualValue);
+  const res = trimClip(state, index, {
+    ...mapped.trimArgs,
+    ...(typeof rippleMarkers === 'boolean' ? { rippleMarkers } : {}),
+  });
+  return {
+    ...res,
+    field: mapped.field,
+    changed: res.trim_in !== mapped.bounds.trimIn || res.trim_out !== mapped.bounds.trimOut,
+    trimArgs: mapped.field === 'trim_in' ? { trim_in: res.trim_in } : { trim_out: res.trim_out },
+  };
+}
+
+// Convert a timeline-space drag delta (visible frames) on a visual edge ('left' or 'right')
+// into clamped source-frame trimClip args, overflow (for generative extend), and preview visible frames.
+export function visualEdgeDeltaToTrimArgs(state, index, edge, deltaTimelineFrames) {
+  const isLeft = edge === 'left';
+  const box = state?.boxes?.[index];
+  const bounds = visualEdgeTrimBounds(state, index);
+  const { rendered, trimIn, trimOut, speed, reverse, minIn, maxOut } = bounds;
+  const rawTimelineDelta = Number(deltaTimelineFrames) || 0;
+  const scaled = speed === DEFAULT_CLIP_SPEED ? Math.round(rawTimelineDelta) : Math.round(rawTimelineDelta * speed);
+  const sourceDelta = scaled === 0 ? 0 : scaled;
+
+  let field;
+  let rawTarget;
+  let rawOverflow;
+  let clampedTarget;
+  let nextIn = trimIn;
+  let nextOut = trimOut;
+
+  if (isLeft) {
+    if (reverse) {
+      field = 'trim_out';
+      rawTarget = trimOut - sourceDelta;
+      rawOverflow = rawTarget - rendered;
+      clampedTarget = Math.max(trimIn + 1, Math.min(maxOut, rawTarget));
+      nextOut = clampedTarget;
+    } else {
+      field = 'trim_in';
+      rawTarget = trimIn + sourceDelta;
+      rawOverflow = -rawTarget;
+      clampedTarget = Math.max(minIn, Math.min(trimOut - 1, rawTarget));
+      nextIn = clampedTarget;
+    }
+  } else if (reverse) {
+    field = 'trim_in';
+    rawTarget = trimIn - sourceDelta;
+    rawOverflow = -rawTarget;
+    clampedTarget = Math.max(minIn, Math.min(trimOut - 1, rawTarget));
+    nextIn = clampedTarget;
+  } else {
+    field = 'trim_out';
+    rawTarget = trimOut + sourceDelta;
+    rawOverflow = rawTarget - rendered;
+    clampedTarget = Math.max(trimIn + 1, Math.min(maxOut, rawTarget));
+    nextOut = clampedTarget;
+  }
+
+  const prevValue = field === 'trim_in' ? trimIn : trimOut;
+  const trimArgs = field === 'trim_in' ? { trim_in: clampedTarget } : { trim_out: clampedTarget };
+  const span = Math.max(0, nextOut - nextIn);
+  const visible = box?.freeze ? span : retimedFrames(span, speed);
+  return {
+    field,
+    sourceDelta,
+    rawTarget,
+    rawOverflow,
+    value: clampedTarget,
+    prevValue,
+    changed: clampedTarget !== prevValue,
+    trimArgs,
+    visible,
+    bounds,
+  };
+}
+
+// Apply a timeline-space visual-edge trim delta ('left' or 'right') through trimClip.
+export function trimClipByTimelineDelta(state, index, edge, deltaTimelineFrames, { rippleMarkers } = {}) {
+  const mapped = visualEdgeDeltaToTrimArgs(state, index, edge, deltaTimelineFrames);
+  const res = trimClip(state, index, {
+    ...mapped.trimArgs,
+    ...(typeof rippleMarkers === 'boolean' ? { rippleMarkers } : {}),
+  });
+  return {
+    ...res,
+    field: mapped.field,
+    sourceDelta: mapped.sourceDelta,
+    trimArgs: mapped.field === 'trim_in' ? { trim_in: res.trim_in } : { trim_out: res.trim_out },
+  };
+}
+
+// Convert a timeline-space slip drag delta (visible frames) to a source-frame slip delta.
+// Scales by effective clip speed and negates on reversed clips; frozen clips use 1x forward.
+export function timelineDeltaToSlipSourceDelta(state, index, deltaTimelineFrames) {
+  const box = state?.boxes?.[index];
+  if (!box) return 0;
+  const speed = box.freeze ? DEFAULT_CLIP_SPEED : clipSpeed(box);
+  const reverse = box.freeze ? false : clipReverse(box);
+  const raw = Number(deltaTimelineFrames) || 0;
+  const scaled = speed === DEFAULT_CLIP_SPEED ? Math.round(raw) : Math.round(raw * speed);
+  const signed = reverse ? -scaled : scaled;
+  return signed === 0 ? 0 : signed;
+}
+
+// Slip a clip by a timeline-space delta (visible frames), delegating to slipClip in source coordinates.
+export function slipClipByTimelineDelta(state, index, deltaTimelineFrames) {
+  const sourceDelta = timelineDeltaToSlipSourceDelta(state, index, deltaTimelineFrames);
+  return slipClip(state, index, sourceDelta);
 }
 
 function _hasInsertedBridgeBefore(state, index) {
