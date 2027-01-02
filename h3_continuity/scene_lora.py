@@ -41,6 +41,7 @@ from safetensors import SafetensorError, safe_open
 from safetensors.torch import save_file
 
 from . import lora_keys, story_bible, store, take_resolution, timeline, timing, weights_manifest
+from .interrupt import check_interrupted
 
 WHO = "H3 Scene Memory LoRA"
 METHOD = "h3c-scene-memory-lora-v1"
@@ -809,6 +810,7 @@ def _adapt_scene_lora_feature_ttt(
         layer_targets_cpu: dict[str, list[tuple[torch.Tensor, torch.Tensor]]] = {k: [] for k in resolved}
         with _disable_malloc_graph_context(), torch.no_grad():
             for sigma_m, x_t_m, target_v_m in probes:
+                check_interrupted()
                 with _pause_malloc_graph():
                     x_crop_m = x_t_m - float(sigma_m) * target_v_m
                     eps_m = x_crop_m + target_v_m
@@ -821,6 +823,7 @@ def _adapt_scene_lora_feature_ttt(
                     diffusion_model, x_clean_m, sigma_clean, context=ctx_tensor, transformer_options=dict(ttt_topts)
                 )
 
+                check_interrupted()
                 noisy_store: dict[str, tuple[torch.Tensor, torch.Tensor]] = {}
                 active_pass_store = noisy_store
                 _ = predict_video_velocity(
@@ -893,6 +896,7 @@ def _adapt_scene_lora_feature_ttt(
         initial_loss = 0.0
 
         for step_idx in range(steps):
+            check_interrupted()
             with _pause_malloc_graph():
                 prev_snapshot = [p.detach().clone() for p in params]
             with torch.enable_grad(), _pause_malloc_graph():
@@ -917,9 +921,11 @@ def _adapt_scene_lora_feature_ttt(
                 optimizer.step()
 
             prev_ref = initial_loss if step_idx == 0 else step_losses[-1]
+            check_interrupted()
             post_loss = _eval_loss_no_grad()
             backtrack_tries = 0
             while post_loss >= prev_ref and prev_ref > 0.0 and backtrack_tries < 6:
+                check_interrupted()
                 backtrack_tries += 1
                 with torch.no_grad(), _pause_malloc_graph():
                     for p, p_old in zip(params, prev_snapshot):
@@ -955,6 +961,7 @@ def adapt_scene_lora(
     metadata: dict | None = None,
 ) -> SceneLoRAAdapter:
     """Run `K` fast online Rectified-Flow AdamW steps on `x_root` updating strictly FP32 `(A, B)` sidecars."""
+    check_interrupted()
     rank = int(rank)
     if not (MIN_RANK <= rank <= MAX_RANK):
         raise ValueError(f"{WHO}: rank must be in [{MIN_RANK}..{MAX_RANK}], got {rank}.")
@@ -1060,6 +1067,7 @@ def adapt_scene_lora(
                 with torch.no_grad():
                     rf_sum = 0.0
                     for sigma_m, x_t_m, target_v_m in probes:
+                        check_interrupted()
                         v_pred = predict_video_velocity(
                             diffusion_model, x_t_m, sigma_m, context=ctx_tensor, transformer_options=dict(ttt_topts)
                         )
@@ -1079,11 +1087,13 @@ def adapt_scene_lora(
                     m_count = float(len(probes))
 
                     for step_idx in range(steps):
+                        check_interrupted()
                         prev_snapshot = [p.detach().clone() for p in params]
                         with torch.enable_grad():
                             optimizer.zero_grad(set_to_none=True)
                             rf_val = 0.0
                             for sigma_m, x_t_m, target_v_m in probes:
+                                check_interrupted()
                                 v_pred = predict_video_velocity(
                                     diffusion_model, x_t_m, sigma_m, context=ctx_tensor, transformer_options=dict(ttt_topts)
                                 )
@@ -1109,6 +1119,7 @@ def adapt_scene_lora(
                         post_loss = _eval_loss_no_grad()
                         backtrack_tries = 0
                         while post_loss >= prev_ref and backtrack_tries < 6:
+                            check_interrupted()
                             backtrack_tries += 1
                             with torch.no_grad():
                                 for p, p_old in zip(params, prev_snapshot):
@@ -2371,20 +2382,24 @@ def get_or_adapt_scene_lora(
         load_dev = getattr(model, "load_device", None)
         root_seed = int((root_entry.get("timeline") or {}).get("seed") or seed or 0)
         try:
+            check_interrupted()
             if load_dev is not None and getattr(load_dev, "type", "cpu") != "cpu":
                 try:
                     import comfy.model_management as cmm  # type: ignore[import-not-found]
-                    ttt_mem_required = _estimate_ttt_memory_required(
-                        diffusion_model,
-                        blocks=blocks,
-                        targets=targets,
-                        rank=rank,
-                        spatial_crop=spatial_crop,
-                        max_tokens=max_tokens,
-                    )
-                    cmm.load_models_gpu([model], memory_required=ttt_mem_required)
-                except Exception:
+                except ImportError:
                     cmm = None
+                if cmm is not None:
+                    load_models_gpu = getattr(cmm, "load_models_gpu", None)
+                    if callable(load_models_gpu):
+                        ttt_mem_required = _estimate_ttt_memory_required(
+                            diffusion_model,
+                            blocks=blocks,
+                            targets=targets,
+                            rank=rank,
+                            spatial_crop=spatial_crop,
+                            max_tokens=max_tokens,
+                        )
+                        load_models_gpu([model], memory_required=ttt_mem_required)
 
             is_dynamic = bool(
                 (callable(getattr(model, "is_dynamic", None)) and model.is_dynamic())

@@ -1284,6 +1284,227 @@ class SceneLoRAPerAnchorLockTests(unittest.TestCase):
         with scene_lora._ANCHOR_ROOT_LOCKS_GUARD:
             self.assertEqual(scene_lora._ANCHOR_ROOT_LOCKS, {})
 
+    def test_load_models_gpu_interrupt_and_oom_propagate_call_soft_empty_cache_and_write_no_cache(self):
+        class _InterruptProcessingException(Exception):
+            pass
+
+        for label, exc_factory in (
+            ("interrupt", lambda: _InterruptProcessingException("user cancelled")),
+            ("oom", lambda: torch.cuda.OutOfMemoryError("simulated CUDA OOM")),
+        ):
+            with self.subTest(case=label):
+                seq_dir = os.path.join(self.tmpdir, f"seq_load_fail_{label}")
+                _, seg = _write_root_segment(seq_dir)
+                cuda_dev = types.SimpleNamespace(type="cuda")
+                model = _make_dummy_model(load_device=cuda_dev)
+
+                soft_empty_calls = 0
+
+                def fake_load_models_gpu(models, **kwargs):
+                    raise exc_factory()
+
+                def fake_soft_empty_cache():
+                    nonlocal soft_empty_calls
+                    soft_empty_calls += 1
+
+                fake_cmm = types.ModuleType("comfy.model_management")
+                fake_cmm.load_models_gpu = fake_load_models_gpu
+                fake_cmm.soft_empty_cache = fake_soft_empty_cache
+                fake_comfy = types.ModuleType("comfy")
+                fake_comfy.model_management = fake_cmm
+
+                expected_exc = type(exc_factory())
+                with (
+                    mock.patch.dict(sys.modules, {"comfy": fake_comfy, "comfy.model_management": fake_cmm}),
+                    mock.patch.object(scene_lora, "adapt_scene_lora") as mock_adapt,
+                ):
+                    with self.assertRaises(expected_exc):
+                        scene_lora.get_or_adapt_scene_lora(model, seg, rank=4, steps=2, blocks="24")
+
+                mock_adapt.assert_not_called()
+                self.assertEqual(soft_empty_calls, 1)
+                anchors_dir = os.path.join(seq_dir, scene_lora.ANCHORS_DIR)
+                self.assertFalse(os.path.exists(anchors_dir))
+                with scene_lora._ANCHOR_LOCKS_GUARD:
+                    self.assertEqual(scene_lora._ANCHOR_LOCKS, {})
+
+    def test_partial_comfy_model_management_stub_without_load_or_interrupt_succeeds(self):
+        seq_dir = os.path.join(self.tmpdir, "seq_partial_cmm")
+        _, seg = _write_root_segment(seq_dir)
+        cuda_dev = types.SimpleNamespace(type="cuda")
+        model = _make_dummy_model(load_device=cuda_dev)
+
+        soft_empty_calls = 0
+
+        def fake_soft_empty_cache():
+            nonlocal soft_empty_calls
+            soft_empty_calls += 1
+
+        fake_cmm = types.ModuleType("comfy.model_management")
+        fake_cmm.soft_empty_cache = fake_soft_empty_cache
+        fake_comfy = types.ModuleType("comfy")
+        fake_comfy.model_management = fake_cmm
+
+        def fake_adapt(*args, **kwargs):
+            return _make_dummy_adapter(rank=kwargs.get("rank", 4), metadata=kwargs.get("metadata"))
+
+        with (
+            mock.patch.dict(sys.modules, {"comfy": fake_comfy, "comfy.model_management": fake_cmm}),
+            mock.patch.object(scene_lora, "adapt_scene_lora", side_effect=fake_adapt),
+        ):
+            adapter, cache_path, was_cached = scene_lora.get_or_adapt_scene_lora(
+                model, seg, rank=4, steps=2, blocks="24"
+            )
+
+        self.assertFalse(was_cached)
+        self.assertTrue(os.path.isfile(cache_path))
+        self.assertEqual(adapter.rank, 4)
+        self.assertEqual(soft_empty_calls, 1)
+
+    def test_interrupt_before_gpu_load_aborts_before_load_models_gpu_and_adapt(self):
+        class _InterruptProcessingException(Exception):
+            pass
+
+        seq_dir = os.path.join(self.tmpdir, "seq_pre_load_interrupt")
+        _, seg = _write_root_segment(seq_dir)
+        cuda_dev = types.SimpleNamespace(type="cuda")
+        model = _make_dummy_model(load_device=cuda_dev)
+
+        load_calls = 0
+
+        def fake_load_models_gpu(models, **kwargs):
+            nonlocal load_calls
+            load_calls += 1
+
+        def fake_throw_if_interrupted():
+            raise _InterruptProcessingException("interrupted before load")
+
+        fake_cmm = types.ModuleType("comfy.model_management")
+        fake_cmm.load_models_gpu = fake_load_models_gpu
+        fake_cmm.soft_empty_cache = lambda: None
+        fake_cmm.throw_exception_if_processing_interrupted = fake_throw_if_interrupted
+        fake_comfy = types.ModuleType("comfy")
+        fake_comfy.model_management = fake_cmm
+
+        with (
+            mock.patch.dict(sys.modules, {"comfy": fake_comfy, "comfy.model_management": fake_cmm}),
+            mock.patch.object(scene_lora, "adapt_scene_lora") as mock_adapt,
+        ):
+            with self.assertRaises(_InterruptProcessingException):
+                scene_lora.get_or_adapt_scene_lora(model, seg, rank=4, steps=2, blocks="24")
+
+        self.assertEqual(load_calls, 0)
+        mock_adapt.assert_not_called()
+        self.assertFalse(os.path.exists(os.path.join(seq_dir, scene_lora.ANCHORS_DIR)))
+        with scene_lora._ANCHOR_LOCKS_GUARD:
+            self.assertEqual(scene_lora._ANCHOR_LOCKS, {})
+
+    def test_interrupt_stops_adapt_scene_lora_and_feature_ttt_early_and_cleans_up_hooks_and_grads(self):
+        class _InterruptProcessingException(Exception):
+            pass
+
+        class _RunnableTinyDiT(torch.nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.latents_dim = 24
+                self.patch_size = (1, 2, 2)
+                attn = torch.nn.Module()
+                attn.qkv_proj = torch.nn.Linear(24, 24, bias=False)
+                attn.out_proj = torch.nn.Linear(24, 24, bias=False)
+                block = torch.nn.Module()
+                block.attn = attn
+                self.blocks = torch.nn.ModuleList(
+                    [block if i == 24 else torch.nn.Module() for i in range(25)]
+                )
+                self.forward_calls = 0
+
+            def forward(self, x, ts, ctx, transformer_options=None):
+                self.forward_calls += 1
+                b, c, t, h, w = x.shape
+                flat = x.permute(0, 2, 3, 4, 1).reshape(-1, c)
+                attn = self.blocks[24].attn
+                out = attn.out_proj(attn.qkv_proj(flat))
+                return out.reshape(b, t, h, w, c).permute(0, 4, 1, 2, 3)
+
+        x_root = torch.randn((1, 24, 3, 4, 4), generator=torch.Generator("cpu").manual_seed(17))
+
+        # 1. Autograd path (`adapt_scene_lora`): interrupt after 1 forward pass, verify hooks removed & requires_grad restored.
+        dm_autograd = _RunnableTinyDiT()
+        orig_grad_flags = [p.requires_grad for p in dm_autograd.parameters()]
+        self.assertTrue(all(orig_grad_flags))
+
+        def interrupt_after_first_autograd_forward():
+            if dm_autograd.forward_calls >= 1:
+                raise _InterruptProcessingException("stop autograd TTT")
+
+        fake_cmm = types.ModuleType("comfy.model_management")
+        fake_cmm.throw_exception_if_processing_interrupted = interrupt_after_first_autograd_forward
+        fake_comfy = types.ModuleType("comfy")
+        fake_comfy.model_management = fake_cmm
+
+        with mock.patch.dict(sys.modules, {"comfy": fake_comfy, "comfy.model_management": fake_cmm}):
+            with self.assertRaises(_InterruptProcessingException):
+                scene_lora.adapt_scene_lora(
+                    dm_autograd,
+                    x_root,
+                    rank=2,
+                    steps=4,
+                    blocks="24",
+                    targets="attn",
+                    num_strata=2,
+                    max_tokens=2,
+                    spatial_crop=4,
+                    seed=17,
+                )
+
+        # Stopped after the first stratum forward pass instead of running all 4 steps * 2 strata (+ evals).
+        self.assertEqual(dm_autograd.forward_calls, 1)
+        self.assertEqual(len(dm_autograd.blocks[24].attn.qkv_proj._forward_hooks), 0)
+        self.assertEqual(len(dm_autograd.blocks[24].attn.out_proj._forward_hooks), 0)
+        self.assertEqual([p.requires_grad for p in dm_autograd.parameters()], orig_grad_flags)
+
+        # 2. Feature-TTT path (`_adapt_scene_lora_feature_ttt`): interrupt between clean and noisy probe passes.
+        dm_feat = _RunnableTinyDiT()
+        resolved = scene_lora.resolve_target_modules(dm_feat, "24", "attn")
+        probes = scene_lora._build_stratified_probes(
+            x_root,
+            patch_size=(1, 2, 2),
+            sigma_range=(0.25, 0.75),
+            num_strata=2,
+            max_tokens=2,
+            spatial_crop=4,
+            seed=17,
+            device=torch.device("cpu"),
+        )
+        ctx = scene_lora._build_default_context(dm_feat, torch.device("cpu"), torch.float32)
+
+        def interrupt_after_clean_probe():
+            if dm_feat.forward_calls >= 1:
+                raise _InterruptProcessingException("stop feature TTT")
+
+        fake_cmm.throw_exception_if_processing_interrupted = interrupt_after_clean_probe
+        with mock.patch.dict(sys.modules, {"comfy": fake_comfy, "comfy.model_management": fake_cmm}):
+            with self.assertRaises(_InterruptProcessingException):
+                scene_lora._adapt_scene_lora_feature_ttt(
+                    dm_feat,
+                    resolved,
+                    probes,
+                    rank=2,
+                    eff_alpha=2.0,
+                    steps=4,
+                    lr=2e-3,
+                    weight_decay=1e-3,
+                    seed=17,
+                    device=torch.device("cpu"),
+                    ctx_tensor=ctx,
+                    ttt_topts={},
+                )
+
+        # Stopped right after the first clean probe pass (before noisy probe or second stratum).
+        self.assertEqual(dm_feat.forward_calls, 1)
+        self.assertEqual(len(dm_feat.blocks[24].attn.qkv_proj._forward_hooks), 0)
+        self.assertEqual(len(dm_feat.blocks[24].attn.out_proj._forward_hooks), 0)
+
 
 if __name__ == "__main__":
     unittest.main()
