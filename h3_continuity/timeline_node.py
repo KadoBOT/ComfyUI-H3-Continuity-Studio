@@ -271,7 +271,13 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                         and os.path.isfile(os.path.join(resolved[0], resolved[1]["video"]["file"]))):
                     done.add(i)
         missing = {i for i in range(count) if rules.is_imported(parsed, i) and i not in done and i not in kept}
-        next_index = next((i for i in rules.render_order(parsed) if i not in done and i not in kept and i not in missing), None)
+        prereq_reasons = rules.disabled_prerequisite_reasons(parsed, manifest=manifest)
+        required_indices = rules.required_box_indices(parsed, manifest=manifest)
+        required_missing = missing & required_indices
+        next_index = next(
+            (i for i in rules.render_order(parsed) if i in required_indices and i not in done and i not in kept and i not in required_missing),
+            None,
+        )
         known = known or {}
         keys = bridges.splice(parsed, known, folder=folder, manifest=manifest, pin_target_audio=pin_target_audio)
         spliced = bridges.spliced(folder, manifest, keys, timeline=parsed) if keys else []
@@ -298,9 +304,7 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                 view, waiting = stacks.substitute(folder, parsed, manifest, count, FULL_VIDEO_CRF, partial=True,
                                                   make=materialize, take_index=take_index)
         enabled_indices = {i for i in range(count) if not rules.clip_disabled(parsed, i)}
-        enabled_missing = missing & enabled_indices
-        enabled_next = next((i for i in rules.render_order(parsed) if i in enabled_indices and i not in done and i not in kept and i not in enabled_missing), None)
-        complete = bool(enabled_indices) and enabled_indices.issubset(done | kept) and not enabled_missing and enabled_next is None
+        complete = bool(enabled_indices) and required_indices.issubset(done | kept) and not required_missing and next_index is None
         track_mode = parsed.tracks is not None or rules.has_disabled_clips(parsed)
         loop_trim = rules.is_loop_trim_active(parsed)
         current = complete and not waiting and not track_mode
@@ -315,8 +319,8 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
             soundtrack = None
         if unchecked and not export_error:
             export_error = unchecked
-        if enabled_missing and not export_error:
-            export_error = _missing_media_error(parsed, enabled_missing)
+        if required_missing and not export_error:
+            export_error = _missing_media_error(parsed, required_missing)
         if complete and waiting and not export_error:
             export_error = " ".join(waiting)
 
@@ -460,7 +464,9 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
             movie_seconds -= 1 / timing.FPS
         status = rules.status_payload(name, parsed, segments, next_index, thumb, full_video,
                                       movie_seconds, done, kept,
-                                      missing_indices=missing)
+                                      missing_indices=missing,
+                                      prerequisite_reasons=prereq_reasons)
+        status["complete"] = bool(complete)
         if building and (full_video is None or (video_export and video_export.get("building_quality") == "master")):
             status["full_video_building"] = True
         if partial_building:
@@ -640,7 +646,9 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                                      "frames": video["frames"], "fps": video["fps"]}
                 status["boxes"][state.index].setdefault("videos", []).append(item)
             status["done_layers"] = [state.layer["id"] for state in found_layers if state.status == "done"]
-            status["layers_remaining"] = sum(state.entry is None for state in found_layers)
+            status["layers_remaining"] = sum(
+                state.entry is None and state.status != "disabled" for state in found_layers
+            )
             upcoming = next((state for state in found_layers if state.status == "next"), None)
             if upcoming is not None:
                 status["message"] = (f"Clip {upcoming.index + 1}'s video "
@@ -718,11 +726,22 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
             prev_tail_layers = _layers_affect_tail(
                 parsed, prev_idx, prev_tail_start, prev_trim_end, carry_audio=carried_audio_flag
             )
-            expected_tail = (
-                recorded_tail
-                if recorded_tail is not None
-                else _default_tail_digest(prev_base, carried_c, has_layers=prev_tail_layers)
-            )
+            default_tail = _default_tail_digest(prev_base, carried_c, has_layers=prev_tail_layers)
+            expected_tail = recorded_tail if recorded_tail is not None else default_tail
+            if recorded_tail is not None and current_tail is not None and current_tail == default_tail:
+                entry_cf = entry.get("carried_from")
+                video_alias_match = bool(
+                    entry_cf
+                    and prev_base.get("created") != entry_cf
+                    and store.matches_lineage(prev_base, entry_cf, channel="video")
+                )
+                entry_audio_cf = entry.get("audio_carried_from") or entry_cf
+                audio_alias_match = (
+                    not carried_audio_flag
+                    or bool(entry_audio_cf and store.matches_lineage(prev_base, entry_audio_cf, channel="audio"))
+                )
+                if video_alias_match and audio_alias_match:
+                    expected_tail = default_tail
             if current_tail is not None and expected_tail is not None and current_tail != expected_tail:
                 seam_warns.setdefault(index, []).append({
                     "kind": "tail_changed",
@@ -926,6 +945,8 @@ def _bridge_item(name, state, folder=None):
         item["edited_edges"] = True
     if state.edge_stale:
         item["edge_stale"] = True
+    if state.rendered and state.status == "disabled":
+        item["rendered"] = True
     entry = state.entry
     if entry and folder:
         stem = entry.get("stem")
@@ -979,9 +1000,18 @@ def box_media(parsed, index, context, images, audios, loaded, voices):
 
 
 def layers_taken(folder, parsed, manifest, but=None):
-    """Whether every layer of `parsed` other than `but` has a saved take."""
-    return all(layer_id == but or ((entry := layers.saved(manifest, layer_id)) is not None
-                                   and store.has_segment_latents(folder, entry)) for layer_id in layers.ids(parsed))
+    """Whether every enabled clip's layer of `parsed` other than `but` has a saved take."""
+    for index, box in enumerate(parsed.boxes):
+        if rules.clip_disabled(parsed, index):
+            continue
+        for item in parsed.layers.get(box.id, []):
+            layer_id = item["id"]
+            if layer_id == but:
+                continue
+            entry = layers.saved(manifest, layer_id)
+            if entry is None or not store.has_segment_latents(folder, entry):
+                return False
+    return True
 
 
 def read_request(body):
@@ -1752,8 +1782,11 @@ def _resolve_tail_carry(folder, parsed, previous_index, previous_entry, context,
     context = int(context)
     trim_in, trim_end, _base_frames = stacks._box_trim(parsed, previous_index)
     is_retimed = stacks._is_retimed(parsed, previous_index)
-    visible = rules.visible_frames(parsed, previous_index) if is_retimed else max(0, trim_end - trim_in)
     freeze = stacks._box_freeze(parsed, previous_index)
+    base_played = store.played_frames(base_entry)
+    if freeze is None and base_played > 0 and trim_end > base_played:
+        trim_end = base_played
+    visible = rules.visible_frames(parsed, previous_index) if is_retimed else max(0, trim_end - trim_in)
     active_patches = stacks._active_patches(folder, parsed, manifest, previous_index, base_entry)
 
     if (trim_in > 0 or is_retimed) and visible < context:
@@ -3174,10 +3207,23 @@ def _single_track_range_inputs(
         )
     wanted_indices = {i + 1 for i in range_boxes}
     from . import cut_transitions as _ct
-    pad_fn = getattr(_ct, "audio_range_pad", None)
-    audio_pad = pad_fn(getattr(parsed, "cut_transitions", None)) if callable(pad_fn) else 0
-    if audio_pad > 0 and total_frames:
-        pad_in, pad_out = _ct.padded_audio_range(in_frame, out_frame, total_frames, pad=audio_pad)
+    audio_pad_fn = getattr(_ct, "audio_range_pad", None)
+    audio_pad = audio_pad_fn(getattr(parsed, "cut_transitions", None)) if callable(audio_pad_fn) else 0
+    visual_pad_fn = getattr(_ct, "visual_range_pad", None)
+    visual_pad = visual_pad_fn(getattr(parsed, "cut_transitions", None)) if callable(visual_pad_fn) else 0
+    if (audio_pad > 0 or visual_pad > 0) and total_frames:
+        a_in, a_out = (
+            _ct.padded_audio_range(in_frame, out_frame, total_frames, pad=audio_pad)
+            if audio_pad > 0
+            else (in_frame, out_frame)
+        )
+        v_in, v_out = (
+            _ct.padded_visual_range(in_frame, out_frame, total_frames, pad=visual_pad)
+            if visual_pad > 0
+            else (in_frame, out_frame)
+        )
+        pad_in = min(a_in, v_in)
+        pad_out = max(a_out, v_out)
         _, pad_boxes, pad_spliced, pad_replaced = _range_scope(
             parsed, view, spliced, replaced, pad_in, pad_out
         )
@@ -4836,8 +4882,16 @@ class H3C_Timeline(io.ComfyNode):
                 if res is not None and res[1].get("video") and os.path.isfile(os.path.join(res[0], res[1]["video"]["file"])):
                     taken.add(i)
         missing = {i for i in range(len(parsed.boxes)) if rules.is_imported(parsed, i) and i not in taken}
-        next_index = (parsed.render_box - 1 if parsed.render_box is not None
-                      else next((i for i in rules.render_order(parsed) if i not in taken and i not in missing), None))
+        required_indices = rules.required_box_indices(parsed, manifest=manifest)
+        required_missing = missing & required_indices
+        next_index = (
+            parsed.render_box - 1
+            if parsed.render_box is not None
+            else next(
+                (i for i in rules.render_order(parsed) if i in required_indices and i not in taken and i not in required_missing),
+                None,
+            )
+        )
         if render_patch is None and parsed.render_box is not None and next_index in missing:
             raise ValueError(
                 f"H3 Timeline: clip {next_index + 1} is an imported video whose file is missing; "
@@ -4846,7 +4900,7 @@ class H3C_Timeline(io.ComfyNode):
         if render_patch is not None:
             if not isinstance(render_patch, str) or not render_patch.strip():
                 raise ValueError("H3 Timeline: render_patch must be a nonempty patch id")
-            complete = len(taken) == len(parsed.boxes) and layers_taken(folder, parsed, manifest)
+            complete = required_indices.issubset(taken) and layers_taken(folder, parsed, manifest)
             # Include all wired autogrow `videos` keys (even lazy-unevaluated None slots) so another wired video
             # can never leak into silent `@video1` aliasing.
             connected_videos = sorted(
@@ -4885,12 +4939,12 @@ class H3C_Timeline(io.ComfyNode):
             found = layers.states(folder, parsed, manifest, taken, box_known, context, next_index)
             if parsed.render_layer is not None:
                 chosen = next(state for state in found if state.layer["id"] == parsed.render_layer)
-                if chosen.status == "waiting":
+                if chosen.status == "waiting" or chosen.index not in taken:
                     raise ValueError(f"H3 Timeline: {chosen.note}")
             else:
                 chosen = next((state for state in found if state.status == "next"), None)
             if chosen is not None:
-                complete = (len(taken) == len(parsed.boxes)
+                complete = (required_indices.issubset(taken)
                             and layers_taken(folder, parsed, manifest, but=chosen.layer["id"]))
                 return cls.layer(chosen, parsed, name, folder, manifest, by_index, is_done, box_known, known, complete,
                                  media, clip, raw_vae, audio_vae, negative,
@@ -4903,12 +4957,14 @@ class H3C_Timeline(io.ComfyNode):
             found = bridges.states(folder, parsed, manifest, done | taken, known, pin_target_audio=pin_target_audio)
             if parsed.render_bridge is not None:
                 chosen = next(state for state in found if state.bridge["before"] == parsed.render_bridge)
-                if chosen.status in ("problem", "waiting"):
+                if chosen.status in ("problem", "waiting") or (
+                    chosen.status == "disabled" and "render box " in (chosen.note or "")
+                ):
                     raise ValueError(f"H3 Timeline: {chosen.note}")
             else:
                 chosen = next((state for state in found if state.status == "next"), None)
             if chosen is not None:
-                complete = len(taken) == len(parsed.boxes) and layers_taken(folder, parsed, manifest)
+                complete = required_indices.issubset(taken) and layers_taken(folder, parsed, manifest)
                 return cls.bridge(chosen, parsed, name, folder, manifest, by_index, is_done, known, complete,
                                   clip, raw_vae, audio_vae, ref_image_size, negative,
                                   render_seed=render_seed, defer_full_video=defer_full_video,
@@ -4930,8 +4986,8 @@ class H3C_Timeline(io.ComfyNode):
                                    cal_vae=_resolve_cal_vae())
         if next_index is None:
             finish_kw = {}
-            if missing:
-                finish_kw["missing"] = missing
+            if required_missing:
+                finish_kw["missing"] = required_missing
             if pin_target_audio:
                 finish_kw["pin_target_audio"] = True
             return cls.finish(name, folder, parsed, manifest, is_done, known, **finish_kw)
@@ -4996,15 +5052,17 @@ class H3C_Timeline(io.ComfyNode):
             and prev_resolved is None
             and not prev_is_imported
             and timing.frames_for_tokens(video.shape[2]) == int(previous.get("frames") or 0)
-            and not stacks.has_clip_edits(parsed, previous_index)
+            and stacks.clip_edits_preserve_audio_tail(
+                parsed,
+                previous_index,
+                context,
+                expected_played_frames=store.played_frames(previous),
+            )
         ):
             trim_in, trim_end, _ = stacks._box_trim(parsed, previous_index)
             tail_start_clip = max(trim_in, trim_end - context)
-            if (
-                trim_end == store.played_frames(previous)
-                and not _layers_affect_tail(
-                    parsed, previous_index, tail_start_clip, trim_end, carry_audio=effective_carry_audio
-                )
+            if not _layers_affect_tail(
+                parsed, previous_index, tail_start_clip, trim_end, carry_audio=effective_carry_audio
             ):
                 intact_base_carry = True
         cum_frames = (
@@ -5110,12 +5168,24 @@ class H3C_Timeline(io.ComfyNode):
         ge_fp = None
         ge_stitch_meta = None
         ge_active = False
+        ge_played_frames = None
+        ge_fallback_note = None
         prior_entry = None
         ge_dir = None
         if ge_spec is not None:
             from . import generative_extend
             ge_fp = generative_extend.spec_fingerprint(ge_spec)
             prior_entry = by_index.get(next_index + 1)
+            ge_new_frames = int(ge_spec["generated_new_frames"])
+            ge_prev_rendered = ge_spec.get("previous_rendered_frames")
+            ge_dir_check = str(ge_spec.get("direction") or "")
+            prior_played = store.played_frames(prior_entry) if prior_entry is not None else None
+            prior_base_ctx_check = int(prior_entry.get("context_frames") or 0) if prior_entry is not None else 0
+            expected_base_frames = (
+                generative_extend.ceiling_grid_frames(prior_played, True)
+                if prior_played is not None and ge_dir_check == "head" and prior_base_ctx_check > 0
+                else prior_played
+            )
             can_stitch_prior = (
                 ge_fp is not None
                 and prior_entry is not None
@@ -5124,13 +5194,15 @@ class H3C_Timeline(io.ComfyNode):
                 and store.has_segment_latents(folder, prior_entry)
                 and prior_entry.get("latent_width") == width
                 and prior_entry.get("latent_height") == height
-                and store.played_frames(prior_entry)
-                == int(prior_entry.get("frames") or 0) - int(prior_entry.get("context_frames") or 0)
+                and type(ge_prev_rendered) is int
+                and expected_base_frames is not None
+                and int(ge_prev_rendered) in (prior_played, expected_base_frames)
+                and expected_base_frames + ge_new_frames == int(box.frames)
+                and prior_played == int(prior_entry.get("frames") or 0) - prior_base_ctx_check
             )
             if can_stitch_prior:
                 prior_video, prior_audio = store.load_segment_latents(folder, prior_entry)
                 ge_dir = str(ge_spec["direction"])
-                ge_new_frames = int(ge_spec["generated_new_frames"])
                 ge_anchor_ctx = int(ge_spec.get("anchor_context_frames") or context)
                 ge_carry_audio = bool(ge_spec.get("carry_audio", effective_carry_audio))
                 ge_audio_cont = str(ge_spec.get("audio_continuation") or parsed.audio_continuation)
@@ -5138,12 +5210,104 @@ class H3C_Timeline(io.ComfyNode):
                 ge_halo_ticks = int(ge_spec.get("halo_ticks", generative_extend.DEFAULT_HALO_TICKS) or generative_extend.DEFAULT_HALO_TICKS)
                 prior_total_frames = timing.frames_for_tokens(int(prior_video.shape[2]))
                 prior_base_ctx = int(prior_entry.get("context_frames") or 0)
-                if (
+                prior_played = store.played_frames(prior_entry)
+                base_valid = (
                     prior_audio is not None
-                    and prior_total_frames >= ge_anchor_ctx
-                    and store.played_frames(prior_entry) == prior_total_frames - prior_base_ctx
-                ):
-                    run_total = ge_anchor_ctx + ge_new_frames
+                    and prior_played == prior_total_frames - prior_base_ctx
+                    and expected_base_frames is not None
+                    and int(ge_prev_rendered) in (prior_played, expected_base_frames)
+                    and expected_base_frames + ge_new_frames == int(box.frames)
+                )
+                eff_anchor_ctx = ge_anchor_ctx
+                base_video = prior_video
+                base_audio = prior_audio
+                base_grid = prior_total_frames
+                stripped_base = False
+                if base_valid and ge_dir == "head":
+                    _, target_trim_end, _ = stacks._box_trim(parsed, next_index)
+                    if prior_played < generative_extend.GRID_BASE:
+                        base_valid = False
+                        ge_fallback_note = (
+                            f"Generative head extend fallback: prior take has only {prior_played} played frames "
+                            f"after stripping {prior_base_ctx}f carried context (minimum {generative_extend.GRID_BASE} required); "
+                            "rendering full clip (shifted clip coordinates preserved)."
+                        )
+                    elif target_trim_end > ge_new_frames + prior_played:
+                        base_valid = False
+                        ge_fallback_note = (
+                            f"Generative head extend fallback: clip requires {target_trim_end} visible frames up to trim_out, "
+                            f"exceeding {ge_new_frames + prior_played} played frames available from stitching "
+                            f"{ge_new_frames}f onto {prior_played}f prior played frames; "
+                            "rendering full clip (shifted clip coordinates preserved)."
+                        )
+                    else:
+                        try:
+                            eff_anchor_ctx = generative_extend._resolve_anchor_context(
+                                ge_anchor_ctx, prior_played, ge_new_frames, parsed.max_frames
+                            )
+                        except ValueError:
+                            base_valid = False
+                            ge_fallback_note = (
+                                f"Generative head extend fallback: cannot fit a valid 17k+5 anchor within "
+                                f"{prior_played} played frames and max_frames={parsed.max_frames}; "
+                                "rendering full clip (shifted clip coordinates preserved)."
+                            )
+                    if base_valid and prior_base_ctx > 0:
+                        has_usable_vae = (
+                            raw_vae is not None
+                            and callable(getattr(raw_vae, "decode", None))
+                            and callable(getattr(raw_vae, "encode", None))
+                        )
+                        strip_tick = timing.ticks_for_frames(prior_base_ctx)
+                        if not has_usable_vae:
+                            base_valid = False
+                            ge_fallback_note = (
+                                f"Generative head extend fallback: VAE is unavailable to strip {prior_base_ctx}f "
+                                "carried context from prior take; rendering full clip (shifted clip coordinates preserved)."
+                            )
+                        elif int(prior_audio.shape[-1]) <= strip_tick:
+                            base_valid = False
+                            ge_fallback_note = (
+                                f"Generative head extend fallback: prior audio has only {int(prior_audio.shape[-1])} ticks "
+                                f"for {prior_base_ctx}f carried context; rendering full clip (shifted clip coordinates preserved)."
+                            )
+                        else:
+                            import torch
+                            from . import latent_handover
+                            base_grid = timing.GRID_STEP * max(
+                                0, math.ceil((prior_played - generative_extend.GRID_BASE) / timing.GRID_STEP)
+                            ) + generative_extend.GRID_BASE
+                            strip_src_video = prior_video
+                            if prior_base_ctx + base_grid > prior_total_frames:
+                                pad_chunk = (
+                                    prior_video[:1, :, -5:]
+                                    if int(prior_video.shape[2]) >= 5
+                                    else prior_video[:1, :, -1:].expand(-1, -1, 5, -1, -1)
+                                )
+                                strip_src_video = torch.cat([prior_video[:1], pad_chunk], dim=2)
+                            base_video = latent_handover.offgrid_window_video(
+                                strip_src_video,
+                                prior_base_ctx,
+                                base_grid,
+                                _resolve_cal_vae(),
+                                warm_halo=True,
+                                bias_cancel=True,
+                            )
+                            base_audio = prior_audio[:1, ..., strip_tick:].clone()
+                            target_base_ticks = timing.ticks_for_frames(base_grid)
+                            if int(base_audio.shape[-1]) < target_base_ticks:
+                                pad_ticks = target_base_ticks - int(base_audio.shape[-1])
+                                base_audio = torch.cat(
+                                    [base_audio, base_audio[..., -1:].expand(-1, -1, -1, pad_ticks)],
+                                    dim=-1,
+                                )
+                            elif int(base_audio.shape[-1]) > target_base_ticks:
+                                base_audio = base_audio[..., :target_base_ticks]
+                            stripped_base = True
+                elif base_valid:
+                    base_valid = prior_total_frames >= ge_anchor_ctx
+                if base_valid:
+                    run_total = eff_anchor_ctx + ge_new_frames
                     ext_prompt = str(ge_spec.get("prompt") or "").strip() or box.prompt
                     ext_box = copy.copy(box)
                     ext_box.prompt = ext_prompt
@@ -5154,7 +5318,7 @@ class H3C_Timeline(io.ComfyNode):
                         ext_box.fresh = True
                     else:
                         ext_box.frames = ge_new_frames
-                        ext_box.carried = ge_anchor_ctx
+                        ext_box.carried = eff_anchor_ctx
                         ext_box.generated = run_total
                         ext_box.fresh = False
                     positive, latent = conditioning.encode(
@@ -5164,10 +5328,10 @@ class H3C_Timeline(io.ComfyNode):
                     )
                     if ge_dir == "head":
                         ext = generative_extend.build_head_precursor_latent(
-                            prior_video,
-                            prior_audio,
+                            base_video,
+                            base_audio,
                             ge_new_frames,
-                            context_frames=ge_anchor_ctx,
+                            context_frames=eff_anchor_ctx,
                             max_frames=parsed.max_frames,
                             carry_audio=ge_carry_audio,
                             audio_continuation=ge_audio_cont,
@@ -5183,19 +5347,21 @@ class H3C_Timeline(io.ComfyNode):
                             context_frames=0,
                             carried_ticks=0,
                             frames=ext["run_total_frames"],
-                            latent_size=tuple(prior_video.shape[3:]),
+                            latent_size=tuple(base_video.shape[3:]),
                             carried_video=None,
                             carried_audio=None,
                             ending_video=ext["ending_video"],
                             ending_audio=ext["ending_audio"],
                             audio_continuation=ge_audio_cont if ge_carry_audio else "freeze",
+                            ge_base_video=base_video if stripped_base else None,
+                            ge_base_audio=base_audio if stripped_base else None,
                         )
                     else:
                         ext = generative_extend.build_tail_extension_latent(
                             prior_video,
                             prior_audio,
                             ge_new_frames,
-                            context_frames=ge_anchor_ctx,
+                            context_frames=eff_anchor_ctx,
                             max_frames=parsed.max_frames,
                             carry_audio=ge_carry_audio,
                             audio_continuation=ge_audio_cont,
@@ -5221,32 +5387,46 @@ class H3C_Timeline(io.ComfyNode):
                             audio_continuation=ge_audio_cont if ge_carry_audio else "freeze",
                             carried_audio_start=(timing.ticks_for_frames(ext["anchor_context_frames"]) - c_ticks) if c_ticks else 0,
                         )
+                    if stripped_base and base_grid > prior_played:
+                        ge_played_frames = int(ext["generated_new_frames"]) + prior_played
                     ge_stitch_meta = {
                         "direction": ge_dir,
                         "anchor_context_frames": int(ext["anchor_context_frames"]),
                         "generated_new_frames": int(ext["generated_new_frames"]),
                         "base_stem": prior_entry["stem"],
-                        "base_context_frames": int(prior_entry.get("context_frames") or 0),
-                        "base_frames": int(prior_entry.get("frames") or prior_total_frames),
-                        "base_played": store.played_frames(prior_entry),
-                        "base_carried_audio": bool(prior_entry.get("carried_audio")),
-                        "base_audio_pin": copy.deepcopy(prior_entry.get("audio_pin")),
-                        "base_carried_from": prior_entry.get("carried_from"),
+                        "base_context_frames": 0 if stripped_base else int(prior_entry.get("context_frames") or 0),
+                        "base_strip_context_frames": prior_base_ctx if stripped_base else 0,
+                        "base_frames": base_grid if stripped_base else int(prior_entry.get("frames") or prior_total_frames),
+                        "base_played": prior_played,
+                        "base_carried_audio": False if stripped_base else bool(prior_entry.get("carried_audio")),
+                        "base_audio_pin": None if stripped_base else copy.deepcopy(prior_entry.get("audio_pin")),
+                        "base_carried_from": None if stripped_base else prior_entry.get("carried_from"),
                         "base_video_file": (prior_entry.get("video") or {}).get("file"),
                         "base_audio_sample_rate": prior_entry.get("audio_sample_rate"),
-                        "base_overlap": copy.deepcopy((prior_entry.get("video") or {}).get("overlap")),
+                        "base_overlap": None if stripped_base else copy.deepcopy((prior_entry.get("video") or {}).get("overlap")),
                         "head_frame_shift": int(ge_spec.get("head_frame_shift") or 0),
                         "target_box_frames": int(box.frames),
                     }
                     ge_active = True
+                    strip_note = (
+                        f" (stripped {prior_base_ctx}f carried context to clean fresh base)"
+                        if stripped_base
+                        else ""
+                    )
+                    shrink_note = (
+                        f" (anchor context shrunk from {ge_anchor_ctx}f to {ext['anchor_context_frames']}f to fit {prior_played}f played)"
+                        if int(ext["anchor_context_frames"]) < ge_anchor_ctx
+                        else ""
+                    )
                     box.notes.append(
                         f"Generative {ge_dir} extend: synthesizing {ge_new_frames} new frames "
-                        f"anchored to {ext['anchor_context_frames']}f of saved take '{prior_entry['stem']}'."
+                        f"anchored to {ext['anchor_context_frames']}f of saved take '{prior_entry['stem']}'{strip_note}{shrink_note}."
                     )
             if not ge_active and ge_fp is not None:
                 box.notes.append(
-                    "Generative extend fallback: no compatible prior latent on disk; rendering full clip "
-                    "(shifted clip coordinates preserved)."
+                    ge_fallback_note
+                    or "Generative extend fallback: no compatible prior latent on disk; rendering full clip "
+                       "(shifted clip coordinates preserved)."
                 )
 
         if not ge_active:
@@ -5372,12 +5552,14 @@ class H3C_Timeline(io.ComfyNode):
             segment.timeline["loop_media"] = loop_media_hash
         if defer_full_video:
             segment.timeline["defer_full_video"] = True
-        if box.generated > box.frames + box.carried:
+        if ge_played_frames is not None:
+            segment.timeline["played"] = min(ge_played_frames, int(box.frames))
+        elif box.generated > box.frames + box.carried:
             segment.timeline["played"] = box.frames
         if rules.text_chain(parsed, next_index, context):
             segment.timeline["text_chain"] = rules.text_chain(parsed, next_index, context)
         # Saving the last box without a take starts the full video; outdated boxes play in it until regenerated.
-        segment.timeline_complete = (recovery is None and all(i == next_index or i in taken for i in range(len(parsed.boxes)))
+        segment.timeline_complete = (recovery is None and all(i == next_index or i in taken for i in required_indices)
                                      and layers_taken(folder, parsed, manifest))
         if rules.plate_chain(parsed, next_index):
             segment.timeline["plate_chain"] = rules.plate_chain(parsed, next_index)
@@ -6467,12 +6649,46 @@ class H3C_Timeline(io.ComfyNode):
     def _load_gpu_flatten_context_frames(
         folder, parsed, manifest, index, base_entry, base_video, out_ctx, width, height, vae
     ):
-        """Return `(out_ctx, height, width, 3)` float RGB context frames from predecessor tail or `vae.decode`, or None."""
+        """Return `(out_ctx, height, width, 3)` float RGB context frames from `vae.decode(base_video)` or clean predecessor tail, or None."""
         from fractions import Fraction
         import av
         import numpy as np
         import torch
         from . import color as color_mod, media as media_mod
+
+        if out_ctx <= 0:
+            return None
+
+        raw_vae = _unwrap_vae(vae)
+        if base_video is not None and raw_vae is not None and callable(getattr(raw_vae, "decode", None)):
+            ctx_tokens = timing.tokens_for_frames(out_ctx)
+            if base_video.ndim == 5 and base_video.shape[2] >= ctx_tokens:
+                try:
+                    from comfy import model_management
+                    interrupt_exc = getattr(model_management, "InterruptProcessingException", None)
+                    if not (isinstance(interrupt_exc, type) and issubclass(interrupt_exc, BaseException)):
+                        interrupt_exc = ()
+                except ImportError:
+                    interrupt_exc = ()
+                decoded_px = None
+                try:
+                    with torch.no_grad():
+                        decoded_px = raw_vae.decode(base_video[:1, :, :ctx_tokens])
+                except interrupt_exc:
+                    raise
+                except Exception as exc:
+                    _LOGGER.warning(
+                        "H3 Timeline: GPU Flatten context vae.decode failed (%s); falling back to predecessor MP4.",
+                        exc,
+                    )
+                if decoded_px is not None:
+                    ctx_t = decoded_px.reshape(-1, *decoded_px.shape[-3:])[..., :3].detach().float().cpu().clamp(0.0, 1.0)
+                    if ctx_t.shape[0] > 0:
+                        if ctx_t.shape[1] != height or ctx_t.shape[2] != width:
+                            ctx_t = torch.nn.functional.interpolate(
+                                ctx_t.movedim(-1, 1), size=(height, width), mode="bilinear", align_corners=False
+                            ).movedim(1, -1)
+                        return media_mod.fit_frame_count(ctx_t, out_ctx)
 
         carried_from = base_entry.get("carried_from") if isinstance(base_entry, dict) else None
         pred_dir, pred = None, None
@@ -6487,7 +6703,13 @@ class H3C_Timeline(io.ComfyNode):
                 if found is not None:
                     pred_dir, pred = found
 
-        if pred_dir and isinstance(pred, dict) and isinstance(pred.get("video"), dict) and pred["video"].get("file"):
+        if (
+            pred_dir
+            and isinstance(pred, dict)
+            and isinstance(pred.get("video"), dict)
+            and pred["video"].get("file")
+            and not box_checks.is_post_processed_video(pred)
+        ):
             pred_path = os.path.join(pred_dir, pred["video"]["file"])
             if os.path.isfile(pred_path):
                 _, _, _, _, pred_rate, pred_space = media_mod._signature(pred_path)
@@ -6515,16 +6737,6 @@ class H3C_Timeline(io.ComfyNode):
                         pos += 1
                     if len(decoded_ctx) == out_ctx:
                         return torch.from_numpy(np.stack(decoded_ctx, axis=0)).float()
-
-        if base_video is not None and vae is not None and hasattr(vae, "decode"):
-            ctx_tokens = timing.tokens_for_frames(out_ctx)
-            decoded_px = vae.decode(base_video[:1, :, :ctx_tokens])
-            ctx_t = decoded_px.reshape(-1, *decoded_px.shape[-3:])[..., :3].float().cpu()
-            if ctx_t.shape[1] != height or ctx_t.shape[2] != width:
-                ctx_t = torch.nn.functional.interpolate(
-                    ctx_t.movedim(-1, 1), size=(height, width), mode="bilinear", align_corners=False
-                ).movedim(1, -1)
-            return media_mod.fit_frame_count(ctx_t, out_ctx)
         return None
 
     @classmethod
@@ -6544,7 +6756,7 @@ class H3C_Timeline(io.ComfyNode):
         base_dir, base_entry = base_pair if base_pair is not None else (folder, None)
         audio_pair = stacks._resolve_audio_base_entry(folder, parsed, manifest, index, base_pair=base_pair)
         audio_dir, audio_entry = audio_pair if audio_pair is not None else (base_dir, base_entry)
-        trim_in, _, _ = stacks._box_trim(parsed, index)
+        trim_in, trim_end, base_played = stacks._box_trim(parsed, index)
         active = stacks._active_patches(folder, parsed, manifest, index, base_entry) if base_entry is not None else []
         cont = flatten_mod.resolve_flatten_continuity(
             base_dir,
@@ -6609,6 +6821,19 @@ class H3C_Timeline(io.ComfyNode):
                 ctx_frames_t = None
 
         grid_frames = flatten_mod._grid_frames_for(out_ctx + visible)
+        video_aliases, audio_aliases = flatten_mod.resolve_flatten_outgoing_lineage(
+            base_entry,
+            audio_entry,
+            base_played,
+            trim_in,
+            trim_end,
+            out_ctx,
+            active,
+            freeze=stacks._box_freeze(parsed, index),
+            retimed=stacks._is_retimed(parsed, index),
+            switch=stacks._switch(parsed, index, None),
+            clip_id=box.id,
+        )
 
         video_path = os.path.join(stack_dir, stack_entry["video"]["file"])
         video_latent, _ = chunked_encode.encode_video_file(
@@ -6790,6 +7015,8 @@ class H3C_Timeline(io.ComfyNode):
                     "stack_dir": stack_dir,
                     "audio_dir": audio_dir,
                     "audio_entry": copy.deepcopy(audio_entry) if isinstance(audio_entry, dict) else None,
+                    "lineage_aliases": video_aliases,
+                    "audio_lineage_aliases": audio_aliases,
                 },
                 "skip_video_decode": True,
                 "use_raw_audio_vae": True,
@@ -6813,8 +7040,9 @@ class H3C_Timeline(io.ComfyNode):
                 res = stacks._resolve_base_entry(folder, parsed_after, manifest, i)
                 if res is not None and res[1].get("video") and os.path.isfile(os.path.join(res[0], res[1]["video"]["file"])):
                     taken.add(i)
+        required_after = rules.required_box_indices(parsed_after, manifest=manifest)
         segment.timeline_complete = (
-            all(i == index or i in taken for i in range(len(parsed_after.boxes)))
+            all(i == index or i in taken for i in required_after)
             and layers_taken(folder, parsed_after, manifest)
         )
         if parsed_after.bridges:
