@@ -3234,6 +3234,325 @@ class H3CDatasetV1AndLineageTrainingTests(unittest.TestCase):
                 in_dir_target.resolve(),
             )
 
+    def test_parse_optional_int_accepts_exact_ints_and_base10_strings_and_rejects_malformed(self) -> None:
+        self.assertEqual(train_ds._parse_optional_int(0), 0)
+        self.assertEqual(train_ds._parse_optional_int(7), 7)
+        self.assertEqual(train_ds._parse_optional_int(-3), -3)
+        self.assertEqual(train_ds._parse_optional_int("0"), 0)
+        self.assertEqual(train_ds._parse_optional_int("42"), 42)
+        self.assertEqual(train_ds._parse_optional_int(" -7 "), -7)
+        self.assertEqual(train_ds._parse_optional_int("+9"), 9)
+
+        for bad in (True, False, None, "", "   ", "seg_0", "1_000", "3.14", "0x10", 1.0, 1.5, [1], {"a": 1}):
+            with self.subTest(bad=bad):
+                self.assertIsNone(train_ds._parse_optional_int(bad))
+                self.assertEqual(train_ds._parse_optional_int(bad, default=0), 0)
+
+    def test_h3c_bundle_and_lineage_parents_tolerate_malformed_bool_container_null_and_missing_index(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle_dir = Path(tmp) / "bundle_bad_idx"
+            samples_dir = bundle_dir / "samples"
+            samples_dir.mkdir(parents=True, exist_ok=True)
+
+            # Include malformed, bool, container, null, missing, and base-10 string index fields
+            # across both primary clips and lineage_parent records.
+            raw_records: list[dict[str, object]] = [
+                {
+                    "sample_id": "0001_parent_dict",
+                    "sample_role": "lineage_parent",
+                    "source": "take",
+                    "source_folder": "seq_bad_idx",
+                    "index": {"bad": 1},
+                    "stem": "parent_dict",
+                    "created": "2026-06-01T10:00:00Z",
+                    "carried_from": None,
+                    "context_frames": 0,
+                    "frames": 56,
+                },
+                {
+                    "sample_id": "0002_parent_bool",
+                    "sample_role": "lineage_parent",
+                    "source": "take",
+                    "source_folder": "seq_bad_idx",
+                    "index": True,
+                    "stem": "parent_bool",
+                    "created": "2026-06-01T10:01:00Z",
+                    "carried_from": None,
+                    "context_frames": 0,
+                    "frames": 56,
+                },
+                {
+                    "sample_id": "0003_child_str",
+                    "sample_role": "primary",
+                    "source": "active",
+                    "source_folder": "seq_bad_idx",
+                    "index": "seg_0",
+                    "stem": "child_str",
+                    "created": "2026-06-01T10:02:00Z",
+                    "carried_from": "2026-06-01T10:00:00Z",
+                    "context_frames": 22,
+                    "frames": 56,
+                },
+                {
+                    "sample_id": "0004_child_list",
+                    "sample_role": "primary",
+                    "source": "active",
+                    "source_folder": "seq_bad_idx",
+                    "index": [2],
+                    "stem": "child_list",
+                    "created": "2026-06-01T10:03:00Z",
+                    "carried_from": "2026-06-01T10:01:00Z",
+                    "context_frames": 22,
+                    "frames": 56,
+                },
+                {
+                    "sample_id": "0005_primary_null",
+                    "sample_role": "primary",
+                    "source": "active",
+                    "source_folder": "seq_bad_idx",
+                    "index": None,
+                    "stem": "primary_null",
+                    "created": "2026-06-01T10:04:00Z",
+                    "carried_from": None,
+                    "context_frames": 0,
+                    "frames": 56,
+                },
+                {
+                    "sample_id": "0006_primary_missing",
+                    "sample_role": "primary",
+                    "source": "active",
+                    "source_folder": "seq_bad_idx",
+                    "stem": "primary_missing",
+                    "created": "2026-06-01T10:05:00Z",
+                    "carried_from": None,
+                    "context_frames": 0,
+                    "frames": 56,
+                },
+                {
+                    "sample_id": "0007_primary_bool_false",
+                    "sample_role": "primary",
+                    "source": "active",
+                    "source_folder": "seq_bad_idx",
+                    "index": False,
+                    "stem": "primary_bool_false",
+                    "created": "2026-06-01T10:06:00Z",
+                    "carried_from": None,
+                    "context_frames": 0,
+                    "frames": 56,
+                },
+                {
+                    "sample_id": "0008_primary_int_str",
+                    "sample_role": "primary",
+                    "source": "active",
+                    "source_folder": "seq_bad_idx",
+                    "index": " 7 ",
+                    "stem": "primary_int_str",
+                    "created": "2026-06-01T10:07:00Z",
+                    "carried_from": None,
+                    "context_frames": 0,
+                    "frames": 56,
+                },
+            ]
+
+            manifest_lines = []
+            for idx, rec in enumerate(raw_records, start=1):
+                sample_id = str(rec["sample_id"])
+                rel_latent = f"samples/{sample_id}.safetensors"
+                torch.manual_seed(400 + idx)
+                save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(bundle_dir / rel_latent))
+                rec_with_files = {**rec, "files": {"latent": rel_latent}}
+                manifest_lines.append(json.dumps(rec_with_files, sort_keys=True))
+
+            (bundle_dir / "manifest.jsonl").write_text("\n".join(manifest_lines) + "\n", encoding="utf-8")
+            dataset_meta = {
+                "format": "h3c-dataset-v1",
+                "version": 1,
+                "project": {"id": "proj_bad_idx", "title": "seq_bad_idx", "sequence": "seq_bad_idx", "revision": 1},
+                "counts": {"candidates": len(raw_records), "exported": len(raw_records), "skipped": 0},
+                "manifest_file": "manifest.jsonl",
+                "samples_dir": "samples",
+            }
+            (bundle_dir / "dataset.json").write_text(json.dumps(dataset_meta, indent=2) + "\n", encoding="utf-8")
+
+            bundle = train_ds.build_dataset_bundle(bundle_dir, crop_h=8, crop_w=8, max_tokens=17)
+            clips_by_id = {c["sample_id"]: c for c in bundle["clips"]}
+            self.assertEqual(len(clips_by_id), 6)
+            for sid in (
+                "0003_child_str",
+                "0004_child_list",
+                "0005_primary_null",
+                "0006_primary_missing",
+                "0007_primary_bool_false",
+            ):
+                self.assertIs(type(clips_by_id[sid]["index"]), int)
+                self.assertEqual(clips_by_id[sid]["index"], 0)
+            self.assertIs(type(clips_by_id["0008_primary_int_str"]["index"]), int)
+            self.assertEqual(clips_by_id["0008_primary_int_str"]["index"], 7)
+
+            pairs = bundle["continuation_pairs"]
+            self.assertEqual(len(pairs), 2)
+            for pair in pairs:
+                self.assertTrue(pair["lineage_verified"])
+                self.assertIs(type(pair["prev_index"]), int)
+                self.assertIs(type(pair["curr_index"]), int)
+                self.assertEqual(pair["prev_index"], 0)
+                self.assertEqual(pair["curr_index"], 0)
+
+            # Direct _build_continuation_pair defense when index is missing or malformed
+            st_prev = bundle_dir / "samples" / "0001_parent_dict.safetensors"
+            st_curr = bundle_dir / "samples" / "0003_child_str.safetensors"
+            direct_pair = train_ds._build_continuation_pair(
+                seq_name="seq_bad_idx",
+                split_label="train",
+                prev_sample={
+                    "sample_id": "prev_missing_idx",
+                    "context_frames": 0,
+                    "crop_box": (0, 0, 8, 8),
+                    "latent_path": st_prev,
+                    "full_shape": (1, 24, 17, 16, 24),
+                },
+                curr_sample={
+                    "sample_id": "curr_bad_idx",
+                    "index": {"bad": True},
+                    "context_frames": 22,
+                    "crop_box": (0, 0, 8, 8),
+                    "latent_path": st_curr,
+                    "full_shape": (1, 24, 17, 16, 24),
+                },
+                lineage_verified=True,
+            )
+            self.assertIsNotNone(direct_pair)
+            self.assertEqual(direct_pair["prev_index"], 0)
+            self.assertEqual(direct_pair["curr_index"], 0)
+
+    def test_raw_sequences_guard_malformed_index_and_prevent_false_index_minus_one_pairing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "h3_sequences"
+
+            # Sequence 1 (legacy, no carried_from): malformed/bool/container/null/missing indices
+            # must default clip index to 0, log warnings, and NEVER form false index-1 pairs
+            # with real segments at index=1 or index=-1.
+            seq_malformed = root / "seq_malformed"
+            seq_malformed.mkdir(parents=True, exist_ok=True)
+            malformed_segments: list[dict[str, object]] = [
+                {"index": -1, "stem": "seg_neg1", "frames": 56, "context_frames": 0},
+                {"index": "not_an_int", "stem": "seg_bad_str", "frames": 56, "context_frames": 22},
+                {"index": True, "stem": "seg_bool_true", "frames": 56, "context_frames": 22},
+                {"index": False, "stem": "seg_bool_false", "frames": 56, "context_frames": 22},
+                {"index": [0], "stem": "seg_list", "frames": 56, "context_frames": 22},
+                {"index": {"i": 0}, "stem": "seg_dict", "frames": 56, "context_frames": 22},
+                {"index": None, "stem": "seg_null", "frames": 56, "context_frames": 22},
+                {"stem": "seg_missing", "frames": 56, "context_frames": 22},
+                {"index": 1, "stem": "seg_real_1", "frames": 56, "context_frames": 22},
+            ]
+            for i, seg in enumerate(malformed_segments, start=1):
+                torch.manual_seed(500 + i)
+                save_file(
+                    {"video": torch.randn(1, 24, 17, 16, 24)},
+                    str(seq_malformed / f"{seg['stem']}.safetensors"),
+                )
+            (seq_malformed / "manifest.json").write_text(
+                json.dumps({"segments": malformed_segments}, indent=2) + "\n",
+                encoding="utf-8",
+            )
+
+            # Sequence 2 (legacy, no carried_from): valid base-10 string & exact int indices still pair
+            seq_valid = root / "seq_valid"
+            seq_valid.mkdir(parents=True, exist_ok=True)
+            valid_segments: list[dict[str, object]] = [
+                {"index": "0", "stem": "seg_0", "frames": 56, "context_frames": 0},
+                {"index": " 1 ", "stem": "seg_1", "frames": 56, "context_frames": 22},
+                {"index": 2, "stem": "seg_2", "frames": 56, "context_frames": 22},
+            ]
+            for i, seg in enumerate(valid_segments, start=1):
+                torch.manual_seed(600 + i)
+                save_file(
+                    {"video": torch.randn(1, 24, 17, 16, 24)},
+                    str(seq_valid / f"{seg['stem']}.safetensors"),
+                )
+            (seq_valid / "manifest.json").write_text(
+                json.dumps({"segments": valid_segments}, indent=2) + "\n",
+                encoding="utf-8",
+            )
+
+            # Sequence 3 (lineage-verified carried_from): malformed indices still pair by created timestamp
+            seq_lineage = root / "seq_lineage"
+            seq_lineage.mkdir(parents=True, exist_ok=True)
+            lineage_segments: list[dict[str, object]] = [
+                {
+                    "index": {"bad": 1},
+                    "stem": "seg_p",
+                    "frames": 56,
+                    "context_frames": 0,
+                    "created": "2026-06-02T10:00:00Z",
+                    "carried_from": None,
+                },
+                {
+                    "index": "bad_child",
+                    "stem": "seg_c",
+                    "frames": 56,
+                    "context_frames": 22,
+                    "created": "2026-06-02T10:01:00Z",
+                    "carried_from": "2026-06-02T10:00:00Z",
+                },
+            ]
+            for i, seg in enumerate(lineage_segments, start=1):
+                torch.manual_seed(700 + i)
+                save_file(
+                    {"video": torch.randn(1, 24, 17, 16, 24)},
+                    str(seq_lineage / f"{seg['stem']}.safetensors"),
+                )
+            (seq_lineage / "manifest.json").write_text(
+                json.dumps({"segments": lineage_segments}, indent=2) + "\n",
+                encoding="utf-8",
+            )
+
+            with self.assertLogs(train_ds.logger, level="WARNING") as log_ctx:
+                bundle = train_ds.build_dataset_bundle(root, crop_h=8, crop_w=8, max_tokens=17)
+
+            # Warnings emitted for malformed/missing indices
+            self.assertTrue(
+                any("missing or malformed index" in msg for msg in log_ctx.output),
+                f"Expected malformed index warning, got: {log_ctx.output}",
+            )
+
+            malformed_clips = {c["stem"]: c for c in bundle["clips"] if c["seq"] == "seq_malformed"}
+            self.assertEqual(len(malformed_clips), len(malformed_segments))
+            self.assertEqual(malformed_clips["seg_neg1"]["index"], -1)
+            self.assertEqual(malformed_clips["seg_real_1"]["index"], 1)
+            for bad_stem in (
+                "seg_bad_str",
+                "seg_bool_true",
+                "seg_bool_false",
+                "seg_list",
+                "seg_dict",
+                "seg_null",
+                "seg_missing",
+            ):
+                self.assertIs(type(malformed_clips[bad_stem]["index"]), int)
+                self.assertEqual(malformed_clips[bad_stem]["index"], 0)
+
+            pairs_by_seq: dict[str, list[dict[str, object]]] = {}
+            for p in bundle["continuation_pairs"]:
+                pairs_by_seq.setdefault(p["seq"], []).append(p)
+
+            # No false index-1 pairs in seq_malformed
+            self.assertEqual(pairs_by_seq.get("seq_malformed", []), [])
+
+            # Valid base-10 string & exact int pairs in seq_valid
+            valid_pairs = pairs_by_seq.get("seq_valid", [])
+            self.assertEqual(
+                [(p["prev_index"], p["curr_index"]) for p in valid_pairs],
+                [(0, 1), (1, 2)],
+            )
+
+            # Lineage-verified pair still forms in seq_lineage with defaulted 0 indices
+            lineage_pairs = pairs_by_seq.get("seq_lineage", [])
+            self.assertEqual(len(lineage_pairs), 1)
+            self.assertTrue(lineage_pairs[0]["lineage_verified"])
+            self.assertEqual(lineage_pairs[0]["prev_index"], 0)
+            self.assertEqual(lineage_pairs[0]["curr_index"], 0)
+
 
 class LoRAFormattingAndManifestTests(unittest.TestCase):
     def test_comfyui_lora_key_formatting_and_validation(self) -> None:
@@ -12525,6 +12844,529 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
                 train_pkg.extract_metrics_payload(ok_flat, expected_kind=ok_kind),
                 ok_flat,
             )
+
+    def test_check_dit_lora_regression_enforces_euler_rules_and_edge_cases(self) -> None:
+        import math
+        from tools.training import gates as gates_mod
+
+        before_full = {
+            "val_post_seam_x0_mse": 0.40,
+            "val_cross_seam_velocity_l1": 0.30,
+            "val_rf_velocity_mse": 0.50,
+            "val_euler_x0_mse": 0.60,
+            "val_euler_cross_seam_velocity_l1": 0.40,
+            "val_euler_hf_grad_ratio": 1.00,
+        }
+        after_full = {
+            "val_post_seam_x0_mse": 0.30,
+            "val_cross_seam_velocity_l1": 0.24,
+            "val_rf_velocity_mse": 0.40,
+            "val_euler_x0_mse": 0.48,
+            "val_euler_cross_seam_velocity_l1": 0.32,
+            "val_euler_hf_grad_ratio": 1.02,
+        }
+        passed, reasons, score = gates_mod._check_dit_lora_regression(before_full, after_full)
+        self.assertTrue(passed, f"Unexpected reasons: {reasons}")
+        self.assertEqual(reasons, [])
+        expected_score = (
+            (0.30 / 0.40)
+            + (0.24 / 0.30)
+            + (0.40 / 0.50)
+            + (0.48 / 0.60)
+            + (0.32 / 0.40)
+            + (1.0 + abs(1.02 - 1.0))
+        ) / 6.0
+        self.assertAlmostEqual(score, expected_score, places=7)
+
+        # Euler lower-is-better regressions fail even when single-step metrics improved
+        for key, bad_val in (
+            ("val_euler_x0_mse", 0.75),
+            ("val_euler_cross_seam_velocity_l1", 0.55),
+        ):
+            with self.subTest(regressed_key=key):
+                bad_after = {**after_full, key: bad_val}
+                p_bad, r_bad, s_bad = gates_mod._check_dit_lora_regression(before_full, bad_after)
+                self.assertFalse(p_bad)
+                self.assertTrue(any(key in r and "regressed" in r for r in r_bad))
+                self.assertTrue(math.isfinite(s_bad))
+
+        # Bounded ratio boundaries [0.85, 1.15] inclusive pass when other metrics improved
+        for edge_val in (0.85, 1.15):
+            with self.subTest(hf_edge=edge_val):
+                p_edge, r_edge, s_edge = gates_mod._check_dit_lora_regression(
+                    before_full,
+                    {**after_full, "val_euler_hf_grad_ratio": edge_val},
+                )
+                self.assertTrue(p_edge, f"Expected boundary {edge_val} to pass, got {r_edge}")
+                self.assertTrue(math.isfinite(s_edge))
+
+        # Outside [0.85, 1.15] moving away from target=1.0 fails
+        for oob_val in (0.849, 1.151):
+            with self.subTest(hf_oob=oob_val):
+                p_oob, r_oob, _ = gates_mod._check_dit_lora_regression(
+                    before_full,
+                    {**after_full, "val_euler_hf_grad_ratio": oob_val},
+                )
+                self.assertFalse(p_oob)
+                self.assertTrue(any("val_euler_hf_grad_ratio regressed" in r for r in r_oob))
+
+        # Out-of-band baseline moving closer to target=1.0 counts as improvement
+        p_oob_imp, r_oob_imp, _ = gates_mod._check_dit_lora_regression(
+            {**before_full, "val_euler_hf_grad_ratio": 1.40},
+            {**before_full, "val_euler_hf_grad_ratio": 1.18},
+        )
+        self.assertTrue(p_oob_imp, f"Expected out-of-band improvement to pass, got {r_oob_imp}")
+
+        # Out-of-band baseline worsening further from target=1.0 fails
+        p_oob_worse, _, _ = gates_mod._check_dit_lora_regression(
+            {**before_full, "val_euler_hf_grad_ratio": 1.40},
+            {**after_full, "val_euler_hf_grad_ratio": 1.45},
+        )
+        self.assertFalse(p_oob_worse)
+
+        # Non-finite / invalid Euler values fail closed with score=inf
+        for bad_val in (float("nan"), float("inf"), float("-inf"), None, True):
+            with self.subTest(non_finite=bad_val):
+                p_nf, r_nf, s_nf = gates_mod._check_dit_lora_regression(
+                    before_full,
+                    {**after_full, "val_euler_x0_mse": bad_val},
+                )
+                self.assertFalse(p_nf)
+                self.assertEqual(s_nf, float("inf"))
+                self.assertTrue(any("val_euler_x0_mse non-finite" in r for r in r_nf))
+
+        # Incomplete Euler pairs fail closed with score=inf
+        for label, b_inc, a_inc in (
+            ("missing_in_after", before_full, {k: v for k, v in after_full.items() if k != "val_euler_x0_mse"}),
+            ("missing_in_before", {k: v for k, v in before_full.items() if k != "val_euler_hf_grad_ratio"}, after_full),
+        ):
+            with self.subTest(incomplete=label):
+                p_inc, r_inc, s_inc = gates_mod._check_dit_lora_regression(b_inc, a_inc)
+                self.assertFalse(p_inc)
+                self.assertEqual(s_inc, float("inf"))
+                self.assertTrue(any("incomplete pair" in r for r in r_inc))
+
+        # Single-step-only payloads (no Euler keys) preserve single-step behavior and 3-metric score
+        before_single = {k: before_full[k] for k in gates_mod.DIT_LORA_REGRESSION_METRICS}
+        after_single = {k: after_full[k] for k in gates_mod.DIT_LORA_REGRESSION_METRICS}
+        p_ss, r_ss, s_ss = gates_mod._check_dit_lora_regression(before_single, after_single)
+        self.assertTrue(p_ss)
+        self.assertEqual(r_ss, [])
+        self.assertAlmostEqual(s_ss, ((0.30 / 0.40) + (0.24 / 0.30) + (0.40 / 0.50)) / 3.0, places=7)
+
+    def test_train_dit_lora_euler_rollout_selection_preserves_passing_best_and_logs_euler(self) -> None:
+        import contextlib
+        import io
+        import yaml
+        from tools.training import h3_standalone_models as h3m
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            ds_path = self._make_small_dataset_pt(tmp_dir / "ds.pt")
+
+            raw_cfg = yaml.safe_load((CONFIGS_DIR / "seam_continuity_lora.yaml").read_text(encoding="utf-8"))
+            raw_cfg["training"]["steps"] = 4
+            raw_cfg["training"]["steps_16gb"] = 4
+            raw_cfg["training"]["checkpoint_every"] = 2
+            raw_cfg["evaluation"] = {
+                "eval_sigmas": [0.5],
+                "euler_sigmas": [0.75, 0.35, 0.0],
+                "max_eval_windows": 2,
+                "max_eval_windows_16gb": 2,
+                "eval_every": 2,
+            }
+            cfg_path = tmp_dir / "euler_lora.yaml"
+            cfg_path.write_text(yaml.safe_dump(raw_cfg), encoding="utf-8")
+            target_blocks = [int(b) for b in raw_cfg["model"]["target_blocks"]]
+            out_dir = tmp_dir / "out_euler"
+
+            eval_seq = [
+                # Baseline (enable_lora=False)
+                {
+                    "val_rf_velocity_mse": 0.50,
+                    "val_post_seam_x0_mse": 0.40,
+                    "val_cross_seam_velocity_l1": 0.30,
+                    "val_euler_x0_mse": 0.55,
+                    "val_euler_cross_seam_velocity_l1": 0.35,
+                    "val_euler_hf_grad_ratio": 1.00,
+                },
+                # Step 2: passes all 6 single-step + Euler rules
+                {
+                    "val_rf_velocity_mse": 0.40,
+                    "val_post_seam_x0_mse": 0.32,
+                    "val_cross_seam_velocity_l1": 0.24,
+                    "val_euler_x0_mse": 0.42,
+                    "val_euler_cross_seam_velocity_l1": 0.28,
+                    "val_euler_hf_grad_ratio": 1.03,
+                },
+                # Step 4: improves single-step loss further, but regresses Euler rollout metrics
+                {
+                    "val_rf_velocity_mse": 0.15,
+                    "val_post_seam_x0_mse": 0.12,
+                    "val_cross_seam_velocity_l1": 0.10,
+                    "val_euler_x0_mse": 1.20,
+                    "val_euler_cross_seam_velocity_l1": 0.70,
+                    "val_euler_hf_grad_ratio": 1.40,
+                },
+            ]
+            eval_iter = iter(eval_seq)
+            stderr_buf = io.StringIO()
+
+            with (
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(stderr_buf),
+                mock.patch.object(train_cfg, "detect_gpu_info", return_value=train_cfg.GPUInfo(cuda_available=False)),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(
+                    train_eval,
+                    "evaluate_dit_lora_windows",
+                    side_effect=lambda *a, **kw: dict(next(eval_iter)),
+                ),
+                mock.patch.object(train_pkg, "package_artifact", return_value={"ok": True}) as mock_pkg,
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                rc = training_cli.main(
+                    [
+                        "train",
+                        "--config",
+                        str(cfg_path),
+                        "--dataset",
+                        str(ds_path),
+                        "--output-dir",
+                        str(out_dir),
+                        "--package",
+                    ]
+                )
+
+            self.assertEqual(rc, 0)
+            mock_pkg.assert_called_once()
+            ckpt_dir = out_dir / "checkpoints" / raw_cfg["name"]
+            best_ckpt = ckpt_dir / "best.safetensors"
+            best_step2 = ckpt_dir / "best_step_0002.safetensors"
+            exported_path = out_dir / raw_cfg["artifact"]["filename"]
+            self.assertTrue(best_ckpt.is_file())
+            self.assertTrue(best_step2.is_file())
+            self.assertEqual(best_ckpt.read_bytes(), best_step2.read_bytes())
+            self.assertEqual(exported_path.read_bytes(), best_ckpt.read_bytes())
+
+            res = json.loads((out_dir / "seam_continuity_lora_results.json").read_text(encoding="utf-8"))
+            self.assertEqual(res["selected_best_step"], 2)
+            self.assertEqual(res["checkpoints"]["exported_source"], "best")
+            self.assertTrue(res["regression_gate"]["passed"])
+            self.assertFalse(res["regression_gate"]["blocked_packaging"])
+            self.assertEqual(res["metrics"]["val_euler_x0_mse_after"], 0.42)
+            self.assertEqual(res["metrics"]["val_euler_hf_grad_ratio_after"], 1.03)
+            history = res["checkpoints"]["eval_history"]
+            self.assertEqual(len(history), 2)
+            self.assertTrue(history[0]["passed_regression_gate"])
+            self.assertTrue(history[0]["is_best"])
+            self.assertFalse(history[1]["passed_regression_gate"])
+            self.assertFalse(history[1]["is_best"])
+            self.assertTrue(any("val_euler_x0_mse" in r for r in history[1]["reasons"]))
+
+            logs = stderr_buf.getvalue()
+            self.assertIn("euler_x0_mse=0.42000", logs)
+            self.assertIn("euler_vel_l1=0.28000", logs)
+            self.assertIn("euler_hf_ratio=1.03000", logs)
+            self.assertIn("euler_x0_mse=1.20000", logs)
+
+    def test_resume_revalidates_restored_best_metrics_against_euler_rules_and_rescores(self) -> None:
+        import contextlib
+        import io
+        from tools.training import h3_standalone_models as h3m
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            ds_path = self._make_small_dataset_pt(tmp_dir / "ds.pt")
+            recipe_2 = self._make_fast_dit_recipe(steps=2, checkpoint_every=2, eval_every=2)
+            recipe_2.evaluation["euler_sigmas"] = [0.75, 0.35, 0.0]
+            recipe_4 = self._make_fast_dit_recipe(steps=4, checkpoint_every=2, eval_every=2)
+            recipe_4.evaluation["euler_sigmas"] = [0.75, 0.35, 0.0]
+            plan = train_cfg.resolve_runtime_plan(recipe_2, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+            target_blocks = [int(b) for b in recipe_2.model["target_blocks"]]
+
+            baseline_metrics = {
+                "val_rf_velocity_mse": 0.50,
+                "val_post_seam_x0_mse": 0.40,
+                "val_cross_seam_velocity_l1": 0.30,
+                "val_euler_x0_mse": 0.55,
+                "val_euler_cross_seam_velocity_l1": 0.35,
+                "val_euler_hf_grad_ratio": 1.00,
+            }
+            step2_passing = {
+                "val_rf_velocity_mse": 0.42,
+                "val_post_seam_x0_mse": 0.34,
+                "val_cross_seam_velocity_l1": 0.25,
+                "val_euler_x0_mse": 0.46,
+                "val_euler_cross_seam_velocity_l1": 0.30,
+                "val_euler_hf_grad_ratio": 1.02,
+            }
+            step4_regressed = {
+                "val_rf_velocity_mse": 0.65,
+                "val_post_seam_x0_mse": 0.55,
+                "val_cross_seam_velocity_l1": 0.45,
+                "val_euler_x0_mse": 0.90,
+                "val_euler_cross_seam_velocity_l1": 0.60,
+                "val_euler_hf_grad_ratio": 1.35,
+            }
+            step4_better = {
+                "val_rf_velocity_mse": 0.30,
+                "val_post_seam_x0_mse": 0.24,
+                "val_cross_seam_velocity_l1": 0.18,
+                "val_euler_x0_mse": 0.35,
+                "val_euler_cross_seam_velocity_l1": 0.22,
+                "val_euler_hf_grad_ratio": 1.01,
+            }
+
+            # Produce a step-2 checkpoint with a valid best.safetensors
+            dir_seed = tmp_dir / "seed_run"
+            seed_evals = iter([baseline_metrics, step2_passing])
+            with (
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(
+                    train_eval,
+                    "evaluate_dit_lora_windows",
+                    side_effect=lambda *a, **kw: dict(next(seed_evals)),
+                ),
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                train_mod.train_dit_lora(recipe_2, plan, ds_path, dir_seed, checkpoint_every=2, eval_every=2)
+
+            src_ckpt_dir = dir_seed / "checkpoints" / recipe_2.name
+            src_state_path = src_ckpt_dir / "step_0002.state.pt"
+
+            # Case A: Checkpoint state has Euler-regressing best_metrics -> discarded on resume
+            dir_bad = tmp_dir / "resume_bad_best"
+            shutil.copytree(dir_seed, dir_bad)
+            bad_state_path = dir_bad / "checkpoints" / recipe_2.name / "step_0002.state.pt"
+            bad_state = torch.load(str(bad_state_path), map_location="cpu", weights_only=True)
+            bad_state["best_metrics"] = {
+                **step2_passing,
+                "val_euler_x0_mse": 0.99,
+                "val_euler_hf_grad_ratio": 1.50,
+            }
+            torch.save(bad_state, str(bad_state_path))
+
+            bad_evals = iter([baseline_metrics, step4_regressed])
+            stderr_bad = io.StringIO()
+            with (
+                contextlib.redirect_stderr(stderr_bad),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(
+                    train_eval,
+                    "evaluate_dit_lora_windows",
+                    side_effect=lambda *a, **kw: dict(next(bad_evals)),
+                ),
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                _, metrics_bad = train_mod.train_dit_lora(
+                    recipe_4, plan, ds_path, dir_bad, checkpoint_every=2, eval_every=2, resume="latest"
+                )
+            self.assertIsNone(metrics_bad["_checkpoint_summary"]["best_step"])
+            self.assertEqual(metrics_bad["_checkpoint_summary"]["exported_source"], "final")
+            self.assertFalse((dir_bad / "checkpoints" / recipe_4.name / "best.safetensors").exists())
+            self.assertIn("discarding restored best checkpoint at step 2", stderr_bad.getvalue())
+
+            # Case B: Checkpoint state has passing best_metrics but stale mismatched best_score -> rescaled on resume
+            dir_rescale = tmp_dir / "resume_rescale"
+            shutil.copytree(dir_seed, dir_rescale)
+            rescale_state_path = dir_rescale / "checkpoints" / recipe_2.name / "step_0002.state.pt"
+            rescale_state = torch.load(str(rescale_state_path), map_location="cpu", weights_only=True)
+            rescale_state["best_score"] = 0.01  # Artificially tiny legacy score
+            torch.save(rescale_state, str(rescale_state_path))
+
+            rescale_evals = iter([baseline_metrics, step4_better])
+            with (
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(
+                    train_eval,
+                    "evaluate_dit_lora_windows",
+                    side_effect=lambda *a, **kw: dict(next(rescale_evals)),
+                ),
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                _, metrics_rescale = train_mod.train_dit_lora(
+                    recipe_4, plan, ds_path, dir_rescale, checkpoint_every=2, eval_every=2, resume="latest"
+                )
+            # Step 4 is genuinely better than step 2, so rescoring step 2 allows step 4 to become new best
+            self.assertEqual(metrics_rescale["_checkpoint_summary"]["best_step"], 4)
+            self.assertEqual(metrics_rescale["_checkpoint_summary"]["exported_source"], "best")
+            self.assertEqual(metrics_rescale["val_euler_x0_mse_after"], 0.35)
+
+    def test_empty_seam_adapter_evaluation_fails_closed_across_eval_gate_and_packaging(self) -> None:
+        from h3_continuity.learned_continuity import H3SeamTransitionAdapter
+        from tools.training import gates as gates_mod
+
+        adapter = H3SeamTransitionAdapter(window_tokens=6, rank_channels=16)
+        torch.manual_seed(99)
+
+        short_clip = torch.randn(1, 24, 13, 4, 4)
+        partial_pair = {
+            "seq": "partial_seq",
+            "split": "test",
+            "ctx_tok": 7,
+            "curr_latent_is_full_clip": False,
+            "curr_window": torch.randn(1, 24, 15, 4, 4),
+        }
+        short_pair = {
+            "seq": "short_pair_seq",
+            "split": "test",
+            "ctx_tok": 7,
+            "curr_window": torch.randn(1, 24, 10, 4, 4),  # < ctx_tok + 4 (11)
+        }
+
+        # 1. evaluate_seam_adapter returns max_carry_err=None and all-None pair metrics when 0 clips and 0 pairs run
+        for label, clips_in, pairs_in in (
+            ("completely_empty", [], []),
+            ("short_clips_only", [short_clip], []),
+            ("filtered_pairs_only", [short_clip], [partial_pair, short_pair]),
+        ):
+            with self.subTest(eval_case=label):
+                details: dict = {}
+                vae = _MockVideoVAE()
+                metrics = train_eval.evaluate_seam_adapter(
+                    adapter,
+                    vae,
+                    clips_in,
+                    pairs_in,
+                    max_eval_clips=4,
+                    max_real_pairs=4,
+                    device="cpu",
+                    details_out=details,
+                )
+                self.assertEqual(details["clips_evaluated"], 0)
+                self.assertEqual(details["real_pairs_evaluated"], 0)
+                self.assertEqual(vae.decode_calls, 0)
+                self.assertIsNone(metrics["max_carry_err"])
+                for key in (
+                    "perturbed_seam_psnr_db_before",
+                    "perturbed_seam_psnr_db_after",
+                    "real_pairs_seam_pop_ratio_before",
+                    "real_pairs_seam_pop_ratio_after",
+                    "real_pairs_luma_step_u8_before",
+                    "real_pairs_luma_step_u8_after",
+                ):
+                    self.assertIsNone(metrics[key])
+
+        # 2. evaluate_seam_adapter_dataset raises ValueError when all clips < 14 and all pairs are filtered out
+        seam_recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_transition_adapter.yaml")
+        seam_artifact = WEIGHTS_DIR / "h3_seam_transition_adapter_v1.safetensors"
+        seam_plan = train_cfg.resolve_runtime_plan(seam_recipe, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+        with mock.patch.object(
+            train_eval,
+            "_load_eval_splits",
+            return_value=([short_clip], [partial_pair, short_pair], {}),
+        ):
+            with self.assertRaises(ValueError):
+                train_eval.evaluate_seam_adapter_dataset(
+                    seam_recipe,
+                    seam_artifact,
+                    "/tmp/filtered_empty_seam_ds.pt",
+                    plan=seam_plan,
+                    vae=_MockVideoVAE(),
+                )
+
+        # 3. evaluate_regression_gate rejects all-None seam adapter payloads with max_carry_err=0.0 or None
+        all_none_pairs = {
+            "perturbed_seam_psnr_db_before": None,
+            "perturbed_seam_psnr_db_after": None,
+            "real_pairs_seam_pop_ratio_before": None,
+            "real_pairs_seam_pop_ratio_after": None,
+            "real_pairs_luma_step_u8_before": None,
+            "real_pairs_luma_step_u8_after": None,
+        }
+        payload_zero_carry = {"max_carry_err": 0.0, **all_none_pairs}
+        payload_none_carry = {"max_carry_err": None, **all_none_pairs}
+
+        for passed_kind in ("seam_adapter", None):
+            gate_zero = gates_mod.evaluate_regression_gate(
+                payload_zero_carry, kind=passed_kind, packaging_requested=True
+            )
+            self.assertTrue(gate_zero["checked"])
+            self.assertFalse(gate_zero["passed"])
+            self.assertTrue(gate_zero["blocked_packaging"])
+            self.assertTrue(gate_zero["reasons"])
+
+            gate_none = gates_mod.evaluate_regression_gate(
+                payload_none_carry,
+                kind=passed_kind,
+                allow_regression=True,
+                packaging_requested=True,
+            )
+            self.assertTrue(gate_none["checked"])
+            self.assertFalse(gate_none["passed"])
+            self.assertFalse(gate_none["overridden"])
+            self.assertTrue(gate_none["blocked_packaging"])
+            self.assertTrue(any("max_carry_err" in r for r in gate_none["reasons"]))
+
+        # Real-pairs-only runs (perturbed PSNR is None, real-pair metrics improved) must still pass
+        seam_real_pairs_only = {
+            "max_carry_err": 0.0,
+            "perturbed_seam_psnr_db_before": None,
+            "perturbed_seam_psnr_db_after": None,
+            "real_pairs_seam_pop_ratio_before": 2.53,
+            "real_pairs_seam_pop_ratio_after": 1.70,
+            "real_pairs_luma_step_u8_before": 4.67,
+            "real_pairs_luma_step_u8_after": 2.57,
+        }
+        for passed_kind in ("seam_adapter", None):
+            gate_rp = gates_mod.evaluate_regression_gate(
+                seam_real_pairs_only, kind=passed_kind, packaging_requested=True
+            )
+            self.assertTrue(gate_rp["checked"])
+            self.assertTrue(gate_rp["passed"])
+            self.assertFalse(gate_rp["blocked_packaging"])
+
+        # 4. extract_metrics_payload refuses packaging on all-None seam adapter payloads (flat, train, dataset)
+        for label, bad_payload, expected_kind in (
+            ("flat_zero_carry_explicit", payload_zero_carry, "seam_adapter"),
+            ("flat_zero_carry_inferred", payload_zero_carry, None),
+            ("flat_none_carry_explicit", payload_none_carry, "seam_adapter"),
+            ("flat_none_carry_inferred", payload_none_carry, None),
+            ("train_results_zero_carry", {"kind": "seam_adapter", "metrics": payload_zero_carry}, "seam_adapter"),
+            ("train_results_none_carry", {"kind": "seam_adapter", "metrics": payload_none_carry}, "seam_adapter"),
+            (
+                "dataset_summary_zero_carry",
+                {
+                    "kind": "seam_adapter",
+                    "dataset": "/tmp/ds.pt",
+                    "evaluation_config": {"used_train_split_fallback": False},
+                    "summary": payload_zero_carry,
+                },
+                "seam_adapter",
+            ),
+            (
+                "dataset_summary_none_carry",
+                {
+                    "kind": "seam_adapter",
+                    "dataset": "/tmp/ds.pt",
+                    "evaluation_config": {"used_train_split_fallback": False},
+                    "summary": payload_none_carry,
+                },
+                "seam_adapter",
+            ),
+        ):
+            with self.subTest(packaging_case=label):
+                with self.assertRaises(ValueError):
+                    train_pkg.extract_metrics_payload(bad_payload, expected_kind=expected_kind)
 
 
 class SafetensorsDirectSlicingTests(unittest.TestCase):

@@ -209,11 +209,12 @@ def _check_dit_lora_regression(
     before: dict[str, Any],
     after: dict[str, Any],
 ) -> tuple[bool, list[str], float]:
-    """Compare DiT LoRA validation metrics against baseline (all lower-is-better).
+    """Compare DiT LoRA validation metrics against baseline using ``GATE_PROFILES['dit_lora']``.
 
     Returns ``(passed, reasons, normalized_score)`` where ``passed`` is True iff all
-    tracked metrics are finite real numbers (excluding ``bool``), none regressed above
-    baseline, and at least one metric strictly improved.
+    present tracked metrics are finite real numbers (excluding ``bool``), none regressed
+    under their profile rules (including Euler rollout rules when present), and at least
+    one metric strictly improved.
     """
     reasons: list[str] = []
     ratios: list[float] = []
@@ -221,7 +222,8 @@ def _check_dit_lora_regression(
     compared = 0
     non_finite_seen = False
 
-    for key in DIT_LORA_REGRESSION_METRICS:
+    for rule in GATE_PROFILES["dit_lora"].pair_rules:
+        key = rule.key
         has_b = key in before
         has_a = key in after
         if not has_b and not has_a:
@@ -240,12 +242,20 @@ def _check_dit_lora_regression(
             non_finite_seen = True
             reasons.append(f"{key} non-finite: after={a_raw!r}, before={b_raw!r}")
             continue
-        if a_val > b_val:
-            reasons.append(f"{key} regressed: after={a_val:.5f} > before={b_val:.5f} (delta={a_val - b_val:+.5f})")
-        elif a_val < b_val:
+        reg_reason, improved = _evaluate_pair_rule(rule, b_val, a_val)
+        if reg_reason is not None:
+            reasons.append(reg_reason)
+        if improved:
             improved_any = True
-        denom = abs(b_val)
-        ratios.append((a_val / denom) if denom > 1e-8 else a_val)
+        if rule.direction == "lower":
+            denom = abs(b_val)
+            ratios.append((a_val / denom) if denom > 1e-8 else a_val)
+        elif rule.direction == "bounded_ratio":
+            target = 1.0 if rule.target is None else float(rule.target)
+            ratios.append(1.0 + abs(a_val - target))
+        elif rule.direction == "higher":
+            denom = abs(a_val)
+            ratios.append((b_val / denom) if denom > 1e-8 else -a_val)
 
     if compared > 0 and not reasons and not improved_any:
         reasons.append("no validation metric improved over baseline")
@@ -460,6 +470,7 @@ def evaluate_regression_gate(
 
     has_any_before = any(f"{rule.key}_before" in metrics for rule in pair_rules)
     present_pairs: list[tuple[PairMetricRule, Any, Any]] = []
+    skipped_both_none_pairs = 0
     for rule in pair_rules:
         b_key = f"{rule.key}_before"
         a_key = f"{rule.key}_after"
@@ -471,6 +482,7 @@ def evaluate_regression_gate(
             b_raw = metrics[b_key]
             a_raw = metrics[a_key]
             if rule.allow_both_none and b_raw is None and a_raw is None:
+                skipped_both_none_pairs += 1
                 continue
             present_pairs.append((rule, b_raw, a_raw))
         elif has_b or has_a:
@@ -524,6 +536,9 @@ def evaluate_regression_gate(
             if not pair_reasons and not improved_any:
                 pair_reasons.append("no validation metric improved over baseline")
             reasons.extend(pair_reasons)
+    elif skipped_both_none_pairs > 0:
+        checked = True
+        reasons.append("no measurable validation metric pairs available to evaluate")
 
     for path, val in find_non_finite_metric_items(metrics):
         has_non_overridable = True
