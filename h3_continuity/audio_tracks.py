@@ -171,6 +171,55 @@ def samples(source, windows, first, last, placement=None):
     rate, wave = source['sample_rate'], source['waveform']
     chunk = wave.new_zeros((*wave.shape[:-1], last-first))
     for window in windows:
+        raw_speed = window.get('speed', 1.0)
+        win_speed = (
+            max(0.25, min(4.0, float(raw_speed)))
+            if isinstance(raw_speed, (int, float))
+            and not isinstance(raw_speed, bool)
+            and math.isfinite(raw_speed)
+            and float(raw_speed) > 0.0
+            else 1.0
+        )
+        is_rev = bool(window.get('reverse'))
+        win_start = round(window['start']*rate)
+        win_end = round((window['start']+window['duration'])*rate)
+        if is_rev or abs(win_speed - 1.0) > 1e-9:
+            out_left = max(first, win_start)
+            out_right = min(last, win_end)
+            win_target_samples = win_end - win_start
+            if out_right <= out_left or win_target_samples <= 0:
+                continue
+            src_dur = float(window.get('source_duration', window['duration'] * win_speed))
+            if placement:
+                original = placement['start'] + window['source_start'] - placement['source_start']
+                base = round(placement['source_start']*rate) - round(placement['start']*rate)
+                source_first = round(original*rate) + base
+                source_last = round((original+src_dur)*rate) + base
+            else:
+                source_first = round(window['source_start']*rate)
+                source_last = round((window['source_start']+src_dur)*rate)
+            src_len = max(0, source_last - source_first)
+            if src_len <= 0:
+                continue
+            src_slice = wave.new_zeros((*wave.shape[:-1], src_len))
+            valid_lo = max(0, source_first)
+            valid_hi = min(wave.shape[-1], source_last)
+            if valid_hi > valid_lo:
+                src_slice[..., valid_lo - source_first:valid_hi - source_first] = wave[..., valid_lo:valid_hi]
+            from . import audio_retime
+            retimed = audio_retime.retime_waveform(
+                src_slice.reshape(-1, src_len),
+                int(rate),
+                speed=win_speed,
+                reverse=is_rev,
+                pitch_preserve=True,
+                target_samples=win_target_samples,
+            ).to(device=wave.device, dtype=wave.dtype).reshape(*wave.shape[:-1], -1)
+            rel_start = out_left - win_start
+            copy_len = min(out_right - out_left, max(0, retimed.shape[-1] - rel_start))
+            if copy_len > 0:
+                chunk[..., out_left - first:out_left - first + copy_len] = retimed[..., rel_start:rel_start + copy_len]
+            continue
         if placement:
             original = placement['start'] + window['source_start'] - placement['source_start']
             base = round(placement['source_start']*rate) - round(placement['start']*rate)
@@ -182,23 +231,11 @@ def samples(source, windows, first, last, placement=None):
             source_first = round(window['source_start']*rate)
             offset = source_first-round(window['start']*rate)
             source_last = round((window['start']+window['duration'])*rate)+offset
-        win_start = round(window['start']*rate)
-        win_end = round((window['start']+window['duration'])*rate)
-        if window.get('reverse'):
-            src_lo = max(0, source_first)
-            src_hi = min(wave.shape[-1], source_last)
-            left = max(first, win_start, source_last + win_start - src_hi)
-            right = min(last, win_end, source_last + win_start - src_lo)
-            if right > left:
-                s_left = source_last + win_start - right
-                s_right = source_last + win_start - left
-                chunk[..., left-first:right-first] = wave[..., s_left:s_right].flip(-1)
-        else:
-            # A quantized destination can be one sample longer: pad, never borrow the next owner's sample.
-            left = max(first, win_start, source_first-offset, -offset)
-            right = min(last, win_end, source_last-offset, wave.shape[-1]-offset)
-            if right > left:
-                chunk[...,left-first:right-first] = wave[...,left+offset:right+offset]
+        # A quantized destination can be one sample longer: pad, never borrow the next owner's sample.
+        left = max(first, win_start, source_first-offset, -offset)
+        right = min(last, win_end, source_last-offset, wave.shape[-1]-offset)
+        if right > left:
+            chunk[...,left-first:right-first] = wave[...,left+offset:right+offset]
     return chunk
 
 
@@ -281,49 +318,70 @@ def _unsliced_clip_span(clip, resolved, windows, *, is_full_output=False):
     first_w = min(windows, key=lambda w: float(w["start"]))
     last_w = max(windows, key=lambda w: float(w["start"]) + float(w["duration"]))
     last_w_end = float(last_w["start"]) + float(last_w["duration"])
+    first_raw_speed = first_w.get("speed", 1.0)
+    first_speed = (
+        float(first_raw_speed)
+        if isinstance(first_raw_speed, (int, float))
+        and not isinstance(first_raw_speed, bool)
+        and math.isfinite(first_raw_speed)
+        and float(first_raw_speed) > 0.0
+        else 1.0
+    )
+    last_raw_speed = last_w.get("speed", 1.0)
+    last_speed = (
+        float(last_raw_speed)
+        if isinstance(last_raw_speed, (int, float))
+        and not isinstance(last_raw_speed, bool)
+        and math.isfinite(last_raw_speed)
+        and float(last_raw_speed) > 0.0
+        else 1.0
+    )
+    first_src_dur = float(first_w.get("source_duration", float(first_w["duration"]) * first_speed))
+    last_src_dur = float(last_w.get("source_duration", float(last_w["duration"]) * last_speed))
     box_resolved = [w for w in (resolved or ()) if w.get("box") is not None]
     if box_resolved:
         if is_full_output:
             return float(first_w["start"]), last_w_end
         by_box = {w["box"]: w for w in box_resolved}
         res_start = min(float(w["start"]) for w in box_resolved)
-        res_end = max(float(w["start"]) + float(w["duration"]) for w in box_resolved)
         r_first = by_box.get(first_w.get("box"))
         if r_first is not None:
+            earlier_boxes = max(0.0, float(r_first["start"]) - res_start)
             if first_w.get("reverse"):
                 r_first_end_off = float(r_first["offset"]) + float(r_first["duration"])
-                w_first_end_off = float(first_w["offset"]) + float(first_w["duration"])
-                first_tl = float(r_first["start"]) + (r_first_end_off - w_first_end_off)
+                w_first_end_off = float(first_w["offset"]) + first_src_dur
+                head_in_box_src = r_first_end_off - w_first_end_off
             else:
-                first_tl = float(r_first["start"]) + (float(first_w["offset"]) - float(r_first["offset"]))
-            span_start = float(first_w["start"]) - (first_tl - res_start)
+                head_in_box_src = float(first_w["offset"]) - float(r_first["offset"])
+            span_start = float(first_w["start"]) - earlier_boxes - (head_in_box_src / first_speed)
         else:
             res_src_start = min(float(w["source_start"]) for w in box_resolved)
-            span_start = float(first_w["start"]) - (float(first_w["source_start"]) - res_src_start)
+            span_start = float(first_w["start"]) - ((float(first_w["source_start"]) - res_src_start) / first_speed)
         r_last = by_box.get(last_w.get("box"))
         if r_last is not None:
             if last_w.get("reverse"):
-                last_tl_end = (
-                    float(r_last["start"])
-                    + float(r_last["duration"])
-                    - (float(last_w["offset"]) - float(r_last["offset"]))
-                )
+                tail_in_box_src = float(last_w["offset"]) - float(r_last["offset"])
             else:
-                last_tl_end = (
-                    float(r_last["start"])
-                    + (float(last_w["offset"]) - float(r_last["offset"]))
-                    + float(last_w["duration"])
-                )
-            span_end = last_w_end + (res_end - last_tl_end)
+                r_last_end_off = float(r_last["offset"]) + float(r_last["duration"])
+                w_last_end_off = float(last_w["offset"]) + last_src_dur
+                tail_in_box_src = r_last_end_off - w_last_end_off
+            later_boxes = [w for w in box_resolved if float(w["start"]) > float(r_last["start"]) + 1e-9]
+            if later_boxes:
+                later_start = min(float(w["start"]) for w in later_boxes)
+                later_end = max(float(w["start"]) + float(w["duration"]) for w in later_boxes)
+                later_sec = max(0.0, later_end - later_start)
+            else:
+                later_sec = 0.0
+            span_end = last_w_end + (tail_in_box_src / last_speed) + later_sec
         else:
             res_src_end = max(float(w["source_start"]) + float(w["duration"]) for w in box_resolved)
-            span_end = last_w_end + (res_src_end - (float(last_w["source_start"]) + float(last_w["duration"])))
+            span_end = last_w_end + ((res_src_end - (float(last_w["source_start"]) + last_src_dur)) / last_speed)
         return span_start, span_end
 
     clip_src_start = float(clip["source_start"])
     clip_src_end = clip_src_start + float(clip["duration"])
-    elapsed_before = float(first_w["source_start"]) - clip_src_start
-    remaining_after = clip_src_end - (float(last_w["source_start"]) + float(last_w["duration"]))
+    elapsed_before = (float(first_w["source_start"]) - clip_src_start) / first_speed
+    remaining_after = (clip_src_end - (float(last_w["source_start"]) + last_src_dur)) / last_speed
     span_start = float(first_w["start"]) - elapsed_before
     span_end = last_w_end + remaining_after
     return span_start, span_end
@@ -372,11 +430,20 @@ def _render_clip_windows(wave, rate, clip, windows, range_first, range_last, spa
     def _render_window(window, seg_first, seg_last):
         win_chunk = samples(src, [window], seg_first, seg_last, placement)
         win_src_elapsed = float(window['source_start']) - clip_src_start
+        raw_win_speed = window.get('speed', 1.0)
+        win_speed = (
+            float(raw_win_speed)
+            if isinstance(raw_win_speed, (int, float))
+            and not isinstance(raw_win_speed, bool)
+            and math.isfinite(raw_win_speed)
+            and float(raw_win_speed) > 0.0
+            else 1.0
+        )
         is_rev = bool(window.get('reverse'))
         if is_rev:
-            source_offset_sec = win_src_elapsed + (float(window['start']) + float(window['duration']) - span_end)
+            source_offset_sec = win_src_elapsed + (float(window['start']) + float(window['duration']) - span_end) * win_speed
         else:
-            source_offset_sec = win_src_elapsed - (float(window['start']) - span_start)
+            source_offset_sec = win_src_elapsed - (float(window['start']) - span_start) * win_speed
         return delivery.apply_clip_mix_envelope(
             win_chunk,
             rate,
@@ -390,6 +457,7 @@ def _render_clip_windows(wave, rate, clip, windows, range_first, range_last, spa
             source_offset_sec=source_offset_sec,
             reverse=is_rev,
             keyframe_duration_sec=clip_dur,
+            speed=win_speed,
         )
 
     if len(active) == 1:
