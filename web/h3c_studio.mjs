@@ -5079,7 +5079,7 @@ export class Studio {
         this._clearProgressTick();
         return;
       }
-      this.refresh();
+      this.refreshProgress();
     }, 1000);
     if (typeof timer?.unref === 'function') timer.unref();
     this._progressTickTimer = timer;
@@ -7436,6 +7436,10 @@ export class Studio {
       this._playerDirty = true;
       this._hideStageMaskPreview?.();
       this._syncExpandedLivePreview?.(watch);
+      this._syncLivePip?.(watch);
+    } else if (this.isStoryboardActive?.()) {
+      this._playerDirty = true;
+      this._hideStageMaskPreview?.();
       this._syncLivePip?.(watch);
     } else {
       this._playerDirty = false;

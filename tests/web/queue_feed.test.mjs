@@ -536,6 +536,90 @@ test('Studio.refreshProgress updates progress controls and live preview without 
   assert.equal(calls._syncLivePip, 50, 'refreshProgress must keep live PiP updated');
 });
 
+test('Studio._syncProgressTick invokes refreshProgress instead of refresh on 1 Hz ticks and clears timer when inactive', context => {
+  context.mock.timers.enable({apis: ['setInterval']});
+  const calls = {refresh: 0, refreshProgress: 0};
+  const fakeStudio = {
+    root: {hidden: false},
+    host: {},
+    progressBar: {},
+    _progressTickTimer: null,
+    _clearProgressTick: Studio.prototype._clearProgressTick,
+    refresh: () => { calls.refresh += 1; },
+    refreshProgress: () => { calls.refreshProgress += 1; },
+  };
+  Studio.prototype._syncProgressTick.call(fakeStudio, true);
+  assert.notEqual(fakeStudio._progressTickTimer, null, 'active tick should schedule interval');
+
+  context.mock.timers.tick(3000);
+  assert.equal(calls.refreshProgress, 3, 'each 1 Hz tick must call refreshProgress');
+  assert.equal(calls.refresh, 0, '1 Hz progress ticks must never call full refresh');
+
+  Studio.prototype._syncProgressTick.call(fakeStudio, false);
+  assert.equal(fakeStudio._progressTickTimer, null, 'inactive call must clear interval');
+
+  context.mock.timers.tick(2000);
+  assert.equal(calls.refreshProgress, 3, 'cleared timer must not fire again');
+  assert.equal(calls.refresh, 0);
+});
+
+test('Studio.refreshProgress skips refreshPlayer, syncStageMaskPreview, and storyboardView.render when Storyboard is active', () => {
+  const classes = new Set();
+  const calls = {
+    refreshPlayer: 0,
+    syncStageMaskPreview: 0,
+    _hideStageMaskPreview: 0,
+    _syncLivePip: 0,
+    storyboardRender: 0,
+  };
+  const pipWatches = [];
+  const progressEl = {
+    textContent: '',
+    classList: {
+      toggle: (name, force) => { force ? classes.add(name) : classes.delete(name); return force; },
+      contains: name => classes.has(name),
+    },
+  };
+  const activeWatch = {...idleWatch(), running: true, remaining: 1, step: 7, max: 20};
+  const fakeStudio = {
+    root: {hidden: false},
+    _playerDirty: false,
+    progressEl,
+    stopButton: {hidden: true, title: ''},
+    isTimelineExpanded: () => false,
+    isStoryboardActive: () => true,
+    refreshPlayer: () => { calls.refreshPlayer += 1; },
+    syncStageMaskPreview: () => { calls.syncStageMaskPreview += 1; },
+    _hideStageMaskPreview: () => { calls._hideStageMaskPreview += 1; },
+    _syncLivePip: watch => {
+      calls._syncLivePip += 1;
+      pipWatches.push(watch);
+    },
+    storyboardView: {
+      render: () => { calls.storyboardRender += 1; },
+    },
+    host: {
+      feedNote: null,
+      watch: () => activeWatch,
+      runningBox: () => 1,
+      titleOf: () => 'Clip 1',
+      progress: () => 'Rendering Clip 1 · 7/20',
+      editor: {host: {projectAttached: false}},
+    },
+  };
+
+  Studio.prototype.refreshProgress.call(fakeStudio);
+
+  assert.equal(progressEl.textContent, 'Rendering Clip 1 · 7/20');
+  assert.equal(fakeStudio._playerDirty, true, 'refreshProgress must mark player dirty while Storyboard is active');
+  assert.equal(calls._hideStageMaskPreview, 1, 'refreshProgress must hide stage mask preview while Storyboard is active');
+  assert.equal(calls._syncLivePip, 1, 'refreshProgress must keep live PiP updated while Storyboard is active');
+  assert.equal(pipWatches[0], activeWatch);
+  assert.equal(calls.refreshPlayer, 0, 'refreshProgress must skip refreshPlayer while Storyboard is active');
+  assert.equal(calls.syncStageMaskPreview, 0, 'refreshProgress must skip syncStageMaskPreview while Storyboard is active');
+  assert.equal(calls.storyboardRender, 0, 'refreshProgress must never call storyboardView.render');
+});
+
 test('post receives the 0-based step index and ahead: 1 never posts step 2 after step 1 fails', async () => {
   const handlers = new Map();
   const calls = [];
