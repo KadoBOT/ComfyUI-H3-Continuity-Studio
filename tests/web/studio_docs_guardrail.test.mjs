@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {formatActionCombos} from '../../web/h3c_shortcuts.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const readRepoFile = (relPath) => fs.readFileSync(path.join(ROOT, relPath), 'utf8');
@@ -64,23 +65,6 @@ function extractContinuityWeightFriendlyNames(weightsSource) {
     names.set(entry[1], entry[2]);
   }
   return names;
-}
-
-/**
- * Extracts shortcut key arrays for a command id from web/h3c_shortcuts_modal.mjs.
- */
-function extractCommandShortcuts(shortcutsSource, commandId) {
-  const idPattern = new RegExp(
-    `id:\\s*['"]${escapeRegExp(commandId)}['"][\\s\\S]*?shortcuts:\\s*(\\[[\\s\\S]*?\\])\\s*,`,
-  );
-  const match = shortcutsSource.match(idPattern);
-  assert.ok(match, `Could not find shortcuts for command "${commandId}" in web/h3c_shortcuts_modal.mjs`);
-  const combos = [];
-  for (const comboMatch of match[1].matchAll(/\[([^\]]+)\]/g)) {
-    const keys = [...comboMatch[1].matchAll(/['"]([^'"]+)['"]/g)].map((m) => m[1]);
-    if (keys.length) combos.push(keys);
-  }
-  return combos;
 }
 
 function hasFormattedUiLabel(content, label) {
@@ -241,17 +225,16 @@ test('Studio tour documents live Bulk Inspector labels and continuity weight lab
   );
 });
 
-test('Video editing guide documents core disable and Copy/Paste Attributes shortcuts from h3c_shortcuts_modal.mjs', () => {
-  const shortcutsSource = readRepoFile('web/h3c_shortcuts_modal.mjs');
+test('Video editing guide documents core disable and Copy/Paste Attributes shortcuts from h3c_shortcuts.mjs', () => {
   const editingContent = readRepoFile('guide/build/video-editing.md');
 
-  for (const commandId of ['toggle-disable', 'copy-attributes', 'paste-attributes']) {
-    const combos = extractCommandShortcuts(shortcutsSource, commandId);
-    assert.ok(combos.length > 0, `Expected at least one shortcut for ${commandId}`);
+  for (const actionId of ['toggleDisable', 'copyAttributes', 'pasteAttributes']) {
+    const {combos} = formatActionCombos(actionId, {preset: 'h3-default', mode: 'single'});
+    assert.ok(combos.length > 0, `Expected at least one shortcut for ${actionId}`);
     for (const keys of combos) {
       assert.ok(
         hasShortcutDocumentation(editingContent, keys),
-        `guide/build/video-editing.md must document shortcut ${keys.join('+')} (${commandId}) from web/h3c_shortcuts_modal.mjs`,
+        `guide/build/video-editing.md must document shortcut ${keys.join('+')} (${actionId}) from web/h3c_shortcuts.mjs`,
       );
     }
   }
