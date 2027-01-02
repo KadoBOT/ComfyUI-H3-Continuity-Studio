@@ -1,7 +1,7 @@
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=9c4c93a4ede6';
 import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=f5e913307a62';
 import {LibraryManager} from './h3c_library_manager.mjs?v=68f0806d4025';
-import {MediaPoolDrawer} from './h3c_media_pool.mjs?v=1ac978ec32fb';
+import {MediaPoolDrawer} from './h3c_media_pool.mjs?v=776672776aad';
 import {GenerationHistoryDrawer} from './h3c_generation_history.mjs?v=f339905e93ec';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
