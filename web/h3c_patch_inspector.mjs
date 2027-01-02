@@ -11,7 +11,7 @@ import {ensureFocusStyle, setAccessibleLabel, setText} from './h3c_dom.mjs?v=59d
 import {captureFocusOrigin, restoreFocus} from './h3c_focus.mjs?v=6ff91d818c20';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
 import {createModalFocusManager, getActiveModalLayers} from './h3c_focus_trap.mjs?v=b350e23a78be';
-import {markCommittedNumberInput} from './h3c_history.mjs?v=a95ce4ce3274';
+import {historyShortcut, markCommittedNumberInput} from './h3c_history.mjs?v=a95ce4ce3274';
 import {OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError, missingSocketFromError} from './h3c_copy.mjs?v=57ebc74834cd';
 import {normalizeVisualBoxes} from './h3c_stage_annotations.mjs?v=d4d528502571';
 import {bindLabeledControl} from './h3c_a11y.mjs?v=07682f0adb7b';
@@ -180,7 +180,21 @@ const CSS = `
 .h3cp-mask-overlay { position: absolute; inset: 0; z-index: 8; display: flex; flex-direction: column; align-items: center; justify-content: center; background: rgba(12, 14, 18, 0.24); }
 .h3cp-mask-overlay-bar { position: absolute; top: 8px; left: 8px; right: 8px; z-index: 2; display: flex; flex-direction: column; gap: 5px; padding: 6px 8px; border-radius: 6px; background: rgba(20, 23, 30, 0.94); border: 1px solid #444d5e; font-size: 11px; color: #dfe3ea; max-height: calc(100% - 16px); overflow-y: auto; }
 .h3cp-mask-bar-row { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; min-width: 0; }
+.h3cp-mask-bar-row-primary { justify-content: space-between; gap: 6px; }
+.h3cp-mask-bar-group { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; min-width: 0; }
+.h3cp-mask-bar-sep { width: 1px; height: 16px; background: #444d5e; margin: 0 2px; flex: 0 0 auto; }
+.h3cp-mask-overlay-bar .h3ct-button { min-height: 24px; }
 .h3cp-mask-overlay-bar .h3ct-button[aria-pressed="true"] { background: #2a3a55; border-color: #5b84c9; color: #e3edff; }
+.h3cp-mask-unsaved { font-size: 11px; font-weight: 500; color: #c3cad4; white-space: nowrap; padding: 0 4px; }
+.h3cp-mask-confirm-strip { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  padding: 6px 8px; border-radius: 5px; background: rgba(38, 28, 16, 0.96); border: 1px solid #d9a04a; }
+.h3cp-mask-confirm-strip[hidden] { display: none !important; }
+.h3cp-mask-confirm-text { font-size: 12px; font-weight: 500; color: #f6e3bf; }
+.h3cp-mask-confirm-actions { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.h3cx-studio .h3cp-mask-overlay-bar .h3cp-mask-discard-btn,
+.h3cp-mask-overlay-bar .h3cp-mask-discard-btn { border-color: #e57373; color: #ffb4ab; background: rgba(147, 0, 10, 0.24); }
+.h3cx-studio .h3cp-mask-overlay-bar .h3cp-mask-discard-btn:hover:not(:disabled),
+.h3cp-mask-overlay-bar .h3cp-mask-discard-btn:hover:not(:disabled) { background: rgba(147, 0, 10, 0.44); color: #ffdad6; }
 .h3cp-mask-rect-controls { display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; }
 .h3cp-mask-rect-field { display: inline-flex; align-items: center; gap: 3px; font-size: 11px; color: #c3cad4; white-space: nowrap; }
 .h3cx-studio .h3cp-mask-overlay-bar input.h3cp-mask-rect-num,
@@ -590,12 +604,24 @@ export class PatchInspector {
     this._maskDragStart = null;
     this._maskDragCurrent = null;
     this._maskStrokes = [];
+    this._maskRedoStrokes = [];
+    this._maskSavedDepth = 0;
+    this._maskUnsavedGuardOpen = false;
+    this._pendingMaskExit = null;
     this._maskBaseImage = null;
     this._maskBaseFileKey = null;
     this._maskBaseBbox = null;
     this._maskBaseTransform = null;
     this._maskSaveTargetFrame = null;
     this._maskSaveOverlayBtn = null;
+    this._maskUndoBtn = null;
+    this._maskRedoBtn = null;
+    this._maskOverlayClearBtn = null;
+    this._maskUnsavedBadgeEl = null;
+    this._maskConfirmStripEl = null;
+    this._maskConfirmSaveBtn = null;
+    this._maskConfirmDiscardBtn = null;
+    this._maskConfirmKeepBtn = null;
     this._maskVideoMetaTarget = null;
     this._onMaskVideoMeta = null;
     this._maskNotes = new Map();
@@ -729,13 +755,17 @@ export class PatchInspector {
     if (syncHint) this._syncRenderBlockedUi();
   }
 
-  show(boxId, patchId) {
+  show(boxId, patchId, {force = false} = {}) {
     const prevKey = this._targetKey();
     const nextKey = boxId && patchId ? `${boxId}:${patchId}` : null;
+    if (prevKey !== nextKey && this._maskOpen && this._maskDirty && !force) {
+      this.requestDirtyMaskExit({kind: 'show', boxId, patchId});
+      return false;
+    }
     this.target = nextKey ? {boxId, patchId} : null;
     if (prevKey !== nextKey) {
       this.closeVisualBoxesOverlay();
-      this.closeMaskEditor({restoreFocus: false});
+      this.closeMaskEditor({restoreFocus: false, force: true});
       this._resetMaskCanvasState({resetParams: true});
       this._boxFeatherPx = 16;
       this._advMaskAutoKey = null;
@@ -752,6 +782,7 @@ export class PatchInspector {
       this._stillProbeKey = null;
     }
     this.render();
+    return true;
   }
 
   invalidateStillProbe({rerender = true} = {}) {
@@ -1540,7 +1571,12 @@ export class PatchInspector {
   _resetMaskCanvasState({resetParams = true} = {}) {
     this._maskLoadTicket += 1;
     this._maskStrokes = [];
+    this._maskRedoStrokes = [];
+    this._maskSavedDepth = 0;
     this._maskDirty = false;
+    this._maskUnsavedGuardOpen = false;
+    this._pendingMaskExit = null;
+    if (this._maskConfirmStripEl) this._maskConfirmStripEl.hidden = true;
     this._maskDrawing = false;
     this._maskDragStart = null;
     this._maskDragCurrent = null;
@@ -1556,6 +1592,7 @@ export class PatchInspector {
     }
     if (this._maskCanvasEl) this._redrawMaskCanvas();
     if (this._maskReticleCanvasEl) this._redrawMaskReticle();
+    this._syncMaskOverlayControls();
   }
 
   _resolveMaskBaseSpec(ctx, existing, keyframeFrame = null) {
@@ -1664,22 +1701,27 @@ export class PatchInspector {
     }
     const scaleX = oldW > 0 ? vw / oldW : 1;
     const scaleY = oldH > 0 ? vh / oldH : 1;
-    if (this._maskStrokes.length && (scaleX !== 1 || scaleY !== 1)) {
+    if ((this._maskStrokes.length || this._maskRedoStrokes.length) && (scaleX !== 1 || scaleY !== 1)) {
       const rScale = Math.min(scaleX, scaleY);
-      for (const stroke of this._maskStrokes) {
-        if (stroke.tool === 'rect') {
-          stroke.x *= scaleX;
-          stroke.y *= scaleY;
-          stroke.w *= scaleX;
-          stroke.h *= scaleY;
-        } else if (Array.isArray(stroke.points)) {
-          stroke.radius = Math.max(1, (Number(stroke.radius) || 12) * rScale);
-          for (const pt of stroke.points) {
-            pt.x *= scaleX;
-            pt.y *= scaleY;
+      const scaleList = (list) => {
+        for (const stroke of list) {
+          if (stroke.tool === 'clear') continue;
+          if (stroke.tool === 'rect') {
+            stroke.x *= scaleX;
+            stroke.y *= scaleY;
+            stroke.w *= scaleX;
+            stroke.h *= scaleY;
+          } else if (Array.isArray(stroke.points)) {
+            stroke.radius = Math.max(1, (Number(stroke.radius) || 12) * rScale);
+            for (const pt of stroke.points) {
+              pt.x *= scaleX;
+              pt.y *= scaleY;
+            }
           }
         }
-      }
+      };
+      scaleList(this._maskStrokes);
+      scaleList(this._maskRedoStrokes);
     }
     if (this._maskCursor && (scaleX !== 1 || scaleY !== 1)) {
       this._maskCursor = {
@@ -1900,10 +1942,7 @@ export class PatchInspector {
       const y = Math.max(0, Math.min(canvas.height - 1, Math.round(pt.y - radius)));
       const w = Math.max(1, Math.min(canvas.width - x, radius * 2));
       const h = Math.max(1, Math.min(canvas.height - y, radius * 2));
-      this._maskStrokes.push({tool: 'rect', x, y, w, h});
-      this._maskDirty = true;
-      this._redrawMaskCanvas();
-      this._syncMaskClearButtonState();
+      this._pushMaskStroke({tool: 'rect', x, y, w, h});
       this._announceMask(`Painted rectangle at X ${x}, Y ${y}, ${w} by ${h} pixels.`);
       return;
     }
@@ -1913,16 +1952,13 @@ export class PatchInspector {
       this._announceMask(`Stopped continuous ${this._maskTool} stroke at X ${pt.x}, Y ${pt.y}.`);
       return;
     }
-    this._maskStrokes.push({
+    this._pushMaskStroke({
       tool: this._maskTool,
       radius,
       points: [pt],
     });
-    this._maskDirty = true;
     if (toggleContinuous) this._maskKeyStrokeActive = true;
-    this._redrawMaskCanvas();
     this._redrawMaskReticle();
-    this._syncMaskClearButtonState();
     this._announceMask(
       toggleContinuous
         ? `Started continuous ${this._maskTool} stroke at X ${pt.x}, Y ${pt.y}.`
@@ -1930,12 +1966,198 @@ export class PatchInspector {
     );
   }
 
-  _syncMaskClearButtonState() {
-    if (!this.maskClearBtn) return;
+  _hasEffectiveMaskContent() {
+    if (this._maskBaseImage || this._maskBaseBbox) return true;
+    let hasDraw = false;
+    for (const stroke of this._maskStrokes) {
+      if (stroke.tool === 'clear') hasDraw = false;
+      else hasDraw = true;
+    }
+    return hasDraw;
+  }
+
+  _syncMaskDirtyFromStack() {
+    this._maskDirty = this._maskSavedDepth < 0 || this._maskStrokes.length !== this._maskSavedDepth;
+    if (!this._maskDirty && this._maskUnsavedGuardOpen) {
+      this._hideMaskUnsavedGuard({restoreFocus: false});
+    }
+  }
+
+  _pushMaskStroke(stroke) {
+    if (this._maskUnsavedGuardOpen) {
+      this._hideMaskUnsavedGuard({restoreFocus: false});
+    }
+    if (this._maskSavedDepth > this._maskStrokes.length) {
+      this._maskSavedDepth = -1;
+    }
+    this._maskStrokes.push(stroke);
+    this._maskRedoStrokes = [];
+    this._syncMaskDirtyFromStack();
+    this._redrawMaskCanvas();
+    this._syncMaskOverlayControls();
+  }
+
+  _describeMaskStroke(stroke) {
+    if (!stroke) return 'mask stroke';
+    if (stroke.tool === 'clear') return 'mask clear';
+    if (stroke.tool === 'rect') return 'rectangle mask';
+    if (stroke.tool === 'eraser') return 'eraser stroke';
+    return 'brush stroke';
+  }
+
+  undoMaskStroke() {
+    if (!this._maskStrokes.length || this._maskBusy) return false;
+    const ctx = this._resolve();
+    if (ctx?.readOnly) return false;
+    if (this._maskUnsavedGuardOpen) {
+      this._hideMaskUnsavedGuard({restoreFocus: false});
+    }
+    this._maskDrawing = false;
+    this._maskDragStart = null;
+    this._maskDragCurrent = null;
+    this._maskKeyStrokeActive = false;
+    const entry = this._maskStrokes.pop();
+    this._maskRedoStrokes.push(entry);
+    if (entry.tool === 'clear') {
+      this._maskBaseImage = entry.prevBaseImage ?? null;
+      this._maskBaseFileKey = entry.prevBaseFileKey ?? null;
+      this._maskBaseBbox = entry.prevBaseBbox ? [...entry.prevBaseBbox] : null;
+      this._maskBaseTransform = entry.prevBaseTransform ? {...entry.prevBaseTransform} : null;
+    }
+    this._syncMaskDirtyFromStack();
+    this._redrawMaskCanvas();
+    this._redrawMaskReticle();
+    this._syncMaskOverlayControls();
+    this._announceMask(`Undid ${this._describeMaskStroke(entry)}.`);
+    return true;
+  }
+
+  redoMaskStroke() {
+    if (!this._maskRedoStrokes.length || this._maskBusy) return false;
+    const ctx = this._resolve();
+    if (ctx?.readOnly) return false;
+    if (this._maskUnsavedGuardOpen) {
+      this._hideMaskUnsavedGuard({restoreFocus: false});
+    }
+    this._maskDrawing = false;
+    this._maskDragStart = null;
+    this._maskDragCurrent = null;
+    this._maskKeyStrokeActive = false;
+    const entry = this._maskRedoStrokes.pop();
+    this._maskStrokes.push(entry);
+    if (entry.tool === 'clear') {
+      this._maskBaseImage = null;
+      this._maskBaseFileKey = null;
+      this._maskBaseBbox = null;
+      this._maskBaseTransform = null;
+    }
+    this._syncMaskDirtyFromStack();
+    this._redrawMaskCanvas();
+    this._redrawMaskReticle();
+    this._syncMaskOverlayControls();
+    this._announceMask(`Redid ${this._describeMaskStroke(entry)}.`);
+    return true;
+  }
+
+  _syncMaskOverlayControls() {
     const ctx = this._resolve();
     const existingMask = ctx?.patch?.spatial_mask;
     const readOnly = Boolean(ctx?.readOnly);
-    this.maskClearBtn.disabled = readOnly || this._maskBusy || (!existingMask && !this._maskStrokes.length);
+    const disabledBase = readOnly || this._maskBusy;
+    if (this.maskClearBtn) {
+      this.maskClearBtn.disabled = disabledBase || (!existingMask && !this._maskStrokes.length);
+    }
+    if (this._maskUndoBtn) {
+      this._maskUndoBtn.disabled = disabledBase || this._maskStrokes.length === 0;
+    }
+    if (this._maskRedoBtn) {
+      this._maskRedoBtn.disabled = disabledBase || this._maskRedoStrokes.length === 0;
+    }
+    if (this._maskOverlayClearBtn) {
+      this._maskOverlayClearBtn.disabled = disabledBase || !this._hasEffectiveMaskContent();
+    }
+    if (this._maskSaveOverlayBtn) {
+      this._maskSaveOverlayBtn.disabled = disabledBase;
+    }
+    if (this._maskUnsavedBadgeEl) {
+      this._maskUnsavedBadgeEl.hidden = !this._maskDirty;
+    }
+    if (this._maskConfirmSaveBtn) this._maskConfirmSaveBtn.disabled = disabledBase;
+    if (this._maskConfirmDiscardBtn) this._maskConfirmDiscardBtn.disabled = disabledBase;
+    if (this._maskConfirmKeepBtn) this._maskConfirmKeepBtn.disabled = this._maskBusy;
+  }
+
+  _syncMaskClearButtonState() {
+    this._syncMaskOverlayControls();
+  }
+
+  requestDirtyMaskExit(pendingExit = {kind: 'close', restoreFocus: true, keepBaseTake: false}) {
+    if (!this._maskOpen) return false;
+    this._pendingMaskExit = pendingExit;
+    this._maskUnsavedGuardOpen = true;
+    this._ensureMaskOverlay();
+    if (this._maskConfirmStripEl) this._maskConfirmStripEl.hidden = false;
+    this._syncMaskOverlayControls();
+    this._maskConfirmSaveBtn?.focus?.();
+    this._announceMask('Unsaved mask strokes. Choose Save and close, Discard, or Keep editing.');
+    return true;
+  }
+
+  _hideMaskUnsavedGuard({restoreFocus: shouldRestoreFocus = true} = {}) {
+    const wasOpen = this._maskUnsavedGuardOpen;
+    this._maskUnsavedGuardOpen = false;
+    this._pendingMaskExit = null;
+    if (this._maskConfirmStripEl) this._maskConfirmStripEl.hidden = true;
+    if (wasOpen && shouldRestoreFocus && this._maskOpen) {
+      const target = this._maskOverlayToolButtons.get(this._maskTool) ?? this._maskCanvasEl ?? this._maskOverlayEl;
+      target?.focus?.();
+    }
+  }
+
+  _executePendingMaskExit(pending) {
+    if (!pending || pending.kind === 'close') {
+      this.closeMaskEditor({
+        restoreFocus: pending?.restoreFocus ?? true,
+        keepBaseTake: pending?.keepBaseTake ?? false,
+        force: true,
+      });
+      return;
+    }
+    if (pending.kind === 'show') {
+      this.show(pending.boxId, pending.patchId, {force: true});
+      return;
+    }
+    if (pending.kind === 'inspect' && this.studio?.inspect) {
+      this.closeMaskEditor({restoreFocus: false, force: true});
+      this._resetMaskCanvasState({resetParams: true});
+      this.studio.inspect(pending.target);
+      return;
+    }
+    this.closeMaskEditor({restoreFocus: false, force: true});
+  }
+
+  async _confirmMaskSaveAndClose() {
+    if (this._maskBusy) return;
+    const pending = this._pendingMaskExit ?? {kind: 'close', restoreFocus: true, keepBaseTake: false};
+    const saved = await this.saveSpatialMask();
+    if (!saved) {
+      this._syncMaskOverlayControls();
+      return;
+    }
+    this._maskUnsavedGuardOpen = false;
+    this._pendingMaskExit = null;
+    if (this._maskConfirmStripEl) this._maskConfirmStripEl.hidden = true;
+    this._executePendingMaskExit(pending);
+  }
+
+  _confirmMaskDiscard() {
+    if (this._maskBusy) return;
+    const pending = this._pendingMaskExit ?? {kind: 'close', restoreFocus: true, keepBaseTake: false};
+    this._maskUnsavedGuardOpen = false;
+    this._pendingMaskExit = null;
+    if (this._maskConfirmStripEl) this._maskConfirmStripEl.hidden = true;
+    this._resetMaskCanvasState({resetParams: false});
+    this._executePendingMaskExit(pending);
   }
 
   applyMaskRectPercent(xPct, yPct, wPct, hPct, presetLabel = null) {
@@ -1967,10 +2189,7 @@ export class PatchInspector {
       this._announceMask('Rectangle width and height must be greater than 0.');
       return false;
     }
-    this._maskStrokes.push({tool: 'rect', x, y, w, h});
-    this._maskDirty = true;
-    this._redrawMaskCanvas();
-    this._syncMaskClearButtonState();
+    this._pushMaskStroke({tool: 'rect', x, y, w, h});
     const regionDesc = presetLabel
       ? `Applied ${presetLabel} mask region (${Math.round(xp)}%, ${Math.round(yp)}%, ${Math.round(wp)}% by ${Math.round(hp)}%).`
       : `Applied rectangle mask at X ${Math.round(xp)}%, Y ${Math.round(yp)}%, width ${Math.round(wp)}%, height ${Math.round(hp)}%.`;
@@ -2006,14 +2225,31 @@ export class PatchInspector {
   }
 
   _handleMaskKeyDown(event) {
-    if (!this._maskOpen || !event || event.key !== 'Escape') return;
+    if (!this._maskOpen || !event) return;
     if (this._maskEscapeHandled.has(event)) return;
     if (this._hasBlockingDialogAboveMask(event.target)) return;
-    this._maskEscapeHandled.add(event);
-    event.preventDefault?.();
-    event.stopPropagation?.();
-    event.stopImmediatePropagation?.();
-    this.closeMaskEditor({restoreFocus: true});
+    if (event.key === 'Escape') {
+      this._maskEscapeHandled.add(event);
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      event.stopImmediatePropagation?.();
+      if (this._maskUnsavedGuardOpen) {
+        this._hideMaskUnsavedGuard({restoreFocus: true});
+        this._announceMask('Returned to editing spatial mask.');
+        return;
+      }
+      this.closeMaskEditor({restoreFocus: true});
+      return;
+    }
+    const histAction = historyShortcut(event);
+    if (histAction === 'undo' || histAction === 'redo') {
+      this._maskEscapeHandled.add(event);
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      event.stopImmediatePropagation?.();
+      if (histAction === 'undo') this.undoMaskStroke();
+      else this.redoMaskStroke();
+    }
   }
 
   _attachMaskEscapeListener() {
@@ -2041,7 +2277,8 @@ export class PatchInspector {
     overlay.setAttribute('aria-label', 'Spatial mask editor overlay');
 
     const bar = el('div', 'h3cp-mask-overlay-bar');
-    const primaryRow = el('div', 'h3cp-mask-bar-row');
+    const primaryRow = el('div', 'h3cp-mask-bar-row h3cp-mask-bar-row-primary');
+    const leftGroup = el('div', 'h3cp-mask-bar-group');
     const tools = [
       ['brush', 'Brush'],
       ['eraser', 'Eraser'],
@@ -2056,16 +2293,38 @@ export class PatchInspector {
       btn.dataset.maskTool = toolId;
       btn.setAttribute('aria-pressed', String(this._maskTool === toolId));
       this._maskOverlayToolButtons.set(toolId, btn);
-      primaryRow.append(btn);
+      leftGroup.append(btn);
     }
+    const barSep = el('span', 'h3cp-mask-bar-sep');
+    barSep.setAttribute('aria-hidden', 'true');
+    const undoBtn = button('', 'Undo last mask stroke (Ctrl+Z)', () => this.undoMaskStroke());
+    decorateIcon(undoBtn, 'undo', 'Undo', {text: true});
+    undoBtn.title = 'Undo last mask stroke (Ctrl+Z)';
+    undoBtn.dataset.maskAction = 'undo';
+    undoBtn.disabled = true;
+    this._maskUndoBtn = undoBtn;
+    const redoBtn = button('', 'Redo last mask stroke (Ctrl+Shift+Z)', () => this.redoMaskStroke());
+    decorateIcon(redoBtn, 'redo', 'Redo', {text: true});
+    redoBtn.title = 'Redo last mask stroke (Ctrl+Shift+Z)';
+    redoBtn.dataset.maskAction = 'redo';
+    redoBtn.disabled = true;
+    this._maskRedoBtn = redoBtn;
     const clearBtn = button('Clear', 'Clear painted mask', () => {
       this.clearSpatialMask({commit: false});
       this._announceMask('Mask canvas cleared.');
     });
+    this._maskOverlayClearBtn = clearBtn;
+    leftGroup.append(barSep, undoBtn, redoBtn, clearBtn);
+
+    const rightGroup = el('div', 'h3cp-mask-bar-group');
+    const unsavedBadge = el('span', 'h3cp-mask-unsaved', 'Unsaved changes');
+    unsavedBadge.hidden = !this._maskDirty;
+    this._maskUnsavedBadgeEl = unsavedBadge;
     const saveBtn = button('Save mask', 'Upload mask PNG and attach to this patch', () => this.saveSpatialMask(), 'h3ct-primary');
     this._maskSaveOverlayBtn = saveBtn;
     const doneBtn = button('Done', 'Close Stage mask editor overlay', () => this.closeMaskEditor({restoreFocus: true}));
-    primaryRow.append(clearBtn, saveBtn, doneBtn);
+    rightGroup.append(unsavedBadge, saveBtn, doneBtn);
+    primaryRow.append(leftGroup, rightGroup);
 
     const rectRow = el('div', 'h3cp-mask-bar-row');
     const rectControls = el('div', 'h3cp-mask-rect-controls');
@@ -2123,12 +2382,46 @@ export class PatchInspector {
       presetsWrap.append(presetBtn);
     }
     rectRow.append(rectControls, presetsWrap);
-    bar.append(primaryRow, rectRow);
+
+    const confirmStrip = el('div', 'h3cp-mask-confirm-strip');
+    confirmStrip.setAttribute('role', 'group');
+    confirmStrip.setAttribute('aria-label', 'Unsaved mask changes confirmation');
+    confirmStrip.hidden = !this._maskUnsavedGuardOpen;
+    const confirmText = el('span', 'h3cp-mask-confirm-text', 'Unsaved mask strokes.');
+    const confirmActions = el('div', 'h3cp-mask-confirm-actions');
+    const confirmSaveBtn = button(
+      'Save and close',
+      'Save spatial mask changes and continue',
+      () => this._confirmMaskSaveAndClose(),
+      'h3ct-primary',
+    );
+    const confirmDiscardBtn = button(
+      'Discard',
+      'Discard unsaved mask strokes and continue',
+      () => this._confirmMaskDiscard(),
+      'h3cp-mask-discard-btn',
+    );
+    const confirmKeepBtn = button(
+      'Keep editing',
+      'Return to editing the spatial mask',
+      () => {
+        this._hideMaskUnsavedGuard({restoreFocus: true});
+        this._announceMask('Returned to editing spatial mask.');
+      },
+    );
+    confirmActions.append(confirmSaveBtn, confirmDiscardBtn, confirmKeepBtn);
+    confirmStrip.append(confirmText, confirmActions);
+    this._maskConfirmStripEl = confirmStrip;
+    this._maskConfirmSaveBtn = confirmSaveBtn;
+    this._maskConfirmDiscardBtn = confirmDiscardBtn;
+    this._maskConfirmKeepBtn = confirmKeepBtn;
+
+    bar.append(primaryRow, rectRow, confirmStrip);
 
     const descEl = el(
       'div',
       'h3cp-sr-only',
-      'Use Arrow keys to move cursor, Shift plus Arrow keys for larger steps, Space to paint a dab, Enter to toggle continuous stroke painting, and Escape to close the mask editor.',
+      'Use Arrow keys to move cursor, Shift plus Arrow keys for larger steps, Space to paint a dab, Enter to toggle continuous stroke painting, Ctrl+Z to undo, Ctrl+Shift+Z to redo, and Escape to close the mask editor.',
     );
     descEl.id = `h3cp-mask-desc-${this.instanceId}`;
 
@@ -2178,13 +2471,11 @@ export class PatchInspector {
       this._maskDragStart = pt;
       this._maskDragCurrent = pt;
       if (this._maskTool === 'brush' || this._maskTool === 'eraser') {
-        this._maskStrokes.push({
+        this._pushMaskStroke({
           tool: this._maskTool,
           radius: Math.max(2, Number(this._maskBrushSize) || 28),
           points: [pt],
         });
-        this._maskDirty = true;
-        this._redrawMaskCanvas();
       }
     });
 
@@ -2213,8 +2504,7 @@ export class PatchInspector {
         const w = Math.abs(pt.x - this._maskDragStart.x);
         const h = Math.abs(pt.y - this._maskDragStart.y);
         if (w >= 1 && h >= 1) {
-          this._maskStrokes.push({tool: 'rect', x: x0, y: y0, w, h});
-          this._maskDirty = true;
+          this._pushMaskStroke({tool: 'rect', x: x0, y: y0, w, h});
         }
       }
       this._maskDrawing = false;
@@ -2256,15 +2546,16 @@ export class PatchInspector {
           const current = this._maskStrokes[this._maskStrokes.length - 1];
           if (current && current.tool === this._maskTool && Array.isArray(current.points)) {
             current.points.push({...next});
+            this._maskDirty = true;
+            this._redrawMaskCanvas();
+            this._syncMaskOverlayControls();
           } else {
-            this._maskStrokes.push({
+            this._pushMaskStroke({
               tool: this._maskTool,
               radius: Math.max(2, Number(this._maskBrushSize) || 28),
               points: [{...next}],
             });
           }
-          this._maskDirty = true;
-          this._redrawMaskCanvas();
         }
         this._redrawMaskReticle();
         const suffix = this._maskKeyStrokeActive ? `, painting ${this._maskTool}` : '';
@@ -2307,7 +2598,10 @@ export class PatchInspector {
       drawMaskWithAffineTransform(ctx2d, this._maskBaseImage, canvas.width, canvas.height, this._maskBaseTransform);
     }
     for (const stroke of this._maskStrokes) {
-      if (stroke.tool === 'rect') {
+      if (stroke.tool === 'clear') {
+        ctx2d.fillStyle = '#000000';
+        ctx2d.fillRect?.(0, 0, canvas.width, canvas.height);
+      } else if (stroke.tool === 'rect') {
         ctx2d.fillStyle = '#ffffff';
         ctx2d.fillRect?.(stroke.x, stroke.y, stroke.w, stroke.h);
       } else {
@@ -2409,6 +2703,14 @@ export class PatchInspector {
       }
     }
     for (const stroke of this._maskStrokes) {
+      if (stroke.tool === 'clear') {
+        minX = width;
+        minY = height;
+        maxX = 0;
+        maxY = 0;
+        any = false;
+        continue;
+      }
       if (stroke.tool === 'eraser') continue;
       if (stroke.tool === 'rect') {
         minX = Math.min(minX, stroke.x);
@@ -2720,6 +3022,7 @@ export class PatchInspector {
     this._loadExistingMaskBase(ctx, existing, {keyframeFrame: this._maskSaveTargetFrame});
     this._redrawMaskCanvas();
     this._redrawMaskReticle();
+    this._syncMaskOverlayControls();
     this.studio?.syncStageMaskPreview?.();
     this.render();
     this._attachMaskEscapeListener();
@@ -2729,16 +3032,25 @@ export class PatchInspector {
     });
   }
 
-  closeMaskEditor({restoreFocus = true, keepBaseTake = false} = {}) {
+  closeMaskEditor({restoreFocus = true, keepBaseTake = false, force = false} = {}) {
+    if (this._maskOpen && this._maskDirty && !force) {
+      this.requestDirtyMaskExit({kind: 'close', restoreFocus, keepBaseTake});
+      return false;
+    }
     this._maskLoadTicket += 1;
     this._detachMaskEscapeListener();
     this._detachMaskVideoMetadataListener();
     this._detachMaskLayoutListeners();
     this._clearMaskCanvasWrapRect();
     this._maskSaveTargetFrame = null;
+    this._maskUnsavedGuardOpen = false;
+    this._pendingMaskExit = null;
+    if (this._maskConfirmStripEl) this._maskConfirmStripEl.hidden = true;
     this._syncMaskSaveOverlayBtn();
     if (!this._maskDirty) {
       this._maskStrokes = [];
+      this._maskRedoStrokes = [];
+      this._maskSavedDepth = 0;
       this._maskBaseImage = null;
       this._maskBaseFileKey = null;
       this._maskBaseBbox = null;
@@ -2748,7 +3060,8 @@ export class PatchInspector {
       this._maskFocusManager.deactivate({restoreFocus: false});
       if (!keepBaseTake && !this._boxesOverlayOpen) this.studio?.setForceBaseTake?.(false);
       this.studio?.syncStageMaskPreview?.();
-      return;
+      this._syncMaskOverlayControls();
+      return true;
     }
     this._maskOpen = false;
     this._maskDrawing = false;
@@ -2761,8 +3074,10 @@ export class PatchInspector {
     if (this.maskInlineHostEl) this.maskInlineHostEl.hidden = true;
     if (!keepBaseTake && !this._boxesOverlayOpen) this.studio?.setForceBaseTake?.(false);
     this.studio?.syncStageMaskPreview?.();
+    this._syncMaskOverlayControls();
     if (this.target) this.render();
     this._maskFocusManager.deactivate({restoreFocus});
+    return true;
   }
 
   clearSpatialMask({commit = true} = {}) {
@@ -2779,7 +3094,27 @@ export class PatchInspector {
       this._maskNotes.set(reqKey, {text: 'Spatial mask cleared.', problem: false});
       this.render();
     } else {
-      this._resetMaskCanvasState({resetParams: false});
+      if (this._hasEffectiveMaskContent()) {
+        const clearEntry = {
+          tool: 'clear',
+          prevBaseImage: this._maskBaseImage,
+          prevBaseFileKey: this._maskBaseFileKey,
+          prevBaseBbox: this._maskBaseBbox ? [...this._maskBaseBbox] : null,
+          prevBaseTransform: this._maskBaseTransform ? {...this._maskBaseTransform} : null,
+        };
+        this._maskLoadTicket += 1;
+        this._maskBaseImage = null;
+        this._maskBaseFileKey = null;
+        this._maskBaseBbox = null;
+        this._maskBaseTransform = null;
+        this._maskDrawing = false;
+        this._maskDragStart = null;
+        this._maskDragCurrent = null;
+        this._maskKeyStrokeActive = false;
+        this._pushMaskStroke(clearEntry);
+      } else {
+        this._syncMaskOverlayControls();
+      }
       if (ctx) {
         const reqKey = `${ctx.box.id}:${ctx.patch.id}`;
         this._maskNotes.set(reqKey, {text: 'Mask canvas cleared.', problem: false});
@@ -2893,6 +3228,8 @@ export class PatchInspector {
       }
       if (this._targetKey() === reqKey) {
         this._maskDirty = false;
+        this._maskUnsavedGuardOpen = false;
+        if (this._maskConfirmStripEl) this._maskConfirmStripEl.hidden = true;
         if (!isKeyframeOverride) {
           this._maskBaseBbox = nextMask?.bbox ? [...nextMask.bbox] : null;
         }
@@ -2900,6 +3237,8 @@ export class PatchInspector {
           this._maskLoadTicket += 1;
           const snapshot = this._maskOpen ? this._snapshotMaskCanvas() : null;
           this._maskStrokes = [];
+          this._maskRedoStrokes = [];
+          this._maskSavedDepth = 0;
           this._maskBaseTransform = null;
           if (snapshot) {
             this._maskBaseImage = snapshot;
@@ -2915,13 +3254,18 @@ export class PatchInspector {
           }
         } else if (!fromCanvas) {
           this._maskStrokes = [];
+          this._maskRedoStrokes = [];
+          this._maskSavedDepth = 0;
           this._maskBaseImage = null;
           this._maskBaseFileKey = null;
           if (this._maskOpen && live && nextMask) {
             this._loadExistingMaskBase(live, nextMask, {keyframeFrame: isKeyframeOverride ? keyframeFrame : this._maskSaveTargetFrame});
             this._redrawMaskCanvas();
           }
+        } else {
+          this._maskSavedDepth = this._maskStrokes.length;
         }
+        this._syncMaskOverlayControls();
       }
       this._maskNotes.set(
         reqKey,
@@ -2959,6 +3303,8 @@ export class PatchInspector {
     const reqKey = `${ctx.box.id}:${ctx.patch.id}`;
     this._selectedMaskKeyframeFrames.set(reqKey, targetFrame);
     this._maskStrokes = [];
+    this._maskRedoStrokes = [];
+    this._maskSavedDepth = 0;
     this._maskDirty = false;
     this.openMaskEditor({keyframeFrame: targetFrame});
     this.studio?.seekClipLocalFrame?.(ctx.box.id, targetFrame);
@@ -3037,8 +3383,11 @@ export class PatchInspector {
       if (this._maskSaveTargetFrame !== matched.frame) {
         this._maskSaveTargetFrame = matched.frame;
         this._maskStrokes = [];
+        this._maskRedoStrokes = [];
+        this._maskSavedDepth = 0;
         this._maskDirty = false;
         this._syncMaskSaveOverlayBtn();
+        this._syncMaskOverlayControls();
         this.studio?.seekClipLocalFrame?.(ctx.box.id, matched.frame);
       }
       this._loadExistingMaskBase(ctx, ctx.patch.spatial_mask, {keyframeFrame: matched.frame});
@@ -3123,8 +3472,11 @@ export class PatchInspector {
       if (this._maskOpen && this._maskSaveTargetFrame === targetFrame) {
         this._maskSaveTargetFrame = null;
         this._maskStrokes = [];
+        this._maskRedoStrokes = [];
+        this._maskSavedDepth = 0;
         this._maskDirty = false;
         this._syncMaskSaveOverlayBtn();
+        this._syncMaskOverlayControls();
         const live = this._resolve();
         if (live?.patch?.spatial_mask) {
           this._maskBaseImage = null;
@@ -3142,8 +3494,11 @@ export class PatchInspector {
       if (this._maskOpen && this._maskSaveTargetFrame === targetFrame) {
         this._maskSaveTargetFrame = nextSelected;
         this._maskStrokes = [];
+        this._maskRedoStrokes = [];
+        this._maskSavedDepth = 0;
         this._maskDirty = false;
         this._syncMaskSaveOverlayBtn();
+        this._syncMaskOverlayControls();
         this.studio?.seekClipLocalFrame?.(ctx.box.id, nextSelected);
         const live = this._resolve();
         if (live?.patch?.spatial_mask) {
@@ -3966,7 +4321,7 @@ export class PatchInspector {
     const ctx = this._resolve();
     if (!ctx) {
       this.closeVisualBoxesOverlay({rerender: false});
-      this.closeMaskEditor({restoreFocus: false});
+      this.closeMaskEditor({restoreFocus: false, force: true});
       if (this._maskTargetKey !== null) {
         this._resetMaskCanvasState({resetParams: true});
         this._maskTargetKey = null;
@@ -3980,7 +4335,7 @@ export class PatchInspector {
     const currentKey = `${ctx.box.id}:${ctx.patch.id}`;
     if (this._maskTargetKey !== currentKey) {
       this.closeVisualBoxesOverlay({rerender: false});
-      this.closeMaskEditor({restoreFocus: false});
+      this.closeMaskEditor({restoreFocus: false, force: true});
       this._resetMaskCanvasState({resetParams: true});
       this._maskTargetKey = currentKey;
     }
@@ -4243,7 +4598,7 @@ export class PatchInspector {
     const showSpatialMask = patch.kind === 'ai_chunk' || patch.kind === 'keyframe_chunk';
     this.maskCardEl.hidden = !showSpatialMask;
     if ((!showSpatialMask || readOnly) && this._maskOpen) {
-      this.closeMaskEditor({restoreFocus: false});
+      this.closeMaskEditor({restoreFocus: false, force: true});
     }
     if (!showSpatialMask && this._boxesOverlayOpen) {
       this.closeVisualBoxesOverlay();
@@ -4393,6 +4748,7 @@ export class PatchInspector {
       this.maskUploadBtn.disabled = readOnly || this._maskBusy;
       this.maskFileInput.disabled = readOnly || this._maskBusy;
       this.maskClearBtn.disabled = readOnly || this._maskBusy || (!existingMask && !this._maskStrokes.length);
+      this._syncMaskOverlayControls();
 
       const maskKfs = existingMask ? maskKeyframesOf(patch) : [];
       const activeMaskKf = existingMask ? this._activeMaskKeyframe(box.id, patch) : null;

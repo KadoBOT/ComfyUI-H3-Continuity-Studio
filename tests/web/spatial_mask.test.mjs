@@ -467,8 +467,12 @@ test('PatchInspector resets per-patch mask strokes, dirty flag, base image, and 
     assert.equal(inspector._maskFeatherPx, 36);
     assert.equal(inspector._maskInvert, true);
 
-    // Switch to unmasked Patch B -> all per-patch mask state must reset to defaults
-    inspector.show('b1', 'p_b');
+    // Switch to unmasked Patch B while dirty -> opens inline confirmation strip; confirming Discard resets per-patch mask state
+    const switchedImmediately = inspector.show('b1', 'p_b');
+    assert.equal(switchedImmediately, false);
+    assert.equal(inspector._maskOpen, true);
+    assert.equal(inspector._maskConfirmStripEl.hidden, false);
+    inspector._maskConfirmDiscardBtn.click();
     assert.equal(inspector._maskOpen, false);
     assert.equal(inspector._maskStrokes.length, 0);
     assert.equal(inspector._maskDirty, false);

@@ -334,13 +334,20 @@ test('mask editor transfers focus on open, supports Arrow/Space/Enter keyboard p
   assert.equal(inspector._maskKeyStrokeActive, false);
   assert.match(liveEl.textContent, /Stopped continuous brush stroke/i);
 
-  // Escape closes overlay and restores focus to maskToggleBtn
+  // Escape on dirty mask opens inline confirmation strip; clicking Discard closes overlay and restores focus to maskToggleBtn
   const esc = keyEvent('Escape', { target: canvas });
   document.dispatchDocEvent(esc, true);
   assert.equal(esc.defaultPrevented, true);
+  assert.equal(inspector._maskOpen, true, 'Escape on dirty mask must keep overlay open until confirmed');
+  assert.equal(inspector._maskConfirmStripEl.hidden, false, 'Escape on dirty mask must reveal inline confirmation strip');
+  assert.equal(document.activeElement, inspector._maskConfirmSaveBtn, 'Confirmation strip must keep focus inside overlay');
+
+  const discardBtn = buttonNamed(inspector._maskOverlayEl, 'Discard');
+  assert.ok(discardBtn, 'Discard button must exist in confirmation strip');
+  discardBtn.click();
   assert.equal(inspector._maskOpen, false);
   assert.equal(inspector._maskOverlayEl.parentNode, null);
-  assert.equal(document.activeElement, inspector.maskToggleBtn, 'Escape dismissal must restore focus to maskToggleBtn');
+  assert.equal(document.activeElement, inspector.maskToggleBtn, 'Confirming Discard after Escape must restore focus to maskToggleBtn');
 });
 
 test('mask editor supports numeric rectangle inputs and quick region presets without dragging', async () => {
@@ -473,4 +480,150 @@ test('mask editor inline host fallback transfers focus on open and restores focu
   assert.equal(inspector._maskOpen, false);
   assert.equal(inspector.maskInlineHostEl.hidden, true);
   assert.equal(document.activeElement, inspector.maskToggleBtn, 'Inline host Escape must restore focus to maskToggleBtn');
+});
+
+test('mask editor stroke undo/redo stack handles brush, eraser, rect, presets, reversible clear, and keyboard shortcuts while preserving numeric input undo', async () => {
+  setupMaskTestDom();
+  const { PatchInspector } = await import('../../web/h3c_patch_inspector.mjs');
+  const { editor, studio } = makeFixture({ withStage: true });
+
+  const inspector = new PatchInspector({ editor, studio });
+  document.body.append(inspector.root);
+  inspector.show('b1', 'p_ai');
+  inspector.openMaskEditor();
+
+  const overlay = inspector._maskOverlayEl;
+  const canvas = inspector._maskCanvasEl;
+  const liveEl = overlay.querySelector('[aria-live="polite"]');
+  const undoBtn = buttonNamed(overlay, 'Undo');
+  const redoBtn = buttonNamed(overlay, 'Redo');
+  const clearBtn = buttonNamed(overlay, 'Clear');
+  const unsavedEl = overlay.querySelector('.h3cp-mask-unsaved');
+
+  assert.ok(undoBtn && redoBtn && clearBtn && unsavedEl, 'primary row must render Undo, Redo, Clear, and Unsaved changes');
+  assert.equal(undoBtn.disabled, true, 'Undo starts disabled when stroke stack is empty');
+  assert.equal(redoBtn.disabled, true, 'Redo starts disabled when redo stack is empty');
+  assert.equal(unsavedEl.hidden, true, 'Unsaved changes starts hidden');
+
+  // 1. Brush dab enables Undo & Unsaved changes
+  canvas.dispatchEvent(keyEvent(' '));
+  assert.equal(inspector._maskStrokes.length, 1);
+  assert.equal(undoBtn.disabled, false);
+  assert.equal(redoBtn.disabled, true);
+  assert.equal(unsavedEl.hidden, false);
+
+  // 2. Preset & eraser strokes append to stack
+  buttonNamed(overlay, 'Center').click();
+  inspector.setMaskTool('eraser');
+  canvas.dispatchEvent(keyEvent(' '));
+  assert.equal(inspector._maskStrokes.length, 3);
+
+  // 3. Ctrl+Z undoes eraser stroke, enables Redo, announces politely
+  const undoEv = keyEvent('z', { ctrlKey: true, target: canvas });
+  document.dispatchDocEvent(undoEv, true);
+  assert.equal(undoEv.defaultPrevented, true);
+  assert.equal(undoEv.propagationStopped, true);
+  assert.equal(inspector._maskStrokes.length, 2);
+  assert.equal(inspector._maskRedoStrokes.length, 1);
+  assert.equal(redoBtn.disabled, false);
+  assert.match(liveEl.textContent, /Undid eraser stroke/i);
+
+  // 4. Ctrl+Shift+Z and Ctrl+Y redo stroke
+  const redoShiftEv = keyEvent('Z', { ctrlKey: true, shiftKey: true, target: canvas });
+  document.dispatchDocEvent(redoShiftEv, true);
+  assert.equal(redoShiftEv.defaultPrevented, true);
+  assert.equal(inspector._maskStrokes.length, 3);
+  assert.equal(redoBtn.disabled, true);
+  assert.match(liveEl.textContent, /Redid eraser stroke/i);
+
+  undoBtn.click();
+  assert.equal(inspector._maskStrokes.length, 2);
+  const redoYEv = keyEvent('y', { ctrlKey: true, target: canvas });
+  document.dispatchDocEvent(redoYEv, true);
+  assert.equal(redoYEv.defaultPrevented, true);
+  assert.equal(inspector._maskStrokes.length, 3);
+
+  // 5. New stroke clears redo stack
+  undoBtn.click();
+  assert.equal(inspector._maskRedoStrokes.length, 1);
+  buttonNamed(overlay, 'Left half').click();
+  assert.equal(inspector._maskRedoStrokes.length, 0, 'new preset must clear redo stack');
+  assert.equal(redoBtn.disabled, true);
+
+  // 6. Reversible Clear pushes a clear entry that Undo restores
+  clearBtn.click();
+  assert.equal(inspector._maskStrokes.at(-1).tool, 'clear');
+  assert.equal(inspector._computeMaskBbox(), null);
+  assert.equal(undoBtn.disabled, false);
+  undoBtn.click();
+  assert.notEqual(inspector._maskStrokes.at(-1).tool, 'clear');
+  assert.ok(inspector._computeMaskBbox() !== null, 'Undo after Clear must restore cleared strokes');
+  assert.match(liveEl.textContent, /Undid mask clear/i);
+  redoBtn.click();
+  assert.equal(inspector._maskStrokes.at(-1).tool, 'clear');
+  assert.equal(inspector._computeMaskBbox(), null);
+  assert.match(liveEl.textContent, /Redid mask clear/i);
+
+  // 7. Native browser undo is preserved inside numeric rectangle inputs (X%, Y%, W%, H%)
+  const xInput = inspector._maskRectInputs.x;
+  xInput.value = '40';
+  const inputUndoEv = keyEvent('z', { ctrlKey: true, target: xInput });
+  document.dispatchDocEvent(inputUndoEv, true);
+  assert.equal(inputUndoEv.defaultPrevented, false, 'Ctrl+Z inside numeric input must not be hijacked by mask undo');
+
+  // 8. Undoing all strokes back to clean state hides Unsaved changes and still blocks Ctrl+Z
+  while (inspector._maskStrokes.length > 0) undoBtn.click();
+  assert.equal(inspector._maskDirty, false);
+  assert.equal(unsavedEl.hidden, true);
+  assert.equal(undoBtn.disabled, true);
+  const emptyUndoEv = keyEvent('z', { ctrlKey: true, target: canvas });
+  document.dispatchDocEvent(emptyUndoEv, true);
+  assert.equal(emptyUndoEv.defaultPrevented, true, 'Ctrl+Z on empty stroke stack must still block Studio undo');
+  assert.equal(emptyUndoEv.propagationStopped, true);
+
+  inspector.closeMaskEditor({ restoreFocus: false });
+});
+
+test('mask editor dirty-exit confirmation strip guards Done, Escape, and patch switch with Keep editing, Discard, and Save and close', async () => {
+  setupMaskTestDom();
+  const { PatchInspector } = await import('../../web/h3c_patch_inspector.mjs');
+  const { editor, studio } = makeFixture({ withStage: true });
+
+  let uploadCalls = 0;
+  editor.host.uploadPatchMask = async () => {
+    uploadCalls += 1;
+    return { filename: `mask_${uploadCalls}.png`, subfolder: 'h3_previews', type: 'output' };
+  };
+
+  const inspector = new PatchInspector({ editor, studio });
+  document.body.append(inspector.root);
+  inspector.show('b1', 'p_ai');
+  inspector.maskToggleBtn.focus();
+  inspector.openMaskEditor();
+
+  const overlay = inspector._maskOverlayEl;
+  const canvas = inspector._maskCanvasEl;
+  canvas.dispatchEvent(keyEvent(' '));
+  assert.equal(inspector._maskDirty, true);
+
+  // 1. Done opens confirmation strip; Keep editing dismisses it without losing strokes
+  buttonNamed(overlay, 'Done').click();
+  assert.equal(inspector._maskOpen, true);
+  assert.equal(inspector._maskConfirmStripEl.hidden, false);
+  assert.equal(document.activeElement, inspector._maskConfirmSaveBtn);
+  buttonNamed(overlay, 'Keep editing').click();
+  assert.equal(inspector._maskOpen, true);
+  assert.equal(inspector._maskConfirmStripEl.hidden, true);
+  assert.equal(inspector._maskStrokes.length, 1);
+
+  // 2. Patch switch while dirty opens confirmation strip; Save and close saves then switches
+  const switchedImmediately = inspector.show('b1', 'p_other');
+  assert.equal(switchedImmediately, false);
+  assert.equal(inspector.target.patchId, 'p_ai');
+  assert.equal(inspector._maskConfirmStripEl.hidden, false);
+  buttonNamed(overlay, 'Save and close').click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(uploadCalls, 1, 'Save and close must upload mask PNG via saveSpatialMask');
+  assert.equal(inspector._maskOpen, false);
+  assert.equal(inspector.target.patchId, 'p_other', 'Save and close must complete pending patch switch');
 });
