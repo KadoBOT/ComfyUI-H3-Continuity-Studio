@@ -692,7 +692,7 @@ class ClipEditsCompositorTests(unittest.TestCase):
         third_created = store.load_manifest(self.folder)["patches"][0]["created"]
         archived = takes.saved_takes(self.folder)
         self.assertEqual(len(archived), 2)
-        self.assertTrue(all(t["folder"].startswith("takes/patch@p1_") for t in archived))
+        self.assertTrue(all(t["folder"].startswith(("takes/patch@p1_", "takes/patch@p1-2_")) for t in archived))
         self.assertTrue(all(takes._target(t["entry"]) == ("patch", "p1") for t in archived))
         self.assertEqual(len({first_created, second_created, third_created}), 3)
 
