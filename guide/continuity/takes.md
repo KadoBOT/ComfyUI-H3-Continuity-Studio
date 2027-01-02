@@ -73,7 +73,7 @@ Switch comparison layouts from the control bar or keyboard without losing your p
 | Swap left/right panes | **Swap A/B** | `S` |
 | Toggle preceding-clip or patch-prefix pre-roll | **Lead-in** | `P` |
 | Toggle mute | **Audio: Mute** | `M` |
-| Play / pause, frame step, shuttle | **Play**, **-1f** / **+1f**, scrubber | `Space`, `J`/`K`/`L` |
+| Play / pause, frame step, shuttle, loop | **Play**, **-1f** / **+1f**, scrubber, **Loop** | `Space`, `,`/`.` (`←`/`→`), `J`/`K` (shuttle), `L` (toggle loop) |
 | Mark / clear clip `[In, Out]` range | Timeline ruler | `I`, `O`, `Alt+X` |
 | Exit comparison | **Exit** / **Exit compare** | `Esc` |
 

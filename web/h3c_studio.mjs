@@ -33,7 +33,7 @@ import {createModalFocusManager, getActiveModalLayers, openAccessibleModalDialog
 import {createConfirmDialog, createPromptDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=5497b187c813';
 import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=436057b1a295';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
-import {StageTransport} from './h3c_transport.mjs?v=8ef99b9d0ff6';
+import {StageTransport} from './h3c_transport.mjs?v=b64cfba64581';
 import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=deb3ffef59a1';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=d4d528502571';
 import {StoryboardView} from './h3c_storyboard_view.mjs?v=657a2031fad1';
@@ -49,6 +49,7 @@ import {
   KEYMAP_PRESETS,
   SHORTCUT_MODE_OPTIONS,
   STUDIO_SHORTCUTS,
+  findBindingConflicts,
   formatLabelWithShortcut,
   formatShortcutHint,
   formatShortcutItemKeys,
@@ -5549,7 +5550,10 @@ export class Studio {
   }
 
   getShortcutPrefs() {
-    this.shortcutPrefs = normalizeShortcutPrefs(this.shortcutPrefs);
+    if (!this._normalizedShortcutPrefs || this._normalizedShortcutPrefs !== this.shortcutPrefs) {
+      this.shortcutPrefs = normalizeShortcutPrefs(this.shortcutPrefs);
+      this._normalizedShortcutPrefs = this.shortcutPrefs;
+    }
     return this.shortcutPrefs;
   }
 
@@ -11395,24 +11399,6 @@ export class Studio {
       || hasOpenOverlayModal(this, event),
     );
     const lower = String(event.key ?? '').toLowerCase();
-    if ((!editable || event.ctrlKey || event.metaKey) && matchesActionShortcut(event, 'searchTimeline', shortcutPrefs, 'studio')) {
-      const onHiddenMobileTab = Boolean(this.mobileMedia?.matches && this.mobilePage !== 'timeline');
-      if (!inModal && !this.focusPage && !onHiddenMobileTab && this.host?.editor?.timelineIndex) {
-        event.preventDefault();
-        event.stopPropagation();
-        if (this.layout?.minimized) this.setTimelineMinimized(false);
-        this.host.editor.timelineIndex.focusSearch({ openDrawer: true });
-        return;
-      }
-    }
-    if (matchesActionShortcut(event, 'openProjectLibrary', shortcutPrefs, 'studio')) {
-      if (!editable && !inModal && this.host && !this.host.project && this.host.editor?.host?.projectAttached !== true) {
-        event.preventDefault();
-        event.stopPropagation();
-        this.openLibrary();
-        return;
-      }
-    }
     if (event.key === 'Escape') {
       const inExternalModal = Boolean(
         this.historyDialog?.open
@@ -11490,24 +11476,8 @@ export class Studio {
       else this.close();
       return;
     }
-    const hasCustomUndo = Object.prototype.hasOwnProperty.call(shortcutPrefs.overrides, 'undo');
-    const hasCustomRedo = Object.prototype.hasOwnProperty.call(shortcutPrefs.overrides, 'redo');
-    const hist = historyShortcut(event);
-    let action = null;
-    if ((hist === 'undo' && !hasCustomUndo) || (hist === 'redo' && !hasCustomRedo)) {
-      action = hist;
-    } else if (!editable && !inModal) {
-      if (hasCustomUndo && matchesActionShortcut(event, 'undo', shortcutPrefs, 'studio')) action = 'undo';
-      else if (hasCustomRedo && matchesActionShortcut(event, 'redo', shortcutPrefs, 'studio')) action = 'redo';
-    }
-    if (action) {
-      event.preventDefault();
-      event.stopPropagation();
-      this.host?.[action]();
-      return;
-    }
-    // Keep Ctrl/Cmd+Z and Ctrl/Cmd+Y inside editable fields so native text undo never leaks to ComfyUI canvas undo.
-    if (editable && (event.ctrlKey || event.metaKey) && !event.altKey && (lower === 'z' || lower === 'y')) {
+    // Keep Ctrl/Cmd+Z and Ctrl/Cmd+Y inside text-undo fields so native text undo never leaks to ComfyUI canvas undo.
+    if (editable && (event.ctrlKey || event.metaKey) && !event.altKey && (lower === 'z' || lower === 'y') && !historyShortcut(event)) {
       event.stopPropagation();
       return;
     }
@@ -11644,6 +11614,51 @@ export class Studio {
           return;
         }
       }
+    }
+
+    if ((!editable || event.ctrlKey || event.metaKey) && matchesActionShortcut(event, 'searchTimeline', shortcutPrefs, 'studio')) {
+      const onHiddenMobileTab = Boolean(this.mobileMedia?.matches && this.mobilePage !== 'timeline');
+      if (!inModal && !this.focusPage && !onHiddenMobileTab && this.host?.editor?.timelineIndex) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (this.layout?.minimized) this.setTimelineMinimized(false);
+        this.host.editor.timelineIndex.focusSearch({ openDrawer: true });
+        return;
+      }
+    }
+    if (matchesActionShortcut(event, 'openProjectLibrary', shortcutPrefs, 'studio')) {
+      if (!editable && !inModal && this.host && !this.host.project && this.host.editor?.host?.projectAttached !== true) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.openLibrary();
+        return;
+      }
+    }
+    const hasCustomUndo = Object.prototype.hasOwnProperty.call(shortcutPrefs.overrides, 'undo');
+    const hasCustomRedo = Object.prototype.hasOwnProperty.call(shortcutPrefs.overrides, 'redo');
+    let action = null;
+    if (!editable && !inModal && !event.defaultPrevented && !event.isComposing) {
+      if (hasCustomUndo && matchesActionShortcut(event, 'undo', shortcutPrefs, 'studio')) action = 'undo';
+      else if (hasCustomRedo && matchesActionShortcut(event, 'redo', shortcutPrefs, 'studio')) action = 'redo';
+    }
+    if (!action) {
+      const hist = historyShortcut(event);
+      if (hist === 'undo' && !hasCustomUndo) {
+        const undoClaimed = findBindingConflicts('undo', { key: 'z', code: 'KeyZ', mod: true }, shortcutPrefs, 'studio').length > 0;
+        if (!undoClaimed) action = 'undo';
+      } else if (hist === 'redo' && !hasCustomRedo) {
+        const redoBinding = lower === 'y'
+          ? { key: 'y', code: 'KeyY', mod: true }
+          : { key: 'z', code: 'KeyZ', mod: true, shift: true };
+        const redoClaimed = findBindingConflicts('redo', redoBinding, shortcutPrefs, 'studio').length > 0;
+        if (!redoClaimed) action = 'redo';
+      }
+    }
+    if (action) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.host?.[action]();
+      return;
     }
 
     if (!editable && !inModal && this.host?.editor) {

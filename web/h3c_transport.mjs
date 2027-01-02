@@ -863,7 +863,8 @@ export class StageTransport {
   }
 
   setShortcutPrefs(prefs = undefined) {
-    const normalized = resolvePrefsInput(prefs ?? this.shortcutPrefs ?? this.shortcutMode);
+    this._lastShortcutPrefsInput = prefs ?? this.shortcutPrefs ?? this.shortcutMode;
+    const normalized = resolvePrefsInput(this._lastShortcutPrefsInput);
     this.shortcutPrefs = normalized;
     this.shortcutMode = normalized.mode;
     setIconLabel(this.revButton, formatLabelWithShortcut('Rewind', 'shuttleBack', normalized));
@@ -986,7 +987,9 @@ export class StageTransport {
     if (Object.hasOwn(state, 'loop')) this.loop = Boolean(state.loop);
     if (Object.hasOwn(state, 'readOnly')) this.readOnly = Boolean(state.readOnly);
     if (Object.hasOwn(state, 'shortcutPrefs') && state.shortcutPrefs) {
-      this.setShortcutPrefs(state.shortcutPrefs);
+      if (state.shortcutPrefs !== this._lastShortcutPrefsInput && state.shortcutPrefs !== this.shortcutPrefs) {
+        this.setShortcutPrefs(state.shortcutPrefs);
+      }
     } else if (Object.hasOwn(state, 'shortcutMode')) {
       const nextMode = normalizeShortcutMode(state.shortcutMode);
       if (nextMode !== this.shortcutMode) {

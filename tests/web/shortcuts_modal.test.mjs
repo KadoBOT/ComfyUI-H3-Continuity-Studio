@@ -1801,3 +1801,138 @@ test('PR #733 review: undo/redo independence, searchTimeline editable guard, Spa
     editor.destroy();
   }
 });
+
+test('PR #733 Round 2 review: takeCompare beats Ctrl+K/F/Z/Y, Space pass-through guards all actions, custom Ctrl+Y beats default redo, and getShortcutPrefs is memoized', async () => {
+  setupStudioDom();
+  const store = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+  };
+  const [{ Studio }, { TimelineEditor }, { ComparePlayer }] = await Promise.all([
+    import('../../web/h3c_studio.mjs'),
+    import('../../web/h3c_timeline_editor.mjs'),
+    import('../../web/h3c_compare_player.mjs'),
+  ]);
+
+  const doc = {
+    version: 1,
+    boxes: [
+      { id: 'a', frames: 72, exact: true, cut: true, prompt: 'Clip 1.', seed: 1 },
+    ],
+  };
+  const events = [];
+  const host = {
+    text: JSON.stringify(doc),
+    read() { return this.text; },
+    write(v) { this.text = v; },
+    context: () => 39,
+    connected: () => ({ images: [], audios: [] }),
+    viewUrl: (f) => `/view?filename=${f.filename}`,
+    changed() {},
+    undoStep() {},
+    undo() { events.push('undo'); },
+    redo() { events.push('redo'); },
+    history: { canUndo: true, canRedo: true, entries: [], index: 0, endGroup() {} },
+    watch: () => ({ running: false, preview: null }),
+    runningBox: () => null,
+    title: () => 'Round 2 Test',
+    titleOf: (id) => id,
+    savedBar: document.createElement('span'),
+  };
+  const editor = new TimelineEditor(host);
+  host.editor = editor;
+  const studio = new Studio();
+  studio.host = host;
+  studio.root.hidden = false;
+  document.body.append(studio.root);
+  studio.borrow();
+  studio.refresh();
+
+  try {
+    // 1) Studio.getShortcutPrefs() is memoized and avoids redundant StageTransport label rewrites
+    const prefsA = studio.getShortcutPrefs();
+    const prefsB = studio.getShortcutPrefs();
+    assert.strictEqual(prefsA, prefsB, 'getShortcutPrefs returns the same memoized object across calls');
+    let transportSetCalls = 0;
+    const origSetPrefs = studio.transport.setShortcutPrefs.bind(studio.transport);
+    studio.transport.setShortcutPrefs = (p) => {
+      transportSetCalls += 1;
+      return origSetPrefs(p);
+    };
+    studio.transport.update({ frame: 1, shortcutPrefs: studio.getShortcutPrefs() });
+    studio.transport.update({ frame: 2, shortcutPrefs: studio.getShortcutPrefs() });
+    assert.equal(transportSetCalls, 0, 'StageTransport.update skips setShortcutPrefs when prefs reference is unchanged');
+    studio.setShortcutPreset('davinci-resolve', { announce: false });
+    assert.ok(transportSetCalls >= 1, 'StageTransport updates when shortcutPrefs actually changes');
+    studio.transport.setShortcutPrefs = origSetPrefs;
+    studio.setShortcutPreset('h3-default', { announce: false });
+
+    // 2) Cross-scope remaps in takeCompare (Ctrl+K, Ctrl+F, Ctrl+Z, Ctrl+Y) beat Studio scope
+    const cmp = new ComparePlayer({
+      srcA: 'a.mp4',
+      srcB: 'b.mp4',
+      shortcutPrefs: studio.getShortcutPrefs(),
+    });
+    cmp.flipAB = () => events.push('tcFlipAB');
+    cmp.toggleSwap = () => events.push('tcSwapAB');
+    cmp.toggleLeadIn = () => events.push('tcToggleLeadIn');
+    cmp.setAudioSource = (s) => events.push(`tcAudio:${s}`);
+    studio.comparePlayer = cmp;
+    studio.view = 'compare';
+    studio.focusPage = null;
+
+    editor.timelineIndex.focusSearch = () => events.push('searchTimeline');
+    studio.openLibrary = () => events.push('openProjectLibrary');
+
+    studio.setShortcutOverride('tcFlipAB', { key: 'k', code: 'KeyK', mod: true }, { announce: false });
+    studio.setShortcutOverride('tcSwapAB', { key: 'f', code: 'KeyF', mod: true }, { announce: false });
+    studio.setShortcutOverride('tcToggleLeadIn', { key: 'z', code: 'KeyZ', mod: true }, { announce: false });
+    studio.setShortcutOverride('tcToggleMute', { key: 'y', code: 'KeyY', mod: true }, { announce: false });
+
+    studio.key(makeKeyEvent('k', studio.root, { ctrlKey: true, code: 'KeyK' }));
+    studio.key(makeKeyEvent('f', studio.root, { ctrlKey: true, code: 'KeyF' }));
+    studio.key(makeKeyEvent('z', studio.root, { ctrlKey: true, code: 'KeyZ' }));
+    studio.key(makeKeyEvent('y', studio.root, { ctrlKey: true, code: 'KeyY' }));
+    assert.deepEqual(events, ['tcFlipAB', 'tcSwapAB', 'tcToggleLeadIn', 'tcAudio:mute']);
+
+    // 3) Binding searchTimeline, openProjectLibrary, undo, or redo to bare Space still honors shouldNativeSpacePassThrough
+    studio.view = 'viewer';
+    studio.comparePlayer = null;
+    events.length = 0;
+    const btn = document.createElement('button');
+    studio.root.append(btn);
+    for (const actionId of ['searchTimeline', 'openProjectLibrary', 'undo', 'redo']) {
+      studio.resetShortcutsToPreset({ announce: false });
+      studio.setShortcutOverride(actionId, { key: ' ', code: 'Space' }, { announce: false });
+      const spaceEvt = makeKeyEvent(' ', btn, { code: 'Space' });
+      studio.key(spaceEvt);
+      assert.equal(spaceEvt.defaultPrevented, false, `Space on button passes through when ${actionId} is bound to Space`);
+      assert.equal(events.length, 0, `${actionId} bound to Space does not fire on native button`);
+    }
+
+    // 4) Custom Ctrl+Y bindings (undo or another studio action like split) are not shadowed by default redo's Ctrl+Y fallback
+    studio.resetShortcutsToPreset({ announce: false });
+    studio.splitAtPlayhead = () => events.push('split');
+    studio.setShortcutOverride('undo', { key: 'y', code: 'KeyY', mod: true }, { announce: false });
+    studio.key(makeKeyEvent('y', studio.root, { ctrlKey: true, code: 'KeyY' }));
+    assert.deepEqual(events, ['undo'], 'custom Ctrl+Y undo fires ahead of default redo historyShortcut fallback');
+
+    events.length = 0;
+    studio.resetShortcutsToPreset({ announce: false });
+    studio.setShortcutOverride('split', { key: 'y', code: 'KeyY', mod: true }, { announce: false });
+    studio.key(makeKeyEvent('y', studio.root, { ctrlKey: true, code: 'KeyY' }));
+    assert.deepEqual(events, ['split'], 'custom Ctrl+Y split fires instead of being shadowed by default redo altBinding');
+
+    // Default Ctrl+Shift+Z redo still works when split claims Ctrl+Y
+    events.length = 0;
+    studio.key(makeKeyEvent('z', studio.root, { ctrlKey: true, shiftKey: true, code: 'KeyZ' }));
+    assert.deepEqual(events, ['redo'], 'default Ctrl+Shift+Z redo still works when another action claims Ctrl+Y');
+
+    cmp.destroy();
+  } finally {
+    studio.giveBack();
+    editor.destroy();
+  }
+});
+
