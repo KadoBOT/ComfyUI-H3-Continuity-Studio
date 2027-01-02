@@ -927,6 +927,239 @@ test('mobile Storyboard backToViewer refreshes stale Viewer, tab switch stops in
   assert.equal(studio.mobilePage, 'viewer');
 });
 
+test('Storyboard card color swatch popover assigns/clears via editor.setClipsColor with undo/redo, multi-color filters, and lock guards', () => {
+  setupStudioDom();
+  const state = sampleState();
+  state.boxes[0].color = '#4EA1F3'; // Blue
+  state.boxes[1].color = '#E0605A'; // Red
+  // box[2] unlabeled
+  const { studio, editor, history, getUndoSteps } = makeStudioHarness(state, sampleStatus());
+  studio.setStoryboardActive(true);
+  const sb = studio.storyboardView;
+
+  // 1. Multi-color filtering: Blue + Red shows both c1 and c2, plus Clear button
+  assert.equal(sb.colorFilterGroup.hidden, false);
+  sb.colorFilterButtons['#4EA1F3'].click();
+  assert.equal(findAll(sb.root, (n) => n.classList?.contains('h3csb-card')).length, 1);
+  sb.colorFilterButtons['#E0605A'].click();
+  let cards = findAll(sb.root, (n) => n.classList?.contains('h3csb-card'));
+  assert.equal(cards.length, 2, 'Multi-color filter shows shots matching Blue OR Red');
+  assert.deepEqual(cards.map((c) => c.dataset.boxId), ['b1', 'b2']);
+  assert.equal(sb.colorFilterButtons['#4EA1F3'].getAttribute('aria-pressed'), 'true');
+  assert.equal(sb.colorFilterButtons['#E0605A'].getAttribute('aria-pressed'), 'true');
+
+  // Header Clear button clears color filters
+  const clearColorBtn = findAll(sb.colorFilterGroup, (n) => n.dataset?.action === 'clear-color-filters')[0];
+  assert.ok(clearColorBtn, 'Clear button appears when one or more color filters are active');
+  clearColorBtn.click();
+  assert.equal(sb.colorFilters.size, 0);
+  cards = findAll(sb.root, (n) => n.classList?.contains('h3csb-card'));
+  assert.equal(cards.length, 3);
+
+  // 2. Card color swatch trigger tooltip & aria-label
+  const trigger0 = findAll(cards[0], (n) => n.classList?.contains('h3csb-color-trigger'))[0];
+  const trigger2 = findAll(cards[2], (n) => n.classList?.contains('h3csb-color-trigger'))[0];
+  assert.ok(trigger0 && trigger2, 'Every card header renders a color swatch trigger button');
+  assert.match(trigger0.getAttribute('aria-label') ?? '', /Blue/);
+  assert.match(trigger0.title ?? '', /Blue/);
+  assert.equal(trigger0.classList.contains('has-color'), true);
+  assert.equal(trigger2.classList.contains('has-color'), false);
+
+  // 3. Clicking trigger opens anchored popover with all 8 preset swatches + Clear
+  trigger0.click();
+  const pop = findAll(sb.root, (n) => n.classList?.contains('h3csb-color-popover'))[0];
+  assert.ok(pop, 'Anchored color popover mounts on Storyboard root');
+  assert.equal(pop.dataset.colorPopover, 'b1');
+  const swatches = findAll(pop, (n) => n.classList?.contains('h3csb-color-swatch'));
+  assert.equal(swatches.length, 8, 'Popover renders all 8 preset swatches');
+  const blueSwatch = swatches.find((s) => s.dataset.clipColor === '#4EA1F3');
+  const greenSwatch = swatches.find((s) => s.dataset.clipColor === '#52C48A');
+  assert.equal(blueSwatch.getAttribute('aria-pressed'), 'true');
+  assert.equal(greenSwatch.getAttribute('aria-pressed'), 'false');
+
+  // Escape dismisses popover cleanly
+  pop.dispatchEvent({ type: 'keydown', key: 'Escape', preventDefault() {}, stopPropagation() {} });
+  assert.equal(findAll(sb.root, (n) => n.classList?.contains('h3csb-color-popover')).length, 0, 'Escape closes color popover');
+
+  // 4. Selecting Green swatch calls editor.setClipsColor, updates card, supports Undo/Redo, and never marks outdated
+  const undoBefore = getUndoSteps();
+  trigger0.click();
+  const greenBtn = findAll(sb._colorPopoverEl, (n) => n.dataset?.clipColor === '#52C48A')[0];
+  greenBtn.click();
+  assert.equal(editor.state.boxes[0].color, '#52C48A', 'Selecting Green updates box.color');
+  assert.equal(editor.state.boxes[0].outdated, undefined, 'Color edit never marks clip outdated');
+  assert.ok(getUndoSteps() > undoBefore, 'Color edit records undo step');
+  assert.equal(sb._colorPopoverEl, null, 'Popover closes after selecting swatch');
+
+  // Undo reverts to Blue and Redo restores Green
+  history.undo();
+  assert.equal(editor.state.boxes[0].color, '#4EA1F3', 'Undo restores previous Blue clip color');
+  history.redo();
+  assert.equal(editor.state.boxes[0].color, '#52C48A', 'Redo restores Green clip color');
+
+  cards = findAll(sb.root, (n) => n.classList?.contains('h3csb-card'));
+  assert.equal(cards[0].dataset.clipColor, '#52C48A');
+  assert.equal(cards[0].dataset.clipColorName, 'Green');
+
+  // Clear color via popover
+  const trigger0After = findAll(cards[0], (n) => n.classList?.contains('h3csb-color-trigger'))[0];
+  trigger0After.click();
+  const clearPopBtn = findAll(sb._colorPopoverEl, (n) => n.dataset?.action === 'clear-clip-color')[0];
+  assert.ok(clearPopBtn && !clearPopBtn.disabled);
+  clearPopBtn.click();
+  assert.equal(editor.state.boxes[0].color, undefined, 'Clear removes box.color');
+  cards = findAll(sb.root, (n) => n.classList?.contains('h3csb-card'));
+  assert.equal(cards[0].dataset.clipColor, undefined);
+
+  // 5. Read-only & promptDraftsReady() === false disable card color trigger while keeping color filter chips usable
+  const roState = sampleState();
+  roState.requires = ['future-unsupported-feature-99'];
+  roState.boxes[0].color = '#4EA1F3';
+  const ro = makeStudioHarness(roState, sampleStatus());
+  ro.studio.setStoryboardActive(true);
+  const roCards = findAll(ro.studio.storyboardView.root, (n) => n.classList?.contains('h3csb-card'));
+  const roTrigger = findAll(roCards[0], (n) => n.classList?.contains('h3csb-color-trigger'))[0];
+  assert.equal(roTrigger.disabled, true, 'Read-only disables card color swatch trigger');
+  roTrigger.click();
+  assert.equal(ro.studio.storyboardView._colorPopoverEl, null, 'Read-only prevents opening color popover');
+  assert.equal(ro.studio.storyboardView.colorFilterButtons['#4EA1F3'].disabled, false, 'Read-only keeps color filter chip enabled');
+
+  // promptDraftsReady === false also disables card color trigger
+  editor.promptDraftsReady = () => false;
+  sb.render();
+  const draftLockedCards = findAll(sb.root, (n) => n.classList?.contains('h3csb-card'));
+  assert.equal(findAll(draftLockedCards[0], (n) => n.classList?.contains('h3csb-color-trigger'))[0].disabled, true);
+
+  // 6. Locked track (isBoxOnLockedTrack) disables card color trigger on locked clip while unlocked clip stays editable
+  editor.promptDraftsReady = () => true;
+  editor.state.tracks = [
+    { id: 'v1', type: 'video', name: 'Video 1', locked: true },
+    { id: 'v2', type: 'video', name: 'Video 2', locked: false },
+  ];
+  editor.state.boxes[0].track = 'v1';
+  editor.state.boxes[1].track = 'v2';
+  editor.state.boxes[0].color = '#4EA1F3';
+  sb.render();
+  const trackCards = findAll(sb.root, (n) => n.classList?.contains('h3csb-card'));
+  const lockedTrackTrigger = findAll(trackCards[0], (n) => n.classList?.contains('h3csb-color-trigger'))[0];
+  const unlockedTrackTrigger = findAll(trackCards[1], (n) => n.classList?.contains('h3csb-color-trigger'))[0];
+  assert.equal(lockedTrackTrigger.disabled, true, 'Locked track disables card color swatch trigger');
+  assert.equal(unlockedTrackTrigger.disabled, false, 'Unlocked track keeps card color swatch trigger enabled');
+  lockedTrackTrigger.click();
+  assert.equal(sb._colorPopoverEl, null, 'Locked track prevents opening color popover');
+  assert.equal(sb.colorFilterButtons['#4EA1F3'].disabled, false, 'Locked track keeps color filter chip usable');
+});
+
+test('Storyboard resetForProject clears filters & popover on project switch, handles scroll/resize/Escape, avoids redundant renders, and falls back focus to titleEl', () => {
+  setupStudioDom();
+  const state = sampleState();
+  state.boxes[0].color = '#4EA1F3'; // Blue
+  state.boxes[1].color = '#E0605A'; // Red
+  const { studio, editor } = makeStudioHarness(state, sampleStatus());
+  const winListeners = new Map();
+  const origWinAdd = globalThis.window.addEventListener;
+  const origWinRemove = globalThis.window.removeEventListener;
+  const origWinDispatch = globalThis.window.dispatchEvent;
+  globalThis.window.addEventListener = (type, fn) => {
+    if (!winListeners.has(type)) winListeners.set(type, new Set());
+    winListeners.get(type).add(fn);
+  };
+  globalThis.window.removeEventListener = (type, fn) => {
+    winListeners.get(type)?.delete(fn);
+  };
+  globalThis.window.dispatchEvent = (ev) => {
+    for (const fn of [...(winListeners.get(ev.type) ?? [])]) fn(ev);
+    return true;
+  };
+  try {
+    studio.setStoryboardActive(true);
+    const sb = studio.storyboardView;
+
+    // 1. Popover closes on bodyEl scroll and window resize
+    let cards = findAll(sb.root, (n) => n.classList?.contains('h3csb-card'));
+    let trigger0 = findAll(cards[0], (n) => n.classList?.contains('h3csb-color-trigger'))[0];
+    trigger0.click();
+    assert.equal(Boolean(sb._colorPopoverEl), true, 'Popover opens on trigger click');
+    sb.bodyEl.dispatchEvent({ type: 'scroll' });
+    assert.equal(Boolean(sb._colorPopoverEl), false, 'Scrolling Storyboard body closes color popover');
+
+    trigger0.click();
+    assert.equal(Boolean(sb._colorPopoverEl), true, 'Popover re-opens');
+    globalThis.window.dispatchEvent({ type: 'resize' });
+    assert.equal(Boolean(sb._colorPopoverEl), false, 'Window resize closes color popover');
+
+    // 2. Escape from another Studio.root control closes color popover via Studio.key() instead of closing Studio
+    trigger0.click();
+    assert.equal(Boolean(sb._colorPopoverEl), true);
+    let studioClosed = false;
+    const origClose = studio.close.bind(studio);
+    studio.close = () => { studioClosed = true; return origClose(); };
+    sb.titleEl.focus();
+    let stopped = false;
+    studio.key({
+      key: 'Escape',
+      target: sb.titleEl,
+      preventDefault() {},
+      stopPropagation() { stopped = true; },
+    });
+    assert.equal(stopped, true);
+    assert.equal(Boolean(sb._colorPopoverEl), false, 'Studio.key Escape closes open Storyboard color popover');
+    assert.equal(studioClosed, false, 'Studio.key Escape must not close Studio when Storyboard popover was open');
+    assert.equal(document.activeElement, trigger0, 'Studio.key Escape restores focus to color trigger');
+    studio.close = origClose;
+
+    // 3. _applyClipColor avoids redundant render when editor.setClipsColor triggers Studio refresh,
+    //    and falls back focus to titleEl when active color filter hides the edited clip
+    sb.setColorFilter('#4EA1F3'); // Filter to Blue only -> only b1 visible
+    assert.equal(findAll(sb.root, (n) => n.classList?.contains('h3csb-card')).length, 1);
+    let renderCalls = 0;
+    const origRender = sb.render.bind(sb);
+    sb.render = (...args) => { renderCalls += 1; return origRender(...args); };
+    cards = findAll(sb.root, (n) => n.classList?.contains('h3csb-card'));
+    trigger0 = findAll(cards[0], (n) => n.classList?.contains('h3csb-color-trigger'))[0];
+    trigger0.click();
+    const greenBtn = findAll(sb._colorPopoverEl, (n) => n.dataset?.clipColor === '#52C48A')[0];
+    greenBtn.click();
+    assert.equal(editor.state.boxes[0].color, '#52C48A');
+    assert.equal(renderCalls, 1, 'Applying clip color triggers at most one Storyboard render (no redundant rebuild)');
+    sb.render = origRender;
+    sb.setColorFilter('');
+    editor.setClipsColor([0], '#4EA1F3');
+    sb.setColorFilter('#4EA1F3');
+    // Add another Blue clip so Blue filter stays active when b1 changes to Red
+    editor.setClipsColor([2], '#4EA1F3');
+    cards = findAll(sb.root, (n) => n.classList?.contains('h3csb-card'));
+    trigger0 = findAll(cards[0], (n) => n.classList?.contains('h3csb-color-trigger'))[0];
+    trigger0.click();
+    const redBtn = findAll(sb._colorPopoverEl, (n) => n.dataset?.clipColor === '#E0605A')[0];
+    redBtn.click();
+    assert.equal(document.activeElement, sb.titleEl, 'Focus falls back to titleEl when active filter hides the edited clip');
+
+    // 4. Studio.onProjectSwitched() calls storyboardView.resetForProject() and clears active filters & popover
+    sb.setFilter('flagged');
+    sb.setColorFilter('#E0605A');
+    assert.equal(sb.filter, 'flagged');
+    assert.ok(sb.colorFilters.size >= 1);
+    const liveCardsBeforeSwitch = findAll(sb.root, (n) => n.classList?.contains('h3csb-card'));
+    const liveTriggerBeforeSwitch = liveCardsBeforeSwitch[0]
+      ? findAll(liveCardsBeforeSwitch[0], (n) => n.classList?.contains('h3csb-color-trigger'))[0]
+      : null;
+    liveTriggerBeforeSwitch?.click();
+    studio.onProjectSwitched();
+    assert.equal(sb.filter, 'all', 'Project switch resets Storyboard filter to all');
+    assert.equal(sb.colorFilters.size, 0, 'Project switch clears Storyboard colorFilters');
+    assert.equal(sb.filterButtons.all.getAttribute('aria-pressed'), 'true');
+    assert.equal(sb.filterButtons.flagged.getAttribute('aria-pressed'), 'false');
+    assert.equal(Boolean(sb._colorPopoverEl), false, 'Project switch closes any open color popover');
+  } finally {
+    globalThis.window.addEventListener = origWinAdd;
+    globalThis.window.removeEventListener = origWinRemove;
+    globalThis.window.dispatchEvent = origWinDispatch;
+    studio.root.hidden = true;
+    studio.close?.();
+  }
+});
+
 test('source guardrails: zero innerHTML in h3c_storyboard_view.mjs and ContinuitySheetModal stays intact', () => {
   const src = fs.readFileSync(path.join(ROOT, 'web', 'h3c_storyboard_view.mjs'), 'utf8');
   assert.doesNotMatch(src, /\.innerHTML\s*=/, 'h3c_storyboard_view.mjs must not use innerHTML');
