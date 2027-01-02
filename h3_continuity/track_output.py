@@ -1084,7 +1084,8 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
             return None
         if not media.continuation_seam_eligible(pentry, centry):
             return None
-        if psrc['first'] + (prev_row['outputEnd'] - prev_row['outputStart']) != store.played_frames(pentry):
+        prev_head = stacks.head_handle_frames(pentry)
+        if psrc['first'] + (prev_row['outputEnd'] - prev_row['outputStart']) != prev_head + store.played_frames(pentry):
             return None
         return centry if store.has_overlap_video(folder, centry) else None
 

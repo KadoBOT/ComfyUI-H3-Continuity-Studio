@@ -49,6 +49,20 @@ def stem(clip_id):
     return "stack@_" + hashlib.sha1(clip_id.encode("utf-8")).hexdigest()[:12]
 
 
+def head_handle_frames(entry: dict | None) -> int:
+    """Return baked pre-cut head handle frames for a stacked entry (0 for unstacked or legacy stacks)."""
+    if not isinstance(entry, dict) or not entry.get("stack"):
+        return 0
+    return max(0, int(entry.get("trim_head_handle") or 0))
+
+
+def tail_handle_frames(entry: dict | None) -> int:
+    """Return baked post-cut tail handle frames for a stacked entry (0 for unstacked or legacy stacks)."""
+    if not isinstance(entry, dict) or not entry.get("stack"):
+        return 0
+    return max(0, int(entry.get("trim_tail_handle") or 0))
+
+
 def _box_freeze(timeline, index: int):
     freeze_list = getattr(timeline, "freeze", None) or []
     return freeze_list[index] if index < len(freeze_list) else None

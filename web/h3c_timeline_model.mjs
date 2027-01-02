@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=13b1a5354f5a';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=a8d94bf08c82';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=dedea50e134e';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=79c2a7cb0963';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=a8d94bf08c82';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=dedea50e134e';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=d4d528502571';
 import {CACHED_REF_COPY, CONTINUITY_PROMPT_COPY} from './h3c_copy.mjs?v=9c6375399648';
@@ -5221,22 +5221,23 @@ export function sourceFrameToTimelineOffset(state, index, sourceFrame, { inclusi
 }
 
 // Shared clip-frame projection between timeline visible offsets, raw source frames, and stacked output frames.
-// Stacked media already bakes trims and retiming so output lookups stay linear in [0, visible - 1].
+// Stacked media bakes trims, retiming, and optional pre-cut head handles so output lookups stay linear in [headHandle, headHandle + visible - 1].
 export function projectClipFrame(
   state,
   index,
-  { mediaFrame = null, visibleOffset = null, stacked = false, inclusive = true } = {},
+  { mediaFrame = null, visibleOffset = null, stacked = false, headHandle = 0, inclusive = true } = {},
 ) {
   const box = state?.boxes?.[index];
   if (!box) return { sourceFrame: 0, visibleFrame: 0, outputFrame: 0 };
   const visible = Math.max(1, visibleFrames(state, index));
   const rendered = Math.max(1, renderedFrames(state, index));
+  const head = stacked && Number.isFinite(headHandle) && headHandle > 0 ? Math.trunc(headHandle) : 0;
   if (Number.isFinite(mediaFrame)) {
     const mf = Math.max(0, Math.round(mediaFrame));
     if (stacked) {
-      const visibleFrame = Math.max(0, Math.min(visible - 1, mf));
+      const visibleFrame = Math.max(0, Math.min(visible - 1, mf - head));
       const sourceFrame = timelineOffsetToSourceFrame(state, index, visibleFrame, { inclusive });
-      return { sourceFrame, visibleFrame, outputFrame: visibleFrame };
+      return { sourceFrame, visibleFrame, outputFrame: head + visibleFrame };
     }
     const sourceFrame = Math.max(0, Math.min(rendered - 1, mf));
     const visibleFrame = sourceFrameToTimelineOffset(state, index, sourceFrame, { inclusive });
@@ -5245,7 +5246,7 @@ export function projectClipFrame(
   const rawVis = Number.isFinite(visibleOffset) ? Math.round(visibleOffset) : 0;
   const visibleFrame = Math.max(0, Math.min(visible - 1, rawVis));
   const sourceFrame = timelineOffsetToSourceFrame(state, index, visibleFrame, { inclusive });
-  return { sourceFrame, visibleFrame, outputFrame: stacked ? visibleFrame : sourceFrame };
+  return { sourceFrame, visibleFrame, outputFrame: stacked ? (head + visibleFrame) : sourceFrame };
 }
 
 export function sourceSpanToTimelineRange(state, index, inFrame, outFrame) {

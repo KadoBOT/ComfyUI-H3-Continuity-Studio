@@ -9,11 +9,11 @@ import {
   matchesCharacterShortcut,
   normalizeShortcutMode,
 } from './h3c_shortcuts.mjs?v=62b097868bb8';
-import * as model from './h3c_timeline_model.mjs?v=a8d94bf08c82';
+import * as model from './h3c_timeline_model.mjs?v=dedea50e134e';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
-import { addPictures, removePicture } from './h3c_pictures.mjs?v=62ec91db3677';
-import { picturesAt, withLook, withLookPicture, withPin } from './h3c_cast.mjs?v=a8b68285b495';
-import { applyFrameGuide, frameTargets } from './h3c_shot_preview.mjs?v=a8d94bf08c82';
+import { addPictures, removePicture } from './h3c_pictures.mjs?v=55307e48c1f1';
+import { picturesAt, withLook, withLookPicture, withPin } from './h3c_cast.mjs?v=52eec35766a9';
+import { applyFrameGuide, frameTargets } from './h3c_shot_preview.mjs?v=dedea50e134e';
 import { acceptSceneAnchor } from './h3c_still_scene.mjs?v=0906bb5de9d7';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=614983894ecd';
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -711,6 +711,10 @@ export function resolveSequenceMatchFrame(state, {
   if ((view === 'take' || view === 'chosen') && activeBoxId && trackIndex.indexById.has(activeBoxId)) {
     const boxIndex = trackIndex.indexById.get(activeBoxId);
     const placement = trackIndex.placementById.get(activeBoxId);
+    const boxStatus = extractStatusBox(status, boxes[boxIndex], boxIndex);
+    const stackHeadHandle = stacked
+      ? Math.max(0, Math.trunc(Number(boxStatus?.stack?.head_handle_frames) || 0))
+      : 0;
     const hasMediaPos = Number.isFinite(outputFrame) || Number.isFinite(outputTimeSec);
     const mediaFrame = Number.isFinite(outputFrame)
       ? Math.max(0, Math.round(outputFrame))
@@ -723,6 +727,7 @@ export function resolveSequenceMatchFrame(state, {
         ? null
         : ((Number.isFinite(timelineFrame) ? Math.round(timelineFrame) : placement.start) - placement.start),
       stacked,
+      headHandle: stackHeadHandle,
     });
     const { sourceFrame, visibleFrame } = projected;
     const tf = placement.start + visibleFrame;
@@ -1136,7 +1141,13 @@ export function executeMatchFrame(editor, match, {
   const afterViewer = detectActiveViewerContext(editor, dispatchNode);
   if (afterViewer.video && ['take', 'chosen'].includes(afterViewer.video.dataset?.view)) {
     afterViewer.video.pause?.();
-    const targetFrame = afterViewer.stacked ? match.visibleFrame : match.sourceFrame;
+    const boxStatus = afterViewer.stacked
+      ? extractStatusBox(editor.status, editor.state?.boxes?.[match.boxIndex], match.boxIndex)
+      : null;
+    const headHandle = afterViewer.stacked
+      ? Math.max(0, Math.trunc(Number(boxStatus?.stack?.head_handle_frames) || 0))
+      : 0;
+    const targetFrame = afterViewer.stacked ? (headHandle + match.visibleFrame) : match.sourceFrame;
     try { afterViewer.video.currentTime = Math.max(0, targetFrame) / rate; } catch {}
   } else {
     emit('h3c-seek', { frame: match.timelineFrame });

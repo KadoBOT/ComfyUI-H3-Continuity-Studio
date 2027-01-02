@@ -1439,7 +1439,7 @@ def _load_loop_target_image(folder, parsed, manifest, loop_info, images, loaded,
         else:
             stack_entry = stacks.ensure_clip_stack(folder, parsed, manifest, first_idx, crf=FULL_VIDEO_CRF)
             if stack_entry is not None:
-                img = _read_video_frame_srgb(folder, stack_entry, 0)
+                img = _read_video_frame_srgb(folder, stack_entry, stacks.head_handle_frames(stack_entry))
             if img is None:
                 if stacks._box_reverse(parsed, first_idx) and freeze is None:
                     _, trim_end, _ = stacks._box_trim(parsed, first_idx)
@@ -1901,7 +1901,9 @@ def _resolve_tail_carry(folder, parsed, previous_index, previous_entry, context,
     picks, _ = media_mod._picks(0, src_count, src_rate, Fraction(timing.FPS), Fraction(0))
     if not picks:
         raise ValueError(f"H3 Timeline: {os.path.basename(video_path)} has no frames to continue from")
+    head_h = stacks.head_handle_frames(stack_entry)
     vis_len = max(1, visible)
+    picks = picks[head_h:] if head_h < len(picks) else picks[-1:]
     picks = (picks + picks[-1:] * vis_len)[:vis_len]
     if len(picks) < context:
         raise ValueError(
@@ -1971,12 +1973,14 @@ def _resolve_tail_carry(folder, parsed, previous_index, previous_entry, context,
 
                 wave = stack_wave.float().cpu()
                 s_ctx = int(stack_entry.get("context_frames") or 0)
+                s_head = stacks.head_handle_frames(stack_entry)
+                s_tail = stacks.tail_handle_frames(stack_entry)
                 if not stack_entry.get("stack"):
                     p0 = timing.sample_at_frame(s_ctx + trim_in, int(stack_sr))
                     want_vis = timing.sample_at_frame(vis_len, int(stack_sr))
                     wave = wave[:, p0:p0 + want_vis]
-                elif s_ctx > 0:
-                    p0 = timing.sample_at_frame(s_ctx, int(stack_sr))
+                elif s_ctx > 0 or s_head > 0 or s_tail > 0:
+                    p0 = timing.sample_at_frame(s_ctx + s_head, int(stack_sr))
                     want_vis = timing.sample_at_frame(vis_len, int(stack_sr))
                     wave = wave[:, p0:p0 + want_vis]
                 want_src = math.ceil(expected_ticks * int(stack_sr) / timing.AUDIO_TICKS_PER_SECOND)
@@ -2154,7 +2158,9 @@ def _resolve_bridge_edge(
     picks, _ = media_mod._picks(0, src_count, src_rate, Fraction(timing.FPS), Fraction(0))
     if not picks:
         raise ValueError(f"H3 Timeline: {os.path.basename(video_path)} has no frames for bridge")
+    head_h = stacks.head_handle_frames(stack_entry)
     vis_len = max(1, visible)
+    picks = picks[head_h:] if head_h < len(picks) else picks[-1:]
     picks = (picks + picks[-1:] * vis_len)[:vis_len]
     if len(picks) < edge_frames:
         raise ValueError(
@@ -2219,12 +2225,14 @@ def _resolve_bridge_edge(
                 vae_sr = int(getattr(audio_vae, "audio_sample_rate", 32000))
                 wave = stack_wave.float().cpu()
                 s_ctx = int(stack_entry.get("context_frames") or 0)
+                s_head = stacks.head_handle_frames(stack_entry)
+                s_tail = stacks.tail_handle_frames(stack_entry)
                 if not stack_entry.get("stack"):
                     p0 = timing.sample_at_frame(s_ctx + trim_in, int(stack_sr))
                     want_vis = timing.sample_at_frame(vis_len, int(stack_sr))
                     wave = wave[:, p0:p0 + want_vis]
-                elif s_ctx > 0:
-                    p0 = timing.sample_at_frame(s_ctx, int(stack_sr))
+                elif s_ctx > 0 or s_head > 0 or s_tail > 0:
+                    p0 = timing.sample_at_frame(s_ctx + s_head, int(stack_sr))
                     want_vis = timing.sample_at_frame(vis_len, int(stack_sr))
                     wave = wave[:, p0:p0 + want_vis]
                 want_src = timing.sample_at_frame(edge_frames, int(stack_sr))
@@ -2351,7 +2359,7 @@ def _extract_visible_frames_srgb(folder, parsed, manifest, clip_index, visible_i
             cand = os.path.join(folder, stack_entry["video"]["file"])
             if os.path.isfile(cand):
                 video_path = cand
-                target_offset = 0
+                target_offset = stacks.head_handle_frames(stack_entry)
 
     if video_path is None:
         video_meta = base_entry.get("video") if isinstance(base_entry, dict) else None
@@ -2612,7 +2620,7 @@ def _resolve_edit_audio_pin(folder, parsed, manifest, bridge, before_idx, after_
                 if st is not None and st.get("audio_sample_rate"):
                     w = store.load_waveform(folder, st)
                     if w is not None:
-                        return st, w, int(st["audio_sample_rate"]), 0
+                        return st, w, int(st["audio_sample_rate"]), stacks.head_handle_frames(st)
             else:
                 patch_spans = [{"patch": p, "entry": pe, "dir": pd} for p, pd, pe in active_p]
                 audio_pair = stacks._resolve_audio_base_entry(
@@ -6618,7 +6626,7 @@ class H3C_Timeline(io.ComfyNode):
         video_path = os.path.join(stack_dir, stack_entry["video"]["file"])
         video_latent, _ = chunked_encode.encode_video_file(
             video_path,
-            start_frame=0,
+            start_frame=stacks.head_handle_frames(stack_entry),
             frame_count=visible,
             grid_frames=grid_frames,
             width=width,

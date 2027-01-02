@@ -337,7 +337,8 @@ def _build_flattened_waveform(
     sr = int(stack_sr)
     stack_wave = stack_wave.float().cpu()
     s_ctx = int(stack_entry.get("context_frames") or 0)
-    p0 = timing.sample_at_frame(s_ctx, sr)
+    s_head = stacks.head_handle_frames(stack_entry)
+    p0 = timing.sample_at_frame(s_ctx + s_head, sr)
     want_played = timing.sample_at_frame(out_played, sr)
     played_wave = stack_wave[:, p0:p0 + want_played]
     if played_wave.shape[1] < want_played:
@@ -621,10 +622,31 @@ def flatten_instant_cpu(
         new_stem = None
         takes_before = None
         try:
-            shutil.copy2(src_mp4, staged_mp4)
+            head_h = stacks.head_handle_frames(stack_entry)
+            tail_h = stacks.tail_handle_frames(stack_entry)
+            if head_h > 0 or tail_h > 0:
+                vis_audio = (
+                    (out_wave[:, timing.sample_at_frame(out_ctx, out_sr):], out_sr)
+                    if (out_wave is not None and out_sr)
+                    else None
+                )
+                media.build_full_video(
+                    staged_mp4,
+                    [(src_mp4, head_h, out_played)],
+                    vis_audio,
+                    crf,
+                    codec=stack_entry["video"].get("codec") or "H.264",
+                    temporary=staged_mp4 + ".part.mp4",
+                )
+                video_frames = (
+                    media._source_frames(staged_mp4, 0, None)
+                    or media.window_at_fps(head_h, out_played, stack_entry["video"].get("fps") or FPS)[1]
+                )
+            else:
+                shutil.copy2(src_mp4, staged_mp4)
+                video_frames = int(stack_entry["video"].get("frames") or out_played)
             if staged_overlap is not None and src_overlap is not None:
                 shutil.copy2(src_overlap, staged_overlap)
-            video_frames = int(stack_entry["video"].get("frames") or out_played)
             last_idx = max(0, video_frames - 1)
             edge_frames = media.read_frames(staged_mp4, [0, last_idx])
             first_rgb = edge_frames[0]

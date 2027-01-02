@@ -495,11 +495,12 @@ def _entry_dir(ctx, entry):
 
 
 def _visible_range(ctx, index, entry):
-    """Clip-local `(trim_in, trim_end)` frame bounds for `entry` (0..played for already-sliced stacks)."""
+    """Clip-local `(trim_in, trim_end)` frame bounds for `entry` (handle-offset visible span for stacks)."""
+    from . import stacks
     played = store.played_frames(entry)
     if entry.get("stack"):
-        return 0, played
-    from . import stacks
+        head_h = stacks.head_handle_frames(entry)
+        return head_h, head_h + played
     trim_in, trim_end, _ = stacks._box_trim(ctx.timeline, index)
     trim_in = max(0, min(trim_in, max(0, played - 1)))
     trim_end = max(trim_in + 1, min(trim_end, played)) if played > 0 else 0
@@ -550,10 +551,16 @@ def _native_edge_frames(ctx, entry, *, tail=False, count=10, index=None):
     if total <= 0:
         return []
     start_i, end_i = 0, total
-    if index is not None and not entry.get("stack"):
+    if index is not None:
+        from . import stacks
         trim_in, trim_end = _visible_range(ctx, index, entry)
         played = store.played_frames(entry)
-        if trim_in > 0 or trim_end < played:
+        has_slice = (
+            (stacks.head_handle_frames(entry) > 0 or stacks.tail_handle_frames(entry) > 0)
+            if entry.get("stack")
+            else (trim_in > 0 or trim_end < played)
+        )
+        if has_slice:
             fps = video.get("fps") or rules.FPS
             start_i, span = media.window_at_fps(trim_in, max(1, trim_end - trim_in), fps)
             start_i = max(0, min(start_i, total - 1))

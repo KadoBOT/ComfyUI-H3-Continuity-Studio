@@ -3,9 +3,9 @@
 // across clips, bridges, and multi-track overlap switches, and quick seam loop / bridge actions.
 import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 import { openAccessibleModalDialog } from './h3c_focus_trap.mjs?v=b350e23a78be';
-import * as model from './h3c_timeline_model.mjs?v=a8d94bf08c82';
+import * as model from './h3c_timeline_model.mjs?v=dedea50e134e';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
-import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=5811a77080bc';
+import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=ae4789bf71f9';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=614983894ecd';
 import { SEAM_METRIC_COPY } from './h3c_copy.mjs?v=9c6375399648';
 
@@ -636,6 +636,7 @@ function resolveClipBoundaryDescriptor(state, status, boxIndex, side, {
   const videoFile = st.video?.file ?? (st.video?.filename ? st.video : null);
   const stackFps = Number(st.stack?.fps) || model.FPS;
   const stackHeadHandle = Math.max(0, Math.trunc(Number(st.stack?.head_handle_frames) || 0));
+  const stackMaxSec = Math.max(0, ((Number(st.stack?.frames) || 1) - 0.5) / stackFps);
   const videoFps = Number(st.video?.fps) || model.FPS;
   const stackUrl = resolveMediaUrl(stackFile, viewUrl);
   const videoUrl = resolveMediaUrl(videoFile, viewUrl);
@@ -654,7 +655,7 @@ function resolveClipBoundaryDescriptor(state, status, boxIndex, side, {
     );
     const activeVideoUrl = stackUrl || videoUrl;
     const activeSeek = stackUrl
-      ? Math.max(0, Math.min((Number(st.stack?.frames) || 1) - 0.5, stackHeadHandle + targetRawFrame - trimIn + 0.05)) / stackFps
+      ? Math.max(0, Math.min(stackMaxSec, (stackHeadHandle + targetRawFrame - trimIn + 0.05) / model.FPS))
       : Math.max(0, targetRawFrame + 0.05) / videoFps;
     return {
       ready: Boolean(lastThumbUrl || activeVideoUrl || firstThumbUrl),
@@ -679,7 +680,7 @@ function resolveClipBoundaryDescriptor(state, status, boxIndex, side, {
   );
   const activeVideoUrl = stackUrl || videoUrl;
   const activeSeek = stackUrl
-    ? Math.max(0, stackHeadHandle + targetRawFrame - trimIn + 0.02) / stackFps
+    ? Math.max(0, Math.min(stackMaxSec, (stackHeadHandle + targetRawFrame - trimIn + 0.02) / model.FPS))
     : Math.max(0, targetRawFrame + 0.02) / videoFps;
   return {
     ready: Boolean(firstThumbUrl || activeVideoUrl || lastThumbUrl),
