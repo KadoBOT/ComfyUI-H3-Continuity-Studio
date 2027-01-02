@@ -425,6 +425,15 @@ def _open_import_upload_temp(stage_dir):
     return out_f, tmp_path
 
 
+_IMPORT_VIDEO_TEXT_FIELD_MAX_BYTES = 4096
+
+
+def _format_upload_limit(max_bytes: int) -> str:
+    if max_bytes >= 1024 * 1024 and max_bytes % (1024 * 1024) == 0:
+        return f"{max_bytes // (1024 * 1024)} MB"
+    return f"{max_bytes} bytes"
+
+
 async def timeline_import_video(request):
     """Stream a multipart video upload to disk and ingest it CPU-only as an imported Timeline clip."""
     tmp_path = None
@@ -438,20 +447,52 @@ async def timeline_import_video(request):
         seed = 0
         saw_video = False
         total_bytes = 0
+        total_upload_bytes = 0
         max_bytes = int(imported_videos.IMPORT_MAX_BYTES)
+
+        async def _read_text_field(part) -> str:
+            nonlocal total_upload_bytes
+            remaining = max_bytes - total_upload_bytes
+            if remaining <= 0:
+                probe = await part.read_chunk(1024)
+                if probe:
+                    total_upload_bytes += len(probe)
+                    raise _MultipartFieldTooLargeError(
+                        f"H3 Timeline: imported video exceeds maximum size of {_format_upload_limit(max_bytes)}."
+                    )
+                return ""
+            field_limit = min(_IMPORT_VIDEO_TEXT_FIELD_MAX_BYTES, remaining)
+            try:
+                raw = await _read_multipart_field_bounded(
+                    part,
+                    field_limit,
+                    chunk_size=min(1024, field_limit),
+                    label=f"{part.name} field",
+                )
+            except _MultipartFieldTooLargeError:
+                if remaining < _IMPORT_VIDEO_TEXT_FIELD_MAX_BYTES:
+                    raise _MultipartFieldTooLargeError(
+                        f"H3 Timeline: imported video exceeds maximum size of {_format_upload_limit(max_bytes)}."
+                    ) from None
+                raise
+            total_upload_bytes += len(raw)
+            try:
+                return raw.decode("utf-8").strip()
+            except UnicodeDecodeError as exc:
+                raise ValueError(f"H3 Timeline: {part.name} field must be valid UTF-8 text") from exc
 
         while True:
             field = await reader.next()
             if field is None:
                 break
             if field.name == "sequence":
-                sequence = (await field.text()).strip()
+                sequence = await _read_text_field(field)
             elif field.name == "box_id":
-                box_id = (await field.text()).strip()
+                box_id = await _read_text_field(field)
             elif field.name == "filename":
-                filename = os.path.basename((await field.text()).strip())
+                filename = os.path.basename(await _read_text_field(field))
             elif field.name == "seed":
-                raw_seed = (await field.text()).strip()
+                raw_seed = await _read_text_field(field)
                 if raw_seed:
                     try:
                         seed = int(raw_seed)
@@ -472,9 +513,10 @@ async def timeline_import_video(request):
                         if not chunk:
                             break
                         total_bytes += len(chunk)
-                        if total_bytes > max_bytes:
-                            raise ValueError(
-                                f"H3 Timeline: imported video exceeds maximum size of {max_bytes // (1024 * 1024)} MB."
+                        total_upload_bytes += len(chunk)
+                        if total_bytes > max_bytes or total_upload_bytes > max_bytes:
+                            raise _MultipartFieldTooLargeError(
+                                f"H3 Timeline: imported video exceeds maximum size of {_format_upload_limit(max_bytes)}."
                             )
                         pending_write = _run(_SEQUENCE_EXECUTOR, out_f.write, chunk)
                         await asyncio.shield(pending_write)
@@ -489,9 +531,15 @@ async def timeline_import_video(request):
             else:
                 # Drain any unknown fields cleanly without buffering unbounded data in RAM.
                 while True:
-                    chunk = await field.read_chunk(65536)
+                    read_size = min(65536, max(1, max_bytes - total_upload_bytes + 1))
+                    chunk = await field.read_chunk(read_size)
                     if not chunk:
                         break
+                    total_upload_bytes += len(chunk)
+                    if total_upload_bytes > max_bytes:
+                        raise _MultipartFieldTooLargeError(
+                            f"H3 Timeline: imported video exceeds maximum size of {_format_upload_limit(max_bytes)}."
+                        )
 
         if not sequence:
             raise ValueError("H3 Timeline: video import requires a sequence name")
@@ -525,6 +573,8 @@ async def timeline_import_video(request):
             else None
         )
         return web.json_response(result)
+    except _MultipartFieldTooLargeError as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=413)
     except (ValueError, TypeError, OSError) as error:
         return web.json_response({"ok": False, "error": str(error)}, status=400)
     finally:
@@ -1252,10 +1302,7 @@ async def _read_multipart_field_bounded(
             break
         chunk_len = len(chunk)
         if total + chunk_len > max_bytes:
-            if max_bytes >= 1024 * 1024 and max_bytes % (1024 * 1024) == 0:
-                limit_desc = f"{max_bytes // (1024 * 1024)} MB"
-            else:
-                limit_desc = f"{max_bytes} bytes"
+            limit_desc = _format_upload_limit(max_bytes)
             raise _MultipartFieldTooLargeError(
                 f"H3 Timeline: {label} exceeds maximum size of {limit_desc}."
             )
