@@ -250,11 +250,18 @@ def _commit(folder, entry, recovery, now):
         for key in ("full_video", "preview_video", "partial_video"):
             manifest.pop(key, None)
         store.write_manifest(folder, manifest)
-    except Exception:
+    except BaseException:
         store.undo_moves(folder, moves, None)
         for relative in reversed(folders):
             # What is left in a folder is the copy of a file that was in use; its original never moved.
             shutil.rmtree(os.path.join(folder, relative), ignore_errors=True)
+        takes_root = os.path.join(folder, "takes")
+        if os.path.isdir(takes_root):
+            try:
+                if not os.listdir(takes_root):
+                    os.rmdir(takes_root)
+            except OSError:
+                pass
         raise
     try:
         store.hold_files(folder, left)
