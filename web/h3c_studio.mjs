@@ -386,7 +386,7 @@ const CSS = `
   border-color: var(--h3b-pressed-line); color: #e3edff; }
 .h3cx-studio .h3cx-switch-track .h3ct-button:focus-visible { outline: 2px solid #8fbcff; outline-offset: -2px; }
 .h3cx-studio .h3cx-bridge-view { min-height: 28px; padding: 2px 10px; font-size: 12px; white-space: nowrap; }
-.h3cx-export-status { display:flex; align-items:center; gap:8px; margin:0; overflow-wrap:anywhere; }
+.h3cx-export-status { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin:0; overflow-wrap:anywhere; }
 .h3cx-export-status progress { width:80px; flex:0 0 80px; accent-color:var(--h3b-accent); }
 .h3cx-export-menu-wrap { position:relative; display:inline-flex; align-items:center; }
 .h3cx-studio .h3cx-export-menu-btn { min-height:28px; padding:2px 10px; font-size:12px; white-space:nowrap; }
@@ -731,7 +731,8 @@ const CSS = `
   .h3cx-delivery-queue-pill { width:100%; gap:6px; }
   .h3cx-delivery-queue-pill-detail { max-width:100%; }
 }
-.h3cx-export-status { display:flex; align-items:center; gap:8px; margin:0; padding:6px 10px; background:var(--h3c-surface-overlay); border:1px solid var(--h3c-border-strong); font-size:12px; color:var(--h3c-text); overflow-wrap:anywhere; }
+.h3cx-export-status { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin:0; padding:6px 10px; background:var(--h3c-surface-overlay); border:1px solid var(--h3c-border-strong); font-size:12px; color:var(--h3c-text); overflow-wrap:anywhere; }
+.h3cx-export-status-message { flex:1 1 auto; min-width:0; }
 .h3cx-export-status[hidden] { display:none !important; }
 .h3cx-export-status.is-error { background:var(--h3c-danger-toast-surface); border-color:var(--h3c-danger-toast-border); color:var(--h3c-danger-toast-text); }
 .h3cx-studio .h3cx-export-status .h3cx-export-toast-action { flex:0 0 auto; display:inline-flex; align-items:center; justify-content:center; min-height:max(var(--h3c-target-min,24px), 26px); padding:3px 10px; border:1px solid var(--h3c-border-control); border-radius:5px; background:rgba(255,255,255,.04); color:var(--h3c-accent-muted); font-size:12px; font-weight:600; line-height:1.2; text-decoration:none; white-space:nowrap; }
@@ -939,6 +940,7 @@ const CSS = `
  .h3cx-bar .h3cx-name { flex:1; max-width:none; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
  .h3cx-bar .h3cx-grow { display:none; }
  .h3cx-toasts { bottom:64px; left:8px; right:8px; transform:none; max-width:none; align-items:stretch; }
+ .h3cx-export-status { gap:6px; }
  .h3cx-activity { min-height:0; max-height:22dvh; overflow:auto; padding:6px 10px; gap:6px; font-size:12px; }
  .h3cx-activity.h3cx-empty { display:none; }
  .h3cx-progress-bar { width:72px; min-width:48px; flex:0 1 72px; height:5px; }
@@ -2808,7 +2810,7 @@ export class Studio {
     this.exportStatus = el('div', 'h3cx-export-status');
     this.exportProgress = el('progress');
     this.exportProgress.setAttribute('aria-label', 'Assembling video');
-    this.exportMessage = el('span');
+    this.exportMessage = el('span', 'h3cx-export-status-message');
     this.exportDownloadLink = link('h3cx-export-toast-action h3cx-export-download', 'Download', 'Download delivery export');
     this.exportDownloadLink.hidden = true;
     this.exportReopenBtn = button('Reopen', 'Reopen export dialog on Video Delivery tab', () => {
@@ -7260,6 +7262,16 @@ export class Studio {
     return null;
   }
 
+  _acknowledgeDeliveryToast(delivery) {
+    if (!delivery || delivery.state === 'building') return;
+    const deliverySig = String(delivery.signature || '');
+    if (!deliverySig) return;
+    this._dismissedDeliverySig = deliverySig;
+    if (this._deliveryCompletedSig === deliverySig) {
+      this._deliveryCompletedSig = '';
+    }
+  }
+
   _resyncExportToast() {
     if (!this.exportStatus || !this.exportMessage || !this.exportProgress) return;
     const primary = this._lastPrimaryExportToast ?? {building: false, exportError: '', message: ''};
@@ -7292,7 +7304,9 @@ export class Studio {
     let deliveryActive = false;
     this._activeDeliveryToastSig = '';
 
-    if (!primaryMessage && delivery && !this.exportDialog) {
+    if (delivery && this.exportDialog) {
+      this._acknowledgeDeliveryToast(delivery);
+    } else if (!primaryMessage && delivery && !this.exportDialog) {
       const deliverySig = String(delivery.signature || '');
       const deliverySuppressed = Boolean(
         delivery.state !== 'building'
@@ -8237,6 +8251,9 @@ export class Studio {
     const dlg = this.exportDialog;
     const focus = this._exportDialogFocus;
     const cleanup = this._exportDialogCleanup;
+    if (resyncToast) {
+      this._acknowledgeDeliveryToast(this._resolveDeliveryToast(this.host?.editor?.status ?? null));
+    }
     this.exportDialog = null;
     this._exportDialogSync = null;
     this._exportDialogFocus = null;
