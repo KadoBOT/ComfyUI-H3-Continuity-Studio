@@ -1407,6 +1407,722 @@ class H3CDatasetV1AndLineageTrainingTests(unittest.TestCase):
             self.assertEqual(by_seq["seq_beta"]["prev_sample_id"], "beta_1")
             self.assertEqual(by_seq["seq_beta"]["curr_sample_id"], "beta_2")
 
+    def test_h3c_bundle_skips_primary_and_lineage_parent_partial_patches_by_default(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            bundle_dir = tmp_path / "partial_patches_bundle"
+            (bundle_dir / "samples").mkdir(parents=True)
+
+            # seq_primary: full_1 -> patch_2 (partial primary), full_1 -> full_3 (valid),
+            # full_3 -> legacy_4 (omitted latent_is_full_clip, treated as full clip).
+            # seq_parent: patch_parent (partial lineage_parent) -> full_child (orphaned).
+            records = [
+                {
+                    "sample_id": "full_1",
+                    "sequence": "seq_primary",
+                    "split": "train",
+                    "index": 1,
+                    "created": "2026-09-01T10:00:00Z",
+                    "carried_from": None,
+                    "context_frames": 0,
+                    "frames": 56,
+                    "latent_is_full_clip": True,
+                },
+                {
+                    "sample_id": "patch_2",
+                    "sequence": "seq_primary",
+                    "split": "train",
+                    "index": 2,
+                    "created": "2026-09-01T10:01:00Z",
+                    "carried_from": "2026-09-01T10:00:00Z",
+                    "context_frames": 22,
+                    "frames": 56,
+                    "latent_is_full_clip": False,
+                },
+                {
+                    "sample_id": "full_3",
+                    "sequence": "seq_primary",
+                    "split": "train",
+                    "index": 3,
+                    "created": "2026-09-01T10:02:00Z",
+                    "carried_from": "2026-09-01T10:00:00Z",
+                    "context_frames": 22,
+                    "frames": 56,
+                    "latent_is_full_clip": True,
+                },
+                {
+                    "sample_id": "legacy_4",
+                    "sequence": "seq_primary",
+                    "split": "train",
+                    "index": 4,
+                    "created": "2026-09-01T10:03:00Z",
+                    "carried_from": "2026-09-01T10:02:00Z",
+                    "context_frames": 22,
+                    "frames": 56,
+                },
+                {
+                    "sample_id": "patch_parent",
+                    "sample_role": "lineage_parent",
+                    "sequence": "seq_parent",
+                    "split": "test",
+                    "index": 1,
+                    "created": "2026-09-01T11:00:00Z",
+                    "carried_from": None,
+                    "context_frames": 0,
+                    "frames": 56,
+                    "latent_is_full_clip": False,
+                },
+                {
+                    "sample_id": "full_child",
+                    "sample_role": "primary",
+                    "sequence": "seq_parent",
+                    "split": "test",
+                    "index": 2,
+                    "created": "2026-09-01T11:01:00Z",
+                    "carried_from": "2026-09-01T11:00:00Z",
+                    "context_frames": 22,
+                    "frames": 56,
+                    "latent_is_full_clip": True,
+                },
+            ]
+            manifest_lines = []
+            for idx, rec in enumerate(records, start=1):
+                sid = rec["sample_id"]
+                rel_latent = f"samples/{sid}.safetensors"
+                torch.manual_seed(idx + 700)
+                save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(bundle_dir / rel_latent))
+                full_rec = {
+                    "kind": "box",
+                    "stem": sid,
+                    "files": {"latent": rel_latent},
+                    **rec,
+                }
+                manifest_lines.append(json.dumps(full_rec, sort_keys=True))
+
+            (bundle_dir / "manifest.jsonl").write_text("\n".join(manifest_lines) + "\n", encoding="utf-8")
+            (bundle_dir / "dataset.json").write_text(
+                json.dumps(
+                    {
+                        "format": "h3c-dataset-v1",
+                        "version": 1,
+                        "project": {"id": "p_partial", "title": "PartialPatchBundle", "sequence": None},
+                        "splits": {"sequence_splits": {"seq_primary": "train", "seq_parent": "test"}},
+                        "manifest_file": "manifest.jsonl",
+                        "samples_dir": "samples",
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            with self.assertLogs("tools.training.dataset", level="WARNING") as cm:
+                bundle = train_ds.build_dataset_bundle(bundle_dir)
+
+            self.assertTrue(
+                any("partial patch" in msg.lower() for msg in cm.output),
+                f"Expected warning about skipped partial patches, got: {cm.output}",
+            )
+            clip_ids = [c["sample_id"] for c in bundle["clips"]]
+            self.assertEqual(sorted(clip_ids), ["full_1", "full_3", "full_child", "legacy_4"])
+            legacy_clip = next(c for c in bundle["clips"] if c["sample_id"] == "legacy_4")
+            self.assertIsNone(legacy_clip["latent_is_full_clip"])
+
+            meta = bundle["meta"]
+            self.assertEqual(meta["num_skipped_partial_patches"], 2)
+            self.assertEqual(meta["num_orphaned_continuations"], 1)
+            self.assertEqual(meta["num_lineage_parents"], 0)
+
+            pair_edges = {(p["prev_sample_id"], p["curr_sample_id"]) for p in bundle["continuation_pairs"]}
+            self.assertEqual(pair_edges, {("full_1", "full_3"), ("full_3", "legacy_4")})
+            for p in bundle["continuation_pairs"]:
+                self.assertTrue(p["lineage_verified"])
+
+            out_pt = tmp_path / "extracted.pt"
+            extract_meta = train_ds.extract_bundle(bundle_dir, out_pt)
+            self.assertEqual(extract_meta["num_skipped_partial_patches"], 2)
+            reloaded = torch.load(str(out_pt), map_location="cpu", weights_only=True)
+            self.assertEqual(reloaded["meta"]["num_skipped_partial_patches"], 2)
+            self.assertEqual(len(reloaded["continuation_pairs"]), 2)
+
+    def test_h3c_bundle_allow_partial_patches_admits_clips_only_never_pairs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle_dir = Path(tmp) / "opt_in_partial_bundle"
+            (bundle_dir / "samples").mkdir(parents=True)
+
+            records = [
+                {
+                    "sample_id": "full_1",
+                    "sequence": "seq_a",
+                    "split": "train",
+                    "index": 1,
+                    "created": "2026-09-02T10:00:00Z",
+                    "carried_from": None,
+                    "context_frames": 0,
+                    "frames": 56,
+                    "latent_is_full_clip": True,
+                },
+                {
+                    "sample_id": "patch_2",
+                    "sequence": "seq_a",
+                    "split": "train",
+                    "index": 2,
+                    "created": "2026-09-02T10:01:00Z",
+                    "carried_from": "2026-09-02T10:00:00Z",
+                    "context_frames": 22,
+                    "frames": 56,
+                    "latent_is_full_clip": False,
+                },
+                {
+                    "sample_id": "full_after_patch",
+                    "sequence": "seq_a",
+                    "split": "train",
+                    "index": 3,
+                    "created": "2026-09-02T10:02:00Z",
+                    "carried_from": "2026-09-02T10:01:00Z",
+                    "context_frames": 22,
+                    "frames": 56,
+                    "latent_is_full_clip": True,
+                },
+                {
+                    "sample_id": "patch_parent",
+                    "sample_role": "lineage_parent",
+                    "sequence": "seq_b",
+                    "split": "test",
+                    "index": 1,
+                    "created": "2026-09-02T11:00:00Z",
+                    "carried_from": None,
+                    "context_frames": 0,
+                    "frames": 56,
+                    "latent_is_full_clip": False,
+                },
+                {
+                    "sample_id": "full_child",
+                    "sample_role": "primary",
+                    "sequence": "seq_b",
+                    "split": "test",
+                    "index": 2,
+                    "created": "2026-09-02T11:01:00Z",
+                    "carried_from": "2026-09-02T11:00:00Z",
+                    "context_frames": 22,
+                    "frames": 56,
+                    "latent_is_full_clip": True,
+                },
+            ]
+            manifest_lines = []
+            for idx, rec in enumerate(records, start=1):
+                sid = rec["sample_id"]
+                rel_latent = f"samples/{sid}.safetensors"
+                torch.manual_seed(idx + 800)
+                save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(bundle_dir / rel_latent))
+                manifest_lines.append(
+                    json.dumps({"kind": "box", "stem": sid, "files": {"latent": rel_latent}, **rec}, sort_keys=True)
+                )
+
+            (bundle_dir / "manifest.jsonl").write_text("\n".join(manifest_lines) + "\n", encoding="utf-8")
+            (bundle_dir / "dataset.json").write_text(
+                json.dumps(
+                    {
+                        "format": "h3c-dataset-v1",
+                        "version": 1,
+                        "project": {"id": "p_optin", "title": "OptInPartial", "sequence": None},
+                        "splits": {"sequence_splits": {"seq_a": "train", "seq_b": "test"}},
+                        "manifest_file": "manifest.jsonl",
+                        "samples_dir": "samples",
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            bundle = train_ds.build_dataset_bundle(bundle_dir, allow_partial_patches=True)
+            clips_by_id = {c["sample_id"]: c for c in bundle["clips"]}
+            self.assertIn("patch_2", clips_by_id)
+            self.assertIs(clips_by_id["patch_2"]["latent_is_full_clip"], False)
+            # Partial lineage_parent is still skipped because lineage_parents only serve continuation_pairs.
+            self.assertEqual(bundle["meta"]["num_skipped_partial_patches"], 1)
+            self.assertEqual(bundle["meta"]["num_lineage_parents"], 0)
+            self.assertEqual(bundle["continuation_pairs"], [])
+            self.assertEqual(bundle["meta"]["num_orphaned_continuations"], 3)
+
+            # Verify recipe.dataset.allow_partial_patches flows through _load_dataset_splits
+            recipe = train_cfg.parse_recipe_dict(
+                {
+                    "schema_version": 1,
+                    "name": "opt_in_test",
+                    "kind": "vae_calibrator",
+                    "artifact": {"filename": "test_opt_in.safetensors", "storage": "external"},
+                    "base_checkpoints": {"vae": "org/repo:vae.safetensors"},
+                    "dataset": {"allow_partial_patches": True},
+                    "runtime": {"target": "local", "precision": "fp32"},
+                    "model": {},
+                    "training": {},
+                }
+            )
+            tr_c, te_c, tr_p, te_p, _ = train_mod._load_dataset_splits(bundle_dir, recipe=recipe)
+            self.assertIn("patch_2", {c["sample_id"] for c in tr_c})
+            self.assertEqual(len(te_c), 1)
+            self.assertEqual(tr_p, [])
+            self.assertEqual(te_p, [])
+
+    def test_pre_extracted_pt_bundle_partial_patch_reload_defense(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pt_path = Path(tmp) / "legacy_with_partials.pt"
+            clip_tensor = torch.randn(1, 24, 17, 16, 24, dtype=torch.float16)
+            pair_tail = torch.randn(1, 24, 9, 16, 24, dtype=torch.float16)
+            pair_curr = torch.randn(1, 24, 14, 16, 24, dtype=torch.float16)
+
+            valid_pair = {
+                "seq": "seq_test",
+                "split": "test",
+                "prev_index": 1,
+                "curr_index": 2,
+                "prev_sample_id": "test_full_1",
+                "curr_sample_id": "test_full_2",
+                "prev_created": "t_test_1",
+                "curr_created": "t_test_2",
+                "lineage_verified": True,
+                "context_frames": 22,
+                "ctx_tok": 4,
+                "prev_tail": pair_tail,
+                "curr_window": pair_curr,
+            }
+            explicit_partial_pair = {
+                **valid_pair,
+                "curr_sample_id": "explicit_partial_curr",
+                "latent_is_full_clip": False,
+            }
+            partial_prev_ref_pair = {
+                **valid_pair,
+                "seq": "seq_train",
+                "split": "train",
+                "prev_sample_id": "train_patch_1",
+                "curr_sample_id": "train_full_2",
+                "prev_created": "t_train_p1",
+                "curr_created": "t_train_2",
+            }
+            partial_curr_ref_pair = {
+                **valid_pair,
+                "seq": "seq_test",
+                "split": "test",
+                "prev_sample_id": "test_full_1",
+                "curr_sample_id": "test_patch_3",
+                "prev_created": "t_test_1",
+                "curr_created": "t_test_p3",
+            }
+
+            torch.save(
+                {
+                    "clips": [
+                        {
+                            "seq": "seq_train",
+                            "split": "train",
+                            "sample_id": "train_patch_1",
+                            "created": "t_train_p1",
+                            "index": 1,
+                            "latent_is_full_clip": False,
+                            "video": clip_tensor,
+                        },
+                        {
+                            "seq": "seq_train",
+                            "split": "train",
+                            "sample_id": "train_full_2",
+                            "created": "t_train_2",
+                            "index": 2,
+                            "latent_is_full_clip": True,
+                            "video": clip_tensor,
+                        },
+                        {
+                            "seq": "seq_test",
+                            "split": "test",
+                            "sample_id": "test_full_1",
+                            "created": "t_test_1",
+                            "index": 1,
+                            "video": clip_tensor,  # legacy omitted latent_is_full_clip
+                        },
+                        {
+                            "seq": "seq_test",
+                            "split": "test",
+                            "sample_id": "test_full_2",
+                            "created": "t_test_2",
+                            "index": 2,
+                            "latent_is_full_clip": True,
+                            "video": clip_tensor,
+                        },
+                        {
+                            "seq": "seq_test",
+                            "split": "test",
+                            "sample_id": "test_patch_3",
+                            "created": "t_test_p3",
+                            "index": 3,
+                            "latent_is_full_clip": False,
+                            "video": clip_tensor,
+                        },
+                    ],
+                    "continuation_pairs": [
+                        valid_pair,
+                        explicit_partial_pair,
+                        partial_prev_ref_pair,
+                        partial_curr_ref_pair,
+                    ],
+                    "meta": {"dataset_format": "h3c-dataset-v1", "num_clips": 5, "num_continuation_pairs": 4},
+                },
+                str(pt_path),
+            )
+
+            tr_c, te_c, tr_p, te_p, summary = train_mod._load_dataset_splits(pt_path)
+            self.assertEqual([c["sample_id"] for c in tr_c], ["train_full_2"])
+            self.assertEqual([c["sample_id"] for c in te_c], ["test_full_1", "test_full_2"])
+            self.assertEqual(tr_p, [])
+            self.assertEqual([p["curr_sample_id"] for p in te_p], ["test_full_2"])
+            self.assertEqual(summary["num_skipped_partial_patches"], 2)
+
+            test_latents, eval_pairs, eval_summary = train_eval._load_eval_splits(pt_path)
+            self.assertEqual(len(test_latents), 2)
+            self.assertEqual([p["curr_sample_id"] for p in eval_pairs], ["test_full_2"])
+            self.assertEqual(eval_summary["num_skipped_partial_patches"], 2)
+
+            # Direct call to prepare_dit_eval_items rejects pairs explicitly tagged latent_is_full_clip=False
+            eval_items = train_eval.prepare_dit_eval_items(
+                [],
+                [explicit_partial_pair, valid_pair],
+                spatial_tile_cap=(16, 24),
+                max_tokens=22,
+            )
+            self.assertEqual(len(eval_items), 1)
+            self.assertEqual(eval_items[0][1], 4)
+
+            # Direct call to evaluate_seam_adapter rejects partial pairs
+            from h3_continuity.learned_continuity import H3SeamTransitionAdapter
+
+            adapter = H3SeamTransitionAdapter()
+            seam_details: dict[str, Any] = {}
+            train_eval.evaluate_seam_adapter(
+                adapter,
+                _MockVideoVAE(),
+                [],
+                [explicit_partial_pair, valid_pair],
+                details_out=seam_details,
+            )
+            self.assertEqual(seam_details["real_pairs_evaluated"], 1)
+
+            # Opt-in reload on .pt admits partial clips into clips while still stripping all partial pairs
+            opt_in_bundle = train_ds.build_dataset_bundle(pt_path, allow_partial_patches=True)
+            opt_in_ids = sorted(c["sample_id"] for c in opt_in_bundle["clips"])
+            self.assertEqual(
+                opt_in_ids,
+                ["test_full_1", "test_full_2", "test_patch_3", "train_full_2", "train_patch_1"],
+            )
+            self.assertEqual(opt_in_bundle["meta"]["num_skipped_partial_patches"], 0)
+            self.assertEqual(
+                [p["curr_sample_id"] for p in opt_in_bundle["continuation_pairs"]],
+                ["test_full_2"],
+            )
+
+    def test_raw_sequences_partial_patch_filtering_and_cli_flag(self) -> None:
+        import contextlib
+        import io
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            raw_root = tmp_path / "raw_sequences"
+
+            # Sequence 1: carried_from lineage fields
+            seq_lin = raw_root / "seq_lineage"
+            seq_lin.mkdir(parents=True)
+            lin_segs = [
+                {
+                    "index": 1,
+                    "stem": "lin_0001",
+                    "created": "2026-09-03T10:00:00Z",
+                    "carried_from": None,
+                    "context_frames": 0,
+                    "frames": 56,
+                    "latent_is_full_clip": True,
+                },
+                {
+                    "index": 2,
+                    "stem": "lin_0002_patch",
+                    "created": "2026-09-03T10:01:00Z",
+                    "carried_from": "2026-09-03T10:00:00Z",
+                    "context_frames": 22,
+                    "frames": 56,
+                    "latent_is_full_clip": False,
+                },
+                {
+                    "index": 3,
+                    "stem": "lin_0003_after_patch",
+                    "created": "2026-09-03T10:02:00Z",
+                    "carried_from": "2026-09-03T10:01:00Z",
+                    "context_frames": 22,
+                    "frames": 56,
+                    "latent_is_full_clip": True,
+                },
+                {
+                    "index": 4,
+                    "stem": "lin_0004_legacy",
+                    "created": "2026-09-03T10:03:00Z",
+                    "carried_from": "2026-09-03T10:00:00Z",
+                    "context_frames": 22,
+                    "frames": 56,
+                },
+            ]
+            for idx, seg in enumerate(lin_segs, start=1):
+                torch.manual_seed(900 + idx)
+                save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(seq_lin / f"{seg['stem']}.safetensors"))
+            (seq_lin / "manifest.json").write_text(json.dumps({"segments": lin_segs}), encoding="utf-8")
+
+            # Sequence 2: index-fallback mode (no carried_from keys)
+            seq_idx = raw_root / "seq_index"
+            seq_idx.mkdir(parents=True)
+            idx_segs = [
+                {
+                    "index": 1,
+                    "stem": "idx_0001",
+                    "context_frames": 0,
+                    "frames": 56,
+                    "latent_is_full_clip": True,
+                },
+                {
+                    "index": 2,
+                    "stem": "idx_0002_patch",
+                    "context_frames": 22,
+                    "frames": 56,
+                    "latent_is_full_clip": False,
+                },
+                {
+                    "index": 3,
+                    "stem": "idx_0003_after_patch",
+                    "context_frames": 22,
+                    "frames": 56,
+                    "latent_is_full_clip": True,
+                },
+                {
+                    "index": 4,
+                    "stem": "idx_0004_full",
+                    "context_frames": 22,
+                    "frames": 56,
+                    "latent_is_full_clip": True,
+                },
+            ]
+            for idx, seg in enumerate(idx_segs, start=1):
+                torch.manual_seed(950 + idx)
+                save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(seq_idx / f"{seg['stem']}.safetensors"))
+            (seq_idx / "manifest.json").write_text(json.dumps({"segments": idx_segs}), encoding="utf-8")
+
+            # 1) Default allow_partial_patches=False logs warning, skips partials, preserves valid pairs only
+            with self.assertLogs("tools.training.dataset", level="WARNING") as cm:
+                default_bundle = train_ds.build_dataset_bundle(raw_root)
+            self.assertTrue(
+                any("partial patch" in msg.lower() for msg in cm.output),
+                f"Expected warning about skipped partial patches, got: {cm.output}",
+            )
+            default_ids = {c["sample_id"] for c in default_bundle["clips"]}
+            self.assertNotIn("lin_0002_patch", default_ids)
+            self.assertNotIn("idx_0002_patch", default_ids)
+            self.assertIn("lin_0004_legacy", default_ids)
+            self.assertEqual(default_bundle["meta"]["num_skipped_partial_patches"], 2)
+            default_edges = {
+                (p["prev_sample_id"], p["curr_sample_id"], bool(p["lineage_verified"]))
+                for p in default_bundle["continuation_pairs"]
+            }
+            self.assertEqual(
+                default_edges,
+                {
+                    ("lin_0001", "lin_0004_legacy", True),
+                    ("idx_0003_after_patch", "idx_0004_full", False),
+                },
+            )
+
+            # 2) allow_partial_patches=True admits partial clips, but still rejects both carried_from and index-fallback pairs
+            opt_in_bundle = train_ds.build_dataset_bundle(raw_root, allow_partial_patches=True)
+            opt_in_ids = {c["sample_id"] for c in opt_in_bundle["clips"]}
+            self.assertIn("lin_0002_patch", opt_in_ids)
+            self.assertIn("idx_0002_patch", opt_in_ids)
+            self.assertEqual(opt_in_bundle["meta"]["num_skipped_partial_patches"], 0)
+            opt_in_edges = {
+                (p["prev_sample_id"], p["curr_sample_id"], bool(p["lineage_verified"]))
+                for p in opt_in_bundle["continuation_pairs"]
+            }
+            self.assertEqual(
+                opt_in_edges,
+                {
+                    ("lin_0001", "lin_0004_legacy", True),
+                    ("idx_0003_after_patch", "idx_0004_full", False),
+                },
+            )
+
+            # 3) CLI --allow-partial-patches flag in tools/training/dataset.py
+            out_default = tmp_path / "cli_default.pt"
+            out_optin = tmp_path / "cli_optin.pt"
+            buf_default = io.StringIO()
+            with contextlib.redirect_stdout(buf_default):
+                rc_default = train_ds.main(["--sequences-root", str(raw_root), "--output", str(out_default)])
+            self.assertEqual(rc_default, 0)
+            cli_default = torch.load(str(out_default), map_location="cpu", weights_only=True)
+            self.assertEqual(cli_default["meta"]["num_skipped_partial_patches"], 2)
+            self.assertNotIn("lin_0002_patch", {c["sample_id"] for c in cli_default["clips"]})
+
+            buf_optin = io.StringIO()
+            with contextlib.redirect_stdout(buf_optin):
+                rc_optin = train_ds.main(
+                    ["--sequences-root", str(raw_root), "--output", str(out_optin), "--allow-partial-patches"]
+                )
+            self.assertEqual(rc_optin, 0)
+            cli_optin = torch.load(str(out_optin), map_location="cpu", weights_only=True)
+            self.assertEqual(cli_optin["meta"]["num_skipped_partial_patches"], 0)
+            self.assertIn("lin_0002_patch", {c["sample_id"] for c in cli_optin["clips"]})
+            self.assertEqual(len(cli_optin["continuation_pairs"]), 2)
+
+    def test_trainers_filter_partial_test_clips_when_allow_partial_patches_enabled(self) -> None:
+        import torch.nn as nn
+        from tools.training import h3_standalone_models as h3m
+
+        class _TinyAttn(nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.qkv_proj = nn.Linear(24, 24)
+                self.out_proj = nn.Linear(24, 24)
+
+        class _TinyBlock(nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.attn = _TinyAttn()
+
+        class _TinyDiT(nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.blocks = nn.ModuleList([_TinyBlock() for _ in range(50)])
+                self.grad_from_block = 0
+                self.use_checkpointing = False
+
+            def forward_video_continuation(self, z_noisy: torch.Tensor, sigma: float, mask: torch.Tensor) -> torch.Tensor:
+                x = z_noisy.permute(0, 2, 3, 4, 1)
+                for idx in (20, 24, 28, 32, 36, 40, 44, 47):
+                    x = self.blocks[idx].attn.out_proj(self.blocks[idx].attn.qkv_proj(x))
+                return x.permute(0, 4, 1, 2, 3)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            pt_path = tmp_path / "opt_in_eval_filter.pt"
+            train_full = torch.full((1, 24, 17, 16, 24), 0.25, dtype=torch.float32)
+            train_partial = torch.full((1, 24, 17, 16, 24), 7.0, dtype=torch.float32)
+            test_full = torch.full((1, 24, 17, 16, 24), 1.0, dtype=torch.float32)
+            test_partial = torch.full((1, 24, 17, 16, 24), 9.0, dtype=torch.float32)
+
+            torch.save(
+                {
+                    "clips": [
+                        {
+                            "seq": "seq_train",
+                            "split": "train",
+                            "sample_id": "tr_full",
+                            "index": 1,
+                            "latent_is_full_clip": True,
+                            "video": train_full,
+                        },
+                        {
+                            "seq": "seq_train",
+                            "split": "train",
+                            "sample_id": "tr_partial",
+                            "index": 2,
+                            "latent_is_full_clip": False,
+                            "video": train_partial,
+                        },
+                        {
+                            "seq": "seq_test",
+                            "split": "test",
+                            "sample_id": "te_full",
+                            "index": 1,
+                            "latent_is_full_clip": True,
+                            "video": test_full,
+                        },
+                        {
+                            "seq": "seq_test",
+                            "split": "test",
+                            "sample_id": "te_partial",
+                            "index": 2,
+                            "latent_is_full_clip": False,
+                            "video": test_partial,
+                        },
+                    ],
+                    "continuation_pairs": [],
+                    "meta": {"dataset_format": "h3c-dataset-v1", "num_clips": 4, "num_continuation_pairs": 0},
+                },
+                str(pt_path),
+            )
+
+            # 1) train_seam_adapter filters partial test_clips before evaluate_seam_adapter
+            seam_base = train_cfg.load_recipe(CONFIGS_DIR / "seam_transition_adapter.yaml")
+            seam_recipe = train_cfg.TrainingRecipe(
+                schema_version=seam_base.schema_version,
+                name=seam_base.name,
+                description=seam_base.description,
+                kind=seam_base.kind,
+                artifact=seam_base.artifact,
+                base_checkpoints=seam_base.base_checkpoints,
+                dataset={**seam_base.dataset, "allow_partial_patches": True},
+                runtime=seam_base.runtime,
+                model=seam_base.model,
+                training={**seam_base.training, "steps": 1, "batch_size": 1},
+                evaluation={**seam_base.evaluation, "max_eval_clips": 4},
+                source_path=seam_base.source_path,
+            )
+            seam_plan = train_cfg.resolve_runtime_plan(seam_recipe, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+            captured_seam_latents: list[list[torch.Tensor]] = []
+            orig_eval_seam = train_eval.evaluate_seam_adapter
+
+            def _spy_eval_seam(adapter, vae, test_latents, *args, **kwargs):
+                captured_seam_latents.append(list(test_latents))
+                return orig_eval_seam(adapter, vae, test_latents, *args, **kwargs)
+
+            with (
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="/fake/vae.safetensors"),
+                mock.patch.object(h3m.StandaloneMiniMaxH3VideoVAE, "from_safetensors", return_value=_MockVideoVAE()),
+                mock.patch.object(train_eval, "evaluate_seam_adapter", side_effect=_spy_eval_seam),
+            ):
+                train_mod.train_seam_adapter(seam_recipe, seam_plan, pt_path, tmp_path / "seam_out")
+
+            self.assertEqual(len(captured_seam_latents), 1)
+            self.assertEqual(len(captured_seam_latents[0]), 1)
+            self.assertAlmostEqual(float(captured_seam_latents[0][0].mean().item()), 1.0, places=4)
+
+            # 2) train_dit_lora filters partial test_clips before prepare_dit_eval_items
+            lora_base = train_cfg.load_recipe(CONFIGS_DIR / "seam_continuity_lora.yaml")
+            lora_recipe = train_cfg.TrainingRecipe(
+                schema_version=lora_base.schema_version,
+                name=lora_base.name,
+                description=lora_base.description,
+                kind=lora_base.kind,
+                artifact=lora_base.artifact,
+                base_checkpoints=lora_base.base_checkpoints,
+                dataset={**lora_base.dataset, "allow_partial_patches": True},
+                runtime=lora_base.runtime,
+                model=lora_base.model,
+                training={**lora_base.training, "steps": 1, "steps_16gb": 1, "continuation_pair_prob": 0.0},
+                evaluation={"eval_sigmas": [0.5], "max_eval_windows": 4, "max_eval_windows_16gb": 4},
+                source_path=lora_base.source_path,
+            )
+            lora_plan = train_cfg.resolve_runtime_plan(lora_recipe, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+            captured_dit_latents: list[list[torch.Tensor]] = []
+            orig_prep_dit = train_eval.prepare_dit_eval_items
+
+            def _spy_prep_dit(test_latents, *args, **kwargs):
+                captured_dit_latents.append(list(test_latents))
+                return orig_prep_dit(test_latents, *args, **kwargs)
+
+            with (
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(h3m.StandaloneMiniMaxH3DiT, "from_safetensors", return_value=_TinyDiT()),
+                mock.patch.object(train_eval, "prepare_dit_eval_items", side_effect=_spy_prep_dit),
+            ):
+                train_mod.train_dit_lora(lora_recipe, lora_plan, pt_path, tmp_path / "lora_out")
+
+            self.assertEqual(len(captured_dit_latents), 1)
+            self.assertEqual(len(captured_dit_latents[0]), 1)
+            self.assertAlmostEqual(float(captured_dit_latents[0][0].mean().item()), 1.0, places=4)
+
     def test_corpus_loader_rejects_conflicting_splits_and_guards_clip_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
