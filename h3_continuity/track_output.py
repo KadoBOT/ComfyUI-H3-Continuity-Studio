@@ -1127,6 +1127,8 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
         check_cancel()
     stems = []
     if spec.get('export_stems'):
+        if check_cancel is not None:
+            check_cancel()
         stems = media.export_audio_stems(
             folder,
             f'{name}_tracks_{key[:8]}',
@@ -1326,8 +1328,13 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
             if pending_cut is not None and pending_cut[3]:
                 for a_rgb in pending_cut[3]:
                     _emit_rgb(a_rgb)
+            if check_cancel is not None:
+                check_cancel()
             container.mux(video.encode(None))
-            if audio is not None: media._mux_audio(container,audio,*sound,audio_format=target_audio_fmt)
+            if audio is not None:
+                if check_cancel is not None:
+                    check_cancel()
+                media._mux_audio(container,audio,*sound,audio_format=target_audio_fmt)
         if check_cancel is not None:
             check_cancel()
         if spec.get('export_subtitles'):
@@ -1345,7 +1352,11 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
         build_completed = True
     finally:
         for stream in streams.values(): stream.close()
-        if os.path.exists(temporary): os.remove(temporary)
+        if os.path.exists(temporary):
+            try:
+                os.remove(temporary)
+            except OSError:
+                pass
         if not build_completed:
             _cleanup_unrecorded_outputs(
                 folder,
@@ -1354,24 +1365,36 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                 stems=stems,
                 subtitles=subtitles_out,
             )
-    from . import export_seams
-    seam_boundaries = export_seams.boundaries_from_track_rows(
-        rows,
-        unpadded_row_out_counts,
-        parsed,
-        out_fps=out_fps,
-        tr_by_box=tr_by_box,
-    )
-    if seam_boundaries:
-        entries_by_box = {box.id: entries[box.id] for box in parsed.boxes if box.id in entries}
-        export_seams.verify_and_save(
-            folder,
-            path,
-            seam_boundaries,
-            export_kind=_record_key(mode, quality),
-            entries_by_box=entries_by_box,
+    try:
+        from . import export_seams
+        seam_boundaries = export_seams.boundaries_from_track_rows(
+            rows,
+            unpadded_row_out_counts,
+            parsed,
             out_fps=out_fps,
+            tr_by_box=tr_by_box,
         )
+        if seam_boundaries:
+            if check_cancel is not None:
+                check_cancel()
+            entries_by_box = {box.id: entries[box.id] for box in parsed.boxes if box.id in entries}
+            export_seams.verify_and_save(
+                folder,
+                path,
+                seam_boundaries,
+                export_kind=_record_key(mode, quality),
+                entries_by_box=entries_by_box,
+                out_fps=out_fps,
+            )
+    except BaseException:
+        _cleanup_unrecorded_outputs(
+            folder,
+            name,
+            video_file=filename,
+            stems=stems,
+            subtitles=subtitles_out,
+        )
+        raise
     frames = rows[-1]['outputEnd']
     in_frame = spec.get('in_frame')
     out_frame = spec.get('out_frame')
@@ -1532,9 +1555,26 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
                     discard_file = None
                     discard_stems = []
                     discard_subtitles = []
+                    aborted_after_build = False
+                    if check_cancel is not None:
+                        try:
+                            check_cancel()
+                        except Exception as cancel_failure:
+                            if _is_request_cancelled(cancel_failure):
+                                aborted_after_build = True
+                            else:
+                                raise
                     with sequence_lock(folder):
                         latest = store.load_manifest(folder)
-                        if fingerprint(folder, parsed, latest, mode, effective_crf, quality=quality,
+                        if not aborted_after_build and check_cancel is not None:
+                            try:
+                                check_cancel()
+                            except Exception as cancel_failure:
+                                if _is_request_cancelled(cancel_failure):
+                                    aborted_after_build = True
+                                else:
+                                    raise
+                        if not aborted_after_build and fingerprint(folder, parsed, latest, mode, effective_crf, quality=quality,
                                        active_bridges=active_bridges, delivery=spec) == key:
                             master_current = False
                             if record_key == 'track_draft':
@@ -1600,6 +1640,9 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
                             os.remove(stem_path)
                         except OSError:
                             pass
+                    if aborted_after_build:
+                        cancelled_exc = True
+                        error = ''
             except Exception as failure:
                 if record and not committed:
                     _cleanup_unrecorded_outputs(
