@@ -1,18 +1,18 @@
 // Pure model, routing helpers, and high-performance Full-Screen Expanded Timeline + Floating Composer.
 // Zero DOM dependencies in exported pure helpers; projects strictly existing Timeline schema fields.
-import * as model from './h3c_timeline_model.mjs?v=85801a9337f0';
+import * as model from './h3c_timeline_model.mjs?v=861bc463e844';
 import * as tracks from './h3c_tracks.mjs?v=f03e4eec6bae';
 import {
   applyVideoPitchPreserve,
   clampPlaybackRate,
   createReverseVideoStepper,
   sourceSecondsToTimelineFrame,
-} from './h3c_partial_video.mjs?v=77797c47e3b5';
-import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=85801a9337f0';
-import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=7980c66b98ef';
+} from './h3c_partial_video.mjs?v=362c85d41ae3';
+import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=861bc463e844';
+import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=4d5685b32581';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=33fd225a7b54';
-import { removeAudioClip, setAudioClipSourceStart } from './h3c_audio_lanes.mjs?v=21028f50056f';
-import { isSubtitleFile } from './h3c_timed_text.mjs?v=a494a45a498c';
+import { removeAudioClip, setAudioClipSourceStart } from './h3c_audio_lanes.mjs?v=ed47e2682b3e';
+import { isSubtitleFile } from './h3c_timed_text.mjs?v=451d1d79d7a8';
 import {
   addAudioClipKeyframeAtPlayhead,
   applyAudioLaneMixClasses,
@@ -27,35 +27,37 @@ import {
   toggleAudioClipMute,
   toggleAudioClipSolo,
   toggleAudioTrackLock,
-} from './h3c_audio_mix_overlay.mjs?v=0471b869dd81';
+} from './h3c_audio_mix_overlay.mjs?v=ba29ac3f4a6d';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
-import { shotTiming } from './h3c_prompt_shots.mjs?v=7d1258661a9e';
-import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=b6358c9752fb';
+import { shotTiming } from './h3c_prompt_shots.mjs?v=a17ee092ec17';
+import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=171c1ed2ab49';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=030c18680058';
+import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=f0885026c3f9';
 import { ensureFocusStyle, ensureSrOnlyStyle, replaceChanged, setAccessibleLabel, setText, showImages } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=623d7a13445c';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
-import { icon } from './h3c_icons.mjs?v=614983894ecd';
+import { icon } from './h3c_icons.mjs?v=16b364896c84';
 import { bindLabeledControl, bindMenuPopover, bindSelectableGroup } from './h3c_a11y.mjs?v=07682f0adb7b';
-import { createContinuityBadge, decorateJoinPillContinuity, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=6acd1f250c7e';
-import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=85801a9337f0';
+import { createContinuityBadge, decorateJoinPillContinuity, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=d758f7f7adaa';
+import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=861bc463e844';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
-import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=f1b3220a189f';
+import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=e997c36c1dd1';
 import {
   GRID_STEP as EXTEND_GRID_STEP,
   canGenerativeExtend,
-} from './h3c_generative_extend.mjs?v=1951032d92ef';
+} from './h3c_generative_extend.mjs?v=43184352d06d';
 import {
   formatExtendButtonTooltip,
   formatPendingExtendBadge,
   populateExtendDialog,
-} from './h3c_extend_dialog.mjs?v=aa9fd659cbbc';
-import { markCommittedNumberInput } from './h3c_history.mjs?v=a95ce4ce3274';
+} from './h3c_extend_dialog.mjs?v=07cc23c08b11';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=1a2630e754ae';
 import { BRIDGE_COPY, CLIP_RETIME_COPY, FLATTEN_COPY, FLF_REFMODS_COPY, OPTIONAL_SOCKET_COPY, PROMPT_MODE_LABELS, RANGE_EDIT_COPY, describeBridgeBadge, describeBridgeMode } from './h3c_copy.mjs?v=57ebc74834cd';
-import { unwiredReferenceGroups } from './h3c_timeline_sockets.mjs?v=ee9372d4ee7a';
+import { formatTriggerWordsNotice, unwiredReferenceGroups } from './h3c_timeline_sockets.mjs?v=ee9372d4ee7a';
+import { MentionLayer } from './h3c_mentions.mjs?v=1f1bb2742ba6';
+import { PromptPresetsBar } from './h3c_prompt_presets_bar.mjs?v=cc5c5d8c1570';
 import {
   MEMORY_MODES,
   MEMORY_MODE_MAP,
@@ -65,22 +67,22 @@ import {
   fitSvgPillLabel,
   measureSvgPillWidth,
 } from './h3c_visual_memory_diagrams.mjs?v=c9b310026022';
-import { renderContinuityPresenceBar } from './h3c_continuity_presence.mjs?v=68cbbcecfc03';
-import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=fe0125b356d6';
+import { renderContinuityPresenceBar } from './h3c_continuity_presence.mjs?v=37ccfbfa8e98';
+import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=77714ea6ce36';
 import {
   resolveSnap,
   resolveSnapFrame,
   isSnapBypass,
   createPixelTrackAdapter,
   bindPointerDrag,
-} from './h3c_timeline_interactions.mjs?v=3c745db65a22';
-import { placeClip } from './h3c_track_editor.mjs?v=1c0c829e27e7';
+} from './h3c_timeline_interactions.mjs?v=90f85b0ebcb4';
+import { placeClip } from './h3c_track_editor.mjs?v=0ad44354ba84';
 import { formatLabelWithShortcut, normalizeShortcutMode, resolvePrefsInput } from './h3c_shortcuts.mjs?v=6b69e91a8cf8';
 import {
   applyClipRetimeEdit,
   commitCustomSpeedInput,
   syncCommittedSpeedInput,
-} from './h3c_retime_controls.mjs?v=e85ac5b20e7b';
+} from './h3c_retime_controls.mjs?v=3e2c8804e051';
 
 function scheduleScrubRaf(cb) {
   if (typeof globalThis.requestAnimationFrame === 'function') {
@@ -1676,10 +1678,23 @@ const CSS = `
 .h3cet-root .h3cet-shot-tag:hover:not(.is-active) { border-color: var(--h3b-hover-line); color: var(--h3c-text); }
 .h3cet-root .h3cet-shot-tag.is-active { background: var(--h3b-pressed); border-color: var(--h3b-accent-hover-line); color: var(--h3c-text-strong); font-weight: 600; }
 .h3cet-words { display: flex; flex-direction: column; gap: 6px; }
-.h3cet-root .h3cet-words > .h3cet-prompt-ta { display: block; width: 100%; min-height: 64px; max-height: 200px; padding: 2px 0; background: transparent; border: 0; border-radius: 0; resize: none; font-family: inherit; font-weight: 400; font-size: 14px; line-height: 1.5; color: var(--h3c-text); caret-color: var(--h3c-focus-color); field-sizing: content; box-sizing: border-box; user-select: text; }
-.h3cet-root .h3cet-words > .h3cet-prompt-ta:focus { border: 0; }
-.h3cet-root .h3cet-words > .h3cet-prompt-ta::placeholder { color: var(--h3c-placeholder); }
-.h3cet-root .h3cet-words > .h3cet-prompt-ta:disabled { opacity: 0.55; cursor: default; }
+.h3cet-composer .h3cm-wrap { width: 100%; }
+.h3cet-comp-aids { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.h3cet-comp-aids .h3pf-presets-bar { margin: 0; gap: 6px; }
+.h3cet-comp-aids .h3pf-presets-trigger { flex: 0 1 220px; padding: 4px 9px; font-size: 11.5px; }
+.h3cet-comp-aids .h3pf-presets-save-btn { padding: 4px 9px; font-size: 11.5px; }
+.h3cet-trigger-notice { display: flex; align-items: center; gap: 7px; padding: 5px 9px; border-radius: 7px; border: 1px solid var(--h3b-line); border-left: 2px solid var(--h3c-status-ok); background: var(--h3c-surface-elevated); font-size: 11px; line-height: 1.4; color: var(--h3b-muted); min-width: 0; }
+.h3cet-trigger-notice[hidden] { display: none !important; }
+.h3cet-trigger-badge { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 999px; background: var(--h3c-success-surface); color: var(--h3c-success-text); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px; font-weight: 600; flex-shrink: 0; }
+.h3cet-trigger-text { min-width: 0; overflow-wrap: anywhere; }
+.h3cet-trigger-text strong { color: var(--h3c-text-strong); font-weight: 600; }
+.h3cet-trigger-text code { padding: 0 4px; border-radius: 4px; background: var(--h3c-success-surface); color: var(--h3c-success-text); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px; }
+.h3cet-root .h3cet-pop-item.is-primary-action { color: var(--h3c-accent-muted); font-weight: 600; }
+.h3cet-root .h3cet-pop-item.is-primary-action:hover:not(:disabled) { background: var(--h3c-accent-surface); color: var(--h3c-accent-text); }
+.h3cet-root .h3cet-words .h3cet-prompt-ta { display: block; width: 100%; min-height: 64px; max-height: 200px; padding: 2px 0; background: transparent; border: 0; border-radius: 0; resize: none; font-family: inherit; font-weight: 400; font-size: 14px; line-height: 1.5; color: var(--h3c-text); caret-color: var(--h3c-focus-color); field-sizing: content; box-sizing: border-box; user-select: text; }
+.h3cet-root .h3cet-words .h3cet-prompt-ta:focus { border: 0; }
+.h3cet-root .h3cet-words .h3cet-prompt-ta::placeholder { color: var(--h3c-placeholder); }
+.h3cet-root .h3cet-words .h3cet-prompt-ta:disabled { opacity: 0.55; cursor: default; }
 .h3cet-root .h3cet-sec-ta { width: 100%; min-height: 68px; max-height: 200px; resize: vertical; field-sizing: content; background: var(--h3c-bg); border: 1px solid var(--h3b-line); border-radius: var(--h3c-control-radius); padding: 7px 9px; font-family: inherit; font-weight: 400; font-size: 13px; line-height: 1.45; color: var(--h3c-text); caret-color: var(--h3c-focus-color); box-sizing: border-box; user-select: text; }
 .h3cet-root .h3cet-sec-ta:hover:not(:disabled) { border-color: var(--h3b-hover-line); }
 .h3cet-root .h3cet-sec-ta:focus { border-color: var(--h3b-accent-hover-line); }
@@ -2050,6 +2065,10 @@ export class ExpandedTimeline {
     this._composerFixOpen = false;
     this._composerEl = null;
     this._composerDraggedPos = null;
+    this._composerMentionLayers = [];
+    this._lastFocusedComposerTa = null;
+    this._composerPresetsBar = null;
+    this._composerTriggerNotice = null;
 
     // Inline card video playback state
     this.playbackRate = 1;
@@ -8130,6 +8149,8 @@ export class ExpandedTimeline {
     if (!box) return;
     this.closeBulkDrawer({ restoreFocus: false });
     if (editor.selected !== idx || this._isMultiSelected()) editor.select(idx);
+    if (layerId && editor.picked !== layerId) editor.pick?.(layerId);
+    else if (!layerId && editor.picked) editor.pick?.(box.id);
     const same = this._composerTarget?.kind === 'clip'
       && this._composerTarget.boxId === box.id
       && (this._composerTarget.layerId ?? null) === (layerId ?? null);
@@ -8179,6 +8200,10 @@ export class ExpandedTimeline {
     this._endComposerDrag?.();
     if (!this._composerEl && !this._composerTarget) return false;
     this._closeSubPopover();
+    this._composerPresetsBar?.close?.();
+    this._destroyComposerMentionLayers();
+    this._lastFocusedComposerTa = null;
+    this._composerTriggerNotice = null;
     const wasCompPlaying = this._pauseComposerPreviewVideo();
     this._composerEl?.remove?.();
     this._composerEl = null;
@@ -8191,6 +8216,178 @@ export class ExpandedTimeline {
       this._renderControlBar(this.editor.state, this._activeClipIndex(), this._activeBox());
     }
     this._syncPromptSelectionClasses(this._activeClipIndex());
+    return true;
+  }
+
+  _destroyComposerMentionLayers() {
+    if (Array.isArray(this._composerMentionLayers)) {
+      for (const layer of this._composerMentionLayers) {
+        try { layer.destroy(); } catch {}
+      }
+      this._composerMentionLayers.length = 0;
+    }
+    this.editor?.card?.hide?.();
+  }
+
+  _refreshComposerMentionLayers() {
+    if (!Array.isArray(this._composerMentionLayers)) return;
+    for (const layer of this._composerMentionLayers) {
+      if (layer?.area?.isConnected !== false) {
+        try { layer.render(); } catch {}
+      }
+    }
+  }
+
+  _composerMentionHooks() {
+    const base = this.editor.mentionHooks();
+    return {
+      live: () => {
+        const live = base.live();
+        const disabled = this.editor?.state?.disabled_refs;
+        if (Array.isArray(disabled) && disabled.length) {
+          for (const slot of disabled) live.delete(slot);
+        }
+        return live;
+      },
+      onHover: (part, rect) => {
+        if (base.live().has(part.name) && (this.editor?.state?.disabled_refs ?? []).includes(part.name)) {
+          this.editor?.card?.show?.({
+            problem: true,
+            title: `@${part.name} is muted for renders`,
+            detail: 'Enable it from the reference strip to include it at render time.',
+            preview: null,
+          }, rect);
+          return;
+        }
+        base.onHover(part, rect);
+      },
+      onLeave: () => base.onLeave(),
+    };
+  }
+
+  _wrapComposerMention(ta) {
+    if (!ta) return ta;
+    ta.addEventListener('focus', () => { this._lastFocusedComposerTa = ta; });
+    if (typeof this.editor?.mentionHooks !== 'function') return ta;
+    const layer = new MentionLayer(ta, this._composerMentionHooks());
+    layer.render();
+    (this._composerMentionLayers ??= []).push(layer);
+    return layer.root;
+  }
+
+  _ensureComposerPresetsBar() {
+    if (!this._composerPresetsBar) {
+      this._composerPresetsBar = new PromptPresetsBar(this.editor, {
+        floatingPopover: true,
+        onApplied: () => this._afterComposerPresetApplied(),
+      });
+      const syncTarget = () => {
+        if (this._composerTarget?.kind === 'clip') {
+          const idx = this.editor?.state?.boxes?.findIndex((b) => b.id === this._composerTarget.boxId) ?? -1;
+          if (idx >= 0) this._syncEditorTarget(idx, this._composerTarget.layerId ?? null);
+        }
+      };
+      this._composerPresetsBar.root.addEventListener('pointerdown', syncTarget, true);
+      this._composerPresetsBar.root.addEventListener('focusin', syncTarget, true);
+    }
+    return this._composerPresetsBar;
+  }
+
+  _afterComposerPresetApplied() {
+    if (!this._composerEl || this._composerTarget?.kind !== 'clip') return;
+    this._updatePromptCardTexts();
+    this.syncLiveFromEditor();
+    this._syncComposerChrome();
+    this._refreshComposerMentionLayers();
+  }
+
+  _buildTriggerWordsNotice() {
+    const root = el('div', 'h3cet-trigger-notice');
+    root.dataset.triggerNotice = '1';
+    root.setAttribute('role', 'status');
+    const badge = el('span', 'h3cet-trigger-badge', 'LoRA');
+    const text = el('span', 'h3cet-trigger-text');
+    const lead = el('span');
+    const source = el('strong');
+    const tokensPrefix = el('span');
+    const tokens = el('code');
+    const tokensSuffix = el('span');
+    const tail = el('span');
+    text.append(lead, source, tokensPrefix, tokens, tokensSuffix, tail);
+    root.append(badge, text);
+    const slot = { root, lead, source, tokensPrefix, tokens, tokensSuffix, tail, sig: '' };
+    this._composerTriggerNotice = slot;
+    this._syncTriggerWordsNotice();
+    return root;
+  }
+
+  _syncTriggerWordsNotice() {
+    const slot = this._composerTriggerNotice;
+    if (!slot) return;
+    const formatted = formatTriggerWordsNotice(this.editor?.host?.triggerWordsInfo?.());
+    if (!formatted.visible) {
+      slot.root.hidden = true;
+      slot.root.dataset.state = 'hidden';
+      slot.sig = 'hidden';
+      return;
+    }
+    slot.root.hidden = false;
+    slot.root.dataset.state = 'wired';
+    if (slot.sig !== formatted.signature) {
+      slot.sig = formatted.signature;
+      setText(slot.lead, formatted.lead);
+      setText(slot.source, formatted.sourceTitle);
+      slot.source.hidden = !formatted.sourceTitle;
+      setText(slot.tokensPrefix, formatted.tokensPrefix);
+      setText(slot.tokens, formatted.tokens);
+      slot.tokens.hidden = !formatted.tokens;
+      setText(slot.tokensSuffix, formatted.tokensSuffix);
+      setText(slot.tail, formatted.tail);
+    }
+  }
+
+  _findComposerInsertTarget() {
+    if (!this._composerEl) return null;
+    const isUsable = (elNode) => Boolean(
+      elNode
+      && elNode.isConnected !== false
+      && !elNode.disabled
+      && !elNode.readOnly
+      && this._composerEl.contains(elNode),
+    );
+    if (isUsable(this._lastFocusedComposerTa)) return this._lastFocusedComposerTa;
+    return [...(this._composerEl.querySelectorAll?.('.h3cet-prompt-ta, .h3cet-sec-ta') ?? [])].find(isUsable) ?? null;
+  }
+
+  _insertMentionAtCursor(token) {
+    if (!this._composerEl || !token) return false;
+    const area = this._findComposerInsertTarget();
+    if (!area) return false;
+    const value = String(area.value ?? '');
+    const start = typeof area.selectionStart === 'number' ? area.selectionStart : value.length;
+    const end = typeof area.selectionEnd === 'number' ? area.selectionEnd : start;
+    const before = value.slice(0, start);
+    const after = value.slice(end);
+    const lead = before && !/\s$/.test(before) ? ' ' : '';
+    const tail = /^\s/.test(after) ? '' : ' ';
+    const inserted = `${lead}${token}${tail}`;
+    this._lastFocusedComposerTa = area;
+    area.focus?.();
+    area.setSelectionRange?.(start, end);
+    const execOk = typeof document !== 'undefined' && typeof document.execCommand === 'function'
+      ? Boolean(document.execCommand('insertText', false, inserted))
+      : false;
+    if (!execOk) {
+      if (typeof area.setRangeText === 'function') {
+        area.setRangeText(inserted, start, end, 'end');
+      } else {
+        area.value = `${before}${inserted}${after}`;
+        const nextPos = start + inserted.length;
+        area.setSelectionRange?.(nextPos, nextPos);
+      }
+      area.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    this._refreshComposerMentionLayers();
     return true;
   }
 
@@ -8253,6 +8450,9 @@ export class ExpandedTimeline {
     };
 
     if (this._composerTarget.kind === 'bridge') {
+      this._destroyComposerMentionLayers();
+      this._composerPresetsBar?.close?.();
+      this._composerTriggerNotice = null;
       this._buildBridgeComposer(panel, state, readOnly);
       this._positionComposer();
       if (!this._composerFocus) {
@@ -8276,6 +8476,8 @@ export class ExpandedTimeline {
 
     const idx = state.boxes.findIndex((b) => b.id === this._composerTarget.boxId);
     if (idx < 0) { this.closeComposer(); return; }
+    this._destroyComposerMentionLayers();
+    this._lastFocusedComposerTa = null;
     const box = state.boxes[idx];
     const layerId = this._composerTarget.layerId && (box.layers ?? []).some((l) => l.id === this._composerTarget.layerId)
       ? this._composerTarget.layerId
@@ -8387,6 +8589,8 @@ export class ExpandedTimeline {
     secToggle.addEventListener('click', (e) => {
       e.stopPropagation();
       this._closeSubPopover();
+      this._composerPresetsBar?.close?.();
+      this.editor?.card?.hide?.();
       this._composerSections = !this._composerSections;
       this._renderComposer({ focusPrimary: !this._composerSections });
     });
@@ -8420,6 +8624,10 @@ export class ExpandedTimeline {
 
     // 2. Unified Composer Body
     const body = el('div', 'h3cet-comp-body');
+    body.addEventListener('scroll', () => {
+      this.editor?.card?.hide?.();
+      this._composerPresetsBar?.reposition?.();
+    });
     const renderIndex = this._renderIndex ?? model.buildAudioIndex(state);
     const clipRefs = clipReferenceSlots(state, idx, connected, layerId);
 
@@ -8603,6 +8811,13 @@ export class ExpandedTimeline {
     renderContinuityPresenceBar(presenceEl, editor, { boxIndex: idx, layerId, onMutated: () => this._renderComposer() });
     body.append(presenceEl);
 
+    // 2b+. Compact Prompt Aids strip: PromptPresetsBar + wired LoRA trigger-words notice
+    const aidsWrap = el('div', 'h3cet-comp-aids');
+    const presetsBar = this._ensureComposerPresetsBar();
+    presetsBar.sync();
+    aidsWrap.append(presetsBar.root, this._buildTriggerWordsNotice());
+    body.append(aidsWrap);
+
     // 2c. Prompt body: One box (borderless auto-growing 14px) OR Sections (Grouped dropdown + Advanced switch)
     if (this._composerSections) {
       this._buildSectionsBody(body, state, box, idx, layerId, video, summary, composerLocked);
@@ -8771,6 +8986,9 @@ export class ExpandedTimeline {
     if (presenceEl) {
       renderContinuityPresenceBar(presenceEl, editor, { boxIndex: idx, layerId, onMutated: () => this._renderComposer() });
     }
+    this._syncTriggerWordsNotice();
+    this._composerPresetsBar?.sync?.();
+    this._refreshComposerMentionLayers();
   }
 
   _generateButtonText(idx, layer, summary, st, count = 1) {
@@ -8832,7 +9050,7 @@ export class ExpandedTimeline {
     ta.addEventListener('input', () => {
       this._writeClipField(idx, layerId, 'action', ta.value, { shotIdx: this._activeShotIdx, structural: false });
     });
-    words.append(ta);
+    words.append(this._wrapComposerMention(ta));
     body.append(words);
   }
 
@@ -8924,7 +9142,7 @@ export class ExpandedTimeline {
       ta.placeholder = 'One-sentence overview of this clip…';
       ta.disabled = readOnly;
       ta.addEventListener('input', () => mutateSpec((d) => { d.summary = ta.value; }));
-      f.append(ta);
+      f.append(this._wrapComposerMention(ta));
       panel.append(f);
 
       if (!layerId) {
@@ -9053,7 +9271,7 @@ export class ExpandedTimeline {
             if (wasFallback && target.subject_state) target.subject_state.summary = '';
           }
         }));
-        card.append(headRow, act);
+        card.append(headRow, this._wrapComposerMention(act));
 
         if (isAdvanced) {
           const advGrid = el('div', 'h3cet-pair');
@@ -9201,7 +9419,7 @@ export class ExpandedTimeline {
         ta.disabled = readOnly;
         ta.addEventListener('input', () => commitDialogueRows());
         ctrl.ta = ta;
-        card.append(ta);
+        card.append(this._wrapComposerMention(ta));
 
         if (isAdvanced) {
           const advGrid = el('div', 'h3cet-pair');
@@ -11291,6 +11509,7 @@ export class ExpandedTimeline {
       const count = String(this.editor.takeCount?.() ?? 1);
       if (batchSel.value !== count) batchSel.value = count;
     }
+    this._refreshComposerMentionLayers();
   }
 
   _writeClipField(idx, layerId, field, value, { shotIdx = 0, structural = false } = {}) {
@@ -11365,9 +11584,39 @@ export class ExpandedTimeline {
     const state = editor.state;
     const box = state.boxes[idx];
     const readOnly = (editor.readOnly?.length ?? 0) > 0;
+    const trackLocked = Boolean(box && tracks.isBoxOnLockedTrack(state, box));
+    const draftsBlocked = Object.prototype.hasOwnProperty.call(editor, 'promptDraftsReady')
+      ? editor.promptDraftsReady?.() === false
+      : (typeof editor.promptForm?.hasDrafts === 'function'
+        ? Boolean(editor.promptForm.hasDrafts())
+        : editor.promptDraftsReady?.() === false);
+    const insertSlot = ref.slot || ref.slots?.[0] || '';
     this._openAnchoredPopover(`ref:${box.id}:${ref.key}`, anchorEl, (pop) => {
       pop.append(el('div', 'h3cet-pop-title', `${ref.name}${ref.slot ? ` (@${ref.slot})` : ''}`));
       const list = el('div', 'h3cet-pop-list');
+      if (insertSlot) {
+        const hasInsertTarget = Boolean(this._findComposerInsertTarget());
+        const insertBtn = el('button', 'h3cet-pop-item is-primary-action', `Insert @${insertSlot} at cursor`);
+        insertBtn.type = 'button';
+        insertBtn.dataset.action = 'ref-insert';
+        insertBtn.dataset.refSlot = insertSlot;
+        insertBtn.disabled = readOnly || trackLocked || draftsBlocked || !hasInsertTarget;
+        if (!hasInsertTarget && !readOnly && !trackLocked && !draftsBlocked) {
+          insertBtn.title = 'Switch to the main prompt or a text section (Summary, Shots, Dialogue) to insert @mentions.';
+        }
+        insertBtn.addEventListener('click', () => {
+          if (readOnly || trackLocked || editor.promptDraftsReady?.() === false) return;
+          if (!this._findComposerInsertTarget()) {
+            this._closeSubPopover({ restoreFocus: true });
+            return;
+          }
+          this._closeSubPopover({ restoreFocus: false });
+          if (!this._insertMentionAtCursor(`@${insertSlot}`)) {
+            anchorEl?.focus?.();
+          }
+        });
+        list.append(insertBtn);
+      }
       if (ref.slots.length) {
         const muteBtn = el('button', 'h3cet-pop-item', ref.disabled ? 'Enable for renders' : 'Mute for renders');
         muteBtn.type = 'button';
@@ -11376,6 +11625,7 @@ export class ExpandedTimeline {
         muteBtn.addEventListener('click', () => {
           if (readOnly) return;
           editor.setReferencesEnabled?.(ref.slots, ref.disabled);
+          this._refreshComposerMentionLayers();
           this._closeSubPopover();
         });
         list.append(muteBtn);
@@ -11387,6 +11637,7 @@ export class ExpandedTimeline {
       unplugBtn.addEventListener('click', () => {
         if (readOnly || editor.promptDraftsReady?.() === false) return;
         this._unplugRefFromClip(idx, layerId, ref);
+        this._refreshComposerMentionLayers();
         this._closeSubPopover();
       });
       list.append(unplugBtn);
@@ -11459,6 +11710,7 @@ export class ExpandedTimeline {
           if (readOnly || editor.promptDraftsReady?.() === false) return;
           if (plugged) this._unplugRefFromClip(idx, layerId, item);
           else this._plugRefIntoClip(idx, layerId, item);
+          this._refreshComposerMentionLayers();
           this._closeSubPopover();
         });
         list.append(btn);
@@ -12594,10 +12846,14 @@ export class ExpandedTimeline {
     return promise;
   }
 
-  // Escape hierarchy: connect popover -> sub-popover -> floating composer -> return false (Studio handles docked drawers & Escape).
+  // Escape hierarchy: connect popover -> sub-popover -> presets popover -> floating composer -> return false (Studio handles docked drawers & Escape).
   closePopover() {
     if (this._closeMemConnectPopover()) return true;
     if (this._closeSubPopover({ restoreFocus: true })) return true;
+    if (this._composerPresetsBar?._open) {
+      this._composerPresetsBar.close({ restoreFocus: true });
+      return true;
+    }
     if (this.closeComposer()) return true;
     return false;
   }
@@ -12635,6 +12891,8 @@ export class ExpandedTimeline {
     this._closeMemConnectPopover();
     this._closeSubPopover();
     this.closeComposer();
+    this._composerPresetsBar?.destroy?.();
+    this._composerPresetsBar = null;
     this.closeBulkDrawer({ restoreFocus: false });
     if (this.editor?.bulkInspector) {
       this.editor.bulkInspector.onClose = null;
