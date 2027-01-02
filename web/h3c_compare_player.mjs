@@ -11,7 +11,7 @@ import * as tracks from './h3c_tracks.mjs?v=9ff01949afc2';
 import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper } from './h3c_partial_video.mjs?v=518cf47e3c98';
 import { createGuideSvgElement, StageViewportController } from './h3c_stage_viewport.mjs?v=19b6361a6830';
 import { formatLabelWithShortcut, formatShortcutHint, resolvePrefsInput } from './h3c_shortcuts.mjs?v=3b3385518055';
-import { VideoScopesDrawer } from './h3c_video_scopes.mjs?v=96af25537cd6';
+import { VideoScopesDrawer } from './h3c_video_scopes.mjs?v=262ea19afca6';
 
 const STYLE_ID = 'h3ccmp-style';
 export const DRIFT_THRESHOLD_SEC = 0.06;
