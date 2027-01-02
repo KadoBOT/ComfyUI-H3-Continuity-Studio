@@ -895,19 +895,122 @@ function hasCastBinding(box, carriedPlace = null) {
   return Boolean(carriedPlace);
 }
 
-function activeLookInfo(ent, indexById, index) {
-  let lookStart = 0;
+function layoutTrackScope(norm, layout) {
+  if (!layout.isTracks) return null;
+  return {
+    track: norm.boxes.map((box) => box.track || 'v1'),
+    start: layout.starts,
+  };
+}
+
+function validScopeIndex(scope, idx) {
+  return Boolean(scope && Array.isArray(scope.track) && Array.isArray(scope.start) && idx >= 0 && idx < scope.track.length && idx < scope.start.length);
+}
+
+function orderKey(index, scope = null) {
+  if (!scope || !validScopeIndex(scope, index)) return [index, index];
+  return [scope.start[index], index];
+}
+
+function compareOrderKey(aIdx, bIdx, scope = null) {
+  const [aStart, aI] = orderKey(aIdx, scope);
+  const [bStart, bI] = orderKey(bIdx, scope);
+  return (aStart - bStart) || (aI - bI);
+}
+
+function activeLookInfo(ent, indexById, index, scope = null) {
+  if (!isRecord(ent)) return {lookNum: 0, lookStart: null, chosenLook: null};
+  const looks = Array.isArray(ent.looks) ? ent.looks : [];
+  if (looks.length === 0) return {lookNum: 0, lookStart: null, chosenLook: null};
+  if (!scope) {
+    let lookNum = 0;
+    let bestAt = -1;
+    let chosenLook = null;
+    for (let i = 0; i < looks.length; i += 1) {
+      const lk = looks[i];
+      if (!isRecord(lk) || typeof lk.from !== 'string') continue;
+      const at = indexById.get(lk.from);
+      if (at != null && bestAt < at && at <= index) {
+        lookNum = i + 1;
+        bestAt = at;
+        chosenLook = lk;
+      }
+    }
+    return lookNum ? {lookNum, lookStart: bestAt, chosenLook} : {lookNum: 0, lookStart: null, chosenLook: null};
+  }
+  if (!validScopeIndex(scope, index)) return {lookNum: 0, lookStart: null, chosenLook: null};
+  const targetTrack = scope.track[index];
+  const targetStart = scope.start[index];
+  let lookNum = 0;
+  let bestStart = null;
+  let bestAt = null;
   let chosenLook = null;
-  let bestAt = -1;
-  for (const lk of ent.looks ?? []) {
-    const at = indexById.get(lk.from ?? '');
-    if (at != null && bestAt < at && at <= index) {
+  for (let i = 0; i < looks.length; i += 1) {
+    const lk = looks[i];
+    if (!isRecord(lk) || typeof lk.from !== 'string') continue;
+    const at = indexById.get(lk.from);
+    if (at == null || !validScopeIndex(scope, at) || scope.track[at] !== targetTrack) continue;
+    const lkStart = scope.start[at];
+    if (lkStart <= targetStart && (bestStart === null || lkStart > bestStart)) {
+      lookNum = i + 1;
+      bestStart = lkStart;
       bestAt = at;
       chosenLook = lk;
-      lookStart = at;
     }
   }
-  return {lookStart, chosenLook};
+  return lookNum ? {lookNum, lookStart: bestAt, chosenLook} : {lookNum: 0, lookStart: null, chosenLook: null};
+}
+
+function inLookWindow(srcIdx, targetIdx, lookStart, scope = null) {
+  if (srcIdx < 0 || targetIdx < 0 || srcIdx === targetIdx) return false;
+  if (!scope) {
+    if (srcIdx >= targetIdx) return false;
+    if (lookStart != null && srcIdx < lookStart) return false;
+    return true;
+  }
+  if (!validScopeIndex(scope, srcIdx) || !validScopeIndex(scope, targetIdx)) return false;
+  if (scope.track[srcIdx] !== scope.track[targetIdx]) return false;
+  const srcStart = scope.start[srcIdx];
+  if (srcStart >= scope.start[targetIdx]) return false;
+  if (lookStart != null) {
+    if (!validScopeIndex(scope, lookStart)) return false;
+    if (srcStart < scope.start[lookStart]) return false;
+  }
+  return true;
+}
+
+function validEntityPins(ent, indexById, index, {scope = null, lookStart = undefined, played = null} = {}) {
+  if (!isRecord(ent) || !Array.isArray(ent.pins) || ent.pins.length === 0) return [];
+  const effLookStart = lookStart === undefined ? activeLookInfo(ent, indexById, index, scope).lookStart : lookStart;
+  const valid = [];
+  for (let order = 0; order < ent.pins.length; order += 1) {
+    const pin = ent.pins[order];
+    if (!isRecord(pin) || typeof pin.box !== 'string' || !Number.isInteger(pin.frame) || pin.frame < 0) continue;
+    const pIdx = indexById.get(pin.box);
+    if (pIdx == null) continue;
+    if (!inLookWindow(pIdx, index, effLookStart, scope)) continue;
+    if (played != null && pin.frame >= played[pIdx]) continue;
+    const [rankStart, rankIdx] = orderKey(pIdx, scope);
+    valid.push([rankStart, rankIdx, order, pin.frame]);
+  }
+  return valid;
+}
+
+function bestEntityPin(pins) {
+  let best = null;
+  for (const cand of pins) {
+    if (
+      best == null
+      || cand[0] > best[0]
+      || (cand[0] === best[0] && (
+        cand[1] > best[1]
+        || (cand[1] === best[1] && (cand[2] > best[2] || (cand[2] === best[2] && cand[3] > best[3])))
+      ))
+    ) {
+      best = cand;
+    }
+  }
+  return best;
 }
 
 function framepackBoxEntities(norm, idx) {
@@ -962,8 +1065,8 @@ function boxMentionedImages(box) {
   return mentioned;
 }
 
-function shownByPicture(box, indexById, index, ent) {
-  const {chosenLook} = activeLookInfo(ent, indexById, index);
+function shownByPicture(box, indexById, index, ent, scope = null) {
+  const {chosenLook} = activeLookInfo(ent, indexById, index, scope);
   const own = chosenLook ? (chosenLook.pictures ?? []) : (ent.base_pictures ?? []);
   if (!own.length) return false;
   const mentioned = boxMentionedImages(box);
@@ -1010,24 +1113,19 @@ function memorySourceDependencies(norm, layout, index, plan = null) {
   } else if (mem === 'cast') {
     const sched = box.schedule;
     if (norm.bible_entities.size > 0 && isRecord(sched)) {
+      const scope = layoutTrackScope(norm, layout);
+      const {indexById, played} = layout;
       for (const entId of sched.entities ?? []) {
         const ent = norm.bible_entities.get(entId);
         if (!ent || ent.kind !== 'character') continue;
-        let lookStart = 0;
-        for (const lk of ent.looks ?? []) {
-          const at = layout.indexById.get(lk.from ?? '');
-          if (at != null && lookStart < at && at <= index) lookStart = at;
-        }
-        let pinnedIdx = null;
-        for (const pin of ent.pins ?? []) {
-          const pIdx = layout.indexById.get(pin.box);
-          if (pIdx != null && lookStart <= pIdx && pIdx < index) pinnedIdx = pIdx;
-        }
-        if (pinnedIdx != null) {
-          addDep(pinnedIdx, 'memory');
+        const {lookStart} = activeLookInfo(ent, indexById, index, scope);
+        const validPins = validEntityPins(ent, indexById, index, {scope, lookStart, played});
+        const bestPin = bestEntityPin(validPins);
+        if (bestPin != null) {
+          addDep(bestPin[1], 'memory');
         } else {
           for (const cand of trackSlice.slice(0, -1)) {
-            if (cand < lookStart) continue;
+            if (!inLookWindow(cand, index, lookStart, scope)) continue;
             const cSched = boxes[cand].schedule;
             if (isRecord(cSched) && (cSched.entities ?? []).includes(entId)) {
               addDep(cand, 'memory');
@@ -1039,16 +1137,10 @@ function memorySourceDependencies(norm, layout, index, plan = null) {
       const placeId = sched.place;
       if (placeId) {
         const placeEnt = norm.bible_entities.get(placeId);
-        let placeStart = 0;
-        if (placeEnt) {
-          for (const lk of placeEnt.looks ?? []) {
-            const at = layout.indexById.get(lk.from ?? '');
-            if (at != null && placeStart < at && at <= index) placeStart = at;
-          }
-        }
+        const placeStart = placeEnt ? activeLookInfo(placeEnt, indexById, index, scope).lookStart : null;
         for (let p = trackSlice.length - 2; p >= 0; p -= 1) {
           const cand = trackSlice[p];
-          if (cand < placeStart) continue;
+          if (!inLookWindow(cand, index, placeStart, scope)) continue;
           const cSched = boxes[cand].schedule;
           if (isRecord(cSched) && cSched.place === placeId) {
             addDep(cand, 'memory');
@@ -1064,6 +1156,7 @@ function memorySourceDependencies(norm, layout, index, plan = null) {
   } else if (mem === 'framepack') {
     const byId = norm.bible_entities;
     const {indexById, isTracks, starts, played} = layout;
+    const scope = layoutTrackScope(norm, layout);
     const isNewSceneCut = Boolean(box.cut && box.new_scene);
 
     let tier0 = null;
@@ -1102,14 +1195,10 @@ function memorySourceDependencies(norm, layout, index, plan = null) {
       const placeId = isRecord(sched) && typeof sched.place === 'string' && sched.place ? sched.place : null;
       if (placeId) {
         const placeEnt = byId.get(placeId);
-        const placeLookStart = placeEnt ? activeLookInfo(placeEnt, indexById, index).lookStart : 0;
+        const placeLookStart = placeEnt ? activeLookInfo(placeEnt, indexById, index, scope).lookStart : null;
         const placeMatches = [];
         for (const src of trackSlice.slice(0, -1)) {
-          if (!isTracks) {
-            if (src >= index || src < placeLookStart) continue;
-          } else {
-            if (starts[src] >= starts[index] || starts[src] < starts[placeLookStart]) continue;
-          }
+          if (!inLookWindow(src, index, placeLookStart, scope)) continue;
           const srcSched = boxes[src].schedule;
           if (isRecord(srcSched) && srcSched.place === placeId) {
             placeMatches.push(src);
@@ -1142,7 +1231,7 @@ function memorySourceDependencies(norm, layout, index, plan = null) {
 
     const targetEntities = framepackBoxEntities(norm, index);
     const unshownTargetList = [...targetEntities]
-      .filter((eid) => !byId.has(eid) || !shownByPicture(box, indexById, index, byId.get(eid)))
+      .filter((eid) => !byId.has(eid) || !shownByPicture(box, indexById, index, byId.get(eid), scope))
       .sort();
     const unshownTargetSet = new Set(unshownTargetList);
     if (unshownTargetList.length > 0 && byId.size > 0) {
@@ -1152,31 +1241,15 @@ function memorySourceDependencies(norm, layout, index, plan = null) {
       for (const eid of unshownTargetList) {
         const ent = byId.get(eid);
         if (!ent) continue;
-        const {lookStart} = activeLookInfo(ent, indexById, index);
-        let bestPin = null;
-        const entPins = ent.pins ?? [];
-        for (let order = 0; order < entPins.length; order += 1) {
-          const pin = entPins[order];
-          const pIdx = indexById.get(pin.box);
-          const pFrame = pin.frame;
-          if (pIdx != null && lookStart <= pIdx && pIdx < index && pFrame >= 0 && pFrame < played[pIdx]) {
-            if (
-              bestPin == null
-              || pIdx > bestPin[0]
-              || (pIdx === bestPin[0] && (order > bestPin[1] || (order === bestPin[1] && pFrame > bestPin[2])))
-            ) {
-              bestPin = [pIdx, order, pFrame];
-            }
-          }
-        }
+        const {lookStart} = activeLookInfo(ent, indexById, index, scope);
+        const bestPin = bestEntityPin(validEntityPins(ent, indexById, index, {scope, lookStart, played}));
         let chosenSrcFrame = null;
         if (bestPin != null) {
-          chosenSrcFrame = [bestPin[0], bestPin[2]];
+          chosenSrcFrame = [bestPin[1], bestPin[3]];
         } else if (!entitiesInActivePlace.has(eid)) {
           for (let p = trackBefore.length - 1; p >= 0; p -= 1) {
             const src = trackBefore[p];
-            if (!isTracks && src < lookStart) continue;
-            if (isTracks && starts[src] < starts[lookStart]) continue;
+            if (!inLookWindow(src, index, lookStart, scope)) continue;
             if (framepackBoxEntities(norm, src).has(eid)) {
               chosenSrcFrame = [src, Math.max(0, played[src] - 5)];
               break;
@@ -1225,7 +1298,7 @@ function memorySourceDependencies(norm, layout, index, plan = null) {
       }
     }
 
-    const pool = [...poolMap.values()].sort((a, b) => (a.source - b.source) || (a.frame - b.frame));
+    const pool = [...poolMap.values()].sort((a, b) => compareOrderKey(a.source, b.source, scope) || (a.frame - b.frame));
 
     const coveredBoxes = new Set();
     const coveredEnt = new Set();
@@ -1308,7 +1381,7 @@ function memorySourceDependencies(norm, layout, index, plan = null) {
       }
       chosenMid = selectedPositions
         .map((p) => midCandidates[p])
-        .sort((a, b) => (a.source - b.source) || (a.frame - b.frame));
+        .sort((a, b) => compareOrderKey(a.source, b.source, scope) || (a.frame - b.frame));
     }
 
     if (tier0 != null) addDep(tier0[0], 'memory');
