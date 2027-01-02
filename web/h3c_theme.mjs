@@ -15,6 +15,10 @@ export const THEME_CSS = `
   --h3c-surface-elevated: #222630;
   --h3c-surface-card: #1b1f29;
   --h3c-surface-overlay: rgba(15, 19, 27, 0.96);
+  --h3c-popover-surface: #1d212a;
+  --h3c-popover-border: #4b5363;
+  --h3c-composer-surface: #191d24;
+  --h3c-composer-border: #444d5e;
   --h3c-media-bg: #000000;
   --h3c-media-backdrop: #0b0e14;
   --h3c-overlay-scrim: rgba(13, 15, 20, 0.86);
@@ -65,6 +69,13 @@ export const THEME_CSS = `
   --h3c-danger-surface: #522026;
   --h3c-danger-surface-border: #b84a4f;
   --h3c-danger-text: #ffb4ab;
+  --h3c-danger-toast-surface: #351f23;
+  --h3c-danger-toast-border: #a95d65;
+  --h3c-danger-toast-text: #ffd8d4;
+  --h3c-danger-toast-action-bg: rgba(255, 216, 212, 0.12);
+  --h3c-danger-toast-action-hover-bg: rgba(255, 216, 212, 0.22);
+  --h3c-danger-toast-action-hover-border: #d4868e;
+  --h3c-danger-toast-action-hover-text: #fff2f0;
 
   --h3c-warning-surface: #3b2d15;
   --h3c-warning-border: #b58632;
@@ -91,6 +102,12 @@ export const THEME_CSS = `
   --h3c-purple-surface: #291f3b;
   --h3c-purple-border: #7d5cb0;
   --h3c-purple-text: #ddc7ff;
+  --h3c-retime-surface: rgba(139, 92, 246, 0.24);
+  --h3c-retime-surface-hover: rgba(139, 92, 246, 0.36);
+  --h3c-retime-border: #a78bfa;
+  --h3c-retime-border-hover: #c4b5fd;
+  --h3c-retime-text: #efe7ff;
+  --h3c-retime-text-strong: #f5efff;
 
   /* Visual memory semantic diagram tokens */
   --h3c-memory-scene: #56cc8a;

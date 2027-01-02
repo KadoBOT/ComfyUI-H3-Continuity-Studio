@@ -115,6 +115,37 @@ def _resolve_bundle_manifest_path(bundle_dir: Path, meta: dict[str, Any]) -> Pat
         return None
 
 
+def _resolve_raw_sequence_latent_path(seq_dir: Path, stem: Any) -> Path | None:
+    """Resolve raw sequence ``<stem>.safetensors`` confined to ``seq_dir``, or return ``None``."""
+    if not isinstance(stem, str):
+        return None
+    cleaned = stem.strip()
+    if not cleaned or "\x00" in cleaned or "/" in cleaned or "\\" in cleaned:
+        return None
+    rel_path = Path(cleaned)
+    win_path = PureWindowsPath(cleaned)
+    if (
+        rel_path.is_absolute()
+        or bool(rel_path.anchor)
+        or bool(rel_path.drive)
+        or len(rel_path.parts) != 1
+        or rel_path.parts[0] in ("", ".", "..")
+        or win_path.is_absolute()
+        or bool(win_path.anchor)
+        or bool(win_path.drive)
+        or len(win_path.parts) != 1
+        or win_path.parts[0] in ("", ".", "..")
+    ):
+        return None
+    try:
+        seq_root = seq_dir.resolve()
+        candidate = (seq_root / f"{cleaned}.safetensors").resolve()
+        candidate.relative_to(seq_root)
+        return candidate if candidate.is_file() else None
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
 def is_h3c_dataset_bundle(path: str | Path) -> bool:
     """Return ``True`` if ``path`` is a valid ``h3c-dataset-v1`` bundle directory."""
     p = Path(path)
@@ -445,7 +476,32 @@ def _resolve_bundle_splits(
                 for s in sorted_sequences
             }
             return splits, "exported+assigned"
-        return {s: exported_splits[s] for s in sorted_sequences}, "exported"
+        resolved = {s: exported_splits[s] for s in sorted_sequences}
+        unique_classes = set(resolved.values())
+        if len(sorted_sequences) >= 2 and unique_classes == {"train"}:
+            logger.warning(
+                "Exported splits are all 'train' across %d populated sequences %s; "
+                "rebalancing deterministically with assign_sequence_splits (seed=%d, test_fraction=%.3f).",
+                len(sorted_sequences),
+                sorted_sequences,
+                int(split_seed),
+                float(test_fraction),
+            )
+            splits = assign_sequence_splits(
+                sorted_sequences,
+                held_out_sequences=None,
+                test_fraction=test_fraction,
+                seed=split_seed,
+            )
+            return splits, "exported_rebalanced"
+        if unique_classes == {"test"}:
+            logger.warning(
+                "Exported splits are all 'test' across %d populated sequences %s with no 'train' split; "
+                "preserving explicit 'test' assignments to protect held-out evaluation sequences.",
+                len(sorted_sequences),
+                sorted_sequences,
+            )
+        return resolved, "exported"
 
     splits = assign_sequence_splits(
         sorted_sequences,
@@ -809,27 +865,26 @@ def _load_raw_sequences(
     max_per_sequence: int,
 ) -> dict[str, Any]:
     seq_entries = discover_sequences(root, max_per_sequence=max_per_sequence)
-    seq_names = [name for name, _ in seq_entries]
     explicit_held_out = {
         cleaned for name in (held_out_sequences or ()) if (cleaned := _clean_label(name)) is not None
     }
-    split_source = "held_out_sequences" if any(name in explicit_held_out for name in seq_names) else "assigned"
-    splits = assign_sequence_splits(
-        seq_names,
-        held_out_sequences=explicit_held_out,
-        test_fraction=test_fraction,
-        seed=split_seed,
-    )
 
     clips: list[dict[str, Any]] = []
     continuation_pairs: list[dict[str, Any]] = []
+    populated_seq_names: list[str] = []
+    skipped_empty_sequences: list[str] = []
 
     for seq_name, limit in seq_entries:
         seq_dir = root / seq_name
         mpath = seq_dir / "manifest.json"
         manifest = json.loads(mpath.read_text(encoding="utf-8"))
-        segs = sorted(manifest.get("segments", []), key=lambda s: int(s.get("index", 0)))[:limit]
-        split_label = splits.get(seq_name, "train")
+        raw_segs = manifest.get("segments", []) if isinstance(manifest, dict) else []
+        if not isinstance(raw_segs, list):
+            raw_segs = []
+        segs = sorted(
+            (s for s in raw_segs if isinstance(s, dict)),
+            key=lambda s: int(s.get("index", 0)),
+        )[:limit]
 
         has_lineage_fields = any("carried_from" in s for s in segs if isinstance(s, dict))
         seq_samples: list[dict[str, Any]] = []
@@ -837,10 +892,18 @@ def _load_raw_sequences(
         loaded_by_created: dict[str, dict[str, Any]] = {}
 
         for s in segs:
-            stem = s.get("stem")
-            st_path = seq_dir / f"{stem}.safetensors"
-            if not st_path.is_file():
+            if not isinstance(s, dict):
                 continue
+            raw_stem = s.get("stem")
+            st_path = _resolve_raw_sequence_latent_path(seq_dir, raw_stem)
+            if st_path is None:
+                logger.warning(
+                    "Skipping raw sequence segment with invalid or missing stem %r in sequence %r.",
+                    raw_stem,
+                    seq_name,
+                )
+                continue
+            stem = raw_stem.strip()
             loaded = _read_video_latent_crop(
                 st_path, crop_h=crop_h, crop_w=crop_w, max_tokens=max_tokens
             )
@@ -857,7 +920,7 @@ def _load_raw_sequences(
             clips.append(
                 {
                     "seq": seq_name,
-                    "split": split_label,
+                    "split": "train",
                     "sample_id": str(stem),
                     "index": idx_val,
                     "stem": stem,
@@ -892,6 +955,11 @@ def _load_raw_sequences(
             if created:
                 loaded_by_created[created] = sample_entry
 
+        if not seq_samples:
+            skipped_empty_sequences.append(seq_name)
+            continue
+        populated_seq_names.append(seq_name)
+
         for curr in seq_samples:
             if curr["context_frames"] <= 0:
                 continue
@@ -902,7 +970,7 @@ def _load_raw_sequences(
                     continue
                 pair = _build_continuation_pair(
                     seq_name=seq_name,
-                    split_label=split_label,
+                    split_label="train",
                     prev_sample=parent,
                     curr_sample=curr,
                     lineage_verified=True,
@@ -913,7 +981,7 @@ def _load_raw_sequences(
                     continue
                 pair = _build_continuation_pair(
                     seq_name=seq_name,
-                    split_label=split_label,
+                    split_label="train",
                     prev_sample=parent,
                     curr_sample=curr,
                     lineage_verified=False,
@@ -921,8 +989,37 @@ def _load_raw_sequences(
             if pair is not None:
                 continuation_pairs.append(pair)
 
+    skipped_empty_sequences = sorted(skipped_empty_sequences)
+    if skipped_empty_sequences:
+        logger.warning(
+            "Skipped %d empty raw sequence folder(s) with no loadable clips: %s.",
+            len(skipped_empty_sequences),
+            skipped_empty_sequences,
+        )
+
+    split_source = (
+        "held_out_sequences"
+        if any(name in explicit_held_out for name in populated_seq_names)
+        else "assigned"
+    )
+    splits = assign_sequence_splits(
+        populated_seq_names,
+        held_out_sequences=explicit_held_out,
+        test_fraction=test_fraction,
+        seed=split_seed,
+    )
+    for clip in clips:
+        clip["split"] = splits.get(clip["seq"], "train")
+    for pair in continuation_pairs:
+        pair["split"] = splits.get(pair["seq"], "train")
+
     train_seqs = sorted({c["seq"] for c in clips if c["split"] == "train"})
     test_seqs = sorted({c["seq"] for c in clips if c["split"] == "test"})
+    overlap = sorted(set(train_seqs) & set(test_seqs))
+    if overlap:
+        raise ValueError(
+            f"Resolved dataset splits have sequence overlap between train and test: {overlap}."
+        )
     return {
         "clips": clips,
         "continuation_pairs": continuation_pairs,
@@ -936,6 +1033,7 @@ def _load_raw_sequences(
             "num_verified_continuation_pairs": sum(1 for p in continuation_pairs if p.get("lineage_verified")),
             "train_sequences": train_seqs,
             "held_out_test_sequences": test_seqs,
+            "skipped_empty_sequences": skipped_empty_sequences,
             "split_assignments": dict(splits),
             "split_seed": int(split_seed),
             "split_source": split_source,
