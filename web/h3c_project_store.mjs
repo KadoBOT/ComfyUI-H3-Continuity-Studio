@@ -181,7 +181,7 @@ export class ProjectStoreClient {
     this._inFlightSave = false;
     this._queuedPayload = null;
     this._queuedResolvers = [];
-    this._restoreInFlightCount = 0;
+    this._activeRestores = new Set();
     this._deferredDebouncedSave = false;
     this._backupSettings = {...DEFAULT_BACKUP_SETTINGS};
     this._backupIntervalMsOverride = null;
@@ -243,6 +243,16 @@ export class ProjectStoreClient {
 
   _isCurrentSave(pid, gen, saveEpoch) {
     return this._isCurrentBinding(pid, gen) && this._saveEpoch === saveEpoch;
+  }
+
+  _hasRestoreInFlight(pid = this.projectId, gen = this._bindGen) {
+    if (!pid) return false;
+    for (const active of this._activeRestores) {
+      if (active.pid === pid && active.gen === gen) {
+        return true;
+      }
+    }
+    return false;
   }
 
   _makeSaveEnvelope(payload, epoch = this._saveEpoch) {
@@ -441,8 +451,8 @@ export class ProjectStoreClient {
       this._pendingResolvers.push({resolve, reject});
       this._timer = setTimeout(() => {
         this._timer = null;
-        if (this._restoreInFlightCount > 0) {
-          if (this._pendingPayload && this._isCurrentSave(pid, gen, saveEpoch)) {
+        if (this._hasRestoreInFlight() && this._isCurrentSave(pid, gen, saveEpoch)) {
+          if (this._pendingPayload) {
             this._deferredDebouncedSave = true;
           }
           return;
@@ -531,7 +541,7 @@ export class ProjectStoreClient {
       || this._timer !== null
       || this._queuedPayload !== null
       || this._pendingPayload !== null
-      || this._restoreInFlightCount > 0
+      || this._hasRestoreInFlight()
       || this._backupInFlight
     ) {
       this._armBackupTimer(Math.min(2000, this._backupIntervalMs()));
@@ -729,7 +739,7 @@ export class ProjectStoreClient {
       return Promise.resolve(cancelled);
     }
 
-    if (this._inFlightSave || this._restoreInFlightCount > 0) {
+    if (this._inFlightSave || this._hasRestoreInFlight()) {
       // Coalesce overlapping edits into a single follow-up save that will run with the updated revision.
       this._queuedPayload = envelope;
       return new Promise((resolve, reject) => {
@@ -899,7 +909,7 @@ export class ProjectStoreClient {
       return;
     }
     this._inFlightSave = false;
-    if (this._restoreInFlightCount > 0) {
+    if (this._hasRestoreInFlight()) {
       return;
     }
     if (this._queuedPayload !== null) {
@@ -1016,9 +1026,9 @@ export class ProjectStoreClient {
   async restoreCheckpoint(cid) {
     const pid = this._requireProjectId();
     const gen = this._bindGen;
-    const saveEpoch = this._saveEpoch;
+    const restoreToken = {pid, gen};
     let invalidated = false;
-    this._restoreInFlightCount += 1;
+    this._activeRestores.add(restoreToken);
     try {
       const result = await this._request(
         `/${encodeURIComponent(pid)}/checkpoints/${encodeURIComponent(cid)}/restore`,
@@ -1038,9 +1048,9 @@ export class ProjectStoreClient {
       }
       return result;
     } finally {
-      this._restoreInFlightCount = Math.max(0, this._restoreInFlightCount - 1);
-      if (this._restoreInFlightCount === 0 && !invalidated) {
-        this._resumeDeferredSaves(pid, gen, saveEpoch);
+      this._activeRestores.delete(restoreToken);
+      if (this._isCurrentBinding(pid, gen) && !this._hasRestoreInFlight() && !invalidated) {
+        this._resumeDeferredSaves(pid, gen, this._saveEpoch);
       }
     }
   }

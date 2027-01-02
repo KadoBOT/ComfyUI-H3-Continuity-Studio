@@ -1726,4 +1726,148 @@ test('test_restoreCheckpoint_slow_failure_suspends_then_resumes_debounced_and_qu
   client.dispose();
 });
 
+test('test_restoreCheckpoint_scoped_to_binding_allows_switched_project_saves_and_resumes_after_cancelPending', async () => {
+  const calls = [];
+  let resolveRestoreA = null;
+  let resolveRestoreFail = null;
+  let revB = 1;
+  let revA = 4;
+  const fetchImpl = async (url, init = {}) => {
+    const method = (init.method || 'GET').toUpperCase();
+    const body = init.body ? JSON.parse(init.body) : undefined;
+    calls.push({url, method, body});
+    if (url.endsWith('/proj-a/checkpoints/cp1/restore')) {
+      return new Promise((resolve) => {
+        resolveRestoreA = () => resolve({
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({
+            ok: true,
+            project: {
+              id: 'proj-a',
+              title: 'Restored A',
+              sequence: 'seq_a',
+              revision: 12,
+              disk_sig: 'sig-a12',
+              timeline: {boxes: [{id: 'a-restored'}]},
+            },
+          }),
+        });
+      });
+    }
+    if (url.endsWith('/proj-a/checkpoints/cp-fail/restore')) {
+      return new Promise((resolve) => {
+        resolveRestoreFail = () => resolve({
+          ok: false,
+          status: 500,
+          text: async () => JSON.stringify({error: 'restore failed'}),
+        });
+      });
+    }
+    if (url.endsWith('/proj-b/save')) {
+      revB += 1;
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          id: 'proj-b',
+          revision: revB,
+          disk_sig: `sig-b${revB}`,
+          title: body?.title,
+        }),
+      };
+    }
+    if (url.endsWith('/proj-a/save')) {
+      revA += 1;
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          id: 'proj-a',
+          revision: revA,
+          disk_sig: `sig-a${revA}`,
+          title: body?.title,
+        }),
+      };
+    }
+    return {ok: false, status: 404, text: async () => JSON.stringify({error: 'not found'})};
+  };
+
+  // Part A: Switching to proj-b while proj-a's restoreCheckpoint() is in-flight must NOT suspend or strand proj-b saves.
+  const client = new ProjectStoreClient({fetchImpl, debounceMs: 15});
+  client.bind('proj-a', 4, 'sig-a4');
+
+  const restoreA = client.restoreCheckpoint('cp1');
+
+  // Switch to proj-b while proj-a restore is still in-flight.
+  client.bind('proj-b', 1, 'sig-b1');
+
+  const saveB1 = await client.saveNow({
+    title: 'Edit B1',
+    sequence: 'seq_b',
+    timeline: {boxes: [{id: 'b1'}]},
+  });
+  assert.equal(saveB1.revision, 2, 'proj-b saveNow must not be suspended by proj-a restore');
+  assert.equal(client.revision, 2);
+
+  const saveB2 = await client.scheduleSave({
+    title: 'Edit B2',
+    sequence: 'seq_b',
+    timeline: {boxes: [{id: 'b2'}]},
+  });
+  assert.equal(saveB2.revision, 3, 'proj-b scheduleSave must not be suspended by proj-a restore');
+  assert.equal(client.revision, 3);
+
+  // Now complete proj-a's in-flight restore; proj-b state must remain untouched and subsequent saves must not replay older edits.
+  resolveRestoreA();
+  await restoreA;
+
+  assert.equal(client.projectId, 'proj-b');
+  assert.equal(client.revision, 3);
+  assert.equal(client.diskSig, 'sig-b3');
+
+  const saveB3 = await client.saveNow({
+    title: 'Edit B3',
+    sequence: 'seq_b',
+    timeline: {boxes: [{id: 'b3'}]},
+  });
+  assert.equal(saveB3.revision, 4);
+  const projBSaves = calls.filter((c) => c.url.endsWith('/proj-b/save')).map((c) => c.body?.title);
+  assert.deepEqual(projBSaves, ['Edit B1', 'Edit B2', 'Edit B3'], 'proj-b edits must save strictly in order with no stranded overwrites');
+
+  // Part B: Intervening bind(..., {cancelPending: true}) bumps _saveEpoch while restore is in-flight;
+  // when restore fails, deferred saves created in the new epoch must still resume.
+  calls.length = 0;
+  client.bind('proj-a', 4, 'sig-a4');
+  const restoreFail = client.restoreCheckpoint('cp-fail');
+
+  // Same projectId & bindGen, bumped _saveEpoch.
+  client.bind('proj-a', 4, 'sig-a4', {cancelPending: true});
+
+  const postCancelNow = client.saveNow({
+    title: 'Post-cancel saveNow',
+    sequence: 'seq_a',
+    timeline: {boxes: [{id: 'a-now'}]},
+  });
+  const postCancelDebounced = client.scheduleSave({
+    title: 'Post-cancel debounced',
+    sequence: 'seq_a',
+    timeline: {boxes: [{id: 'a-deb'}]},
+  });
+
+  // Wait past debounceMs while restore is still in-flight: saves must remain suspended.
+  await new Promise((r) => setTimeout(r, 45));
+  assert.equal(calls.filter((c) => c.url.endsWith('/proj-a/save')).length, 0, 'Same-binding saves must remain suspended while restore is in-flight');
+
+  resolveRestoreFail();
+  await assert.rejects(() => restoreFail, /restore failed/i);
+
+  const [resNow, resDeb] = await Promise.all([postCancelNow, postCancelDebounced]);
+  assert.notEqual(resNow?.cancelled, true);
+  assert.notEqual(resDeb?.cancelled, true);
+  const projASaves = calls.filter((c) => c.url.endsWith('/proj-a/save')).map((c) => c.body?.title);
+  assert.deepEqual(projASaves, ['Post-cancel saveNow', 'Post-cancel debounced']);
+  client.dispose();
+});
+
 
