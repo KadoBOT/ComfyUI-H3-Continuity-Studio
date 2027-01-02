@@ -358,8 +358,16 @@ class GenerativeExtendTimelineIntegrationTest(unittest.TestCase):
         self.assertEqual(doc["timeline"]["boxes"][2]["memories"][0]["frame"], 27)
         self.assertEqual([m["frame"] for m in doc["timeline"]["markers"]], [32, 102])
 
-        # Exact tail extend on b1 followed by continuing b2: parses & computes box_length with zero drop_conflict!
-        tail_plan = operations.extend_clip(doc, box_id="b1", direction="tail", delta_frames=10, snap_mode="exact")
+        # Exact tail extend on b1 after the pending head extend renders, followed by continuing b2:
+        # parses & computes box_length with zero drop_conflict!
+        tail_plan = operations.extend_clip(
+            doc,
+            box_id="b1",
+            direction="tail",
+            delta_frames=10,
+            snap_mode="exact",
+            rendered_extend_done=ge.spec_fingerprint(b1["generative_extend"]),
+        )
         self.assertEqual(tail_plan.effective_added_frames, 10)
         self.assertEqual(b1["frames"], 107)
         self.assertEqual(b1["trim_out"], 100)
