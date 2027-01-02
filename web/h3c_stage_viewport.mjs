@@ -136,6 +136,8 @@ function measureElementBounds(el, fallbackWidth = DEFAULT_STAGE_WIDTH, fallbackH
   return {width, height};
 }
 
+const _renderedGuideKeys = new WeakMap();
+
 export function computeCropGuideRect(contentRect, guideMode, cropX = 0) {
   const ratio = SOCIAL_CROP_GUIDE_RATIOS[guideMode];
   if (!ratio || !contentRect) return null;
@@ -161,15 +163,36 @@ export function computeCropGuideRect(contentRect, guideMode, cropX = 0) {
 
 export function renderGuidesIntoSvg(svg, guideMode, stageW, stageH, rect, {cropX = 0} = {}) {
   if (!svg) return;
-  if (guideMode === 'off' || stageW <= 0 || stageH <= 0 || rect.width <= 0 || rect.height <= 0) {
-    svg.setAttribute('hidden', '');
-    svg.replaceChildren();
+  const hasHiddenAttr = typeof svg.getAttribute === 'function'
+    ? svg.getAttribute('hidden') !== null
+    : Boolean(svg.hidden);
+  const hasChildren = (svg.childNodes?.length ?? svg.children?.length ?? 0) > 0;
+  if (guideMode === 'off' || stageW <= 0 || stageH <= 0 || !rect || rect.width <= 0 || rect.height <= 0) {
+    if (_renderedGuideKeys.get(svg) === 'off' && hasHiddenAttr && !hasChildren) {
+      return;
+    }
+    if (!hasHiddenAttr) {
+      svg.setAttribute('hidden', '');
+    }
+    if (hasChildren) {
+      svg.replaceChildren();
+    }
+    _renderedGuideKeys.set(svg, 'off');
+    return;
+  }
+  const {left, top, width, height} = rect;
+  const isSocialCrop = Object.prototype.hasOwnProperty.call(SOCIAL_CROP_GUIDE_RATIOS, guideMode);
+  const rawPan = isSocialCrop ? Number(cropX) : 0;
+  const pan = isSocialCrop && Number.isFinite(rawPan) ? clamp(rawPan, -1, 1) : 0;
+  const key = isSocialCrop
+    ? `${guideMode}|${stageW}|${stageH}|${left}|${top}|${width}|${height}|${pan}`
+    : `${guideMode}|${stageW}|${stageH}|${left}|${top}|${width}|${height}`;
+  if (_renderedGuideKeys.get(svg) === key && !hasHiddenAttr) {
     return;
   }
   svg.removeAttribute('hidden');
   svg.setAttribute('viewBox', `0 0 ${stageW} ${stageH}`);
   svg.setAttribute('preserveAspectRatio', 'none');
-  const {left, top, width, height} = rect;
   const nodes = [];
   const makeLine = (x1, y1, x2, y2, cls = 'h3csp-guide-line') => {
     const el = createSvgElement('line');
@@ -221,9 +244,7 @@ export function renderGuidesIntoSvg(svg, guideMode, stageW, stageH, rect, {cropX
       makeLine(left, cy, left + width, cy, 'h3csp-guide-center'),
       circle,
     );
-  } else if (Object.prototype.hasOwnProperty.call(SOCIAL_CROP_GUIDE_RATIOS, guideMode)) {
-    const rawPan = Number(cropX);
-    const pan = Number.isFinite(rawPan) ? clamp(rawPan, -1, 1) : 0;
+  } else if (isSocialCrop) {
     const crop = computeCropGuideRect(rect, guideMode, pan);
     if (crop) {
       const leftBarW = Math.max(0, crop.left - left);
@@ -250,6 +271,7 @@ export function renderGuidesIntoSvg(svg, guideMode, stageW, stageH, rect, {cropX
     }
   }
   svg.replaceChildren(...nodes);
+  _renderedGuideKeys.set(svg, key);
 }
 
 const CSS = `
@@ -407,6 +429,9 @@ export class StageViewportController {
     this._panOriginX = 0;
     this._panOriginY = 0;
     this._panMoved = false;
+    this._panBoundsCache = null;
+    this._lastHandledPointerMoveEvent = null;
+    this._lastHandledPointerUpEvent = null;
     this._suppressNextStageClick = false;
     this._suppressStageClickTimer = null;
     this._lastAppliedTransform = '';
@@ -493,10 +518,14 @@ export class StageViewportController {
 
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       const onWinPointerMove = (event) => {
-        if (this._panDragging && event?.target !== this._stage) this._onStagePointerMove(event);
+        if (this._panDragging && event?.target !== this._stage && event !== this._lastHandledPointerMoveEvent) {
+          this._onStagePointerMove(event);
+        }
       };
       const onWinPointerUp = (event) => {
-        if (this._panDragging && event?.target !== this._stage) this._onStagePointerUp(event);
+        if (this._panDragging && event?.target !== this._stage && event !== this._lastHandledPointerUpEvent) {
+          this._onStagePointerUp(event);
+        }
       };
       window.addEventListener('pointermove', onWinPointerMove);
       window.addEventListener('pointerup', onWinPointerUp);
@@ -554,14 +583,18 @@ export class StageViewportController {
     }
   }
 
-  _measureBoundsForPan() {
+  _measureBoundsForPan(measuredBounds = null) {
     if (this._measurePanBounds) {
       const custom = this._measurePanBounds();
       if (custom && Number.isFinite(custom.width) && custom.width > 0 && Number.isFinite(custom.height) && custom.height > 0) {
         return custom;
       }
     }
-    return measureElementBounds(this._stage, this._defaultWidth, this._defaultHeight);
+    const bounds = measureElementBounds(this._stage, this._defaultWidth, this._defaultHeight);
+    if (measuredBounds && this._stage) {
+      measuredBounds.set(this._stage, bounds);
+    }
+    return bounds;
   }
 
   _resolveActiveVideoDims() {
@@ -628,6 +661,7 @@ export class StageViewportController {
     this._panDragging = false;
     this._panMoved = false;
     this._panPointerId = null;
+    this._panBoundsCache = null;
     this._stage?.classList?.remove?.('is-panning');
     if (pointerId != null) {
       try { this._stage?.releasePointerCapture?.(pointerId); } catch { /* ignore */ }
@@ -688,16 +722,54 @@ export class StageViewportController {
 
   syncLayout() {
     if (this._destroyed) return;
-    const {width: sw, height: sh} = this._measureBoundsForPan();
+    // Phase 1: Batch all layout reads before any DOM/style/class/dataset writes.
+    const measuredBounds = new Map();
+    const {width: sw, height: sh} = this._measureBoundsForPan(measuredBounds);
     const {width: vw, height: vh} = this._resolveActiveVideoDims();
     const contentRect = computeViewerContentRect(sw, sh, vw, vh);
-    this._guideRect = contentRect;
+    if (this._panDragging) {
+      this._panBoundsCache = {sw, sh, contentRect};
+    }
+
+    const targets = this._getGuideTargets() ?? [];
+    const guidePlans = [];
+    const activeCropX = this._resolveActiveCropX();
+    let primaryGuideRect = contentRect;
+    let recordedPrimary = false;
+    for (const entry of targets) {
+      if (!entry?.svg) continue;
+      let bounds;
+      if (entry.container) {
+        bounds = measuredBounds.get(entry.container);
+        if (!bounds) {
+          bounds = measureElementBounds(entry.container, sw, sh);
+          measuredBounds.set(entry.container, bounds);
+        }
+      } else {
+        bounds = {width: sw, height: sh};
+      }
+      const evw = Number(entry.videoWidth) || 0;
+      const evh = Number(entry.videoHeight) || 0;
+      const rect = entry.container || evw > 0 || evh > 0
+        ? computeViewerContentRect(bounds.width, bounds.height, evw, evh)
+        : contentRect;
+      if (!recordedPrimary) {
+        primaryGuideRect = rect;
+        recordedPrimary = true;
+      }
+      const cropX = entry.cropX != null ? Number(entry.cropX) : activeCropX;
+      guidePlans.push({svg: entry.svg, width: bounds.width, height: bounds.height, rect, cropX});
+    }
+
+    this._guideRect = primaryGuideRect;
     const scale = this.effectiveScale();
     const clamped = clampViewerPan(this._panX, this._panY, scale, sw, sh, contentRect);
     this._panX = clamped.x;
     this._panY = clamped.y;
+
+    // Phase 2: Perform all DOM writes after layout measurements are complete.
     this._applyTransform(scale);
-    this._renderAllGuides(sw, sh, contentRect);
+    this._renderAllGuides(guidePlans);
   }
 
   _applyTransform(scale = this.effectiveScale()) {
@@ -730,25 +802,9 @@ export class StageViewportController {
     }
   }
 
-  _renderAllGuides(fallbackW, fallbackH, fallbackRect) {
-    const targets = this._getGuideTargets() ?? [];
-    let recordedPrimary = false;
-    for (const entry of targets) {
-      if (!entry?.svg) continue;
-      const bounds = entry.container
-        ? measureElementBounds(entry.container, fallbackW, fallbackH)
-        : {width: fallbackW, height: fallbackH};
-      const vw = Number(entry.videoWidth) || 0;
-      const vh = Number(entry.videoHeight) || 0;
-      const rect = entry.container || vw > 0 || vh > 0
-        ? computeViewerContentRect(bounds.width, bounds.height, vw, vh)
-        : fallbackRect;
-      if (!recordedPrimary) {
-        this._guideRect = rect;
-        recordedPrimary = true;
-      }
-      const cropX = entry.cropX != null ? Number(entry.cropX) : this._resolveActiveCropX();
-      renderGuidesIntoSvg(entry.svg, this._viewerGuide, bounds.width, bounds.height, rect, {cropX});
+  _renderAllGuides(guidePlans) {
+    for (const plan of guidePlans) {
+      renderGuidesIntoSvg(plan.svg, this._viewerGuide, plan.width, plan.height, plan.rect, {cropX: plan.cropX});
     }
   }
 
@@ -771,6 +827,12 @@ export class StageViewportController {
     if (this._shouldIgnorePointerDown?.(event)) return;
     if (this.effectiveScale() <= 1) return;
     this.clearStageClickSuppression();
+    const {width: sw, height: sh} = this._measureBoundsForPan();
+    const {width: vw, height: vh} = this._resolveActiveVideoDims();
+    const contentRect = computeViewerContentRect(sw, sh, vw, vh);
+    this._panBoundsCache = {sw, sh, contentRect};
+    this._lastHandledPointerMoveEvent = null;
+    this._lastHandledPointerUpEvent = null;
     this._panDragging = true;
     this._panMoved = false;
     this._panPointerId = event?.pointerId ?? null;
@@ -786,6 +848,8 @@ export class StageViewportController {
 
   _onStagePointerMove(event) {
     if (!this._panDragging || this._destroyed) return;
+    if (event && event === this._lastHandledPointerMoveEvent) return;
+    this._lastHandledPointerMoveEvent = event ?? null;
     if (this._isPanInteractionBlocked()) {
       this._onStagePointerUp(event);
       return;
@@ -798,10 +862,21 @@ export class StageViewportController {
     }
     if (!this._panMoved) return;
     event.preventDefault?.();
-    const {width: sw, height: sh} = this._measureBoundsForPan();
-    const {width: vw, height: vh} = this._resolveActiveVideoDims();
-    const contentRect = computeViewerContentRect(sw, sh, vw, vh);
-    const clamped = clampViewerPan(this._panOriginX + dx, this._panOriginY + dy, this.effectiveScale(), sw, sh, contentRect);
+    let bounds = this._panBoundsCache;
+    if (!bounds) {
+      const {width: sw, height: sh} = this._measureBoundsForPan();
+      const {width: vw, height: vh} = this._resolveActiveVideoDims();
+      bounds = {sw, sh, contentRect: computeViewerContentRect(sw, sh, vw, vh)};
+      this._panBoundsCache = bounds;
+    }
+    const clamped = clampViewerPan(
+      this._panOriginX + dx,
+      this._panOriginY + dy,
+      this.effectiveScale(),
+      bounds.sw,
+      bounds.sh,
+      bounds.contentRect,
+    );
     this._panX = clamped.x;
     this._panY = clamped.y;
     this._applyTransform();
@@ -809,6 +884,8 @@ export class StageViewportController {
 
   _onStagePointerUp(event) {
     if (!this._panDragging) return;
+    if (event && event === this._lastHandledPointerUpEvent) return;
+    this._lastHandledPointerUpEvent = event ?? null;
     if (this._panPointerId != null && event?.pointerId != null && event.pointerId !== this._panPointerId) return;
     const moved = this._panMoved;
     this.cancelPanDrag();
@@ -830,6 +907,8 @@ export class StageViewportController {
     if (this._destroyed) return;
     this._destroyed = true;
     this.cancelPanDrag();
+    this._lastHandledPointerMoveEvent = null;
+    this._lastHandledPointerUpEvent = null;
     this.clearStageClickSuppression();
     if (this._resizeObserver) {
       try { this._resizeObserver.disconnect?.(); } catch { /* ignore */ }

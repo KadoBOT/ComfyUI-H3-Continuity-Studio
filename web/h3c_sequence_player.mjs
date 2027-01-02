@@ -31,7 +31,7 @@ import {
   clampViewerPan,
   createGuideSvgElement,
   StageViewportController,
-} from './h3c_stage_viewport.mjs?v=3de7dd0665a6';
+} from './h3c_stage_viewport.mjs?v=19b6361a6830';
 
 export {
   VIEWER_ZOOM_MIN,

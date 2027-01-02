@@ -15,7 +15,7 @@ import {
   computeCropGuideRect,
   renderGuidesIntoSvg,
   StageViewportController,
-} from '../../web/h3c_stage_viewport.mjs?v=3de7dd0665a6';
+} from '../../web/h3c_stage_viewport.mjs?v=19b6361a6830';
 
 function createFakeSvgDoc() {
   const makeEl = (tag) => ({

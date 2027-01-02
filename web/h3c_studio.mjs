@@ -16,15 +16,15 @@ import { addPictures } from './h3c_pictures.mjs?v=5040eecb042d';
 import * as tracks from './h3c_tracks.mjs?v=f03e4eec6bae';
 
 import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame as partialTimelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=a97611be2eed';
-import { buildSequencePlaylist, hasPlayableSequence, normalizePlaybackResolution, SequencePlayer } from './h3c_sequence_player.mjs?v=330fe81e167e';
-import { normalizeViewerGuide, normalizeViewerZoom, SingleClipStage } from './h3c_stage_viewport.mjs?v=3de7dd0665a6';
+import { buildSequencePlaylist, hasPlayableSequence, normalizePlaybackResolution, SequencePlayer } from './h3c_sequence_player.mjs?v=c15f9e49c2cb';
+import { normalizeViewerGuide, normalizeViewerZoom, SingleClipStage } from './h3c_stage_viewport.mjs?v=19b6361a6830';
 import {
   ComparePlayer,
   describeCandidate,
   pickDefaultPair,
   resolvePrecedingLeadIn,
   resolveSectionCandidates,
-} from './h3c_compare_player.mjs?v=6a6980fc3916';
+} from './h3c_compare_player.mjs?v=6436d631e323';
 import {historyShortcut} from './h3c_history.mjs?v=1a2630e754ae';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
@@ -35,9 +35,9 @@ import {createConfirmDialog, createPromptDialog, openConfirmDialog} from './h3c_
 import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=0bfe6bac6bbe';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
 import {StageTransport} from './h3c_transport.mjs?v=63e0f84c1f48';
-import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=1cf5d9961d3f';
+import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=6cd9077fba83';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=d3da7e713b25';
-import {StoryboardView} from './h3c_storyboard_view.mjs?v=d1ec7b2d831f';
+import {StoryboardView} from './h3c_storyboard_view.mjs?v=74eaa3d55664';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=3466bce79630';
 import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=f03910a57940';
 import {NLE_EXPORT_URL, buildNleExportPayload} from './h3c_nle_export.mjs?v=58c242db4b9f';
@@ -5081,7 +5081,7 @@ export class Studio {
         this._clearProgressTick();
         return;
       }
-      this.refresh();
+      this.refreshProgress();
     }, 1000);
     if (typeof timer?.unref === 'function') timer.unref();
     this._progressTickTimer = timer;
@@ -5335,6 +5335,7 @@ export class Studio {
     host.editor?.clearReviseBoxes?.();
     this._hideStageMaskPreview?.();
     this.setScreen();
+    this.storyboardView?.resetForProject?.();
     this.view = this.chosen = this.candidate = this.bridgeBox = this.resumeAt = this.remembered = this.inUseSeen = null;
     this.historySignature = null;
     this.pinNote.textContent = '';
@@ -7446,10 +7447,17 @@ export class Studio {
     const batchWarn = isBatchNotice(batch);
     const managed = host.editor.host.projectAttached === true;
     syncProgressControls(this, host, watch, {batch, batchActive, batchPaused, batchPausedError, batchWarn, managed});
+    if (host.stillBatch?.() ?? host.editor?.host?.stillBatch?.()) {
+      host.editor?.stillBatch?.render?.();
+    }
     if (this.isTimelineExpanded?.()) {
       this._playerDirty = true;
       this._hideStageMaskPreview?.();
       this._syncExpandedLivePreview?.(watch);
+      this._syncLivePip?.(watch);
+    } else if (this.isStoryboardActive?.()) {
+      this._playerDirty = true;
+      this._hideStageMaskPreview?.();
       this._syncLivePip?.(watch);
     } else {
       this._playerDirty = false;
@@ -10694,6 +10702,7 @@ export class Studio {
     if (!live || !live.hasPreview) return false;
     const viewerVisible = !this.root?.hidden
       && !this.isTimelineExpanded?.()
+      && !this.isStoryboardActive?.()
       && !this.focusPage
       && (!this.mobileMedia?.matches || this.mobilePage === 'viewer');
     if (!viewerVisible) return false;
@@ -12438,6 +12447,8 @@ export class Studio {
         this.closeStageBoxOverlay();
         return;
       } else if (this.host?.editor?.closeMarkerPopover?.({ restoreFocus: true })) {
+        return;
+      } else if (this.storyboardView?.closeColorPopover?.({ restoreFocus: true })) {
         return;
       } else if (this.host?.editor?.expandedTimeline?.closePopover?.()) {
         return;

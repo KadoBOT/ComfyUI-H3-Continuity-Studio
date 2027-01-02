@@ -755,3 +755,274 @@ test('ComparePlayer mounts viewportControls in secondaryTrack, keeps error overl
   player.destroy();
 });
 
+test('SingleClipStage batches layout reads before transform writes and memoizes SVG guides across repeated wheel ticks', () => {
+  const video = document.createElement('video');
+  video.videoWidth = 1280;
+  video.videoHeight = 720;
+  const stage = new SingleClipStage(video, {viewerZoom: 'fit', viewerGuide: 'thirds'});
+
+  let transformWritten = false;
+  let totalRectReads = 0;
+  let postTransformReads = 0;
+  stage._viewport.style = new Proxy(stage._viewport.style, {
+    set(target, prop, value) {
+      if (prop === 'transform') transformWritten = true;
+      target[prop] = value;
+      return true;
+    },
+  });
+  stage._stage.getBoundingClientRect = () => {
+    totalRectReads += 1;
+    if (transformWritten) postTransformReads += 1;
+    return {left: 0, top: 0, width: 800, height: 450, right: 800, bottom: 450};
+  };
+
+  stage.syncViewerLayout();
+  assert.equal(stage._guidesSvg.getAttribute('hidden'), null);
+  assert.equal(stage._guidesSvg.children.length, 4);
+
+  let svgReplaceCalls = 0;
+  const origReplace = stage._guidesSvg.replaceChildren.bind(stage._guidesSvg);
+  stage._guidesSvg.replaceChildren = (...nodes) => {
+    svgReplaceCalls += 1;
+    return origReplace(...nodes);
+  };
+
+  totalRectReads = 0;
+  postTransformReads = 0;
+  for (let i = 0; i < 20; i += 1) {
+    transformWritten = false;
+    stage._stage.dispatchEvent({type: 'wheel', deltaY: -60, deltaMode: 0, preventDefault() {}});
+  }
+  assert.equal(postTransformReads, 0, 'zero getBoundingClientRect calls may run after transform writes');
+  assert.equal(totalRectReads, 20, 'stage bounds must be measured once per wheel tick and reused for guides');
+  assert.equal(svgReplaceCalls, 0, 'active SVG guides must not rebuild across wheel ticks when layout is unchanged');
+  assert.equal(stage._guidesSvg.children.length, 4);
+
+  // Toggling guide off -> repeated syncLayout -> back on must hide, stay idle while off, and redraw on re-enable
+  stage.setViewerGuide('off');
+  assert.equal(stage._guidesSvg.getAttribute('hidden'), '');
+  assert.equal(stage._guidesSvg.children.length, 0);
+  assert.equal(svgReplaceCalls, 1, 'clearing guides once when switching to off');
+
+  stage.syncViewerLayout();
+  stage.syncViewerLayout();
+  assert.equal(svgReplaceCalls, 1, 'repeated syncLayout while guides are off must not call replaceChildren');
+
+  stage.setViewerGuide('thirds');
+  assert.equal(stage._guidesSvg.getAttribute('hidden'), null);
+  assert.equal(stage._guidesSvg.children.length, 4);
+  assert.equal(svgReplaceCalls, 2, 'toggling guides back on must redraw SVG nodes');
+
+  stage.destroy();
+});
+
+test('ComparePlayer batches layout reads before transform writes and memoizes both guide SVGs across repeated wheel ticks', () => {
+  for (const layout of ['wipe', 'side-by-side']) {
+    const player = new ComparePlayer({
+      srcA: '/view/a.mp4',
+      srcB: '/view/b.mp4',
+      layout,
+      viewerZoom: 'fit',
+      viewerGuide: 'thirds',
+    });
+    player.videoA.videoWidth = 1280;
+    player.videoA.videoHeight = 720;
+    player.videoB.videoWidth = 1280;
+    player.videoB.videoHeight = 720;
+
+    let transformWritten = false;
+    let postTransformReads = 0;
+    let stageReads = 0;
+    player.viewportA.style = new Proxy(player.viewportA.style, {
+      set(target, prop, value) {
+        if (prop === 'transform') transformWritten = true;
+        target[prop] = value;
+        return true;
+      },
+    });
+    const wrapRect = (w, h, trackStage = false) => () => {
+      if (trackStage) stageReads += 1;
+      if (transformWritten) postTransformReads += 1;
+      return {left: 0, top: 0, width: w, height: h, right: w, bottom: h};
+    };
+    player.stage.getBoundingClientRect = wrapRect(800, 450, true);
+    player.paneA.getBoundingClientRect = wrapRect(layout === 'side-by-side' ? 398 : 800, 450);
+    player.paneB.getBoundingClientRect = wrapRect(layout === 'side-by-side' ? 398 : 800, 450);
+
+    player.syncViewerLayout();
+    assert.equal(player.guidesSvgA.children.length, 4);
+    assert.equal(player.guidesSvgB.children.length, 4);
+
+    let svgReplaceCalls = 0;
+    for (const svg of [player.guidesSvgA, player.guidesSvgB]) {
+      const orig = svg.replaceChildren.bind(svg);
+      svg.replaceChildren = (...nodes) => {
+        svgReplaceCalls += 1;
+        return orig(...nodes);
+      };
+    }
+
+    postTransformReads = 0;
+    stageReads = 0;
+    for (let i = 0; i < 20; i += 1) {
+      transformWritten = false;
+      player.stage.dispatchEvent({type: 'wheel', deltaY: -60, deltaMode: 0, preventDefault() {}});
+    }
+    assert.equal(postTransformReads, 0, `ComparePlayer (${layout}) must make zero post-transform getBoundingClientRect calls`);
+    assert.equal(svgReplaceCalls, 0, `ComparePlayer (${layout}) must make zero SVG replaceChildren calls across 20 wheel ticks`);
+    if (layout === 'wipe') {
+      assert.equal(stageReads, 20, 'ComparePlayer (wipe) should reuse stage bounds across pan and both guide targets');
+    }
+
+    // Resizing panes must invalidate memoized keys and redraw both guide SVGs
+    player.stage.getBoundingClientRect = wrapRect(640, 360, true);
+    player.paneA.getBoundingClientRect = wrapRect(layout === 'side-by-side' ? 318 : 640, 360);
+    player.paneB.getBoundingClientRect = wrapRect(layout === 'side-by-side' ? 318 : 640, 360);
+    player.syncViewerLayout();
+    assert.equal(svgReplaceCalls, 2, `ComparePlayer (${layout}) must redraw both guide SVGs after resize`);
+
+    player.destroy();
+  }
+});
+
+test('StageViewportController caches pan bounds during drags, deduplicates bubbled window pointer events, and refreshes cache on mid-drag resize', () => {
+  const video = document.createElement('video');
+  video.videoWidth = 1280;
+  video.videoHeight = 720;
+  const stage = new SingleClipStage(video, {viewerZoom: 2});
+  const ctrl = stage._viewportController;
+
+  let rectW = 800;
+  let rectH = 450;
+  let rectReads = 0;
+  stage._stage.getBoundingClientRect = () => {
+    rectReads += 1;
+    return {left: 0, top: 0, width: rectW, height: rectH, right: rectW, bottom: rectH};
+  };
+  stage.syncViewerLayout();
+
+  let moveInvocations = 0;
+  let upInvocations = 0;
+  const origMove = ctrl._onStagePointerMove.bind(ctrl);
+  const origUp = ctrl._onStagePointerUp.bind(ctrl);
+  ctrl._onStagePointerMove = (event) => {
+    moveInvocations += 1;
+    return origMove(event);
+  };
+  ctrl._onStagePointerUp = (event) => {
+    upInvocations += 1;
+    return origUp(event);
+  };
+
+  // Start drag from a child element (video)
+  rectReads = 0;
+  stage._stage.dispatchEvent({type: 'pointerdown', button: 0, pointerId: 21, clientX: 200, clientY: 200, target: video});
+  assert.equal(rectReads, 1, 'pointerdown measures pan bounds once');
+
+  // Dispatch 20 child-targeted pointermove events that bubble to window
+  rectReads = 0;
+  for (let i = 1; i <= 20; i += 1) {
+    const moveEvent = {
+      type: 'pointermove',
+      pointerId: 21,
+      clientX: 200 + i * 5,
+      clientY: 200 + i * 2,
+      target: video,
+      preventDefault() {},
+    };
+    stage._stage.dispatchEvent(moveEvent);
+    window.dispatchEvent(moveEvent);
+  }
+  assert.equal(rectReads, 0, 'pan pointermove must perform zero getBoundingClientRect calls');
+  assert.equal(moveInvocations, 20, 'bubbled child pointermove must execute _onStagePointerMove once per event');
+  assert.equal(stage.panX, 100);
+  assert.equal(stage.panY, 40);
+
+  // Mid-drag ResizeObserver triggers syncLayout -> refreshes cached pan bounds for tighter clamping
+  rectW = 400;
+  rectH = 225;
+  activeObservers.at(-1).trigger();
+  rectReads = 0;
+  const resizeMoveEvent = {
+    type: 'pointermove',
+    pointerId: 21,
+    clientX: 800,
+    clientY: 800,
+    target: video,
+    preventDefault() {},
+  };
+  stage._stage.dispatchEvent(resizeMoveEvent);
+  window.dispatchEvent(resizeMoveEvent);
+  assert.equal(rectReads, 0, 'post-resize pan move still uses refreshed cached bounds');
+  assert.equal(moveInvocations, 21);
+  // At 2x zoom on 400x225 stage with 16:9 video, maxX = (400*2 - 400)/2 = 200, maxY = (225*2 - 225)/2 = 112.5
+  assert.equal(stage.panX, 200, 'mid-drag syncLayout must refresh cached horizontal pan clamp');
+  assert.equal(stage.panY, 112.5, 'mid-drag syncLayout must refresh cached vertical pan clamp');
+
+  // Bubbled child pointerup runs once
+  const upEvent = {type: 'pointerup', pointerId: 21, target: video};
+  stage._stage.dispatchEvent(upEvent);
+  window.dispatchEvent(upEvent);
+  assert.equal(upInvocations, 1, 'bubbled child pointerup must execute _onStagePointerUp once');
+  assert.equal(ctrl.isPanDragging, false);
+  assert.equal(ctrl._panBoundsCache, null, 'cancelPanDrag must clear cached pan bounds');
+
+  // Off-stage window-only pointermove and pointerup still work when stage never receives the event
+  stage._stage.dispatchEvent({type: 'pointerdown', button: 0, pointerId: 22, clientX: 100, clientY: 100, target: video});
+  rectReads = 0;
+  window.dispatchEvent({type: 'pointermove', pointerId: 22, clientX: 140, clientY: 120, target: document.head, preventDefault() {}});
+  assert.equal(rectReads, 0);
+  assert.equal(moveInvocations, 22);
+  window.dispatchEvent({type: 'pointerup', pointerId: 22, target: document.head});
+  assert.equal(upInvocations, 2);
+  assert.equal(ctrl.isPanDragging, false);
+
+  stage.destroy();
+});
+
+test('SingleClipStage memoizes social crop SVG guides when cropX is unchanged and rebuilds when cropX changes', () => {
+  const video = document.createElement('video');
+  video.videoWidth = 1280;
+  video.videoHeight = 720;
+  let activeCropX = 0;
+  const stage = new SingleClipStage(video, {
+    viewerZoom: 'fit',
+    viewerGuide: '9:16',
+    getActiveCropX: () => activeCropX,
+  });
+  mockRect(stage._stage, 800, 450);
+
+  stage.syncViewerLayout();
+  const findCropRect = () => stage._guidesSvg.children.find(
+    (el) => el.getAttribute('class') === 'h3csp-guide-crop',
+  );
+  assert.ok(findCropRect(), 'initial 9:16 crop rect must be rendered');
+  assert.equal(findCropRect().getAttribute('data-crop-x'), '0');
+
+  let svgReplaceCalls = 0;
+  const origReplace = stage._guidesSvg.replaceChildren.bind(stage._guidesSvg);
+  stage._guidesSvg.replaceChildren = (...nodes) => {
+    svgReplaceCalls += 1;
+    return origReplace(...nodes);
+  };
+
+  // Repeated syncViewerLayout and wheel ticks with unchanged cropX must not rebuild SVG nodes
+  stage.syncViewerLayout();
+  stage._stage.dispatchEvent({type: 'wheel', deltaY: -60, deltaMode: 0, preventDefault() {}});
+  assert.equal(svgReplaceCalls, 0, 'social crop SVG guides must stay memoized when layout and cropX are unchanged');
+
+  // Changing cropX must bust the memo key and update the rendered crop rect
+  activeCropX = 0.5;
+  stage.syncViewerLayout();
+  assert.equal(svgReplaceCalls, 1, 'changing cropX must invalidate the social crop guide memo key');
+  assert.equal(findCropRect().getAttribute('data-crop-x'), '0.5');
+
+  // Repeating with the new cropX stays memoized
+  stage.syncViewerLayout();
+  assert.equal(svgReplaceCalls, 1, 'subsequent syncLayout with unchanged cropX=0.5 must stay memoized');
+
+  stage.destroy();
+});
+
+
