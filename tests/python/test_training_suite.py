@@ -12501,6 +12501,163 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
                 ok_flat,
             )
 
+    def test_empty_seam_adapter_evaluation_fails_closed_across_eval_gate_and_packaging(self) -> None:
+        from h3_continuity.learned_continuity import H3SeamTransitionAdapter
+        from tools.training import gates as gates_mod
+
+        adapter = H3SeamTransitionAdapter(window_tokens=6, rank_channels=16)
+        torch.manual_seed(99)
+
+        short_clip = torch.randn(1, 24, 13, 4, 4)
+        partial_pair = {
+            "seq": "partial_seq",
+            "split": "test",
+            "ctx_tok": 7,
+            "curr_latent_is_full_clip": False,
+            "curr_window": torch.randn(1, 24, 15, 4, 4),
+        }
+        short_pair = {
+            "seq": "short_pair_seq",
+            "split": "test",
+            "ctx_tok": 7,
+            "curr_window": torch.randn(1, 24, 10, 4, 4),  # < ctx_tok + 4 (11)
+        }
+
+        # 1. evaluate_seam_adapter returns max_carry_err=None and all-None pair metrics when 0 clips and 0 pairs run
+        for label, clips_in, pairs_in in (
+            ("completely_empty", [], []),
+            ("short_clips_only", [short_clip], []),
+            ("filtered_pairs_only", [short_clip], [partial_pair, short_pair]),
+        ):
+            with self.subTest(eval_case=label):
+                details: dict = {}
+                vae = _MockVideoVAE()
+                metrics = train_eval.evaluate_seam_adapter(
+                    adapter,
+                    vae,
+                    clips_in,
+                    pairs_in,
+                    max_eval_clips=4,
+                    max_real_pairs=4,
+                    device="cpu",
+                    details_out=details,
+                )
+                self.assertEqual(details["clips_evaluated"], 0)
+                self.assertEqual(details["real_pairs_evaluated"], 0)
+                self.assertEqual(vae.decode_calls, 0)
+                self.assertIsNone(metrics["max_carry_err"])
+                for key in (
+                    "perturbed_seam_psnr_db_before",
+                    "perturbed_seam_psnr_db_after",
+                    "real_pairs_seam_pop_ratio_before",
+                    "real_pairs_seam_pop_ratio_after",
+                    "real_pairs_luma_step_u8_before",
+                    "real_pairs_luma_step_u8_after",
+                ):
+                    self.assertIsNone(metrics[key])
+
+        # 2. evaluate_seam_adapter_dataset raises ValueError when all clips < 14 and all pairs are filtered out
+        seam_recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_transition_adapter.yaml")
+        seam_artifact = WEIGHTS_DIR / "h3_seam_transition_adapter_v1.safetensors"
+        seam_plan = train_cfg.resolve_runtime_plan(seam_recipe, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+        with mock.patch.object(
+            train_eval,
+            "_load_eval_splits",
+            return_value=([short_clip], [partial_pair, short_pair], {}),
+        ):
+            with self.assertRaises(ValueError):
+                train_eval.evaluate_seam_adapter_dataset(
+                    seam_recipe,
+                    seam_artifact,
+                    "/tmp/filtered_empty_seam_ds.pt",
+                    plan=seam_plan,
+                    vae=_MockVideoVAE(),
+                )
+
+        # 3. evaluate_regression_gate rejects all-None seam adapter payloads with max_carry_err=0.0 or None
+        all_none_pairs = {
+            "perturbed_seam_psnr_db_before": None,
+            "perturbed_seam_psnr_db_after": None,
+            "real_pairs_seam_pop_ratio_before": None,
+            "real_pairs_seam_pop_ratio_after": None,
+            "real_pairs_luma_step_u8_before": None,
+            "real_pairs_luma_step_u8_after": None,
+        }
+        payload_zero_carry = {"max_carry_err": 0.0, **all_none_pairs}
+        payload_none_carry = {"max_carry_err": None, **all_none_pairs}
+
+        for passed_kind in ("seam_adapter", None):
+            gate_zero = gates_mod.evaluate_regression_gate(
+                payload_zero_carry, kind=passed_kind, packaging_requested=True
+            )
+            self.assertTrue(gate_zero["checked"])
+            self.assertFalse(gate_zero["passed"])
+            self.assertTrue(gate_zero["blocked_packaging"])
+            self.assertTrue(gate_zero["reasons"])
+
+            gate_none = gates_mod.evaluate_regression_gate(
+                payload_none_carry,
+                kind=passed_kind,
+                allow_regression=True,
+                packaging_requested=True,
+            )
+            self.assertTrue(gate_none["checked"])
+            self.assertFalse(gate_none["passed"])
+            self.assertFalse(gate_none["overridden"])
+            self.assertTrue(gate_none["blocked_packaging"])
+            self.assertTrue(any("max_carry_err" in r for r in gate_none["reasons"]))
+
+        # Real-pairs-only runs (perturbed PSNR is None, real-pair metrics improved) must still pass
+        seam_real_pairs_only = {
+            "max_carry_err": 0.0,
+            "perturbed_seam_psnr_db_before": None,
+            "perturbed_seam_psnr_db_after": None,
+            "real_pairs_seam_pop_ratio_before": 2.53,
+            "real_pairs_seam_pop_ratio_after": 1.70,
+            "real_pairs_luma_step_u8_before": 4.67,
+            "real_pairs_luma_step_u8_after": 2.57,
+        }
+        for passed_kind in ("seam_adapter", None):
+            gate_rp = gates_mod.evaluate_regression_gate(
+                seam_real_pairs_only, kind=passed_kind, packaging_requested=True
+            )
+            self.assertTrue(gate_rp["checked"])
+            self.assertTrue(gate_rp["passed"])
+            self.assertFalse(gate_rp["blocked_packaging"])
+
+        # 4. extract_metrics_payload refuses packaging on all-None seam adapter payloads (flat, train, dataset)
+        for label, bad_payload, expected_kind in (
+            ("flat_zero_carry_explicit", payload_zero_carry, "seam_adapter"),
+            ("flat_zero_carry_inferred", payload_zero_carry, None),
+            ("flat_none_carry_explicit", payload_none_carry, "seam_adapter"),
+            ("flat_none_carry_inferred", payload_none_carry, None),
+            ("train_results_zero_carry", {"kind": "seam_adapter", "metrics": payload_zero_carry}, "seam_adapter"),
+            ("train_results_none_carry", {"kind": "seam_adapter", "metrics": payload_none_carry}, "seam_adapter"),
+            (
+                "dataset_summary_zero_carry",
+                {
+                    "kind": "seam_adapter",
+                    "dataset": "/tmp/ds.pt",
+                    "evaluation_config": {"used_train_split_fallback": False},
+                    "summary": payload_zero_carry,
+                },
+                "seam_adapter",
+            ),
+            (
+                "dataset_summary_none_carry",
+                {
+                    "kind": "seam_adapter",
+                    "dataset": "/tmp/ds.pt",
+                    "evaluation_config": {"used_train_split_fallback": False},
+                    "summary": payload_none_carry,
+                },
+                "seam_adapter",
+            ),
+        ):
+            with self.subTest(packaging_case=label):
+                with self.assertRaises(ValueError):
+                    train_pkg.extract_metrics_payload(bad_payload, expected_kind=expected_kind)
+
 
 class SafetensorsDirectSlicingTests(unittest.TestCase):
     @staticmethod
