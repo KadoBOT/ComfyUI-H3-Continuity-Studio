@@ -318,6 +318,11 @@ const CSS = `
   color: var(--h3c-text-muted);
   line-height: 1.25;
 }
+.h3c-sc-item-reason {
+  font-size: 11px;
+  color: var(--h3c-warning-text);
+  line-height: 1.25;
+}
 .h3c-sc-keys {
   display: inline-flex;
   align-items: center;
@@ -1159,6 +1164,52 @@ export function buildStudioCommands(studio) {
     const editor = studio?.host?.editor;
     return Boolean(editor?.activeRange?.() || Number.isFinite(editor?.rangeIn) || Number.isFinite(editor?.rangeOut));
   };
+  const checkAssistant = (id) => {
+    if (typeof studio?.assistantAvailability === 'function') return studio.assistantAvailability(id);
+    const editor = studio?.host?.editor;
+    if (id === 'checkpoint-diff') {
+      return studio?.host ? { enabled: true, reason: '' } : { enabled: false, reason: 'Open a project to compare checkpoints.' };
+    }
+    if (!editor) return { enabled: false, reason: 'Open a timeline to use this assistant.' };
+    if (id === 'rough-cut') {
+      const reason = editor.roughCutAdvisorDisabledReason?.() ?? (!hasBoxes() ? 'Add at least one clip to analyze rough-cut pacing.' : '');
+      return { enabled: !reason, reason };
+    }
+    if (id === 'cutaway') {
+      const reason = editor.cutawayAssistantDisabledReason?.()
+        ?? (!hasBoxes() ? 'Add at least one clip to insert a cutaway layer.'
+          : editor.readOnly?.length ? 'Read-only timeline: cutaway layers cannot be added.' : '');
+      return { enabled: !reason, reason };
+    }
+    if (id === 'continuity-sheet') {
+      const reason = editor.continuitySheetDisabledReason?.() ?? (!hasBoxes() ? 'Add at least one clip to open the continuity sheet.' : '');
+      return { enabled: !reason, reason };
+    }
+    if (id === 'join-repair') {
+      const reason = editor.joinRepairDisabledReason?.()
+        ?? ((editor.state?.boxes?.length ?? 0) < 2 ? 'Requires at least two clips with an incoming join.'
+          : editor.readOnly?.length ? 'Read-only timeline: join repairs are disabled.' : '');
+      return { enabled: !reason, reason };
+    }
+    if (id === 'seam-inspector') {
+      const reason = editor.seamInspectorDisabledReason?.()
+        ?? ((editor.state?.boxes?.length ?? 0) < 2 && !(editor.state?.overlaps?.length > 0)
+          ? 'Requires at least two clips to inspect a seam.' : '');
+      return { enabled: !reason, reason };
+    }
+    if (id === 'transcript-panel') {
+      const reason = editor.transcriptPanelDisabledReason?.()
+        ?? (!editor.audioLanes?.text ? 'Import timed text (SRT, WebVTT, or Whisper JSON) to use the Transcript Panel.' : '');
+      return { enabled: !reason, reason };
+    }
+    if (id === 'beat-edit') {
+      const clips = editor.audioLanes?.clips?.length ? editor.audioLanes.clips : (editor.state?.audio_clips ?? []);
+      const reason = editor.beatEditDisabledReason?.()
+        ?? (!clips.length ? 'Add an audio track to use Beat-Edit Controls.' : '');
+      return { enabled: !reason, reason };
+    }
+    return { enabled: false, reason: '' };
+  };
 
   return [
     // 1. Playback & Shuttle
@@ -1408,6 +1459,39 @@ export function buildStudioCommands(studio) {
       keywords: 'branch fork continuation clip playhead',
       isEnabled: () => isWritable(),
       run: (s) => { ensureViewerActive(s); s.branchAtPlayhead?.(); },
+    },
+    {
+      id: 'open-continuity-sheet',
+      category: 'Seam & Continuity',
+      label: 'Open Continuity Sheet',
+      description: 'View contact sheet, identity checks, and exportable storyboard report',
+      shortcuts: [],
+      keywords: 'continuity sheet contact storyboard report audit export assistant',
+      isEnabled: () => checkAssistant('continuity-sheet').enabled,
+      disabledReason: () => checkAssistant('continuity-sheet').reason,
+      run: (s) => { s.openContinuitySheet?.(); },
+    },
+    {
+      id: 'open-join-repair',
+      category: 'Seam & Continuity',
+      label: 'Open AI Continuity Doctor (Join Repair)',
+      description: 'Diagnose and repair disconnected clip joins with non-destructive recipes',
+      shortcuts: [],
+      keywords: 'ai continuity doctor join repair fix seam bridge diagnose assistant',
+      isEnabled: () => checkAssistant('join-repair').enabled,
+      disabledReason: () => checkAssistant('join-repair').reason,
+      run: (s) => { s.openJoinRepair?.(); },
+    },
+    {
+      id: 'open-seam-inspector',
+      category: 'Seam & Continuity',
+      label: 'Open Seam A/B Frame Inspector',
+      description: 'Compare outgoing and incoming seam frames with split wipe, onion skin, and diff',
+      shortcuts: [],
+      keywords: 'seam inspector a/b frame compare wipe onion diff outgoing incoming cut assistant',
+      isEnabled: () => checkAssistant('seam-inspector').enabled,
+      disabledReason: () => checkAssistant('seam-inspector').reason,
+      run: (s) => { s.openSeamInspector?.(); },
     },
 
     // 3. Editing & Patches
@@ -1701,6 +1785,50 @@ export function buildStudioCommands(studio) {
       run: (s) => { ensureViewerActive(s); s.insertFreezeAtPlayhead?.(); },
     },
     {
+      id: 'open-rough-cut-advisor',
+      category: 'Editing & Patches',
+      label: 'Open Rough-Cut Advisor',
+      description: 'Analyze shot pacing, frozen cut seams, and dead air with zero-GPU trims',
+      shortcuts: [],
+      keywords: 'rough cut advisor pacing trim rhythm frozen seams dead air assistant',
+      isEnabled: () => checkAssistant('rough-cut').enabled,
+      disabledReason: () => checkAssistant('rough-cut').reason,
+      run: (s) => { s.openRoughCutAdvisor?.(); },
+    },
+    {
+      id: 'open-cutaway-assistant',
+      category: 'Editing & Patches',
+      label: 'Open Cutaway / B-Roll Assistant',
+      description: 'Insert a motivated reaction, prop insert, or seam-cover cutaway video layer',
+      shortcuts: [],
+      keywords: 'cutaway b-roll broll reaction prop insert video layer assistant',
+      isEnabled: () => checkAssistant('cutaway').enabled,
+      disabledReason: () => checkAssistant('cutaway').reason,
+      run: (s) => { s.openCutawayAssistant?.(); },
+    },
+    {
+      id: 'open-transcript-panel',
+      category: 'Editing & Patches',
+      label: 'Open Transcript Panel',
+      description: 'Search timed text dialogue, jump to words, and export conformed subtitles',
+      shortcuts: [],
+      keywords: 'transcript panel timed text dialogue search subtitles srt vtt whisper assistant',
+      isEnabled: () => checkAssistant('transcript-panel').enabled,
+      disabledReason: () => checkAssistant('transcript-panel').reason,
+      run: (s) => { s.openTranscriptPanel?.(); },
+    },
+    {
+      id: 'open-beat-edit',
+      category: 'Editing & Patches',
+      label: 'Open Beat-Edit Controls',
+      description: 'Detect audio tempo, stamp beat markers, and conform cuts to musical beats',
+      shortcuts: [],
+      keywords: 'beat edit controls audio beats snap cuts conform tempo bpm markers assistant',
+      isEnabled: () => checkAssistant('beat-edit').enabled,
+      disabledReason: () => checkAssistant('beat-edit').reason,
+      run: (s) => { s.openBeatEditControls?.(); },
+    },
+    {
       id: 'delete-selected',
       category: 'Editing & Patches',
       label: 'Ripple delete selected clip or patch',
@@ -1806,11 +1934,22 @@ export function buildStudioCommands(studio) {
       id: 'open-story',
       category: 'Project & View',
       label: 'Open Story workspace',
-      description: 'Edit story brief, living outline beats, continuity sheet, and checkpoints',
+      description: 'Edit story brief, living outline beats, script, and saved checkpoints',
       shortcuts: [],
-      keywords: 'story brief outline beats script continuity ai',
+      keywords: 'story brief outline beats script ai',
       isEnabled: () => Boolean(studio?.host),
       run: (s) => s.openFocus?.('story'),
+    },
+    {
+      id: 'open-checkpoint-diff',
+      category: 'Project & View',
+      label: 'Open Checkpoint Diff',
+      description: 'Compare and cherry-pick clips, prompts, Cast, or Story from saved checkpoints or .h3c files',
+      shortcuts: [],
+      keywords: 'checkpoint diff snapshot compare cherry-pick versions restore h3c assistant',
+      isEnabled: () => checkAssistant('checkpoint-diff').enabled,
+      disabledReason: () => checkAssistant('checkpoint-diff').reason,
+      run: (s) => { s.openCheckpointDiff?.(); },
     },
     {
       id: 'open-cast',
@@ -2351,11 +2490,18 @@ export class ShortcutsModal {
         row.id = `h3c-sc-cmd-${command.id}`;
         row.dataset.commandId = command.id;
         row.disabled = !enabled;
+        const disabledReason = !enabled
+          ? (typeof command.disabledReason === 'function' ? command.disabledReason() : (command.disabledReason || ''))
+          : '';
+        if (disabledReason) row.title = disabledReason;
 
         const main = el('span', 'h3c-sc-item-main h3cx-shortcuts-desc');
         main.append(el('span', 'h3c-sc-item-label', command.label));
         if (command.description) {
           main.append(el('span', 'h3c-sc-item-desc', command.description));
+        }
+        if (disabledReason) {
+          main.append(el('span', 'h3c-sc-item-reason', disabledReason));
         }
         row.append(main);
 
