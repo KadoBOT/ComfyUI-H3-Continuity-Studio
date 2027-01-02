@@ -9,14 +9,14 @@ import {
   AUDIO_VOLUME_KEYFRAMES_MAX,
   keptCutTransitions,
   isCutTransitionAudioActive,
-} from './h3c_timeline_model.mjs?v=7fbfe6e40e3c';
-import {applyVideoPitchPreserve} from './h3c_partial_video.mjs?v=7f06a3d1a647';
+} from './h3c_timeline_model.mjs?v=3ebb03ddb3c9';
+import {applyVideoPitchPreserve} from './h3c_partial_video.mjs?v=3ff0a02bb39a';
 import * as tracks from './h3c_tracks.mjs?v=9ff01949afc2';
 import {timelineAudioParts, resolveWindows, indexAudioParts, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=33fd225a7b54';
 import {icon} from './h3c_icons.mjs?v=16b364896c84';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindActionButton, syncToggleButton} from './h3c_a11y.mjs?v=07682f0adb7b';
-import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=664c700e5227';
+import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=8f0070c5e6c7';
 import {VideoScopesDrawer} from './h3c_video_scopes.mjs?v=96af25537cd6';
 import {
   VIEWER_ZOOM_MIN,
