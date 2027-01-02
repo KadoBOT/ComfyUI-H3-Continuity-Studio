@@ -128,7 +128,8 @@ def _schemas():
     pin = _object({"sequence": ID, "box": ID, "take": ID, "created": {}, "layout": {},
                    "latent_stamp": {"anyOf": [stamp, {"type": "null"}]}, "moment": FRAME, "pixel_stamp": stamp,
                    "closing": BOOL, "video_id": ID, "patch_mode": {"enum": ["patch", "stack"]},
-                   "patch_id": ID, "patches": _array({"type": "object"})},
+                   "patch_id": ID, "patches": _array({"type": "object"}),
+                   "speed": {"type": "number", "exclusiveMinimum": 0}, "reverse": BOOL},
                   ("sequence", "box", "take", "created", "layout", "latent_stamp", "moment"))
     source = {"anyOf": [pin, {"type": "null"}]}
     candidate = _object({"file": FILE, "request_id": ID, "prompt_id": ID, "batch_index": FRAME,
