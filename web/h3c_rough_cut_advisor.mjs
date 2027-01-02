@@ -172,6 +172,7 @@ function computeClipTopology(state) {
   const trimInList = new Array(n).fill(0);
   const trimOutList = new Array(n).fill(0);
   const visibleList = new Array(n).fill(0);
+  const structEnds = new Array(n).fill(0);
   const placements = new Array(n);
   const indexById = new Map();
 
@@ -198,7 +199,7 @@ function computeClipTopology(state) {
       visibleList[i] = vis;
       const start = cursor;
       const end = start + vis;
-      cursor = end;
+      cursor = start + rawVis;
       placements[i] = {
         id: String(box.id || `box_${i + 1}`),
         track: box.track || 'legacy',
@@ -213,7 +214,6 @@ function computeClipTopology(state) {
       if (!byTrack.has(key)) byTrack.set(key, []);
       byTrack.get(key).push(i);
     }
-    const structEnds = new Array(n).fill(0);
     for (const group of byTrack.values()) {
       group.sort((a, b) => {
         const sa = isNum(boxes[a].start) ? Math.trunc(boxes[a].start) : 0;
@@ -257,6 +257,7 @@ function computeClipTopology(state) {
       if (typeof beforeId !== 'string' || !beforeId || bridgeByBefore.has(beforeId)) continue;
       const bi = indexById.get(beforeId);
       if (bi === undefined || !boxes[bi].cut || prevAdj[bi] === null) continue;
+      if (disabledFlags[bi] || disabledFlags[prevAdj[bi]]) continue;
       bridgeByBefore.set(beforeId, item);
       keptBridges.push(item);
     }
@@ -268,7 +269,6 @@ function computeClipTopology(state) {
     const brFrames = isNum(br.frames) ? Math.trunc(br.frames) : 0;
     if (brFrames <= 0) continue;
     const bi = indexById.get(String(br.before));
-    if (disabledFlags[bi] || (prevAdj[bi] !== null && disabledFlags[prevAdj[bi]])) continue;
     const at = placements[bi].start;
     inserting.push({ bridge: br, boxIndex: bi, at, frames: brFrames });
   }
@@ -303,22 +303,20 @@ function computeClipTopology(state) {
   const totalFrames = activeMovieEnds.length ? Math.max(baseMax + insertedTotal, ...activeMovieEnds, 0) : 0;
 
   let lastClipIdx = null;
-  const activeIndices = [];
-  for (let i = 0; i < n; i += 1) if (!disabledFlags[i]) activeIndices.push(i);
-  if (activeIndices.length) {
+  if (n > 0) {
     if (!isTracks) {
-      lastClipIdx = activeIndices[activeIndices.length - 1];
+      lastClipIdx = n - 1;
     } else {
       let maxEnd = -Infinity;
-      for (const i of activeIndices) if (placements[i].end > maxEnd) maxEnd = placements[i].end;
+      for (let i = 0; i < n; i += 1) if (structEnds[i] > maxEnd) maxEnd = structEnds[i];
       const trackPrio = new Map(
         (state.tracks ?? []).filter(isRecord).map((t, idx) => [String(t.id), idx]),
       );
       const atEnd = [];
-      for (const i of activeIndices) {
+      for (let i = 0; i < n; i += 1) {
         if (
-          placements[i].end === maxEnd
-          && !(nextAdj[i] !== null && !disabledFlags[nextAdj[i]] && !freshFlags[nextAdj[i]])
+          structEnds[i] === maxEnd
+          && !(nextAdj[i] !== null && !freshFlags[nextAdj[i]])
         ) {
           atEnd.push(i);
         }
@@ -427,10 +425,9 @@ function projectItemsWithClock(items, clockHolder, audioBySlot, disabledRefs, to
     audioClip = audioBySlot.get(slot) ?? null;
   }
 
-  const addProjected = (rawItems, movAnchor, srcStart, dur, speed = DEFAULT_CLIP_SPEED, reverse = false) => {
+  const addProjected = (rawItems, movAnchor, srcStart, dur, reverse = false) => {
     const srcLo = srcStart;
     const srcHi = dur !== null && dur > 0 ? srcStart + dur : Infinity;
-    const rate = speed > 0 ? speed : DEFAULT_CLIP_SPEED;
     for (const entry of rawItems) {
       if (!isRecord(entry)) continue;
       const text = String(entry.text ?? entry.word ?? '').trim();
@@ -440,8 +437,8 @@ function projectItemsWithClock(items, clockHolder, audioBySlot, disabledRefs, to
       const s = Math.max(rawS, srcLo);
       const e = Math.min(rawE, srcHi);
       if (e - s <= EPSILON) continue;
-      const mS = reverse ? movAnchor - (e - srcStart) / rate : movAnchor + (s - srcStart) / rate;
-      const mE = reverse ? movAnchor - (s - srcStart) / rate : movAnchor + (e - srcStart) / rate;
+      const mS = reverse ? movAnchor - (e - srcStart) : movAnchor + (s - srcStart);
+      const mE = reverse ? movAnchor - (s - srcStart) : movAnchor + (e - srcStart);
       if (mE <= EPSILON) continue;
       spans.push({ start: Math.max(0, mS), end: mE, text });
     }
@@ -455,19 +452,29 @@ function projectItemsWithClock(items, clockHolder, audioBySlot, disabledRefs, to
       const boxId = String(topo.boxes[bi].id || '');
       const win = bwMap[boxId];
       if (!isRecord(win)) continue;
-      const first = topo.trimIn[bi] / fps;
-      const last = topo.trimOut[bi] / fps;
-      const wOff = isNum(win.offset) ? win.offset : 0;
-      const wSrc = isNum(win.source_start) ? win.source_start : 0;
-      const wDur = isNum(win.duration) ? win.duration : Math.max(0, topo.rendered[bi] / fps - wOff);
-      const left = Math.max(first, wOff);
-      const right = Math.min(last, wOff + Math.max(0, wDur));
-      if (right - left <= EPSILON) continue;
       const spd = topo.speed[bi];
       const rev = topo.reverse[bi];
+      const isRetimed = spd !== DEFAULT_CLIP_SPEED || rev;
+      const wOff = isNum(win.offset) ? win.offset : 0;
+      const wSrc = isNum(win.source_start) ? win.source_start : 0;
       const plStartSec = topo.placements[bi].start / fps;
-      const movAnchor = rev ? plStartSec + (last - left) / spd : plStartSec + (left - first) / spd;
-      addProjected(items, movAnchor, wSrc + (left - wOff), right - left, spd, rev);
+      if (isRetimed) {
+        const visSec = topo.visible[bi] / fps;
+        const wDur = isNum(win.duration) ? win.duration : Math.max(0, visSec - wOff);
+        const left = Math.max(0, wOff);
+        const right = Math.min(visSec, wOff + Math.max(0, wDur));
+        if (right - left <= EPSILON) continue;
+        const movAnchor = rev ? plStartSec + (visSec - left) : plStartSec + left;
+        addProjected(items, movAnchor, wSrc + (left - wOff), right - left, rev);
+      } else {
+        const first = topo.trimIn[bi] / fps;
+        const last = topo.trimOut[bi] / fps;
+        const wDur = isNum(win.duration) ? win.duration : Math.max(0, topo.rendered[bi] / fps - wOff);
+        const left = Math.max(first, wOff);
+        const right = Math.min(last, wOff + Math.max(0, wDur));
+        if (right - left <= EPSILON) continue;
+        addProjected(items, plStartSec + (left - first), wSrc + (left - wOff), right - left);
+      }
     }
     return spans;
   }
@@ -1489,12 +1496,39 @@ export function applyRoughCutTrims(state, trims, { editor = null, inPlace = fals
         idx = item.clip_index;
       }
       if (idx < 0) continue;
+      const box = target.boxes[idx];
+      const rendered = model.renderedFrames(target, idx);
+      const prevIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+      const prevOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
       const rawIn = 'suggested_trim_in' in item ? item.suggested_trim_in : item.trim_in;
       const rawOut = 'suggested_trim_out' in item ? item.suggested_trim_out : item.trim_out;
-      const res = model.trimClip(target, idx, {
-        ...(rawIn !== undefined ? { trim_in: rawIn } : {}),
-        ...(rawOut !== undefined ? { trim_out: rawOut } : {}),
-      });
+      const nextIn = rawIn === undefined ? prevIn : rawIn === null ? 0 : Math.round(Number(rawIn));
+      const nextOut = rawOut === undefined ? prevOut : rawOut === null ? rendered : Math.round(Number(rawOut));
+      const inChanged = rawIn !== undefined && Number.isFinite(nextIn) && nextIn !== prevIn;
+      const outChanged = rawOut !== undefined && Number.isFinite(nextOut) && nextOut !== prevOut;
+      const isRetimedOrRev = !isRecord(box.freeze) && (clipSpeedOf(box) !== DEFAULT_CLIP_SPEED || clipReverseOf(box));
+      let res;
+      if (inChanged && !outChanged) {
+        res = model.trimClip(target, idx, { trim_in: rawIn });
+      } else if (outChanged && !inChanged) {
+        res = model.trimClip(target, idx, { trim_out: rawOut });
+      } else if (inChanged && outChanged && Array.isArray(target.tracks) && isRetimedOrRev) {
+        const rev = clipReverseOf(box);
+        if (rev && nextOut > prevIn) {
+          model.trimClip(target, idx, { trim_out: rawOut });
+          res = model.trimClip(target, idx, { trim_in: rawIn });
+        } else if (!rev && nextIn < prevOut) {
+          model.trimClip(target, idx, { trim_in: rawIn });
+          res = model.trimClip(target, idx, { trim_out: rawOut });
+        } else {
+          res = model.trimClip(target, idx, { trim_in: rawIn, trim_out: rawOut });
+        }
+      } else {
+        res = model.trimClip(target, idx, {
+          ...(rawIn !== undefined ? { trim_in: rawIn } : {}),
+          ...(rawOut !== undefined ? { trim_out: rawOut } : {}),
+        });
+      }
       applied.push({
         clip_index: idx,
         box_id: String(target.boxes[idx].id || `box_${idx + 1}`),
@@ -2095,9 +2129,11 @@ function buildShotRhythmSvg(analysis, selectedIds) {
       'data-clip-bar': String(c.clip_number),
     });
     const tip = svgEl('title');
-    tip.textContent = `Clip ${c.clip_number} (Scene ${c.scene_number}): ${c.current_visible_frames}f (${c.current_duration_seconds}s)`
-      + (isSel ? ` -> ${effVis}f (${c.suggested_duration_seconds}s)` : '')
-      + ` · ${c.pacing_ratio}x median`;
+    tip.textContent = c.disabled
+      ? `Clip ${c.clip_number} (Scene ${c.scene_number}): Disabled`
+      : `Clip ${c.clip_number} (Scene ${c.scene_number}): ${c.current_visible_frames}f (${c.current_duration_seconds}s)`
+        + (isSel ? ` -> ${effVis}f (${c.suggested_duration_seconds}s)` : '')
+        + ` · ${c.pacing_ratio}x median`;
     rect.append(tip);
     svg.append(rect);
 
@@ -2463,9 +2499,10 @@ export function openRoughCutAdvisorModal({
           top.append(el('span', pillCls, txt));
         }
 
+        const isRev = clipReverseOf(getLiveState()?.boxes?.[opp.clip_index]);
         const trimParts = [];
-        if (opp.head_trim_frames > 0) trimParts.push(`in +${opp.head_trim_frames}f`);
-        if (opp.tail_trim_frames > 0) trimParts.push(`out -${opp.tail_trim_frames}f`);
+        if (opp.head_trim_frames > 0) trimParts.push(isRev ? `out -${opp.head_trim_frames}f` : `in +${opp.head_trim_frames}f`);
+        if (opp.tail_trim_frames > 0) trimParts.push(isRev ? `in +${opp.tail_trim_frames}f` : `out -${opp.tail_trim_frames}f`);
         const deltaTxt = `-${opp.frames_saved}f (-${opp.seconds_saved.toFixed(2)}s) · ${opp.current_visible_frames}f → ${opp.suggested_visible_frames}f (${trimParts.join(', ')})`;
         top.append(el('span', 'h3crc-delta-pill', deltaTxt));
 

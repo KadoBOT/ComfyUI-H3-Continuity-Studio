@@ -39,9 +39,9 @@ import { createContinuityBadge, evaluateTimelineContinuity, openClipContinuityPa
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=96d0a5637e7b';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=fd14cc58b712';
 import { openContinuityPreflightDialog, runContinuityPreflight } from './h3c_continuity_preflight.mjs?v=93ba0dd994dc';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=dec20c40e252';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=4409b69772d7';
 import { applyCutawayRecipe, cutawayBlockedReason, openCutawayAssistantDialog } from './h3c_cutaway_assistant.mjs?v=82394d7a2c76';
-import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=08b100ad0e11';
+import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=eeca5ddaa00e';
 import { TimelineIndex } from './h3c_timeline_index.mjs?v=27591ed6b70c';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=4e0341a885b5';
 import { normalizeVisualBoxes } from './h3c_stage_annotations.mjs?v=d4d528502571';

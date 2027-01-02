@@ -270,6 +270,7 @@ def _compute_clip_topology(state: dict[str, Any]) -> dict[str, Any]:
     trim_in_list: list[int] = [0] * n
     trim_out_list: list[int] = [0] * n
     visible_list: list[int] = [0] * n
+    struct_ends: list[int] = [0] * n
     placements: list[dict[str, Any]] = [{"id": "", "track": "legacy", "start": 0, "end": 0} for _ in range(n)]
     index_by_id: dict[str, int] = {}
 
@@ -293,7 +294,7 @@ def _compute_clip_topology(state: dict[str, Any]) -> dict[str, Any]:
             visible_list[i] = vis
             start = cursor
             end = start + vis
-            cursor = end
+            cursor = start + raw_vis
             placements[i] = {
                 "id": str(box.get("id") or f"box_{i + 1}"),
                 "track": box.get("track") or "legacy",
@@ -305,7 +306,6 @@ def _compute_clip_topology(state: dict[str, Any]) -> dict[str, Any]:
         for i, box in enumerate(boxes):
             key = str(box.get("track") or "legacy")
             by_track.setdefault(key, []).append(i)
-        struct_ends: list[int] = [0] * n
         for group in by_track.values():
             group.sort(key=lambda idx: (int(boxes[idx].get("start") or 0) if _is_num(boxes[idx].get("start")) else 0, idx))
             for pos, i in enumerate(group):
@@ -347,6 +347,8 @@ def _compute_clip_topology(state: dict[str, Any]) -> dict[str, Any]:
             bi = index_by_id.get(before_id)
             if bi is None or not boxes[bi].get("cut") or prev_adj[bi] is None:
                 continue
+            if disabled_flags[bi] or disabled_flags[prev_adj[bi]]:
+                continue
             bridge_by_before[before_id] = item
             kept_bridges.append(item)
 
@@ -358,8 +360,6 @@ def _compute_clip_topology(state: dict[str, Any]) -> dict[str, Any]:
         if br_frames <= 0:
             continue
         bi = index_by_id[str(br["before"])]
-        if disabled_flags[bi] or (prev_adj[bi] is not None and disabled_flags[prev_adj[bi]]):
-            continue
         at = placements[bi]["start"]
         inserting.append({"bridge": br, "box_index": bi, "at": at, "frames": br_frames})
     inserting.sort(key=lambda entry: (entry["at"], entry["box_index"]))
@@ -389,19 +389,18 @@ def _compute_clip_topology(state: dict[str, Any]) -> dict[str, Any]:
     active_movie_ends = [movie_ends[i] for i in range(n) if not disabled_flags[i]]
     total_frames = max([base_max + inserted_total, *active_movie_ends, 0]) if active_movie_ends else 0
 
-    # Last clip index for loop_to_start check
+    # Last clip index for loop_to_start check (canonical timeline.py:last_clip_index)
     last_clip_idx: int | None = None
-    active_indices = [i for i in range(n) if not disabled_flags[i]]
-    if active_indices:
+    if n > 0:
         if not is_tracks:
-            last_clip_idx = active_indices[-1]
+            last_clip_idx = n - 1
         else:
-            max_end = max(placements[i]["end"] for i in active_indices)
+            max_end = max(struct_ends)
             track_prio = {str(t.get("id")): idx for idx, t in enumerate(state.get("tracks") or []) if _is_record(t)}
             at_end = [
-                i for i in active_indices
-                if placements[i]["end"] == max_end
-                and not (next_adj[i] is not None and not disabled_flags[next_adj[i]] and not fresh_flags[next_adj[i]])
+                i for i in range(n)
+                if struct_ends[i] == max_end
+                and not (next_adj[i] is not None and not fresh_flags[next_adj[i]])
             ]
             if at_end:
                 last_clip_idx = max(at_end, key=lambda i: (track_prio.get(str(placements[i]["track"]), -1), i))
@@ -497,12 +496,10 @@ def _project_items_with_clock(
         mov_anchor: float,
         src_start: float,
         dur: float | None,
-        speed: float = DEFAULT_CLIP_SPEED,
         reverse: bool = False,
     ) -> None:
         src_lo = src_start
         src_hi = src_start + dur if (dur is not None and dur > 0) else float("inf")
-        rate = float(speed) if speed > 0 else DEFAULT_CLIP_SPEED
         for entry in raw_items:
             if not _is_record(entry):
                 continue
@@ -516,11 +513,11 @@ def _project_items_with_clock(
             if e - s <= EPSILON:
                 continue
             if reverse:
-                m_s = mov_anchor - (e - src_start) / rate
-                m_e = mov_anchor - (s - src_start) / rate
+                m_s = mov_anchor - (e - src_start)
+                m_e = mov_anchor - (s - src_start)
             else:
-                m_s = mov_anchor + (s - src_start) / rate
-                m_e = mov_anchor + (e - src_start) / rate
+                m_s = mov_anchor + (s - src_start)
+                m_e = mov_anchor + (e - src_start)
             if m_e <= EPSILON:
                 continue
             spans.append({
@@ -539,27 +536,38 @@ def _project_items_with_clock(
             win = bw_map.get(box_id)
             if not _is_record(win):
                 continue
-            first = topo["trim_in"][bi] / float(fps)
-            last = topo["trim_out"][bi] / float(fps)
-            w_off = float(win["offset"]) if _is_num(win.get("offset")) else 0.0
-            w_src = float(win["source_start"]) if _is_num(win.get("source_start")) else 0.0
-            w_dur = (
-                float(win["duration"])
-                if _is_num(win.get("duration"))
-                else max(0.0, topo["rendered"][bi] / float(fps) - w_off)
-            )
-            left = max(first, w_off)
-            right = min(last, w_off + max(0.0, w_dur))
-            if right - left <= EPSILON:
-                continue
             spd = topo["speed"][bi]
             rev = topo["reverse"][bi]
+            is_retimed = (spd != DEFAULT_CLIP_SPEED) or rev
+            w_off = float(win["offset"]) if _is_num(win.get("offset")) else 0.0
+            w_src = float(win["source_start"]) if _is_num(win.get("source_start")) else 0.0
             pl_start_sec = topo["placements"][bi]["start"] / float(fps)
-            if rev:
-                mov_anchor = pl_start_sec + (last - left) / spd
+            if is_retimed:
+                vis_sec = topo["visible"][bi] / float(fps)
+                w_dur = (
+                    float(win["duration"])
+                    if _is_num(win.get("duration"))
+                    else max(0.0, vis_sec - w_off)
+                )
+                left = max(0.0, w_off)
+                right = min(vis_sec, w_off + max(0.0, w_dur))
+                if right - left <= EPSILON:
+                    continue
+                mov_anchor = pl_start_sec + (vis_sec - left) if rev else pl_start_sec + left
+                add_projected(items, mov_anchor, w_src + (left - w_off), right - left, reverse=rev)
             else:
-                mov_anchor = pl_start_sec + (left - first) / spd
-            add_projected(items, mov_anchor, w_src + (left - w_off), right - left, speed=spd, reverse=rev)
+                first = topo["trim_in"][bi] / float(fps)
+                last = topo["trim_out"][bi] / float(fps)
+                w_dur = (
+                    float(win["duration"])
+                    if _is_num(win.get("duration"))
+                    else max(0.0, topo["rendered"][bi] / float(fps) - w_off)
+                )
+                left = max(first, w_off)
+                right = min(last, w_off + max(0.0, w_dur))
+                if right - left <= EPSILON:
+                    continue
+                add_projected(items, pl_start_sec + (left - first), w_src + (left - w_off), right - left)
         return spans
 
     source = audio_clip if audio_clip is not None else clock_holder
@@ -1705,8 +1713,11 @@ def apply_rough_cut_trims(
                 next_out = max(next_in + 1, min(max_out, next_out))
                 box["start"] = origin + next_in
             else:
-                left_edge_moved = (has_out and not has_in) if rev else (has_in and not has_out)
-                right_edge_moved = (has_in and not has_out) if rev else (has_out and not has_in)
+                in_changed = has_in and next_in != prev_in
+                out_changed = has_out and next_out != prev_out
+                left_edge_moved = (out_changed and not in_changed) if rev else (in_changed and not out_changed)
+                right_edge_moved = (in_changed and not out_changed) if rev else (out_changed and not in_changed)
+                both_edges_moved = in_changed and out_changed
                 if left_edge_moved:
                     max_vis = max(1, cur_end - min_start)
                     while _vis_for_trimmed(next_out - next_in, spd, is_freeze) > max_vis and next_out - next_in > 1:
@@ -1723,6 +1734,27 @@ def apply_rough_cut_trims(
                         else:
                             next_out -= 1
                     box["start"] = cur_start
+                elif both_edges_moved and ((next_out > prev_in) if rev else (next_in < prev_out)):
+                    mid_in = prev_in if rev else next_in
+                    mid_out = next_out if rev else prev_out
+                    max_vis = max(1, cur_end - min_start)
+                    while _vis_for_trimmed(mid_out - mid_in, spd, is_freeze) > max_vis and mid_out - mid_in > 1:
+                        if rev:
+                            mid_out -= 1
+                        else:
+                            mid_in += 1
+                    if rev:
+                        next_out = mid_out
+                    else:
+                        next_in = mid_in
+                    mid_start = max(min_start, cur_end - _vis_for_trimmed(mid_out - mid_in, spd, is_freeze))
+                    max_vis_f = float(max(1, int(max_end) - mid_start)) if math.isfinite(max_end) else float("inf")
+                    while _vis_for_trimmed(next_out - next_in, spd, is_freeze) > max_vis_f and next_out - next_in > 1:
+                        if rev:
+                            next_in += 1
+                        else:
+                            next_out -= 1
+                    box["start"] = mid_start
                 else:
                     max_vis_f = float(max(1, int(max_end) - min_start)) if math.isfinite(max_end) else float("inf")
                     while _vis_for_trimmed(next_out - next_in, spd, is_freeze) > max_vis_f and next_out - next_in > 1:

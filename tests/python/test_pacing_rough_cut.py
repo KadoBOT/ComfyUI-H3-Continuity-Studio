@@ -513,6 +513,10 @@ class PacingRoughCutTest(unittest.TestCase):
     def test_disabled_retimed_reversed_clips_and_track_trim_parity(self):
         state = {
             "prompt": "Mixed non-linear cut.",
+            "bridges": [
+                # Disabled-adjacent bridge (dis1 is disabled) must NOT block fast2x opening trim or shift movie clock!
+                {"before": "fast2x", "mode": "insert", "frames": 24, "bypass": False},
+            ],
             "audio_clips": [
                 {
                     "slot": "audio1",
@@ -523,7 +527,9 @@ class PacingRoughCutTest(unittest.TestCase):
                         "version": 1,
                         "by_box": {
                             "dis1": {"offset": 0.0, "source_start": 0.0, "duration": 5.0},
-                            "fast2x": {"offset": 0.0, "source_start": 0.0, "duration": 4.167},
+                            # Canonical 1.0x visible-second semantics: fast2x is 50f (2.083s) visible;
+                            # word wf1 [0.5s..1.0s] plays at visible playback [12..24f] at 1.0x soundtrack rate.
+                            "fast2x": {"offset": 0.0, "source_start": 0.0, "duration": 2.0833},
                             "rev1": {"offset": 0.0, "source_start": 10.0, "duration": 3.75},
                         },
                     },
@@ -539,7 +545,7 @@ class PacingRoughCutTest(unittest.TestCase):
                 "duration": 20.0,
                 "cues": [],
                 "words": [
-                    {"id": "wf1", "start": 1.0, "end": 2.0, "text": "Quick"},
+                    {"id": "wf1", "start": 0.5, "end": 1.0, "text": "Quick"},
                     {"id": "wr1", "start": 11.75, "end": 12.75, "text": "Backwards"},
                 ],
             },
@@ -550,8 +556,10 @@ class PacingRoughCutTest(unittest.TestCase):
                         "enabled": True,
                         "start": 0.0,
                         "source_start": 0.0,
-                        "duration": 15.0,
-                        "words": [{"id": "ws1", "start": 70 / 24, "end": 90 / 24, "text": "SlowMo"}],
+                        "duration": 20.0,
+                        # dis1 preserves its 240f gap -> fast2x [240..290], slow05 [290..370]
+                        # Word at slow05 playback [20..40f] -> timeline [310..330f]
+                        "words": [{"id": "ws1", "start": 310 / 24, "end": 330 / 24, "text": "SlowMo"}],
                     },
                 }
             ],
@@ -596,10 +604,14 @@ class PacingRoughCutTest(unittest.TestCase):
         self.assertEqual(by_id["dis1"]["current_visible_frames"], 0)
         self.assertEqual(by_id["dis1"]["frames_saved"], 0)
         self.assertEqual(res["pacing_metrics"]["clip_count"], 4)
-        self.assertEqual(by_id["fast2x"]["movie_start_frame"], 0)
-        self.assertEqual(res["total_frames"], 50 + 80 + 90 + 48)
+        # Linear disabled clip preserves its 240f gap (canonical playback sync), and disabled-adjacent bridge is ignored
+        self.assertEqual(by_id["fast2x"]["movie_start_frame"], 240)
+        self.assertIsNone(by_id["fast2x"]["head_blocked_reason"])
+        self.assertEqual(res["total_frames"], 240 + 50 + 80 + 90 + 48)
 
         self.assertEqual(by_id["fast2x"]["current_visible_frames"], 50)
+        self.assertEqual(by_id["fast2x"]["first_speech_frame"], 24)
+        self.assertEqual(by_id["fast2x"]["last_speech_frame"], 48)
         self.assertEqual(by_id["fast2x"]["suggested_trim_in"], 16)
         self.assertEqual(by_id["fast2x"]["suggested_trim_out"], 56)
         self.assertEqual(by_id["fast2x"]["suggested_visible_frames"], 20)
@@ -616,7 +628,46 @@ class PacingRoughCutTest(unittest.TestCase):
         self.assertEqual(by_id["frz1"]["current_visible_frames"], 48)
         self.assertEqual(by_id["frz1"]["head_blocked_reason"], "freeze_clip")
 
-        # Track-mode trim parity for speed=2.0 [20, 100] and reversed single-edge trim
+        # Pre-trimmed 2x clip with box_windows offset=0 must NOT be truncated by trim_in > 0 or squashed by speed
+        pre_trimmed_2x = {
+            "boxes": [
+                {"id": "pt2x", "frames": 100, "exact": True, "trim_in": 20, "cut": True, "new_scene": True, "speed": 2.0},
+            ],
+            "audio_clips": [
+                {
+                    "slot": "audio1",
+                    "start": 0.0,
+                    "source_start": 0.0,
+                    "duration": 5.0,
+                    "box_windows": {
+                        "version": 1,
+                        "by_box": {"pt2x": {"offset": 0.0, "source_start": 0.0, "duration": 1.667}},
+                    },
+                }
+            ],
+            "timed_text": {
+                "version": 1,
+                "enabled": True,
+                "sync_audio": True,
+                "audio_slot": "audio1",
+                "start": 0.0,
+                "source_start": 0.0,
+                "duration": 5.0,
+                "cues": [],
+                # Visible duration is 40f (1.667s); speech [0.5s..1.5s] = visible [12..36f] -> protects tail (36+4=40)!
+                "words": [{"id": "wpt", "start": 0.5, "end": 1.5, "text": "Protected"}],
+            },
+        }
+        pt_status = {
+            "ok": True,
+            "boxes": [{"id": "pt2x", "status": "done", "check": {"holds": [{"start_frame": 20, "frames": 20}]}}],
+        }
+        pt_res = analyze_sequence_pacing(pre_trimmed_2x, pt_status, speech_pad_frames=4)
+        self.assertTrue(pt_res["clips"][0]["has_speech"])
+        self.assertEqual(pt_res["clips"][0]["tail_trim_frames"], 0)
+        self.assertEqual(pt_res["clips"][0]["suggested_trim_out"], 100)
+
+        # Track-mode trim parity: applying analyze_sequence_pacing's returned opportunities advances box.start accurately
         track_state = {
             "tracks": [
                 {"id": "v1", "type": "video", "name": "V1"},
@@ -624,10 +675,31 @@ class PacingRoughCutTest(unittest.TestCase):
             ],
             "boxes": [
                 {"id": "ts_fast", "track": "v1", "start": 0, "frames": 120, "exact": True, "cut": True, "new_scene": True, "speed": 2.0},
-                {"id": "ts_rev", "track": "v1", "start": 60, "frames": 90, "exact": True, "cut": True, "reverse": True},
+                {"id": "ts_rev", "track": "v1", "start": 60, "frames": 90, "exact": True, "cut": True, "reverse": True, "loop_to_start": True},
                 {"id": "ts_dis", "track": "v2", "start": 500, "frames": 120, "exact": True, "cut": True, "disabled": True},
             ],
         }
+        track_status = {
+            "ok": True,
+            "boxes": [
+                {"id": "ts_fast", "status": "done", "check": {"seam_freeze": True, "holds": [{"start_frame": 0, "frames": 10}]}},
+                {"id": "ts_rev", "status": "done", "check": {"seam_freeze": True, "holds": [{"start_frame": 0, "frames": 10}]}},
+                {"id": "ts_dis", "status": "done", "check": {"seam_freeze": True, "holds": [{"start_frame": 0, "frames": 20}]}},
+            ],
+        }
+        track_res = analyze_sequence_pacing(track_state, track_status)
+        self.assertEqual(track_res["total_frames"], 150)
+        # Canonical last_clip_index includes disabled trailing ts_dis (end=620 > 150), so ts_rev is not loop_to_start_anchor
+        self.assertIsNone(track_res["clips"][1]["tail_blocked_reason"])
+
+        applied_opps = apply_rough_cut_trims(track_state, track_res["opportunities"])
+        applied_by_id = {item["box_id"]: item for item in applied_opps["applied"]}
+        self.assertEqual(applied_by_id["ts_fast"]["start"], 10)
+        self.assertEqual(applied_by_id["ts_fast"]["visible_frames"], 50)
+        self.assertEqual(applied_by_id["ts_rev"]["start"], 70)
+        self.assertEqual(applied_by_id["ts_rev"]["visible_frames"], 80)
+
+        # Dual-edge trim on speed=2.0 [20, 100] also advances start by +10
         applied = apply_rough_cut_trims(
             track_state,
             [
@@ -636,19 +708,16 @@ class PacingRoughCutTest(unittest.TestCase):
             ],
         )
         self.assertEqual(applied["applied"][0]["visible_frames"], 40)
-        self.assertEqual(applied["applied"][0]["start"], 0)
+        self.assertEqual(applied["applied"][0]["start"], 10)
         self.assertEqual(applied["applied"][1]["visible_frames"], 80)
         self.assertEqual(applied["applied"][1]["start"], 70)
-
-        track_res = analyze_sequence_pacing(track_state)
-        self.assertEqual(track_res["total_frames"], 150)
 
         # Parsed Timeline dataclass preserves disabled, speed, and reverse
         parsed_tl = timeline_rules.parse(json.dumps({
             "requires": ["timeline-tracks-1", "clip-edits-1"],
             **track_state,
         }))
-        self.assertEqual(analyze_sequence_pacing(parsed_tl), track_res)
+        self.assertEqual(analyze_sequence_pacing(parsed_tl, track_status), track_res)
 
 
 if __name__ == "__main__":

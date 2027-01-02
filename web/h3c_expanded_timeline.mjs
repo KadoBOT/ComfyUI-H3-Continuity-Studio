@@ -65,7 +65,7 @@ import {
   measureSvgPillWidth,
 } from './h3c_visual_memory_diagrams.mjs?v=c9b310026022';
 import { renderContinuityPresenceBar } from './h3c_continuity_presence.mjs?v=5463e53c15d0';
-import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=08b100ad0e11';
+import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=eeca5ddaa00e';
 import {
   resolveSnap,
   resolveSnapFrame,
