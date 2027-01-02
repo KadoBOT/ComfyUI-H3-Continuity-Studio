@@ -24,6 +24,11 @@ VALID_QUALITIES = frozenset({"master", "draft"})
 DEFAULT_FULL_VIDEO_CRF = 18
 INTERRUPTED_ON_RESTART_MESSAGE = "Interrupted on server restart. Retry this job to encode it again."
 MAX_RETAINED_TERMINAL_PER_SEQUENCE = 50
+_SUMMARY_COLUMNS = (
+    "id, sequence, state, quality, delivery_spec_json, output_json, "
+    "error, cancel_requested, created, updated, started, finished"
+)
+_FULL_COLUMNS = f"{_SUMMARY_COLUMNS}, request_json"
 
 
 class DeliveryQueueError(ValueError):
@@ -223,7 +228,7 @@ def enqueue_jobs(
 
         placeholders = ",".join("?" for _ in created_ids)
         rows = db.execute(
-            f"SELECT * FROM delivery_queue_jobs WHERE id IN ({placeholders}) ORDER BY created ASC, rowid ASC",
+            f"SELECT {_SUMMARY_COLUMNS} FROM delivery_queue_jobs WHERE id IN ({placeholders}) ORDER BY created ASC, rowid ASC",
             created_ids,
         ).fetchall()
     return [public_summary(dict(row)) for row in rows]
@@ -238,9 +243,10 @@ def get_job(
     """Fetch a single delivery queue job summary by ID."""
     if not isinstance(job_id, str) or not job_id.strip():
         return None
+    columns = _FULL_COLUMNS if include_request else _SUMMARY_COLUMNS
     with studio_db.connect(db_path) as db:
         row = db.execute(
-            "SELECT * FROM delivery_queue_jobs WHERE id = ?",
+            f"SELECT {columns} FROM delivery_queue_jobs WHERE id = ?",
             (job_id.strip(),),
         ).fetchone()
     if row is None:
@@ -252,13 +258,11 @@ def get_job(
     return summary
 
 
-def list_jobs(
+def _build_list_jobs_query(
     *,
     sequence: str | None = None,
     state: str | None = None,
-    db_path: str | None = None,
-) -> list[dict[str, Any]]:
-    """List delivery queue jobs ordered with active/queued jobs first (FIFO), then terminal jobs (newest first)."""
+) -> tuple[str, list[Any]]:
     clauses: list[str] = []
     params: list[Any] = []
     if sequence is not None and str(sequence).strip():
@@ -276,11 +280,22 @@ def list_jobs(
         params.append(st)
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     sql = (
-        f"SELECT * FROM delivery_queue_jobs {where} "
+        f"SELECT {_SUMMARY_COLUMNS} FROM delivery_queue_jobs {where} "
         "ORDER BY CASE state WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END ASC, "
         "CASE WHEN state IN ('running', 'queued') THEN created END ASC, "
         "COALESCE(finished, updated, created) DESC, rowid DESC"
     )
+    return sql, params
+
+
+def list_jobs(
+    *,
+    sequence: str | None = None,
+    state: str | None = None,
+    db_path: str | None = None,
+) -> list[dict[str, Any]]:
+    """List delivery queue jobs ordered with active/queued jobs first (FIFO), then terminal jobs (newest first)."""
+    sql, params = _build_list_jobs_query(sequence=sequence, state=state)
     with studio_db.connect(db_path) as db:
         rows = db.execute(sql, params).fetchall()
     return [public_summary(dict(row)) for row in rows]
@@ -313,7 +328,7 @@ def recover_interrupted_jobs(*, db_path: str | None = None) -> list[dict[str, An
         for seq in sequences:
             _prune_terminal_rows_in_tx(db, seq)
         updated_rows = db.execute(
-            f"SELECT * FROM delivery_queue_jobs WHERE id IN ({placeholders}) ORDER BY created ASC",
+            f"SELECT {_SUMMARY_COLUMNS} FROM delivery_queue_jobs WHERE id IN ({placeholders}) ORDER BY created ASC",
             ids,
         ).fetchall()
     return [public_summary(dict(row)) for row in updated_rows]
@@ -341,7 +356,7 @@ def claim_next_queued_job(
             placeholders = ",".join("?" for _ in seq_filter)
             row = db.execute(
                 f"""
-                SELECT * FROM delivery_queue_jobs
+                SELECT id FROM delivery_queue_jobs
                 WHERE state = 'queued' AND sequence IN ({placeholders})
                 ORDER BY created ASC, rowid ASC
                 LIMIT 1
@@ -351,7 +366,7 @@ def claim_next_queued_job(
         else:
             row = db.execute(
                 """
-                SELECT * FROM delivery_queue_jobs
+                SELECT id FROM delivery_queue_jobs
                 WHERE state = 'queued'
                 ORDER BY created ASC, rowid ASC
                 LIMIT 1
@@ -374,7 +389,7 @@ def claim_next_queued_job(
             (now, now, job_id),
         )
         updated = db.execute(
-            "SELECT * FROM delivery_queue_jobs WHERE id = ?",
+            f"SELECT {_FULL_COLUMNS} FROM delivery_queue_jobs WHERE id = ?",
             (job_id,),
         ).fetchone()
     if updated is None:
@@ -399,7 +414,7 @@ def complete_job(
     now = time.time()
     with studio_db.transaction(db_path) as db:
         row = db.execute(
-            "SELECT * FROM delivery_queue_jobs WHERE id = ?",
+            f"SELECT {_SUMMARY_COLUMNS} FROM delivery_queue_jobs WHERE id = ?",
             (job_id,),
         ).fetchone()
         if row is None:
@@ -420,7 +435,7 @@ def complete_job(
         )
         _prune_terminal_rows_in_tx(db, row["sequence"])
         updated = db.execute(
-            "SELECT * FROM delivery_queue_jobs WHERE id = ?",
+            f"SELECT {_SUMMARY_COLUMNS} FROM delivery_queue_jobs WHERE id = ?",
             (job_id,),
         ).fetchone()
     return public_summary(dict(updated))
@@ -434,7 +449,7 @@ def mark_job_cancelled(job_id: str, *, db_path: str | None = None) -> tuple[dict
     now = time.time()
     with studio_db.transaction(db_path) as db:
         row = db.execute(
-            "SELECT * FROM delivery_queue_jobs WHERE id = ?",
+            f"SELECT {_SUMMARY_COLUMNS} FROM delivery_queue_jobs WHERE id = ?",
             (job_id,),
         ).fetchone()
         if row is None:
@@ -454,7 +469,10 @@ def mark_job_cancelled(job_id: str, *, db_path: str | None = None) -> tuple[dict
                 (now, now, job_id),
             )
             _prune_terminal_rows_in_tx(db, row["sequence"])
-            updated = db.execute("SELECT * FROM delivery_queue_jobs WHERE id = ?", (job_id,)).fetchone()
+            updated = db.execute(
+                f"SELECT {_SUMMARY_COLUMNS} FROM delivery_queue_jobs WHERE id = ?",
+                (job_id,),
+            ).fetchone()
             return public_summary(dict(updated)), False
         if current_state == "running":
             db.execute(
@@ -466,7 +484,10 @@ def mark_job_cancelled(job_id: str, *, db_path: str | None = None) -> tuple[dict
                 """,
                 (now, job_id),
             )
-            updated = db.execute("SELECT * FROM delivery_queue_jobs WHERE id = ?", (job_id,)).fetchone()
+            updated = db.execute(
+                f"SELECT {_SUMMARY_COLUMNS} FROM delivery_queue_jobs WHERE id = ?",
+                (job_id,),
+            ).fetchone()
             return public_summary(dict(updated)), True
         raise DeliveryQueueError(
             "invalid_state",
@@ -480,7 +501,7 @@ def retry_job_record(job_id: str, *, db_path: str | None = None) -> dict[str, An
     now = time.time()
     with studio_db.transaction(db_path) as db:
         row = db.execute(
-            "SELECT * FROM delivery_queue_jobs WHERE id = ?",
+            f"SELECT {_SUMMARY_COLUMNS} FROM delivery_queue_jobs WHERE id = ?",
             (job_id,),
         ).fetchone()
         if row is None:
@@ -506,7 +527,10 @@ def retry_job_record(job_id: str, *, db_path: str | None = None) -> dict[str, An
             """,
             (now, job_id),
         )
-        updated = db.execute("SELECT * FROM delivery_queue_jobs WHERE id = ?", (job_id,)).fetchone()
+        updated = db.execute(
+            f"SELECT {_SUMMARY_COLUMNS} FROM delivery_queue_jobs WHERE id = ?",
+            (job_id,),
+        ).fetchone()
     return public_summary(dict(updated))
 
 
@@ -842,7 +866,7 @@ def cancel_queued_for_sequence_in_tx(db, sequence: str) -> tuple[list[str], list
         [now, now, *ids],
     )
     updated_rows = db.execute(
-        f"SELECT * FROM delivery_queue_jobs WHERE id IN ({placeholders}) ORDER BY created ASC, rowid ASC",
+        f"SELECT {_SUMMARY_COLUMNS} FROM delivery_queue_jobs WHERE id IN ({placeholders}) ORDER BY created ASC, rowid ASC",
         ids,
     ).fetchall()
     summaries = [public_summary(dict(row)) for row in updated_rows]

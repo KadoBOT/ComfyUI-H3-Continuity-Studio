@@ -2222,6 +2222,104 @@ class DeliveryQueueTest(unittest.TestCase):
         self.assertEqual(err, "")
         self.assertEqual(wait_calls["count"], 1)
 
+    def test_list_jobs_uses_covering_index_and_omits_request_json(self) -> None:
+        self.dq.enqueue_jobs(
+            self._base_payload(name="seq_alpha", profile="prores_422_hq_mov"),
+            check_available=False,
+            db_path=self.db_path,
+        )
+        self.dq.enqueue_jobs(
+            self._base_payload(name="seq_beta", profile="h264_mp4"),
+            check_available=False,
+            db_path=self.db_path,
+        )
+
+        with self.studio_db.connect(self.db_path) as db:
+            for kwargs in ({}, {"sequence": "seq_alpha"}):
+                sql, params = self.dq._build_list_jobs_query(**kwargs)
+                plan_rows = db.execute(f"EXPLAIN QUERY PLAN {sql}", params).fetchall()
+                plan_details = " | ".join(str(row["detail"]) for row in plan_rows)
+                self.assertIn(
+                    "USING COVERING INDEX idx_delivery_queue_summary",
+                    plan_details,
+                    f"Expected covering index for list_jobs({kwargs}), got: {plan_details}",
+                )
+
+        all_jobs = self.dq.list_jobs(db_path=self.db_path)
+        self.assertEqual(len(all_jobs), 2)
+        expected_keys = {
+            "id",
+            "sequence",
+            "state",
+            "quality",
+            "delivery_spec",
+            "output",
+            "error",
+            "cancel_requested",
+            "created",
+            "updated",
+            "started",
+            "finished",
+        }
+        for job in all_jobs:
+            self.assertEqual(set(job.keys()), expected_keys)
+            self.assertNotIn("request", job)
+
+        job_id = all_jobs[0]["id"]
+        summary_only = self.dq.get_job(job_id, include_request=False, db_path=self.db_path)
+        self.assertEqual(summary_only, all_jobs[0])
+        self.assertNotIn("request", summary_only)
+
+        with_request = self.dq.get_job(job_id, include_request=True, db_path=self.db_path)
+        self.assertIsNotNone(with_request)
+        self.assertEqual(with_request["request"]["name"], all_jobs[0]["sequence"])
+        self.assertIn("timeline", with_request["request"])
+
+        claimed = self.dq.claim_next_queued_job(sequence="seq_alpha", db_path=self.db_path)
+        self.assertIsNotNone(claimed)
+        self.assertEqual(claimed["state"], "running")
+        self.assertEqual(claimed["request"]["name"], "seq_alpha")
+        self.assertEqual(claimed["request"]["profile"], "prores_422_hq_mov")
+
+    def test_ensure_schema_creates_delivery_queue_summary_index_idempotently(self) -> None:
+        real_path = self.studio_db._canonical_path(self.db_path)
+        with self.studio_db.transaction(self.db_path) as db:
+            db.execute("DROP INDEX IF EXISTS idx_delivery_queue_summary")
+            indexes_before = {
+                row["name"]
+                for row in db.execute("PRAGMA index_list(delivery_queue_jobs)").fetchall()
+            }
+            self.assertNotIn("idx_delivery_queue_summary", indexes_before)
+
+        # Simulate reopening a pre-existing database without the covering index, then re-running idempotently.
+        self.studio_db._SCHEMA_READY.discard(real_path)
+        self.studio_db._ensure_schema(self.db_path, real_path)
+        self.studio_db._SCHEMA_READY.discard(real_path)
+        self.studio_db._ensure_schema(self.db_path, real_path)
+
+        with self.studio_db.connect(self.db_path) as db:
+            idx_cols = [
+                row["name"]
+                for row in db.execute("PRAGMA index_info(idx_delivery_queue_summary)").fetchall()
+            ]
+        self.assertEqual(
+            idx_cols,
+            [
+                "sequence",
+                "state",
+                "created",
+                "updated",
+                "finished",
+                "id",
+                "quality",
+                "delivery_spec_json",
+                "output_json",
+                "error",
+                "cancel_requested",
+                "started",
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
