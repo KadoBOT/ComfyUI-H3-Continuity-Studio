@@ -419,6 +419,14 @@ const CSS = `
   color: #bfd7ff;
   border: 1px solid rgba(91, 132, 201, 0.45);
 }
+.h3csb-badge-locked {
+  background: rgba(246, 196, 83, 0.16);
+  color: #f6c453;
+  border: 1px solid rgba(246, 196, 83, 0.42);
+}
+.h3csb-card.is-track-locked {
+  border-color: rgba(246, 196, 83, 0.35);
+}
 .h3csb-badge-structured {
   background: rgba(124, 96, 204, 0.24);
   color: #d7c9ff;
@@ -784,12 +792,41 @@ export function resolveCardVideoFile(editor, box) {
 }
 
 /**
- * Returns true if the editor is currently locked against mutations (read-only or unapplied drafts).
+ * Returns track-lock status for a specific clip (by box object or index).
  */
-export function isEditorMutationLocked(editor) {
+export function isShotTrackLocked(editor, boxOrIndex) {
+  const state = editor?.state;
+  const boxes = state?.boxes ?? [];
+  const box = typeof boxOrIndex === 'number' ? boxes[boxOrIndex] : boxOrIndex;
+  if (!state || !box || !tracks.isBoxOnLockedTrack(state, box)) {
+    return { locked: false, trackId: null, message: '' };
+  }
+  return {
+    locked: true,
+    trackId: box.track ?? null,
+    message: tracks.trackLockedMessage(state, box.track),
+  };
+}
+
+function notifyShotTrackLocked(editor, lockInfo) {
+  if (!lockInfo?.locked) return;
+  if (typeof editor?.notifyTrackLocked === 'function') {
+    editor.notifyTrackLocked(lockInfo.trackId ?? lockInfo.message);
+  } else {
+    editor?.host?.showToast?.(lockInfo.message);
+  }
+}
+
+/**
+ * Returns true if the editor (or a specific clip's track) is currently locked against mutations.
+ */
+export function isEditorMutationLocked(editor, boxOrIndex = null) {
   if (!editor) return true;
   if (Array.isArray(editor.readOnly) && editor.readOnly.length > 0) return true;
   if (editor.promptDraftsReady?.() === false) return true;
+  if (boxOrIndex !== null && boxOrIndex !== undefined) {
+    if (isShotTrackLocked(editor, boxOrIndex).locked) return true;
+  }
   return false;
 }
 
@@ -813,6 +850,16 @@ export function reorderShotInEditor(editor, fromIndex, toIndex) {
   }
   const box = boxes[fromIndex];
   if (!box) return false;
+  const fromLock = isShotTrackLocked(editor, box);
+  if (fromLock.locked) {
+    notifyShotTrackLocked(editor, fromLock);
+    return false;
+  }
+  const toLock = isShotTrackLocked(editor, boxes[toIndex]);
+  if (toLock.locked) {
+    notifyShotTrackLocked(editor, toLock);
+    return false;
+  }
   editor.select(fromIndex);
   editor.selectedIds = new Set([box.id]);
   editor.selectionAnchor = fromIndex;
@@ -838,6 +885,11 @@ export function setShotJoinMode(editor, index, nextKind) {
   const boxes = editor.state?.boxes ?? [];
   const box = boxes[index];
   if (!box) return false;
+  const lockInfo = isShotTrackLocked(editor, box);
+  if (lockInfo.locked) {
+    notifyShotTrackLocked(editor, lockInfo);
+    return false;
+  }
   const kind = model.JOINS.includes(nextKind) ? nextKind : 'continue';
   const prevKind = model.joinKind(box);
   if (kind === prevKind) return false;
@@ -1215,6 +1267,11 @@ export class StoryboardView {
     const boxes = editor.state?.boxes ?? [];
     if (index < 0 || index >= boxes.length) return false;
     const targetBox = boxes[index];
+    const lockInfo = isShotTrackLocked(editor, targetBox);
+    if (lockInfo.locked) {
+      notifyShotTrackLocked(editor, lockInfo);
+      return false;
+    }
     if (tracks.enabled(editor.state)) {
       const start = tracks.startFrame(editor.state, targetBox.id, (_, i) => model.visibleFrames(editor.state, i));
       const end = start + model.visibleFrames(editor.state, index);
@@ -1242,6 +1299,11 @@ export class StoryboardView {
     if (!editor || isEditorMutationLocked(editor)) return false;
     const boxes = editor.state?.boxes ?? [];
     if (index < 0 || index >= boxes.length) return false;
+    const lockInfo = isShotTrackLocked(editor, boxes[index]);
+    if (lockInfo.locked) {
+      notifyShotTrackLocked(editor, lockInfo);
+      return false;
+    }
     editor.select(index);
     editor.selectedIds = new Set([boxes[index].id]);
     editor.selectionAnchor = index;
@@ -1255,6 +1317,11 @@ export class StoryboardView {
     if (!editor || isEditorMutationLocked(editor)) return false;
     const boxes = editor.state?.boxes ?? [];
     if (index < 0 || index >= boxes.length) return false;
+    const lockInfo = isShotTrackLocked(editor, boxes[index]);
+    if (lockInfo.locked) {
+      notifyShotTrackLocked(editor, lockInfo);
+      return false;
+    }
     const boxId = boxes[index].id;
     if (this._playingBoxId === boxId) this.stopInlineVideo();
     editor.select(index);
@@ -1276,6 +1343,11 @@ export class StoryboardView {
     if (!editor || isEditorMutationLocked(editor)) return false;
     const box = editor.state?.boxes?.[index];
     if (!box?.prompt_spec) return false;
+    const lockInfo = isShotTrackLocked(editor, box);
+    if (lockInfo.locked) {
+      notifyShotTrackLocked(editor, lockInfo);
+      return false;
+    }
     editor.select(index);
     let confirmed = false;
     if (typeof this._confirmFlatten === 'function') {
@@ -1291,7 +1363,10 @@ export class StoryboardView {
       });
     }
     if (!confirmed) return false;
-    if (isEditorMutationLocked(editor)) return false;
+    if (isEditorMutationLocked(editor, index)) {
+      notifyShotTrackLocked(editor, isShotTrackLocked(editor, index));
+      return false;
+    }
     editor.select(index);
     const ok = editor.detachPromptSpec({ skipConfirm: true });
     if (ok) this.render();
@@ -1488,6 +1563,8 @@ export class StoryboardView {
   _renderCard(clip, totalClips, locked, { showTrackBadge = false } = {}) {
     const editor = this.editor;
     const box = editor.state.boxes[clip.index];
+    const trackLock = isShotTrackLocked(editor, box);
+    const cardLocked = locked || trackLock.locked;
     const isDisabled = model.clipDisabled(box);
     const clipColor = model.clipColor(box);
     const colorName = clipColor ? model.clipColorName(clipColor) : '';
@@ -1495,11 +1572,12 @@ export class StoryboardView {
 
     const card = el(
       'article',
-      `h3csb-card${clip.isSelected ? ' is-selected' : ''}${clip.isFlagged ? ' is-flagged' : ''}${isDisabled ? ' is-disabled' : ''}`,
+      `h3csb-card${clip.isSelected ? ' is-selected' : ''}${clip.isFlagged ? ' is-flagged' : ''}${isDisabled ? ' is-disabled' : ''}${trackLock.locked ? ' is-track-locked' : ''}`,
     );
     card.dataset.boxId = clip.id;
     card.dataset.clipIndex = String(clip.index);
     card.dataset.clipNumber = String(clip.clipNumber);
+    if (trackLock.locked) card.dataset.trackLocked = '1';
     card.dataset.disabled = isDisabled ? '1' : '0';
     if (clipColor) {
       card.dataset.clipColor = clipColor;
@@ -1515,7 +1593,7 @@ export class StoryboardView {
     if (colorName) labelParts.push(colorName);
     card.setAttribute('aria-label', `${labelParts.join(', ')}${isDisabled ? ' (disabled)' : ''}`);
     if (clip.isSelected) card.setAttribute('aria-current', 'true');
-    card.draggable = !locked;
+    card.draggable = !cardLocked;
 
     // Selection on card click (without stealing clicks from buttons/selects/textareas)
     card.addEventListener('click', (event) => {
@@ -1529,7 +1607,7 @@ export class StoryboardView {
 
     // Drag-and-drop reordering
     card.addEventListener('dragstart', (event) => {
-      if (locked) {
+      if (cardLocked) {
         event.preventDefault?.();
         return;
       }
@@ -1541,7 +1619,7 @@ export class StoryboardView {
       } catch { /* ignore */ }
     });
     card.addEventListener('dragover', (event) => {
-      if (locked || this._dragFromIndex == null || this._dragFromIndex === clip.index) return;
+      if (cardLocked || this._dragFromIndex == null || this._dragFromIndex === clip.index) return;
       event.preventDefault?.();
       card.classList.add('is-drop-target');
     });
@@ -1584,6 +1662,12 @@ export class StoryboardView {
       idGroup.append(el('span', 'h3csb-badge h3csb-badge-track', trackLabel));
     }
     idGroup.append(el('span', 'h3csb-badge h3csb-badge-join', clip.join.label));
+    if (trackLock.locked) {
+      const lockBadge = el('span', 'h3csb-badge h3csb-badge-locked', 'Locked');
+      lockBadge.dataset.trackLockBadge = '1';
+      lockBadge.title = trackLock.message;
+      idGroup.append(lockBadge);
+    }
 
     const badgeGroup = el('div', 'h3csb-card-badges');
     if (isDisabled) {
@@ -1703,7 +1787,8 @@ export class StoryboardView {
       joinSelect.append(opt);
     }
     joinSelect.value = currentJoin;
-    joinSelect.disabled = locked || clip.index === 0;
+    joinSelect.disabled = cardLocked || clip.index === 0;
+    if (trackLock.locked) joinSelect.title = trackLock.message;
     joinSelect.addEventListener('change', () => {
       if (setShotJoinMode(editor, clip.index, joinSelect.value)) {
         this.render();
@@ -1716,8 +1801,8 @@ export class StoryboardView {
     const actions = el('div', 'h3csb-action-group');
     const moveEarlierBtn = el('button', 'h3csb-icon-btn h3csb-move-earlier');
     moveEarlierBtn.type = 'button';
-    decorateIcon(moveEarlierBtn, 'left', `Move Clip ${clip.clipNumber} earlier`);
-    moveEarlierBtn.disabled = locked || clip.index === 0;
+    decorateIcon(moveEarlierBtn, 'left', trackLock.locked ? trackLock.message : `Move Clip ${clip.clipNumber} earlier`);
+    moveEarlierBtn.disabled = cardLocked || clip.index === 0;
     moveEarlierBtn.addEventListener('click', (event) => {
       event.stopPropagation?.();
       if (reorderShotInEditor(editor, clip.index, clip.index - 1)) {
@@ -1727,8 +1812,8 @@ export class StoryboardView {
 
     const moveLaterBtn = el('button', 'h3csb-icon-btn h3csb-move-later');
     moveLaterBtn.type = 'button';
-    decorateIcon(moveLaterBtn, 'right', `Move Clip ${clip.clipNumber} later`);
-    moveLaterBtn.disabled = locked || clip.index >= totalClips - 1;
+    decorateIcon(moveLaterBtn, 'right', trackLock.locked ? trackLock.message : `Move Clip ${clip.clipNumber} later`);
+    moveLaterBtn.disabled = cardLocked || clip.index >= totalClips - 1;
     moveLaterBtn.addEventListener('click', (event) => {
       event.stopPropagation?.();
       if (reorderShotInEditor(editor, clip.index, clip.index + 1)) {
@@ -1738,8 +1823,8 @@ export class StoryboardView {
 
     const addAfterBtn = el('button', 'h3csb-icon-btn h3csb-add-after');
     addAfterBtn.type = 'button';
-    decorateIcon(addAfterBtn, 'plus', `Add clip after Clip ${clip.clipNumber}`);
-    addAfterBtn.disabled = locked;
+    decorateIcon(addAfterBtn, 'plus', trackLock.locked ? trackLock.message : `Add clip after Clip ${clip.clipNumber}`);
+    addAfterBtn.disabled = cardLocked;
     addAfterBtn.addEventListener('click', (event) => {
       event.stopPropagation?.();
       this.addClipAfter(clip.index);
@@ -1747,8 +1832,8 @@ export class StoryboardView {
 
     const dupBtn = el('button', 'h3csb-icon-btn h3csb-duplicate');
     dupBtn.type = 'button';
-    decorateIcon(dupBtn, 'duplicate', `Duplicate Clip ${clip.clipNumber}`);
-    dupBtn.disabled = locked;
+    decorateIcon(dupBtn, 'duplicate', trackLock.locked ? trackLock.message : `Duplicate Clip ${clip.clipNumber}`);
+    dupBtn.disabled = cardLocked;
     dupBtn.addEventListener('click', (event) => {
       event.stopPropagation?.();
       this.duplicateClip(clip.index);
@@ -1756,8 +1841,8 @@ export class StoryboardView {
 
     const delBtn = el('button', 'h3csb-icon-btn is-danger h3csb-delete');
     delBtn.type = 'button';
-    decorateIcon(delBtn, 'trash', `Delete Clip ${clip.clipNumber}`);
-    delBtn.disabled = locked;
+    decorateIcon(delBtn, 'trash', trackLock.locked ? trackLock.message : `Delete Clip ${clip.clipNumber}`);
+    delBtn.disabled = cardLocked;
     delBtn.addEventListener('click', (event) => {
       event.stopPropagation?.();
       this.deleteClip(clip.index);
@@ -1821,7 +1906,8 @@ export class StoryboardView {
 
       const flattenBtn = el('button', 'h3csb-icon-btn h3csb-flatten-structured', 'Flatten to Raw Text');
       flattenBtn.type = 'button';
-      flattenBtn.disabled = locked;
+      flattenBtn.disabled = cardLocked;
+      if (trackLock.locked) flattenBtn.title = trackLock.message;
       flattenBtn.addEventListener('click', (event) => {
         event.stopPropagation?.();
         this.requestFlattenPromptSpec(clip.index, flattenBtn);
@@ -1838,25 +1924,34 @@ export class StoryboardView {
       textarea.dataset.clipIndex = String(clip.index);
       textarea.placeholder = 'Describe what happens in this shot…';
       textarea.setAttribute('aria-label', `Clip ${clip.clipNumber} prompt`);
-      textarea.disabled = locked;
+      textarea.disabled = cardLocked;
+      if (trackLock.locked) textarea.title = trackLock.message;
 
       textarea.addEventListener('focus', () => {
         this._editingPromptBoxId = clip.id;
         this.selectClip(clip.index, { revealInspector: false });
       });
       textarea.addEventListener('input', () => {
-        if (isEditorMutationLocked(editor)) return;
         const liveBox = editor.state?.boxes?.find((b) => b.id === clip.id);
         if (!liveBox || liveBox.prompt_spec) return;
+        if (isEditorMutationLocked(editor, liveBox)) {
+          textarea.value = String(liveBox.prompt ?? '');
+          notifyShotTrackLocked(editor, isShotTrackLocked(editor, liveBox));
+          return;
+        }
         if (liveBox.prompt === textarea.value) return;
         liveBox.prompt = textarea.value;
         model.markDownstreamOutdated(editor.state, liveBox.id);
         editor.typed?.();
       });
       textarea.addEventListener('change', () => {
-        if (isEditorMutationLocked(editor)) return;
         const liveBox = editor.state?.boxes?.find((b) => b.id === clip.id);
         if (!liveBox || liveBox.prompt_spec) return;
+        if (isEditorMutationLocked(editor, liveBox)) {
+          textarea.value = String(liveBox.prompt ?? '');
+          notifyShotTrackLocked(editor, isShotTrackLocked(editor, liveBox));
+          return;
+        }
         editor.host?.undoStep?.();
         liveBox.prompt = textarea.value;
         model.markDownstreamOutdated(editor.state, liveBox.id);

@@ -20,7 +20,7 @@ from typing import Any
 
 import folder_paths
 
-from . import atomic_io, nodes, project_archive, prompt_spec, store, studio_db, takes, timing
+from . import atomic_io, nodes, project_archive, prompt_spec, store, studio_db, takes, timing, tracks
 
 LOCK = threading.RLock()
 logger = logging.getLogger(__name__)
@@ -698,6 +698,7 @@ def save_current(
     expected_revision=None,
     client_id: str = "",
     folder: str | None = None,
+    enforce_track_locks: bool = False,
     _notify: bool = True,
 ) -> dict:
     """Atomically upsert a project in studio.sqlite3; returns {id, revision, updated, disk_sig, conflict?}."""
@@ -755,6 +756,27 @@ def save_current(
                     "conflict": True,
                     "project": existing,
                 }
+
+            if enforce_track_locks and isinstance(existing, dict) and isinstance(provided_tl, dict):
+                violation = tracks.find_locked_track_violation(existing.get("timeline"), provided_tl)
+                if violation is not None:
+                    return {
+                        "id": pid,
+                        "revision": current_rev,
+                        "updated": existing["updated"],
+                        "disk_sig": existing_sig,
+                        "error": violation["message"],
+                        "error_code": violation["code"],
+                        "code": violation["code"],
+                        "conflict": True,
+                        "path": violation["path"],
+                        "track_id": violation["track_id"],
+                        "track_name": violation["track_name"],
+                        "details": violation["details"],
+                    }
+
+            if isinstance(provided_tl, dict):
+                tracks.normalize_track_locks(provided_tl)
 
             old_title = existing["title"] if existing is not None else None
             old_story_title = (
