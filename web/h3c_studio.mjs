@@ -996,7 +996,8 @@ const CSS = `
  .h3cx-studio .h3ct-track-footer .h3ct-button,
  .h3cx-studio .h3ct-track-footer .h3ci-button { min-height:34px; min-width:34px; padding:4px 8px; }
  .h3cx-studio .h3cx-track-toolbar .h3ct-button.h3cx-mobile-edit-clip { display:inline-flex; position:sticky; right:0; z-index:2; order:10; margin-left:auto; background:var(--h3b-bg,#252a33); box-shadow:-14px 0 12px -2px #1a1c22; }
- .h3cx-studio .h3cx-toasts .h3ct-button { min-height:30px; padding:3px 8px; font-size:12px; }
+ .h3cx-studio .h3cx-toasts .h3ct-button,
+ .h3cx-studio .h3cx-toasts .h3cx-export-toast-action { min-height:30px; padding:3px 8px; font-size:12px; }
  .h3cx-live-pip { width:min(340px, calc(100vw - 24px)); right:12px; bottom:66px; }
  .h3cx-studio .h3cx-live-pip .h3ct-button { min-height:30px; padding:3px 8px; font-size:11px; }
  .h3cx-studio .h3cx-live-pip .h3cx-live-pip-close { min-width:30px; padding:3px 6px; }
@@ -1034,6 +1035,9 @@ const CSS = `
  .h3cx-studio .h3ct-marker { width:var(--h3c-target-min, 24px); height:var(--h3c-target-min, 24px); min-width:0; min-height:0; padding:0; }
  .h3cx-studio .h3ct-marker::before { content:""; position:absolute; inset:-10px; }
  .h3cx-studio .h3cx-links.h3cx-pin-menu .h3ct-button, .h3cx-studio .h3cx-beat-cast .h3ct-button { min-height:var(--h3c-target-coarse, 44px); }
+}
+@media (pointer: coarse) {
+ .h3cx-studio .h3cx-export-status .h3cx-export-toast-action { min-height:var(--h3c-target-coarse,44px); }
 }
 .h3cx-conflict-banner, .h3cx-sync-notice { flex:0 0 auto; display:flex; align-items:center; gap:8px; flex-wrap:wrap;
   padding:6px 12px; font-size:12px; border:1px solid #2c313c; }
@@ -1834,6 +1838,7 @@ export class Studio {
     this._deliveryCompletedSig = '';
     this._dismissedDeliverySig = '';
     this._activeDeliveryToastSig = '';
+    this._exportDialogTab = null;
     this._lastPrimaryExportToast = null;
     this._activityOverride = null;
     this._stillBatchActivity = false;
@@ -7305,7 +7310,9 @@ export class Studio {
     this._activeDeliveryToastSig = '';
 
     if (delivery && this.exportDialog) {
-      this._acknowledgeDeliveryToast(delivery);
+      if (this._exportDialogTab === 'video') {
+        this._acknowledgeDeliveryToast(delivery);
+      }
     } else if (!primaryMessage && delivery && !this.exportDialog) {
       const deliverySig = String(delivery.signature || '');
       const deliverySuppressed = Boolean(
@@ -8251,10 +8258,11 @@ export class Studio {
     const dlg = this.exportDialog;
     const focus = this._exportDialogFocus;
     const cleanup = this._exportDialogCleanup;
-    if (resyncToast) {
+    if (resyncToast && this._exportDialogTab === 'video') {
       this._acknowledgeDeliveryToast(this._resolveDeliveryToast(this.host?.editor?.status ?? null));
     }
     this.exportDialog = null;
+    this._exportDialogTab = null;
     this._exportDialogSync = null;
     this._exportDialogFocus = null;
     this._exportDialogCleanup = null;
@@ -9721,7 +9729,11 @@ export class Studio {
           });
         } else if (dv?.error) {
           state.pending = false;
-          lastRenderedDeliverySig = deliverySignature(dv);
+          const sig = deliverySignature(dv);
+          lastRenderedDeliverySig = sig;
+          if (activeTab === 'video') {
+            this._acknowledgeDeliveryToast({state: 'error', signature: sig});
+          }
           setTabStatus('video', formatUserError(dv.error, 'Delivery export failed.'), {error: true});
         } else if (dv?.file) {
           state.pending = false;
@@ -10044,6 +10056,7 @@ export class Studio {
     setActiveTab = (nextKey) => {
       if (!panelsByKey[nextKey]) return;
       activeTab = nextKey;
+      this._exportDialogTab = activeTab;
       for (const [key, panelEl] of Object.entries(panelsByKey)) {
         panelEl.hidden = key !== activeTab;
       }
@@ -10053,6 +10066,9 @@ export class Studio {
       tablistController?.sync(activeTab);
       syncRangeWarningVisibility();
       updateBusyState();
+      if (activeTab === 'video' && this.exportDialog === dialog) {
+        this._acknowledgeDeliveryToast(this._resolveDeliveryToast(this.host?.editor?.status ?? null));
+      }
     };
 
     tablistController = bindTablist({

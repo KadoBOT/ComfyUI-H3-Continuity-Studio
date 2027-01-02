@@ -3685,12 +3685,121 @@ test('Reopening Export dialog from a terminal toast and closing does not restore
       studio.exportReopenBtn,
       'focus must not be restored to hidden exportReopenBtn',
     );
+    const expectedFallback = studio.exportMenuButton ?? studio.exportDialogButton ?? studio.root;
+    assert.equal(
+      document.activeElement,
+      expectedFallback,
+      'focus should land on the expected fallback Export control rather than staying detached',
+    );
   } finally {
     document.createElement = prevCreateElement;
   }
 });
 
-test('Export status toast CSS enables flex-wrap and flexible exportMessage sizing for narrow viewports', async () => {
+test('Delivery completion and error while Export dialog is open on a non-Video tab surface on close unless user switches to Video tab', () => {
+  // 1. Background delivery finishes while user is viewing NLE Interchange tab -> closing surfaces completion toast
+  const {studio, editor} = makeRealExportToastStudio({
+    ok: true,
+    delivery_video: {building: true},
+  });
+  const watch = idleWatch();
+  studio.refreshPlayer(watch);
+  assert.equal(studio.exportStatus.hidden, false);
+
+  studio.openExportDialog({focusSection: 'interchange'});
+  assert.equal(studio.exportStatus.hidden, true, 'shell toast stays hidden while modal is open');
+
+  editor.status = {
+    ok: true,
+    delivery_video: {
+      building: false,
+      file: {filename: 'finished_while_on_interchange.mp4', subfolder: 'h3_sequences/demo', type: 'output'},
+    },
+  };
+  studio.syncExportDialog(editor.status);
+  studio.refreshPlayer(watch);
+  assert.equal(studio.exportStatus.hidden, true, 'shell toast remains hidden behind open dialog');
+
+  studio.closeExportDialog();
+  assert.equal(studio.exportStatus.hidden, false, 'unseen completion must surface as shell toast when closing from a non-Video tab');
+  assert.equal(studio.exportMessage.textContent, 'Delivery export ready.');
+  assert.equal(studio.exportDownloadLink.hidden, false);
+  assert.equal(studio.exportReopenBtn.hidden, false);
+
+  // 2. Background delivery fails while user is viewing Subtitles tab -> closing surfaces error toast
+  editor.status = {ok: true, delivery_video: {building: true}};
+  studio.refreshPlayer(watch);
+  studio.openExportDialog({focusSection: 'subtitles'});
+
+  editor.status = {
+    ok: true,
+    delivery_video: {building: false, error: 'mux failed while viewing subtitles'},
+  };
+  studio.syncExportDialog(editor.status);
+  studio.refreshPlayer(watch);
+  assert.equal(studio.exportStatus.hidden, true);
+
+  studio.closeExportDialog();
+  assert.equal(studio.exportStatus.hidden, false, 'unseen error must surface as shell toast when closing from Subtitles tab');
+  assert.match(studio.exportMessage.textContent, /mux failed while viewing subtitles/i);
+
+  // 3. Switching to Video Delivery tab while dialog is open acknowledges the unseen terminal result
+  editor.status = {ok: true, delivery_video: {building: true}};
+  studio.refreshPlayer(watch);
+  const dialog = studio.openExportDialog({focusSection: 'subtitles'});
+
+  editor.status = {
+    ok: true,
+    delivery_video: {
+      building: false,
+      file: {filename: 'viewed_after_tab_switch.mp4', subfolder: 'h3_sequences/demo', type: 'output'},
+    },
+  };
+  studio.syncExportDialog(editor.status);
+  studio.refreshPlayer(watch);
+
+  const videoTabBtn = findAll(dialog, n => n.getAttribute?.('role') === 'tab' && /video/i.test(n.textContent || ''))[0];
+  assert.ok(videoTabBtn, 'expected Video Delivery tab button');
+  clickEl(videoTabBtn);
+
+  studio.closeExportDialog();
+  assert.equal(studio.exportStatus.hidden, true, 'completion viewed after switching to Video tab must stay hidden on close');
+  studio.refreshPlayer(watch);
+  assert.equal(studio.exportStatus.hidden, true);
+});
+
+test('Synchronous delivery_video.error from buildVideo is acknowledged on Video tab so subsequent poll does not replay it', async () => {
+  const {studio, editor} = makeRealExportToastStudio(
+    {ok: true, delivery_video: {building: false}},
+    {
+      buildVideo: async () => ({
+        ok: true,
+        delivery_video: {building: false, error: 'sync encoder error'},
+      }),
+    },
+  );
+  const watch = idleWatch();
+  studio.refreshPlayer(watch);
+
+  const dialog = studio.openExportDialog({focusSection: 'video'});
+  const exportVideoBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export video')[0];
+  clickEl(exportVideoBtn);
+  await new Promise(r => setTimeout(r, 0));
+
+  // Close before editor.status is updated with the error
+  studio.closeExportDialog();
+  assert.equal(studio.exportStatus.hidden, true);
+
+  // Subsequent poll arrives with the same delivery_video.error
+  editor.status = {
+    ok: true,
+    delivery_video: {building: false, error: 'sync encoder error'},
+  };
+  studio.refreshPlayer(watch);
+  assert.equal(studio.exportStatus.hidden, true, 'synchronous dv.error already shown on Video tab must not replay on next poll');
+});
+
+test('Export status toast CSS enables flex-wrap, flexible exportMessage sizing, and aligned mobile/coarse-pointer action targets', async () => {
   const fs = await import('node:fs/promises');
   const src = await fs.readFile(new URL('../../web/h3c_studio.mjs', import.meta.url), 'utf8');
   const rules = [...src.matchAll(/^\.h3cx-export-status\s*\{([^}]+)\}/gm)];
@@ -3702,6 +3811,16 @@ test('Export status toast CSS enables flex-wrap and flexible exportMessage sizin
     src,
     /\.h3cx-export-status-message\s*\{[^}]*flex:\s*1\s+1\s+auto[^}]*min-width:\s*0\b/,
     '.h3cx-export-status-message must use flexible sizing with min-width: 0',
+  );
+  assert.match(
+    src,
+    /\.h3cx-studio\s+\.h3cx-toasts\s+\.h3cx-export-toast-action\s*\{[^}]*min-height:\s*30px/,
+    'mobile media query must align .h3cx-export-toast-action height with .h3ct-button',
+  );
+  assert.match(
+    src,
+    /@media\s*\(pointer:\s*coarse\)\s*\{\s*\.h3cx-studio\s+\.h3cx-export-status\s+\.h3cx-export-toast-action\s*\{[^}]*min-height:\s*var\(--h3c-target-coarse,\s*44px\)/,
+    'coarse-pointer media query must restore 44px touch target height for .h3cx-export-toast-action',
   );
   const {studio} = makeRealExportToastStudio({ok: true});
   assert.equal(studio.exportMessage.classList.contains('h3cx-export-status-message'), true);
