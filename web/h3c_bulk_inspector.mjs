@@ -20,9 +20,9 @@ import {
   resolveLoraOptions,
   syncLoraSelectOptions,
 } from './h3c_lora_controls.mjs?v=a14c7870aa13';
-import { PromptPresetsBar } from './h3c_prompt_presets_bar.mjs?v=8b6abaedabc2';
-import { markCommittedNumberInput } from './h3c_history.mjs?v=dd7933a881e7';
-import { formatClipSpeedInputValue, parseCustomSpeedInput } from './h3c_retime_controls.mjs?v=8d79ecae525c';
+import { PromptPresetsBar } from './h3c_prompt_presets_bar.mjs?v=b429021255a7';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=a95ce4ce3274';
+import { formatClipSpeedInputValue, parseCustomSpeedInput } from './h3c_retime_controls.mjs?v=62d2fcca1a29';
 
 const STYLE_ID = 'h3ct-bulk-style';
 const MIXED_SENTINEL = '__h3c_mixed__';
@@ -1543,9 +1543,9 @@ export class BulkInspector {
       this.loraRouterWrap,
     );
 
-    // 7. Visual Look / Moodboards
+    // 7. Moodboards
     const moodboardSec = el('section', 'h3ct-bulk-section');
-    moodboardSec.append(el('div', 'h3ct-bulk-section-title', 'Visual look / Moodboards'));
+    moodboardSec.append(el('div', 'h3ct-bulk-section-title', 'Moodboards'));
     this.moodboardBar = new PromptPresetsBar(this.editor, { bulk: true });
     moodboardSec.append(
       this.moodboardBar.root,

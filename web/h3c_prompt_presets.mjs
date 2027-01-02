@@ -562,8 +562,12 @@ export async function savePromptPreset(fetchImpl, payload) {
     title: payload.title,
     category: payload.category || 'look',
     description: payload.description || '',
-    fields: payload.fields ?? {},
   };
+  if (payload?.fields !== undefined) {
+    body.fields = payload.fields;
+  } else if (!hasId) {
+    body.fields = {};
+  }
   if (Array.isArray(payload?.style_images)) body.style_images = payload.style_images;
   if (Array.isArray(payload?.clip_loras)) body.clip_loras = payload.clip_loras;
   const response = await fetchImpl(url, {

@@ -6,7 +6,8 @@ import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=13b1a5354
 import {drawsSame, ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {decorateIcon, icon} from './h3c_icons.mjs?v=614983894ecd';
 import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=473a1fb0bfca';
-import {canCompareTakes, pickDefaultPair, resolveSectionCandidates} from './h3c_compare_player.mjs?v=b0080041a8e4';
+import {canCompareTakes, pickDefaultPair, resolveSectionCandidates} from './h3c_compare_player.mjs?v=6266b19483c5';
+import {commitWithUndoToast} from './h3c_history.mjs?v=a95ce4ce3274';
 import {formatUserError} from './h3c_copy.mjs?v=57ebc74834cd';
 
 export const MAX_TAKES = 6;
@@ -1090,15 +1091,16 @@ export class TakesPanel {
       outFrame = rendered;
     }
     try {
-      editor.host.undoStep?.();
-      const patchId = model.addPatch(editor.state, boxIndex, {
+      const outcome = commitWithUndoToast(editor, () => model.addPatch(editor.state, boxIndex, {
         kind: 'take',
         in_frame: inFrame,
         out_frame: outFrame,
         source_take: take.created,
-      }, {bypassOverlapping: true});
-      editor.commit();
-      editor.host.undoStep?.();
+      }, {bypassOverlapping: true}), {
+        toast: () => `Added take to comp on Clip ${boxIndex + 1} (f${inFrame}–f${outFrame})`,
+      });
+      if (!outcome.committed) return null;
+      const patchId = outcome.result;
       this.setNote(section, boxId, `Added take rendered ${when(take.created)} to comp (f${inFrame}–f${outFrame}).`);
       return patchId;
     } catch (error) {

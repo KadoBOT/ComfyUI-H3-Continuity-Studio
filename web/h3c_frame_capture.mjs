@@ -17,6 +17,7 @@ import { applyFrameGuide, frameTargets } from './h3c_shot_preview.mjs?v=1c348a19
 import { acceptSceneAnchor } from './h3c_still_scene.mjs?v=0906bb5de9d7';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=614983894ecd';
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
+import { commitWithUndoToast, isEditorReadOnly } from './h3c_history.mjs?v=a95ce4ce3274';
 
 export const STYLE_ID = 'h3c-frame-capture-style';
 const FPS = model.FPS || 24;
@@ -1158,18 +1159,28 @@ export async function grabFrameToPictures(editor, match, {
   title = '',
   fetchImpl = globalThis.fetch,
 } = {}) {
-  if (!editor || editor.readOnly?.length) throw new Error('Timeline is currently read-only.');
+  if (!editor || isEditorReadOnly(editor)) throw new Error('Timeline is currently read-only.');
   const captured = await extractAndPinPlayheadFrame(editor, match, { pin: true, fetchImpl });
   const autoTitle = String(title || '').trim() || `Clip ${captured.clipNumber} · f${captured.frame}`;
 
-  editor.host?.undoStep?.();
-  const [slot] = addPictures(editor.state, [{ file: captured.file }]);
-  const added = (editor.state.pictures ?? []).find((item) => item.slot === slot);
-  if (added && autoTitle) added.title = autoTitle;
-  editor.commit();
-  editor.renderRefmods?.();
-  editor.pictures?.render?.();
-  editor.host?.undoStep?.();
+  const outcome = commitWithUndoToast(editor, () => {
+    const [addedSlot] = addPictures(editor.state, [{ file: captured.file }]);
+    const added = (editor.state.pictures ?? []).find((item) => item.slot === addedSlot);
+    if (added && autoTitle) added.title = autoTitle;
+    return addedSlot;
+  }, {
+    afterCommit: () => {
+      editor.renderRefmods?.();
+      editor.pictures?.render?.();
+    },
+    toast: (addedSlot) => `Grabbed Clip ${captured.clipNumber} f${captured.frame} to @${addedSlot}`,
+  });
+  if (!outcome.committed) {
+    throw new Error(outcome.readOnly
+      ? 'Timeline is currently read-only.'
+      : (editor.followNote || 'Could not commit timeline changes.'));
+  }
+  const slot = outcome.result;
 
   return {
     ok: true,
@@ -1233,7 +1244,7 @@ export async function pinFrameToCastEntity(editor, match, {
   description = '',
   fetchImpl = globalThis.fetch,
 } = {}) {
-  if (!editor || editor.readOnly?.length) throw new Error('Timeline is currently read-only.');
+  if (!editor || isEditorReadOnly(editor)) throw new Error('Timeline is currently read-only.');
   const entities = editor.state?.bible?.entities;
   if (!Array.isArray(entities) || !entities.length) {
     throw new Error('Add a Cast character, place, or prop first before pinning a Cast frame.');
@@ -1296,16 +1307,26 @@ export async function pinFrameToCastEntity(editor, match, {
     }
     editor.pictures?.render?.();
   } else {
-    editor.host?.undoStep?.();
-    editor.state.bible = {
-      ...structuredClone(editor.state.bible),
-      entities: editor.state.bible.entities.map((item) => (item.id === updated.id ? updated : structuredClone(item))),
-    };
-    editor.commit();
-    editor.renderRefmods?.();
-    editor.pictures?.render?.();
-    editor.cast?.render?.();
-    editor.host?.undoStep?.();
+    const outcome = commitWithUndoToast(editor, () => {
+      editor.state.bible = {
+        ...structuredClone(editor.state.bible),
+        entities: editor.state.bible.entities.map((item) => (item.id === updated.id ? updated : structuredClone(item))),
+      };
+      return updated;
+    }, {
+      afterCommit: () => {
+        editor.renderRefmods?.();
+        editor.pictures?.render?.();
+        editor.cast?.render?.();
+      },
+      toast: () => noteText,
+    });
+    if (!outcome.committed) {
+      removePicture(editor.state, slot);
+      throw new Error(outcome.readOnly
+        ? 'Timeline is currently read-only.'
+        : (editor.followNote || 'Could not commit timeline changes.'));
+    }
   }
 
   return {
@@ -1424,7 +1445,7 @@ export async function setFrameAsClipGuide(editor, match, {
   destination = 'next_first',
   fetchImpl = globalThis.fetch,
 } = {}) {
-  if (!editor || editor.readOnly?.length) throw new Error('Timeline is currently read-only.');
+  if (!editor || isEditorReadOnly(editor)) throw new Error('Timeline is currently read-only.');
   const delegatesToFrameImages = typeof editor.frameImages?.accept === 'function'
     && typeof editor.host?.readBoundary === 'function'
     && typeof editor.host?.pinGuide === 'function';
@@ -1450,10 +1471,17 @@ export async function setFrameAsClipGuide(editor, match, {
     if (typeof captured.sha256 === 'string' && /^[a-f0-9]{64}$/.test(captured.sha256)) {
       acceptSceneAnchor(nextState, chosen.boxId, chosen.target, { file: captured.file, sha256: captured.sha256 });
     }
-    editor.host?.undoStep?.();
-    editor.state = nextState;
-    editor.commit();
-    editor.host?.undoStep?.();
+    const outcome = commitWithUndoToast(editor, () => {
+      editor.state = nextState;
+      return chosen;
+    }, {
+      toast: () => `Pinned Clip ${captured.clipNumber} f${captured.frame} as ${chosen.label}`,
+    });
+    if (!outcome.committed) {
+      throw new Error(outcome.readOnly
+        ? 'Timeline is currently read-only.'
+        : (editor.followNote || 'Could not commit timeline changes.'));
+    }
   }
   editor.openStillTarget?.(chosen.boxId, structuredClone(chosen.target));
 
@@ -1479,7 +1507,7 @@ export function openKeyframeFixPatchAtFrame(editor, match, {
   windowFrames = 17,
   eventTarget = null,
 } = {}) {
-  if (!editor || editor.readOnly?.length || editor.promptDraftsReady?.() === false) {
+  if (!editor || isEditorReadOnly(editor)) {
     throw new Error('Timeline is currently read-only.');
   }
   const target = resolveCaptureClipTarget(editor.state, match);
@@ -1585,20 +1613,28 @@ export function openKeyframeFixPatchAtFrame(editor, match, {
     snapped = model.computeSnappedPatchWindow(rendered, context, localIn, localOut, 'keep_ending', carryBudget, model.maxFrames(editor.state));
   } catch { /* optional snapped readout */ }
 
-  editor.host?.undoStep?.();
-  const patchId = model.addPatch(editor.state, boxIndex, {
-    kind: 'keyframe_chunk',
-    in_frame: localIn,
-    out_frame: localOut,
-    guide_frame: k,
-    snapped_start: snapped?.snapped_start ?? null,
-    snapped_end: snapped?.snapped_end ?? null,
-    exit_mode: 'keep_ending',
-    audio_mode: 'keep_original',
-  }, { bypassOverlapping: true });
-  selectClipOnEditor(editor, boxIndex);
-  editor.commit();
-  editor.host?.undoStep?.();
+  const outcome = commitWithUndoToast(editor, () => {
+    const id = model.addPatch(editor.state, boxIndex, {
+      kind: 'keyframe_chunk',
+      in_frame: localIn,
+      out_frame: localOut,
+      guide_frame: k,
+      snapped_start: snapped?.snapped_start ?? null,
+      snapped_end: snapped?.snapped_end ?? null,
+      exit_mode: 'keep_ending',
+      audio_mode: 'keep_original',
+    }, { bypassOverlapping: true });
+    selectClipOnEditor(editor, boxIndex);
+    return id;
+  }, {
+    toast: () => `Prepared Keyframe Fix patch on Clip ${boxIndex + 1} (f${localIn}–f${localOut})`,
+  });
+  if (!outcome.committed) {
+    throw new Error(outcome.readOnly
+      ? 'Timeline is currently read-only.'
+      : (editor.followNote || 'Could not commit timeline changes.'));
+  }
+  const patchId = outcome.result;
   editor.inspect?.({ kind: 'patch', boxId: box.id, patchId });
   dispatchNode?.dispatchEvent?.(new CustomEvent('h3c-inspect', {
     bubbles: true,

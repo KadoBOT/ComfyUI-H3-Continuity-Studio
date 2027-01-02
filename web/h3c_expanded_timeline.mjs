@@ -9,9 +9,9 @@ import {
   sourceSecondsToTimelineFrame,
 } from './h3c_partial_video.mjs?v=5b928fd14107';
 import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=1c348a193ba6';
-import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=cc598fc685d8';
+import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=0919568d6828';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=6499b3f2a6aa';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=31dade251c6b';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=7ddd5c108d31';
 import { isSubtitleFile } from './h3c_timed_text.mjs?v=a4abcc3179d3';
 import {
   addAudioClipKeyframeAtPlayhead,
@@ -49,7 +49,7 @@ import {
   canGenerativeExtend,
   planGenerativeExtend,
 } from './h3c_generative_extend.mjs?v=e92872a98631';
-import { markCommittedNumberInput } from './h3c_history.mjs?v=dd7933a881e7';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=a95ce4ce3274';
 import { BRIDGE_COPY, CLIP_RETIME_COPY, FLATTEN_COPY, FLF_REFMODS_COPY, OPTIONAL_SOCKET_COPY, PROMPT_MODE_LABELS, RANGE_EDIT_COPY, describeBridgeBadge, describeBridgeMode } from './h3c_copy.mjs?v=57ebc74834cd';
 import { unwiredReferenceGroups } from './h3c_timeline_sockets.mjs?v=ee9372d4ee7a';
 import {
@@ -62,7 +62,7 @@ import {
   measureSvgPillWidth,
 } from './h3c_visual_memory_diagrams.mjs?v=739ecd04e576';
 import { renderContinuityPresenceBar } from './h3c_continuity_presence.mjs?v=1c4dd6dade69';
-import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=b0008cdd7269';
+import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=83dcc896c19b';
 import {
   resolveSnap,
   resolveSnapFrame,
@@ -70,13 +70,13 @@ import {
   createPixelTrackAdapter,
   bindPointerDrag,
 } from './h3c_timeline_interactions.mjs?v=30cc3b3aff26';
-import { placeClip } from './h3c_track_editor.mjs?v=95aeefab0582';
+import { placeClip } from './h3c_track_editor.mjs?v=487edee2f2ba';
 import { formatLabelWithShortcut, normalizeShortcutMode } from './h3c_shortcuts.mjs?v=62b097868bb8';
 import {
   applyClipRetimeEdit,
   commitCustomSpeedInput,
   syncCommittedSpeedInput,
-} from './h3c_retime_controls.mjs?v=8d79ecae525c';
+} from './h3c_retime_controls.mjs?v=62d2fcca1a29';
 
 function scheduleScrubRaf(cb) {
   if (typeof globalThis.requestAnimationFrame === 'function') {
@@ -2116,21 +2116,12 @@ export class ExpandedTimeline {
       this.connSwitch.append(btn);
     }
     connGroup.append(this.connSwitch);
-    this.roughCutBtn = el('button', 'h3cet-btn');
-    this.roughCutBtn.type = 'button';
-    this.roughCutBtn.dataset.action = 'open-rough-cut-advisor';
-    this.roughCutBtn.title = 'Analyze shot pacing, frozen cut seams & dead air (Zero-GPU Rough-Cut Advisor)';
-    this.roughCutBtn.append(icon('scissors'), el('span', null, 'Rough-Cut'));
-    this.roughCutBtn.addEventListener('click', (event) => {
-      event.stopPropagation();
-      this.openRoughCutAdvisor();
-    });
     this.ctxBar = el('div', 'h3cet-ctx');
     this._buildPersistentCtxBar();
     if (this.editor?.timelineIndex?.expandedBar) {
-      this.controlBar.append(connGroup, this.roughCutBtn, this.editor.timelineIndex.expandedBar, this.ctxBar);
+      this.controlBar.append(connGroup, this.editor.timelineIndex.expandedBar, this.ctxBar);
     } else {
-      this.controlBar.append(connGroup, this.roughCutBtn, this.ctxBar);
+      this.controlBar.append(connGroup, this.ctxBar);
     }
 
     this.legendBar = buildLegendBar();
@@ -4395,7 +4386,6 @@ export class ExpandedTimeline {
     }
 
     this._ctxAddClipBtn.disabled = readOnly;
-    if (this.roughCutBtn) this.roughCutBtn.disabled = !(state?.boxes?.length > 0);
     const badgeDisabled = readOnly || Boolean(editor.promptForm?.hasDrafts?.());
     for (const badge of this.root?.querySelectorAll?.('button.h3cet-thumb-badge.is-disabled') ?? []) {
       badge.disabled = badgeDisabled;
@@ -12772,16 +12762,19 @@ export class ExpandedTimeline {
     return true;
   }
 
-  openRoughCutAdvisor() {
+  openRoughCutAdvisor({ opener = null } = {}) {
     const editor = this.editor;
     if (!editor || !(editor.state?.boxes?.length > 0)) return null;
-    this._closeRoughCutModal?.();
     this._stopInlineVideo();
     this._closeSubPopover();
+    if (typeof editor.openRoughCutAdvisor === 'function') {
+      return editor.openRoughCutAdvisor({ dispatcher: this.root, opener });
+    }
+    this._closeRoughCutModal?.();
     const promise = openRoughCutAdvisorModal({
       editor,
       dispatcher: this.root,
-      opener: this.roughCutBtn,
+      opener,
       onOpen: (closeFn) => { this._closeRoughCutModal = closeFn; },
     });
     promise.finally?.(() => {
@@ -12800,6 +12793,7 @@ export class ExpandedTimeline {
 
   destroy() {
     this._closeRoughCutModal?.();
+    this.editor?._closeRoughCutModal?.();
     this._closeRoughCutModal = null;
     this._endScrub?.();
     this._endDrag?.();

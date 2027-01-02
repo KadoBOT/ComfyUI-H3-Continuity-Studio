@@ -7,6 +7,7 @@ import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
 import * as model from './h3c_timeline_model.mjs?v=1c348a193ba6';
 import {pruneWindows, resolveWindows} from './h3c_audio_windows.mjs?v=6499b3f2a6aa';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
+import {commitWithUndoToast, isEditorReadOnly} from './h3c_history.mjs?v=a95ce4ce3274';
 
 export const STYLE_ID = 'h3c-beat-edit-style';
 export const BEAT_MARKER_PREFIX = 'm_beat_';
@@ -1342,7 +1343,7 @@ export class BeatEditControls {
   }
 
   isReadOnly() {
-    return Boolean(this.editor?.readOnly?.length) || this.editor?.promptDraftsReady?.() === false;
+    return isEditorReadOnly(this.editor);
   }
 
   isReadOnlyForRender() {
@@ -1355,14 +1356,11 @@ export class BeatEditControls {
     return false;
   }
 
-  runUndoable(mutator) {
-    if (this.isReadOnly()) return false;
-    this.editor.host?.undoStep?.();
-    const res = mutator(this.editor.state);
-    this.editor.commit?.();
-    this.editor.host?.undoStep?.();
-    this.render();
-    return res;
+  runUndoable(mutator, options = {}) {
+    const outcome = commitWithUndoToast(this.editor, (state) => mutator(state), options);
+    if (!this.editor || outcome.readOnly || outcome.commitFailed) return false;
+    if (outcome.committed) this.render();
+    return outcome.result;
   }
 
   async handleStampMarkers() {
@@ -1370,10 +1368,18 @@ export class BeatEditControls {
     const found = await this.ensureBeatsForSelected();
     if (!found) return;
     const every = Number(this.markerIntervalSelect.value) || 4;
+    const unit = every === 4 ? 'bar' : 'beat';
     try {
-      const res = this.runUndoable((state) => stampBeatMarkers(state, found.events, {every, clearExisting: true}));
+      const res = this.runUndoable(
+        (state) => stampBeatMarkers(state, found.events, {every, clearExisting: true}),
+        {
+          shouldCommit: (out) => Boolean(out && (out.added > 0 || out.cleared > 0)),
+          toast: (out) => (out.added > 0
+            ? `Stamped ${out.added} ${unit} marker${out.added === 1 ? '' : 's'} from @${found.clip.slot}`
+            : `Cleared ${out.cleared} beat marker${out.cleared === 1 ? '' : 's'}`),
+        },
+      );
       if (res) {
-        const unit = every === 4 ? 'bar' : 'beat';
         this.setStatus(
           `Stamped ${res.added} ${unit} marker${res.added === 1 ? '' : 's'} from @${found.clip.slot}`
           + (res.skippedUser ? ` (${res.skippedUser} manual marker frame${res.skippedUser === 1 ? '' : 's'} preserved).` : '.'),
@@ -1386,7 +1392,10 @@ export class BeatEditControls {
 
   handleClearMarkers() {
     if (this.isReadOnly()) return;
-    const res = this.runUndoable((state) => clearBeatMarkers(state));
+    const res = this.runUndoable((state) => clearBeatMarkers(state), {
+      shouldCommit: (out) => Boolean(out && out.cleared > 0),
+      toast: (out) => `Cleared ${out.cleared} beat marker${out.cleared === 1 ? '' : 's'}`,
+    });
     if (res) {
       this.setStatus(
         `Cleared ${res.cleared} beat marker${res.cleared === 1 ? '' : 's'}`
@@ -1404,6 +1413,7 @@ export class BeatEditControls {
     const hasMultiSelection = (this.editor.selectedIds?.size ?? 0) > 1;
     const scope = hasMultiSelection ? 'selected' : 'unrendered';
     const audioEndFrame = Math.round(((Number(found.clip.start) || 0) + (Number(found.clip.duration) || 0)) * model.FPS);
+    const modeLabel = timing === 'exact' ? 'exact beat frames' : 'H3 phase grid';
     try {
       const res = this.runUndoable((state) => conformClipsToBeats(state, found.events, {
         action: requestedAction,
@@ -1416,12 +1426,22 @@ export class BeatEditControls {
         statusOf: (box) => this.editor.statusOf?.(box) ?? null,
         audioEndFrame,
         trackId: this.editor.trackEditor?.selectedTrack ?? null,
-      }));
+      }), {
+        shouldCommit: (out) => Boolean(out && (out.createdCount > 0 || out.conformedCount > 0)),
+        toast: (out) => {
+          if (out.action === 'subdivide' && out.createdCount > 0 && out.conformedCount === 0) {
+            return `Generated ${out.createdCount} beat-synced clip${out.createdCount === 1 ? '' : 's'} (${modeLabel})`;
+          }
+          if (out.action === 'subdivide' && out.createdCount > 0) {
+            return `Subdivided into ${out.totalClips} beat-synced clips (+${out.createdCount} cuts)`;
+          }
+          return `Conformed ${out.conformedCount} clip${out.conformedCount === 1 ? '' : 's'} to ${beatsPerCut}-beat intervals`;
+        },
+      });
       if (res) {
         if (this.editor.selected >= (this.editor.state.boxes?.length ?? 0)) {
           this.editor.selected = Math.max(0, (this.editor.state.boxes?.length ?? 1) - 1);
         }
-        const modeLabel = timing === 'exact' ? 'exact beat frames' : 'H3 phase grid';
         if (res.action === 'subdivide' && res.createdCount > 0 && res.conformedCount === 0) {
           this.setStatus(`Generated ${res.createdCount} beat-synced clip${res.createdCount === 1 ? '' : 's'} (${modeLabel}).`);
         } else if (res.action === 'subdivide' && res.createdCount > 0) {
@@ -1484,6 +1504,8 @@ export class BeatEditControls {
         const out = applyAdjacentSplitEdit(state, leftIdx, rightIdx, {kind, frames});
         if (this.editor.trackEditor) this.editor.trackEditor.expanded = true;
         return out;
+      }, {
+        toast: (out) => `Applied ${kind.toUpperCase()}-Cut ${out.appliedFrames}f between Clip ${leftIdx + 1} and Clip ${rightIdx + 1}`,
       });
       if (res) {
         this.setStatus(
