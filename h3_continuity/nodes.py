@@ -285,6 +285,9 @@ class SegmentPlan:
     soft_prefix: object = None
     freenoise_window: int = 0
     lora_overrides: list = field(default_factory=list)
+    # Stripped fresh base latents for generative head-extend stitching (runtime-only, never persisted).
+    ge_base_video: torch.Tensor | None = None
+    ge_base_audio: torch.Tensor | None = None
 
     def get(self, key: str, default=None):
         """Read optional runtime/patch metadata from timeline, patch_meta, or dataclass attributes."""
@@ -1250,7 +1253,11 @@ class H3C_SaveSegment(io.ComfyNode):
             if isinstance(ge_stitch, dict) and ge_stitch.get("base_stem"):
                 from . import generative_extend
                 base_stub = {"stem": ge_stitch["base_stem"]}
-                base_video, base_audio = store.load_segment_latents(folder, base_stub)
+                if segment.ge_base_video is not None:
+                    base_video = segment.ge_base_video
+                    base_audio = segment.ge_base_audio
+                else:
+                    base_video, base_audio = store.load_segment_latents(folder, base_stub)
                 stitched = generative_extend.stitch_extended_latents(
                     base_video,
                     base_audio,
@@ -1269,6 +1276,15 @@ class H3C_SaveSegment(io.ComfyNode):
                 base_frames = int(ge_stitch.get("base_frames") or timing.frames_for_tokens(int(base_video.shape[2])))
                 base_waveform = store.load_waveform(folder, base_stub)
                 base_sr = ge_stitch.get("base_audio_sample_rate")
+                strip_ctx = int(ge_stitch.get("base_strip_context_frames") or 0)
+                strip_sr = int(base_sr or sample_rate or 0)
+                if strip_ctx > 0 and base_waveform is not None and strip_sr > 0:
+                    strip_samples = timing.sample_at_frame(strip_ctx, strip_sr)
+                    base_waveform = (
+                        base_waveform[..., strip_samples:]
+                        if strip_samples < base_waveform.shape[-1]
+                        else base_waveform[..., :0]
+                    )
                 if base_waveform is not None or waveform is not None:
                     waveform, sample_rate = media.stitch_extended_waveform(
                         base_waveform,
@@ -2091,6 +2107,23 @@ class H3C_SaveSegment(io.ComfyNode):
                     entry["audio_carried_from"] = flatten_meta["audio_carried_from"]
                 if out_ctx > 0 and flatten_meta.get("audio_pin") is not None:
                     entry["audio_pin"] = copy.deepcopy(flatten_meta["audio_pin"])
+                raw_v_aliases = flatten_meta.get("lineage_aliases")
+                if isinstance(raw_v_aliases, list):
+                    v_aliases = [a for a in raw_v_aliases if isinstance(a, str) and a and a != created]
+                    if v_aliases:
+                        entry["lineage_aliases"] = v_aliases
+                raw_a_aliases = flatten_meta.get("audio_lineage_aliases")
+                if isinstance(raw_a_aliases, list):
+                    a_aliases = [
+                        copy.deepcopy(a)
+                        for a in raw_a_aliases
+                        if isinstance(a, dict)
+                        and isinstance(a.get("created"), str)
+                        and a["created"]
+                        and a["created"] != created
+                    ]
+                    if a_aliases:
+                        entry["audio_lineage_aliases"] = a_aliases
                 if "played" in record and record["played"] is not None:
                     entry["played"] = int(record["played"])
 
@@ -2391,7 +2424,9 @@ def _write_ge_stitched_video(folder, entry, images, fps, crf, waveform, sample_r
     trim_start = int(entry.get("trim_start_frames") or 0)
     front = context + trim_start
     base_frames = int(ge_stitch["base_frames"])
-    base_played = max(1, base_frames - context)
+    base_played = int(ge_stitch.get("base_played") or 0)
+    if base_played < 1:
+        base_played = max(1, base_frames - context)
 
     stitched_images, prior_frame_count = media.stitch_extended_video_frames(
         prior_video_path,
@@ -2405,11 +2440,11 @@ def _write_ge_stitched_video(folder, entry, images, fps, crf, waveform, sample_r
         notes=notes,
         check_cancel=check_cancel,
     )
-    expected_prior_frames = timing.frames_at_fps(base_frames - context, fps)
+    expected_prior_frames = timing.frames_at_fps(base_played, fps)
     if abs(int(prior_frame_count) - expected_prior_frames) > 1:
         raise ValueError(
             f"H3 Save Segment: prior take video {base_video_file!r} decoded to {prior_frame_count} frames at "
-            f"{float(fps):g} fps, expected {expected_prior_frames} (±1) for {base_frames - context} base frames; "
+            f"{float(fps):g} fps, expected {expected_prior_frames} (±1) for {base_played} base frames; "
             f"cannot stitch generative {direction} extend video."
         )
 
@@ -2517,6 +2552,8 @@ def _save_ge_stitched_guides_and_memory(folder, entry, guide_frames, stitched_im
     base_stub = {"stem": ge_stitch["base_stem"]}
     base_frames = int(ge_stitch["base_frames"])
     base_context = int(ge_stitch.get("base_context_frames") or 0)
+    strip_ctx = int(ge_stitch.get("base_strip_context_frames") or 0)
+    base_played = int(ge_stitch.get("base_played") or 0)
     added_frames = int(ge_stitch["added_frames"])
     ext_run_frames = int(ge_stitch["ext_run_frames"])
     context = int(entry["context_frames"])
@@ -2571,15 +2608,16 @@ def _save_ge_stitched_guides_and_memory(folder, entry, guide_frames, stitched_im
                 if idx < added_frames and idx < raw_ext.shape[0]:
                     frame_map[idx] = raw_ext[idx]
                 else:
-                    prior_idx = idx - added_frames
+                    prior_context = base_context + strip_ctx
+                    prior_idx = (idx - added_frames) + strip_ctx
                     if prior_idx in prior_mem_bytes:
                         frame_map[idx] = prior_mem_bytes[prior_idx]
                     elif idx < raw_ext.shape[0]:
                         frame_map[idx] = raw_ext[idx]
                     elif use_stitched_24 and idx >= front and (idx - front) < stitched_images.shape[0]:
                         frame_map[idx] = stitched_images[idx - front]
-                    elif prior_idx >= base_context:
-                        missing_prior_24[idx] = prior_idx - base_context
+                    elif prior_idx >= prior_context:
+                        missing_prior_24[idx] = prior_idx - prior_context
 
         base_video_file = ge_stitch.get("base_video_file")
         prior_video_path = os.path.join(folder, base_video_file) if base_video_file else None
@@ -2659,7 +2697,10 @@ def _save_ge_stitched_guides_and_memory(folder, entry, guide_frames, stitched_im
                 ext_end = min(ext_run_frames, end_idx - ext_start)
                 entry["exit_motion"] = round(media.exit_motion_score(guide_frames[:ext_end], fps=24.0), 4)
         else:
-            if end_idx == total_frames:
+            at_base_tail = end_idx == total_frames or (
+                base_played > 0 and end_idx == front + added_frames + base_played
+            )
+            if at_base_tail:
                 g_last = store.load_continuation_frame(folder, base_stub)
                 if g_last is None and stitched_images is not None and stitched_images.shape[0] > 0:
                     g_last = stitched_images[-1]
@@ -3259,7 +3300,7 @@ def _video_transitions(parts, timeline):
     for idx in range(1, len(parts)):
         prev_entry, _, _, prev_inserted = parts[idx - 1]
         entry, _, _, inserted = parts[idx]
-        if inserted or prev_inserted or "box" in entry or "box" in prev_entry:
+        if prev_entry is None or entry is None or inserted or prev_inserted or "box" in entry or "box" in prev_entry:
             continue
         box_id = (entry.get("timeline") or {}).get("box")
         tr = tr_by_box.get(box_id) if box_id else None
@@ -3640,15 +3681,68 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
                 manifest, spliced, replaced, timeline=timeline, layout_spliced=layout_spliced
             )
             ordered = _slice_parts_to_range(virtual_parts, in_frame, out_frame)
+            total_vframes = sum(p[2] for p in virtual_parts)
             audio_pad = ct.audio_range_pad(getattr(timeline, "cut_transitions", None)) if timeline is not None else 0
             if audio_pad > 0:
-                total_vframes = sum(p[2] for p in virtual_parts)
                 pad_in, pad_out = ct.padded_audio_range(in_frame, out_frame, total_vframes, pad=audio_pad)
                 audio_ordered = _slice_parts_to_range(virtual_parts, pad_in, pad_out, allow_missing=True)
                 audio_trim = (in_frame - pad_in, out_frame - in_frame)
             else:
                 audio_ordered = None
                 audio_trim = None
+            video_ordered = ordered
+            video_output_trim = None
+            video_clock_origin = None
+            visual_pad = ct.visual_range_pad(getattr(timeline, "cut_transitions", None)) if timeline is not None else 0
+            if visual_pad > 0:
+                vpad_in, vpad_out = ct.padded_visual_range(in_frame, out_frame, total_vframes, pad=visual_pad)
+                raw_vparts = _slice_parts_to_range(virtual_parts, vpad_in, vpad_out, allow_missing=True)
+                part_spans = []
+                cur = vpad_in
+                for part in raw_vparts:
+                    part_spans.append((cur, cur + part[2], part))
+                    cur += part[2]
+                in_range_idxs = [
+                    i for i, (p_start, p_end, _) in enumerate(part_spans)
+                    if p_end > in_frame and p_start < out_frame
+                ]
+                if in_range_idxs:
+                    def _has_video_media(part):
+                        entry = part[0]
+                        if not isinstance(entry, dict) or not isinstance(entry.get("video"), dict):
+                            return False
+                        vfile = entry["video"].get("file")
+                        return bool(vfile) and os.path.isfile(os.path.join(folder, vfile))
+
+                    lo_i = in_range_idxs[0]
+                    while lo_i > 0 and _has_video_media(part_spans[lo_i - 1][2]):
+                        lo_i -= 1
+                    hi_i = in_range_idxs[-1]
+                    while hi_i + 1 < len(part_spans) and _has_video_media(part_spans[hi_i + 1][2]):
+                        hi_i += 1
+                    cand_vparts = [p for _, _, p in part_spans[lo_i:hi_i + 1]]
+                    eff_pad_in = part_spans[lo_i][0]
+                    eff_pad_out = part_spans[hi_i][1]
+                    if (eff_pad_in < in_frame or eff_pad_out > out_frame) and any(
+                        item is not None for item in _video_transitions(cand_vparts, timeline)
+                    ):
+                        from fractions import Fraction
+                        video_ordered = cand_vparts
+                        first_clip_tl_start = eff_pad_in
+                        first_clip_full_first = 0
+                        vcur = 0
+                        for vpart in virtual_parts:
+                            vcount = vpart[2]
+                            if vcur <= eff_pad_in < vcur + vcount:
+                                first_clip_tl_start = vcur
+                                first_clip_full_first = vpart[1]
+                                break
+                            vcur += vcount
+                        video_output_trim = (eff_pad_in, in_frame, out_frame)
+                        clip0_clock = Fraction(first_clip_tl_start, timing.FPS)
+                        video_clock_origin = (
+                            (clip0_clock, first_clip_full_first) if first_clip_full_first else clip0_clock
+                        )
             movie_offset = _leading_movie_frames(virtual_parts, in_frame)
             soundtrack_parts = audio_parts(manifest, ordered, timeline=timeline) if soundtrack else None
             full_soundtrack_parts = _virtual_audio_parts(manifest, virtual_parts, timeline=timeline) if soundtrack else None
@@ -3660,6 +3754,9 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
             )
         else:
             ordered = ordered_parts(manifest, spliced, replaced, timeline=timeline, loop_trim=loop_trim)
+            video_ordered = ordered
+            video_output_trim = None
+            video_clock_origin = None
             audio_ordered = None
             audio_trim = None
             movie_offset = 0
@@ -3679,10 +3776,11 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
                 soundtrack_clip_spans = None
     except ValueError as error:
         return None, _not_rebuilt(error)
-    raw_seams = _video_seams(folder, ordered)
+    raw_seams = _video_seams(folder, video_ordered)
     has_active_seams = any(item is not None for item in raw_seams)
-    raw_transitions = _video_transitions(ordered, timeline)
+    raw_transitions = _video_transitions(video_ordered, timeline)
     has_active_transitions = any(item is not None for item in raw_transitions)
+    ordered_transitions = raw_transitions if video_ordered is ordered else _video_transitions(ordered, timeline)
     deferred_audio = None
     gen_audio = None
     slot_audios = {}
@@ -3732,7 +3830,7 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
             clip_spans=clip_spans,
         )
     window_scenes = (
-        sequence_mastering.window_scenes_for_ordered_parts(ordered, timeline=timeline)
+        sequence_mastering.window_scenes_for_ordered_parts(video_ordered, timeline=timeline)
         if sequence_mastering.is_video_active(mastering_opts)
         else None
     )
@@ -3740,7 +3838,7 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
     seam_boundaries = export_seams.boundaries_from_ordered_parts(
         ordered,
         timeline=timeline,
-        transitions=raw_transitions if has_active_transitions else None,
+        transitions=ordered_transitions if any(item is not None for item in ordered_transitions) else None,
     )
     return {"folder": folder, "name": name, "manifest": manifest, "segments": copy.deepcopy(segments),
             "segment_indices": [seg["index"] for seg in segments] if has_range else None,
@@ -3753,7 +3851,9 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
             "has_active_transitions": has_active_transitions, "cut_transitions": ct_fp,
             "loop_trim": bool(loop_trim), "delivery": spec, "timeline": timeline,
             "active_bridges": active_bridge_ids,
-            "windows": _video_windows(folder, ordered),
+            "windows": _video_windows(folder, video_ordered),
+            "output_trim": video_output_trim,
+            "clock_origin": video_clock_origin,
             "seam_boundaries": seam_boundaries,
             "seams": raw_seams if blend_seams else None,
             "transitions": raw_transitions if has_active_transitions else None,
@@ -3959,6 +4059,10 @@ def _finish_full_video(plan):
         kwargs["transitions"] = transitions
     if caption_renderer is not None:
         kwargs["caption_burn_in"] = caption_renderer
+    if plan.get("output_trim") is not None:
+        kwargs["output_trim"] = plan["output_trim"]
+    if plan.get("clock_origin") is not None:
+        kwargs["clock_origin"] = plan["clock_origin"]
     if plan.get("check_cancel") is not None:
         kwargs["check_cancel"] = plan["check_cancel"]
     staged = None
