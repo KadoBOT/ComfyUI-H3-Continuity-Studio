@@ -32,7 +32,7 @@ Top tabs switch the centre workspace while the Timeline dock and its transport b
 
 | View | Use it to |
 | --- | --- |
-| **Viewer** | Watch the **Full video** (or **Video so far**), the selected **Clip take**, a rendered **Bridge** (`Bridge → Clip N`), **Compare A/B**, or live denoising previews (with **Stop** and a **PiP** pop-out button to keep watching while editing other tabs), plus viewer zoom/pan and framing guides (Sequence, Compare, and single-clip Take, Bridge, and Patch views), **Open in new tab**, **Download**, and **Pin moment for…**. |
+| **Viewer** | Watch the **Full video** (or **Video so far**), the selected **Clip take**, a rendered **Bridge** (`Bridge → Clip N`), **Compare A/B**, or live denoising previews (with **Stop** and a **PiP** pop-out button to keep watching while editing other tabs), plus viewer zoom/pan, framing guides, a collapsible docked **Scopes** drawer (Waveform, RGB Parade, Histogram, Vectorscope, and Quad in Sequence and Compare views), **Open in new tab**, **Download**, and **Pin moment for…**. |
 | **Storyboard** | Review and arrange every clip in a scene-grouped shot-card grid with incoming/outgoing thumbnails, join controls, drag or button reordering, inline prompt editing, and click-to-play video previews while keeping the right Inspector synced. |
 | **Story** | Write a full timed story with AI (**Write Full Story**) or work stage-by-stage with duration/pacing controls, creative brief, synced visual style, idea images, editable [Outline beats, continuity notes, and checkpoints](../story/writer.md) (`Brief | Outline | Continuity | Checkpoints`), and configure the AI provider (**ComfyUI Generate Text node** vs **External AI service**), **Thinking** effort, and **Chunk AI media mode**. |
 | **Cast** | Generate, extract, or sync Cast entries with the **AI Cast Director** and edit the [Cast Entity Registry](../story/cast.md): characters, places, props, visual style, looks, voice clips, and AI field assist, with a **Prepare references** shortcut to the **References** workspace. |
@@ -63,6 +63,13 @@ Across the **Viewer**'s video modes—sequential **Full video / Video so far**, 
     - Zoom, pan, and framing guides are available across sequential **Full video / Video so far**, **Compare A/B** (Split Wipe, Side-by-side, and Flip), and single-clip **Clip take**, **Bridge**, and **Patch** views. Only live denoising previews remain unzoomed.
     - Opening an interactive stage overlay (the Patch spatial mask editor or stage box annotations) resets viewer zoom to **Fit (100%)** and temporarily blocks zoom, pan, and double-click reset so drawn coordinates stay aligned with the frame.
     - Passive stage mask previews hide automatically while the viewer is zoomed or panned away from **Fit (100%)** and reappear as soon as you reset to **Fit (100%)**.
+
+### Viewer scopes drawer
+
+In sequential **Full video / Video so far** and **Compare A/B** views, click **Scopes** in the viewer control bar to toggle a collapsible docked Rec. 709 telemetry drawer beneath the stage (closed by default with zero background sampling until opened):
+
+- **Scope modes:** Switch between **Waveform** (0–100 IRE luma), **Parade** (R/G/B 0–100 IRE), **Histogram** (RGB + luma with live **Clip Hi** / **Clip Lo** percentages), **Vectorscope** (Rec. 709 `R`/`Mg`/`B`/`Cy`/`G`/`Yl` 75% targets and skin-tone I-line), and **Quad** (2×2 simultaneous view), and adjust **Trace** brightness to inspect faint signal detail.
+- **Compare A/B source selector:** In **Compare A/B**, switch scopes between paired **A + B** columns, **Take A**, or **Take B**—staying synced with **Swap**, **Flip** layout, and **Lead-in** pre-roll across the cut. Your open state, mode, trace brightness, and source selection persist locally in browser `localStorage`.
 
 ## Right: Contextual Inspector
 
