@@ -214,6 +214,13 @@ def _normalize_speed(raw_speed: Any, freeze: Any) -> float:
     return DEFAULT_CLIP_SPEED
 
 
+def _normalize_reverse(raw_reverse: Any, freeze: Any) -> bool:
+    """Return effective reverse playback flag (False when unset or freeze hold)."""
+    if isinstance(freeze, dict):
+        return False
+    return bool(raw_reverse)
+
+
 def _retimed_frames(trimmed_frames: int, speed: float) -> int:
     """Output frame count for `trimmed_frames` played at constant `speed` (half-up rounding matching clip_edits/JS)."""
     if trimmed_frames <= 0:
@@ -326,6 +333,7 @@ def normalize_preflight_timeline(timeline: Any, *, context_frames: int | None = 
                 "trim_out": int(raw["trim_out"]) if type(raw.get("trim_out")) is int else None,
                 "freeze": norm_freeze,
                 "speed": _normalize_speed(raw.get("speed"), norm_freeze),
+                "reverse": _normalize_reverse(raw.get("reverse"), norm_freeze),
                 "source_take": str(raw["source_take"]) if isinstance(raw.get("source_take"), str) and raw["source_take"] else None,
                 "patches_count": patches_count,
                 "track": str(raw["track"]) if isinstance(raw.get("track"), str) else None,
@@ -354,6 +362,7 @@ def normalize_preflight_timeline(timeline: Any, *, context_frames: int | None = 
     trim_out_list = getattr(timeline, "trim_out", None) or []
     freeze_list = getattr(timeline, "freeze", None) or []
     speed_list = getattr(timeline, "speed", None) or []
+    reverse_list = getattr(timeline, "reverse", None) or []
     source_take_list = getattr(timeline, "source_take", None) or []
     patches_list = getattr(timeline, "patches", None) or []
     placements_map = getattr(timeline, "placements", None) or {}
@@ -377,6 +386,7 @@ def normalize_preflight_timeline(timeline: Any, *, context_frames: int | None = 
         raw_t_out = trim_out_list[idx] if idx < len(trim_out_list) else None
         raw_freeze = freeze_list[idx] if idx < len(freeze_list) else None
         raw_speed = speed_list[idx] if idx < len(speed_list) else None
+        raw_reverse = reverse_list[idx] if idx < len(reverse_list) else False
         raw_take = source_take_list[idx] if idx < len(source_take_list) else None
         raw_patches = patches_list[idx] if idx < len(patches_list) else None
         memories = [
@@ -408,6 +418,7 @@ def normalize_preflight_timeline(timeline: Any, *, context_frames: int | None = 
             "trim_out": int(raw_t_out) if type(raw_t_out) is int else None,
             "freeze": norm_freeze,
             "speed": _normalize_speed(raw_speed, norm_freeze),
+            "reverse": _normalize_reverse(raw_reverse, norm_freeze),
             "source_take": str(raw_take) if isinstance(raw_take, str) and raw_take else None,
             "patches_count": len(raw_patches) if isinstance(raw_patches, list) else 0,
             "track": str(placement["track"]) if isinstance(placement, dict) and isinstance(placement.get("track"), str) else None,
@@ -859,6 +870,20 @@ def _shown_by_picture(
     return bool(mentioned & set(own))
 
 
+def _effective_source_frames(norm: dict, layout: dict, source: int) -> int:
+    """Effective clip span for FramePack pin bounds and landmark offsets.
+
+    Mirrors `framepack_memory._effective_source_frames`: returns `visible` when the
+    source clip is retimed (`speed != 1.0` or `reverse`), and `played` otherwise.
+    """
+    box = norm["boxes"][source]
+    source_retimed = (
+        box.get("speed", DEFAULT_CLIP_SPEED) != DEFAULT_CLIP_SPEED
+        or bool(box.get("reverse", False))
+    )
+    return int(layout["visible"][source] if source_retimed else layout["played"][source])
+
+
 def _memory_source_dependencies(norm: dict, layout: dict, index: int, plan: dict | None = None) -> list[tuple[int, str]]:
     """Return upstream `(source_box_index, dependency_kind)` pairs referenced by `index`."""
     boxes = norm["boxes"]
@@ -951,7 +976,7 @@ def _memory_source_dependencies(norm: dict, layout: dict, index: int, plan: dict
         index_by_id = layout["index_by_id"]
         is_tracks = layout["is_tracks"]
         starts = layout["starts"]
-        played = layout["played"]
+        effective_frames = [_effective_source_frames(norm, layout, i) for i in range(len(boxes))]
         scope = _layout_track_scope(norm, layout)
         is_new_scene_cut = bool(box["cut"] and box["new_scene"])
 
@@ -965,7 +990,7 @@ def _memory_source_dependencies(norm: dict, layout: dict, index: int, plan: dict
             if earlier:
                 tier0 = (scene_start, 0)
                 prev_scene = earlier[-1]
-                prev_played = played[prev_scene]
+                prev_played = effective_frames[prev_scene]
                 if box["cut"]:
                     tier2 = (prev_scene, max(0, prev_played - 5))
                 else:
@@ -974,7 +999,7 @@ def _memory_source_dependencies(norm: dict, layout: dict, index: int, plan: dict
                         tier2 = (prev_scene, max(0, pre_carry_end - 5))
 
                 for src in earlier:
-                    src_played = played[src]
+                    src_played = effective_frames[src]
                     mid_frame = max(0, min(max(0, src_played - 5), src_played // 2))
                     pool_map[(src, mid_frame)] = {
                         "source": src,
@@ -998,7 +1023,7 @@ def _memory_source_dependencies(norm: dict, layout: dict, index: int, plan: dict
                 if place_matches:
                     tier0 = (place_matches[0], 0)
                     for src in place_matches[1:]:
-                        src_played = played[src]
+                        src_played = effective_frames[src]
                         mid_frame = max(0, min(max(0, src_played - 5), src_played // 2))
                         pool_map[(src, mid_frame)] = {
                             "source": src,
@@ -1037,7 +1062,7 @@ def _memory_source_dependencies(norm: dict, layout: dict, index: int, plan: dict
                     position=index_by_id,
                     scope=scope,
                     look_start=look_start,
-                    played_frames_fn=lambda src: played[src],
+                    played_frames_fn=lambda src: effective_frames[src],
                 )
                 chosen_src_frame: tuple[int, int] | None = None
                 if valid_pins:
@@ -1048,7 +1073,7 @@ def _memory_source_dependencies(norm: dict, layout: dict, index: int, plan: dict
                         if not _look_scope.in_look_window(src, index, look_start, scope=scope):
                             continue
                         if eid in _framepack_box_entities(norm, src):
-                            chosen_src_frame = (src, max(0, played[src] - 5))
+                            chosen_src_frame = (src, max(0, effective_frames[src] - 5))
                             break
                 if chosen_src_frame is not None:
                     c_src, c_frame = chosen_src_frame
@@ -1071,7 +1096,7 @@ def _memory_source_dependencies(norm: dict, layout: dict, index: int, plan: dict
             else:
                 if starts[p_idx] + p_frame >= starts[index]:
                     continue
-            if 0 <= p_frame < played[p_idx]:
+            if 0 <= p_frame < effective_frames[p_idx]:
                 pool_map[(p_idx, p_frame)] = {
                     "source": p_idx,
                     "frame": p_frame,

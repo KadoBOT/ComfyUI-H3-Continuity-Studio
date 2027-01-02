@@ -415,6 +415,11 @@ function normalizeSpeed(rawSpeed, freeze) {
   return DEFAULT_CLIP_SPEED;
 }
 
+function normalizeReverse(rawReverse, freeze) {
+  if (isRecord(freeze)) return false;
+  return Boolean(rawReverse);
+}
+
 function retimedFrames(trimmedFrames, speed) {
   if (trimmedFrames <= 0) return 0;
   const rate = Number(speed);
@@ -500,6 +505,7 @@ export function normalizePreflightTimeline(timeline, {contextFrames = null} = {}
       trim_out: Number.isInteger(raw.trim_out) ? raw.trim_out : null,
       freeze: normFreeze,
       speed: normalizeSpeed(raw.speed, normFreeze),
+      reverse: normalizeReverse(raw.reverse, normFreeze),
       source_take: typeof raw.source_take === 'string' && raw.source_take ? raw.source_take : null,
       patches_count: patchesCount,
       track: typeof raw.track === 'string' ? raw.track : null,
@@ -1074,6 +1080,15 @@ function shownByPicture(box, indexById, index, ent, scope = null) {
   return own.some((slot) => mentioned.has(slot));
 }
 
+function effectiveSourceFrames(norm, layout, source) {
+  const box = norm.boxes[source];
+  const sourceRetimed = (
+    (box.speed ?? DEFAULT_CLIP_SPEED) !== DEFAULT_CLIP_SPEED
+    || Boolean(box.reverse)
+  );
+  return sourceRetimed ? layout.visible[source] : layout.played[source];
+}
+
 function memorySourceDependencies(norm, layout, index, plan = null) {
   const {boxes} = norm;
   const box = boxes[index];
@@ -1156,7 +1171,8 @@ function memorySourceDependencies(norm, layout, index, plan = null) {
     }
   } else if (mem === 'framepack') {
     const byId = norm.bible_entities;
-    const {indexById, isTracks, starts, played} = layout;
+    const {indexById, isTracks, starts} = layout;
+    const effectiveFrames = boxes.map((_, i) => effectiveSourceFrames(norm, layout, i));
     const scope = layoutTrackScope(norm, layout);
     const isNewSceneCut = Boolean(box.cut && box.new_scene);
 
@@ -1171,7 +1187,7 @@ function memorySourceDependencies(norm, layout, index, plan = null) {
       if (earlier.length > 0) {
         tier0 = [sceneStart, 0];
         const prevScene = earlier[earlier.length - 1];
-        const prevPlayed = played[prevScene];
+        const prevPlayed = effectiveFrames[prevScene];
         if (box.cut) {
           tier2 = [prevScene, Math.max(0, prevPlayed - 5)];
         } else {
@@ -1181,7 +1197,7 @@ function memorySourceDependencies(norm, layout, index, plan = null) {
           }
         }
         for (const src of earlier) {
-          const srcPlayed = played[src];
+          const srcPlayed = effectiveFrames[src];
           const midFrame = Math.max(0, Math.min(Math.max(0, srcPlayed - 5), Math.floor(srcPlayed / 2)));
           poolMap.set(poolKey(src, midFrame), {
             source: src,
@@ -1209,7 +1225,7 @@ function memorySourceDependencies(norm, layout, index, plan = null) {
           tier0 = [placeMatches[0], 0];
           for (let k = 1; k < placeMatches.length; k += 1) {
             const src = placeMatches[k];
-            const srcPlayed = played[src];
+            const srcPlayed = effectiveFrames[src];
             const midFrame = Math.max(0, Math.min(Math.max(0, srcPlayed - 5), Math.floor(srcPlayed / 2)));
             poolMap.set(poolKey(src, midFrame), {
               source: src,
@@ -1243,7 +1259,7 @@ function memorySourceDependencies(norm, layout, index, plan = null) {
         const ent = byId.get(eid);
         if (!ent) continue;
         const {lookStart} = activeLookInfo(ent, indexById, index, scope);
-        const bestPin = bestEntityPin(validEntityPins(ent, indexById, index, {scope, lookStart, played}));
+        const bestPin = bestEntityPin(validEntityPins(ent, indexById, index, {scope, lookStart, played: effectiveFrames}));
         let chosenSrcFrame = null;
         if (bestPin != null) {
           chosenSrcFrame = [bestPin[1], bestPin[3]];
@@ -1252,7 +1268,7 @@ function memorySourceDependencies(norm, layout, index, plan = null) {
             const src = trackBefore[p];
             if (!inLookWindow(src, index, lookStart, scope)) continue;
             if (framepackBoxEntities(norm, src).has(eid)) {
-              chosenSrcFrame = [src, Math.max(0, played[src] - 5)];
+              chosenSrcFrame = [src, Math.max(0, effectiveFrames[src] - 5)];
               break;
             }
           }
@@ -1289,7 +1305,7 @@ function memorySourceDependencies(norm, layout, index, plan = null) {
       } else {
         if (starts[pIdx] + pFrame >= starts[index]) continue;
       }
-      if (pFrame >= 0 && pFrame < played[pIdx]) {
+      if (pFrame >= 0 && pFrame < effectiveFrames[pIdx]) {
         poolMap.set(poolKey(pIdx, pFrame), {
           source: pIdx,
           frame: pFrame,
