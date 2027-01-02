@@ -24,6 +24,7 @@ def extend_clip(
     halo_ticks: int = generative_extend.DEFAULT_HALO_TICKS,
     extend_prompt: str = "",
     seed: int | None = None,
+    rendered_extend_done: str | None = None,
 ) -> generative_extend.GenerativeExtendPlan:
     """Apply a bidirectional NLE `extend_clip` (`head` or `tail`) edit to `document`, raising `APIError` on bad input."""
     try:
@@ -42,6 +43,7 @@ def extend_clip(
             halo_ticks=halo_ticks,
             extend_prompt=extend_prompt,
             seed=seed,
+            rendered_extend_done=rendered_extend_done,
         )
     except ValueError as err:
         raise APIError("invalid_arguments", str(err), status=400) from err
