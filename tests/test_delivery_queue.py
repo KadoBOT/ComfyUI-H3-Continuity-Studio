@@ -461,6 +461,635 @@ class DeliveryQueueTest(unittest.TestCase):
         self.assertEqual(encode_counts, {"seq_a": 1, "seq_b": 1})
         self.assertEqual(events, [("start", "seq_a"), ("end", "seq_a"), ("start", "seq_b"), ("end", "seq_b")])
 
+    def test_cancel_running_background_encode_unblocks_next_job_and_removes_tmp(self) -> None:
+        folder = os.path.join(self._tmpdir.name, "output", "h3_sequences", "seq_alpha")
+        os.makedirs(folder, exist_ok=True)
+        tmp_path = os.path.join(folder, "seq_alpha_prores.tmp.mov")
+        bg_started = threading.Event()
+        bg_exited = threading.Event()
+        state_lock = threading.Lock()
+        active_threads: dict[str, threading.Thread] = {}
+        second_started = threading.Event()
+
+        class RequestCancelled(Exception):
+            pass
+
+        def is_building(f: str) -> bool:
+            with state_lock:
+                t = active_threads.get(f)
+                return bool(t is not None and t.is_alive())
+
+        def wait_folder(f: str, timeout: float = 0.1) -> None:
+            with state_lock:
+                t = active_threads.get(f)
+            if t is not None and t.is_alive():
+                t.join(timeout)
+
+        def fake_build(body, *, cancelled=None):
+            prof = body.get("profile") or "h264_mp4"
+            if prof == "prores_422_mov":
+                def _encode():
+                    try:
+                        with open(tmp_path, "wb") as fp:
+                            fp.write(b"partial-frame-data")
+                        bg_started.set()
+                        for _ in range(500):
+                            if cancelled is not None and cancelled.is_set():
+                                raise RequestCancelled()
+                            time.sleep(0.01)
+                    except RequestCancelled:
+                        pass
+                    finally:
+                        if os.path.exists(tmp_path):
+                            os.remove(tmp_path)
+                        bg_exited.set()
+
+                t = threading.Thread(target=_encode, daemon=True)
+                with state_lock:
+                    active_threads[folder] = t
+                t.start()
+                return {"ok": True, "delivery_video": {"building": True}}
+
+            second_started.set()
+            return {
+                "ok": True,
+                "delivery_video": {
+                    "building": False,
+                    "file": {
+                        "filename": "seq_alpha_second.mov",
+                        "subfolder": "h3_sequences/seq_alpha",
+                        "type": "output",
+                    },
+                },
+            }
+
+        async def _run():
+            runner = self.dq.DeliveryQueueRunner(
+                db_path=self.db_path,
+                build_fn=fake_build,
+                folder_fn=lambda seq: folder,
+                is_building_folder_fn=is_building,
+                wait_fn=wait_folder,
+                check_available=False,
+            )
+            jobs = await runner.enqueue_jobs(
+                {
+                    **self._base_payload(),
+                    "jobs": [
+                        {"profile": "prores_422_mov"},
+                        {"profile": "prores_422_hq_mov"},
+                    ],
+                }
+            )
+            j1, j2 = jobs[0]["id"], jobs[1]["id"]
+            await runner.start_queue()
+            while not bg_started.is_set():
+                await asyncio.sleep(0.01)
+
+            t0 = time.monotonic()
+            res = await runner.cancel_job(j1)
+            self.assertTrue(res["cancel_requested"])
+            await runner.wait_idle(timeout=5.0)
+            elapsed = time.monotonic() - t0
+
+            self.assertLess(elapsed, 1.5)
+            self.assertTrue(bg_exited.is_set())
+            self.assertFalse(os.path.exists(tmp_path))
+            self.assertTrue(second_started.is_set())
+            self.assertEqual(self.dq.get_job(j1, db_path=self.db_path)["state"], "cancelled")
+            self.assertEqual(self.dq.get_job(j2, db_path=self.db_path)["state"], "succeeded")
+
+        asyncio.run(_run())
+
+    def test_claim_to_cancel_race_window_does_not_drop_cancel(self) -> None:
+        from unittest import mock
+
+        claimed_ev = threading.Event()
+        release_claim_ev = threading.Event()
+        real_claim = self.dq.claim_next_queued_job
+        build_calls: list[str] = []
+        claimed_once = {"done": False}
+
+        def intercepted_claim(*args, **kwargs):
+            job = real_claim(*args, **kwargs)
+            if job is not None and not claimed_once["done"]:
+                claimed_once["done"] = True
+                # Pause AFTER SQLite commits state='running' and BEFORE _worker_loop publishes _active_job_id.
+                claimed_ev.set()
+                release_claim_ev.wait(timeout=5.0)
+            return job
+
+        def fake_build(body, *, cancelled=None):
+            build_calls.append(str(body.get("profile") or ""))
+            return {
+                "ok": True,
+                "delivery_video": {
+                    "building": False,
+                    "file": {"filename": "retry_ok.mov", "subfolder": "h3_sequences/seq_alpha", "type": "output"},
+                },
+            }
+
+        async def _run():
+            runner = self.dq.DeliveryQueueRunner(
+                db_path=self.db_path,
+                build_fn=fake_build,
+                folder_fn=lambda seq: None,
+                is_building_folder_fn=lambda folder: False,
+                check_available=False,
+            )
+            job = (await runner.enqueue_jobs(self._base_payload(profile="prores_422_mov")))[0]
+            job_id = job["id"]
+
+            with mock.patch.object(self.dq, "claim_next_queued_job", side_effect=intercepted_claim):
+                await runner.start_queue()
+                while not claimed_ev.is_set():
+                    await asyncio.sleep(0.01)
+
+                # _active_job_id is NOT published yet, while SQLite already has state='running'.
+                self.assertIsNone(runner.active_job_id())
+                cancel_res = await runner.cancel_job(job_id)
+                self.assertEqual(cancel_res["state"], "running")
+                self.assertTrue(cancel_res["cancel_requested"])
+
+                release_claim_ev.set()
+                await runner.wait_idle(timeout=5.0)
+
+            self.assertEqual(build_calls, [])
+            final = self.dq.get_job(job_id, db_path=self.db_path)
+            self.assertEqual(final["state"], "cancelled")
+
+            # Retrying the same job ID afterwards must NOT inherit stale pending cancellation.
+            await runner.retry_job(job_id, auto_start=True)
+            await runner.wait_idle(timeout=5.0)
+            self.assertEqual(build_calls, ["prores_422_mov"])
+            self.assertEqual(self.dq.get_job(job_id, db_path=self.db_path)["state"], "succeeded")
+
+        asyncio.run(_run())
+
+    def test_start_queue_runs_zero_sqlite_reads_on_event_loop_thread(self) -> None:
+        from unittest import mock
+
+        recorded_tids: list[int] = []
+        real_list_jobs = self.dq.list_jobs
+
+        def spy_list_jobs(*args, **kwargs):
+            recorded_tids.append(threading.get_ident())
+            return real_list_jobs(*args, **kwargs)
+
+        def fake_build(body, *, cancelled=None):
+            return {
+                "ok": True,
+                "delivery_video": {
+                    "building": False,
+                    "file": {"filename": "ok.mov", "subfolder": "h3_sequences/seq_alpha", "type": "output"},
+                },
+            }
+
+        async def _run():
+            loop_tid = threading.get_ident()
+            runner = self.dq.DeliveryQueueRunner(
+                db_path=self.db_path,
+                build_fn=fake_build,
+                folder_fn=lambda seq: None,
+                is_building_folder_fn=lambda folder: False,
+                check_available=False,
+            )
+            await runner.enqueue_jobs(self._base_payload(profile="prores_422_mov"))
+            recorded_tids.clear()
+            with mock.patch.object(self.dq, "list_jobs", side_effect=spy_list_jobs):
+                started, jobs = await runner.start_queue(sequence="seq_alpha")
+            self.assertTrue(started)
+            self.assertEqual(len(jobs), 1)
+            self.assertTrue(recorded_tids, "Expected start_queue to query list_jobs via executor")
+            self.assertNotIn(loop_tid, recorded_tids, "start_queue executed synchronous SQLite read on event loop thread")
+            await runner.wait_idle(timeout=5.0)
+
+        asyncio.run(_run())
+
+    def test_has_queued_jobs_filters_by_state_and_sequence(self) -> None:
+        self.assertFalse(self.dq.has_queued_jobs(db_path=self.db_path))
+        self.assertFalse(self.dq.has_queued_jobs(sequence="seq_alpha", db_path=self.db_path))
+
+        alpha = self.dq.enqueue_jobs(
+            self._base_payload(name="seq_alpha", profile="prores_422_mov"),
+            check_available=False,
+            db_path=self.db_path,
+        )[0]
+        self.assertTrue(self.dq.has_queued_jobs(db_path=self.db_path))
+        self.assertTrue(self.dq.has_queued_jobs(sequence="seq_alpha", db_path=self.db_path))
+        self.assertTrue(self.dq.has_queued_jobs(sequence="  seq_alpha  ", db_path=self.db_path))
+        self.assertTrue(self.dq.has_queued_jobs(sequence="   ", db_path=self.db_path))
+        self.assertFalse(self.dq.has_queued_jobs(sequence="seq_beta", db_path=self.db_path))
+
+        # Claiming moves the row to 'running'; no queued jobs remain.
+        claimed = self.dq.claim_next_queued_job(db_path=self.db_path)
+        self.assertIsNotNone(claimed)
+        self.assertEqual(claimed["id"], alpha["id"])
+        self.assertFalse(self.dq.has_queued_jobs(db_path=self.db_path))
+        self.assertFalse(self.dq.has_queued_jobs(sequence="seq_alpha", db_path=self.db_path))
+
+    def test_start_queue_single_list_jobs_and_non_blocking_during_sqlite_io(self) -> None:
+        from unittest import mock
+
+        query_entered = threading.Event()
+        release_query = threading.Event()
+        list_calls: list[dict] = []
+        real_list_jobs = self.dq.list_jobs
+
+        def blocking_list_jobs(*args, **kwargs):
+            list_calls.append({"args": args, "kwargs": kwargs, "tid": threading.get_ident()})
+            query_entered.set()
+            release_query.wait(timeout=5.0)
+            return real_list_jobs(*args, **kwargs)
+
+        def fake_build(body, *, cancelled=None):
+            return {
+                "ok": True,
+                "delivery_video": {
+                    "building": False,
+                    "file": {"filename": "ok.mov", "subfolder": "h3_sequences/seq_alpha", "type": "output"},
+                },
+            }
+
+        async def _run():
+            loop_tid = threading.get_ident()
+            runner = self.dq.DeliveryQueueRunner(
+                db_path=self.db_path,
+                build_fn=fake_build,
+                folder_fn=lambda seq: None,
+                is_building_folder_fn=lambda folder: False,
+                check_available=False,
+            )
+            await runner.enqueue_jobs(self._base_payload(profile="prores_422_mov"))
+
+            ticks = 0
+
+            async def ticker():
+                nonlocal ticks
+                while not release_query.is_set():
+                    ticks += 1
+                    await asyncio.sleep(0.005)
+
+            with mock.patch.object(self.dq, "list_jobs", side_effect=blocking_list_jobs):
+                start_task = asyncio.create_task(runner.start_queue(sequence="seq_alpha", include_jobs=True))
+                tick_task = asyncio.create_task(ticker())
+
+                # Wait until the offloaded SQLite query is actively blocked in the executor.
+                deadline = time.monotonic() + 2.0
+                while not query_entered.is_set() and time.monotonic() < deadline:
+                    await asyncio.sleep(0.005)
+                self.assertTrue(query_entered.is_set())
+
+                # While SQLite I/O is blocked, is_running() must not block on _state_lock
+                # and concurrent asyncio tasks must continue making progress.
+                t0 = time.monotonic()
+                running_during_io = runner.is_running()
+                is_running_elapsed = time.monotonic() - t0
+                self.assertFalse(running_during_io)
+                self.assertLess(is_running_elapsed, 0.1)
+
+                ticks_before = ticks
+                await asyncio.sleep(0.03)
+                self.assertGreater(ticks, ticks_before, "Event loop stalled while start_queue SQLite I/O ran")
+
+                release_query.set()
+                started, jobs = await start_task
+                await tick_task
+
+            self.assertTrue(started)
+            self.assertEqual(len(jobs), 1)
+            self.assertEqual(len(list_calls), 1, "start_queue(include_jobs=True) must execute list_jobs only once")
+            self.assertNotEqual(list_calls[0]["tid"], loop_tid)
+            await runner.wait_idle(timeout=5.0)
+
+        asyncio.run(_run())
+
+    def test_start_queue_include_jobs_false_and_auto_start_callers_use_has_queued_jobs(self) -> None:
+        from unittest import mock
+
+        def fake_build(body, *, cancelled=None):
+            return {
+                "ok": True,
+                "delivery_video": {
+                    "building": False,
+                    "file": {"filename": "ok.mov", "subfolder": "h3_sequences/seq_alpha", "type": "output"},
+                },
+            }
+
+        async def _run():
+            runner = self.dq.DeliveryQueueRunner(
+                db_path=self.db_path,
+                build_fn=fake_build,
+                folder_fn=lambda seq: None,
+                is_building_folder_fn=lambda folder: False,
+                check_available=False,
+            )
+
+            # 1. Direct start_queue(include_jobs=False) uses has_queued_jobs and skips list_jobs.
+            job1 = (await runner.enqueue_jobs(self._base_payload(profile="prores_422_mov")))[0]
+            with (
+                mock.patch.object(self.dq, "list_jobs", side_effect=AssertionError("list_jobs should not be called")),
+                mock.patch.object(self.dq, "has_queued_jobs", wraps=self.dq.has_queued_jobs) as spy_has,
+            ):
+                started, jobs = await runner.start_queue(sequence="seq_alpha", include_jobs=False)
+                self.assertTrue(started)
+                self.assertEqual(jobs, [])
+                self.assertEqual(spy_has.call_count, 1)
+            await runner.wait_idle(timeout=5.0)
+            self.assertEqual(self.dq.get_job(job1["id"], db_path=self.db_path)["state"], "succeeded")
+
+            # 2. enqueue_jobs(..., auto_start=True) uses has_queued_jobs and skips list_jobs.
+            with (
+                mock.patch.object(self.dq, "list_jobs", side_effect=AssertionError("list_jobs should not be called")),
+                mock.patch.object(self.dq, "has_queued_jobs", wraps=self.dq.has_queued_jobs) as spy_has,
+            ):
+                job2 = (await runner.enqueue_jobs(self._base_payload(profile="prores_422_hq_mov", auto_start=True)))[0]
+                self.assertEqual(spy_has.call_count, 1)
+            await runner.wait_idle(timeout=5.0)
+            self.assertEqual(self.dq.get_job(job2["id"], db_path=self.db_path)["state"], "succeeded")
+
+            # 3. retry_job(..., auto_start=True) uses has_queued_jobs and skips list_jobs.
+            job3 = (await runner.enqueue_jobs(self._base_payload(profile="prores_422_mov")))[0]
+            await runner.cancel_job(job3["id"])
+            with (
+                mock.patch.object(self.dq, "list_jobs", side_effect=AssertionError("list_jobs should not be called")),
+                mock.patch.object(self.dq, "has_queued_jobs", wraps=self.dq.has_queued_jobs) as spy_has,
+            ):
+                retried = await runner.retry_job(job3["id"], auto_start=True)
+                self.assertEqual(retried["state"], "queued")
+                self.assertEqual(spy_has.call_count, 1)
+            await runner.wait_idle(timeout=5.0)
+            self.assertEqual(self.dq.get_job(job3["id"], db_path=self.db_path)["state"], "succeeded")
+
+        asyncio.run(_run())
+
+    def test_start_queue_does_not_spawn_worker_if_closed_during_offloaded_query(self) -> None:
+        from unittest import mock
+
+        query_entered = threading.Event()
+        release_query = threading.Event()
+        real_has_queued = self.dq.has_queued_jobs
+        build_calls: list[str] = []
+
+        def paused_has_queued(*args, **kwargs):
+            query_entered.set()
+            release_query.wait(timeout=5.0)
+            return real_has_queued(*args, **kwargs)
+
+        def fake_build(body, *, cancelled=None):
+            build_calls.append(str(body.get("profile") or ""))
+            return {"ok": True, "full_video": {"filename": "should_not_run.mp4"}}
+
+        async def _run():
+            runner = self.dq.DeliveryQueueRunner(
+                db_path=self.db_path,
+                build_fn=fake_build,
+                folder_fn=lambda seq: None,
+                is_building_folder_fn=lambda folder: False,
+                check_available=False,
+            )
+            await runner.enqueue_jobs(self._base_payload(profile="prores_422_mov"))
+
+            with mock.patch.object(self.dq, "has_queued_jobs", side_effect=paused_has_queued):
+                start_task = asyncio.create_task(runner.start_queue(sequence="seq_alpha", include_jobs=False))
+                deadline = time.monotonic() + 2.0
+                while not query_entered.is_set() and time.monotonic() < deadline:
+                    await asyncio.sleep(0.005)
+                self.assertTrue(query_entered.is_set())
+
+                await runner.close()
+                release_query.set()
+                started, jobs = await start_task
+
+            self.assertFalse(started)
+            self.assertEqual(jobs, [])
+            self.assertFalse(runner.is_running())
+            self.assertEqual(build_calls, [])
+
+        asyncio.run(_run())
+
+    def test_close_interrupts_active_background_encode_promptly_and_cleans_tmp(self) -> None:
+        folder = os.path.join(self._tmpdir.name, "output", "h3_sequences", "seq_alpha")
+        os.makedirs(folder, exist_ok=True)
+        tmp_path = os.path.join(folder, "seq_alpha_shutdown.tmp.mov")
+        bg_started = threading.Event()
+        encode_holder: dict[str, threading.Thread | None] = {"thread": None}
+
+        def is_building(f: str) -> bool:
+            t = encode_holder["thread"]
+            return bool(t is not None and t.is_alive())
+
+        def wait_folder(f: str, timeout: float = 0.1) -> None:
+            t = encode_holder["thread"]
+            if t is not None and t.is_alive():
+                t.join(timeout)
+
+        def fake_build(body, *, cancelled=None):
+            def _encode():
+                try:
+                    with open(tmp_path, "wb") as fp:
+                        fp.write(b"in-progress")
+                    bg_started.set()
+                    for _ in range(500):
+                        if cancelled is not None and cancelled.is_set():
+                            return
+                        time.sleep(0.01)
+                finally:
+                    if os.path.exists(tmp_path):
+                        os.remove(tmp_path)
+
+            t = threading.Thread(target=_encode, daemon=True)
+            encode_holder["thread"] = t
+            t.start()
+            return {"ok": True, "delivery_video": {"building": True}}
+
+        async def _run():
+            runner = self.dq.DeliveryQueueRunner(
+                db_path=self.db_path,
+                build_fn=fake_build,
+                folder_fn=lambda seq: folder,
+                is_building_folder_fn=is_building,
+                wait_fn=wait_folder,
+                check_available=False,
+            )
+            job = (await runner.enqueue_jobs(self._base_payload(profile="prores_422_mov")))[0]
+            await runner.start_queue()
+            while not bg_started.is_set():
+                await asyncio.sleep(0.01)
+
+            t0 = time.monotonic()
+            await runner.close()
+            elapsed = time.monotonic() - t0
+
+            self.assertLess(elapsed, 1.5, f"close() took too long: {elapsed:.2f}s")
+            t = encode_holder["thread"]
+            self.assertIsNotNone(t)
+            self.assertFalse(t.is_alive())
+            self.assertFalse(os.path.exists(tmp_path))
+
+            # Server shutdown leaves non-user-cancelled interrupted jobs in 'running' so the
+            # next startup's recover_interrupted_jobs() marks them failed consistently.
+            self.assertEqual(self.dq.get_job(job["id"], db_path=self.db_path)["state"], "running")
+            restarted = self.dq.DeliveryQueueRunner(db_path=self.db_path, check_available=False)
+            recovered = await restarted.start()
+            self.assertEqual(len(recovered), 1)
+            self.assertEqual(recovered[0]["id"], job["id"])
+            self.assertEqual(recovered[0]["state"], "failed")
+            self.assertEqual(recovered[0]["error"], self.dq.INTERRUPTED_ON_RESTART_MESSAGE)
+
+        asyncio.run(_run())
+
+    def test_worker_loop_handles_cancel_check_sqlite_error_without_sticking_running(self) -> None:
+        from unittest import mock
+
+        calls = {"count": 0}
+        real_check = self.dq._is_job_cancel_requested
+
+        def flaky_check(job_id, *, db_path=None):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                raise RuntimeError("transient sqlite lock")
+            return real_check(job_id, db_path=db_path)
+
+        def fake_build(body, *, cancelled=None):
+            return {
+                "ok": True,
+                "delivery_video": {
+                    "building": False,
+                    "file": {"filename": "ok.mov", "subfolder": "h3_sequences/seq_alpha", "type": "output"},
+                },
+            }
+
+        async def _run():
+            runner = self.dq.DeliveryQueueRunner(
+                db_path=self.db_path,
+                build_fn=fake_build,
+                folder_fn=lambda seq: None,
+                is_building_folder_fn=lambda folder: False,
+                check_available=False,
+            )
+            jobs = await runner.enqueue_jobs(
+                {
+                    **self._base_payload(),
+                    "jobs": [{"profile": "prores_422_mov"}, {"profile": "prores_422_hq_mov"}],
+                }
+            )
+            with mock.patch.object(self.dq, "_is_job_cancel_requested", side_effect=flaky_check):
+                await runner.start_queue()
+                await runner.wait_idle(timeout=5.0)
+            j1 = self.dq.get_job(jobs[0]["id"], db_path=self.db_path)
+            j2 = self.dq.get_job(jobs[1]["id"], db_path=self.db_path)
+            self.assertEqual(j1["state"], "failed")
+            self.assertIn("transient sqlite lock", j1["error"])
+            self.assertEqual(j2["state"], "succeeded")
+
+        asyncio.run(_run())
+
+    def test_has_active_job_tracks_running_and_scheduled_drain_states(self) -> None:
+        import folder_paths
+
+        output_root = os.path.join(folder_paths.get_output_directory(), "h3_sequences")
+        seq_folder = os.path.join(output_root, "seq_alpha")
+        other_folder = os.path.join(output_root, "seq_beta")
+
+        self.assertFalse(self.dq.has_active_job("seq_alpha", db_path=self.db_path))
+        self.assertFalse(self.dq.has_active_job(seq_folder, db_path=self.db_path))
+
+        # Idle queued job (no active runner draining it) -> NOT active
+        job = self.dq.enqueue_jobs(
+            self._base_payload(profile="prores_422_mov"),
+            check_available=False,
+            db_path=self.db_path,
+        )[0]
+        self.assertFalse(self.dq.has_active_job("seq_alpha", db_path=self.db_path))
+        self.assertFalse(self.dq.has_active_job(seq_folder, db_path=self.db_path))
+
+        # Queued job when active runner is draining another sequence -> NOT active
+        runner = self.dq.DeliveryQueueRunner(db_path=self.db_path, check_available=False)
+        with runner._state_lock:
+            runner._active_job_id = "other_job"
+            runner._requested_sequences.add("seq_beta")
+        self.assertFalse(self.dq.has_active_job("seq_alpha", db_path=self.db_path, runner=runner))
+        self.assertFalse(self.dq.has_active_job(seq_folder, db_path=self.db_path, runner=runner))
+
+        # Queued job when active runner is scheduled to drain this sequence -> active
+        with runner._state_lock:
+            runner._requested_sequences.add("seq_alpha")
+        self.assertTrue(self.dq.has_active_job("seq_alpha", db_path=self.db_path, runner=runner))
+        self.assertTrue(self.dq.has_active_job(seq_folder, db_path=self.db_path, runner=runner))
+        self.assertFalse(self.dq.has_active_job("seq_beta", db_path=self.db_path, runner=runner))
+        self.assertFalse(self.dq.has_active_job(other_folder, db_path=self.db_path, runner=runner))
+
+        # Queued job when active runner has run_all_sequences=True -> active
+        with runner._state_lock:
+            runner._requested_sequences.clear()
+            runner._run_all_sequences = True
+        self.assertTrue(self.dq.has_active_job("seq_alpha", db_path=self.db_path, runner=runner))
+        self.assertTrue(self.dq.has_active_job(seq_folder, db_path=self.db_path, runner=runner))
+
+        # Clear runner state -> back to inactive while still idle queued
+        with runner._state_lock:
+            runner._active_job_id = None
+            runner._run_all_sequences = False
+        self.assertFalse(self.dq.has_active_job("seq_alpha", db_path=self.db_path, runner=runner))
+
+        # Running -> active even without runner reference
+        claimed = self.dq.claim_next_queued_job(db_path=self.db_path)
+        self.assertIsNotNone(claimed)
+        self.assertTrue(self.dq.has_active_job("seq_alpha", db_path=self.db_path))
+        self.assertTrue(self.dq.has_active_job(seq_folder, db_path=self.db_path))
+
+        # Terminal -> inactive
+        self.dq.complete_job(job["id"], state="cancelled", db_path=self.db_path)
+        self.assertFalse(self.dq.has_active_job("seq_alpha", db_path=self.db_path))
+        self.assertFalse(self.dq.has_active_job(seq_folder, db_path=self.db_path))
+
+        # In-memory active runner sequence -> active even without DB rows
+        with runner._state_lock:
+            runner._active_job_sequence = "seq_alpha"
+        self.assertTrue(self.dq.has_active_job("seq_alpha", db_path=self.db_path, runner=runner))
+        self.assertTrue(self.dq.has_active_job(seq_folder, db_path=self.db_path, runner=runner))
+        self.assertFalse(self.dq.has_active_job("seq_beta", db_path=self.db_path, runner=runner))
+
+    def test_cancel_queued_for_sequence_in_tx_and_emit_job_updates(self) -> None:
+        sent: list[tuple[str, dict]] = []
+
+        class _FakeServer:
+            def send_sync(self, event, payload):
+                sent.append((event, payload))
+
+        self.dq._reset_runner_for_tests()
+        self.addCleanup(self.dq._reset_runner_for_tests)
+        self.dq.get_runner(_FakeServer())
+
+        j_alpha = self.dq.enqueue_jobs(
+            {
+                **self._base_payload(name="seq_alpha"),
+                "jobs": [{"profile": "prores_422_mov"}, {"profile": "h264_mp4"}],
+            },
+            check_available=False,
+            db_path=self.db_path,
+        )
+        j_beta = self.dq.enqueue_jobs(
+            self._base_payload(name="seq_beta", profile="prores_422_mov"),
+            check_available=False,
+            db_path=self.db_path,
+        )[0]
+
+        with self.studio_db.transaction(self.db_path) as db:
+            ids, summaries = self.dq.cancel_queued_for_sequence_in_tx(db, "seq_alpha")
+
+        self.assertEqual(set(ids), {j["id"] for j in j_alpha})
+        self.assertEqual(len(summaries), 2)
+        self.assertTrue(all(s["state"] == "cancelled" for s in summaries))
+        self.assertTrue(all("project was deleted" in s["error"].lower() for s in summaries))
+        self.assertEqual(self.dq.get_job(j_beta["id"], db_path=self.db_path)["state"], "queued")
+
+        self.dq.emit_job_updates(summaries)
+        self.assertEqual(len(sent), 2)
+        self.assertTrue(all(ev == "h3c-delivery-queue-updated" for ev, _ in sent))
+        self.assertEqual({p["job"]["id"] for _, p in sent}, set(ids))
+
     def _load_isolated_module(self, mod_name: str, rel_path: str, extra_stubs: dict | None = None):
         import importlib.util
         from pathlib import Path
@@ -1236,41 +1865,27 @@ class DeliveryQueueTest(unittest.TestCase):
         asyncio.run(_run())
         self.assertEqual(build_calls["count"], 0)
 
-    def test_default_build_fn_forwards_job_cancel_callback_and_unique_filename(self) -> None:
+    def test_default_build_fn_forwards_build_cancel_event_and_unique_filename(self) -> None:
         from unittest import mock
 
         captured: dict[str, object] = {}
 
-        def fake_request_video_build(body, *, cancelled=None, background_check_cancel=None, unique_filename=False):
+        def fake_request_video_build(body, *, managed_owner=None, cancelled=None, build_cancel=None, unique_filename=False):
             captured["body"] = body
             captured["cancelled"] = cancelled
-            captured["background_check_cancel"] = background_check_cancel
+            captured["build_cancel"] = build_cancel
             captured["unique_filename"] = unique_filename
             return {"ok": True}
 
-        class RequestCancelled(Exception):
-            pass
+        fake_timeline_node = types.SimpleNamespace(request_video_build=fake_request_video_build)
+        ev = threading.Event()
+        with mock.patch.dict(sys.modules, {"h3_continuity.timeline_node": fake_timeline_node}):
+            res = self.dq._default_build_fn({"name": "seq_alpha"}, cancelled=ev)
 
-        takes_stub = types.ModuleType("h3_continuity.takes")
-        takes_stub.RequestCancelled = RequestCancelled  # type: ignore[attr-defined]
-        timeline_stub = types.ModuleType("h3_continuity.timeline_node")
-        timeline_stub.request_video_build = fake_request_video_build  # type: ignore[attr-defined]
-        cancel_ev = threading.Event()
-        with mock.patch.dict(
-            sys.modules,
-            {"h3_continuity.timeline_node": timeline_stub, "h3_continuity.takes": takes_stub},
-            clear=False,
-        ):
-            res = self.dq._default_build_fn({"name": "seq_alpha"}, cancelled=cancel_ev)
-            self.assertEqual(res, {"ok": True})
-            self.assertIs(captured["cancelled"], cancel_ev)
-            self.assertTrue(captured["unique_filename"])
-            cb = captured["background_check_cancel"]
-            self.assertTrue(callable(cb))
-            cb()  # not set -> no exception
-            cancel_ev.set()
-            with self.assertRaises(RequestCancelled):
-                cb()
+        self.assertEqual(res, {"ok": True})
+        self.assertIs(captured["cancelled"], ev)
+        self.assertIs(captured["build_cancel"], ev)
+        self.assertTrue(captured["unique_filename"])
 
     def test_queued_draft_default_mp4_returns_unique_filename_not_mutable_full(self) -> None:
         import contextlib
@@ -1789,13 +2404,17 @@ class DeliveryQueueTest(unittest.TestCase):
             is_building_folder_fn=lambda folder: True,
             wait_fn=fake_wait,
             check_available=False,
+            cancel_exit_timeout=0.2,
         )
-        # First pre-build check is skipped by having is_building_folder_fn return False once, then True
+        # First pre-build check is skipped by having is_building_folder_fn return False once,
+        # then True while building, and False once cancel_ev is observed by the background encode.
         calls = {"n": 0}
 
         def building_after_start(_folder):
             calls["n"] += 1
-            return calls["n"] > 1
+            if calls["n"] == 1:
+                return False
+            return not (cancel_ev.is_set() and calls["n"] > 3)
 
         runner._is_building_folder_fn = building_after_start
         job = {"id": "j-wait", "sequence": "seq_wait", "request": {"name": "seq_wait"}, "delivery_spec": {"is_default_mp4": False}}
