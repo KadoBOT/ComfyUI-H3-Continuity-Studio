@@ -2395,6 +2395,29 @@ def retimed_frames(trimmed_frames, speed):
     return max(1, math.floor(trimmed_frames / rate + 0.5))
 
 
+def retimed_window_span(delivered, speed):
+    """Source-frame span covered by `delivered` visible frames at `speed`."""
+    return max(1, int(math.floor(max(0, int(delivered) - 1) * float(speed))) + 1)
+
+
+def map_retimed_playback_frame(vis_offset, trim_in, trim_end, speed, reverse, *, delivered=1, closing=False):
+    """Map a visible-playback offset (or closing moment) into trimmed source coordinates `[trim_in, max(trim_in, trim_end - span)]`."""
+    trim_in_i = int(trim_in)
+    trim_end_i = int(trim_end)
+    trimmed_frames = max(1, trim_end_i - trim_in_i)
+    vis_frames = max(1, retimed_frames(trimmed_frames, speed))
+    span = retimed_window_span(delivered, speed)
+    upper = max(trim_in_i, trim_end_i - span)
+    if closing:
+        return trim_in_i if reverse else upper
+    clamped_vis = max(0, min(int(vis_offset), max(0, vis_frames - int(delivered))))
+    if reverse:
+        mapped = trim_end_i - int(round(clamped_vis * float(speed))) - span
+    else:
+        mapped = trim_in_i + int(round(clamped_vis * float(speed)))
+    return max(trim_in_i, min(mapped, upper))
+
+
 def visible_frames(timeline, index):
     """The frames box `index` visibly plays after non-destructive trim_in/trim_out, speed retiming, or freeze hold."""
     freeze = timeline.freeze[index] if index < len(timeline.freeze) else None

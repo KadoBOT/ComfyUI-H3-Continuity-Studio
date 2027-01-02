@@ -34,23 +34,15 @@ def _is_tail_memory_moment(frame, base_frames, label, *, is_selected=False):
 
 def _retimed_window_span(delivered, speed):
     """Source-frame span covered by `delivered` visible frames at `speed`."""
-    return max(1, int(math.floor(max(0, int(delivered) - 1) * float(speed))) + 1)
+    return rules.retimed_window_span(delivered, speed)
 
 
 def _map_retimed_moment(frame, trim_in, trim_end, base_frames, speed, reverse, label, *, is_selected=False):
     """Map a visible-playback moment offset into trimmed source coordinates `[trim_in, max(trim_in, trim_end - span)]`."""
-    trimmed_frames = max(1, trim_end - trim_in)
-    vis_frames = max(1, rules.retimed_frames(trimmed_frames, speed))
-    span = _retimed_window_span(5, speed)
-    upper = max(trim_in, trim_end - span)
-    if _is_tail_memory_moment(frame, base_frames, label, is_selected=is_selected):
-        return trim_in if reverse else upper
-    vis_offset = max(0, min(int(frame), max(0, vis_frames - 5)))
-    if reverse:
-        mapped = trim_end - int(round(vis_offset * float(speed))) - span
-    else:
-        mapped = trim_in + int(round(vis_offset * float(speed)))
-    return max(trim_in, min(mapped, upper))
+    is_tail = _is_tail_memory_moment(frame, base_frames, label, is_selected=is_selected)
+    return rules.map_retimed_playback_frame(
+        frame, trim_in, trim_end, speed, reverse, delivered=5, closing=is_tail
+    )
 
 
 def _retimed_frame_indices(record, entry, entry_dir, delivered):

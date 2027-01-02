@@ -1098,6 +1098,195 @@ class PinnedTakesAndTrimsTest(unittest.TestCase):
         self.assertEqual([s["frame"] for s in plan_sel["sources"]], [29, 10])
         self.assertFalse(plan_sel["sources"][0]["closing"])
 
+    def test_reversed_predecessor_resolves_trim_in_skips_last_png_and_requires_mp4(self):
+        from h3_continuity import stills
+
+        with tempfile.TemporaryDirectory() as folder:
+            # Frame 0..9 green (played last when reversed), frame 38 red (_last.png)
+            frames = torch.zeros((39, 16, 16, 3), dtype=torch.float32)
+            frames[:10, :, :, 1] = 1.0   # green at trim_in=0..9
+            frames[10:, :, :, 0] = 1.0   # red at 10..38
+            video_path = os.path.join(folder, "seg_0001.mp4")
+            media.write_segment_video(video_path, frames, fps=24.0, crf=0)
+            _save_png(os.path.join(folder, "seg_0001_last.png"), (220, 20, 20))
+
+            entry = _segment_entry(1, "b1", frames=39)
+            manifest = {"name": "seq1", "segments": [entry]}
+            b1 = box("b1", 39, "Clip 1.", cut=True)
+            b1["reverse"] = True
+            b2 = box("b2", 39, "Clip 2.", cut=True, memory="scene_tail")
+            parsed = parse([b1, b2])
+
+            plan = still_continuity.resolve(parsed, 1, {"kind": "first"}, manifest=manifest, folder=folder)
+            self.assertTrue(plan["active"])
+            self.assertEqual(plan["missing"], [])
+            self.assertEqual(len(plan["sources"]), 2)
+            mid_src, close_src = plan["sources"]
+            # Mid-action at 40% of 39 = vis 15 -> reversed source 39 - 15 - 1 = 23
+            self.assertEqual(mid_src["frame"], 23)
+            self.assertFalse(mid_src["closing"])
+            # Closing frame on reversed clip is trim_in (0), not played - 1 (38)
+            self.assertEqual(close_src["frame"], 0)
+            self.assertFalse(close_src["closing"])
+            self.assertFalse(close_src["pin"]["closing"])
+            self.assertEqual(close_src["pin"]["speed"], 1.0)
+            self.assertTrue(close_src["pin"]["reverse"])
+            self.assertIsNone(close_src["file"])
+            self.assertEqual(close_src["video_path"], video_path)
+
+            # extract_frame_image decodes green frame 0 from mp4 instead of red _last.png
+            img = still_continuity.extract_frame_image(close_src, folder)
+            self.assertIsNotNone(img)
+            r, g, b = img.getpixel((8, 8))
+            self.assertGreater(g, 180)
+            self.assertLess(r, 80)
+
+            # stills._pixel_source_path skips _last.png even if closing were set on pin
+            forced_pin = dict(close_src["pin"], closing=True)
+            pixel_path, is_last_png = stills._pixel_source_path(folder, entry, forced_pin)
+            self.assertFalse(is_last_png)
+            self.assertEqual(os.path.realpath(pixel_path), os.path.realpath(video_path))
+
+            # Removing .mp4 leaves only _last.png: reversed closing frame must report as missing
+            os.remove(video_path)
+            plan_no_mp4 = still_continuity.resolve(parsed, 1, {"kind": "first"}, manifest=manifest, folder=folder)
+            self.assertEqual(plan_no_mp4["sources"], [])
+            self.assertEqual(len(plan_no_mp4["missing"]), 1)
+            self.assertEqual(plan_no_mp4["missing"][0]["box_id"], "b1")
+
+    def test_retimed_speed_and_reverse_mid_action_establishing_and_selected_mapping(self):
+        manifest = {
+            "name": "seq1",
+            "segments": [
+                _segment_entry(1, "b1", frames=22),
+                _segment_entry(2, "b2", frames=39),
+            ],
+        }
+
+        # 1. Sped-up clip (22f @ 2.0x -> 11 visible < MID_ACTION_MIN_FRAMES=15) suppresses mid-action
+        b1_fast = box("b1", 22, "Clip 1.", cut=True)
+        b1_fast["speed"] = 2.0
+        parsed_fast = parse([b1_fast, box("b2", 22, "Clip 2.", cut=True, memory="scene_tail")])
+        plan_fast = still_continuity.resolve(parsed_fast, 1, {"kind": "first"}, manifest=manifest)
+        self.assertEqual([s["frame"] for s in plan_fast["sources"]], [21])
+        self.assertEqual(plan_fast["sources"][0]["pin"]["speed"], 2.0)
+        self.assertFalse(plan_fast["sources"][0]["pin"]["reverse"])
+
+        # 2. Slowed-down short clip (10f @ 0.5x -> 20 visible >= 15) enables mid-action
+        manifest_short = {"name": "seq1", "segments": [_segment_entry(1, "b1", frames=22, played=10)]}
+        b1_slow = box("b1", 10, "Short clip.", cut=True, exact=True)
+        b1_slow["speed"] = 0.5
+        parsed_slow = parse([b1_slow, box("b2", 22, "Clip 2.", cut=True, memory="scene_tail")])
+        plan_slow = still_continuity.resolve(parsed_slow, 1, {"kind": "first"}, manifest=manifest_short)
+        # vis_len=20 -> mid_vis=8 -> source round(8 * 0.5) = 4, closing = 9
+        self.assertEqual([s["frame"] for s in plan_slow["sources"]], [4, 9])
+
+        # 3. Reversed + trimmed establishing frame 0 mirrors to trim_end - 1; mid-action & closing mirror
+        manifest39 = {
+            "name": "seq1",
+            "segments": [
+                _segment_entry(1, "b1", frames=39),
+                _segment_entry(2, "b2", frames=39),
+            ],
+        }
+        b1_rev_trim = box("b1", 39, "Lobby wide.", cut=True, trim_in=5, trim_out=35)
+        b1_rev_trim["reverse"] = True
+        b2_mid = box("b2", 39, "Lobby mid.", cut=True, memory="scene")
+        b3_cut = box("b3", 39, "Elevator.", cut=True, memory="scene")
+        parsed_rev_scene = parse([b1_rev_trim, b2_mid, b3_cut])
+        plan_b3 = still_continuity.resolve(parsed_rev_scene, 2, {"kind": "first"}, manifest=manifest39)
+        est = next(s for s in plan_b3["sources"] if s["box_id"] == "b1")
+        # Opening playback frame 0 of reversed [5, 35) is source frame 34
+        self.assertEqual(est["frame"], 34)
+        self.assertFalse(est["closing"])
+
+        plan_b2 = still_continuity.resolve(parsed_rev_scene, 1, {"kind": "first"}, manifest=manifest39)
+        # trimmed_len=30, mid_vis=12 -> reversed source 35 - 12 - 1 = 22; closing -> trim_in = 5
+        self.assertEqual([s["frame"] for s in plan_b2["sources"]], [22, 5])
+
+        # 4. Selected memory on reversed trimmed clip uses visible playback coordinates & near-end dedup
+        b2_sel_early = box(
+            "b2", 39, "Clip 2.", cut=True, memory="selected",
+            memories=[{"box": "b1", "frame": 2, "label": "early detail"}],
+        )
+        plan_sel_early = still_continuity.resolve(parse([b1_rev_trim, b2_sel_early]), 1, {"kind": "first"}, manifest=manifest39)
+        # Prepending closing (trim_in=5) + visible frame 2 (35 - 2 - 1 = 32)
+        self.assertEqual([s["frame"] for s in plan_sel_early["sources"]], [5, 32])
+
+        b2_sel_near_end = box(
+            "b2", 39, "Clip 2.", cut=True, memory="selected",
+            memories=[{"box": "b1", "frame": 28, "label": "near end"}],
+        )
+        plan_sel_near = still_continuity.resolve(parse([b1_rev_trim, b2_sel_near_end]), 1, {"kind": "first"}, manifest=manifest39)
+        # Visible frame 28 >= 30 - 5 = 25 -> suppresses redundant closing frame; maps to 35 - 28 - 1 = 6
+        self.assertEqual([s["frame"] for s in plan_sel_near["sources"]], [6])
+
+    def test_pin_retiming_invalidation_legacy_compat_and_stills_sources(self):
+        from h3_continuity import stills
+
+        with tempfile.TemporaryDirectory() as folder:
+            frames = torch.zeros((22, 16, 16, 3), dtype=torch.float32)
+            frames[:, :, :, 2] = 1.0
+            video_path = os.path.join(folder, "seg_0001.mp4")
+            media.write_segment_video(video_path, frames, fps=24.0, crf=0)
+            entry = _segment_entry(1, "b1", frames=22)
+            seq_name = os.path.basename(folder)
+            manifest = {"name": seq_name, "segments": [entry]}
+            with open(os.path.join(folder, "manifest.json"), "w", encoding="utf-8") as fh:
+                json.dump(manifest, fh)
+
+            # Default unretimed timeline
+            b1_def = box("b1", 22, "Clip 1.", cut=True)
+            b2 = box("b2", 22, "Clip 2.", cut=False, memory="off")
+            tl_def = json.dumps(document([b1_def, b2]))
+            parsed_def = rules.parse(tl_def)
+
+            plan_def = still_continuity.resolve(parsed_def, 1, {"kind": "first"}, manifest=manifest, folder=folder)
+            pin_def = plan_def["sources"][-1]["pin"]
+            self.assertEqual(pin_def["speed"], 1.0)
+            self.assertFalse(pin_def["reverse"])
+
+            # Legacy pin (no speed/reverse keys) stays valid on default clip
+            legacy_pin = {k: v for k, v in pin_def.items() if k not in ("speed", "reverse")}
+            resolved_legacy = still_continuity._resolve_explicit_pin(
+                parsed_def, legacy_pin, {"b1": entry}, {}, folder, seq_name, False, manifest=manifest,
+            )
+            self.assertIsNotNone(resolved_legacy)
+            with mock.patch.object(stills, "_sequence", return_value=(parsed_def, folder, seq_name)), \
+                    mock.patch.object(stills, "_contained", side_effect=lambda root, *parts: os.path.join(root, *parts)):
+                self.assertIsNotNone(stills.resolve_pin({"name": seq_name, "timeline": tl_def, "box": "b2"}, legacy_pin))
+
+            # Changing speed or toggling reverse rejects both new and legacy pins
+            b1_spd = box("b1", 22, "Clip 1.", cut=True)
+            b1_spd["speed"] = 1.5
+            tl_spd = json.dumps(document([b1_spd, b2]))
+            parsed_spd = rules.parse(tl_spd)
+            for test_pin in (pin_def, legacy_pin):
+                self.assertIsNone(
+                    still_continuity._resolve_explicit_pin(
+                        parsed_spd, test_pin, {"b1": entry}, {}, folder, seq_name, False, manifest=manifest,
+                    )
+                )
+                with mock.patch.object(stills, "_sequence", return_value=(parsed_spd, folder, seq_name)), \
+                        mock.patch.object(stills, "_contained", side_effect=lambda root, *parts: os.path.join(root, *parts)):
+                    with self.assertRaises(ValueError):
+                        stills.resolve_pin({"name": seq_name, "timeline": tl_spd, "box": "b2"}, test_pin)
+
+            # stills.sources suggests trim_in for reversed trimmed predecessor and includes speed/reverse metadata
+            b1_rev = box("b1", 22, "Clip 1.", cut=True, trim_in=4, trim_out=18)
+            b1_rev["reverse"] = True
+            b1_rev["speed"] = 1.5
+            tl_rev = json.dumps(document([b1_rev, b2]))
+            parsed_rev = rules.parse(tl_rev)
+            with mock.patch.object(stills, "_sequence", return_value=(parsed_rev, folder, seq_name)), \
+                    mock.patch.object(stills, "_contained", side_effect=lambda root, *parts: os.path.join(root, *parts)):
+                res = stills.sources({"name": seq_name, "timeline": tl_rev, "box": "b2", "target": {"kind": "first"}})
+            self.assertTrue(res["ok"])
+            self.assertIsNotNone(res["suggested"])
+            self.assertEqual(res["suggested"]["moment"], 4)
+            self.assertEqual(res["suggested"]["speed"], 1.5)
+            self.assertTrue(res["suggested"]["reverse"])
+
     def test_still_continuity_module_avoids_heavy_top_level_imports(self):
         import ast
         path = os.path.join(os.path.dirname(still_continuity.__file__), "still_continuity.py")
