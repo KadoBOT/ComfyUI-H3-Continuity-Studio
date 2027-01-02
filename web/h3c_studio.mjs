@@ -1048,6 +1048,7 @@ const CSS = `
 .h3cx-preflight-banner { flex:0 0 auto; display:flex; flex-direction:column; gap:8px; padding:10px 14px; font-size:12px;
   background:#362226; color:#ffd9d4; border-bottom:1px solid #7a3e47; }
 .h3cx-preflight-banner.is-warn { background:#352c1d; color:#ffe6bc; border-bottom-color:#7c6234; }
+.h3cx-preflight-banner.is-resolved { background:#1d3328; color:#d2f6e1; border-bottom-color:#356f52; }
 .h3cx-preflight-head { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
 .h3cx-preflight-title { font-weight:600; flex:1 1 auto; min-width:0; }
 .h3cx-preflight-actions { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
@@ -2369,6 +2370,7 @@ export class Studio {
       }
       for (const ctrl of [
         this.preflightRelinkAllBtn,
+        this.preflightRenderNowBtn,
         this.preflightRetryBtn,
         this.preflightRefreshBtn,
         this.preflightProceedBtn,
@@ -2406,6 +2408,21 @@ export class Studio {
       })
     ), 'h3ct-primary h3cx-preflight-relink-all');
     this.preflightRelinkAllBtn.hidden = true;
+    this.preflightRenderNowBtn = button('Render now', 'Start the pending render with the relinked models', () => (
+      this._runPreflightAction(this.preflightRenderNowBtn, 'Queueing…', async () => {
+        this.hideErrorNotice();
+        try {
+          if (typeof this.host?.runPendingPreflightAction === 'function') {
+            await this.host.runPendingPreflightAction();
+          } else {
+            await this.host?.recheckModelPreflight?.({ retry: true });
+          }
+        } catch (error) {
+          this._showRecoveryError('Could not queue render', error);
+        }
+      })
+    ), 'h3ct-primary h3cx-preflight-render-now');
+    this.preflightRenderNowBtn.hidden = true;
     this.preflightRetryBtn = button('Re-check & Render', 'Refresh installed ComfyUI models and retry rendering', () => (
       this._runPreflightAction(this.preflightRetryBtn, 'Checking…', async () => {
         this.hideErrorNotice();
@@ -2444,7 +2461,7 @@ export class Studio {
     this.preflightDismissBtn = button('Dismiss', 'Dismiss this model preflight notice', () => {
       this.host?.dismissModelPreflight?.();
     }, 'h3cx-preflight-dismiss');
-    preflightActions.append(this.preflightRelinkAllBtn, this.preflightRetryBtn, this.preflightRefreshBtn, this.preflightProceedBtn, this.preflightDismissBtn);
+    preflightActions.append(this.preflightRelinkAllBtn, this.preflightRenderNowBtn, this.preflightRetryBtn, this.preflightRefreshBtn, this.preflightProceedBtn, this.preflightDismissBtn);
     preflightHead.append(this.preflightTitle, preflightActions);
     this.preflightList = el('ul', 'h3cx-preflight-list');
     this.preflightBanner.append(preflightHead, this.preflightList);
@@ -4174,17 +4191,51 @@ export class Studio {
       }
     };
     if (!report || report.ok) {
+      const hasPendingResolvedAction = typeof this.host?.hasPendingPreflightAction === 'function'
+        && Boolean(this.host.hasPendingPreflightAction());
+      const showResolvedReady = reason !== 'dismissed'
+        && hasPendingResolvedAction
+        && (reason === 'resolved' || report?.resolved === true || report?.ok === true);
+      if (showResolvedReady) {
+        const renderKey = 'resolved:ready';
+        if (this._lastPreflightKey === renderKey && !this.preflightBanner.hidden) return;
+        this._lastPreflightKey = renderKey;
+        this._preflightMissing = [];
+        this._preflightRowControls = [];
+        this.preflightBanner.classList.remove('is-warn');
+        this.preflightBanner.classList.add('is-resolved');
+        this.preflightBanner.setAttribute('role', 'status');
+        this.preflightBanner.hidden = false;
+        const readyMessage = 'All missing workflow models relinked. Ready to render.';
+        setText(this.preflightTitle, readyMessage);
+        if (this.preflightRelinkAllBtn) this.preflightRelinkAllBtn.hidden = true;
+        if (this.preflightRenderNowBtn) this.preflightRenderNowBtn.hidden = false;
+        if (this.preflightRetryBtn) this.preflightRetryBtn.hidden = true;
+        if (this.preflightRefreshBtn) this.preflightRefreshBtn.hidden = true;
+        if (this.preflightProceedBtn) this.preflightProceedBtn.hidden = true;
+        if (this.preflightList) {
+          this.preflightList.hidden = true;
+          this.preflightList.replaceChildren();
+        }
+        movePreflightFocus(this.preflightRenderNowBtn ?? this.preflightDismissBtn);
+        this.announcer?.announce(readyMessage, { politeness: 'polite' });
+        return;
+      }
       const wasVisible = !this.preflightBanner.hidden;
       const wasVisibleWithMissing = wasVisible && (this._preflightMissing?.length > 0);
       this.preflightBanner.hidden = true;
-      this.preflightBanner.classList.remove('is-warn');
+      this.preflightBanner.classList.remove('is-warn', 'is-resolved');
+      this.preflightBanner.setAttribute('role', 'alert');
       if (this.preflightRelinkAllBtn) this.preflightRelinkAllBtn.hidden = true;
+      if (this.preflightRenderNowBtn) this.preflightRenderNowBtn.hidden = true;
       if (this.preflightList) this.preflightList.replaceChildren();
       this._preflightRowControls = [];
       this._preflightMissing = [];
       this._lastPreflightKey = '';
       if (wasVisibleWithMissing && (reason === 'resolved' || report?.ok === true)) {
-        this.announcer?.announce('All missing workflow models relinked.', { politeness: 'polite' });
+        const resolvedMessage = 'All missing workflow models relinked.';
+        this.showStatusToast?.(resolvedMessage, { announce: false });
+        this.announcer?.announce(resolvedMessage, { politeness: 'polite' });
       } else if (wasVisible && reason === 'dismissed') {
         this.announcer?.announce('Model preflight notice dismissed.', { politeness: 'polite' });
       }
@@ -4215,8 +4266,11 @@ export class Studio {
     if (this._lastPreflightKey === renderKey && !this.preflightBanner.hidden) return;
     this._lastPreflightKey = renderKey;
     this._preflightMissing = missing;
+    this.preflightBanner.classList.remove('is-resolved');
     this.preflightBanner.classList.toggle('is-warn', unavailable);
+    this.preflightBanner.setAttribute('role', 'alert');
     this.preflightBanner.hidden = false;
+    if (this.preflightRenderNowBtn) this.preflightRenderNowBtn.hidden = true;
     if (unavailable) {
       setText(this.preflightTitle, report.warning || 'Model preflight could not check installed ComfyUI models.');
       if (this.preflightRelinkAllBtn) this.preflightRelinkAllBtn.hidden = true;
@@ -4316,8 +4370,13 @@ export class Studio {
     this._lastPreflightKey = '';
     this._preflightRowControls = [];
     this._preflightMissing = [];
-    if (this.preflightBanner) this.preflightBanner.hidden = true;
+    if (this.preflightBanner) {
+      this.preflightBanner.hidden = true;
+      this.preflightBanner.classList.remove('is-warn', 'is-resolved');
+      this.preflightBanner.setAttribute('role', 'alert');
+    }
     if (this.preflightRelinkAllBtn) this.preflightRelinkAllBtn.hidden = true;
+    if (this.preflightRenderNowBtn) this.preflightRenderNowBtn.hidden = true;
     if (this.preflightList) this.preflightList.replaceChildren();
   }
 
@@ -4460,7 +4519,7 @@ export class Studio {
     this._statusToastTimer = timer;
   }
 
-  showStatusToast(message, {error = false, autoHideMs = 5000} = {}) {
+  showStatusToast(message, {error = false, autoHideMs = 5000, announce = true} = {}) {
     const isError = Boolean(error);
     const text = isError
       ? (message == null || (typeof message === 'string' && !message.trim()) ? '' : formatUserError(message))
@@ -4479,7 +4538,9 @@ export class Studio {
     if (this.statusToastText) setText(this.statusToastText, text);
     this._statusToastAutoMs = (!isError && Number.isFinite(autoHideMs) && autoHideMs > 0) ? autoHideMs : 0;
     this._resumeStatusToastTimer();
-    this.announcer?.announce(text, {politeness: isError ? 'assertive' : 'polite'});
+    if (announce !== false) {
+      this.announcer?.announce(text, {politeness: isError ? 'assertive' : 'polite'});
+    }
   }
 
   hideStatusToast() {

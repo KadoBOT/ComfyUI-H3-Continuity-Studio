@@ -16,7 +16,7 @@ import { StoryClient } from './h3c_story_client.mjs?v=db42e5830af3';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import { freezeContinuityWeights } from './h3c_continuity_weights.mjs?v=83d56831e039';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
-import { WATCH_EVENTS, estimateRemainingMs, formatDuration, idleWatch, progressText, stageLabel, statusRetryDelay, watchEvent, watchForPrompt, watchStatus } from './h3c_render_watch.mjs?v=778a7265822b';
+import { WATCH_EVENTS, classifyRenderFailure, estimateRemainingMs, formatDuration, idleWatch, progressText, stageLabel, statusRetryDelay, watchEvent, watchForPrompt, watchStatus } from './h3c_render_watch.mjs?v=778a7265822b';
 import {
   batchProgressText,
   createBatch,
@@ -47,7 +47,7 @@ import {
 } from './h3c_queue_feed.mjs?v=21397ccc972f';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=344fd0974f7d';
 import { createAsyncLock } from './h3c_async.mjs?v=0bfe6bac6bbe';
-import { studio } from './h3c_studio.mjs?v=d0a1c82c358d';
+import { studio } from './h3c_studio.mjs?v=75d1d457d9c8';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=c25eb3192a78';
 import { computeStudioCapabilities, optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=ee9372d4ee7a';
 import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=57ebc74834cd';
@@ -502,6 +502,7 @@ export class TimelineHost {
       failedSingleClipBox: () => this.failedSingleClipBox(),
       modelPreflightState: () => this.modelPreflight,
       hasPendingPreflightAction: () => this.hasPendingPreflightAction(),
+      runPendingPreflightAction: () => this.runPendingPreflightAction(),
       recheckModelPreflight: (opts) => this.recheckModelPreflight(opts),
       proceedWithoutModelPreflight: () => this.proceedWithoutModelPreflight(),
       dismissModelPreflight: () => this.dismissModelPreflight(),
@@ -1149,8 +1150,7 @@ export class TimelineHost {
     this._setModelPreflight(null, null, { reason: 'dismissed' });
   }
 
-  async recheckModelPreflight({ retry = false } = {}) {
-    const token = this._preflightResetToken;
+  _resolvePendingPreflightAction() {
     let pendingAction = this._pendingPreflightAction;
     if (typeof pendingAction !== 'function' && this.canRetrySingleClipFailure()) {
       const saved = this._lastDirectRender;
@@ -1169,6 +1169,36 @@ export class TimelineHost {
         });
       }
     }
+    return typeof pendingAction === 'function' ? pendingAction : null;
+  }
+
+  _isMissingModelFailure() {
+    const failure = this.watch()?.failure;
+    if (!failure) return false;
+    return classifyRenderFailure(failure)?.category === 'missing_model';
+  }
+
+  async runPendingPreflightAction() {
+    const token = this._preflightResetToken;
+    const pendingAction = this._pendingPreflightAction;
+    this.feedMessage = null;
+    this._setModelPreflight(null, null);
+    if (typeof pendingAction === 'function') {
+      try {
+        return await pendingAction({ skipPreflight: true });
+      } catch (error) {
+        if (this.removed || token !== this._preflightResetToken) return null;
+        this.feedMessage = `Could not queue render: ${formatUserError(error, 'Try again.')}`;
+        this.showProgress();
+        throw error;
+      }
+    }
+    return null;
+  }
+
+  async recheckModelPreflight({ retry = false } = {}) {
+    const token = this._preflightResetToken;
+    const pendingAction = this._resolvePendingPreflightAction();
     let report;
     try {
       const meta = await this.loadObjectInfoMetadata({ force: true });
@@ -1249,8 +1279,10 @@ export class TimelineHost {
   }
 
   async relinkWorkflowModels(updates) {
+    if (this.removed) return null;
+    const token = this._preflightResetToken;
     const list = Array.isArray(updates) ? updates : (updates ? [updates] : []);
-    const pendingAction = this._pendingPreflightAction;
+    const pendingAction = this._resolvePendingPreflightAction();
     const root = app.rootGraph ?? app.graph;
     const dirtyGraphs = new Set();
     const failures = [];
@@ -1307,7 +1339,9 @@ export class TimelineHost {
     if (updatedCount > 0) {
       try {
         const meta = this._lastObjectInfoMeta ?? await this.loadObjectInfoMetadata();
+        if (this.removed || token !== this._preflightResetToken) return null;
         const snapshot = await app.graphToPrompt();
+        if (this.removed || token !== this._preflightResetToken) return null;
         const id = captureTimelineId(snapshot, this.node.id, {root: this.node.graph === (app.rootGraph ?? app.graph)});
         const outputs = videoOutputs(snapshot, id, meta.outputNodes);
         const prompt = isolateVideoPrompt(snapshot, id, outputs);
@@ -1318,6 +1352,7 @@ export class TimelineHost {
           titleOf: (nodeId) => this.titleOf(nodeId),
         });
       } catch (error) {
+        if (this.removed || token !== this._preflightResetToken) return null;
         const unavailable = createUnavailablePreflight(formatUserError(error, 'Could not run model preflight check.'));
         this._setModelPreflight(unavailable, pendingAction);
         if (failures.length > 0) {
@@ -1325,11 +1360,19 @@ export class TimelineHost {
         }
         return { updatedCount, report: unavailable };
       }
+      if (this.removed || token !== this._preflightResetToken) return null;
       if (!report.ok) {
         this._setModelPreflight(report, pendingAction);
       } else {
         this.feedMessage = null;
-        this._setModelPreflight(null, null, { reason: 'resolved' });
+        if (this._isMissingModelFailure()) {
+          this.lastEndedPromptId = null;
+        }
+        if (typeof pendingAction === 'function') {
+          this._setModelPreflight({ ...report, resolved: true }, pendingAction, { reason: 'resolved' });
+        } else {
+          this._setModelPreflight(null, null, { reason: 'resolved' });
+        }
       }
     }
 
@@ -1341,18 +1384,74 @@ export class TimelineHost {
 
   focusWorkflowNode(nodeId) {
     const root = app.rootGraph ?? app.graph;
-    const rootId = String(nodeId ?? '').split(':')[0];
-    if (!root || !rootId) return false;
-    const numericId = Number(rootId);
-    const target = (Number.isFinite(numericId) ? root.getNodeById?.(numericId) : null)
-      ?? root.getNodeById?.(rootId)
+    const rawId = String(nodeId ?? '').trim();
+    const parts = rawId.split(':').filter(Boolean);
+    if (!root || !parts.length) return false;
+    const rootPart = parts[0];
+    const rootNumericId = Number(rootPart);
+    const outerNode = (Number.isFinite(rootNumericId) ? root.getNodeById?.(rootNumericId) : null)
+      ?? root.getNodeById?.(rootPart)
       ?? null;
-    if (!target) return false;
-    studio().close();
-    if (app.canvas?.graph !== root) app.canvas?.setGraph?.(root);
-    app.canvas?.deselectAllNodes?.();
-    app.canvas?.selectNode?.(target);
-    app.canvas?.centerOnNode?.(target);
+    const { node: resolvedNode, graph: resolvedGraph } = this._resolveWorkflowNode(rawId);
+    const isNested = parts.length > 1;
+    let target = resolvedNode;
+    let targetGraph = resolvedGraph ?? root;
+    let fellBackToOuter = false;
+
+    if (!target) {
+      if (!outerNode) return false;
+      target = outerNode;
+      targetGraph = root;
+      fellBackToOuter = isNested;
+    }
+
+    const canvas = app.canvas;
+    const shown = studio();
+    if (isNested && targetGraph && targetGraph !== root) {
+      let switched = false;
+      if (canvas?.graph === targetGraph) {
+        switched = true;
+      } else if (typeof canvas?.setGraph === 'function') {
+        try {
+          const result = canvas.setGraph(targetGraph);
+          switched = result !== false;
+        } catch {
+          switched = false;
+        }
+      }
+      if (!switched) {
+        if (!outerNode) return false;
+        target = outerNode;
+        targetGraph = root;
+        fellBackToOuter = true;
+        if (canvas && canvas.graph !== root) {
+          try { canvas.setGraph?.(root); } catch { /* ignore */ }
+        }
+      }
+    } else if (canvas && targetGraph && canvas.graph !== targetGraph) {
+      canvas.setGraph?.(targetGraph);
+    }
+
+    shown.close();
+    canvas?.deselectAllNodes?.();
+    canvas?.selectNode?.(target);
+    canvas?.centerOnNode?.(target);
+
+    if (fellBackToOuter) {
+      const label = target.title || target.type || `Node ${rootPart}`;
+      const message = `Selected outer subgraph node "${label}". Open it to edit nested node ${rawId}.`;
+      this.feedMessage = message;
+      this.showProgress();
+      if (shown.host === this && typeof shown.showStatusToast === 'function') {
+        shown.showStatusToast(message);
+      }
+      app.extensionManager?.toast?.add?.({
+        severity: 'info',
+        summary: 'H3 Continuity Studio',
+        detail: message,
+        life: 5000,
+      });
+    }
     return true;
   }
 
