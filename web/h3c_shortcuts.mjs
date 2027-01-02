@@ -12,7 +12,7 @@ export const SHORTCUT_MODE_OPTIONS = Object.freeze([
   Object.freeze({
     id: 'single',
     label: 'Single key',
-    description: 'Single-character keys (J, K, L, I, O, S, D, M, P, F, [, ], ,, ., ?) are active outside text fields.',
+    description: 'Single-character keys (J, K, L, I, O, S, T, D, M, P, F, [, ], ,, ., ?) are active outside text fields.',
   }),
   Object.freeze({
     id: 'modifier',

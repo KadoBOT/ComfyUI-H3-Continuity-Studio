@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=13b1a5354f5a';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=fcf14c2ab83e';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=00190009e96e';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=33fd225a7b54';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=fcf14c2ab83e';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=00190009e96e';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=d3da7e713b25';
 import {CACHED_REF_COPY, CONTINUITY_PROMPT_COPY} from './h3c_copy.mjs?v=57ebc74834cd';
@@ -5862,7 +5862,7 @@ export function slipClipByTimelineDelta(state, index, deltaTimelineFrames) {
 
 function _hasInsertedBridgeBefore(state, index) {
   const br = bridgeOf(state, index);
-  return Boolean(br && !br.bypass && bridgeMode(br) === 'insert');
+  return Boolean(br && !br.bypass && !isZeroTimeBridge(br));
 }
 
 // Find immediately adjacent left and right clips on the same video track (excluding inserted bridge spacers).
@@ -5873,6 +5873,7 @@ export function findAdjacentNeighbors(state, index) {
   if (tracks.enabled(state)) {
     const midStart = mid.start;
     const midEnd = midStart + visibleFrames(state, index);
+    const blockedBeforeMid = _hasInsertedBridgeBefore(state, index);
     let leftIndex = null;
     let rightIndex = null;
     for (let i = 0; i < boxes.length; i += 1) {
@@ -5881,8 +5882,8 @@ export function findAdjacentNeighbors(state, index) {
       if (!b || b.track !== mid.track) continue;
       const bStart = b.start;
       const bEnd = bStart + visibleFrames(state, i);
-      if (leftIndex === null && bEnd === midStart) leftIndex = i;
-      if (rightIndex === null && bStart === midEnd) rightIndex = i;
+      if (leftIndex === null && !blockedBeforeMid && bEnd === midStart) leftIndex = i;
+      if (rightIndex === null && bStart === midEnd && !_hasInsertedBridgeBefore(state, i)) rightIndex = i;
     }
     return { leftIndex, rightIndex };
   }
@@ -5914,6 +5915,9 @@ function _computeReciprocalEdgeEdit(state, leftIndex, rightIndex, deltaFrames) {
   const right = state.boxes[rightIndex];
   const leftRendered = renderedFrames(state, leftIndex);
   const rightRendered = renderedFrames(state, rightIndex);
+  if (leftRendered < 1 || rightRendered < 1) {
+    throw new Error('Reciprocal trim requires clips with at least 1 rendered frame.');
+  }
   const leftIn = Number.isInteger(left.trim_in) && left.trim_in > 0 ? left.trim_in : 0;
   const leftOut = Number.isInteger(left.trim_out) ? Math.min(leftRendered, left.trim_out) : leftRendered;
   const rightIn = Number.isInteger(right.trim_in) && right.trim_in > 0 ? right.trim_in : 0;
@@ -5995,6 +5999,9 @@ export function slideSeam(state, leftIndex, rightIndex, deltaFrames) {
   } else if (rightIndex !== leftIndex + 1) {
     throw new Error('Slide seam requires adjacent clips.');
   }
+  if (_hasInsertedBridgeBefore(state, rightIndex)) {
+    throw new Error('Slide seam is not supported across an active inserted bridge.');
+  }
 
   const edit = _computeReciprocalEdgeEdit(state, leftIndex, rightIndex, deltaFrames);
 
@@ -6036,6 +6043,9 @@ export function slideClip(state, index, deltaFrames) {
   }
   if (left.freeze || mid.freeze || right.freeze) {
     throw new Error('Slide clip is not supported on frozen clips.');
+  }
+  if (renderedFrames(state, index) < 1) {
+    throw new Error('Slide clip requires clips with at least 1 rendered frame.');
   }
 
   const edit = _computeReciprocalEdgeEdit(state, leftIndex, rightIndex, deltaFrames);

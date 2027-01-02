@@ -430,3 +430,337 @@ test('ExpandedTimeline Slip drag on reversed + speed-retimed clip delegates to t
   assert.equal(getState().boxes[0].trim_out, 52);
 });
 
+test('sequential-mode Roll/Slide and active insert/flf2va bridge exclusion in both sequential and tracks modes', () => {
+  // Sequential mode without bridges: Roll and Slide both work cleanly
+  const seqState = model.parseState(JSON.stringify({
+    version: 1,
+    requires: ['clip-edits-1'],
+    boxes: [
+      { id: 'c1', frames: 60, exact: true, trim_in: 0, trim_out: 40, prompt: 'A' },
+      { id: 'c2', frames: 50, exact: true, trim_in: 5, trim_out: 35, prompt: 'B' },
+      { id: 'c3', frames: 60, exact: true, trim_in: 15, trim_out: 55, prompt: 'C' },
+    ],
+  }));
+  const rollRes = model.slideSeam(seqState, 0, 1, 5);
+  assert.equal(rollRes.delta, 5);
+  assert.equal(seqState.boxes[0].trim_out, 45);
+  assert.equal(seqState.boxes[1].trim_in, 10);
+  const slideRes = model.slideClip(seqState, 1, -5);
+  assert.equal(slideRes.delta, -5);
+  assert.equal(seqState.boxes[0].trim_out, 40);
+  assert.equal(seqState.boxes[1].trim_in, 10);
+  assert.equal(seqState.boxes[2].trim_in, 10);
+
+  // Active insert and flf2va bridges block neighbors, slideSeam, and slideClip in BOTH sequential and tracks modes
+  for (const useTracks of [false, true]) {
+    for (const mode of ['insert', 'flf2va']) {
+      const state = model.parseState(JSON.stringify({
+        version: 1,
+        requires: useTracks ? ['clip-edits-1', 'timeline-tracks-1'] : ['clip-edits-1'],
+        ...(useTracks ? { tracks: [{ id: 'v1', name: 'V1', type: 'video' }] } : {}),
+        boxes: [
+          { id: 'c1', ...(useTracks ? { track: 'v1', start: 0 } : {}), frames: 60, exact: true, trim_out: 40, prompt: 'A' },
+          { id: 'c2', ...(useTracks ? { track: 'v1', start: 40 } : {}), cut: true, frames: 60, exact: true, trim_in: 10, trim_out: 50, prompt: 'B' },
+          { id: 'c3', ...(useTracks ? { track: 'v1', start: 80 } : {}), frames: 60, exact: true, trim_in: 10, prompt: 'C' },
+        ],
+        bridges: [
+          { before: 'c2', mode, frames: 17, prompt: 'Bridge' },
+        ],
+      }));
+
+      assert.deepEqual(model.findAdjacentNeighbors(state, 0), { leftIndex: null, rightIndex: null });
+      assert.deepEqual(model.findAdjacentNeighbors(state, 1), { leftIndex: null, rightIndex: 2 });
+      assert.throws(() => model.slideSeam(state, 0, 1, 5), /bridge/i);
+      assert.throws(() => model.slideClip(state, 1, 5), /adjacent/i);
+
+      // Bypassed bridge does NOT block adjacency or Roll/Slide
+      state.bridges[0].bypass = true;
+      assert.deepEqual(model.findAdjacentNeighbors(state, 1), { leftIndex: 0, rightIndex: 2 });
+      assert.equal(model.slideSeam(state, 0, 1, 2).delta, 2);
+    }
+
+    // Zero-time replace bridge does NOT block adjacency
+    const replaceState = model.parseState(JSON.stringify({
+      version: 1,
+      requires: useTracks ? ['clip-edits-1', 'timeline-tracks-1'] : ['clip-edits-1'],
+      ...(useTracks ? { tracks: [{ id: 'v1', name: 'V1', type: 'video' }] } : {}),
+      boxes: [
+        { id: 'c1', ...(useTracks ? { track: 'v1', start: 0 } : {}), frames: 60, exact: true, trim_out: 40, prompt: 'A' },
+        { id: 'c2', ...(useTracks ? { track: 'v1', start: 40 } : {}), cut: true, frames: 60, exact: true, trim_in: 10, trim_out: 50, prompt: 'B' },
+      ],
+      bridges: [
+        { before: 'c2', mode: 'replace', total_frames: 20, left_frames: 10, prompt: 'Replace' },
+      ],
+    }));
+    assert.deepEqual(model.findAdjacentNeighbors(replaceState, 1), { leftIndex: 0, rightIndex: null });
+    assert.equal(model.slideSeam(replaceState, 0, 1, 3).delta, 3);
+  }
+});
+
+test('0-frame, 1-frame, and zero-headroom boundary clips are guarded and clamped cleanly', () => {
+  // 0-frame clip is rejected in slideSeam and slideClip
+  const zeroState = model.parseState(JSON.stringify({
+    version: 1,
+    requires: ['clip-edits-1', 'timeline-tracks-1'],
+    tracks: [{ id: 'v1', name: 'V1', type: 'video' }],
+    boxes: [
+      { id: 'c1', track: 'v1', start: 0, frames: 40, exact: true, prompt: 'Zero' },
+      { id: 'c2', track: 'v1', start: 0, frames: 40, exact: true, prompt: 'B' },
+      { id: 'c3', track: 'v1', start: 40, frames: 40, exact: true, prompt: 'C' },
+    ],
+  }));
+  // Force 0 rendered frames (renderedFrames returns 0 when box.frames is null)
+  zeroState.boxes[0].frames = null;
+  zeroState.boxes[1].start = 0;
+  assert.equal(model.renderedFrames(zeroState, 0), 0);
+  assert.throws(() => model.slideSeam(zeroState, 0, 1, 1), /at least 1 rendered frame/i);
+  assert.throws(() => model.slideClip(zeroState, 1, 1), /at least 1 rendered frame/i);
+
+  // 0-frame middle clip is rejected in slideClip
+  const zeroMidState = model.parseState(JSON.stringify({
+    version: 1,
+    requires: ['clip-edits-1', 'timeline-tracks-1'],
+    tracks: [{ id: 'v1', name: 'V1', type: 'video' }],
+    boxes: [
+      { id: 'c1', track: 'v1', start: 0, frames: 40, exact: true, trim_out: 30, prompt: 'A' },
+      { id: 'c2', track: 'v1', start: 30, frames: 40, exact: true, prompt: 'ZeroMid' },
+      { id: 'c3', track: 'v1', start: 30, frames: 40, exact: true, trim_in: 10, prompt: 'C' },
+    ],
+  }));
+  zeroMidState.boxes[1].frames = null;
+  assert.equal(model.renderedFrames(zeroMidState, 1), 0);
+  assert.throws(() => model.slideClip(zeroMidState, 1, 2), /at least 1 rendered frame/i);
+
+  // 1-frame clip cannot be shrunk below 1f
+  const oneFrameState = model.parseState(JSON.stringify({
+    version: 1,
+    requires: ['clip-edits-1', 'timeline-tracks-1'],
+    tracks: [{ id: 'v1', name: 'V1', type: 'video' }],
+    boxes: [
+      { id: 'c1', track: 'v1', start: 0, frames: 40, exact: true, trim_in: 10, trim_out: 11, prompt: 'OneF' },
+      { id: 'c2', track: 'v1', start: 1, frames: 40, exact: true, trim_in: 10, trim_out: 30, prompt: 'B' },
+    ],
+  }));
+  const rLeft = model.slideSeam(oneFrameState, 0, 1, -5);
+  assert.equal(rLeft.delta, 0);
+  assert.equal(model.visibleFrames(oneFrameState, 0), 1);
+  assert.equal(oneFrameState.boxes[1].start, 1);
+
+  // Zero-headroom clips clamp cleanly to delta 0
+  const noHeadroom = model.parseState(JSON.stringify({
+    version: 1,
+    requires: ['clip-edits-1', 'timeline-tracks-1'],
+    tracks: [{ id: 'v1', name: 'V1', type: 'video' }],
+    boxes: [
+      { id: 'c1', track: 'v1', start: 0, frames: 40, exact: true, prompt: 'A' },
+      { id: 'c2', track: 'v1', start: 40, frames: 40, exact: true, prompt: 'B' },
+      { id: 'c3', track: 'v1', start: 80, frames: 40, exact: true, prompt: 'C' },
+    ],
+  }));
+  assert.equal(model.slideSeam(noHeadroom, 0, 1, 10).delta, 0);
+  assert.equal(model.slideSeam(noHeadroom, 0, 1, -10).delta, 0);
+  assert.equal(model.slideClip(noHeadroom, 1, 10).delta, 0);
+  assert.equal(model.slideClip(noHeadroom, 1, -10).delta, 0);
+  assert.equal(noHeadroom.boxes[1].start, 40);
+  assert.equal(noHeadroom.boxes[2].start, 80);
+});
+
+test('ExpandedTimeline read-only guard disables Trim Mode button, exits Trim Mode, and blocks activation', () => {
+  const { et, editor } = makeMockExpandedTimeline({
+    version: 1,
+    requires: ['clip-edits-1', 'timeline-tracks-1'],
+    tracks: [{ id: 'v1', name: 'V1', type: 'video' }],
+    boxes: [
+      { id: 'c1', track: 'v1', start: 0, frames: 60, exact: true, trim_out: 40, prompt: 'A' },
+      { id: 'c2', track: 'v1', start: 40, frames: 60, exact: true, trim_in: 10, prompt: 'B' },
+    ],
+  });
+
+  et.setTrimMode(true);
+  assert.equal(et.isTrimMode(), true);
+  assert.equal(et.trimModeBtn.disabled, false);
+
+  // Enter read-only mode -> Trim Mode automatically exits and button disables
+  editor.readOnly = ['Rendering in progress'];
+  et.render();
+  assert.equal(et.isTrimMode(), false);
+  assert.equal(et.trimModeBtn.disabled, true);
+  assert.equal(et.trimModeBtn.getAttribute('aria-pressed'), 'false');
+  assert.equal(et.root.classList.contains('is-trim-mode'), false);
+
+  // Attempting to activate Trim Mode while read-only stays false
+  assert.equal(et.setTrimMode(true), false);
+  assert.equal(et.toggleTrimMode(), false);
+  assert.equal(et.isTrimMode(), false);
+
+  // Exit read-only -> button re-enables and Trim Mode can be activated again
+  editor.readOnly = [];
+  et.render();
+  assert.equal(et.trimModeBtn.disabled, false);
+  assert.equal(et.toggleTrimMode(), true);
+  assert.equal(et.isTrimMode(), true);
+});
+
+test('ExpandedTimeline click without drag in Trim Mode preserves pointer focus/selection and suppresses locked hover', () => {
+  const { et, getState, getCommits } = makeMockExpandedTimeline({
+    version: 1,
+    requires: ['clip-edits-1', 'timeline-tracks-1'],
+    tracks: [{ id: 'v1', name: 'V1', type: 'video' }],
+    boxes: [
+      { id: 'c1', track: 'v1', start: 0, frames: 60, exact: true, trim_out: 40, prompt: 'A' },
+      { id: 'c2', track: 'v1', start: 40, frames: 60, exact: true, trim_in: 10, trim_out: 50, prompt: 'B' },
+      { id: 'c3', track: 'v1', start: 80, frames: 60, exact: true, trim_in: 15, prompt: 'C' },
+    ],
+  });
+  et.setTrimMode(true);
+
+  const card = et._videoNodes.get('c2').card;
+  card.getBoundingClientRect = () => ({ left: 100, top: 50, right: 300, bottom: 170, width: 200, height: 120 });
+
+  for (const [label, coords] of [
+    ['roll edge', { clientX: 104, clientY: 80 }],
+    ['slip body', { clientX: 200, clientY: 75 }],
+    ['slide body', { clientX: 200, clientY: 145 }],
+  ]) {
+    let prevented = false;
+    let stopped = false;
+    const downEvt = {
+      ...makePointerEvent('pointerdown', { ...coords, target: card }),
+      preventDefault() { prevented = true; },
+      stopPropagation() { stopped = true; },
+    };
+    et._suppressClickUntil = 0;
+    card.dispatchEvent(downEvt);
+    globalThis.window.dispatchEvent(makePointerEvent('pointerup', coords));
+    assert.equal(prevented, false, `${label}: pointerdown should not preventDefault before drag threshold`);
+    assert.equal(stopped, false, `${label}: pointerdown should not stopPropagation before drag threshold`);
+    assert.equal(et._suppressClickUntil, 0, `${label}: click without drag should not suppress click selection`);
+  }
+  assert.equal(getCommits(), 0);
+
+  // Hover sets data-trim-hover on unlocked track, skips/clears on locked track
+  card.dispatchEvent(makePointerEvent('pointermove', { clientX: 104, clientY: 80, target: card }));
+  assert.equal(card.dataset.trimHover, 'roll');
+  tracks.setTrackLocked(getState(), 'v1', true);
+  card.dispatchEvent(makePointerEvent('pointermove', { clientX: 104, clientY: 80, target: card }));
+  assert.equal(card.dataset.trimHover, undefined);
+});
+
+test('ExpandedTimeline Escape and pointercancel abort Slip, Roll, and Slide drags with DOM restored and 0 commits', () => {
+  const { et, getState, getCommits } = makeMockExpandedTimeline({
+    version: 1,
+    requires: ['clip-edits-1', 'timeline-tracks-1'],
+    tracks: [{ id: 'v1', name: 'V1', type: 'video' }],
+    boxes: [
+      { id: 'c1', track: 'v1', start: 0, frames: 60, exact: true, trim_in: 0, trim_out: 40, prompt: 'A' },
+      { id: 'c2', track: 'v1', start: 40, frames: 60, exact: true, trim_in: 10, trim_out: 50, prompt: 'B' },
+      { id: 'c3', track: 'v1', start: 80, frames: 60, exact: true, trim_in: 15, trim_out: 55, prompt: 'C' },
+    ],
+  });
+  et.setTrimMode(true);
+
+  const c1Node = et._videoNodes.get('c1');
+  const c2Node = et._videoNodes.get('c2');
+  const c3Node = et._videoNodes.get('c3');
+  c2Node.card.getBoundingClientRect = () => ({ left: 100, top: 50, right: 300, bottom: 170, width: 200, height: 120 });
+
+  const origC1W = c1Node.col.style.width;
+  const origC2Left = c2Node.col.style.left;
+  const origC3W = c3Node.col.style.width;
+  const origC3Left = c3Node.col.style.left;
+  const origC1Dur = c1Node.durEl.textContent;
+  const origC3Dur = c3Node.durEl.textContent;
+
+  const pxPerFrame = et._timelinePxPerFrame(200, 40);
+
+  // 1) Slip aborted by Escape
+  c2Node.card.dispatchEvent(makePointerEvent('pointerdown', { clientX: 200, clientY: 70, target: c2Node.card }));
+  globalThis.window.dispatchEvent(makePointerEvent('pointermove', { clientX: 200 + Math.round(6 * pxPerFrame), clientY: 70 }));
+  assert.equal(c2Node.card.classList.contains('is-trim-slipping'), true);
+  globalThis.window.dispatchEvent({ type: 'keydown', key: 'Escape', preventDefault() {}, stopPropagation() {} });
+  assert.equal(c2Node.card.classList.contains('is-trim-slipping'), false);
+  assert.equal(getState().boxes[1].trim_in, 10);
+
+  // 2) Roll aborted by pointercancel
+  c2Node.card.dispatchEvent(makePointerEvent('pointerdown', { clientX: 104, clientY: 80, target: c2Node.card }));
+  globalThis.window.dispatchEvent(makePointerEvent('pointermove', { clientX: 104 + Math.round(6 * pxPerFrame), clientY: 80 }));
+  assert.equal(c2Node.card.classList.contains('is-trim-rolling'), true);
+  globalThis.window.dispatchEvent(makePointerEvent('pointercancel', { clientX: 104 + Math.round(6 * pxPerFrame), clientY: 80 }));
+  assert.equal(c2Node.card.classList.contains('is-trim-rolling'), false);
+  assert.equal(c1Node.col.style.width, origC1W);
+  assert.equal(c2Node.col.style.left, origC2Left);
+  assert.equal(c1Node.durEl.textContent, origC1Dur);
+
+  // 3) Slide aborted by Escape
+  c2Node.card.dispatchEvent(makePointerEvent('pointerdown', { clientX: 200, clientY: 145, target: c2Node.card }));
+  globalThis.window.dispatchEvent(makePointerEvent('pointermove', { clientX: 200 + Math.round(6 * pxPerFrame), clientY: 145 }));
+  assert.equal(c2Node.card.classList.contains('is-trim-sliding'), true);
+  globalThis.window.dispatchEvent({ type: 'keydown', key: 'Escape', preventDefault() {}, stopPropagation() {} });
+  assert.equal(c2Node.card.classList.contains('is-trim-sliding'), false);
+  assert.equal(c1Node.col.style.width, origC1W);
+  assert.equal(c2Node.col.style.left, origC2Left);
+  assert.equal(c3Node.col.style.width, origC3W);
+  assert.equal(c3Node.col.style.left, origC3Left);
+  assert.equal(c1Node.durEl.textContent, origC1Dur);
+  assert.equal(c3Node.durEl.textContent, origC3Dur);
+
+  assert.equal(getCommits(), 0);
+  assert.equal(getState().boxes[0].trim_out, 40);
+  assert.equal(getState().boxes[1].start, 40);
+  assert.equal(getState().boxes[2].start, 80);
+});
+
+test('ExpandedTimeline uses timeline-wide pxPerFrame for clamped clips and suppresses snap guide/tag when clamped', () => {
+  // 1) 1f clip clamped to 40px min-width should still use contentW / totalFrames
+  const { et: clampedEt } = makeMockExpandedTimeline({
+    version: 1,
+    requires: ['clip-edits-1', 'timeline-tracks-1'],
+    tracks: [{ id: 'v1', name: 'V1', type: 'video' }],
+    boxes: [
+      { id: 'c1', track: 'v1', start: 0, frames: 40, exact: true, trim_in: 0, trim_out: 1, prompt: 'OneF' },
+      { id: 'c2', track: 'v1', start: 1, frames: 120, exact: true, prompt: 'Long' },
+    ],
+  });
+  const expectedScale = Math.max(0.5, clampedEt._layout.contentW / clampedEt._spans.totalFrames);
+  assert.equal(clampedEt._timelinePxPerFrame(40, 1), expectedScale);
+  assert.ok(expectedScale < 40, '1f min-width-clamped clip does not inflate pxPerFrame to 40');
+
+  // 2) Clamped Roll/Slide suppresses snap guide and snap tag when headroom stops short of playhead snap
+  const { et, editor } = makeMockExpandedTimeline({
+    version: 1,
+    requires: ['clip-edits-1', 'timeline-tracks-1'],
+    tracks: [{ id: 'v1', name: 'V1', type: 'video' }],
+    boxes: [
+      { id: 'c1', track: 'v1', start: 0, frames: 43, exact: true, trim_in: 0, trim_out: 40, prompt: 'A' },
+      { id: 'c2', track: 'v1', start: 40, frames: 60, exact: true, trim_in: 10, trim_out: 50, prompt: 'B' },
+      { id: 'c3', track: 'v1', start: 80, frames: 60, exact: true, trim_in: 10, trim_out: 50, prompt: 'C' },
+    ],
+  });
+  // c1 only has +3f tail headroom (40 -> 43), while playhead sits at frame 45
+  editor.playheadFrame = 45;
+  et.setTrimMode(true);
+  const c2Card = et._videoNodes.get('c2').card;
+  c2Card.getBoundingClientRect = () => ({ left: 100, top: 50, right: 300, bottom: 170, width: 200, height: 120 });
+  const pxPerFrame = et._timelinePxPerFrame(200, 40);
+
+  // Roll right toward frame 45 -> snaps to 45 (+5f) but clamps to +3f
+  c2Card.dispatchEvent(makePointerEvent('pointerdown', { clientX: 104, clientY: 80, target: c2Card }));
+  globalThis.window.dispatchEvent(makePointerEvent('pointermove', { clientX: 104 + Math.round(5 * pxPerFrame), clientY: 80 }));
+  const rollReadout = et.canvasEl.childNodes.find((n) => n.classList?.contains?.('h3cet-drag-readout'));
+  const rollGuide = et.canvasEl.childNodes.find((n) => n.classList?.contains?.('h3cet-snap-guide'));
+  assert.match(rollReadout.textContent, /^Roll \+3f · L\[0, 43\) R\[13, 50\)$/);
+  assert.equal(rollReadout.textContent.includes('playhead'), false);
+  assert.equal(rollGuide.hidden, true);
+  globalThis.window.dispatchEvent({ type: 'keydown', key: 'Escape', preventDefault() {}, stopPropagation() {} });
+
+  // Slide right toward frame 45 -> snaps to 45 (+5f) but clamps to +3f
+  c2Card.dispatchEvent(makePointerEvent('pointerdown', { clientX: 200, clientY: 145, target: c2Card }));
+  globalThis.window.dispatchEvent(makePointerEvent('pointermove', { clientX: 200 + Math.round(5 * pxPerFrame), clientY: 145 }));
+  const slideReadout = et.canvasEl.childNodes.find((n) => n.classList?.contains?.('h3cet-drag-readout'));
+  const slideGuide = et.canvasEl.childNodes.find((n) => n.classList?.contains?.('h3cet-snap-guide'));
+  assert.match(slideReadout.textContent, /^Slide \+3f · L\[0, 43\) R\[13, 50\)$/);
+  assert.equal(slideReadout.textContent.includes('playhead'), false);
+  assert.equal(slideGuide.hidden, true);
+  globalThis.window.dispatchEvent({ type: 'keydown', key: 'Escape', preventDefault() {}, stopPropagation() {} });
+});
+
