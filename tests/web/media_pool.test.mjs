@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { installDom, findAll } from './fake_dom.mjs';
-import { Studio } from '../../web/h3c_studio.mjs?v=366587fdfd49';
+import { Studio } from '../../web/h3c_studio.mjs?v=7df1b37b2561';
 import {
   MEDIA_POOL_DRAG_MIME,
   MediaPoolDrawer,
@@ -768,5 +768,419 @@ test('Studio.onProjectSwitched reloads open Media Pool drawer with new projectId
   assert.equal(drawer.projectId, 'proj-c');
   assert.equal(drawer.assets.length, 0);
 });
+
+function setupTestDom() {
+  installDom();
+  const body = document.createElement('body');
+  document.body = body;
+  const proto = Object.getPrototypeOf(document.createElement('div'));
+  proto.focus = function focus() {
+    if (!this.disabled) document.activeElement = this;
+  };
+  proto.scrollIntoView ??= () => {};
+  proto.select ??= () => {};
+  return body;
+}
+
+function makeJsonResponse(payload, { ok = true, status = 200 } = {}) {
+  return {
+    ok,
+    status,
+    headers: { get: () => 'application/json' },
+    async json() { return structuredClone(payload); },
+    async text() { return JSON.stringify(payload); },
+  };
+}
+
+test('deleteBin requires confirmation via openConfirmDialog, supports cancel with focus restore, and disables button while deleting', async () => {
+  setupTestDom();
+
+  let resolveDelete = null;
+  const binPosts = [];
+  const poolData = {
+    project_id: 'proj-1',
+    master_bin_id: 'b-master',
+    bins: [
+      { id: 'b-master', name: 'Master', parent_id: null, is_master: true },
+      { id: 'b-broll', name: 'B-Roll', parent_id: 'b-master', is_master: false },
+      { id: 'b-drone', name: 'Drone', parent_id: 'b-broll', is_master: false },
+    ],
+    assets: [
+      { id: 'a1', bin_id: 'b-broll', kind: 'video', label: 'Shot 1', filename: 'shot1.mp4', meta: {} },
+      { id: 'a2', bin_id: 'b-broll', kind: 'still', label: 'Plate 1', filename: 'plate1.png', meta: {} },
+      { id: 'a3', bin_id: 'b-drone', kind: 'video', label: 'Aerial', filename: 'aerial.mp4', meta: {} },
+    ],
+  };
+
+  const fetchMock = (url, options = {}) => {
+    const u = String(url);
+    const method = (options.method || 'GET').toUpperCase();
+    if (u.includes('/media-pool/bins') && method === 'POST') {
+      const body = JSON.parse(options.body);
+      binPosts.push(body);
+      return new Promise((resolve) => {
+        resolveDelete = () => resolve(makeJsonResponse({
+          project_id: 'proj-1',
+          master_bin_id: 'b-master',
+          moved_assets: 2,
+          bins: [
+            { id: 'b-master', name: 'Master', parent_id: null, is_master: true },
+            { id: 'b-drone', name: 'Drone', parent_id: 'b-master', is_master: false },
+          ],
+          assets: [
+            { id: 'a1', bin_id: 'b-master', kind: 'video', label: 'Shot 1', filename: 'shot1.mp4', meta: {} },
+            { id: 'a2', bin_id: 'b-master', kind: 'still', label: 'Plate 1', filename: 'plate1.png', meta: {} },
+            { id: 'a3', bin_id: 'b-drone', kind: 'video', label: 'Aerial', filename: 'aerial.mp4', meta: {} },
+          ],
+        }));
+      });
+    }
+    return Promise.resolve(makeJsonResponse(poolData));
+  };
+
+  const studio = {
+    _currentProjectId: () => 'proj-1',
+    root: document.body,
+    host: { editor: { state: makeTimelineState(), readOnly: [] } },
+  };
+  const drawer = new MediaPoolDrawer(studio, { fetchImpl: fetchMock });
+  drawer.root.hidden = false;
+  document.body.append(drawer.root);
+  await drawer.load({ projectId: 'proj-1' });
+
+  // Select custom bin B-Roll
+  drawer.selectedBinId = 'b-broll';
+  drawer.renderBins();
+  drawer.deleteBinBtn.focus();
+
+  // 1. Clicking Delete bin opens danger confirm dialog with bin name + direct asset & child bin counts
+  drawer.deleteBinBtn.dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+  const dialogs1 = findAll(document.body, (n) => n.tagName === 'DIALOG' && n.classList?.contains('h3cx-confirm-dialog'));
+  assert.equal(dialogs1.length, 1);
+  const dlg1 = dialogs1[0];
+  assert.equal(dlg1.getAttribute('role'), 'alertdialog');
+  const msgText = findAll(dlg1, (n) => n.classList?.contains('h3cx-confirm-message')).map((n) => n.textContent).join(' ');
+  assert.match(msgText, /B-Roll/);
+  assert.match(msgText, /2 assets will move to Master/);
+  assert.match(msgText, /1 child bin will move up/);
+
+  const confirmBtn1 = findAll(dlg1, (n) => n.tagName === 'BUTTON' && n.textContent === 'Delete bin')[0];
+  const cancelBtn1 = findAll(dlg1, (n) => n.tagName === 'BUTTON' && n.textContent === 'Cancel')[0];
+  assert.ok(confirmBtn1?.classList?.contains('h3cx-confirm-danger'), 'Confirm button must have danger styling');
+  assert.ok(cancelBtn1);
+
+  // Cancel closes cleanly, sends no POST, and restores focus to Delete bin
+  cancelBtn1.dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(binPosts.length, 0);
+  assert.equal(Boolean(document.activeElement === drawer.deleteBinBtn), true);
+
+  // 2. Confirming sends delete request, disables deleteBinBtn while in flight, and focuses newBinBtn on success
+  const deletePromise = drawer.deleteBin('b-broll');
+  const dlg2 = findAll(document.body, (n) => n.tagName === 'DIALOG' && n.classList?.contains('h3cx-confirm-dialog'))[0];
+  assert.ok(dlg2);
+  const confirmBtn2 = findAll(dlg2, (n) => n.tagName === 'BUTTON' && n.textContent === 'Delete bin')[0];
+  confirmBtn2.dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+  await new Promise((r) => setTimeout(r, 0));
+
+  assert.equal(binPosts.length, 1);
+  assert.deepEqual(binPosts[0], { action: 'delete', bin_id: 'b-broll' });
+  assert.equal(drawer.deleteBinBtn.disabled, true, 'deleteBinBtn must be disabled while delete request runs');
+
+  resolveDelete();
+  await deletePromise;
+  assert.equal(drawer.selectedBinId, 'b-master');
+  assert.equal(drawer.deleteBinBtn.disabled, false);
+  assert.equal(Boolean(document.activeElement === drawer.newBinBtn), true, 'Focus must move to newBinBtn after successful delete');
+});
+
+test('load renders loading placeholder with aria-busy and clears it when data arrives', async () => {
+  setupTestDom();
+
+  let resolveLoad = null;
+  const fetchMock = () => new Promise((resolve) => {
+    resolveLoad = () => resolve(makeJsonResponse({
+      project_id: 'proj-1',
+      master_bin_id: 'b-master',
+      bins: [{ id: 'b-master', name: 'Master', parent_id: null, is_master: true }],
+      assets: [{ id: 'a1', bin_id: 'b-master', kind: 'still', label: 'Hero', filename: 'hero.png', meta: {} }],
+    }));
+  });
+
+  const drawer = new MediaPoolDrawer({ _currentProjectId: () => 'proj-1', host: null }, { fetchImpl: fetchMock });
+  document.body.append(drawer.root);
+
+  const pending = drawer.load({ projectId: 'proj-1' });
+  assert.equal(drawer.loading, true);
+  assert.equal(drawer.assetsEl.getAttribute('aria-busy'), 'true');
+  const loaders = findAll(drawer.assetsEl, (n) => n.classList?.contains('h3cmp-loading'));
+  assert.equal(loaders.length, 1);
+  assert.match(loaders[0].textContent, /Loading Media Pool/);
+  assert.doesNotMatch(drawer.assetsEl.textContent, /No matching media in this bin/);
+
+  resolveLoad();
+  await pending;
+  assert.equal(drawer.loading, false);
+  assert.equal(drawer.assetsEl.getAttribute('aria-busy'), 'false');
+  assert.equal(findAll(drawer.assetsEl, (n) => n.classList?.contains('h3cmp-loading')).length, 0);
+  assert.equal(findAll(drawer.assetsEl, (n) => n.classList?.contains('h3cmp-card')).length, 1);
+});
+
+test('load failure renders error message and working inline Retry button', async () => {
+  setupTestDom();
+
+  let attempt = 0;
+  const fetchMock = async () => {
+    attempt += 1;
+    if (attempt === 1) {
+      return makeJsonResponse({ ok: false, error: 'Database temporarily locked.' }, { ok: false, status: 503 });
+    }
+    return makeJsonResponse({
+      project_id: 'proj-1',
+      master_bin_id: 'b-master',
+      bins: [{ id: 'b-master', name: 'Master', parent_id: null, is_master: true }],
+      assets: [{ id: 'a1', bin_id: 'b-master', kind: 'audio', label: 'VO 01', filename: 'vo01.wav', meta: {} }],
+    });
+  };
+
+  const drawer = new MediaPoolDrawer({ _currentProjectId: () => 'proj-1', host: null }, { fetchImpl: fetchMock });
+  document.body.append(drawer.root);
+
+  await drawer.load({ projectId: 'proj-1' });
+  assert.equal(attempt, 1);
+  assert.equal(drawer.loading, false);
+  const errorBox = findAll(drawer.assetsEl, (n) => n.classList?.contains('h3cmp-error'))[0];
+  assert.ok(errorBox, 'Error container must render inside assetsEl on load failure');
+  assert.match(errorBox.textContent, /Database temporarily locked/);
+  const retryBtn = findAll(errorBox, (n) => n.tagName === 'BUTTON' && n.textContent === 'Retry')[0];
+  assert.ok(retryBtn, 'Inline Retry button must render on load failure');
+
+  retryBtn.dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+  await new Promise((r) => setTimeout(r, 0));
+
+  assert.equal(attempt, 2);
+  assert.equal(findAll(drawer.assetsEl, (n) => n.classList?.contains('h3cmp-error')).length, 0);
+  assert.equal(findAll(drawer.assetsEl, (n) => n.classList?.contains('h3cmp-card')).length, 1);
+});
+
+test('in-flight mutation guard deduplicates rapid submissions on binSaveBtn, deleteBinBtn, nestSelect, and moveSel', async () => {
+  setupTestDom();
+
+  const requests = [];
+  let pendingResolve = null;
+  const basePayload = {
+    project_id: 'proj-1',
+    master_bin_id: 'b-master',
+    bins: [
+      { id: 'b-master', name: 'Master', parent_id: null, is_master: true },
+      { id: 'b-broll', name: 'B-Roll', parent_id: 'b-master', is_master: false },
+      { id: 'b-vo', name: 'VO', parent_id: 'b-master', is_master: false },
+    ],
+    assets: [
+      { id: 'a1', bin_id: 'b-broll', kind: 'video', label: 'Clip 1', filename: 'clip1.mp4', meta: {} },
+    ],
+  };
+
+  const fetchMock = (url, options = {}) => {
+    const method = (options.method || 'GET').toUpperCase();
+    if (method === 'GET') return Promise.resolve(makeJsonResponse(basePayload));
+    requests.push({ url: String(url), body: JSON.parse(options.body) });
+    return new Promise((resolve) => {
+      pendingResolve = () => resolve(makeJsonResponse(basePayload));
+    });
+  };
+
+  const studio = {
+    _currentProjectId: () => 'proj-1',
+    root: document.body,
+    host: { editor: { state: makeTimelineState(), readOnly: [] } },
+  };
+  const drawer = new MediaPoolDrawer(studio, { fetchImpl: fetchMock });
+  document.body.append(drawer.root);
+  await drawer.load({ projectId: 'proj-1' });
+  drawer.selectedBinId = 'b-broll';
+  drawer.render();
+
+  // 1. binSaveBtn / submitBinForm rapid double submit
+  drawer.openBinForm('create');
+  drawer.binNameInput.value = 'SFX';
+  const p1 = drawer.submitBinForm();
+  const p2 = drawer.submitBinForm();
+  assert.equal(requests.length, 1);
+  assert.equal(drawer.binSaveBtn.disabled, true);
+  pendingResolve();
+  await Promise.all([p1, p2]);
+  assert.equal(drawer.binSaveBtn.disabled, false);
+
+  // 2. nestSelect rapid double change
+  requests.length = 0;
+  drawer.nestSelect.value = 'b-vo';
+  drawer.nestSelect.dispatchEvent({ type: 'change', preventDefault() {}, stopPropagation() {} });
+  drawer.nestSelect.dispatchEvent({ type: 'change', preventDefault() {}, stopPropagation() {} });
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].body.action, 'nest');
+  assert.equal(drawer.nestSelect.disabled, true);
+  pendingResolve();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(drawer.nestSelect.disabled, false);
+
+  // 3. moveSel rapid double change
+  requests.length = 0;
+  const moveSel = findAll(drawer.assetsEl, (n) => n.tagName === 'SELECT')[0];
+  assert.ok(moveSel);
+  moveSel.value = 'b-vo';
+  moveSel.dispatchEvent({ type: 'change', preventDefault() {}, stopPropagation() {} });
+  moveSel.dispatchEvent({ type: 'change', preventDefault() {}, stopPropagation() {} });
+  assert.equal(requests.length, 1);
+  assert.deepEqual(requests[0].body, { asset_ids: ['a1'], bin_id: 'b-vo' });
+  assert.equal(moveSel.disabled, true);
+  pendingResolve();
+  await new Promise((r) => setTimeout(r, 0));
+
+  // 4. deleteBinBtn rapid double-click while confirm modal open and while delete in flight
+  requests.length = 0;
+  drawer.selectedBinId = 'b-broll';
+  drawer.renderBins();
+  drawer.deleteBinBtn.dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+  drawer.deleteBinBtn.dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+  const openDialogs = findAll(document.body, (n) => n.tagName === 'DIALOG' && n.classList?.contains('h3cx-confirm-dialog'));
+  assert.equal(openDialogs.length, 1, 'Double-clicking Delete bin must not stack multiple confirmation dialogs');
+  const confirmBtn = findAll(openDialogs[0], (n) => n.tagName === 'BUTTON' && n.textContent === 'Delete bin')[0];
+  confirmBtn.dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+  await new Promise((r) => setTimeout(r, 0));
+  drawer.deleteBinBtn.dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].body.action, 'delete');
+  pendingResolve();
+  await new Promise((r) => setTimeout(r, 0));
+});
+
+test('read-only mode disables all mutating controls, blocks handlers, and syncs via refreshUsage including empty drawer', async () => {
+  setupTestDom();
+
+  const requests = [];
+  const state = makeTimelineState();
+  const editor = {
+    state,
+    readOnly: ['Playback'],
+    playheadFrame: 0,
+    select() {},
+    commit() {},
+  };
+  const studio = {
+    _currentProjectId: () => 'proj-1',
+    root: document.body,
+    host: { editor, undoStep() {}, showToast() {} },
+  };
+  const payload = {
+    project_id: 'proj-1',
+    master_bin_id: 'b-master',
+    bins: [
+      { id: 'b-master', name: 'Master', parent_id: null, is_master: true },
+      { id: 'b-broll', name: 'B-Roll', parent_id: 'b-master', is_master: false },
+    ],
+    assets: [
+      { id: 'a1', bin_id: 'b-broll', kind: 'still', label: 'Plate', filename: 'plate.png', file: { filename: 'plate.png', type: 'input' }, meta: {} },
+    ],
+  };
+  const fetchMock = async (url, options = {}) => {
+    const method = (options.method || 'GET').toUpperCase();
+    if (method !== 'GET') requests.push({ url: String(url), method });
+    return makeJsonResponse(payload);
+  };
+
+  // Empty drawer: refreshUsage must still sync read-only controls when bins and assets are empty
+  const emptyDrawer = new MediaPoolDrawer(studio, { fetchImpl: fetchMock });
+  assert.equal(emptyDrawer.importBtn.disabled, true);
+  assert.equal(emptyDrawer.newBinBtn.disabled, true);
+  assert.equal(emptyDrawer.renameBinBtn.disabled, true);
+  assert.equal(emptyDrawer.nestSelect.disabled, true);
+  assert.equal(emptyDrawer.deleteBinBtn.disabled, true);
+  editor.readOnly = [];
+  emptyDrawer.refreshUsage();
+  assert.equal(emptyDrawer.importBtn.disabled, false);
+  assert.equal(emptyDrawer.newBinBtn.disabled, false);
+  assert.equal(emptyDrawer.renameBinBtn.disabled, false);
+  assert.equal(emptyDrawer.nestSelect.disabled, false);
+  assert.equal(emptyDrawer.deleteBinBtn.disabled, false);
+
+  // Populated drawer in read-only mode
+  editor.readOnly = ['Batch render'];
+  const drawer = new MediaPoolDrawer(studio, { fetchImpl: fetchMock });
+  document.body.append(drawer.root);
+  await drawer.load({ projectId: 'proj-1' });
+  drawer.selectedBinId = 'b-broll';
+  drawer.render();
+
+  const cardButtons = findAll(drawer.assetsEl, (n) => n.tagName === 'BUTTON');
+  const insertBtn = cardButtons.find((b) => b.textContent === 'Insert at Playhead');
+  const relinkBtn = cardButtons.find((b) => b.textContent === 'Relink');
+  const moveSel = findAll(drawer.assetsEl, (n) => n.tagName === 'SELECT')[0];
+  assert.ok(insertBtn && relinkBtn && moveSel);
+
+  // All 8 mutating controls must be disabled while read-only
+  for (const ctrl of [
+    drawer.importBtn,
+    drawer.newBinBtn,
+    drawer.renameBinBtn,
+    drawer.nestSelect,
+    drawer.deleteBinBtn,
+    insertBtn,
+    relinkBtn,
+    moveSel,
+  ]) {
+    assert.equal(ctrl.disabled, true);
+    assert.match(ctrl.title, /read-only/i);
+  }
+
+  // Browsing controls remain active
+  assert.equal(Boolean(drawer.searchInput.disabled), false);
+  assert.equal(Boolean(drawer.syncBtn.disabled), false);
+
+  // Programmatic mutating handlers and bin-row drop are guarded
+  drawer.openBinForm('create');
+  assert.equal(drawer.binForm.hidden, true);
+  drawer.binNameInput.value = 'Blocked';
+  await drawer.submitBinForm();
+  await drawer.nestBin('b-broll', 'b-master');
+  await drawer.deleteBin('b-broll');
+  await drawer.moveAssets(['a1'], 'b-master');
+  const insertRes = drawer.insertAtPlayhead(drawer.assets[0]);
+  assert.equal(insertRes.ok, false);
+  assert.match(insertRes.error, /read-only/i);
+
+  const binRow = [...drawer.binTreeEl.children][0];
+  const dragData = serializeMediaPoolDrag(drawer.assets[0]);
+  binRow.dispatchEvent({
+    type: 'drop',
+    dataTransfer: { types: [MEDIA_POOL_DRAG_MIME], getData: () => dragData },
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(requests.length, 0, 'Read-only guards must prevent all mutating POST requests');
+  assert.equal(state.pictures.length, 1, 'Read-only guard must prevent timeline insertion');
+
+  // Exiting read-only and calling refreshUsage re-enables all 8 controls immediately
+  editor.readOnly = [];
+  drawer.refreshUsage();
+  const refreshedButtons = findAll(drawer.assetsEl, (n) => n.tagName === 'BUTTON');
+  const refreshedInsert = refreshedButtons.find((b) => b.textContent === 'Insert at Playhead');
+  const refreshedRelink = refreshedButtons.find((b) => b.textContent === 'Relink');
+  const refreshedMove = findAll(drawer.assetsEl, (n) => n.tagName === 'SELECT')[0];
+  for (const ctrl of [
+    drawer.importBtn,
+    drawer.newBinBtn,
+    drawer.renameBinBtn,
+    drawer.nestSelect,
+    drawer.deleteBinBtn,
+    refreshedInsert,
+    refreshedRelink,
+    refreshedMove,
+  ]) {
+    assert.equal(ctrl.disabled, false);
+  }
+});
+
 
 

@@ -9,6 +9,7 @@ import { icon, decorateIcon } from './h3c_icons.mjs?v=9c4c93a4ede6';
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { bindTablist, createLiveAnnouncer } from './h3c_a11y.mjs?v=07682f0adb7b';
 import { formatUserError, readJsonResponseSafe } from './h3c_copy.mjs?v=57ebc74834cd';
+import { openConfirmDialog } from './h3c_confirm_dialog.mjs?v=5497b187c813';
 
 export const MEDIA_POOL_DRAG_MIME = 'application/x-h3c-media-pool-asset';
 
@@ -296,6 +297,36 @@ const CSS = `
   font-size: 12.5px;
   border: 1px dashed #313846;
   border-radius: 8px;
+}
+.h3cmp-loading {
+  border-style: solid;
+  border-color: #2f3848;
+  background: #1a1f29;
+  color: #c2c9d6;
+}
+.h3cmp-error {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 10px;
+  text-align: center;
+  color: #ffb4b4;
+  font-size: 12.5px;
+  border: 1px solid #6b3438;
+  background: #25171a;
+  border-radius: 8px;
+}
+.h3cmp-error-msg {
+  margin: 0;
+  line-height: 1.4;
+}
+.h3cmp-move-select:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.h3cmp-card[draggable="false"] {
+  cursor: default;
 }
 `;
 
@@ -740,8 +771,11 @@ export class MediaPoolDrawer {
     this.loading = false;
     this.error = '';
     this._loadToken = 0;
+    this._mutating = false;
+    this._confirmingDelete = false;
     this._pendingBinAction = null;
     this._relinkAsset = null;
+    this._cardControls = [];
 
     this.root = el('aside', 'h3cx-media-pool');
     this.root.id = 'h3cx-media-pool';
@@ -785,6 +819,7 @@ export class MediaPoolDrawer {
         this._setStatus('Timeline is currently read-only.', { isError: true, announce: true });
         return;
       }
+      if (this._mutating) return;
       this.stageInput.click();
     });
 
@@ -936,7 +971,7 @@ export class MediaPoolDrawer {
     this.assetsEl.setAttribute('role', 'list');
     this.assetsEl.setAttribute('aria-label', 'Media Pool assets');
     this.assetsEl.addEventListener('dragover', (event) => {
-      if (this._isReadOnly()) return;
+      if (this._isReadOnly() || this._mutating) return;
       if (!event.dataTransfer?.types?.includes?.('Files')) return;
       event.preventDefault();
       event.stopPropagation();
@@ -950,7 +985,7 @@ export class MediaPoolDrawer {
     });
     this.assetsEl.addEventListener('drop', (event) => {
       this.assetsEl.classList.remove('is-drop-over');
-      if (this._isReadOnly()) return;
+      if (this._isReadOnly() || this._mutating) return;
       const files = [...(event.dataTransfer?.files ?? [])];
       if (!files.length) return;
       event.preventDefault();
@@ -962,6 +997,7 @@ export class MediaPoolDrawer {
     this.statusEl.setAttribute('role', 'status');
 
     this.root.append(head, toolbar, binsWrap, this.assetsEl, this.statusEl, this.stageInput, this.relinkInput);
+    this._syncControlStates();
   }
 
   _currentProjectId() {
@@ -975,6 +1011,72 @@ export class MediaPoolDrawer {
   _isReadOnly() {
     const editor = this.studio?.host?.editor ?? null;
     return (editor?.readOnly?.length ?? 0) > 0 || editor?.promptDraftsReady?.() === false;
+  }
+
+  _syncControlStates() {
+    const readOnly = this._isReadOnly();
+    const busy = Boolean(this._mutating);
+    const disabled = readOnly || busy;
+    const roTip = 'Timeline is currently read-only.';
+    const busyTip = 'Wait for the current Media Pool action to finish.';
+
+    if (this.importBtn) {
+      this.importBtn.disabled = disabled;
+      this.importBtn.title = readOnly
+        ? roTip
+        : busy
+          ? busyTip
+          : 'Stage video, audio, or still files into the selected bin without adding to the timeline';
+    }
+    if (this.newBinBtn) {
+      this.newBinBtn.disabled = disabled;
+      this.newBinBtn.title = readOnly ? roTip : busy ? busyTip : 'Create a new bin inside the selected bin';
+    }
+    if (this.renameBinBtn) {
+      this.renameBinBtn.disabled = disabled;
+      this.renameBinBtn.title = readOnly ? roTip : busy ? busyTip : 'Rename the selected bin';
+    }
+    if (this.nestSelect) {
+      this.nestSelect.disabled = disabled;
+      this.nestSelect.title = readOnly ? roTip : busy ? busyTip : 'Nest selected bin under another bin';
+    }
+    if (this.deleteBinBtn) {
+      this.deleteBinBtn.disabled = disabled;
+      this.deleteBinBtn.title = readOnly ? roTip : busy ? busyTip : 'Delete the selected bin';
+    }
+    if (this.binSaveBtn) {
+      this.binSaveBtn.disabled = disabled;
+    }
+    if (this.binNameInput) {
+      this.binNameInput.disabled = disabled;
+    }
+    for (const entry of this._cardControls ?? []) {
+      if (entry.card) entry.card.draggable = !disabled;
+      if (entry.insertBtn) {
+        entry.insertBtn.disabled = disabled;
+        entry.insertBtn.title = readOnly ? roTip : busy ? busyTip : 'Insert at Playhead';
+      }
+      if (entry.relinkBtn) {
+        entry.relinkBtn.disabled = disabled;
+        entry.relinkBtn.title = readOnly ? roTip : busy ? busyTip : 'Replace this asset file';
+      }
+      if (entry.moveSel) {
+        entry.moveSel.disabled = disabled;
+        entry.moveSel.title = readOnly ? roTip : busy ? busyTip : 'Move asset to another bin';
+      }
+    }
+  }
+
+  async _withMutation(fn) {
+    if (this._mutating) return { skipped: true, value: undefined };
+    this._mutating = true;
+    this._syncControlStates();
+    try {
+      return { skipped: false, value: await fn() };
+    } finally {
+      this._mutating = false;
+      this._syncControlStates();
+    }
   }
 
   resetForProject(projectId = null) {
@@ -1036,38 +1138,57 @@ export class MediaPoolDrawer {
       this.assets = [];
       this.masterBinId = '';
       this.selectedBinId = '';
+      this.loading = false;
+      this.error = '';
       this.render();
       this._setStatus('Save or open a project to use the Media Pool.');
       return null;
     }
     this.loading = true;
     this.error = '';
+    this._syncControlStates();
+    this.renderAssets();
     this._setStatus('Loading Media Pool…');
     try {
       const data = await this._apiJson(`/h3c/projects/${encodeURIComponent(pid)}/media-pool?sync=${sync ? '1' : '0'}`);
       if (token !== this._loadToken || (this._currentProjectId() && this._currentProjectId() !== pid)) {
         return null;
       }
+      this.loading = false;
+      this.error = '';
       this._applyPayload(data);
       this._setStatus(`${this.assets.length} asset${this.assets.length === 1 ? '' : 's'} in ${this.bins.length} bin${this.bins.length === 1 ? '' : 's'}.`);
       return data;
     } catch (error) {
       if (token !== this._loadToken) return null;
+      this.loading = false;
       this.error = formatUserError(error, 'Could not load Media Pool.');
       this._setStatus(this.error, { isError: true });
+      this._syncControlStates();
+      this.renderAssets();
       return null;
     } finally {
-      if (token === this._loadToken) this.loading = false;
+      if (token === this._loadToken && this.loading) {
+        this.loading = false;
+        this._syncControlStates();
+        this.renderAssets();
+      }
     }
   }
 
   refreshUsage() {
+    this._syncControlStates();
     if (!this.bins.length && !this.assets.length) return;
     this.renderFilters();
     this.renderAssets();
   }
 
   openBinForm(mode) {
+    if (this._isReadOnly()) {
+      this._setStatus('Timeline is currently read-only.', { isError: true, announce: true });
+      return;
+    }
+    if (this._mutating) return;
     this._pendingBinAction = mode;
     this.binForm.hidden = false;
     if (mode === 'rename') {
@@ -1090,84 +1211,154 @@ export class MediaPoolDrawer {
   }
 
   async submitBinForm() {
+    if (this._isReadOnly()) {
+      this._setStatus('Timeline is currently read-only.', { isError: true, announce: true });
+      return;
+    }
+    if (this._mutating) return;
     const pid = this._currentProjectId();
     const rawName = this.binNameInput.value.trim();
     if (!pid || !rawName) return;
     const mode = this._pendingBinAction || 'create';
-    try {
-      if (mode === 'rename' && this.selectedBinId) {
-        const data = await this._apiJson(`/h3c/projects/${encodeURIComponent(pid)}/media-pool/bins`, {
-          method: 'POST',
-          body: { action: 'rename', bin_id: this.selectedBinId, new_name: rawName },
-        });
-        this._applyPayload(data);
-        this._setStatus(`Renamed bin to "${rawName}".`, { announce: true });
-      } else {
-        const data = await this._apiJson(`/h3c/projects/${encodeURIComponent(pid)}/media-pool/bins`, {
-          method: 'POST',
-          body: { action: 'create', name: rawName, parent_id: this.selectedBinId || this.masterBinId || null },
-        });
-        if (data.bin?.id) this.selectedBinId = data.bin.id;
-        this._applyPayload(data);
-        this._setStatus(`Created bin "${rawName}".`, { announce: true });
+    let savedOk = false;
+    await this._withMutation(async () => {
+      try {
+        if (mode === 'rename' && this.selectedBinId) {
+          const data = await this._apiJson(`/h3c/projects/${encodeURIComponent(pid)}/media-pool/bins`, {
+            method: 'POST',
+            body: { action: 'rename', bin_id: this.selectedBinId, new_name: rawName },
+          });
+          if (this._currentProjectId() && this._currentProjectId() !== pid) return;
+          this._applyPayload(data);
+          this._setStatus(`Renamed bin to "${rawName}".`, { announce: true });
+        } else {
+          const data = await this._apiJson(`/h3c/projects/${encodeURIComponent(pid)}/media-pool/bins`, {
+            method: 'POST',
+            body: { action: 'create', name: rawName, parent_id: this.selectedBinId || this.masterBinId || null },
+          });
+          if (this._currentProjectId() && this._currentProjectId() !== pid) return;
+          if (data.bin?.id) this.selectedBinId = data.bin.id;
+          this._applyPayload(data);
+          this._setStatus(`Created bin "${rawName}".`, { announce: true });
+        }
+        savedOk = true;
+      } catch (error) {
+        this._setStatus(formatUserError(error, 'Could not update bin.'), { isError: true, announce: true });
       }
-      this.closeBinForm({ restoreFocus: true });
-    } catch (error) {
-      this._setStatus(formatUserError(error, 'Could not update bin.'), { isError: true, announce: true });
-    }
+    });
+    if (savedOk) this.closeBinForm({ restoreFocus: true });
   }
 
   async nestBin(binId, parentId) {
+    if (this._isReadOnly()) {
+      this._setStatus('Timeline is currently read-only.', { isError: true, announce: true });
+      this.renderBins();
+      return;
+    }
+    if (this._mutating) return;
     const pid = this._currentProjectId();
     if (!pid || !binId) return;
-    try {
-      const data = await this._apiJson(`/h3c/projects/${encodeURIComponent(pid)}/media-pool/bins`, {
-        method: 'POST',
-        body: { action: 'nest', bin_id: binId, parent_id: parentId },
-      });
-      this._applyPayload(data);
-      this._setStatus('Updated bin hierarchy.', { announce: true });
-    } catch (error) {
-      this._setStatus(formatUserError(error, 'Could not nest bin.'), { isError: true, announce: true });
-      this.renderBins();
-    }
+    await this._withMutation(async () => {
+      try {
+        const data = await this._apiJson(`/h3c/projects/${encodeURIComponent(pid)}/media-pool/bins`, {
+          method: 'POST',
+          body: { action: 'nest', bin_id: binId, parent_id: parentId },
+        });
+        if (this._currentProjectId() && this._currentProjectId() !== pid) return;
+        this._applyPayload(data);
+        this._setStatus('Updated bin hierarchy.', { announce: true });
+      } catch (error) {
+        this._setStatus(formatUserError(error, 'Could not nest bin.'), { isError: true, announce: true });
+        this.renderBins();
+      }
+    });
   }
 
   async deleteBin(binId) {
+    if (this._isReadOnly()) {
+      this._setStatus('Timeline is currently read-only.', { isError: true, announce: true });
+      return;
+    }
+    if (this._mutating || this._confirmingDelete) return;
     const pid = this._currentProjectId();
     if (!pid || !binId) return;
+    const targetBin = this.bins.find((b) => b.id === binId);
+    if (!targetBin || targetBin.is_master) return;
+
+    const directAssets = this.assets.filter((a) => a && a.bin_id === binId).length;
+    const directChildBins = this.bins.filter((b) => b && b.parent_id === binId && b.id !== binId).length;
+    const assetSummary = `${directAssets} asset${directAssets === 1 ? '' : 's'} will move to Master`;
+    const childSummary = `${directChildBins} child bin${directChildBins === 1 ? '' : 's'} will move up`;
+
+    this._confirmingDelete = true;
+    let confirmed = false;
     try {
-      const data = await this._apiJson(`/h3c/projects/${encodeURIComponent(pid)}/media-pool/bins`, {
-        method: 'POST',
-        body: { action: 'delete', bin_id: binId },
+      confirmed = await openConfirmDialog({
+        title: 'Delete bin?',
+        message: `Delete bin "${targetBin.name}"? ${assetSummary} and ${childSummary}.`,
+        confirmLabel: 'Delete bin',
+        cancelLabel: 'Cancel',
+        danger: true,
+        container: this.studio?.root ?? (typeof document !== 'undefined' ? document.body : null),
+        fallbackFocus: () => this.deleteBinBtn,
       });
-      this.selectedBinId = data.master_bin_id || this.masterBinId || '';
-      this._applyPayload(data);
-      const moved = Number(data.moved_assets) || 0;
-      const note = moved > 0
-        ? `Deleted bin; moved ${moved} asset${moved === 1 ? '' : 's'} to Master.`
-        : 'Deleted bin.';
-      this._setStatus(note, { announce: true });
-      this.newBinBtn.focus?.();
-    } catch (error) {
-      this._setStatus(formatUserError(error, 'Could not delete bin.'), { isError: true, announce: true });
+    } finally {
+      this._confirmingDelete = false;
     }
+    if (!confirmed) return;
+    if (this._isReadOnly()) {
+      this._setStatus('Timeline is currently read-only.', { isError: true, announce: true });
+      return;
+    }
+    if (this._mutating || (this._currentProjectId() && this._currentProjectId() !== pid)) return;
+
+    let deletedOk = false;
+    await this._withMutation(async () => {
+      try {
+        const data = await this._apiJson(`/h3c/projects/${encodeURIComponent(pid)}/media-pool/bins`, {
+          method: 'POST',
+          body: { action: 'delete', bin_id: binId },
+        });
+        if (this._currentProjectId() && this._currentProjectId() !== pid) return;
+        this.selectedBinId = data.master_bin_id || this.masterBinId || '';
+        this._applyPayload(data);
+        const moved = Number(data.moved_assets) || 0;
+        const note = moved > 0
+          ? `Deleted bin; moved ${moved} asset${moved === 1 ? '' : 's'} to Master.`
+          : 'Deleted bin.';
+        this._setStatus(note, { announce: true });
+        deletedOk = true;
+      } catch (error) {
+        this._setStatus(formatUserError(error, 'Could not delete bin.'), { isError: true, announce: true });
+      }
+    });
+    if (deletedOk) this.newBinBtn.focus?.();
   }
 
   async moveAssets(assetIds, targetBinId) {
+    if (this._isReadOnly()) {
+      this._setStatus('Timeline is currently read-only.', { isError: true, announce: true });
+      this.renderAssets();
+      return;
+    }
+    if (this._mutating) return;
     const pid = this._currentProjectId();
     if (!pid || !assetIds?.length || !targetBinId) return;
-    try {
-      const data = await this._apiJson(`/h3c/projects/${encodeURIComponent(pid)}/media-pool/assets/move`, {
-        method: 'POST',
-        body: { asset_ids: assetIds, bin_id: targetBinId },
-      });
-      this._applyPayload(data);
-      const binName = this.bins.find((b) => b.id === targetBinId)?.name || 'bin';
-      this._setStatus(`Moved ${assetIds.length} asset${assetIds.length === 1 ? '' : 's'} to ${binName}.`, { announce: true });
-    } catch (error) {
-      this._setStatus(formatUserError(error, 'Could not move asset.'), { isError: true, announce: true });
-    }
+    await this._withMutation(async () => {
+      try {
+        const data = await this._apiJson(`/h3c/projects/${encodeURIComponent(pid)}/media-pool/assets/move`, {
+          method: 'POST',
+          body: { asset_ids: assetIds, bin_id: targetBinId },
+        });
+        if (this._currentProjectId() && this._currentProjectId() !== pid) return;
+        this._applyPayload(data);
+        const binName = this.bins.find((b) => b.id === targetBinId)?.name || 'bin';
+        this._setStatus(`Moved ${assetIds.length} asset${assetIds.length === 1 ? '' : 's'} to ${binName}.`, { announce: true });
+      } catch (error) {
+        this._setStatus(formatUserError(error, 'Could not move asset.'), { isError: true, announce: true });
+        this.renderAssets();
+      }
+    });
   }
 
   async stageFiles(files, { binId = null } = {}) {
@@ -1175,127 +1366,136 @@ export class MediaPoolDrawer {
       this._setStatus('Timeline is currently read-only.', { isError: true, announce: true });
       return { ok: false, staged: [], failed: [], error: 'Timeline is currently read-only.' };
     }
+    if (this._mutating) {
+      return { ok: false, staged: [], failed: [], reason: 'busy', error: 'Wait for the current Media Pool action to finish.' };
+    }
     const pid = this._currentProjectId();
     const host = this.studio?.host;
     if (!pid) {
       this._setStatus('Save or open a project before staging media.', { isError: true, announce: true });
       return { ok: false, staged: [], failed: [] };
     }
-    const targetBin = binId || this.selectedBinId || this.masterBinId || null;
-    const list = Array.from(files ?? []);
-    const staged = [];
-    const failed = [];
-    const reservedClipIds = [];
+    const { value } = await this._withMutation(async () => {
+      const targetBin = binId || this.selectedBinId || this.masterBinId || null;
+      const list = Array.from(files ?? []);
+      const staged = [];
+      const failed = [];
+      const reservedClipIds = [];
 
-    for (let i = 0; i < list.length; i += 1) {
-      const file = list[i];
-      const kind = detectUploadMediaKind(file);
-      const name = file?.name || `media_${i + 1}`;
-      if (!kind) {
-        failed.push({ name, error: 'Unsupported media file type.' });
-        continue;
-      }
-      this._setStatus(`Staging ${i + 1} of ${list.length}: ${name}…`);
-      try {
-        if (kind === 'video') {
-          if (typeof host?.importVideo !== 'function') {
-            throw new Error('Video import is unavailable on this host.');
-          }
-          const baseState = this._currentState() || { boxes: [] };
-          const idPoolState = {
-            ...baseState,
-            boxes: [...(baseState.boxes ?? []), ...reservedClipIds.map((id) => ({ id }))],
-          };
-          const stagedClipId = model.newId(idPoolState);
-          reservedClipIds.push(stagedClipId);
-          const seed = model.newSeed();
-          const res = await host.importVideo(file, { boxId: stagedClipId, seed, activateTake: false });
-          if (!res || res.ok === false) throw new Error(res?.error || 'Video upload failed.');
-          const importName = String(res.entry?.source_name || name).trim();
-          const boundBoxId = res.box_id || stagedClipId;
-          staged.push({
-            kind: 'video',
-            label: importName,
-            filename: importName,
-            source_key: `video:${importName.toLowerCase()}`,
-            file: {},
-            meta: {
-              box_id: boundBoxId,
-              seed,
-              source_name: importName,
-              frames: Math.max(1, Math.round(Number(res.frames) || 1)),
-              width: Number(res.width) || 0,
-              height: Number(res.height) || 0,
-              take_created: res.entry?.created || '',
-              imported: true,
-            },
-          });
-        } else if (kind === 'audio') {
-          if (typeof host?.uploadAudio !== 'function') {
-            throw new Error('Audio upload is unavailable on this host.');
-          }
-          const uploaded = await host.uploadAudio(file);
-          const fileRef = uploaded?.file || uploaded;
-          if (!fileRef?.filename) throw new Error('Audio upload did not return a file reference.');
-          staged.push({
-            kind: 'audio',
-            label: name,
-            filename: fileRef.filename,
-            source_key: `file:${mediaFileKey(fileRef)}`,
-            file: {
-              filename: fileRef.filename,
-              ...(fileRef.subfolder ? { subfolder: fileRef.subfolder } : {}),
-              ...(fileRef.type ? { type: fileRef.type } : {}),
-            },
-            meta: {
-              ...(Number.isFinite(Number(uploaded?.duration)) ? { duration: Number(uploaded.duration) } : {}),
-            },
-          });
-        } else if (kind === 'still') {
-          const uploadFn = host?.uploadImage || host?.uploadPicture;
-          if (typeof uploadFn !== 'function') {
-            throw new Error('Image upload is unavailable on this host.');
-          }
-          const uploaded = await uploadFn.call(host, file);
-          const fileRef = uploaded?.file || uploaded;
-          if (!fileRef?.filename) throw new Error('Image upload did not return a file reference.');
-          staged.push({
-            kind: 'still',
-            label: name,
-            filename: fileRef.filename,
-            source_key: `file:${mediaFileKey(fileRef)}`,
-            file: {
-              filename: fileRef.filename,
-              ...(fileRef.subfolder ? { subfolder: fileRef.subfolder } : {}),
-              ...(fileRef.type ? { type: fileRef.type } : {}),
-            },
-            meta: { role: 'picture' },
-          });
+      for (let i = 0; i < list.length; i += 1) {
+        const file = list[i];
+        const kind = detectUploadMediaKind(file);
+        const name = file?.name || `media_${i + 1}`;
+        if (!kind) {
+          failed.push({ name, error: 'Unsupported media file type.' });
+          continue;
         }
-      } catch (error) {
-        failed.push({ name, error: formatUserError(error, 'Upload failed.') });
+        this._setStatus(`Staging ${i + 1} of ${list.length}: ${name}…`);
+        try {
+          if (kind === 'video') {
+            if (typeof host?.importVideo !== 'function') {
+              throw new Error('Video import is unavailable on this host.');
+            }
+            const baseState = this._currentState() || { boxes: [] };
+            const idPoolState = {
+              ...baseState,
+              boxes: [...(baseState.boxes ?? []), ...reservedClipIds.map((id) => ({ id }))],
+            };
+            const stagedClipId = model.newId(idPoolState);
+            reservedClipIds.push(stagedClipId);
+            const seed = model.newSeed();
+            const res = await host.importVideo(file, { boxId: stagedClipId, seed, activateTake: false });
+            if (!res || res.ok === false) throw new Error(res?.error || 'Video upload failed.');
+            const importName = String(res.entry?.source_name || name).trim();
+            const boundBoxId = res.box_id || stagedClipId;
+            staged.push({
+              kind: 'video',
+              label: importName,
+              filename: importName,
+              source_key: `video:${importName.toLowerCase()}`,
+              file: {},
+              meta: {
+                box_id: boundBoxId,
+                seed,
+                source_name: importName,
+                frames: Math.max(1, Math.round(Number(res.frames) || 1)),
+                width: Number(res.width) || 0,
+                height: Number(res.height) || 0,
+                take_created: res.entry?.created || '',
+                imported: true,
+              },
+            });
+          } else if (kind === 'audio') {
+            if (typeof host?.uploadAudio !== 'function') {
+              throw new Error('Audio upload is unavailable on this host.');
+            }
+            const uploaded = await host.uploadAudio(file);
+            const fileRef = uploaded?.file || uploaded;
+            if (!fileRef?.filename) throw new Error('Audio upload did not return a file reference.');
+            staged.push({
+              kind: 'audio',
+              label: name,
+              filename: fileRef.filename,
+              source_key: `file:${mediaFileKey(fileRef)}`,
+              file: {
+                filename: fileRef.filename,
+                ...(fileRef.subfolder ? { subfolder: fileRef.subfolder } : {}),
+                ...(fileRef.type ? { type: fileRef.type } : {}),
+              },
+              meta: {
+                ...(Number.isFinite(Number(uploaded?.duration)) ? { duration: Number(uploaded.duration) } : {}),
+              },
+            });
+          } else if (kind === 'still') {
+            const uploadFn = host?.uploadImage || host?.uploadPicture;
+            if (typeof uploadFn !== 'function') {
+              throw new Error('Image upload is unavailable on this host.');
+            }
+            const uploaded = await uploadFn.call(host, file);
+            const fileRef = uploaded?.file || uploaded;
+            if (!fileRef?.filename) throw new Error('Image upload did not return a file reference.');
+            staged.push({
+              kind: 'still',
+              label: name,
+              filename: fileRef.filename,
+              source_key: `file:${mediaFileKey(fileRef)}`,
+              file: {
+                filename: fileRef.filename,
+                ...(fileRef.subfolder ? { subfolder: fileRef.subfolder } : {}),
+                ...(fileRef.type ? { type: fileRef.type } : {}),
+              },
+              meta: { role: 'picture' },
+            });
+          }
+        } catch (error) {
+          failed.push({ name, error: formatUserError(error, 'Upload failed.') });
+        }
       }
-    }
 
-    if (staged.length) {
-      try {
-        const data = await this._apiJson(`/h3c/projects/${encodeURIComponent(pid)}/media-pool/assets`, {
-          method: 'POST',
-          body: { assets: staged, bin_id: targetBin, sync: false },
-        });
-        this._applyPayload(data);
-        this._setStatus(
-          `Staged ${staged.length} file${staged.length === 1 ? '' : 's'} into Media Pool.${failed.length ? ` ${failed.length} failed.` : ''}`,
-          { isError: failed.length > 0, announce: true },
-        );
-      } catch (error) {
-        this._setStatus(formatUserError(error, 'Could not index staged media.'), { isError: true, announce: true });
-        return { ok: false, staged: [], failed };
+      if (staged.length) {
+        try {
+          const data = await this._apiJson(`/h3c/projects/${encodeURIComponent(pid)}/media-pool/assets`, {
+            method: 'POST',
+            body: { assets: staged, bin_id: targetBin, sync: false },
+          });
+          if (this._currentProjectId() && this._currentProjectId() !== pid) {
+            return { ok: false, staged: [], failed };
+          }
+          this._applyPayload(data);
+          this._setStatus(
+            `Staged ${staged.length} file${staged.length === 1 ? '' : 's'} into Media Pool.${failed.length ? ` ${failed.length} failed.` : ''}`,
+            { isError: failed.length > 0, announce: true },
+          );
+        } catch (error) {
+          this._setStatus(formatUserError(error, 'Could not index staged media.'), { isError: true, announce: true });
+          return { ok: false, staged: [], failed };
+        }
+      } else if (failed.length) {
+        this._setStatus(failed[0].error || 'Could not stage files.', { isError: true, announce: true });
       }
-    } else if (failed.length) {
-      this._setStatus(failed[0].error || 'Could not stage files.', { isError: true, announce: true });
-    }
-    return { ok: staged.length > 0, staged, failed };
+      return { ok: staged.length > 0, staged, failed };
+    });
+    return value ?? { ok: false, staged: [], failed: [] };
   }
 
   triggerRelink(asset) {
@@ -1304,6 +1504,7 @@ export class MediaPoolDrawer {
       this._setStatus('Timeline is currently read-only.', { isError: true, announce: true });
       return;
     }
+    if (this._mutating) return;
     this._relinkAsset = asset;
     if (asset.kind === 'video') this.relinkInput.accept = VIDEO_ACCEPT;
     else if (asset.kind === 'audio') this.relinkInput.accept = 'audio/*,.wav,.mp3,.flac,.ogg,.m4a,.aac,.opus,.aiff';
@@ -1322,6 +1523,9 @@ export class MediaPoolDrawer {
       const msg = 'Timeline is currently read-only.';
       this._setStatus(msg, { isError: true, announce: true });
       return { ok: false, error: msg };
+    }
+    if (this._mutating) {
+      return { ok: false, reason: 'busy', error: 'Wait for the current Media Pool action to finish.' };
     }
     const state = this._currentState();
     if (asset.kind === 'video' && state) {
@@ -1347,140 +1551,154 @@ export class MediaPoolDrawer {
         }
       }
     }
-    this._setStatus(`Relinking ${asset.label || asset.filename}…`);
-    try {
-      let updatedAsset = null;
-      if (asset.kind === 'video') {
-        if (typeof host?.importVideo !== 'function') throw new Error('Video import is unavailable.');
-        const clipId = asset.meta?.box_id || model.newId(state || { boxes: [] });
-        const existingIndex = (state?.boxes ?? []).findIndex((b) => b.id === clipId);
-        const existingClip = existingIndex >= 0 ? state.boxes[existingIndex] : null;
-        const seed = existingClip?.seed ?? (Number.isFinite(Number(asset.meta?.seed)) ? Number(asset.meta.seed) : model.newSeed());
-        const res = await host.importVideo(file, { boxId: clipId, seed, activateTake: Boolean(existingClip) });
-        if (!res || res.ok === false) throw new Error(res?.error || 'Video relink failed.');
-        const importName = String(res.entry?.source_name || file.name || asset.filename).trim();
-        const frames = Math.max(1, Math.round(Number(res.frames) || existingClip?.frames || 1));
-        if (existingClip && state) {
-          const canReconcileMarkers = Boolean(state.markers?.length && !model.isMarkerReconcileSuppressed(state));
-          const beforeMarkers = canReconcileMarkers && model.getMarkerRipple(state)
-            ? model.snapshotClipPlacements(state)
-            : null;
-          const prevVisible = tracks.enabled(state) ? model.visibleFrames(state, existingIndex) : 0;
-          editHost?.undoStep?.();
-          existingClip.frames = frames;
-          existingClip.exact = true;
-          existingClip.imported = true;
-          if (importName) existingClip.import_name = importName;
-          else delete existingClip.import_name;
-          if (Number.isInteger(existingClip.trim_in) && existingClip.trim_in >= frames) delete existingClip.trim_in;
-          if (Number.isInteger(existingClip.trim_out) && existingClip.trim_out > frames) delete existingClip.trim_out;
-          if (
-            Number.isInteger(existingClip.trim_in)
-            && Number.isInteger(existingClip.trim_out)
-            && existingClip.trim_out <= existingClip.trim_in
-          ) {
-            delete existingClip.trim_in;
-            delete existingClip.trim_out;
-          }
-          if (tracks.enabled(state) && model.visibleFrames(state, existingIndex) > prevVisible) {
-            tracks.resolveOverlaps(state, {
-              trackId: existingClip.track,
-              duration: (_, idx) => model.visibleFrames(state, idx),
-            });
-          }
-          if (canReconcileMarkers) {
-            if (beforeMarkers) model.reconcileMarkers(state, beforeMarkers);
-            else model.clampMarkers(state);
-          }
-          if (typeof res.entry?.created === 'string' && res.entry.created) {
-            editHost?.setActiveTake?.(clipId, res.entry.created);
-          }
-          editor?.commit?.();
-          editHost?.undoStep?.();
-        }
-        updatedAsset = {
-          id: asset.id,
-          kind: 'video',
-          label: importName,
-          filename: importName,
-          source_key: `video:${importName.toLowerCase()}`,
-          file: {},
-          meta: {
-            ...(asset.meta || {}),
-            box_id: res.box_id || clipId,
-            seed,
-            source_name: importName,
-            frames,
-            width: Number(res.width) || 0,
-            height: Number(res.height) || 0,
-            take_created: res.entry?.created || '',
-          },
-        };
-      } else if (asset.kind === 'audio') {
-        if (typeof host?.uploadAudio !== 'function') throw new Error('Audio upload is unavailable.');
-        const uploaded = await host.uploadAudio(file);
-        const fileRef = uploaded?.file || uploaded;
-        if (!fileRef?.filename) throw new Error('Audio upload failed.');
-        const oldKey = mediaFileKey(asset.file);
-        if (oldKey && state) {
-          const matching = (state.audio_clips ?? []).filter((clip) => mediaFileKey(clip.file) === oldKey);
-          if (matching.length) {
+    const { value } = await this._withMutation(async () => {
+      this._setStatus(`Relinking ${asset.label || asset.filename}…`);
+      try {
+        let updatedAsset = null;
+        if (asset.kind === 'video') {
+          if (typeof host?.importVideo !== 'function') throw new Error('Video import is unavailable.');
+          const clipId = asset.meta?.box_id || model.newId(state || { boxes: [] });
+          const existingIndex = (state?.boxes ?? []).findIndex((b) => b.id === clipId);
+          const existingClip = existingIndex >= 0 ? state.boxes[existingIndex] : null;
+          const seed = existingClip?.seed ?? (Number.isFinite(Number(asset.meta?.seed)) ? Number(asset.meta.seed) : model.newSeed());
+          const res = await host.importVideo(file, { boxId: clipId, seed, activateTake: Boolean(existingClip) });
+          if (!res || res.ok === false) throw new Error(res?.error || 'Video relink failed.');
+          const importName = String(res.entry?.source_name || file.name || asset.filename).trim();
+          const frames = Math.max(1, Math.round(Number(res.frames) || existingClip?.frames || 1));
+          if (existingClip && state) {
+            const canReconcileMarkers = Boolean(state.markers?.length && !model.isMarkerReconcileSuppressed(state));
+            const beforeMarkers = canReconcileMarkers && model.getMarkerRipple(state)
+              ? model.snapshotClipPlacements(state)
+              : null;
+            const prevVisible = tracks.enabled(state) ? model.visibleFrames(state, existingIndex) : 0;
             editHost?.undoStep?.();
-            for (const clip of matching) clip.file = { ...fileRef };
+            existingClip.frames = frames;
+            existingClip.exact = true;
+            existingClip.imported = true;
+            if (importName) existingClip.import_name = importName;
+            else delete existingClip.import_name;
+            if (Number.isInteger(existingClip.trim_in) && existingClip.trim_in >= frames) delete existingClip.trim_in;
+            if (Number.isInteger(existingClip.trim_out) && existingClip.trim_out > frames) delete existingClip.trim_out;
+            if (
+              Number.isInteger(existingClip.trim_in)
+              && Number.isInteger(existingClip.trim_out)
+              && existingClip.trim_out <= existingClip.trim_in
+            ) {
+              delete existingClip.trim_in;
+              delete existingClip.trim_out;
+            }
+            if (tracks.enabled(state) && model.visibleFrames(state, existingIndex) > prevVisible) {
+              tracks.resolveOverlaps(state, {
+                trackId: existingClip.track,
+                duration: (_, idx) => model.visibleFrames(state, idx),
+              });
+            }
+            if (canReconcileMarkers) {
+              if (beforeMarkers) model.reconcileMarkers(state, beforeMarkers);
+              else model.clampMarkers(state);
+            }
+            if (typeof res.entry?.created === 'string' && res.entry.created) {
+              editHost?.setActiveTake?.(clipId, res.entry.created);
+            }
             editor?.commit?.();
             editHost?.undoStep?.();
           }
-        }
-        updatedAsset = {
-          id: asset.id,
-          kind: 'audio',
-          label: file.name || fileRef.filename,
-          filename: fileRef.filename,
-          source_key: `file:${mediaFileKey(fileRef)}`,
-          file: { ...fileRef },
-          meta: { ...(asset.meta || {}) },
-        };
-      } else {
-        const uploadFn = host?.uploadImage || host?.uploadPicture;
-        if (typeof uploadFn !== 'function') throw new Error('Image upload is unavailable.');
-        const uploaded = await uploadFn.call(host, file);
-        const fileRef = uploaded?.file || uploaded;
-        if (!fileRef?.filename) throw new Error('Image upload failed.');
-        const oldKey = mediaFileKey(asset.file);
-        if (oldKey && state) {
-          const matching = (state.pictures ?? []).filter((pic) => mediaFileKey(pic.file) === oldKey);
-          if (matching.length) {
-            editHost?.undoStep?.();
-            for (const pic of matching) pic.file = { ...fileRef };
-            editor?.commit?.();
-            editHost?.undoStep?.();
+          updatedAsset = {
+            id: asset.id,
+            kind: 'video',
+            label: importName,
+            filename: importName,
+            source_key: `video:${importName.toLowerCase()}`,
+            file: {},
+            meta: {
+              ...(asset.meta || {}),
+              box_id: res.box_id || clipId,
+              seed,
+              source_name: importName,
+              frames,
+              width: Number(res.width) || 0,
+              height: Number(res.height) || 0,
+              take_created: res.entry?.created || '',
+            },
+          };
+        } else if (asset.kind === 'audio') {
+          if (typeof host?.uploadAudio !== 'function') throw new Error('Audio upload is unavailable.');
+          const uploaded = await host.uploadAudio(file);
+          const fileRef = uploaded?.file || uploaded;
+          if (!fileRef?.filename) throw new Error('Audio upload failed.');
+          const oldKey = mediaFileKey(asset.file);
+          if (oldKey && state) {
+            const matching = (state.audio_clips ?? []).filter((clip) => mediaFileKey(clip.file) === oldKey);
+            if (matching.length) {
+              editHost?.undoStep?.();
+              for (const clip of matching) clip.file = { ...fileRef };
+              editor?.commit?.();
+              editHost?.undoStep?.();
+            }
           }
+          updatedAsset = {
+            id: asset.id,
+            kind: 'audio',
+            label: file.name || fileRef.filename,
+            filename: fileRef.filename,
+            source_key: `file:${mediaFileKey(fileRef)}`,
+            file: { ...fileRef },
+            meta: { ...(asset.meta || {}) },
+          };
+        } else {
+          const uploadFn = host?.uploadImage || host?.uploadPicture;
+          if (typeof uploadFn !== 'function') throw new Error('Image upload is unavailable.');
+          const uploaded = await uploadFn.call(host, file);
+          const fileRef = uploaded?.file || uploaded;
+          if (!fileRef?.filename) throw new Error('Image upload failed.');
+          const oldKey = mediaFileKey(asset.file);
+          if (oldKey && state) {
+            const matching = (state.pictures ?? []).filter((pic) => mediaFileKey(pic.file) === oldKey);
+            if (matching.length) {
+              editHost?.undoStep?.();
+              for (const pic of matching) pic.file = { ...fileRef };
+              editor?.commit?.();
+              editHost?.undoStep?.();
+            }
+          }
+          updatedAsset = {
+            id: asset.id,
+            kind: asset.kind,
+            label: asset.label || file.name || fileRef.filename,
+            filename: fileRef.filename,
+            source_key: asset.kind === 'cast' ? asset.source_key : `file:${mediaFileKey(fileRef)}`,
+            file: { ...fileRef },
+            meta: { ...(asset.meta || {}) },
+          };
         }
-        updatedAsset = {
-          id: asset.id,
-          kind: asset.kind,
-          label: asset.label || file.name || fileRef.filename,
-          filename: fileRef.filename,
-          source_key: asset.kind === 'cast' ? asset.source_key : `file:${mediaFileKey(fileRef)}`,
-          file: { ...fileRef },
-          meta: { ...(asset.meta || {}) },
-        };
-      }
 
-      const data = await this._apiJson(`/h3c/projects/${encodeURIComponent(pid)}/media-pool/assets`, {
-        method: 'POST',
-        body: { assets: [updatedAsset], bin_id: asset.bin_id || this.masterBinId || null, sync: false },
-      });
-      this._applyPayload(data);
-      this._setStatus(`Relinked ${updatedAsset.label}.`, { announce: true });
-      return { ok: true, asset: updatedAsset };
-    } catch (error) {
-      this._setStatus(formatUserError(error, 'Could not relink asset.'), { isError: true, announce: true });
-      return { ok: false, error: formatUserError(error, 'Could not relink asset.') };
-    }
+        const data = await this._apiJson(`/h3c/projects/${encodeURIComponent(pid)}/media-pool/assets`, {
+          method: 'POST',
+          body: { assets: [updatedAsset], bin_id: asset.bin_id || this.masterBinId || null, sync: false },
+        });
+        if (this._currentProjectId() && this._currentProjectId() !== pid) {
+          return { ok: false };
+        }
+        this._applyPayload(data);
+        this._setStatus(`Relinked ${updatedAsset.label}.`, { announce: true });
+        return { ok: true, asset: updatedAsset };
+      } catch (error) {
+        this._setStatus(formatUserError(error, 'Could not relink asset.'), { isError: true, announce: true });
+        return { ok: false, error: formatUserError(error, 'Could not relink asset.') };
+      }
+    });
+    return value ?? { ok: false };
   }
 
   insertAtPlayhead(asset, { trackId = null } = {}) {
+    if (this._isReadOnly()) {
+      const msg = 'Timeline is currently read-only.';
+      this._setStatus(msg, { isError: true, announce: true });
+      return { ok: false, error: msg };
+    }
+    if (this._mutating) {
+      return { ok: false, reason: 'busy', error: 'Wait for the current Media Pool action to finish.' };
+    }
     const editor = this.studio?.host?.editor ?? null;
     const state = editor?.state ?? null;
     const host = editor?.host ?? this.studio?.host ?? null;
@@ -1557,6 +1775,7 @@ export class MediaPoolDrawer {
         this.announcer.announce(`Selected bin ${bin.name}.`);
       });
       row.addEventListener('dragover', (event) => {
+        if (this._isReadOnly() || this._mutating) return;
         if (!hasMediaPoolDrag(event.dataTransfer)) return;
         event.preventDefault();
         event.dataTransfer.dropEffect = 'move';
@@ -1565,6 +1784,7 @@ export class MediaPoolDrawer {
       row.addEventListener('dragleave', () => row.classList.remove('is-drop-over'));
       row.addEventListener('drop', (event) => {
         row.classList.remove('is-drop-over');
+        if (this._isReadOnly() || this._mutating) return;
         const dragged = parseMediaPoolDrag(event.dataTransfer);
         if (!dragged?.id) return;
         event.preventDefault();
@@ -1594,6 +1814,34 @@ export class MediaPoolDrawer {
   }
 
   renderAssets() {
+    this.assetsEl.setAttribute('aria-busy', this.loading ? 'true' : 'false');
+
+    if (this.loading && !this.assets.length) {
+      this._cardControls = [];
+      const loader = el('div', 'h3cmp-empty h3cmp-loading', 'Loading Media Pool…');
+      loader.setAttribute('role', 'status');
+      this.assetsEl.replaceChildren(loader);
+      return;
+    }
+
+    const buildErrorNode = () => {
+      const box = el('div', 'h3cmp-error');
+      box.setAttribute('role', 'alert');
+      box.append(el('p', 'h3cmp-error-msg', this.error));
+      const retryBtn = el('button', 'h3ct-button h3cmp-retry-btn', 'Retry');
+      retryBtn.type = 'button';
+      retryBtn.disabled = Boolean(this.loading);
+      retryBtn.addEventListener('click', () => void this.load({ sync: true }));
+      box.append(retryBtn);
+      return box;
+    };
+
+    if (this.error && !this.assets.length) {
+      this._cardControls = [];
+      this.assetsEl.replaceChildren(buildErrorNode());
+      return;
+    }
+
     const state = this._currentState();
     const usageMap = state ? collectTimelineMediaUsage(state) : null;
     const visible = filterMediaPoolAssets(this.assets, {
@@ -1606,6 +1854,7 @@ export class MediaPoolDrawer {
     });
 
     if (!visible.length) {
+      this._cardControls = [];
       const empty = el(
         'div',
         'h3cmp-empty',
@@ -1613,11 +1862,13 @@ export class MediaPoolDrawer {
           ? 'No matching media in this bin. Drop files here or click + Import to stage media.'
           : 'Open or save a project to browse project media bins.',
       );
-      this.assetsEl.replaceChildren(empty);
+      if (this.error) this.assetsEl.replaceChildren(buildErrorNode(), empty);
+      else this.assetsEl.replaceChildren(empty);
       return;
     }
 
     const orderedBins = buildBinTree(this.bins);
+    const cardControls = [];
     const cards = visible.map((asset) => {
       const card = el('article', 'h3cmp-card');
       card.setAttribute('role', 'listitem');
@@ -1625,6 +1876,10 @@ export class MediaPoolDrawer {
       card.dataset.assetId = asset.id;
       card.dataset.kind = asset.kind;
       card.addEventListener('dragstart', (event) => {
+        if (this._isReadOnly() || this._mutating) {
+          event.preventDefault?.();
+          return;
+        }
         if (!event.dataTransfer) return;
         event.dataTransfer.setData(MEDIA_POOL_DRAG_MIME, serializeMediaPoolDrag(asset));
         event.dataTransfer.setData('text/plain', asset.label || asset.filename || asset.id);
@@ -1660,7 +1915,6 @@ export class MediaPoolDrawer {
 
       const relinkBtn = el('button', 'h3ct-button', 'Relink');
       relinkBtn.type = 'button';
-      relinkBtn.disabled = this._isReadOnly();
       relinkBtn.addEventListener('click', () => this.triggerRelink(asset));
 
       const moveSel = el('select', 'h3cmp-move-select');
@@ -1677,18 +1931,22 @@ export class MediaPoolDrawer {
         }
       });
 
+      cardControls.push({ card, insertBtn, relinkBtn, moveSel });
       actions.append(insertBtn, relinkBtn, moveSel);
       card.append(top, metaEl, actions);
       return card;
     });
 
-    this.assetsEl.replaceChildren(...cards);
+    this._cardControls = cardControls;
+    if (this.error) this.assetsEl.replaceChildren(buildErrorNode(), ...cards);
+    else this.assetsEl.replaceChildren(...cards);
+    this._syncControlStates();
   }
 
   render() {
-    if (this.importBtn) this.importBtn.disabled = this._isReadOnly();
     this.renderFilters();
     this.renderBins();
     this.renderAssets();
+    this._syncControlStates();
   }
 }
