@@ -9,7 +9,7 @@ import { seedValue } from './h3c_project.mjs?v=13b1a5354f5a';
 import * as model from './h3c_timeline_model.mjs?v=796ef0204613';
 import * as tracks from './h3c_tracks.mjs?v=f03e4eec6bae';
 import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper } from './h3c_partial_video.mjs?v=8a87ff4cab02';
-import { createGuideSvgElement, StageViewportController } from './h3c_stage_viewport.mjs?v=91c4a50e9bc7';
+import { createGuideSvgElement, StageViewportController } from './h3c_stage_viewport.mjs?v=108685bf3792';
 import { formatLabelWithShortcut, formatShortcutHint, resolvePrefsInput } from './h3c_shortcuts.mjs?v=6344eb6fa4ac';
 import { VideoScopesDrawer } from './h3c_video_scopes.mjs?v=96af25537cd6';
 

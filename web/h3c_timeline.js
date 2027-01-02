@@ -47,11 +47,11 @@ import {
 } from './h3c_queue_feed.mjs?v=21397ccc972f';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=344fd0974f7d';
 import { createAsyncLock } from './h3c_async.mjs?v=0bfe6bac6bbe';
-import { studio } from './h3c_studio.mjs?v=1d1eb3c03eab';
+import { studio } from './h3c_studio.mjs?v=aac6022c3289';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=e550551e8034';
 import { computeStudioCapabilities, optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=ee9372d4ee7a';
 import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=57ebc74834cd';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=8806c7e9499c';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=cc69c4d86e18';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=796ef0204613';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=e4517fa97604';
 import { pictureRefs } from './h3c_pictures.mjs?v=c28d6184c9bd';
@@ -60,7 +60,7 @@ import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recip
 import {StillBatchClient} from './h3c_still_batch.mjs?v=6725fc0a7c6f';
 import {boundarySnapshot} from './h3c_frame_images.mjs?v=d7d3e0aea78c';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=64e47611fb54';
-import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=0ee7389f5a01';
+import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=d4a5076850f9';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
 import {registerProjectAssets} from './h3c_project_assets.mjs?v=0139a34ff5f7';
 import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=1a2630e754ae';

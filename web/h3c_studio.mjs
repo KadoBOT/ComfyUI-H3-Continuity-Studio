@@ -1,6 +1,7 @@
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=16b364896c84';
 import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=f5e913307a62';
 import {LibraryManager} from './h3c_library_manager.mjs?v=e1098027acee';
+import {GenerationHistoryDrawer} from './h3c_generation_history.mjs?v=7b91b2097c34';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
@@ -16,15 +17,15 @@ import { addPictures } from './h3c_pictures.mjs?v=c28d6184c9bd';
 import * as tracks from './h3c_tracks.mjs?v=f03e4eec6bae';
 
 import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame as partialTimelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=8a87ff4cab02';
-import { buildSequencePlaylist, hasPlayableSequence, normalizePlaybackResolution, SequencePlayer } from './h3c_sequence_player.mjs?v=1fe6dabe3f53';
-import { normalizeViewerGuide, normalizeViewerZoom, SingleClipStage } from './h3c_stage_viewport.mjs?v=91c4a50e9bc7';
+import { buildSequencePlaylist, hasPlayableSequence, normalizePlaybackResolution, SequencePlayer } from './h3c_sequence_player.mjs?v=1e8991765fcf';
+import { normalizeViewerGuide, normalizeViewerZoom, SingleClipStage } from './h3c_stage_viewport.mjs?v=108685bf3792';
 import {
   ComparePlayer,
   describeCandidate,
   pickDefaultPair,
   resolvePrecedingLeadIn,
   resolveSectionCandidates,
-} from './h3c_compare_player.mjs?v=edf0e0afa0e8';
+} from './h3c_compare_player.mjs?v=9f4dcedf5c07';
 import {historyShortcut} from './h3c_history.mjs?v=1a2630e754ae';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
@@ -35,9 +36,9 @@ import {createConfirmDialog, createPromptDialog, openConfirmDialog} from './h3c_
 import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=0bfe6bac6bbe';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
 import {StageTransport} from './h3c_transport.mjs?v=c88d300059d7';
-import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=5e39b17e446a';
+import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=efcdea8dcc23';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=d3da7e713b25';
-import {StoryboardView} from './h3c_storyboard_view.mjs?v=8c8adb7556b4';
+import {StoryboardView} from './h3c_storyboard_view.mjs?v=864cec3318ea';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=84a1477bf77b';
 import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=2a1106c27356';
 import {NLE_EXPORT_URL, buildNleExportPayload} from './h3c_nle_export.mjs?v=28e7fc1d35a8';
@@ -2227,6 +2228,10 @@ export class Studio {
     this.undoButton = button('Undo', 'Undo the last Timeline edit (Ctrl/Cmd+Z outside text fields)', () => this.host?.undo());
     this.redoButton = button('Redo', 'Redo the last undone edit (Ctrl/Cmd+Shift+Z or Ctrl+Y outside text fields)', () => this.host?.redo());
     this.historyButton = button('History', 'Jump to an earlier or later Timeline state', () => this.openHistory());
+    this.genHistoryToggle = button('Generation History', 'Browse and reuse past prompts, seeds, and renders across projects', () => this.toggleGenerationHistory(), 'h3cx-gen-history-toggle');
+    this.genHistoryToggle.setAttribute('aria-controls', 'h3cx-gen-history');
+    this.genHistoryToggle.setAttribute('aria-expanded', 'false');
+    this.genHistoryToggle.setAttribute('aria-pressed', 'false');
     this.downloadVideo = button('Download video', '', () => {
       const download = this.host?.editor.regions().download;
       if (!this.downloadVideo.disabled) download?.click();
@@ -2300,10 +2305,10 @@ export class Studio {
     this.paneToggles = el('div', 'h3cx-pane-toggles');
     this.paneToggles.setAttribute('role', 'group');
     this.paneToggles.setAttribute('aria-label', 'Panels');
-    for(const [control,name,label] of [[close,'close','Close the Studio'],[this.undoButton,'undo','Undo'],[this.redoButton,'redo','Redo'],[this.historyButton,'history','History'],[this.newProjectButton,'new','New project'],[this.projectButton,'settings','Project settings'],[this.downloadVideo,'download','Download video'],[this.shortcutsButton,'help',shortcutsLabel],[this.libraryToggle,'panelLeft','Toggle Slots sidebar'],[this.timelineToggle,'panelBottom','Toggle timeline dock'],[this.inspectorToggle,'panelRight','Toggle inspector sidebar']])decorateIcon(control,name,label);
+    for(const [control,name,label] of [[close,'close','Close the Studio'],[this.undoButton,'undo','Undo'],[this.redoButton,'redo','Redo'],[this.historyButton,'history','History'],[this.genHistoryToggle,'takes','Generation History'],[this.newProjectButton,'new','New project'],[this.projectButton,'settings','Project settings'],[this.downloadVideo,'download','Download video'],[this.shortcutsButton,'help',shortcutsLabel],[this.libraryToggle,'panelLeft','Toggle Slots sidebar'],[this.timelineToggle,'panelBottom','Toggle timeline dock'],[this.inspectorToggle,'panelRight','Toggle inspector sidebar']])decorateIcon(control,name,label);
     this.projectActions.append(this.undoButton, this.redoButton, this.historyButton,
       this.newProjectButton, this.projectButton, this.shortcutsButton, this.downloadVideo);
-    this.paneToggles.append(this.libraryToggle, this.timelineToggle, this.inspectorToggle);
+    this.paneToggles.append(this.libraryToggle, this.timelineToggle, this.inspectorToggle, this.genHistoryToggle);
     bar.append(close, this.nameEl, this.workspaceNav, this.toolsMenuWrap, this.summarySlot, this.savedSlot,
       el('span', 'h3cx-grow'), this.projectActions, this.paneToggles);
     this.bar = bar;
@@ -3406,7 +3411,8 @@ export class Studio {
     this.toasts.setAttribute('role', 'region');
     this.toasts.setAttribute('aria-label', 'Studio notifications');
     this.toasts.append(this.undoToast, this.statusToast, this.syncNoticeBanner, this.sizeMatchBanner, this.errorToast, activity, this.exportStatus);
-    root.append(bar, this.persistenceErrorBanner, this.conflictBanner, this.preflightBanner, this.notice, main, this.splitTrack, this.track, this.mobileNav, this.toasts, this.livePip, this.toolsMenu, this.assistantsMenu);
+    this.genHistoryDrawer = new GenerationHistoryDrawer(this);
+    root.append(bar, this.persistenceErrorBanner, this.conflictBanner, this.preflightBanner, this.notice, main, this.splitTrack, this.track, this.mobileNav, this.toasts, this.livePip, this.toolsMenu, this.assistantsMenu, this.genHistoryDrawer.root);
     this.announcer = createLiveAnnouncer({container: root});
     this._lastExportAnnouncement = '';
     this.applyLayout();
@@ -5335,6 +5341,7 @@ export class Studio {
     host.editor?.clearReviseBoxes?.();
     this._hideStageMaskPreview?.();
     this.setScreen();
+    this.storyboardView?.resetForProject?.();
     this.view = this.chosen = this.candidate = this.bridgeBox = this.resumeAt = this.remembered = this.inUseSeen = null;
     this.historySignature = null;
     this.pinNote.textContent = '';
@@ -6575,7 +6582,25 @@ export class Studio {
     this.openShortcutsDialog(options);
   }
 
+  toggleGenerationHistory() {
+    if (!this.genHistoryDrawer) return null;
+    return this.genHistoryDrawer.toggle({returnFocusTo: this.genHistoryToggle});
+  }
+
+  clearHistoryPreview() {
+    if (!this.chosen?.historyPreview) return;
+    this.chosen = this.resumeAt = null;
+    if (this.view === 'chosen' || this.view === 'compare') {
+      this.view = 'take';
+      this.setScreen();
+    }
+    if (!this.root?.hidden && this.host) {
+      this.refreshPlayer?.(this.host.watch?.() ?? { running: false, preview: null });
+    }
+  }
+
   close() {
+    this.genHistoryDrawer?.close({ restoreFocus: false });
     if (this.root.hidden) return;
     const closingHost = this.host;
     this.closeShortcutsDialog({ restoreFocus: false });
@@ -10180,6 +10205,33 @@ export class Studio {
     this.refreshHistory();
     if (this.inspectorTarget.kind === 'clip')
       this.inspectorTarget = {kind: 'clip', box: host.editor.box()?.id ?? null};
+    const historyCtx = {
+      boxId: host.editor.box()?.id ?? null,
+      projectId: (typeof host.projectId === 'function' ? host.projectId() : host.projectId)
+        ?? (typeof host.editor?.projectId === 'function' ? host.editor.projectId() : host.editor?.projectId)
+        ?? null,
+      sequence: (typeof host.sequenceName === 'function' ? host.sequenceName() : host.sequenceName)
+        ?? (typeof host.name === 'function' ? host.name() : host.name)
+        ?? (typeof host.editor?.name === 'function' ? host.editor.name() : host.editor?.name)
+        ?? null,
+    };
+    const prevHistoryCtx = this._lastHistoryContext;
+    const historyCtxChanged = prevHistoryCtx != null && (
+      prevHistoryCtx.boxId !== historyCtx.boxId
+      || prevHistoryCtx.projectId !== historyCtx.projectId
+      || prevHistoryCtx.sequence !== historyCtx.sequence
+    );
+    this._lastHistoryContext = historyCtx;
+    if (historyCtxChanged) {
+      if (this.chosen?.historyPreview) {
+        this.chosen = this.resumeAt = null;
+        if (this.view === 'chosen' || this.view === 'compare') {
+          this.view = 'take';
+          this.setScreen();
+        }
+      }
+      this.genHistoryDrawer?.onSelectionChanged?.();
+    }
     const watch = host.watch();
     const batch = host.batchState?.() ?? null;
     const batchActive = isBatchActive(batch);
@@ -12308,6 +12360,8 @@ export class Studio {
         this.closeStageBoxOverlay();
         return;
       } else if (this.host?.editor?.closeMarkerPopover?.({ restoreFocus: true })) {
+        return;
+      } else if (this.storyboardView?.closeColorPopover?.({ restoreFocus: true })) {
         return;
       } else if (this.host?.editor?.expandedTimeline?.closePopover?.()) {
         return;
@@ -14630,6 +14684,7 @@ export class Studio {
   // another clip's results do not establish that a file has been deleted.
   chosenAvailable(chosen) {
     const editor = this.host.editor;
+    if (chosen?.historyPreview && chosen?.video?.filename) return true;
     if (!chosen?.video?.filename || !editor.state.boxes.some(box => box.id === chosen.box)
       || (chosen.bridge && !editor.state.bridges?.some(bridge => bridge.before === chosen.box))) return false;
     if (chosen.patch) {
@@ -14860,8 +14915,8 @@ export class Studio {
     // The bridge view plays the take of the selected box's bridge; while the status is fetched again or rendering it keeps it.
     if (this.view === 'bridge' && (box?.id !== this.bridgeBox
       || (editor.status != null && !editor.bridgeStatusOf?.(this.bridgeBox)?.video && runningBridge !== this.bridgeBox))) this.view = 'take';
-    // A chosen take plays only while its box is selected.
-    const chosen = box && this.chosen?.box === box.id ? this.chosen : null;
+    // A chosen take plays only while its box is selected (unless it is a cross-clip/project history preview).
+    const chosen = this.chosen?.historyPreview ? this.chosen : (box && this.chosen?.box === box.id ? this.chosen : null);
     if ((this.view === 'chosen' || this.view === 'compare') && !chosen) this.view = 'take';
     const compareFileA = chosen ? (chosen.videoA ?? this._activeTakeVideoFor(chosen, box)) : null;
     const compareSrcA = compareFileA ? this.host.viewUrl(compareFileA) : null;
