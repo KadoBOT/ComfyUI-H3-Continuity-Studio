@@ -2,8 +2,8 @@
 import { setAccessibleLabel } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=614983894ecd';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
-import { CACHED_REF_COPY, OPTIONAL_SOCKET_COPY } from './h3c_copy.mjs?v=12de037bc4ca';
-import { REFERENCE_SOCKET_GROUPS } from './h3c_timeline_sockets.mjs?v=d4640a6e2a7b';
+import { CACHED_REF_COPY, OPTIONAL_SOCKET_COPY } from './h3c_copy.mjs?v=57ebc74834cd';
+import { REFERENCE_SOCKET_GROUPS, isCanvasWiredRef } from './h3c_timeline_sockets.mjs?v=ee9372d4ee7a';
 
 const CSS = `
 .h3cr-switches { min-width:0; padding:8px; border:1px solid var(--border-color,#343a46); border-radius:6px; }
@@ -65,7 +65,7 @@ const CSS = `
 function inferUnwiredReferenceGroups(refs) {
   const wired = new Set();
   for (const ref of refs) {
-    if (!ref || ref.refmod || typeof ref.name !== 'string') continue;
+    if (!isCanvasWiredRef(ref) || typeof ref.name !== 'string') continue;
     if (ref.name.startsWith('video_audio')) wired.add('video_audios');
     else if (ref.name.startsWith('video')) wired.add('videos');
     else if (ref.name.startsWith('audio')) wired.add('audios');

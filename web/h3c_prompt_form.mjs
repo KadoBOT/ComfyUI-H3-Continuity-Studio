@@ -1,17 +1,17 @@
 import {readPromptFields,writePromptField,SECTION_TITLES,RETENTION_VISUAL,RETENTION_AUDIO,SUMMARY_TASKS,SHOT_FIELDS} from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import {promptSections,promptShots,replacePromptRanges} from './h3c_prompt_sections.mjs?v=1f35473e5668';
 import {SwitchSection} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
-import {MentionLayer} from './h3c_mentions.mjs?v=0d332cbec1a0';
-import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=3bb11a4455c9';
+import {MentionLayer} from './h3c_mentions.mjs?v=0c9dc579531d';
+import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=10c296ce43ce';
 import {decorateIcon,icon,iconButton} from './h3c_icons.mjs?v=614983894ecd';
-import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=cd57fceada9e';
-import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=b8f32e62f40b';
+import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=ef344067df5c';
+import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=b6358c9752fb';
 import {compilePromptSpec,createEmptyPromptSpec,lintPromptSpec,normalizePromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
-import {renderContinuityPresenceBar} from './h3c_continuity_presence.mjs?v=1f914f7fd4f3';
+import {renderContinuityPresenceBar} from './h3c_continuity_presence.mjs?v=1c4dd6dade69';
 import {setAccessibleLabel,setText,syncChildren} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindTablist} from './h3c_a11y.mjs?v=07682f0adb7b';
-import {formatTriggerWordsNotice} from './h3c_timeline_sockets.mjs?v=d4640a6e2a7b';
-import {OPTIONAL_SOCKET_COPY, PROMPT_MODE_LABELS, formatUserError} from './h3c_copy.mjs?v=12de037bc4ca';
+import {formatTriggerWordsNotice} from './h3c_timeline_sockets.mjs?v=ee9372d4ee7a';
+import {OPTIONAL_SOCKET_COPY, PROMPT_MODE_LABELS, formatUserError} from './h3c_copy.mjs?v=57ebc74834cd';
 
 let nextPromptFormId = 0;
 const el=(tag,cls,text)=>{const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node;};

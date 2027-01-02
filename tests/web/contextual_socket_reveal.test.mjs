@@ -11,6 +11,7 @@ import {
 import {
   REFERENCE_SOCKET_GROUPS,
   hasCollapsedOptionalSockets,
+  isCanvasWiredRef,
   optionalSocketsExpanded,
   revealOptionalSocket,
   syncOptionalSockets,
@@ -116,16 +117,93 @@ test('OPTIONAL_SOCKET_COPY defines socket, revealLabel, revealTooltip, and defau
     assert.equal(missingSocketFromError(formatUnwiredSocketGuidance(key)), key);
   }
 
-  // Ordinary status/error strings mentioning common nouns must not false-match socket names.
+  // Ordinary status/error strings mentioning common nouns or network sockets must not false-match socket names.
   assert.equal(missingSocketFromError('Generated 4 images.'), null);
   assert.equal(missingSocketFromError('Saved story draft.'), null);
   assert.equal(missingSocketFromError('Loaded 2 videos from disk.'), null);
   assert.equal(missingSocketFromError('Unrelated network timeout.'), null);
-  // Explicit autogrow slot names still match.
+  assert.equal(missingSocketFromError('Failed to load images over WebSocket.'), null);
+  assert.equal(missingSocketFromError('Story save failed: socket hang up'), null);
+  assert.equal(missingSocketFromError('Failed to stream audios: WebSocket closed unexpectedly.'), null);
+  assert.equal(missingSocketFromError('Videos upload aborted after socket reset by peer.'), null);
+  // Explicit autogrow slot names and socket-guidance phrasing still match.
   assert.equal(missingSocketFromError('Missing input images.image1'), 'images');
   assert.equal(missingSocketFromError('Missing input audios.audio1'), 'audios');
   assert.equal(missingSocketFromError('Missing input videos.video1'), 'videos');
   assert.equal(missingSocketFromError('Missing input video_audios.video_audio1'), 'video_audios');
+  assert.equal(missingSocketFromError('Reveal the hidden images socket on H3C_Timeline.'), 'images');
+  assert.equal(missingSocketFromError('Missing audios socket on Timeline.'), 'audios');
+  assert.equal(missingSocketFromError('Connect videos on the H3C_Timeline node.'), 'videos');
+  assert.equal(missingSocketFromError('Socket story is not connected.'), 'story');
+});
+
+test('isCanvasWiredRef and unwiredReferenceGroups ignore Studio-owned, refmod, and problem entries', () => {
+  assert.equal(isCanvasWiredRef(null), false);
+  assert.equal(isCanvasWiredRef(undefined), false);
+  assert.equal(isCanvasWiredRef({ name: 'image1', title: 'hero.png' }), true);
+  assert.equal(isCanvasWiredRef({ name: 'image1', studio: true }), false);
+  assert.equal(isCanvasWiredRef({ name: 'image2', refmod: true }), false);
+  assert.equal(isCanvasWiredRef({ name: 'image3', problem: 'missing' }), false);
+  assert.equal(isCanvasWiredRef({ name: 'audio1', audioClip: true }), false);
+  assert.equal(isCanvasWiredRef({ name: 'audio2', voiceClip: true }), false);
+  assert.equal(isCanvasWiredRef({ name: 'audio3', refmod: true }), false);
+
+  const studioOnlyConnected = {
+    images: [
+      { name: 'image1', title: 'uploaded.png', studio: true },
+      { name: 'image2', title: 'cached.refmod', refmod: true },
+      { name: 'image3', title: 'broken.png', problem: 'missing' },
+    ],
+    audios: [
+      { name: 'audio1', title: 'music.wav', audioClip: true },
+      { name: 'audio2', title: 'voice.wav', voiceClip: true },
+      { name: 'audio3', title: 'cached_audio.refmod', refmod: true },
+    ],
+    videos: [],
+    video_audios: [],
+  };
+  assert.deepEqual(
+    unwiredReferenceGroups(studioOnlyConnected),
+    ['images', 'audios', 'videos', 'video_audios'],
+  );
+
+  // fillReferenceSwitches without explicit unwiredGroups (inferUnwiredReferenceGroups fallback)
+  // keeps Reveal images and Reveal audio visible when only Studio-owned / refmod / problem entries exist.
+  const revealed = [];
+  const root = document.createElement('details');
+  fillReferenceSwitches(
+    root,
+    [...studioOnlyConnected.images, ...studioOnlyConnected.audios],
+    [],
+    () => {},
+    { revealSocket: (group) => revealed.push(group) },
+  );
+  assert.deepEqual(
+    allRevealButtons(root).map((b) => b.dataset.revealSocket),
+    ['images', 'audios', 'videos', 'video_audios'],
+  );
+
+  // Adding a real canvas-wired image hides Reveal images while keeping Reveal audio visible.
+  const mixedConnected = {
+    ...studioOnlyConnected,
+    images: [...studioOnlyConnected.images, { name: 'image4', title: 'canvas.png' }],
+  };
+  assert.deepEqual(
+    unwiredReferenceGroups(mixedConnected),
+    ['audios', 'videos', 'video_audios'],
+  );
+  const mixedRoot = document.createElement('details');
+  fillReferenceSwitches(
+    mixedRoot,
+    [...mixedConnected.images, ...mixedConnected.audios],
+    [],
+    () => {},
+    { revealSocket: (group) => revealed.push(group) },
+  );
+  assert.deepEqual(
+    allRevealButtons(mixedRoot).map((b) => b.dataset.revealSocket),
+    ['audios', 'videos', 'video_audios'],
+  );
 });
 
 test('revealOptionalSocket targets images, audios, videos, video_audios, and trigger_words individually without expanding unrelated sockets', () => {

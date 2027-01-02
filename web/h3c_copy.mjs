@@ -606,8 +606,8 @@ export function missingSocketFromError(error) {
   if (/\bimages\.image\d+\b/.test(text)) return 'images';
   if (/\baudios\.audio\d+\b/.test(text)) return 'audios';
   if (/\bvideos\.video\d+\b/.test(text)) return 'videos';
-  const contextualMatch = /\b(images|audios|videos|story)\b(?=.*(?:socket|hidden by default|Timeline node))|(?:socket|reveal)\s+(images|audios|videos|story)\b/i.exec(text);
-  if (contextualMatch) return (contextualMatch[1] || contextualMatch[2]).toLowerCase();
+  const contextualMatch = /\b(images|audios|videos|story)\s+(?:socket\b|is\s+hidden\s+by\s+default\b|on\s+(?:the\s+)?(?:H3C_)?Timeline\b)|\b(?:reveal|missing|connect|wire)\s+(?:the\s+)?(?:hidden\s+)?(images|audios|videos|story)\b(?:\s+socket\b)?|\bsocket\s+(images|audios|videos|story)\b/i.exec(text);
+  if (contextualMatch) return (contextualMatch[1] || contextualMatch[2] || contextualMatch[3]).toLowerCase();
   return null;
 }
 

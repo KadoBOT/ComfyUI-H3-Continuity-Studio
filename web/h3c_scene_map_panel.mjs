@@ -1,20 +1,20 @@
 // The Studio's scene map: the clip panel's Scene map section and the map page in the centre. Edits go through
 // h3c_scene_maps.mjs, so a clip that continues another keeps sharing its map; the timeline editor commits them.
 import * as maps from './h3c_scene_maps.mjs?v=1264025414f1';
-import {SceneMapEditor, el, inputFile} from './h3c_scene_map_editor.mjs?v=f879daaa532e';
+import {SceneMapEditor, el, inputFile} from './h3c_scene_map_editor.mjs?v=aed33ce2be82';
 import {drawLayout, setLayoutAxisResolver} from './h3c_scene_map_draw.mjs?v=993368fe424e';
 import {parseLayout} from './h3c_scene_map_model.mjs?v=e7a88f4152e0';
 import {SwitchSection} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 import {bindActionButton, bindTablist} from './h3c_a11y.mjs?v=07682f0adb7b';
 import {focusSurface} from './h3c_focus.mjs?v=6ff91d818c20';
-import {createAsyncResource, renderAsyncStatus} from './h3c_async.mjs?v=b43543a630ba';
+import {createAsyncResource, renderAsyncStatus} from './h3c_async.mjs?v=0bfe6bac6bbe';
 import {
   CinematographyDirectorBar,
   analyzeClipContinuity,
   applyCameraPresetToState,
   applyEyelineClauseToBox,
   buildCanvasAxisGuide,
-} from './h3c_eyeline_axis.mjs?v=621ec14cdc95';
+} from './h3c_eyeline_axis.mjs?v=92361d5fd660';
 
 let nextSceneMapPageId = 0;
 

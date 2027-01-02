@@ -10,10 +10,15 @@ from studio_fixture import FIXTURE
 
 ROOT = Path.cwd().resolve()
 
+raw_screenshot_dir = os.environ.get('H3C_SCREENSHOT_DIR', '').strip()
+screenshot_dir = Path(raw_screenshot_dir) if raw_screenshot_dir else None
+
 with sync_playwright() as p:
-    executable = os.environ.get('PLAYWRIGHT_CHROMIUM_EXECUTABLE') or '/usr/bin/google-chrome'
+    executable = os.environ.get('PLAYWRIGHT_CHROMIUM_EXECUTABLE')
+    if not executable and Path('/usr/bin/google-chrome').is_file():
+        executable = '/usr/bin/google-chrome'
     browser = p.chromium.launch(
-        executable_path=executable,
+        **({'executable_path': executable} if executable else {}),
         headless=True,
         args=['--no-sandbox', '--disable-gpu'],
     )
@@ -114,7 +119,9 @@ with sync_playwright() as p:
     assert page.evaluate('window._revealNode.inputs.map(i => i.name)') == ['clip', 'vae', 'trigger_words']
 
     # Capture Compact Inspector screenshot (Slots 2x2 grid + Clip Inspector Trigger words row + empty prompt chips)
-    page.screenshot(path='/tmp/contextual_reveal_compact.png')
+    if screenshot_dir is not None:
+        screenshot_dir.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=str(screenshot_dir / 'contextual_reveal_compact.png'))
 
     # 2d. Partially wired state: connect one image -> Slots keeps Reveal audio, Reveal video, Reveal video audio.
     page.evaluate("""() => {
@@ -188,7 +195,9 @@ with sync_playwright() as p:
     assert [pop_btns.nth(i).get_attribute('data-reveal-socket') for i in range(pop_btns.count())] == [
         'audios', 'videos', 'video_audios',
     ]
-    page.screenshot(path='/tmp/contextual_reveal_expanded.png')
+    if screenshot_dir is not None:
+        screenshot_dir.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=str(screenshot_dir / 'contextual_reveal_expanded.png'))
     pop_btns.locator('xpath=..').locator('[data-reveal-socket="video_audios"]').click()
     assert page.evaluate('window._revealed.at(-1)') == 'video_audios'
     assert 'video_audios.video_audio1' in page.evaluate('window._revealNode.inputs.map(i => i.name)')

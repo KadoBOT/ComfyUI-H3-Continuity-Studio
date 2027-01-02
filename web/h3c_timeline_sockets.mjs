@@ -342,9 +342,13 @@ export const REFERENCE_SOCKET_GROUPS = Object.freeze([
   'video_audios',
 ]);
 
+export function isCanvasWiredRef(ref) {
+  return Boolean(ref && !ref.refmod && !ref.studio && !ref.audioClip && !ref.voiceClip && !ref.problem);
+}
+
 export function unwiredReferenceGroups(connected) {
   const src = connected && typeof connected === 'object' ? connected : {};
-  return REFERENCE_SOCKET_GROUPS.filter((group) => !hasNonEmptyArray(src[group]));
+  return REFERENCE_SOCKET_GROUPS.filter((group) => !(Array.isArray(src[group]) && src[group].some(isCanvasWiredRef)));
 }
 
 export function hasConnectedReferences(host) {
