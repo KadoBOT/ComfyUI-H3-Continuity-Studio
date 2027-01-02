@@ -106,6 +106,12 @@ unlocks the track in that same request (`"locked": false` is normalized to
 omitted on save). Legacy timelines without `"locked"` fields load and save
 normally as unlocked.
 
+Each clip in `timeline.boxes[]` also accepts an optional `"color"` label
+(`box.color`, a `#RRGGBB` hex string normalized to uppercase; omitted, empty,
+or `null` clears the label). Setting or changing `box.color` is a visual
+organization tag on the Timeline and Storyboard views and does not alter render
+fingerprints or invalidate existing takes.
+
 Plan body: `{"expected_revision":1,"selection":{"kind":"all"}}`.
 For a box use `{"kind":"boxes","ids":["opening"],"rerender":true}`. The plan
 reports required dependency closure, blocked reasons, reuse, native frame ranges,
