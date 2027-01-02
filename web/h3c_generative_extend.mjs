@@ -411,9 +411,9 @@ function rawBoxFrames(box) {
   throw new Error(`Clip ${box.id ?? ''} requires frames or seconds.`);
 }
 
-function boxPlayedAndVisible(state, idx) {
+function boxPlayedAndVisible(state, idx, trackIndex = null) {
   const box = state?.boxes?.[idx];
-  const fresh = model.isFresh(state, idx);
+  const fresh = model.isFresh(state, idx, trackIndex);
   const hasFreeze = Boolean(box?.freeze && typeof box.freeze === 'object');
   const imported = box?.imported === true;
   let rendered;
@@ -431,7 +431,7 @@ function boxPlayedAndVisible(state, idx) {
   return { rendered, trimIn, rawTrimOut, visible, fresh, hasFreeze, imported };
 }
 
-export function canGenerativeExtend(state, idx, direction, { contextFrames = DEFAULT_CONTEXT_FRAMES } = {}) {
+export function canGenerativeExtend(state, idx, direction, { contextFrames = DEFAULT_CONTEXT_FRAMES, trackIndex = null } = {}) {
   const box = state?.boxes?.[idx];
   if (!box) {
     return {
@@ -449,13 +449,13 @@ export function canGenerativeExtend(state, idx, direction, { contextFrames = DEF
       reason: 'Clip not found.',
     };
   }
-  const fresh = model.isFresh(state, idx);
+  const fresh = model.isFresh(state, idx, trackIndex);
   const imported = box.imported === true;
   const hasFreeze = Boolean(box.freeze && typeof box.freeze === 'object');
-  let rendered = model.renderedFrames(state, idx);
+  let rendered = model.renderedFrames(state, idx, trackIndex);
   if (rendered === 0 && !hasFreeze && box.frames == null && box.seconds != null) {
     try {
-      rendered = boxPlayedAndVisible(state, idx).rendered;
+      rendered = boxPlayedAndVisible(state, idx, trackIndex).rendered;
     } catch {
       rendered = 0;
     }

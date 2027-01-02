@@ -11,7 +11,7 @@ import {
 import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=7b0681b2664b';
 import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=31d36e92d3e4';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=33fd225a7b54';
-import { removeAudioClip, setAudioClipSourceStart } from './h3c_audio_lanes.mjs?v=7ee5a0fe91de';
+import { removeAudioClip, setAudioClipSourceStart } from './h3c_audio_lanes.mjs?v=0164cc5d8d44';
 import { isSubtitleFile } from './h3c_timed_text.mjs?v=696846905510';
 import {
   addAudioClipKeyframeAtPlayhead,
@@ -44,15 +44,16 @@ import { createContinuityBadge, decorateJoinPillContinuity, evaluateTimelineCont
 import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=7b0681b2664b';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
 import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=c90d8c51571d';
+import { hasMediaPoolDrag, parseMediaPoolDrag, insertMediaPoolAsset } from './h3c_media_pool.mjs?v=7e8b64b8822b';
 import {
   GRID_STEP as EXTEND_GRID_STEP,
   canGenerativeExtend,
-} from './h3c_generative_extend.mjs?v=761dbc6f9579';
+} from './h3c_generative_extend.mjs?v=1a0b627d904a';
 import {
   formatExtendButtonTooltip,
   formatPendingExtendBadge,
   populateExtendDialog,
-} from './h3c_extend_dialog.mjs?v=563c76886fa1';
+} from './h3c_extend_dialog.mjs?v=db3de598892a';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=357d9cc23bca';
 import { BRIDGE_COPY, CLIP_RETIME_COPY, FLATTEN_COPY, FLF_REFMODS_COPY, OPTIONAL_SOCKET_COPY, PROMPT_MODE_LABELS, RANGE_EDIT_COPY, describeBridgeBadge, describeBridgeMode } from './h3c_copy.mjs?v=57ebc74834cd';
 import { formatTriggerWordsNotice, unwiredReferenceGroups } from './h3c_timeline_sockets.mjs?v=ee9372d4ee7a';
@@ -76,7 +77,7 @@ import {
   createPixelTrackAdapter,
   bindPointerDrag,
 } from './h3c_timeline_interactions.mjs?v=3bd7e64a86aa';
-import { placeClip } from './h3c_track_editor.mjs?v=2f51cf41d58c';
+import { placeClip } from './h3c_track_editor.mjs?v=e4659537a1da';
 import { formatLabelWithShortcut, normalizeShortcutMode, resolvePrefsInput } from './h3c_shortcuts.mjs?v=6344eb6fa4ac';
 import {
   applyClipRetimeEdit,
@@ -5535,9 +5536,10 @@ export class ExpandedTimeline {
 
         // Track-scoped video drop target
         tRow.addEventListener('dragover', (event) => {
-          if (readOnly || editor.importingVideos || typeof editor.host?.importVideo !== 'function') return;
+          if (readOnly || editor.importingVideos) return;
           if (tracks.isTrackLocked(editor.state, track.id)) return;
-          if (!hasVideoDragFiles(event.dataTransfer)) return;
+          const isPoolDrag = hasMediaPoolDrag(event.dataTransfer);
+          if (!isPoolDrag && (typeof editor.host?.importVideo !== 'function' || !hasVideoDragFiles(event.dataTransfer))) return;
           event.preventDefault();
           event.stopPropagation();
           if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
@@ -5548,7 +5550,35 @@ export class ExpandedTimeline {
         });
         tRow.addEventListener('drop', (event) => {
           tRow.classList.remove('is-drop-over');
-          if (event._h3cVideoDropHandled || readOnly || editor.importingVideos || typeof editor.host?.importVideo !== 'function') return;
+          if (event._h3cVideoDropHandled || readOnly || editor.importingVideos) return;
+          const poolAsset = parseMediaPoolDrag(event.dataTransfer);
+          if (poolAsset) {
+            event._h3cVideoDropHandled = true;
+            event.preventDefault();
+            event.stopPropagation();
+            if (poolAsset.kind !== 'video') {
+              editor.host?.showToast?.('Drop video clips onto video tracks. Audio goes on audio lanes, and stills go in Pictures.');
+              return;
+            }
+            if (tracks.isTrackLocked(editor.state, track.id)) {
+              editor.host?.showToast?.(tracks.trackLockedMessage(editor.state, track.id));
+              return;
+            }
+            const res = insertMediaPoolAsset(poolAsset, {
+              editor,
+              state: editor.state,
+              host: editor.host,
+              trackId: track.id,
+              playheadFrame: editor.playheadFrame,
+            });
+            if (!res.ok && res.error) {
+              editor.host?.showToast?.(res.error);
+            } else if (res.mismatch) {
+              editor.host?.showToast?.(`${res.mismatch.name} (${res.mismatch.clipW}×${res.mismatch.clipH}) differs from timeline ${res.mismatch.tlW}×${res.mismatch.tlH}.`);
+            }
+            return;
+          }
+          if (typeof editor.host?.importVideo !== 'function') return;
           const files = Array.from(event.dataTransfer?.files ?? []).filter(isVideoFile);
           if (!files.length) return;
           event._h3cVideoDropHandled = true;

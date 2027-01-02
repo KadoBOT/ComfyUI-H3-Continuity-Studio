@@ -11,7 +11,7 @@ import {
   coalescePendingExtend,
   planGenerativeExtend,
   specFingerprint,
-} from './h3c_generative_extend.mjs?v=761dbc6f9579';
+} from './h3c_generative_extend.mjs?v=1a0b627d904a';
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { icon } from './h3c_icons.mjs?v=9c4c93a4ede6';
 import { openAccessibleModalDialog } from './h3c_focus_trap.mjs?v=b350e23a78be';

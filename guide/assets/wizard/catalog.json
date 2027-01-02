@@ -5739,6 +5739,71 @@
         "asset_id"
       ],
       "description": "Fetch an image from ComfyUI /view, RefMod thumbnail, or managed asset/artifact and return MCP ImageContent + metadata."
+    },
+    {
+      "name": "h3_media_pool_list",
+      "category": "library",
+      "category_label": "Library Manager",
+      "routes": [
+        "GET /h3c/projects/{id}/media-pool"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "project_id",
+        "q",
+        "kind",
+        "bin_id",
+        "unused_only",
+        "sync"
+      ],
+      "description": "List a project's Media Pool bins and unified assets (imported video, audio, stills, linked Cast) with search, type/bin filters, and live timeline usage counts."
+    },
+    {
+      "name": "h3_media_pool_bins",
+      "category": "library",
+      "category_label": "Library Manager",
+      "routes": [
+        "POST /h3c/projects/{id}/media-pool/bins"
+      ],
+      "read_only": false,
+      "destructive": true,
+      "idempotent": false,
+      "open_world": false,
+      "parameters": [
+        "project_id",
+        "action",
+        "bin_id",
+        "name",
+        "new_name",
+        "parent_id"
+      ],
+      "description": "Create, rename, nest, or delete a project Media Pool bin ('Master' is protected; deleting a bin moves its child assets to 'Master' without deleting media on disk)."
+    },
+    {
+      "name": "h3_media_pool_assets",
+      "category": "library",
+      "category_label": "Library Manager",
+      "routes": [
+        "POST /h3c/projects/{id}/media-pool/assets",
+        "POST /h3c/projects/{id}/media-pool/assets/move",
+        "DELETE /h3c/projects/{id}/media-pool/assets/{asset_id}"
+      ],
+      "read_only": false,
+      "destructive": true,
+      "idempotent": false,
+      "open_world": false,
+      "parameters": [
+        "project_id",
+        "action",
+        "bin_id",
+        "asset_ids",
+        "asset_id",
+        "assets"
+      ],
+      "description": "Index staged assets into a bin, sync timeline/Cast media, move assets between bins, or remove an asset entry from the project Media Pool."
     }
   ],
   "coverage": {
@@ -6285,6 +6350,18 @@
         ],
         "source": "docs/MCP.md"
       },
+      "project_media_pool": {
+        "exposure": "tools",
+        "skills": [
+          "h3-continuity-editing"
+        ],
+        "tools": [
+          "h3_media_pool_list",
+          "h3_media_pool_bins",
+          "h3_media_pool_assets"
+        ],
+        "source": "docs/MCP.md"
+      },
       "layout_playback": {
         "exposure": "browser",
         "skills": [
@@ -6321,7 +6398,7 @@
         "source": "docs/MCP.md"
       }
     },
-    "route_count": 149
+    "route_count": 154
   },
   "guided": {
     "goals": [
@@ -6561,7 +6638,7 @@
       {
         "id": "ai_automation",
         "title": "AI agent automation",
-        "subtitle": "Drive Studio headlessly via h3c-mcp (88 typed tools) or the Timeline HTTP API.",
+        "subtitle": "Drive Studio headlessly via h3c-mcp (91 typed tools) or the Timeline HTTP API.",
         "recommended_view": "mcp_api",
         "nodes": [
           "H3C_Timeline",
@@ -6802,7 +6879,7 @@
         "id": "mcp_api",
         "name": "Headless MCP / HTTP API",
         "best_for": "AI agents, scripted batch pipelines, automated story/prompt authoring, and CI checks",
-        "layout": "88 typed h3_* stdio MCP tools and Timeline API v1 endpoints operating directly on Studio projects",
+        "layout": "91 typed h3_* stdio MCP tools and Timeline API v1 endpoints operating directly on Studio projects",
         "prompts": "Structured prompt_spec v1 JSON via h3_prompt_fields, h3_prompt_convert, and h3_prompt_assist",
         "bridges_layers": "Full timeline & bridge schema edits via h3_timeline_edit + h3_story_draft",
         "audio_text": "Upload/inspect audio, timed_text, audio_windows, and pin_target_audio via h3_upload_media & h3_timeline_edit",
