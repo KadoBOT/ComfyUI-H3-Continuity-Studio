@@ -13,6 +13,8 @@ import re
 import time
 from typing import Any
 
+from . import _look_scope
+
 GRID = 17
 MIN_FRESH_FRAMES = 22
 MIN_CONTINUING_FRAMES = 17
@@ -775,16 +777,25 @@ def _has_cast_binding(box: dict, carried_place: str | None = None) -> bool:
     return bool(carried_place)
 
 
-def _active_look_info(ent: dict, index_by_id: dict[str, int], index: int) -> tuple[int, dict | None]:
-    look_start = 0
-    chosen_look: dict | None = None
-    best_at = -1
-    for lk in ent.get("looks") or ():
-        at = index_by_id.get(lk.get("from", ""))
-        if at is not None and best_at < at <= index:
-            best_at = at
-            chosen_look = lk
-            look_start = at
+def _layout_track_scope(norm: dict, layout: dict) -> dict | None:
+    if not layout["is_tracks"]:
+        return None
+    return {
+        "track": [box["track"] or "v1" for box in norm["boxes"]],
+        "start": list(layout["starts"]),
+    }
+
+
+def _active_look_info(
+    ent: dict,
+    index_by_id: dict[str, int],
+    index: int,
+    *,
+    scope: dict | None = None,
+) -> tuple[int | None, dict | None]:
+    _, look_start, chosen_look = _look_scope.active_look_info(
+        ent, (), index, position=index_by_id, scope=scope
+    )
     return look_start, chosen_look
 
 
@@ -832,8 +843,15 @@ def _box_mentioned_images(box: dict) -> set[str]:
     return mentioned
 
 
-def _shown_by_picture(box: dict, index_by_id: dict[str, int], index: int, ent: dict) -> bool:
-    _, chosen_look = _active_look_info(ent, index_by_id, index)
+def _shown_by_picture(
+    box: dict,
+    index_by_id: dict[str, int],
+    index: int,
+    ent: dict,
+    *,
+    scope: dict | None = None,
+) -> bool:
+    _, chosen_look = _active_look_info(ent, index_by_id, index, scope=scope)
     own = chosen_look["pictures"] if chosen_look is not None else ent.get("base_pictures", ())
     if not own:
         return False
@@ -880,25 +898,29 @@ def _memory_source_dependencies(norm: dict, layout: dict, index: int, plan: dict
     elif mem == "cast":
         sched = box.get("schedule")
         if norm["bible_entities"] and isinstance(sched, dict):
+            scope = _layout_track_scope(norm, layout)
+            index_by_id = layout["index_by_id"]
+            played = layout["played"]
             for ent_id in sched.get("entities") or ():
                 ent = norm["bible_entities"].get(ent_id)
                 if ent is None or ent["kind"] != "character":
                     continue
-                look_start = 0
-                for lk in ent.get("looks") or ():
-                    at = layout["index_by_id"].get(lk.get("from", ""))
-                    if at is not None and look_start < at <= index:
-                        look_start = at
-                pinned_idx = None
-                for pin in ent.get("pins") or ():
-                    p_idx = layout["index_by_id"].get(pin["box"])
-                    if p_idx is not None and look_start <= p_idx < index:
-                        pinned_idx = p_idx
-                if pinned_idx is not None:
-                    add_dep(pinned_idx, "memory")
+                look_start = _look_scope.active_look_start(ent, (), index, position=index_by_id, scope=scope)
+                valid_pins = _look_scope.valid_entity_pins(
+                    ent,
+                    (),
+                    index,
+                    position=index_by_id,
+                    scope=scope,
+                    look_start=look_start,
+                    played_frames_fn=lambda src: played[src],
+                )
+                if valid_pins:
+                    best_pin = max(valid_pins)
+                    add_dep(best_pin[1], "memory")
                 else:
                     for cand in track_slice[:-1]:
-                        if cand < look_start:
+                        if not _look_scope.in_look_window(cand, index, look_start, scope=scope):
                             continue
                         c_sched = boxes[cand].get("schedule")
                         if isinstance(c_sched, dict) and ent_id in (c_sched.get("entities") or ()):
@@ -907,14 +929,13 @@ def _memory_source_dependencies(norm: dict, layout: dict, index: int, plan: dict
             place_id = sched.get("place")
             if place_id:
                 place_ent = norm["bible_entities"].get(place_id)
-                place_start = 0
-                if place_ent is not None:
-                    for lk in place_ent.get("looks") or ():
-                        at = layout["index_by_id"].get(lk.get("from", ""))
-                        if at is not None and place_start < at <= index:
-                            place_start = at
+                place_start = (
+                    _look_scope.active_look_start(place_ent, (), index, position=index_by_id, scope=scope)
+                    if place_ent is not None
+                    else None
+                )
                 for cand in reversed(track_slice[:-1]):
-                    if cand < place_start:
+                    if not _look_scope.in_look_window(cand, index, place_start, scope=scope):
                         continue
                     c_sched = boxes[cand].get("schedule")
                     if isinstance(c_sched, dict) and c_sched.get("place") == place_id:
@@ -931,6 +952,7 @@ def _memory_source_dependencies(norm: dict, layout: dict, index: int, plan: dict
         is_tracks = layout["is_tracks"]
         starts = layout["starts"]
         played = layout["played"]
+        scope = _layout_track_scope(norm, layout)
         is_new_scene_cut = bool(box["cut"] and box["new_scene"])
 
         tier0: tuple[int, int] | None = None
@@ -965,15 +987,11 @@ def _memory_source_dependencies(norm: dict, layout: dict, index: int, plan: dict
             place_id = sched.get("place") if isinstance(sched, dict) else None
             if isinstance(place_id, str) and place_id:
                 place_ent = by_id.get(place_id)
-                place_look_start = _active_look_info(place_ent, index_by_id, index)[0] if place_ent else 0
+                place_look_start = _active_look_info(place_ent, index_by_id, index, scope=scope)[0] if place_ent else None
                 place_matches: list[int] = []
                 for src in track_slice[:-1]:
-                    if not is_tracks:
-                        if src >= index or src < place_look_start:
-                            continue
-                    else:
-                        if starts[src] >= starts[index] or starts[src] < starts[place_look_start]:
-                            continue
+                    if not _look_scope.in_look_window(src, index, place_look_start, scope=scope):
+                        continue
                     src_sched = boxes[src].get("schedule")
                     if isinstance(src_sched, dict) and src_sched.get("place") == place_id:
                         place_matches.append(src)
@@ -999,7 +1017,7 @@ def _memory_source_dependencies(norm: dict, layout: dict, index: int, plan: dict
         unshown_target_entities = {
             eid
             for eid in target_entities
-            if eid not in by_id or not _shown_by_picture(box, index_by_id, index, by_id[eid])
+            if eid not in by_id or not _shown_by_picture(box, index_by_id, index, by_id[eid], scope=scope)
         }
         if unshown_target_entities and by_id:
             track_before = [
@@ -1011,23 +1029,23 @@ def _memory_source_dependencies(norm: dict, layout: dict, index: int, plan: dict
                 ent = by_id.get(eid)
                 if not ent:
                     continue
-                look_start, _ = _active_look_info(ent, index_by_id, index)
-                best_pin: tuple[int, int, int] | None = None
-                for order, pin in enumerate(ent.get("pins") or ()):
-                    p_idx = index_by_id.get(pin["box"])
-                    p_frame = pin["frame"]
-                    if p_idx is not None and look_start <= p_idx < index and 0 <= p_frame < played[p_idx]:
-                        cand_pin = (p_idx, order, p_frame)
-                        if best_pin is None or cand_pin > best_pin:
-                            best_pin = cand_pin
+                look_start, _ = _active_look_info(ent, index_by_id, index, scope=scope)
+                valid_pins = _look_scope.valid_entity_pins(
+                    ent,
+                    (),
+                    index,
+                    position=index_by_id,
+                    scope=scope,
+                    look_start=look_start,
+                    played_frames_fn=lambda src: played[src],
+                )
                 chosen_src_frame: tuple[int, int] | None = None
-                if best_pin is not None:
-                    chosen_src_frame = (best_pin[0], best_pin[2])
+                if valid_pins:
+                    best_pin = max(valid_pins)
+                    chosen_src_frame = (best_pin[1], best_pin[3])
                 elif eid not in entities_in_active_place:
                     for src in reversed(track_before):
-                        if not is_tracks and src < look_start:
-                            continue
-                        if is_tracks and starts[src] < starts[look_start]:
+                        if not _look_scope.in_look_window(src, index, look_start, scope=scope):
                             continue
                         if eid in _framepack_box_entities(norm, src):
                             chosen_src_frame = (src, max(0, played[src] - 5))
@@ -1061,7 +1079,7 @@ def _memory_source_dependencies(norm: dict, layout: dict, index: int, plan: dict
                     "pinned": True,
                 }
 
-        pool = sorted(pool_map.values(), key=lambda d: (d["source"], d["frame"]))
+        pool = sorted(pool_map.values(), key=lambda d: (*_look_scope.order_key(d["source"], scope), d["frame"]))
 
         covered_boxes: set[int] = set()
         covered_ent: set[str] = set()
@@ -1124,7 +1142,7 @@ def _memory_source_dependencies(norm: dict, layout: dict, index: int, plan: dict
                 selected_positions.append(best_pos)
                 covered.update(mid_candidates[best_pos]["entities"])
             chosen_mid = [mid_candidates[p] for p in selected_positions]
-            chosen_mid.sort(key=lambda item: (item["source"], item["frame"]))
+            chosen_mid.sort(key=lambda item: (*_look_scope.order_key(item["source"], scope), item["frame"]))
 
         if tier0 is not None:
             add_dep(tier0[0], "memory")

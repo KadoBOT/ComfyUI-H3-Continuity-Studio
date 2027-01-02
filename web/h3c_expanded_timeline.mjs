@@ -9,9 +9,9 @@ import {
   sourceSecondsToTimelineFrame,
 } from './h3c_partial_video.mjs?v=ae4789bf71f9';
 import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=dedea50e134e';
-import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=eac9921e7b84';
+import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=7749ac9c6695';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=79c2a7cb0963';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=896b40eba13e';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=57a19e92fbfe';
 import { isSubtitleFile } from './h3c_timed_text.mjs?v=50da8d148359';
 import {
   addAudioClipKeyframeAtPlayhead,
@@ -49,7 +49,7 @@ import {
   canGenerativeExtend,
   planGenerativeExtend,
 } from './h3c_generative_extend.mjs?v=3c0ce33b565b';
-import { markCommittedNumberInput } from './h3c_history.mjs?v=74751a8609f1';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=07305d3671d3';
 import { BRIDGE_COPY, CLIP_RETIME_COPY, FLATTEN_COPY, FLF_REFMODS_COPY, PROMPT_MODE_LABELS, RANGE_EDIT_COPY, describeBridgeBadge, describeBridgeMode } from './h3c_copy.mjs?v=9c6375399648';
 import {
   MEMORY_MODES,
@@ -61,7 +61,7 @@ import {
   measureSvgPillWidth,
 } from './h3c_visual_memory_diagrams.mjs?v=739ecd04e576';
 import { renderContinuityPresenceBar } from './h3c_continuity_presence.mjs?v=0d8ca8068db2';
-import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=70671a0699a7';
+import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=6c06f2eec860';
 import {
   resolveSnap,
   resolveSnapFrame,
@@ -69,13 +69,13 @@ import {
   createPixelTrackAdapter,
   bindPointerDrag,
 } from './h3c_timeline_interactions.mjs?v=34195dfdb9f2';
-import { placeClip } from './h3c_track_editor.mjs?v=f18c16e84b0b';
+import { placeClip } from './h3c_track_editor.mjs?v=8d076f893c33';
 import { formatLabelWithShortcut, normalizeShortcutMode } from './h3c_shortcuts.mjs?v=62b097868bb8';
 import {
   applyClipRetimeEdit,
   commitCustomSpeedInput,
   syncCommittedSpeedInput,
-} from './h3c_retime_controls.mjs?v=8878f5d62e39';
+} from './h3c_retime_controls.mjs?v=185e3f52e460';
 
 function scheduleScrubRaf(cb) {
   if (typeof globalThis.requestAnimationFrame === 'function') {

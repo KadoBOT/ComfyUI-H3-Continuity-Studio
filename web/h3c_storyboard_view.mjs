@@ -11,7 +11,7 @@ import * as videoLayers from './h3c_layers.mjs?v=dedea50e134e';
 import {
   buildContinuitySheetModel,
   sanitizeReportImageSrc,
-} from './h3c_continuity_sheet.mjs?v=f700777d2500';
+} from './h3c_continuity_sheet.mjs?v=bf3b6d7d6da5';
 import {
   applyVideoPitchPreserve,
   clampPlaybackRate,

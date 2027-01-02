@@ -1,6 +1,6 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=614983894ecd';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
-import {TrackEditor} from './h3c_track_editor.mjs?v=f18c16e84b0b';
+import {TrackEditor} from './h3c_track_editor.mjs?v=8d076f893c33';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=6d1047eaf8d1';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
@@ -13,9 +13,9 @@ import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=ee715c36aec2';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import * as model from './h3c_timeline_model.mjs?v=dedea50e134e';
 import * as videoLayers from './h3c_layers.mjs?v=dedea50e134e';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=896b40eba13e';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=57a19e92fbfe';
 import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=dedea50e134e';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=1e8f6fdf663a';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=4c77fbb86683';
 import {StillBatchControl} from './h3c_still_batch.mjs?v=3a6575a86cec';
 import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=d4203bdf254e';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=5675108ac2ef';
@@ -23,13 +23,13 @@ import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=5725cc
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=71e417e74265';
 import { CastPage } from './h3c_cast.mjs?v=52eec35766a9';
 import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=55307e48c1f1';
-import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=e538a1bc4f26';
-import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=eac9921e7b84';
+import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=c12fee263db1';
+import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=7749ac9c6695';
 import { canInspectSeam } from './h3c_seam_inspector.mjs?v=91e684bdc246';
 import { DialoguePanel } from './h3c_dialogue.mjs?v=a03b4fa41f24';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=d7876427c753';
 import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=ae4789bf71f9';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=684a7098a43a';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=bb4e4bba058e';
 import { drawsSame, replaceChanged, setAccessibleLabel, setText, showImages, syncChildren } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { bindLabeledControl, bindSelectableGroup } from './h3c_a11y.mjs?v=07682f0adb7b';
 import { focusSurface } from './h3c_focus.mjs?v=6ff91d818c20';
@@ -37,11 +37,12 @@ import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandle
 import { formatCastChanges } from './h3c_story_client.mjs?v=db42e5830af3';
 import { createContinuityBadge, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=04dd20a20649';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=43af7edb5f8f';
-import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=0a220fd6149e';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=c79b1ac8c98d';
+import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=fd14cc58b712';
+import { openContinuityPreflightDialog, runContinuityPreflight } from './h3c_continuity_preflight.mjs?v=93ba0dd994dc';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=45600957aa56';
 import { applyCutawayRecipe, cutawayBlockedReason, openCutawayAssistantDialog } from './h3c_cutaway_assistant.mjs?v=81176a644c16';
-import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=70671a0699a7';
-import { TimelineIndex } from './h3c_timeline_index.mjs?v=97a00b3c808d';
+import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=6c06f2eec860';
+import { TimelineIndex } from './h3c_timeline_index.mjs?v=c07c11ed8fd8';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=34195dfdb9f2';
 import { normalizeVisualBoxes } from './h3c_stage_annotations.mjs?v=d4d528502571';
 import { applyExtendClipToTimeline } from './h3c_generative_extend.mjs?v=3c0ce33b565b';
@@ -99,7 +100,7 @@ function clipRenderStamp(entry) {
   if (!active || (!active.filename && !active.download_url)) return '';
   return `${stackFile ? 'stack' : 'base'}:${active.download_url ?? active.filename ?? ''}:${active.subfolder ?? ''}:${active.v ?? ''}:${entry?.created ?? ''}:${entry?.take ?? ''}`;
 }
-import { markCommittedNumberInput } from './h3c_history.mjs?v=74751a8609f1';
+import { commitWithUndoToast, markCommittedNumberInput } from './h3c_history.mjs?v=07305d3671d3';
 import {
   BRIDGE_COPY,
   CACHED_REF_COPY,
@@ -119,12 +120,12 @@ import {
   extractClipAttributes,
   openPasteAttributesDialog,
   selectedBoxIndices,
-} from './h3c_bulk_inspector.mjs?v=efea5d049d8e';
+} from './h3c_bulk_inspector.mjs?v=52a014f1108a';
 import {
   applyClipRetimeEdit,
   commitCustomSpeedInput,
   syncCommittedSpeedInput,
-} from './h3c_retime_controls.mjs?v=8878f5d62e39';
+} from './h3c_retime_controls.mjs?v=185e3f52e460';
 
 export { MAX_TAKES, H3_MODE_LABELS, describeH3Mode };
 
@@ -2914,6 +2915,10 @@ export class TimelineEditor {
     return true;
   }
 
+  runUndoableMutation(mutateFn, options = {}) {
+    return commitWithUndoToast(this, mutateFn, options);
+  }
+
   promptCarryMs() {
     const layer = this.pickedLayer?.();
     if (layer) return 0;
@@ -5419,6 +5424,65 @@ export class TimelineEditor {
     this.seamBannerEl.replaceChildren(...rows);
   }
 
+  runSingleOrFreshPreflightGate({
+    steps = [],
+    title = 'Continuity Preflight',
+    opener = null,
+    manageBatchBusy = false,
+    allowUpstreamPromotion = true,
+  } = {}) {
+    const normalizedSteps = Array.isArray(steps) ? steps.map((s) => ({ ...s })) : [];
+    if (this.readOnly?.length || !normalizedSteps.length || !this.state?.boxes?.length) {
+      return { action: 'proceed', steps: normalizedSteps };
+    }
+    const boxStatuses = new Map();
+    if (this.statusById) {
+      for (const box of this.state.boxes) {
+        const rawStatus = this.statusOf(box)?.status;
+        if (typeof rawStatus === 'string' && rawStatus) {
+          const normalizedStatus = (rawStatus === 'next' || rawStatus === 'waiting') ? 'pending' : rawStatus;
+          boxStatuses.set(box.id, normalizedStatus);
+        }
+      }
+    }
+    const contextFrames = this.host?.context?.() ?? null;
+    const report = runContinuityPreflight(this.state, {
+      steps: normalizedSteps,
+      contextFrames,
+      boxStatuses,
+    });
+    if (!report?.warnings?.length) {
+      return { action: 'proceed', steps: normalizedSteps, report };
+    }
+    return (async () => {
+      if (manageBatchBusy) {
+        this.batchBusy = true;
+        this.expandedTimeline?.syncQueuingState?.();
+        this.renderHead();
+      }
+      try {
+        const result = await openContinuityPreflightDialog({
+          timeline: this.state,
+          steps: normalizedSteps,
+          boxStatuses,
+          contextFrames,
+          title,
+          opener,
+          editor: this,
+          canMutateTimeline: !this.readOnly?.length,
+          allowUpstreamPromotion: Boolean(allowUpstreamPromotion),
+        });
+        return result ?? { action: 'cancel', steps: normalizedSteps };
+      } finally {
+        if (manageBatchBusy) {
+          this.batchBusy = false;
+          this.expandedTimeline?.syncQueuingState?.();
+          this.renderHead();
+        }
+      }
+    })();
+  }
+
   async queue() {
     if (this.promptDraftsReady?.() === false) return;
     if (this.readOnly?.length || this.batchBusy || this.queuing || this.host.feeding?.()) return;
@@ -5433,7 +5497,45 @@ export class TimelineEditor {
       return;
     }
     if (!outdated && !rerenderable) {
-      await this.submit(remaining);
+      const unrenderedSteps = [];
+      const staleOrMissing = this.stale || !this.status?.ok;
+      for (let i = 0; i < (this.state.boxes?.length ?? 0); i += 1) {
+        const box = this.state.boxes[i];
+        const boxStatus = this.statusOf(box);
+        const include = staleOrMissing
+          ? box.imported !== true
+          : needsAutoRender(box, boxStatus);
+        if (include) {
+          unrenderedSteps.push({
+            kind: 'box',
+            id: box.id,
+            number: i + 1,
+            role: boxStatus?.status === 'outdated' ? 'outdated' : 'unrendered',
+          });
+        }
+      }
+      if (unrenderedSteps.length > 0) {
+        const opener = (typeof document !== 'undefined' && document.activeElement?.tagName === 'BUTTON')
+          ? document.activeElement
+          : this.renderButton;
+        const canPromote = !this.host?.isManaged?.() && typeof this.host.queueSteps === 'function';
+        const gate = await this.runSingleOrFreshPreflightGate({
+          steps: unrenderedSteps,
+          title: unrenderedSteps.length === 1
+            ? `Continuity Preflight · Clip ${unrenderedSteps[0].number}`
+            : 'Continuity Preflight · Sequence',
+          opener,
+          manageBatchBusy: true,
+          allowUpstreamPromotion: canPromote,
+        });
+        if (gate.action === 'cancel') return;
+        if (canPromote && gate.action === 'promote_steps' && gate.steps?.length) {
+          await this.submitSteps(gate.steps);
+          return;
+        }
+      }
+      const nextRemaining = this.remaining();
+      if (nextRemaining > 0) await this.submit(nextRemaining);
       return;
     }
     if (typeof this.host.batchPreflight !== 'function') {
@@ -5671,8 +5773,44 @@ export class TimelineEditor {
   }
 
   async queueNext() {
-    if(this.promptDraftsReady?.()===false)return;
+    if (this.promptDraftsReady?.() === false) return;
+    if (this.readOnly?.length || this.batchBusy || this.queuing || this.host.feeding?.()) return;
     if (this.stale || !this.status?.ok || this.status.unavailable) await this.host.refresh?.();
+    if (this.promptDraftsReady?.() === false || this.readOnly?.length || this.batchBusy || this.queuing || this.host.feeding?.()) return;
+    if (this.remaining() <= 0) return;
+    const nextNum = this.nextBox();
+    const nextBoxObj = nextNum != null ? this.state.boxes[nextNum - 1] : null;
+    if (nextBoxObj) {
+      const opener = (typeof document !== 'undefined' && document.activeElement?.tagName === 'BUTTON')
+        ? document.activeElement
+        : this.renderNextButton;
+      const staleOrMissing = this.stale || !this.status?.ok;
+      const nextBoxStatus = this.statusOf(nextBoxObj);
+      const targetStatus = nextBoxStatus?.status;
+      const isLayerOnlyTarget = !staleOrMissing
+        && !needsAutoRender(nextBoxObj, nextBoxStatus)
+        && videosToRender(nextBoxObj, nextBoxStatus).length > 0;
+      const canPromote = !this.host?.isManaged?.()
+        && typeof this.host.queueSteps === 'function'
+        && !isLayerOnlyTarget;
+      const gate = await this.runSingleOrFreshPreflightGate({
+        steps: [{
+          kind: 'box',
+          id: nextBoxObj.id,
+          number: nextNum,
+          role: targetStatus === 'outdated' ? 'outdated' : 'unrendered',
+        }],
+        title: `Continuity Preflight · Clip ${nextNum}`,
+        opener,
+        manageBatchBusy: true,
+        allowUpstreamPromotion: canPromote,
+      });
+      if (gate.action === 'cancel') return;
+      if (canPromote && gate.action === 'promote_steps' && gate.steps?.length) {
+        await this.submitSteps(gate.steps);
+        return;
+      }
+    }
     if (this.remaining() > 0) await this.submit(1);
   }
 
@@ -5716,9 +5854,7 @@ export class TimelineEditor {
     this.queueBatch = true;
     if (this.boxRenderButton) this.boxRenderButton.disabled = true;
     if (this.boxRebuildButton) this.boxRebuildButton.disabled = true;
-    const editBackup = (isBoxTarget && model.hasRenderableClipEdits(this.state, boxIndex))
-      ? structuredClone(box)
-      : null;
+    let editBackup = null;
     const restoreEditBackup = () => {
       if (!editBackup) return;
       const cur = this.state.boxes[boxIndex];
@@ -5728,6 +5864,52 @@ export class TimelineEditor {
       }
     };
     try {
+      if (patchId == null) {
+        const opener = (typeof document !== 'undefined' && document.activeElement?.tagName === 'BUTTON')
+          ? document.activeElement
+          : (rebuild ? this.boxRebuildButton : this.boxRenderButton);
+        const targetStatus = this.statusById ? this.statusOf(box)?.status : null;
+        const canPromote = isBoxTarget
+          && clamped === 1
+          && !rebuild
+          && !this.host?.isManaged?.()
+          && typeof this.host.queueSteps === 'function';
+        const gateOrPromise = this.runSingleOrFreshPreflightGate({
+          steps: [{
+            kind: 'box',
+            id: box.id,
+            number: boxIndex + 1,
+            role: targetStatus === 'outdated' ? 'outdated' : 'unrendered',
+          }],
+          title: `Continuity Preflight · Clip ${boxIndex + 1}`,
+          opener,
+          allowUpstreamPromotion: canPromote,
+        });
+        const gate = typeof gateOrPromise?.then === 'function' ? await gateOrPromise : gateOrPromise;
+        if (gate.action === 'cancel') {
+          return outcome;
+        }
+        if (!same()) {
+          this.setStatus({ ok: false, error: `Queued 0 of ${clamped} takes. The selected clip changed; ${clamped} takes were not queued.` });
+          return outcome;
+        }
+        if (canPromote && gate.action === 'promote_steps' && gate.steps?.length) {
+          const ok = await this.submitSteps(gate.steps);
+          if (ok) {
+            outcome.queued = clamped;
+            outcome.remaining = 0;
+          }
+          return outcome;
+        }
+      }
+      const liveBox = this.state.boxes[boxIndex];
+      if (!liveBox || liveBox.id !== id) {
+        this.setStatus({ ok: false, error: `Queued 0 of ${clamped} takes. The selected clip changed; ${clamped} takes were not queued.` });
+        return outcome;
+      }
+      editBackup = (isBoxTarget && model.hasRenderableClipEdits(this.state, boxIndex))
+        ? structuredClone(liveBox)
+        : null;
       if (editBackup) {
         this.host.undoStep?.();
         model.commitClipEditsForRender(this.state, boxIndex, this.host.context());
@@ -5746,9 +5928,12 @@ export class TimelineEditor {
         this.setStatus({ ok: false, error: `Queued 0 of ${clamped} takes. The selected clip changed; ${clamped} takes were not queued.` });
         return outcome;
       }
-      const seedTarget = patchObj ?? layerObj ?? box;
-      const savedSeed = seedTarget.seed ?? (patchObj ? box.seed : undefined);
-      const seedMode = seedTarget.seed_mode ?? box.seed_mode ?? 'fixed';
+      const activeBox = this.state.boxes[boxIndex];
+      const activeLayer = layerId != null ? (activeBox.layers ?? []).find((item) => item.id === layerId) ?? layerObj : null;
+      const activePatch = patchId != null ? (activeBox.patches ?? []).find((item) => item.id === patchId) ?? patchObj : null;
+      const seedTarget = activePatch ?? activeLayer ?? activeBox;
+      const savedSeed = seedTarget.seed ?? (activePatch ? activeBox.seed : undefined);
+      const seedMode = seedTarget.seed_mode ?? activeBox.seed_mode ?? 'fixed';
       const seeds = allocateBatchSeeds(clamped, savedSeed, seedMode);
       outcome.seeds = seeds;
       // Commit ONCE before the loop; never overwrite a fixed saved seed.
@@ -9432,12 +9617,14 @@ export class TimelineEditor {
       contextFrames: ctxFrames,
       container: mount,
       onCommit: (choice) => {
-        this.host.undoStep?.();
-        const applied = applyCutawayRecipe(this.state, index, {...choice, context_frames: ctxFrames, mutate: true});
-        this.picked = choice.select_layer !== false ? applied.layer_id : null;
-        this.commit();
-        this.host.undoStep?.();
-        return applied;
+        const outcome = this.runUndoableMutation((state) => {
+          const applied = applyCutawayRecipe(state, index, {...choice, context_frames: ctxFrames, mutate: true});
+          this.picked = choice.select_layer !== false ? applied.layer_id : null;
+          return applied;
+        }, {
+          toast: (applied) => `Added cutaway layer${applied?.layer_label ? ` (${applied.layer_label})` : ''} to Clip ${index + 1}`,
+        });
+        return outcome.committed ? outcome.result : null;
       },
     });
   }

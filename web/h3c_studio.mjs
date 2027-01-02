@@ -16,7 +16,7 @@ import { addPictures } from './h3c_pictures.mjs?v=55307e48c1f1';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
 
 import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame as partialTimelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=ae4789bf71f9';
-import { buildSequencePlaylist, hasPlayableSequence, normalizeViewerGuide, normalizeViewerZoom, SequencePlayer } from './h3c_sequence_player.mjs?v=1af113012c55';
+import { buildSequencePlaylist, hasPlayableSequence, normalizeViewerGuide, normalizeViewerZoom, SequencePlayer } from './h3c_sequence_player.mjs?v=b4f19299a441';
 import {
   ComparePlayer,
   describeCandidate,
@@ -24,7 +24,7 @@ import {
   resolvePrecedingLeadIn,
   resolveSectionCandidates,
 } from './h3c_compare_player.mjs?v=07c1ea6ff54b';
-import {historyShortcut} from './h3c_history.mjs?v=74751a8609f1';
+import {historyShortcut} from './h3c_history.mjs?v=07305d3671d3';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
 import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=6ff91d818c20';
@@ -33,14 +33,14 @@ import {createModalFocusManager, getActiveModalLayers, openAccessibleModalDialog
 import {createConfirmDialog, createPromptDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=5497b187c813';
 import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=436057b1a295';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
-import {StageTransport} from './h3c_transport.mjs?v=df80cbc8d810';
-import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=22633e9fc856';
+import {StageTransport} from './h3c_transport.mjs?v=db76b574d7a4';
+import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=d95f8b1f873d';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=d4d528502571';
-import {StoryboardView} from './h3c_storyboard_view.mjs?v=a55ab145edf8';
+import {StoryboardView} from './h3c_storyboard_view.mjs?v=a54e5ba196e6';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=43af7edb5f8f';
 import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=ecb12a175acb';
 import {NLE_EXPORT_URL, buildNleExportPayload} from './h3c_nle_export.mjs?v=77d06856664f';
-import {executeMatchFrame, resolveLivePlayheadMatch} from './h3c_frame_capture.mjs?v=c5f7d3676709';
+import {executeMatchFrame, resolveLivePlayheadMatch} from './h3c_frame_capture.mjs?v=0ce2fb419847';
 import {CACHED_REF_COPY, CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=9c6375399648';
 import {computeStudioCapabilities} from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=47a24a90c256';

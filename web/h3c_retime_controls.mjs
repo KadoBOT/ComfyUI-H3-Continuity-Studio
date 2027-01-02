@@ -3,7 +3,7 @@
 // and Bulk Inspector (h3c_bulk_inspector.mjs).
 // Zero ComfyUI imports so Node DOM tests run directly with tests/web/fake_dom.mjs.
 import * as model from './h3c_timeline_model.mjs?v=dedea50e134e';
-import { markCommittedNumberInput } from './h3c_history.mjs?v=74751a8609f1';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=07305d3671d3';
 
 export function parseCustomSpeedInput(rawValue) {
   if (rawValue === null || rawValue === undefined) return null;
