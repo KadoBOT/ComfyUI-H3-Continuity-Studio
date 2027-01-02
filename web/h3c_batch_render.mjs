@@ -865,7 +865,7 @@ export function openBatchRenderDialog({
       }
       if (fixRes.applied.length > 0) {
         autoFixHistory.push(fixRes);
-        if (fixRes.mutated) onTimelineMutated?.();
+        if (fixRes.timeline_mutated) onTimelineMutated?.();
         onAutoFix?.(fixRes);
       }
       render();

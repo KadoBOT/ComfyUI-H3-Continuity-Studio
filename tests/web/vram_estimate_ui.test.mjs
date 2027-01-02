@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 import {installDom, findAll} from './fake_dom.mjs';
 import {
@@ -696,4 +698,184 @@ test('TimelineEditor.queue() refreshes preflight snapshot after Lower clip durat
   assert.equal(statusError, null);
   assert.equal(submitted.length, 1);
   assert.equal(submitted[0].length, 1);
+});
+
+test('TimelineHost exposes releaseLocalLlm on the host facade alongside estimateVram', () => {
+  const timelineJsPath = path.resolve(import.meta.dirname, '../../web/h3c_timeline.js');
+  const source = fs.readFileSync(timelineJsPath, 'utf8');
+  const facadeMatch = source.match(/new TimelineEditor\(\{[\s\S]*?queueSteps:/);
+  assert.ok(facadeMatch, 'TimelineHost TimelineEditor host facade block should exist');
+  assert.match(facadeMatch[0], /estimateVram:\s*\(opts\)\s*=>\s*this\.estimateVram\(opts\)/);
+  assert.match(facadeMatch[0], /releaseLocalLlm:\s*\(\)\s*=>\s*this\.releaseLocalLlm\(\)/);
+  assert.match(source, /async releaseLocalLlm\(\)\s*\{[\s\S]*?api\.fetchApi/);
+});
+
+test('TimelineEditor.queue() refreshes preflight snapshot after Auto-Fix Safe Continuity Gaps so Render submits cleanly', async () => {
+  const body = setupDialogDom();
+  const state = {
+    boxes: [
+      {id: 'b1', frames: 39, cut: true, prompt: 'Wide kitchen', schedule: {place: 'place_kitchen'}},
+      {id: 'b2', frames: 39, cut: true, new_scene: false, memory: 'off', prompt: 'Reverse angle', schedule: {place: 'place_kitchen'}},
+    ],
+  };
+  let statusError = null;
+  const submitted = [];
+  const capture = () => JSON.stringify(state);
+  let snapshot = capture();
+
+  const editor = Object.create(TimelineEditor.prototype);
+  editor.state = state;
+  Object.defineProperty(editor, 'readOnly', {value: [], configurable: true});
+  editor.batchBusy = false;
+  editor.queuing = false;
+  editor.stale = false;
+  editor.status = {ok: true, unavailable: false};
+  editor.renderButton = document.createElement('button');
+  editor.expandedTimeline = null;
+  editor.promptDraftsReady = () => true;
+  editor.remaining = () => 0;
+  editor.outdatedCount = () => 1;
+  editor.rerenderableCount = () => 0;
+  editor.renderHead = () => {};
+  editor.setStatus = (s) => { if (s?.error) statusError = s.error; };
+  editor.commit = () => {};
+  editor.submit = async () => {};
+  editor.submitSteps = async (steps) => { submitted.push(steps); };
+  editor.host = {
+    feeding: () => false,
+    isManaged: () => false,
+    context: () => 39,
+    undoStep: () => {},
+    batchPreflight: async () => {
+      snapshot = capture();
+      return {
+        plan: {
+          ok: true,
+          fps: 24,
+          order: ['b1', 'b2'],
+          box_meta: {
+            b1: {id: 'b1', number: 1, status: 'rendered', frames: 39, reason: '', deferred: false},
+            b2: {id: 'b2', number: 2, status: 'outdated', frames: 39, reason: 'Prompt edited', deferred: false},
+          },
+          outdated_items: [
+            {key: 'box:b2', kind: 'box', id: 'b2', number: 2, label: 'Clip 2', frames: 39, reason: 'Prompt edited', deferred: false},
+          ],
+          unrendered_count: 0,
+        },
+        isUnchanged: () => capture() === snapshot,
+        refreshSnapshot: () => { snapshot = capture(); },
+      };
+    },
+    estimateVram: async () => ({
+      ok: true,
+      telemetry_available: true,
+      free_vram_bytes: 20 * GIB,
+      total_vram_bytes: 24 * GIB,
+      estimated_peak_vram_bytes: 10 * GIB,
+      safety_margin_bytes: 6 * GIB,
+      required_vram_bytes: 16 * GIB,
+      risk: 'safe',
+      mitigations: [],
+    }),
+  };
+
+  const queuePromise = editor.queue();
+  await flushMicrotasks();
+  await flushMicrotasks();
+  await flushMicrotasks();
+
+  const dialog = findAll(body, (n) => n.tagName === 'DIALOG')[0];
+  assert.ok(dialog);
+  const autoFixBtn = findAll(dialog, (n) => n.dataset?.action === 'autofix-continuity')[0];
+  assert.ok(autoFixBtn && !autoFixBtn.hidden, 'Auto-Fix Safe Continuity Gaps button should be visible');
+  autoFixBtn.click();
+  await flushMicrotasks();
+  await flushMicrotasks();
+  assert.notEqual(state.boxes[1].memory, 'off', 'Auto-fix should mutate timeline memory');
+
+  const primaryBtn = findAll(dialog, (n) => n.classList?.contains?.('h3cb-btn-primary'))[0];
+  primaryBtn.click();
+  await queuePromise;
+
+  assert.equal(statusError, null, 'Render should not abort with stale timeline snapshot error');
+  assert.equal(submitted.length, 1);
+  assert.equal(submitted[0].length, 1);
+});
+
+test('runSingleOrFreshPreflightGate guards batchBusy across async VRAM probe and includes persisted timing', async () => {
+  const body = setupDialogDom();
+  const prevStorage = globalThis.localStorage;
+  const storage = makeMemoryStorage();
+  globalThis.localStorage = storage;
+  try {
+    clearRenderStepTiming({storage});
+    recordRenderStepTiming({ms_per_step: 420, steps_per_clip: 20}, {storage});
+
+    const state = {
+      boxes: [{id: 'b1', frames: 73, cut: true, prompt: 'Wide street'}],
+    };
+    const editor = Object.create(TimelineEditor.prototype);
+    editor.state = state;
+    Object.defineProperty(editor, 'readOnly', {value: [], configurable: true});
+    editor.batchBusy = false;
+    editor.expandedTimeline = {syncQueuingState() {}};
+    editor.renderHead = () => {};
+    editor.statusOf = () => 'pending';
+
+    let resolveProbe;
+    const probePayloads = [];
+    let busyDuringProbe = false;
+    editor.host = {
+      context: () => 39,
+      estimateVram: (payload) => {
+        probePayloads.push(payload);
+        busyDuringProbe = editor.batchBusy;
+        return new Promise((resolve) => { resolveProbe = resolve; });
+      },
+      releaseLocalLlm: async () => ({ok: true, released: true}),
+    };
+
+    const gatePromise = editor.runSingleOrFreshPreflightGate({
+      steps: [{kind: 'box', id: 'b1', number: 1}],
+      manageBatchBusy: true,
+    });
+    await flushMicrotasks();
+
+    assert.equal(busyDuringProbe, true, 'batchBusy should be true during async estimateVram probe');
+    assert.equal(editor.batchBusy, true);
+    assert.equal(probePayloads.length, 1);
+    assert.equal(probePayloads[0].timing?.ms_per_step, 420);
+    assert.equal(probePayloads[0].timing?.steps_per_clip, 20);
+
+    // Resolve with tight risk -> opens ContinuityPreflight dialog while keeping batchBusy true
+    resolveProbe({
+      ok: true,
+      telemetry_available: true,
+      free_vram_bytes: 12 * GIB,
+      total_vram_bytes: 24 * GIB,
+      estimated_peak_vram_bytes: 10 * GIB,
+      safety_margin_bytes: 6 * GIB,
+      required_vram_bytes: 17.5 * GIB,
+      estimated_duration_ms: 15000,
+      risk: 'tight',
+      risk_reason: 'Tight VRAM',
+      mitigations: [],
+    });
+    await flushMicrotasks();
+    await flushMicrotasks();
+
+    assert.equal(editor.batchBusy, true, 'batchBusy should stay true while preflight dialog is open');
+    const dialog = findAll(body, (n) => n.tagName === 'DIALOG')[0];
+    assert.ok(dialog);
+    const cancelBtn = findAll(dialog, (n) => n.textContent === 'Cancel')[0];
+    cancelBtn.click();
+    const res = await gatePromise;
+
+    assert.equal(res.action, 'cancel');
+    assert.equal(editor.batchBusy, false, 'batchBusy should reset to false after gate completes');
+    clearRenderStepTiming({storage});
+  } finally {
+    if (prevStorage === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = prevStorage;
+  }
 });

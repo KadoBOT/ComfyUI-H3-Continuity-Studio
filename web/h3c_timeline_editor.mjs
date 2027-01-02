@@ -37,8 +37,9 @@ import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandle
 import { formatCastChanges } from './h3c_story_client.mjs?v=db42e5830af3';
 import { createContinuityBadge, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=6acd1f250c7e';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=f1b3220a189f';
-import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=6a217b500677';
+import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=e1c57fb7407c';
 import { openContinuityPreflightDialog, runContinuityPreflight } from './h3c_continuity_preflight.mjs?v=891872e5cf88';
+import { loadRenderStepTiming } from './h3c_render_watch.mjs?v=c033ae1dc0b3';
 import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=1cf57914454f';
 import { applyCutawayRecipe, cutawayBlockedReason, openCutawayAssistantDialog } from './h3c_cutaway_assistant.mjs?v=82394d7a2c76';
 import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=fe0125b356d6';
@@ -5825,8 +5826,8 @@ export class TimelineEditor {
     const releaseLocalLlmFn = typeof this.host?.releaseLocalLlm === 'function'
       ? () => this.host.releaseLocalLlm()
       : null;
-    const openPreflight = (initialVramEstimate = null) => (async () => {
-      if (manageBatchBusy) {
+    const openPreflight = (initialVramEstimate = null, ownsBatchBusy = manageBatchBusy) => (async () => {
+      if (ownsBatchBusy) {
         this.batchBusy = true;
         this.expandedTimeline?.syncQueuingState?.();
         this.renderHead();
@@ -5848,7 +5849,7 @@ export class TimelineEditor {
         });
         return result ?? { action: 'cancel', steps: normalizedSteps };
       } finally {
-        if (manageBatchBusy) {
+        if (ownsBatchBusy) {
           this.batchBusy = false;
           this.expandedTimeline?.syncQueuingState?.();
           this.renderHead();
@@ -5860,38 +5861,52 @@ export class TimelineEditor {
         return { action: 'proceed', steps: normalizedSteps, report };
       }
       return (async () => {
-        const queuedIds = new Set(
-          normalizedSteps.filter((s) => s && s.kind === 'box' && typeof s.id === 'string').map((s) => s.id),
-        );
-        let totalFrames = 0;
-        let maxClipFrames = 0;
-        for (const clip of this.state.boxes) {
-          if (!clip || clip.imported === true || clip.disabled === true) continue;
-          if (queuedIds.size > 0 && !queuedIds.has(clip.id)) continue;
-          const frames = Number(clip.frames);
-          if (Number.isFinite(frames) && frames > 0) {
-            totalFrames += frames;
-            if (frames > maxClipFrames) maxClipFrames = frames;
+        if (manageBatchBusy) {
+          this.batchBusy = true;
+          this.expandedTimeline?.syncQueuingState?.();
+          this.renderHead();
+        }
+        try {
+          const queuedIds = new Set(
+            normalizedSteps.filter((s) => s && s.kind === 'box' && typeof s.id === 'string').map((s) => s.id),
+          );
+          let totalFrames = 0;
+          let maxClipFrames = 0;
+          for (const clip of this.state.boxes) {
+            if (!clip || clip.imported === true || clip.disabled === true) continue;
+            if (queuedIds.size > 0 && !queuedIds.has(clip.id)) continue;
+            const frames = Number(clip.frames);
+            if (Number.isFinite(frames) && frames > 0) {
+              totalFrames += frames;
+              if (frames > maxClipFrames) maxClipFrames = frames;
+            }
+          }
+          let vramEst = null;
+          try {
+            vramEst = await estimateVramFn({
+              workload: {
+                step_count: normalizedSteps.length,
+                total_frames: totalFrames,
+                max_clip_frames: maxClipFrames,
+                is_video: true,
+                vae_chunking: false,
+              },
+              timing: loadRenderStepTiming(),
+            });
+          } catch {
+            vramEst = null;
+          }
+          if (vramEst && (vramEst.risk === 'tight' || vramEst.risk === 'high_risk')) {
+            return await openPreflight(vramEst, false);
+          }
+          return { action: 'proceed', steps: normalizedSteps, report };
+        } finally {
+          if (manageBatchBusy) {
+            this.batchBusy = false;
+            this.expandedTimeline?.syncQueuingState?.();
+            this.renderHead();
           }
         }
-        let vramEst = null;
-        try {
-          vramEst = await estimateVramFn({
-            workload: {
-              step_count: normalizedSteps.length,
-              total_frames: totalFrames,
-              max_clip_frames: maxClipFrames,
-              is_video: true,
-              vae_chunking: false,
-            },
-          });
-        } catch {
-          vramEst = null;
-        }
-        if (vramEst && (vramEst.risk === 'tight' || vramEst.risk === 'high_risk')) {
-          return openPreflight(vramEst);
-        }
-        return { action: 'proceed', steps: normalizedSteps, report };
       })();
     }
     return openPreflight(null);
