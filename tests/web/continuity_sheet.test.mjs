@@ -275,10 +275,10 @@ const {
   formatSequenceTimecode,
   renderStoryboardReportHtml,
   sanitizeReportImageSrc,
-} = await import('../../web/h3c_continuity_sheet.mjs?v=e896b41b2b8f');
-const { CheckPanel } = await import('../../web/h3c_check.mjs?v=e46b41d43a5a');
-const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs?v=bdb1519137c2');
-const { Studio } = await import('../../web/h3c_studio.mjs?v=32e127831751');
+} = await import('../../web/h3c_continuity_sheet.mjs?v=59229901f71a');
+const { CheckPanel } = await import('../../web/h3c_check.mjs?v=2a6d3bf22bf1');
+const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs?v=9b2aeb97d35c');
+const { Studio } = await import('../../web/h3c_studio.mjs?v=b52b1d62d64b');
 
 const thumbFile = (filename, v = '2026-12-26T05:00:00') => ({
   filename,
@@ -1583,6 +1583,48 @@ test('ContinuitySheetModal drops out-of-order, post-switch, and post-close ident
   assert.equal(modal.identityMatrixError, '');
   assert.equal(modal.identityMatrixLoading, false);
   assert.notEqual(document.activeElement, opener, 'resetForProject must not restore focus to old opener');
+});
+
+test('buildContinuitySheetModel exposes non-enumerable trackIndex and indexes multi-track status and Bible entity matchers', () => {
+  const state = {
+    version: 1,
+    tracks: [
+      { id: 'v1', name: 'V1', type: 'video', order: 0 },
+      { id: 'v2', name: 'V2', type: 'video', order: 1 },
+    ],
+    bible: {
+      entities: [
+        { id: 'ent_aria', name: 'Aria', kind: 'character', aliases: ['Detective Aria'], pictures: ['image1'] },
+        { id: 'ent_roof', name: 'Neon Rooftop', kind: 'place', aliases: ['Rooftop'], pictures: [] },
+      ],
+    },
+    bridges: [{ before: 'b3', mode: 'insert', bypass: false }],
+    boxes: [
+      { id: 'b1', track: 'v1', start: 0, frames: 56, cut: true, new_scene: true, prompt: 'Detective Aria arrives at the Rooftop.' },
+      { id: 'b2', track: 'v2', start: 0, frames: 56, cut: true, prompt: 'Close-up of @image1 in rain.' },
+      { id: 'b3', track: 'v1', start: 56, frames: 51, cut: false, prompt: 'Aria steps forward.' },
+    ],
+  };
+  const status = {
+    boxes: [
+      { id: 'b3', status: 'done', video: 'b3.mp4', first_thumb: 'b3_f.png', thumb: 'b3_l.png' },
+      { id: 'b1', status: 'done', video: 'b1.mp4', first_thumb: 'b1_f.png', thumb: 'b1_l.png' },
+      { id: 'b2', status: 'outdated', video: 'b2.mp4', first_thumb: 'b2_f.png', thumb: 'b2_l.png' },
+    ],
+    bridges: [{ box: 'b3', status: 'problem', note: 'Bridge mismatch' }],
+  };
+
+  const sheet = buildContinuitySheetModel({ state, status, context: 39, selectedIndex: 0 });
+  assert.ok(sheet.trackIndex && sheet.trackIndex.enabled === true, 'buildContinuitySheetModel must expose trackIndex for downstream reuse');
+  assert.equal(Object.keys(sheet).includes('trackIndex'), false, 'trackIndex must be non-enumerable to preserve serialized sheet shape');
+  assert.equal(sheet.totalFrames, 107);
+  assert.deepEqual(sheet.clips[0].castPills.map((p) => p.id), ['ent_aria', 'ent_roof']);
+  assert.deepEqual(sheet.clips[1].castPills.map((p) => p.id), ['ent_aria']);
+  assert.deepEqual(sheet.clips[2].castPills.map((p) => p.id), ['ent_aria']);
+  assert.equal(sheet.clips[0].renderStatus, 'done');
+  assert.equal(sheet.clips[1].renderStatus, 'outdated');
+  assert.equal(sheet.clips[2].join.kind, 'bridge');
+  assert.ok(sheet.clips[2].telemetry.timelineWarnings.some((w) => w.includes('Bridge mismatch')));
 });
 
 test('buildContinuitySheetModel propagates clip color and colorName and Continuity Sheet views preserve color metadata', () => {

@@ -1,8 +1,8 @@
 // Pure JS Bidirectional Generative Extend planner and timeline mutator.
 // Mirrors h3_continuity/generative_extend.py (L168-L417, L604-L775) and h3_continuity/timing.py
 // with zero ComfyUI dependencies so Node unit tests and unattached H3C_Timeline sessions work offline.
-import * as model from './h3c_timeline_model.mjs?v=796ef0204613';
-import * as tracks from './h3c_tracks.mjs?v=f03e4eec6bae';
+import * as model from './h3c_timeline_model.mjs?v=2a336ef29e77';
+import * as tracks from './h3c_tracks.mjs?v=9ff01949afc2';
 
 export const FPS = model.FPS;
 export const AUDIO_TICKS_PER_SECOND = model.AUDIO_TICKS_PER_SECOND;
@@ -411,9 +411,9 @@ function rawBoxFrames(box) {
   throw new Error(`Clip ${box.id ?? ''} requires frames or seconds.`);
 }
 
-function boxPlayedAndVisible(state, idx) {
+function boxPlayedAndVisible(state, idx, trackIndex = null) {
   const box = state?.boxes?.[idx];
-  const fresh = model.isFresh(state, idx);
+  const fresh = model.isFresh(state, idx, trackIndex);
   const hasFreeze = Boolean(box?.freeze && typeof box.freeze === 'object');
   const imported = box?.imported === true;
   let rendered;
@@ -431,7 +431,7 @@ function boxPlayedAndVisible(state, idx) {
   return { rendered, trimIn, rawTrimOut, visible, fresh, hasFreeze, imported };
 }
 
-export function canGenerativeExtend(state, idx, direction, { contextFrames = DEFAULT_CONTEXT_FRAMES } = {}) {
+export function canGenerativeExtend(state, idx, direction, { contextFrames = DEFAULT_CONTEXT_FRAMES, trackIndex = null } = {}) {
   const box = state?.boxes?.[idx];
   if (!box) {
     return {
@@ -449,13 +449,13 @@ export function canGenerativeExtend(state, idx, direction, { contextFrames = DEF
       reason: 'Clip not found.',
     };
   }
-  const fresh = model.isFresh(state, idx);
+  const fresh = model.isFresh(state, idx, trackIndex);
   const imported = box.imported === true;
   const hasFreeze = Boolean(box.freeze && typeof box.freeze === 'object');
-  let rendered = model.renderedFrames(state, idx);
+  let rendered = model.renderedFrames(state, idx, trackIndex);
   if (rendered === 0 && !hasFreeze && box.frames == null && box.seconds != null) {
     try {
-      rendered = boxPlayedAndVisible(state, idx).rendered;
+      rendered = boxPlayedAndVisible(state, idx, trackIndex).rendered;
     } catch {
       rendered = 0;
     }

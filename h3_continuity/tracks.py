@@ -381,6 +381,58 @@ def strip_audio_audition_fields(clip):
     return {k: v for k, v in clip.items() if k not in ("muted", "solo")}
 
 
+def _overlap_switches_violate_locked_track(cur_switches, inc_switches, locked_box_ids, cur_boxes_by_id, inc_boxes_by_id):
+    """Return True if overlap_switches referencing locked_box_ids changed without an unlocked-side clip edit.
+
+    Allows automatic reconciliation/retarget/removal when the unlocked partner clip of a cross-track
+    switch was moved, trimmed, split, or deleted, while rejecting direct edits/deletions when the
+    unlocked partner is unchanged, any switch retargeting the locked side, or any newly added switch.
+    """
+    if cur_switches == inc_switches:
+        return False
+    cur_by_id = {}
+    for sw in cur_switches:
+        sid = sw.get("id")
+        if not isinstance(sid, str) or not sid or sid in cur_by_id:
+            return True
+        cur_by_id[sid] = sw
+    inc_by_id = {}
+    for sw in inc_switches:
+        sid = sw.get("id")
+        if not isinstance(sid, str) or not sid or sid in inc_by_id:
+            return True
+        inc_by_id[sid] = sw
+
+    # Any newly created switch referencing a locked clip is blocked.
+    for sid in inc_by_id:
+        if sid not in cur_by_id:
+            return True
+
+    for sid, cur_sw in cur_by_id.items():
+        inc_sw = inc_by_id.get(sid)
+        if inc_sw == cur_sw:
+            continue
+        cur_from = cur_sw.get("from")
+        cur_to = cur_sw.get("to")
+        from_locked = cur_from in locked_box_ids
+        to_locked = cur_to in locked_box_ids
+        if from_locked and to_locked:
+            return True
+        other_id = cur_to if from_locked else cur_from
+        # Only permit modification/removal if the unlocked partner clip changed or was deleted.
+        if not isinstance(other_id, str) or other_id not in cur_boxes_by_id:
+            return True
+        if other_id in inc_boxes_by_id and cur_boxes_by_id[other_id] == inc_boxes_by_id[other_id]:
+            return True
+        # If the switch still exists (clamped or retargeted on split), the locked endpoint must stay intact.
+        if inc_sw is not None:
+            if from_locked and inc_sw.get("from") != cur_from:
+                return True
+            if to_locked and inc_sw.get("to") != cur_to:
+                return True
+    return False
+
+
 def find_locked_track_violation(current_timeline, incoming_timeline):
     """Compare incoming_timeline against locked tracks in current_timeline.
 
@@ -401,10 +453,21 @@ def find_locked_track_violation(current_timeline, incoming_timeline):
     if not cur_locked:
         return None
     inc_tracks_raw = incoming_timeline.get("tracks")
+    inc_tracks_list = inc_tracks_raw if isinstance(inc_tracks_raw, list) else []
     inc_tracks = {
         t["id"]: t
-        for t in (inc_tracks_raw if isinstance(inc_tracks_raw, list) else ())
+        for t in inc_tracks_list
         if isinstance(t, dict) and isinstance(t.get("id"), str)
+    }
+    cur_boxes_by_id = {
+        b["id"]: b
+        for b in (current_timeline.get("boxes") or ())
+        if isinstance(b, dict) and isinstance(b.get("id"), str) and b["id"]
+    }
+    inc_boxes_by_id = {
+        b["id"]: b
+        for b in (incoming_timeline.get("boxes") or ())
+        if isinstance(b, dict) and isinstance(b.get("id"), str) and b["id"]
     }
 
     for tid, cur_track in cur_locked.items():
@@ -425,7 +488,38 @@ def find_locked_track_violation(current_timeline, incoming_timeline):
         if inc_track.get("locked") is not True:
             continue
 
+        if inc_track.get("name") != cur_track.get("name") or inc_track.get("type") != cur_track.get("type"):
+            return {
+                "code": "track_locked",
+                "message": f"Track '{track_name}' ({tid}) is locked and cannot be renamed or modified. Unlock it first.",
+                "path": "/timeline/tracks",
+                "track_id": tid,
+                "track_name": track_name,
+                "details": {"track_id": tid, "track_name": track_name},
+            }
+
         track_type = cur_track.get("type")
+        cur_same_type = [
+            t["id"] for t in cur_tracks_raw
+            if isinstance(t, dict) and t.get("type") == track_type and isinstance(t.get("id"), str)
+        ]
+        inc_same_type = [
+            t["id"] for t in inc_tracks_list
+            if isinstance(t, dict) and t.get("type") == track_type and isinstance(t.get("id"), str)
+        ]
+        common_same_type = set(cur_same_type) & set(inc_same_type)
+        cur_before = {x for x in cur_same_type[:cur_same_type.index(tid)] if x in common_same_type}
+        inc_before = {x for x in inc_same_type[:inc_same_type.index(tid)] if x in common_same_type}
+        if cur_before != inc_before:
+            return {
+                "code": "track_locked",
+                "message": f"Track '{track_name}' ({tid}) is locked and cannot be reordered. Unlock it first.",
+                "path": "/timeline/tracks",
+                "track_id": tid,
+                "track_name": track_name,
+                "details": {"track_id": tid, "track_name": track_name},
+            }
+
         if track_type == "video":
             cur_boxes = [
                 b for b in (current_timeline.get("boxes") or ())
@@ -444,6 +538,68 @@ def find_locked_track_violation(current_timeline, incoming_timeline):
                     "track_name": track_name,
                     "details": {"track_id": tid, "track_name": track_name},
                 }
+            locked_box_ids = {
+                b["id"] for b in cur_boxes
+                if isinstance(b.get("id"), str) and b["id"]
+            }
+            if locked_box_ids:
+                cur_bridges = [
+                    br for br in (current_timeline.get("bridges") or ())
+                    if isinstance(br, dict) and br.get("before") in locked_box_ids
+                ]
+                inc_bridges = [
+                    br for br in (incoming_timeline.get("bridges") or ())
+                    if isinstance(br, dict) and br.get("before") in locked_box_ids
+                ]
+                if cur_bridges != inc_bridges:
+                    return {
+                        "code": "track_locked",
+                        "message": f"Track '{track_name}' ({tid}) is locked and its bridges cannot be modified. Unlock it first.",
+                        "path": "/timeline/bridges",
+                        "track_id": tid,
+                        "track_name": track_name,
+                        "details": {"track_id": tid, "track_name": track_name},
+                    }
+                cur_transitions = [
+                    ct for ct in (current_timeline.get("cut_transitions") or ())
+                    if isinstance(ct, dict) and ct.get("before") in locked_box_ids
+                ]
+                inc_transitions = [
+                    ct for ct in (incoming_timeline.get("cut_transitions") or ())
+                    if isinstance(ct, dict) and ct.get("before") in locked_box_ids
+                ]
+                if cur_transitions != inc_transitions:
+                    return {
+                        "code": "track_locked",
+                        "message": f"Track '{track_name}' ({tid}) is locked and its cut transitions cannot be modified. Unlock it first.",
+                        "path": "/timeline/cut_transitions",
+                        "track_id": tid,
+                        "track_name": track_name,
+                        "details": {"track_id": tid, "track_name": track_name},
+                    }
+                cur_switches = [
+                    sw for sw in (current_timeline.get("overlap_switches") or ())
+                    if isinstance(sw, dict) and (sw.get("from") in locked_box_ids or sw.get("to") in locked_box_ids)
+                ]
+                inc_switches = [
+                    sw for sw in (incoming_timeline.get("overlap_switches") or ())
+                    if isinstance(sw, dict) and (sw.get("from") in locked_box_ids or sw.get("to") in locked_box_ids)
+                ]
+                if _overlap_switches_violate_locked_track(
+                    cur_switches,
+                    inc_switches,
+                    locked_box_ids,
+                    cur_boxes_by_id,
+                    inc_boxes_by_id,
+                ):
+                    return {
+                        "code": "track_locked",
+                        "message": f"Track '{track_name}' ({tid}) is locked and its overlap switches cannot be modified. Unlock it first.",
+                        "path": "/timeline/overlap_switches",
+                        "track_id": tid,
+                        "track_name": track_name,
+                        "details": {"track_id": tid, "track_name": track_name},
+                    }
         elif track_type == "audio":
             cur_audio = [
                 strip_audio_audition_fields(c)
@@ -464,6 +620,32 @@ def find_locked_track_violation(current_timeline, incoming_timeline):
                     "track_name": track_name,
                     "details": {"track_id": tid, "track_name": track_name},
                 }
+            locked_audio_slots = {
+                c["slot"] for c in cur_audio
+                if isinstance(c.get("slot"), str) and c["slot"]
+            }
+            if locked_audio_slots:
+                cur_repls = current_timeline.get("reference_replacements")
+                inc_repls = incoming_timeline.get("reference_replacements")
+                cur_slot_repls = {
+                    slot: cur_repls[slot]
+                    for slot in locked_audio_slots
+                    if isinstance(cur_repls, dict) and slot in cur_repls
+                }
+                inc_slot_repls = {
+                    slot: inc_repls[slot]
+                    for slot in locked_audio_slots
+                    if isinstance(inc_repls, dict) and slot in inc_repls
+                }
+                if cur_slot_repls != inc_slot_repls:
+                    return {
+                        "code": "track_locked",
+                        "message": f"Track '{track_name}' ({tid}) is locked and its reference replacements cannot be modified. Unlock it first.",
+                        "path": "/timeline/reference_replacements",
+                        "track_id": tid,
+                        "track_name": track_name,
+                        "details": {"track_id": tid, "track_name": track_name},
+                    }
         elif track_type == "text":
             cur_text = [
                 t for t in (current_timeline.get("text_lanes") or ())
