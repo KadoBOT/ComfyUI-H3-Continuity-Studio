@@ -23,7 +23,7 @@ except ImportError:
     def video_stream_color_space(*_args, **_kwargs):
         return None
 
-from . import store
+from . import atomic_io, store
 from .timing import AUDIO_TICKS_PER_SECOND, audio_tail_start, sample_at_frame, ticks_for_frames
 from .delivery import (
     AUDIO_FORMATS,
@@ -2597,6 +2597,53 @@ def proxy_dimensions(width: int, height: int, scale: str) -> tuple[int, int]:
     return out_w, out_h
 
 
+def _is_link_or_junction(path: str) -> bool:
+    if os.path.islink(path):
+        return True
+    isjunction = getattr(os.path, "isjunction", None)
+    if callable(isjunction):
+        try:
+            return bool(isjunction(path))
+        except OSError:
+            return True
+    return False
+
+
+def _proxy_parent_sequence_dir(out_dir: str, sequence_folder: str | None = None) -> str | None:
+    if sequence_folder:
+        return os.path.abspath(sequence_folder)
+    cur = os.path.abspath(out_dir)
+    parent = os.path.dirname(cur)
+    if os.path.basename(cur) == ".proxies":
+        return parent
+    if os.path.basename(parent) == ".proxies":
+        return os.path.dirname(parent)
+    return None
+
+
+def _assert_proxy_output_contained(seq_dir: str, out_dir: str, output_path: str) -> None:
+    seq_real = os.path.realpath(seq_dir)
+    seq_abs = os.path.abspath(seq_dir)
+    cur = os.path.abspath(out_dir)
+    while True:
+        if os.path.normcase(cur) == os.path.normcase(seq_abs):
+            break
+        if _is_link_or_junction(cur):
+            raise ValueError(f"Proxy output directory cannot be a symlink or junction: {cur}")
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    if _is_link_or_junction(output_path):
+        raise ValueError(f"Proxy output path cannot be a symlink or junction: {output_path}")
+    out_real = os.path.realpath(out_dir)
+    try:
+        if os.path.commonpath([seq_real, out_real]) != seq_real:
+            raise ValueError(f"Proxy output directory escapes sequence folder: {out_dir}")
+    except ValueError as exc:
+        raise ValueError(f"Proxy output directory escapes sequence folder: {out_dir}") from exc
+
+
 def transcode_proxy_video(
     source_path: str,
     output_path: str,
@@ -2605,11 +2652,13 @@ def transcode_proxy_video(
     check_cancel=None,
     crf: int = 26,
     preset: str = "veryfast",
+    sequence_folder: str | None = None,
+    before_commit=None,
 ) -> dict:
     """Transcode `source_path` into an even-dimension H.264 proxy MP4 (`max_b_frames=0`) at `output_path` atomically.
 
     Preserves the first audio stream (re-encoded to AAC via PyAV) when present and writes via a sibling temp file
-    before committing with `os.replace`.
+    before committing with `atomic_io.replace_with_retry`.
     """
     key = str(scale or "").strip().lower()
     if key not in PROXY_SCALES:
@@ -2620,6 +2669,11 @@ def transcode_proxy_video(
         check_cancel()
 
     out_dir = os.path.dirname(os.path.abspath(output_path))
+    seq_dir = _proxy_parent_sequence_dir(out_dir, sequence_folder)
+    if seq_dir is not None:
+        if not os.path.isdir(seq_dir):
+            raise FileNotFoundError(f"Proxy sequence folder not found: {seq_dir}")
+        _assert_proxy_output_contained(seq_dir, out_dir, output_path)
     os.makedirs(out_dir, exist_ok=True)
     fd, tmp_path = tempfile.mkstemp(dir=out_dir, prefix=".proxy_", suffix=".mp4")
     os.close(fd)
@@ -2708,7 +2762,15 @@ def transcode_proxy_video(
                     for out_pkt in dst_audio.encode(None):
                         dst.mux(out_pkt)
 
-        os.replace(tmp_path, output_path)
+        if before_commit is not None:
+            before_commit()
+        if seq_dir is not None:
+            if not os.path.isdir(seq_dir):
+                raise FileNotFoundError(f"Proxy sequence folder not found: {seq_dir}")
+            _assert_proxy_output_contained(seq_dir, out_dir, output_path)
+        if not os.path.isfile(source_path):
+            raise FileNotFoundError(f"Proxy source video not found: {source_path}")
+        atomic_io.replace_with_retry(tmp_path, output_path)
         committed = True
         return {
             "path": output_path,
