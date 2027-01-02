@@ -183,6 +183,11 @@ def _export_encoder_threads() -> int:
     return min(4, max(1, (os.cpu_count() or 4) // 2))
 
 
+def _proxy_encoder_threads() -> int:
+    """Cap CPU threads per on-demand proxy transcode so concurrent proxy jobs do not oversubscribe the host."""
+    return min(2, _export_encoder_threads())
+
+
 def _is_high_bit_depth_pix_fmt(pix_fmt) -> bool:
     """Return True when `pix_fmt` (format name or `av.VideoFormat`) has any component wider than 8 bits."""
     if not pix_fmt:
@@ -2704,7 +2709,7 @@ def transcode_proxy_video(
                     color_space="sRGB",
                     codec="H.264",
                     preset=preset,
-                    threads=_export_encoder_threads(),
+                    threads=_proxy_encoder_threads(),
                 )
                 dst_video.codec_context.gop_size = max(1, int(round(float(fps))))
 
@@ -2721,6 +2726,7 @@ def transcode_proxy_video(
 
                 demux_streams = [src_video, src_audio] if src_audio is not None else [src_video]
                 video_frames = 0
+                audio_frames = 0
                 for packet in src.demux(demux_streams):
                     if packet.stream.type == "video":
                         for frame in packet.decode():
@@ -2743,10 +2749,13 @@ def transcode_proxy_video(
                             video_frames += 1
                     elif packet.stream.type == "audio" and dst_audio is not None and resampler is not None:
                         for aframe in packet.decode():
+                            if check_cancel is not None and (audio_frames % _CANCEL_CHECK_INTERVAL == 0):
+                                check_cancel()
                             for resampled in resampler.resample(aframe):
                                 resampled.pts = None
                                 for out_pkt in dst_audio.encode(resampled):
                                     dst.mux(out_pkt)
+                            audio_frames += 1
 
                 if check_cancel is not None:
                     check_cancel()

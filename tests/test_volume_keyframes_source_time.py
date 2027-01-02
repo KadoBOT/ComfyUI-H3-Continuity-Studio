@@ -608,6 +608,250 @@ class AudioTracksPlaceSourceTimeTest(unittest.TestCase):
         self.assertLessEqual(float(out.abs().max().item()), 1.0 + 1e-5)
         self.assertAlmostEqual(float(out[0, 42262].item()), 1.0, places=5)
 
+    def test_render_clip_windows_matches_full_buffer_reference(self):
+        audio_tracks, torch = self._import_audio_tracks_with_stubs()
+        delivery = _load_delivery()
+
+        def full_buffer_reference(wave, rate, clip, windows, range_first, range_last, span_start, span_end, target):
+            clip_src_start = float(clip.get("source_start", 0.0) or 0.0)
+            raw_dur = clip.get("duration")
+            clip_dur = (
+                float(raw_dur)
+                if isinstance(raw_dur, (int, float)) and type(raw_dur) is not bool and float(raw_dur) > 0.0
+                else None
+            )
+            gain_db = float(clip.get("gain_db", 0.0) or 0.0)
+            fade_in_sec = float(clip.get("fade_in_sec", 0.0) or 0.0)
+            fade_out_sec = float(clip.get("fade_out_sec", 0.0) or 0.0)
+            volume_keyframes = clip.get("volume_keyframes")
+            placement = clip.get("sample_clock")
+            src = dict(waveform=wave, sample_rate=rate)
+            clip_buf = torch.zeros_like(target)
+            wrote = False
+            for window in windows:
+                win_start_sample = round(window["start"] * rate)
+                win_end_sample = round((window["start"] + window["duration"]) * rate)
+                seg_first = max(range_first, win_start_sample)
+                seg_last = min(range_last, win_end_sample)
+                if seg_last <= seg_first:
+                    continue
+                win_chunk = audio_tracks.samples(src, [window], seg_first, seg_last, placement)
+                win_src_elapsed = float(window["source_start"]) - clip_src_start
+                is_rev = bool(window.get("reverse"))
+                if is_rev:
+                    source_offset_sec = win_src_elapsed + (
+                        float(window["start"]) + float(window["duration"]) - span_end
+                    )
+                else:
+                    source_offset_sec = win_src_elapsed - (float(window["start"]) - span_start)
+                win_chunk = delivery.apply_clip_mix_envelope(
+                    win_chunk,
+                    rate,
+                    window_start_sec=seg_first / float(rate),
+                    clip_start_sec=span_start,
+                    clip_end_sec=span_end,
+                    gain_db=gain_db,
+                    fade_in_sec=fade_in_sec,
+                    fade_out_sec=fade_out_sec,
+                    volume_keyframes=volume_keyframes,
+                    source_offset_sec=source_offset_sec,
+                    reverse=is_rev,
+                    keyframe_duration_sec=clip_dur,
+                )
+                clip_buf[:, seg_first - range_first : seg_last - range_first] = win_chunk
+                wrote = True
+            if wrote:
+                target += clip_buf
+
+        def assert_place_matches_reference(clips, sources, parts, *, loop_wrap=False):
+            actual, actual_sr = audio_tracks.place(clips, sources, parts, loop_wrap=loop_wrap)
+            with patch.object(audio_tracks, "_render_clip_windows", side_effect=full_buffer_reference):
+                expected, expected_sr = audio_tracks.place(clips, sources, parts, loop_wrap=loop_wrap)
+            self.assertEqual(actual_sr, expected_sr)
+            self.assertTrue(torch.equal(actual, expected))
+
+        # 1. Single-window stereo clip with gain, fades, and keyframes
+        sr = 240
+        src_stereo = torch.linspace(-0.8, 0.9, 2 * 6 * sr, dtype=torch.float32).reshape(1, 2, 6 * sr)
+        single_parts = [{"frames": 144, "coverage": [{"box": "b1", "first": 0, "frames": 144}]}]
+        single_clip = {
+            "slot": "audio1",
+            "start": 1.0,
+            "source_start": 0.5,
+            "duration": 3.0,
+            "gain_db": -3.0,
+            "fade_in_sec": 0.25,
+            "fade_out_sec": 0.5,
+            "volume_keyframes": [
+                {"t_sec": 0.0, "gain_db": 0.0},
+                {"t_sec": 1.5, "gain_db": -12.0},
+                {"t_sec": 3.0, "gain_db": -2.0},
+            ],
+        }
+        assert_place_matches_reference([single_clip], {"audio1": {"waveform": src_stereo, "sample_rate": sr}}, single_parts)
+
+        # 2. Multi-window clip split across an inserted bridge + overlapping second clip
+        bridge_parts = [
+            {"frames": 48, "coverage": [{"box": "b1", "first": 0, "frames": 48}]},
+            {"frames": 24, "coverage": []},
+            {"frames": 48, "coverage": [{"box": "b2", "first": 0, "frames": 48}]},
+        ]
+        multi_clip = {
+            "slot": "audio1",
+            "start": 0.5,
+            "source_start": 0.0,
+            "duration": 3.5,
+            "fade_in_sec": 0.2,
+            "fade_out_sec": 0.2,
+            "volume_keyframes": [{"t_sec": 0.0, "gain_db": 0.0}, {"t_sec": 2.0, "gain_db": -18.0}],
+        }
+        overlap_clip = {
+            "slot": "audio2",
+            "start": 0.0,
+            "source_start": 0.0,
+            "duration": 5.0,
+            "through_bridges": True,
+            "gain_db": -6.0,
+        }
+        assert_place_matches_reference(
+            [multi_clip, overlap_clip],
+            {
+                "audio1": {"waveform": src_stereo, "sample_rate": sr},
+                "audio2": {"waveform": src_stereo * 0.5, "sample_rate": sr},
+            },
+            bridge_parts,
+        )
+
+        # 3. Reversed box-locked clip
+        rev_parts = [
+            {"frames": 96, "coverage": [{"box": "b1", "first": 0, "frames": 96, "reverse": True, "visible_frames": 96}]}
+        ]
+        rev_clip = {
+            "slot": "audio1",
+            "start": 0.0,
+            "source_start": 0.0,
+            "duration": 4.0,
+            "box_locked": True,
+            "windows": [{"box": "b1", "offset": 0.0, "start": 0.0, "source_start": 0.0, "duration": 4.0}],
+            "fade_in_sec": 0.2,
+            "fade_out_sec": 0.2,
+            "volume_keyframes": [{"t_sec": 0.0, "gain_db": 0.0}, {"t_sec": 1.0, "gain_db": -18.0}],
+        }
+        assert_place_matches_reference([rev_clip], {"audio1": {"waveform": src_stereo, "sample_rate": sr}}, rev_parts)
+
+        # 4. Loop-wrap clip (non-zero range_first tail rendering)
+        wrap_clip = {
+            "slot": "audio1",
+            "start": 0.0,
+            "source_start": 0.0,
+            "duration": 4.5,
+            "volume_keyframes": [{"t_sec": 0.0, "gain_db": 0.0}, {"t_sec": 3.5, "gain_db": -24.0}],
+        }
+        assert_place_matches_reference(
+            [wrap_clip],
+            {"audio1": {"waveform": src_stereo, "sample_rate": sr}},
+            bridge_parts,
+            loop_wrap=True,
+        )
+
+        # 5. 44.1 kHz adjacent boundary-overlap clip (last-window-wins overwrite)
+        sr44 = 44100
+        ramp44 = torch.linspace(0.25, 1.0, 3 * sr44, dtype=torch.float32).reshape(1, 1, 3 * sr44)
+        parts44 = [
+            {"frames": 7, "coverage": [{"box": "b1", "first": 0, "frames": 7}]},
+            {"frames": 16, "coverage": [{"box": "b2", "first": 0, "frames": 16}]},
+            {"frames": 25, "coverage": [{"box": "b3", "first": 0, "frames": 25}]},
+        ]
+        clip44 = {
+            "slot": "audio4",
+            "start": 0.0,
+            "source_start": 0.0,
+            "duration": 2.0,
+            "box_locked": True,
+            "windows": [
+                {"box": "b1", "offset": 0.0, "start": 0.0, "source_start": 0.0, "duration": 7 / 24.0},
+                {"box": "b2", "offset": 0.0, "start": 7 / 24.0, "source_start": 7 / 24.0, "duration": 16 / 24.0},
+                {"box": "b3", "offset": 0.0, "start": 23 / 24.0, "source_start": 23 / 24.0, "duration": 25 / 24.0},
+            ],
+            "volume_keyframes": [{"t_sec": 0.0, "gain_db": 0.0}, {"t_sec": 2.0, "gain_db": -6.0}],
+        }
+        assert_place_matches_reference([clip44], {"audio4": {"waveform": ramp44, "sample_rate": sr44}}, parts44)
+
+        # 6. Out-of-range windows leave target untouched
+        target_actual = torch.full((2, 100), 0.25, dtype=torch.float32)
+        target_ref = target_actual.clone()
+        oob_windows = [{"start": 10.0, "source_start": 0.0, "duration": 1.0}]
+        audio_tracks._render_clip_windows(src_stereo[0], sr, single_clip, oob_windows, 0, 100, 10.0, 11.0, target_actual)
+        full_buffer_reference(src_stereo[0], sr, single_clip, oob_windows, 0, 100, 10.0, 11.0, target_ref)
+        self.assertTrue(torch.equal(target_actual, target_ref))
+
+    def test_render_clip_windows_bounds_temp_buffer_to_clip_span(self):
+        audio_tracks, torch = self._import_audio_tracks_with_stubs()
+        sr = 4800
+        total_samples = 60 * sr  # 60s timeline
+        src_wave = torch.ones((2, 4 * sr), dtype=torch.float32) * 0.5
+        clip = {"slot": "audio1", "start": 10.0, "source_start": 0.0, "duration": 3.0}
+
+        class _TrackedTarget:
+            def __init__(self, tensor):
+                self._t = tensor
+                self.shape = tensor.shape
+                self.allocated_shapes = []
+
+            def new_zeros(self, size, *args, **kwargs):
+                self.allocated_shapes.append(tuple(size))
+                return self._t.new_zeros(size, *args, **kwargs)
+
+            def __getitem__(self, key):
+                return self._t[key]
+
+            def __setitem__(self, key, value):
+                self._t[key] = value
+
+        with patch.object(torch, "zeros_like", side_effect=AssertionError("torch.zeros_like must not be called")):
+            # Single-window clip: no temporary clip buffer allocated
+            single_target = _TrackedTarget(torch.zeros((2, total_samples), dtype=torch.float32))
+            single_windows = [{"start": 10.0, "source_start": 0.0, "duration": 3.0}]
+            audio_tracks._render_clip_windows(
+                src_wave, sr, clip, single_windows, 0, total_samples, 10.0, 13.0, single_target
+            )
+            self.assertEqual(single_target.allocated_shapes, [])
+            self.assertAlmostEqual(float(single_target._t[0, 10 * sr].item()), 0.5, places=5)
+            self.assertAlmostEqual(float(single_target._t[0, 0].item()), 0.0, places=5)
+
+            # Multi-window clip: temporary buffer width equals clip active span, not target.shape[-1]
+            multi_target = _TrackedTarget(torch.zeros((2, total_samples), dtype=torch.float32))
+            multi_windows = [
+                {"start": 10.0, "source_start": 0.0, "duration": 1.0},
+                {"start": 12.0, "source_start": 1.0, "duration": 1.0},
+            ]
+            audio_tracks._render_clip_windows(
+                src_wave, sr, clip, multi_windows, 0, total_samples, 10.0, 13.0, multi_target
+            )
+            expected_span = 3 * sr  # [10.0s, 13.0s)
+            self.assertEqual(multi_target.allocated_shapes, [(2, expected_span)])
+            self.assertLess(multi_target.allocated_shapes[0][1], total_samples)
+            self.assertAlmostEqual(float(multi_target._t[0, 10 * sr].item()), 0.5, places=5)
+            self.assertAlmostEqual(float(multi_target._t[0, 11 * sr].item()), 0.0, places=5)
+            self.assertAlmostEqual(float(multi_target._t[0, 12 * sr].item()), 0.5, places=5)
+
+            # Out-of-range windows: no temporary buffer allocated
+            oob_target = _TrackedTarget(torch.zeros((2, total_samples), dtype=torch.float32))
+            oob_windows = [{"start": 70.0, "source_start": 0.0, "duration": 2.0}]
+            audio_tracks._render_clip_windows(
+                src_wave, sr, clip, oob_windows, 0, total_samples, 70.0, 72.0, oob_target
+            )
+            self.assertEqual(oob_target.allocated_shapes, [])
+
+            # End-to-end place() never invokes torch.zeros_like
+            parts = [{"frames": 60 * 24, "coverage": [{"box": "b1", "first": 0, "frames": 60 * 24}]}]
+            out, out_sr = audio_tracks.place(
+                [clip], {"audio1": {"waveform": src_wave.unsqueeze(0), "sample_rate": sr}}, parts
+            )
+            self.assertEqual(out_sr, sr)
+            self.assertEqual(tuple(out.shape), (2, total_samples))
+            self.assertAlmostEqual(float(out[0, 10 * sr].item()), 0.5, places=5)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1408,6 +1408,17 @@ test('ShortcutsModal registers Add volume keyframe at playhead command, document
   assert.equal(clip.volume_keyframes[0].t_sec, 2);
   assert.equal(clip.volume_keyframes[0].gain_db, -3);
 
+  // Disabled when playhead is outside the selected clip span
+  const origClipStart = clip.start;
+  clip.start = 4.0; // clip is now [4.0s..8.0s], while playhead is at frame 48 (2.0s)
+  studio.shortcutsModal.open();
+  studio.shortcutsModal.setQuery('volume keyframe');
+  const outOfRangeItems = findAll(studio.shortcutsModal.bodyEl, (n) => n.dataset?.commandId === 'add-audio-volume-keyframe');
+  assert.equal(outOfRangeItems.length, 1);
+  assert.equal(outOfRangeItems[0].disabled, true, 'command disabled when playhead is outside selected audio clip');
+  studio.shortcutsModal.close();
+  clip.start = origClipStart;
+
   // Opening/searching ShortcutsModal must NOT call side-effectful promptForm.canLeave()
   let canLeaveCalls = 0;
   let hasDraftsValue = false;

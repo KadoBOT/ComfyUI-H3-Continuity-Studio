@@ -1,18 +1,18 @@
 // Pure model, routing helpers, and high-performance Full-Screen Expanded Timeline + Floating Composer.
 // Zero DOM dependencies in exported pure helpers; projects strictly existing Timeline schema fields.
-import * as model from './h3c_timeline_model.mjs?v=e95dbee643e5';
+import * as model from './h3c_timeline_model.mjs?v=2630ebce6f3d';
 import * as tracks from './h3c_tracks.mjs?v=f03e4eec6bae';
 import {
   applyVideoPitchPreserve,
   clampPlaybackRate,
   createReverseVideoStepper,
   sourceSecondsToTimelineFrame,
-} from './h3c_partial_video.mjs?v=ca5d7161d9a2';
-import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=e95dbee643e5';
-import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=217dddc01b93';
+} from './h3c_partial_video.mjs?v=f09841942bed';
+import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=2630ebce6f3d';
+import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=a0cb48081677';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=4a4a6c17f938';
-import { removeAudioClip, setAudioClipSourceStart } from './h3c_audio_lanes.mjs?v=55c9c4eb128f';
-import { isSubtitleFile } from './h3c_timed_text.mjs?v=25630dd04af0';
+import { removeAudioClip, setAudioClipSourceStart } from './h3c_audio_lanes.mjs?v=9f03251c761f';
+import { isSubtitleFile } from './h3c_timed_text.mjs?v=2af63e89b08a';
 import {
   addAudioClipKeyframeAtPlayhead,
   applyAudioLaneMixClasses,
@@ -22,36 +22,37 @@ import {
   highlightAudioKeyframeNode,
   nudgeAudioClipFade,
   nudgeAudioClipGain,
+  resolveAudioKeyframeLocalSec,
   syncAudioMixInspectorInput,
   toggleAudioClipMute,
   toggleAudioClipSolo,
   toggleAudioTrackLock,
-} from './h3c_audio_mix_overlay.mjs?v=abee13124ac4';
+} from './h3c_audio_mix_overlay.mjs?v=758a29d8fdf5';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
-import { shotTiming } from './h3c_prompt_shots.mjs?v=ae4532a92a6a';
+import { shotTiming } from './h3c_prompt_shots.mjs?v=237baa6f57d8';
 import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=b6358c9752fb';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=4f92d44037f6';
+import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=0aee6fc71bc7';
 import { ensureFocusStyle, ensureSrOnlyStyle, replaceChanged, setAccessibleLabel, setText, showImages } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=623d7a13445c';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { icon } from './h3c_icons.mjs?v=614983894ecd';
 import { bindLabeledControl, bindMenuPopover, bindSelectableGroup } from './h3c_a11y.mjs?v=07682f0adb7b';
-import { createContinuityBadge, decorateJoinPillContinuity, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=6aaf86dc3a65';
-import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=e95dbee643e5';
+import { createContinuityBadge, decorateJoinPillContinuity, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=338720050999';
+import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=2630ebce6f3d';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
-import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=2c5e4feb3046';
+import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=00e0e6bd3bef';
 import {
   GRID_STEP as EXTEND_GRID_STEP,
   canGenerativeExtend,
-} from './h3c_generative_extend.mjs?v=8972803dcd62';
+} from './h3c_generative_extend.mjs?v=e5b8d17395cc';
 import {
   formatExtendButtonTooltip,
   formatPendingExtendBadge,
   populateExtendDialog,
-} from './h3c_extend_dialog.mjs?v=a28fe7704a24';
+} from './h3c_extend_dialog.mjs?v=8fe82c009d41';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=a95ce4ce3274';
 import { BRIDGE_COPY, CLIP_RETIME_COPY, FLATTEN_COPY, FLF_REFMODS_COPY, OPTIONAL_SOCKET_COPY, PROMPT_MODE_LABELS, RANGE_EDIT_COPY, describeBridgeBadge, describeBridgeMode } from './h3c_copy.mjs?v=57ebc74834cd';
 import { unwiredReferenceGroups } from './h3c_timeline_sockets.mjs?v=ee9372d4ee7a';
@@ -64,22 +65,22 @@ import {
   fitSvgPillLabel,
   measureSvgPillWidth,
 } from './h3c_visual_memory_diagrams.mjs?v=c9b310026022';
-import { renderContinuityPresenceBar } from './h3c_continuity_presence.mjs?v=59c2b8ce6694';
-import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=9b1dae07fa79';
+import { renderContinuityPresenceBar } from './h3c_continuity_presence.mjs?v=96d6cd930dfa';
+import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=9e2729c20ae7';
 import {
   resolveSnap,
   resolveSnapFrame,
   isSnapBypass,
   createPixelTrackAdapter,
   bindPointerDrag,
-} from './h3c_timeline_interactions.mjs?v=2454ac8fc5fb';
-import { placeClip } from './h3c_track_editor.mjs?v=2e1bb8d8da25';
+} from './h3c_timeline_interactions.mjs?v=694f654251a1';
+import { placeClip } from './h3c_track_editor.mjs?v=9c456c751be5';
 import { formatLabelWithShortcut, normalizeShortcutMode, resolvePrefsInput } from './h3c_shortcuts.mjs?v=6b69e91a8cf8';
 import {
   applyClipRetimeEdit,
   commitCustomSpeedInput,
   syncCommittedSpeedInput,
-} from './h3c_retime_controls.mjs?v=be256596499c';
+} from './h3c_retime_controls.mjs?v=c26347e999e4';
 
 function scheduleScrubRaf(cb) {
   if (typeof globalThis.requestAnimationFrame === 'function') {
@@ -7421,6 +7422,9 @@ export class ExpandedTimeline {
         return brSpan.startFrame + frac * brSpan.frames;
       }
     }
+    if (this.editor?.state) {
+      return model.baseFrameToOutputFrame(this.editor.state, f);
+    }
     let added = 0;
     for (const b of Object.values(this._spans?.bridgeSpans ?? {})) {
       if (b && b.baseFrame <= f) added += b.frames;
@@ -7448,6 +7452,7 @@ export class ExpandedTimeline {
       maxDuration,
       segments,
       clipSourceStartSec,
+      highlightContainer: this.audioTrack,
       onCommit: () => commitAudioMixEdit(editorRef),
     });
     if (added && this.audioTrack?.querySelectorAll) {
@@ -7469,6 +7474,7 @@ export class ExpandedTimeline {
     if (!clips.length) {
       this._audioStructKey = '';
       this._audioLaneSpans = new Map();
+      this._audioLaneKfBtns = new Map();
       this._audioLayoutState = null;
       this.audioRail?.classList?.remove('has-lanes');
       this.audioRail?.replaceChildren(this.audioRailTitle, this.audioRailSub);
@@ -7530,10 +7536,12 @@ export class ExpandedTimeline {
             : w.source_start + (left - rawStart);
           segments.push({ start: left, duration: right - left, sourceStart: srcStart, boxId: w.box, reverse: isRev });
         } else {
-          const start = shiftAudioStart(w.start);
-          const duration = Math.min(w.duration, Math.max(0, totalSec - start));
-          if (duration <= 1e-6) continue;
-          segments.push({ start, duration, sourceStart: w.source_start, boxId: null, reverse: false });
+          const splitSegs = model.splitUnlockedAudioAcrossBridges(
+            state,
+            { ...clip, start: w.start, duration: w.duration, source_start: w.source_start },
+            { trackIndex: renderIndex?.trackIndex ?? null, totalSec },
+          );
+          for (const seg of splitSegs) segments.push(seg);
         }
       }
       const srcDur = Number.isFinite(Number(clip.source_duration)) && Number(clip.source_duration) > 0
@@ -7561,6 +7569,7 @@ export class ExpandedTimeline {
     if (structKey !== this._audioStructKey) {
       this._audioStructKey = structKey;
       this._audioLaneSpans = new Map();
+      this._audioLaneKfBtns = new Map();
       const lanes = [];
       const railHeads = [];
       const laneRecords = [];
@@ -7576,13 +7585,16 @@ export class ExpandedTimeline {
         const clipDuration = Number.isFinite(Number(m.clip.duration)) && Number(m.clip.duration) > 0
           ? Number(m.clip.duration)
           : totalSpanDuration;
-        this._audioLaneSpans.set(m.clip.slot, {
+        const spanInfo = {
           clipStartSec: m.segments.length > 0 ? segSpanStart : undefined,
           maxDuration: clipDuration > 0 ? clipDuration : undefined,
           segments: m.segments,
           clipSourceStartSec: clipSourceStart,
-        });
+        };
+        this._audioLaneSpans.set(m.clip.slot, spanInfo);
         const trackLocked = tracks.isAudioClipOnLockedTrack(state, m.clip);
+        const kfCount = Array.isArray(m.clip.volume_keyframes) ? m.clip.volume_keyframes.length : 0;
+        const playheadInClip = this._isAudioPlayheadInClip(m.clip, spanInfo);
         const laneHead = el('div', 'h3cet-audio-lane-head');
         laneHead.dataset.audioSlot = m.clip.slot;
         applyAudioLaneMixClasses(laneHead, { muted: m.clip.muted === true, solo: m.clip.solo === true, anySolo, locked: trackLocked });
@@ -7596,7 +7608,9 @@ export class ExpandedTimeline {
           solo: m.clip.solo === true,
           locked: trackLocked,
           disabled: readOnlyAudio,
-          keyframeCount: Array.isArray(m.clip.volume_keyframes) ? m.clip.volume_keyframes.length : 0,
+          keyframeDisabled: !playheadInClip,
+          keyframeDisabledTitle: 'Move the playhead inside this audio clip to add a volume keyframe',
+          keyframeCount: kfCount,
           handleKeyPrefix: 'expanded-audio',
           onToggleMute: (slot) => toggleAudioClipMute(editorRef, slot),
           onToggleSolo: (slot) => toggleAudioClipSolo(editorRef, slot),
@@ -7609,6 +7623,13 @@ export class ExpandedTimeline {
             }
           },
           onAddKeyframe: (slot) => this.addAudioKeyframeAtPlayhead(slot),
+        });
+        this._audioLaneKfBtns.set(m.clip.slot, {
+          btn: kfBtn,
+          disabled: readOnlyAudio,
+          locked: trackLocked,
+          atMaxKfs: kfCount >= model.AUDIO_VOLUME_KEYFRAMES_MAX,
+          playheadInClip,
         });
         if (lockBtn) headTop.append(lockBtn);
         headTop.append(kfBtn);
@@ -7832,7 +7853,45 @@ export class ExpandedTimeline {
     }
 
     this._positionAudioBars();
+    this._syncAudioLaneKfButtons();
     this._updateAudioSlices(state, selIdx, renderIndex);
+  }
+
+  _isAudioPlayheadInClip(clip, span = null) {
+    if (!clip) return false;
+    const finiteOrNull = (v) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
+    const baseFrame = finiteOrNull(this._playheadFrame)
+      ?? finiteOrNull(this.editor?.playheadFrame)
+      ?? 0;
+    const outputFrame = this._baseFrameToOutputFrame(baseFrame);
+    const spanInfo = span ?? this._audioLaneSpans?.get?.(clip.slot) ?? null;
+    return resolveAudioKeyframeLocalSec(clip, {
+      playheadFrame: outputFrame,
+      clipStartSec: spanInfo?.clipStartSec,
+      maxDuration: spanInfo?.maxDuration,
+      segments: spanInfo?.segments,
+      clipSourceStartSec: spanInfo?.clipSourceStartSec,
+    }).inRange;
+  }
+
+  _syncAudioLaneKfButtons() {
+    if (!this._audioLaneKfBtns?.size) return;
+    const clipsBySlot = new Map((this.editor?.state?.audio_clips ?? []).map((c) => [c.slot, c]));
+    for (const [slot, entry] of this._audioLaneKfBtns) {
+      const clip = clipsBySlot.get(slot);
+      if (!clip || !entry?.btn) continue;
+      const playheadInClip = this._isAudioPlayheadInClip(clip);
+      if (entry.playheadInClip === playheadInClip) continue;
+      entry.playheadInClip = playheadInClip;
+      entry.btn.disabled = Boolean(entry.disabled || entry.locked || entry.atMaxKfs || !playheadInClip);
+      entry.btn.title = entry.locked
+        ? `Unlock @${slot} track to add volume keyframes`
+        : entry.atMaxKfs
+          ? `Maximum ${model.AUDIO_VOLUME_KEYFRAMES_MAX} volume keyframes reached on @${slot}`
+          : !playheadInClip
+            ? 'Move the playhead inside this audio clip to add a volume keyframe'
+            : `Add volume keyframe at playhead on @${slot} (or Alt/Option-click curve)`;
+    }
   }
 
   _nudgeAudioTrim(slot, edge, deltaFrames) {
@@ -12500,6 +12559,8 @@ export class ExpandedTimeline {
     }
     this.playheadEl.style.left = `${RAIL_WIDTH + trackX}px`;
     if (this.playheadCap) this.playheadCap.style.left = `${trackX}px`;
+    this._syncAudioLaneKfButtons();
+    this.editor?.audioLanes?.syncPlayheadState?.();
   }
 
   _closeSubPopover(opts = {}) {
