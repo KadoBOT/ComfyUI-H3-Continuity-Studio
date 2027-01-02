@@ -1861,11 +1861,14 @@ class ContinuityResolutionGraphHasherTest(unittest.TestCase):
             h_tl_active_v1 = self._hash_node(tl_graph(0.5), "tl")
             self.assertNotEqual(h_tl_zero_v1, h_tl_active_v1)
 
-            # H3C_ContextAVDecode & H3C_ExportContinuousLatent: active hashes track calibrator file.
+            # H3C_ContextAVDecode & H3C_ExportContinuousLatent: deprecated vae_calibrator_strength is ignored,
+            # so hashes stay invariant across strength changes and calibrator file mutations.
             h_ctx_zero_v1 = self._hash_node(decode_graph("H3C_ContextAVDecode", 0.0), "dec")
             h_ctx_active_v1 = self._hash_node(decode_graph("H3C_ContextAVDecode", 0.5), "dec")
             h_exp_zero_v1 = self._hash_node(decode_graph("H3C_ExportContinuousLatent", 0.0), "dec")
             h_exp_active_v1 = self._hash_node(decode_graph("H3C_ExportContinuousLatent", 0.5), "dec")
+            self.assertEqual(h_ctx_zero_v1, h_ctx_active_v1)
+            self.assertEqual(h_exp_zero_v1, h_exp_active_v1)
 
             self._write_file(
                 "weights/h3_vae_roundtrip_calibrator_v1.safetensors",
@@ -1878,12 +1881,12 @@ class ContinuityResolutionGraphHasherTest(unittest.TestCase):
             self.assertNotEqual(h_tl_active_v1, self._hash_node(tl_graph(0.5), "tl"))
 
             self.assertEqual(h_ctx_zero_v1, self._hash_node(decode_graph("H3C_ContextAVDecode", 0.0), "dec"))
-            self.assertNotEqual(h_ctx_active_v1, self._hash_node(decode_graph("H3C_ContextAVDecode", 0.5), "dec"))
+            self.assertEqual(h_ctx_active_v1, self._hash_node(decode_graph("H3C_ContextAVDecode", 0.5), "dec"))
             self.assertEqual(h_exp_zero_v1, self._hash_node(decode_graph("H3C_ExportContinuousLatent", 0.0), "dec"))
-            self.assertNotEqual(h_exp_active_v1, self._hash_node(decode_graph("H3C_ExportContinuousLatent", 0.5), "dec"))
+            self.assertEqual(h_exp_active_v1, self._hash_node(decode_graph("H3C_ExportContinuousLatent", 0.5), "dec"))
 
-            # Linked timeline / vae_calibrator_strength inputs conservatively hash calibrator file changes
-            # while omitting unverified provenance in run_record.generation.
+            # Linked timeline conservatively hashes calibrator file changes while omitting unverified
+            # provenance in run_record.generation; linked vae_calibrator_strength on decode/export is ignored.
             linked_tl_prompt = {
                 "tl_src": {"class_type": "StringLiteral", "inputs": {"value": "{}"}},
                 "tl": {"class_type": "H3C_Timeline", "inputs": {"timeline": ["tl_src", 0]}},
@@ -1913,6 +1916,8 @@ class ContinuityResolutionGraphHasherTest(unittest.TestCase):
             h_linked_tl_v2 = self._hash_node(linked_tl_prompt, "tl")
             h_linked_ctx_v2 = self._hash_node(linked_ctx_prompt, "dec")
             h_linked_exp_v2 = self._hash_node(linked_exp_prompt, "dec")
+            self.assertEqual(h_linked_ctx_v2, h_ctx_zero_v1)
+            self.assertEqual(h_linked_exp_v2, h_exp_zero_v1)
 
             self._write_file(
                 "weights/h3_vae_roundtrip_calibrator_v1.safetensors",
@@ -1920,14 +1925,14 @@ class ContinuityResolutionGraphHasherTest(unittest.TestCase):
                 bump_ns=4_000_000,
             )
             self.assertNotEqual(h_linked_tl_v2, self._hash_node(linked_tl_prompt, "tl"))
-            self.assertNotEqual(h_linked_ctx_v2, self._hash_node(linked_ctx_prompt, "dec"))
-            self.assertNotEqual(h_linked_exp_v2, self._hash_node(linked_exp_prompt, "dec"))
+            self.assertEqual(h_linked_ctx_v2, self._hash_node(linked_ctx_prompt, "dec"))
+            self.assertEqual(h_linked_exp_v2, self._hash_node(linked_exp_prompt, "dec"))
 
             self.assertNotIn("bundled_weights", run_record.generation(linked_tl_prompt, "tl"))
             self.assertNotIn("bundled_weights", run_record.generation(linked_ctx_prompt, "dec"))
             self.assertNotIn("bundled_weights", run_record.generation(linked_exp_prompt, "dec"))
 
-            # Missing -> present -> missing weight file transitions invalidate active hashes only.
+            # Missing -> present -> missing weight file transitions invalidate active H3C_Timeline hashes only.
             missing_cal = Path(self.tmpdir) / "weights" / "missing_cal.safetensors"
             with mock.patch.object(continuity_resolution, "vae_calibrator_path", return_value=missing_cal):
                 h_tl_missing = self._hash_node(tl_graph(0.5), "tl")
@@ -1938,8 +1943,8 @@ class ContinuityResolutionGraphHasherTest(unittest.TestCase):
                 missing_cal.write_bytes(b"cal-created" * 16)
                 self.assertEqual(h_tl_zero_missing, self._hash_node(tl_graph(0.0), "tl"))
                 self.assertNotEqual(h_tl_missing, self._hash_node(tl_graph(0.5), "tl"))
-                self.assertNotEqual(h_ctx_missing, self._hash_node(decode_graph("H3C_ContextAVDecode", 0.5), "dec"))
-                self.assertNotEqual(h_exp_missing, self._hash_node(decode_graph("H3C_ExportContinuousLatent", 0.5), "dec"))
+                self.assertEqual(h_ctx_missing, self._hash_node(decode_graph("H3C_ContextAVDecode", 0.5), "dec"))
+                self.assertEqual(h_exp_missing, self._hash_node(decode_graph("H3C_ExportContinuousLatent", 0.5), "dec"))
 
                 missing_cal.unlink()
                 self.assertEqual(h_tl_missing, self._hash_node(tl_graph(0.5), "tl"))
@@ -2021,7 +2026,8 @@ class ContinuityResolutionGraphHasherTest(unittest.TestCase):
 
             # H3C_ContinuityProtection passthrough segments (carried_video present, but no protection_receipt
             # and no timeline["degradation_protection"] dict) must NOT record seam_adapter via run_record.of().
-            active_prompt = build_prompt(prot_enabled=True, adapter_strength=0.55, ctx_cal_strength=0.7)
+            # Active H3C_Timeline vae_calibrator IS recorded, while deprecated H3C_ContextAVDecode strength is omitted.
+            active_prompt = build_prompt(prot_enabled=True, adapter_strength=0.55, tl_cal_strength=0.7, ctx_cal_strength=0.9)
             fake_node = types.SimpleNamespace(
                 hidden=types.SimpleNamespace(prompt=active_prompt, unique_id="6", extra_pnginfo=None)
             )
@@ -2037,6 +2043,11 @@ class ContinuityResolutionGraphHasherTest(unittest.TestCase):
                 [{"kind": "vae_calibrator", "name": continuity_resolution.VAE_CALIBRATOR_FILENAME, "strength": 0.7}],
             )
             self.assertNotIn(continuity_resolution.SEAM_ADAPTER_FILENAME, run_passthrough.generation["fingerprints"])
+
+            # Deprecated H3C_ContextAVDecode vae_calibrator_strength alone emits no bundled_weights or fingerprints.
+            gen_ctx_only = run_record.generation(build_prompt(ctx_cal_strength=0.7), "6", continues=True)
+            self.assertNotIn("bundled_weights", gen_ctx_only)
+            self.assertNotIn("fingerprints", gen_ctx_only)
 
             # Segments with a live protection_receipt OR degradation_protection timeline dict DO record seam_adapter.
             receipt_seg = types.SimpleNamespace(
@@ -2062,7 +2073,7 @@ class ContinuityResolutionGraphHasherTest(unittest.TestCase):
                 any(item["kind"] == "seam_adapter" for item in run_tl_prot.generation["bundled_weights"])
             )
 
-            # Active seam_adapter + active vae_calibrator (from H3C_Timeline & H3C_ContextAVDecode).
+            # Active seam_adapter + active vae_calibrator (from H3C_Timeline only; H3C_ContextAVDecode is omitted).
             gen_active = run_record.generation(
                 build_prompt(prot_enabled=True, adapter_strength=0.55, tl_cal_strength=0.4, ctx_cal_strength=0.7),
                 "6",
@@ -2074,7 +2085,6 @@ class ContinuityResolutionGraphHasherTest(unittest.TestCase):
                 gen_active["bundled_weights"],
                 [
                     {"kind": "vae_calibrator", "name": cal_name, "strength": 0.4},
-                    {"kind": "vae_calibrator", "name": cal_name, "strength": 0.7},
                     {"kind": "seam_adapter", "name": adapter_name, "strength": 0.55},
                 ],
             )
@@ -2087,7 +2097,7 @@ class ContinuityResolutionGraphHasherTest(unittest.TestCase):
                 disk_cache.weight_fingerprint_for_path(cal_file),
             )
 
-            # H3C_ExportContinuousLatent with node_id=None (whole-prompt scan).
+            # H3C_ExportContinuousLatent with node_id=None (whole-prompt scan) omits deprecated vae_calibrator.
             export_prompt = {
                 "10": {
                     "class_type": "H3C_ExportContinuousLatent",
@@ -2095,14 +2105,8 @@ class ContinuityResolutionGraphHasherTest(unittest.TestCase):
                 }
             }
             gen_export = run_record.generation(export_prompt, None, continues=False)
-            self.assertEqual(
-                gen_export["bundled_weights"],
-                [{"kind": "vae_calibrator", "name": cal_name, "strength": 0.8}],
-            )
-            self.assertEqual(
-                gen_export["fingerprints"].get(cal_name),
-                disk_cache.weight_fingerprint_for_path(cal_file),
-            )
+            self.assertNotIn("bundled_weights", gen_export)
+            self.assertNotIn("fingerprints", gen_export)
 
         # Verify takes._generation forwards bundled_weights when non-empty and omits when empty/absent.
         takes_src = (ROOT / "h3_continuity" / "takes.py").read_text(encoding="utf-8")
@@ -2163,9 +2167,21 @@ class ContinuitySchemaDriftAstTest(unittest.TestCase):
                                         if inp_name.endswith(("_lora_strength", "_adapter_strength", "_calibrator_strength")):
                                             discovered_strength_inputs.append((stmt.name, inp_name))
 
-        # 1. Every H3C_* node with a bundled weight *_strength schema input must be registered.
-        self.assertTrue(discovered_strength_inputs, "Expected at least one bundled weight *_strength input")
-        for node_id, inp_name in discovered_strength_inputs:
+        # 1. Every H3C_* node with a live bundled weight *_strength schema input must be registered.
+        # Deprecated compatibility-only inputs ignored at runtime must remain deregistered.
+        deprecated_ignored_inputs = {
+            ("H3C_ContextAVDecode", "vae_calibrator_strength"),
+            ("H3C_ExportContinuousLatent", "vae_calibrator_strength"),
+        }
+        for node_id, _inp_name in sorted(deprecated_ignored_inputs):
+            self.assertNotIn(node_id, continuity_resolution.NODE_WEIGHT_SPECS)
+            self.assertNotIn(node_id, continuity_resolution.BUNDLED_WEIGHT_NODES)
+
+        live_strength_inputs = [
+            pair for pair in discovered_strength_inputs if pair not in deprecated_ignored_inputs
+        ]
+        self.assertTrue(live_strength_inputs, "Expected at least one bundled weight *_strength input")
+        for node_id, inp_name in live_strength_inputs:
             node_specs = continuity_resolution.NODE_WEIGHT_SPECS.get(node_id, ())
             self.assertTrue(
                 node_specs,
