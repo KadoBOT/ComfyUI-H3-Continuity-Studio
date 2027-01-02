@@ -5524,16 +5524,31 @@ class H3C_Timeline(io.ComfyNode):
         if pin_slot is not None:
             pin_audio = effective_audios[next_index][pin_slot]
             if ge_active and ge_stitch_meta is not None:
-                base_start = rules.base_start(parsed, next_index)
                 ext_anchor_ctx = int(ge_stitch_meta["anchor_context_frames"])
                 ext_new_frames = int(ge_stitch_meta["generated_new_frames"])
                 ext_base_played = int(ge_stitch_meta["base_played"])
-                if ge_dir == "head":
-                    pin_start_sec = base_start
-                    pin_end_sec = base_start + (ext_new_frames + ext_anchor_ctx) / timing.FPS
+                is_timed_pin = any(clip["slot"] == pin_slot for clip in parsed.audio_clips)
+                if is_timed_pin:
+                    base_start = rules.base_start(parsed, next_index)
+                    if ge_dir == "head":
+                        pin_start_sec = base_start
+                        pin_end_sec = base_start + (ext_new_frames + ext_anchor_ctx) / timing.FPS
+                    else:
+                        pin_start_sec = base_start + (ext_base_played - ext_anchor_ctx) / timing.FPS
+                        pin_end_sec = base_start + (ext_base_played + ext_new_frames) / timing.FPS
                 else:
-                    pin_start_sec = base_start + (ext_base_played - ext_anchor_ctx) / timing.FPS
-                    pin_end_sec = base_start + (ext_base_played + ext_new_frames) / timing.FPS
+                    # Raw wired audio1..3 inputs are returned unsliced from sample 0 by audio_tracks.for_box,
+                    # so the prior base take pinned [0, (prior_base_ctx + ext_base_played) / FPS).
+                    prior_base_ctx = (
+                        int(ge_stitch_meta.get("base_context_frames") or 0)
+                        + int(ge_stitch_meta.get("base_strip_context_frames") or 0)
+                    )
+                    if ge_dir == "head":
+                        pin_start_sec = (prior_base_ctx - ext_new_frames) / timing.FPS
+                        pin_end_sec = (prior_base_ctx + ext_anchor_ctx) / timing.FPS
+                    else:
+                        pin_start_sec = (prior_base_ctx + ext_base_played - ext_anchor_ctx) / timing.FPS
+                        pin_end_sec = (prior_base_ctx + ext_base_played + ext_new_frames) / timing.FPS
                 sliced_pin = audio_tracks.slice_window(parsed, pin_slot, pin_start_sec, pin_end_sec, audios)
                 if sliced_pin is not None:
                     pin_audio = sliced_pin

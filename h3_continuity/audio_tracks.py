@@ -135,11 +135,11 @@ def for_box(timeline, index, context, sources):
 
 
 def slice_window(timeline, slot, start_sec, end_sec, sources):
-    """Slice `slot` from `sources` over timeline window `[start_sec, end_sec)`.
+    """Slice `slot` from `sources` over window `[start_sec, end_sec)`.
 
-    Timed `timeline.audio_clips` are sampled via `samples` on the same absolute sample clock as `for_box`.
-    Raw wired inputs (`audio1`..`audio3` without a timed audio clip) are sliced directly to `[start_sec, end_sec)`
-    with zero-padding for out-of-range samples.
+    Timed `timeline.audio_clips` are sampled on the timeline clock via `samples` (matching `for_box`).
+    Raw wired inputs (`audio1`..`audio3` without a timed audio clip) are sliced directly in clip-local
+    waveform seconds `[start_sec, end_sec)` with zero-padding for out-of-range samples.
     """
     source = sources.get(slot)
     if source is None:

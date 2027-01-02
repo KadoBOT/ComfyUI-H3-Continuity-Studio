@@ -213,10 +213,11 @@ def _runtime_env():
     """Use real ComfyUI CPU when COMFY_ROOT is set; otherwise install minimal pure-Python stubs."""
     if os.environ.get("COMFY_ROOT"):
         from tests.continuity_support import enable_comfy_cpu
+
+        enable_comfy_cpu()
         import torch
         import comfy.nested_tensor
 
-        enable_comfy_cpu()
         yield torch, comfy.nested_tensor.NestedTensor, False
         return
 
@@ -352,17 +353,19 @@ def _runtime_env():
                 mod.ClientError = Exception  # type: ignore[attr-defined]
             sys.modules[name] = mod
             installed_stubs.append(name)
-        if "torch" in sys.modules and "torch.nn" in sys.modules and "torch.nn.functional" in sys.modules:
+        if "torch" in installed_stubs and "torch.nn" in sys.modules:
             sys.modules["torch"].nn = sys.modules["torch.nn"]
+        if "torch.nn" in installed_stubs and "torch.nn.functional" in sys.modules:
             sys.modules["torch.nn"].functional = sys.modules["torch.nn.functional"]
-        if "comfy" in sys.modules and "comfy.nested_tensor" in sys.modules:
+        if "comfy" in installed_stubs and "comfy.nested_tensor" in sys.modules:
             sys.modules["comfy"].nested_tensor = sys.modules["comfy.nested_tensor"]
         if "h3_continuity.sequence_mastering" not in sys.modules and getattr(sys.modules.get("numpy"), "arange", None) is None:
             sm = types.ModuleType("h3_continuity.sequence_mastering")
             sm.DEFAULTS = {}  # type: ignore[attr-defined]
             sys.modules["h3_continuity.sequence_mastering"] = sm
             installed_stubs.append("h3_continuity.sequence_mastering")
-        yield sys.modules["torch"], _FakeNestedTensor, True
+        is_stub = sys.modules["torch"].Tensor is _FakeTensor
+        yield sys.modules["torch"], sys.modules["comfy.nested_tensor"].NestedTensor, is_stub
     finally:
         for name in list(sys.modules):
             if name not in before_modules and (name in installed_stubs or name.startswith("h3_continuity.")):
@@ -493,6 +496,9 @@ class GenerativeExtendPinAudioTest(unittest.TestCase):
         use_timed_clip: bool,
         box_carried: int = 0,
         ge_active: bool = True,
+        pin_target_audio: bool = True,
+        audio_continuation: str = "freeze",
+        tracks_trim_in: int = 0,
     ):
         with _runtime_env() as (torch_mod, nested_cls, is_stub):
             from h3_continuity import (
@@ -533,14 +539,15 @@ class GenerativeExtendPinAudioTest(unittest.TestCase):
                     "previous_rendered_frames": prior_played,
                     "head_frame_shift": new_frames if direction == "head" else 0,
                     "carry_audio": True,
-                    "audio_continuation": "freeze",
+                    "audio_continuation": audio_continuation,
                     "audio_feather": 0,
                 }
                 if direction == "head" and box_carried > 0:
                     # Head extend on a continuing clip snaps base to 17k+5 (68 -> 73), so box.frames = 73 + 17 = 90.
                     box1_frames = generative_extend.ceiling_grid_frames(prior_played, True) + new_frames
 
-            box1_doc = {
+            box0_doc: dict = {"id": "b0", "frames": box0_frames, "prompt": "opening scene", "cut": True}
+            box1_doc: dict = {
                 "id": "b1",
                 "frames": box1_frames,
                 "prompt": "extended scene",
@@ -549,29 +556,43 @@ class GenerativeExtendPinAudioTest(unittest.TestCase):
             if direction == "head" and box_carried > 0 and ge_active:
                 box1_doc["exact"] = True
                 box1_doc["trim_out"] = prior_played + new_frames
+            if tracks_trim_in > 0:
+                box0_doc["track"] = "v1"
+                box0_doc["start"] = 0
+                box1_doc["track"] = "v1"
+                box1_doc["start"] = box0_frames + tracks_trim_in
+                box1_doc["exact"] = True
+                box1_doc["trim_in"] = tracks_trim_in
+                box1_doc["trim_out"] = prior_played + new_frames if ge_active else prior_played
             if ge_spec is not None:
                 box1_doc["generative_extend"] = ge_spec
 
-            doc = {
-                "boxes": [
-                    {"id": "b0", "frames": box0_frames, "prompt": "opening scene", "cut": True},
-                    box1_doc,
-                ],
+            doc: dict = {
+                "boxes": [box0_doc, box1_doc],
                 "render_box": 2,
+                "audio_continuation": audio_continuation,
             }
-            if use_timed_clip:
-                doc["audio_clips"] = [
-                    {
-                        "slot": "audio1",
-                        "start": 0.0,
-                        "source_start": 0.0,
-                        "duration": 15.0,
-                        "file": {"filename": "track.wav", "subfolder": "", "type": "input"},
-                    }
+            if tracks_trim_in > 0:
+                doc["requires"] = ["timeline-tracks-1", "clip-edits-1"]
+                doc["tracks"] = [
+                    {"id": "v1", "type": "video", "name": "Video 1"},
+                    {"id": "a1", "type": "audio", "name": "Audio 1"},
                 ]
+            if use_timed_clip:
+                clip_doc: dict = {
+                    "slot": "audio1",
+                    "start": 0.0,
+                    "source_start": 0.0,
+                    "duration": 15.0,
+                    "file": {"filename": "track.wav", "subfolder": "", "type": "input"},
+                }
+                if tracks_trim_in > 0:
+                    clip_doc["track"] = "a1"
+                doc["audio_clips"] = [clip_doc]
 
             parsed_check = rules.parse(json.dumps(doc))
             base_start = rules.base_start(parsed_check, 1)
+            box_start = rules.box_start(parsed_check, 1)
 
             # Prior saved latent for box 1 (index=2 in 1-based manifest):
             prior_total_frames = prior_played + box_carried
@@ -644,6 +665,19 @@ class GenerativeExtendPinAudioTest(unittest.TestCase):
             fake_audio_vae = types.SimpleNamespace()
             fake_clip = types.SimpleNamespace()
 
+            base_protection_info = (
+                {"status": "skip", "reason": "test"}
+                if ge_active
+                else {
+                    "status": "ready",
+                    "mode": "continuation",
+                    "same_shot": True,
+                    "source": manifest["segments"][0],
+                    "context_noise": False,
+                    "capstone_suppressed": "",
+                }
+            )
+
             with tempfile.TemporaryDirectory() as tmpdir, contextlib.ExitStack() as stack:
                 seq_dir = os.path.join(tmpdir, "seq")
                 os.makedirs(seq_dir, exist_ok=True)
@@ -663,8 +697,9 @@ class GenerativeExtendPinAudioTest(unittest.TestCase):
                     mock.patch("h3_continuity.shot_preview.add_guides", side_effect=lambda pos, *_a, **_kw: pos),
                     mock.patch.object(timeline_node, "_status", return_value={}),
                     mock.patch.object(timeline_node, "attach_soundtrack"),
-                    mock.patch.object(protection, "source_info", return_value={"mode": "cut_memory" if (direction == "head" and ge_active) else "continuation"}),
-                    mock.patch.object(protection, "generative_extend_source_info", return_value={"mode": "cut_memory" if direction == "head" else "continuation"}),
+                    # Use real protection.generative_extend_source_info so head extend enters
+                    # mode='generative_extend_head' / has_prefix_pin=False and exercises ending_audio checks.
+                    mock.patch.object(protection, "source_info", return_value=base_protection_info),
                     mock.patch("h3_continuity.scene_lora.source_info", return_value=None),
                     mock.patch("h3_continuity.regeneration.inspect", return_value={"needs_rebuild": False}),
                     mock.patch("h3_continuity.latent_handover.offgrid_window_video", side_effect=_fake_offgrid_window_video),
@@ -685,9 +720,10 @@ class GenerativeExtendPinAudioTest(unittest.TestCase):
                     vae=fake_vae,
                     audio_vae=fake_audio_vae,
                     audios=None if use_timed_clip else {"audio1": raw_source},
-                    pin_target_audio=True,
+                    pin_target_audio=pin_target_audio,
                 )
 
+                positive_out = result[0]
                 latent_out = result[2]
                 segment_out = result[3]
 
@@ -701,10 +737,12 @@ class GenerativeExtendPinAudioTest(unittest.TestCase):
                 self.assertIsNotNone(prepared)
 
                 return {
+                    "positive": positive_out,
                     "segment": segment_out,
                     "latent": latent_out,
                     "pinned": captured_pins,
                     "base_start": base_start,
+                    "box_start": box_start,
                     "base_played": prior_played,
                     "anchor_ctx": anchor_ctx,
                     "new_frames": new_frames,
@@ -718,6 +756,7 @@ class GenerativeExtendPinAudioTest(unittest.TestCase):
         seg = res["segment"]
         self.assertIsNone(seg.carried_audio)
         self.assertIsNone(seg.ending_audio)
+        self.assertEqual(seg.protection_source["mode"], "continuation")
         self.assertEqual(len(res["pinned"]), 1)
 
         pin_wave = res["pinned"][0]["waveform"]
@@ -733,30 +772,37 @@ class GenerativeExtendPinAudioTest(unittest.TestCase):
         self.assertNotEqual(ch0[0], 0.0)
         self.assertEqual(ch0[-1], float(expected_first + expected_len - 1))
 
-    def test_tail_extend_wired_audio_suppresses_carry_and_slices_window(self):
-        res = self._run_timeline_execute_ge(direction="tail", use_timed_clip=False, box_carried=0)
-        seg = res["segment"]
-        self.assertIsNone(seg.carried_audio)
-        self.assertIsNone(seg.ending_audio)
-        self.assertEqual(len(res["pinned"]), 1)
+    def test_tail_extend_wired_audio_uses_clip_local_offsets(self):
+        for box_carried in (0, 22):
+            with self.subTest(box_carried=box_carried):
+                res = self._run_timeline_execute_ge(direction="tail", use_timed_clip=False, box_carried=box_carried)
+                seg = res["segment"]
+                self.assertIsNone(seg.carried_audio)
+                self.assertIsNone(seg.ending_audio)
+                self.assertGreater(res["base_start"], 0.0)
+                self.assertEqual(len(res["pinned"]), 1)
 
-        pin_wave = res["pinned"][0]["waveform"]
-        rate, fps = res["rate"], res["fps"]
-        start_sec = res["base_start"] + (res["base_played"] - res["anchor_ctx"]) / fps
-        end_sec = res["base_start"] + (res["base_played"] + res["new_frames"]) / fps
-        expected_first = round(start_sec * rate)
-        expected_len = round(end_sec * rate) - expected_first
+                pin_wave = res["pinned"][0]["waveform"]
+                rate, fps = res["rate"], res["fps"]
+                # Raw wired inputs are unsliced from sample 0 in for_box, so offsets are clip-local
+                # (relative to prior_base_ctx + base_played, never shifted by timeline base_start).
+                start_sec = (box_carried + res["base_played"] - res["anchor_ctx"]) / fps
+                end_sec = (box_carried + res["base_played"] + res["new_frames"]) / fps
+                expected_first = round(start_sec * rate)
+                expected_len = round(end_sec * rate) - expected_first
 
-        self.assertEqual(pin_wave.shape[-1], expected_len)
-        ch0 = _flat_ch0(pin_wave)
-        self.assertEqual(ch0[0], float(expected_first))
-        self.assertEqual(ch0[-1], float(expected_first + expected_len - 1))
+                self.assertEqual(pin_wave.shape[-1], expected_len)
+                ch0 = _flat_ch0(pin_wave)
+                self.assertEqual(ch0[0], float(expected_first))
+                self.assertEqual(ch0[-1], float(expected_first + expected_len - 1))
 
     def test_head_extend_continuing_clip_timed_audio_starts_at_base_start(self):
         res = self._run_timeline_execute_ge(direction="head", use_timed_clip=True, box_carried=22)
         seg = res["segment"]
         self.assertIsNone(seg.carried_audio)
         self.assertIsNone(seg.ending_audio)
+        self.assertEqual(seg.protection_source["mode"], "generative_extend_head")
+        self.assertIs(seg.protection_source["has_prefix_pin"], False)
         self.assertEqual(len(res["pinned"]), 1)
 
         pin_wave = res["pinned"][0]["waveform"]
@@ -772,24 +818,113 @@ class GenerativeExtendPinAudioTest(unittest.TestCase):
         self.assertEqual(ch0[0], float(expected_first))
         self.assertEqual(ch0[-1], float(expected_first + expected_len - 1))
 
-    def test_head_extend_continuing_clip_wired_audio_starts_at_base_start(self):
-        res = self._run_timeline_execute_ge(direction="head", use_timed_clip=False, box_carried=22)
-        seg = res["segment"]
-        self.assertIsNone(seg.carried_audio)
-        self.assertIsNone(seg.ending_audio)
-        self.assertEqual(len(res["pinned"]), 1)
+    def test_head_extend_wired_audio_aligns_suffix_anchor_clip_local(self):
+        # 1) Continuing clip (prior_base_ctx=22): stripped base_audio starts at raw sample 22/FPS,
+        # so precursor window is [(22 - new_frames)/FPS, (22 + anchor_ctx)/FPS).
+        res_cont = self._run_timeline_execute_ge(direction="head", use_timed_clip=False, box_carried=22)
+        seg_cont = res_cont["segment"]
+        self.assertIsNone(seg_cont.carried_audio)
+        self.assertIsNone(seg_cont.ending_audio)
+        self.assertEqual(seg_cont.protection_source["mode"], "generative_extend_head")
+        self.assertIs(seg_cont.protection_source["has_prefix_pin"], False)
+        self.assertEqual(len(res_cont["pinned"]), 1)
 
-        pin_wave = res["pinned"][0]["waveform"]
-        rate, fps = res["rate"], res["fps"]
-        start_sec = res["base_start"]
-        end_sec = res["base_start"] + (res["new_frames"] + res["anchor_ctx"]) / fps
-        expected_first = round(start_sec * rate)
-        expected_len = round(end_sec * rate) - expected_first
+        rate, fps = res_cont["rate"], res_cont["fps"]
+        pin_cont = res_cont["pinned"][0]["waveform"]
+        start_cont = (22 - res_cont["new_frames"]) / fps
+        end_cont = (22 + res_cont["anchor_ctx"]) / fps
+        first_cont = round(start_cont * rate)
+        len_cont = round(end_cont * rate) - first_cont
+        self.assertEqual(pin_cont.shape[-1], len_cont)
+        ch0_cont = _flat_ch0(pin_cont)
+        self.assertEqual(ch0_cont[0], float(first_cont))
+        # Suffix anchor starts at index new_frames * rate / fps -> raw sample 22 * rate / fps.
+        anchor_offset_cont = round(res_cont["new_frames"] / fps * rate)
+        self.assertEqual(ch0_cont[anchor_offset_cont], float(round(22 / fps * rate)))
+        self.assertEqual(ch0_cont[-1], float(first_cont + len_cont - 1))
 
-        self.assertEqual(pin_wave.shape[-1], expected_len)
-        ch0 = _flat_ch0(pin_wave)
-        self.assertEqual(ch0[0], float(expected_first))
-        self.assertEqual(ch0[-1], float(expected_first + expected_len - 1))
+        # 2) Fresh clip (prior_base_ctx=0): base_audio starts at raw sample 0,
+        # so precursor window is [-new_frames/FPS, anchor_ctx/FPS) with leading zeros
+        # and suffix anchor aligned with raw sample [0, anchor_ctx/FPS).
+        res_fresh = self._run_timeline_execute_ge(direction="head", use_timed_clip=False, box_carried=0)
+        seg_fresh = res_fresh["segment"]
+        self.assertIsNone(seg_fresh.carried_audio)
+        self.assertIsNone(seg_fresh.ending_audio)
+        self.assertEqual(seg_fresh.protection_source["mode"], "generative_extend_head")
+        self.assertIs(seg_fresh.protection_source["has_prefix_pin"], False)
+        self.assertEqual(len(res_fresh["pinned"]), 1)
+
+        pin_fresh = res_fresh["pinned"][0]["waveform"]
+        start_fresh = -res_fresh["new_frames"] / fps
+        end_fresh = res_fresh["anchor_ctx"] / fps
+        len_fresh = round(end_fresh * rate) - round(start_fresh * rate)
+        self.assertEqual(pin_fresh.shape[-1], len_fresh)
+        ch0_fresh = _flat_ch0(pin_fresh)
+        lead_zeros = round(0.0 * rate) - round(start_fresh * rate)
+        self.assertEqual(ch0_fresh[0], 0.0)
+        self.assertEqual(ch0_fresh[lead_zeros - 1], 0.0)
+        self.assertEqual(ch0_fresh[lead_zeros], 0.0)
+        self.assertEqual(ch0_fresh[lead_zeros + 1], 1.0)
+        self.assertEqual(ch0_fresh[-1], float(round(end_fresh * rate) - 1))
+
+    def test_pin_target_audio_false_preserves_ge_carry_audio(self):
+        # Tail extend with pin_target_audio=False keeps carried_audio intact and skips pinning.
+        res_tail = self._run_timeline_execute_ge(
+            direction="tail", use_timed_clip=True, box_carried=0, pin_target_audio=False
+        )
+        self.assertIsNotNone(res_tail["segment"].carried_audio)
+        self.assertGreater(res_tail["segment"].carried_ticks, 0)
+        self.assertEqual(len(res_tail["pinned"]), 0)
+
+        # Head extend with pin_target_audio=False keeps ending_audio intact and skips pinning.
+        res_head = self._run_timeline_execute_ge(
+            direction="head", use_timed_clip=True, box_carried=0, pin_target_audio=False
+        )
+        self.assertIsNotNone(res_head["segment"].ending_audio)
+        self.assertEqual(res_head["segment"].protection_source["mode"], "generative_extend_head")
+        self.assertEqual(len(res_head["pinned"]), 0)
+
+    def test_audio_continuation_guide_skipped_when_pin_target_audio_true(self):
+        for direction in ("tail", "head"):
+            with self.subTest(direction=direction):
+                res = self._run_timeline_execute_ge(
+                    direction=direction,
+                    use_timed_clip=True,
+                    box_carried=0,
+                    pin_target_audio=True,
+                    audio_continuation="guide",
+                )
+                seg = res["segment"]
+                self.assertIsNone(seg.carried_audio)
+                self.assertIsNone(seg.ending_audio)
+                self.assertEqual(seg.audio_continuation, "freeze")
+                self.assertNotIn("cond_audio", res["positive"][0][1])
+
+    def test_tracks_mode_trim_in_head_and_tail_extend_pinning(self):
+        for direction in ("tail", "head"):
+            with self.subTest(direction=direction):
+                res = self._run_timeline_execute_ge(
+                    direction=direction,
+                    use_timed_clip=True,
+                    box_carried=0,
+                    tracks_trim_in=12,
+                )
+                rate, fps = res["rate"], res["fps"]
+                # Verify tracks-mode trim_in shifts base_start earlier than box_start.
+                self.assertAlmostEqual(res["base_start"], res["box_start"] - 12 / fps, places=6)
+                pin_wave = res["pinned"][0]["waveform"]
+                if direction == "head":
+                    start_sec = res["base_start"]
+                    end_sec = res["base_start"] + (res["new_frames"] + res["anchor_ctx"]) / fps
+                else:
+                    start_sec = res["base_start"] + (res["base_played"] - res["anchor_ctx"]) / fps
+                    end_sec = res["base_start"] + (res["base_played"] + res["new_frames"]) / fps
+                expected_first = round(start_sec * rate)
+                expected_len = round(end_sec * rate) - expected_first
+                self.assertEqual(pin_wave.shape[-1], expected_len)
+                ch0 = _flat_ch0(pin_wave)
+                self.assertEqual(ch0[0], float(expected_first))
+                self.assertEqual(ch0[-1], float(expected_first + expected_len - 1))
 
     def test_normal_render_keeps_full_box_pin_behavior(self):
         res = self._run_timeline_execute_ge(direction="tail", use_timed_clip=True, box_carried=22, ge_active=False)
