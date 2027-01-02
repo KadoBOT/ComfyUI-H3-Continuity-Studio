@@ -33,6 +33,7 @@ from tools.training.config import (
     resolve_runtime_plan,
     split_checkpoint_spec,
 )
+from tools.training import gates as _gates
 from tools.training.gates import (
     DIT_LORA_REGRESSION_METRICS,
     _check_dit_lora_regression,
@@ -1725,35 +1726,48 @@ def train_dit_lora(
         best_restored = False
         if (
             eval_geom_matches
+            and val_eval_windows > 0
             and ckpt_best_step is not None
             and int(ckpt_best_step) <= resumed_step
             and isinstance(ckpt_best_metrics, dict)
             and ckpt_best_score is not None
             and math.isfinite(float(ckpt_best_score))
         ):
-            best_step_int = int(ckpt_best_step)
-            restored_best_src: Path | None = None
-            for cand_best in (
-                w_path.parent / f"best_step_{best_step_int:04d}.safetensors",
-                w_path.parent / "best.safetensors",
-            ):
-                if _verify_best_checkpoint_metadata(
-                    cand_best,
-                    expected_recipe=recipe.name,
-                    expected_best_step=best_step_int,
+            restored_passed, restored_reasons, restored_score = _gates._check_dit_lora_regression(
+                before,
+                dict(ckpt_best_metrics),
+            )
+            if not restored_passed or not math.isfinite(restored_score):
+                print(
+                    f"[dit_lora] warning: discarding restored best checkpoint at step {int(ckpt_best_step)} "
+                    f"after revalidation against current gate rules: {'; '.join(restored_reasons) or 'invalid score'}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            else:
+                best_step_int = int(ckpt_best_step)
+                restored_best_src: Path | None = None
+                for cand_best in (
+                    w_path.parent / f"best_step_{best_step_int:04d}.safetensors",
+                    w_path.parent / "best.safetensors",
                 ):
-                    restored_best_src = cand_best
-                    break
-            if restored_best_src is not None:
-                dst_best_step_path = checkpoints_dir / f"best_step_{best_step_int:04d}.safetensors"
-                if restored_best_src.resolve() != best_ckpt_path.resolve():
-                    _atomic_copy_file(restored_best_src, best_ckpt_path)
-                if restored_best_src.resolve() != dst_best_step_path.resolve():
-                    _atomic_copy_file(restored_best_src, dst_best_step_path)
-                best_step = best_step_int
-                best_metrics = dict(ckpt_best_metrics)
-                best_score = float(ckpt_best_score)
-                best_restored = True
+                    if _verify_best_checkpoint_metadata(
+                        cand_best,
+                        expected_recipe=recipe.name,
+                        expected_best_step=best_step_int,
+                    ):
+                        restored_best_src = cand_best
+                        break
+                if restored_best_src is not None:
+                    dst_best_step_path = checkpoints_dir / f"best_step_{best_step_int:04d}.safetensors"
+                    if restored_best_src.resolve() != best_ckpt_path.resolve():
+                        _atomic_copy_file(restored_best_src, best_ckpt_path)
+                    if restored_best_src.resolve() != dst_best_step_path.resolve():
+                        _atomic_copy_file(restored_best_src, dst_best_step_path)
+                    best_step = best_step_int
+                    best_metrics = dict(ckpt_best_metrics)
+                    best_score = float(restored_score)
+                    best_restored = True
         if not best_restored:
             best_step = None
             best_metrics = None
@@ -1887,11 +1901,22 @@ def train_dit_lora(
         def _fmt_metric(v: float | None) -> str:
             return "n/a" if v is None else f"{v:.5f}"
 
+        euler_log_fields = (
+            ("val_euler_x0_mse", "euler_x0_mse"),
+            ("val_euler_cross_seam_velocity_l1", "euler_vel_l1"),
+            ("val_euler_hf_grad_ratio", "euler_hf_ratio"),
+        )
+        euler_parts = [
+            f" {label}={_fmt_metric(val_metrics.get(key))}"
+            for key, label in euler_log_fields
+            if key in val_metrics
+        ]
         print(
             f"[dit_lora] eval step {step_num}/{total_steps} [{status_tag}] "
             f"x0_mse={_fmt_metric(val_metrics.get('val_post_seam_x0_mse'))} "
             f"vel_l1={_fmt_metric(val_metrics.get('val_cross_seam_velocity_l1'))} "
-            f"rf_mse={_fmt_metric(val_metrics.get('val_rf_velocity_mse'))}",
+            f"rf_mse={_fmt_metric(val_metrics.get('val_rf_velocity_mse'))}"
+            f"{''.join(euler_parts)}",
             file=sys.stderr,
             flush=True,
         )

@@ -1,17 +1,16 @@
 # Takes
 
 Each new render of a box moves the one before it into the sequence folder's `takes/`, and a new render of a bridge
-does the same for the bridge. The Studio's Box tab lists those takes: it plays them beside the take in use, puts one
+does the same for the bridge. The Studio's Takes tab lists those takes: it plays them beside the take in use, puts one
 back in place without rendering, renders several at once and deletes the ones you don't need. A Timeline whose takes
 you never open renders exactly as before.
 
 ## The Takes section
 
-In the Studio (**Open Studio** on the Timeline node), select a box and open the Box tab. A **Takes** section ends the
-tab when the box has a take in use or saved takes, and a bridge before the box has its own under the bridge's panel,
-**Takes of the bridge before box N**. The first line is the take in use, such as "In use: rendered 10-06 14:03 · seed
-1234". Then come the other takes, newest first, each with when it was rendered, its seed, whether it can be used, and
-**Play**, **Use** and **Delete**.
+In the Studio (**Open Studio** on the Timeline node), select a clip and open the **Takes** tab. A bridge before the
+clip has its own list under the bridge's panel, **Takes of the bridge before box N** (for current Studio UI controls,
+ratings, tags, comping, and shortcuts, see [the Takes guide](../guide/continuity/takes.md)). Each take entry records
+when it was rendered, its seed, whether it can be used, and how it was made:
 
 Under the take in use and under each take, a line says how it was made, such as "1280×720 · 97 frames at 24 fps ·
 Model: h3_video · LoRAs: detail (0.8), style (1)". The size, length and frame rate are those of the take's video. The
@@ -84,16 +83,20 @@ own take when they ask for the status, so the take in use can go back and forth.
 
 ## Comparing takes
 
-**Play** on a row shows that take in the Studio's player, with a badge such as "Box 3 · take rendered 10-06 13:50 ·
-seed 999". **Switch** flips to the take in use at the same moment, playing or paused as it was, and back again, so two
-takes can be compared shot by shot. Selecting another box plays that box's own take. **Pin for…** shows only on the
-take in use (**Box take**).
+Studio compares clip, bridge, and patch takes inline inside the Stage viewport via `ComparePlayer`
+(`web/h3c_compare_player.mjs`) whenever at least two playable takes exist:
 
-The take in use has no Play of its own: the player's **Clip N · active take** button shows it. When the selected box
-gets another take in use, because it rendered or an Undo put a take back, the player leaves the played take and shows
-the take in use. The Studio also remembers what it played when it closes; if the box rendered from the node meanwhile
-(**Generate clip N**), it opens on the new take rather than on the take played before or on the full video. While the
-Studio is open, a full video that is playing keeps playing.
+- **Entry points**: **Compare A/B** in the Stage toolbar or Takes section header (or **Compare** on an individual saved
+  take row) launches inline comparison while preserving the current timestamp and play/pause state; **Exit compare** (or
+  **Exit** / `Esc`) returns to the previous Stage view.
+- **Capabilities**: synchronized Side-by-side, Wipe, and Flip layouts, arbitrary **Take A** / **Take B** pickers,
+  **Audio** (`A`, `B`, or `Mute`), preceding-footage **Lead-in** pre-roll, clip `[In, Out]` range looping, and
+  **Use Take B** promotion.
+
+When the selected box gets a new take in use (from a render or an Undo follow restore), the player switches back to the
+take in use—both while Studio is open and when reopening Studio after a node-triggered render. For full comparison
+controls, keyboard shortcuts, and non-destructive take comping, see
+[Compare takes and comp into a clip](../guide/continuity/takes.md#compare-takes-and-comp-into-a-clip).
 
 ## Making several takes
 

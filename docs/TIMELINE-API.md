@@ -106,6 +106,12 @@ unlocks the track in that same request (`"locked": false` is normalized to
 omitted on save). Legacy timelines without `"locked"` fields load and save
 normally as unlocked.
 
+Each clip in `timeline.boxes[]` also accepts an optional `"color"` label
+(`box.color`, a `#RRGGBB` hex string normalized to uppercase; omitted, empty,
+or `null` clears the label). Setting or changing `box.color` is a visual
+organization tag on the Timeline and Storyboard views and does not alter render
+fingerprints or invalidate existing takes.
+
 Plan body: `{"expected_revision":1,"selection":{"kind":"all"}}`.
 For a box use `{"kind":"boxes","ids":["opening"],"rerender":true}`. The plan
 reports required dependency closure, blocked reasons, reuse, native frame ranges,
@@ -237,7 +243,12 @@ the `expected_revision` and lease guard (409 `revision_conflict` or
 `project_busy`), returning immutable snapshot artifact(s). Set `kind` to `video`
 (default; delivery MP4/MOV options, mastering and optional stems/subtitles),
 `stems` (separated audio stem artifacts), `interchange` (NLE timeline export) or
-`subtitles` (SRT/VTT caption export).
+`subtitles` (SRT/VTT caption export). For `video`, `stems`, and `interchange`
+(when `include_stems=true`), optional boolean `room_tone_matching` defaults to
+`true`, applying scene-scoped O(N) room-tone matching and equal-power boundary
+cross-bedding to generated clip audio across same-scene cuts while isolating
+`new_scene` boundaries with micro-declick; pass `"room_tone_matching": false`
+to opt out for raw diagnostic exports.
 
 GET `/projects/{id}/workflow` exports a complete editable workflow, defaulting to
 `mode=fork`. Import assigns a new unmanaged sequence once. For shared editing,
