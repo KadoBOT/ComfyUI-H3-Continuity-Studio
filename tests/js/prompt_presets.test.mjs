@@ -723,8 +723,9 @@ test('TimelineEditor read-only timeline allows browsing/searching presets while 
   assert.equal(bar.els.listEl.childNodes.length, 1);
   const row = bar.els.listEl.childNodes[0];
   assert.equal(row.dataset.presetId, 'ws_ro');
-  const [applyBtn, deleteBtn] = row.childNodes[1].childNodes;
+  const [applyBtn, editBtn, deleteBtn] = row.childNodes[1].childNodes;
   assert.equal(applyBtn.disabled, true);
+  assert.equal(editBtn.disabled, true);
   assert.equal(deleteBtn.disabled, true);
   assert.equal(bar.applyPreset(db[0]), false);
   assert.equal(await bar.deletePreset(db[0]), false);
@@ -931,7 +932,7 @@ test('PromptPresetsBar guards async races across refresh, savePreset, deletePres
   bar.open('browse');
   const getDeleteBtn = () => {
     const row = bar.els.listEl.childNodes.find(r => r.dataset?.presetId === 'saved_1');
-    return row?.childNodes?.[1]?.childNodes?.[1];
+    return row?.childNodes?.[1]?.childNodes?.[2];
   };
   const delBtn = getDeleteBtn();
   assert.ok(delBtn);
@@ -1412,7 +1413,7 @@ test('PromptPresetsBar traps Tab/Shift+Tab focus inside aria-modal dialog, track
   }
 });
 
-test('PromptPresetsBar assigns unique WCAG-compliant aria-label values to Apply and Delete buttons in idle, deleting, and fallback states', async () => {
+test('PromptPresetsBar assigns unique WCAG-compliant aria-label values to Apply, Edit, and Delete buttons in idle, deleting, and fallback states', async () => {
   installDom();
   let resolveDelete;
   const fetchImpl = async (url, init = {}) => {
@@ -1456,23 +1457,29 @@ test('PromptPresetsBar assigns unique WCAG-compliant aria-label values to Apply 
   const rowById = (id) => bar.els.listEl.childNodes.find(r => r.dataset?.presetId === id);
   const namedRow = rowById('ws_named');
   const namedApply = namedRow.childNodes[1].childNodes[0];
-  const namedDel = namedRow.childNodes[1].childNodes[1];
+  const namedEdit = namedRow.childNodes[1].childNodes[1];
+  const namedDel = namedRow.childNodes[1].childNodes[2];
 
   assert.equal(namedApply.textContent, 'Apply');
   assert.equal(namedApply.getAttribute('aria-label'), 'Apply Neon Rain');
-  assert.equal(namedApply.title, 'Apply "  Neon Rain  " look fields to this clip');
+  assert.equal(namedApply.title, 'Apply "  Neon Rain  " moodboard to this clip');
+  assert.equal(namedEdit.textContent, 'Edit');
+  assert.equal(namedEdit.getAttribute('aria-label'), 'Edit Neon Rain');
+  assert.equal(namedEdit.title, 'Edit workspace moodboard "  Neon Rain  "');
   assert.equal(namedDel.textContent, 'Delete');
   assert.equal(namedDel.getAttribute('aria-label'), 'Delete Neon Rain');
-  assert.equal(namedDel.title, 'Delete workspace preset "  Neon Rain  "');
+  assert.equal(namedDel.title, 'Delete workspace moodboard "  Neon Rain  "');
 
-  // Empty/whitespace title falls back to "preset" without trailing spaces
+  // Empty/whitespace title falls back to "moodboard" without trailing spaces
   const blankRow = rowById('ws_blank');
   const blankApply = blankRow.childNodes[1].childNodes[0];
-  const blankDel = blankRow.childNodes[1].childNodes[1];
-  assert.equal(blankApply.getAttribute('aria-label'), 'Apply preset');
-  assert.equal(blankDel.getAttribute('aria-label'), 'Delete preset');
+  const blankEdit = blankRow.childNodes[1].childNodes[1];
+  const blankDel = blankRow.childNodes[1].childNodes[2];
+  assert.equal(blankApply.getAttribute('aria-label'), 'Apply moodboard');
+  assert.equal(blankEdit.getAttribute('aria-label'), 'Edit moodboard');
+  assert.equal(blankDel.getAttribute('aria-label'), 'Delete moodboard');
 
-  // Built-in presets also get unique Apply aria-labels starting with visible text
+  // Built-in moodboards also get unique Apply aria-labels starting with visible text
   const builtin0 = BUILTIN_PROMPT_PRESETS[0];
   const builtinRow = rowById(builtin0.id);
   const builtinApply = builtinRow.childNodes[1].childNodes[0];
@@ -1481,7 +1488,9 @@ test('PromptPresetsBar assigns unique WCAG-compliant aria-label values to Apply 
 
   // Deleting state updates aria-label to start with visible "Deleting…" text and preserves aria-busy="true"
   const pendingDel = bar.deletePreset(bar._presets.find(p => p.id === 'ws_named'));
-  const deletingDelBtn = rowById('ws_named').childNodes[1].childNodes[1];
+  const deletingEditBtn = rowById('ws_named').childNodes[1].childNodes[1];
+  const deletingDelBtn = rowById('ws_named').childNodes[1].childNodes[2];
+  assert.equal(deletingEditBtn.disabled, true);
   assert.equal(deletingDelBtn.textContent, 'Deleting…');
   assert.equal(deletingDelBtn.getAttribute('aria-busy'), 'true');
   assert.equal(deletingDelBtn.getAttribute('aria-label'), 'Deleting… Neon Rain');
@@ -1689,4 +1698,260 @@ test('PromptPresetsBar saves moodboard with style images & LoRAs, renders thumbn
   assert.match(editor.bulkInspector.moodboardBar.els.warningEl.textContent, /missing_grade\.safetensors/);
 
   editor.destroy();
+});
+
+test('savePromptPreset omits fields, style_images, and clip_loras on PUT when caller does not pass them', async () => {
+  const sent = [];
+  const mockFetch = async (url, init = {}) => {
+    sent.push({url, method: init.method, body: JSON.parse(init.body)});
+    return {ok: true, json: async () => ({ok: true, preset: {id: 'ws_1', ...JSON.parse(init.body)}})};
+  };
+
+  // Metadata-only PUT omits fields, style_images, and clip_loras
+  await savePromptPreset(mockFetch, {
+    id: 'ws_1',
+    title: 'Renamed Moodboard',
+    category: 'lighting',
+    description: 'Updated note',
+  });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].method, 'PUT');
+  assert.equal(sent[0].url, '/h3c/prompt-presets/ws_1');
+  assert.equal('fields' in sent[0].body, false);
+  assert.equal('style_images' in sent[0].body, false);
+  assert.equal('clip_loras' in sent[0].body, false);
+
+  // POST without fields still sends fields: {}
+  await savePromptPreset(mockFetch, {title: 'New Moodboard'});
+  assert.equal(sent[1].method, 'POST');
+  assert.deepEqual(sent[1].body.fields, {});
+});
+
+test('PromptPresetsBar unifies Moodboard labels, formats singular/plural clip counts, and replaces broken thumbnails with accessible fallbacks', async () => {
+  installEditorDom();
+  const spec = makeStructuredSpec();
+  const clip1 = {id: 'b1', frames: 48, prompt_spec: spec, prompt: compilePromptSpec(spec)};
+  const clip2 = {id: 'b2', frames: 48, prompt_spec: spec, prompt: compilePromptSpec(spec)};
+  const editor = {
+    readOnly: [],
+    rawPrompt: false,
+    selected: 0,
+    selectedIds: new Set(['b1']),
+    state: {
+      version: 1,
+      pictures: [{slot: 'image17', file: {filename: 'missing_ref.png', type: 'input'}, title: 'Broken Ref'}],
+      boxes: [clip1, clip2],
+    },
+    video: () => clip1,
+    box: () => clip1,
+    tags: () => [],
+    host: {
+      promptPresetFetch: null,
+      viewUrl: (f) => `/view?filename=${f.filename}`,
+      undoStep: () => {},
+    },
+    applyPromptSpec: () => true,
+  };
+
+  // Single-clip unified labels
+  const singleBar = new PromptPresetsBar(editor);
+  singleBar.render();
+  assert.equal(singleBar.els.triggerLabel.textContent, 'Moodboards');
+  assert.equal(singleBar.els.saveBtn.textContent, 'Save Moodboard');
+  assert.equal(singleBar.els.popover.getAttribute('aria-label'), 'Moodboards');
+  assert.equal(singleBar.els.searchInput.getAttribute('aria-label'), 'Search moodboards');
+  assert.equal(singleBar.els.titleInput.getAttribute('aria-label'), 'Moodboard name');
+  assert.equal(singleBar.els.catSelect.getAttribute('aria-label'), 'Moodboard category');
+  assert.equal(singleBar.els.descInput.getAttribute('aria-description'), 'Moodboard description');
+
+  // Empty name validation uses Moodboard copy
+  singleBar.open('save');
+  singleBar.els.titleInput.value = '';
+  assert.equal(await singleBar.savePreset(), false);
+  assert.equal(singleBar.els.saveStatus.textContent, 'Enter a moodboard name.');
+
+  // Save-grid thumbnail error replaces <img> with fixed-size accessible fallback placeholder
+  const findAllNodes = (node, pred) => {
+    const out = [];
+    if (pred(node)) out.push(node);
+    for (const c of node?.childNodes ?? []) out.push(...findAllNodes(c, pred));
+    return out;
+  };
+  const saveImgs = findAllNodes(singleBar.els.mediaGrid, (n) => n.tagName === 'IMG' && n.classList?.contains('h3pf-preset-media-thumb'));
+  assert.equal(saveImgs.length, 1);
+  saveImgs[0].dispatchEvent({type: 'error'});
+  assert.equal(findAllNodes(singleBar.els.mediaGrid, (n) => n.tagName === 'IMG').length, 0);
+  const saveFallbacks = findAllNodes(singleBar.els.mediaGrid, (n) => n.classList?.contains('h3pf-preset-media-thumb') && n.classList?.contains('is-fallback'));
+  assert.equal(saveFallbacks.length, 1);
+  assert.equal(saveFallbacks[0].getAttribute('role'), 'img');
+  assert.match(saveFallbacks[0].getAttribute('aria-label'), /Missing style reference: Broken Ref/);
+  assert.match(saveFallbacks[0].title, /Missing style reference: Broken Ref/);
+
+  // Browse-list thumbnail error replaces <img> with fixed-size accessible fallback placeholder
+  singleBar._presets = [
+    {
+      id: 'ws_broken',
+      title: 'Broken Thumb Look',
+      builtin: false,
+      fields: {style: '35mm'},
+      style_images: [{filename: 'gone.png', title: 'Missing Key', media_url: '/h3c/prompt-presets/ws_broken/media/gone.png'}],
+      clip_loras: [],
+    },
+  ];
+  singleBar.open('browse');
+  const browseImgs = findAllNodes(singleBar.els.listEl, (n) => n.tagName === 'IMG' && n.classList?.contains('h3pf-preset-thumb'));
+  assert.equal(browseImgs.length, 1);
+  browseImgs[0].dispatchEvent({type: 'error'});
+  assert.equal(findAllNodes(singleBar.els.listEl, (n) => n.tagName === 'IMG').length, 0);
+  const browseFallbacks = findAllNodes(singleBar.els.listEl, (n) => n.classList?.contains('h3pf-preset-thumb') && n.classList?.contains('is-fallback'));
+  assert.equal(browseFallbacks.length, 1);
+  assert.equal(browseFallbacks[0].getAttribute('role'), 'img');
+  assert.match(browseFallbacks[0].getAttribute('aria-label'), /Missing style reference: Missing Key/);
+  singleBar.destroy();
+
+  // Bulk singular vs plural clip counts in trigger label and Apply tooltip
+  const bulkBar = new PromptPresetsBar(editor, {bulk: true});
+  bulkBar._presets = [{id: 'ws_1', title: 'Noir', builtin: false, fields: {style: 'Noir'}}];
+  bulkBar._open = true;
+  bulkBar._renderPopover();
+  assert.equal(bulkBar.els.triggerLabel.textContent, 'Apply Moodboard (1 clip)');
+  const applyOne = bulkBar.els.listEl.childNodes[0].childNodes[1].childNodes[0];
+  assert.equal(applyOne.title, 'Apply "Noir" moodboard to 1 clip');
+
+  editor.selectedIds = new Set(['b1', 'b2']);
+  bulkBar.render();
+  assert.equal(bulkBar.els.triggerLabel.textContent, 'Apply Moodboard (2 clips)');
+  const applyTwo = bulkBar.els.listEl.childNodes[0].childNodes[1].childNodes[0];
+  assert.equal(applyTwo.title, 'Apply "Noir" moodboard to 2 clips');
+  bulkBar.destroy();
+});
+
+test('PromptPresetsBar inline Edit updates workspace moodboard metadata in place via PUT and supports optional clip recapture', async () => {
+  installEditorDom();
+  const putRequests = [];
+  const db = [
+    {
+      id: 'ws_edit_1',
+      title: 'Original Mood',
+      category: 'look',
+      description: 'First note',
+      builtin: false,
+      fields: {style: 'Original 35mm'},
+      style_images: [{filename: 'stored_ref.png', title: 'Stored Ref', media_url: '/h3c/prompt-presets/ws_edit_1/media/stored_ref.png'}],
+      clip_loras: [{name: 'stored.safetensors', strength_model: 0.7, enabled: true}],
+    },
+  ];
+  const mockFetch = async (url, init = {}) => {
+    const method = (init.method || 'GET').toUpperCase();
+    if (method === 'GET' && url.startsWith('/h3c/prompt-presets')) {
+      return {ok: true, json: async () => ({ok: true, presets: db.map(p => structuredClone(p))})};
+    }
+    if (method === 'PUT' && url.startsWith('/h3c/prompt-presets/')) {
+      const id = decodeURIComponent(url.slice('/h3c/prompt-presets/'.length));
+      const body = JSON.parse(init.body);
+      putRequests.push({id, body});
+      const existing = db.find(p => p.id === id);
+      const updated = {
+        ...existing,
+        title: body.title ?? existing.title,
+        category: body.category ?? existing.category,
+        description: body.description ?? existing.description,
+        fields: 'fields' in body ? body.fields : existing.fields,
+        style_images: 'style_images' in body ? body.style_images : existing.style_images,
+        clip_loras: 'clip_loras' in body ? body.clip_loras : existing.clip_loras,
+      };
+      db[0] = updated;
+      return {ok: true, json: async () => ({ok: true, preset: structuredClone(updated)})};
+    }
+    return {ok: false, json: async () => ({ok: false, error: 'Not found'})};
+  };
+
+  const spec = makeStructuredSpec();
+  spec.shots[0].style = 'Recaptured 65mm';
+  const clip = {
+    id: 'b1',
+    frames: 48,
+    prompt_spec: spec,
+    prompt: compilePromptSpec(spec),
+    lora_overrides: [{name: 'fresh_clip.safetensors', strength_model: 0.9, enabled: true}],
+  };
+  const editor = {
+    readOnly: [],
+    rawPrompt: false,
+    selected: 0,
+    state: {
+      version: 1,
+      pictures: [{slot: 'image17', file: {filename: 'clip_ref.png', type: 'input'}, title: 'Clip Ref'}],
+      boxes: [clip],
+    },
+    video: () => clip,
+    box: () => clip,
+    tags: () => [],
+    host: {promptPresetFetch: mockFetch, viewUrl: (f) => `/view?filename=${f.filename}`, undoStep: () => {}},
+    applyPromptSpec: () => true,
+  };
+
+  const bar = new PromptPresetsBar(editor);
+  bar.render();
+  bar._lastPresetTitle = 'Original Mood';
+  bar.open('browse');
+  await new Promise(r => setTimeout(r, 0));
+
+  // Click Edit on workspace row -> opens inline form pre-filled inside the popover
+  const row = bar.els.listEl.childNodes.find(r => r.dataset?.presetId === 'ws_edit_1');
+  const editBtn = row.childNodes[1].childNodes[1];
+  assert.equal(editBtn.textContent, 'Edit');
+  editBtn.click();
+
+  assert.equal(bar._open, true);
+  assert.equal(bar._mode, 'edit');
+  assert.equal(bar.els.saveForm.hidden, false);
+  assert.equal(bar.els.browseWrap.hidden, true);
+  assert.equal(bar.els.titleInput.value, 'Original Mood');
+  assert.equal(bar.els.catSelect.value, 'look');
+  assert.equal(bar.els.descInput.value, 'First note');
+  assert.equal(bar.els.confirmSaveBtn.textContent, 'Update moodboard');
+  assert.equal(bar.els.recaptureWrap.hidden, false);
+  assert.equal(bar.els.recaptureCheck.checked, false);
+  assert.equal(bar.els.checksWrap.hidden, true);
+
+  // Cancel in edit mode returns to browse without closing popover
+  bar.els.cancelSaveBtn.click();
+  assert.equal(bar._open, true);
+  assert.equal(bar._mode, 'browse');
+
+  // Re-open Edit and save metadata-only rename -> PUT omits fields, style_images, clip_loras
+  bar.els.listEl.childNodes.find(r => r.dataset?.presetId === 'ws_edit_1').childNodes[1].childNodes[1].click();
+  bar.els.titleInput.value = 'Renamed Mood';
+  bar.els.catSelect.value = 'lighting';
+  bar.els.descInput.value = 'Updated description';
+  assert.equal(await bar.savePreset(), true);
+
+  assert.equal(putRequests.length, 1);
+  assert.equal(putRequests[0].id, 'ws_edit_1');
+  assert.equal(putRequests[0].body.title, 'Renamed Mood');
+  assert.equal(putRequests[0].body.category, 'lighting');
+  assert.equal(putRequests[0].body.description, 'Updated description');
+  assert.equal('fields' in putRequests[0].body, false);
+  assert.equal('style_images' in putRequests[0].body, false);
+  assert.equal('clip_loras' in putRequests[0].body, false);
+  assert.equal(db.length, 1, 'Inline edit must not duplicate the moodboard');
+  assert.equal(db[0].style_images.length, 1, 'Stored style images preserved on metadata edit');
+  assert.equal(db[0].clip_loras[0].name, 'stored.safetensors', 'Stored LoRAs preserved on metadata edit');
+  assert.equal(bar._lastPresetTitle, 'Renamed Mood');
+  assert.equal(bar._mode, 'browse');
+
+  // Re-open Edit and enable recapture -> overwrites fields, style_images, clip_loras from active clip
+  bar.els.listEl.childNodes.find(r => r.dataset?.presetId === 'ws_edit_1').childNodes[1].childNodes[1].click();
+  bar.els.recaptureCheck.checked = true;
+  bar.els.recaptureCheck.dispatchEvent({type: 'change'});
+  assert.equal(bar.els.checksWrap.hidden, false);
+  assert.equal(bar.els.loraSection.hidden, false);
+  assert.equal(await bar.savePreset(), true);
+
+  assert.equal(putRequests.length, 2);
+  assert.equal(putRequests[1].body.fields.style, 'Recaptured 65mm');
+  assert.equal(putRequests[1].body.clip_loras[0].name, 'fresh_clip.safetensors');
+  assert.equal(db.length, 1);
+  bar.destroy();
 });

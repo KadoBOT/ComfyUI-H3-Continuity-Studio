@@ -57,18 +57,25 @@ Workspace prompt presets act as reusable **visual style moodboards** that bundle
 
 ### Where to open Moodboards
 
-- **Single clip (`Clip` tab):** Directly below the clip prompt header sits the **Presets** and **Save Look from Clip** bar. Open **Presets** to search or filter (**All**, **Workspace**, **Built-in**) across read-only built-in presets and saved workspace moodboards, preview style image thumbnail strips and LoRA pills, and click **Apply** (or **Delete** on workspace moodboards). Click **Save Look from Clip** to capture the current clip's look.
-- **Multiple clips (`Bulk Inspector`):** Select two or more clips on the Timeline to open the **Bulk Inspector**, scroll to **Visual look / Moodboards**, and click **Apply Moodboard** → **Apply to N** to apply a preset or moodboard across every selected clip in a single undo step.
+- **Single clip (`Clip` tab):** Directly below the clip prompt header sits the **Moodboards** and **Save Moodboard** bar. Open **Moodboards** to search or filter (**All**, **Workspace**, **Built-in**) across read-only built-in presets and saved workspace moodboards, preview style image thumbnail strips and LoRA pills, and click **Apply** (or **Edit** / **Delete** on workspace moodboards). Click **Save Moodboard** to capture the current clip's look.
+- **Multiple clips (`Bulk Inspector`):** Select two or more clips on the Timeline to open the **Bulk Inspector**, scroll to **Moodboards**, and click **Apply Moodboard (N clips)** → **Apply to N** to apply a preset or moodboard across every selected clip in a single undo step.
 
-### Saving a look (`Save Look from Clip`)
+### Saving a moodboard (`Save Moodboard`)
 
-Click **Save Look from Clip** on any clip to open the save form, enter a **Moodboard / preset name**, pick a **Category** (`Look`, `Lighting`, `Camera`, or `Framing`), and optionally add a short description:
+Click **Save Moodboard** on any clip to open the save form, enter a **Moodboard name**, pick a **Category** (`Look`, `Lighting`, `Camera`, or `Framing`), and optionally add a short description:
 
 - **Prompt look fields:** Choose any combination of **Style**, **Lighting**, **Camera**, and **Framing**. Narrative fields (`subject_state`, `action_chain`, `dialogue`) are never captured.
 - **Style reference images (up to 16):** Tick the project pictures to bundle under **Style reference images** (pictures already mentioned with `@imageN` in the clip's prompt or used as the clip's first/last frame are pre-checked). Only allowlisted image formats (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.bmp`) are accepted.
 - **Clip LoRAs (up to 16):** Tick **Include clip LoRAs** to bundle the clip's per-clip `lora_overrides` (LoRA filename, `strength_model`, optional `strength_clip`, and `enabled` state).
 
 You can save any non-empty combination of look fields, style reference images, and/or clip LoRAs—text-only presets continue to work as before.
+
+### Editing a workspace moodboard (`Edit`)
+
+Click **Edit** on any workspace moodboard row in the **Moodboards** popover to update it in place without leaving the popover:
+
+- **Rename or recategorize without overwriting assets:** Edit the **Moodboard name**, **Category**, or **Description** and click **Update moodboard**. Stored look fields, style reference images, and clip LoRAs are preserved untouched.
+- **Recapture from the active clip:** Tick **Update fields, reference images, and LoRAs from current clip** to reveal the field, style image, and clip LoRA selectors for the active clip, adjust what should be captured, and click **Update moodboard**. Click **Cancel** to return to the browse list.
 
 ### Applying a moodboard
 
