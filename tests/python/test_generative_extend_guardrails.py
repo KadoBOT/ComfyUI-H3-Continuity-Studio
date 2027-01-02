@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
 import os
@@ -11,11 +12,20 @@ import types
 import unittest
 from unittest import mock
 
+import h3_continuity
 from h3_continuity import generative_extend as ge
 
 
-def _ensure_optional_stubs() -> None:
-    """Install minimal stubs for optional ComfyUI runtime deps only when absent in a pure-Python sandbox."""
+@contextlib.contextmanager
+def _optional_stubs():
+    """Use real ComfyUI CPU when COMFY_ROOT is set; otherwise scope minimal stubs cleanly."""
+    if os.environ.get("COMFY_ROOT"):
+        from tests.continuity_support import enable_comfy_cpu
+
+        enable_comfy_cpu()
+        yield
+        return
+
     needed = (
         "numpy",
         "torch",
@@ -44,62 +54,80 @@ def _ensure_optional_stubs() -> None:
         "aiohttp",
         "yaml",
     )
-    for name in needed:
-        if name in sys.modules:
-            continue
-        try:
-            __import__(name)
-            continue
-        except ImportError:
-            pass
-        mod = types.ModuleType(name)
-        mod.__path__ = []  # type: ignore[attr-defined]
-        if name == "numpy":
-            mod.array = lambda *_a, **_kw: None  # type: ignore[attr-defined]
-            mod.ndarray = object  # type: ignore[attr-defined]
-            mod.float32 = float  # type: ignore[attr-defined]
-            mod.float64 = float  # type: ignore[attr-defined]
-            mod.linalg = types.SimpleNamespace(inv=lambda *_a, **_kw: None)  # type: ignore[attr-defined]
-        elif name == "torch":
-            mod.Tensor = object  # type: ignore[attr-defined]
-            mod.float32 = float  # type: ignore[attr-defined]
-            mod.tensor = lambda *_a, **_kw: None  # type: ignore[attr-defined]
-            mod.no_grad = lambda: (lambda fn: fn)  # type: ignore[attr-defined]
-        elif name == "comfy_extras.nodes_audio":
-            mod.load = None  # type: ignore[attr-defined]
-        elif name == "comfy_execution.graph_utils":
-            mod.ExecutionBlocker = object  # type: ignore[attr-defined]
-            mod.is_link = lambda *_a, **_kw: False  # type: ignore[attr-defined]
-        elif name == "jsonschema":
-            mod.Draft202012Validator = lambda *_a, **_kw: None  # type: ignore[attr-defined]
-        elif name == "PIL":
-            mod.Image = types.ModuleType("PIL.Image")  # type: ignore[attr-defined]
-        elif name == "safetensors":
-            mod.torch = types.ModuleType("safetensors.torch")  # type: ignore[attr-defined]
-            mod.SafetensorError = type("SafetensorError", (Exception,), {})  # type: ignore[attr-defined]
-            mod.safe_open = None  # type: ignore[attr-defined]
-        elif name == "safetensors.torch":
-            mod.load_file = None  # type: ignore[attr-defined]
-            mod.save_file = None  # type: ignore[attr-defined]
-        elif name == "comfy_api.latest._input_impl.video_types":
-            mod.set_video_color_properties = lambda *_a, **_kw: None  # type: ignore[attr-defined]
-            mod.video_stream_color_space = lambda *_a, **_kw: None  # type: ignore[attr-defined]
-        elif name == "comfy_api.latest":
-            mod.io = types.SimpleNamespace(
-                ComfyNode=object,
-                NodeOutput=object,
-                Custom=lambda *_a, **_kw: object,
-            )  # type: ignore[attr-defined]
-            mod.ui = types.SimpleNamespace()  # type: ignore[attr-defined]
-            mod.ComfyExtension = object  # type: ignore[attr-defined]
-        elif name == "aiohttp":
-            mod.web = types.SimpleNamespace(RouteTableDef=object)  # type: ignore[attr-defined]
-            mod.ClientError = Exception  # type: ignore[attr-defined]
-        sys.modules[name] = mod
-    if "h3_continuity.sequence_mastering" not in sys.modules and getattr(sys.modules.get("numpy"), "arange", None) is None:
-        sm = types.ModuleType("h3_continuity.sequence_mastering")
-        sm.DEFAULTS = {}  # type: ignore[attr-defined]
-        sys.modules["h3_continuity.sequence_mastering"] = sm
+    before_modules = set(sys.modules)
+    before_h3_attrs = set(vars(h3_continuity))
+    installed_stubs = []
+    try:
+        for name in needed:
+            if name in sys.modules:
+                continue
+            try:
+                __import__(name)
+                continue
+            except ImportError:
+                pass
+            mod = types.ModuleType(name)
+            mod.__path__ = []  # type: ignore[attr-defined]
+            if name == "numpy":
+                mod.array = lambda *_a, **_kw: None  # type: ignore[attr-defined]
+                mod.ndarray = object  # type: ignore[attr-defined]
+                mod.float32 = float  # type: ignore[attr-defined]
+                mod.float64 = float  # type: ignore[attr-defined]
+                mod.linalg = types.SimpleNamespace(inv=lambda *_a, **_kw: None)  # type: ignore[attr-defined]
+            elif name == "torch":
+                mod.Tensor = object  # type: ignore[attr-defined]
+                mod.float32 = float  # type: ignore[attr-defined]
+                mod.tensor = lambda *_a, **_kw: None  # type: ignore[attr-defined]
+                mod.no_grad = lambda: (lambda fn: fn)  # type: ignore[attr-defined]
+            elif name == "comfy_extras.nodes_audio":
+                mod.load = None  # type: ignore[attr-defined]
+            elif name == "comfy_execution.graph_utils":
+                mod.ExecutionBlocker = object  # type: ignore[attr-defined]
+                mod.is_link = lambda *_a, **_kw: False  # type: ignore[attr-defined]
+            elif name == "jsonschema":
+                mod.Draft202012Validator = lambda *_a, **_kw: None  # type: ignore[attr-defined]
+            elif name == "PIL":
+                mod.Image = types.ModuleType("PIL.Image")  # type: ignore[attr-defined]
+            elif name == "safetensors":
+                mod.torch = types.ModuleType("safetensors.torch")  # type: ignore[attr-defined]
+                mod.SafetensorError = type("SafetensorError", (Exception,), {})  # type: ignore[attr-defined]
+                mod.safe_open = None  # type: ignore[attr-defined]
+            elif name == "safetensors.torch":
+                mod.load_file = None  # type: ignore[attr-defined]
+                mod.save_file = None  # type: ignore[attr-defined]
+            elif name == "comfy_api.latest._input_impl.video_types":
+                mod.set_video_color_properties = lambda *_a, **_kw: None  # type: ignore[attr-defined]
+                mod.video_stream_color_space = lambda *_a, **_kw: None  # type: ignore[attr-defined]
+            elif name == "comfy_api.latest":
+                mod.io = types.SimpleNamespace(
+                    ComfyNode=object,
+                    NodeOutput=object,
+                    Custom=lambda *_a, **_kw: object,
+                )  # type: ignore[attr-defined]
+                mod.ui = types.SimpleNamespace()  # type: ignore[attr-defined]
+                mod.ComfyExtension = object  # type: ignore[attr-defined]
+            elif name == "aiohttp":
+                mod.web = types.SimpleNamespace(RouteTableDef=object)  # type: ignore[attr-defined]
+                mod.ClientError = Exception  # type: ignore[attr-defined]
+            sys.modules[name] = mod
+            installed_stubs.append(name)
+        if "h3_continuity.sequence_mastering" not in sys.modules and getattr(sys.modules.get("numpy"), "arange", None) is None:
+            sm = types.ModuleType("h3_continuity.sequence_mastering")
+            sm.DEFAULTS = {}  # type: ignore[attr-defined]
+            sys.modules["h3_continuity.sequence_mastering"] = sm
+            installed_stubs.append("h3_continuity.sequence_mastering")
+        yield
+    finally:
+        if installed_stubs:
+            for name in list(sys.modules):
+                if name not in before_modules:
+                    sys.modules.pop(name, None)
+            for attr in list(vars(h3_continuity)):
+                if attr not in before_h3_attrs:
+                    try:
+                        delattr(h3_continuity, attr)
+                    except AttributeError:
+                        pass
 
 
 def _base_doc(frames: int = 39, *, cut: bool = True, trim_in: int = 0, trim_out: int | None = None) -> dict:
@@ -324,74 +352,142 @@ class PendingExtendGuardrailsTest(unittest.TestCase):
         self.assertEqual(b1["generative_extend"]["generated_new_frames"], 17)
 
     def test_status_payload_includes_generative_extend_done(self):
-        _ensure_optional_stubs()
-        from h3_continuity import timeline as rules
+        with _optional_stubs():
+            from h3_continuity import timeline as rules
 
-        tl = rules.parse(json.dumps({"version": 1, "boxes": [{"id": "b1", "frames": 56, "prompt": "Test"}]}))
-        segments = [{"index": 1, "stem": "seg_001", "frames": 56, "context_frames": 0, "timeline": {"box": "b1", "generative_extend_done": "abcdef0123456789"}}]
-        payload = rules.status_payload("seq1", tl, segments, None, lambda _e: None, None, 2.33, done_indices={0})
-        self.assertEqual(payload["boxes"][0]["generative_extend_done"], "abcdef0123456789")
+            tl = rules.parse(json.dumps({"version": 1, "boxes": [{"id": "b1", "frames": 56, "prompt": "Test"}]}))
+            segments = [{"index": 1, "stem": "seg_001", "frames": 56, "context_frames": 0, "timeline": {"box": "b1", "generative_extend_done": "abcdef0123456789"}}]
+            payload = rules.status_payload("seq1", tl, segments, None, lambda _e: None, None, 2.33, done_indices={0})
+            self.assertEqual(payload["boxes"][0]["generative_extend_done"], "abcdef0123456789")
+
+            # Unaligned replaces=True entry belonging to a different box must NOT leak its stamp onto b1.
+            foreign_segments = [{"index": 1, "stem": "seg_001", "frames": 56, "context_frames": 0, "timeline": {"box": "other_box", "generative_extend_done": "9999999999999999"}}]
+            foreign_payload = rules.status_payload("seq1", tl, foreign_segments, 0, lambda _e: None, None, 0.0, done_indices=set())
+            self.assertTrue(foreign_payload["boxes"][0]["replaces"])
+            self.assertNotIn("generative_extend_done", foreign_payload["boxes"][0])
 
     def test_timeline_service_passes_rendered_extend_done(self):
-        _ensure_optional_stubs()
-        from h3_continuity.timeline_api.contracts import APIError
-        from h3_continuity.timeline_api.service import TimelineAPI
+        with _optional_stubs():
+            from h3_continuity import nodes
+            from h3_continuity.timeline_api.contracts import APIError
+            from h3_continuity.timeline_api.service import TimelineAPI
 
-        doc = _base_doc(39)
-        ge.apply_extend_clip(doc, box_id="b1", direction="head", delta_frames=17, snap_mode="grid")
-        head_fp = ge.spec_fingerprint(doc["timeline"]["boxes"][0]["generative_extend"])
-        project = {
-            "id": "p1",
-            "revision": 2,
-            "name": "Proj",
-            "sequence": "api_test_seq",
-            "timeline": doc["timeline"],
-            "settings": doc["settings"],
-            "assets": [],
-            "consumer": {},
-            "semantic_boxes": {},
-            "profile": "h3",
-            "profile_sha256": "0" * 64,
-            "prepared": {"timeline": {}, "settings": {}, "boxes": [], "fingerprint": "f"},
-        }
+            doc = _base_doc(39)
+            ge.apply_extend_clip(doc, box_id="b1", direction="head", delta_frames=17, snap_mode="grid")
+            head_fp = ge.spec_fingerprint(doc["timeline"]["boxes"][0]["generative_extend"])
+            project = {
+                "id": "p1",
+                "revision": 2,
+                "name": "Proj",
+                "sequence": "api_test_seq",
+                "timeline": doc["timeline"],
+                "settings": doc["settings"],
+                "assets": [],
+                "consumer": {},
+                "semantic_boxes": {},
+                "profile": "h3",
+                "profile_sha256": "0" * 64,
+                "prepared": {"timeline": {}, "settings": {}, "boxes": [], "fingerprint": "f"},
+            }
 
-        class FakeRecords:
-            def get_project(self, _pid):
-                return copy.deepcopy(project)
+            class FakeRecords:
+                def get_project(self, _pid):
+                    return copy.deepcopy(project)
 
-            def _check_edit(self, _cur, _rev):
-                pass
+                def _check_edit(self, _cur, _rev):
+                    pass
 
-        class FakePlanner:
-            def __init__(self, ge_done):
-                self.ge_done = ge_done
+            class FakePlanner:
+                def __init__(self, ge_done):
+                    self.ge_done = ge_done
 
-            def native_status(self, _body):
-                box_entry = {"id": "b1", "status": "done"}
-                if self.ge_done:
-                    box_entry["generative_extend_done"] = self.ge_done
-                return {"ok": True, "boxes": [box_entry]}
+                def native_status(self, _body):
+                    box_entry = {"id": "b1", "status": "done"}
+                    if self.ge_done:
+                        box_entry["generative_extend_done"] = self.ge_done
+                    return {"ok": True, "boxes": [box_entry]}
 
-        # 1. Without matching generative_extend_done -> opposite direction rejected with APIError(400)
-        svc_pending = TimelineAPI(FakeRecords(), None, None, planner=FakePlanner(None))
-        with self.assertRaises(APIError) as err:
-            svc_pending.extend_clip("p1", {"expected_revision": 2, "box_id": "b1", "direction": "tail", "delta_frames": 17})
-        self.assertEqual(err.exception.status, 400)
-        self.assertIn("pending 'head'", str(err.exception))
+            # 1. Without matching generative_extend_done -> opposite direction rejected with APIError(400)
+            svc_pending = TimelineAPI(FakeRecords(), None, None, planner=FakePlanner(None))
+            with self.assertRaises(APIError) as err:
+                svc_pending.extend_clip("p1", {"expected_revision": 2, "box_id": "b1", "direction": "tail", "delta_frames": 17})
+            self.assertEqual(err.exception.status, 400)
+            self.assertIn("pending 'head'", str(err.exception))
 
-        # 2. With matching generative_extend_done -> opposite direction succeeds!
-        svc_done = TimelineAPI(FakeRecords(), None, None, planner=FakePlanner(head_fp))
-        captured = {}
+            # 2. With matching generative_extend_done -> opposite direction succeeds!
+            svc_done = TimelineAPI(FakeRecords(), None, None, planner=FakePlanner(head_fp))
+            captured = {}
 
-        def fake_update(_pid, payload):
-            captured["payload"] = payload
-            return {"id": "p1", "revision": 3, "timeline": payload["timeline"]}
+            def fake_update(_pid, payload):
+                captured["payload"] = payload
+                return {"id": "p1", "revision": 3, "timeline": payload["timeline"]}
 
-        with mock.patch.object(svc_done, "update_project", side_effect=fake_update):
-            res = svc_done.extend_clip("p1", {"expected_revision": 2, "box_id": "b1", "direction": "tail", "delta_frames": 17})
-        self.assertEqual(res["extend_plan"]["direction"], "tail")
-        self.assertEqual(res["extend_plan"]["previous_rendered_frames"], 56)
-        self.assertEqual(captured["payload"]["timeline"]["boxes"][0]["frames"], 73)
+            with mock.patch.object(svc_done, "update_project", side_effect=fake_update):
+                res = svc_done.extend_clip("p1", {"expected_revision": 2, "box_id": "b1", "direction": "tail", "delta_frames": 17})
+            self.assertEqual(res["extend_plan"]["direction"], "tail")
+            self.assertEqual(res["extend_plan"]["previous_rendered_frames"], 56)
+            self.assertEqual(captured["payload"]["timeline"]["boxes"][0]["frames"], 73)
+
+            # 3. When planner.native_status succeeds without generative_extend_done, must NOT fall through
+            # to a stale manifest entry on disk.
+            with tempfile.TemporaryDirectory() as tmp:
+                seq_dir = os.path.join(tmp, "api_test_seq")
+                os.makedirs(seq_dir, exist_ok=True)
+                manifest = {
+                    "version": 1,
+                    "segments": [
+                        {"index": 1, "stem": "seg_001", "created": "2027-01-01T00:00:00Z", "timeline": {"box": "b1", "generative_extend_done": head_fp}},
+                    ],
+                }
+                with open(os.path.join(seq_dir, "manifest.json"), "w", encoding="utf-8") as fh:
+                    json.dump(manifest, fh)
+                with mock.patch.object(nodes, "sequences_root", return_value=tmp):
+                    self.assertIsNone(svc_pending._rendered_extend_done(project, "b1"))
+
+                    # 4. When planner is None, fallback selects newest take by created recency (matching store.align).
+                    svc_no_planner = TimelineAPI(FakeRecords(), None, None, planner=None)
+                    self.assertEqual(svc_no_planner._rendered_extend_done(project, "b1"), head_fp)
+
+                    # Newer take without generative_extend_done supersedes older take that had it.
+                    manifest["segments"].append(
+                        {"index": 2, "stem": "seg_002", "created": "2027-01-02T00:00:00Z", "timeline": {"box": "b1"}}
+                    )
+                    with open(os.path.join(seq_dir, "manifest.json"), "w", encoding="utf-8") as fh:
+                        json.dump(manifest, fh)
+                    self.assertIsNone(svc_no_planner._rendered_extend_done(project, "b1"))
+
+                    # Even newer take with a fresh fingerprint wins over both older takes.
+                    manifest["segments"].append(
+                        {"index": 3, "stem": "seg_003", "created": "2027-01-03T00:00:00Z", "timeline": {"box": "b1", "generative_extend_done": "fedcba9876543210"}}
+                    )
+                    with open(os.path.join(seq_dir, "manifest.json"), "w", encoding="utf-8") as fh:
+                        json.dump(manifest, fh)
+                    self.assertEqual(svc_no_planner._rendered_extend_done(project, "b1"), "fedcba9876543210")
+
+    def test_agent_projects_read_returns_active_rendered_extend_done(self):
+        with _optional_stubs():
+            from h3_continuity import nodes
+            from h3_continuity.agent_api import projects
+
+            with tempfile.TemporaryDirectory() as tmp:
+                seq_dir = os.path.join(tmp, "native_seq")
+                os.makedirs(seq_dir, exist_ok=True)
+                manifest = {
+                    "version": 1,
+                    "segments": [
+                        {"index": 1, "stem": "seg_001", "created": "2027-01-01T00:00:00Z", "timeline": {"box": "b1", "generative_extend_done": "1111111111111111"}},
+                        {"index": 2, "stem": "seg_002", "created": "2027-01-02T00:00:00Z", "timeline": {"box": "b1", "generative_extend_done": "2222222222222222"}},
+                        {"index": 3, "stem": "seg_003", "created": "2027-01-01T00:00:00Z", "timeline": {"box": "b2", "generative_extend_done": "3333333333333333"}},
+                        {"index": 4, "stem": "seg_004", "created": "2027-01-02T00:00:00Z", "timeline": {"box": "b2"}},
+                        {"index": 5, "stem": "seg_005", "created": "2027-01-02T00:00:00Z", "timeline": {"box": "orphan", "generative_extend_done": "4444444444444444"}},
+                    ],
+                }
+                with open(os.path.join(seq_dir, "manifest.json"), "w", encoding="utf-8") as fh:
+                    json.dump(manifest, fh)
+                line = {"version": 1, "boxes": [{"id": "b1", "frames": 56}, {"id": "b2", "frames": 39}]}
+                with mock.patch.object(nodes, "sequences_root", return_value=tmp):
+                    done_map = projects._rendered_extend_done_for_sequence("native_seq", line)
+                self.assertEqual(done_map, {"b1": "2222222222222222"})
 
     def test_verify_stitched_extend_length(self):
         # Exact match passes for fresh (ctx=0) and continuing (ctx=39)
@@ -412,152 +508,152 @@ class PendingExtendGuardrailsTest(unittest.TestCase):
             ge.verify_stitched_extend_length(56, 0, None, direction="tail")
 
     def test_batch_plan_falls_back_on_mismatched_prior_length(self):
-        _ensure_optional_stubs()
-        from h3_continuity import batch_plan, store, timeline as rules
+        with _optional_stubs():
+            from h3_continuity import batch_plan, timeline as rules
 
-        # Corrupted spec: box.frames=73, previous_rendered_frames=56, generated_new_frames=17,
-        # while prior latent on disk only has 39 played frames!
-        tl_bad = {
-            "version": 1,
-            "boxes": [
-                {
-                    "id": "b1",
-                    "frames": 73,
-                    "seed": 42,
-                    "prompt": "Shot 1",
-                    "generative_extend": {
-                        "direction": "tail",
-                        "mode": "tail_continuation",
-                        "generated_new_frames": 17,
-                        "anchor_context_frames": 39,
-                        "run_total_frames": 56,
-                        "previous_rendered_frames": 56,
-                        "head_frame_shift": 0,
-                    },
-                }
-            ],
-        }
-        # Matching spec: box.frames=73, previous_rendered_frames=39, generated_new_frames=34
-        tl_ok = copy.deepcopy(tl_bad)
-        tl_ok["boxes"][0]["generative_extend"]["previous_rendered_frames"] = 39
-        tl_ok["boxes"][0]["generative_extend"]["generated_new_frames"] = 34
-        tl_ok["boxes"][0]["generative_extend"]["run_total_frames"] = 73
-
-        with tempfile.TemporaryDirectory() as tmp:
-            # Create a dummy latent file so store.has_segment_latents returns True
-            with open(os.path.join(tmp, "seg_001.safetensors"), "wb") as fh:
-                fh.write(b"fake")
-            manifest = {
+            # Corrupted spec: box.frames=73, previous_rendered_frames=56, generated_new_frames=17,
+            # while prior latent on disk only has 39 played frames!
+            tl_bad = {
                 "version": 1,
-                "segments": [
+                "boxes": [
                     {
-                        "index": 1,
-                        "stem": "seg_001",
-                        "frames": 39,
-                        "context_frames": 0,
-                        "latent_width": 640,
-                        "latent_height": 384,
-                        "timeline": {"box": "b1"},
+                        "id": "b1",
+                        "frames": 73,
+                        "seed": 42,
+                        "prompt": "Shot 1",
+                        "generative_extend": {
+                            "direction": "tail",
+                            "mode": "tail_continuation",
+                            "generated_new_frames": 17,
+                            "anchor_context_frames": 39,
+                            "run_total_frames": 56,
+                            "previous_rendered_frames": 56,
+                            "head_frame_shift": 0,
+                        },
                     }
                 ],
             }
-            with open(os.path.join(tmp, "manifest.json"), "w", encoding="utf-8") as fh:
-                json.dump(manifest, fh)
+            # Matching spec: box.frames=73, previous_rendered_frames=39, generated_new_frames=34
+            tl_ok = copy.deepcopy(tl_bad)
+            tl_ok["boxes"][0]["generative_extend"]["previous_rendered_frames"] = 39
+            tl_ok["boxes"][0]["generative_extend"]["generated_new_frames"] = 34
+            tl_ok["boxes"][0]["generative_extend"]["run_total_frames"] = 73
 
-            settings = {"width": 640, "height": 384, "context_frames": 39, "carry_audio": True}
+            with tempfile.TemporaryDirectory() as tmp:
+                # Create a dummy latent file so store.has_segment_latents returns True
+                with open(os.path.join(tmp, "seg_001.safetensors"), "wb") as fh:
+                    fh.write(b"fake")
+                manifest = {
+                    "version": 1,
+                    "segments": [
+                        {
+                            "index": 1,
+                            "stem": "seg_001",
+                            "frames": 39,
+                            "context_frames": 0,
+                            "latent_width": 640,
+                            "latent_height": 384,
+                            "timeline": {"box": "b1"},
+                        }
+                    ],
+                }
+                with open(os.path.join(tmp, "manifest.json"), "w", encoding="utf-8") as fh:
+                    json.dump(manifest, fh)
 
-            parsed_bad = rules.parse(json.dumps(tl_bad))
-            bp_bad = batch_plan.inspect(tmp, parsed_bad, settings)
-            self.assertFalse(bp_bad["box_meta"]["b1"]["generative_extend"]["has_prior_latent"])
-            self.assertTrue(bp_bad["box_meta"]["b1"]["generative_extend"]["fallback_full_render"])
+                settings = {"width": 640, "height": 384, "context_frames": 39, "carry_audio": True}
 
-            parsed_ok = rules.parse(json.dumps(tl_ok))
-            bp_ok = batch_plan.inspect(tmp, parsed_ok, settings)
-            self.assertTrue(bp_ok["box_meta"]["b1"]["generative_extend"]["has_prior_latent"])
-            self.assertFalse(bp_ok["box_meta"]["b1"]["generative_extend"]["fallback_full_render"])
+                parsed_bad = rules.parse(json.dumps(tl_bad))
+                bp_bad = batch_plan.inspect(tmp, parsed_bad, settings)
+                self.assertFalse(bp_bad["box_meta"]["b1"]["generative_extend"]["has_prior_latent"])
+                self.assertTrue(bp_bad["box_meta"]["b1"]["generative_extend"]["fallback_full_render"])
+
+                parsed_ok = rules.parse(json.dumps(tl_ok))
+                bp_ok = batch_plan.inspect(tmp, parsed_ok, settings)
+                self.assertTrue(bp_ok["box_meta"]["b1"]["generative_extend"]["has_prior_latent"])
+                self.assertFalse(bp_ok["box_meta"]["b1"]["generative_extend"]["fallback_full_render"])
 
     def test_save_segment_refuses_truncated_stitch_and_never_stamps_done(self):
-        _ensure_optional_stubs()
-        from h3_continuity import latents, nodes, store
+        with _optional_stubs():
+            from h3_continuity import latents, nodes, store
 
-        with tempfile.TemporaryDirectory() as tmp:
-            seq_dir = os.path.join(tmp, "seq_trunc")
-            os.makedirs(seq_dir, exist_ok=True)
-            manifest_path = os.path.join(seq_dir, "manifest.json")
-            orig_manifest = {
-                "version": 1,
-                "segments": [
-                    {
-                        "index": 1,
-                        "stem": "seg_001",
-                        "frames": 39,
-                        "context_frames": 0,
-                        "timeline": {"box": "b1"},
-                    }
-                ],
-            }
-            with open(manifest_path, "w", encoding="utf-8") as fh:
-                json.dump(orig_manifest, fh)
+            with tempfile.TemporaryDirectory() as tmp:
+                seq_dir = os.path.join(tmp, "seq_trunc")
+                os.makedirs(seq_dir, exist_ok=True)
+                manifest_path = os.path.join(seq_dir, "manifest.json")
+                orig_manifest = {
+                    "version": 1,
+                    "segments": [
+                        {
+                            "index": 1,
+                            "stem": "seg_001",
+                            "frames": 39,
+                            "context_frames": 0,
+                            "timeline": {"box": "b1"},
+                        }
+                    ],
+                }
+                with open(manifest_path, "w", encoding="utf-8") as fh:
+                    json.dump(orig_manifest, fh)
 
-            seg = nodes.SegmentPlan(
-                sequence=nodes.SequenceRef(name="seq_trunc", folder=seq_dir, index=1, video=None, audio=None, base=None),
-                context_frames=39,
-                carried_ticks=65,
-                frames=56,
-                latent_size=(12, 20),
-                carried_video=None,
-                carried_audio=None,
-            )
-            seg.timeline = {
-                "box": "b1",
-                "generative_extend_done": "deadbeef12345678",
-                "generative_extend_stitch": {
-                    "direction": "tail",
-                    "anchor_context_frames": 39,
-                    "generated_new_frames": 17,
-                    "base_stem": "seg_001",
-                    "base_context_frames": 0,
-                    "base_frames": 39,
-                    "base_played": 39,
-                    "base_carried_audio": False,
-                    "target_box_frames": 73,
-                },
-            }
-
-            class _FakeTensor:
-                def __init__(self, shape):
-                    self.shape = shape
-
-                def __getitem__(self, _item):
-                    return self
-
-            fake_video = _FakeTensor((1, 24, 17, 12, 20))
-            fake_audio = _FakeTensor((1, 16, 1, 93))
-
-            with (
-                mock.patch.object(nodes, "sequences_root", return_value=tmp),
-                mock.patch.object(latents, "split_h3_latent", return_value=(fake_video, fake_audio)),
-                mock.patch.object(store, "load_segment_latents", return_value=(fake_video, fake_audio)),
-                mock.patch.object(
-                    ge,
-                    "stitch_extended_latents",
-                    return_value={
-                        "video": fake_video,
-                        "audio": fake_audio,
-                        "stitched_frames": 56,
-                        "added_frames": 17,
-                        "anchor_max_diff": 0.0,
+                seg = nodes.SegmentPlan(
+                    sequence=nodes.SequenceRef(name="seq_trunc", folder=seq_dir, index=1, video=None, audio=None, base=None),
+                    context_frames=39,
+                    carried_ticks=65,
+                    frames=56,
+                    latent_size=(12, 20),
+                    carried_video=None,
+                    carried_audio=None,
+                )
+                seg.timeline = {
+                    "box": "b1",
+                    "generative_extend_done": "deadbeef12345678",
+                    "generative_extend_stitch": {
+                        "direction": "tail",
+                        "anchor_context_frames": 39,
+                        "generated_new_frames": 17,
+                        "base_stem": "seg_001",
+                        "base_context_frames": 0,
+                        "base_frames": 39,
+                        "base_played": 39,
+                        "base_carried_audio": False,
+                        "target_box_frames": 73,
                     },
-                ),
-            ):
-                with self.assertRaisesRegex(ValueError, "produced 56 played frames.*expected target_box_frames=73"):
-                    nodes.H3C_SaveSegment.execute(seg, {"samples": fake_video}, 24.0, False, 16)
+                }
 
-            # Manifest on disk must remain untouched with no generative_extend_done stamped!
-            with open(manifest_path, "r", encoding="utf-8") as fh:
-                after_manifest = json.load(fh)
-            self.assertEqual(after_manifest, orig_manifest)
-            self.assertNotIn("generative_extend_done", after_manifest["segments"][0]["timeline"])
+                class _FakeTensor:
+                    def __init__(self, shape):
+                        self.shape = shape
+
+                    def __getitem__(self, _item):
+                        return self
+
+                fake_video = _FakeTensor((1, 24, 17, 12, 20))
+                fake_audio = _FakeTensor((1, 16, 1, 93))
+
+                with (
+                    mock.patch.object(nodes, "sequences_root", return_value=tmp),
+                    mock.patch.object(latents, "split_h3_latent", return_value=(fake_video, fake_audio)),
+                    mock.patch.object(store, "load_segment_latents", return_value=(fake_video, fake_audio)),
+                    mock.patch.object(
+                        ge,
+                        "stitch_extended_latents",
+                        return_value={
+                            "video": fake_video,
+                            "audio": fake_audio,
+                            "stitched_frames": 56,
+                            "added_frames": 17,
+                            "anchor_max_diff": 0.0,
+                        },
+                    ),
+                ):
+                    with self.assertRaisesRegex(ValueError, "produced 56 played frames.*expected target_box_frames=73"):
+                        nodes.H3C_SaveSegment.execute(seg, {"samples": fake_video}, 24.0, False, 16)
+
+                # Manifest on disk must remain untouched with no generative_extend_done stamped!
+                with open(manifest_path, "r", encoding="utf-8") as fh:
+                    after_manifest = json.load(fh)
+                self.assertEqual(after_manifest, orig_manifest)
+                self.assertNotIn("generative_extend_done", after_manifest["segments"][0]["timeline"])
 
     def test_coalescing_preserves_retimed_ripple_and_nested_head_shifts(self):
         # (a) Retimed tail+tail coalescing (speed=2.0):

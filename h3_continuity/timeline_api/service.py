@@ -423,7 +423,8 @@ class TimelineAPI:
                         ge_done = item.get("generative_extend_done")
                         if isinstance(ge_done, str) and ge_done:
                             return ge_done
-                        break
+                        return None
+                return None
         seq = project.get("sequence")
         if not isinstance(seq, str) or not seq:
             return None
@@ -434,12 +435,7 @@ class TimelineAPI:
                 manifest = store.load_manifest(folder)
         except Exception:
             return None
-        for entry in (manifest or {}).get("segments") or ():
-            if isinstance(entry, dict) and (entry.get("timeline") or {}).get("box") == box_id:
-                ge_done = (entry.get("timeline") or {}).get("generative_extend_done")
-                if isinstance(ge_done, str) and ge_done:
-                    return ge_done
-        return None
+        return store.rendered_extend_done_map(manifest, box_ids=(box_id,)).get(box_id)
 
     def extend_clip(self, project_id, body):
         from . import operations

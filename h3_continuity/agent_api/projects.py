@@ -355,6 +355,30 @@ def unsupported_features(line):
     return [item for item in requires if item not in timeline.REQUIRES] if isinstance(requires, list) else []
 
 
+def _rendered_extend_done_for_sequence(sequence, line):
+    if not isinstance(sequence, str) or not sequence.strip():
+        return {}
+    try:
+        seq = store.validate_name(sequence)
+    except ValueError:
+        return {}
+    boxes = line.get('boxes') if isinstance(line, dict) else None
+    box_ids = [
+        b.get('id')
+        for b in (boxes or ())
+        if isinstance(b, dict) and isinstance(b.get('id'), str) and b.get('id')
+    ]
+    if not box_ids:
+        return {}
+    try:
+        folder = os.path.abspath(store.sequence_dir(nodes.sequences_root(), seq))
+        with nodes.sequence_read_lock(folder):
+            manifest = store.load_manifest(folder)
+    except Exception:
+        return {}
+    return store.rendered_extend_done_map(manifest, box_ids=box_ids)
+
+
 def read(target):
     with project_store.LOCK:
         target, current, snapshot, ui, revision = _current(target)
@@ -370,16 +394,18 @@ def read(target):
             }
             for cp in project_store.list_checkpoints(target['project_id'])
         ]
-        return dict(
-            target=target,
-            revision=revision,
-            document_json=_json(document),
-            checkpoints=checkpoints,
-            execution_ready=api is not None,
-            execution_error=reason,
-            unsupported_features=unsupported_features(document['timeline']),
-            capabilities={'saved_edit': True, 'execution': api is not None},
-        )
+    rendered_extend_done = _rendered_extend_done_for_sequence(document.get('sequence'), document.get('timeline'))
+    return dict(
+        target=target,
+        revision=revision,
+        document_json=_json(document),
+        rendered_extend_done=rendered_extend_done,
+        checkpoints=checkpoints,
+        execution_ready=api is not None,
+        execution_error=reason,
+        unsupported_features=unsupported_features(document['timeline']),
+        capabilities={'saved_edit': True, 'execution': api is not None},
+    )
 
 
 def _capture(target, ui, api):

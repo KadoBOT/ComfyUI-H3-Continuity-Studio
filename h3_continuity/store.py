@@ -411,6 +411,34 @@ def align(manifest, box_ids):
     return before != [(entry["stem"], entry["index"]) for entry in manifest["segments"]]
 
 
+def latest_segments_by_box(manifest, box_ids=None):
+    """Return `{box_id: newest_entry}` using the same `created` recency tie-breaking as `align`."""
+    allowed = set(box_ids) if box_ids is not None else None
+    chosen = {}
+    for entry in (manifest or {}).get("segments") or ():
+        if not isinstance(entry, dict):
+            continue
+        box_id = box_of(entry)
+        if not isinstance(box_id, str) or not box_id:
+            continue
+        if allowed is not None and box_id not in allowed:
+            continue
+        held = chosen.get(box_id)
+        if held is None or str(entry.get("created", "")) >= str(held.get("created", "")):
+            chosen[box_id] = entry
+    return chosen
+
+
+def rendered_extend_done_map(manifest, box_ids=None):
+    """Return `{box_id: generative_extend_done}` from the active/newest take of each box."""
+    result = {}
+    for box_id, entry in latest_segments_by_box(manifest, box_ids=box_ids).items():
+        ge_done = (entry.get("timeline") or {}).get("generative_extend_done")
+        if isinstance(ge_done, str) and ge_done:
+            result[box_id] = ge_done
+    return result
+
+
 def placed(manifest, count):
     """The saved segments in place for the first `count` boxes, in order (an aligned manifest's leading segments)."""
     return [entry for entry in manifest["segments"] if 1 <= entry["index"] <= count]

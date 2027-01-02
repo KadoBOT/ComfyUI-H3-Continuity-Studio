@@ -3167,7 +3167,12 @@ def status_payload(name, timeline, segments, next_index, thumb, full_video, movi
             item = {"id": box.id, "status": "next" if index == next_index else "pending"}
             if entry is not None:
                 item["replaces"] = True
-        ge_done = (entry.get("timeline") or {}).get("generative_extend_done") if isinstance(entry, dict) else None
+        entry_tl = entry.get("timeline") if isinstance(entry, dict) else None
+        ge_done = (
+            entry_tl.get("generative_extend_done")
+            if isinstance(entry_tl, dict) and entry_tl.get("box") == box.id
+            else None
+        )
         if isinstance(ge_done, str) and ge_done:
             item["generative_extend_done"] = ge_done
         boxes.append(item)

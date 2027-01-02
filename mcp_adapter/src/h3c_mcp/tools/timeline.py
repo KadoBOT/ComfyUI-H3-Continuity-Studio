@@ -2574,19 +2574,23 @@ def _extend_spec_fingerprint(spec: dict[str, Any] | None) -> str | None:
 
 
 def _rendered_extend_done_map(source: dict[str, Any] | None) -> dict[str, str]:
-    """Extract {box_id: generative_extend_done} from a project/view/document dict containing status.boxes."""
+    """Extract {box_id: generative_extend_done} from a project/view/document dict containing rendered_extend_done or status.boxes."""
     if not isinstance(source, dict):
         return {}
-    status = source.get('status') if isinstance(source.get('status'), dict) else None
-    if not isinstance(status, dict):
-        return {}
     result: dict[str, str] = {}
-    for item in status.get('boxes') or ():
-        if isinstance(item, dict):
-            bid = item.get('id')
-            ge_done = item.get('generative_extend_done')
+    direct = source.get('rendered_extend_done')
+    if isinstance(direct, dict):
+        for bid, ge_done in direct.items():
             if isinstance(bid, str) and bid and isinstance(ge_done, str) and ge_done:
                 result[bid] = ge_done
+    status = source.get('status') if isinstance(source.get('status'), dict) else None
+    if isinstance(status, dict):
+        for item in status.get('boxes') or ():
+            if isinstance(item, dict):
+                bid = item.get('id')
+                ge_done = item.get('generative_extend_done')
+                if isinstance(bid, str) and bid and isinstance(ge_done, str) and ge_done:
+                    result[bid] = ge_done
     return result
 
 
