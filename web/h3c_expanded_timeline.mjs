@@ -73,7 +73,7 @@ import {
   createPixelTrackAdapter,
   bindPointerDrag,
 } from './h3c_timeline_interactions.mjs?v=dbe364edd9cb';
-import { placeClip } from './h3c_track_editor.mjs?v=562cdf8b7dfa';
+import { placeClip } from './h3c_track_editor.mjs?v=45c8214f5006';
 import { formatLabelWithShortcut, normalizeShortcutMode, resolvePrefsInput } from './h3c_shortcuts.mjs?v=6b69e91a8cf8';
 import {
   applyClipRetimeEdit,
@@ -1636,6 +1636,7 @@ const CSS = `
 .h3cet-comp-grip::before, .h3cet-comp-grip::after { content: ""; display: block; width: 10px; height: 2px; border-radius: 1px; background: currentColor; }
 .h3cet-comp-nav { display: inline-flex; align-items: center; gap: 2px; }
 .h3cet-comp-title { font-size: 12px; font-weight: 600; color: var(--h3c-text); padding: 0 4px; white-space: nowrap; }
+.h3cet-comp-color-dot { width: 8px; height: 8px; border-radius: 999px; background: var(--h3c-clip-color); flex-shrink: 0; margin-left: 2px; border: 1px solid rgba(255,255,255,0.35); forced-color-adjust: none; }
 .h3cet-root .h3cet-comp-tool { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 26px; height: 26px; padding: 0 6px; border: 0; border-radius: 7px; background: transparent; color: var(--h3b-muted); font-family: inherit; font-weight: 500; font-size: 11.5px; line-height: 1; cursor: pointer; white-space: nowrap; }
 .h3cet-root .h3cet-comp-tool:hover:not(:disabled) { background: var(--h3b-bg); color: var(--h3c-text-on-accent); }
 .h3cet-root .h3cet-comp-tool:disabled { opacity: 0.36; cursor: default; }
@@ -1768,6 +1769,9 @@ const CSS = `
 /* Inline Pinned Moments & Progressive More Drawer (below hairline divider) */
 .h3cet-moments { display: flex; flex-direction: column; gap: 8px; padding: 10px 11px; background: var(--h3c-bg); border: 1px solid var(--h3b-line); border-radius: 9px; }
 .h3cet-more-box { display: flex; flex-direction: column; gap: 12px; padding-top: 12px; border-top: 1px solid var(--h3b-line); }
+.h3cet-more-box .h3cet-color-menu-block { padding: 0; gap: 6px; }
+.h3cet-more-box .h3cet-color-menu-label { font-size: 11px; font-weight: 600; letter-spacing: 0.01em; text-transform: none; color: var(--h3c-text-muted); }
+.h3cet-more-box .h3cet-color-menu-row { gap: 6px; }
 .h3cet-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .h3cet-pair.is-single { grid-template-columns: 1fr; }
 .h3cet-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
@@ -4006,10 +4010,10 @@ export class ExpandedTimeline {
     ];
   }
 
-  _buildColorSwatchBlock(targetIndices, { onApplied = null } = {}) {
+  _buildColorSwatchBlock(targetIndices, { onApplied = null, locked = false, lockTitle = '' } = {}) {
     const editor = this.editor;
     const state = editor.state;
-    const readOnly = Boolean(editor.readOnly?.length);
+    const isLocked = () => Boolean(locked || editor.readOnly?.length || editor.promptDraftsReady?.() === false);
     const validIndices = (Array.isArray(targetIndices) ? targetIndices : [targetIndices])
       .filter((i) => Number.isInteger(i) && i >= 0 && i < (state?.boxes?.length ?? 0));
     const block = el('div', 'h3cet-color-menu-block');
@@ -4030,8 +4034,9 @@ export class ExpandedTimeline {
       else swatch.style['--swatch-color'] = preset.color;
       swatch.addEventListener('click', (e) => {
         e.stopPropagation();
-        if (editor.readOnly?.length || !validIndices.length) return;
+        if (isLocked() || !validIndices.length) return;
         editor.setClipsColor?.(validIndices, preset.color);
+        sync(validIndices);
         onApplied?.();
       });
       swatches.push(swatch);
@@ -4043,24 +4048,27 @@ export class ExpandedTimeline {
     clearBtn.setAttribute('aria-label', 'Clear clip color');
     clearBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      if (editor.readOnly?.length || !validIndices.length) return;
+      if (isLocked() || !validIndices.length) return;
       editor.setClipsColor?.(validIndices, '');
+      sync(validIndices);
       onApplied?.();
     });
     row.append(clearBtn);
     block.append(row);
 
     const sync = (indices = validIndices) => {
-      const locked = Boolean(editor.readOnly?.length);
+      const disabledNow = isLocked();
       const colors = [...new Set(indices.map((i) => model.clipColor(editor.state?.boxes?.[i])))];
       const activeColor = colors.length === 1 ? colors[0] : '';
       const anyColor = indices.some((i) => Boolean(model.clipColor(editor.state?.boxes?.[i])));
       for (const swatch of swatches) {
         const active = Boolean(activeColor) && swatch.dataset.clipColor?.toUpperCase() === activeColor;
         swatch.setAttribute('aria-pressed', String(active));
-        swatch.disabled = locked || !indices.length;
+        swatch.disabled = disabledNow || !indices.length;
+        if (disabledNow && lockTitle) swatch.title = lockTitle;
       }
-      clearBtn.disabled = locked || !anyColor;
+      clearBtn.disabled = disabledNow || !anyColor;
+      if (disabledNow && lockTitle) clearBtn.title = lockTitle;
     };
     sync(validIndices);
     return { block, swatches, clearBtn, sync };
@@ -8263,6 +8271,16 @@ export class ExpandedTimeline {
     });
     const titleText = layer ? `Clip ${idx + 1} · ${summary.layerLabel}` : `Clip ${idx + 1}`;
     const titleEl = el('span', 'h3cet-comp-title', titleText);
+    const clipColor = model.clipColor(box);
+    let colorDot = null;
+    if (clipColor) {
+      colorDot = el('span', 'h3cet-comp-color-dot');
+      colorDot.setAttribute('aria-hidden', 'true');
+      colorDot.dataset.clipColor = clipColor;
+      colorDot.dataset.clipColorName = model.clipColorName(clipColor);
+      if (typeof colorDot.style?.setProperty === 'function') colorDot.style.setProperty('--h3c-clip-color', clipColor);
+      else colorDot.style['--h3c-clip-color'] = clipColor;
+    }
     const nextBtn = el('button', 'h3cet-comp-tool');
     nextBtn.type = 'button';
     nextBtn.dataset.action = 'next-clip';
@@ -8277,7 +8295,8 @@ export class ExpandedTimeline {
         this.openClipComposer(idx + 1, null, this._promptNodes.get(state.boxes[idx + 1].id)?.cell);
       }
     });
-    nav.append(prevBtn, titleEl, nextBtn);
+    if (colorDot) nav.append(prevBtn, colorDot, titleEl, nextBtn);
+    else nav.append(prevBtn, titleEl, nextBtn);
     head.append(grip, nav);
 
     if (takes.length > 1) {
@@ -9659,6 +9678,19 @@ export class ExpandedTimeline {
     const editor = this.editor;
     const more = el('div', 'h3cet-more-box');
     more.dataset.moreDrawer = box.id;
+
+    // 0. Color label swatches (single-clip parity with Compact Clip Inspector)
+    const colorField = el('div', 'h3cet-field');
+    colorField.dataset.moreColor = box.id;
+    const trackLocked = tracks.isBoxOnLockedTrack(state, box);
+    const trackLockMsg = trackLocked ? tracks.trackLockedMessage(state, box.track) : '';
+    const colorControls = this._buildColorSwatchBlock([idx], {
+      locked: Boolean(readOnly),
+      lockTitle: trackLockMsg,
+      onApplied: () => this._renderComposer(),
+    });
+    colorField.append(colorControls.block);
+    more.append(colorField);
 
     // 1. 2-column Seed & How it starts
     const topPair = el('div', 'h3cet-pair');

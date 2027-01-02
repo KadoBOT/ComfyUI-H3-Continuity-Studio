@@ -275,10 +275,10 @@ const {
   formatSequenceTimecode,
   renderStoryboardReportHtml,
   sanitizeReportImageSrc,
-} = await import('../../web/h3c_continuity_sheet.mjs?v=6ce0f15c2718');
-const { CheckPanel } = await import('../../web/h3c_check.mjs?v=0da4f23a0238');
-const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs?v=a161568c7c9f');
-const { Studio } = await import('../../web/h3c_studio.mjs?v=d0a1c82c358d');
+} = await import('../../web/h3c_continuity_sheet.mjs?v=0d8fdce7daa4');
+const { CheckPanel } = await import('../../web/h3c_check.mjs?v=dd82e00a6256');
+const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs?v=e91ada125ebf');
+const { Studio } = await import('../../web/h3c_studio.mjs?v=488b6ed86c4c');
 
 const thumbFile = (filename, v = '2026-12-26T05:00:00') => ({
   filename,
@@ -1584,4 +1584,45 @@ test('ContinuitySheetModal drops out-of-order, post-switch, and post-close ident
   assert.equal(modal.identityMatrixLoading, false);
   assert.notEqual(document.activeElement, opener, 'resetForProject must not restore focus to old opener');
 });
+
+test('buildContinuitySheetModel propagates clip color and colorName and Continuity Sheet views preserve color metadata', () => {
+  setupContinuityDom();
+  const state = {
+    version: 1,
+    boxes: [
+      { id: 'c1', frames: 48, exact: true, seed: 1, cut: true, new_scene: true, color: '#4ea1f3', prompt: 'Blue opening shot.' },
+      { id: 'c2', frames: 48, exact: true, seed: 2, cut: false, color: '#52C48A', prompt: 'Green reaction shot.' },
+      { id: 'c3', frames: 48, exact: true, seed: 3, cut: false, prompt: 'Unlabeled shot.' },
+    ],
+  };
+  const { editor } = makeEditorHarness(state);
+  const sheet = buildContinuitySheetModel(editor);
+  assert.equal(sheet.clips.length, 3);
+  assert.equal(sheet.clips[0].color, '#4EA1F3');
+  assert.equal(sheet.clips[0].colorName, 'Blue');
+  assert.equal(sheet.clips[1].color, '#52C48A');
+  assert.equal(sheet.clips[1].colorName, 'Green');
+  assert.equal(sheet.clips[2].color, '');
+  assert.equal(sheet.clips[2].colorName, '');
+
+  // HTML report export preserves color data attributes and CSS variable
+  const html = renderStoryboardReportHtml(sheet);
+  assert.match(html, /data-clip-id="c1"[^>]*data-clip-color="#4EA1F3"[^>]*data-clip-color-name="Blue"/);
+  assert.match(html, /data-clip-id="c2"[^>]*data-clip-color="#52C48A"[^>]*data-clip-color-name="Green"/);
+  assert.doesNotMatch(html, /data-clip-id="c3"[^>]*data-clip-color=/);
+
+  // ContinuitySheetModal card preserves color metadata
+  const modal = new ContinuitySheetModal(editor);
+  modal.open();
+  const cards = findAll(modal.dialog, (n) => n.classList?.contains('h3ccs-card'));
+  assert.equal(cards.length, 3);
+  assert.equal(cards[0].dataset.clipColor, '#4EA1F3');
+  assert.equal(cards[0].dataset.clipColorName, 'Blue');
+  assert.equal(cards[0].style['--h3c-clip-color'] || cards[0].style.getPropertyValue?.('--h3c-clip-color'), '#4EA1F3');
+  assert.equal(cards[1].dataset.clipColor, '#52C48A');
+  assert.equal(cards[1].dataset.clipColorName, 'Green');
+  assert.equal(cards[2].dataset.clipColor, undefined);
+  modal.close({ restoreFocus: false });
+});
+
 

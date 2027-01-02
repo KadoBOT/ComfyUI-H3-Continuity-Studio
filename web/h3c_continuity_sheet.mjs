@@ -168,8 +168,21 @@ const CSS = `
 
 .h3ccs-clip-list { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .h3ccs-card {
+  position: relative;
+  overflow: hidden;
   display: flex; flex-direction: column; gap: 9px;
   padding: 11px 12px; border: 1px solid var(--h3c-border); border-radius: 8px; background: var(--h3c-surface-card);
+}
+.h3ccs-card[data-clip-color] { padding-top: 13px; }
+.h3ccs-card[data-clip-color]::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: var(--h3c-clip-color);
+  pointer-events: none;
 }
 .h3ccs-card.is-selected { border-color: var(--h3c-state-active-border); box-shadow: inset 0 0 0 1px var(--h3b-pressed-line); }
 .h3ccs-card.is-flagged { border-color: var(--h3c-danger-surface-border); background: var(--h3c-surface); }
@@ -944,10 +957,14 @@ export function buildContinuitySheetModel(editorOrInput, options = {}) {
     }
 
     const isSceneRoot = currentScene.clips.length === 0;
+    const color = model.clipColor(box);
+    const colorName = color ? model.clipColorName(color) : '';
     const clipModel = {
       index,
       clipNumber: index + 1,
       id: String(box.id),
+      color,
+      colorName,
       sceneNumber: currentScene.sceneNumber,
       isSceneRoot,
       sceneRootClipNumber: isSceneRoot ? index + 1 : currentScene.rootClip.clipNumber,
@@ -1135,7 +1152,11 @@ export function renderStoryboardReportHtml(sheetModel, {
           + `</div>`
         : '';
 
-      return `<article class="rpt-clip${clip.isFlagged ? ' is-flagged' : ''}" data-clip-id="${escapeHtml(clip.id)}">`
+      const colorAttrs = clip.color
+        ? ` data-clip-color="${escapeHtml(clip.color)}" data-clip-color-name="${escapeHtml(clip.colorName)}" style="--h3c-clip-color:${escapeHtml(clip.color)}"`
+        : '';
+
+      return `<article class="rpt-clip${clip.isFlagged ? ' is-flagged' : ''}" data-clip-id="${escapeHtml(clip.id)}"${colorAttrs}>`
         + `<header class="rpt-clip-head">`
         + `<div class="rpt-clip-title">`
         + `<strong>Clip ${clip.clipNumber}</strong>`
@@ -1217,9 +1238,12 @@ export function renderStoryboardReportHtml(sheetModel, {
   .rpt-root-thumbs { display: grid; grid-template-columns: repeat(2, 180px); gap: 8px; }
   .rpt-scene-clips { display: flex; flex-direction: column; gap: 12px; }
   .rpt-clip {
+    position: relative;
+    overflow: hidden;
     padding: 11px 12px; border: 1px solid #2c3445; border-radius: 7px; background: #1b202b;
     break-inside: avoid; page-break-inside: avoid;
   }
+  .rpt-clip[data-clip-color] { box-shadow: inset 0 3px 0 0 var(--h3c-clip-color); padding-top: 13px; }
   .rpt-clip.is-flagged { border-color: #b45550; }
   .rpt-clip-head {
     display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px;
@@ -2133,6 +2157,12 @@ export class ContinuitySheetModal {
     );
     card.dataset.boxId = clip.id;
     card.dataset.clipNumber = String(clip.clipNumber);
+    if (clip.color) {
+      card.dataset.clipColor = clip.color;
+      card.dataset.clipColorName = clip.colorName || model.clipColorName(clip.color);
+      if (typeof card.style?.setProperty === 'function') card.style.setProperty('--h3c-clip-color', clip.color);
+      else card.style['--h3c-clip-color'] = clip.color;
+    }
 
     const top = el('div', 'h3ccs-card-top');
     const idGroup = el('div', 'h3ccs-card-id');

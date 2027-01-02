@@ -11,7 +11,7 @@ import * as videoLayers from './h3c_layers.mjs?v=8c63eb7e0297';
 import {
   buildContinuitySheetModel,
   sanitizeReportImageSrc,
-} from './h3c_continuity_sheet.mjs?v=6ce0f15c2718';
+} from './h3c_continuity_sheet.mjs?v=0d8fdce7daa4';
 import {
   applyVideoPitchPreserve,
   clampPlaybackRate,
@@ -43,6 +43,7 @@ const JOIN_OPTIONS = [
 
 const CSS = `
 .h3csb-root {
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -194,6 +195,155 @@ const CSS = `
   border-radius: 50%;
   background: var(--h3c-clip-color, #4EA1F3);
   flex-shrink: 0;
+}
+.h3csb-color-clear {
+  border: 0;
+  background: transparent;
+  color: #8fbcff;
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 3px 6px;
+  min-height: 26px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.h3csb-color-clear:hover {
+  text-decoration: underline;
+  color: #bfd9ff;
+}
+.h3csb-color-clear:focus-visible {
+  outline: 2px solid #8fbcff;
+  outline-offset: 1px;
+}
+.h3csb-color-trigger {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+.h3csb-color-trigger::before {
+  content: "";
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  border: 1.5px dashed #6b768c;
+  background: rgba(255, 255, 255, 0.04);
+  box-sizing: border-box;
+  forced-color-adjust: none;
+}
+.h3csb-color-trigger.has-color::before {
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  background: var(--h3c-clip-color, #4EA1F3);
+}
+.h3csb-color-trigger:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.22);
+}
+.h3csb-color-trigger:focus-visible {
+  outline: 2px solid #8fbcff;
+  outline-offset: 1px;
+}
+.h3csb-color-trigger:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.h3csb-color-popover {
+  position: absolute;
+  z-index: 40;
+  width: 232px;
+  padding: 10px 11px;
+  border-radius: 8px;
+  border: 1px solid #3c465c;
+  background: #202532;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.52);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.h3csb-color-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.h3csb-color-popover-title {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: #dfe6f2;
+}
+.h3csb-color-popover-clear {
+  border: 0;
+  background: transparent;
+  color: #8fbcff;
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 5px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.h3csb-color-popover-clear:hover:not(:disabled) {
+  text-decoration: underline;
+  color: #c5ddff;
+}
+.h3csb-color-popover-clear:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+.h3csb-color-popover-clear:focus-visible {
+  outline: 2px solid #8fbcff;
+  outline-offset: 1px;
+}
+.h3csb-color-popover-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.h3csb-color-swatch {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.h3csb-color-swatch::before {
+  content: "";
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--swatch-color, #4EA1F3);
+  border: 1px solid rgba(0, 0, 0, 0.45);
+  forced-color-adjust: none;
+}
+.h3csb-color-swatch:hover:not(:disabled) {
+  border-color: rgba(255, 255, 255, 0.45);
+}
+.h3csb-color-swatch[aria-pressed="true"] {
+  border-color: #ffffff;
+  background: rgba(255, 255, 255, 0.14);
+}
+.h3csb-color-swatch:focus-visible {
+  outline: 2px solid #8fbcff;
+  outline-offset: 1px;
+}
+.h3csb-color-swatch:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 .h3csb-lock-banner {
   padding: 8px 16px;
@@ -921,8 +1071,12 @@ export class StoryboardView {
     this._confirmFlatten = confirmFlatten;
     this.active = false;
     this.filter = 'all';
-    this.colorFilter = '';
+    this.colorFilters = new Set();
     this.colorFilterButtons = {};
+    this._colorPopoverEl = null;
+    this._colorPopoverBoxId = null;
+    this._colorPopoverTrigger = null;
+    this._colorPopoverCleanup = null;
     this._dragFromIndex = null;
     this._inlineVideoEl = null;
     this._inlineReverseStepper = null;
@@ -966,7 +1120,7 @@ export class StoryboardView {
       btn.dataset.filter = key;
       btn.setAttribute('aria-pressed', String(key === this.filter));
       btn.addEventListener('click', () => {
-        if (key === 'all' && this.filter === 'all' && this.colorFilter) {
+        if (key === 'all' && this.filter === 'all' && this.colorFilters.size > 0) {
           this.setColorFilter('');
           return;
         }
@@ -1003,9 +1157,20 @@ export class StoryboardView {
     return this.studio?.host?.editor ?? this._directEditor ?? null;
   }
 
+  get colorFilter() {
+    return this.colorFilters.size ? [...this.colorFilters][0] : '';
+  }
+
+  set colorFilter(val) {
+    this.colorFilters.clear();
+    const norm = val ? model.normalizeClipColor(val) : '';
+    if (norm) this.colorFilters.add(norm);
+  }
+
   setActive(on, { render = true } = {}) {
     const next = Boolean(on);
     if (!next) {
+      this._closeColorPopover();
       this.stopInlineVideo();
       this._editingPromptBoxId = null;
     }
@@ -1035,20 +1200,29 @@ export class StoryboardView {
   }
 
   setColorFilter(color) {
-    const norm = color ? model.normalizeClipColor(color) : '';
-    const next = this.colorFilter === norm ? '' : norm;
-    if (this.colorFilter === next) return;
-    this.colorFilter = next;
+    if (!color) {
+      if (!this.colorFilters.size) return;
+      this.colorFilters.clear();
+      for (const btn of Object.values(this.colorFilterButtons)) {
+        btn.setAttribute('aria-pressed', 'false');
+      }
+      this.render();
+      return;
+    }
+    const norm = model.normalizeClipColor(color);
+    if (!norm) return;
+    if (this.colorFilters.has(norm)) this.colorFilters.delete(norm);
+    else this.colorFilters.add(norm);
     for (const [hex, btn] of Object.entries(this.colorFilterButtons)) {
-      btn.setAttribute('aria-pressed', String(hex === next));
+      btn.setAttribute('aria-pressed', String(this.colorFilters.has(hex)));
     }
     this.render();
   }
 
   clearFilters() {
-    const changed = this.filter !== 'all' || this.colorFilter !== '';
+    const changed = this.filter !== 'all' || this.colorFilters.size > 0;
     this.filter = 'all';
-    this.colorFilter = '';
+    this.colorFilters.clear();
     for (const [key, btn] of Object.entries(this.filterButtons)) {
       btn.setAttribute('aria-pressed', String(key === 'all'));
     }
@@ -1056,6 +1230,176 @@ export class StoryboardView {
       btn.setAttribute('aria-pressed', 'false');
     }
     if (changed) this.render();
+  }
+
+  _closeColorPopover({ restoreFocus = false } = {}) {
+    if (this._colorPopoverCleanup) {
+      try { this._colorPopoverCleanup(); } catch { /* ignore */ }
+      this._colorPopoverCleanup = null;
+    }
+    const prevTrigger = this._colorPopoverTrigger;
+    if (prevTrigger) {
+      prevTrigger.setAttribute?.('aria-expanded', 'false');
+    }
+    if (this._colorPopoverEl) {
+      try { this._colorPopoverEl.remove?.(); } catch { /* ignore */ }
+      this._colorPopoverEl = null;
+    }
+    this._colorPopoverBoxId = null;
+    this._colorPopoverTrigger = null;
+    if (restoreFocus && prevTrigger && prevTrigger.isConnected !== false) {
+      prevTrigger.focus?.();
+    }
+  }
+
+  _applyClipColor(clipIndex, boxId, color) {
+    const editor = this.editor;
+    if (!editor || isEditorMutationLocked(editor)) return false;
+    const box = editor.state?.boxes?.[clipIndex];
+    if (!box) return false;
+    const lockInfo = isShotTrackLocked(editor, box);
+    if (lockInfo.locked) {
+      notifyShotTrackLocked(editor, lockInfo);
+      return false;
+    }
+    this._closeColorPopover();
+    const changed = typeof editor.setClipsColor === 'function'
+      ? editor.setClipsColor([clipIndex], color)
+      : false;
+    this.render();
+    const liveTrigger = [...(this.bodyEl.querySelectorAll?.('.h3csb-color-trigger') ?? [])]
+      .find((btn) => btn.dataset?.colorTrigger === boxId);
+    liveTrigger?.focus?.();
+    return Boolean(changed);
+  }
+
+  _openColorPopover(clip, triggerBtn) {
+    const editor = this.editor;
+    if (!editor || !clip || !triggerBtn) return;
+    const box = editor.state?.boxes?.[clip.index];
+    if (!box) return;
+    const locked = isEditorMutationLocked(editor);
+    const trackLock = isShotTrackLocked(editor, box);
+    const cardLocked = locked || trackLock.locked;
+    if (cardLocked) return;
+
+    if (this._colorPopoverBoxId === clip.id && this._colorPopoverEl) {
+      this._closeColorPopover({ restoreFocus: true });
+      return;
+    }
+    this._closeColorPopover();
+
+    const activeColor = model.clipColor(box);
+    const pop = el('div', 'h3csb-color-popover');
+    pop.setAttribute('role', 'dialog');
+    pop.setAttribute('aria-label', `Clip ${clip.clipNumber} color label`);
+    pop.dataset.colorPopover = clip.id;
+    pop.addEventListener('click', (event) => {
+      event.stopPropagation?.();
+    });
+    pop.addEventListener('keydown', (event) => {
+      if (event?.key === 'Escape') {
+        event.preventDefault?.();
+        event.stopPropagation?.();
+        this._closeColorPopover({ restoreFocus: true });
+      }
+    });
+
+    const head = el('div', 'h3csb-color-popover-head');
+    head.append(el('span', 'h3csb-color-popover-title', 'Color label'));
+    const clearBtn = el('button', 'h3csb-color-popover-clear', 'Clear');
+    clearBtn.type = 'button';
+    clearBtn.dataset.action = 'clear-clip-color';
+    clearBtn.setAttribute('aria-label', `Clear Clip ${clip.clipNumber} color label`);
+    clearBtn.disabled = cardLocked || !activeColor;
+    clearBtn.addEventListener('click', (event) => {
+      event.stopPropagation?.();
+      if (clearBtn.disabled) return;
+      this._applyClipColor(clip.index, clip.id, '');
+    });
+    head.append(clearBtn);
+
+    const row = el('div', 'h3csb-color-popover-row');
+    row.setAttribute('role', 'group');
+    row.setAttribute('aria-label', 'Preset clip colors');
+    const swatches = [];
+    for (const preset of model.CLIP_COLORS) {
+      const swatch = el('button', 'h3csb-color-swatch');
+      swatch.type = 'button';
+      swatch.dataset.clipColor = preset.color;
+      swatch.title = preset.name;
+      swatch.setAttribute('aria-label', preset.name);
+      swatch.setAttribute('aria-pressed', String(Boolean(activeColor) && preset.color.toUpperCase() === activeColor));
+      swatch.disabled = cardLocked;
+      if (typeof swatch.style?.setProperty === 'function') swatch.style.setProperty('--swatch-color', preset.color);
+      else swatch.style['--swatch-color'] = preset.color;
+      swatch.addEventListener('click', (event) => {
+        event.stopPropagation?.();
+        if (swatch.disabled) return;
+        this._applyClipColor(clip.index, clip.id, preset.color);
+      });
+      swatches.push(swatch);
+      row.append(swatch);
+    }
+
+    pop.append(head, row);
+    this.root.append(pop);
+
+    // Position anchored to trigger button inside Storyboard root without clipping by card overflow
+    try {
+      const rootRect = this.root.getBoundingClientRect?.();
+      const trigRect = triggerBtn.getBoundingClientRect?.();
+      if (rootRect && trigRect && rootRect.width > 0) {
+        const popW = 232;
+        const popH = 82;
+        let left = (trigRect.left - rootRect.left) - 8;
+        let top = (trigRect.bottom - rootRect.top) + 6;
+        if (left + popW > rootRect.width - 12) {
+          left = Math.max(12, rootRect.width - popW - 12);
+        }
+        if (left < 12) left = 12;
+        if (rootRect.height > 0 && top + popH > rootRect.height - 12) {
+          top = Math.max(12, (trigRect.top - rootRect.top) - popH - 6);
+        }
+        pop.style.left = `${Math.round(left)}px`;
+        pop.style.top = `${Math.round(top)}px`;
+      }
+    } catch { /* ignore positioning errors in minimal DOMs */ }
+
+    this._colorPopoverEl = pop;
+    this._colorPopoverBoxId = clip.id;
+    this._colorPopoverTrigger = triggerBtn;
+    triggerBtn.setAttribute('aria-expanded', 'true');
+
+    const onDocClick = (event) => {
+      if (!this._colorPopoverEl) return;
+      const target = event?.target;
+      if (target && (this._colorPopoverEl === target || this._colorPopoverEl.contains?.(target)
+        || triggerBtn === target || triggerBtn.contains?.(target))) {
+        return;
+      }
+      this._closeColorPopover();
+    };
+    const onDocKeydown = (event) => {
+      if (event?.key === 'Escape') {
+        event.preventDefault?.();
+        event.stopPropagation?.();
+        this._closeColorPopover({ restoreFocus: true });
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener?.('click', onDocClick);
+      document.addEventListener?.('keydown', onDocKeydown);
+    }
+    this._colorPopoverCleanup = () => {
+      if (typeof document !== 'undefined') {
+        document.removeEventListener?.('click', onDocClick);
+        document.removeEventListener?.('keydown', onDocKeydown);
+      }
+    };
+
+    const activeSwatch = swatches.find((s) => s.getAttribute('aria-pressed') === 'true') ?? swatches[0];
+    activeSwatch?.focus?.();
   }
 
   stopInlineVideo() {
@@ -1403,8 +1747,10 @@ export class StoryboardView {
     }
     for (const customHex of usedSet) orderedColors.push(customHex);
 
-    if (this.colorFilter && !orderedColors.includes(this.colorFilter)) {
-      this.colorFilter = '';
+    for (const activeHex of [...this.colorFilters]) {
+      if (!orderedColors.includes(activeHex)) {
+        this.colorFilters.delete(activeHex);
+      }
     }
     this.colorFilterButtons = {};
     this.colorFilterGroup.replaceChildren();
@@ -1418,7 +1764,7 @@ export class StoryboardView {
       const chip = el('button', 'h3csb-color-chip');
       chip.type = 'button';
       chip.dataset.clipColor = hex;
-      chip.setAttribute('aria-pressed', String(this.colorFilter === hex));
+      chip.setAttribute('aria-pressed', String(this.colorFilters.has(hex)));
       chip.setAttribute('aria-label', `Filter by ${name} clips`);
       chip.title = `Filter by ${name} clips`;
       if (typeof chip.style?.setProperty === 'function') chip.style.setProperty('--h3c-clip-color', hex);
@@ -1429,6 +1775,15 @@ export class StoryboardView {
       chip.addEventListener('click', () => this.setColorFilter(hex));
       this.colorFilterButtons[hex] = chip;
       this.colorFilterGroup.append(chip);
+    }
+    if (this.colorFilters.size > 0) {
+      const clearColorBtn = el('button', 'h3csb-color-clear', 'Clear');
+      clearColorBtn.type = 'button';
+      clearColorBtn.dataset.action = 'clear-color-filters';
+      clearColorBtn.setAttribute('aria-label', 'Clear color filters');
+      clearColorBtn.title = 'Clear active color filters';
+      clearColorBtn.addEventListener('click', () => this.setColorFilter(''));
+      this.colorFilterGroup.append(clearColorBtn);
     }
   }
 
@@ -1478,6 +1833,7 @@ export class StoryboardView {
       return;
     }
 
+    this._closeColorPopover();
     const locked = isEditorMutationLocked(editor);
     this.addClipBtn.disabled = locked;
     if (editor.readOnly?.length) {
@@ -1518,7 +1874,7 @@ export class StoryboardView {
         if (this.filter === 'flagged' && !clip.isFlagged) return false;
         if (this.filter === 'unrendered' && clip.isRendered) return false;
         if (this.filter === 'disabled' && !model.clipDisabled(box)) return false;
-        if (this.colorFilter && model.clipColor(box) !== this.colorFilter) return false;
+        if (this.colorFilters.size > 0 && !this.colorFilters.has(clip.color || model.clipColor(box))) return false;
         return true;
       });
       if (matching.length) {
@@ -1580,8 +1936,8 @@ export class StoryboardView {
     const trackLock = isShotTrackLocked(editor, box);
     const cardLocked = locked || trackLock.locked;
     const isDisabled = model.clipDisabled(box);
-    const clipColor = model.clipColor(box);
-    const colorName = clipColor ? model.clipColorName(clipColor) : '';
+    const clipColor = clip.color || model.clipColor(box);
+    const colorName = clip.colorName || (clipColor ? model.clipColorName(clipColor) : '');
     const trackLabel = this._clipTrackLabel(editor.state, box, showTrackBadge);
 
     const card = el(
@@ -1672,6 +2028,35 @@ export class StoryboardView {
     const top = el('div', 'h3csb-card-top');
     const idGroup = el('div', 'h3csb-card-id');
     idGroup.append(el('span', 'h3csb-clip-num', `Clip ${clip.clipNumber}`));
+    const colorBtn = el('button', `h3csb-color-trigger${clipColor ? ' has-color' : ''}`);
+    colorBtn.type = 'button';
+    colorBtn.dataset.colorTrigger = clip.id;
+    colorBtn.dataset.clipIndex = String(clip.index);
+    if (clipColor) {
+      colorBtn.dataset.clipColor = clipColor;
+      colorBtn.dataset.clipColorName = colorName;
+      if (typeof colorBtn.style?.setProperty === 'function') colorBtn.style.setProperty('--h3c-clip-color', clipColor);
+      else colorBtn.style['--h3c-clip-color'] = clipColor;
+    }
+    colorBtn.setAttribute('aria-haspopup', 'dialog');
+    colorBtn.setAttribute('aria-expanded', 'false');
+    colorBtn.setAttribute(
+      'aria-label',
+      colorName ? `Clip ${clip.clipNumber} color label: ${colorName}` : `Set Clip ${clip.clipNumber} color label`,
+    );
+    colorBtn.title = trackLock.locked
+      ? trackLock.message
+      : locked
+        ? (colorName ? `Color label: ${colorName} (read-only)` : 'Color label (read-only)')
+        : (colorName ? `Color label: ${colorName}` : 'Set color label');
+    colorBtn.disabled = cardLocked;
+    colorBtn.addEventListener('click', (event) => {
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      if (colorBtn.disabled) return;
+      this._openColorPopover(clip, colorBtn);
+    });
+    idGroup.append(colorBtn);
     if (trackLabel) {
       idGroup.append(el('span', 'h3csb-badge h3csb-badge-track', trackLabel));
     }
@@ -2017,6 +2402,7 @@ export class StoryboardView {
   }
 
   destroy() {
+    this._closeColorPopover();
     this.stopInlineVideo();
     this.active = false;
   }
