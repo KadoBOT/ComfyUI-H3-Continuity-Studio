@@ -1834,7 +1834,7 @@ class ImplicitBundledWeightsTest(unittest.TestCase):
                             "class_type": "H3C_LearnedContinuity",
                             "inputs": {
                                 "enable_vae_calibrator": True,
-                                "calibrator_weights": "weights/custom_cal.safetensors",
+                                "calibrator_weights": "custom_cal.safetensors",
                                 "enable_seam_lora": True,
                                 "lora_weights": "custom_lora.safetensors",
                             },

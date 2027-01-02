@@ -1537,6 +1537,423 @@ test('updateMixOverlay preserves keyframe and fade steppers across re-renders wh
   }
 });
 
+test('buildAudioTracks, computeTrackMixGain, and _scheduleTrackGainAutomation evaluate volume_keyframes in clip-elapsed source time across an inserted bridge', () => {
+  const prevAudioCtx = globalThis.AudioContext;
+  class FakeGainParam {
+    constructor() {
+      this.value = 1;
+      this.setCalls = [];
+      this.rampCalls = [];
+      this.cancelCalls = [];
+    }
+    setValueAtTime(v, t) { this.setCalls.push([v, t]); this.value = v; }
+    linearRampToValueAtTime(v, t) { this.rampCalls.push([v, t]); this.value = v; }
+    cancelScheduledValues(t) { this.cancelCalls.push(t); }
+  }
+  class FakeAudioContext {
+    constructor() {
+      this.state = 'running';
+      this.currentTime = 0;
+      this.destination = {connect() {}};
+      this.createdGains = [];
+    }
+    createMediaElementSource() { return {connect() {}, disconnect() {}}; }
+    createGain() {
+      const g = {gain: new FakeGainParam(), connect() {}, disconnect() {}};
+      this.createdGains.push(g);
+      return g;
+    }
+    createAnalyser() { return {fftSize: 256, smoothingTimeConstant: 0.7, connect() {}, disconnect() {}, getFloatTimeDomainData() {}}; }
+    resume() { return Promise.resolve(); }
+    close() { return Promise.resolve(); }
+  }
+  globalThis.AudioContext = FakeAudioContext;
+  try {
+    // 6.0s clip with -24 dB duck at t_sec=4.0 spanning a 48-frame (2.0s) inserted bridge at t=2.0
+    const state = {
+      version: 1,
+      boxes: [
+        {id: 'b1', frames: 48, exact: true},
+        {id: 'b2', frames: 96, exact: true, cut: true},
+      ],
+      bridges: [
+        {before: 'b2', mode: 'insert', frames: 48},
+      ],
+      audio_clips: [
+        {
+          slot: 'audio4',
+          file: {type: 'input', filename: 'music.wav'},
+          start: 0,
+          source_start: 0,
+          duration: 6.0,
+          in_full_video: true,
+          volume_keyframes: [
+            {t_sec: 0.0, gain_db: 0},
+            {t_sec: 3.5, gain_db: 0},
+            {t_sec: 4.0, gain_db: -24},
+          ],
+        },
+      ],
+    };
+    const status = {
+      ok: true,
+      boxes: [
+        {id: 'b1', status: 'done', video: {file: {filename: 'b1.mp4'}, frames: 48, fps: 24, width: 640, height: 360}},
+        {id: 'b2', status: 'done', video: {file: {filename: 'b2.mp4'}, frames: 96, fps: 24, width: 640, height: 360}},
+      ],
+      bridges: [
+        {box: 'b2', mode: 'insert', status: 'done', video: {file: {filename: 'br1.mp4'}, frames: 48, fps: 24, width: 640, height: 360}},
+      ],
+    };
+    const playlist = buildSequencePlaylist(state, status, viewUrl);
+    assert.equal(playlist.audioTracks.length, 1);
+    const track = playlist.audioTracks[0];
+    assert.equal(track.windows.length, 2, 'split into 2 output windows around 2.0s bridge');
+    assert.ok(Math.abs(track.windows[0].outputStartSec - 0.0) < 1e-6);
+    assert.ok(Math.abs(track.windows[0].outputEndSec - 2.0) < 1e-6);
+    assert.ok(Math.abs(track.windows[1].outputStartSec - 4.0) < 1e-6);
+    assert.ok(Math.abs(track.windows[1].outputEndSec - 8.0) < 1e-6);
+    assert.ok(Math.abs(track.windows[1].sourceStartSec - 2.0) < 1e-6);
+    assert.equal(track.windows[1].clipSourceStartSec, 0);
+
+    const duckGain = Math.pow(10, -24 / 20);
+    // At output_t = 4.0 (source 2.0s), gain must be 0 dB (1.0), NOT -24 dB
+    assert.ok(Math.abs(computeTrackMixGain(track, playlist.audioTracks, 4.0) - 1.0) < 1e-6, 'output_t=4.0 is 0 dB');
+    // At output_t = 5.5 (source 3.5s), gain is still 0 dB
+    assert.ok(Math.abs(computeTrackMixGain(track, playlist.audioTracks, 5.5) - 1.0) < 1e-6, 'output_t=5.5 is 0 dB');
+    // At output_t = 6.0 (source 4.0s), gain must be -24 dB
+    assert.ok(Math.abs(computeTrackMixGain(track, playlist.audioTracks, 6.0) - duckGain) < 1e-5, 'output_t=6.0 is -24 dB');
+
+    // Verify _computeCachedTrackGain and _scheduleTrackGainAutomation match
+    const player = new SequencePlayer(playlist, {loop: false});
+    const meta = player._cachedAudioTracksBySlot.get('audio4');
+    assert.ok(Math.abs(player._computeCachedTrackGain(meta, 4.0) - 1.0) < 1e-6, 'cached gain at output_t=4.0 is 0 dB');
+    assert.ok(Math.abs(player._computeCachedTrackGain(meta, 6.0) - duckGain) < 1e-5, 'cached gain at output_t=6.0 is -24 dB');
+
+    player.play();
+    const chain = player._audioNodes.get('audio4');
+    assert.ok(chain?.gainNode?.gain, 'audio GainNode created');
+    const rampAt6 = chain.gainNode.gain.rampCalls.find(([, t]) => Math.abs(t - 6.0) < 1e-3);
+    assert.ok(rampAt6, 'schedules duck ramp at output_t=6.0');
+    assert.ok(Math.abs(rampAt6[0] - duckGain) < 1e-5, 'scheduled duck ramp target is -24 dB');
+    const rampAt4 = chain.gainNode.gain.rampCalls.find(([, t]) => Math.abs(t - 4.0) < 1e-3);
+    assert.ok(rampAt4, 'schedules window-resume event at output_t=4.0');
+    assert.ok(Math.abs(rampAt4[0] - 1.0) < 1e-5, 'scheduled gain at output_t=4.0 is 0 dB');
+    player.destroy();
+  } finally {
+    globalThis.AudioContext = prevAudioCtx;
+  }
+});
+
+test('buildAudioTracks and computeTrackMixGain evaluate volume_keyframes in reverse for reversed box_windows', () => {
+  const state = {
+    version: 1,
+    requires: ['box-audio-windows-1', 'clip-edits-1', model.AUDIO_MIX_FEATURE],
+    boxes: [
+      {id: 'b1', frames: 96, exact: true, reverse: true}, // 0..4s reversed
+    ],
+    audio_clips: [
+      {
+        slot: 'audio4',
+        file: {type: 'input', filename: 'music.wav'},
+        start: 0,
+        source_start: 0,
+        duration: 4.0,
+        in_full_video: true,
+        box_windows: {
+          version: 1,
+          placement: {start: 0, source_start: 0, duration: 4.0},
+          by_box: {
+            b1: {offset: 0, source_start: 0, duration: 4.0},
+          },
+        },
+        volume_keyframes: [
+          {t_sec: 0.0, gain_db: 0},
+          {t_sec: 1.0, gain_db: -24},
+          {t_sec: 4.0, gain_db: 0},
+        ],
+      },
+    ],
+  };
+  const status = {
+    ok: true,
+    boxes: [{id: 'b1', status: 'done', video: {file: {filename: 'b1.mp4'}, frames: 96, fps: 24, width: 640, height: 360}}],
+  };
+  const playlist = buildSequencePlaylist(state, status, viewUrl);
+  assert.equal(playlist.audioTracks.length, 1);
+  const track = playlist.audioTracks[0];
+  assert.equal(track.windows.length, 1);
+  assert.equal(track.windows[0].reverse, true, 'preserves reverse flag on playback window');
+
+  const duckGain = Math.pow(10, -24 / 20);
+  // In reverse over [0, 4s], source t_sec=1.0 plays at output_t = 4.0 - 1.0 = 3.0s
+  assert.ok(Math.abs(computeTrackMixGain(track, playlist.audioTracks, 3.0) - duckGain) < 1e-5, 'duck fires at output_t=3.0 (source 1.0s)');
+  assert.ok(Math.abs(computeTrackMixGain(track, playlist.audioTracks, 0.0) - 1.0) < 1e-6, 'output_t=0.0 evaluates source 4.0s (0 dB)');
+  // At output_t = 4.0 (source 0.0s), gain is 0 dB
+  assert.ok(Math.abs(computeTrackMixGain(track, playlist.audioTracks, 4.0) - 1.0) < 1e-6, 'output_t=4.0 evaluates source 0.0s (0 dB)');
+});
+
+test('resolveTrackKeyframeTime and _scheduleTrackGainAutomation step cleanly at adjacent forward->reversed window boundary', () => {
+  const prevAudioCtx = globalThis.AudioContext;
+  class FakeGainParam {
+    constructor() { this.value = 1; this.setCalls = []; this.rampCalls = []; this.cancelCalls = []; }
+    setValueAtTime(v, t) { this.setCalls.push([v, t]); this.value = v; }
+    linearRampToValueAtTime(v, t) { this.rampCalls.push([v, t]); this.value = v; }
+    cancelScheduledValues(t) { this.cancelCalls.push(t); }
+  }
+  class FakeAudioContext {
+    constructor() {
+      this.state = 'running';
+      this.currentTime = 0;
+      this.destination = {connect() {}};
+      this.createdGains = [];
+    }
+    createMediaElementSource() { return {connect() {}, disconnect() {}}; }
+    createGain() {
+      const g = {gain: new FakeGainParam(), connect() {}, disconnect() {}};
+      this.createdGains.push(g);
+      return g;
+    }
+    createAnalyser() { return {fftSize: 256, smoothingTimeConstant: 0.7, connect() {}, disconnect() {}, getFloatTimeDomainData() {}}; }
+    resume() { return Promise.resolve(); }
+    close() { return Promise.resolve(); }
+  }
+  globalThis.AudioContext = FakeAudioContext;
+  try {
+    // Adjacent boxes: b1 (0..2s forward) + b2 (2..4s reversed)
+    // Keyframes: 0s -> 0 dB, 2s -> -24 dB, 4s -> 0 dB
+    // At t = 2.0s: left-limit (end of w0 forward) is source 2.0s (-24 dB),
+    // right-limit (start of w1 reversed) is source 4.0s (0 dB).
+    const state = {
+      version: 1,
+      requires: ['box-audio-windows-1', 'clip-edits-1', model.AUDIO_MIX_FEATURE],
+      boxes: [
+        {id: 'b1', frames: 48, exact: true},
+        {id: 'b2', frames: 48, exact: true, cut: true, reverse: true},
+      ],
+      audio_clips: [
+        {
+          slot: 'audio4',
+          file: {type: 'input', filename: 'music.wav'},
+          start: 0,
+          source_start: 0,
+          duration: 4.0,
+          in_full_video: true,
+          box_windows: {
+            version: 1,
+            placement: {start: 0, source_start: 0, duration: 4.0},
+            by_box: {
+              b1: {offset: 0, source_start: 0, duration: 2.0},
+              b2: {offset: 0, source_start: 2.0, duration: 2.0},
+            },
+          },
+          volume_keyframes: [
+            {t_sec: 0.0, gain_db: 0},
+            {t_sec: 2.0, gain_db: -24},
+            {t_sec: 4.0, gain_db: 0},
+          ],
+        },
+      ],
+    };
+    const status = {
+      ok: true,
+      boxes: [
+        {id: 'b1', status: 'done', video: {file: {filename: 'b1.mp4'}, frames: 48, fps: 24, width: 640, height: 360}},
+        {id: 'b2', status: 'done', video: {file: {filename: 'b2.mp4'}, frames: 48, fps: 24, width: 640, height: 360}},
+      ],
+    };
+    const playlist = buildSequencePlaylist(state, status, viewUrl);
+    assert.equal(playlist.audioTracks.length, 1);
+    const track = playlist.audioTracks[0];
+    assert.equal(track.windows.length, 2);
+    assert.equal(track.windows[0].reverse, false);
+    assert.equal(track.windows[1].reverse, true);
+
+    const duckGain = Math.pow(10, -24 / 20);
+    assert.ok(
+      Math.abs(computeTrackMixGain(track, playlist.audioTracks, 2.0, {side: 'left'}) - duckGain) < 1e-5,
+      'left-limit at boundary t=2.0s evaluates end of forward w0 (-24 dB)',
+    );
+    assert.ok(
+      Math.abs(computeTrackMixGain(track, playlist.audioTracks, 2.0, {side: 'right'}) - 1.0) < 1e-5,
+      'right-limit at boundary t=2.0s evaluates start of reversed w1 (source 4.0s -> 0 dB)',
+    );
+
+    const player = new SequencePlayer(playlist, {loop: false});
+    player.play();
+    const chain = player._audioNodes.get('audio4');
+    assert.ok(chain?.gainNode?.gain, 'audio GainNode created');
+    const rampToDuckAt2 = chain.gainNode.gain.rampCalls.find(([v, t]) => Math.abs(t - 2.0) < 1e-3 && Math.abs(v - duckGain) < 1e-4);
+    const stepToUnityAt2 = chain.gainNode.gain.setCalls.find(([v, t]) => Math.abs(t - 2.0) < 1e-3 && Math.abs(v - 1.0) < 1e-4);
+    assert.ok(rampToDuckAt2, 'schedules ramp down to -24 dB arriving at t=2.0s');
+    assert.ok(stepToUnityAt2, 'schedules instantaneous step up to 0 dB entering reversed w1 at t=2.0s');
+    player.destroy();
+  } finally {
+    globalThis.AudioContext = prevAudioCtx;
+  }
+});
+
+test('ExpandedTimeline audio mix overlay maps bridge-split and reversed segments in clip-elapsed source time', () => {
+  // 1. Bridge-split 6.0s clip across a 48f (2.0s) inserted bridge:
+  //    seg 0: output [0, 2], source [0, 2]
+  //    seg 1: output [4, 8], source [2, 6]
+  //    Keyframe at t_sec=4.0 must appear at 50% of seg 1 (NOT 0%).
+  const bridgeState = model.parseState(JSON.stringify({
+    boxes: [
+      {id: 'b1', frames: 48, exact: true},
+      {id: 'b2', frames: 96, exact: true, cut: true},
+    ],
+    bridges: [
+      {before: 'b2', mode: 'insert', frames: 48, kept: true},
+    ],
+    audio_clips: [
+      {
+        slot: 'audio4',
+        title: 'Bridge Split',
+        file: {type: 'input', filename: 'split.wav'},
+        start: 0.0,
+        source_start: 0.0,
+        duration: 6.0,
+        source_duration: 10.0,
+        in_full_video: true,
+        gain_db: 0,
+        volume_keyframes: [
+          {t_sec: 0.0, gain_db: 0},
+          {t_sec: 4.0, gain_db: -24},
+        ],
+      },
+    ],
+  }));
+  const makeExpEditor = (st) => {
+    const ed = {
+      state: st,
+      playheadFrame: 0,
+      readOnly: [],
+      selected: 0,
+      status: {ok: true, boxes: []},
+      host: {
+        connected: () => ({images: [], audios: [], videos: [], video_audios: []}),
+        viewUrl,
+        context: () => 39,
+        undoStep: () => {},
+        settings: () => ({width: 960, height: 540}),
+      },
+      commit() { exp.render(); },
+      promptDraftsReady: () => true,
+    };
+    const exp = new ExpandedTimeline(ed, {onClose: () => {}});
+    exp.active = true;
+    exp.render();
+    return {ed, exp};
+  };
+
+  const {exp: bridgeExp} = makeExpEditor(bridgeState);
+  const clipBars = all(bridgeExp.audioTrack).filter((n) => n.classList?.contains('h3cet-audio-clip') && n.dataset?.audioSlot === 'audio4');
+  assert.equal(clipBars.length, 2, 'renders 2 split segment bars around bridge');
+  const seg1KfNode = all(clipBars[1]).find((n) => n.classList?.contains('h3ct-audio-kf-node'));
+  assert.ok(seg1KfNode, 'post-bridge segment renders keyframe at t_sec=4.0');
+  assert.equal(seg1KfNode.style.left, '50.00%', 't_sec=4.0 sits at 50% of post-bridge segment [source 2..6s]');
+
+  // Playhead at base frame 72 (3.0s base -> output 5.0s -> 1.0s into post-bridge seg 1 -> source 3.0s)
+  bridgeExp.placePlayhead(72);
+  assert.equal(bridgeExp.addAudioKeyframeAtPlayhead('audio4'), true);
+  assert.ok(
+    bridgeState.audio_clips[0].volume_keyframes.some((k) => Math.abs(k.t_sec - 3.0) < 1e-3),
+    `expected playhead keyframe in post-bridge segment at source t_sec=3.0s, got ${JSON.stringify(bridgeState.audio_clips[0].volume_keyframes)}`,
+  );
+
+  // Alt-click at 75% of post-bridge segment bar (source 2 + 0.75 * 4 = 5.0s)
+  const clipBarsAfter = all(bridgeExp.audioTrack).filter((n) => n.classList?.contains('h3cet-audio-clip') && n.dataset?.audioSlot === 'audio4');
+  clipBarsAfter[1].getBoundingClientRect = () => ({left: 0, top: 0, width: 400, height: 40});
+  clipBarsAfter[1].dispatchEvent({
+    type: 'pointerdown',
+    altKey: true,
+    button: 0,
+    clientX: 300,
+    clientY: 20,
+    target: clipBarsAfter[1],
+    stopPropagation() {},
+    preventDefault() {},
+  });
+  assert.ok(
+    bridgeState.audio_clips[0].volume_keyframes.some((k) => Math.abs(k.t_sec - 5.0) < 1e-3),
+    `expected Alt-click at 75% of post-bridge segment to add t_sec=5.0s, got ${JSON.stringify(bridgeState.audio_clips[0].volume_keyframes)}`,
+  );
+
+  // 2. Reversed box-locked 4.0s clip: keyframe at t_sec=1.0 plays at output_t=3.0s (75% of bar)
+  const revState = model.parseState(JSON.stringify({
+    requires: ['box-audio-windows-1', 'clip-edits-1', model.AUDIO_MIX_FEATURE],
+    boxes: [{id: 'b1', frames: 96, exact: true, reverse: true}],
+    audio_clips: [
+      {
+        slot: 'audio4',
+        title: 'Reversed Clip',
+        file: {type: 'input', filename: 'rev.wav'},
+        start: 0.0,
+        source_start: 0.0,
+        duration: 4.0,
+        source_duration: 10.0,
+        in_full_video: true,
+        box_windows: {
+          version: 1,
+          placement: {start: 0, source_start: 0, duration: 4.0},
+          by_box: {b1: {offset: 0, source_start: 0, duration: 4.0}},
+        },
+        volume_keyframes: [
+          {t_sec: 1.0, gain_db: -24},
+        ],
+      },
+    ],
+  }));
+  const {exp: revExp} = makeExpEditor(revState);
+  const revBars = all(revExp.audioTrack).filter((n) => n.classList?.contains('h3cet-audio-clip') && n.dataset?.audioSlot === 'audio4');
+  assert.equal(revBars.length, 1);
+  const revKfNode = all(revBars[0]).find((n) => n.classList?.contains('h3ct-audio-kf-node'));
+  assert.ok(revKfNode, 'reversed segment renders keyframe at t_sec=1.0');
+  assert.equal(revKfNode.style.left, '75.00%', 'reversed t_sec=1.0 sits at 75% (output_t=3.0s)');
+
+  // Playhead at frame 24 (output_t=1.0s) on reversed 4.0s clip maps to source t_sec=3.0s
+  revExp.placePlayhead(24);
+  assert.equal(revExp.addAudioKeyframeAtPlayhead('audio4'), true);
+  assert.ok(
+    revState.audio_clips[0].volume_keyframes.some((k) => Math.abs(k.t_sec - 3.0) < 1e-3),
+    `expected playhead at output 1.0s on reversed 4.0s clip to add t_sec=3.0s, got ${JSON.stringify(revState.audio_clips[0].volume_keyframes)}`,
+  );
+});
+
+test('AudioLanes inspector Source in (s) input shifts, prunes, and deletes volume_keyframes matching editAudioClip', () => {
+  const {lanes, state} = makeEditor();
+  const clip = state.audio_clips[0];
+  clip.source_start = 1.0;
+  clip.duration = 6.0;
+  clip.source_duration = 20.0;
+  model.setAudioClipMix(clip, {
+    volume_keyframes: [
+      {t_sec: 0.5, gain_db: -6},
+      {t_sec: 3.0, gain_db: -18},
+      {t_sec: 5.5, gain_db: -12},
+    ],
+  });
+  lanes.render(240);
+  const sourceInInput = all(lanes.settings).find((n) => n.tagName === 'INPUT' && n.getAttribute?.('aria-label') === 'Source in (s)');
+  assert.ok(sourceInInput, 'Source in (s) input rendered');
+
+  // Advance source_start from 1.0 -> 3.0 (delta = -2.0): 0.5 drops, 3.0 -> 1.0, 5.5 -> 3.5
+  sourceInInput.value = '3';
+  sourceInInput.dispatchEvent({type: 'change'});
+  assert.equal(clip.source_start, 3.0);
+  assert.deepEqual(clip.volume_keyframes, [
+    {t_sec: 1, gain_db: -18},
+    {t_sec: 3.5, gain_db: -12},
+  ]);
+
+  // Advance source_start from 3.0 -> 8.0 (delta = -5.0): all remaining keyframes drop -> volume_keyframes deleted
+  sourceInInput.value = '8';
+  sourceInInput.dispatchEvent({type: 'change'});
+  assert.equal(clip.source_start, 8.0);
+  assert.equal(Object.hasOwn(clip, 'volume_keyframes'), false, 'deletes volume_keyframes when all are pruned');
+});
+
 test('Audio Inspector + Add keyframe button and lane header +◆ button insert clamped playhead keyframes, evaluate curve gain, and disable on read-only or max', async () => {
   const {editor, lanes, state} = makeEditor([
     {slot: 'audio4', title: 'Music', file: {type: 'input', filename: 'music.wav'}, start: 1.0, source_start: 0, duration: 4.0, source_duration: 12, in_full_video: true, gain_db: -4.5},
@@ -1972,4 +2389,392 @@ test('AudioLanes.render and repeated renderLanes use read-only hasDrafts() witho
   assert.equal(promptDraftsReadyCalls, readyCallsAfterMutation, 'post-mutation renders must not call promptDraftsReady()');
 });
 
+test('Compact AudioLanes maps box_windows mix overlays and playhead keyframes in clip-elapsed source time (gap, reversed, frozen, non-continuous adjacency)', () => {
+  const makeCompact = (stateJson) => {
+    const state = model.parseState(JSON.stringify(stateJson));
+    let lanes = null;
+    const editor = {
+      state,
+      selected: 0,
+      playheadFrame: 0,
+      readOnly: [],
+      host: {
+        connected: () => ({audios: []}),
+        context: () => 0,
+        viewUrl,
+        undoStep() {},
+        confirmAudioUnlock: async () => true,
+      },
+      commit() {
+        lanes?.renderLanes(800);
+        lanes?.renderSettings();
+      },
+      inspect() {},
+      inspectClip() {},
+    };
+    lanes = new AudioLanes(editor);
+    lanes.span = model.totalFrames(state);
+    lanes.renderLanes(800);
+    lanes.renderSettings();
+    return {editor, lanes, state};
+  };
+
+  // 1. Multi-segment box_windows with a silent unmapped box in between:
+  //    b1 [output 0..2s, source 0..2s], b2 [output 2..4s, silent], b3 [output 4..8s, source 2..6s].
+  //    Recording duration=6.0s, keyframes at t_sec=0.0 and t_sec=4.0.
+  //    t_sec=4.0 must render at 50.00% of b3 (source 2..6s), NOT 0% (output offset 4s).
+  const {editor: gapEd, lanes: gapLanes, state: gapState} = makeCompact({
+    requires: ['box-audio-windows-1', model.AUDIO_MIX_FEATURE],
+    boxes: [
+      {id: 'b1', frames: 48, exact: true},
+      {id: 'b2', frames: 48, exact: true, cut: true},
+      {id: 'b3', frames: 96, exact: true, cut: true},
+    ],
+    audio_clips: [
+      {
+        slot: 'audio4',
+        title: 'Gap Split',
+        file: {type: 'input', filename: 'gap.wav'},
+        start: 0.0,
+        source_start: 0.0,
+        duration: 6.0,
+        source_duration: 10.0,
+        in_full_video: true,
+        box_windows: {
+          version: 1,
+          placement: {start: 0, source_start: 0, duration: 6.0},
+          by_box: {
+            b1: {offset: 0, source_start: 0, duration: 2.0},
+            b3: {offset: 0, source_start: 2.0, duration: 4.0},
+          },
+        },
+        volume_keyframes: [
+          {t_sec: 0.0, gain_db: 0},
+          {t_sec: 4.0, gain_db: -24},
+        ],
+      },
+    ],
+  });
+  const gapBars = all(gapLanes.lanes).filter((n) => n.classList?.contains('h3ct-audio-clip') && n.dataset?.audioSlot === 'audio4');
+  assert.equal(gapBars.length, 2, 'renders 2 segment bars across gap');
+  const b3KfNode = all(gapBars[1]).find((n) => n.classList?.contains('h3ct-audio-kf-node'));
+  assert.ok(b3KfNode, 'b3 segment renders keyframe at t_sec=4.0');
+  assert.equal(b3KfNode.style.left, '50.00%', 't_sec=4.0 sits at 50.00% of b3 [source 2..6s]');
+
+  // Playhead at frame 120 (output 5.0s = 1.0s into b3 -> source 3.0s)
+  gapEd.playheadFrame = 120;
+  assert.equal(gapLanes.addKeyframeAtPlayhead('audio4'), true);
+  assert.ok(
+    gapState.audio_clips[0].volume_keyframes.some((k) => Math.abs(k.t_sec - 3.0) < 1e-3),
+    `expected Compact AudioLanes playhead keyframe in b3 at source t_sec=3.0s, got ${JSON.stringify(gapState.audio_clips[0].volume_keyframes)}`,
+  );
+  const gapHighlighted = all(gapLanes.lanes).find((n) => n.classList?.contains('h3ct-audio-kf-node') && n.classList?.contains('is-highlight'));
+  assert.ok(gapHighlighted, 'highlights newly inserted keyframe node in Compact AudioLanes');
+
+  // Alt-click at 75% of b3 bar (source 2.0 + 0.75 * 4.0 = 5.0s)
+  const gapBarsAfter = all(gapLanes.lanes).filter((n) => n.classList?.contains('h3ct-audio-clip') && n.dataset?.audioSlot === 'audio4');
+  gapBarsAfter[1].getBoundingClientRect = () => ({left: 0, top: 0, width: 400, height: 40});
+  gapBarsAfter[1].dispatchEvent({
+    type: 'pointerdown',
+    altKey: true,
+    button: 0,
+    clientX: 300,
+    clientY: 20,
+    target: gapBarsAfter[1],
+    stopPropagation() {},
+    preventDefault() {},
+  });
+  assert.ok(
+    gapState.audio_clips[0].volume_keyframes.some((k) => Math.abs(k.t_sec - 5.0) < 1e-3),
+    `expected Alt-click at 75% of b3 to add t_sec=5.0s, got ${JSON.stringify(gapState.audio_clips[0].volume_keyframes)}`,
+  );
+
+  // 2. Reversed non-frozen box_windows clip (4.0s): t_sec=1.0 renders at 75.00%, playhead 1.0s inserts t_sec=3.0s
+  const {editor: revEd, lanes: revLanes, state: revState} = makeCompact({
+    requires: ['box-audio-windows-1', 'clip-edits-1', model.AUDIO_MIX_FEATURE],
+    boxes: [{id: 'b1', frames: 96, exact: true, reverse: true}],
+    audio_clips: [
+      {
+        slot: 'audio4',
+        title: 'Reversed Compact',
+        file: {type: 'input', filename: 'rev.wav'},
+        start: 0.0,
+        source_start: 0.0,
+        duration: 4.0,
+        source_duration: 10.0,
+        in_full_video: true,
+        box_windows: {
+          version: 1,
+          placement: {start: 0, source_start: 0, duration: 4.0},
+          by_box: {b1: {offset: 0, source_start: 0, duration: 4.0}},
+        },
+        volume_keyframes: [{t_sec: 1.0, gain_db: -24}],
+      },
+    ],
+  });
+  const revBars = all(revLanes.lanes).filter((n) => n.classList?.contains('h3ct-audio-clip') && n.dataset?.audioSlot === 'audio4');
+  assert.equal(revBars.length, 1);
+  const revKfNode = all(revBars[0]).find((n) => n.classList?.contains('h3ct-audio-kf-node'));
+  assert.equal(revKfNode?.style.left, '75.00%', 'reversed box_windows renders t_sec=1.0 at 75.00%');
+  revEd.playheadFrame = 24; // 1.0s output -> 3.0s source on reversed 4.0s clip
+  assert.equal(revLanes.addKeyframeAtPlayhead('audio4'), true);
+  assert.ok(
+    revState.audio_clips[0].volume_keyframes.some((k) => Math.abs(k.t_sec - 3.0) < 1e-3),
+    `expected playhead at 1.0s on reversed box to add t_sec=3.0s, got ${JSON.stringify(revState.audio_clips[0].volume_keyframes)}`,
+  );
+
+  // 3. Frozen box with reverse=true is excluded from reversal: t_sec=1.0 stays at 25.00%, playhead 1.0s inserts 1.0s
+  const {editor: frzEd, lanes: frzLanes, state: frzState} = makeCompact({
+    requires: ['box-audio-windows-1', 'clip-edits-1', model.AUDIO_MIX_FEATURE],
+    boxes: [{id: 'b1', frames: 96, exact: true, freeze: {source_take: 'take1', source_frame: 0, frames: 96}}],
+    audio_clips: [
+      {
+        slot: 'audio4',
+        title: 'Frozen Compact',
+        file: {type: 'input', filename: 'frz.wav'},
+        start: 0.0,
+        source_start: 0.0,
+        duration: 4.0,
+        source_duration: 10.0,
+        in_full_video: true,
+        box_windows: {
+          version: 1,
+          placement: {start: 0, source_start: 0, duration: 4.0},
+          by_box: {b1: {offset: 0, source_start: 0, duration: 4.0}},
+        },
+        volume_keyframes: [{t_sec: 1.0, gain_db: -18}],
+      },
+    ],
+  });
+  // Even if reverse: true is present alongside freeze on the box, AudioLanes must exclude frozen boxes from reversal
+  frzState.boxes[0].reverse = true;
+  frzLanes.renderLanes(800);
+  const frzBars = all(frzLanes.lanes).filter((n) => n.classList?.contains('h3ct-audio-clip') && n.dataset?.audioSlot === 'audio4');
+  const frzKfNode = all(frzBars[0]).find((n) => n.classList?.contains('h3ct-audio-kf-node'));
+  assert.equal(frzKfNode?.style.left, '25.00%', 'frozen box excludes reverse so t_sec=1.0 stays at 25.00%');
+  frzEd.playheadFrame = 24;
+  assert.equal(frzLanes.addKeyframeAtPlayhead('audio4'), true);
+  assert.ok(
+    frzState.audio_clips[0].volume_keyframes.some((k) => Math.abs(k.t_sec - 1.0) < 1e-3),
+    `expected frozen box playhead at 1.0s to map forward to t_sec=1.0s, got ${JSON.stringify(frzState.audio_clips[0].volume_keyframes)}`,
+  );
+
+  // 4. Output-adjacent but source-discontinuous segments must NOT suppress boundary keyframe via touchesPrevSegment
+  const {lanes: discLanes} = makeCompact({
+    requires: ['box-audio-windows-1', model.AUDIO_MIX_FEATURE],
+    boxes: [
+      {id: 'b1', frames: 48, exact: true},
+      {id: 'b2', frames: 48, exact: true, cut: true},
+    ],
+    audio_clips: [
+      {
+        slot: 'audio4',
+        title: 'Discontinuous Adj',
+        file: {type: 'input', filename: 'disc.wav'},
+        start: 0.0,
+        source_start: 0.0,
+        duration: 5.0,
+        source_duration: 10.0,
+        in_full_video: true,
+        box_windows: {
+          version: 1,
+          placement: {start: 0, source_start: 0, duration: 5.0},
+          by_box: {
+            b1: {offset: 0, source_start: 0, duration: 2.0},
+            b2: {offset: 0, source_start: 3.0, duration: 2.0},
+          },
+        },
+        volume_keyframes: [{t_sec: 3.0, gain_db: -12}],
+      },
+    ],
+  });
+  const discBars = all(discLanes.lanes).filter((n) => n.classList?.contains('h3ct-audio-clip') && n.dataset?.audioSlot === 'audio4');
+  assert.equal(discBars.length, 2);
+  const b2LeftEdgeKf = all(discBars[1]).find((n) => n.classList?.contains('h3ct-audio-kf-node'));
+  assert.ok(b2LeftEdgeKf, 'source-discontinuous adjacent segment still renders its left-edge keyframe at t_sec=3.0');
+  assert.equal(b2LeftEdgeKf.style.left, '0.00%');
+});
+
+test('AudioLanes Shift-drag (mode === source) rebases, prunes, and deletes volume_keyframes matching Source in (s)', () => {
+  const {lanes, state} = makeEditor();
+  const clip = state.audio_clips[0];
+  clip.source_start = 1.0;
+  clip.duration = 6.0;
+  clip.source_duration = 20.0;
+  model.setAudioClipMix(clip, {
+    volume_keyframes: [
+      {t_sec: 0.5, gain_db: -6},
+      {t_sec: 3.0, gain_db: -18},
+      {t_sec: 5.5, gain_db: -12},
+    ],
+  });
+  lanes.span = 192; // 8.0s
+  lanes.laneTrackWidth = () => 192; // 1 px = 1 frame (24 px = 1.0s)
+  lanes.renderLanes(192);
+
+  const shiftDragClip = (deltaPx) => {
+    const item = all(lanes.lanes).find((n) => n.classList?.contains('h3ct-audio-clip') && n.dataset?.audioSlot === 'audio4');
+    assert.ok(item, 'audio clip bar rendered');
+    item.dispatchEvent({
+      type: 'pointerdown',
+      button: 0,
+      pointerId: 1,
+      pointerType: 'mouse',
+      shiftKey: true,
+      clientX: 10,
+      clientY: 10,
+      target: item,
+      currentTarget: item,
+      stopPropagation() {},
+      preventDefault() {},
+    });
+    lanes.root.dispatchEvent({
+      type: 'pointermove',
+      pointerId: 1,
+      clientX: 10 + deltaPx,
+      clientY: 10,
+      preventDefault() {},
+    });
+    lanes.root.dispatchEvent({
+      type: 'pointerup',
+      pointerId: 1,
+      clientX: 10 + deltaPx,
+      clientY: 10,
+      preventDefault() {},
+    });
+  };
+
+  // Shift-drag +48px (+48 frames = +2.0s -> source_start 1.0 -> 3.0, delta = -2.0):
+  // 0.5 drops, 3.0 -> 1.0, 5.5 -> 3.5
+  shiftDragClip(48);
+  assert.equal(clip.source_start, 3.0);
+  assert.deepEqual(clip.volume_keyframes, [
+    {t_sec: 1, gain_db: -18},
+    {t_sec: 3.5, gain_db: -12},
+  ]);
+
+  // Shift-drag +120px (+120 frames = +5.0s -> source_start 3.0 -> 8.0, delta = -5.0):
+  // all remaining keyframes drop -> volume_keyframes deleted
+  shiftDragClip(120);
+  assert.equal(clip.source_start, 8.0);
+  assert.equal(Object.hasOwn(clip, 'volume_keyframes'), false, 'deletes volume_keyframes when Shift-drag prunes all keyframes');
+});
+
+test('ExpandedTimeline Shift-drag (mode === source) rebases, prunes, and deletes volume_keyframes via setAudioClipSourceStart', () => {
+  globalThis.window ??= globalThis;
+  const winListeners = new Map();
+  const prevWinAdd = globalThis.window.addEventListener;
+  const prevWinRemove = globalThis.window.removeEventListener;
+  const prevWinDispatch = globalThis.window.dispatchEvent;
+  globalThis.window.addEventListener = (type, fn) => {
+    if (!winListeners.has(type)) winListeners.set(type, new Set());
+    winListeners.get(type).add(fn);
+  };
+  globalThis.window.removeEventListener = (type, fn) => {
+    winListeners.get(type)?.delete(fn);
+  };
+  globalThis.window.dispatchEvent = (evt) => {
+    for (const fn of [...(winListeners.get(evt.type) ?? [])]) fn(evt);
+    return true;
+  };
+  const state = model.parseState(JSON.stringify({
+    boxes: [{id: 'b1', frames: 192, exact: true}], // 8.0s
+    audio_clips: [
+      {
+        slot: 'audio4',
+        title: 'Expanded Slip',
+        file: {type: 'input', filename: 'slip.wav'},
+        start: 0.0,
+        source_start: 1.0,
+        duration: 6.0,
+        source_duration: 20.0,
+        in_full_video: true,
+        volume_keyframes: [
+          {t_sec: 0.5, gain_db: -6},
+          {t_sec: 3.0, gain_db: -18},
+          {t_sec: 5.5, gain_db: -12},
+        ],
+      },
+    ],
+  }));
+  let commits = 0;
+  const ed = {
+    state,
+    playheadFrame: 0,
+    readOnly: [],
+    selected: 0,
+    status: {ok: true, boxes: []},
+    host: {
+      connected: () => ({images: [], audios: [], videos: [], video_audios: []}),
+      viewUrl,
+      context: () => 39,
+      undoStep: () => {},
+      settings: () => ({width: 960, height: 540}),
+    },
+    commit() { commits += 1; exp.render(); },
+    promptDraftsReady: () => true,
+  };
+  const exp = new ExpandedTimeline(ed, {onClose: () => {}});
+  try {
+    exp.active = true;
+    exp.render();
+    const clip = state.audio_clips[0];
+
+    const shiftDragFrames = (deltaFrames) => {
+      const bar = all(exp.audioTrack).find((n) => n.classList?.contains('h3cet-audio-clip') && n.dataset?.audioSlot === 'audio4');
+      assert.ok(bar, 'expanded audio clip bar rendered');
+      const pxPerFrame = Math.max(0.2, exp._layout.contentW / Math.max(1, exp._spans.totalFrames || 1));
+      const deltaPx = Math.round(deltaFrames * pxPerFrame);
+      bar.dispatchEvent({
+        type: 'pointerdown',
+        button: 0,
+        pointerId: 41,
+        pointerType: 'mouse',
+        shiftKey: true,
+        clientX: 10,
+        clientY: 10,
+        target: bar,
+        currentTarget: bar,
+        stopPropagation() {},
+        preventDefault() {},
+      });
+      globalThis.window.dispatchEvent({
+        type: 'pointermove',
+        pointerId: 41,
+        clientX: 10 + deltaPx,
+        clientY: 10,
+        preventDefault() {},
+      });
+      globalThis.window.dispatchEvent({
+        type: 'pointerup',
+        pointerId: 41,
+        clientX: 10 + deltaPx,
+        clientY: 10,
+        preventDefault() {},
+      });
+    };
+
+    // Shift-drag +48 frames (+2.0s -> source_start 1.0 -> 3.0, delta = -2.0):
+    // 0.5 drops, 3.0 -> 1.0, 5.5 -> 3.5
+    shiftDragFrames(48);
+    assert.equal(commits, 1, 'commits ExpandedTimeline Shift-drag');
+    assert.ok(Math.abs(clip.source_start - 3.0) < 1e-6, `expected source_start=3.0, got ${clip.source_start}`);
+    assert.deepEqual(clip.volume_keyframes, [
+      {t_sec: 1, gain_db: -18},
+      {t_sec: 3.5, gain_db: -12},
+    ]);
+
+    // Shift-drag +120 frames (+5.0s -> source_start 3.0 -> 8.0, delta = -5.0):
+    // all remaining keyframes drop -> volume_keyframes deleted
+    shiftDragFrames(120);
+    assert.equal(commits, 2, 'commits second ExpandedTimeline Shift-drag');
+    assert.ok(Math.abs(clip.source_start - 8.0) < 1e-6, `expected source_start=8.0, got ${clip.source_start}`);
+    assert.equal(Object.hasOwn(clip, 'volume_keyframes'), false, 'deletes volume_keyframes when ExpandedTimeline Shift-drag prunes all keyframes');
+  } finally {
+    exp.destroy();
+    globalThis.window.addEventListener = prevWinAdd;
+    globalThis.window.removeEventListener = prevWinRemove;
+    globalThis.window.dispatchEvent = prevWinDispatch;
+  }
+});
 

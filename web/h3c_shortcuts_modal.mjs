@@ -8,7 +8,7 @@ import { icon } from './h3c_icons.mjs?v=614983894ecd';
 import { exportedVideo, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=5443fe82f2be';
 import { AUDIO_VOLUME_KEYFRAMES_MAX, FPS, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=8c63eb7e0297';
 import { canGenerativeExtend } from './h3c_generative_extend.mjs?v=d5e69b8d461f';
-import { addAudioClipKeyframeAtPlayhead, commitAudioMixEdit, highlightAudioKeyframeNode } from './h3c_audio_mix_overlay.mjs?v=001f0e24d2ca';
+import { addAudioClipKeyframeAtPlayhead, commitAudioMixEdit, highlightAudioKeyframeNode } from './h3c_audio_mix_overlay.mjs?v=6efcade7c752';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
 import {
   DEFAULT_KEYMAP,
