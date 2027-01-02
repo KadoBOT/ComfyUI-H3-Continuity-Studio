@@ -13,7 +13,7 @@ from collections import OrderedDict
 
 from safetensors import SafetensorError, safe_open
 
-from . import atomic_io, bridges, layers, replacement, store, timeline as rules, timeline_node
+from . import atomic_io, bridges, generation_history, layers, replacement, store, timeline as rules, timeline_node
 from . import nodes as continuity
 from . import timeline as rules
 from .timing import tokens_for_frames
@@ -723,6 +723,13 @@ def rate(body):
         parsed, folder, known, context = timeline_node.read_request(body)
         with continuity.sequence_lock(folder):
             mark(folder, body.get("created"), body.get("rating"), body.get("tag", ""))
+            generation_history.record_take_rating(
+                os.path.basename(folder),
+                folder,
+                body.get("created"),
+                body.get("rating"),
+                body.get("tag", ""),
+            )
             return {"ok": True}
     except ERRORS as error:
         return {"ok": False, "error": str(error)}

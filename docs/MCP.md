@@ -357,6 +357,12 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Routes**: `POST /h3c/timeline/takes/delete`
 - **Behavior**: Previews (`dry_run=true` default) or applies scoped deletion of saved takes (including `scope="unused"` for sequence-wide pruning of archived takes across clips, bridges, layers, and patches, and `scope="current"` for atomic active-take deletion), automatically skipping active takes and any take referenced by saved checkpoints, split clips, freezes, or active comps.
 
+#### `h3_generations_history`
+- **Safety**: `RO`, `IDEM`
+- **Parameters**: `q?`, `project_id?`, `sequence?`, `box_id?`, `min_rating` (`0`–`5`, default `0`), `model?`, `limit` (`1`–`200`, default `50`), `cursor?`
+- **Routes**: `GET /h3c/timeline/generations/history`
+- **Behavior**: Searches and paginates saved generation history across clips and projects from SQLite FTS5 (`studio.sqlite3`), returning thumbnail/video refs, prompt `description`, `seed`, `models`, `loras`, `rating`, `tag`, and keyset `next_cursor`.
+
 ### Story & Prompt AI tools
 
 #### `h3_story_templates`

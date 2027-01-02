@@ -1,6 +1,7 @@
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=614983894ecd';
 import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=f5e913307a62';
 import {LibraryManager} from './h3c_library_manager.mjs?v=c1bd5fcb0cf0';
+import {GenerationHistoryDrawer} from './h3c_generation_history.mjs?v=1e8a0735f296';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
@@ -2218,6 +2219,10 @@ export class Studio {
     this.undoButton = button('Undo', 'Undo the last Timeline edit (Ctrl/Cmd+Z outside text fields)', () => this.host?.undo());
     this.redoButton = button('Redo', 'Redo the last undone edit (Ctrl/Cmd+Shift+Z or Ctrl+Y outside text fields)', () => this.host?.redo());
     this.historyButton = button('History', 'Jump to an earlier or later Timeline state', () => this.openHistory());
+    this.genHistoryToggle = button('Generation History', 'Browse and reuse past prompts, seeds, and renders across projects', () => this.toggleGenerationHistory(), 'h3cx-gen-history-toggle');
+    this.genHistoryToggle.setAttribute('aria-controls', 'h3cx-gen-history');
+    this.genHistoryToggle.setAttribute('aria-expanded', 'false');
+    this.genHistoryToggle.setAttribute('aria-pressed', 'false');
     this.downloadVideo = button('Download video', '', () => {
       const download = this.host?.editor.regions().download;
       if (!this.downloadVideo.disabled) download?.click();
@@ -2291,10 +2296,10 @@ export class Studio {
     this.paneToggles = el('div', 'h3cx-pane-toggles');
     this.paneToggles.setAttribute('role', 'group');
     this.paneToggles.setAttribute('aria-label', 'Panels');
-    for(const [control,name,label] of [[close,'close','Close the Studio'],[this.undoButton,'undo','Undo'],[this.redoButton,'redo','Redo'],[this.historyButton,'history','History'],[this.newProjectButton,'new','New project'],[this.projectButton,'settings','Project settings'],[this.downloadVideo,'download','Download video'],[this.shortcutsButton,'help',shortcutsLabel],[this.libraryToggle,'panelLeft','Toggle Slots sidebar'],[this.timelineToggle,'panelBottom','Toggle timeline dock'],[this.inspectorToggle,'panelRight','Toggle inspector sidebar']])decorateIcon(control,name,label);
+    for(const [control,name,label] of [[close,'close','Close the Studio'],[this.undoButton,'undo','Undo'],[this.redoButton,'redo','Redo'],[this.historyButton,'history','History'],[this.genHistoryToggle,'takes','Generation History'],[this.newProjectButton,'new','New project'],[this.projectButton,'settings','Project settings'],[this.downloadVideo,'download','Download video'],[this.shortcutsButton,'help',shortcutsLabel],[this.libraryToggle,'panelLeft','Toggle Slots sidebar'],[this.timelineToggle,'panelBottom','Toggle timeline dock'],[this.inspectorToggle,'panelRight','Toggle inspector sidebar']])decorateIcon(control,name,label);
     this.projectActions.append(this.undoButton, this.redoButton, this.historyButton,
       this.newProjectButton, this.projectButton, this.shortcutsButton, this.downloadVideo);
-    this.paneToggles.append(this.libraryToggle, this.timelineToggle, this.inspectorToggle);
+    this.paneToggles.append(this.libraryToggle, this.timelineToggle, this.inspectorToggle, this.genHistoryToggle);
     bar.append(close, this.nameEl, this.workspaceNav, this.toolsMenuWrap, this.summarySlot, this.savedSlot,
       el('span', 'h3cx-grow'), this.projectActions, this.paneToggles);
     this.bar = bar;
@@ -3397,7 +3402,8 @@ export class Studio {
     this.toasts.setAttribute('role', 'region');
     this.toasts.setAttribute('aria-label', 'Studio notifications');
     this.toasts.append(this.undoToast, this.statusToast, this.syncNoticeBanner, this.sizeMatchBanner, this.errorToast, activity, this.exportStatus);
-    root.append(bar, this.persistenceErrorBanner, this.conflictBanner, this.preflightBanner, this.notice, main, this.splitTrack, this.track, this.mobileNav, this.toasts, this.livePip, this.toolsMenu, this.assistantsMenu);
+    this.genHistoryDrawer = new GenerationHistoryDrawer(this);
+    root.append(bar, this.persistenceErrorBanner, this.conflictBanner, this.preflightBanner, this.notice, main, this.splitTrack, this.track, this.mobileNav, this.toasts, this.livePip, this.toolsMenu, this.assistantsMenu, this.genHistoryDrawer.root);
     this.announcer = createLiveAnnouncer({container: root});
     this._lastExportAnnouncement = '';
     this.applyLayout();
@@ -6564,7 +6570,13 @@ export class Studio {
     this.openShortcutsDialog(options);
   }
 
+  toggleGenerationHistory() {
+    if (!this.genHistoryDrawer) return null;
+    return this.genHistoryDrawer.toggle({returnFocusTo: this.genHistoryToggle});
+  }
+
   close() {
+    this.genHistoryDrawer?.close({ restoreFocus: false });
     if (this.root.hidden) return;
     const closingHost = this.host;
     this.closeShortcutsDialog({ restoreFocus: false });
@@ -14526,6 +14538,7 @@ export class Studio {
   // another clip's results do not establish that a file has been deleted.
   chosenAvailable(chosen) {
     const editor = this.host.editor;
+    if (chosen?.historyPreview && chosen?.video?.filename) return true;
     if (!chosen?.video?.filename || !editor.state.boxes.some(box => box.id === chosen.box)
       || (chosen.bridge && !editor.state.bridges?.some(bridge => bridge.before === chosen.box))) return false;
     if (chosen.patch) {
@@ -14756,8 +14769,8 @@ export class Studio {
     // The bridge view plays the take of the selected box's bridge; while the status is fetched again or rendering it keeps it.
     if (this.view === 'bridge' && (box?.id !== this.bridgeBox
       || (editor.status != null && !editor.bridgeStatusOf?.(this.bridgeBox)?.video && runningBridge !== this.bridgeBox))) this.view = 'take';
-    // A chosen take plays only while its box is selected.
-    const chosen = box && this.chosen?.box === box.id ? this.chosen : null;
+    // A chosen take plays only while its box is selected (unless it is a cross-clip/project history preview).
+    const chosen = this.chosen?.historyPreview ? this.chosen : (box && this.chosen?.box === box.id ? this.chosen : null);
     if ((this.view === 'chosen' || this.view === 'compare') && !chosen) this.view = 'take';
     const compareFileA = chosen ? (chosen.videoA ?? this._activeTakeVideoFor(chosen, box)) : null;
     const compareSrcA = compareFileA ? this.host.viewUrl(compareFileA) : null;

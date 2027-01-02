@@ -8,6 +8,8 @@ short-lived connections closed immediately after each operation for Windows temp
 from __future__ import annotations
 
 from contextlib import contextmanager, nullcontext
+import base64
+import datetime
 import hashlib
 import json
 import os
@@ -389,6 +391,54 @@ CREATE TABLE IF NOT EXISTS delivery_queue_jobs (
 );
 CREATE INDEX IF NOT EXISTS idx_delivery_queue_state ON delivery_queue_jobs(state, created ASC);
 CREATE INDEX IF NOT EXISTS idx_delivery_queue_sequence ON delivery_queue_jobs(sequence, created ASC);
+
+CREATE TABLE IF NOT EXISTS generation_history (
+    id TEXT PRIMARY KEY,
+    sequence TEXT NOT NULL,
+    project_id TEXT NOT NULL DEFAULT '',
+    project_title TEXT NOT NULL DEFAULT '',
+    box_id TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL DEFAULT 'box',
+    created TEXT NOT NULL,
+    created_ts REAL NOT NULL DEFAULT 0.0,
+    description TEXT NOT NULL DEFAULT '',
+    seed TEXT NOT NULL DEFAULT '',
+    thumb_path TEXT NOT NULL DEFAULT '',
+    video_path TEXT NOT NULL DEFAULT '',
+    take_folder TEXT NOT NULL DEFAULT '',
+    models_json TEXT NOT NULL DEFAULT '[]',
+    loras_json TEXT NOT NULL DEFAULT '[]',
+    width INTEGER NOT NULL DEFAULT 0,
+    height INTEGER NOT NULL DEFAULT 0,
+    frames INTEGER NOT NULL DEFAULT 0,
+    fps REAL NOT NULL DEFAULT 0.0,
+    rating INTEGER NOT NULL DEFAULT 0,
+    tag TEXT NOT NULL DEFAULT '',
+    updated REAL NOT NULL DEFAULT 0.0
+);
+CREATE INDEX IF NOT EXISTS idx_gen_history_created ON generation_history(created_ts DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_gen_history_sequence ON generation_history(sequence, created_ts DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_gen_history_project ON generation_history(project_id, created_ts DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_gen_history_box ON generation_history(box_id, created_ts DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_gen_history_rating ON generation_history(rating DESC, created_ts DESC, id DESC);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS generation_history_fts USING fts5(
+    history_id UNINDEXED,
+    description,
+    seed,
+    sequence,
+    project_title,
+    box_id,
+    models,
+    loras,
+    tag,
+    tokenize='unicode61 remove_diacritics 2'
+);
+
+CREATE TABLE IF NOT EXISTS generation_history_fts_map (
+    history_id TEXT PRIMARY KEY,
+    fts_rowid INTEGER NOT NULL
+);
 
 PRAGMA user_version = 1;
 """
@@ -2322,3 +2372,517 @@ def compute_content_hash(title: str, sequence: str, boxes: list[dict[str, Any]] 
         separators=(",", ":"),
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+# ---------------------------------------------------------------------------
+# Studio meta flag helpers
+# ---------------------------------------------------------------------------
+
+def meta_get(key: str, default: str | None = None, *, path: str | None = None) -> str | None:
+    with connect(path) as db:
+        row = db.execute("SELECT value FROM studio_meta WHERE key = ?", (key,)).fetchone()
+        return str(row["value"]) if row is not None else default
+
+
+def meta_set(key: str, value: str, *, path: str | None = None) -> None:
+    with transaction(path) as db:
+        db.execute(
+            "INSERT OR REPLACE INTO studio_meta (key, value) VALUES (?, ?)",
+            (str(key), str(value)),
+        )
+
+
+# ---------------------------------------------------------------------------
+# Cross-project generation history (generation_history + FTS5)
+# ---------------------------------------------------------------------------
+
+def generation_history_id(sequence: str, created: str) -> str:
+    return f"{str(sequence or '').strip()}::{str(created or '').strip()}"
+
+
+def _parse_created_ts(created: str) -> float:
+    text = str(created or "").strip()
+    if not text:
+        return 0.0
+    try:
+        iso = text[:-1] + "+00:00" if text.endswith("Z") else text
+        dt = datetime.datetime.fromisoformat(iso)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        return float(dt.timestamp())
+    except (ValueError, TypeError, OverflowError):
+        return 0.0
+
+
+def _normalize_str_list(items: Any) -> list[str]:
+    if not isinstance(items, (list, tuple)):
+        return []
+    out: list[str] = []
+    for item in items:
+        text = str(item or "").strip()
+        if text:
+            out.append(text)
+    return out
+
+
+def _normalize_loras(items: Any) -> list[Any]:
+    if not isinstance(items, (list, tuple)):
+        return []
+    out: list[Any] = []
+    for item in items:
+        if isinstance(item, dict):
+            name = str(item.get("name") or "").strip()
+            if not name:
+                continue
+            cleaned: dict[str, Any] = {"name": name}
+            if item.get("strength") is not None:
+                try:
+                    cleaned["strength"] = float(item["strength"])
+                except (TypeError, ValueError):
+                    pass
+            out.append(cleaned)
+        else:
+            text = str(item or "").strip()
+            if text:
+                out.append(text)
+    return out
+
+
+def _loras_search_text(loras: list[Any]) -> str:
+    parts: list[str] = []
+    for item in loras:
+        if isinstance(item, dict):
+            name = str(item.get("name") or "").strip()
+            if name:
+                parts.append(name)
+        else:
+            text = str(item or "").strip()
+            if text:
+                parts.append(text)
+    return " ".join(parts)
+
+
+def _media_view_ref(rel_path: str, created: str) -> dict[str, Any] | None:
+    cleaned = str(rel_path or "").replace("\\", "/").strip("/")
+    if not cleaned:
+        return None
+    if "/" in cleaned:
+        subfolder, filename = cleaned.rsplit("/", 1)
+    else:
+        subfolder, filename = "", cleaned
+    if not filename:
+        return None
+    return {"filename": filename, "subfolder": subfolder, "type": "output", "v": created}
+
+
+def _generation_history_fts_upsert_in_tx(
+    db: sqlite3.Connection,
+    history_id: str,
+    *,
+    description: str,
+    seed: str,
+    sequence: str,
+    project_title: str,
+    box_id: str,
+    models_text: str,
+    loras_text: str,
+    tag: str,
+) -> None:
+    existing = db.execute(
+        "SELECT fts_rowid FROM generation_history_fts_map WHERE history_id = ?",
+        (history_id,),
+    ).fetchone()
+    if existing is not None:
+        db.execute(
+            "DELETE FROM generation_history_fts WHERE rowid = ?",
+            (int(existing["fts_rowid"]),),
+        )
+        db.execute(
+            "DELETE FROM generation_history_fts_map WHERE history_id = ?",
+            (history_id,),
+        )
+    cur = db.execute(
+        """
+        INSERT INTO generation_history_fts (
+            history_id, description, seed, sequence, project_title, box_id, models, loras, tag
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            history_id,
+            description,
+            seed,
+            sequence,
+            project_title,
+            box_id,
+            models_text,
+            loras_text,
+            tag,
+        ),
+    )
+    db.execute(
+        "INSERT OR REPLACE INTO generation_history_fts_map (history_id, fts_rowid) VALUES (?, ?)",
+        (history_id, int(cur.lastrowid)),
+    )
+
+
+def _upsert_generation_history_in_tx(db: sqlite3.Connection, record: dict[str, Any], now: float) -> str:
+    sequence = str(record.get("sequence") or "").strip()
+    created = str(record.get("created") or "").strip()
+    if not sequence or not created:
+        raise ValueError("generation_history record requires non-empty sequence and created")
+    hid = str(record.get("id") or "").strip() or generation_history_id(sequence, created)
+    project_id = str(record.get("project_id") or "").strip()
+    project_title = str(record.get("project_title") or "").strip()
+    box_id = str(record.get("box_id") or "").strip()
+    kind = str(record.get("kind") or "box").strip() or "box"
+    created_ts = (
+        float(record["created_ts"])
+        if isinstance(record.get("created_ts"), (int, float))
+        else _parse_created_ts(created)
+    )
+    description = str(record.get("description") or "")
+    raw_seed = record.get("seed")
+    seed = "" if raw_seed is None else str(raw_seed).strip()
+    thumb_path = str(record.get("thumb_path") or "").replace("\\", "/").strip("/")
+    video_path = str(record.get("video_path") or "").replace("\\", "/").strip("/")
+    take_folder = str(record.get("take_folder") or "").replace("\\", "/").strip("/")
+    models = _normalize_str_list(record.get("models"))
+    loras = _normalize_loras(record.get("loras"))
+    models_json = _encode_json(models)
+    loras_json = _encode_json(loras)
+    width = int(record.get("width") or 0)
+    height = int(record.get("height") or 0)
+    frames = int(record.get("frames") or 0)
+    try:
+        fps = float(record.get("fps") or 0.0)
+    except (TypeError, ValueError):
+        fps = 0.0
+    try:
+        rating = max(0, min(5, int(record.get("rating") or 0)))
+    except (TypeError, ValueError):
+        rating = 0
+    tag = str(record.get("tag") or "").strip()
+
+    db.execute(
+        """
+        INSERT INTO generation_history (
+            id, sequence, project_id, project_title, box_id, kind, created, created_ts,
+            description, seed, thumb_path, video_path, take_folder, models_json, loras_json,
+            width, height, frames, fps, rating, tag, updated
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            sequence = excluded.sequence,
+            project_id = CASE WHEN excluded.project_id != '' THEN excluded.project_id ELSE generation_history.project_id END,
+            project_title = CASE WHEN excluded.project_title != '' THEN excluded.project_title ELSE generation_history.project_title END,
+            box_id = CASE WHEN excluded.box_id != '' THEN excluded.box_id ELSE generation_history.box_id END,
+            kind = excluded.kind,
+            created = excluded.created,
+            created_ts = excluded.created_ts,
+            description = CASE WHEN excluded.description != '' THEN excluded.description ELSE generation_history.description END,
+            seed = CASE WHEN excluded.seed != '' THEN excluded.seed ELSE generation_history.seed END,
+            thumb_path = CASE WHEN excluded.thumb_path != '' THEN excluded.thumb_path ELSE generation_history.thumb_path END,
+            video_path = CASE WHEN excluded.video_path != '' THEN excluded.video_path ELSE generation_history.video_path END,
+            take_folder = excluded.take_folder,
+            models_json = CASE WHEN excluded.models_json != '[]' THEN excluded.models_json ELSE generation_history.models_json END,
+            loras_json = CASE WHEN excluded.loras_json != '[]' THEN excluded.loras_json ELSE generation_history.loras_json END,
+            width = CASE WHEN excluded.width > 0 THEN excluded.width ELSE generation_history.width END,
+            height = CASE WHEN excluded.height > 0 THEN excluded.height ELSE generation_history.height END,
+            frames = CASE WHEN excluded.frames > 0 THEN excluded.frames ELSE generation_history.frames END,
+            fps = CASE WHEN excluded.fps > 0 THEN excluded.fps ELSE generation_history.fps END,
+            rating = CASE WHEN excluded.rating > 0 OR excluded.tag != '' THEN excluded.rating ELSE generation_history.rating END,
+            tag = CASE WHEN excluded.tag != '' OR excluded.rating > 0 THEN excluded.tag ELSE generation_history.tag END,
+            updated = excluded.updated
+        """,
+        (
+            hid, sequence, project_id, project_title, box_id, kind, created, created_ts,
+            description, seed, thumb_path, video_path, take_folder, models_json, loras_json,
+            width, height, frames, fps, rating, tag, now,
+        ),
+    )
+    row = db.execute(
+        """
+        SELECT description, seed, sequence, project_title, box_id, models_json, loras_json, tag
+        FROM generation_history WHERE id = ?
+        """,
+        (hid,),
+    ).fetchone()
+    if row is not None:
+        row_models = json.loads(row["models_json"] or "[]")
+        row_loras = json.loads(row["loras_json"] or "[]")
+        _generation_history_fts_upsert_in_tx(
+            db,
+            hid,
+            description=row["description"] or "",
+            seed=row["seed"] or "",
+            sequence=row["sequence"] or "",
+            project_title=row["project_title"] or "",
+            box_id=row["box_id"] or "",
+            models_text=" ".join(str(m) for m in row_models),
+            loras_text=_loras_search_text(row_loras),
+            tag=row["tag"] or "",
+        )
+    return hid
+
+
+def generation_history_upsert(record: dict[str, Any], *, path: str | None = None) -> str:
+    now = time.time()
+    with transaction(path) as db:
+        return _upsert_generation_history_in_tx(db, record, now)
+
+
+def generation_history_upsert_many(records: list[dict[str, Any]], *, path: str | None = None) -> int:
+    if not records:
+        return 0
+    now = time.time()
+    count = 0
+    with transaction(path) as db:
+        for record in records:
+            if not isinstance(record, dict):
+                continue
+            seq = str(record.get("sequence") or "").strip()
+            created = str(record.get("created") or "").strip()
+            if not seq or not created:
+                continue
+            _upsert_generation_history_in_tx(db, record, now)
+            count += 1
+    return count
+
+
+def generation_history_update_mark(
+    sequence: str,
+    created: str,
+    rating: int,
+    tag: str,
+    *,
+    path: str | None = None,
+) -> bool:
+    hid = generation_history_id(sequence, created)
+    clamped_rating = max(0, min(5, int(rating or 0)))
+    cleaned_tag = str(tag or "").strip()
+    now = time.time()
+    with transaction(path) as db:
+        cur = db.execute(
+            """
+            UPDATE generation_history
+            SET rating = ?, tag = ?, updated = ?
+            WHERE id = ?
+            """,
+            (clamped_rating, cleaned_tag, now, hid),
+        )
+        if cur.rowcount <= 0:
+            return False
+        row = db.execute(
+            """
+            SELECT description, seed, sequence, project_title, box_id, models_json, loras_json, tag
+            FROM generation_history WHERE id = ?
+            """,
+            (hid,),
+        ).fetchone()
+        if row is not None:
+            row_models = json.loads(row["models_json"] or "[]")
+            row_loras = json.loads(row["loras_json"] or "[]")
+            _generation_history_fts_upsert_in_tx(
+                db,
+                hid,
+                description=row["description"] or "",
+                seed=row["seed"] or "",
+                sequence=row["sequence"] or "",
+                project_title=row["project_title"] or "",
+                box_id=row["box_id"] or "",
+                models_text=" ".join(str(m) for m in row_models),
+                loras_text=_loras_search_text(row_loras),
+                tag=row["tag"] or "",
+            )
+        return True
+
+
+def _encode_history_cursor(created_ts: float, history_id: str) -> str:
+    raw = json.dumps([float(created_ts), str(history_id)], separators=(",", ":")).encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _decode_history_cursor(cursor: str) -> tuple[float, str]:
+    text = str(cursor or "").strip()
+    if not text:
+        raise ValueError("Empty cursor")
+    pad = "=" * ((4 - len(text) % 4) % 4)
+    try:
+        decoded = json.loads(base64.urlsafe_b64decode(text + pad).decode("utf-8"))
+    except Exception as exc:
+        raise ValueError("Invalid generation history cursor.") from exc
+    if (
+        not isinstance(decoded, list)
+        or len(decoded) != 2
+        or not isinstance(decoded[0], (int, float))
+        or not isinstance(decoded[1], str)
+    ):
+        raise ValueError("Invalid generation history cursor.")
+    return float(decoded[0]), decoded[1]
+
+
+def _serialize_history_row(row: sqlite3.Row) -> dict[str, Any]:
+    created = row["created"] or ""
+    seed_text = row["seed"] or ""
+    seed_val: int | str | None = None
+    if seed_text:
+        if seed_text.lstrip("-").isdigit():
+            try:
+                seed_val = int(seed_text)
+            except ValueError:
+                seed_val = seed_text
+        else:
+            seed_val = seed_text
+    models = json.loads(row["models_json"] or "[]")
+    loras = json.loads(row["loras_json"] or "[]")
+    generation: dict[str, Any] = {}
+    if row["width"]:
+        generation["width"] = int(row["width"])
+    if row["height"]:
+        generation["height"] = int(row["height"])
+    if row["frames"]:
+        generation["frames"] = int(row["frames"])
+    if row["fps"]:
+        generation["fps"] = float(row["fps"])
+    if models:
+        generation["models"] = models
+    if loras:
+        generation["loras"] = loras
+    thumb_path = row["thumb_path"] or ""
+    video_path = row["video_path"] or ""
+    return {
+        "id": row["id"],
+        "sequence": row["sequence"],
+        "project_id": row["project_id"] or "",
+        "project_title": row["project_title"] or "",
+        "box_id": row["box_id"] or "",
+        "kind": row["kind"] or "box",
+        "created": created,
+        "description": row["description"] or "",
+        "seed": seed_val,
+        "seed_text": seed_text,
+        "thumb_path": thumb_path,
+        "video_path": video_path,
+        "take_folder": row["take_folder"] or "",
+        "thumb": _media_view_ref(thumb_path, created),
+        "video": _media_view_ref(video_path, created),
+        "models": models,
+        "loras": loras,
+        "generation": generation,
+        "rating": int(row["rating"] or 0),
+        "tag": row["tag"] or "",
+    }
+
+
+def generation_history_query(
+    *,
+    q: str = "",
+    project_id: str = "",
+    sequence: str = "",
+    box_id: str = "",
+    min_rating: int = 0,
+    model: str = "",
+    limit: int = 50,
+    cursor: str = "",
+    path: str | None = None,
+) -> dict[str, Any]:
+    clamped_limit = max(1, min(200, int(limit)))
+    clamped_rating = max(0, min(5, int(min_rating or 0)))
+    q_text = str(q or "").strip()
+    pid = str(project_id or "").strip()
+    seq = str(sequence or "").strip()
+    bid = str(box_id or "").strip()
+    model_filter = str(model or "").strip().lower()
+    cursor_pair = _decode_history_cursor(cursor) if str(cursor or "").strip() else None
+
+    with connect(path) as db:
+        from_clause = "FROM generation_history gh"
+        where_parts: list[str] = []
+        params: list[Any] = []
+
+        if q_text:
+            match_expr = sanitize_fts_query(q_text)
+            if match_expr:
+                from_clause += " JOIN generation_history_fts fts ON fts.history_id = gh.id"
+                where_parts.append("generation_history_fts MATCH ?")
+                params.append(match_expr)
+            else:
+                like_q = f"%{q_text.lower()}%"
+                where_parts.append(
+                    "(LOWER(gh.description) LIKE ? OR LOWER(gh.seed) LIKE ? OR LOWER(gh.tag) LIKE ?)"
+                )
+                params.extend([like_q, like_q, like_q])
+
+        if pid:
+            proj_row = db.execute(
+                "SELECT sequence FROM projects WHERE id = ?",
+                (pid,),
+            ).fetchone()
+            proj_seq = str(proj_row["sequence"] or "").strip() if proj_row is not None else ""
+            if proj_seq:
+                where_parts.append("(gh.project_id = ? OR LOWER(TRIM(gh.sequence)) = LOWER(TRIM(?)))")
+                params.extend([pid, proj_seq])
+            else:
+                where_parts.append("gh.project_id = ?")
+                params.append(pid)
+
+        if seq:
+            where_parts.append("LOWER(TRIM(gh.sequence)) = LOWER(TRIM(?))")
+            params.append(seq)
+
+        if bid:
+            where_parts.append("gh.box_id = ?")
+            params.append(bid)
+
+        if clamped_rating > 0:
+            where_parts.append("gh.rating >= ?")
+            params.append(clamped_rating)
+
+        if model_filter:
+            like_model = f"%{model_filter}%"
+            where_parts.append("(LOWER(gh.models_json) LIKE ? OR LOWER(gh.loras_json) LIKE ?)")
+            params.extend([like_model, like_model])
+
+        base_where = (" WHERE " + " AND ".join(where_parts)) if where_parts else ""
+        try:
+            total_row = db.execute(
+                f"SELECT COUNT(*) AS cnt {from_clause}{base_where}",
+                params,
+            ).fetchone()
+            total = int(total_row["cnt"]) if total_row is not None else 0
+
+            page_where_parts = list(where_parts)
+            page_params = list(params)
+            if cursor_pair is not None:
+                c_ts, c_id = cursor_pair
+                page_where_parts.append("(gh.created_ts < ? OR (gh.created_ts = ? AND gh.id < ?))")
+                page_params.extend([c_ts, c_ts, c_id])
+            page_where = (" WHERE " + " AND ".join(page_where_parts)) if page_where_parts else ""
+            page_params.append(clamped_limit + 1)
+            rows = db.execute(
+                f"""
+                SELECT gh.* {from_clause}{page_where}
+                ORDER BY gh.created_ts DESC, gh.id DESC
+                LIMIT ?
+                """,
+                page_params,
+            ).fetchall()
+        except sqlite3.OperationalError as exc:
+            if q_text and _is_fts_query_syntax_error(exc):
+                return {"ok": True, "items": [], "next_cursor": None, "total": 0}
+            raise
+
+        has_more = len(rows) > clamped_limit
+        page_rows = rows[:clamped_limit]
+        items = [_serialize_history_row(r) for r in page_rows]
+        next_cursor = (
+            _encode_history_cursor(page_rows[-1]["created_ts"], page_rows[-1]["id"])
+            if has_more and page_rows
+            else None
+        )
+        return {
+            "ok": True,
+            "items": items,
+            "next_cursor": next_cursor,
+            "total": total,
+        }
+

@@ -5402,6 +5402,29 @@
       "description": "Preview (dry_run=True default) or delete native takes (scope: take|other|unusable|unused|current), skipping checkpoint-referenced takes."
     },
     {
+      "name": "h3_generations_history",
+      "category": "takes",
+      "category_label": "Takes",
+      "routes": [
+        "GET /h3c/timeline/generations/history"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "q",
+        "project_id",
+        "sequence",
+        "box_id",
+        "min_rating",
+        "model",
+        "limit",
+        "cursor"
+      ],
+      "description": "Search and paginate saved generation history across clips and projects by prompt text, seed, rating, model, or scope."
+    },
+    {
       "name": "h3_takes_list",
       "category": "takes",
       "category_label": "Takes",
@@ -5923,7 +5946,8 @@
           "h3_takes_use",
           "h3_takes_clear",
           "h3_takes_rate",
-          "h3_takes_delete"
+          "h3_takes_delete",
+          "h3_generations_history"
         ],
         "source": "docs/MCP.md"
       },
@@ -6229,7 +6253,7 @@
         "source": "docs/research/2026-11-08-mcp-capability-audit.md"
       }
     },
-    "route_count": 144
+    "route_count": 145
   },
   "guided": {
     "goals": [

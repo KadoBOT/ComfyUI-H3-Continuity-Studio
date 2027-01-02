@@ -19,7 +19,7 @@ import torch
 import folder_paths
 from comfy_api.latest import io, ui
 
-from . import atomic_io, audio_tracks, bridges, continuity_resolution, disk_cache, latents, media, run_record, store, timing, validation
+from . import atomic_io, audio_tracks, bridges, continuity_resolution, disk_cache, generation_history, latents, media, run_record, store, timing, validation
 from .interrupt import check_interrupted
 
 CATEGORY = "H3 Continuity"
@@ -1406,6 +1406,18 @@ class H3C_SaveSegment(io.ComfyNode):
                 bridges.keep(folder, manifest, keys, now)
             if not segment.regeneration:
                 store.write_manifest(folder, manifest)
+            archived_folders = [
+                t["folder"]
+                for t in (manifest.get("takes") or [])[-max(1, len(archived)):]
+                if archived and isinstance(t, dict) and t.get("folder")
+            ]
+            generation_history.record_saved_entry(
+                sequence.name,
+                folder,
+                entry,
+                kind="box",
+                archived_folders=archived_folders,
+            )
             spliced = _spliced_bridges(folder, manifest, segment, keys)
 
             new = store.played_frames(entry)
@@ -2180,6 +2192,18 @@ class H3C_SaveSegment(io.ComfyNode):
                 manifest["segments"].append(entry)
                 manifest["segments"].sort(key=lambda e: e["index"])
                 store.write_manifest(folder, manifest)
+                archived_folders = [
+                    t["folder"]
+                    for t in (manifest.get("takes") or [])[takes_before:]
+                    if isinstance(t, dict) and t.get("folder")
+                ]
+                generation_history.record_saved_entry(
+                    sequence.name,
+                    folder,
+                    entry,
+                    kind="box",
+                    archived_folders=archived_folders,
+                )
             except BaseException:
                 if takes_before is not None:
                     archived_relatives = [
