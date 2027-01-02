@@ -295,6 +295,74 @@ def main(screenshot_path=None):
                     assert prog["showStory"] == 0, f"showStory called {prog['showStory']} times"
                     assert prog["renderNavigation"] == 0, f"renderNavigation called {prog['renderNavigation']} times"
 
+                    # 3b. 1 Hz _syncProgressTick during active render in Storyboard view must not rebuild heavy panels or Storyboard DOM
+                    tick = page.evaluate("""async () => {
+                        const s = window.__studio;
+                        const host = window.__host;
+                        const origWatch = host.watch;
+                        const origRunningBox = host.runningBox;
+                        const origProgress = host.progress;
+                        s.setStoryboardActive(true);
+                        host.watch = () => ({ running: true, remaining: 1, step: 4, total: 20, max: 20 });
+                        host.runningBox = () => 'c1';
+                        host.progress = () => 'Rendering Clip 1 · 4/20';
+
+                        const counts = {
+                            refresh: 0,
+                            refreshProgress: 0,
+                            refreshHistory: 0,
+                            showStory: 0,
+                            renderNavigation: 0,
+                            refreshPlayer: 0,
+                            storyboardRender: 0,
+                        };
+                        const restore = [];
+                        let playerDirtyDuringTick = false;
+                        let hasStoryboardView = false;
+                        try {
+                            const wrap = (obj, key, countKey = key) => {
+                                if (!obj || typeof obj[key] !== 'function') return;
+                                const orig = obj[key].bind(obj);
+                                obj[key] = (...a) => { counts[countKey]++; return orig(...a); };
+                                restore.push(() => { obj[key] = orig; });
+                            };
+                            hasStoryboardView = Boolean(s.storyboardView && typeof s.storyboardView.render === 'function');
+                            wrap(s, 'refresh');
+                            wrap(s, 'refreshProgress');
+                            wrap(s, 'refreshHistory');
+                            wrap(s, 'showStory');
+                            wrap(s, 'renderNavigation');
+                            wrap(s, 'refreshPlayer');
+                            wrap(s.storyboardView, 'render', 'storyboardRender');
+
+                            s._playerDirty = false;
+                            s._syncProgressTick(true);
+                            const deadline = Date.now() + 4000;
+                            while (counts.refreshProgress < 2 && Date.now() < deadline) {
+                                await new Promise(r => setTimeout(r, 50));
+                            }
+                            playerDirtyDuringTick = Boolean(s._playerDirty);
+                        } finally {
+                            s._syncProgressTick(false);
+                            for (const fn of restore) fn();
+                            host.watch = origWatch;
+                            host.runningBox = origRunningBox;
+                            host.progress = origProgress;
+                            s.setStoryboardActive(false);
+                        }
+                        return { ...counts, playerDirtyDuringTick, hasStoryboardView };
+                    }""")
+                    print(f"[progress-tick-storyboard] {tick}")
+                    assert tick["hasStoryboardView"] is True, "expected Studio.storyboardView.render to exist"
+                    assert tick["refreshProgress"] >= 2, f"expected >= 2 1 Hz refreshProgress ticks, got {tick['refreshProgress']}"
+                    assert tick["refresh"] == 0, f"refresh called {tick['refresh']} times during 1 Hz tick"
+                    assert tick["refreshHistory"] == 0, f"refreshHistory called {tick['refreshHistory']} times during 1 Hz tick"
+                    assert tick["showStory"] == 0, f"showStory called {tick['showStory']} times during 1 Hz tick"
+                    assert tick["renderNavigation"] == 0, f"renderNavigation called {tick['renderNavigation']} times during 1 Hz tick"
+                    assert tick["refreshPlayer"] == 0, f"refreshPlayer called {tick['refreshPlayer']} times during Storyboard 1 Hz tick"
+                    assert tick["storyboardRender"] == 0, f"storyboardView.render called {tick['storyboardRender']} times during 1 Hz tick"
+                    assert tick["playerDirtyDuringTick"] is True, "expected _playerDirty to be true during Storyboard progress tick"
+
                     # 4. SequencePlayer rapid scrub across 10 segments in 200ms debounces cross-segment loads
                     scrub = page.evaluate("""async () => {
                         const boxes = Array.from({length: 10}, (_, i) => ({id: `c${i + 1}`, frames: 48, exact: true, cut: i > 0}));
