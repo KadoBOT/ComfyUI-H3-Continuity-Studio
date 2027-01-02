@@ -304,7 +304,7 @@ def stale_continuation_problem(folder, parsed, index, entry, entries_by_index, *
                     prev_start_tok = (start_l // timing.GRID_STEP) * 5
                 else:
                     return None
-            elif carried_from and prev_created and carried_from == prev_created:
+            elif carried_from and prev_created and store.matches_lineage(previous, carried_from):
                 # Same base take; only non-destructive edits (trim_out/patch) changed the tail.
                 # Defer to _status()'s reversible soft `tail_changed` seam warning instead of hard staleness.
                 return None
@@ -317,7 +317,15 @@ def stale_continuation_problem(folder, parsed, index, entry, entries_by_index, *
         if check["status"] == "ok":
             if not check["stale"]:
                 return None
-            if parsed.context_noise and carried_from and prev_created and carried_from == prev_created:
+            if (
+                carried_from
+                and prev_created
+                and store.matches_lineage(previous, carried_from)
+                and (
+                    parsed.context_noise
+                    or (prev_created != carried_from and bool((previous.get("timeline") or {}).get("flattened")))
+                )
+            ):
                 return None
             return {
                 "kind": "stale_continuation",
@@ -332,7 +340,8 @@ def stale_continuation_problem(folder, parsed, index, entry, entries_by_index, *
 
     if prev_ending == context:
         return None
-    if carried_from and prev_created and carried_from != prev_created:
+    lineage_matched = bool(carried_from and prev_created and store.matches_lineage(previous, carried_from))
+    if carried_from and prev_created and not lineage_matched:
         return {
             "kind": "stale_continuation",
             "previous": prev_box,
@@ -343,7 +352,7 @@ def stale_continuation_problem(folder, parsed, index, entry, entries_by_index, *
             "message": (f"Box {prev_idx + 1} was re-rendered after box {index + 1} carried its frames; "
                         f"regenerate box {index + 1} to restore continuity."),
         }
-    if prev_created and curr_created and str(prev_created) > str(curr_created):
+    if not lineage_matched and prev_created and curr_created and str(prev_created) > str(curr_created):
         return {
             "kind": "stale_continuation",
             "previous": prev_box,
