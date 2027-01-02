@@ -360,9 +360,15 @@ def video_latent_shape(folder, entry):
 
 
 def audio_latent_shape(folder, entry):
-    """Shape `(B, C, S, T_audio)` of saved segment `entry`'s audio latent without loading tensor data."""
+    """Shape `(B, C, S, T_audio)` of saved segment `entry`'s audio latent without loading tensor data, or None if absent."""
     with _open_segment(folder, entry) as f:
-        return tuple(f.get_slice("audio").get_shape())
+        return tuple(f.get_slice("audio").get_shape()) if "audio" in f.keys() else None
+
+
+def has_audio_latent(folder, entry) -> bool:
+    """Return True if saved segment `entry` contains an `"audio"` latent tensor (header-only, no tensor payload I/O)."""
+    with _open_segment(folder, entry) as f:
+        return "audio" in f.keys()
 
 
 def latent_stamp(folder, entry):

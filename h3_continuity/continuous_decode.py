@@ -1578,11 +1578,9 @@ def export_continuous_latent(
                         continue
                     if check_cancel is not None:
                         check_cancel()
-                    _, _probe_audio = store.load_segment_latents(folder, _entry)
-                    if _probe_audio is not None:
+                    if store.has_audio_latent(folder, _entry):
                         has_latent_audio = True
                         first_audio_window_pos = _win_pos
-                        del _probe_audio
                         break
                 if has_latent_audio:
                     break
@@ -1789,18 +1787,53 @@ def export_continuous_latent(
                     )
                     silent_spans = stats.get("silent_frame_spans") or ()
                     if silent_spans:
-                        masked_any = False
+                        total_samples = int(fitted_full.shape[1])
+                        raw_sample_spans: list[tuple[int, int]] = []
                         for span_start, span_end in silent_spans:
                             adj_start = max(0, int(span_start) - int(scene.leading_skip_frames))
                             adj_end = min(int(scene.played_frames), int(span_end) - int(scene.leading_skip_frames))
                             if adj_end <= adj_start:
                                 continue
                             s0 = timing.sample_at_frame(adj_start, stream_sr)
-                            s1 = min(int(fitted_full.shape[1]), timing.sample_at_frame(adj_end, stream_sr))
+                            s1 = min(total_samples, timing.sample_at_frame(adj_end, stream_sr))
                             if s1 > s0:
+                                raw_sample_spans.append((s0, s1))
+                        if raw_sample_spans:
+                            raw_sample_spans.sort()
+                            merged_sample_spans: list[tuple[int, int]] = []
+                            for s0, s1 in raw_sample_spans:
+                                if merged_sample_spans and s0 <= merged_sample_spans[-1][1]:
+                                    prev_s0, prev_s1 = merged_sample_spans[-1]
+                                    merged_sample_spans[-1] = (prev_s0, max(prev_s1, s1))
+                                else:
+                                    merged_sample_spans.append((s0, s1))
+                            for s0, s1 in merged_sample_spans:
                                 fitted_full[:, s0:s1] = 0.0
-                                masked_any = True
-                        if masked_any:
+                            fade_max = round(0.003 * stream_sr)
+                            if fade_max >= 1:
+                                for span_i, (s0, s1) in enumerate(merged_sample_spans):
+                                    if s0 > 0:
+                                        prev_s1 = merged_sample_spans[span_i - 1][1] if span_i > 0 else 0
+                                        fade_out = min(fade_max, s0 - prev_s1)
+                                        if fade_out >= 1:
+                                            t = (
+                                                torch.arange(fade_out, device=fitted_full.device, dtype=fitted_full.dtype)
+                                                + 0.5
+                                            ) / fade_out
+                                            fitted_full[:, s0 - fade_out : s0] *= 0.5 * (1.0 + torch.cos(math.pi * t))
+                                    if s1 < total_samples:
+                                        next_s0 = (
+                                            merged_sample_spans[span_i + 1][0]
+                                            if span_i + 1 < len(merged_sample_spans)
+                                            else total_samples
+                                        )
+                                        fade_in = min(fade_max, next_s0 - s1)
+                                        if fade_in >= 1:
+                                            t = (
+                                                torch.arange(fade_in, device=fitted_full.device, dtype=fitted_full.dtype)
+                                                + 0.5
+                                            ) / fade_in
+                                            fitted_full[:, s1 : s1 + fade_in] *= 0.5 * (1.0 - torch.cos(math.pi * t))
                             scene_range = (
                                 f"{scene.entries[0]['index']}"
                                 if len(scene.entries) == 1

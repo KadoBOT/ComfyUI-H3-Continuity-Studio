@@ -2336,8 +2336,10 @@ class ContinuousLatentExportTest(unittest.TestCase):
             self.assertEqual(int(wave.shape[1]), s_total)
             # Leading 56 frames are masked to exact 0.0 despite _BiasedAudioVAE's +0.12 floor
             self.assertEqual(float(wave[:, :s_silent].abs().max()), 0.0)
-            # Trailing 34 frames contain decoded audio starting at frame 56
-            self.assertGreater(float(wave[:, s_silent:].abs().max()), 0.5)
+            # Trailing 34 frames contain decoded audio starting at frame 56, tapered smoothly from 0.0
+            fade = round(0.003 * sr)
+            self.assertLess(float(wave[:, s_silent].abs().max()), 0.05)
+            self.assertGreater(float(wave[:, s_silent + fade :].abs().max()), 0.5)
 
             # With has_range slicing [28, 78): 28f exact silence + 22f decoded audio
             captured.clear()
@@ -2350,7 +2352,146 @@ class ContinuousLatentExportTest(unittest.TestCase):
             s_sil_r = timing.sample_at_frame(28, sr)
             self.assertEqual(int(wave_r.shape[1]), timing.sample_at_frame(50, sr))
             self.assertEqual(float(wave_r[:, :s_sil_r].abs().max()), 0.0)
-            self.assertGreater(float(wave_r[:, s_sil_r:].abs().max()), 0.5)
+            self.assertLess(float(wave_r[:, s_sil_r].abs().max()), 0.05)
+            self.assertGreater(float(wave_r[:, s_sil_r + fade :].abs().max()), 0.5)
+
+    def test_store_audio_latent_shape_and_has_audio_latent_on_video_only_segment(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            v1 = torch.randn((1, 24, timing.tokens_for_frames(56), 3, 4))
+            a2 = torch.randn((1, 32, 2, timing.ticks_for_frames(56)))
+            entry_video_only = {
+                "index": 1, "stem": "seg_0001", "frames": 56, "context_frames": 0,
+                "latent_width": 64, "latent_height": 48, "created": "2026-12-21T10:00:01",
+            }
+            entry_av = {
+                "index": 2, "stem": "seg_0002", "frames": 56, "context_frames": 0,
+                "latent_width": 64, "latent_height": 48, "created": "2026-12-21T10:00:02",
+            }
+            store.save_segment(tmp, entry_video_only, v1, None, None)
+            store.save_segment(tmp, entry_av, v1, a2, None)
+
+            self.assertIsNone(store.audio_latent_shape(tmp, entry_video_only))
+            self.assertEqual(store.audio_latent_shape(tmp, entry_av), tuple(a2.shape))
+            self.assertFalse(store.has_audio_latent(tmp, entry_video_only))
+            self.assertTrue(store.has_audio_latent(tmp, entry_av))
+
+    def test_export_continuous_latent_audio_probe_uses_header_only_check(self):
+        from h3_continuity import continuous_decode
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = os.path.join(tmp, "probe_hdr")
+            os.makedirs(folder, exist_ok=True)
+            gen = torch.Generator().manual_seed(405)
+
+            v0 = torch.randn((1, 24, timing.tokens_for_frames(56), 3, 4), generator=gen)
+            v1 = torch.randn((1, 24, timing.tokens_for_frames(56), 3, 4), generator=gen)
+            v2 = torch.randn((1, 24, timing.tokens_for_frames(56), 3, 4), generator=gen)
+            a2 = torch.full((1, 32, 2, timing.ticks_for_frames(56)), 0.5)
+            entries = [
+                {"index": 1, "stem": "seg_0001", "frames": 56, "context_frames": 0, "latent_width": 64, "latent_height": 48, "created": "2026-12-21T10:00:01"},
+                {"index": 2, "stem": "seg_0002", "frames": 56, "context_frames": 0, "latent_width": 64, "latent_height": 48, "created": "2026-12-21T10:00:02"},
+                {"index": 3, "stem": "seg_0003", "frames": 56, "context_frames": 0, "latent_width": 64, "latent_height": 48, "audio_sample_rate": 32000, "created": "2026-12-21T10:00:03"},
+            ]
+            store.save_segment(folder, entries[0], v0, None, None)
+            store.save_segment(folder, entries[1], v1, None, None)
+            store.save_segment(folder, entries[2], v2, a2, None)
+            store.write_manifest(folder, {"segments": entries})
+
+            probe_stems = []
+            loaded_stems = []
+            orig_has_audio = store.has_audio_latent
+            orig_load_latents = store.load_segment_latents
+
+            def _spy_has_audio(fld, ent):
+                probe_stems.append(ent["stem"])
+                return orig_has_audio(fld, ent)
+
+            def _spy_load_latents(fld, ent):
+                loaded_stems.append(ent["stem"])
+                return orig_load_latents(fld, ent)
+
+            with mock.patch.object(store, "has_audio_latent", side_effect=_spy_has_audio), \
+                 mock.patch.object(store, "load_segment_latents", side_effect=_spy_load_latents):
+                out_path, _ = continuous_decode.export_continuous_latent(
+                    folder, "probe_hdr", _MockTemporalVAE(), audio_vae=_StubAudioVAE(), output_suffix="_hdr"
+                )
+            self.assertTrue(os.path.isfile(out_path))
+            # Probe inspected seg_0002 and seg_0003 via header-only helper without loading seg_0002's tensors during probing
+            self.assertEqual(probe_stems, ["seg_0002", "seg_0003"])
+            # seg_0002 is only loaded once (during scene stitching), never during probing
+            self.assertEqual(loaded_stems.count("seg_0002"), 1)
+
+    def test_export_continuous_latent_intra_scene_middle_silent_span_tapers_both_edges(self):
+        from h3_continuity import continuous_decode, delivery
+
+        class _BiasedAudioVAE(_StubAudioVAE):
+            def decode(self, z):
+                return super().decode(z) + 0.12
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = os.path.join(tmp, "intra_mid_taper")
+            os.makedirs(folder, exist_ok=True)
+            gen = torch.Generator().manual_seed(406)
+
+            # Single continuing scene: seg 1 (56f, audio=0.65) -> seg 2 (56f, ctx=22, silent) -> seg 3 (56f, ctx=22, audio=0.65)
+            v1 = torch.randn((1, 24, timing.tokens_for_frames(56), 3, 4), generator=gen)
+            a1 = torch.full((1, 32, 2, timing.ticks_for_frames(56)), 0.65)
+            v2 = torch.randn((1, 24, timing.tokens_for_frames(56), 3, 4), generator=gen)
+            v2[:, :, : timing.tokens_for_frames(22)] = v1[:, :, -timing.tokens_for_frames(22) :]
+            v3 = torch.randn((1, 24, timing.tokens_for_frames(56), 3, 4), generator=gen)
+            v3[:, :, : timing.tokens_for_frames(22)] = v2[:, :, -timing.tokens_for_frames(22) :]
+            a3 = torch.full((1, 32, 2, timing.ticks_for_frames(56)), 0.65)
+
+            entries = [
+                {
+                    "index": 1, "stem": "seg_0001", "frames": 56, "context_frames": 0,
+                    "carried_audio": False, "latent_width": 64, "latent_height": 48,
+                    "audio_sample_rate": 32000, "created": "2026-12-21T10:00:01",
+                },
+                {
+                    "index": 2, "stem": "seg_0002", "frames": 56, "context_frames": 22,
+                    "carried_audio": False, "carried_from": "2026-12-21T10:00:01",
+                    "latent_width": 64, "latent_height": 48, "created": "2026-12-21T10:00:02",
+                },
+                {
+                    "index": 3, "stem": "seg_0003", "frames": 56, "context_frames": 22,
+                    "carried_audio": False, "carried_from": "2026-12-21T10:00:02",
+                    "latent_width": 64, "latent_height": 48, "audio_sample_rate": 32000,
+                    "created": "2026-12-21T10:00:03",
+                },
+            ]
+            store.save_segment(folder, entries[0], v1, a1, None)
+            store.save_segment(folder, entries[1], v2, None, None)
+            store.save_segment(folder, entries[2], v3, a3, None)
+            store.write_manifest(folder, {"segments": entries})
+
+            captured = []
+            orig_mix = delivery.mix_audio_buses
+
+            def _spy_mix(gen_audio, *args, **kwargs):
+                captured.append((gen_audio[0].clone(), int(gen_audio[1])))
+                return orig_mix(gen_audio, *args, **kwargs)
+
+            with mock.patch.object(delivery, "mix_audio_buses", side_effect=_spy_mix):
+                out_path, _ = continuous_decode.export_continuous_latent(
+                    folder, "intra_mid_taper", _MockTemporalVAE(), audio_vae=_BiasedAudioVAE(), output_suffix="_mid_taper"
+                )
+            self.assertTrue(os.path.isfile(out_path))
+            wave, sr = captured[0]
+            s0 = timing.sample_at_frame(56, sr)
+            s1 = timing.sample_at_frame(90, sr)
+            fade = round(0.003 * sr)
+            # Silent span [s0, s1) stays exact 0.0
+            self.assertEqual(float(wave[:, s0:s1].abs().max()), 0.0)
+            # Active audio precedes s0 and fade-out on [s0 - fade : s0] decays smoothly to near-zero right before s0
+            self.assertGreater(float(wave[:, : s0 - 400].abs().max()), 0.5)
+            self.assertLess(float(wave[:, s0 - 1].abs().max()), 0.005)
+            self.assertLess(float(wave[:, s0 - 1].abs().max()), float(wave[:, s0 - fade // 2].abs().max()))
+            self.assertLess(float(wave[:, s0 - fade // 2].abs().max()), float(wave[:, s0 - fade - 1].abs().max()))
+            # Fade-in on [s1 : s1 + fade] rises smoothly from near-zero right after s1
+            self.assertLess(float(wave[:, s1].abs().max()), 0.005)
+            self.assertGreater(float(wave[:, s1 + fade // 2].abs().max()), float(wave[:, s1].abs().max()))
+            self.assertGreater(float(wave[:, s1 + fade].abs().max()), 0.5)
 
 
 if __name__ == "__main__":
