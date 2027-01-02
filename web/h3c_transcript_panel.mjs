@@ -9,7 +9,7 @@ import {
   formatVtt,
   textClock,
   validateTimedText,
-} from './h3c_timed_text.mjs?v=3ee2a4a3cfb0';
+} from './h3c_timed_text.mjs?v=650c8b71efd2';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {commitWithUndoToast} from './h3c_history.mjs?v=a95ce4ce3274';
 import {RANGE_EDIT_COPY} from './h3c_copy.mjs?v=57ebc74834cd';
@@ -842,25 +842,48 @@ export class TranscriptPanel {
     }
 
     const duration = (b, i) => model.visibleFrames(editor.state, i);
-    const placements = tracks.placements(editor.state, duration);
+    const trackIndex = tracks.buildIndex(editor.state, duration);
+    const placements = trackIndex.placements;
+    const isMultiTrack = tracks.enabled(editor.state);
+    const visible = isMultiTrack ? tracks.visibleSpans(editor.state, trackIndex) : null;
     const candidates = edge === 'end'
-      ? [range.outFrame, range.inFrame]
+      ? [{frame: range.outFrame, isEnd: true}, {frame: range.inFrame, isEnd: false}]
       : edge === 'start'
-        ? [range.inFrame]
-        : [range.inFrame, range.outFrame];
+        ? [{frame: range.inFrame, isEnd: false}]
+        : [{frame: range.inFrame, isEnd: false}, {frame: range.outFrame, isEnd: true}];
 
     let splitTarget = null;
-    for (const candidate of candidates) {
-      const idx = placements.findIndex((p) => p.start < candidate && candidate < p.end);
+    for (const {frame: candidate, isEnd} of candidates) {
+      let idx = -1;
+      if (isMultiTrack) {
+        const visHit = isEnd
+          ? visible.find((s) => s.id != null && s.start < candidate && candidate <= s.end)
+          : visible.find((s) => s.id != null && s.start <= candidate && candidate < s.end);
+        if (visHit) {
+          const candIdx = trackIndex.indexById.get(visHit.id) ?? -1;
+          const p = candIdx >= 0 ? placements[candIdx] : null;
+          const box = candIdx >= 0 ? editor.state.boxes[candIdx] : null;
+          if (p && box?.disabled !== true && p.start < candidate && candidate < p.end) {
+            idx = candIdx;
+          }
+        }
+      } else {
+        idx = placements.findIndex((p, i) => editor.state.boxes[i]?.disabled !== true && p.start < candidate && candidate < p.end);
+      }
       if (idx >= 0) {
         const box = editor.state.boxes[idx];
-        const tIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
-        splitTarget = {
-          frame: candidate,
-          boxIndex: idx,
-          localFrame: tIn + (candidate - placements[idx].start),
-        };
-        break;
+        const rendered = model.renderedFrames(editor.state, idx);
+        const tIn = Number.isInteger(box?.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+        const tOut = Number.isInteger(box?.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
+        const localFrame = model.timelineOffsetToSourceFrame(editor.state, idx, candidate - placements[idx].start);
+        if (localFrame > tIn && localFrame < tOut) {
+          splitTarget = {
+            frame: candidate,
+            boxIndex: idx,
+            localFrame,
+          };
+          break;
+        }
       }
     }
 
@@ -875,7 +898,7 @@ export class TranscriptPanel {
     this._seekFrame(splitTarget.frame);
     let res = null;
     if (typeof editor.splitAtPlayhead === 'function') {
-      res = editor.splitAtPlayhead(splitTarget.frame);
+      res = editor.splitAtPlayhead(splitTarget.frame, {boxIndex: splitTarget.boxIndex});
       if (!res && editor.followNote) {
         this.showError(editor.followNote);
         return null;
@@ -1173,7 +1196,11 @@ export class TranscriptPanel {
     const sig = JSON.stringify([
       value,
       audioClips,
-      (state?.boxes ?? []).map((b) => [b.id, b.frames, b.exact, b.cut, b.trim_in, b.trim_out, b.track, b.start, b.source_box, b.freeze, b.loop_to_start]),
+      (state?.boxes ?? []).map((b) => [
+        b.id, b.frames, b.exact, b.cut, b.trim_in, b.trim_out,
+        b.track, b.start, b.source_box, b.freeze, b.loop_to_start,
+        b.speed, b.reverse, b.disabled,
+      ]),
       state?.bridges ?? [],
       state?.tracks ?? null,
       state?.overlap_switches ?? null,

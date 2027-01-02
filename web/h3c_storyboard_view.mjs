@@ -19,6 +19,8 @@ import {
 } from './h3c_partial_video.mjs?v=5443fe82f2be';
 import { openConfirmDialog } from './h3c_confirm_dialog.mjs?v=5497b187c813';
 import { PROMPT_MODE_LABELS } from './h3c_copy.mjs?v=57ebc74834cd';
+import { canGenerativeExtend } from './h3c_generative_extend.mjs?v=d5e69b8d461f';
+import { formatExtendButtonTooltip, formatPendingExtendBadge } from './h3c_extend_dialog.mjs?v=748f2daad644';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=614983894ecd';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 
@@ -421,6 +423,64 @@ const CSS = `
   background: rgba(124, 96, 204, 0.24);
   color: #d7c9ff;
   border: 1px solid rgba(154, 128, 224, 0.45);
+}
+.h3csb-badge-extend {
+  background: rgba(196, 146, 52, 0.22);
+  color: #ffd089;
+  border: 1px solid rgba(240, 185, 95, 0.48);
+  font-variant-numeric: tabular-nums;
+}
+.h3csb-card-top button.h3csb-badge-extend {
+  margin: 0;
+  padding: 1px 6px;
+  font-family: inherit;
+  font-size: 10.5px;
+  line-height: 1.35;
+  min-height: 0;
+  cursor: pointer;
+}
+.h3csb-card-top button.h3csb-badge-extend:hover {
+  background: rgba(196, 146, 52, 0.36);
+  border-color: #ffb95f;
+  color: #ffebd0;
+}
+.h3csb-card-top button.h3csb-badge-extend:focus-visible {
+  outline: 2px solid #8fbcff;
+  outline-offset: 1px;
+}
+.h3csb-extend-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: max(26px, var(--h3c-target-min, 24px));
+  padding: 2px 8px;
+  border-radius: 5px;
+  border: 1px solid #3a414d;
+  background: #1b2230;
+  color: #dfe3ea;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.h3csb-extend-btn svg {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+  pointer-events: none;
+}
+.h3csb-extend-btn:hover:not(:disabled) {
+  background: #253047;
+  border-color: #5b84c9;
+  color: #f0f4fa;
+}
+.h3csb-extend-btn:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+.h3csb-extend-btn:focus-visible {
+  outline: 2px solid #8fbcff;
+  outline-offset: 1px;
 }
 .h3csb-card-controls {
   display: flex;
@@ -1474,7 +1534,8 @@ export class StoryboardView {
     // Selection on card click (without stealing clicks from buttons/selects/textareas)
     card.addEventListener('click', (event) => {
       const tag = String(event.target?.tagName ?? '').toUpperCase();
-      if (tag === 'BUTTON' || tag === 'SELECT' || tag === 'OPTION' || tag === 'TEXTAREA' || tag === 'INPUT') {
+      if (tag === 'BUTTON' || tag === 'SELECT' || tag === 'OPTION' || tag === 'TEXTAREA' || tag === 'INPUT'
+        || event.target?.closest?.('button, select, textarea, input')) {
         return;
       }
       this.selectClip(clip.index, { revealInspector: false });
@@ -1552,6 +1613,29 @@ export class StoryboardView {
         : clip.isFlagged
           ? 'Flagged'
           : (clip.isRendered ? 'Rendered' : 'Unrendered');
+    const trackLocked = tracks.isBoxOnLockedTrack(editor.state, box);
+    const trackLockedMessage = trackLocked ? tracks.trackLockedMessage(editor.state, box.track) : '';
+    const pendingExtend = formatPendingExtendBadge(box, clip.renderStatus);
+    if (pendingExtend) {
+      if (!locked && !trackLocked) {
+        const extBadge = el('button', 'h3csb-badge h3csb-badge-extend', pendingExtend.label);
+        extBadge.type = 'button';
+        extBadge.dataset.extendBadge = box.id;
+        extBadge.setAttribute('aria-label', pendingExtend.ariaLabel(clip.clipNumber));
+        extBadge.title = pendingExtend.title({ readOnly: false, trackLocked: false });
+        extBadge.addEventListener('click', (event) => {
+          event.stopPropagation?.();
+          this.selectClip(clip.index, { revealInspector: false });
+          editor.openExtendDialog?.(clip.index, { direction: pendingExtend.direction, anchorEl: extBadge });
+        });
+        badgeGroup.append(extBadge);
+      } else {
+        const extBadge = el('span', 'h3csb-badge h3csb-badge-extend', pendingExtend.label);
+        extBadge.dataset.extendBadge = box.id;
+        extBadge.title = pendingExtend.title({ readOnly: locked, trackLocked, trackLockedMessage });
+        badgeGroup.append(extBadge);
+      }
+    }
     badgeGroup.append(el('span', `h3csb-badge ${healthClass}`, healthLabel));
     top.append(idGroup, badgeGroup);
 
@@ -1693,7 +1777,36 @@ export class StoryboardView {
       this.deleteClip(clip.index);
     });
 
+    const ctxFrames = editor.host?.context?.() ?? 39;
+    const isRendered = Boolean(editor.isClipRendered ? editor.isClipRendered(clip.index) : clip.isRendered);
+    const headElig = canGenerativeExtend(editor.state, clip.index, 'head', { contextFrames: ctxFrames });
+    const tailElig = canGenerativeExtend(editor.state, clip.index, 'tail', { contextFrames: ctxFrames });
+    const extendAllowed = isRendered && (headElig.allowed || tailElig.allowed);
+    const defaultExtendDir = pendingExtend?.direction ?? (tailElig.allowed ? 'tail' : 'head');
+    const defaultExtendElig = defaultExtendDir === 'head' ? headElig : tailElig;
+
+    const extendBtn = el('button', 'h3csb-extend-btn');
+    extendBtn.type = 'button';
+    extendBtn.dataset.extendClip = box.id;
+    extendBtn.setAttribute('aria-haspopup', 'dialog');
+    extendBtn.setAttribute('aria-label', `Extend Clip ${clip.clipNumber}`);
+    extendBtn.disabled = locked || trackLocked || !extendAllowed;
+    extendBtn.title = formatExtendButtonTooltip(defaultExtendDir, defaultExtendElig, {
+      readOnly: locked,
+      trackLocked,
+      trackLockedMessage,
+      isRendered,
+    });
+    extendBtn.append(icon('wand'), el('span', '', 'Extend'));
+    extendBtn.addEventListener('click', (event) => {
+      event.stopPropagation?.();
+      if (extendBtn.disabled) return;
+      this.selectClip(clip.index, { revealInspector: false });
+      editor.openExtendDialog?.(clip.index, { direction: defaultExtendDir, anchorEl: extendBtn });
+    });
+
     actions.append(moveEarlierBtn, moveLaterBtn, addAfterBtn, dupBtn, delBtn);
+    controlsLeft.append(extendBtn);
     controls.append(controlsLeft, actions);
 
     // Cast pills

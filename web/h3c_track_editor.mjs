@@ -8,6 +8,8 @@ import {replaceChanged} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {attachAccessibleSlider,formatFrameTime,preserveHandleFocus} from './h3c_accessible_handle.mjs?v=623d7a13445c';
 import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=f47d5c069896';
 import {resolveSnap,resolveSnapFrame,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=dbe364edd9cb';
+import {canGenerativeExtend} from './h3c_generative_extend.mjs?v=d5e69b8d461f';
+import {formatExtendButtonTooltip,formatPendingExtendBadge} from './h3c_extend_dialog.mjs?v=748f2daad644';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
 // A lane's type as an icon and its number, with the full name for screen readers and as a tooltip.
 function laneLabel(track) {
@@ -118,6 +120,11 @@ const CSS=`
 .h3ct-track-clip[data-clip-color]{box-shadow:inset 0 3px 0 0 var(--h3c-clip-color)}
 .h3ct-track-clip.problem[data-clip-color]{box-shadow:inset 0 3px 0 0 var(--h3c-clip-color),inset 0 0 0 1px #e0605a}
 .h3ct-clip-ctx-menu{position:fixed;z-index:1600;min-width:210px;padding:8px 10px;border:1px solid #3c4454;border-radius:8px;background:#1c212b;color:#e8ecf5;box-shadow:0 14px 32px rgba(0,0,0,.72);display:flex;flex-direction:column;gap:6px;font:12px/1.3 system-ui,sans-serif}
+.h3ct-clip-ctx-sep{height:1px;background:#2f3644;margin:2px 0}
+.h3ct-clip-ctx-item{display:flex;align-items:center;justify-content:space-between;width:100%;min-height:max(28px,var(--h3c-target-min,24px));padding:5px 8px;border:0;border-radius:6px;background:transparent;color:#e8ecf5;font:500 12px/1.25 system-ui,sans-serif;text-align:left;cursor:pointer}
+.h3ct-clip-ctx-item:hover:not(:disabled){background:#2a3242;color:#ffffff}
+.h3ct-clip-ctx-item:disabled{opacity:.45;cursor:default}
+.h3ct-clip-ctx-item:focus-visible{outline:2px solid #8fbcff;outline-offset:1px}
 .h3ct-clip-ctx-title{font-size:10px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:#9aa4b4}
 .h3ct-clip-ctx-colors{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
 .h3ct-clip-ctx-swatch{width:24px;height:24px;padding:0;border:2px solid transparent;border-radius:999px;background:transparent;cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
@@ -753,6 +760,29 @@ export class TrackEditor {
    label.append(badge);
   }
   this.editor.drawContinuityBadge?.(label,index,visible,this.span,0,ctx?.continuityReports);
+  const pendingExtend=formatPendingExtendBadge(box,status?.status);
+  if(pendingExtend){
+   const trackLocked=tracks.isBoxOnLockedTrack(this.editor.state,box);
+   const trackLockedMessage=trackLocked?tracks.trackLockedMessage(this.editor.state,box.track):'';
+   if(!this.editor.readOnly?.length&&!trackLocked){
+    const extBadge=el('button','h3ct-extend-badge',pendingExtend.label);
+    extBadge.type='button';
+    extBadge.dataset.extendBadge=box.id;
+    extBadge.setAttribute('aria-label',pendingExtend.ariaLabel(index+1));
+    extBadge.title=pendingExtend.title({readOnly:false,trackLocked:false});
+    extBadge.addEventListener('pointerdown',event=>event.stopPropagation());
+    extBadge.addEventListener('click',event=>{
+     event.stopPropagation();
+     this.editor.openExtendDialog?.(index,{direction:pendingExtend.direction,anchorEl:extBadge});
+    });
+    label.append(extBadge);
+   }else{
+    const extBadge=el('span','h3ct-extend-badge',pendingExtend.label);
+    extBadge.dataset.extendBadge=box.id;
+    extBadge.title=pendingExtend.title({readOnly:Boolean(this.editor.readOnly?.length),trackLocked,trackLockedMessage});
+    label.append(extBadge);
+   }
+  }
   item.append(label);
   if(box.layers?.length||box.patches?.length)this.editor.drawStack?.(item,label,index);
   item.addEventListener('click',event=>{event.stopPropagation();const idx=Number(item.dataset.index);this.selectedTrack=this.editor.state.boxes[idx]?.track??this.selectedTrack;this.editor.selectClip(idx,event);});
@@ -1175,6 +1205,32 @@ export class TrackEditor {
   });
   row.append(clearBtn);
   menu.append(row);
+
+  const isRendered=Boolean(this.editor.isClipRendered?.(index));
+  const ctxFrames=this.editor.host?.context?.()??39;
+  const ctxBox=state?.boxes?.[index];
+  const trackLocked=tracks.isBoxOnLockedTrack(state,ctxBox);
+  const trackLockedMessage=trackLocked?tracks.trackLockedMessage(state,ctxBox?.track):'';
+  const headElig=canGenerativeExtend(state,index,'head',{contextFrames:ctxFrames});
+  const tailElig=canGenerativeExtend(state,index,'tail',{contextFrames:ctxFrames});
+  menu.append(el('div','h3ct-clip-ctx-sep'));
+  const addMenuItem=(labelText,action,dir,elig)=>{
+   const btn=el('button','h3ct-clip-ctx-item',labelText);
+   btn.type='button';
+   btn.setAttribute('role','menuitem');
+   btn.dataset.action=action;
+   btn.disabled=readOnly||trackLocked||!isRendered||!elig.allowed;
+   btn.title=formatExtendButtonTooltip(dir,elig,{readOnly,trackLocked,trackLockedMessage,isRendered});
+   btn.addEventListener('click',e=>{
+    e.stopPropagation();
+    if(btn.disabled)return;
+    this._closeClipContextMenu();
+    this.editor.openExtendDialog?.(index,{direction:dir,anchorEl:anchor});
+   });
+   menu.append(btn);
+  };
+  addMenuItem('Extend Head…','extend-head','head',headElig);
+  addMenuItem('Extend Tail…','extend-tail','tail',tailElig);
 
   const host=this.editor.root??document.body;
   host.append(menu);

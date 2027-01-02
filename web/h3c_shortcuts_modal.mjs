@@ -7,6 +7,7 @@ import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { icon } from './h3c_icons.mjs?v=614983894ecd';
 import { exportedVideo, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=5443fe82f2be';
 import { AUDIO_VOLUME_KEYFRAMES_MAX, FPS, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=8c63eb7e0297';
+import { canGenerativeExtend } from './h3c_generative_extend.mjs?v=d5e69b8d461f';
 import { addAudioClipKeyframeAtPlayhead, commitAudioMixEdit, highlightAudioKeyframeNode } from './h3c_audio_mix_overlay.mjs?v=001f0e24d2ca';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
 import {
@@ -1557,6 +1558,52 @@ export function buildStudioCommands(studio) {
       keywords: 'split razor blade cut divide clip playhead',
       isEnabled: () => isWritable(),
       run: (s) => { ensureViewerActive(s); s.splitAtPlayhead?.(); },
+    },
+    {
+      id: 'extend-clip-head',
+      category: 'Editing & Patches',
+      label: 'Extend Clip Head...',
+      description: 'Generate new frames before the start of the selected clip',
+      shortcuts: [],
+      keywords: 'extend clip head pre-extend generative frames before start',
+      isEnabled: () => {
+        if (!isWritable()) return false;
+        const ed = studio?.host?.editor;
+        const idx = ed?.selected ?? -1;
+        if (idx < 0 || !ed?.state?.boxes?.[idx]) return false;
+        if (tracks.isBoxOnLockedTrack(ed.state, ed.state.boxes[idx])) return false;
+        if (!ed.isClipRendered?.(idx)) return false;
+        const ctxFrames = ed.host?.context?.() ?? 39;
+        return Boolean(canGenerativeExtend(ed.state, idx, 'head', { contextFrames: ctxFrames }).allowed);
+      },
+      run: (s) => {
+        const ed = s?.host?.editor;
+        if (!ed || ed.selected < 0) return;
+        ed.openExtendDialog?.(ed.selected, { direction: 'head' });
+      },
+    },
+    {
+      id: 'extend-clip-tail',
+      category: 'Editing & Patches',
+      label: 'Extend Clip Tail...',
+      description: 'Generate new frames after the end of the selected clip',
+      shortcuts: [],
+      keywords: 'extend clip tail generative frames after end continue',
+      isEnabled: () => {
+        if (!isWritable()) return false;
+        const ed = studio?.host?.editor;
+        const idx = ed?.selected ?? -1;
+        if (idx < 0 || !ed?.state?.boxes?.[idx]) return false;
+        if (tracks.isBoxOnLockedTrack(ed.state, ed.state.boxes[idx])) return false;
+        if (!ed.isClipRendered?.(idx)) return false;
+        const ctxFrames = ed.host?.context?.() ?? 39;
+        return Boolean(canGenerativeExtend(ed.state, idx, 'tail', { contextFrames: ctxFrames }).allowed);
+      },
+      run: (s) => {
+        const ed = s?.host?.editor;
+        if (!ed || ed.selected < 0) return;
+        ed.openExtendDialog?.(ed.selected, { direction: 'tail' });
+      },
     },
     {
       id: 'toggle-disable',
