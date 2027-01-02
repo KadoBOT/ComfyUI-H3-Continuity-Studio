@@ -53,6 +53,39 @@ def _extract_js_preflight_controls(path: Path) -> list[str]:
     return [auto_fix_label, upstream_doc_label, undo_label, queue_anyway_label]
 
 
+def _extract_js_standalone_dialog_controls(path: Path) -> list[str]:
+    """Extract the standalone Continuity Preflight dialog control labels from openContinuityPreflightDialog."""
+    text = path.read_text(encoding="utf-8")
+    rel = path.relative_to(ROOT).as_posix()
+
+    start = text.find("export function openContinuityPreflightDialog(")
+    if start < 0:
+        raise AssertionError(f"Could not find openContinuityPreflightDialog in {rel}")
+    body = text[start:]
+
+    def _match(pattern: str, desc: str) -> str:
+        m = re.search(pattern, body)
+        if not m:
+            raise AssertionError(f"Could not find standalone dialog {desc} in {rel}")
+        return m.group(1)
+
+    auto_fix_label = _match(r"autoFixLabel\s*:\s*['\"]([^'\"]+)['\"]", "autoFixLabel")
+    cancel_label = _match(
+        r"const\s+cancelBtn\s*=\s*el\(\s*['\"]button['\"]\s*,\s*['\"][^'\"]*['\"]\s*,\s*['\"]([^'\"]+)['\"]\s*\)",
+        "cancelBtn",
+    )
+    render_label = _match(
+        r"const\s+renderBtn\s*=\s*el\(\s*['\"]button['\"]\s*,\s*['\"][^'\"]*['\"]\s*,\s*['\"]([^'\"]+)['\"]\s*\)",
+        "renderBtn",
+    )
+    ordered_match = re.search(r"`(Render )\$\{[^}]+\}( clips in order)`", body)
+    if not ordered_match:
+        raise AssertionError(f"Could not find promoted ordered render button template in {rel}")
+    ordered_doc_label = f"{ordered_match.group(1)}N{ordered_match.group(2)}"
+
+    return [auto_fix_label, cancel_label, render_label, ordered_doc_label]
+
+
 def _extract_module_literal(path: Path, name: str):
     """Extract a top-level literal assignment via AST without importing runtime dependencies."""
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -161,6 +194,19 @@ class ContinuityDocsParityTest(unittest.TestCase):
             missing_controls,
             [],
             f"{_rel(PREFLIGHT_DOC)} is missing Batch Render preflight control(s) from {_rel(PREFLIGHT_MJS)}: {missing_controls}.",
+        )
+
+        standalone_controls = _extract_js_standalone_dialog_controls(PREFLIGHT_MJS)
+        self.assertEqual(
+            len(standalone_controls),
+            4,
+            "Expected 4 standalone preflight dialog controls in web/h3c_continuity_preflight.mjs",
+        )
+        missing_standalone = [ctrl for ctrl in standalone_controls if ctrl not in doc_text]
+        self.assertEqual(
+            missing_standalone,
+            [],
+            f"{_rel(PREFLIGHT_DOC)} is missing standalone preflight dialog control(s) from {_rel(PREFLIGHT_MJS)}: {missing_standalone}.",
         )
 
     def test_preflight_doc_is_registered_in_mkdocs_and_cross_linked(self):

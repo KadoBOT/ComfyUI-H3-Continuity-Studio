@@ -1,6 +1,6 @@
 # Continuity preflight
 
-Before GPU rendering begins, the **Batch Render** review modal runs **Continuity Preflight**—a zero-GPU guard that scans the planned batch and its upstream sequence dependencies in under 5 ms. It catches broken H3 timing grids, missing upstream prerequisites, disconnected same-scene cuts, and Cast/place schedule gaps before you spend GPU time rendering.
+Before GPU rendering begins, **Continuity Preflight** runs a zero-GPU guard (< 5 ms) that scans the planned clip or batch and its upstream sequence dependencies. It runs automatically inside the **Batch Render** review modal and also gates single-clip renders (**Render clip N**, **Generate clip**, **Rebuild ending**, **Retake**), **Render next**, and fresh-sequence renders—passing clean clips straight through with zero extra clicks while opening a compact standalone modal whenever warnings or errors are found. It catches broken H3 timing grids, missing upstream prerequisites, disconnected same-scene cuts, and Cast/place schedule gaps before you spend GPU time rendering.
 
 ## Preflight vs. Continuity check
 
@@ -8,10 +8,10 @@ Studio provides two complementary checks at opposite ends of a render:
 
 | Aspect | Continuity preflight | [The continuity check](check.md) |
 | --- | --- | --- |
-| **When it runs** | **Pre-render**, automatically inside the Batch Render modal (and attached as `preflight_warnings` / `preflight_summary` on `h3_plan_video` MCP plans). | **Post-render**, when you click **Check** or **Check rendered clips**. |
+| **When it runs** | **Pre-render**, automatically before single-clip renders, **Render next**, and fresh-sequence renders (opening the standalone modal only when warnings exist), inside the **Batch Render** modal, and attached as `preflight_warnings` / `preflight_summary` on `h3_plan_video` MCP plans. Patch-only renders and read-only timelines skip the preflight gate. | **Post-render**, when you click **Check** or **Check rendered clips**. |
 | **Cost** | **Zero GPU** (< 5 ms). Reads only Timeline metadata, schedules, visual memory links, and render status. | Reads rendered MP4 frames for CIELAB drift/FX/holds and optionally runs a Vision AI model. |
 | **What it catches** | Timing grid conflicts, missing/outdated upstream clips, disconnected same-scene cuts, dropped or jumped locations, unannounced subject pop-ins, and dropped on-set cast. | Actual visual drift, exposure steps, corner vignette, grain/crackle, motion speed discontinuities, seam freezes, and Vision-detected wardrobe/prop/place mismatches. |
-| **Recovery** | One-click **Auto-Fix Safe Continuity Gaps** (undoable) before queueing, or edit clips and re-check. | **Retake** renders a new take with a fresh seed while archiving the previous take. |
+| **Recovery** | One-click **Auto-Fix Safe Continuity Gaps** (Batch Render) or **Apply Safe Fixes** (standalone modal), both undoable before queueing, or edit clips and re-check. | **Retake** renders a new take with a fresh seed while archiving the previous take. |
 
 ## The seven preflight warnings
 
@@ -48,9 +48,22 @@ Whenever preflight finds warnings—or right after you apply an auto-fix—the *
 3. **`Undo Auto-Fix`** — Appears after an auto-fix runs. Clicking it reverts both the timeline metadata edits (`schedule.place` and `memory`) and any upstream clips added to the batch selection from that transaction.
 4. **`Queue Render Anyway`** — Proceeds to queue the currently selected render steps without blocking on remaining continuity warnings.
 
+## Standalone preflight modal (single-clip, Render next, and fresh renders)
+
+When you trigger a single-clip render (**Render clip N**, **Generate clip**, **Rebuild ending**, or **Retake**), **Render next**, or a fresh-sequence **Render N remaining** run (with no outdated clips), Studio runs Continuity Preflight synchronously in memory before queueing:
+
+- **Zero friction on clean clips:** If no warnings or errors are found, the render queues immediately with no modal.
+- **Compact review modal on issues:** When warnings or errors are present, Studio opens a native `<dialog>` preflight modal with the same warning list and these controls:
+    1. **`Apply Safe Fixes`** — Applies eligible safe metadata fixes (`schedule.place` and `memory`) in an undoable transaction and, when upstream promotion is eligible, includes missing or outdated upstream prerequisite clips in canonical render order.
+    2. **`Include missing upstream clips: On/Off`** — Shown when upstream promotion is supported on native single-clip, **Render next**, or fresh-sequence box renders. Automatically hidden on managed projects, video-layer targets, multi-take batches (`count > 1`), and **Rebuild ending** so those modes preserve their exact target, take-count, and rebuild-receipt semantics.
+    3. **`Undo Auto-Fix`** — Reverts all auto-fix transactions applied during the modal session in reverse order and restores the original render target.
+    4. **`Queue Render Anyway`** — Queues the render immediately without blocking on remaining warnings.
+    5. **`Render`** / **`Render N clips in order`** — Appears in the modal footer once all warnings are resolved (showing **`Render N clips in order`** when missing upstream clips were promoted into an ordered server batch).
+    6. **`Cancel`** (or **Esc**) — Closes the modal without queueing any GPU jobs while leaving any uncommitted clip edits untouched.
+
 ## What one-click Auto-Fix changes
 
-`Auto-Fix Safe Continuity Gaps` never rewrites prompts, deletes clips, or guesses story intent. It repairs only three deterministic, safe continuity gaps in **one undoable transaction**:
+`Auto-Fix Safe Continuity Gaps` (and **`Apply Safe Fixes`** in the standalone modal) never rewrites prompts, deletes clips, or guesses story intent. It repairs only three deterministic, safe continuity gaps in **one undoable transaction**:
 
 1. **`same_scene_place_drop`** (**Place dropped**): Carries the active scene's `schedule.place` onto the clip that dropped it.
 2. **`disconnected_same_scene_cut`** (**Disconnected cut**): Upgrades the clip's Visual Memory from `off` to **`cast`** (when the clip has a Cast binding or carried place) or **`scene`** (otherwise).
