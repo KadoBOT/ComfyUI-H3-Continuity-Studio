@@ -496,17 +496,26 @@ class ContinuityWeightsDiscoveryTest(unittest.TestCase):
 
                 prompt = {
                     "m": {"class_type": "UNETLoader", "inputs": {"unet_name": "base.safetensors"}},
+                    "tl": {
+                        "class_type": "H3C_Timeline",
+                        "inputs": {"timeline": json.dumps({"version": 1, "boxes": [], "vae_calibrator_strength": 0.8})},
+                    },
                     "cont": {
                         "class_type": "H3C_ContinuationModel",
                         "inputs": {"model": ["m", 0], "seam_lora_strength": 0.6, "seam_lora_scoped": True},
                     },
                     "prot": {
                         "class_type": "H3C_ContinuityProtection",
-                        "inputs": {"model": ["cont", 0], "enabled": True, "seam_adapter_strength": 0.5},
+                        "inputs": {
+                            "model": ["cont", 0],
+                            "segment": ["tl", 3],
+                            "enabled": True,
+                            "seam_adapter_strength": 0.5,
+                        },
                     },
                     "dec": {
                         "class_type": "H3C_ContextAVDecode",
-                        "inputs": {"samples": ["prot", 0], "vae_calibrator_strength": 0.8},
+                        "inputs": {"samples": ["prot", 0], "vae_calibrator_strength": 0.9},
                     },
                 }
                 fingerprinted_paths: list[Path] = []
@@ -524,8 +533,8 @@ class ContinuityWeightsDiscoveryTest(unittest.TestCase):
                 self.assertEqual(
                     gen["bundled_weights"],
                     [
-                        {"kind": "seam_adapter", "name": v2_names["seam_adapter"], "strength": 0.5},
                         {"kind": "vae_calibrator", "name": v2_names["vae_calibrator"], "strength": 0.8},
+                        {"kind": "seam_adapter", "name": v2_names["seam_adapter"], "strength": 0.5},
                     ],
                 )
                 for expected_name in v2_names.values():
