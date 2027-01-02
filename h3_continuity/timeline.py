@@ -1555,8 +1555,10 @@ def memory_sources(timeline, index):
                 # A remembered moment depends on its source; it never sets that box's length.
                 raise _error(f"box {index + 1} remembers frame {item['frame']} of box {source + 1}, which plays "
                              f"{played} frames: choose a moment before frame {played}")
+            if clip_disabled(timeline, source):
+                continue
             result.append((source, item["frame"], item.get("label") or "visual continuity"))
-    previous = previous_index(timeline,index,False)
+    previous = active_same_scene_previous(timeline, index)
     budget = _memory_video_budget(timeline, index)
     if budget <= 0:
         final = []
@@ -1590,7 +1592,7 @@ def replays_previous(timeline, index):
     window budget, and when either side of the cut speaks (H3 copies lip movement onto the new shot)."""
     from . import dialogue
     box = timeline.boxes[index]
-    previous = previous_index(timeline, index, False)
+    previous = active_same_scene_previous(timeline, index)
     if not (previous is not None and box.cut
             and not box.new_scene
             and box.memory not in ("off", "scene_tail", "framepack")
@@ -1640,16 +1642,10 @@ def scene_sources(timeline, index):
     environment/lighting anchor; on cuts, a frustum-matched earlier view (or scene establishing view) plus the moment
     before this cut."""
     box = timeline.boxes[index]
-    indices = track_indices(timeline, index)
-    indices = indices[:indices.index(index) + 1]
-    position = max(
-        p for p, i in enumerate(indices)
-        if p == 0 or (timeline.boxes[i].cut and timeline.boxes[i].new_scene) or timeline.boxes[i].plate_changes
-    )
-    start = indices[position]
-    if start == index:
+    start, earlier = active_scene_span(timeline, index)
+    if not earlier:
         return []
-    before = indices[-2]
+    before = earlier[-1]
     previous = played_frames(timeline, before)
     near_before = max(0, previous - 5)
     if not box.cut:
@@ -1657,7 +1653,7 @@ def scene_sources(timeline, index):
         anchor = (start, 0, "scene environment and lighting anchor")
         return [outgoing] if outgoing[:2] == anchor[:2] else [outgoing, anchor]
     tail = (before, near_before, "the moment before this cut")
-    anchor = _scene_cut_anchor(timeline, index, indices[position:-1], start, tail[:2])
+    anchor = _scene_cut_anchor(timeline, index, earlier, start, tail[:2])
     return [tail] if anchor[:2] == tail[:2] else [anchor, tail]
 
 
@@ -1665,14 +1661,10 @@ def scene_tail_sources(timeline, index):
     """Latest state in the current scene: 5 frames before the preceding clip's end (avoids pulling outdated
     scene-start frame 0 after posture or blocking changes across a continuation chain)."""
     box = timeline.boxes[index]
-    indices = track_indices(timeline, index)
-    indices = indices[:indices.index(index) + 1]
-    position = max(p for p, i in enumerate(indices)
-                   if p == 0 or (timeline.boxes[i].cut and timeline.boxes[i].new_scene) or timeline.boxes[i].plate_changes)
-    start = indices[position]
-    if start == index:
+    _, earlier = active_scene_span(timeline, index)
+    if not earlier:
         return []
-    before = indices[-2]
+    before = earlier[-1]
     previous = played_frames(timeline, before)
     label = "the moment before this cut" if box.cut else "latest state of the current scene"
     return [(before, max(0, previous - 5), label)]
@@ -1995,6 +1987,67 @@ def previous_index(timeline, index, adjacent=True):
         return None
     previous=indices[position-1]
     return previous if not adjacent or timeline.placements[timeline.boxes[previous].id]["end"]==timeline.placements[timeline.boxes[index].id]["start"] else None
+
+
+def active_track_indices(timeline, index):
+    """Ordered box indices on `index`'s track excluding clips where `clip_disabled` is true."""
+    cache = _cache(timeline)
+    if timeline.tracks is None:
+        key = "active_all_indices"
+    else:
+        key = ("active_track_indices", timeline.placements[timeline.boxes[index].id]["track"])
+    indices = cache.get(key)
+    if indices is None:
+        indices = [i for i in track_indices(timeline, index) if not clip_disabled(timeline, i)]
+        cache[key] = indices
+    return indices
+
+
+def active_previous_index(timeline, index, adjacent=True):
+    """Nearest earlier non-disabled box index on `index`'s track (requiring physical adjacency when `adjacent=True`)."""
+    if adjacent:
+        previous = previous_index(timeline, index, adjacent=True)
+        return previous if previous is not None and not clip_disabled(timeline, previous) else None
+    indices = track_indices(timeline, index)
+    position = indices.index(index)
+    for pos in range(position - 1, -1, -1):
+        candidate = indices[pos]
+        if not clip_disabled(timeline, candidate):
+            return candidate
+    return None
+
+
+def active_same_scene_previous(timeline, index):
+    """Nearest earlier non-disabled box index on `index`'s track within the same scene (not crossing a disabled `new_scene` cut)."""
+    indices = track_indices(timeline, index)
+    position = indices.index(index)
+    for pos in range(position - 1, -1, -1):
+        candidate = indices[pos]
+        if not clip_disabled(timeline, candidate):
+            return candidate
+        cand_box = timeline.boxes[candidate]
+        if cand_box.cut and cand_box.new_scene:
+            return None
+    return None
+
+
+def active_scene_span(timeline, index):
+    """Return `(scene_start_index, earlier_active_indices)` for box `index` on its track.
+
+    Preserves `new_scene` and `plate_changes` boundaries even when the boundary clip is disabled,
+    then filters out disabled clips so the first active clip in the scene becomes the establishing anchor.
+    """
+    indices = track_indices(timeline, index)
+    pos = indices.index(index)
+    upto = indices[:pos + 1]
+    boundary_pos = max(
+        p
+        for p, i in enumerate(upto)
+        if p == 0 or (timeline.boxes[i].cut and timeline.boxes[i].new_scene) or timeline.boxes[i].plate_changes
+    )
+    earlier = [i for i in upto[boundary_pos:pos] if not clip_disabled(timeline, i)]
+    start = earlier[0] if earlier else index
+    return start, earlier
 
 
 def following_index(timeline, index):

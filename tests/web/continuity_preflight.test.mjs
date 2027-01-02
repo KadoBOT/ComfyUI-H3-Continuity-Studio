@@ -871,6 +871,85 @@ test('1:1 cross-language parity for FramePack dependencies without plan', () => 
   );
 });
 
+test('1:1 cross-language parity for disabled clips, disabled pins, and disabled continuation predecessors', () => {
+  const bible = makeBible();
+  bible.entities[0].pins = [{box: 'b2', frame: 10}];
+  const rep = assertPythonJsParity({
+    timeline: {
+      version: 1,
+      bible,
+      boxes: [
+        {
+          id: 'b1',
+          frames: 56,
+          prompt: 'Alice sits in the cafe.',
+          seed: 1,
+          schedule: {entities: ['e1'], place: 'e3'},
+        },
+        {
+          id: 'b2',
+          frames: 56,
+          prompt: 'Muted bad take.',
+          seed: 2,
+          cut: true,
+          disabled: true,
+          schedule: {entities: ['e1'], place: 'e3'},
+        },
+        {
+          id: 'b3',
+          frames: 56,
+          prompt: 'Alice glances up.',
+          seed: 3,
+          cut: true,
+          memory: 'selected',
+          memories: [{box: 'b2', frame: 10}],
+          schedule: {entities: ['e1'], place: 'e3'},
+        },
+        {
+          id: 'b4',
+          frames: 56,
+          prompt: 'Alice reaches for her mug.',
+          seed: 4,
+          cut: true,
+          memory: 'cast',
+          schedule: {entities: ['e1'], place: 'e3'},
+        },
+        {
+          id: 'b5',
+          frames: 56,
+          prompt: 'Muted predecessor before continue.',
+          seed: 5,
+          cut: true,
+          disabled: true,
+          schedule: {entities: ['e1'], place: 'e3'},
+        },
+        {
+          id: 'b6',
+          frames: 51,
+          prompt: 'Alice smiles.',
+          seed: 6,
+          cut: false,
+          memory: 'scene',
+          schedule: {entities: ['e1'], place: 'e3'},
+        },
+      ],
+    },
+    steps: [
+      {kind: 'box', id: 'b3', number: 3},
+      {kind: 'box', id: 'b4', number: 4},
+      {kind: 'box', id: 'b6', number: 6},
+    ],
+    box_statuses: {b1: 'done', b2: 'pending', b3: 'pending', b4: 'pending', b5: 'done', b6: 'pending'},
+    context_frames: 39,
+  });
+
+  const ids = rep.warnings.map((w) => w.id);
+  assert.ok(ids.includes('upstream_prerequisite_missing:disabled_pin:b3<-b2'));
+  assert.ok(ids.includes('upstream_prerequisite_missing:disabled_entity_pin:b4<-b2:e1'));
+  assert.ok(ids.includes('upstream_prerequisite_missing:disabled_continuation:b6<-b5'));
+  assert.equal(rep.summary.error_count, 0);
+});
+
 test('1:1 cross-language parity for retimed multi-track timelines and freeze clips', () => {
   // 73f at speed=2.0 -> 37f visible span, adjacent continue at start=37 -> carry_conflict (no orphan_continue)
   const fastRep = assertPythonJsParity({

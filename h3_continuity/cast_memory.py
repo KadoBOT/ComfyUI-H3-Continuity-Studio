@@ -34,7 +34,7 @@ def allows_predecessor_continuity(timeline, index):
     box = timeline.boxes[index]
     if box.new_scene:
         return False
-    before = rules.previous_index(timeline, index, False)
+    before = rules.active_same_scene_previous(timeline, index)
     if before is None:
         return False
     schedule = _saved(timeline, index)["schedule"]
@@ -52,7 +52,7 @@ def allows_predecessor_continuity(timeline, index):
 def matches_place(timeline, index, src_idx, frame):
     """Whether `(src_idx, frame)` shows box `index`'s resolved scheduled place in its current look, either because
     `src_idx` is scheduled at that place or because `(src_idx, frame)` is that place's resolved moment/pin."""
-    if src_idx < 0 or src_idx >= len(timeline.boxes):
+    if src_idx < 0 or src_idx >= len(timeline.boxes) or rules.clip_disabled(timeline, src_idx):
         return False
     schedule = _saved(timeline, index)["schedule"]
     if not timeline.bible or schedule is None:
@@ -84,7 +84,7 @@ def windows(timeline, index):
     budget = window_budget(timeline, index)
     if budget <= 0:
         return []
-    before = rules.previous_index(timeline, index, False)
+    before = rules.active_same_scene_previous(timeline, index)
     allow_prev = allows_predecessor_continuity(timeline, index)
     before_window = (before, _near_end(timeline, before), "the moment before this cut") if (allow_prev and box.cut) else None
     if not timeline.bible or schedule is None:
@@ -158,7 +158,7 @@ def _moment(timeline, index, entity, ids, position, earlier_box, scope=None):
     `earlier_box` gives, labeled by the entity's label in the box or else its name. None without either."""
     look = story_bible.look_at(entity, ids, index, position=position, scope=scope)
     start = position[entity["looks"][look - 1]["from"]] if look else None
-    track_set = set(rules.track_indices(timeline, index))
+    track_set = set(rules.active_track_indices(timeline, index))
     target_start = rules.box_start(timeline, index)
     pins = []
     for order, pin in enumerate(entity.get("pins", [])):
@@ -217,7 +217,7 @@ def _character_box(timeline, index, entity, start):
     target_start = rules.box_start(timeline, index)
     candidates = []
     same_place = []
-    for source in reversed(rules.track_indices(timeline, index)):
+    for source in reversed(rules.active_track_indices(timeline, index)):
         if source == index or rules.box_start(timeline, source) >= target_start or _before_start(timeline, source, start):
             continue
         schedule = _saved(timeline, source)["schedule"]
@@ -237,7 +237,7 @@ def _place_box(timeline, index, entity, start):
     (preferring a matching scene-map camera frustum on cuts when multiple shots exist)."""
     target_start = rules.box_start(timeline, index)
     candidates = []
-    for source in reversed(rules.track_indices(timeline, index)):
+    for source in reversed(rules.active_track_indices(timeline, index)):
         if source == index or rules.box_start(timeline, source) >= target_start or _before_start(timeline, source, start):
             continue
         schedule = _saved(timeline, source)["schedule"]

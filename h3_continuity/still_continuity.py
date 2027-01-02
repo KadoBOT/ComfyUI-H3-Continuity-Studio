@@ -162,14 +162,7 @@ def _manifest_entries(parsed, manifest, folder):
 
 
 def _scene_start_index(parsed, index):
-    indices = rules.track_indices(parsed, index)
-    indices = indices[: indices.index(index) + 1]
-    pos = max(
-        p
-        for p, i in enumerate(indices)
-        if p == 0 or (parsed.boxes[i].cut and parsed.boxes[i].new_scene) or parsed.boxes[i].plate_changes
-    )
-    return indices[pos]
+    return rules.active_scene_span(parsed, index)[0]
 
 
 def _box_played(parsed, index):
@@ -253,12 +246,9 @@ def _within_box_guide(parsed, index, target, context_frames, folder):
 
 
 def _same_scene_fallback_guide(parsed, index, context_frames, folder):
-    """Nearest earlier accepted preview guide in an earlier box of the same scene on the same track."""
-    start = _scene_start_index(parsed, index)
-    track = rules.track_indices(parsed, index)
-    pos = track.index(index)
-    start_pos = track.index(start)
-    for at in reversed(track[start_pos:pos]):
+    """Nearest earlier accepted preview guide in an earlier active box of the same scene on the same track."""
+    _, earlier = rules.active_scene_span(parsed, index)
+    for at in reversed(earlier):
         if not any(isinstance(p, dict) and p.get("guide") for p in parsed.boxes[at].previews):
             continue
         try:
@@ -558,7 +548,7 @@ def _raw_memory_candidates(parsed, index, fresh, new_scene, prev_idx):
     candidates = []
 
     def add(src_idx, frame, closing, label, scope="full"):
-        if src_idx is None:
+        if src_idx is None or rules.clip_disabled(parsed, src_idx):
             return
         played = _box_played(parsed, src_idx)
         trim_in, trim_end = _trim_window(parsed, src_idx, played)
@@ -575,7 +565,7 @@ def _raw_memory_candidates(parsed, index, fresh, new_scene, prev_idx):
         candidates.append((src_idx, actual_frame, bool(closing), label, scope))
 
     def add_predecessor_pair(src_idx, closing_label, scope="full"):
-        if src_idx is None:
+        if src_idx is None or rules.clip_disabled(parsed, src_idx):
             return
         played = _box_played(parsed, src_idx)
         trim_in, trim_end = _trim_window(parsed, src_idx, played)
@@ -600,7 +590,7 @@ def _raw_memory_candidates(parsed, index, fresh, new_scene, prev_idx):
         elif box.memory == "selected":
             for item in box.memories:
                 src_idx = next((i for i, b in enumerate(parsed.boxes) if b.id == item.get("box")), None)
-                if src_idx is not None:
+                if src_idx is not None and not rules.clip_disabled(parsed, src_idx):
                     played = _box_played(parsed, src_idx)
                     trim_in, trim_end = _trim_window(parsed, src_idx, played)
                     last = max(trim_in, trim_end - 1)
@@ -655,7 +645,7 @@ def _raw_memory_candidates(parsed, index, fresh, new_scene, prev_idx):
                 add(prev_idx, prev_last, True, "moment before this cut", "full")
         for item in box.memories:
             src_idx = next((i for i, b in enumerate(parsed.boxes) if b.id == item.get("box")), None)
-            if src_idx is not None:
+            if src_idx is not None and not rules.clip_disabled(parsed, src_idx):
                 played = _box_played(parsed, src_idx)
                 trim_in, trim_end = _trim_window(parsed, src_idx, played)
                 last = max(trim_in, trim_end - 1)
@@ -709,7 +699,7 @@ def _resolve_explicit_pin(
         return None
     box_id = pin.get("box")
     src_idx = next((i for i, b in enumerate(parsed.boxes) if b.id == box_id), None)
-    if src_idx is None:
+    if src_idx is None or rules.clip_disabled(parsed, src_idx):
         return None
     moment = pin.get("moment", 0)
     if not isinstance(moment, int) or moment < 0:
@@ -936,7 +926,11 @@ def resolve(
         }
 
     fresh = rules.is_fresh(parsed, index)
-    prev_idx = rules.previous_index(parsed, index, adjacent=not fresh)
+    prev_idx = (
+        rules.active_same_scene_previous(parsed, index)
+        if fresh
+        else rules.active_previous_index(parsed, index, adjacent=True)
+    )
     by_box, by_layer, seq_name, loaded_manifest = _manifest_entries(parsed, manifest, folder)
     saved_takes_cache = {"takes": saved_takes}
 

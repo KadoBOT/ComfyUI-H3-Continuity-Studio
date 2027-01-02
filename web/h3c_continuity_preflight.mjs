@@ -484,6 +484,7 @@ export function normalizePreflightTimeline(timeline, {contextFrames = null} = {}
       frames,
       exact: Boolean(raw.exact),
       imported: Boolean(raw.imported),
+      disabled: Boolean(raw.disabled),
       cut: Boolean(raw.cut),
       new_scene: Boolean(raw.new_scene),
       memory: String(raw.memory || 'off'),
@@ -532,7 +533,7 @@ function frameLimits(fresh, context, maxFrames) {
 }
 
 function isExcluded(box) {
-  return Boolean(box.imported || box.source_take != null || box.freeze != null);
+  return Boolean(box.imported || box.disabled || box.source_take != null || box.freeze != null);
 }
 
 function buildLayout(norm) {
@@ -634,12 +635,40 @@ function buildLayout(norm) {
     }
   }
 
+  const activeTrackGroups = new Map();
+  const activePrevAny = new Array(n).fill(null);
+  const activePrevSameScene = new Array(n).fill(null);
+  for (const [key, group] of trackGroups.entries()) {
+    const activeGroup = [];
+    let lastActive = null;
+    let lastActiveInScene = null;
+    for (let p = 0; p < group.length; p += 1) {
+      const i = group[p];
+      const b = boxes[i];
+      if (p === 0 || (b.cut && b.new_scene)) {
+        lastActiveInScene = null;
+      }
+      activePrevAny[i] = lastActive;
+      activePrevSameScene[i] = lastActiveInScene;
+      if (!b.disabled) {
+        activeGroup.push(i);
+        lastActive = i;
+        lastActiveInScene = i;
+      }
+    }
+    activeTrackGroups.set(key, activeGroup);
+  }
+  const activeFirstClipIdx = renderOrder.find((i) => !boxes[i].disabled) ?? null;
+
   return {
     isTracks,
     indexById,
     trackGroups,
+    activeTrackGroups,
     posInTrack,
     prevAny,
+    activePrevAny,
+    activePrevSameScene,
     nextAny,
     prevAdj,
     nextAdj,
@@ -649,6 +678,7 @@ function buildLayout(norm) {
     starts,
     ends,
     firstClipIdx,
+    activeFirstClipIdx,
     renderOrder,
   };
 }
@@ -1080,36 +1110,40 @@ function memorySourceDependencies(norm, layout, index, plan = null) {
   const seen = new Set();
   const addDep = (srcIdx, kind) => {
     if (srcIdx == null || srcIdx === index || srcIdx < 0 || srcIdx >= boxes.length) return;
+    if (boxes[srcIdx].disabled) return;
     if (seen.has(srcIdx)) return;
     seen.add(srcIdx);
     deps.push([srcIdx, kind]);
   };
 
   const trackSlice = trackSliceFor(norm, layout, index);
-  let sceneStart = trackSlice[0];
-  for (const idxInTrack of trackSlice) {
-    const b = boxes[idxInTrack];
-    if ((b.cut && b.new_scene) || b.plate_changes.length > 0) {
-      sceneStart = idxInTrack;
+  let boundaryPos = 0;
+  for (let posInSlice = 0; posInSlice < trackSlice.length; posInSlice += 1) {
+    const b = boxes[trackSlice[posInSlice]];
+    if (posInSlice === 0 || (b.cut && b.new_scene) || b.plate_changes.length > 0) {
+      boundaryPos = posInSlice;
     }
   }
-  const prevAny = layout.prevAny[index];
+  const activeEarlier = trackSlice.slice(boundaryPos, -1).filter((i) => !boxes[i].disabled);
+  const sceneStart = activeEarlier.length > 0 ? activeEarlier[0] : index;
+  const activeTrackBefore = trackSlice.slice(0, -1).filter((i) => !boxes[i].disabled);
+  const prevActive = layout.activePrevSameScene[index];
 
   const mem = box.memory;
   if (mem === 'scene') {
-    if (sceneStart !== index) {
+    if (activeEarlier.length > 0) {
       addDep(sceneStart, 'memory');
-      addDep(prevAny, 'memory');
+      addDep(activeEarlier[activeEarlier.length - 1], 'memory');
     }
   } else if (mem === 'scene_tail') {
-    if (sceneStart !== index) {
-      addDep(prevAny, 'memory');
+    if (activeEarlier.length > 0) {
+      addDep(activeEarlier[activeEarlier.length - 1], 'memory');
     }
   } else if (mem === 'selected') {
     for (const item of box.memories) {
       addDep(layout.indexById.get(item.box), 'memory');
     }
-    if (box.cut && !box.new_scene) addDep(prevAny, 'memory');
+    if (box.cut && !box.new_scene) addDep(prevActive, 'memory');
   } else if (mem === 'cast') {
     const sched = box.schedule;
     if (norm.bible_entities.size > 0 && isRecord(sched)) {
@@ -1119,12 +1153,13 @@ function memorySourceDependencies(norm, layout, index, plan = null) {
         const ent = norm.bible_entities.get(entId);
         if (!ent || ent.kind !== 'character') continue;
         const {lookStart} = activeLookInfo(ent, indexById, index, scope);
-        const validPins = validEntityPins(ent, indexById, index, {scope, lookStart, played});
+        const validPins = validEntityPins(ent, indexById, index, {scope, lookStart, played})
+          .filter((pin) => !boxes[pin[1]].disabled);
         const bestPin = bestEntityPin(validPins);
         if (bestPin != null) {
           addDep(bestPin[1], 'memory');
         } else {
-          for (const cand of trackSlice.slice(0, -1)) {
+          for (const cand of activeTrackBefore) {
             if (!inLookWindow(cand, index, lookStart, scope)) continue;
             const cSched = boxes[cand].schedule;
             if (isRecord(cSched) && (cSched.entities ?? []).includes(entId)) {
@@ -1138,8 +1173,8 @@ function memorySourceDependencies(norm, layout, index, plan = null) {
       if (placeId) {
         const placeEnt = norm.bible_entities.get(placeId);
         const placeStart = placeEnt ? activeLookInfo(placeEnt, indexById, index, scope).lookStart : null;
-        for (let p = trackSlice.length - 2; p >= 0; p -= 1) {
-          const cand = trackSlice[p];
+        for (let p = activeTrackBefore.length - 1; p >= 0; p -= 1) {
+          const cand = activeTrackBefore[p];
           if (!inLookWindow(cand, index, placeStart, scope)) continue;
           const cSched = boxes[cand].schedule;
           if (isRecord(cSched) && cSched.place === placeId) {
@@ -1148,10 +1183,10 @@ function memorySourceDependencies(norm, layout, index, plan = null) {
           }
         }
       }
-      if (box.cut && !box.new_scene) addDep(prevAny, 'memory');
-    } else if (sceneStart !== index) {
+      if (box.cut && !box.new_scene) addDep(prevActive, 'memory');
+    } else if (activeEarlier.length > 0) {
       addDep(sceneStart, 'memory');
-      addDep(prevAny, 'memory');
+      addDep(activeEarlier[activeEarlier.length - 1], 'memory');
     }
   } else if (mem === 'framepack') {
     const byId = norm.bible_entities;
@@ -1165,8 +1200,7 @@ function memorySourceDependencies(norm, layout, index, plan = null) {
     const poolKey = (src, frame) => `${src}:${frame}`;
 
     if (!isNewSceneCut) {
-      const scenePos = trackSlice.indexOf(sceneStart);
-      const earlier = trackSlice.slice(scenePos, -1);
+      const earlier = activeEarlier;
       if (earlier.length > 0) {
         tier0 = [sceneStart, 0];
         const prevScene = earlier[earlier.length - 1];
@@ -1197,7 +1231,7 @@ function memorySourceDependencies(norm, layout, index, plan = null) {
         const placeEnt = byId.get(placeId);
         const placeLookStart = placeEnt ? activeLookInfo(placeEnt, indexById, index, scope).lookStart : null;
         const placeMatches = [];
-        for (const src of trackSlice.slice(0, -1)) {
+        for (const src of activeTrackBefore) {
           if (!inLookWindow(src, index, placeLookStart, scope)) continue;
           const srcSched = boxes[src].schedule;
           if (isRecord(srcSched) && srcSched.place === placeId) {
@@ -1235,14 +1269,17 @@ function memorySourceDependencies(norm, layout, index, plan = null) {
       .sort();
     const unshownTargetSet = new Set(unshownTargetList);
     if (unshownTargetList.length > 0 && byId.size > 0) {
-      const trackBefore = trackSlice.slice(0, -1).filter((src) => (
+      const trackBefore = activeTrackBefore.filter((src) => (
         !isTracks ? src < index : starts[src] < starts[index]
       ));
       for (const eid of unshownTargetList) {
         const ent = byId.get(eid);
         if (!ent) continue;
         const {lookStart} = activeLookInfo(ent, indexById, index, scope);
-        const bestPin = bestEntityPin(validEntityPins(ent, indexById, index, {scope, lookStart, played}));
+        const bestPin = bestEntityPin(
+          validEntityPins(ent, indexById, index, {scope, lookStart, played})
+            .filter((pin) => !boxes[pin[1]].disabled),
+        );
         let chosenSrcFrame = null;
         if (bestPin != null) {
           chosenSrcFrame = [bestPin[1], bestPin[3]];
@@ -1281,7 +1318,7 @@ function memorySourceDependencies(norm, layout, index, plan = null) {
 
     for (const item of box.memories) {
       const pIdx = indexById.get(item.box);
-      if (pIdx == null) continue;
+      if (pIdx == null || boxes[pIdx].disabled) continue;
       const pFrame = item.frame;
       if (!isTracks) {
         if (pIdx >= index) continue;
@@ -1625,18 +1662,26 @@ export function runContinuityPreflight(
     for (let pos = 0; pos < group.length; pos += 1) {
       const idx = group[pos];
       const box = boxes[idx];
+      if (box.disabled) {
+        if (box.cut && box.new_scene) {
+          activePlace = null;
+          sceneOnSet = new Map();
+        }
+        continue;
+      }
       const prevAny = layout.prevAny[idx];
+      const prevActive = layout.activePrevSameScene[idx];
       const prevAdj = layout.prevAdj[idx];
       const nextAdj = layout.nextAdj[idx];
       const fresh = layout.fresh[idx];
-      const isNewScene = pos === 0 || (box.cut && box.new_scene);
-      const join = pos === 0 ? 'start' : (isNewScene ? 'new_scene' : (box.cut ? 'cut' : 'continue'));
+      const isNewScene = prevActive == null || (box.cut && box.new_scene);
+      const join = pos === 0 ? 'start' : ((box.cut && box.new_scene) ? 'new_scene' : (box.cut ? 'cut' : 'continue'));
 
       if (isNewScene) {
         activePlace = null;
         sceneOnSet = new Map();
-      } else if (prevAny != null && hasExitCue(boxes[prevAny])) {
-        const prevKeys = new Set(subjectsByIdx[prevAny].map((s) => s.key));
+      } else if (prevActive != null && hasExitCue(boxes[prevActive])) {
+        const prevKeys = new Set(subjectsByIdx[prevActive].map((s) => s.key));
         const kept = new Map();
         for (const [k, v] of sceneOnSet.entries()) {
           if (prevKeys.has(k)) kept.set(k, v);
@@ -1714,7 +1759,31 @@ export function runContinuityPreflight(
             const upBox = boxes[chainCursor];
             if (queuedIds.has(upBox.id)) break;
             const upStatus = statuses.get(upBox.id) ?? 'done';
-            if ((upStatus === 'pending' || upStatus === 'outdated') && !queuedIds.has(upBox.id)) {
+            if (upBox.disabled) {
+              seenUpstreamForBox.add(upBox.id);
+              const isPending = upStatus === 'pending';
+              push({
+                id: `upstream_prerequisite_missing:disabled_continuation:${box.id}<-${upBox.id}`,
+                kind: 'upstream_prerequisite_missing',
+                severity: isPending ? 'error' : 'warning',
+                box_id: box.id,
+                box_number: box.number,
+                prev_box_id: upBox.id,
+                prev_box_number: upBox.number,
+                title: 'Disabled upstream continuation clip',
+                message: `Clip ${box.number} continues from Clip ${upBox.number}, which is muted (disabled).`,
+                suggestion: `Switch Clip ${box.number} to a Cut or unmute Clip ${upBox.number}.`,
+                auto_fixable: false,
+                fix_action: null,
+                fix_target: null,
+                details: {
+                  dependency_kind: 'continuation',
+                  disabled_box_id: upBox.id,
+                  disabled_box_number: upBox.number,
+                  upstream_status: upStatus,
+                },
+              });
+            } else if ((upStatus === 'pending' || upStatus === 'outdated') && !queuedIds.has(upBox.id)) {
               seenUpstreamForBox.add(upBox.id);
               const canInclude = !isExcluded(upBox);
               const isPending = upStatus === 'pending';
@@ -1744,6 +1813,87 @@ export function runContinuityPreflight(
             }
             if (layout.fresh[chainCursor]) break;
             chainCursor = layout.prevAdj[chainCursor];
+          }
+        }
+
+        // Warn (non-blocking) when an active clip explicitly pins a disabled clip.
+        if (box.memory === 'selected' || box.memory === 'framepack') {
+          for (const item of box.memories) {
+            const pinIdx = layout.indexById.get(item.box);
+            if (pinIdx == null || !boxes[pinIdx].disabled) continue;
+            const pinBox = boxes[pinIdx];
+            push({
+              id: `upstream_prerequisite_missing:disabled_pin:${box.id}<-${pinBox.id}`,
+              kind: 'upstream_prerequisite_missing',
+              severity: 'warning',
+              box_id: box.id,
+              box_number: box.number,
+              prev_box_id: pinBox.id,
+              prev_box_number: pinBox.number,
+              title: 'Pinned visual memory clip is muted',
+              message: `Clip ${box.number} explicitly pins Clip ${pinBox.number} for visual memory, but Clip ${pinBox.number} is muted (disabled) and will be skipped.`,
+              suggestion: `Unmute Clip ${pinBox.number} to restore this pin, or remove the pin from Clip ${box.number}.`,
+              auto_fixable: false,
+              fix_action: null,
+              fix_target: null,
+              details: {
+                dependency_kind: 'disabled_pin',
+                pin_source: 'box_memories',
+                disabled_box_id: pinBox.id,
+                disabled_box_number: pinBox.number,
+              },
+            });
+          }
+        }
+        if ((box.memory === 'cast' || box.memory === 'framepack') && norm.bible_entities.size > 0) {
+          const pinEntityIds = [];
+          if (box.memory === 'cast') {
+            if (isRecord(box.schedule)) {
+              for (const eid of box.schedule.entities ?? []) pinEntityIds.push(eid);
+              if (!box.new_scene && box.schedule.place) pinEntityIds.push(box.schedule.place);
+            }
+          } else {
+            for (const eid of [...framepackBoxEntities(norm, idx)].sort()) pinEntityIds.push(eid);
+          }
+          if (pinEntityIds.length > 0) {
+            const pinScope = layoutTrackScope(norm, layout);
+            const {indexById: pinIndexById, played: pinPlayed} = layout;
+            const seenPinEnts = new Set();
+            for (const entId of pinEntityIds) {
+              if (seenPinEnts.has(entId)) continue;
+              seenPinEnts.add(entId);
+              const ent = norm.bible_entities.get(entId);
+              if (!ent || shownByPicture(box, pinIndexById, idx, ent, pinScope)) continue;
+              const {lookStart} = activeLookInfo(ent, pinIndexById, idx, pinScope);
+              for (const pin of validEntityPins(ent, pinIndexById, idx, {scope: pinScope, lookStart, played: pinPlayed})) {
+                const pinIdx = pin[1];
+                if (!boxes[pinIdx].disabled) continue;
+                const pinBox = boxes[pinIdx];
+                push({
+                  id: `upstream_prerequisite_missing:disabled_entity_pin:${box.id}<-${pinBox.id}:${entId}`,
+                  kind: 'upstream_prerequisite_missing',
+                  severity: 'warning',
+                  box_id: box.id,
+                  box_number: box.number,
+                  prev_box_id: pinBox.id,
+                  prev_box_number: pinBox.number,
+                  title: 'Pinned Story bible clip is muted',
+                  message: `Clip ${box.number} references ${ent.name}, whose Story bible pin targets muted (disabled) Clip ${pinBox.number} and will be skipped.`,
+                  suggestion: `Unmute Clip ${pinBox.number} to restore the pin for ${ent.name}, or update the Story bible pin.`,
+                  auto_fixable: false,
+                  fix_action: null,
+                  fix_target: null,
+                  details: {
+                    dependency_kind: 'disabled_pin',
+                    pin_source: 'story_bible',
+                    entity_id: entId,
+                    entity_name: ent.name,
+                    disabled_box_id: pinBox.id,
+                    disabled_box_number: pinBox.number,
+                  },
+                });
+              }
+            }
           }
         }
 
@@ -1783,8 +1933,8 @@ export function runContinuityPreflight(
         }
 
         // --- Rule 1: Disconnected Same-Scene Cut (cut: true, new_scene: false, memory: 'off') ---
-        if (prevAny != null && box.cut && !box.new_scene && box.memory === 'off') {
-          const prevBox = boxes[prevAny];
+        if (prevActive != null && box.cut && !box.new_scene && box.memory === 'off') {
+          const prevBox = boxes[prevActive];
           const carriedPlace = !currPlace ? activePlace : currPlace;
           const targetMem = hasCastBinding(box, carriedPlace) ? 'cast' : 'scene';
           push({
@@ -1811,8 +1961,8 @@ export function runContinuityPreflight(
         }
 
         // --- Rule 2: Same-Scene Place / Cast Drop or Unannounced Subject Pop-In ---
-        if (prevAny != null && !isNewScene) {
-          const prevBox = boxes[prevAny];
+        if (prevActive != null && !isNewScene) {
+          const prevBox = boxes[prevActive];
           // 2A & 2B: schedule.place vanished or jumped without new_scene
           if (activePlace && !currPlace) {
             const placeEnt = norm.bible_entities.get(activePlace);
@@ -1869,7 +2019,7 @@ export function runContinuityPreflight(
           }
 
           // 2C: Unannounced Subject Pop-In ("person showing from nowhere")
-          const prevSubjects = subjectsByIdx[prevAny];
+          const prevSubjects = subjectsByIdx[prevActive];
           const prevSubjectKeys = new Set(prevSubjects.map((s) => s.key));
           const baselineKeys = join === 'continue'
             ? prevSubjectKeys

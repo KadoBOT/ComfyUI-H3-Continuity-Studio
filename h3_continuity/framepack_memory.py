@@ -737,16 +737,8 @@ def _entity_label(timeline, index: int, entity_id: str, by_id: dict[str, dict[st
 
 
 def _scene_span_before(timeline, index: int) -> tuple[int, list[int]]:
-    """Return `(scene_start_index, earlier_scene_indices)` on `index`'s track."""
-    indices = rules.track_indices(timeline, index)
-    pos = indices.index(index)
-    upto = indices[: pos + 1]
-    start_pos = max(
-        p
-        for p, i in enumerate(upto)
-        if p == 0 or (timeline.boxes[i].cut and timeline.boxes[i].new_scene) or timeline.boxes[i].plate_changes
-    )
-    return upto[start_pos], upto[start_pos:pos]
+    """Return `(scene_start_index, earlier_active_scene_indices)` on `index`'s track."""
+    return rules.active_scene_span(timeline, index)
 
 
 def _returned_place_indices(
@@ -773,7 +765,7 @@ def _returned_place_indices(
     look_start = _active_look_start(place_ent, box_ids, index, pos_by_id, scope=active_scope) if place_ent else None
 
     matches: list[int] = []
-    for src in rules.track_indices(timeline, index):
+    for src in rules.active_track_indices(timeline, index):
         if not story_bible.in_look_window(src, index, look_start, scope=active_scope):
             continue
         src_sched = _saved_story(timeline, src).get("schedule")
@@ -808,6 +800,8 @@ def _validate_explicit_pins(timeline, index: int) -> list[tuple[int, int, str]]:
                 f"box {index + 1} remembers frame {item['frame']} of box {source + 1}, which plays "
                 f"{played} frames: choose a moment before frame {played}"
             )
+        if rules.clip_disabled(timeline, source):
+            continue
         pins.append((source, int(item["frame"]), item.get("label") or "pinned landmark view"))
     return pins
 
@@ -900,7 +894,7 @@ def _collect_plan_candidates(timeline, index: int) -> dict[str, Any]:
     if unshown_target_entities and by_id:
         track_before = [
             src
-            for src in rules.track_indices(timeline, index)
+            for src in rules.active_track_indices(timeline, index)
             if src != index
             and (
                 src < index
@@ -914,15 +908,19 @@ def _collect_plan_candidates(timeline, index: int) -> dict[str, Any]:
                 continue
             look_start = _active_look_start(ent, box_ids, index, pos_by_id, scope=scope)
             # Check explicit entity pins in the bible first, else most recent scheduled appearance in look.
-            valid_pins = story_bible.valid_entity_pins(
-                ent,
-                box_ids,
-                index,
-                position=pos_by_id,
-                scope=scope,
-                look_start=look_start,
-                played_frames_fn=lambda src: rules.played_frames(timeline, src),
-            )
+            valid_pins = [
+                pin
+                for pin in story_bible.valid_entity_pins(
+                    ent,
+                    box_ids,
+                    index,
+                    position=pos_by_id,
+                    scope=scope,
+                    look_start=look_start,
+                    played_frames_fn=lambda src: rules.played_frames(timeline, src),
+                )
+                if not rules.clip_disabled(timeline, pin[1])
+            ]
             chosen_src_frame: tuple[int, int] | None = None
             if valid_pins:
                 best_pin = max(valid_pins)
@@ -1808,6 +1806,11 @@ def plan_inverted_milestones(
 
         for pos, idx in enumerate(t_indices):
             box = parsed.boxes[idx]
+            if rules.clip_disabled(parsed, idx):
+                if ((box.cut and box.new_scene) or bool(box.plate_changes)) and current_span:
+                    spans.append(current_span)
+                    current_span = []
+                continue
             is_non_generative = rules.is_imported(parsed, idx) or (
                 idx < len(parsed.freeze) and parsed.freeze[idx] is not None
             )
