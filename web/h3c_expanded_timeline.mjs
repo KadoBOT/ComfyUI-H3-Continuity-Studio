@@ -1,18 +1,18 @@
 // Pure model, routing helpers, and high-performance Full-Screen Expanded Timeline + Floating Composer.
 // Zero DOM dependencies in exported pure helpers; projects strictly existing Timeline schema fields.
-import * as model from './h3c_timeline_model.mjs?v=2a336ef29e77';
+import * as model from './h3c_timeline_model.mjs?v=0da58d32e495';
 import * as tracks from './h3c_tracks.mjs?v=9ff01949afc2';
 import {
   applyVideoPitchPreserve,
   clampPlaybackRate,
   createReverseVideoStepper,
   sourceSecondsToTimelineFrame,
-} from './h3c_partial_video.mjs?v=42c8c9f4dde8';
-import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=2a336ef29e77';
-import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=7e7942ea1be8';
-import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=33fd225a7b54';
-import { removeAudioClip, setAudioClipSourceStart } from './h3c_audio_lanes.mjs?v=22cfb886d0c1';
-import { isSubtitleFile } from './h3c_timed_text.mjs?v=0178d941dc0d';
+} from './h3c_partial_video.mjs?v=e16ca317f029';
+import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=0da58d32e495';
+import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=b5d1e0725120';
+import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=4a4a6c17f938';
+import { removeAudioClip, setAudioClipSourceStart } from './h3c_audio_lanes.mjs?v=c907f9c1e4d4';
+import { isSubtitleFile } from './h3c_timed_text.mjs?v=3f954760d270';
 import {
   addAudioClipKeyframeAtPlayhead,
   applyAudioLaneMixClasses,
@@ -27,37 +27,37 @@ import {
   toggleAudioClipMute,
   toggleAudioClipSolo,
   toggleAudioTrackLock,
-} from './h3c_audio_mix_overlay.mjs?v=a525d2d59b27';
+} from './h3c_audio_mix_overlay.mjs?v=634baab20f92';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
-import { shotTiming } from './h3c_prompt_shots.mjs?v=4a18183fecd4';
+import { shotTiming } from './h3c_prompt_shots.mjs?v=9b1bd0a9685a';
 import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=171c1ed2ab49';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=6fba05ba307c';
+import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=1374a6f5093f';
 import { ensureFocusStyle, ensureSrOnlyStyle, replaceChanged, setAccessibleLabel, setText, showImages } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=623d7a13445c';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { icon } from './h3c_icons.mjs?v=16b364896c84';
 import { bindLabeledControl, bindMenuPopover, bindSelectableGroup } from './h3c_a11y.mjs?v=07682f0adb7b';
-import { createContinuityBadge, decorateJoinPillContinuity, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=90fd78fecbf2';
-import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=2a336ef29e77';
+import { createContinuityBadge, decorateJoinPillContinuity, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=7502b317fc0d';
+import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=0da58d32e495';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
-import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=917e91010b1c';
-import { hasMediaPoolDrag, parseMediaPoolDrag, insertMediaPoolAsset } from './h3c_media_pool.mjs?v=37874fe30578';
+import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=3e57735c06f3';
+import { hasMediaPoolDrag, parseMediaPoolDrag, insertMediaPoolAsset } from './h3c_media_pool.mjs?v=453b63408d5a';
 import {
   GRID_STEP as EXTEND_GRID_STEP,
   canGenerativeExtend,
-} from './h3c_generative_extend.mjs?v=0e59404bc30e';
+} from './h3c_generative_extend.mjs?v=998186f37325';
 import {
   formatExtendButtonTooltip,
   formatPendingExtendBadge,
   populateExtendDialog,
-} from './h3c_extend_dialog.mjs?v=d5cdd6ceb3e4';
+} from './h3c_extend_dialog.mjs?v=7104d83036e9';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=1a2630e754ae';
 import { BRIDGE_COPY, CLIP_RETIME_COPY, FLATTEN_COPY, FLF_REFMODS_COPY, OPTIONAL_SOCKET_COPY, PROMPT_MODE_LABELS, RANGE_EDIT_COPY, describeBridgeBadge, describeBridgeMode } from './h3c_copy.mjs?v=57ebc74834cd';
 import { formatTriggerWordsNotice, unwiredReferenceGroups } from './h3c_timeline_sockets.mjs?v=ee9372d4ee7a';
-import { MentionLayer } from './h3c_mentions.mjs?v=10b5c553ee09';
+import { MentionLayer } from './h3c_mentions.mjs?v=3e3c95ad8605';
 import { PromptPresetsBar } from './h3c_prompt_presets_bar.mjs?v=bc6814e3be85';
 import {
   MEMORY_MODES,
@@ -68,22 +68,22 @@ import {
   fitSvgPillLabel,
   measureSvgPillWidth,
 } from './h3c_visual_memory_diagrams.mjs?v=1eb0436cefff';
-import { renderContinuityPresenceBar } from './h3c_continuity_presence.mjs?v=bac8f830a148';
-import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=a2ff9b01b134';
+import { renderContinuityPresenceBar } from './h3c_continuity_presence.mjs?v=28ea18b143a2';
+import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=7b36f2e072b8';
 import {
   resolveSnap,
   resolveSnapFrame,
   isSnapBypass,
   createPixelTrackAdapter,
   bindPointerDrag,
-} from './h3c_timeline_interactions.mjs?v=a2b2af006fde';
-import { placeClip } from './h3c_track_editor.mjs?v=e745f71de18a';
-import { formatLabelWithShortcut, normalizeShortcutMode, resolvePrefsInput } from './h3c_shortcuts.mjs?v=6344eb6fa4ac';
+} from './h3c_timeline_interactions.mjs?v=0d625253685a';
+import { placeClip } from './h3c_track_editor.mjs?v=69e0bb9702c0';
+import { formatLabelWithShortcut, normalizeShortcutMode, resolvePrefsInput } from './h3c_shortcuts.mjs?v=3b3385518055';
 import {
   applyClipRetimeEdit,
   commitCustomSpeedInput,
   syncCommittedSpeedInput,
-} from './h3c_retime_controls.mjs?v=907831e80c6d';
+} from './h3c_retime_controls.mjs?v=8420435b4f41';
 
 function scheduleScrubRaf(cb) {
   if (typeof globalThis.requestAnimationFrame === 'function') {
@@ -1440,6 +1440,18 @@ const CSS = `
 .h3cet-clip-card:hover .h3cet-edge-handle::after, .h3cet-edge-handle:hover::after, .h3cet-edge-handle:focus-visible::after { opacity: 0.85; }
 .h3cet-edge-handle.left:hover { background: linear-gradient(90deg, rgba(110,165,255,0.22) 0, rgba(110,165,255,0.22) 8px, transparent 8px); }
 .h3cet-edge-handle.right:hover { background: linear-gradient(270deg, rgba(110,165,255,0.22) 0, rgba(110,165,255,0.22) 8px, transparent 8px); }
+.h3cet-root .h3cet-trim-toggle.is-active { background: #3b2d18; border-color: #e8b04a; color: #ffe7b8; box-shadow: inset 0 0 0 1px rgba(232,176,74,0.45); }
+.h3cet-root.is-trim-mode .h3cet-clip-card[data-trim-hover="roll"],
+.h3cet-root.is-trim-mode .h3cet-clip-card[data-trim-hover="roll"] .h3cet-edge-handle,
+.h3cet-root.is-trim-mode .h3cet-seam-col[data-roll-seam] { cursor: col-resize; }
+.h3cet-root.is-trim-mode .h3cet-clip-card[data-trim-hover="slip"] { cursor: ew-resize; box-shadow: inset 0 2px 0 0 #e8b04a; }
+.h3cet-root.is-trim-mode .h3cet-clip-card[data-trim-hover="slide"] { cursor: move; box-shadow: inset 0 -2px 0 0 #66d9a8; }
+.h3cet-root.is-trim-mode .h3cet-clip-card[data-trim-hover="roll"] { border-color: #e8b04a; }
+.h3cet-clip-card.is-trim-slipping { outline: 2px solid #e8b04a; z-index: 20; cursor: ew-resize; }
+.h3cet-clip-card.is-trim-rolling { outline: 2px solid #e8b04a; z-index: 20; cursor: col-resize; }
+.h3cet-clip-card.is-trim-sliding { outline: 2px solid #66d9a8; z-index: 20; cursor: move; }
+.h3cet-slip-handles { position: absolute; left: 4px; right: 4px; bottom: 4px; height: 6px; border-radius: 3px; background: rgba(12,15,22,0.88); border: 1px solid rgba(232,176,74,0.5); overflow: hidden; pointer-events: none; z-index: 15; }
+.h3cet-slip-window { position: absolute; top: 0; bottom: 0; background: #e8b04a; border-radius: 2px; }
 .h3cet-onscreen-track { position: absolute; top: 0; left: 0; right: 0; height: 5px; background: rgba(0,0,0,0.72); z-index: 3; pointer-events: none; }
 .h3cet-onscreen-span { position: absolute; top: 0; bottom: 0; background: #f1c25b; }
 .h3cet-thumb-tags { position: absolute; bottom: 5px; right: calc(min(var(--h3c-target-min, 24px), 35%) + var(--h3c-target-gap, 4px)); max-width: calc(100% - 56px); display: flex; align-items: center; gap: var(--h3c-target-gap, 4px); pointer-events: none; z-index: 6; }
@@ -2046,6 +2058,7 @@ export class ExpandedTimeline {
     this._activePopover = null;
     this._openJoinBoxId = null;
     this._connMode = 'selection';
+    this._trimMode = false;
     this._calmDeselected = false;
     this._lastSelectedId = null;
     this._selectedBridgeBefore = null;
@@ -2148,12 +2161,25 @@ export class ExpandedTimeline {
       this.connSwitch.append(btn);
     }
     connGroup.append(this.connSwitch);
+
+    const trimGroup = el('div', 'h3cet-group');
+    this.trimModeBtn = el('button', 'h3cet-btn h3cet-trim-toggle', 'Trim');
+    this.trimModeBtn.type = 'button';
+    this.trimModeBtn.dataset.action = 'toggle-trim-mode';
+    this.trimModeBtn.setAttribute('aria-pressed', 'false');
+    this.trimModeBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      this.toggleTrimMode();
+    });
+    trimGroup.append(this.trimModeBtn);
+    this._syncTrimModeButton();
+
     this.ctxBar = el('div', 'h3cet-ctx');
     this._buildPersistentCtxBar();
     if (this.editor?.timelineIndex?.expandedBar) {
-      this.controlBar.append(connGroup, this.editor.timelineIndex.expandedBar, this.ctxBar);
+      this.controlBar.append(connGroup, trimGroup, this.editor.timelineIndex.expandedBar, this.ctxBar);
     } else {
-      this.controlBar.append(connGroup, this.ctxBar);
+      this.controlBar.append(connGroup, trimGroup, this.ctxBar);
     }
 
     this.legendBar = buildLegendBar();
@@ -3939,9 +3965,50 @@ export class ExpandedTimeline {
     this._ctxDisableBtn.title = formatLabelWithShortcut(base, 'toggleDisable', this._shortcutPrefs());
   }
 
+  isTrimMode() {
+    return Boolean(this._trimMode);
+  }
+
+  setTrimMode(enabled) {
+    const readOnly = (this.editor?.readOnly?.length ?? 0) > 0;
+    const next = readOnly ? false : Boolean(enabled);
+    if (this._trimMode === next) {
+      this._syncTrimModeButton();
+      return this._trimMode;
+    }
+    this._trimMode = next;
+    this.root?.classList?.toggle?.('is-trim-mode', this._trimMode);
+    if (this.root?.dataset) this.root.dataset.trimMode = this._trimMode ? '1' : '0';
+    if (!this._trimMode) {
+      for (const entry of this._videoNodes.values()) {
+        if (entry?.card?.dataset?.trimHover) delete entry.card.dataset.trimHover;
+      }
+    }
+    this._syncTrimModeButton();
+    return this._trimMode;
+  }
+
+  toggleTrimMode() {
+    return this.setTrimMode(!this._trimMode);
+  }
+
+  _syncTrimModeButton() {
+    if (!this.trimModeBtn) return;
+    const readOnly = (this.editor?.readOnly?.length ?? 0) > 0;
+    const active = !readOnly && Boolean(this._trimMode);
+    this.trimModeBtn.disabled = readOnly;
+    this.trimModeBtn.classList.toggle('is-active', active);
+    this.trimModeBtn.setAttribute('aria-pressed', String(active));
+    const base = active
+      ? 'Trim Mode active: drag seam to Roll, upper clip to Slip, lower clip (or Shift+drag) to Slide'
+      : 'Toggle Trim Mode (Slip, Roll, Slide) · Alt+drag clip body to Slip anytime';
+    this.trimModeBtn.title = formatLabelWithShortcut(base, 'toggleTrimMode', this._shortcutPrefs());
+  }
+
   syncShortcutMode() {
     const prefs = this._shortcutPrefs();
     this._syncDisableButtonTitle();
+    this._syncTrimModeButton();
     this._syncCtxMoreMenu();
     const badgeTip = this._disabledBadgeTooltip(prefs);
     const badges = this.root?.querySelectorAll?.('button.h3cet-thumb-badge.is-disabled') ?? [];
@@ -4318,6 +4385,11 @@ export class ExpandedTimeline {
 
     const editor = this.editor;
     const readOnly = (editor.readOnly?.length ?? 0) > 0;
+    if (readOnly && this._trimMode) {
+      this.setTrimMode(false);
+    } else {
+      this._syncTrimModeButton();
+    }
     const hasSel = Boolean(activeBox && selIdx != null);
     const layer = hasSel ? (editor.pickedLayer?.() ?? null) : null;
     const takes = (hasSel && !layer) ? this._clipTakes(activeBox) : [];
@@ -5213,7 +5285,16 @@ export class ExpandedTimeline {
           leftH.type = 'button';
           leftH.dataset.trimEdge = 'left';
           leftH.title = 'Drag or use Arrow keys to trim In (non-destructive)';
-          leftH.addEventListener('pointerdown', (e) => this._edgeDragStart(e, idx, 'trim-left', durEl));
+          leftH.addEventListener('pointerdown', (e) => {
+            if (this._trimMode) {
+              const { leftIndex } = model.findAdjacentNeighbors(this.editor.state, idx);
+              if (leftIndex !== null && this._isClipTrimmable(leftIndex)) {
+                this._rollDragStart(e, leftIndex, idx);
+                return;
+              }
+            }
+            this._edgeDragStart(e, idx, 'trim-left', durEl);
+          });
           attachAccessibleSlider(leftH, {
             handleKey: `expanded-trim-in-${boxId}`,
             label: () => {
@@ -5234,7 +5315,16 @@ export class ExpandedTimeline {
           rightH.type = 'button';
           rightH.dataset.trimEdge = 'right';
           rightH.title = 'Drag or use Arrow keys to trim Out (non-destructive)';
-          rightH.addEventListener('pointerdown', (e) => this._edgeDragStart(e, idx, 'trim-right', durEl));
+          rightH.addEventListener('pointerdown', (e) => {
+            if (this._trimMode) {
+              const { rightIndex } = model.findAdjacentNeighbors(this.editor.state, idx);
+              if (rightIndex !== null && this._isClipTrimmable(rightIndex)) {
+                this._rollDragStart(e, idx, rightIndex);
+                return;
+              }
+            }
+            this._edgeDragStart(e, idx, 'trim-right', durEl);
+          });
           attachAccessibleSlider(rightH, {
             handleKey: `expanded-trim-out-${boxId}`,
             label: () => {
@@ -5285,11 +5375,43 @@ export class ExpandedTimeline {
       }
 
       if (!readOnly) {
+        if (isRendered && !box.freeze) {
+          card.addEventListener('pointermove', (event) => {
+            if (!this._trimMode || tracks.isBoxOnLockedTrack(this.editor?.state, this.editor?.state?.boxes?.[idx])) {
+              if (card.dataset.trimHover) delete card.dataset.trimHover;
+              return;
+            }
+            const zone = this._resolveTrimHitZone(event, idx, card);
+            if (zone?.mode) card.dataset.trimHover = zone.mode;
+            else if (card.dataset.trimHover) delete card.dataset.trimHover;
+          });
+          card.addEventListener('pointerleave', () => {
+            if (card.dataset.trimHover) delete card.dataset.trimHover;
+          });
+        }
         card.addEventListener('pointerdown', (event) => {
           if (event.button !== 0) return;
           if (event.target?.closest?.('.h3cet-edge-handle, .h3cet-mem-port')) return;
           const hitBtn = event.target?.closest?.('button');
           if (hitBtn && !hitBtn.classList?.contains('h3cet-clip-select')) return;
+          if (this._trimMode) {
+            const zone = this._resolveTrimHitZone(event, idx, card);
+            if (zone?.mode === 'roll') {
+              this._rollDragStart(event, zone.leftIndex, zone.rightIndex);
+              return;
+            }
+            if (zone?.mode === 'slide') {
+              this._slideDragStart(event, zone.index, zone.leftIndex, zone.rightIndex);
+              return;
+            }
+            if (zone?.mode === 'slip') {
+              this._slipDragStart(event, zone.index, card);
+              return;
+            }
+          } else if (event.altKey && this._isClipTrimmable(idx)) {
+            this._slipDragStart(event, idx, card);
+            return;
+          }
           this._clipDragStart(event, idx, col, card);
         });
       }
@@ -5416,7 +5538,7 @@ export class ExpandedTimeline {
         col.append(stack);
       }
 
-      this._videoNodes.set(it.id, { kind: 'clip', idx, col, card, selectBtn, selectGroup, memBadge, thumb, playBtn, sublayers });
+      this._videoNodes.set(it.id, { kind: 'clip', idx, col, card, durEl, selectBtn, selectGroup, memBadge, thumb, playBtn, sublayers });
       return col;
     };
 
@@ -5625,6 +5747,15 @@ export class ExpandedTimeline {
 
           const seamCol = el('div', 'h3cet-seam-col');
           seamCol.append(el('div', `h3cet-seam-line kind-${seamKind}`));
+          if (!readOnly && prevIt.kind === 'clip' && it.kind === 'clip'
+            && this._isClipTrimmable(prevIt.index) && this._isClipTrimmable(it.index)) {
+            seamCol.dataset.rollSeam = `${prevIt.index}:${it.index}`;
+            seamCol.addEventListener('pointerdown', (event) => {
+              if (!this._trimMode || event.button !== 0) return;
+              if (event.target?.closest?.('button')) return;
+              this._rollDragStart(event, prevIt.index, it.index);
+            });
+          }
 
           if (joinTargetIdx != null && state.boxes[joinTargetIdx]) {
             const targetBox = state.boxes[joinTargetIdx];
@@ -6388,6 +6519,455 @@ export class ExpandedTimeline {
       },
     });
     this._endDrag = abort;
+  }
+
+  _isClipTrimmable(idx) {
+    const state = this.editor?.state;
+    const box = state?.boxes?.[idx];
+    if (!box || box.freeze) return false;
+    const status = this.editor?.statusOf?.(box) ?? null;
+    const stName = status?.status ?? 'pending';
+    const isRendered = this.editor?.isClipRendered
+      ? this.editor.isClipRendered(idx)
+      : (stName === 'done' || stName === 'outdated');
+    return Boolean(isRendered && model.renderedFrames(state, idx) >= 1);
+  }
+
+  _resolveTrimHitZone(event, idx, card) {
+    if (!this._isClipTrimmable(idx)) return null;
+    const state = this.editor?.state;
+    const rect = card?.getBoundingClientRect?.() ?? null;
+    const neighbors = model.findAdjacentNeighbors(state, idx);
+    const edgePx = 12;
+
+    if (rect && rect.width > 0 && Number.isFinite(event?.clientX)) {
+      const relX = event.clientX - rect.left;
+      if (relX <= edgePx && neighbors.leftIndex !== null && this._isClipTrimmable(neighbors.leftIndex)) {
+        return { mode: 'roll', leftIndex: neighbors.leftIndex, rightIndex: idx };
+      }
+      if (rect.width - relX <= edgePx && neighbors.rightIndex !== null && this._isClipTrimmable(neighbors.rightIndex)) {
+        return { mode: 'roll', leftIndex: idx, rightIndex: neighbors.rightIndex };
+      }
+    }
+
+    const relY = (rect && rect.height > 0 && Number.isFinite(event?.clientY))
+      ? (event.clientY - rect.top) / rect.height
+      : 0.25;
+    const wantsSlide = Boolean(event?.shiftKey) || relY >= 0.5;
+    if (wantsSlide
+      && neighbors.leftIndex !== null && neighbors.rightIndex !== null
+      && this._isClipTrimmable(neighbors.leftIndex) && this._isClipTrimmable(neighbors.rightIndex)) {
+      return { mode: 'slide', index: idx, leftIndex: neighbors.leftIndex, rightIndex: neighbors.rightIndex };
+    }
+    return { mode: 'slip', index: idx };
+  }
+
+  _timelinePxPerFrame(fallbackW, fallbackVis) {
+    const contentW = this._layout?.contentW || 0;
+    const totalFrames = this._spans?.totalFrames || 0;
+    if (contentW > 0 && totalFrames > 0) {
+      return Math.max(0.5, contentW / totalFrames);
+    }
+    return Math.max(0.5, (fallbackW || 160) / Math.max(1, fallbackVis));
+  }
+
+  _slipDragStart(event, idx, card) {
+    if (event.button !== 0 || this.editor?.readOnly?.length || this.editor?.promptDraftsReady?.() === false) return;
+    const editor = this.editor;
+    const state = editor.state;
+    const box = state.boxes[idx];
+    if (!box || !this._isClipTrimmable(idx)) return;
+    if (tracks.isBoxOnLockedTrack(state, box)) {
+      editor.host?.showToast?.(tracks.trackLockedMessage(state, box.track));
+      return;
+    }
+
+    const { rendered, trimIn: origIn, trimOut: origOut, visible: origVis } = model.visualEdgeTrimBounds(state, idx);
+    const g = this._layout?.geom?.[box.id];
+    const pxPerFrame = this._timelinePxPerFrame(g?.w, origVis);
+    const clipStart = tracks.startFrame(state, box.id, (_, i) => model.visibleFrames(state, i));
+    const adapter = createPixelTrackAdapter({
+      frameToX: (f) => this._baseFrameToTrackX(f),
+      xToFrame: (x) => this._trackXToBaseFrame(x),
+      pxPerFrame,
+      trackPadX: TRACK_PAD_X,
+      guideOffsetX: RAIL_WIDTH,
+    });
+
+    let overlays = null;
+    let handleBar = null;
+    let handleWin = null;
+    let pendingTimelineDelta = 0;
+    let pendingDelta = 0;
+
+    const updateHandleIndicator = (nextIn, nextOut) => {
+      if (!handleWin || rendered < 1) return;
+      const leftPct = (nextIn / rendered) * 100;
+      const widthPct = Math.max(4, ((nextOut - nextIn) / rendered) * 100);
+      handleWin.style.left = `${leftPct.toFixed(2)}%`;
+      handleWin.style.width = `${Math.min(100 - leftPct, widthPct).toFixed(2)}%`;
+    };
+    const cleanupUi = () => {
+      card?.classList?.remove?.('is-trim-slipping');
+      handleBar?.remove?.();
+      handleBar = null;
+      handleWin = null;
+      overlays?.destroy?.();
+      overlays = null;
+    };
+
+    let abort = null;
+    abort = bindPointerDrag({
+      target: card,
+      listenerTarget: globalThis.window,
+      event,
+      dragThresholdPx: 4,
+      onStart: () => {
+        this._endDrag?.();
+        this._endDrag = () => abort?.();
+        card?.classList?.add?.('is-trim-slipping');
+        overlays = this._createDragOverlays();
+        handleBar = el('div', 'h3cet-slip-handles');
+        handleWin = el('div', 'h3cet-slip-window');
+        handleBar.append(handleWin);
+        card?.append?.(handleBar);
+        updateHandleIndicator(origIn, origOut);
+        overlays.showReadout(
+          `Slip 0f · [${origIn}, ${origOut}) · headroom -${origIn}f / +${rendered - origOut}f`,
+          adapter.frameToX(clipStart + Math.round(origVis / 2)),
+        );
+      },
+      onMove: (_evt, { dx }) => {
+        const df = adapter.deltaPxToFrames(dx);
+        const srcDelta = model.timelineDeltaToSlipSourceDelta(state, idx, df);
+        const actual = Math.max(-origIn, Math.min(rendered - origOut, srcDelta));
+        pendingTimelineDelta = df;
+        pendingDelta = actual;
+        const nextIn = origIn + actual;
+        const nextOut = origOut + actual;
+        updateHandleIndicator(nextIn, nextOut);
+        const sign = actual > 0 ? '+' : '';
+        overlays.showReadout(
+          `Slip ${sign}${actual}f · [${nextIn}, ${nextOut}) · headroom -${nextIn}f / +${rendered - nextOut}f`,
+          adapter.frameToX(clipStart + Math.round(origVis / 2)),
+        );
+      },
+      onEnd: (_evt, { dragged }) => {
+        this._endDrag = null;
+        cleanupUi();
+        if (!dragged) return;
+        this._suppressClickAfterDrag({ edge: true });
+        if (pendingDelta !== 0) {
+          editor.host?.undoStep?.();
+          model.slipClipByTimelineDelta(state, idx, pendingTimelineDelta);
+          editor.commit();
+          editor.host?.undoStep?.();
+        }
+      },
+      onCancel: () => {
+        this._endDrag = null;
+        cleanupUi();
+      },
+    });
+  }
+
+  _rollDragStart(event, leftIndex, rightIndex) {
+    if (event.button !== 0 || this.editor?.readOnly?.length || this.editor?.promptDraftsReady?.() === false) return;
+    const editor = this.editor;
+    const state = editor.state;
+    const left = state.boxes[leftIndex];
+    const right = state.boxes[rightIndex];
+    if (!left || !right || !this._isClipTrimmable(leftIndex) || !this._isClipTrimmable(rightIndex)) return;
+    if (tracks.isBoxOnLockedTrack(state, left)) {
+      editor.host?.showToast?.(tracks.trackLockedMessage(state, left.track));
+      return;
+    }
+    if (tracks.isBoxOnLockedTrack(state, right)) {
+      editor.host?.showToast?.(tracks.trackLockedMessage(state, right.track));
+      return;
+    }
+
+    const leftVis = model.visibleFrames(state, leftIndex);
+    const rightVis = model.visibleFrames(state, rightIndex);
+    const leftStart = tracks.startFrame(state, left.id, (_, i) => model.visibleFrames(state, i));
+    const initSeamFrame = leftStart + leftVis;
+    const leftG = this._layout?.geom?.[left.id];
+    const rightG = this._layout?.geom?.[right.id];
+    const origLeftW = leftG?.w || 160;
+    const origRightW = rightG?.w || 160;
+    const origRightX = rightG?.x ?? 0;
+    const pxPerFrame = this._timelinePxPerFrame(origLeftW, leftVis);
+    const isMultitrack = Boolean(this._spans?.trackMode && tracks.enabled(state));
+
+    const leftEntry = this._videoNodes.get(left.id);
+    const rightEntry = this._videoNodes.get(right.id);
+    const origLeftColW = leftEntry?.col?.style.width ?? '';
+    const origRightColW = rightEntry?.col?.style.width ?? '';
+    const origRightColLeft = rightEntry?.col?.style.left ?? '';
+    const origLeftDur = `${model.seconds(leftVis)} s`;
+    const origRightDur = `${model.seconds(rightVis)} s`;
+
+    const adapter = createPixelTrackAdapter({
+      frameToX: (f) => this._baseFrameToTrackX(f),
+      xToFrame: (x) => this._trackXToBaseFrame(x),
+      pxPerFrame,
+      trackPadX: TRACK_PAD_X,
+      guideOffsetX: RAIL_WIDTH,
+    });
+
+    let overlays = null;
+    let playheadCleared = !Number.isFinite(editor.playheadFrame)
+      || Math.round(editor.playheadFrame) !== Math.round(initSeamFrame);
+    let pendingDelta = 0;
+
+    const restoreDom = () => {
+      leftEntry?.card?.classList?.remove?.('is-trim-rolling');
+      rightEntry?.card?.classList?.remove?.('is-trim-rolling');
+      if (leftEntry?.col) leftEntry.col.style.width = origLeftColW;
+      if (rightEntry?.col) {
+        rightEntry.col.style.width = origRightColW;
+        rightEntry.col.style.left = origRightColLeft;
+      }
+      if (leftEntry?.durEl) setText(leftEntry.durEl, origLeftDur);
+      if (rightEntry?.durEl) setText(rightEntry.durEl, origRightDur);
+    };
+
+    let abort = null;
+    abort = bindPointerDrag({
+      target: event.currentTarget ?? leftEntry?.card ?? rightEntry?.card,
+      listenerTarget: globalThis.window,
+      event,
+      dragThresholdPx: 4,
+      onStart: () => {
+        this._endDrag?.();
+        this._endDrag = () => abort?.();
+        leftEntry?.card?.classList?.add?.('is-trim-rolling');
+        rightEntry?.card?.classList?.add?.('is-trim-rolling');
+        overlays = this._createDragOverlays();
+      },
+      onMove: (evt, { dx }) => {
+        let delta = adapter.deltaPxToFrames(dx);
+        const tolerance = adapter.toleranceFrames(8);
+        if (!playheadCleared && Math.abs(delta) > tolerance) playheadCleared = true;
+        const snapped = resolveSnapFrame(state, initSeamFrame + delta, {
+          excludeIds: [left.id, right.id],
+          tolerance,
+          bypass: isSnapBypass(evt),
+          playhead: editor.playheadFrame,
+          audioLanes: editor.audioLanes,
+          includePlayhead: playheadCleared,
+        });
+        const snappedDelta = snapped.guide !== null ? snapped.frame - initSeamFrame : null;
+        if (snappedDelta !== null) delta = snappedDelta;
+        const trial = structuredClone(state);
+        const res = model.slideSeam(trial, leftIndex, rightIndex, delta);
+        pendingDelta = res.delta;
+        const snapHeld = snapped.guide !== null && pendingDelta === snappedDelta;
+        const nextLeftVis = leftVis + pendingDelta;
+        const nextRightVis = rightVis - pendingDelta;
+        const deltaPx = pendingDelta * pxPerFrame;
+        if (leftEntry?.col) adapter.applyCardGeometry(leftEntry.col, { widthPx: Math.max(44, origLeftW + deltaPx) });
+        if (rightEntry?.col) {
+          if (isMultitrack) {
+            adapter.applyCardGeometry(rightEntry.col, {
+              leftPx: origRightX + deltaPx,
+              widthPx: Math.max(44, origRightW - deltaPx),
+            });
+          } else {
+            adapter.applyCardGeometry(rightEntry.col, { widthPx: Math.max(44, origRightW - deltaPx) });
+          }
+        }
+        if (leftEntry?.durEl) setText(leftEntry.durEl, `${model.seconds(nextLeftVis)} s`);
+        if (rightEntry?.durEl) setText(rightEntry.durEl, `${model.seconds(nextRightVis)} s`);
+        const seamFrame = initSeamFrame + pendingDelta;
+        adapter.placeGuide(overlays.guide, snapHeld ? seamFrame : null);
+        const sign = pendingDelta > 0 ? '+' : '';
+        const snapTag = (snapHeld && snapped.guideKind) ? ` · ${snapped.guideKind}` : '';
+        overlays.showReadout(
+          `Roll ${sign}${pendingDelta}f · L[${res.left.trim_in}, ${res.left.trim_out}) R[${res.right.trim_in}, ${res.right.trim_out})${snapTag}`,
+          adapter.frameToX(seamFrame),
+        );
+      },
+      onEnd: (_evt, { dragged }) => {
+        this._endDrag = null;
+        overlays?.destroy?.();
+        overlays = null;
+        if (!dragged) {
+          restoreDom();
+          return;
+        }
+        this._suppressClickAfterDrag({ edge: true });
+        if (pendingDelta !== 0) {
+          leftEntry?.card?.classList?.remove?.('is-trim-rolling');
+          rightEntry?.card?.classList?.remove?.('is-trim-rolling');
+          editor.host?.undoStep?.();
+          model.slideSeam(state, leftIndex, rightIndex, pendingDelta);
+          editor.commit();
+          editor.host?.undoStep?.();
+        } else {
+          restoreDom();
+        }
+      },
+      onCancel: () => {
+        this._endDrag = null;
+        overlays?.destroy?.();
+        overlays = null;
+        restoreDom();
+      },
+    });
+  }
+
+  _slideDragStart(event, idx, leftIndex, rightIndex) {
+    if (event.button !== 0 || this.editor?.readOnly?.length || this.editor?.promptDraftsReady?.() === false) return;
+    const editor = this.editor;
+    const state = editor.state;
+    const left = state.boxes[leftIndex];
+    const mid = state.boxes[idx];
+    const right = state.boxes[rightIndex];
+    if (!left || !mid || !right
+      || !this._isClipTrimmable(leftIndex) || !this._isClipTrimmable(idx) || !this._isClipTrimmable(rightIndex)) {
+      return;
+    }
+    for (const participant of [left, mid, right]) {
+      if (tracks.isBoxOnLockedTrack(state, participant)) {
+        editor.host?.showToast?.(tracks.trackLockedMessage(state, participant.track));
+        return;
+      }
+    }
+
+    const leftVis = model.visibleFrames(state, leftIndex);
+    const midVis = model.visibleFrames(state, idx);
+    const rightVis = model.visibleFrames(state, rightIndex);
+    const midStart = tracks.startFrame(state, mid.id, (_, i) => model.visibleFrames(state, i));
+    const midEnd = midStart + midVis;
+    const leftG = this._layout?.geom?.[left.id];
+    const midG = this._layout?.geom?.[mid.id];
+    const rightG = this._layout?.geom?.[right.id];
+    const origLeftW = leftG?.w || 160;
+    const origMidX = midG?.x ?? 0;
+    const origRightW = rightG?.w || 160;
+    const origRightX = rightG?.x ?? 0;
+    const pxPerFrame = this._timelinePxPerFrame(midG?.w, midVis);
+    const isMultitrack = Boolean(this._spans?.trackMode && tracks.enabled(state));
+
+    const leftEntry = this._videoNodes.get(left.id);
+    const midEntry = this._videoNodes.get(mid.id);
+    const rightEntry = this._videoNodes.get(right.id);
+    const origLeftColW = leftEntry?.col?.style.width ?? '';
+    const origMidColLeft = midEntry?.col?.style.left ?? '';
+    const origRightColW = rightEntry?.col?.style.width ?? '';
+    const origRightColLeft = rightEntry?.col?.style.left ?? '';
+    const origLeftDur = `${model.seconds(leftVis)} s`;
+    const origRightDur = `${model.seconds(rightVis)} s`;
+
+    const adapter = createPixelTrackAdapter({
+      frameToX: (f) => this._baseFrameToTrackX(f),
+      xToFrame: (x) => this._trackXToBaseFrame(x),
+      pxPerFrame,
+      trackPadX: TRACK_PAD_X,
+      guideOffsetX: RAIL_WIDTH,
+    });
+
+    let overlays = null;
+    let pendingDelta = 0;
+
+    const restoreDom = () => {
+      midEntry?.card?.classList?.remove?.('is-trim-sliding');
+      if (leftEntry?.col) leftEntry.col.style.width = origLeftColW;
+      if (midEntry?.col) midEntry.col.style.left = origMidColLeft;
+      if (rightEntry?.col) {
+        rightEntry.col.style.width = origRightColW;
+        rightEntry.col.style.left = origRightColLeft;
+      }
+      if (leftEntry?.durEl) setText(leftEntry.durEl, origLeftDur);
+      if (rightEntry?.durEl) setText(rightEntry.durEl, origRightDur);
+    };
+
+    let abort = null;
+    abort = bindPointerDrag({
+      target: midEntry?.card ?? event.currentTarget,
+      listenerTarget: globalThis.window,
+      event,
+      dragThresholdPx: 4,
+      onStart: () => {
+        this._endDrag?.();
+        this._endDrag = () => abort?.();
+        midEntry?.card?.classList?.add?.('is-trim-sliding');
+        overlays = this._createDragOverlays();
+      },
+      onMove: (evt, { dx }) => {
+        let delta = adapter.deltaPxToFrames(dx);
+        const tolerance = adapter.toleranceFrames(8);
+        const snapped = resolveSnap(state, {
+          id: mid.id,
+          track: mid.track,
+          start: midStart + delta,
+          end: midEnd + delta,
+          excludeIds: [left.id, mid.id, right.id],
+          tolerance,
+          bypass: isSnapBypass(evt),
+          playhead: editor.playheadFrame,
+          audioLanes: editor.audioLanes,
+          edge: 'move',
+        });
+        const snappedDelta = snapped.guide !== null ? snapped.start - midStart : null;
+        if (snappedDelta !== null) delta = snappedDelta;
+        const trial = structuredClone(state);
+        const res = model.slideClip(trial, idx, delta);
+        pendingDelta = res.delta;
+        const snapHeld = snapped.guide !== null && pendingDelta === snappedDelta;
+        const nextLeftVis = leftVis + pendingDelta;
+        const nextRightVis = rightVis - pendingDelta;
+        const deltaPx = pendingDelta * pxPerFrame;
+        if (leftEntry?.col) adapter.applyCardGeometry(leftEntry.col, { widthPx: Math.max(44, origLeftW + deltaPx) });
+        if (midEntry?.col && isMultitrack) adapter.applyCardGeometry(midEntry.col, { leftPx: origMidX + deltaPx });
+        if (rightEntry?.col) {
+          if (isMultitrack) {
+            adapter.applyCardGeometry(rightEntry.col, {
+              leftPx: origRightX + deltaPx,
+              widthPx: Math.max(44, origRightW - deltaPx),
+            });
+          } else {
+            adapter.applyCardGeometry(rightEntry.col, { widthPx: Math.max(44, origRightW - deltaPx) });
+          }
+        }
+        if (leftEntry?.durEl) setText(leftEntry.durEl, `${model.seconds(nextLeftVis)} s`);
+        if (rightEntry?.durEl) setText(rightEntry.durEl, `${model.seconds(nextRightVis)} s`);
+        const nextStart = midStart + pendingDelta;
+        adapter.placeGuide(overlays.guide, snapHeld ? snapped.guide : null);
+        const sign = pendingDelta > 0 ? '+' : '';
+        const snapTag = (snapHeld && snapped.guideKind) ? ` · ${snapped.guideKind}` : '';
+        overlays.showReadout(
+          `Slide ${sign}${pendingDelta}f · L[${res.left.trim_in}, ${res.left.trim_out}) R[${res.right.trim_in}, ${res.right.trim_out})${snapTag}`,
+          adapter.frameToX(nextStart + Math.round(midVis / 2)),
+        );
+      },
+      onEnd: (_evt, { dragged }) => {
+        this._endDrag = null;
+        overlays?.destroy?.();
+        overlays = null;
+        if (!dragged) {
+          restoreDom();
+          return;
+        }
+        this._suppressClickAfterDrag({ edge: true });
+        if (pendingDelta !== 0) {
+          midEntry?.card?.classList?.remove?.('is-trim-sliding');
+          editor.host?.undoStep?.();
+          model.slideClip(state, idx, pendingDelta);
+          editor.commit();
+          editor.host?.undoStep?.();
+        } else {
+          restoreDom();
+        }
+      },
+      onCancel: () => {
+        this._endDrag = null;
+        overlays?.destroy?.();
+        overlays = null;
+        restoreDom();
+      },
+    });
   }
 
   _clipDragStart(event, idx, col, card) {

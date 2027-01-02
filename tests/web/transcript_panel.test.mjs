@@ -848,17 +848,17 @@ test('Unsynced and sync_audio conformance preserve trim_in, scale speed (0.5x/2.
     ],
   );
 
-  // 2. sync_audio: true with locked box_windows keeps 1.0x visible-timeline soundtrack rate (matching subtitles.py)
-  //    a: trimmed [24..72) at 0.5x -> visible 4s [0..4s)
-  //    b: 96f at 2.0x -> visible 2s [4..6s)
-  //    c: 96f at 2.0x reversed -> visible 2s [6..8s)
-  const visibleSpans = [
+  // 2. sync_audio: true with locked box_windows projects base-frame coordinates with speed scaling and trim_in reverse
+  //    a: 96f trimmed [24..72) ([1..3s)) at 0.5x -> visible 4s [0..4s)
+  //    b: 96f [0..4s) at 2.0x -> visible 2s [4..6s) (retains late cues in [2..4s) of b!)
+  //    c: 96f trimmed [24..96) ([1..4s)) reversed at 1.0x -> visible 3s [6..9s) (drops trimmed-out [0..1s) head!)
+  const baseSpans = [
     {id: 'a', start: 0, duration: 4},
-    {id: 'b', start: 4, duration: 2},
-    {id: 'c', start: 6, duration: 2},
+    {id: 'b', start: 4, duration: 4},
+    {id: 'c', start: 8, duration: 4},
   ];
-  const audioClip = {slot: 'audio1', file: AUDIO_FILE, start: 0, source_start: 0, duration: 8, in_full_video: true};
-  audioClip.box_windows = captureWindows(audioClip, visibleSpans, {file: AUDIO_FILE});
+  const audioClip = {slot: 'audio1', file: AUDIO_FILE, start: 0, source_start: 0, duration: 12, in_full_video: true};
+  audioClip.box_windows = captureWindows(audioClip, baseSpans, {file: AUDIO_FILE});
 
   const syncedState = model.parseState(JSON.stringify({
     version: 1,
@@ -867,18 +867,19 @@ test('Unsynced and sync_audio conformance preserve trim_in, scale speed (0.5x/2.
     boxes: [
       {id: 'a', frames: 96, exact: true, cut: true, trim_in: 24, trim_out: 72, speed: 0.5, prompt: 'Slow trim'},
       {id: 'b', frames: 96, exact: true, cut: true, speed: 2.0, prompt: 'Fast'},
-      {id: 'c', frames: 96, exact: true, cut: true, speed: 2.0, reverse: true, prompt: 'Fast rev'},
+      {id: 'c', frames: 96, exact: true, cut: true, trim_in: 24, reverse: true, prompt: 'Trim rev'},
     ],
     audio_clips: [audioClip],
     timed_text: makeTimedText({
       sync_audio: true,
       audio_slot: 'audio1',
-      duration: 8,
+      duration: 12,
       cues: [
-        {id: 's_slow_tail', start: 3.0, end: 4.0, text: 'Slow tail'},
-        {id: 's_fast', start: 4.5, end: 5.5, text: 'Fast mid'},
-        {id: 's_rev1', start: 6.0, end: 6.5, text: 'Rev early'},
-        {id: 's_rev2', start: 7.5, end: 8.0, text: 'Rev late'},
+        {id: 's_slow_mid', start: 1.5, end: 2.5, text: 'Slow mid'},
+        {id: 's_fast_late', start: 6.0, end: 8.0, text: 'Fast late'},
+        {id: 's_rev_trimmed_head', start: 8.0, end: 8.8, text: 'Trimmed out head'},
+        {id: 's_rev_early', start: 9.0, end: 10.0, text: 'Rev early'},
+        {id: 's_rev_late', start: 11.0, end: 12.0, text: 'Rev late'},
       ],
     }),
   }));
@@ -887,10 +888,10 @@ test('Unsynced and sync_audio conformance preserve trim_in, scale speed (0.5x/2.
   assert.deepEqual(
     synced.cues.map((c) => [c.id, Number(c.outputStartSec.toFixed(3)), Number(c.outputEndSec.toFixed(3))]),
     [
-      ['s_slow_tail', 3.0, 4.0],
-      ['s_fast', 4.5, 5.5],
-      ['s_rev2', 6.0, 6.5],
-      ['s_rev1', 7.5, 8.0],
+      ['s_slow_mid', 1.0, 3.0],   // (1.5 - 1.0)/0.5 = 1.0 .. (2.5 - 1.0)/0.5 = 3.0
+      ['s_fast_late', 5.0, 6.0],  // 4.0 + (6.0 - 4.0)/2.0 = 5.0 .. 4.0 + (8.0 - 4.0)/2.0 = 6.0
+      ['s_rev_late', 6.0, 7.0],   // 6.0 + (12.0 - 12.0) = 6.0 .. 6.0 + (12.0 - 11.0) = 7.0
+      ['s_rev_early', 8.0, 9.0],  // 6.0 + (12.0 - 10.0) = 8.0 .. 6.0 + (12.0 - 9.0) = 9.0
     ],
   );
 

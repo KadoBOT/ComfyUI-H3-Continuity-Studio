@@ -829,19 +829,30 @@ def audio_box_spans(timeline):
     if timeline.tracks is not None:
         spans = []
         for index, box in enumerate(timeline.boxes):
+            rendered = _rendered_frames(timeline, index)
             if _is_clip_retimed(timeline, index):
                 span_start = box_start(timeline, index)
-                duration = visible_frames(timeline, index) / FPS
+                vis_frames = visible_frames(timeline, index)
+                span = dict(id=box.id, start=span_start, duration=vis_frames / FPS)
+                if rendered != vis_frames:
+                    span["base_duration"] = rendered / FPS
             else:
                 span_start = base_start(timeline, index)
-                duration = _rendered_frames(timeline, index) / FPS
-            spans.append(dict(id=box.id, start=span_start, duration=duration))
+                span = dict(id=box.id, start=span_start, duration=rendered / FPS)
+            spans.append(span)
     else:
         start, spans = 0, []
         for index, box in enumerate(timeline.boxes):
-            vis = visible_frames(timeline, index) / FPS
-            duration = vis if _is_clip_retimed(timeline, index) else _rendered_frames(timeline, index) / FPS
-            spans.append(dict(id=box.id, start=start, duration=duration))
+            vis_frames = visible_frames(timeline, index)
+            vis = vis_frames / FPS
+            rendered = _rendered_frames(timeline, index)
+            if _is_clip_retimed(timeline, index):
+                span = dict(id=box.id, start=start, duration=vis)
+                if rendered != vis_frames:
+                    span["base_duration"] = rendered / FPS
+            else:
+                span = dict(id=box.id, start=start, duration=rendered / FPS)
+            spans.append(span)
             start += vis
     _attach_inserted_bridges(timeline, spans)
     cache["audio_box_spans"] = spans

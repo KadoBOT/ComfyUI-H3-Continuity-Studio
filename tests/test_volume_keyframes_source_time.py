@@ -218,7 +218,7 @@ class NleInterchangeSourceTimeKeyframesTest(unittest.TestCase):
             "in_full_video": True,
         }
         segs = nle._project_soundtrack_segments(sc, projector, None)
-        self.assertEqual(segs, [(0, 0, 48, False), (96, 48, 96, False)])
+        self.assertEqual(segs, [(0, 0, 48, False, 1.0, 48), (96, 48, 96, False, 1.0, 96)])
 
         # Box-locked reversed window preserves reverse=True
         rev_parts = [
@@ -233,7 +233,7 @@ class NleInterchangeSourceTimeKeyframesTest(unittest.TestCase):
             "windows": [{"box": "b1", "offset": 0.0, "start": 0.0, "source_start": 0.0, "duration": 4.0}],
         }
         rev_segs = nle._project_soundtrack_segments(rev_sc, projector, rev_parts)
-        self.assertEqual(rev_segs, [(0, 0, 96, True)])
+        self.assertEqual(rev_segs, [(0, 0, 96, True, 1.0, 96)])
 
     def test_collect_interchange_model_and_build_fcpxml_in_out_range_slice_forward_and_reversed(self):
         nle = _load_nle_interchange()
