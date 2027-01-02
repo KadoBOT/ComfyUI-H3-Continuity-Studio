@@ -55,6 +55,7 @@ FINGERPRINTED_NODES = {
     "H3C_LearnedContinuity",
     "H3C_SeamLatentPolish",
     "H3C_SceneMemoryLoRA",
+    "H3C_MiniMaxH3ImageStill",
 }
 
 NOT_IDEMPOTENT_NODES = {
@@ -73,7 +74,6 @@ PURE_OR_UPSTREAM_DRIVEN_NODES = {
     "H3C_PH3ImageStill",
     "H3C_ContextWindows",
     "H3C_PH3StillSize",
-    "H3C_MiniMaxH3ImageStill",
     "H3C_MiniMaxPromptCaption",
 }
 
@@ -240,6 +240,7 @@ class _ComfyStubContext:
 
         comfy_exec = types.ModuleType("comfy_execution")
         comfy_exec_utils = types.ModuleType("comfy_execution.graph_utils")
+        comfy_exec_utils.GraphBuilder = type("GraphBuilder", (), {})
         comfy_exec_utils.ExecutionBlocker = type("ExecutionBlocker", (), {})
         comfy_exec_utils.is_link = (
             lambda v: isinstance(v, list)
@@ -351,6 +352,7 @@ class _ComfyStubContext:
         folder_paths_mod.get_output_directory = lambda: tempfile.gettempdir()
         folder_paths_mod.get_input_directory = lambda: tempfile.gettempdir()
         folder_paths_mod.get_temp_directory = lambda: tempfile.gettempdir()
+        folder_paths_mod.get_filename_list = lambda folder: []
         folder_paths_mod.is_within_directory = lambda root, path: os.path.commonpath(
             [os.path.realpath(root), os.path.realpath(path)]
         ) == os.path.realpath(root)
@@ -472,6 +474,7 @@ class NodeFingerprintAndNotIdempotentBehaviorTest(unittest.TestCase):
         cls.windows = importlib.import_module("h3_continuity.windows")
         cls.continuous_decode = importlib.import_module("h3_continuity.continuous_decode")
         cls.still_nodes = importlib.import_module("h3_continuity.still_nodes")
+        cls.minimax_image_nodes = importlib.import_module("h3_continuity.minimax_image_nodes")
         cls.disk_cache = importlib.import_module("h3_continuity.disk_cache")
         cls.protection = importlib.import_module("h3_continuity.protection")
         cls.learned_continuity = importlib.import_module("h3_continuity.learned_continuity")
@@ -2602,6 +2605,85 @@ class NodeFingerprintAndNotIdempotentBehaviorTest(unittest.TestCase):
                 os.replace(tmp_ext2, ext_lora)
                 h_ext_3 = dc.GraphHasher(_DynPrompt(ext_graph_unconnected), keys={}, outputs=lambda nid: None).node("5")
                 self.assertNotEqual(h_ext_1, h_ext_3)
+
+    def test_minimax_image_still_fingerprint_tracks_prompt_enhancers_and_falls_back_to_nan(self):
+        H3C_MiniMaxH3ImageStill = self.minimax_image_nodes.H3C_MiniMaxH3ImageStill
+        official = self.minimax_image_nodes.OFFICIAL_ENHANCER
+        alt = "qwen3.5_9b_int8_convrot.safetensors"
+        renamed = "qwen3.5_9b_custom.safetensors"
+        base_encoder = "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"
+
+        # 'off' (and omitted default) is stable and does not scan disk.
+        with mock.patch("folder_paths.get_filename_list", side_effect=OSError("disk unavailable")):
+            fp_default = H3C_MiniMaxH3ImageStill.fingerprint_inputs()
+            fp_off = H3C_MiniMaxH3ImageStill.fingerprint_inputs(prompt_enhancer="off", _extra_kwarg="x")
+            self.assertEqual(fp_default, "off")
+            self.assertEqual(fp_off, "off")
+            self.assertFalse(self.disk_cache._is_nan(fp_off))
+            self.assertIsInstance(self.disk_cache._literal(fp_off), str)
+
+        # 'auto' tracks enhancer install, official preference change, rename, and removal.
+        encoders = [base_encoder]
+        with mock.patch("folder_paths.get_filename_list", side_effect=lambda folder: list(encoders) if folder == "text_encoders" else []):
+            fp_auto_none_1 = H3C_MiniMaxH3ImageStill.fingerprint_inputs(prompt_enhancer="auto")
+            fp_auto_none_2 = H3C_MiniMaxH3ImageStill.fingerprint_inputs(prompt_enhancer="auto")
+            self.assertEqual(fp_auto_none_1, ("auto", None))
+            self.assertEqual(fp_auto_none_1, fp_auto_none_2)
+            self.assertFalse(self.disk_cache._is_nan(fp_auto_none_1))
+            self.assertIsInstance(self.disk_cache._literal(fp_auto_none_1), str)
+
+            # Installing a non-official Qwen3.5 enhancer invalidates 'auto'.
+            encoders.append(alt)
+            fp_auto_alt = H3C_MiniMaxH3ImageStill.fingerprint_inputs(prompt_enhancer="auto")
+            self.assertEqual(fp_auto_alt, ("auto", alt))
+            self.assertNotEqual(fp_auto_alt, fp_auto_none_1)
+            self.assertIsInstance(self.disk_cache._literal(fp_auto_alt), str)
+
+            # Installing the official enhancer shifts preference and invalidates 'auto'.
+            encoders.append(official)
+            fp_auto_official = H3C_MiniMaxH3ImageStill.fingerprint_inputs(prompt_enhancer="auto")
+            self.assertEqual(fp_auto_official, ("auto", official))
+            self.assertNotEqual(fp_auto_official, fp_auto_alt)
+            self.assertIsInstance(self.disk_cache._literal(fp_auto_official), str)
+
+            # Renaming the active enhancer invalidates 'auto'.
+            encoders[:] = [base_encoder, renamed]
+            fp_auto_renamed = H3C_MiniMaxH3ImageStill.fingerprint_inputs(prompt_enhancer="auto")
+            self.assertEqual(fp_auto_renamed, ("auto", renamed))
+            self.assertNotEqual(fp_auto_renamed, fp_auto_official)
+            self.assertNotEqual(fp_auto_renamed, fp_auto_alt)
+
+            # Removing all enhancers invalidates 'auto' back to ('auto', None).
+            encoders[:] = [base_encoder]
+            fp_auto_removed = H3C_MiniMaxH3ImageStill.fingerprint_inputs(prompt_enhancer="auto")
+            self.assertEqual(fp_auto_removed, ("auto", None))
+            self.assertNotEqual(fp_auto_removed, fp_auto_renamed)
+
+            # Explicit enhancer returns ('explicit', name) while installed, and NaN once removed.
+            encoders[:] = [base_encoder, alt]
+            fp_exp_1 = H3C_MiniMaxH3ImageStill.fingerprint_inputs(prompt_enhancer=alt)
+            self.assertEqual(fp_exp_1, ("explicit", alt))
+            self.assertFalse(self.disk_cache._is_nan(fp_exp_1))
+            self.assertIsInstance(self.disk_cache._literal(fp_exp_1), str)
+
+            # Adding another enhancer does not invalidate an explicit selection.
+            encoders.append(official)
+            fp_exp_2 = H3C_MiniMaxH3ImageStill.fingerprint_inputs(prompt_enhancer=alt)
+            self.assertEqual(fp_exp_2, fp_exp_1)
+
+            # Removing the explicit enhancer invalidates via NaN.
+            encoders.remove(alt)
+            fp_exp_missing = H3C_MiniMaxH3ImageStill.fingerprint_inputs(prompt_enhancer=alt)
+            self.assertTrue(math.isnan(fp_exp_missing))
+
+        # Linked (None), non-string inputs, and OSError during lookup fall back to NaN.
+        for bad_value in (None, 123, True, ["auto"], {"enhancer": alt}):
+            with self.subTest(prompt_enhancer=bad_value):
+                self.assertTrue(math.isnan(H3C_MiniMaxH3ImageStill.fingerprint_inputs(prompt_enhancer=bad_value)))
+
+        with mock.patch("folder_paths.get_filename_list", side_effect=OSError("permission denied")):
+            self.assertTrue(math.isnan(H3C_MiniMaxH3ImageStill.fingerprint_inputs(prompt_enhancer="auto")))
+            self.assertTrue(math.isnan(H3C_MiniMaxH3ImageStill.fingerprint_inputs(prompt_enhancer=alt)))
 
 
 if __name__ == "__main__":
