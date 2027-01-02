@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=13b1a5354f5a';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=178f41e55bf2';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=a14979b6f635';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=33fd225a7b54';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=178f41e55bf2';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=a14979b6f635';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=826b584abcaf';
 import {CACHED_REF_COPY, CONTINUITY_PROMPT_COPY} from './h3c_copy.mjs?v=57ebc74834cd';
@@ -2037,6 +2037,7 @@ export const AUDIO_MIX_FEATURE = 'audio-mix-1';
 export const AUDIO_GAIN_MIN_DB = -60;
 export const AUDIO_GAIN_MAX_DB = 24;
 export const AUDIO_VOLUME_KEYFRAMES_MAX = 256;
+export const AUDIO_VOLUME_KEYFRAME_EPSILON_SEC = 1e-4;
 // Reader features this editor writes into "requires" when the file depends on them, as timeline.REQUIRES lists them.
 export const OWN_FEATURES = ['dialogue-cues-1', 'replacement-bridges-1', JOIN_BRIDGES_FEATURE, AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, LAYERS_FEATURE, tracks.FEATURE,
   SCENE_MAP_FEATURE, CLIP_EDITS_FEATURE, IMPORTED_VIDEOS_FEATURE, STRUCTURED_PROMPTS_FEATURE, CUT_TRANSITIONS_FEATURE, CLIP_LORAS_FEATURE, AUDIO_MIX_FEATURE];
@@ -2045,8 +2046,9 @@ export function normalizeVolumeKeyframes(raw, durationSec = null) {
   if (!Array.isArray(raw) || raw.length === 0) return [];
   const hasDur = durationSec !== null && durationSec !== undefined && Number.isFinite(Number(durationSec)) && Number(durationSec) > 0;
   const dur = hasDur ? Number(durationSec) : null;
-  const out = [];
-  for (const item of raw) {
+  const parsed = [];
+  for (let idx = 0; idx < raw.length; idx += 1) {
+    const item = raw[idx];
     if (!record(item)) continue;
     if (typeof item.t_sec === 'boolean' || typeof item.gain_db === 'boolean') continue;
     const rawT = Number(item.t_sec);
@@ -2056,12 +2058,25 @@ export function normalizeVolumeKeyframes(raw, durationSec = null) {
     const roundedT = Number(clampedT.toFixed(4));
     const safeT = Math.max(0, dur !== null ? Math.min(dur, roundedT) : roundedT);
     const clampedDb = Math.max(AUDIO_GAIN_MIN_DB, Math.min(AUDIO_GAIN_MAX_DB, rawDb));
-    out.push({
+    parsed.push({
       t_sec: safeT,
       gain_db: Number(clampedDb.toFixed(3)),
+      idx,
     });
   }
-  out.sort((a, b) => a.t_sec - b.t_sec);
+  parsed.sort((a, b) => (a.t_sec - b.t_sec) || (a.idx - b.idx));
+  const deduped = [];
+  for (const entry of parsed) {
+    const prev = deduped[deduped.length - 1];
+    if (prev && Math.abs(entry.t_sec - prev.t_sec) <= AUDIO_VOLUME_KEYFRAME_EPSILON_SEC + 1e-12) {
+      if (entry.idx > prev.idx) {
+        deduped[deduped.length - 1] = entry;
+      }
+    } else {
+      deduped.push(entry);
+    }
+  }
+  const out = deduped.map(({ t_sec, gain_db }) => ({ t_sec, gain_db }));
   return out.length > AUDIO_VOLUME_KEYFRAMES_MAX ? out.slice(0, AUDIO_VOLUME_KEYFRAMES_MAX) : out;
 }
 
@@ -3117,6 +3132,85 @@ export function activeInsertedAudioBridges(state, trackIndex = null) {
       && bridge.bypass !== true
       && !bridgeAdjacentDisabled(bridge),
   );
+}
+
+export function baseFrameToOutputFrame(state, baseFrame, trackIndex = null) {
+  const f = Math.max(0, Number(baseFrame) || 0);
+  if (!state || !(state.bridges ?? []).length) return f;
+  const bridges = activeInsertedAudioBridges(state, trackIndex);
+  if (!bridges.length) return f;
+  const list = trackIndex?.placements ?? tracks.placements(state, (_, i) => visibleFrames(state, i));
+  const at = new Map(list.map((p) => [p.id, p.start]));
+  let added = 0;
+  for (const bridge of bridges) {
+    const bridgeFrames = Number(bridge.frames) || 0;
+    if (bridgeFrames <= 0) continue;
+    const bridgeBase = at.get(bridge.before);
+    if (bridgeBase != null && bridgeBase <= f) added += bridgeFrames;
+  }
+  return f + added;
+}
+
+export function splitUnlockedAudioAcrossBridges(state, clip, { trackIndex = null, totalSec = null } = {}) {
+  const rawStart = Number.isFinite(Number(clip?.start)) ? Number(clip.start) : 0;
+  const rawDur = Number.isFinite(Number(clip?.duration)) ? Number(clip.duration) : 0;
+  const rawSrc = Number.isFinite(Number(clip?.source_start)) ? Number(clip.source_start) : 0;
+  if (rawDur <= 1e-6) return [];
+  const bridges = state && (state.bridges ?? []).length ? activeInsertedAudioBridges(state, trackIndex) : [];
+  const list = bridges.length
+    ? (trackIndex?.placements ?? tracks.placements(state, (_, i) => visibleFrames(state, i)))
+    : [];
+  const at = new Map(list.map((p) => [p.id, p.start]));
+  const bridgeEntries = [];
+  for (const bridge of bridges) {
+    const bridgeFrames = Number(bridge.frames) || 0;
+    if (bridgeFrames <= 0) continue;
+    const bridgeBase = at.get(bridge.before);
+    if (bridgeBase == null) continue;
+    bridgeEntries.push({ baseSec: bridgeBase / FPS, durSec: bridgeFrames / FPS });
+  }
+  bridgeEntries.sort((a, b) => a.baseSec - b.baseSec);
+
+  let baseShift = 0;
+  for (const b of bridgeEntries) {
+    if (b.baseSec <= rawStart + 1e-9) baseShift += b.durSec;
+  }
+  if (clip?.through_bridges === true) {
+    const start = rawStart + baseShift;
+    const duration = totalSec != null ? Math.min(rawDur, Math.max(0, totalSec - start)) : rawDur;
+    if (duration <= 1e-6) return [];
+    return [{ start, duration, sourceStart: rawSrc, boxId: null, reverse: false }];
+  }
+
+  const endBase = rawStart + rawDur;
+  let curBase = rawStart;
+  let shift = baseShift;
+  const segments = [];
+  const pushSeg = (b0, b1) => {
+    const rawSegDur = b1 - b0;
+    if (rawSegDur <= 1e-6) return;
+    const start = b0 + shift;
+    const duration = totalSec != null ? Math.min(rawSegDur, Math.max(0, totalSec - start)) : rawSegDur;
+    if (duration <= 1e-6) return;
+    segments.push({
+      start,
+      duration,
+      sourceStart: rawSrc + (b0 - rawStart),
+      boxId: null,
+      reverse: false,
+    });
+  };
+  for (const b of bridgeEntries) {
+    if (b.baseSec <= rawStart + 1e-9) continue;
+    if (b.baseSec >= endBase - 1e-9) break;
+    if (b.baseSec > curBase + 1e-9) {
+      pushSeg(curBase, b.baseSec);
+      curBase = b.baseSec;
+    }
+    shift += b.durSec;
+  }
+  pushSeg(curBase, endBase);
+  return segments;
 }
 
 // Un-retimed base-take spans `{id, start, duration[, inserted]}` in seconds for base generation callers,
