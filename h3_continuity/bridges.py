@@ -67,6 +67,7 @@ class State:
     edited_edges: bool = False
     edge_stale: bool = False
     dialogue_warnings: list = field(default_factory=list)
+    rendered: bool = False
 
 
 def canon_floor(frames):
@@ -1178,12 +1179,32 @@ def states(folder, timeline, manifest, done, known, *, pin_target_audio=False, t
         if trouble:
             found.append(State(bridge, index, "problem", trouble, entry, edited_edges=edited, dialogue_warnings=warns))
         elif endpoint_disabled:
+            is_rendered = False
+            edge_stale = False
+            if not waiting and entry:
+                before_dir, before_entry = before_pair
+                after_dir, after_entry = after_pair
+                wanted = key(
+                    timeline, bridge, known, folder=folder, manifest=manifest,
+                    pin_target_audio=pin_target_audio, take_index=take_index,
+                )
+                why = reason(
+                    folder, entry, wanted, before_entry, after_entry,
+                    before_dir=before_dir, after_dir=after_dir,
+                    timeline=timeline, manifest=manifest,
+                    before_index=prev_idx, after_index=index,
+                    bridge=bridge,
+                    take_index=take_index,
+                )
+                is_rendered = not why
+                edge_stale = bool(why and "edge changed" in why)
             note = (
                 f"Adjacent clip is disabled (render {' and '.join(f'box {n}' for n in waiting)} first)."
                 if waiting
                 else "Adjacent clip is disabled."
             )
-            found.append(State(bridge, index, "disabled", note, entry, edited_edges=edited, dialogue_warnings=warns))
+            found.append(State(bridge, index, "disabled", note, entry, edited_edges=edited, edge_stale=edge_stale,
+                               dialogue_warnings=warns, rendered=is_rendered))
         elif waiting:
             found.append(State(bridge, index, "waiting",
                                f"render {' and '.join(f'box {n}' for n in waiting)} first", entry,

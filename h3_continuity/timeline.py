@@ -2221,9 +2221,10 @@ def _resolve_take_box_index(timeline, take_id, manifest=None, *, box_id_to_index
             box_id = (entry.get("timeline") or {}).get("box") or entry.get("box")
             if isinstance(box_id, str) and box_id in id_map:
                 return id_map[box_id]
-            idx = entry.get("index")
-            if isinstance(idx, int) and 1 <= idx <= len(timeline.boxes):
-                return idx - 1
+            elif not box_id:
+                idx = entry.get("index")
+                if isinstance(idx, int) and 1 <= idx <= len(timeline.boxes):
+                    return idx - 1
     return None
 
 
@@ -2254,7 +2255,7 @@ def _compute_required_boxes(timeline, *, manifest=None, extra_indices=()):
             box_id = (entry.get("timeline") or {}).get("box") or entry.get("box")
             if isinstance(box_id, str) and box_id in box_id_to_index:
                 created_to_index[created] = box_id_to_index[box_id]
-            else:
+            elif not box_id:
                 idx = entry.get("index")
                 if isinstance(idx, int) and 1 <= idx <= count:
                     created_to_index[created] = idx - 1
@@ -3312,6 +3313,8 @@ def status_payload(name, timeline, segments, next_index, thumb, full_video, movi
         prereq_reason = prereq_reasons.get(index)
         if is_disabled and not prereq_reason:
             item = {"id": box.id, "status": "disabled"}
+            if index in done_indices:
+                item["rendered"] = True
             if index in done_indices or index in kept_indices:
                 picture = thumb(entry)
                 if picture:

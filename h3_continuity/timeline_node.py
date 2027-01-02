@@ -934,6 +934,8 @@ def _bridge_item(name, state, folder=None):
         item["edited_edges"] = True
     if state.edge_stale:
         item["edge_stale"] = True
+    if state.rendered and state.status == "disabled":
+        item["rendered"] = True
     entry = state.entry
     if entry and folder:
         stem = entry.get("stem")

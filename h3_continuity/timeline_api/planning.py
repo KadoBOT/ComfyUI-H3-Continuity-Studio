@@ -34,7 +34,12 @@ def splice_ranges(units):
         if unit.get("prerequisite_only") or unit.get("disabled"):
             continue
         bridge = by_id.get("bridge:" + unit["box_id"])
-        if bridge is not None and bridge.get("action") != "bypassed" and not bridge.get("bypass"):
+        if (
+            bridge is not None
+            and bridge.get("action") != "bypassed"
+            and not bridge.get("bypass")
+            and not bridge.get("disabled_endpoint")
+        ):
             if bridge.get("mode") == "edit":
                 ranges.append({
                     "unit_id": bridge["id"],
@@ -213,6 +218,7 @@ class Planner:
                     unit["prerequisite_reason"] = prereq_reasons[index]
                 else:
                     unit["disabled"] = True
+                    unit["delta_frames"] = 0
             conflict = rules.carry_conflict(parsed, index, context)
             if not conflict and box.loop_to_start and index == last_idx:
                 conflict = rules.loop_ineligible_reason(parsed, index)
@@ -278,12 +284,14 @@ class Planner:
                 "bypass": bypass,
                 "dependencies": ["box:" + before, "box:" + after],
                 "frames": br_frames,
-                "delta_frames": 0 if (mode == "edit" or bypass) else br_frames,
+                "delta_frames": 0 if (mode == "edit" or bypass or endpoint_disabled) else br_frames,
                 "generated_frames": generated,
                 "carried_frames": carried,
                 "frozen_frames": frozen,
                 "input_sha256": digest(br_identity),
             }
+            if endpoint_disabled:
+                unit["disabled_endpoint"] = True
             if mode == "edit":
                 unit["left"] = int(bridge["left"])
                 unit["right"] = int(bridge["right"])
@@ -397,7 +405,10 @@ class Planner:
                 continue
             record = prefetched.get(project["id"] + ":" + unit["id"]) if prefetched is not None else self._record(project, unit)
             evidence = status.get("unit_evidence", {}).get(unit["id"])
-            reusable = (native.get("status") == "done" and record and record.get("verified")
+            native_done = native.get("status") == "done" or (
+                native.get("status") == "disabled" and bool(native.get("rendered"))
+            )
+            reusable = (native_done and record and record.get("verified")
                         and record.get("input_sha256") in (unit["input_sha256"], legacy.get(unit["id"]))
                         and evidence and record.get("native_sha256") == evidence)
             reasons = []
@@ -415,7 +426,7 @@ class Planner:
             else:
                 action = "render"
                 reasons.append(native.get("reason") or native.get("note") or (
-                    "Native media lacks matching verified API input identity; conservatively render." if native.get("status") == "done"
+                    "Native media lacks matching verified API input identity; conservatively render." if native_done
                     else (unit.get("prerequisite_reason") or "Full video requires this missing or stale unit.")))
             if action == "reuse":
                 unit["input_sha256"] = record["input_sha256"]  # finalize checks the identity it was verified under
