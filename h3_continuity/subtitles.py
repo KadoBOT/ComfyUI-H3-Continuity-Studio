@@ -191,6 +191,7 @@ def _resolve_placements(
     *,
     audio_boxes: list[dict[str, Any]] | None = None,
     active_bridges: Any = None,
+    raw_clock_active: bool = False,
 ) -> Any:
     if placements is not None:
         return placements
@@ -202,7 +203,7 @@ def _resolve_placements(
     if not needs_placements:
         return None
     if audio_boxes is not None and (
-        active_bridges is not None or any(getattr(timeline, "disabled", ()) or ())
+        raw_clock_active or active_bridges is not None or any(getattr(timeline, "disabled", ()) or ())
     ):
         disabled = set(getattr(timeline, "disabled_refs", None) or ())
         return [
@@ -506,31 +507,34 @@ def _output_parts(
     timeline: Any,
     box_placements: list[dict[str, Any]],
     spans: list[dict[str, Any]],
+    *,
+    ignore_timeline_edits: bool = False,
 ) -> list[dict[str, Any]]:
     """Build ordered output parts (`{frames, coverage, inserted}`) for `audio_windows.on_output`.
 
     Emits at most one winning top-track (or active overlap-switch) box owner per interval `[a, b)`
     so `sum(c["frames"] for c in part["coverage"]) == part["frames"]` matches `track_output.py`.
     """
-    track_list = getattr(timeline, "tracks", None) or ()
+    track_list = () if ignore_timeline_edits else (getattr(timeline, "tracks", None) or ())
     priority = {
         t["id"]: i
         for i, t in enumerate(track_list)
         if isinstance(t, dict) and t.get("id")
     }
     disabled_ids: set[str] = set()
-    boxes = getattr(timeline, "boxes", None) or ()
-    for box_idx, box in enumerate(boxes):
-        if _box_disabled(timeline, box_idx, box):
-            bid = box["id"] if isinstance(box, dict) else getattr(box, "id", f"box_{box_idx}")
-            disabled_ids.add(bid)
+    if not ignore_timeline_edits:
+        boxes = getattr(timeline, "boxes", None) or ()
+        for box_idx, box in enumerate(boxes):
+            if _box_disabled(timeline, box_idx, box):
+                bid = box["id"] if isinstance(box, dict) else getattr(box, "id", f"box_{box_idx}")
+                disabled_ids.add(bid)
 
     ranked_placements = [
         ((priority.get(p.get("track"), -1), idx), p)
         for idx, p in enumerate(box_placements)
         if p["end"] > p["start"] and not p.get("disabled") and p.get("id") not in disabled_ids
     ]
-    overlap_switches = getattr(timeline, "overlap_switches", None) or ()
+    overlap_switches = () if ignore_timeline_edits else (getattr(timeline, "overlap_switches", None) or ())
     switches_by_box: dict[str, list[dict[str, Any]]] = {}
     for sw in overlap_switches:
         if not isinstance(sw, dict):
@@ -675,6 +679,7 @@ def _collect_timed_text_attachment(
     parts: list[dict[str, Any]] | None = None,
     audio_boxes: list[dict[str, Any]] | None = None,
     disabled_refs: Any = None,
+    timeline_offset_sec: float = 0.0,
 ) -> list[dict[str, Any]]:
     if not isinstance(attachment, dict) or not attachment.get("enabled"):
         return []
@@ -728,16 +733,23 @@ def _collect_timed_text_attachment(
                 for item in win_items:
                     item["movie_start"] = win_eff["start"] + (win_high - item["source_end"])
                     item["movie_end"] = win_eff["start"] + (win_high - item["source_start"])
+            if window.get("box") is None and timeline_offset_sec:
+                for item in win_items:
+                    item["movie_start"] = float(item["movie_start"]) - timeline_offset_sec
+                    item["movie_end"] = float(item["movie_end"]) - timeline_offset_sec
             items.extend(win_items)
     else:
-        items.extend(
-            timed_text._ranges(
-                attachment.get("cues", []),
-                effective,
-                effective["source_start"],
-                effective["source_start"] + effective["duration"],
-            )
+        global_items = timed_text._ranges(
+            attachment.get("cues", []),
+            effective,
+            effective["source_start"],
+            effective["source_start"] + effective["duration"],
         )
+        if timeline_offset_sec:
+            for item in global_items:
+                item["movie_start"] = float(item["movie_start"]) - timeline_offset_sec
+                item["movie_end"] = float(item["movie_end"]) - timeline_offset_sec
+        items.extend(global_items)
     out: list[dict[str, Any]] = []
     for item in items:
         text = str(item.get("text") or "").strip()
@@ -795,6 +807,7 @@ def _projected_dialogue(
     parts: list[dict[str, Any]] | None = None,
     audio_boxes: list[dict[str, Any]] | None = None,
     active_bridges: Any = None,
+    timeline_offset_sec: float = 0.0,
 ) -> list[dict[str, Any]]:
     has_inserted = bool(spans and any(s.get("bridgeId") for s in spans))
     result: list[dict[str, Any]] = []
@@ -849,6 +862,14 @@ def _projected_dialogue(
                         "frames": (dialogue.frame_floor(rev_start), dialogue.frame_ceil(rev_end)),
                         "segments": rev_segments,
                     }
+                if win.get("box") is None and timeline_offset_sec:
+                    s0, e0 = where["sequence"]
+                    ps, pe = s0 - timeline_offset_sec, e0 - timeline_offset_sec
+                    where = {
+                        **where,
+                        "sequence": (ps, pe),
+                        "frames": (dialogue.frame_floor(ps), dialogue.frame_ceil(pe)),
+                    }
                 places.append(where)
             for where in places or [None]:
                 result.append({
@@ -878,9 +899,26 @@ def _projected_dialogue(
                     "frames": None,
                     "segments": [],
                 })
-            elif has_inserted and spans:
+            else:
                 s0, e0 = where["sequence"]
-                for ps, pe in _project_interval_to_output(s0, e0, spans):
+                if timeline_offset_sec:
+                    s0 -= timeline_offset_sec
+                    e0 -= timeline_offset_sec
+                if has_inserted and spans:
+                    for ps, pe in _project_interval_to_output(s0, e0, spans):
+                        result.append({
+                            "id": cue["id"],
+                            "cue": cue,
+                            "state": state,
+                            "slot": cue["recording"]["slot"],
+                            "aligned": dialogue.is_aligned(cue),
+                            "placed": True,
+                            "cut": bool(where["cut"]),
+                            "sequence": (ps, pe),
+                            "frames": (dialogue.frame_floor(ps), dialogue.frame_ceil(pe)),
+                            "segments": where["segments"],
+                        })
+                else:
                     result.append({
                         "id": cue["id"],
                         "cue": cue,
@@ -889,23 +927,10 @@ def _projected_dialogue(
                         "aligned": dialogue.is_aligned(cue),
                         "placed": True,
                         "cut": bool(where["cut"]),
-                        "sequence": (ps, pe),
-                        "frames": (dialogue.frame_floor(ps), dialogue.frame_ceil(pe)),
+                        "sequence": (s0, e0),
+                        "frames": (dialogue.frame_floor(s0), dialogue.frame_ceil(e0)),
                         "segments": where["segments"],
                     })
-            else:
-                result.append({
-                    "id": cue["id"],
-                    "cue": cue,
-                    "state": state,
-                    "slot": cue["recording"]["slot"],
-                    "aligned": dialogue.is_aligned(cue),
-                    "placed": True,
-                    "cut": bool(where["cut"]),
-                    "sequence": where["sequence"],
-                    "frames": where["frames"],
-                    "segments": where["segments"],
-                })
     return result
 
 
@@ -918,20 +943,45 @@ def collect_cues(
     out_frame: int | None = None,
     placements: Any = None,
     active_bridges: Any = None,
+    raw_clock: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Collect output-timeline-aligned subtitle cues from dialogue and/or timed_text.
 
     Accounts for active inserted bridges (`insert`/`flf2va`) so timestamps match exported video
-    seconds. When `in_frame` and `out_frame` are provided, clips cues to output frames
+    seconds. When `raw_clock` is provided (e.g. continuous raw-latent segment export), projects
+    dialogue and timed_text cues onto the raw decoded segment clock (`box_placements`,
+    `timeline_offset_frames`, `duration_frames`) instead of edited NLE placements. When
+    `in_frame` and `out_frame` are provided, clips cues to output frames
     `[in_frame / FPS, out_frame / FPS)` and shifts surviving timestamps to zero relative to
     `in_frame / FPS`.
     """
     src = normalize_source(source)
     in_f, out_f = _parse_range(in_frame, out_frame)
-    box_placements = _box_placements(timeline)
-    spans = _output_spans(timeline, active_bridges=active_bridges)
-    parts = _output_parts(timeline, box_placements, spans) if (box_placements and spans) else None
-    audio_boxes = _audio_box_spans_from_spans(box_placements, spans) if box_placements else None
+    timeline_offset_sec = 0.0
+    clock_end_sec: float | None = None
+    if raw_clock is not None:
+        box_placements = list(raw_clock.get("box_placements") or ())
+        timeline_offset_frames = max(0, int(raw_clock.get("timeline_offset_frames") or 0))
+        timeline_offset_sec = timeline_offset_frames / float(FPS)
+        raw_dur = raw_clock.get("duration_frames")
+        duration_frames = (
+            max(0, int(raw_dur))
+            if raw_dur is not None
+            else max((int(p.get("end", 0)) for p in box_placements), default=0)
+        )
+        clock_end_sec = duration_frames / float(FPS)
+        spans = (
+            [{"start": 0, "end": duration_frames, "outputStart": 0, "outputEnd": duration_frames, "bridgeId": None}]
+            if duration_frames > 0
+            else []
+        )
+        parts = _output_parts(timeline, box_placements, spans, ignore_timeline_edits=True) if (box_placements and spans) else None
+        audio_boxes = _audio_box_spans_from_spans(box_placements, spans) if box_placements else []
+    else:
+        box_placements = _box_placements(timeline)
+        spans = _output_spans(timeline, active_bridges=active_bridges)
+        parts = _output_parts(timeline, box_placements, spans) if (box_placements and spans) else None
+        audio_boxes = _audio_box_spans_from_spans(box_placements, spans) if box_placements else None
     raw: list[dict[str, Any]] = []
 
     if src in ("dialogue", "both"):
@@ -941,6 +991,7 @@ def collect_cues(
             parts=parts,
             audio_boxes=audio_boxes,
             active_bridges=active_bridges,
+            timeline_offset_sec=timeline_offset_sec,
         ):
             if not item.get("placed") or not item.get("sequence"):
                 continue
@@ -967,6 +1018,7 @@ def collect_cues(
             placements,
             audio_boxes=audio_boxes,
             active_bridges=active_bridges,
+            raw_clock_active=raw_clock is not None,
         )
         audio_clips = getattr(timeline, "audio_clips", None) or ()
         disabled_refs = getattr(timeline, "disabled_refs", None)
@@ -985,6 +1037,7 @@ def collect_cues(
                             parts=parts,
                             audio_boxes=audio_boxes,
                             disabled_refs=disabled_refs,
+                            timeline_offset_sec=timeline_offset_sec,
                         )
                     )
         else:
@@ -997,6 +1050,7 @@ def collect_cues(
                     parts=parts,
                     audio_boxes=audio_boxes,
                     disabled_refs=disabled_refs,
+                    timeline_offset_sec=timeline_offset_sec,
                 )
             )
 
@@ -1006,6 +1060,11 @@ def collect_cues(
     result: list[dict[str, Any]] = []
     for item in raw:
         s, e = item["start"], item["end"]
+        if clock_end_sec is not None:
+            s = max(s, 0.0)
+            e = min(e, clock_end_sec)
+            if e - s <= EPSILON:
+                continue
         if range_start is not None and range_end is not None:
             s = max(s, range_start)
             e = min(e, range_end)
@@ -1690,6 +1749,7 @@ def export_subtitles(
     out_frame: int | None = None,
     placements: Any = None,
     active_bridges: Any = None,
+    raw_clock: dict[str, Any] | None = None,
     file_prefix: str | None = None,
     allow_empty: bool = False,
 ) -> dict[str, Any]:
@@ -1705,6 +1765,7 @@ def export_subtitles(
         out_frame=out_f,
         placements=placements,
         active_bridges=active_bridges,
+        raw_clock=raw_clock,
     )
     if not cues and not allow_empty:
         raise ValueError(
@@ -1742,6 +1803,7 @@ def export_delivery_subtitles(
     *,
     placements: Any = None,
     active_bridges: Any = None,
+    raw_clock: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Export paired `.srt` and/or `.vtt` sidecar(s) for a delivery video build."""
     if not isinstance(spec, dict) or not spec.get("export_subtitles") or timeline is None:
@@ -1760,6 +1822,7 @@ def export_delivery_subtitles(
         out_frame=out_f,
         placements=placements,
         active_bridges=active_bridges,
+        raw_clock=raw_clock,
     )
     if not cues:
         return []
@@ -1777,6 +1840,7 @@ def export_delivery_subtitles(
                 out_frame=out_f,
                 placements=placements,
                 active_bridges=active_bridges,
+                raw_clock=raw_clock,
                 file_prefix=file_prefix,
                 allow_empty=False,
             )
@@ -2052,6 +2116,7 @@ def make_burn_in_renderer(
     *,
     placements: Any = None,
     active_bridges: Any = None,
+    raw_clock: dict[str, Any] | None = None,
 ) -> CaptionBurnInRenderer | None:
     """Create a CaptionBurnInRenderer for `spec` if burn-in is enabled and cues exist."""
     if timeline is None or not isinstance(spec, dict) or not spec.get("burn_in_captions"):
@@ -2069,6 +2134,7 @@ def make_burn_in_renderer(
         out_frame=spec.get("out_frame"),
         placements=placements,
         active_bridges=active_bridges,
+        raw_clock=raw_clock,
     )
     if not cues:
         return None

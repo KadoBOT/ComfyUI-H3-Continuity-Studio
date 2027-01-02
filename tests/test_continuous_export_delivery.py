@@ -810,6 +810,367 @@ class ContinuousExportDeliveryAndRetimingTest(unittest.TestCase):
                 self.assertIn("loudness", ui_payload)
                 self.assertTrue(ui_payload["loudness"]["applied"])
 
+    def _decode_video_frames(self, video_path: str):
+        frames = []
+        with self.av.open(video_path) as container:
+            for frame in container.decode(video=0):
+                frames.append(frame.to_ndarray(format="rgb24"))
+        return frames
+
+    def test_partial_segment_subsets_align_burned_captions_and_sidecars(self):
+        """Exporting first_segment=2,last_segment=2 or first_segment=1,last_segment=1 aligns
+        burned-in captions and SRT/VTT sidecars to the 0-based subset clock with zero cross-scene leakage."""
+        cd = self.continuous_decode
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = os.path.join(tmp, "subset_seq")
+            self._create_two_scene_sequence(folder, width=160, height=96)
+
+            # Scene 1: 39 frames [0.0s, 1.625s); Scene 2: 39 frames [1.625s, 3.25s)
+            tl = {
+                "version": 1,
+                "boxes": [
+                    {"id": "box_1", "frames": 39, "prompt": "harbor dusk"},
+                    {"id": "box_2", "frames": 39, "prompt": "lighthouse beam", "cut": True},
+                ],
+                "timed_text": {
+                    "version": 1,
+                    "source_name": "two_scenes.srt",
+                    "source_sha256": "2" * 64,
+                    "direction": "ltr",
+                    "enabled": True,
+                    "sync_audio": False,
+                    "audio_slot": "audio1",
+                    "start": 0.0,
+                    "source_start": 0.0,
+                    "duration": 3.25,
+                    "cues": [
+                        {"id": "c1", "start": 0.25, "end": 1.0, "text": "SCENE ONE CAPTION"},
+                        {"id": "c2", "start": 2.0, "end": 2.75, "text": "SCENE TWO CAPTION"},
+                    ],
+                },
+            }
+
+            vae = self._make_mock_video_vae(width=160, height=96)
+            audio_vae = self._make_mock_audio_vae(sample_rate=32000, amplitude=0.06)
+
+            # 1. Preflight on unedited subset first_segment=2..2 emits no raw-clock timing edit note
+            pf = cd.preflight_continuous_export(
+                folder,
+                "subset_seq",
+                first_segment=2,
+                last_segment=2,
+                timeline=tl,
+                export_subtitles=True,
+                burn_in_captions=True,
+            )
+            self.assertTrue(pf["eligible"])
+            self.assertFalse(any("subtitle/caption timing" in n for n in pf["notes"]))
+
+            # 2. Export Scene 2 only (first_segment=2, last_segment=2)
+            #    Scene 2 cue [2.0s, 2.75s) shifts by -1.625s -> [0.375s, 1.125s) (frames 9..27)
+            art_s2 = {}
+            out_s2, info_s2 = cd.export_continuous_latent(
+                folder,
+                "subset_seq",
+                vae,
+                audio_vae=audio_vae,
+                first_segment=2,
+                last_segment=2,
+                export_subtitles=True,
+                subtitle_format="both",
+                subtitle_source="both",
+                burn_in_captions=True,
+                timeline=tl,
+                output_suffix="_scene2",
+                artifacts=art_s2,
+            )
+            frames_s2 = self._decode_video_frames(out_s2)
+            self.assertEqual(len(frames_s2), 39)
+            # Frame 0 (0.0s) and Frame 6 (0.25s, where Scene 1 cue would have been!) stay dark
+            self.assertLess(float(frames_s2[0].max()), 80.0)
+            self.assertLess(float(frames_s2[6].max()), 80.0)
+            # Frame 18 (0.75s, inside [0.375s, 1.125s)) has burned-in Scene 2 caption
+            self.assertGreater(float(frames_s2[18].max()), 180.0)
+            # Frame 35 (1.458s) stays dark
+            self.assertLess(float(frames_s2[35].max()), 80.0)
+
+            # Both SRT and VTT sidecars contain ONLY Scene 2 cue at 0-based timestamps
+            self.assertEqual(len(art_s2["subtitles"]), 2)
+            by_fmt = {s["format"]: Path(s["path"]).read_text(encoding="utf-8") for s in art_s2["subtitles"]}
+            self.assertIn("SCENE TWO CAPTION", by_fmt["srt"])
+            self.assertNotIn("SCENE ONE CAPTION", by_fmt["srt"])
+            self.assertIn("00:00:00,375 --> 00:00:01,125", by_fmt["srt"])
+            self.assertIn("SCENE TWO CAPTION", by_fmt["vtt"])
+            self.assertNotIn("SCENE ONE CAPTION", by_fmt["vtt"])
+            self.assertIn("00:00:00.375 --> 00:00:01.125", by_fmt["vtt"])
+            # Obsolete full-timeline warning is removed and no timing-edit note appears on unedited timeline
+            self.assertNotIn("aligned to the full timeline", info_s2)
+            self.assertNotIn("subtitle/caption timing", info_s2)
+
+            # 3. Export Scene 1 only (first_segment=1, last_segment=1) -> zero Scene 2 cues in SRT/VTT
+            art_s1 = {}
+            out_s1, _ = cd.export_continuous_latent(
+                folder,
+                "subset_seq",
+                vae,
+                audio_vae=audio_vae,
+                first_segment=1,
+                last_segment=1,
+                export_subtitles=True,
+                subtitle_format="both",
+                subtitle_source="both",
+                timeline=tl,
+                output_suffix="_scene1",
+                artifacts=art_s1,
+            )
+            self.assertTrue(os.path.isfile(out_s1))
+            self.assertEqual(len(art_s1["subtitles"]), 2)
+            s1_by_fmt = {s["format"]: Path(s["path"]).read_text(encoding="utf-8") for s in art_s1["subtitles"]}
+            self.assertIn("SCENE ONE CAPTION", s1_by_fmt["srt"])
+            self.assertNotIn("SCENE TWO CAPTION", s1_by_fmt["srt"])
+            self.assertIn("00:00:00,250 --> 00:00:01,000", s1_by_fmt["srt"])
+            self.assertIn("SCENE ONE CAPTION", s1_by_fmt["vtt"])
+            self.assertNotIn("SCENE TWO CAPTION", s1_by_fmt["vtt"])
+
+    def test_partial_segment_subset_combined_with_in_out_range(self):
+        """Combining first_segment=2 with [in_frame, out_frame) aligns video, audio, burned captions, and SRT."""
+        av = self.av
+        np = self.np
+        cd = self.continuous_decode
+        timing = self.timing
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = os.path.join(tmp, "subset_range_seq")
+            self._create_two_scene_sequence(folder, width=160, height=96)
+
+            tl = {
+                "version": 1,
+                "boxes": [
+                    {"id": "box_1", "frames": 39, "prompt": "harbor dusk"},
+                    {"id": "box_2", "frames": 39, "prompt": "lighthouse beam", "cut": True},
+                ],
+                "timed_text": {
+                    "version": 1,
+                    "source_name": "subset_range.srt",
+                    "source_sha256": "3" * 64,
+                    "direction": "ltr",
+                    "enabled": True,
+                    "sync_audio": False,
+                    "audio_slot": "audio1",
+                    "start": 0.0,
+                    "source_start": 0.0,
+                    "duration": 3.25,
+                    "cues": [
+                        {"id": "c1", "start": 0.25, "end": 1.0, "text": "SCENE ONE ONLY"},
+                        {"id": "c2", "start": 2.0, "end": 2.75, "text": "SCENE TWO RANGED"},
+                    ],
+                },
+            }
+
+            vae = self._make_mock_video_vae(width=160, height=96)
+            audio_vae = self._make_mock_audio_vae(sample_rate=32000, amplitude=0.06)
+            artifacts = {}
+
+            # Subset Scene 2 starts at 1.625s. Range [6, 30) = subset [0.25s, 1.25s) -> 24 frames (1.0s).
+            # Scene 2 cue [2.0s, 2.75s) -> subset [0.375s, 1.125s) -> ranged [0.125s, 0.875s) (frames 3..21).
+            out_path, _info = cd.export_continuous_latent(
+                folder,
+                "subset_range_seq",
+                vae,
+                audio_vae=audio_vae,
+                first_segment=2,
+                last_segment=2,
+                in_frame=6,
+                out_frame=30,
+                export_subtitles=True,
+                subtitle_format="srt",
+                burn_in_captions=True,
+                timeline=tl,
+                output_suffix="_s2_range",
+                artifacts=artifacts,
+            )
+
+            frames = self._decode_video_frames(out_path)
+            self.assertEqual(len(frames), 24)
+            self.assertEqual(artifacts["output_frames"], 24)
+            self.assertEqual(artifacts["in_frame"], 6)
+            self.assertEqual(artifacts["out_frame"], 30)
+
+            audio_chunks = []
+            with av.open(out_path) as container:
+                audio_sr = container.streams.audio[0].rate
+                for aframe in container.decode(audio=0):
+                    arr = aframe.to_ndarray()
+                    if arr.ndim == 1:
+                        arr = arr[np.newaxis, :]
+                    if arr.shape[0] != aframe.layout.nb_channels and arr.shape[1] == aframe.layout.nb_channels:
+                        arr = arr.T
+                    audio_chunks.append(arr.astype(np.float32))
+            audio_dur = np.concatenate(audio_chunks, axis=1).shape[1] / float(audio_sr)
+            video_dur = len(frames) / float(timing.FPS)
+            self.assertLessEqual(abs(audio_dur - video_dur), 1.0 / float(timing.FPS) + 0.02)
+
+            # Frame 0 (0.0s) dark, Frame 12 (0.5s) bright, Frame 23 (0.958s) dark
+            self.assertLess(float(frames[0].max()), 80.0)
+            self.assertGreater(float(frames[12].max()), 180.0)
+            self.assertLess(float(frames[23].max()), 80.0)
+
+            srt_text = Path(artifacts["subtitles"][0]["path"]).read_text(encoding="utf-8")
+            self.assertIn("SCENE TWO RANGED", srt_text)
+            self.assertNotIn("SCENE ONE ONLY", srt_text)
+            self.assertIn("00:00:00,125 --> 00:00:00,875", srt_text)
+
+    def test_ignored_edits_align_subtitles_to_raw_decoded_frames_and_record_note(self):
+        """Timelines with trim_in, disabled, or allow_ignored_edits=True + speed keep box-anchored
+        and global cues synced to raw decoded frames and record a transparency note."""
+        cd = self.continuous_decode
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = os.path.join(tmp, "edited_seq")
+            self._create_two_scene_sequence(folder, width=160, height=96)
+            vae = self._make_mock_video_vae(width=160, height=96)
+            audio_vae = self._make_mock_audio_vae(sample_rate=32000, amplitude=0.06)
+
+            audio_file = {"type": "input", "subfolder": "", "filename": "dialogue.wav"}
+            base_audio_clips = [
+                {
+                    "slot": "audio1",
+                    "file": audio_file,
+                    "start": 0.0,
+                    "source_start": 0.0,
+                    "duration": 3.25,
+                    "box_windows": {
+                        "version": 1,
+                        "source": {"file": audio_file},
+                        "placement": {"start": 0.0, "source_start": 0.0, "duration": 3.25},
+                        "by_box": {
+                            "box_1": {"offset": 0.0, "source_start": 0.0, "duration": 1.625},
+                            "box_2": {"offset": 0.0, "source_start": 1.625, "duration": 1.625},
+                        },
+                    },
+                }
+            ]
+            base_dialogue = {
+                "version": 1,
+                "cues": [
+                    {
+                        "id": "d1",
+                        "recording": {"slot": "audio1", "file": audio_file},
+                        "start": 0.25,
+                        "end": 1.0,
+                        "text": "RAW BOX ONE LINE",
+                        "speaker": "A",
+                        "portrayal": "on_screen",
+                    },
+                    {
+                        "id": "d2",
+                        "recording": {"slot": "audio1", "file": audio_file},
+                        "start": 2.0,
+                        "end": 2.75,
+                        "text": "RAW BOX TWO LINE",
+                        "speaker": "B",
+                        "portrayal": "on_screen",
+                    },
+                ],
+                "observed": [],
+            }
+
+            # Case A: trim_in + disabled on box_1
+            tl_trim_disabled = {
+                "version": 1,
+                "requires": ["box-audio-windows-1"],
+                "boxes": [
+                    {"id": "box_1", "frames": 39, "prompt": "harbor", "trim_in": 12, "disabled": True},
+                    {"id": "box_2", "frames": 39, "prompt": "lighthouse", "cut": True},
+                ],
+                "audio_clips": base_audio_clips,
+                "dialogue": base_dialogue,
+            }
+            pf_td = cd.preflight_continuous_export(
+                folder,
+                "edited_seq",
+                timeline=tl_trim_disabled,
+                export_subtitles=True,
+                burn_in_captions=True,
+            )
+            self.assertTrue(pf_td["eligible"])
+            self.assertTrue(
+                any("subtitle/caption timing" in n and "trim_in" in n and "disabled" in n for n in pf_td["notes"]),
+                f"Expected raw-clock subtitle note in preflight notes: {pf_td['notes']}",
+            )
+
+            art_td = {}
+            out_td, info_td = cd.export_continuous_latent(
+                folder,
+                "edited_seq",
+                vae,
+                audio_vae=audio_vae,
+                export_subtitles=True,
+                subtitle_format="srt",
+                subtitle_source="dialogue",
+                burn_in_captions=True,
+                timeline=tl_trim_disabled,
+                output_suffix="_trim_disabled",
+                artifacts=art_td,
+            )
+            frames_td = self._decode_video_frames(out_td)
+            self.assertEqual(len(frames_td), 78)
+            # Box 1 cue [0.25s, 1.0s) is burned at frame 12 (0.5s) even though box_1 is disabled & trimmed
+            self.assertGreater(float(frames_td[12].max()), 180.0)
+            # Box 2 cue [2.0s, 2.75s) is burned at frame 54 (2.25s) on raw clock (not shifted earlier by trim_in/disabled)
+            self.assertGreater(float(frames_td[54].max()), 180.0)
+            srt_td = Path(art_td["subtitles"][0]["path"]).read_text(encoding="utf-8")
+            self.assertIn("RAW BOX ONE LINE", srt_td)
+            self.assertIn("00:00:00,250 --> 00:00:01,000", srt_td)
+            self.assertIn("RAW BOX TWO LINE", srt_td)
+            self.assertIn("00:00:02,000 --> 00:00:02,750", srt_td)
+            self.assertIn("subtitle/caption timing projected onto raw decoded segment frames", info_td)
+
+            # Case B: allow_ignored_edits=True with speed=2.0 on box_1
+            tl_speed = {
+                "version": 1,
+                "requires": ["box-audio-windows-1"],
+                "boxes": [
+                    {"id": "box_1", "frames": 39, "prompt": "harbor", "speed": 2.0},
+                    {"id": "box_2", "frames": 39, "prompt": "lighthouse", "cut": True},
+                ],
+                "audio_clips": base_audio_clips,
+                "dialogue": base_dialogue,
+            }
+            pf_spd = cd.preflight_continuous_export(
+                folder,
+                "edited_seq",
+                timeline=tl_speed,
+                export_subtitles=True,
+            )
+            self.assertTrue(
+                any("subtitle/caption timing" in n and "speed" in n for n in pf_spd["notes"]),
+                f"Expected raw-clock subtitle note for speed in preflight notes: {pf_spd['notes']}",
+            )
+
+            art_spd = {}
+            out_spd, info_spd = cd.export_continuous_latent(
+                folder,
+                "edited_seq",
+                vae,
+                audio_vae=audio_vae,
+                allow_ignored_edits=True,
+                export_subtitles=True,
+                subtitle_format="srt",
+                subtitle_source="dialogue",
+                burn_in_captions=True,
+                timeline=tl_speed,
+                output_suffix="_speed_raw",
+                artifacts=art_spd,
+            )
+            frames_spd = self._decode_video_frames(out_spd)
+            self.assertEqual(len(frames_spd), 78)
+            self.assertGreater(float(frames_spd[12].max()), 180.0)
+            self.assertGreater(float(frames_spd[54].max()), 180.0)
+            srt_spd = Path(art_spd["subtitles"][0]["path"]).read_text(encoding="utf-8")
+            self.assertIn("00:00:00,250 --> 00:00:01,000", srt_spd)
+            self.assertIn("00:00:02,000 --> 00:00:02,750", srt_spd)
+            self.assertIn("subtitle/caption timing projected onto raw decoded segment frames", info_spd)
+            self.assertIn("speed", info_spd)
+
 
 if __name__ == "__main__":
     unittest.main()

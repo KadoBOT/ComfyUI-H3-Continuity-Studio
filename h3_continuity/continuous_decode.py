@@ -939,6 +939,114 @@ def _non_latent_constructs(
     return found
 
 
+_SUBTITLE_TIMING_EDITS = frozenset({
+    "bridges",
+    "trim_in",
+    "trim_out",
+    "freeze",
+    "speed",
+    "reverse",
+    "disabled",
+    "tracks",
+    "overlap_switches",
+})
+
+
+def _entry_box_id(
+    parsed_timeline,
+    entry: dict,
+    box_index_by_id: dict[str, int] | None = None,
+) -> str | None:
+    """Resolve a manifest segment entry to its timeline box ID."""
+    if parsed_timeline is None or not getattr(parsed_timeline, "boxes", None):
+        return None
+    tl_meta = entry.get("timeline")
+    box_id = tl_meta.get("box") if isinstance(tl_meta, dict) else None
+    if isinstance(box_id, str):
+        if box_index_by_id is None:
+            if any(b.id == box_id for b in parsed_timeline.boxes):
+                return box_id
+        elif box_id in box_index_by_id:
+            return box_id
+    if "index" in entry:
+        raw_idx = int(entry["index"]) - 1
+        if 0 <= raw_idx < len(parsed_timeline.boxes):
+            return parsed_timeline.boxes[raw_idx].id
+    return None
+
+
+def _build_continuous_subtitle_clock(
+    parsed_timeline,
+    by_index: dict[int, dict],
+    first_segment: int,
+    scene_windows: list[tuple[int, SceneRun, int, int, bool]],
+    full_movie_frames: int,
+) -> dict[str, Any]:
+    """Build a 0-based raw segment frame clock for subtitle burn-in and sidecar export."""
+    preceding_frames = sum(
+        int(store.played_frames(by_index[idx]))
+        for idx in sorted(by_index)
+        if idx < first_segment
+    )
+    box_index_by_id = (
+        {box.id: i for i, box in enumerate(parsed_timeline.boxes)}
+        if (parsed_timeline is not None and getattr(parsed_timeline, "boxes", None))
+        else {}
+    )
+    raw_placements: list[dict[str, Any]] = []
+    for _s_idx, scene, sc_start, sc_end, _is_last in scene_windows:
+        cursor = int(sc_start)
+        for entry in scene.entries:
+            played = int(store.played_frames(entry))
+            seg_start = cursor
+            seg_end = min(int(sc_end), seg_start + played)
+            vis = max(0, seg_end - seg_start)
+            cursor = seg_end
+            box_id = _entry_box_id(parsed_timeline, entry, box_index_by_id)
+            if box_id is not None and vis > 0:
+                raw_placements.append({
+                    "id": box_id,
+                    "track": None,
+                    "start": seg_start,
+                    "end": seg_end,
+                    "trim_in": 0,
+                    "trim_out": vis,
+                    "base_start": seg_start,
+                    "played": played,
+                    "visible": vis,
+                    "speed": 1.0,
+                    "reverse": False,
+                    "disabled": False,
+                })
+    return {
+        "box_placements": raw_placements,
+        "timeline_offset_frames": int(preceding_frames),
+        "duration_frames": int(full_movie_frames),
+    }
+
+
+def _subtitle_raw_clock_note(
+    parsed_timeline,
+    by_index: dict[int, dict],
+    last_segment: int,
+    spec: dict[str, Any],
+) -> str | None:
+    """Return a transparency note when ignored timeline timing edits affect raw-frame subtitle projection."""
+    if parsed_timeline is None or not (spec.get("burn_in_captions") or spec.get("export_subtitles")):
+        return None
+    scope_entries = [by_index[idx] for idx in sorted(by_index) if idx <= last_segment]
+    timing_edits = [
+        c for c in _timeline_non_latent_constructs(parsed_timeline, scope_entries)
+        if c in _SUBTITLE_TIMING_EDITS
+    ]
+    if not timing_edits:
+        return None
+    return (
+        "Note: subtitle/caption timing projected onto raw decoded segment frames "
+        f"(ignoring timeline timing edits: {', '.join(timing_edits)})."
+    )
+
+
 def _collect_transparency_notes(
     manifest: dict,
     entries: list[dict],
@@ -1280,6 +1388,9 @@ def preflight_continuous_export(
         scenes=scenes,
         parsed_timeline=parsed_timeline,
     )
+    subtitle_clock_note = _subtitle_raw_clock_note(parsed_timeline, by_index, last, spec)
+    if subtitle_clock_note:
+        notes.append(subtitle_clock_note)
     full_total_frames = sum(scene.played_frames for scene in scenes)
     range_in = spec.get("in_frame")
     range_out = spec.get("out_frame")
@@ -1539,12 +1650,26 @@ def export_continuous_latent(
                 (s_idx, scene, int(scene.leading_skip_frames), sc_end - sc_start, is_last_scene)
             )
 
-    sub_spec = {**spec, "out_frame": effective_out} if has_range else spec
-    if first > 1 and (spec.get("burn_in_captions") or spec.get("export_subtitles")) and parsed_timeline is not None:
-        notes.append(
-            "Note: subtitle/caption timestamps are aligned to the full timeline "
-            "(first_segment > 1 exported a segment subset)."
+    subtitle_raw_clock = (
+        _build_continuous_subtitle_clock(
+            parsed_timeline,
+            by_index,
+            first,
+            scene_windows,
+            full_movie_frames,
         )
+        if parsed_timeline is not None
+        else None
+    )
+    if has_range:
+        sub_spec = {**spec, "in_frame": int(range_in), "out_frame": int(effective_out)}
+    elif full_movie_frames > 0:
+        sub_spec = {**spec, "in_frame": 0, "out_frame": int(full_movie_frames)}
+    else:
+        sub_spec = spec
+    subtitle_clock_note = _subtitle_raw_clock_note(parsed_timeline, by_index, last, spec)
+    if subtitle_clock_note:
+        notes.append(subtitle_clock_note)
     caption_renderer = None
     if spec.get("burn_in_captions"):
         if parsed_timeline is not None:
@@ -1552,6 +1677,7 @@ def export_continuous_latent(
                 parsed_timeline,
                 sub_spec,
                 active_bridges=(),
+                raw_clock=subtitle_raw_clock,
             )
         else:
             notes.append("Note: burn_in_captions requested without a timeline; no caption cues available.")
@@ -2119,6 +2245,7 @@ def export_continuous_latent(
             parsed_timeline,
             sub_spec,
             active_bridges=(),
+            raw_clock=subtitle_raw_clock,
         )
 
     if written_path and len(entries) >= 2 and not has_range:

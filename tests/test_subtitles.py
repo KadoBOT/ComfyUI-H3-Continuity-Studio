@@ -369,6 +369,153 @@ class PurePythonSubtitlesTest(unittest.TestCase):
         self.assertEqual(len(through_cues), 1)
         self.assertEqual((through_cues[0]["start_ms"], through_cues[0]["end_ms"]), (2200, 2800))
 
+    def test_raw_clock_override_projects_box_and_global_cues_ignoring_nle_edits(self):
+        from h3_continuity import subtitles
+
+        audio_file = {"type": "input", "subfolder": "", "filename": "vo.wav"}
+        # Two 48-frame (2.0s) raw boxes, but NLE edits trim_in=24 on b1, disable b1, and set speed=2.0 on b2.
+        boxes = [
+            {"id": "b1", "frames": 48, "trim_in": 24, "disabled": True},
+            {"id": "b2", "frames": 48, "speed": 2.0},
+        ]
+        audio_clips = [
+            {
+                "slot": "audio1",
+                "file": audio_file,
+                "start": 0.0,
+                "source_start": 0.0,
+                "duration": 4.0,
+                "box_windows": {
+                    "version": 1,
+                    "source": audio_file,
+                    "placement": {"start": 0.0, "source_start": 0.0, "duration": 4.0},
+                    "by_box": {
+                        "b1": {"offset": 0.0, "source_start": 0.0, "duration": 2.0},
+                        "b2": {"offset": 0.0, "source_start": 2.0, "duration": 2.0},
+                    },
+                },
+            }
+        ]
+        dialogue_obj = {
+            "version": 1,
+            "cues": [
+                {
+                    "id": "dlg_b1",
+                    "recording": {"slot": "audio1", "file": audio_file},
+                    "start": 0.25,
+                    "end": 1.25,
+                    "text": "Box 1 line",
+                    "speaker": "A",
+                    "portrayal": "on_screen",
+                },
+                {
+                    "id": "dlg_b2",
+                    "recording": {"slot": "audio1", "file": audio_file},
+                    "start": 2.5,
+                    "end": 3.5,
+                    "text": "Box 2 line",
+                    "speaker": "B",
+                    "portrayal": "on_screen",
+                },
+            ],
+            "observed": [],
+        }
+        timed_text_obj = {
+            "version": 1,
+            "enabled": True,
+            "sync_audio": False,
+            "audio_slot": "audio1",
+            "start": 0.0,
+            "source_start": 0.0,
+            "duration": 4.0,
+            "cues": [
+                {"id": "tt_b1", "start": 0.5, "end": 1.0, "text": "Global 1"},
+                {"id": "tt_b2", "start": 2.25, "end": 3.25, "text": "Global 2"},
+            ],
+        }
+        tl = _mock_timeline(
+            dialogue_obj=dialogue_obj,
+            timed_text_obj=timed_text_obj,
+            audio_clips=audio_clips,
+            boxes=boxes,
+            bridges=[{"before": "b2", "frames": 24, "mode": "insert"}],
+        )
+
+        # Default behavior without raw_clock still respects disabled b1 and speed=2.0 on b2.
+        default_ids = {c["id"] for c in subtitles.collect_cues(tl, source="dialogue")}
+        self.assertNotIn("dlg_b1", default_ids)
+        self.assertIn("dlg_b2", default_ids)
+
+        # Raw clock for subset b2 only (offset = 48 frames = 2.0s, duration = 48 frames = 2.0s).
+        raw_clock_b2 = {
+            "box_placements": [
+                {
+                    "id": "b2",
+                    "track": None,
+                    "start": 0,
+                    "end": 48,
+                    "trim_in": 0,
+                    "trim_out": 48,
+                    "base_start": 0,
+                    "played": 48,
+                    "visible": 48,
+                    "speed": 1.0,
+                    "reverse": False,
+                    "disabled": False,
+                }
+            ],
+            "timeline_offset_frames": 48,
+            "duration_frames": 48,
+        }
+        cues_b2 = subtitles.collect_cues(tl, source="both", raw_clock=raw_clock_b2)
+        by_id = {c["id"]: c for c in cues_b2}
+        self.assertEqual(set(by_id), {"dlg_b2", "tt_b2"})
+        # Box-anchored dlg_b2 projects to raw b2 at [0.5s, 1.5s) (not compressed by speed=2.0)
+        self.assertEqual((by_id["dlg_b2"]["start_ms"], by_id["dlg_b2"]["end_ms"]), (500, 1500))
+        # Global tt_b2 shifts by -2.0s => [0.25s, 1.25s)
+        self.assertEqual((by_id["tt_b2"]["start_ms"], by_id["tt_b2"]["end_ms"]), (250, 1250))
+
+        # Raw clock for full raw timeline (both b1 and b2 unedited) includes disabled b1 at [0.25s, 1.25s)
+        raw_clock_full = {
+            "box_placements": [
+                {
+                    "id": "b1",
+                    "track": None,
+                    "start": 0,
+                    "end": 48,
+                    "trim_in": 0,
+                    "trim_out": 48,
+                    "base_start": 0,
+                    "played": 48,
+                    "visible": 48,
+                    "speed": 1.0,
+                    "reverse": False,
+                    "disabled": False,
+                },
+                {
+                    "id": "b2",
+                    "track": None,
+                    "start": 48,
+                    "end": 96,
+                    "trim_in": 0,
+                    "trim_out": 48,
+                    "base_start": 48,
+                    "played": 48,
+                    "visible": 48,
+                    "speed": 1.0,
+                    "reverse": False,
+                    "disabled": False,
+                },
+            ],
+            "timeline_offset_frames": 0,
+            "duration_frames": 96,
+        }
+        full_raw = {c["id"]: c for c in subtitles.collect_cues(tl, source="both", raw_clock=raw_clock_full)}
+        self.assertEqual((full_raw["dlg_b1"]["start_ms"], full_raw["dlg_b1"]["end_ms"]), (250, 1250))
+        self.assertEqual((full_raw["dlg_b2"]["start_ms"], full_raw["dlg_b2"]["end_ms"]), (2500, 3500))
+        self.assertEqual((full_raw["tt_b1"]["start_ms"], full_raw["tt_b1"]["end_ms"]), (500, 1000))
+        self.assertEqual((full_raw["tt_b2"]["start_ms"], full_raw["tt_b2"]["end_ms"]), (2250, 3250))
+
     def test_missing_pillow_probed_and_rejected_upfront(self):
         from h3_continuity import subtitles
 
