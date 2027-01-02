@@ -513,8 +513,8 @@ const CSS = `
   border-radius:6px; border:1px solid var(--h3c-border,#2c313c); background:var(--h3c-surface-recessed,#12151b); }
 .h3cx-export-queue-loading[hidden] { display:none !important; }
 .h3cx-export-queue-error-banner { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;
-  padding:8px 10px; border-radius:6px; border:1px solid rgba(245,158,11,.42); background:rgba(245,158,11,.10);
-  color:#fde68a; font-size:12px; line-height:1.4; }
+  padding:8px 10px; border-radius:6px; border:1px solid var(--h3c-warning-border); background:var(--h3c-warning-surface);
+  color:var(--h3c-warning-text); font-size:12px; line-height:1.4; }
 .h3cx-export-queue-error-banner[hidden] { display:none !important; }
 .h3cx-export-queue-error-banner-text { flex:1 1 180px; min-width:0; overflow-wrap:anywhere; }
 .h3cx-export-queue-error-banner .h3ct-button { flex:0 0 auto; min-height:var(--h3c-target-min,24px); padding:2px 9px; font-size:11px; }
@@ -663,6 +663,7 @@ const CSS = `
 @media (prefers-reduced-motion: reduce) {
   .h3cx-delivery-queue-pill.is-running .h3cx-delivery-queue-pill-dot { animation:none; }
 }
+.h3cx-delivery-queue-pill-status { display:inline-flex; align-items:center; gap:6px; min-width:0; max-width:100%; }
 .h3cx-delivery-queue-pill-summary { font-weight:600; color:var(--h3c-text-strong); white-space:nowrap; }
 .h3cx-delivery-queue-pill.is-error .h3cx-delivery-queue-pill-summary { color:inherit; }
 .h3cx-delivery-queue-pill-progress { position:relative; width:44px; flex:0 0 44px; height:4px; border-radius:999px;
@@ -679,6 +680,9 @@ const CSS = `
 .h3cx-delivery-queue-pill-download:hover { text-decoration:underline; }
 .h3cx-delivery-queue-pill-download[hidden] { display:none !important; }
 .h3cx-studio .h3cx-delivery-queue-pill-open { min-height:var(--h3c-target-min,24px); padding:2px 8px; font-size:11px; line-height:1.2; white-space:nowrap; }
+@media (pointer: coarse) {
+  .h3cx-studio .h3cx-delivery-queue-pill-open { min-height:var(--h3c-target-coarse,44px); }
+}
 .h3cx-delivery-queue-pill-dismiss { margin-left:0; }
 @media (max-width: 520px) {
   .h3cx-delivery-queue-pill { width:100%; gap:6px; }
@@ -1291,7 +1295,9 @@ function createDeliveryQueueController(studio, options = {}) {
   let pollError = '';
   let consecutiveErrors = 0;
   let globalActionBusy = false;
+  let manualRetrying = false;
   let requestSeq = 0;
+  let sessionGen = 0;
   let pollTimer = null;
   let dismissedSignature = '';
   let active = true;
@@ -1305,7 +1311,8 @@ function createDeliveryQueueController(studio, options = {}) {
     }
   };
 
-  const hasActiveJobs = () => running || jobs.some((j) => j?.state === 'running' || j?.state === 'queued');
+  const isQueueRunning = () => running || jobs.some((j) => j?.state === 'running');
+  const hasPendingJobs = () => isQueueRunning() || jobs.some((j) => j?.state === 'queued');
 
   const terminalSignature = () => jobs
     .map((j) => `${j?.id ?? ''}:${j?.state ?? ''}:${j?.output?.file?.filename ?? ''}:${j?.error ?? ''}`)
@@ -1320,6 +1327,7 @@ function createDeliveryQueueController(studio, options = {}) {
     pollError,
     consecutiveErrors,
     globalActionBusy,
+    manualRetrying,
     pendingJobActions: new Map(pendingJobActions),
     dismissed: Boolean(dismissedSignature) && dismissedSignature === terminalSignature(),
   });
@@ -1336,6 +1344,7 @@ function createDeliveryQueueController(studio, options = {}) {
     const nextSeq = deliveryQueueSequenceName(studio.host);
     if (sequence !== null && sequence !== nextSeq) {
       clearPollTimer();
+      sessionGen += 1;
       requestSeq += 1;
       jobs = [];
       running = false;
@@ -1344,6 +1353,7 @@ function createDeliveryQueueController(studio, options = {}) {
       pollError = '';
       consecutiveErrors = 0;
       globalActionBusy = false;
+      manualRetrying = false;
       pendingJobActions.clear();
       dismissedSignature = '';
     }
@@ -1357,7 +1367,7 @@ function createDeliveryQueueController(studio, options = {}) {
     const host = studio.host;
     if (!host || typeof host.listDeliveryQueue !== 'function') return;
     if (studio.root?.hidden) return;
-    const shouldPoll = hasActiveJobs() || (Boolean(pollError) && Boolean(studio.exportDialog || hasActiveJobs()));
+    const shouldPoll = isQueueRunning() || (Boolean(pollError) && Boolean(studio.exportDialog));
     if (!shouldPoll) return;
     const ms = delayMs != null
       ? delayMs
@@ -1374,26 +1384,32 @@ function createDeliveryQueueController(studio, options = {}) {
   const refresh = async ({manual = false} = {}) => {
     active = true;
     const seq = ensureSequence();
+    const opGen = sessionGen;
     const host = studio.host;
     if (!host || typeof host.listDeliveryQueue !== 'function') {
       loading = false;
       loaded = true;
       pollError = '';
       consecutiveErrors = 0;
+      manualRetrying = false;
       notify();
       return {ok: true, jobs, running};
     }
     clearPollTimer();
     const token = ++requestSeq;
+    if (manual) {
+      consecutiveErrors = 0;
+      manualRetrying = true;
+    }
     if (!loaded) {
       loading = true;
       notify();
-    } else if (manual && pollError) {
+    } else if (manual) {
       notify();
     }
     try {
       const res = await host.listDeliveryQueue(seq);
-      if (!active || token !== requestSeq) return null;
+      if (!active || opGen !== sessionGen || token !== requestSeq) return null;
       if (res && res.ok !== false && Array.isArray(res.jobs)) {
         jobs = res.jobs;
         running = Boolean(res.running) || jobs.some((j) => j?.state === 'running');
@@ -1401,21 +1417,24 @@ function createDeliveryQueueController(studio, options = {}) {
         loaded = true;
         pollError = '';
         consecutiveErrors = 0;
-        if (hasActiveJobs()) dismissedSignature = '';
+        manualRetrying = false;
+        if (hasPendingJobs()) dismissedSignature = '';
         notify();
         schedulePoll();
         return {ok: true, jobs, running};
       }
       consecutiveErrors += 1;
       loading = false;
+      manualRetrying = false;
       pollError = formatUserError(res?.error, 'Could not refresh Render Queue status.');
       notify();
       schedulePoll(deliveryQueueBackoffMs(consecutiveErrors, {baseMs: basePollMs, maxMs: maxPollMs}));
       return {ok: false, error: pollError};
     } catch (error) {
-      if (!active || token !== requestSeq) return null;
+      if (!active || opGen !== sessionGen || token !== requestSeq) return null;
       consecutiveErrors += 1;
       loading = false;
+      manualRetrying = false;
       pollError = formatUserError(error, 'Could not refresh Render Queue status.');
       notify();
       schedulePoll(deliveryQueueBackoffMs(consecutiveErrors, {baseMs: basePollMs, maxMs: maxPollMs}));
@@ -1428,12 +1447,13 @@ function createDeliveryQueueController(studio, options = {}) {
     ensureSequence();
     const host = studio.host;
     if (globalActionBusy || !host || typeof host.enqueueDeliveryJob !== 'function') return null;
+    const opGen = sessionGen;
     globalActionBusy = true;
     requestSeq += 1;
     notify();
     try {
       const res = await host.enqueueDeliveryJob(opts);
-      if (!active) return null;
+      if (!active || opGen !== sessionGen) return null;
       if (!res || res.ok === false) {
         return {ok: false, error: formatUserError(res?.error, 'Could not add delivery job to queue.')};
       }
@@ -1451,12 +1471,16 @@ function createDeliveryQueueController(studio, options = {}) {
       dismissedSignature = '';
       notify();
       await refresh();
+      if (!active || opGen !== sessionGen) return null;
       return {ok: true, added, res};
     } catch (error) {
+      if (!active || opGen !== sessionGen) return null;
       return {ok: false, error: formatUserError(error, 'Could not add delivery job to queue.')};
     } finally {
-      globalActionBusy = false;
-      notify();
+      if (opGen === sessionGen) {
+        globalActionBusy = false;
+        notify();
+      }
     }
   };
 
@@ -1465,12 +1489,13 @@ function createDeliveryQueueController(studio, options = {}) {
     const seq = ensureSequence();
     const host = studio.host;
     if (globalActionBusy || !host || typeof host.startDeliveryQueue !== 'function') return null;
+    const opGen = sessionGen;
     globalActionBusy = true;
     requestSeq += 1;
     notify();
     try {
       const res = await host.startDeliveryQueue({sequence: seq});
-      if (!active) return null;
+      if (!active || opGen !== sessionGen) return null;
       if (!res || res.ok === false) {
         return {ok: false, error: formatUserError(res?.error, 'Could not start Render Queue.')};
       }
@@ -1488,10 +1513,13 @@ function createDeliveryQueueController(studio, options = {}) {
       schedulePoll();
       return {ok: true, res};
     } catch (error) {
+      if (!active || opGen !== sessionGen) return null;
       return {ok: false, error: formatUserError(error, 'Could not start Render Queue.')};
     } finally {
-      globalActionBusy = false;
-      notify();
+      if (opGen === sessionGen) {
+        globalActionBusy = false;
+        notify();
+      }
     }
   };
 
@@ -1501,12 +1529,13 @@ function createDeliveryQueueController(studio, options = {}) {
     const host = studio.host;
     const id = String(jobId ?? '');
     if (!id || pendingJobActions.has(id) || !host || typeof host.cancelDeliveryJob !== 'function') return null;
+    const opGen = sessionGen;
     pendingJobActions.set(id, 'cancel');
     requestSeq += 1;
     notify();
     try {
       const res = await host.cancelDeliveryJob(jobId);
-      if (!active) return null;
+      if (!active || opGen !== sessionGen) return null;
       if (!res || res.ok === false) {
         return {ok: false, error: formatUserError(res?.error, 'Could not cancel delivery job.')};
       }
@@ -1520,12 +1549,16 @@ function createDeliveryQueueController(studio, options = {}) {
       }
       notify();
       await refresh();
+      if (!active || opGen !== sessionGen) return null;
       return {ok: true, res};
     } catch (error) {
+      if (!active || opGen !== sessionGen) return null;
       return {ok: false, error: formatUserError(error, 'Could not cancel delivery job.')};
     } finally {
-      pendingJobActions.delete(id);
-      notify();
+      if (opGen === sessionGen) {
+        pendingJobActions.delete(id);
+        notify();
+      }
     }
   };
 
@@ -1535,12 +1568,13 @@ function createDeliveryQueueController(studio, options = {}) {
     const host = studio.host;
     const id = String(jobId ?? '');
     if (!id || pendingJobActions.has(id) || !host || typeof host.retryDeliveryJob !== 'function') return null;
+    const opGen = sessionGen;
     pendingJobActions.set(id, 'retry');
     requestSeq += 1;
     notify();
     try {
       const res = await host.retryDeliveryJob(jobId, {start: true});
-      if (!active) return null;
+      if (!active || opGen !== sessionGen) return null;
       if (!res || res.ok === false) {
         return {ok: false, error: formatUserError(res?.error, 'Could not retry delivery job.')};
       }
@@ -1555,41 +1589,46 @@ function createDeliveryQueueController(studio, options = {}) {
       dismissedSignature = '';
       notify();
       await refresh();
+      if (!active || opGen !== sessionGen) return null;
       return {ok: true, res};
     } catch (error) {
+      if (!active || opGen !== sessionGen) return null;
       return {ok: false, error: formatUserError(error, 'Could not retry delivery job.')};
     } finally {
-      pendingJobActions.delete(id);
-      notify();
+      if (opGen === sessionGen) {
+        pendingJobActions.delete(id);
+        notify();
+      }
     }
   };
 
   const applyDetail = (detail) => {
+    if (!studio.host || studio.root?.hidden) return;
     active = true;
     const seq = ensureSequence();
     if (detail && typeof detail === 'object') {
+      const detailSeq = detail.job && typeof detail.job === 'object' ? detail.job.sequence : detail.sequence;
+      if (detailSeq && seq && detailSeq !== seq) return;
       if (typeof detail.running === 'boolean') {
         running = detail.running;
       }
       if (detail.job && typeof detail.job === 'object') {
-        if (!seq || !detail.job.sequence || detail.job.sequence === seq) {
-          requestSeq += 1;
-          const idx = jobs.findIndex((j) => j.id === detail.job.id);
-          if (idx >= 0) {
-            jobs = jobs.map((j, i) => (i === idx ? detail.job : j));
-          } else {
-            jobs = [...jobs, detail.job];
-          }
-          running = running || jobs.some((j) => j?.state === 'running');
-          loaded = true;
-          loading = false;
-          pollError = '';
-          consecutiveErrors = 0;
-          if (hasActiveJobs()) dismissedSignature = '';
-          notify();
-          schedulePoll();
-          return;
+        requestSeq += 1;
+        const idx = jobs.findIndex((j) => j.id === detail.job.id);
+        if (idx >= 0) {
+          jobs = jobs.map((j, i) => (i === idx ? detail.job : j));
+        } else {
+          jobs = [...jobs, detail.job];
         }
+        running = running || jobs.some((j) => j?.state === 'running');
+        loaded = true;
+        loading = false;
+        pollError = '';
+        consecutiveErrors = 0;
+        if (hasPendingJobs()) dismissedSignature = '';
+        notify();
+        schedulePoll();
+        return;
       }
     }
     void refresh();
@@ -1603,6 +1642,7 @@ function createDeliveryQueueController(studio, options = {}) {
   const stop = () => {
     active = false;
     clearPollTimer();
+    sessionGen += 1;
     requestSeq += 1;
   };
 
@@ -1616,6 +1656,7 @@ function createDeliveryQueueController(studio, options = {}) {
     pollError = '';
     consecutiveErrors = 0;
     globalActionBusy = false;
+    manualRetrying = false;
     pendingJobActions.clear();
     dismissedSignature = '';
     notify();
@@ -1641,7 +1682,9 @@ function createDeliveryQueueController(studio, options = {}) {
     reset,
     isJobPending: (jobId) => pendingJobActions.has(String(jobId ?? '')),
     getJobPendingAction: (jobId) => pendingJobActions.get(String(jobId ?? '')) || '',
-    hasActiveJobs,
+    isQueueRunning,
+    hasPendingJobs,
+    hasActiveJobs: hasPendingJobs,
     _hasPollTimer: () => pollTimer != null,
   };
 }
@@ -2501,10 +2544,11 @@ export class Studio {
     this.activityDismissBtn.hidden = true;
     this.deliveryQueuePill = el('div', 'h3cx-delivery-queue-pill');
     this.deliveryQueuePill.setAttribute('data-delivery-queue-pill', 'true');
-    this.deliveryQueuePill.setAttribute('role', 'status');
     this.deliveryQueuePill.hidden = true;
     this.deliveryQueuePillDot = el('span', 'h3cx-delivery-queue-pill-dot');
     this.deliveryQueuePillDot.setAttribute('aria-hidden', 'true');
+    this.deliveryQueuePillStatus = el('span', 'h3cx-delivery-queue-pill-status');
+    this.deliveryQueuePillStatus.setAttribute('role', 'status');
     this.deliveryQueuePillSummary = el('span', 'h3cx-delivery-queue-pill-summary', '');
     this.deliveryQueuePillProgress = el('div', 'h3cx-delivery-queue-pill-progress');
     this.deliveryQueuePillProgress.setAttribute('aria-hidden', 'true');
@@ -2512,6 +2556,7 @@ export class Studio {
     this.deliveryQueuePillProgress.append(el('div', 'h3cx-delivery-queue-pill-progress-fill'));
     this.deliveryQueuePillDetail = el('span', 'h3cx-delivery-queue-pill-detail', '');
     this.deliveryQueuePillDetail.hidden = true;
+    this.deliveryQueuePillStatus.append(this.deliveryQueuePillSummary, this.deliveryQueuePillDetail);
     this.deliveryQueuePillDownload = Object.assign(el('a', 'h3cx-delivery-queue-pill-download', ''), {
       target: '_blank',
       rel: 'noopener',
@@ -2530,9 +2575,8 @@ export class Studio {
     this.deliveryQueuePillDismissBtn.hidden = true;
     this.deliveryQueuePill.append(
       this.deliveryQueuePillDot,
-      this.deliveryQueuePillSummary,
+      this.deliveryQueuePillStatus,
       this.deliveryQueuePillProgress,
-      this.deliveryQueuePillDetail,
       this.deliveryQueuePillDownload,
       this.deliveryQueuePillOpenBtn,
       this.deliveryQueuePillDismissBtn,
@@ -4829,20 +4873,37 @@ export class Studio {
         }
 
         if (this.deliveryQueuePillDownload) {
-          const downloadable = [...succeededJobs].reverse().find((j) => j?.output?.file);
+          const downloadableJobs = succeededJobs.filter((j) => j?.output?.file);
+          let downloadable = downloadableJobs[0] ?? null;
+          if (downloadableJobs.length > 1) {
+            let bestTs = Number(downloadable?.finished || downloadable?.updated || downloadable?.created || 0);
+            for (let i = 1; i < downloadableJobs.length; i += 1) {
+              const candidate = downloadableJobs[i];
+              const ts = Number(candidate?.finished || candidate?.updated || candidate?.created || 0);
+              if (ts > bestTs) {
+                bestTs = ts;
+                downloadable = candidate;
+              }
+            }
+          }
           const fileObj = downloadable?.output?.file ?? null;
           const href = fileObj && typeof this.host?.viewUrl === 'function' ? this.host.viewUrl(fileObj) : '';
           if (href) {
+            const filename = fileObj.filename || 'delivery_output';
             this.deliveryQueuePillDownload.href = href;
-            this.deliveryQueuePillDownload.download = fileObj.filename || 'delivery_output';
+            this.deliveryQueuePillDownload.download = filename;
+            this.deliveryQueuePillDownload.title = `Download ${filename}`;
+            this.deliveryQueuePillDownload.setAttribute?.('aria-label', `Download ${filename}`);
             setText(
               this.deliveryQueuePillDownload,
-              succeededCount > 1 ? `Download finished (${succeededCount})` : `Download finished (1)`,
+              succeededCount > 1 ? `Download latest (${succeededCount} ready)` : 'Download finished (1)',
             );
             this.deliveryQueuePillDownload.hidden = false;
           } else {
             this.deliveryQueuePillDownload.removeAttribute?.('href');
             this.deliveryQueuePillDownload.removeAttribute?.('download');
+            this.deliveryQueuePillDownload.removeAttribute?.('title');
+            this.deliveryQueuePillDownload.removeAttribute?.('aria-label');
             this.deliveryQueuePillDownload.hidden = true;
           }
         }
@@ -5074,6 +5135,13 @@ export class Studio {
     this.closeExportConfirmDialog?.(false);
     this._deliveryQueueController?.reset?.();
     if (this.deliveryQueuePill) this.deliveryQueuePill.hidden = true;
+    if (this.deliveryQueuePillDownload) {
+      this.deliveryQueuePillDownload.removeAttribute?.('href');
+      this.deliveryQueuePillDownload.removeAttribute?.('download');
+      this.deliveryQueuePillDownload.removeAttribute?.('title');
+      this.deliveryQueuePillDownload.removeAttribute?.('aria-label');
+      this.deliveryQueuePillDownload.hidden = true;
+    }
     this._continuousExportNotice = null;
     this._continuousExportChecking = false;
     this._dismissedExportError = '';
@@ -8334,6 +8402,7 @@ export class Studio {
     let queueLoaded = false;
     let queuePollError = '';
     let queueActionBusy = false;
+    let queueManualRetrying = false;
     let queuePendingJobActions = new Map();
 
     const formatQueueProfileLabel = (spec) => {
@@ -8374,6 +8443,8 @@ export class Studio {
       const totalCount = queueJobs.length;
       if (queueLoading && !queueLoaded) {
         setText(deliveryQueueCount, 'Loading…');
+      } else if (!queueLoaded && Boolean(queuePollError)) {
+        setText(deliveryQueueCount, '—');
       } else {
         setText(
           deliveryQueueCount,
@@ -8382,6 +8453,9 @@ export class Studio {
             : (queuedCount > 0 ? `${queuedCount} queued` : String(totalCount)),
         );
       }
+      deliveryQueueRetryPollBtn.disabled = queueManualRetrying;
+      deliveryQueueRetryPollBtn.setAttribute?.('aria-busy', String(queueManualRetrying));
+      setText(deliveryQueueRetryPollBtn, queueManualRetrying ? 'Retrying…' : 'Retry now');
       const exportBlocked = isExportBlocked();
       addToQueueBtn.disabled = queueActionBusy || exportBlocked || typeof host.enqueueDeliveryJob !== 'function';
       renderAllBtn.disabled = (queueLoading && !queueLoaded) || queueActionBusy || queueRunning || queuedCount === 0 || typeof host.startDeliveryQueue !== 'function';
@@ -8406,11 +8480,12 @@ export class Studio {
 
     const renderDeliveryQueue = () => {
       const showInitialLoading = queueLoading && !queueLoaded;
+      const showInitialError = !queueLoaded && Boolean(queuePollError);
       deliveryQueueErrorBanner.hidden = !queuePollError;
       setText(deliveryQueueErrorText, queuePollError || '');
       deliveryQueueLoading.hidden = !showInitialLoading;
       deliveryQueueList.textContent = '';
-      deliveryQueueEmpty.hidden = showInitialLoading || queueJobs.length > 0;
+      deliveryQueueEmpty.hidden = showInitialLoading || showInitialError || queueJobs.length > 0;
       if (!showInitialLoading) {
         for (const job of queueJobs) {
           const jobId = String(job.id || '');
@@ -8502,6 +8577,7 @@ export class Studio {
       queueLoaded = Boolean(state.loaded);
       queuePollError = state.pollError || '';
       queueActionBusy = Boolean(state.globalActionBusy);
+      queueManualRetrying = Boolean(state.manualRetrying);
       queuePendingJobActions = state.pendingJobActions instanceof Map ? state.pendingJobActions : new Map();
       if (wasRunning && !queueRunning && tabState.video.text === 'Render Queue started. Encoding queued jobs sequentially…') {
         tabState.video.text = '';
@@ -8511,6 +8587,7 @@ export class Studio {
     };
 
     deliveryQueueRetryPollBtn.addEventListener('click', () => {
+      if (deliveryQueueRetryPollBtn.disabled) return;
       void queueController.refresh({manual: true});
     });
 
@@ -9226,6 +9303,7 @@ export class Studio {
   }
 
   notifyDeliveryQueueUpdated(detail) {
+    if (!this.host || this.root?.hidden) return;
     this._getDeliveryQueueController().applyDetail(detail);
   }
 

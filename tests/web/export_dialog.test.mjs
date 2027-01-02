@@ -2777,23 +2777,25 @@ test('Delivery queue controller keeps polling after Export dialog closes, update
     await flush();
     studio.closeExportDialog();
 
-    // Simulate jobs completing while dialog is closed and trigger the scheduled background poll
+    // Simulate jobs completing while dialog is closed (server returns terminal jobs newest-first)
     serverRunning = false;
     serverJobs = [
-      {
-        id: 'job_1',
-        sequence: 'demo_seq',
-        state: 'succeeded',
-        delivery_spec: {profile: 'h264_mp4', video_codec: 'H.264', container: 'mp4'},
-        output: {file: {filename: 'demo_h264.mp4', subfolder: 'h3_sequences/demo_seq', type: 'output'}},
-        error: '',
-      },
       {
         id: 'job_2',
         sequence: 'demo_seq',
         state: 'succeeded',
+        finished: 2000,
         delivery_spec: {profile: 'prores_422_hq_mov', video_codec: 'ProRes 422 HQ', container: 'mov'},
         output: {file: {filename: 'demo_prores.mov', subfolder: 'h3_sequences/demo_seq', type: 'output'}},
+        error: '',
+      },
+      {
+        id: 'job_1',
+        sequence: 'demo_seq',
+        state: 'succeeded',
+        finished: 1000,
+        delivery_spec: {profile: 'h264_mp4', video_codec: 'H.264', container: 'mp4'},
+        output: {file: {filename: 'demo_h264.mp4', subfolder: 'h3_sequences/demo_seq', type: 'output'}},
         error: '',
       },
     ];
@@ -2803,13 +2805,15 @@ test('Delivery queue controller keeps polling after Export dialog closes, update
     nextTimer.fn();
     await flush();
 
-    // Pill transitions to ready with direct download link, and polling stops automatically
+    // Pill transitions to ready with direct download link to newest job, and polling stops automatically
     assert.equal(studio.deliveryQueuePill.hidden, false);
     assert.match(studio.deliveryQueuePillSummary.textContent, /2 ready/);
     assert.equal(studio.deliveryQueuePillProgress.hidden, true);
     assert.equal(studio.deliveryQueuePillDownload.hidden, false);
-    assert.match(studio.deliveryQueuePillDownload.textContent, /Download finished \(2\)/);
+    assert.match(studio.deliveryQueuePillDownload.textContent, /Download latest \(2 ready\)/);
     assert.match(studio.deliveryQueuePillDownload.href, /demo_prores\.mov/);
+    assert.equal(studio.deliveryQueuePillDownload.title, 'Download demo_prores.mov');
+    assert.equal(studio.deliveryQueuePillDownload.getAttribute('aria-label'), 'Download demo_prores.mov');
     assert.equal(studio.deliveryQueuePillDismissBtn.hidden, false);
     assert.equal(studio._getDeliveryQueueController()._hasPollTimer(), false, 'Polling stops automatically when no active jobs remain');
 
@@ -3057,6 +3061,370 @@ test('Export grid CSS collapses to a single column below 520px width', async () 
     /@media\s*\(max-width:\s*520px\)\s*\{[\s\S]*?\.h3cx-export-grid\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\);/,
     '.h3cx-export-grid must collapse to a single column below 520px width',
   );
+});
+
+test('Idle staged queued jobs do not schedule background polling when runner is not running', async () => {
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const {studio, editor} = makeRealExportToastStudio({ok: true});
+  editor.state = {version: 1, boxes: [{id: 'c1', frames: 30}]};
+  editor.statusOf = () => ({status: 'done', video: {file: {filename: 'c1.mp4'}}});
+
+  Object.assign(studio.host, {
+    sequenceName: () => 'demo_seq',
+    listDeliveryQueue: async () => ({
+      ok: true,
+      running: false,
+      jobs: [
+        {id: 'staged_1', sequence: 'demo_seq', state: 'queued', delivery_spec: {profile: 'h264_mp4'}},
+      ],
+    }),
+  });
+
+  studio.openExportDialog();
+  await flush();
+  studio.closeExportDialog();
+
+  const ctrl = studio._getDeliveryQueueController();
+  assert.equal(ctrl.isQueueRunning(), false);
+  assert.equal(ctrl.hasPendingJobs(), true);
+  assert.equal(ctrl._hasPollTimer(), false, 'Idle staged queued jobs must not poll every 2s when runner is idle');
+  assert.equal(studio.deliveryQueuePill.hidden, false, 'Pill still surfaces staged queued count');
+  assert.match(studio.deliveryQueuePillSummary.textContent, /1 queued/);
+
+  ctrl.stop();
+});
+
+test('Studio close, destroy, and onProjectSwitched stop delivery queue timers, hide pill, and clear download attributes', async () => {
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+
+  const setupActiveStudio = async () => {
+    const {studio, editor} = makeRealExportToastStudio({ok: true});
+    editor.state = {version: 1, boxes: [{id: 'c1', frames: 30}]};
+    editor.statusOf = () => ({status: 'done', video: {file: {filename: 'c1.mp4'}}});
+    editor.setLaneView = () => {};
+    editor.renderTrack = () => {};
+    editor.renderHint = () => {};
+    studio.refresh = () => {};
+    Object.assign(studio.host, {
+      sequenceName: () => 'seq_a',
+      watch: () => idleWatch(),
+      history: {endGroup() {}},
+      listDeliveryQueue: async () => ({
+        ok: true,
+        running: true,
+        jobs: [
+          {
+            id: 'j_run',
+            sequence: 'seq_a',
+            state: 'running',
+            delivery_spec: {profile: 'h264_mp4'},
+          },
+          {
+            id: 'j_done',
+            sequence: 'seq_a',
+            state: 'succeeded',
+            finished: 500,
+            delivery_spec: {profile: 'prores_422_hq_mov'},
+            output: {file: {filename: 'seq_a_done.mov', subfolder: 'h3_sequences/seq_a', type: 'output'}},
+          },
+        ],
+      }),
+    });
+    studio.openExportDialog();
+    await flush();
+    studio.closeExportDialog();
+    assert.equal(studio._getDeliveryQueueController()._hasPollTimer(), true);
+    assert.equal(studio.deliveryQueuePill.hidden, false);
+    assert.match(studio.deliveryQueuePillDownload.href, /seq_a_done\.mov/);
+    return studio;
+  };
+
+  // 1. onProjectSwitched()
+  {
+    const studio = await setupActiveStudio();
+    studio.onProjectSwitched();
+    assert.equal(studio._getDeliveryQueueController()._hasPollTimer(), false, 'onProjectSwitched stops poll timer');
+    assert.equal(studio.deliveryQueuePill.hidden, true, 'onProjectSwitched hides pill');
+    assert.equal(studio.deliveryQueuePillDownload.getAttribute('href'), null, 'onProjectSwitched clears download href');
+    assert.equal(studio.deliveryQueuePillDownload.getAttribute('download'), null, 'onProjectSwitched clears download attribute');
+  }
+
+  // 2. studio.close()
+  {
+    const studio = await setupActiveStudio();
+    studio.close();
+    assert.equal(studio._getDeliveryQueueController()._hasPollTimer(), false, 'close() stops poll timer');
+    assert.equal(studio.deliveryQueuePill.hidden, true, 'close() hides pill via giveBack/_teardownExportUi');
+    assert.equal(studio.deliveryQueuePillDownload.getAttribute('href'), null, 'close() clears download href');
+  }
+
+  // 3. studio.destroy()
+  {
+    const studio = await setupActiveStudio();
+    studio.destroy();
+    assert.equal(studio._getDeliveryQueueController()._hasPollTimer(), false, 'destroy() stops poll timer');
+    assert.equal(studio.deliveryQueuePill.hidden, true, 'destroy() hides pill');
+    assert.equal(studio.deliveryQueuePillDownload.getAttribute('href'), null, 'destroy() clears download href');
+  }
+});
+
+test('Dismissed terminal pill un-dismisses when a new job is enqueued or a failed job is retried', async () => {
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const {studio, editor} = makeRealExportToastStudio({ok: true});
+  editor.state = {version: 1, boxes: [{id: 'c1', frames: 30}]};
+  editor.statusOf = () => ({status: 'done', video: {file: {filename: 'c1.mp4'}}});
+
+  let serverJobs = [
+    {id: 'j_fail', sequence: 'demo_seq', state: 'failed', error: 'Disk full', delivery_spec: {profile: 'h264_mp4'}},
+  ];
+  Object.assign(studio.host, {
+    sequenceName: () => 'demo_seq',
+    listDeliveryQueue: async () => ({ok: true, running: serverJobs.some((j) => j.state === 'running'), jobs: serverJobs.map((j) => ({...j}))}),
+    enqueueDeliveryJob: async (opts) => {
+      const added = {id: 'j_new', sequence: 'demo_seq', state: 'queued', delivery_spec: {profile: opts.profile || 'h264_mp4'}};
+      serverJobs = [added, ...serverJobs];
+      return {ok: true, job: added, running: false};
+    },
+    retryDeliveryJob: async (id) => {
+      serverJobs = serverJobs.map((j) => (j.id === id ? {...j, state: 'running', error: ''} : j));
+      return {ok: true, job: serverJobs.find((j) => j.id === id), running: true};
+    },
+  });
+
+  const ctrl = studio._getDeliveryQueueController();
+  await ctrl.refresh();
+  assert.equal(studio.deliveryQueuePill.hidden, false);
+
+  // Dismiss terminal failed pill
+  clickEl(studio.deliveryQueuePillDismissBtn);
+  assert.equal(studio.deliveryQueuePill.hidden, true, 'Terminal pill hides after dismiss');
+
+  // Enqueueing a new job un-dismisses pill
+  await ctrl.enqueue({profile: 'h264_mp4'});
+  await flush();
+  assert.equal(studio.deliveryQueuePill.hidden, false, 'Pill un-dismisses on newly enqueued job');
+
+  // Return to terminal failed state and dismiss again
+  serverJobs = [
+    {id: 'j_fail', sequence: 'demo_seq', state: 'failed', error: 'Disk full', delivery_spec: {profile: 'h264_mp4'}},
+  ];
+  await ctrl.refresh();
+  clickEl(studio.deliveryQueuePillDismissBtn);
+  assert.equal(studio.deliveryQueuePill.hidden, true);
+
+  // Retrying the failed job un-dismisses pill
+  await ctrl.retryJob('j_fail');
+  await flush();
+  assert.equal(studio.deliveryQueuePill.hidden, false, 'Pill un-dismisses on retried job');
+
+  ctrl.stop();
+});
+
+test('Download link selects newest succeeded job for newest-first server order and timestamp ties/out-of-order', async () => {
+  const {studio} = makeRealExportToastStudio({ok: true});
+  const ctrl = studio._getDeliveryQueueController();
+
+  // 1. Server newest-first order with no timestamps (first-match fallback picks newest)
+  studio.host.sequenceName = () => 'demo_seq';
+  studio.host.listDeliveryQueue = async () => ({
+    ok: true,
+    running: false,
+    jobs: [
+      {id: 'j_new', sequence: 'demo_seq', state: 'succeeded', output: {file: {filename: 'newest_first.mp4'}}},
+      {id: 'j_old', sequence: 'demo_seq', state: 'succeeded', output: {file: {filename: 'older_second.mp4'}}},
+    ],
+  });
+  await ctrl.refresh();
+  assert.match(studio.deliveryQueuePillDownload.href, /newest_first\.mp4/);
+  assert.equal(studio.deliveryQueuePillDownload.title, 'Download newest_first.mp4');
+  assert.equal(studio.deliveryQueuePillDownload.getAttribute('aria-label'), 'Download newest_first.mp4');
+  assert.equal(studio.deliveryQueuePillDownload.textContent, 'Download latest (2 ready)');
+
+  // 2. Explicit timestamps out-of-order still pick largest finished/updated/created timestamp
+  studio.host.listDeliveryQueue = async () => ({
+    ok: true,
+    running: false,
+    jobs: [
+      {id: 'j_old', sequence: 'demo_seq', state: 'succeeded', finished: 100, output: {file: {filename: 'older_ts.mp4'}}},
+      {id: 'j_new', sequence: 'demo_seq', state: 'succeeded', finished: 250, output: {file: {filename: 'newest_ts.mp4'}}},
+    ],
+  });
+  await ctrl.refresh();
+  assert.match(studio.deliveryQueuePillDownload.href, /newest_ts\.mp4/);
+  assert.equal(studio.deliveryQueuePillDownload.title, 'Download newest_ts.mp4');
+
+  ctrl.stop();
+});
+
+test('notifyDeliveryQueueUpdated ignores events while Studio is closed/destroyed or for a different sequence', async () => {
+  const {studio} = makeRealExportToastStudio({ok: true});
+  let listCalls = 0;
+  studio.host.sequenceName = () => 'seq_current';
+  studio.host.listDeliveryQueue = async () => {
+    listCalls += 1;
+    return {ok: true, running: false, jobs: []};
+  };
+
+  // 1. Different sequence event must not mutate running or trigger refresh
+  studio.notifyDeliveryQueueUpdated({
+    running: true,
+    job: {id: 'foreign_1', sequence: 'seq_other', state: 'running', delivery_spec: {profile: 'h264_mp4'}},
+  });
+  const ctrl = studio._getDeliveryQueueController();
+  assert.equal(ctrl.getState().running, false, 'Cross-sequence event must not mutate running');
+  assert.equal(ctrl.getState().jobs.length, 0, 'Cross-sequence event must not add foreign jobs');
+  assert.equal(listCalls, 0, 'Cross-sequence event must not call listDeliveryQueue');
+  assert.equal(ctrl._hasPollTimer(), false);
+
+  // 2. Closed Studio (root.hidden = true) must ignore notifyDeliveryQueueUpdated
+  studio.root.hidden = true;
+  studio.notifyDeliveryQueueUpdated({
+    running: true,
+    job: {id: 'j1', sequence: 'seq_current', state: 'running', delivery_spec: {profile: 'h264_mp4'}},
+  });
+  assert.equal(ctrl.getState().running, false, 'Closed Studio must not revive controller');
+  assert.equal(ctrl.getState().jobs.length, 0);
+  assert.equal(listCalls, 0);
+  assert.equal(ctrl._hasPollTimer(), false);
+  assert.equal(studio.deliveryQueuePill.hidden, true);
+
+  // 3. Detached/destroyed host (studio.host = null) must ignore notifyDeliveryQueueUpdated
+  studio.root.hidden = false;
+  studio.host = null;
+  studio.notifyDeliveryQueueUpdated({
+    running: true,
+    job: {id: 'j2', sequence: 'seq_current', state: 'running', delivery_spec: {profile: 'h264_mp4'}},
+  });
+  assert.equal(ctrl.getState().running, false);
+  assert.equal(ctrl._hasPollTimer(), false);
+});
+
+test('Stale in-flight delivery queue mutations cannot corrupt a newly switched sequence', async () => {
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const {studio, editor} = makeRealExportToastStudio({ok: true});
+  editor.state = {version: 1, boxes: [{id: 'c1', frames: 30}]};
+  editor.statusOf = () => ({status: 'done', video: {file: {filename: 'c1.mp4'}}});
+  studio.refresh = () => {};
+
+  let currentSeq = 'seq_a';
+  let resolveSeqAEnqueue;
+  let resolveSeqBEnqueue;
+  Object.assign(studio.host, {
+    sequenceName: () => currentSeq,
+    listDeliveryQueue: async (seq) => ({ok: true, running: false, jobs: [{id: `existing_${seq}`, sequence: seq, state: 'queued'}]}),
+    enqueueDeliveryJob: () => new Promise((resolve) => {
+      if (currentSeq === 'seq_a') resolveSeqAEnqueue = resolve;
+      else resolveSeqBEnqueue = resolve;
+    }),
+  });
+
+  const ctrl = studio._getDeliveryQueueController();
+  const pA = ctrl.enqueue({profile: 'h264_mp4'});
+  assert.equal(ctrl.getState().globalActionBusy, true);
+
+  // Switch sequence while seq_a enqueue is still in flight
+  currentSeq = 'seq_b';
+  studio.onProjectSwitched();
+  const pB = ctrl.enqueue({profile: 'prores_422_hq_mov'});
+  assert.equal(ctrl.getState().globalActionBusy, true, 'seq_b enqueue holds globalActionBusy');
+
+  // Now settle stale seq_a enqueue -> must NOT mutate seq_b jobs or clear seq_b globalActionBusy
+  resolveSeqAEnqueue({ok: true, job: {id: 'stale_a', sequence: 'seq_a', state: 'queued'}, running: true});
+  const resA = await pA;
+  assert.equal(resA, null, 'Stale seq_a enqueue returns null after sequence switch');
+  assert.equal(ctrl.getState().globalActionBusy, true, 'Stale seq_a settlement must not clear seq_b busy flag');
+  assert.equal(ctrl.getState().jobs.some((j) => j.id === 'stale_a'), false, 'Stale seq_a job must not leak into seq_b');
+
+  // Settle seq_b enqueue cleanly
+  resolveSeqBEnqueue({ok: true, job: {id: 'fresh_b', sequence: 'seq_b', state: 'queued'}, running: false});
+  const resB = await pB;
+  await flush();
+  assert.equal(resB?.ok, true);
+  assert.equal(ctrl.getState().globalActionBusy, false);
+  ctrl.stop();
+});
+
+test('Initial poll failure hides empty state, shows dash count, and Retry now disables with aria-busy and resets backoff', async () => {
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const {studio, editor} = makeRealExportToastStudio({ok: true});
+  editor.state = {version: 1, boxes: [{id: 'c1', frames: 30}]};
+  editor.statusOf = () => ({status: 'done', video: {file: {filename: 'c1.mp4'}}});
+
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  const scheduled = [];
+  let nextTimerId = 9500;
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    if (ms >= 1000) {
+      const entry = {id: nextTimerId++, fn, ms, args, cleared: false};
+      scheduled.push(entry);
+      return {id: entry.id, unref() {}};
+    }
+    return origSetTimeout(fn, ms, ...args);
+  };
+  globalThis.clearTimeout = (handle) => {
+    const id = typeof handle === 'object' ? handle?.id : handle;
+    const found = scheduled.find((e) => e.id === id);
+    if (found) found.cleared = true;
+    else origClearTimeout(handle);
+  };
+
+  let callCount = 0;
+  let resolveManualRetry;
+  try {
+    Object.assign(studio.host, {
+      sequenceName: () => 'demo_seq',
+      listDeliveryQueue: () => {
+        callCount += 1;
+        if (callCount <= 2) return Promise.reject(new Error('503 Service Unavailable'));
+        if (callCount === 3) return new Promise((resolve) => { resolveManualRetry = resolve; });
+        return Promise.resolve({ok: true, running: false, jobs: []});
+      },
+    });
+
+    const dialog = studio.openExportDialog();
+    await flush();
+
+    const countBadge = findAll(dialog, (n) => n.classList?.contains('h3cx-export-queue-count'))[0];
+    const emptyEl = findAll(dialog, (n) => n.classList?.contains('h3cx-export-queue-empty'))[0];
+    const errorBanner = findAll(dialog, (n) => n.getAttribute?.('data-delivery-queue-error') === 'true')[0];
+    const retryPollBtn = findAll(dialog, (n) => n.getAttribute?.('data-delivery-queue-retry-poll') === 'true')[0];
+
+    // Initial poll failed -> error banner visible, empty state hidden, count shows '—'
+    assert.equal(errorBanner.hidden, false);
+    assert.equal(emptyEl.hidden, true, 'Empty state must stay hidden on initial poll failure');
+    assert.equal(countBadge.textContent, '—', 'Count badge must show dash instead of 0 on initial poll failure');
+
+    // Trigger 2nd failure so backoff reaches 4000ms
+    const timer1 = scheduled.filter((e) => !e.cleared).at(-1);
+    assert.equal(timer1.ms, 2000);
+    timer1.cleared = true;
+    timer1.fn();
+    await flush();
+    const timer2 = scheduled.filter((e) => !e.cleared).at(-1);
+    assert.equal(timer2.ms, 4000);
+
+    // Click Retry now -> button immediately disables with aria-busy="true" and Retrying…
+    clickEl(retryPollBtn);
+    assert.equal(retryPollBtn.disabled, true, 'Retry now disables while manual retry is in flight');
+    assert.equal(retryPollBtn.getAttribute('aria-busy'), 'true');
+    assert.equal(retryPollBtn.textContent, 'Retrying…');
+
+    // Fail the manual retry -> consecutiveErrors was reset to 0, so backoff restarts at 2000ms
+    resolveManualRetry({ok: false, error: 'Still unavailable'});
+    await flush();
+    assert.equal(retryPollBtn.disabled, false);
+    assert.equal(retryPollBtn.getAttribute('aria-busy'), 'false');
+    assert.equal(retryPollBtn.textContent, 'Retry now');
+    const timer3 = scheduled.filter((e) => !e.cleared).at(-1);
+    assert.equal(timer3.ms, 2000, 'Manual retry resets backoff exponent so next failure starts at 2000ms');
+
+    studio.closeExportDialog();
+  } finally {
+    studio._deliveryQueueController?.stop?.();
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+  }
 });
 
 
