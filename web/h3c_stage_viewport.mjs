@@ -265,6 +265,14 @@ const CSS = `
     min-height: 36px; height: 36px; font-size: 12px;
   }
 }
+@media (forced-colors: active) {
+  .h3csp-select {
+    border-color: ButtonBorder; background: Canvas; color: CanvasText;
+  }
+  .h3csp-guide-line, .h3csp-guide-rect, .h3csp-guide-rect-inner, .h3csp-guide-center {
+    stroke: CanvasText;
+  }
+}
 `;
 
 export function ensureStageViewportStyle() {
@@ -484,6 +492,7 @@ export class StageViewportController {
   }
 
   setViewerZoom(zoom, {emit = true} = {}) {
+    if (this._destroyed) return;
     const next = normalizeViewerZoom(zoom);
     if (next !== 'fit' && this._isPanInteractionBlocked()) {
       this.syncControls();
@@ -503,6 +512,7 @@ export class StageViewportController {
   }
 
   resetViewerZoom({emit = true} = {}) {
+    if (this._destroyed) return false;
     const hadZoomOrPan = this.isZoomedOrPanned;
     const zoomChanged = this._viewerZoom !== 'fit';
     this._viewerZoom = 'fit';
@@ -519,6 +529,7 @@ export class StageViewportController {
   }
 
   setViewerGuide(guide, {emit = true} = {}) {
+    if (this._destroyed) return;
     const next = normalizeViewerGuide(guide);
     const changed = next !== this._viewerGuide;
     this._viewerGuide = next;
@@ -593,6 +604,7 @@ export class StageViewportController {
   }
 
   syncLayout() {
+    if (this._destroyed) return;
     const {width: sw, height: sh} = this._measureBoundsForPan();
     const {width: vw, height: vh} = this._resolveActiveVideoDims();
     const contentRect = computeViewerContentRect(sw, sh, vw, vh);
@@ -821,6 +833,15 @@ export class SingleClipStage {
       if (!this._destroyed) this.syncViewerLayout();
     };
     this.video?.addEventListener?.('loadedmetadata', this._onLoadedMetadata);
+
+    this._onStageClickCapture = (event) => {
+      if (this._destroyed) return;
+      if (this._viewportController?.consumeSuppressedStageClick?.()) {
+        event?.preventDefault?.();
+        event?.stopPropagation?.();
+      }
+    };
+    this._stage?.addEventListener?.('click', this._onStageClickCapture, true);
   }
 
   get _zoomSelect() { return this._viewportController?.zoomSelect ?? null; }
@@ -836,18 +857,22 @@ export class SingleClipStage {
   }
 
   setViewerZoom(zoom, opts) {
+    if (this._destroyed) return;
     this._viewportController?.setViewerZoom(zoom, opts);
   }
 
   resetViewerZoom(opts) {
+    if (this._destroyed) return false;
     return this._viewportController?.resetViewerZoom(opts) ?? false;
   }
 
   setViewerGuide(guide, opts) {
+    if (this._destroyed) return;
     this._viewportController?.setViewerGuide(guide, opts);
   }
 
   syncViewerLayout() {
+    if (this._destroyed) return;
     this._viewportController?.syncLayout();
   }
 
@@ -865,11 +890,16 @@ export class SingleClipStage {
   destroy() {
     if (this._destroyed) return;
     this._destroyed = true;
+    if (this._stage && this._onStageClickCapture) {
+      try { this._stage.removeEventListener?.('click', this._onStageClickCapture, true); } catch { /* ignore */ }
+      this._onStageClickCapture = null;
+    }
     if (this.video && this._onLoadedMetadata) {
       try { this.video.removeEventListener?.('loadedmetadata', this._onLoadedMetadata); } catch { /* ignore */ }
       this._onLoadedMetadata = null;
     }
     this.release();
     this._viewportController?.destroy();
+    this._viewportController = null;
   }
 }

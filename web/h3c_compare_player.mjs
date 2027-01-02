@@ -9,7 +9,7 @@ import { seedValue } from './h3c_project.mjs?v=13b1a5354f5a';
 import * as model from './h3c_timeline_model.mjs?v=a8d94bf08c82';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
 import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper } from './h3c_partial_video.mjs?v=5811a77080bc';
-import { createGuideSvgElement, StageViewportController } from './h3c_stage_viewport.mjs?v=46b054f22c18';
+import { createGuideSvgElement, StageViewportController } from './h3c_stage_viewport.mjs?v=91c4a50e9bc7';
 
 const STYLE_ID = 'h3ccmp-style';
 export const DRIFT_THRESHOLD_SEC = 0.06;
@@ -57,14 +57,6 @@ const CSS = `
 .h3ccmp-root[data-layout="wipe"] .h3ccmp-stage {
   cursor: col-resize;
 }
-.h3ccmp-root[data-layout="wipe"] .h3ccmp-stage.is-pannable,
-.h3ccmp-root .h3ccmp-stage.is-pannable {
-  cursor: grab;
-}
-.h3ccmp-root[data-layout="wipe"] .h3ccmp-stage.is-panning,
-.h3ccmp-root .h3ccmp-stage.is-panning {
-  cursor: grabbing;
-}
 .h3ccmp-root[data-layout="wipe"] .h3ccmp-pane-left {
   z-index: 1;
   clip-path: inset(0 calc(100% - var(--h3ccmp-wipe)) 0 0);
@@ -84,6 +76,16 @@ const CSS = `
 .h3ccmp-root[data-layout="side-by-side"] .h3ccmp-pane-right { order: 2; }
 .h3ccmp-root[data-layout="side-by-side"] .h3ccmp-divider { display: none !important; }
 .h3ccmp-root[data-layout="flip"] .h3ccmp-stage { cursor: pointer; }
+.h3ccmp-root[data-layout="wipe"] .h3ccmp-stage.is-pannable,
+.h3ccmp-root[data-layout="flip"] .h3ccmp-stage.is-pannable,
+.h3ccmp-root .h3ccmp-stage.is-pannable {
+  cursor: grab;
+}
+.h3ccmp-root[data-layout="wipe"] .h3ccmp-stage.is-panning,
+.h3ccmp-root[data-layout="flip"] .h3ccmp-stage.is-panning,
+.h3ccmp-root .h3ccmp-stage.is-panning {
+  cursor: grabbing;
+}
 .h3ccmp-root[data-layout="flip"] .h3ccmp-pane {
   position: absolute; inset: 0; clip-path: none;
 }

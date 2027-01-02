@@ -60,6 +60,24 @@ function enhanceNode(node, tag) {
 document.createElement = (tag) => enhanceNode(baseCreateElement(tag), tag);
 
 const winListeners = new Map();
+const docListeners = new Map();
+const baseDocAdd = document.addEventListener?.bind(document);
+const baseDocRemove = document.removeEventListener?.bind(document);
+document.addEventListener = (type, fn, opts) => {
+  if (!docListeners.has(type)) docListeners.set(type, []);
+  docListeners.get(type).push(fn);
+  baseDocAdd?.(type, fn, opts);
+};
+document.removeEventListener = (type, fn, opts) => {
+  docListeners.set(type, (docListeners.get(type) ?? []).filter((f) => f !== fn));
+  baseDocRemove?.(type, fn, opts);
+};
+function totalListenerCount(map) {
+  let count = 0;
+  for (const list of map.values()) count += list.length;
+  return count;
+}
+
 globalThis.window = {
   addEventListener(type, fn) {
     if (!winListeners.has(type)) winListeners.set(type, []);
@@ -74,10 +92,16 @@ globalThis.window = {
   },
 };
 
-const {SingleClipStage} = await import('../../web/h3c_stage_viewport.mjs');
+const {
+  SingleClipStage,
+  StageViewportController,
+  computeViewerContentRect,
+  ensureStageViewportStyle,
+} = await import('../../web/h3c_stage_viewport.mjs');
 const {SequencePlayer} = await import('../../web/h3c_sequence_player.mjs');
 const {ComparePlayer} = await import('../../web/h3c_compare_player.mjs');
 const {Studio} = await import('../../web/h3c_studio.mjs');
+const {PatchInspector} = await import('../../web/h3c_patch_inspector.mjs');
 
 function mockRect(el, width, height, left = 0, top = 0) {
   el.getBoundingClientRect = () => ({left, top, width, height, right: left + width, bottom: top + height});
@@ -376,4 +400,304 @@ test('Studio preserves layout.viewerZoom and layout.viewerGuide across Sequence,
 
   studio.setScreen();
   assert.equal(studio.videoStage, null);
+});
+
+test('SingleClipStage suppresses post-pan capture-phase clicks without blocking normal clicks', () => {
+  const video = document.createElement('video');
+  video.videoWidth = 1280;
+  video.videoHeight = 720;
+  const stage = new SingleClipStage(video, {viewerZoom: 2});
+  mockRect(stage._stage, 800, 450);
+  stage.syncViewerLayout();
+
+  // Drag >= 4px to arm click suppression
+  stage._stage.dispatchEvent({type: 'pointerdown', button: 0, pointerId: 3, clientX: 200, clientY: 200});
+  stage._stage.dispatchEvent({type: 'pointermove', pointerId: 3, clientX: 240, clientY: 215, preventDefault() {}});
+  stage._stage.dispatchEvent({type: 'pointerup', pointerId: 3});
+
+  let prevented = false;
+  let stopped = false;
+  stage._stage.dispatchEvent({
+    type: 'click',
+    preventDefault() { prevented = true; },
+    stopPropagation() { stopped = true; },
+  });
+  assert.equal(prevented, true, 'post-pan click must be prevented in capture phase');
+  assert.equal(stopped, true, 'post-pan click must stop propagation in capture phase');
+
+  // Subsequent normal click is not suppressed
+  prevented = false;
+  stopped = false;
+  stage._stage.dispatchEvent({
+    type: 'click',
+    preventDefault() { prevented = true; },
+    stopPropagation() { stopped = true; },
+  });
+  assert.equal(prevented, false);
+  assert.equal(stopped, false);
+
+  stage.destroy();
+});
+
+test('SingleClipStage.destroy(), ComparePlayer.destroy(), and StageViewportController.destroy() clean up observers, listeners, videos, and are post-destroy no-ops', () => {
+  const baseWin = totalListenerCount(winListeners);
+  const baseDoc = totalListenerCount(docListeners);
+  const baseFullscreen = (docListeners.get('fullscreenchange') ?? []).length;
+
+  // 1) SingleClipStage
+  const obsStartSingle = activeObservers.length;
+  const singlePrefs = [];
+  const video = document.createElement('video');
+  video.src = '/view/take1.mp4';
+  video.play();
+  assert.equal(video.paused, false);
+  const single = new SingleClipStage(video, {
+    viewerZoom: 2,
+    viewerGuide: 'thirds',
+    onViewerPrefsChange: (p) => singlePrefs.push(p),
+  });
+  assert.ok(activeObservers.length > obsStartSingle);
+  assert.ok((docListeners.get('fullscreenchange') ?? []).length > baseFullscreen);
+
+  single.destroy();
+  for (const obs of activeObservers.slice(obsStartSingle)) {
+    assert.equal(obs.disconnected, true, 'SingleClipStage ResizeObserver must disconnect on destroy');
+  }
+  assert.equal(totalListenerCount(winListeners), baseWin, 'SingleClipStage must leak zero window listeners');
+  assert.equal(totalListenerCount(docListeners), baseDoc, 'SingleClipStage must leak zero document listeners');
+  assert.equal((docListeners.get('fullscreenchange') ?? []).length, baseFullscreen);
+  assert.equal(video.src, '');
+  assert.equal(video.paused, true);
+  assert.equal(single._viewportController, null);
+
+  // Post-destroy calls must be safe no-ops
+  const prefCountBeforeSingle = singlePrefs.length;
+  single.setViewerZoom(4);
+  single.setViewerGuide('safe');
+  assert.equal(single.resetViewerZoom(), false);
+  single.syncViewerLayout();
+  assert.equal(singlePrefs.length, prefCountBeforeSingle);
+  assert.equal(single.viewerZoom, 'fit');
+  assert.equal(single.viewerGuide, 'off');
+
+  // 2) Direct StageViewportController post-destroy no-op safety
+  const ctrlPrefs = [];
+  const ctrlStage = document.createElement('div');
+  const ctrlViewport = document.createElement('div');
+  const ctrl = new StageViewportController({
+    stage: ctrlStage,
+    getTransformTargets: () => [ctrlViewport],
+    viewerZoom: 2,
+    viewerGuide: 'thirds',
+    onPrefsChange: (p) => ctrlPrefs.push(p),
+  });
+  ctrl.destroy();
+  const ctrlPrefCount = ctrlPrefs.length;
+  ctrl.setViewerZoom(4);
+  ctrl.setViewerGuide('crosshair');
+  assert.equal(ctrl.resetViewerZoom(), false);
+  ctrl.syncLayout();
+  assert.equal(ctrlPrefs.length, ctrlPrefCount);
+  assert.equal(ctrl.viewerZoom, 2);
+  assert.equal(ctrl.viewerGuide, 'thirds');
+  assert.equal(totalListenerCount(winListeners), baseWin);
+  assert.equal(totalListenerCount(docListeners), baseDoc);
+
+  // 3) ComparePlayer
+  const obsStartCmp = activeObservers.length;
+  const cmpPrefs = [];
+  const cmp = new ComparePlayer({
+    srcA: '/view/a.mp4',
+    srcB: '/view/b.mp4',
+    viewerZoom: 2,
+    viewerGuide: 'safe',
+    onViewerPrefsChange: (p) => cmpPrefs.push(p),
+  });
+  cmp.videoA.play();
+  cmp.videoB.play();
+  assert.equal(cmp.videoA.paused, false);
+  assert.equal(cmp.videoB.paused, false);
+  assert.ok(activeObservers.length > obsStartCmp);
+  assert.ok((docListeners.get('fullscreenchange') ?? []).length > baseFullscreen);
+
+  cmp.destroy();
+  for (const obs of activeObservers.slice(obsStartCmp)) {
+    assert.equal(obs.disconnected, true, 'ComparePlayer ResizeObserver must disconnect on destroy');
+  }
+  assert.equal(totalListenerCount(winListeners), baseWin, 'ComparePlayer must leak zero window listeners');
+  assert.equal(totalListenerCount(docListeners), baseDoc, 'ComparePlayer must leak zero document listeners');
+  assert.equal((docListeners.get('fullscreenchange') ?? []).length, baseFullscreen);
+  assert.equal(cmp.videoA.src, '');
+  assert.equal(cmp.videoA.paused, true);
+  assert.equal(cmp.videoB.src, '');
+  assert.equal(cmp.videoB.paused, true);
+
+  const prefCountBeforeCmp = cmpPrefs.length;
+  cmp.setViewerZoom(4);
+  cmp.setViewerGuide('crosshair');
+  assert.equal(cmp.resetViewerZoom(), false);
+  cmp.syncViewerLayout();
+  assert.equal(cmpPrefs.length, prefCountBeforeCmp);
+});
+
+test('Studio._alignStageMaskPreview tracks videoStage._stage relative to studio.stage', () => {
+  const studio = Object.create(Studio.prototype);
+  studio.root = document.createElement('div');
+  studio.stage = document.createElement('div');
+  studio.screen = document.createElement('div');
+  studio.stage.append(studio.screen);
+  studio.stageMaskPreview = document.createElement('canvas');
+  studio.stage.append(studio.stageMaskPreview);
+  studio.layout = {viewerZoom: 'fit', viewerGuide: 'off'};
+  studio._scheduleSaveLayout = () => {};
+  studio.syncPlayhead = () => {};
+  studio.syncTransport = () => {};
+  studio.syncVideoLoop = () => {};
+  studio.effectiveLoopPlayback = () => false;
+  studio._effectivePlaybackRate = () => 1;
+  studio.syncStageMaskPreview = () => {};
+  studio.patchInspector = {_maskOpen: false};
+  studio._stageAnnotations = {isOpen: () => false};
+
+  studio.showVideo('/view/take1.mp4', {view: 'take', box: 'c1'});
+  assert.ok(studio.videoStage);
+
+  studio.stage.clientLeft = 2;
+  studio.stage.clientTop = 1;
+  mockRect(studio.stage, 800, 489, 10, 20);
+  // SingleClipStage._stage is 39px shorter than studio.stage due to .h3csv-controls
+  mockRect(studio.videoStage._stage, 800, 450, 12, 21);
+
+  studio._alignStageMaskPreview(studio.activeVideo());
+  assert.equal(studio.stageMaskPreview.style.left, '0px');
+  assert.equal(studio.stageMaskPreview.style.top, '0px');
+  assert.equal(studio.stageMaskPreview.style.right, 'auto');
+  assert.equal(studio.stageMaskPreview.style.bottom, 'auto');
+  assert.equal(studio.stageMaskPreview.style.width, '800px');
+  assert.equal(studio.stageMaskPreview.style.height, '450px');
+
+  // Resizing videoStage._stage updates stageMaskPreview rect
+  mockRect(studio.videoStage._stage, 640, 360, 12, 21);
+  studio._stageMaskLayoutDirty = true;
+  studio._alignStageMaskPreview(studio.activeVideo());
+  assert.equal(studio.stageMaskPreview.style.width, '640px');
+  assert.equal(studio.stageMaskPreview.style.height, '360px');
+
+  studio.setScreen();
+});
+
+test('PatchInspector.openMaskEditor aligns interactive mask canvas container to SingleClipStage._stage with matching contain-rect geometry', () => {
+  const baseWin = totalListenerCount(winListeners);
+  const studio = Object.create(Studio.prototype);
+  studio.root = document.createElement('div');
+  studio.stage = document.createElement('div');
+  studio.screen = document.createElement('div');
+  studio.stage.append(studio.screen);
+  studio.layout = {viewerZoom: 'fit', viewerGuide: 'off'};
+  studio._scheduleSaveLayout = () => {};
+  studio.syncPlayhead = () => {};
+  studio.syncTransport = () => {};
+  studio.syncVideoLoop = () => {};
+  studio.effectiveLoopPlayback = () => false;
+  studio._effectivePlaybackRate = () => 1;
+  studio.syncStageMaskPreview = () => {};
+  studio.setForceBaseTake = () => {};
+  studio._stageAnnotations = {isOpen: () => false};
+
+  studio.showVideo('/view/take1.mp4', {view: 'take', box: 'c1'});
+  const video = studio.activeVideo();
+  video.videoWidth = 1280;
+  video.videoHeight = 720;
+
+  studio.stage.clientLeft = 2;
+  studio.stage.clientTop = 1;
+  mockRect(studio.stage, 800, 498, 10, 20);
+  // SingleClipStage._stage sits above a 48px .h3csv-controls bar
+  mockRect(studio.videoStage._stage, 800, 450, 12, 21);
+
+  const patch = {
+    id: 'p1',
+    kind: 'ai_chunk',
+    in_frame: 0,
+    out_frame: 24,
+    prompt: 'Fix lamp',
+  };
+  const box = {id: 'c1', frames: 48, exact: true, prompt: 'Test', patches: [patch]};
+  const editor = {
+    state: {boxes: [box], settings: {width: 1280, height: 720}},
+    readOnly: false,
+    host: {timelineSize: () => [1280, 720]},
+    commit() {},
+  };
+  studio.host = {editor, timelineSize: () => [1280, 720]};
+
+  const inspector = new PatchInspector(studio);
+  inspector.target = {boxId: 'c1', patchId: 'p1'};
+  inspector._resolve = () => ({editor, box, patch, readOnly: false});
+  inspector.render = () => {};
+
+  const obsBefore = activeObservers.length;
+  inspector.openMaskEditor();
+
+  assert.equal(inspector._maskOverlayEl.parentNode, studio.stage);
+  const wrap = inspector._maskCanvasWrapEl;
+  assert.ok(wrap);
+  assert.equal(wrap.style.position, 'absolute');
+  assert.equal(wrap.style.left, '0px');
+  assert.equal(wrap.style.top, '0px');
+  assert.equal(wrap.style.width, '800px');
+  assert.equal(wrap.style.height, '450px');
+
+  // Contain-rect inside aligned canvasWrap matches SingleClipStage._stage contain-rect exactly
+  const stageContain = computeViewerContentRect(800, 450, 1280, 720);
+  const wrapContain = computeViewerContentRect(
+    parseFloat(wrap.style.width),
+    parseFloat(wrap.style.height),
+    inspector._maskCanvasEl.width,
+    inspector._maskCanvasEl.height,
+  );
+  assert.deepEqual(wrapContain, stageContain);
+
+  // ResizeObserver updates wrap geometry when SingleClipStage._stage resizes
+  mockRect(studio.videoStage._stage, 640, 390, 12, 21);
+  for (const obs of activeObservers.slice(obsBefore)) obs.trigger();
+  assert.equal(wrap.style.width, '640px');
+  assert.equal(wrap.style.height, '390px');
+
+  // loadedmetadata resizes canvas and re-aligns wrap
+  video.videoWidth = 720;
+  video.videoHeight = 1280;
+  mockRect(studio.videoStage._stage, 600, 410, 12, 21);
+  video.dispatchEvent({type: 'loadedmetadata'});
+  assert.equal(inspector._maskCanvasEl.width, 720);
+  assert.equal(inspector._maskCanvasEl.height, 1280);
+  assert.equal(wrap.style.width, '600px');
+  assert.equal(wrap.style.height, '410px');
+
+  inspector.closeMaskEditor({restoreFocus: false});
+  for (const obs of activeObservers.slice(obsBefore)) {
+    assert.equal(obs.disconnected, true, 'PatchInspector mask ResizeObserver must disconnect on close');
+  }
+  assert.equal(wrap.style.width, '');
+  assert.equal(wrap.style.height, '');
+  studio.setScreen();
+  assert.equal(totalListenerCount(winListeners), baseWin);
+});
+
+test('Shared stage viewport CSS includes forced-colors rules and ComparePlayer Flip layout preserves grab/grabbing cursors', () => {
+  ensureStageViewportStyle();
+  const stageCss = document.getElementById('h3csv-style')?.textContent ?? '';
+  assert.match(stageCss, /@media\s*\(forced-colors:\s*active\)/);
+  assert.match(stageCss, /\.h3csp-select\s*\{[^}]*border-color:\s*ButtonBorder/i);
+  assert.match(stageCss, /\.h3csp-guide-line,\s*\.h3csp-guide-rect,\s*\.h3csp-guide-rect-inner,\s*\.h3csp-guide-center\s*\{[^}]*stroke:\s*CanvasText/i);
+
+  const cmp = new ComparePlayer({srcA: '/view/a.mp4', srcB: '/view/b.mp4'});
+  const cmpCss = document.getElementById('h3ccmp-style')?.textContent ?? '';
+  const flipCursorIdx = cmpCss.indexOf('.h3ccmp-root[data-layout="flip"] .h3ccmp-stage { cursor: pointer; }');
+  const flipPannableIdx = cmpCss.indexOf('.h3ccmp-root[data-layout="flip"] .h3ccmp-stage.is-pannable');
+  const flipPanningIdx = cmpCss.indexOf('.h3ccmp-root[data-layout="flip"] .h3ccmp-stage.is-panning');
+  assert.ok(flipCursorIdx >= 0, 'flip layout base cursor rule must exist');
+  assert.ok(flipPannableIdx > flipCursorIdx, 'flip layout .is-pannable cursor rule must come after base flip cursor rule');
+  assert.ok(flipPanningIdx > flipCursorIdx, 'flip layout .is-panning cursor rule must come after base flip cursor rule');
+  cmp.destroy();
 });

@@ -28,7 +28,7 @@ import {
   clampViewerPan,
   createGuideSvgElement,
   StageViewportController,
-} from './h3c_stage_viewport.mjs?v=46b054f22c18';
+} from './h3c_stage_viewport.mjs?v=91c4a50e9bc7';
 
 export {
   VIEWER_ZOOM_MIN,
@@ -147,26 +147,6 @@ const CSS = `
 .h3csp-gap-overlay {
   position: absolute; inset: 0; z-index: 3; background: #000; pointer-events: none;
 }
-.h3csp-guides {
-  position: absolute; inset: 0; width: 100%; height: 100%;
-  z-index: 4; pointer-events: none; overflow: visible;
-}
-.h3csp-guide-line {
-  stroke: rgba(255, 255, 255, 0.55); stroke-width: 1;
-  vector-effect: non-scaling-stroke; fill: none;
-}
-.h3csp-guide-rect {
-  stroke: rgba(255, 255, 255, 0.62); stroke-width: 1;
-  vector-effect: non-scaling-stroke; fill: none;
-}
-.h3csp-guide-rect-inner {
-  stroke: rgba(143, 188, 255, 0.72); stroke-width: 1;
-  stroke-dasharray: 5 4; vector-effect: non-scaling-stroke; fill: none;
-}
-.h3csp-guide-center {
-  stroke: rgba(255, 255, 255, 0.75); stroke-width: 1;
-  vector-effect: non-scaling-stroke; fill: none;
-}
 .h3csp-controls {
   flex: 0 0 auto; display: flex; align-items: center; gap: 6px;
   padding: 5px 8px; background: rgba(20, 22, 28, 0.94);
@@ -183,18 +163,6 @@ const CSS = `
 .h3csp-btn:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
 .h3csp-btn svg { width: 16px; height: 16px; }
 .h3csp-btn.is-muted { color: #e28b8b; }
-.h3csp-select {
-  flex: 0 0 auto; min-height: var(--h3c-target-min, 24px); height: 28px;
-  padding: 0 6px; border: 1px solid var(--h3c-border-control, #6b768c);
-  border-radius: 5px; background: #14161c; color: #dfe3ea;
-  font: inherit; font-size: 11px; font-variant-numeric: tabular-nums;
-  cursor: pointer;
-}
-.h3csp-select option { background: #14161c; color: #dfe3ea; }
-.h3csp-select:hover:not(:disabled) { background: #222632; }
-.h3csp-select:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
-.h3csp-zoom-select { min-width: 58px; }
-.h3csp-guide-select { min-width: 82px; }
 .h3csp-scrubber-wrap {
   position: relative; flex: 1 1 auto; min-width: 60px;
   display: flex; align-items: center; height: 24px;
@@ -241,14 +209,6 @@ const CSS = `
   }
   .h3csp-root .h3csp-mute {
     margin-left: auto;
-  }
-}
-@media (forced-colors: active) {
-  .h3csp-select {
-    border-color: ButtonBorder; background: Canvas; color: CanvasText;
-  }
-  .h3csp-guide-line, .h3csp-guide-rect, .h3csp-guide-rect-inner, .h3csp-guide-center {
-    stroke: CanvasText;
   }
 }
 `;
