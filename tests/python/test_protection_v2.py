@@ -1100,6 +1100,114 @@ class SymmetricEndingFeatherTest(unittest.TestCase):
                 for a, b in zip(span_mids, span_mids[1:]):
                     self.assertGreaterEqual(b, a - 1e-4)
 
+    def test_post_cut_suffix_pinned_anchors_full_and_photometric_to_end_stats(self):
+        torch.manual_seed(508)
+        t = 16
+        # (a) Full mode (match_mean=True): post-cut suffix-pinned run anchors mean strictly to end_mean
+        #     across all tokens, including early lead-in tokens outside SEAM_FEATHER_TOKENS.
+        anchor = torch.full((1, 24, 10, 6, 6), -1.2) + torch.randn(1, 24, 10, 6, 6) * 0.15
+        end_vid = torch.full((1, 24, 7, 6, 6), 1.2) + torch.randn(1, 24, 7, 6, 6) * 0.15
+        stats = protection.compute_phase_stats(anchor, abs_offset=0)
+        end_stats = protection.compute_ending_head_stats(end_vid, abs_offset=t)
+        gen = torch.zeros(1, 24, t, 6, 6)
+
+        out_full_cut = protection._stabilize_video(
+            gen, stats, abs_offset=0, strength=1.0, mean_strength=1.0, match_mean=True,
+            tail_stats=None, end_stats=end_stats, same_shot=False,
+            seam_feather=0, end_feather=protection.SEAM_FEATHER_TOKENS,
+            seam_ramp=0, end_ramp=protection.SEAM_RAMP_TOKENS, local_mean=True,
+        )
+        for k in (0, 1, 4, 7, 11, 15):
+            phase = 0 if k % 5 == 0 else 1
+            expected = end_stats[phase].mean.mean().item()
+            self.assertLess(abs(out_full_cut[:, :, k].mean().item() - expected), 0.15)
+
+        # Single-token span (t=1) anchors strictly to end_mean when same_shot=False.
+        end_stats_1 = protection.compute_ending_head_stats(end_vid, abs_offset=1)
+        out_full_1 = protection._stabilize_video(
+            torch.zeros(1, 24, 1, 6, 6), stats, abs_offset=0, strength=1.0, mean_strength=1.0, match_mean=True,
+            tail_stats=None, end_stats=end_stats_1, same_shot=False,
+            seam_feather=0, end_feather=protection.SEAM_FEATHER_TOKENS,
+            seam_ramp=0, end_ramp=protection.SEAM_RAMP_TOKENS, local_mean=True,
+        )
+        self.assertLess(abs(out_full_1[:, :, 0].mean().item() - end_stats_1[0].mean.mean().item()), 0.15)
+
+        # open_ramp weighting is preserved when seam_ramp > 0.
+        out_full_ramp = protection._stabilize_video(
+            gen, stats, abs_offset=0, strength=1.0, mean_strength=1.0, match_mean=True,
+            tail_stats=None, end_stats=end_stats, same_shot=False,
+            seam_feather=0, end_feather=protection.SEAM_FEATHER_TOKENS,
+            seam_ramp=2, end_ramp=protection.SEAM_RAMP_TOKENS, local_mean=True,
+        )
+        self.assertGreater(out_full_ramp[:, :, 0].mean().item(), 0.25)
+        self.assertLess(out_full_ramp[:, :, 0].mean().item(), out_full_ramp[:, :, 2].mean().item() - 0.5)
+
+        # Contrast with same_shot=True: early lead-in tokens outside end_feather still pull toward anc_mean.
+        out_full_same = protection._stabilize_video(
+            gen, stats, abs_offset=0, strength=1.0, mean_strength=1.0, match_mean=True,
+            tail_stats=None, end_stats=end_stats, same_shot=True,
+            seam_feather=0, end_feather=protection.SEAM_FEATHER_TOKENS,
+            seam_ramp=0, end_ramp=protection.SEAM_RAMP_TOKENS, local_mean=True,
+        )
+        self.assertLess(abs(out_full_same[:, :, 0].mean().item() - stats[0].mean.mean().item()), 0.15)
+        self.assertLess(abs(out_full_same[:, :, t - 1].mean().item() - end_stats[1].mean.mean().item()), 0.15)
+
+        # (b) Photometric mode (match_mean=False, photometric=True): post-cut suffix-pinned run anchors
+        #     t_mid and t_y15 strictly to end_mid and end_y15 across all tokens.
+        def make_clip(t_len, shadow_v, mid_v, hi_v):
+            rgb = torch.full((1, 3, t_len, 16, 8), mid_v)
+            rgb[:, :, :, :3, :] = shadow_v
+            rgb[:, :, :, 13:, :] = hi_v
+            return _latent_from_rgb_map(rgb)
+
+        root_lat = make_clip(10, shadow_v=-0.85, mid_v=-0.10, hi_v=0.55)
+        end_lat = make_clip(6, shadow_v=-0.45, mid_v=0.12, hi_v=0.55)
+        gen_lat = make_clip(t, shadow_v=-0.70, mid_v=0.00, hi_v=0.55)
+
+        p_root_stats = protection.compute_phase_stats(root_lat, abs_offset=0)
+        p_end_stats = protection.compute_ending_head_stats(end_lat, abs_offset=t)
+
+        out_photo_cut = protection._stabilize_video(
+            gen_lat, p_root_stats, abs_offset=0, strength=0.0, mean_strength=1.0,
+            match_mean=False, photometric=True,
+            tail_stats=None, end_stats=p_end_stats, same_shot=False,
+            seam_feather=0, end_feather=protection.SEAM_FEATHER_TOKENS,
+            seam_ramp=0, end_ramp=protection.SEAM_RAMP_TOKENS,
+        )
+        for k in (0, 1, 4, 7, 11, 15):
+            mid_k, y15_k, _ = protection._compute_rgb_photometric_stats(out_photo_cut[:, :, k:k + 1])
+            self.assertAlmostEqual(mid_k.mean().item(), 0.12, delta=0.02)
+            self.assertGreater(y15_k.item(), -0.60)
+
+        # Absent root_mid (e.g. minimal 4-tuple root stats) with end_mid present still anchors to end_mid / end_y15.
+        root_no_photo = {
+            p: (st[0], st[1], st[2], st[3]) for p, st in p_root_stats.items()
+        }
+        for same_shot_flag in (False, True):
+            out_no_root_mid = protection._stabilize_video(
+                gen_lat, root_no_photo, abs_offset=0, strength=0.0, mean_strength=1.0,
+                match_mean=False, photometric=True,
+                tail_stats=None, end_stats=p_end_stats, same_shot=same_shot_flag,
+                seam_feather=0, end_feather=protection.SEAM_FEATHER_TOKENS,
+                seam_ramp=0, end_ramp=protection.SEAM_RAMP_TOKENS,
+            )
+            mid_0, y15_0, _ = protection._compute_rgb_photometric_stats(out_no_root_mid[:, :, 0:1])
+            self.assertAlmostEqual(mid_0.mean().item(), 0.12, delta=0.02)
+            self.assertGreater(y15_0.item(), -0.60)
+
+        # Contrast with same_shot=True (root_mid present): early token feathers to root_mid, closing to end_mid.
+        out_photo_same = protection._stabilize_video(
+            gen_lat, p_root_stats, abs_offset=0, strength=0.0, mean_strength=1.0,
+            match_mean=False, photometric=True,
+            tail_stats=None, end_stats=p_end_stats, same_shot=True,
+            seam_feather=0, end_feather=protection.SEAM_FEATHER_TOKENS,
+            seam_ramp=0, end_ramp=protection.SEAM_RAMP_TOKENS,
+        )
+        mid_same_0, _, _ = protection._compute_rgb_photometric_stats(out_photo_same[:, :, 0:1])
+        mid_same_end, _, _ = protection._compute_rgb_photometric_stats(out_photo_same[:, :, t - 1:t])
+        self.assertAlmostEqual(mid_same_0.mean().item(), -0.10, delta=0.02)
+        self.assertAlmostEqual(mid_same_end.mean().item(), 0.12, delta=0.02)
+
     def test_patch_model_end_to_end_ending_true_and_none_invariance(self):
         torch.manual_seed(505)
         # (a) ending=True in both 'full' and 'photometric' modes preserves originals & ending_video bit-identically
