@@ -14,8 +14,8 @@ Add this optional graph node to stop progressive darkening, warm/green colour bu
 flowchart LR
     A["H3 Timeline<br/>segment + latent"] --> B["Resolve Clean Scene Root<br/>(same-scene anchor, never crosses<br/>plate change or fresh flashback)"]
     B --> C{"Clip Type?"}
-    C -->|"Continue / Visual-Memory Cut<br/>/ Visual Chunk Patch"| D["Protected Sampling Loop<br/>• Phase-aware x0 & memory stats<br/>• Dual-scale flat_mask HF damping<br/>• DiT Feature Guard (Veda-safe)<br/>• Optional tail_noise_aug"]
-    C -->|"Fresh Clip / Flashback /<br/>Audio Patch / GPU Flatten /<br/>Bridge / Layer"| E["Bit-Exact Pass-Through<br/>(keeps existing Disk Cache hits)"]
+    C -->|"Continue / Visual-Memory Cut<br/>/ Visual Chunk Patch /<br/>Anchored Bridge & Video Layer"| D["Protected Sampling Loop<br/>• Phase-aware x0 & memory stats<br/>• Dual-scale flat_mask HF damping<br/>• DiT Feature Guard (Veda-safe)<br/>• Optional tail_noise_aug"]
+    C -->|"Fresh Clip / Flashback /<br/>Audio Patch / GPU Flatten /<br/>Replacement / Unanchored Bridge or Layer"| E["Bit-Exact Pass-Through<br/>(keeps existing Disk Cache hits)"]
     D --> F["Restore Carried Prefix &<br/>Frozen Ends (carryErr = 0.0)"]
     F --> G["H3 Save Segment<br/>(verifies protection receipt)"]
     E --> G
@@ -47,14 +47,14 @@ Use the node's **returned segment** for Save Segment. Carried video/audio and an
 | **`full`** *(default)* | Aligns 24-channel mean, upper std, and dual-scale HF. | General continuing chains and same-scene visual-memory cuts. |
 | **`photometric`** | Anchors only **3D linear RGB** highlight (`p95`) and dark-shadow floor (`y_p15`, `< 25%` luminance) via Tikhonov pseudoinverse, leaving 21 geometry/motion channels untouched and auto-gating off across large scene shifts (`[0.22, 0.42]`). | Gentler seam luminance steps or pure highlight/shadow anchoring on cuts. |
 | **`contrast_only`** | Keeps free mean exposure unpulled while capping contrast and dual-scale HF overshoot. | Dark-into-bright camera pans where overall exposure should shift naturally. |
-| **`wavelet_ot`** | 2-level 2D Haar wavelet pyramid (`LL2`, `L2`, `L1`): aligns `LL2` midtones (`[p10..p85]`) via 16-direction 3D linear RGB Sliced-Wasserstein OT, equalizes radial corner vignette creep (`r > 0.75` vs `r < 0.45`), and damps `HH1` diagonal checkerboard crackle while keeping `LH1`/`HL1` edges crisp. | Stubborn corner vignette creep or diagonal checkerboard texture burn. |
+| **`wavelet_ot`** | 2-level 2D Haar wavelet pyramid (`LL2`, `L2`, `L1`): aligns `LL2` midtones (`[p10..p85]`) via 16-direction 3D linear RGB Sliced-Wasserstein OT (with per-token 1D Wasserstein barycenter interpolation toward ending anchors whenever `segment.ending_video` is present, such as bridges, dual-end patches, and loop-to-start clips), equalizes radial corner vignette creep (`r > 0.75` vs `r < 0.45`), and damps `HH1` diagonal checkerboard crackle while keeping `LH1`/`HL1` edges crisp. | Stubborn corner vignette creep or diagonal checkerboard texture burn. |
 
 ### Compatibility, Context Windows, and Disk Cache
 
 - **Turn off old Context noise first:** Context noise is a separate pixel-noise treatment and cannot be combined with this node.
 - **What stays protected vs passes through:**
-  - *Protected:* Continuing clips, `ctx = 0` visual-memory cuts (`scene`, `selected`, `cast`), and visual chunk patches (`ai_chunk` / `keyframe_chunk`, anchored directly to the host clip's own base segment latent).
-  - *Pass-through unchanged:* Arm D audio-only patches (`audio_patch`), GPU Flatten passes (**Flatten clip**), fresh clips (`box 1` or `new_scene` + `memory='off'` flashbacks), authored `plate_changes`, bridges, replacements, and legacy layers.
+  - *Protected:* Continuing clips, `ctx = 0` visual-memory cuts (`scene`, `selected`, `cast`), visual chunk patches (`ai_chunk` / `keyframe_chunk`, anchored directly to the host clip's own base segment latent), and bridges (`insert`, `flf2va`, `edit`) or video layers with a resolved clean native anchor (cross-scene bridges auto-switch `mode = "full"` → `"photometric"`, while explicit `"wavelet_ot"` stays `"wavelet_ot"`).
+  - *Pass-through unchanged:* Arm D audio-only patches (`audio_patch`), GPU Flatten passes (**Flatten clip**), fresh clips (`box 1` or `new_scene` + `memory='off'` flashbacks), authored `plate_changes`, `replacement` clips, and unanchored or imported bridges and layers.
 - **Context Windows (`on_context_windows = "auto"` default):** Coordinates with **H3 Context Windows** (and ComfyUI's native `MiniMaxH3ContextWindows`) in either wiring order. Single-window clips run full protection; multi-window continuing, spatially masked, and `cut_memory` (`strength > 0`) clips run **windowed protection** (full-tensor `post_cfg` `x0` and `h3c_memory` stabilization, window-aware `feature_guard`, `tail_noise_aug`, `seam_adapter`, and exact restoration; skips only `attention_balance`). Set `on_context_windows = "error"` to reject Context Windows with `ValueError`.
 - **H3 Disk Cache:** Active protection settings and the clean scene-root anchor stamp/digest are hashed into the cache key, and Save validates the serialized protection receipt against live settings and disk anchor. Pass-through runs keep existing cache hits regardless of protection parameter edits. Adding or toggling this node does not mark old takes outdated automatically—use **Regenerate** on affected clips. See [the node reference](../reference/nodes.md#h3-continuity-protection) and [first-pass cache](../output/first-pass-cache.md#continuity-protection).
 
@@ -156,7 +156,7 @@ Wire `BasicScheduler → H3 Sigmas Tail → sampler sigmas` (with the Timeline's
 
 ### H3 Continuation Model
 
-Routes continuing clips (and bridges) to a separate model or continuation LoRA. Also offers opt-in Veda-compatible **Context-Contrastive Spatio-Temporal Guidance (STG)** (`stg_scale > 0`, default `0.0` off) for CFG=1 distilled H3: during early structural steps (`stg_start = 0.10` to `stg_end = 0.38` on DiT `double_block` `stg_blocks = "28"`), `stg_mode = "context_contrast"` contrasts the clean prediction against a sub-pass with pooled prefix tokens (`"temporal_skip"` and `"hybrid"` also available), leaving frozen carried prefix tokens untouched (`carryErr = 0.0`). See [Nodes](../reference/nodes.md#h3-continuation-model).
+Routes continuing clips (and bridges) to a separate model or continuation LoRA. Also offers opt-in Veda-compatible **Context-Contrastive Spatio-Temporal Guidance (STG)** (`stg_scale > 0`, default `0.0` off) for CFG=1 distilled H3: during early structural steps (`stg_start = 0.10` to `stg_end = 0.38` on DiT `double_block` `stg_blocks = "28"`), `stg_mode = "context_contrast"` contrasts the clean prediction against a sub-pass with pooled prefix tokens (`"temporal_skip"` and `"hybrid"` also available), leaving frozen carried prefix tokens untouched (`carryErr = 0.0`). **H3 Clip LoRA Router** (`H3C_ClipLoraRouter`) exposes the same STG inputs (`stg_scale`, `stg_mode`, `stg_blocks`, `stg_start`, `stg_end`). See [H3 Continuation Model](../reference/nodes.md#h3-continuation-model) and [H3 Clip LoRA Router](../reference/nodes.md#h3-clip-lora-router).
 
 ## In the Studio
 
@@ -175,19 +175,26 @@ Changing **Context noise**, **Guide from the last frame**, **Audio continuation*
 
 ### Continuity weight status badges in Studio
 
-When Studio loads the LoRA library via `GET /h3c/loras`, the server attaches a `continuity_weights` array from `h3_continuity/weights/manifest.json` reporting on-disk availability, SHA-256 verification (`sha256_verified`), `compatible_nodes`, and `external_status` (including `"local_installed"` when an external LoRA without a manifest SHA-256 is detected locally in `ComfyUI/models/loras/`). Studio displays these status badges in three places:
+When Studio loads the LoRA library via `GET /h3c/loras`, the server attaches a `continuity_weights` array from `h3_continuity/weights/manifest.json` reporting on-disk availability, SHA-256 verification (`sha256_verified`), `compatible_nodes`, and `external_status` (including `"local_installed"` when an external LoRA without a manifest SHA-256 is detected locally in `ComfyUI/models/loras/`). Studio displays these status indicators in three places:
 
 - **Project settings → Long continuing chains:** Shows a status badge beside **VAE round-trip calibrator** for `h3_vae_roundtrip_calibrator_v1.safetensors`: **`Verified`** (installed in `h3_continuity/weights/` and SHA-256 matched), **`Unverified`** (present on disk, SHA-256 mismatch), or **`Missing`**.
-- **Clip Continuity → LoRA overrides:** Each matching continuity LoRA row displays an inline badge, and a **`Continuity weights:`** chip strip below the list summarizes the `dit_lora` catalog (`Seam LoRA` and `Anti-burn LoRA`) with hover tooltips showing file size, SHA-256 / `local_sha256`, and `compatible_nodes`.
-- **Bulk Inspector → Shared LoRAs:** Displays the same inline continuity LoRA verification badges on shared LoRA rows across multi-selected clips.
+- **Clip Continuity → LoRA overrides:** Each matching continuity LoRA row displays an inline badge, and a shared interactive **`Continuity weights:`** chip strip below the list shows clickable chips for `Seam LoRA`, `Anti-burn LoRA`, and `Seam adapter` (`h3_seam_transition_adapter_v1.safetensors`).
+- **Bulk Inspector → Clip LoRAs:** Displays the same inline continuity LoRA verification badges on uniform shared LoRA rows **and** mounts the same interactive **`Continuity weights:`** chip strip for both uniform and mixed multi-clip selections.
+
+Clicking or activating any chip toggles an inline detail popover (dismissible with `Escape` or an outside click) displaying:
+
+- **Metadata and setup status:** Storage (`Bundled` or `External`), file size, SHA-256 / `local_sha256` prefix, filename, a tone-styled setup notice (explaining whether a bundled LoRA is only in `h3_continuity/weights/` or installed in `ComfyUI/models/loras/`), and `Compatible nodes`.
+- **Copy actions:** **Copy source path** / **Copy path** and **Copy recipe** (when a training recipe is configured) with polite clipboard feedback.
+- **Quick-add (`Add to clip` / `Add to selected clips`):** Shown only for `dit_lora` entries (hidden for `seam_adapter`, which is loaded by `H3C_ContinuityProtection` / `H3C_SeamLatentPolish` rather than `lora_overrides`) and enabled only when the LoRA is installed in `ComfyUI/models/loras/` and the current selection is editable and includes at least one eligible clip (not read-only, imported, or freeze-frame). Quick-add preserves each eligible clip's existing `lora_overrides` stack (including custom strengths on mixed multi-clip selections) and skips clips that already contain that LoRA instead of adding duplicates; in Bulk Inspector, **Add shared LoRA** on mixed selections remains a separate explicit replace action.
 
 | Badge | Meaning |
 | --- | --- |
-| **`Verified · Router`** / **`Verified · Continuation only`** | Installed and SHA-256 verified against `h3_continuity/weights/manifest.json`. `Router` indicates `H3C_ClipLoraRouter` compatibility. |
-| **`Local · Router`** / **`Local · Continuation only`** | External weight found locally in `ComfyUI/models/loras/` with `external_status: "local_installed"` (no manifest SHA-256 recorded yet; hover tooltip shows the computed `local_sha256` prefix). |
+| **`Verified · Router`** / **`Verified · Continuation only`** | Installed in `ComfyUI/models/loras/` and SHA-256 verified against `h3_continuity/weights/manifest.json`. `Router` indicates `H3C_ClipLoraRouter` compatibility. |
+| **`Local · Router`** / **`Local · Continuation only`** | External weight found locally in `ComfyUI/models/loras/` with `external_status: "local_installed"` (no manifest SHA-256 recorded yet; the detail popover shows the computed `local_sha256` prefix). |
 | **`Unverified · Router`** / **`Unverified · Continuation only`** | Present on disk, but SHA-256 did not match `manifest.json`. |
-| **`Bundled · Not in models/loras`** / **`Not in models/loras`** | Available on disk (for example bundled in `h3_continuity/weights/`), but not installed in `ComfyUI/models/loras/` for per-clip `lora_overrides`. Bundled Seam LoRA is driven by `H3C_LearnedContinuity`'s `seam_lora_strength` unless copied to `ComfyUI/models/loras/`. |
+| **`Bundled · Not in models/loras`** / **`Not in models/loras`** | Available on disk (for example bundled in `h3_continuity/weights/`), but not installed in `ComfyUI/models/loras/` for per-clip `lora_overrides` (quick-add stays disabled until copied into `ComfyUI/models/loras/`). Bundled Seam LoRA is driven by `H3C_LearnedContinuity`'s `seam_lora_strength` unless copied to `ComfyUI/models/loras/`. |
 | **`External · Not installed`** | External weight (`unpublished` or missing from `ComfyUI/models/loras/`). Train with its YAML recipe (such as `configs/training/antiburn_universal_lora.yaml`) and copy the `.safetensors` file into `ComfyUI/models/loras/`. |
+| **`Verified`** / **`Unverified`** / **`Missing`** *(Calibrator & Seam adapter)* | Status for bundled non-LoRA continuity weights (`h3_vae_roundtrip_calibrator_v1.safetensors` and `h3_seam_transition_adapter_v1.safetensors`) in `h3_continuity/weights/`. |
 | **`Missing`** | Bundled weight is missing from `h3_continuity/weights/`. |
 
 To train custom weights, install external LoRAs into `ComfyUI/models/loras/`, or verify `manifest.json`, see [Training and continuity weights](training-and-weights.md).
@@ -213,8 +220,8 @@ See [Nodes](../reference/nodes.md#h3-learned-continuity-colab-weights), [H3 Seam
 
 Three opt-in sampling controls target ultra-long windows and multi-hop chains (all off by default for exact v3.0.x pass-through):
 
-- **`riflex_extrapolation` (`H3C_ContextWindows`):** Set `"auto"` (or `"on"`) when sampling single windows longer than H3's 362-frame training horizon to apply RIFLEx intrinsic temporal RoPE frequency extrapolation without periodic looping.
-- **`freenoise_window` (`H3C_Sequence` / `H3C_ContextWindows.freenoise`):** Phase-stratified (`t % 5`) local noise window rescheduling that preserves H3's `(1, 4, 4, 4, 4)` temporal phase structure across 30–60+ second continuations.
+- **`riflex_extrapolation` (`H3C_ContextWindows`):** Set `"auto"` (or `"on"`) when sampling clips or windows longer than H3's 362-frame training horizon to apply RIFLEx intrinsic temporal RoPE frequency extrapolation without periodic looping; RIFLEx still patches the model when `segment.frames > 362`, even when windowing is skipped.
+- **`freenoise_window` (`H3C_Sequence` / `H3C_ContinuationModel` / `H3C_ClipLoraRouter` / `H3C_ContextWindows.freenoise`):** Phase-stratified (`t % 5`) local noise window rescheduling that preserves H3's `(1, 4, 4, 4, 4)` temporal phase structure across 30–60+ second continuations (`H3C_ContinuationModel` and `H3C_ClipLoraRouter` both consume `segment.freenoise_window` automatically).
 - **`soft_prefix_sigma` & `soft_prefix_tail_tokens` (`H3C_Continue` + optional `model` / `H3C_ContinuityProtection`):** Setting `soft_prefix_sigma` in `(0.0, 0.08]` (typically `0.02–0.05` over the last `3` carried tokens) applies CausVid-style monotone tail-ramped prefix micro-uncertainty (paired with the 21-D orthogonal nullspace drift damper when `H3C_ContinuityProtection` is wired).
   - **Wire `H3 Continue`'s `model` output to the sampler/guider for nonzero `soft_prefix_sigma`:** Connecting `model → H3 Continue → sampler/guider` (or into downstream `H3C_ContinuityProtection`, which cleanly replaces the wrapper) attaches a lightweight `OUTER_SAMPLE` restorer that snaps carried prefix tokens back to exact anchors immediately at sampler exit so `VAEDecode`, `H3C_SeamLatentPolish`, and `H3C_SaveSegment` all see `carryErr = 0.0` and decoded MP4 frames stay synchronized with saved latents.
   - **Unchanged pass-through:** When `soft_prefix_sigma == 0.0` or on the first segment, `H3 Continue` passes `model` through untouched with zero wrapper overhead.
