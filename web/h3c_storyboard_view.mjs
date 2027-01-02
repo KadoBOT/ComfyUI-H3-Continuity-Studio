@@ -11,7 +11,7 @@ import * as videoLayers from './h3c_layers.mjs?v=a857f59032fa';
 import {
   buildContinuitySheetModel,
   sanitizeReportImageSrc,
-} from './h3c_continuity_sheet.mjs?v=40aa4a37ec5b';
+} from './h3c_continuity_sheet.mjs?v=f16ec6d8c738';
 import {
   applyVideoPitchPreserve,
   clampPlaybackRate,
@@ -1087,6 +1087,7 @@ export class StoryboardView {
     this._hoverTimer = null;
     this._editingPromptBoxId = null;
     this._selectingClip = false;
+    this._renderSeq = 0;
 
     injectStoryboardStyle();
     this.root = el('div', 'h3csb-root');
@@ -1232,7 +1233,23 @@ export class StoryboardView {
     if (changed) this.render();
   }
 
-  _closeColorPopover({ restoreFocus = false } = {}) {
+  resetForProject() {
+    this.closeColorPopover({ restoreFocus: false });
+    this.stopInlineVideo();
+    this._editingPromptBoxId = null;
+    this.filter = 'all';
+    this.colorFilters.clear();
+    for (const [key, btn] of Object.entries(this.filterButtons)) {
+      btn.setAttribute('aria-pressed', String(key === 'all'));
+    }
+    this.colorFilterButtons = {};
+    this.colorFilterGroup.replaceChildren();
+    this.colorFilterGroup.hidden = true;
+    if (this.active) this.render();
+  }
+
+  closeColorPopover({ restoreFocus = false } = {}) {
+    const wasOpen = Boolean(this._colorPopoverEl || this._colorPopoverCleanup || this._colorPopoverBoxId);
     if (this._colorPopoverCleanup) {
       try { this._colorPopoverCleanup(); } catch { /* ignore */ }
       this._colorPopoverCleanup = null;
@@ -1250,6 +1267,11 @@ export class StoryboardView {
     if (restoreFocus && prevTrigger && prevTrigger.isConnected !== false) {
       prevTrigger.focus?.();
     }
+    return wasOpen;
+  }
+
+  _closeColorPopover(opts) {
+    return this.closeColorPopover(opts);
   }
 
   _applyClipColor(clipIndex, boxId, color) {
@@ -1262,14 +1284,18 @@ export class StoryboardView {
       notifyShotTrackLocked(editor, lockInfo);
       return false;
     }
-    this._closeColorPopover();
+    this.closeColorPopover();
+    const renderSeqBefore = this._renderSeq;
     const changed = typeof editor.setClipsColor === 'function'
       ? editor.setClipsColor([clipIndex], color)
       : false;
-    this.render();
+    if (changed && this._renderSeq === renderSeqBefore) {
+      this.render();
+    }
     const liveTrigger = [...(this.bodyEl.querySelectorAll?.('.h3csb-color-trigger') ?? [])]
       .find((btn) => btn.dataset?.colorTrigger === boxId);
-    liveTrigger?.focus?.();
+    if (liveTrigger) liveTrigger.focus?.();
+    else this.titleEl?.focus?.();
     return Boolean(changed);
   }
 
@@ -1387,14 +1413,25 @@ export class StoryboardView {
         this._closeColorPopover({ restoreFocus: true });
       }
     };
+    const onViewportChange = () => {
+      this.closeColorPopover({ restoreFocus: false });
+    };
     if (typeof document !== 'undefined') {
       document.addEventListener?.('click', onDocClick);
       document.addEventListener?.('keydown', onDocKeydown);
+    }
+    this.bodyEl?.addEventListener?.('scroll', onViewportChange, { passive: true });
+    if (typeof window !== 'undefined') {
+      window.addEventListener?.('resize', onViewportChange);
     }
     this._colorPopoverCleanup = () => {
       if (typeof document !== 'undefined') {
         document.removeEventListener?.('click', onDocClick);
         document.removeEventListener?.('keydown', onDocKeydown);
+      }
+      this.bodyEl?.removeEventListener?.('scroll', onViewportChange);
+      if (typeof window !== 'undefined') {
+        window.removeEventListener?.('resize', onViewportChange);
       }
     };
 
@@ -1804,6 +1841,7 @@ export class StoryboardView {
   }
 
   render() {
+    this._renderSeq += 1;
     this.syncMobileHeader();
     const editor = this.editor;
     if (!editor) {

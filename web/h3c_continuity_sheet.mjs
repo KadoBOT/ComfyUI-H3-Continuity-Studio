@@ -1152,8 +1152,10 @@ export function renderStoryboardReportHtml(sheetModel, {
           + `</div>`
         : '';
 
-      const colorAttrs = clip.color
-        ? ` data-clip-color="${escapeHtml(clip.color)}" data-clip-color-name="${escapeHtml(clip.colorName)}" style="--h3c-clip-color:${escapeHtml(clip.color)}"`
+      const safeColor = model.normalizeClipColor(clip.color);
+      const safeColorName = safeColor ? (clip.colorName || model.clipColorName(safeColor)) : '';
+      const colorAttrs = safeColor
+        ? ` data-clip-color="${escapeHtml(safeColor)}" data-clip-color-name="${escapeHtml(safeColorName)}" style="--h3c-clip-color:${escapeHtml(safeColor)}"`
         : '';
 
       return `<article class="rpt-clip${clip.isFlagged ? ' is-flagged' : ''}" data-clip-id="${escapeHtml(clip.id)}"${colorAttrs}>`
@@ -2157,11 +2159,12 @@ export class ContinuitySheetModal {
     );
     card.dataset.boxId = clip.id;
     card.dataset.clipNumber = String(clip.clipNumber);
-    if (clip.color) {
-      card.dataset.clipColor = clip.color;
-      card.dataset.clipColorName = clip.colorName || model.clipColorName(clip.color);
-      if (typeof card.style?.setProperty === 'function') card.style.setProperty('--h3c-clip-color', clip.color);
-      else card.style['--h3c-clip-color'] = clip.color;
+    const safeColor = model.normalizeClipColor(clip.color);
+    if (safeColor) {
+      card.dataset.clipColor = safeColor;
+      card.dataset.clipColorName = clip.colorName || model.clipColorName(safeColor);
+      if (typeof card.style?.setProperty === 'function') card.style.setProperty('--h3c-clip-color', safeColor);
+      else card.style['--h3c-clip-color'] = safeColor;
     }
 
     const top = el('div', 'h3ccs-card-top');

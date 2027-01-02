@@ -73,7 +73,7 @@ import {
   createPixelTrackAdapter,
   bindPointerDrag,
 } from './h3c_timeline_interactions.mjs?v=4e0341a885b5';
-import { placeClip } from './h3c_track_editor.mjs?v=18680cd03241';
+import { placeClip } from './h3c_track_editor.mjs?v=e3c20c9f4415';
 import { formatLabelWithShortcut, normalizeShortcutMode, resolvePrefsInput } from './h3c_shortcuts.mjs?v=6b69e91a8cf8';
 import {
   applyClipRetimeEdit,
@@ -4035,9 +4035,15 @@ export class ExpandedTimeline {
       swatch.addEventListener('click', (e) => {
         e.stopPropagation();
         if (isLocked() || !validIndices.length) return;
-        editor.setClipsColor?.(validIndices, preset.color);
+        const composerSeqBefore = this._composerRenderSeq ?? 0;
+        const applied = editor.setClipsColor?.(validIndices, preset.color);
         sync(validIndices);
-        onApplied?.();
+        onApplied?.({
+          changed: applied !== false,
+          color: preset.color,
+          action: 'swatch',
+          composerRendered: (this._composerRenderSeq ?? 0) !== composerSeqBefore,
+        });
       });
       swatches.push(swatch);
       row.append(swatch);
@@ -4049,9 +4055,15 @@ export class ExpandedTimeline {
     clearBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       if (isLocked() || !validIndices.length) return;
-      editor.setClipsColor?.(validIndices, '');
+      const composerSeqBefore = this._composerRenderSeq ?? 0;
+      const applied = editor.setClipsColor?.(validIndices, '');
       sync(validIndices);
-      onApplied?.();
+      onApplied?.({
+        changed: applied !== false,
+        color: '',
+        action: 'clear',
+        composerRendered: (this._composerRenderSeq ?? 0) !== composerSeqBefore,
+      });
     });
     row.append(clearBtn);
     block.append(row);
@@ -8162,6 +8174,7 @@ export class ExpandedTimeline {
 
   _renderComposer({ focusPrimary = false } = {}) {
     if (!this._composerTarget) return;
+    this._composerRenderSeq = (this._composerRenderSeq ?? 0) + 1;
     const editor = this.editor;
     const state = editor.state;
     const readOnly = (editor.readOnly?.length ?? 0) > 0;
@@ -9687,7 +9700,16 @@ export class ExpandedTimeline {
     const colorControls = this._buildColorSwatchBlock([idx], {
       locked: Boolean(readOnly),
       lockTitle: trackLockMsg,
-      onApplied: () => this._renderComposer(),
+      onApplied: ({ changed = true, color = '', action = '', composerRendered = false } = {}) => {
+        if (changed && !composerRendered) this._renderComposer();
+        const scope = this._composerEl?.querySelector?.(`[data-more-color="${box.id}"]`);
+        if (!scope) return;
+        const swatches = [...(scope.querySelectorAll?.('.h3cet-color-swatch') ?? [])];
+        const target = action === 'swatch' && color
+          ? swatches.find((btn) => btn.dataset?.clipColor === color && !btn.disabled)
+          : swatches.find((btn) => !btn.disabled);
+        target?.focus?.();
+      },
     });
     colorField.append(colorControls.block);
     more.append(colorField);

@@ -275,10 +275,10 @@ const {
   formatSequenceTimecode,
   renderStoryboardReportHtml,
   sanitizeReportImageSrc,
-} = await import('../../web/h3c_continuity_sheet.mjs?v=40aa4a37ec5b');
-const { CheckPanel } = await import('../../web/h3c_check.mjs?v=2b413db5ec35');
-const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs?v=2b8c04dd170e');
-const { Studio } = await import('../../web/h3c_studio.mjs?v=7d292107af92');
+} = await import('../../web/h3c_continuity_sheet.mjs?v=f16ec6d8c738');
+const { CheckPanel } = await import('../../web/h3c_check.mjs?v=0510286762d2');
+const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs?v=f6b56cb75101');
+const { Studio } = await import('../../web/h3c_studio.mjs?v=1af513da4410');
 
 const thumbFile = (filename, v = '2026-12-26T05:00:00') => ({
   filename,
@@ -1623,6 +1623,41 @@ test('buildContinuitySheetModel propagates clip color and colorName and Continui
   assert.equal(cards[1].dataset.clipColorName, 'Green');
   assert.equal(cards[2].dataset.clipColor, undefined);
   modal.close({ restoreFocus: false });
+});
+
+test('renderStoryboardReportHtml and ContinuitySheetModal reject untrusted/malformed clip.color to prevent CSS injection', () => {
+  setupContinuityDom();
+  const state = {
+    version: 1,
+    boxes: [
+      { id: 'c1', frames: 48, exact: true, seed: 1, cut: true, new_scene: true, color: '#4EA1F3', prompt: 'Shot 1.' },
+      { id: 'c2', frames: 48, exact: true, seed: 2, cut: false, prompt: 'Shot 2.' },
+    ],
+  };
+  const { editor } = makeEditorHarness(state);
+  const sheet = buildContinuitySheetModel(editor);
+
+  // Inject synthetic untrusted CSS payload directly into sheetModel
+  sheet.clips[0].color = '#4EA1F3; background-image: url(https://evil.example/leak)';
+  sheet.clips[0].colorName = 'Injected';
+  sheet.clips[1].color = '#52c48a'; // valid lowercase hex should still normalize cleanly
+  sheet.clips[1].colorName = '';
+
+  const html = renderStoryboardReportHtml(sheet);
+  assert.doesNotMatch(html, /background-image|evil\.example/, 'Untrusted CSS payload must never appear in exported HTML');
+  assert.doesNotMatch(html, /data-clip-id="c1"[^>]*data-clip-color=/, 'Malformed clip.color omits data-clip-color');
+  assert.doesNotMatch(html, /data-clip-id="c1"[^>]*--h3c-clip-color/, 'Malformed clip.color omits inline style');
+  assert.match(html, /data-clip-id="c2"[^>]*data-clip-color="#52C48A"[^>]*data-clip-color-name="Green"[^>]*style="--h3c-clip-color:#52C48A"/);
+
+  // ContinuitySheetModal._renderClipCard must also reject malformed clip.color and normalize valid hex
+  const modal = new ContinuitySheetModal(editor);
+  const badCard = modal._renderClipCard(sheet.clips[0], sheet.scenes[0].rootClip);
+  assert.equal(badCard.dataset.clipColor, undefined, 'Modal card omits data-clip-color for malformed color');
+  assert.equal(badCard.style['--h3c-clip-color'] || badCard.style.getPropertyValue?.('--h3c-clip-color') || '', '');
+
+  const goodCard = modal._renderClipCard(sheet.clips[1], sheet.scenes[0].rootClip);
+  assert.equal(goodCard.dataset.clipColor, '#52C48A', 'Modal card normalizes valid lowercase hex');
+  assert.equal(goodCard.dataset.clipColorName, 'Green');
 });
 
 
