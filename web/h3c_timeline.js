@@ -1,9 +1,9 @@
-import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=edebca5869ac';
+import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=dc6d86f468d6';
 // Mounts the H3 Timeline face on H3C_Timeline nodes, edits the Timeline in the Studio, and keeps its status in sync
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
-import { freshProject } from './h3c_new_project.mjs?v=542f7c55b5af';
+import { freshProject } from './h3c_new_project.mjs?v=9a17b73e7147';
 import { app } from '../../scripts/app.js';
-import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=f21a9d5a6cf9';
+import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=9d822c9c5086';
 import { api } from '../../scripts/api.js';
 import {
   ProjectStoreClient,
@@ -47,23 +47,23 @@ import {
 } from './h3c_queue_feed.mjs?v=21397ccc972f';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=344fd0974f7d';
 import { createAsyncLock } from './h3c_async.mjs?v=0bfe6bac6bbe';
-import { studio } from './h3c_studio.mjs?v=259963783ec0';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=5134e4f2a83a';
+import { studio } from './h3c_studio.mjs?v=5a219020ec52';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=d28523d5dd42';
 import { computeStudioCapabilities, optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=ee9372d4ee7a';
 import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=57ebc74834cd';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=11f0ef4960a0';
-import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=3e77ebf437ce';
-import {referenceImageFile} from './h3c_reference_sources.mjs?v=7e51ff2a91a2';
-import { pictureRefs } from './h3c_pictures.mjs?v=b7de75004a4e';
-import { voiceRefs } from './h3c_voices.mjs?v=ea8d0287c947';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=1eed8e988be7';
+import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=0daa5676a46c';
+import {referenceImageFile} from './h3c_reference_sources.mjs?v=36ccb285b4f2';
+import { pictureRefs } from './h3c_pictures.mjs?v=707627bcf0a5';
+import { voiceRefs } from './h3c_voices.mjs?v=4b5d39ba88a5';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=484d42e99041';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=6eee12c72f38';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=1c3f24d2f9fb';
-import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=066a6097e68d';
-import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=64864f3aced7';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=1e6c03c3666b';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=c87c59778856';
+import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=64e47611fb54';
+import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=732c8dc9e7e9';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
-import {registerProjectAssets} from './h3c_project_assets.mjs?v=17a282ac819c';
-import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=a95ce4ce3274';
+import {registerProjectAssets} from './h3c_project_assets.mjs?v=5b0097d423fc';
+import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=1a2630e754ae';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
 import {openConfirmDialog} from './h3c_confirm_dialog.mjs?v=5497b187c813';
 import {findClipLoraRouter, compiledClipLoraRouter, wireClipLoraRouterGraph} from './h3c_lora_router.mjs?v=8ffbbc5ce28e';

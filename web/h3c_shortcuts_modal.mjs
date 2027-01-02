@@ -4,11 +4,11 @@ import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { wireRadioGroup } from './h3c_a11y.mjs?v=07682f0adb7b';
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
-import { icon } from './h3c_icons.mjs?v=614983894ecd';
-import { exportedVideo, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=e05f5337f24d';
-import { AUDIO_VOLUME_KEYFRAMES_MAX, FPS, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=3e77ebf437ce';
-import { canGenerativeExtend } from './h3c_generative_extend.mjs?v=32f20319b398';
-import { addAudioClipKeyframeAtPlayhead, commitAudioMixEdit, highlightAudioKeyframeNode } from './h3c_audio_mix_overlay.mjs?v=35272518b031';
+import { icon } from './h3c_icons.mjs?v=16b364896c84';
+import { exportedVideo, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=e1280e8604a0';
+import { AUDIO_VOLUME_KEYFRAMES_MAX, FPS, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=0daa5676a46c';
+import { canGenerativeExtend } from './h3c_generative_extend.mjs?v=7e2b37e1ac21';
+import { addAudioClipKeyframeAtPlayhead, commitAudioMixEdit, highlightAudioKeyframeNode } from './h3c_audio_mix_overlay.mjs?v=c44fd4b595d0';
 import * as tracks from './h3c_tracks.mjs?v=f03e4eec6bae';
 import {
   DEFAULT_KEYMAP,
@@ -2066,7 +2066,12 @@ export function buildStudioCommands(studio) {
         const target = clips.find((c) => c.slot === selectedSlot) ?? clips[0];
         if (target && tracks.isAudioClipOnLockedTrack(editor?.state, target)) return false;
         const kfCount = Array.isArray(target?.volume_keyframes) ? target.volume_keyframes.length : 0;
-        return kfCount < AUDIO_VOLUME_KEYFRAMES_MAX;
+        if (kfCount >= AUDIO_VOLUME_KEYFRAMES_MAX) return false;
+        if (typeof editor?.audioLanes?._isPlayheadInClip === 'function') {
+          const playheadFrame = studio?.currentPlayheadFrame?.() ?? editor?.playheadFrame ?? 0;
+          if (!editor.audioLanes._isPlayheadInClip(target, playheadFrame)) return false;
+        }
+        return true;
       },
       run: (s) => {
         ensureViewerActive(s);
