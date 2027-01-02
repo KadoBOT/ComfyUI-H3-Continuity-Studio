@@ -1119,6 +1119,7 @@ export class StoryboardView {
     this._sceneCache = new Map();
     this._cardCache = new Map();
     this._videoErrorStages = new Set();
+    this._cachedEditor = null;
     this._renderSeq = 0;
 
     injectStoryboardStyle();
@@ -1268,6 +1269,7 @@ export class StoryboardView {
   resetForProject() {
     this.closeColorPopover({ restoreFocus: false });
     this.stopInlineVideo();
+    this._cachedEditor = null;
     this._sceneCache.clear();
     this._cardCache.clear();
     this._videoErrorStages.clear();
@@ -1909,13 +1911,21 @@ export class StoryboardView {
 
     const videoFileKey = typeof videoInfo.file === 'string'
       ? videoInfo.file
-      : (videoInfo.file ? `${videoInfo.file.type ?? ''}:${videoInfo.file.subfolder ?? ''}:${videoInfo.file.filename ?? ''}` : '');
+      : (videoInfo.file
+        ? `${videoInfo.file.type ?? ''}:${videoInfo.file.subfolder ?? ''}:${videoInfo.file.filename ?? ''}:${videoInfo.file.v ?? ''}:${videoInfo.file.download_url ?? ''}`
+        : '');
+    const resolvedVideoUrl = (hasViewUrl && videoInfo.file)
+      ? String(editor.host.viewUrl(videoInfo.file) ?? '')
+      : '';
     const videoKey = JSON.stringify([
       videoFileKey,
+      resolvedVideoUrl,
       hasViewUrl,
       Boolean(videoInfo.isStacked),
       videoInfo.headHandleFrames ?? 0,
       videoInfo.tailHandleFrames ?? 0,
+      clip.renderedFrames ?? null,
+      clip.visibleFrames ?? null,
       box.trim_in ?? null,
       box.trim_out ?? null,
       model.clipSpeed(box),
@@ -1944,7 +1954,7 @@ export class StoryboardView {
       clip.isRendered,
       isRendered,
       clip.join.label,
-      pendingExtend ? [pendingExtend.label, pendingExtend.direction, pendingExtend.frames ?? 0] : null,
+      pendingExtend ? [pendingExtend.label, pendingExtend.direction, pendingExtend.addedFrames ?? 0] : null,
       clip.startTimecode,
       clip.durationSeconds,
       clip.incomingThumb?.url ?? '',
@@ -2004,6 +2014,7 @@ export class StoryboardView {
     this.syncMobileHeader();
     const editor = this.editor;
     if (!editor) {
+      this._cachedEditor = null;
       this.stopInlineVideo();
       this._sceneCache.clear();
       this._cardCache.clear();
@@ -2014,6 +2025,15 @@ export class StoryboardView {
       this._syncColorFilterChips([]);
       this.bodyEl.replaceChildren();
       return;
+    }
+
+    if (editor !== this._cachedEditor) {
+      this.stopInlineVideo();
+      this._sceneCache.clear();
+      this._cardCache.clear();
+      this._videoErrorStages.clear();
+      this._editingPromptBoxId = null;
+      this._cachedEditor = editor;
     }
 
     if (this._selectingClip) {
@@ -2120,7 +2140,8 @@ export class StoryboardView {
 
     const ctxFrames = editor.host?.context?.() ?? 39;
     const nextSceneNumbers = new Set();
-    const nextBoxIds = new Set();
+    const nextCardKeys = new Set();
+    const seenBoxIds = new Set();
     const desiredSections = [];
     let playingClipStillValid = false;
 
@@ -2152,13 +2173,16 @@ export class StoryboardView {
 
       const desiredCards = [];
       for (const clip of scene.clips) {
-        nextBoxIds.add(clip.id);
+        const rawId = typeof clip.id === 'string' && clip.id.length > 0 ? clip.id : '';
+        const cardKey = rawId && !seenBoxIds.has(rawId) ? rawId : `__fallback_${clip.index}`;
+        if (rawId) seenBoxIds.add(rawId);
+        nextCardKeys.add(cardKey);
         const cardState = this._computeCardState(clip, totalClips, locked, {
           showTrackBadge,
           trackIndex,
           ctxFrames,
         });
-        const isPlayingThis = Boolean(this._playingBoxId && this._playingBoxId === clip.id);
+        const isPlayingThis = Boolean(this._playingBoxId && this._playingBoxId === cardKey);
         if (isPlayingThis) {
           const canKeepPlaying = Boolean(
             clip.isRendered
@@ -2173,7 +2197,7 @@ export class StoryboardView {
           }
         }
 
-        const prev = this._cardCache.get(clip.id);
+        const prev = this._cardCache.get(cardKey);
         if (prev && prev.baseFingerprint === cardState.baseFingerprint) {
           if (prev.isSelected !== cardState.isSelected) {
             prev.card.classList.toggle('is-selected', cardState.isSelected);
@@ -2184,26 +2208,16 @@ export class StoryboardView {
           prev.videoKey = cardState.videoKey;
           desiredCards.push(prev.card);
         } else {
+          if (isPlayingThis) {
+            this.stopInlineVideo();
+            playingClipStillValid = false;
+          }
           const card = this._renderCard(clip, totalClips, locked, {
             showTrackBadge,
             trackIndex,
             cardState,
           });
-          if (isPlayingThis && playingClipStillValid && this._inlineVideoEl) {
-            const newStage = card.querySelector?.('.h3csb-stage') ?? null;
-            const newPlayBtn = card.querySelector?.('.h3csb-play-btn') ?? null;
-            if (newStage && newPlayBtn) {
-              newStage.append(this._inlineVideoEl);
-              card.classList.add('is-playing');
-              this._updatePlayBtnLabel(newPlayBtn, true);
-              this._playingCardEl = card;
-              this._playingPlayBtn = newPlayBtn;
-              this._playingVideoKey = cardState.videoKey;
-            } else {
-              this.stopInlineVideo();
-            }
-          }
-          this._cardCache.set(clip.id, {
+          this._cardCache.set(cardKey, {
             card,
             baseFingerprint: cardState.baseFingerprint,
             isSelected: cardState.isSelected,
@@ -2224,8 +2238,8 @@ export class StoryboardView {
     for (const sceneNum of [...this._sceneCache.keys()]) {
       if (!nextSceneNumbers.has(sceneNum)) this._sceneCache.delete(sceneNum);
     }
-    for (const boxId of [...this._cardCache.keys()]) {
-      if (!nextBoxIds.has(boxId)) this._cardCache.delete(boxId);
+    for (const cardKey of [...this._cardCache.keys()]) {
+      if (!nextCardKeys.has(cardKey)) this._cardCache.delete(cardKey);
     }
 
     reconcileChildren(this.bodyEl, desiredSections);
@@ -2716,6 +2730,7 @@ export class StoryboardView {
   destroy() {
     this._closeColorPopover();
     this.stopInlineVideo();
+    this._cachedEditor = null;
     this._sceneCache.clear();
     this._cardCache.clear();
     this._videoErrorStages.clear();

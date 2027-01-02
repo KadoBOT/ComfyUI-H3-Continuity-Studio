@@ -1274,3 +1274,120 @@ test('_buildThumbCell sets loading=lazy and decoding=async on rendered thumbnail
   }
 });
 
+test('video.file.v take-switch, frame-length change, and playing-card rebuild stop stale inline video', () => {
+  setupStudioDom();
+  const status = sampleStatus();
+  status.boxes[0].video = { file: { filename: 'b1.mp4', type: 'output', subfolder: 'h3c', v: 'take1' } };
+  const { studio, editor } = makeStudioHarness(sampleState(), status);
+  studio.setStoryboardActive(true);
+  const sb = studio.storyboardView;
+
+  // 1. Switching take via file.v (same canonical filename) stops stale inline video
+  let cards = findAll(sb.root, (n) => n.classList?.contains('h3csb-card'));
+  findAll(cards[0], (n) => n.classList?.contains('h3csb-play-btn'))[0].click();
+  assert.ok(sb._inlineVideoEl, 'Inline video starts playing on take1');
+  assert.equal(sb._playingBoxId, 'b1');
+
+  status.boxes[0].video = { file: { filename: 'b1.mp4', type: 'output', subfolder: 'h3c', v: 'take2' } };
+  sb.render();
+  assert.equal(sb._inlineVideoEl, null, 'Updating video.file.v must stop stale inline video');
+  assert.equal(sb._playingBoxId, null);
+
+  // 2. Changing clip frame length (with trim_out == null) changes videoKey and stops stale inline video
+  cards = findAll(sb.root, (n) => n.classList?.contains('h3csb-card'));
+  findAll(cards[0], (n) => n.classList?.contains('h3csb-play-btn'))[0].click();
+  assert.ok(sb._inlineVideoEl, 'Inline video starts playing before frame-length change');
+  editor.state.boxes[0].frames = 49;
+  sb.render();
+  assert.equal(sb._inlineVideoEl, null, 'Changing clip frame length must stop stale inline video');
+  assert.equal(sb._playingBoxId, null);
+
+  // 3. Rebuilding the playing card itself (e.g. prompt edit) stops inline video cleanly instead of detaching/transplanting
+  cards = findAll(sb.root, (n) => n.classList?.contains('h3csb-card'));
+  const card0Before = cards[0];
+  findAll(card0Before, (n) => n.classList?.contains('h3csb-play-btn'))[0].click();
+  assert.ok(sb._inlineVideoEl, 'Inline video starts playing before self-rebuild');
+  editor.state.boxes[0].prompt = 'Rebuilt playing clip prompt';
+  sb.render();
+  cards = findAll(sb.root, (n) => n.classList?.contains('h3csb-card'));
+  assert.notEqual(cards[0], card0Before, 'Playing card rebuilds when its prompt changes');
+  assert.equal(sb._inlineVideoEl, null, 'Rebuilding the playing card must stop inline video cleanly');
+  assert.equal(cards[0].classList.contains('is-playing'), false, 'Rebuilt card must not stay stuck in .is-playing');
+});
+
+test('switching Studio host/editor invalidates _cardCache and binds card actions to the new editor', () => {
+  setupStudioDom();
+  const harnessA = makeStudioHarness(sampleState(), sampleStatus());
+  const harnessB = makeStudioHarness(sampleState(), sampleStatus());
+  const studio = harnessA.studio;
+  const sb = studio.storyboardView;
+
+  studio.setStoryboardActive(true);
+  const cardsA = findAll(sb.root, (n) => n.classList?.contains('h3csb-card'));
+  assert.equal(cardsA.length, 3);
+  const cardA0 = cardsA[0];
+
+  // Switch singleton Studio to host B (which has matching clip IDs and identical initial fingerprint)
+  studio.open(harnessB.host);
+  studio.setStoryboardActive(true);
+  const cardsB = findAll(sb.root, (n) => n.classList?.contains('h3csb-card'));
+  assert.equal(cardsB.length, 3);
+  assert.notEqual(cardsB[0], cardA0, 'Editor swap must invalidate _cardCache and rebuild cards');
+
+  // Mutating the rebuilt card's prompt must mutate editor B, never stale editor A
+  const textareaB0 = findAll(cardsB[0], (n) => n.classList?.contains('h3csb-prompt-input'))[0];
+  textareaB0.value = 'Edited on Node B only';
+  textareaB0.dispatchEvent({ type: 'input' });
+  assert.equal(harnessB.editor.state.boxes[0].prompt, 'Edited on Node B only', 'Card edits must target new editor');
+  assert.notEqual(harnessA.editor.state.boxes[0].prompt, 'Edited on Node B only', 'Previous editor must not be mutated');
+});
+
+test('keyed reconciliation handles card reordering, cross-scene moves, selection-only reuse, and duplicate/missing box IDs', () => {
+  setupStudioDom();
+  const { studio, editor } = makeStudioHarness(sampleState(), sampleStatus());
+  studio.setStoryboardActive(true);
+  const sb = studio.storyboardView;
+
+  // 1. Selection-only change reuses every card DOM node in place and preserves active inline playback
+  const cardsInitial = findAll(sb.root, (n) => n.classList?.contains('h3csb-card'));
+  findAll(cardsInitial[0], (n) => n.classList?.contains('h3csb-play-btn'))[0].click();
+  const playingVideo = sb._inlineVideoEl;
+  assert.ok(playingVideo);
+
+  editor.selected = 1;
+  sb.render();
+  const cardsAfterSel = findAll(sb.root, (n) => n.classList?.contains('h3csb-card'));
+  for (let i = 0; i < cardsInitial.length; i += 1) {
+    assert.equal(cardsAfterSel[i], cardsInitial[i], `Selection-only render must reuse card ${i} DOM node`);
+  }
+  assert.equal(cardsAfterSel[0].classList.contains('is-selected'), false);
+  assert.equal(cardsAfterSel[0].getAttribute('aria-current'), null);
+  assert.equal(cardsAfterSel[1].classList.contains('is-selected'), true);
+  assert.equal(cardsAfterSel[1].getAttribute('aria-current'), 'true');
+  assert.equal(sb._inlineVideoEl, playingVideo, 'Selection-only render keeps inline video playing');
+  sb.stopInlineVideo();
+
+  // 2. Reordering cards and moving a clip across scenes reconciles sections and DOM order cleanly
+  const [box0, box1, box2] = editor.state.boxes;
+  editor.state.boxes = [box1, box0, box2];
+  box0.new_scene = true; // moves box0 into Scene 2 while box2 becomes Scene 3
+  sb.render();
+  const sectionsAfterMove = findAll(sb.root, (n) => n.classList?.contains('h3csb-scene'));
+  assert.equal(sectionsAfterMove.length, 3, 'Cross-scene move updates scene sections cleanly');
+  const cardsAfterMove = findAll(sb.root, (n) => n.classList?.contains('h3csb-card'));
+  assert.deepEqual(cardsAfterMove.map((c) => c.dataset.boxId), ['b2', 'b1', 'b3']);
+  assert.deepEqual(cardsAfterMove.map((c) => c.dataset.clipIndex), ['0', '1', '2']);
+
+  // 3. Duplicate and missing box IDs fall back cleanly without thrashing _cardCache or stealing playback
+  editor.state.boxes = [
+    { id: 'dup', frames: 73, seed: 1, cut: true, new_scene: true, prompt: 'First dup' },
+    { id: 'dup', frames: 73, seed: 2, cut: false, prompt: 'Second dup' },
+    { frames: 73, seed: 3, cut: false, prompt: 'Missing id' },
+  ];
+  sb.render();
+  const dupCards = findAll(sb.root, (n) => n.classList?.contains('h3csb-card'));
+  assert.equal(dupCards.length, 3, 'Duplicate and missing box IDs still render all 3 cards');
+  assert.equal(sb._cardCache.size, 3, 'Duplicate and missing box IDs get distinct _cardCache keys');
+});
+
+
