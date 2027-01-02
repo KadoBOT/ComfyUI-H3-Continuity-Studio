@@ -2,14 +2,14 @@ import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=614983894ecd';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
 import {TrackEditor} from './h3c_track_editor.mjs?v=562cdf8b7dfa';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
-import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=df9388543ac6';
+import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=e2466cad0440';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
 import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=6838ca5288b2';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
 import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=a346e86db6c3';
-import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=d2bc62d20de9';
+import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=7099d7b50c5e';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import * as model from './h3c_timeline_model.mjs?v=8c63eb7e0297';
 import * as videoLayers from './h3c_layers.mjs?v=8c63eb7e0297';
@@ -27,7 +27,7 @@ import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=0da4f23a0238';
 import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=bc071e695a65';
 import { canInspectSeam } from './h3c_seam_inspector.mjs?v=9e4d406cebe1';
 import { DialoguePanel } from './h3c_dialogue.mjs?v=126f1103896e';
-import { ChainSettings } from './h3c_chain_settings.mjs?v=0ad159018a8a';
+import { ChainSettings } from './h3c_chain_settings.mjs?v=c22d2cb91e50';
 import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=5443fe82f2be';
 import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=76fd80252a3a';
 import { drawsSame, replaceChanged, setAccessibleLabel, setText, showImages, syncChildren } from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -48,7 +48,7 @@ import { normalizeVisualBoxes } from './h3c_stage_annotations.mjs?v=d4d528502571
 import { applyExtendClipToTimeline, canGenerativeExtend } from './h3c_generative_extend.mjs?v=d5e69b8d461f';
 import { closeExtendDialog, formatExtendButtonTooltip, formatPendingExtendBadge, openExtendDialog } from './h3c_extend_dialog.mjs?v=748f2daad644';
 import { formatTriggerWordsNotice, hasActiveStillJob, hasStillData, hasStillImageCapability, unwiredReferenceGroups } from './h3c_timeline_sockets.mjs?v=ee9372d4ee7a';
-import { describeContinuityLoraBadge, findContinuityWeight } from './h3c_continuity_weights.mjs?v=83d56831e039';
+import { describeContinuityLoraBadge, findContinuityWeight } from './h3c_continuity_weights.mjs?v=d2fae1becac1';
 import {
   formatLabelWithShortcut,
   formatShortcutHint,
@@ -65,7 +65,7 @@ import {
   pickNextLoraName,
   resolveLoraOptions,
   syncLoraSelectOptions,
-} from './h3c_lora_controls.mjs?v=a14c7870aa13';
+} from './h3c_lora_controls.mjs?v=3ee955f08755';
 
 const REVISE_MEDIA_MODES = [
   ['auto', 'Auto'],
@@ -123,7 +123,7 @@ import {
   extractClipAttributes,
   openPasteAttributesDialog,
   selectedBoxIndices,
-} from './h3c_bulk_inspector.mjs?v=f35f1489aa69';
+} from './h3c_bulk_inspector.mjs?v=1a90f3b4bdf2';
 import {
   applyClipRetimeEdit,
   commitCustomSpeedInput,
@@ -2673,7 +2673,6 @@ export class TimelineEditor {
     if (this.promptForm?.dispose) this.promptForm.dispose();
     else this.promptForm?.destroy?.();
     this.promptPresetsBar?.destroy?.();
-    this.bulkInspector?.destroy?.();
     clearTimeout(this.typingTimer);
     this.frameImages.destroy();
     this.stillBatch?.destroy?.();

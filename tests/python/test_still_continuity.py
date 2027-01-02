@@ -17,7 +17,16 @@ from tests.continuity_support import enable_comfy_cpu
 
 enable_comfy_cpu()
 
-from h3_continuity import image_descriptions, media, still_continuity, story_vram, story_writer, timeline as rules  # noqa: E402
+from h3_continuity import (  # noqa: E402
+    field_assist,
+    image_descriptions,
+    media,
+    still_continuity,
+    story_inputs,
+    story_vram,
+    story_writer,
+    timeline as rules,
+)
 
 from .helpers import box, document, parse  # noqa: E402
 
@@ -1911,6 +1920,105 @@ class VisionContinuityTest(unittest.TestCase):
         self.assertIn("Late.", out)
         self.assertEqual(events, [("load", model_name), ("exec",), "patcher_detach"])
         self.assertTrue(any("lost GPU ownership" in msg for msg in logs.output))
+
+    def test_providers_and_describe_continuity_respect_field_assist_lock(self):
+        linked_body = {
+            "story": "2",
+            "prompt": {
+                "2": {
+                    "class_type": "H3C_Story",
+                    "inputs": {
+                        "base_url": ["3", 0],
+                        "model": "qwen-vl",
+                        "free_vram": True,
+                    },
+                },
+                "3": {
+                    "class_type": "SomeDynamicStringNode",
+                    "inputs": {},
+                },
+            },
+        }
+
+        async def fake_resolve(comfy, prompt, links):
+            return {"base_url": "http://127.0.0.1:1234/v1"}
+
+        class _IdleComfy:
+            def busy(self):
+                return False
+
+        async def run_providers_check():
+            with (
+                mock.patch.object(story_vram, "Comfy", return_value=_IdleComfy()),
+                mock.patch.object(story_inputs, "resolve", side_effect=fake_resolve) as resolve_mock,
+            ):
+                # Real WRITER_JOBS.busy() refuses while FIELD_ASSIST_LOCK is held
+                async with field_assist.FIELD_ASSIST_LOCK:
+                    with self.assertRaises(ValueError) as ctx:
+                        await image_descriptions.providers(linked_body)
+                    self.assertEqual(str(ctx.exception), field_assist.BUSY_MESSAGE)
+                    resolve_mock.assert_not_called()
+
+                    # Even when WRITER_JOBS.busy is mocked to None, FIELD_ASSIST_LOCK still blocks providers()
+                    with mock.patch.object(story_writer.WRITER_JOBS, "busy", return_value=None):
+                        with self.assertRaises(ValueError) as ctx2:
+                            await image_descriptions.providers(linked_body)
+                        self.assertEqual(str(ctx2.exception), field_assist.BUSY_MESSAGE)
+                        resolve_mock.assert_not_called()
+
+                # After releasing FIELD_ASSIST_LOCK, providers() resolves normally
+                settings, notes = await image_descriptions.providers(linked_body)
+                self.assertEqual(settings["base_url"], "http://127.0.0.1:1234/v1")
+                self.assertEqual(notes, [])
+                resolve_mock.assert_called_once()
+
+        asyncio.run(run_providers_check())
+
+        wf = self._workflow(vision_model="qwen-vl")
+        png = _png_bytes((120, 90, 60))
+        calls = {"complete": 0}
+
+        @asynccontextmanager
+        async def fake_gpu_turn(candidates, free_vram):
+            yield True
+
+        async def fake_complete(url, model, messages, **kwargs):
+            calls["complete"] += 1
+            return json.dumps({
+                "continuity_facts": "Woman in olive coat holds brass lantern.",
+                "conflicting_phrases": [],
+            })
+
+        async def run_continuity_check():
+            with (
+                mock.patch.object(image_descriptions, "local_vision_models", return_value=[]),
+                mock.patch.object(image_descriptions, "gpu_turn", side_effect=fake_gpu_turn),
+                mock.patch.object(image_descriptions.llm, "complete", side_effect=fake_complete),
+                mock.patch.object(story_vram, "on_this_pc", return_value=False),
+                mock.patch.object(story_vram, "Comfy", side_effect=ImportError),
+            ):
+                async with field_assist.FIELD_ASSIST_LOCK:
+                    res_real = await image_descriptions.describe_continuity(
+                        [{"kind": "video_frame", "scope": "full"}], None, wf, state={}, extract_fn=lambda s, f: png
+                    )
+                    self.assertEqual(res_real, {"facts": "", "conflicting_phrases": []})
+
+                    # Even when WRITER_JOBS.busy is mocked to None, FIELD_ASSIST_LOCK still skips generation
+                    with mock.patch.object(story_writer.WRITER_JOBS, "busy", return_value=None):
+                        res_mocked = await image_descriptions.describe_continuity(
+                            [{"kind": "video_frame", "scope": "full"}], None, wf, state={}, extract_fn=lambda s, f: png
+                        )
+                    self.assertEqual(res_mocked, {"facts": "", "conflicting_phrases": []})
+                    self.assertEqual(calls["complete"], 0)
+
+                # Once FIELD_ASSIST_LOCK is released, vision continuity generation resumes
+                res_after = await image_descriptions.describe_continuity(
+                    [{"kind": "video_frame", "scope": "full"}], None, wf, state={}, extract_fn=lambda s, f: png
+                )
+                self.assertIn("brass lantern", res_after["facts"])
+                self.assertEqual(calls["complete"], 1)
+
+        asyncio.run(run_continuity_check())
 
 
 if __name__ == "__main__":
