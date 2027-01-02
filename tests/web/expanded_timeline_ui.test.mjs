@@ -3618,6 +3618,103 @@ test('Composer splits parameter chips from action bar, standardizes 28px chips, 
   }
 });
 
+test('Floating Composer More drawer mounts Color label swatches, syncs aria-pressed & header dot, and respects read-only/draft/track locks', () => {
+  setupStudioDom();
+  const boxes = [
+    { id: 'c1', frames: 25, prompt: 'First', seed: 1, cut: true, color: '#4EA1F3' },
+    { id: 'c2', frames: 25, prompt: 'Second', seed: 2, cut: false },
+  ];
+  const host = makeStudioHost(boxes);
+  const editor = host.editor;
+  const studio = new Studio();
+  studio.host = host;
+  studio.borrow();
+  studio.setTimelineExpanded(true);
+  const et = editor.expandedTimeline;
+
+  try {
+    // Open Floating Composer on Clip 1 (Blue) and expand More drawer
+    et.openClipComposer(0);
+    const headerDot = findAll(et._composerEl, (n) => n.classList?.contains('h3cet-comp-color-dot'))[0];
+    assert.ok(headerDot, 'Floating Composer header shows clip color dot when labeled');
+    assert.equal(headerDot.dataset.clipColor, '#4EA1F3');
+
+    const moreBtn = findAll(et._composerEl, (n) => n.dataset?.action === 'toggle-more')[0];
+    assert.ok(moreBtn, 'More toggle button exists in Floating Composer');
+    moreBtn.click();
+
+    const moreDrawer = findAll(et._composerEl, (n) => n.dataset?.moreDrawer === 'c1')[0];
+    assert.ok(moreDrawer, 'More drawer expands in Floating Composer');
+    const colorBlock = findAll(moreDrawer, (n) => n.dataset?.colorMenuBlock === '1')[0];
+    assert.ok(colorBlock, 'More drawer mounts _buildColorSwatchBlock');
+    const swatches = findAll(colorBlock, (n) => n.classList?.contains('h3cet-color-swatch'));
+    assert.equal(swatches.length, 8, 'More drawer renders all 8 preset color swatches');
+    const blueSwatch = swatches.find((s) => s.dataset.clipColor === '#4EA1F3');
+    const greenSwatch = swatches.find((s) => s.dataset.clipColor === '#52C48A');
+    assert.equal(blueSwatch.getAttribute('aria-pressed'), 'true', 'Active color swatch has aria-pressed=true');
+    assert.equal(greenSwatch.getAttribute('aria-pressed'), 'false');
+
+    // Clicking Green updates clip color via editor.setClipsColor without redundant _renderComposer rebuilds and preserves focus
+    const renderSeqBeforeGreen = et._composerRenderSeq ?? 0;
+    greenSwatch.click();
+    assert.equal(editor.state.boxes[0].color, '#52C48A');
+    assert.equal((et._composerRenderSeq ?? 0) - renderSeqBeforeGreen, 1, 'Selecting a swatch rebuilds composer at most once');
+    const updatedGreen = findAll(et._composerEl, (n) => n.classList?.contains('h3cet-color-swatch') && n.dataset?.clipColor === '#52C48A')[0];
+    assert.equal(updatedGreen.getAttribute('aria-pressed'), 'true', 'Green swatch syncs aria-pressed=true after click');
+    assert.equal(document.activeElement, updatedGreen, 'Keyboard focus is preserved on the applied color swatch');
+    const updatedDot = findAll(et._composerEl, (n) => n.classList?.contains('h3cet-comp-color-dot'))[0];
+    assert.equal(updatedDot?.dataset.clipColor, '#52C48A', 'Header dot updates to Green');
+    const card0 = findAll(et.root, (n) => n.classList?.contains('h3cet-clip-card'))[0];
+    assert.equal(card0.dataset.clipColor, '#52C48A', 'Expanded Timeline card stripe syncs to Green');
+
+    // Clicking Clear removes clip color, disables Clear button, and moves focus to an enabled swatch
+    const clearBtn = findAll(et._composerEl, (n) => n.dataset?.action === 'clear-clip-color')[0];
+    assert.ok(clearBtn && !clearBtn.disabled);
+    const renderSeqBeforeClear = et._composerRenderSeq ?? 0;
+    clearBtn.click();
+    assert.equal(editor.state.boxes[0].color, undefined);
+    assert.equal((et._composerRenderSeq ?? 0) - renderSeqBeforeClear, 1, 'Clearing color rebuilds composer at most once');
+    const clearAfter = findAll(et._composerEl, (n) => n.dataset?.action === 'clear-clip-color')[0];
+    assert.equal(clearAfter.disabled, true, 'Clear button disables when clip has no color');
+    assert.equal(findAll(et._composerEl, (n) => n.classList?.contains('h3cet-comp-color-dot')).length, 0);
+    const firstSwatchAfterClear = findAll(et._composerEl, (n) => n.classList?.contains('h3cet-color-swatch'))[0];
+    assert.equal(document.activeElement, firstSwatchAfterClear, 'Focus moves to first enabled swatch after Clear disables itself');
+
+    // promptDraftsReady() === false disables all color swatches in More drawer
+    editor.setClipsColor([0], '#4EA1F3');
+    editor.promptDraftsReady = () => false;
+    et._renderComposer();
+    const draftSwatches = findAll(et._composerEl, (n) => n.classList?.contains('h3cet-color-swatch'));
+    assert.ok(draftSwatches.every((s) => s.disabled), 'promptDraftsReady=false disables all More drawer color swatches');
+    assert.equal(findAll(et._composerEl, (n) => n.dataset?.action === 'clear-clip-color')[0].disabled, true);
+
+    // Locked track (isBoxOnLockedTrack) disables all color swatches & Clear in More drawer
+    editor.promptDraftsReady = () => true;
+    editor.state.tracks = [{ id: 'v1', type: 'video', name: 'Video 1', locked: true }];
+    editor.state.boxes[0].track = 'v1';
+    et._renderComposer();
+    const trackLockedSwatches = findAll(et._composerEl, (n) => n.classList?.contains('h3cet-color-swatch'));
+    assert.ok(trackLockedSwatches.every((s) => s.disabled), 'Locked track disables all More drawer color swatches');
+    assert.equal(findAll(et._composerEl, (n) => n.dataset?.action === 'clear-clip-color')[0].disabled, true);
+    assert.match(trackLockedSwatches[0].title ?? '', /Video 1 is locked/i);
+    trackLockedSwatches.find((s) => s.dataset.clipColor === '#E0605A').click();
+    assert.equal(editor.state.boxes[0].color, '#4EA1F3', 'Locked track prevents changing clip color');
+
+    // Read-only disables all color swatches and Clear in More drawer
+    editor.state.tracks[0].locked = false;
+    editor.state.requires = ['future-unsupported-feature-1'];
+    editor.render();
+    et._renderComposer();
+    const roSwatches = findAll(et._composerEl, (n) => n.classList?.contains('h3cet-color-swatch'));
+    assert.ok(roSwatches.every((s) => s.disabled), 'Read-only disables all More drawer color swatches');
+    assert.equal(findAll(et._composerEl, (n) => n.dataset?.action === 'clear-clip-color')[0].disabled, true);
+  } finally {
+    et.closeComposer();
+    studio.root.hidden = true;
+    editor.destroy();
+  }
+});
+
 
 
 
