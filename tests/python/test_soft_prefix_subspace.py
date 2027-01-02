@@ -1752,11 +1752,13 @@ class SubspaceDriftDamperTests(unittest.TestCase):
         layout = PackedLayout(4, 5, 4, 6, 6)
         h_in = torch.randn(layout.seq_len, 64, dtype=torch.float32)
 
+        events: list[str] = []
+
         def simple_block(args):
+            self.assertNotEqual(events[-1:], ["enter"], "inner original_block must not run inside pause_malloc_graph")
+            events.append("inner")
             x = args["img"]
             return {"img": x + 0.25 * torch.sin(x)}
-
-        events: list[str] = []
 
         class _PauseSpy:
             def __enter__(self):
@@ -1769,6 +1771,12 @@ class SubspaceDriftDamperTests(unittest.TestCase):
 
         fake_prefetch = types.SimpleNamespace(pause_malloc_graph=lambda *a, **k: _PauseSpy())
         real_compute = sps.compute_anchor_subspace
+        real_probe = sps._anchor_probe
+
+        def wrapped_probe(*args, **kwargs):
+            self.assertEqual(events[-1:], ["enter"], "_anchor_probe must run inside pause_malloc_graph")
+            events.append("probe")
+            return real_probe(*args, **kwargs)
 
         def wrapped_compute(*args, **kwargs):
             self.assertEqual(events[-1:], ["enter"], "compute_anchor_subspace must run inside pause_malloc_graph")
@@ -1777,9 +1785,10 @@ class SubspaceDriftDamperTests(unittest.TestCase):
 
         damper = sps.SubspaceDriftDamper(0, rank=6, damping=0.5, prefix_tokens=2)
         with _patch_model_prefetch(fake_prefetch):
-            with mock.patch.object(sps, "compute_anchor_subspace", side_effect=wrapped_compute):
+            with mock.patch.object(sps, "_anchor_probe", side_effect=wrapped_probe), \
+                    mock.patch.object(sps, "compute_anchor_subspace", side_effect=wrapped_compute):
                 damper({"img": h_in.clone(), "layout": layout}, {"original_block": simple_block})
-        self.assertEqual(events, ["enter", "svd", "exit"])
+        self.assertEqual(events, ["enter", "probe", "exit", "inner", "enter", "svd", "exit"])
 
         # Cross-device AnchorSubspace transfer must also execute inside pause_malloc_graph()
         real_sub = damper._cached_subspace
@@ -1809,8 +1818,9 @@ class SubspaceDriftDamperTests(unittest.TestCase):
         )
         events.clear()
         with _patch_model_prefetch(fake_prefetch):
-            damper({"img": h_in.clone(), "layout": layout}, {"original_block": simple_block})
-        self.assertEqual(events, ["enter", "exit"])
+            with mock.patch.object(sps, "_anchor_probe", side_effect=wrapped_probe):
+                damper({"img": h_in.clone(), "layout": layout}, {"original_block": simple_block})
+        self.assertEqual(events, ["enter", "probe", "exit", "inner", "enter", "exit"])
         self.assertEqual(len(transfer_events), 4)
         self.assertEqual(damper._cached_subspace.basis.device, torch.device("cpu"))
 

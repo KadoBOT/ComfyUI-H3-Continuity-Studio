@@ -19,7 +19,6 @@ continuation windows:
 
 from __future__ import annotations
 
-from contextlib import nullcontext
 import copy
 import functools
 import logging
@@ -37,6 +36,7 @@ import torch.nn.functional as F
 from safetensors.torch import load_file, save_file
 
 from . import continuity_resolution, lora_keys, weights_manifest
+from .vram_guards import pause_malloc_graph as _pause_malloc_graph
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -311,18 +311,6 @@ def install_comfy_unload_hook(model_management_mod: Any | None = None) -> bool:
         setattr(_h3c_unload_all_models, "_h3c_wrapped_unload_all_models", orig)
         mm.unload_all_models = _h3c_unload_all_models
         return True
-
-
-def _pause_malloc_graph():
-    """Pause ComfyUI's aimdo allocation graph when caching persistent device tensors inside forward hooks."""
-    try:
-        import comfy.model_prefetch as cmp  # type: ignore[import-not-found]
-        pause_fn = getattr(cmp, "pause_malloc_graph", None)
-        if callable(pause_fn):
-            return pause_fn()
-    except Exception:
-        pass
-    return nullcontext()
 
 
 def _module_device(mod: nn.Module) -> torch.device:

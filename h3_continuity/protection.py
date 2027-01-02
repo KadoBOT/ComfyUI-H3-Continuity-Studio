@@ -12,6 +12,9 @@ import torch
 import torch.nn.functional as F
 
 from . import anchor_bank, continuity_resolution, disk_cache, latents, store, timeline, timing, validation
+from .vram_guards import pause_malloc_graph
+
+_pause_malloc_graph = pause_malloc_graph
 
 METHOD = 'h3c-continuity-protection-v1'
 WHO = 'H3 Continuity Protection'
@@ -164,7 +167,8 @@ def attention_override(previous, receipt, tokens, held, balance, blocks):
 
             receipt.balanced += 1
             receipt.balanced_blocks.add(options['block_index'])
-            return balanced_attention(q, k, v, index([0] + [tokens] * (frames > tokens)), index(held), balance)
+            with pause_malloc_graph():
+                return balanced_attention(q, k, v, index([0] + [tokens] * (frames > tokens)), index(held), balance)
         if previous:
             return previous(func, q, k, v, heads, mask=mask, skip_reshape=skip_reshape, **kwargs)
         return func(q, k, v, heads, mask=mask, skip_reshape=skip_reshape, **kwargs)
@@ -2281,10 +2285,11 @@ class _FeatureGuardBlockPatch:
             h_in = args.get('img')
             layout = args.get('layout')
             if layout is not None and torch.is_tensor(h_in):
-                h_out, applied = _damp_context_tokens_hf(
-                    h_in, layout, self.prefix_steps, self.strength,
-                    context_window=topts.get('context_window'),
-                )
+                with pause_malloc_graph():
+                    h_out, applied = _damp_context_tokens_hf(
+                        h_in, layout, self.prefix_steps, self.strength,
+                        context_window=topts.get('context_window'),
+                    )
                 if applied:
                     self.receipt.feature_guard_calls += 1
                     if h_out is not h_in:
@@ -2599,77 +2604,78 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
         end_tok = segment.ending_video.shape[2] if segment.ending_video is not None else 0
         gen_end = video_x0.shape[2] - end_tok
         if ctx_tok < gen_end:
-            edit_spatial_mask = (
-                _spatial_mask_on_device(
-                    spatial_video_mask, ctx_tok, gen_end, video_x0, dev_spatial_mask_cache
-                ) if spatial_video_mask is not None else None
-            )
-            if wavelet_mode and spatial_anc_stats is None and edit_spatial_mask is None:
-                from . import wavelet_ot
-                dev_st = wavelet_ot.stats_on_device(wavelet_anc_stats, video_x0.device, dev_stats_cache)
-                dev_tail = (wavelet_ot.stats_on_device(wavelet_tail_stats, video_x0.device, dev_tail_cache)
-                            if wavelet_tail_stats is not None else None)
-                dev_end = (wavelet_ot.stats_on_device(wavelet_end_stats, video_x0.device, dev_end_cache)
-                           if wavelet_end_stats is not None else None)
-                gen = wavelet_ot.stabilize_wavelet_ot(
-                    video_x0[:, :, ctx_tok:gen_end], dev_st, abs_offset=ctx_tok,
-                    strength=detail_w, color_strength=mean_w,
-                    tail_stats=dev_tail, end_stats=dev_end, same_shot=same_shot,
-                    seam_feather=SEAM_FEATHER_TOKENS if ctx_tok > 0 else 0,
-                    end_feather=SEAM_FEATHER_TOKENS if end_tok > 0 else 0,
-                    seam_ramp=SEAM_RAMP_TOKENS if ctx_tok > 0 else 0,
-                    end_ramp=SEAM_RAMP_TOKENS if end_tok > 0 else 0,
+            with pause_malloc_graph():
+                edit_spatial_mask = (
+                    _spatial_mask_on_device(
+                        spatial_video_mask, ctx_tok, gen_end, video_x0, dev_spatial_mask_cache
+                    ) if spatial_video_mask is not None else None
                 )
-            else:
-                if spatial_anc_stats is not None:
-                    dev_st = _stats_on_device(spatial_anc_stats, video_x0.device, dev_spatial_stats_cache)
-                    dev_key = str(video_x0.device)
-                    if dev_key not in dev_spatial_base_cache:
-                        dev_spatial_base_cache[dev_key] = spatial_base_edit_in.to(
-                            device=video_x0.device, dtype=torch.float32
-                        )
-                    dev_spatial_base = dev_spatial_base_cache[dev_key]
-                    if photometric and spatial_photo_targets is not None:
-                        if dev_key not in dev_spatial_photo_cache:
-                            dev_spatial_photo_cache[dev_key] = {
-                                p: (
-                                    tm.to(device=video_x0.device, dtype=torch.float32),
-                                    ty.to(device=video_x0.device, dtype=torch.float32),
-                                )
-                                for p, (tm, ty) in spatial_photo_targets.items()
-                            }
-                        dev_spatial_photo = dev_spatial_photo_cache[dev_key]
-                    else:
-                        dev_spatial_photo = None
-                    dev_tail = None
-                    dev_end = None
+                if wavelet_mode and spatial_anc_stats is None and edit_spatial_mask is None:
+                    from . import wavelet_ot
+                    dev_st = wavelet_ot.stats_on_device(wavelet_anc_stats, video_x0.device, dev_stats_cache)
+                    dev_tail = (wavelet_ot.stats_on_device(wavelet_tail_stats, video_x0.device, dev_tail_cache)
+                                if wavelet_tail_stats is not None else None)
+                    dev_end = (wavelet_ot.stats_on_device(wavelet_end_stats, video_x0.device, dev_end_cache)
+                               if wavelet_end_stats is not None else None)
+                    gen = wavelet_ot.stabilize_wavelet_ot(
+                        video_x0[:, :, ctx_tok:gen_end], dev_st, abs_offset=ctx_tok,
+                        strength=detail_w, color_strength=mean_w,
+                        tail_stats=dev_tail, end_stats=dev_end, same_shot=same_shot,
+                        seam_feather=SEAM_FEATHER_TOKENS if ctx_tok > 0 else 0,
+                        end_feather=SEAM_FEATHER_TOKENS if end_tok > 0 else 0,
+                        seam_ramp=SEAM_RAMP_TOKENS if ctx_tok > 0 else 0,
+                        end_ramp=SEAM_RAMP_TOKENS if end_tok > 0 else 0,
+                    )
                 else:
-                    dev_st = _stats_on_device(anc_stats, video_x0.device, dev_stats_cache)
-                    dev_spatial_base = None
-                    dev_spatial_photo = None
-                    dev_tail = _stats_on_device(tail_stats, video_x0.device, dev_tail_cache) if tail_stats is not None else None
-                    dev_end = _stats_on_device(end_stats, video_x0.device, dev_end_cache) if end_stats is not None else None
-                gen = _stabilize_video(
-                    video_x0[:, :, ctx_tok:gen_end], dev_st, abs_offset=ctx_tok,
-                    strength=detail_w, mean_strength=mean_w, match_mean=match_mean,
-                    tail_stats=dev_tail, end_stats=dev_end, same_shot=same_shot,
-                    seam_feather=SEAM_FEATHER_TOKENS if ctx_tok > 0 else 0,
-                    end_feather=SEAM_FEATHER_TOKENS if end_tok > 0 else 0,
-                    seam_ramp=SEAM_RAMP_TOKENS if ctx_tok > 0 else 0,
-                    end_ramp=SEAM_RAMP_TOKENS if end_tok > 0 else 0,
-                    local_mean=True, phase1_std_headroom=PHASE1_STD_HEADROOM,
-                    photometric=photometric, spatial_mask=edit_spatial_mask,
-                    spatial_mask_verified=(edit_spatial_mask is not None),
-                    spatial_base=dev_spatial_base,
-                    spatial_photo_targets=dev_spatial_photo,
-                )
-            parts = ([video_x0[:, :, :ctx_tok]] if ctx_tok > 0 else []) + [gen] + (
-                [video_x0[:, :, gen_end:]] if end_tok > 0 else [])
-            video_out = parts[0] if len(parts) == 1 else torch.cat(parts, dim=2)
-            if is_nested:
-                from comfy.nested_tensor import NestedTensor
-                return NestedTensor((video_out, audio_x0))
-            return comfy.utils.pack_latents((video_out, audio_x0))[0]
+                    if spatial_anc_stats is not None:
+                        dev_st = _stats_on_device(spatial_anc_stats, video_x0.device, dev_spatial_stats_cache)
+                        dev_key = str(video_x0.device)
+                        if dev_key not in dev_spatial_base_cache:
+                            dev_spatial_base_cache[dev_key] = spatial_base_edit_in.to(
+                                device=video_x0.device, dtype=torch.float32
+                            )
+                        dev_spatial_base = dev_spatial_base_cache[dev_key]
+                        if photometric and spatial_photo_targets is not None:
+                            if dev_key not in dev_spatial_photo_cache:
+                                dev_spatial_photo_cache[dev_key] = {
+                                    p: (
+                                        tm.to(device=video_x0.device, dtype=torch.float32),
+                                        ty.to(device=video_x0.device, dtype=torch.float32),
+                                    )
+                                    for p, (tm, ty) in spatial_photo_targets.items()
+                                }
+                            dev_spatial_photo = dev_spatial_photo_cache[dev_key]
+                        else:
+                            dev_spatial_photo = None
+                        dev_tail = None
+                        dev_end = None
+                    else:
+                        dev_st = _stats_on_device(anc_stats, video_x0.device, dev_stats_cache)
+                        dev_spatial_base = None
+                        dev_spatial_photo = None
+                        dev_tail = _stats_on_device(tail_stats, video_x0.device, dev_tail_cache) if tail_stats is not None else None
+                        dev_end = _stats_on_device(end_stats, video_x0.device, dev_end_cache) if end_stats is not None else None
+                    gen = _stabilize_video(
+                        video_x0[:, :, ctx_tok:gen_end], dev_st, abs_offset=ctx_tok,
+                        strength=detail_w, mean_strength=mean_w, match_mean=match_mean,
+                        tail_stats=dev_tail, end_stats=dev_end, same_shot=same_shot,
+                        seam_feather=SEAM_FEATHER_TOKENS if ctx_tok > 0 else 0,
+                        end_feather=SEAM_FEATHER_TOKENS if end_tok > 0 else 0,
+                        seam_ramp=SEAM_RAMP_TOKENS if ctx_tok > 0 else 0,
+                        end_ramp=SEAM_RAMP_TOKENS if end_tok > 0 else 0,
+                        local_mean=True, phase1_std_headroom=PHASE1_STD_HEADROOM,
+                        photometric=photometric, spatial_mask=edit_spatial_mask,
+                        spatial_mask_verified=(edit_spatial_mask is not None),
+                        spatial_base=dev_spatial_base,
+                        spatial_photo_targets=dev_spatial_photo,
+                    )
+                parts = ([video_x0[:, :, :ctx_tok]] if ctx_tok > 0 else []) + [gen] + (
+                    [video_x0[:, :, gen_end:]] if end_tok > 0 else [])
+                video_out = parts[0] if len(parts) == 1 else torch.cat(parts, dim=2)
+                if is_nested:
+                    from comfy.nested_tensor import NestedTensor
+                    return NestedTensor((video_out, audio_x0))
+                return comfy.utils.pack_latents((video_out, audio_x0))[0]
         return packed
 
     def post_cfg(args):
@@ -2740,32 +2746,33 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                             if cached_entry is not None and cached_entry[0]() is ref_t:
                                 stab_out = cached_entry[1]
                             else:
-                                ref_mean_w = short_mean_w if ref_t.shape[2] <= SHORT_REF_TOKENS else eff_ref_w
-                                ref_in = core.latent_format.process_in(ref_t.float())
-                                if wavelet_mode:
-                                    from . import wavelet_ot
-                                    dev_st = wavelet_ot.stats_on_device(wavelet_anc_stats, ref_t.device, dev_stats_cache)
-                                    ref_stab = wavelet_ot.stabilize_wavelet_ot(
-                                        ref_in, dev_st, abs_offset=0,
-                                        strength=eff_ref_w, color_strength=ref_mean_w,
-                                        same_shot=same_shot,
-                                    )
-                                else:
-                                    dev_st = _stats_on_device(anc_stats, ref_t.device, dev_stats_cache)
-                                    ref_stab = _stabilize_video(
-                                        ref_in, dev_st, abs_offset=0,
-                                        strength=eff_ref_w, mean_strength=ref_mean_w, match_mean=match_mean,
-                                        same_shot=same_shot,
-                                        phase1_std_headroom=PHASE1_STD_HEADROOM,
-                                        photometric=photometric,
-                                    )
-                                stab_out = core.latent_format.process_out(ref_stab).to(dtype=ref_t.dtype)
-                                if len(ref_cache) >= 16:
-                                    for dead_k in [k for k, (wref, _) in ref_cache.items() if wref() is None]:
-                                        ref_cache.pop(dead_k, None)
+                                with pause_malloc_graph():
+                                    ref_mean_w = short_mean_w if ref_t.shape[2] <= SHORT_REF_TOKENS else eff_ref_w
+                                    ref_in = core.latent_format.process_in(ref_t.float())
+                                    if wavelet_mode:
+                                        from . import wavelet_ot
+                                        dev_st = wavelet_ot.stats_on_device(wavelet_anc_stats, ref_t.device, dev_stats_cache)
+                                        ref_stab = wavelet_ot.stabilize_wavelet_ot(
+                                            ref_in, dev_st, abs_offset=0,
+                                            strength=eff_ref_w, color_strength=ref_mean_w,
+                                            same_shot=same_shot,
+                                        )
+                                    else:
+                                        dev_st = _stats_on_device(anc_stats, ref_t.device, dev_stats_cache)
+                                        ref_stab = _stabilize_video(
+                                            ref_in, dev_st, abs_offset=0,
+                                            strength=eff_ref_w, mean_strength=ref_mean_w, match_mean=match_mean,
+                                            same_shot=same_shot,
+                                            phase1_std_headroom=PHASE1_STD_HEADROOM,
+                                            photometric=photometric,
+                                        )
+                                    stab_out = core.latent_format.process_out(ref_stab).to(dtype=ref_t.dtype)
                                     if len(ref_cache) >= 16:
-                                        ref_cache.clear()
-                                ref_cache[ref_key] = (weakref.ref(ref_t), stab_out)
+                                        for dead_k in [k for k, (wref, _) in ref_cache.items() if wref() is None]:
+                                            ref_cache.pop(dead_k, None)
+                                        if len(ref_cache) >= 16:
+                                            ref_cache.clear()
+                                    ref_cache[ref_key] = (weakref.ref(ref_t), stab_out)
                             new_cond_lats[idx] = stab_out
                             changed = True
                     if changed:
@@ -2966,11 +2973,12 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
             eff_t_opts = transformer_options
             if (receipt.schedule is not None and denoise_mask is not None
                     and isinstance(x, (list, tuple)) and len(x) >= 2):
-                sigma_v = float(timestep.detach().float().flatten()[0].item()) / 1000.0
-                v_mod, m_mod, applied = _apply_tail_noise_aug(
-                    x[0], denoise_mask, clean_prefix_cpu, prefix_steps, sigma_v,
-                    tail_noise_aug, active_seed[0], noise_cache,
-                    context_window=(transformer_options or {}).get('context_window'))
+                with pause_malloc_graph():
+                    sigma_v = float(timestep.detach().float().flatten()[0].item()) / 1000.0
+                    v_mod, m_mod, applied = _apply_tail_noise_aug(
+                        x[0], denoise_mask, clean_prefix_cpu, prefix_steps, sigma_v,
+                        tail_noise_aug, active_seed[0], noise_cache,
+                        context_window=(transformer_options or {}).get('context_window'))
                 if applied:
                     receipt.tail_noise_calls += 1
                     eff_x = [v_mod, *x[1:]]

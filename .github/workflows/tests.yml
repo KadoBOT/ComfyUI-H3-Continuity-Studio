@@ -47,4 +47,4 @@ jobs:
         run: uvx "ruff>=0.9,<1" check --select F821,F822,F823 h3_continuity/
       - name: Check Feature Wizard catalog schema parity
         run: python tools/sync_wizard_catalog.py --check
-      - run: python -m unittest tests.test_mcp_coverage_guardrail tests.test_workflow_schema_guardrail tests.test_onboarding_docs_guardrail tests.test_continuity_docs_parity tests.test_security_docs_guardrail tests.python.test_reference_workflow tests.python.test_wizard_catalog -v
+      - run: python -m unittest tests.test_mcp_coverage_guardrail tests.test_workflow_schema_guardrail tests.test_onboarding_docs_guardrail tests.test_continuity_docs_parity tests.test_security_docs_guardrail tests.test_vram_guards_guardrail tests.python.test_reference_workflow tests.python.test_wizard_catalog -v

@@ -41,6 +41,7 @@ from safetensors import SafetensorError, safe_open
 from safetensors.torch import save_file
 
 from . import lora_keys, story_bible, store, timeline, timing, weights_manifest
+from .vram_guards import pause_malloc_graph as _pause_malloc_graph
 
 WHO = "H3 Scene Memory LoRA"
 METHOD = "h3c-scene-memory-lora-v1"
@@ -394,18 +395,6 @@ def load_scene_lora(path: str | os.PathLike) -> SceneLoRAAdapter:
         while len(_MEM_CACHE) > _MEM_CACHE_MAX:
             _MEM_CACHE.popitem(last=False)
     return adapter
-
-
-def _pause_malloc_graph():
-    """Pause ComfyUI's aimdo allocation graph when caching persistent sidecar tensors on CUDA."""
-    try:
-        import comfy.model_prefetch as cmp  # type: ignore[import-not-found]
-        pause_fn = getattr(cmp, "pause_malloc_graph", None)
-        if callable(pause_fn):
-            return pause_fn()
-    except Exception:
-        pass
-    return contextlib.nullcontext()
 
 
 @contextlib.contextmanager

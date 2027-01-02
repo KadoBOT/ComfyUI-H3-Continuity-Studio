@@ -22,13 +22,14 @@ Addresses exponential 15-50+ clip autoregressive error accumulation from two com
 
 from __future__ import annotations
 
-from contextlib import nullcontext
 import math
 from dataclasses import dataclass, field
 from typing import Iterable, Sequence
 
 import torch
 import torch.nn.functional as F
+
+from .vram_guards import pause_malloc_graph as _pause_malloc_graph
 
 WHO = "H3 Soft-Prefix & Subspace Damper"
 METHOD = "h3c_soft_prefix_subspace"
@@ -740,18 +741,6 @@ def _infer_video_spans_from_mod_segments(
     return ctx_tok, clean_ctx_tok, end_tok
 
 
-def _pause_malloc_graph():
-    """Pause ComfyUI's aimdo allocation graph when caching persistent device tensors inside forward hooks."""
-    try:
-        import comfy.model_prefetch as cmp  # type: ignore[import-not-found]
-        pause_fn = getattr(cmp, "pause_malloc_graph", None)
-        if callable(pause_fn):
-            return pause_fn()
-    except Exception:
-        pass
-    return nullcontext()
-
-
 def _anchor_probe(tokens_2d: torch.Tensor) -> tuple[int, int, float, float, float]:
     """Fast O(1) probe fingerprint detecting whether anchor inputs changed across standalone forward calls."""
     n, d = int(tokens_2d.shape[0]), int(tokens_2d.shape[1])
@@ -1070,16 +1059,17 @@ class SubspaceDriftDamper:
             )
 
         h_view_in = h_in[0] if is_3d else h_in
-        if len(gen_ranges) == 1:
-            g0, g1 = gen_ranges[0]
-            gen_in = h_view_in[g0:g1].detach().clone()
-        else:
-            gen_in = torch.cat([h_view_in[a:b].detach().clone() for a, b in gen_ranges], dim=0)
-        if skip_probe or not anchor_ranges:
-            pre_probe = None
-        else:
-            first_anc_a, first_anc_b = anchor_ranges[0]
-            pre_probe = _anchor_probe(h_view_in[first_anc_a:first_anc_b])
+        with _pause_malloc_graph():
+            if len(gen_ranges) == 1:
+                g0, g1 = gen_ranges[0]
+                gen_in = h_view_in[g0:g1].detach().clone()
+            else:
+                gen_in = torch.cat([h_view_in[a:b].detach().clone() for a, b in gen_ranges], dim=0)
+            if skip_probe or not anchor_ranges:
+                pre_probe = None
+            else:
+                first_anc_a, first_anc_b = anchor_ranges[0]
+                pre_probe = _anchor_probe(h_view_in[first_anc_a:first_anc_b])
 
         res = self._call_inner(args, extra_args)
         h_out = res.get("img")

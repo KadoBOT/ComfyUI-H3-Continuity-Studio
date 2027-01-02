@@ -16,6 +16,9 @@ from typing import Any
 import torch
 
 from . import timing
+from .vram_guards import pause_malloc_graph
+
+_pause_malloc_graph = pause_malloc_graph
 
 # MiniMax H3 native single-clip training horizon (24 fps, 17k+5 grid -> 107 video tokens).
 DEFAULT_TRAIN_FRAMES = 362
@@ -334,12 +337,13 @@ def patch_model(
             return executor(x, timestep, context, transformer_options, **kwargs)
 
         target_span = h3_rope_span_for_frames(eff_frames)
-        inv_freq_t, meta = depress_intrinsic_frequency(
-            base_inv,
-            train_span,
-            target_span,
-            safety_gamma=gamma,
-        )
+        with pause_malloc_graph():
+            inv_freq_t, meta = depress_intrinsic_frequency(
+                base_inv,
+                train_span,
+                target_span,
+                safety_gamma=gamma,
+            )
         receipt.last_meta = {
             **meta,
             "train_frames": train_frames,
