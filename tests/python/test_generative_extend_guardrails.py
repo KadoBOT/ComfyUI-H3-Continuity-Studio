@@ -797,5 +797,578 @@ class PendingExtendGuardrailsTest(unittest.TestCase):
         self.assertEqual(doc_head["timeline"]["bible"]["entities"][0]["pins"][0]["frame"], 40)
 
 
+class TailExtendFollowerConsentClosureTest(unittest.TestCase):
+    """Verify preflight consent, batch closure, execution guards, and save archival for tail extensions."""
+
+    @staticmethod
+    def _fake_handle(video_tokens: int, audio_ticks: int, h_tok: int = 4, w_tok: int = 4):
+        class _Slice:
+            def __init__(self, shape):
+                self._shape = shape
+
+            def get_shape(self):
+                return list(self._shape)
+
+        class _Handle:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_exc):
+                return False
+
+            def get_slice(self, name):
+                if name == "video":
+                    return _Slice((1, 24, video_tokens, h_tok, w_tok))
+                if name == "audio":
+                    return _Slice((1, 32, 2, audio_ticks))
+                raise KeyError(name)
+
+        return _Handle()
+
+    def _make_sequence(self, tmp: str, boxes: list[dict], *, bridges_list=None, replacements_list=None, done_fp=None):
+        seq_dir = os.path.join(tmp, "seq_tail_guard")
+        os.makedirs(seq_dir, exist_ok=True)
+        segments = []
+        for idx, b in enumerate(boxes, 1):
+            carried = 0 if (idx == 1 or b.get("cut")) else 39
+            base_played = int(b.get("_saved_played", b["frames"]))
+            total_frames = base_played + carried
+            stem = f"seg_{idx:04d}"
+            with open(os.path.join(seq_dir, stem + ".safetensors"), "wb") as fh:
+                fh.write(b"fake-safetensors")
+            tl_meta = {"box": b["id"]}
+            if idx == 1 and done_fp is not None:
+                tl_meta["generative_extend_done"] = done_fp
+            segments.append({
+                "index": idx,
+                "stem": stem,
+                "frames": total_frames,
+                "context_frames": carried,
+                "latent_width": 64,
+                "latent_height": 64,
+                "carried_audio": True,
+                "created": f"2026-12-30T10:0{idx}:00",
+                "timeline": tl_meta,
+            })
+        manifest = {
+            "version": 1,
+            "name": "seq_tail_guard",
+            "segments": segments,
+            "bridges": list(bridges_list or []),
+            "replacements": list(replacements_list or []),
+            "takes": [],
+        }
+        for br in manifest["bridges"]:
+            with open(os.path.join(seq_dir, br["stem"] + ".safetensors"), "wb") as fh:
+                fh.write(b"fake-bridge")
+        with open(os.path.join(seq_dir, "manifest.json"), "w", encoding="utf-8") as fh:
+            json.dump(manifest, fh)
+        return seq_dir, manifest
+
+    def test_regeneration_inspect_detects_pending_tail_extend_and_transitive_dependents(self):
+        with _optional_stubs():
+            from h3_continuity import regeneration, store, timeline as rules, timing
+
+            doc = {
+                "settings": {"context_frames": 39, "carry_audio": True},
+                "timeline": {
+                    "version": 1,
+                    "boxes": [
+                        {"id": "b1", "frames": 56, "seed": 1, "cut": True, "prompt": "Clip 1"},
+                        {"id": "b2", "frames": 68, "seed": 2, "cut": False, "prompt": "Clip 2"},
+                        {"id": "b3", "frames": 68, "seed": 3, "cut": False, "prompt": "Clip 3"},
+                        {"id": "b_cut", "frames": 56, "seed": 4, "cut": True, "prompt": "Cut clip"},
+                        {
+                            "id": "b_mem",
+                            "frames": 56,
+                            "seed": 5,
+                            "cut": True,
+                            "memory": "selected",
+                            "memories": [{"box": "b1", "frame": 0, "label": "hero"}],
+                            "prompt": "Memory clip",
+                        },
+                    ],
+                },
+            }
+            ge.apply_extend_clip(doc, box_id="b1", direction="tail", delta_frames=17, snap_mode="grid")
+            known = dict(
+                width=64, height=64, context_frames=39, carry_audio=True,
+                ref_image_size="match", audio_context_frames=0,
+            )
+            with tempfile.TemporaryDirectory() as tmp:
+                saved_boxes = [dict(b, _saved_played=(56 if b["id"] == "b1" else b["frames"])) for b in doc["timeline"]["boxes"]]
+                seq_dir, _ = self._make_sequence(
+                    tmp,
+                    saved_boxes,
+                    bridges_list=[{"box": "b2", "stem": "bridge_0002"}],
+                    replacements_list=[{"box": "b3", "stem": "replace_0003"}],
+                )
+                parsed = rules.parse(json.dumps(doc["timeline"]))
+                with mock.patch.object(
+                    store,
+                    "_open_segment",
+                    side_effect=lambda _f, entry: self._fake_handle(
+                        timing.tokens_for_frames(entry["frames"]),
+                        timing.ticks_for_frames(entry["frames"]),
+                    ),
+                ):
+                    result = regeneration.inspect(seq_dir, parsed, known, "b1")
+                    self.assertTrue(result["needs_rebuild"])
+                    self.assertTrue(result["reason"])
+                    self.assertIn("tail", result["reason"].lower())
+                    self.assertIn("Clip 2", result["reason"])
+                    self.assertEqual([item["id"] for item in result["affected"]], ["b2", "b3", "b_mem"])
+                    self.assertEqual([item["id"] for item in result["bridges"]], ["b2"])
+                    self.assertEqual([item["id"] for item in result["replacements"]], ["b3"])
+                    self.assertIsInstance(result["receipt"], dict)
+                    self.assertEqual(result["receipt"]["box"], "b1")
+                    validated = regeneration.validate(seq_dir, parsed, known, "b1", result["receipt"])
+                    self.assertEqual(validated, result)
+
+    def test_regeneration_inspect_ignores_completed_tail_extend_and_pending_head_extend(self):
+        with _optional_stubs():
+            from h3_continuity import regeneration, store, timeline as rules, timing
+
+            known = dict(
+                width=64, height=64, context_frames=39, carry_audio=True,
+                ref_image_size="match", audio_context_frames=0,
+            )
+
+            # (a) Completed tail extension -> needs_rebuild=False
+            doc_done = {
+                "settings": {"context_frames": 39, "carry_audio": True},
+                "timeline": {
+                    "version": 1,
+                    "boxes": [
+                        {"id": "b1", "frames": 56, "seed": 1, "cut": True, "prompt": "Clip 1"},
+                        {"id": "b2", "frames": 68, "seed": 2, "cut": False, "prompt": "Clip 2"},
+                    ],
+                },
+            }
+            ge.apply_extend_clip(doc_done, box_id="b1", direction="tail", delta_frames=17, snap_mode="grid")
+            tail_fp = ge.spec_fingerprint(doc_done["timeline"]["boxes"][0]["generative_extend"])
+            with tempfile.TemporaryDirectory() as tmp:
+                seq_dir, _ = self._make_sequence(tmp, doc_done["timeline"]["boxes"], done_fp=tail_fp)
+                parsed = rules.parse(json.dumps(doc_done["timeline"]))
+                with mock.patch.object(
+                    store,
+                    "_open_segment",
+                    side_effect=lambda _f, entry: self._fake_handle(
+                        timing.tokens_for_frames(entry["frames"]),
+                        timing.ticks_for_frames(entry["frames"]),
+                    ),
+                ):
+                    result = regeneration.inspect(seq_dir, parsed, known, "b1")
+                    self.assertFalse(result["needs_rebuild"])
+                    self.assertEqual(result["reason"], "")
+                    self.assertEqual(result["affected"], [])
+                    self.assertIsNone(result["receipt"])
+
+            # (b) Pending head pre-extension -> needs_rebuild=False
+            doc_head = {
+                "settings": {"context_frames": 39, "carry_audio": True},
+                "timeline": {
+                    "version": 1,
+                    "boxes": [
+                        {"id": "b1", "frames": 56, "seed": 1, "cut": True, "prompt": "Clip 1"},
+                        {"id": "b2", "frames": 68, "seed": 2, "cut": False, "prompt": "Clip 2"},
+                    ],
+                },
+            }
+            ge.apply_extend_clip(doc_head, box_id="b1", direction="head", delta_frames=17, snap_mode="grid")
+            with tempfile.TemporaryDirectory() as tmp:
+                saved_boxes = [dict(b, _saved_played=(56 if b["id"] == "b1" else b["frames"])) for b in doc_head["timeline"]["boxes"]]
+                seq_dir, _ = self._make_sequence(tmp, saved_boxes)
+                parsed = rules.parse(json.dumps(doc_head["timeline"]))
+                with mock.patch.object(
+                    store,
+                    "_open_segment",
+                    side_effect=lambda _f, entry: self._fake_handle(
+                        timing.tokens_for_frames(entry["frames"]),
+                        timing.ticks_for_frames(entry["frames"]),
+                    ),
+                ):
+                    result = regeneration.inspect(seq_dir, parsed, known, "b1")
+                    self.assertFalse(result["needs_rebuild"])
+                    self.assertEqual(result["reason"], "")
+                    self.assertEqual(result["affected"], [])
+                    self.assertIsNone(result["receipt"])
+
+    def test_batch_plan_marks_pending_tail_extend_incompatible_and_locks_follower_with_unfreeze_ending(self):
+        with _optional_stubs():
+            from h3_continuity import batch_plan, store, timeline as rules, timeline_node, timing
+
+            doc = {
+                "settings": {"context_frames": 39, "carry_audio": True},
+                "timeline": {
+                    "version": 1,
+                    "boxes": [
+                        {"id": "b1", "frames": 56, "seed": 1, "cut": True, "prompt": "Clip 1"},
+                        {"id": "b2", "frames": 68, "seed": 2, "cut": False, "prompt": "Clip 2"},
+                        {"id": "b3", "frames": 56, "seed": 3, "cut": True, "prompt": "Clip 3"},
+                    ],
+                },
+            }
+            ge.apply_extend_clip(doc, box_id="b1", direction="tail", delta_frames=17, snap_mode="grid")
+            known = dict(
+                width=64, height=64, context_frames=39, carry_audio=True,
+                ref_image_size="match", audio_context_frames=0,
+            )
+
+            with tempfile.TemporaryDirectory() as tmp:
+                saved_boxes = [dict(b, _saved_played=(56 if b["id"] == "b1" else b["frames"])) for b in doc["timeline"]["boxes"]]
+                seq_dir, _ = self._make_sequence(tmp, saved_boxes)
+                parsed = rules.parse(json.dumps(doc["timeline"]))
+
+                def _fake_status_test(*_args, **_kwargs):
+                    return (lambda idx, _entry: idx != 0), {0: "Generative tail extend (+17f) is pending."}
+
+                with (
+                    mock.patch.object(timeline_node, "status_test", side_effect=_fake_status_test),
+                    mock.patch.object(
+                        store,
+                        "_open_segment",
+                        side_effect=lambda _f, entry: self._fake_handle(
+                            timing.tokens_for_frames(entry["frames"]),
+                            timing.ticks_for_frames(entry["frames"]),
+                        ),
+                    ),
+                ):
+                    plan = batch_plan.inspect(seq_dir, parsed, known, selected_outdated=["box:b1"])
+                    b1_meta = plan["box_meta"]["b1"]
+                    self.assertEqual(b1_meta["status"], "outdated")
+                    self.assertTrue(b1_meta["incompatible_rebuild"])
+                    self.assertEqual(b1_meta["required_continuations"], ["b2"])
+                    self.assertIn("tail", b1_meta["incompatible_reason"].lower())
+                    self.assertIn("b2", plan["locked_required"])
+                    step_ids = [s["id"] for s in plan["steps"] if s["kind"] == "box"]
+                    self.assertEqual(step_ids, ["b1", "b2"])
+                    b1_step = next(s for s in plan["steps"] if s["id"] == "b1")
+                    self.assertTrue(b1_step["unfreeze_ending"])
+
+                    # Unresolved settings still lock follower for pending tail extend
+                    plan_unresolved = batch_plan.inspect(
+                        seq_dir, parsed, {**known, "width": None}, selected_outdated=["box:b1"]
+                    )
+                    self.assertTrue(plan_unresolved["box_meta"]["b1"]["incompatible_rebuild"])
+                    self.assertFalse(plan_unresolved["box_meta"]["b1"]["deferred"])
+                    self.assertEqual(plan_unresolved["box_meta"]["b1"]["required_continuations"], ["b2"])
+                    self.assertEqual([s["id"] for s in plan_unresolved["steps"] if s["kind"] == "box"], ["b1", "b2"])
+                    self.assertTrue(plan_unresolved["steps"][0]["unfreeze_ending"])
+
+            # Pending head pre-extension must NOT mark incompatible_rebuild or lock follower
+            doc_head = {
+                "settings": {"context_frames": 39, "carry_audio": True},
+                "timeline": {
+                    "version": 1,
+                    "boxes": [
+                        {"id": "b1", "frames": 56, "seed": 1, "cut": True, "prompt": "Clip 1"},
+                        {"id": "b2", "frames": 68, "seed": 2, "cut": False, "prompt": "Clip 2"},
+                    ],
+                },
+            }
+            ge.apply_extend_clip(doc_head, box_id="b1", direction="head", delta_frames=17, snap_mode="grid")
+            with tempfile.TemporaryDirectory() as tmp:
+                saved_boxes = [dict(b, _saved_played=(56 if b["id"] == "b1" else b["frames"])) for b in doc_head["timeline"]["boxes"]]
+                seq_dir, _ = self._make_sequence(tmp, saved_boxes)
+                parsed = rules.parse(json.dumps(doc_head["timeline"]))
+
+                def _fake_status_test_head(*_args, **_kwargs):
+                    return (lambda idx, _entry: idx != 0), {0: "Generative head extend (+17f) is pending."}
+
+                with (
+                    mock.patch.object(timeline_node, "status_test", side_effect=_fake_status_test_head),
+                    mock.patch.object(
+                        store,
+                        "_open_segment",
+                        side_effect=lambda _f, entry: self._fake_handle(
+                            timing.tokens_for_frames(entry["frames"]),
+                            timing.ticks_for_frames(entry["frames"]),
+                        ),
+                    ),
+                ):
+                    plan_head = batch_plan.inspect(seq_dir, parsed, known, selected_outdated=["box:b1"])
+                    self.assertFalse(plan_head["box_meta"]["b1"]["incompatible_rebuild"])
+                    self.assertEqual(plan_head["box_meta"]["b1"]["required_continuations"], [])
+                    self.assertEqual([s["id"] for s in plan_head["steps"] if s["kind"] == "box"], ["b1"])
+                    self.assertFalse(plan_head["steps"][0]["unfreeze_ending"])
+
+    def test_timeline_execute_blocks_unconsented_tail_extend_and_allows_scheduled_or_consented(self):
+        with _optional_stubs():
+            if "comfy_extras.nodes_video" not in sys.modules:
+                nv_stub = types.ModuleType("comfy_extras.nodes_video")
+                nv_stub.LoadVideo = object  # type: ignore[attr-defined]
+                nv_stub.GetVideoComponents = object  # type: ignore[attr-defined]
+                sys.modules["comfy_extras.nodes_video"] = nv_stub
+            if "h3_continuity.protection" not in sys.modules:
+                prot_stub = types.ModuleType("h3_continuity.protection")
+                prot_stub.source_info = lambda *_a, **_kw: None  # type: ignore[attr-defined]
+                prot_stub.generative_extend_source_info = lambda *_a, **_kw: None  # type: ignore[attr-defined]
+                sys.modules["h3_continuity.protection"] = prot_stub
+            from h3_continuity import (
+                conditioning,
+                latents,
+                nodes,
+                protection,
+                reference_replacements,
+                regeneration,
+                scene_lora,
+                store,
+                timeline as rules,
+                timeline_node,
+                timing,
+            )
+
+            class _FakeTensor:
+                def __init__(self, shape):
+                    self.shape = shape
+
+                def __getitem__(self, _item):
+                    return self
+
+            doc = {
+                "settings": {"context_frames": 39, "carry_audio": True},
+                "timeline": {
+                    "version": 1,
+                    "boxes": [
+                        {"id": "b1", "frames": 56, "seed": 1, "cut": True, "prompt": "Clip 1"},
+                        {"id": "b2", "frames": 68, "seed": 2, "cut": False, "prompt": "Clip 2"},
+                    ],
+                },
+            }
+            ge.apply_extend_clip(doc, box_id="b1", direction="tail", delta_frames=17, snap_mode="grid")
+            known = dict(
+                width=64, height=64, context_frames=39, carry_audio=True,
+                ref_image_size="match", audio_context_frames=0,
+            )
+
+            with tempfile.TemporaryDirectory() as tmp:
+                saved_boxes = [dict(b, _saved_played=(56 if b["id"] == "b1" else b["frames"])) for b in doc["timeline"]["boxes"]]
+                seq_dir, _ = self._make_sequence(tmp, saved_boxes)
+                seq_name = os.path.basename(seq_dir)
+                parsed = rules.parse(json.dumps(doc["timeline"]))
+
+                fake_video = _FakeTensor((1, 24, timing.tokens_for_frames(56), 4, 4))
+                fake_audio = _FakeTensor((1, 32, 2, timing.ticks_for_frames(56)))
+
+                with (
+                    mock.patch.object(nodes, "sequences_root", return_value=tmp),
+                    mock.patch("h3_continuity.timeline_api.service.authorize_sequence", return_value=None),
+                    mock.patch.object(reference_replacements, "media", side_effect=lambda _p, imgs, auds, _l: (imgs, auds)),
+                    mock.patch.object(
+                        store,
+                        "_open_segment",
+                        side_effect=lambda _f, entry: self._fake_handle(
+                            timing.tokens_for_frames(entry["frames"]),
+                            timing.ticks_for_frames(entry["frames"]),
+                        ),
+                    ),
+                    mock.patch.object(conditioning, "encode", return_value=([], {})) as mock_encode,
+                    mock.patch.object(latents, "build_ending") as mock_build_ending,
+                ):
+                    # 1) Explicit render_box=1 without consent or unfreeze_ending -> raises ValueError before rendering
+                    with self.assertRaisesRegex(ValueError, "tail.*Clip 2"):
+                        timeline_node.H3C_Timeline.execute(
+                            clip=object(), vae=object(), name=seq_name, width=64, height=64,
+                            timeline=json.dumps({**doc["timeline"], "render_box": 1}),
+                        )
+                    mock_encode.assert_not_called()
+
+                    # 2) Auto-selected render_box=None without scheduled job -> raises ValueError before rendering
+                    with self.assertRaisesRegex(ValueError, "tail.*Clip 2"):
+                        timeline_node.H3C_Timeline.execute(
+                            clip=object(), vae=object(), name=seq_name, width=64, height=64,
+                            timeline=json.dumps(doc["timeline"]),
+                        )
+                    mock_encode.assert_not_called()
+
+                    # 3) Explicit render_box=1 with unfreeze_ending=True -> allowed for batch rebuild
+                    ext_payload = {
+                        "samples": fake_video,
+                        "noise_mask": fake_video,
+                        "anchor_context_frames": 39,
+                        "generated_new_frames": 17,
+                        "run_total_frames": 56,
+                        "carried_video": fake_video,
+                        "carried_audio": fake_audio,
+                        "carried_ticks": timing.ticks_for_frames(39),
+                        "positive": [],
+                    }
+                    with (
+                        mock.patch.object(store, "load_segment_latents", return_value=(fake_video, fake_audio)),
+                        mock.patch.object(ge, "build_tail_extension_latent", return_value=ext_payload),
+                        mock.patch.object(timeline_node, "_status", return_value={}),
+                        mock.patch.object(nodes, "apply_clip_loras_to_clip", side_effect=lambda c, _l: c),
+                        mock.patch.object(protection, "source_info", return_value=None),
+                        mock.patch.object(protection, "generative_extend_source_info", return_value=None),
+                        mock.patch.object(scene_lora, "source_info", return_value=None),
+                        mock.patch.object(nodes.io, "NodeOutput", side_effect=lambda *args, **_kw: args),
+                        mock.patch.object(nodes.ui, "PreviewText", side_effect=lambda txt: txt, create=True),
+                    ):
+                        out_batch = timeline_node.H3C_Timeline.execute(
+                            clip=object(), vae=object(), name=seq_name, width=64, height=64,
+                            timeline=json.dumps({**doc["timeline"], "render_box": 1, "unfreeze_ending": True}),
+                        )
+                        seg_batch = out_batch[3]
+                        self.assertIsNone(seg_batch.regeneration)
+                        self.assertIsNone(seg_batch.ending_video)
+                        mock_build_ending.assert_not_called()
+
+                        # 4) Explicit render_box=1 with valid consent receipt -> attaches segment.regeneration
+                        preflight = regeneration.inspect(seq_dir, parsed, known, "b1")
+                        self.assertTrue(preflight["needs_rebuild"])
+                        out_consent = timeline_node.H3C_Timeline.execute(
+                            clip=object(), vae=object(), name=seq_name, width=64, height=64,
+                            timeline=json.dumps({
+                                **doc["timeline"],
+                                "render_box": 1,
+                                "rebuild_continuity": preflight["receipt"],
+                            }),
+                        )
+                        seg_consent = out_consent[3]
+                        self.assertIsNotNone(seg_consent.regeneration)
+                        self.assertEqual(seg_consent.regeneration["receipt"], preflight["receipt"])
+
+    def test_save_segment_with_tail_extend_consent_archives_follower_and_leaves_no_stale_continuation(self):
+        with _optional_stubs():
+            from h3_continuity import box_checks, latents, nodes, regeneration, store, timeline as rules, timing
+
+            class _FakeTensor:
+                def __init__(self, shape):
+                    self.shape = shape
+
+                def __getitem__(self, _item):
+                    return self
+
+            doc = {
+                "settings": {"context_frames": 39, "carry_audio": True},
+                "timeline": {
+                    "version": 1,
+                    "boxes": [
+                        {"id": "b1", "frames": 56, "seed": 1, "cut": True, "prompt": "Clip 1"},
+                        {"id": "b2", "frames": 68, "seed": 2, "cut": False, "prompt": "Clip 2"},
+                        {"id": "b_cut", "frames": 56, "seed": 3, "cut": True, "prompt": "Independent"},
+                    ],
+                },
+            }
+            ge.apply_extend_clip(doc, box_id="b1", direction="tail", delta_frames=17, snap_mode="grid")
+            tail_fp = ge.spec_fingerprint(doc["timeline"]["boxes"][0]["generative_extend"])
+            known = dict(
+                width=64, height=64, context_frames=39, carry_audio=True,
+                ref_image_size="match", audio_context_frames=0,
+            )
+
+            with tempfile.TemporaryDirectory() as tmp:
+                saved_boxes = [dict(b, _saved_played=(56 if b["id"] == "b1" else b["frames"])) for b in doc["timeline"]["boxes"]]
+                seq_dir, _ = self._make_sequence(
+                    tmp,
+                    saved_boxes,
+                    bridges_list=[{"box": "b2", "stem": "bridge_0002"}],
+                )
+                seq_name = os.path.basename(seq_dir)
+                parsed = rules.parse(json.dumps(doc["timeline"]))
+
+                with mock.patch.object(
+                    store,
+                    "_open_segment",
+                    side_effect=lambda _f, entry: self._fake_handle(
+                        timing.tokens_for_frames(entry["frames"]),
+                        timing.ticks_for_frames(entry["frames"]),
+                    ),
+                ):
+                    preflight = regeneration.inspect(seq_dir, parsed, known, "b1")
+                    self.assertTrue(preflight["needs_rebuild"])
+                    self.assertEqual([item["id"] for item in preflight["affected"]], ["b2"])
+                    self.assertEqual([item["id"] for item in preflight["bridges"]], ["b2"])
+
+                    seq_ref = nodes.SequenceRef(seq_name, seq_dir, 1, None, None, None)
+                    seg = nodes.SegmentPlan(
+                        sequence=seq_ref,
+                        context_frames=39,
+                        carried_ticks=0,
+                        frames=56,
+                        latent_size=(4, 4),
+                        carried_video=None,
+                        carried_audio=None,
+                        preserve_following=True,
+                        regeneration={
+                            "timeline": copy.deepcopy(doc["timeline"]),
+                            "settings": known,
+                            "box": "b1",
+                            "receipt": preflight["receipt"],
+                        },
+                        timeline={
+                            "box": "b1",
+                            "generative_extend_done": tail_fp,
+                            "generative_extend_stitch": {
+                                "direction": "tail",
+                                "anchor_context_frames": 39,
+                                "generated_new_frames": 17,
+                                "base_stem": "seg_0001",
+                                "base_context_frames": 0,
+                                "base_frames": 56,
+                                "base_played": 56,
+                                "base_carried_audio": False,
+                                "target_box_frames": 73,
+                            },
+                        },
+                        box_order=["b1", "b2", "b_cut"],
+                    )
+                    run_video = _FakeTensor((1, 24, timing.tokens_for_frames(56), 4, 4))
+                    run_audio = _FakeTensor((1, 32, 2, timing.ticks_for_frames(56)))
+                    stitched_video = _FakeTensor((1, 24, timing.tokens_for_frames(73), 4, 4))
+                    stitched_audio = _FakeTensor((1, 32, 2, timing.ticks_for_frames(73)))
+
+                    def _fake_save_segment(folder, entry, _v, _a, _w):
+                        with open(os.path.join(folder, entry["stem"] + ".safetensors"), "wb") as fh:
+                            fh.write(b"stitched-tail")
+
+                    with (
+                        mock.patch.object(nodes, "sequences_root", return_value=tmp),
+                        mock.patch("h3_continuity.timeline_api.service.authorize_sequence", return_value=None),
+                        mock.patch.object(latents, "split_h3_latent", return_value=(run_video, run_audio)),
+                        mock.patch.object(latents, "carried_difference", return_value=0.0),
+                        mock.patch.object(latents, "pixel_size", return_value=(64, 64)),
+                        mock.patch.object(store, "load_segment_latents", return_value=(run_video, run_audio)),
+                        mock.patch.object(store, "load_waveform", return_value=None),
+                        mock.patch.object(store, "save_segment", side_effect=_fake_save_segment),
+                        mock.patch.object(
+                            ge,
+                            "stitch_extended_latents",
+                            return_value={
+                                "video": stitched_video,
+                                "audio": stitched_audio,
+                                "stitched_frames": 73,
+                                "added_frames": 17,
+                                "anchor_max_diff": 0.0,
+                            },
+                        ),
+                        mock.patch.object(nodes, "_notify", return_value=None),
+                        mock.patch.object(nodes.io, "NodeOutput", side_effect=lambda *args, **_kw: args),
+                        mock.patch.object(nodes.ui, "PreviewText", side_effect=lambda txt: txt, create=True),
+                    ):
+                        nodes.H3C_SaveSegment.execute(seg, {"samples": run_video}, 24.0, False, 16)
+
+                    saved_manifest = store.load_manifest(seq_dir)
+                    # b1 updated, b2 archived to takes/, b_cut preserved, bridge on b2 archived
+                    self.assertEqual([store.box_of(e) for e in saved_manifest["segments"]], ["b1", "b_cut"])
+                    self.assertEqual(saved_manifest["segments"][0]["timeline"]["generative_extend_done"], tail_fp)
+                    self.assertEqual(saved_manifest["bridges"], [])
+                    archived_indices = [t["index"] for t in saved_manifest["takes"] if "index" in t]
+                    archived_bridges = [t["bridge"] for t in saved_manifest["takes"] if "bridge" in t]
+                    self.assertEqual(archived_indices, [1, 2])
+                    self.assertEqual(archived_bridges, ["b2"])
+
+                    # Zero stale_continuation warnings on the saved manifest
+                    entries_by_index = {e["index"]: e for e in saved_manifest["segments"]}
+                    for idx, box in enumerate(parsed.boxes):
+                        entry = entries_by_index.get(idx + 1)
+                        if entry is None:
+                            continue
+                        self.assertIsNone(
+                            box_checks.stale_continuation_problem(seq_dir, parsed, idx, entry, entries_by_index)
+                        )
+
+
 if __name__ == "__main__":
     unittest.main()

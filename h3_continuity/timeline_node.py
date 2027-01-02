@@ -5004,6 +5004,27 @@ class H3C_Timeline(io.ComfyNode):
             if pin_target_audio:
                 finish_kw["pin_target_audio"] = True
             return cls.finish(name, folder, parsed, manifest, is_done, known, **finish_kw)
+        if parsed.render_box is None:
+            auto_following = rules.following_index(parsed, next_index)
+            if (
+                auto_following is not None
+                and not rules.is_fresh(parsed, auto_following)
+                and by_index.get(auto_following + 1) is not None
+                and regeneration._pending_tail_extend(parsed, next_index, by_index.get(next_index + 1)) is not None
+            ):
+                auto_scheduled_next = bool(
+                    owner_job
+                    and any(
+                        attempt["unit_id"] == "box:" + parsed.boxes[auto_following].id
+                        and attempt["state"] == "pending"
+                        for attempt in owner_job["attempts"]
+                    )
+                )
+                if not auto_scheduled_next:
+                    raise ValueError(
+                        f"H3 Timeline: {regeneration._tail_extend_reason(next_index, auto_following)} "
+                        "Regenerate this clip in the Studio and confirm rebuilding the affected clips."
+                    )
         if parsed.video_slices and parsed.video_slices[0] in images:
             partial_video.keep_source(folder, name, parsed.video_slices[0], images, audios, width, height,
                                       MediaHashes(images, audios).digest)
@@ -5521,6 +5542,24 @@ class H3C_Timeline(io.ComfyNode):
             elif parsed.render_box is not None and same_box and not cut:
                 raise ValueError(f"H3 Timeline: box {next_index + 2} has no compatible saved overlap; "
                                  "render the remaining boxes to rebuild continuity")
+        elif following is not None and ge_active and ge_dir == "tail":
+            same_box = (following.get("timeline") or {}).get("box") == parsed.boxes[following_index].id
+            cut = rules.is_fresh(parsed, following_index)
+            rebuilding_next_job = bool(owner_job and any(
+                attempt["unit_id"] == "box:" + parsed.boxes[following_index].id
+                and attempt["state"] == "pending" for attempt in owner_job["attempts"]))
+            rebuilding_next = bool(unfreeze_ending) or rebuilding_next_job
+            if recovery:
+                box.notes.append("Affected clips will move to Takes only after this render saves successfully.")
+            elif rebuilding_next and not cut:
+                box.notes.append("Following continuation is scheduled for rebuilding in this batch."
+                                 if unfreeze_ending else
+                                 "Following continuation is scheduled for rebuilding by the project job.")
+            elif same_box and not cut:
+                raise ValueError(
+                    f"H3 Timeline: {regeneration._tail_extend_reason(next_index, following_index)} "
+                    "Regenerate this clip in the Studio and confirm rebuilding the affected clips."
+                )
         if pin_slot is not None:
             latent = latents.pin_target_audio(latent, effective_audios[next_index][pin_slot], audio_vae, node="H3 Timeline")
             box.notes.append(f"Target audio pinned from {pin_slot} (audio_noise_mask = 0.0).")

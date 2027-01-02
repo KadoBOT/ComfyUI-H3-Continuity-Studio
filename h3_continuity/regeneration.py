@@ -27,10 +27,42 @@ def _settings(known):
     return result
 
 
-def _reason(folder, parsed, known, index, following):
+_UNSET = object()
+
+
+def _tail_extend_reason(index, after):
+    return (
+        f"Extending Clip {index + 1}'s tail changes its ending. "
+        f"Clip {after + 1} will need a new render to continue it."
+    )
+
+
+def _pending_tail_extend(parsed, index, current):
+    ge_spec = rules.box_generative_extend(parsed, index)
+    if ge_spec is None or str(ge_spec.get("direction") or "") != "tail":
+        return None
+    from . import generative_extend
+    ge_fp = generative_extend.spec_fingerprint(ge_spec)
+    if not ge_fp:
+        return None
+    if current is not None and (current.get("timeline") or {}).get("generative_extend_done") == ge_fp:
+        return None
+    return ge_spec
+
+
+def _reason(folder, parsed, known, index, following, *, current=_UNSET):
     after=rules.following_index(parsed,index)
     if after is None or rules.is_fresh(parsed,after) or following is None:
         return ""
+    ge_spec = rules.box_generative_extend(parsed, index)
+    if ge_spec is not None and str(ge_spec.get("direction") or "") == "tail":
+        if current is _UNSET:
+            manifest = store.load_manifest(folder)
+            store.align(manifest, [box.id for box in parsed.boxes])
+            box_id = parsed.boxes[index].id
+            current = next((entry for entry in manifest["segments"] if store.box_of(entry) == box_id), None)
+        if _pending_tail_extend(parsed, index, current) is not None:
+            return _tail_extend_reason(index, after)
     number = after + 1
     if not store.has_segment_latents(folder, following):
         return f"Clip {number}'s saved starting frames are missing."
@@ -115,7 +147,7 @@ def inspect(folder, parsed, known, box_id, *, rebuild=False):
         return {**result, "deferred": True}
     else:
         known = _settings(known)
-        reason = _reason(folder, parsed, known, index, following)
+        reason = _reason(folder, parsed, known, index, following, current=entries.get(box_id))
     result.update(needs_rebuild=bool(reason), reason=reason)
     if not reason:
         return result
