@@ -1,7 +1,7 @@
 // The Box page's continuity check: Check, what the last check of the box's render found, Retake, and 1-Click Join Repair.
 // Plain DOM without ComfyUI imports; the editor's host starts a check through the linked Story.
 import {replaceChanged, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {JoinRepairAssistant} from './h3c_join_repair.mjs?v=e7d17ceda129';
+import {JoinRepairAssistant} from './h3c_join_repair.mjs?v=78045ca1b7f2';
 
 const STYLE_ID = 'h3ck-style';
 const CSS = `
@@ -205,7 +205,7 @@ export function checkState(check, numberOf = () => null) {
   return {state, lines, continuityWarnings: activeWarnings, resolvedWarnings, retake: anyIssue};
 }
 
-import {ContinuitySheetModal} from './h3c_continuity_sheet.mjs?v=4b3965ac5658';
+import {ContinuitySheetModal} from './h3c_continuity_sheet.mjs?v=59229901f71a';
 
 export class CheckPanel {
   // editor: the Timeline editor, whose host.runStoryCheck / host.check starts a check and throws why it can't.

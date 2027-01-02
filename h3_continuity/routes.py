@@ -26,6 +26,7 @@ from . import (
     delivery_queue,
     diagnostics,
     field_assist,
+    generation_history,
     imported_videos,
     library_service,
     llm,
@@ -228,6 +229,7 @@ CLEAR_TAKE_ROUTE = "/h3c/timeline/takes/clear"
 RECONCILE_TAKES_ROUTE = "/h3c/timeline/takes/reconcile"
 DELETE_TAKES_ROUTE = "/h3c/timeline/takes/delete"
 RATE_TAKE_ROUTE = "/h3c/timeline/takes/rate"
+GENERATIONS_HISTORY_ROUTE = "/h3c/timeline/generations/history"
 PREPARE_ROUTE = "/h3c/timeline/prepare"
 INSTRUCTIONS_ROUTE = "/h3c/timeline/instructions"
 BIBLE_ROUTE = "/h3c/timeline/bible"
@@ -1636,6 +1638,22 @@ async def timeline_delete_takes(request):
 
 async def timeline_rate_take(request):
     return await _takes_request(request, takes.rate)
+
+
+async def timeline_generations_history(request):
+    try:
+        query = dict(request.rel_url.query)
+        result = await _run(
+            _FAST_EXECUTOR,
+            generation_history.query_history,
+            query,
+            sequences_root_dir=continuity.sequences_root(),
+        )
+        return web.json_response(result)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="timeline_generations_history")
+    except (ValueError, TypeError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
 
 
 async def audio_info(request):
@@ -3582,6 +3600,133 @@ async def library_folders_manage(request):
         return web.json_response({"ok": False, "error": str(error)}, status=400)
 
 
+async def project_media_pool_get(request):
+    try:
+        pid = request.match_info["id"]
+        query = getattr(request, "query", None) or {}
+        q = str(query.get("q", "") or "")
+        kind = str(query.get("kind", "all") or "all")
+        bin_id = str(query.get("bin_id", "") or "")
+        unused_only = str(query.get("unused_only", "")).lower() in ("1", "true", "yes")
+        sync_raw = str(query.get("sync", "1")).lower()
+        sync = sync_raw not in ("0", "false", "no")
+        result = await _run(
+            _FAST_EXECUTOR,
+            lambda: library_service.get_project_media_pool(
+                pid,
+                q=q,
+                kind=kind,
+                bin_id=bin_id,
+                unused_only=unused_only,
+                sync=sync,
+            ),
+        )
+        return web.json_response(result)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="project_media_pool_get")
+    except LookupError as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=404)
+    except (ValueError, OSError, KeyError, TypeError, APIError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
+async def project_media_pool_bins_manage(request):
+    try:
+        pid = request.match_info["id"]
+        body = await _object(request)
+        if body is None:
+            return web.json_response({"ok": False, "error": "Request body must be a JSON object."}, status=400)
+        result = await _run(
+            _FAST_EXECUTOR,
+            lambda: library_service.manage_project_media_bin(
+                pid,
+                body.get("action", ""),
+                bin_id=body.get("bin_id", ""),
+                name=body.get("name", ""),
+                new_name=body.get("new_name", ""),
+                parent_id=body.get("parent_id"),
+            ),
+        )
+        return web.json_response(result)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="project_media_pool_bins_manage")
+    except LookupError as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=404)
+    except (ValueError, OSError, KeyError, TypeError, APIError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
+async def project_media_pool_assets_index(request):
+    try:
+        pid = request.match_info["id"]
+        body = await _object(request)
+        if body is None:
+            return web.json_response({"ok": False, "error": "Request body must be a JSON object."}, status=400)
+        assets = body.get("assets")
+        if assets is None and isinstance(body.get("asset"), dict):
+            assets = [body["asset"]]
+        bin_id = body.get("bin_id")
+        sync = bool(body.get("sync", False))
+        result = await _run(
+            _FAST_EXECUTOR,
+            lambda: library_service.index_project_media_assets(
+                pid,
+                assets=assets,
+                bin_id=bin_id,
+                sync=sync,
+            ),
+        )
+        return web.json_response(result)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="project_media_pool_assets_index")
+    except studio_db.MediaPoolConflictError as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=409)
+    except LookupError as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=404)
+    except (ValueError, OSError, KeyError, TypeError, APIError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
+async def project_media_pool_assets_move(request):
+    try:
+        pid = request.match_info["id"]
+        body = await _object(request)
+        if body is None:
+            return web.json_response({"ok": False, "error": "Request body must be a JSON object."}, status=400)
+        result = await _run(
+            _FAST_EXECUTOR,
+            lambda: library_service.move_project_media_assets(
+                pid,
+                body.get("asset_ids") or [],
+                body.get("bin_id", ""),
+            ),
+        )
+        return web.json_response(result)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="project_media_pool_assets_move")
+    except LookupError as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=404)
+    except (ValueError, OSError, KeyError, TypeError, APIError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
+async def project_media_pool_asset_delete(request):
+    try:
+        pid = request.match_info["id"]
+        aid = request.match_info["asset_id"]
+        result = await _run(
+            _FAST_EXECUTOR,
+            lambda: library_service.delete_project_media_asset(pid, aid),
+        )
+        return web.json_response(result)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="project_media_pool_asset_delete")
+    except LookupError as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=404)
+    except (ValueError, OSError, KeyError, TypeError, APIError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
 async def prompt_presets_list(request):
     try:
         q = request.query.get("q", "")
@@ -3912,6 +4057,7 @@ def register():
     routes.post(RECONCILE_TAKES_ROUTE)(timeline_reconcile_takes)
     routes.post(DELETE_TAKES_ROUTE)(timeline_delete_takes)
     routes.post(RATE_TAKE_ROUTE)(timeline_rate_take)
+    routes.get(GENERATIONS_HISTORY_ROUTE)(timeline_generations_history)
     routes.post(PREPARE_ROUTE)(timeline_prepare)
     routes.get(INSTRUCTIONS_ROUTE)(timeline_instructions)
     routes.get(TIMELINE_PROXY_ROUTE)(timeline_proxy)
@@ -3990,6 +4136,11 @@ def register():
     routes.get("/h3c/projects/{id}/export")(project_export)
     routes.get("/h3c/projects/{id}/export-archive")(project_export_archive)
     routes.post("/h3c/projects/{id}/export-dataset")(project_export_dataset)
+    routes.get("/h3c/projects/{id}/media-pool")(project_media_pool_get)
+    routes.post("/h3c/projects/{id}/media-pool/bins")(project_media_pool_bins_manage)
+    routes.post("/h3c/projects/{id}/media-pool/assets")(project_media_pool_assets_index)
+    routes.post("/h3c/projects/{id}/media-pool/assets/move")(project_media_pool_assets_move)
+    routes.delete("/h3c/projects/{id}/media-pool/assets/{asset_id}")(project_media_pool_asset_delete)
     routes.post("/h3c/datasets/export")(datasets_export)
     routes.get("/h3c/library/projects")(library_projects_list)
     routes.post("/h3c/library/projects/{id}/meta")(library_project_meta)

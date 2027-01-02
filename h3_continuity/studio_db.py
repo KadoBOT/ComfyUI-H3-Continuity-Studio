@@ -8,8 +8,11 @@ short-lived connections closed immediately after each operation for Windows temp
 from __future__ import annotations
 
 from contextlib import contextmanager, nullcontext
+import base64
+import datetime
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -25,6 +28,9 @@ SCHEMA_VERSION = 1
 VALID_KV_KINDS = ("workflow", "job", "library", "deleted", "names")
 MAX_FOLDER_NAME = 80
 DEFAULT_FOLDER = "General"
+MASTER_BIN_NAME = "Master"
+MAX_BIN_NAME = 80
+VALID_MEDIA_POOL_KINDS = ("video", "audio", "still", "cast")
 _HEX64_RE = re.compile(r"^[a-f0-9]{64}$")
 _FTS_TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
 _UNSET = object()
@@ -321,6 +327,36 @@ CREATE INDEX IF NOT EXISTS idx_cast_assets_updated ON cast_assets(updated DESC, 
 CREATE INDEX IF NOT EXISTS idx_cast_assets_kind ON cast_assets(kind, updated DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_cast_assets_id_lower ON cast_assets(LOWER(id));
 
+CREATE TABLE IF NOT EXISTS project_bins (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    parent_id TEXT REFERENCES project_bins(id) ON DELETE SET NULL,
+    name TEXT NOT NULL,
+    is_master INTEGER NOT NULL DEFAULT 0,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    created REAL NOT NULL,
+    updated REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_project_bins_project ON project_bins(project_id, is_master DESC, sort_order ASC, name ASC);
+CREATE INDEX IF NOT EXISTS idx_project_bins_parent ON project_bins(project_id, parent_id);
+
+CREATE TABLE IF NOT EXISTS project_media_assets (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    bin_id TEXT REFERENCES project_bins(id) ON DELETE SET NULL,
+    kind TEXT NOT NULL,
+    label TEXT NOT NULL,
+    filename TEXT NOT NULL DEFAULT '',
+    source_key TEXT NOT NULL DEFAULT '',
+    file_json TEXT NOT NULL DEFAULT '{}',
+    meta_json TEXT NOT NULL DEFAULT '{}',
+    created REAL NOT NULL,
+    updated REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_project_media_assets_project ON project_media_assets(project_id, bin_id, updated DESC);
+CREATE INDEX IF NOT EXISTS idx_project_media_assets_kind ON project_media_assets(project_id, kind);
+CREATE INDEX IF NOT EXISTS idx_project_media_assets_source ON project_media_assets(project_id, source_key);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS projects_fts USING fts5(
     project_key UNINDEXED,
     title,
@@ -397,6 +433,54 @@ CREATE INDEX IF NOT EXISTS idx_delivery_queue_summary
         sequence, state, created, updated, finished, id, quality,
         delivery_spec_json, output_json, error, cancel_requested, started
     );
+
+CREATE TABLE IF NOT EXISTS generation_history (
+    id TEXT PRIMARY KEY,
+    sequence TEXT NOT NULL,
+    project_id TEXT NOT NULL DEFAULT '',
+    project_title TEXT NOT NULL DEFAULT '',
+    box_id TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL DEFAULT 'box',
+    created TEXT NOT NULL,
+    created_ts REAL NOT NULL DEFAULT 0.0,
+    description TEXT NOT NULL DEFAULT '',
+    seed TEXT NOT NULL DEFAULT '',
+    thumb_path TEXT NOT NULL DEFAULT '',
+    video_path TEXT NOT NULL DEFAULT '',
+    take_folder TEXT NOT NULL DEFAULT '',
+    models_json TEXT NOT NULL DEFAULT '[]',
+    loras_json TEXT NOT NULL DEFAULT '[]',
+    width INTEGER NOT NULL DEFAULT 0,
+    height INTEGER NOT NULL DEFAULT 0,
+    frames INTEGER NOT NULL DEFAULT 0,
+    fps REAL NOT NULL DEFAULT 0.0,
+    rating INTEGER NOT NULL DEFAULT 0,
+    tag TEXT NOT NULL DEFAULT '',
+    updated REAL NOT NULL DEFAULT 0.0
+);
+CREATE INDEX IF NOT EXISTS idx_gen_history_created ON generation_history(created_ts DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_gen_history_sequence ON generation_history(sequence, created_ts DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_gen_history_project ON generation_history(project_id, created_ts DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_gen_history_box ON generation_history(box_id, created_ts DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_gen_history_rating ON generation_history(rating DESC, created_ts DESC, id DESC);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS generation_history_fts USING fts5(
+    history_id UNINDEXED,
+    description,
+    seed,
+    sequence,
+    project_title,
+    box_id,
+    models,
+    loras,
+    tag,
+    tokenize='unicode61 remove_diacritics 2'
+);
+
+CREATE TABLE IF NOT EXISTS generation_history_fts_map (
+    history_id TEXT PRIMARY KEY,
+    fts_rowid INTEGER NOT NULL
+);
 
 PRAGMA user_version = 1;
 """
@@ -2325,6 +2409,660 @@ def cast_asset_delete(asset_id: str, *, path: str | None = None) -> bool:
 
 
 # ---------------------------------------------------------------------------
+# Project Media Pool (project_bins & project_media_assets)
+# ---------------------------------------------------------------------------
+
+def _validate_bin_name(raw_name: Any) -> str:
+    if not isinstance(raw_name, str):
+        raise ValueError("Bin name must be a string.")
+    cleaned = " ".join(raw_name.strip().split())
+    if not cleaned:
+        raise ValueError("Bin name cannot be empty.")
+    if len(cleaned) > MAX_BIN_NAME:
+        raise ValueError(f"Bin name must be {MAX_BIN_NAME} characters or fewer.")
+    return cleaned
+
+
+class MediaPoolConflictError(ValueError):
+    """Raised when a Media Pool asset ID collides with an entry owned by another project."""
+
+
+VALID_MEDIA_FILE_TYPES = frozenset({"input", "output", "temp"})
+
+
+def validate_media_pool_file_ref(file_obj: Any) -> dict[str, str]:
+    """Validate and confine a Media Pool file reference dict (`filename`, `subfolder`, `type`)."""
+    if file_obj is None:
+        return {}
+    if not isinstance(file_obj, dict):
+        raise ValueError("Asset file reference must be an object.")
+    if not file_obj:
+        return {}
+    raw_filename = file_obj.get("filename")
+    raw_subfolder = file_obj.get("subfolder")
+    raw_type = file_obj.get("type")
+    if raw_filename is None:
+        filename = ""
+    elif isinstance(raw_filename, str):
+        filename = raw_filename.strip()
+    else:
+        raise ValueError("Asset file.filename must be a string.")
+    if not filename:
+        if raw_subfolder not in (None, "") or raw_type not in (None, ""):
+            raise ValueError("Asset file.filename is required when file metadata is provided.")
+        return {}
+    if (
+        "\x00" in filename
+        or "/" in filename
+        or "\\" in filename
+        or ":" in filename
+        or filename in (".", "..")
+        or ".." in filename
+        or os.path.basename(filename) != filename
+    ):
+        raise ValueError("Asset file.filename contains invalid path characters.")
+    out: dict[str, str] = {"filename": filename}
+    if raw_subfolder is not None and raw_subfolder != "":
+        if not isinstance(raw_subfolder, str):
+            raise ValueError("Asset file.subfolder must be a string.")
+        subfolder = raw_subfolder.strip()
+        if subfolder:
+            if (
+                "\x00" in subfolder
+                or "\\" in subfolder
+                or ":" in subfolder
+                or subfolder.startswith("/")
+            ):
+                raise ValueError("Asset file.subfolder contains invalid path characters.")
+            parts = [part for part in subfolder.rstrip("/").split("/") if part != ""]
+            if any(part in (".", "..") for part in parts):
+                raise ValueError("Asset file.subfolder cannot contain path traversal segments.")
+            normalized_sub = "/".join(parts)
+            if normalized_sub:
+                out["subfolder"] = normalized_sub
+    if raw_type is not None and raw_type != "":
+        if not isinstance(raw_type, str):
+            raise ValueError("Asset file.type must be a string.")
+        ftype = raw_type.strip().lower()
+        if ftype:
+            if ftype not in VALID_MEDIA_FILE_TYPES:
+                raise ValueError("Asset file.type must be 'input', 'output', or 'temp'.")
+            out["type"] = ftype
+    return out
+
+
+def _validate_media_kind(raw_kind: Any) -> str:
+    kind = str(raw_kind or "").strip().lower()
+    if kind not in VALID_MEDIA_POOL_KINDS:
+        raise ValueError(f"Unsupported media kind: {raw_kind!r}")
+    return kind
+
+
+def _new_pool_id(prefix: str) -> str:
+    return f"{prefix}_{os.urandom(8).hex()}"
+
+
+def _bin_row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "project_id": row["project_id"],
+        "parent_id": row["parent_id"],
+        "name": row["name"],
+        "is_master": bool(row["is_master"]),
+        "sort_order": int(row["sort_order"] or 0),
+        "created": float(row["created"]),
+        "updated": float(row["updated"]),
+    }
+
+
+def _media_asset_row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+    try:
+        file_obj = json.loads(row["file_json"]) if row["file_json"] else {}
+        if not isinstance(file_obj, dict):
+            file_obj = {}
+    except (ValueError, TypeError):
+        file_obj = {}
+    try:
+        meta_obj = json.loads(row["meta_json"]) if row["meta_json"] else {}
+        if not isinstance(meta_obj, dict):
+            meta_obj = {}
+    except (ValueError, TypeError):
+        meta_obj = {}
+    return {
+        "id": row["id"],
+        "project_id": row["project_id"],
+        "bin_id": row["bin_id"],
+        "kind": row["kind"],
+        "label": row["label"],
+        "filename": row["filename"] or "",
+        "source_key": row["source_key"] or "",
+        "file": file_obj,
+        "meta": meta_obj,
+        "created": float(row["created"]),
+        "updated": float(row["updated"]),
+    }
+
+
+def _require_project_row(db: sqlite3.Connection, project_id: str) -> sqlite3.Row:
+    pid = str(project_id or "").strip()
+    if not pid:
+        raise ValueError("project_id is required.")
+    row = db.execute("SELECT id FROM projects WHERE id = ?", (pid,)).fetchone()
+    if row is None:
+        raise LookupError(f"Project {pid!r} not found.")
+    return row
+
+
+def _ensure_master_bin_in_tx(db: sqlite3.Connection, project_id: str) -> dict[str, Any]:
+    row = db.execute(
+        """
+        SELECT id, project_id, parent_id, name, is_master, sort_order, created, updated
+        FROM project_bins
+        WHERE project_id = ? AND is_master = 1
+        ORDER BY created ASC, id ASC
+        LIMIT 1
+        """,
+        (project_id,),
+    ).fetchone()
+    if row is not None:
+        return _bin_row_to_dict(row)
+    now = time.time()
+    bin_id = _new_pool_id("bin")
+    db.execute(
+        """
+        INSERT INTO project_bins (id, project_id, parent_id, name, is_master, sort_order, created, updated)
+        VALUES (?, ?, NULL, ?, 1, 0, ?, ?)
+        """,
+        (bin_id, project_id, MASTER_BIN_NAME, now, now),
+    )
+    return {
+        "id": bin_id,
+        "project_id": project_id,
+        "parent_id": None,
+        "name": MASTER_BIN_NAME,
+        "is_master": True,
+        "sort_order": 0,
+        "created": now,
+        "updated": now,
+    }
+
+
+def media_pool_has_bins(project_id: str, *, path: str | None = None) -> bool:
+    with connect(path) as db:
+        row = db.execute(
+            "SELECT 1 FROM project_bins WHERE project_id = ? LIMIT 1",
+            (project_id,),
+        ).fetchone()
+        return row is not None
+
+
+def media_pool_ensure_master_bin(project_id: str, *, path: str | None = None) -> dict[str, Any]:
+    with transaction(path) as db:
+        _require_project_row(db, project_id)
+        return _ensure_master_bin_in_tx(db, project_id)
+
+
+def media_pool_list(project_id: str, *, path: str | None = None) -> dict[str, Any]:
+    with connect(path) as db:
+        _require_project_row(db, project_id)
+        bin_rows = db.execute(
+            """
+            SELECT id, project_id, parent_id, name, is_master, sort_order, created, updated
+            FROM project_bins
+            WHERE project_id = ?
+            ORDER BY is_master DESC, sort_order ASC, LOWER(name) ASC, created ASC
+            """,
+            (project_id,),
+        ).fetchall()
+        asset_rows = db.execute(
+            """
+            SELECT id, project_id, bin_id, kind, label, filename, source_key,
+                   file_json, meta_json, created, updated
+            FROM project_media_assets
+            WHERE project_id = ?
+            ORDER BY updated DESC, LOWER(label) ASC, id ASC
+            """,
+            (project_id,),
+        ).fetchall()
+    return {
+        "bins": [_bin_row_to_dict(r) for r in bin_rows],
+        "assets": [_media_asset_row_to_dict(r) for r in asset_rows],
+    }
+
+
+def media_pool_create_bin(
+    project_id: str,
+    name: str,
+    *,
+    parent_id: str | None = None,
+    path: str | None = None,
+) -> dict[str, Any]:
+    cleaned = _validate_bin_name(name)
+    if cleaned.lower() == MASTER_BIN_NAME.lower():
+        raise ValueError(f"'{MASTER_BIN_NAME}' is reserved for the root project bin.")
+    with transaction(path) as db:
+        _require_project_row(db, project_id)
+        master = _ensure_master_bin_in_tx(db, project_id)
+        resolved_parent = str(parent_id or "").strip() or master["id"]
+        parent_row = db.execute(
+            "SELECT id FROM project_bins WHERE id = ? AND project_id = ?",
+            (resolved_parent, project_id),
+        ).fetchone()
+        if parent_row is None:
+            raise LookupError(f"Parent bin {resolved_parent!r} not found.")
+        dup = db.execute(
+            """
+            SELECT id FROM project_bins
+            WHERE project_id = ? AND COALESCE(parent_id, '') = COALESCE(?, '') AND LOWER(name) = LOWER(?)
+            LIMIT 1
+            """,
+            (project_id, resolved_parent, cleaned),
+        ).fetchone()
+        if dup is not None:
+            raise ValueError(f"A bin named '{cleaned}' already exists in this parent bin.")
+        max_order_row = db.execute(
+            "SELECT COALESCE(MAX(sort_order), 0) AS m FROM project_bins WHERE project_id = ?",
+            (project_id,),
+        ).fetchone()
+        sort_order = int(max_order_row["m"] or 0) + 1
+        now = time.time()
+        bin_id = _new_pool_id("bin")
+        db.execute(
+            """
+            INSERT INTO project_bins (id, project_id, parent_id, name, is_master, sort_order, created, updated)
+            VALUES (?, ?, ?, ?, 0, ?, ?, ?)
+            """,
+            (bin_id, project_id, resolved_parent, cleaned, sort_order, now, now),
+        )
+    return {
+        "id": bin_id,
+        "project_id": project_id,
+        "parent_id": resolved_parent,
+        "name": cleaned,
+        "is_master": False,
+        "sort_order": sort_order,
+        "created": now,
+        "updated": now,
+    }
+
+
+def media_pool_rename_bin(
+    project_id: str,
+    bin_id: str,
+    new_name: str,
+    *,
+    path: str | None = None,
+) -> dict[str, Any]:
+    cleaned = _validate_bin_name(new_name)
+    if cleaned.lower() == MASTER_BIN_NAME.lower():
+        raise ValueError(f"'{MASTER_BIN_NAME}' is reserved for the root project bin.")
+    bid = str(bin_id or "").strip()
+    if not bid:
+        raise ValueError("bin_id is required.")
+    with transaction(path) as db:
+        _require_project_row(db, project_id)
+        row = db.execute(
+            """
+            SELECT id, project_id, parent_id, name, is_master, sort_order, created, updated
+            FROM project_bins
+            WHERE id = ? AND project_id = ?
+            """,
+            (bid, project_id),
+        ).fetchone()
+        if row is None:
+            raise LookupError(f"Bin {bid!r} not found.")
+        if bool(row["is_master"]):
+            raise ValueError(f"The '{MASTER_BIN_NAME}' bin cannot be renamed.")
+        dup = db.execute(
+            """
+            SELECT id FROM project_bins
+            WHERE project_id = ? AND COALESCE(parent_id, '') = COALESCE(?, '')
+              AND LOWER(name) = LOWER(?) AND id != ?
+            LIMIT 1
+            """,
+            (project_id, row["parent_id"], cleaned, bid),
+        ).fetchone()
+        if dup is not None:
+            raise ValueError(f"A bin named '{cleaned}' already exists in this parent bin.")
+        now = time.time()
+        db.execute(
+            "UPDATE project_bins SET name = ?, updated = ? WHERE id = ? AND project_id = ?",
+            (cleaned, now, bid, project_id),
+        )
+        updated_row = db.execute(
+            """
+            SELECT id, project_id, parent_id, name, is_master, sort_order, created, updated
+            FROM project_bins
+            WHERE id = ? AND project_id = ?
+            """,
+            (bid, project_id),
+        ).fetchone()
+    return _bin_row_to_dict(updated_row)
+
+
+def media_pool_nest_bin(
+    project_id: str,
+    bin_id: str,
+    parent_id: str | None = None,
+    *,
+    path: str | None = None,
+) -> dict[str, Any]:
+    bid = str(bin_id or "").strip()
+    if not bid:
+        raise ValueError("bin_id is required.")
+    with transaction(path) as db:
+        _require_project_row(db, project_id)
+        master = _ensure_master_bin_in_tx(db, project_id)
+        row = db.execute(
+            """
+            SELECT id, project_id, parent_id, name, is_master, sort_order, created, updated
+            FROM project_bins
+            WHERE id = ? AND project_id = ?
+            """,
+            (bid, project_id),
+        ).fetchone()
+        if row is None:
+            raise LookupError(f"Bin {bid!r} not found.")
+        if bool(row["is_master"]):
+            raise ValueError(f"The '{MASTER_BIN_NAME}' bin cannot be nested under another bin.")
+        resolved_parent = str(parent_id or "").strip() or master["id"]
+        if resolved_parent == bid:
+            raise ValueError("A bin cannot be nested inside itself.")
+        all_rows = db.execute(
+            "SELECT id, parent_id FROM project_bins WHERE project_id = ?",
+            (project_id,),
+        ).fetchall()
+        parent_map = {r["id"]: r["parent_id"] for r in all_rows}
+        if resolved_parent not in parent_map:
+            raise LookupError(f"Target parent bin {resolved_parent!r} not found.")
+        cursor_id: str | None = resolved_parent
+        seen: set[str] = set()
+        while cursor_id:
+            if cursor_id == bid:
+                raise ValueError("Cannot nest a bin inside one of its own descendants.")
+            if cursor_id in seen:
+                break
+            seen.add(cursor_id)
+            cursor_id = parent_map.get(cursor_id)
+        dup = db.execute(
+            """
+            SELECT id FROM project_bins
+            WHERE project_id = ? AND COALESCE(parent_id, '') = COALESCE(?, '')
+              AND LOWER(name) = LOWER(?) AND id != ?
+            LIMIT 1
+            """,
+            (project_id, resolved_parent, row["name"], bid),
+        ).fetchone()
+        if dup is not None:
+            raise ValueError(f"A bin named '{row['name']}' already exists in the target parent bin.")
+        now = time.time()
+        db.execute(
+            "UPDATE project_bins SET parent_id = ?, updated = ? WHERE id = ? AND project_id = ?",
+            (resolved_parent, now, bid, project_id),
+        )
+        updated_row = db.execute(
+            """
+            SELECT id, project_id, parent_id, name, is_master, sort_order, created, updated
+            FROM project_bins
+            WHERE id = ? AND project_id = ?
+            """,
+            (bid, project_id),
+        ).fetchone()
+    return _bin_row_to_dict(updated_row)
+
+
+def media_pool_delete_bin(
+    project_id: str,
+    bin_id: str,
+    *,
+    path: str | None = None,
+) -> dict[str, Any]:
+    bid = str(bin_id or "").strip()
+    if not bid:
+        raise ValueError("bin_id is required.")
+    with transaction(path) as db:
+        _require_project_row(db, project_id)
+        master = _ensure_master_bin_in_tx(db, project_id)
+        row = db.execute(
+            "SELECT id, parent_id, is_master FROM project_bins WHERE id = ? AND project_id = ?",
+            (bid, project_id),
+        ).fetchone()
+        if row is None:
+            raise LookupError(f"Bin {bid!r} not found.")
+        if bool(row["is_master"]):
+            raise ValueError(f"The '{MASTER_BIN_NAME}' bin cannot be deleted.")
+        now = time.time()
+        moved_cur = db.execute(
+            "UPDATE project_media_assets SET bin_id = ?, updated = ? WHERE project_id = ? AND bin_id = ?",
+            (master["id"], now, project_id, bid),
+        )
+        moved_assets = int(moved_cur.rowcount or 0)
+        reparent_target = row["parent_id"] or master["id"]
+        if reparent_target == bid:
+            reparent_target = master["id"]
+        db.execute(
+            "UPDATE project_bins SET parent_id = ?, updated = ? WHERE project_id = ? AND parent_id = ?",
+            (reparent_target, now, project_id, bid),
+        )
+        db.execute(
+            "DELETE FROM project_bins WHERE id = ? AND project_id = ?",
+            (bid, project_id),
+        )
+    return {
+        "deleted_bin_id": bid,
+        "moved_to_bin_id": master["id"],
+        "moved_assets": moved_assets,
+    }
+
+
+def media_pool_upsert_assets(
+    project_id: str,
+    assets: list[dict[str, Any]],
+    *,
+    bin_id: str | None = None,
+    overwrite_bin: bool = False,
+    path: str | None = None,
+) -> list[dict[str, Any]]:
+    if not isinstance(assets, list):
+        raise ValueError("assets must be a list.")
+    results: list[dict[str, Any]] = []
+    with transaction(path) as db:
+        _require_project_row(db, project_id)
+        master = _ensure_master_bin_in_tx(db, project_id)
+        default_bin_id = str(bin_id or "").strip() or master["id"]
+        if default_bin_id != master["id"]:
+            check = db.execute(
+                "SELECT id FROM project_bins WHERE id = ? AND project_id = ?",
+                (default_bin_id, project_id),
+            ).fetchone()
+            if check is None:
+                raise LookupError(f"Bin {default_bin_id!r} not found.")
+        now = time.time()
+        for raw in assets:
+            if not isinstance(raw, dict):
+                continue
+            kind = _validate_media_kind(raw.get("kind"))
+            filename = str(raw.get("filename") or "").strip()
+            label = str(raw.get("label") or filename or "Untitled asset").strip()
+            source_key = str(raw.get("source_key") or "").strip()
+            file_obj = validate_media_pool_file_ref(raw.get("file"))
+            meta_obj = raw.get("meta") if isinstance(raw.get("meta"), dict) else {}
+            req_bin_id = str(raw.get("bin_id") or "").strip() or default_bin_id
+            if req_bin_id not in (master["id"], default_bin_id):
+                check_bin = db.execute(
+                    "SELECT id FROM project_bins WHERE id = ? AND project_id = ?",
+                    (req_bin_id, project_id),
+                ).fetchone()
+                if check_bin is None:
+                    req_bin_id = default_bin_id
+            file_json = _encode_json(file_obj)
+            meta_json = _encode_json(meta_obj)
+
+            existing = None
+            raw_id = str(raw.get("id") or "").strip()
+            if raw_id:
+                existing = db.execute(
+                    """
+                    SELECT id, project_id, bin_id, kind, label, filename, source_key,
+                           file_json, meta_json, created, updated
+                    FROM project_media_assets
+                    WHERE id = ? AND project_id = ?
+                    """,
+                    (raw_id, project_id),
+                ).fetchone()
+                if existing is None:
+                    owner = db.execute(
+                        "SELECT project_id FROM project_media_assets WHERE id = ?",
+                        (raw_id,),
+                    ).fetchone()
+                    if owner is not None and owner["project_id"] != project_id:
+                        raise MediaPoolConflictError(
+                            f"Asset id {raw_id!r} belongs to another project."
+                        )
+            if existing is None and source_key:
+                existing = db.execute(
+                    """
+                    SELECT id, project_id, bin_id, kind, label, filename, source_key,
+                           file_json, meta_json, created, updated
+                    FROM project_media_assets
+                    WHERE project_id = ? AND source_key = ?
+                    LIMIT 1
+                    """,
+                    (project_id, source_key),
+                ).fetchone()
+
+            if existing is not None:
+                target_bin = req_bin_id if overwrite_bin else (existing["bin_id"] or req_bin_id)
+                db.execute(
+                    """
+                    UPDATE project_media_assets
+                    SET bin_id = ?, kind = ?, label = ?, filename = ?, source_key = ?,
+                        file_json = ?, meta_json = ?, updated = ?
+                    WHERE id = ? AND project_id = ?
+                    """,
+                    (
+                        target_bin,
+                        kind,
+                        label,
+                        filename,
+                        source_key,
+                        file_json,
+                        meta_json,
+                        now,
+                        existing["id"],
+                        project_id,
+                    ),
+                )
+                results.append(
+                    {
+                        "id": existing["id"],
+                        "project_id": project_id,
+                        "bin_id": target_bin,
+                        "kind": kind,
+                        "label": label,
+                        "filename": filename,
+                        "source_key": source_key,
+                        "file": file_obj,
+                        "meta": meta_obj,
+                        "created": float(existing["created"]),
+                        "updated": now,
+                    }
+                )
+            else:
+                asset_id = raw_id or _new_pool_id("mpa")
+                db.execute(
+                    """
+                    INSERT INTO project_media_assets
+                        (id, project_id, bin_id, kind, label, filename, source_key,
+                         file_json, meta_json, created, updated)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        asset_id,
+                        project_id,
+                        req_bin_id,
+                        kind,
+                        label,
+                        filename,
+                        source_key,
+                        file_json,
+                        meta_json,
+                        now,
+                        now,
+                    ),
+                )
+                results.append(
+                    {
+                        "id": asset_id,
+                        "project_id": project_id,
+                        "bin_id": req_bin_id,
+                        "kind": kind,
+                        "label": label,
+                        "filename": filename,
+                        "source_key": source_key,
+                        "file": file_obj,
+                        "meta": meta_obj,
+                        "created": now,
+                        "updated": now,
+                    }
+                )
+    return results
+
+
+def media_pool_move_assets(
+    project_id: str,
+    asset_ids: list[str],
+    bin_id: str,
+    *,
+    path: str | None = None,
+) -> dict[str, Any]:
+    cleaned_ids = [str(aid).strip() for aid in (asset_ids or []) if isinstance(aid, str) and aid.strip()]
+    if not cleaned_ids:
+        raise ValueError("Provide at least one asset_id to move.")
+    target_bin = str(bin_id or "").strip()
+    if not target_bin:
+        raise ValueError("Target bin_id is required.")
+    with transaction(path) as db:
+        _require_project_row(db, project_id)
+        bin_row = db.execute(
+            "SELECT id FROM project_bins WHERE id = ? AND project_id = ?",
+            (target_bin, project_id),
+        ).fetchone()
+        if bin_row is None:
+            raise LookupError(f"Bin {target_bin!r} not found.")
+        now = time.time()
+        placeholders = ",".join("?" for _ in cleaned_ids)
+        cur = db.execute(
+            f"""
+            UPDATE project_media_assets
+            SET bin_id = ?, updated = ?
+            WHERE project_id = ? AND id IN ({placeholders})
+            """,
+            (target_bin, now, project_id, *cleaned_ids),
+        )
+        moved_count = int(cur.rowcount or 0)
+    return {"moved_count": moved_count, "bin_id": target_bin, "asset_ids": cleaned_ids}
+
+
+def media_pool_delete_asset(
+    project_id: str,
+    asset_id: str,
+    *,
+    path: str | None = None,
+) -> bool:
+    aid = str(asset_id or "").strip()
+    if not aid:
+        raise ValueError("asset_id is required.")
+    with transaction(path) as db:
+        _require_project_row(db, project_id)
+        cur = db.execute(
+            "DELETE FROM project_media_assets WHERE id = ? AND project_id = ?",
+            (aid, project_id),
+        )
+        return cur.rowcount > 0
+
+
+# ---------------------------------------------------------------------------
 # Shared duplicate content_hash helper
 # ---------------------------------------------------------------------------
 
@@ -2346,3 +3084,584 @@ def compute_content_hash(title: str, sequence: str, boxes: list[dict[str, Any]] 
         separators=(",", ":"),
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+# ---------------------------------------------------------------------------
+# Studio meta flag helpers
+# ---------------------------------------------------------------------------
+
+def meta_get(key: str, default: str | None = None, *, path: str | None = None) -> str | None:
+    with connect(path) as db:
+        row = db.execute("SELECT value FROM studio_meta WHERE key = ?", (key,)).fetchone()
+        return str(row["value"]) if row is not None else default
+
+
+def meta_set(key: str, value: str, *, path: str | None = None) -> None:
+    with transaction(path) as db:
+        db.execute(
+            "INSERT OR REPLACE INTO studio_meta (key, value) VALUES (?, ?)",
+            (str(key), str(value)),
+        )
+
+
+# ---------------------------------------------------------------------------
+# Cross-project generation history (generation_history + FTS5)
+# ---------------------------------------------------------------------------
+
+def generation_history_id(sequence: str, created: str) -> str:
+    return f"{str(sequence or '').strip()}::{str(created or '').strip()}"
+
+
+def _parse_created_ts(created: str) -> float:
+    text = str(created or "").strip()
+    if not text:
+        return 0.0
+    try:
+        iso = text[:-1] + "+00:00" if text.endswith("Z") else text
+        dt = datetime.datetime.fromisoformat(iso)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        return float(dt.timestamp())
+    except (ValueError, TypeError, OverflowError):
+        return 0.0
+
+
+def _normalize_str_list(items: Any) -> list[str]:
+    if not isinstance(items, (list, tuple)):
+        return []
+    out: list[str] = []
+    for item in items:
+        text = str(item or "").strip()
+        if text:
+            out.append(text)
+    return out
+
+
+def _normalize_loras(items: Any) -> list[Any]:
+    if not isinstance(items, (list, tuple)):
+        return []
+    out: list[Any] = []
+    for item in items:
+        if isinstance(item, dict):
+            name = str(item.get("name") or "").strip()
+            if not name:
+                continue
+            cleaned: dict[str, Any] = {"name": name}
+            if item.get("strength") is not None:
+                try:
+                    cleaned["strength"] = float(item["strength"])
+                except (TypeError, ValueError):
+                    pass
+            out.append(cleaned)
+        else:
+            text = str(item or "").strip()
+            if text:
+                out.append(text)
+    return out
+
+
+def _loras_search_text(loras: list[Any]) -> str:
+    parts: list[str] = []
+    for item in loras:
+        if isinstance(item, dict):
+            name = str(item.get("name") or "").strip()
+            if name:
+                parts.append(name)
+        else:
+            text = str(item or "").strip()
+            if text:
+                parts.append(text)
+    return " ".join(parts)
+
+
+def _media_view_ref(rel_path: str, created: str) -> dict[str, Any] | None:
+    cleaned = str(rel_path or "").replace("\\", "/").strip("/")
+    if not cleaned:
+        return None
+    if "/" in cleaned:
+        subfolder, filename = cleaned.rsplit("/", 1)
+    else:
+        subfolder, filename = "", cleaned
+    if not filename:
+        return None
+    return {"filename": filename, "subfolder": subfolder, "type": "output", "v": created}
+
+
+def _generation_history_fts_upsert_in_tx(
+    db: sqlite3.Connection,
+    history_id: str,
+    *,
+    description: str,
+    seed: str,
+    sequence: str,
+    project_title: str,
+    box_id: str,
+    models_text: str,
+    loras_text: str,
+    tag: str,
+) -> None:
+    existing = db.execute(
+        "SELECT fts_rowid FROM generation_history_fts_map WHERE history_id = ?",
+        (history_id,),
+    ).fetchone()
+    if existing is not None:
+        db.execute(
+            "DELETE FROM generation_history_fts WHERE rowid = ?",
+            (int(existing["fts_rowid"]),),
+        )
+        db.execute(
+            "DELETE FROM generation_history_fts_map WHERE history_id = ?",
+            (history_id,),
+        )
+    cur = db.execute(
+        """
+        INSERT INTO generation_history_fts (
+            history_id, description, seed, sequence, project_title, box_id, models, loras, tag
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            history_id,
+            description,
+            seed,
+            sequence,
+            project_title,
+            box_id,
+            models_text,
+            loras_text,
+            tag,
+        ),
+    )
+    db.execute(
+        "INSERT OR REPLACE INTO generation_history_fts_map (history_id, fts_rowid) VALUES (?, ?)",
+        (history_id, int(cur.lastrowid)),
+    )
+
+
+def _upsert_generation_history_in_tx(db: sqlite3.Connection, record: dict[str, Any], now: float) -> str:
+    sequence = str(record.get("sequence") or "").strip()
+    created = str(record.get("created") or "").strip()
+    if not sequence or not created:
+        raise ValueError("generation_history record requires non-empty sequence and created")
+    hid = str(record.get("id") or "").strip() or generation_history_id(sequence, created)
+    project_id = str(record.get("project_id") or "").strip()
+    project_title = str(record.get("project_title") or "").strip()
+    box_id = str(record.get("box_id") or "").strip()
+    kind = str(record.get("kind") or "box").strip() or "box"
+    created_ts = (
+        float(record["created_ts"])
+        if isinstance(record.get("created_ts"), (int, float))
+        else _parse_created_ts(created)
+    )
+    description = str(record.get("description") or "")
+    raw_seed = record.get("seed")
+    seed = "" if raw_seed is None else str(raw_seed).strip()
+    thumb_path = str(record.get("thumb_path") or "").replace("\\", "/").strip("/")
+    video_path = str(record.get("video_path") or "").replace("\\", "/").strip("/")
+    take_folder = str(record.get("take_folder") or "").replace("\\", "/").strip("/")
+    models = _normalize_str_list(record.get("models"))
+    loras = _normalize_loras(record.get("loras"))
+    models_json = _encode_json(models)
+    loras_json = _encode_json(loras)
+    width = int(record.get("width") or 0)
+    height = int(record.get("height") or 0)
+    frames = int(record.get("frames") or 0)
+    try:
+        fps = float(record.get("fps") or 0.0)
+    except (TypeError, ValueError):
+        fps = 0.0
+    try:
+        rating = max(0, min(5, int(record.get("rating") or 0)))
+    except (TypeError, ValueError):
+        rating = 0
+    tag = str(record.get("tag") or "").strip()
+
+    db.execute(
+        """
+        INSERT INTO generation_history (
+            id, sequence, project_id, project_title, box_id, kind, created, created_ts,
+            description, seed, thumb_path, video_path, take_folder, models_json, loras_json,
+            width, height, frames, fps, rating, tag, updated
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            sequence = excluded.sequence,
+            project_id = CASE WHEN excluded.project_id != '' THEN excluded.project_id ELSE generation_history.project_id END,
+            project_title = CASE WHEN excluded.project_title != '' THEN excluded.project_title ELSE generation_history.project_title END,
+            box_id = CASE WHEN excluded.box_id != '' THEN excluded.box_id ELSE generation_history.box_id END,
+            kind = excluded.kind,
+            created = excluded.created,
+            created_ts = excluded.created_ts,
+            description = CASE WHEN excluded.description != '' THEN excluded.description ELSE generation_history.description END,
+            seed = CASE WHEN excluded.seed != '' THEN excluded.seed ELSE generation_history.seed END,
+            thumb_path = CASE WHEN excluded.thumb_path != '' OR excluded.take_folder != generation_history.take_folder THEN excluded.thumb_path ELSE generation_history.thumb_path END,
+            video_path = CASE WHEN excluded.video_path != '' OR excluded.take_folder != generation_history.take_folder THEN excluded.video_path ELSE generation_history.video_path END,
+            take_folder = excluded.take_folder,
+            models_json = CASE WHEN excluded.models_json != '[]' THEN excluded.models_json ELSE generation_history.models_json END,
+            loras_json = CASE WHEN excluded.loras_json != '[]' THEN excluded.loras_json ELSE generation_history.loras_json END,
+            width = CASE WHEN excluded.width > 0 THEN excluded.width ELSE generation_history.width END,
+            height = CASE WHEN excluded.height > 0 THEN excluded.height ELSE generation_history.height END,
+            frames = CASE WHEN excluded.frames > 0 THEN excluded.frames ELSE generation_history.frames END,
+            fps = CASE WHEN excluded.fps > 0 THEN excluded.fps ELSE generation_history.fps END,
+            rating = CASE WHEN excluded.rating > 0 OR excluded.tag != '' THEN excluded.rating ELSE generation_history.rating END,
+            tag = CASE WHEN excluded.tag != '' OR excluded.rating > 0 THEN excluded.tag ELSE generation_history.tag END,
+            updated = excluded.updated
+        """,
+        (
+            hid, sequence, project_id, project_title, box_id, kind, created, created_ts,
+            description, seed, thumb_path, video_path, take_folder, models_json, loras_json,
+            width, height, frames, fps, rating, tag, now,
+        ),
+    )
+    row = db.execute(
+        """
+        SELECT description, seed, sequence, project_title, box_id, models_json, loras_json, tag
+        FROM generation_history WHERE id = ?
+        """,
+        (hid,),
+    ).fetchone()
+    if row is not None:
+        row_models = json.loads(row["models_json"] or "[]")
+        row_loras = json.loads(row["loras_json"] or "[]")
+        _generation_history_fts_upsert_in_tx(
+            db,
+            hid,
+            description=row["description"] or "",
+            seed=row["seed"] or "",
+            sequence=row["sequence"] or "",
+            project_title=row["project_title"] or "",
+            box_id=row["box_id"] or "",
+            models_text=" ".join(str(m) for m in row_models),
+            loras_text=_loras_search_text(row_loras),
+            tag=row["tag"] or "",
+        )
+    return hid
+
+
+def generation_history_upsert(record: dict[str, Any], *, path: str | None = None) -> str:
+    now = time.time()
+    with transaction(path) as db:
+        return _upsert_generation_history_in_tx(db, record, now)
+
+
+def generation_history_upsert_many(records: list[dict[str, Any]], *, path: str | None = None) -> int:
+    if not records:
+        return 0
+    now = time.time()
+    count = 0
+    with transaction(path) as db:
+        for record in records:
+            if not isinstance(record, dict):
+                continue
+            seq = str(record.get("sequence") or "").strip()
+            created = str(record.get("created") or "").strip()
+            if not seq or not created:
+                continue
+            _upsert_generation_history_in_tx(db, record, now)
+            count += 1
+    return count
+
+
+def generation_history_update_mark(
+    sequence: str,
+    created: str,
+    rating: int,
+    tag: str,
+    *,
+    path: str | None = None,
+) -> bool:
+    hid = generation_history_id(sequence, created)
+    clamped_rating = max(0, min(5, int(rating or 0)))
+    cleaned_tag = str(tag or "").strip()
+    now = time.time()
+    with transaction(path) as db:
+        cur = db.execute(
+            """
+            UPDATE generation_history
+            SET rating = ?, tag = ?, updated = ?
+            WHERE id = ?
+            """,
+            (clamped_rating, cleaned_tag, now, hid),
+        )
+        if cur.rowcount <= 0:
+            return False
+        row = db.execute(
+            """
+            SELECT description, seed, sequence, project_title, box_id, models_json, loras_json, tag
+            FROM generation_history WHERE id = ?
+            """,
+            (hid,),
+        ).fetchone()
+        if row is not None:
+            row_models = json.loads(row["models_json"] or "[]")
+            row_loras = json.loads(row["loras_json"] or "[]")
+            _generation_history_fts_upsert_in_tx(
+                db,
+                hid,
+                description=row["description"] or "",
+                seed=row["seed"] or "",
+                sequence=row["sequence"] or "",
+                project_title=row["project_title"] or "",
+                box_id=row["box_id"] or "",
+                models_text=" ".join(str(m) for m in row_models),
+                loras_text=_loras_search_text(row_loras),
+                tag=row["tag"] or "",
+            )
+        return True
+
+
+def _delete_generation_history_ids_in_tx(db: sqlite3.Connection, history_ids: list[str]) -> int:
+    deleted = 0
+    for hid in history_ids:
+        existing = db.execute(
+            "SELECT fts_rowid FROM generation_history_fts_map WHERE history_id = ?",
+            (hid,),
+        ).fetchone()
+        if existing is not None:
+            db.execute(
+                "DELETE FROM generation_history_fts WHERE rowid = ?",
+                (int(existing["fts_rowid"]),),
+            )
+            db.execute(
+                "DELETE FROM generation_history_fts_map WHERE history_id = ?",
+                (hid,),
+            )
+        cur = db.execute("DELETE FROM generation_history WHERE id = ?", (hid,))
+        deleted += max(0, cur.rowcount)
+    return deleted
+
+
+def generation_history_delete_entries(
+    sequence: str,
+    *,
+    created_ids: list[str] | tuple[str, ...] = (),
+    take_folders: list[str] | tuple[str, ...] = (),
+    path: str | None = None,
+) -> int:
+    seq = str(sequence or "").strip()
+    if not seq:
+        return 0
+    ids_to_delete: set[str] = set()
+    for created in created_ids or ():
+        c = str(created or "").strip()
+        if c:
+            ids_to_delete.add(generation_history_id(seq, c))
+    norm_folders = [
+        str(folder or "").replace("\\", "/").strip("/")
+        for folder in (take_folders or ())
+        if str(folder or "").strip()
+    ]
+    if not ids_to_delete and not norm_folders:
+        return 0
+    with transaction(path) as db:
+        if norm_folders:
+            placeholders = ",".join("?" for _ in norm_folders)
+            rows = db.execute(
+                f"""
+                SELECT id FROM generation_history
+                WHERE LOWER(TRIM(sequence)) = LOWER(TRIM(?))
+                  AND take_folder IN ({placeholders})
+                """,
+                [seq, *norm_folders],
+            ).fetchall()
+            for row in rows:
+                ids_to_delete.add(str(row["id"]))
+        if not ids_to_delete:
+            return 0
+        return _delete_generation_history_ids_in_tx(db, sorted(ids_to_delete))
+
+
+def _escape_like(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _encode_history_cursor(created_ts: float, history_id: str) -> str:
+    raw = json.dumps([float(created_ts), str(history_id)], separators=(",", ":")).encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _decode_history_cursor(cursor: str) -> tuple[float, str]:
+    text = str(cursor or "").strip()
+    if not text:
+        raise ValueError("Empty cursor")
+    pad = "=" * ((4 - len(text) % 4) % 4)
+    try:
+        decoded = json.loads(base64.urlsafe_b64decode(text + pad).decode("utf-8"))
+    except Exception as exc:
+        raise ValueError("Invalid generation history cursor.") from exc
+    if (
+        not isinstance(decoded, list)
+        or len(decoded) != 2
+        or isinstance(decoded[0], bool)
+        or not isinstance(decoded[0], (int, float))
+        or not math.isfinite(decoded[0])
+        or not isinstance(decoded[1], str)
+    ):
+        raise ValueError("Invalid generation history cursor.")
+    return float(decoded[0]), decoded[1]
+
+
+def _serialize_history_row(row: sqlite3.Row) -> dict[str, Any]:
+    created = row["created"] or ""
+    seed_text = row["seed"] or ""
+    seed_val: int | str | None = None
+    if seed_text:
+        if seed_text.lstrip("-").isdigit():
+            try:
+                seed_val = int(seed_text)
+            except ValueError:
+                seed_val = seed_text
+        else:
+            seed_val = seed_text
+    models = json.loads(row["models_json"] or "[]")
+    loras = json.loads(row["loras_json"] or "[]")
+    generation: dict[str, Any] = {}
+    if row["width"]:
+        generation["width"] = int(row["width"])
+    if row["height"]:
+        generation["height"] = int(row["height"])
+    if row["frames"]:
+        generation["frames"] = int(row["frames"])
+    if row["fps"]:
+        generation["fps"] = float(row["fps"])
+    if models:
+        generation["models"] = models
+    if loras:
+        generation["loras"] = loras
+    thumb_path = row["thumb_path"] or ""
+    video_path = row["video_path"] or ""
+    return {
+        "id": row["id"],
+        "sequence": row["sequence"],
+        "project_id": row["project_id"] or "",
+        "project_title": row["project_title"] or "",
+        "box_id": row["box_id"] or "",
+        "kind": row["kind"] or "box",
+        "created": created,
+        "description": row["description"] or "",
+        "seed": seed_val,
+        "seed_text": seed_text,
+        "thumb_path": thumb_path,
+        "video_path": video_path,
+        "take_folder": row["take_folder"] or "",
+        "thumb": _media_view_ref(thumb_path, created),
+        "video": _media_view_ref(video_path, created),
+        "models": models,
+        "loras": loras,
+        "generation": generation,
+        "rating": int(row["rating"] or 0),
+        "tag": row["tag"] or "",
+    }
+
+
+def generation_history_query(
+    *,
+    q: str = "",
+    project_id: str = "",
+    sequence: str = "",
+    box_id: str = "",
+    min_rating: int = 0,
+    model: str = "",
+    limit: int = 50,
+    cursor: str = "",
+    path: str | None = None,
+) -> dict[str, Any]:
+    clamped_limit = max(1, min(200, int(limit)))
+    clamped_rating = max(0, min(5, int(min_rating or 0)))
+    q_text = str(q or "").strip()
+    pid = str(project_id or "").strip()
+    seq = str(sequence or "").strip()
+    bid = str(box_id or "").strip()
+    model_filter = str(model or "").strip().lower()
+    cursor_pair = _decode_history_cursor(cursor) if str(cursor or "").strip() else None
+
+    with connect(path) as db:
+        from_clause = "FROM generation_history gh"
+        where_parts: list[str] = []
+        params: list[Any] = []
+
+        if q_text:
+            match_expr = sanitize_fts_query(q_text)
+            if match_expr:
+                from_clause += " JOIN generation_history_fts fts ON fts.history_id = gh.id"
+                where_parts.append("generation_history_fts MATCH ?")
+                params.append(match_expr)
+            else:
+                like_q = f"%{_escape_like(q_text.lower())}%"
+                where_parts.append(
+                    "(LOWER(gh.description) LIKE ? ESCAPE '\\' OR LOWER(gh.seed) LIKE ? ESCAPE '\\' OR LOWER(gh.tag) LIKE ? ESCAPE '\\')"
+                )
+                params.extend([like_q, like_q, like_q])
+
+        if pid:
+            proj_row = db.execute(
+                "SELECT sequence FROM projects WHERE id = ?",
+                (pid,),
+            ).fetchone()
+            proj_seq = str(proj_row["sequence"] or "").strip() if proj_row is not None else ""
+            if proj_seq:
+                where_parts.append("(gh.project_id = ? OR LOWER(TRIM(gh.sequence)) = LOWER(TRIM(?)))")
+                params.extend([pid, proj_seq])
+            else:
+                where_parts.append("gh.project_id = ?")
+                params.append(pid)
+
+        if seq:
+            where_parts.append("LOWER(TRIM(gh.sequence)) = LOWER(TRIM(?))")
+            params.append(seq)
+
+        if bid:
+            where_parts.append("gh.box_id = ?")
+            params.append(bid)
+
+        if clamped_rating > 0:
+            where_parts.append("gh.rating >= ?")
+            params.append(clamped_rating)
+
+        if model_filter:
+            like_model = f"%{_escape_like(model_filter)}%"
+            where_parts.append("(LOWER(gh.models_json) LIKE ? ESCAPE '\\' OR LOWER(gh.loras_json) LIKE ? ESCAPE '\\')")
+            params.extend([like_model, like_model])
+
+        base_where = (" WHERE " + " AND ".join(where_parts)) if where_parts else ""
+        try:
+            total_row = db.execute(
+                f"SELECT COUNT(*) AS cnt {from_clause}{base_where}",
+                params,
+            ).fetchone()
+            total = int(total_row["cnt"]) if total_row is not None else 0
+
+            page_where_parts = list(where_parts)
+            page_params = list(params)
+            if cursor_pair is not None:
+                c_ts, c_id = cursor_pair
+                page_where_parts.append("(gh.created_ts < ? OR (gh.created_ts = ? AND gh.id < ?))")
+                page_params.extend([c_ts, c_ts, c_id])
+            page_where = (" WHERE " + " AND ".join(page_where_parts)) if page_where_parts else ""
+            page_params.append(clamped_limit + 1)
+            rows = db.execute(
+                f"""
+                SELECT gh.* {from_clause}{page_where}
+                ORDER BY gh.created_ts DESC, gh.id DESC
+                LIMIT ?
+                """,
+                page_params,
+            ).fetchall()
+        except sqlite3.OperationalError as exc:
+            if q_text and _is_fts_query_syntax_error(exc):
+                return {"ok": True, "items": [], "next_cursor": None, "total": 0}
+            raise
+
+        has_more = len(rows) > clamped_limit
+        page_rows = rows[:clamped_limit]
+        items = [_serialize_history_row(r) for r in page_rows]
+        next_cursor = (
+            _encode_history_cursor(page_rows[-1]["created_ts"], page_rows[-1]["id"])
+            if has_more and page_rows
+            else None
+        )
+        return {
+            "ok": True,
+            "items": items,
+            "next_cursor": next_cursor,
+            "total": total,
+        }
+

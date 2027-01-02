@@ -5,10 +5,10 @@ import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { wireRadioGroup } from './h3c_a11y.mjs?v=07682f0adb7b';
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { icon } from './h3c_icons.mjs?v=16b364896c84';
-import { exportedVideo, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=3ff0a02bb39a';
-import { AUDIO_VOLUME_KEYFRAMES_MAX, FPS, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=3ebb03ddb3c9';
-import { canGenerativeExtend } from './h3c_generative_extend.mjs?v=d53401c2fa80';
-import { addAudioClipKeyframeAtPlayhead, commitAudioMixEdit, highlightAudioKeyframeNode } from './h3c_audio_mix_overlay.mjs?v=8ff5c032db2d';
+import { exportedVideo, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=42c8c9f4dde8';
+import { AUDIO_VOLUME_KEYFRAMES_MAX, FPS, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=2a336ef29e77';
+import { canGenerativeExtend } from './h3c_generative_extend.mjs?v=0e59404bc30e';
+import { addAudioClipKeyframeAtPlayhead, commitAudioMixEdit, highlightAudioKeyframeNode } from './h3c_audio_mix_overlay.mjs?v=a525d2d59b27';
 import * as tracks from './h3c_tracks.mjs?v=9ff01949afc2';
 import {
   DEFAULT_KEYMAP,
@@ -33,7 +33,7 @@ import {
   resolvePrefsInput,
   saveShortcutPrefs,
   shortcutsDialogNote,
-} from './h3c_shortcuts.mjs?v=6b69e91a8cf8';
+} from './h3c_shortcuts.mjs?v=6344eb6fa4ac';
 
 const STYLE_ID = 'h3c-shortcuts-modal-style';
 export const DEFAULT_SEAM_LOOP_LEAD_SEC = 1.5;
@@ -1693,6 +1693,19 @@ export function buildStudioCommands(studio) {
       keywords: 'loop repeat cycle range playback',
       isEnabled: () => hasBoxes(),
       run: (s) => { ensureViewerActive(s); s.toggleLoop?.(); },
+    },
+    {
+      id: 'toggle-audio-scrub',
+      category: 'Playback & Shuttle',
+      label: 'Toggle audio scrubbing',
+      description: 'Audition short audio grains while dragging the paused playhead or stepping frames',
+      shortcuts: [['Shift', 'S']],
+      modifierKeys: ['Alt', 'Shift', 'U'],
+      characterKey: true,
+      action: 'toggleAudioScrub',
+      keywords: 'audio scrub scrubbing audition sound grain playhead drag step mute',
+      isEnabled: () => true,
+      run: (s) => { ensureViewerActive(s); s.toggleAudioScrubbing?.(undefined, { announce: true }); },
     },
 
     // 2. Seam & Continuity
