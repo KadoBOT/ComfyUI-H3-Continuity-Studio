@@ -125,6 +125,9 @@ const CSS = `
   padding: 28px 20px; border: 1px dashed var(--h3c-border-strong); border-radius: 8px;
   background: var(--h3c-surface-low); color: var(--h3c-text-muted); text-align: center; font-size: 13px;
 }
+.h3ccs-empty-error {
+  display: flex; flex-direction: column; align-items: center; gap: 10px;
+}
 
 .h3ccs-scene {
   display: flex; flex-direction: column; gap: 10px;
@@ -1545,9 +1548,46 @@ export class ContinuitySheetModal {
     this.identityMatrix = null;
     this.identityMatrixLoading = false;
     this.identityMatrixError = '';
+    this._matrixLoadToken = 0;
+    this._identityMatrixProjectKey = null;
     this.dialog = null;
     this._captureTargets = [];
     this._focusManager = null;
+  }
+
+  _currentProjectKey() {
+    const host = this.editor?.host;
+    const rawProjectId = typeof host?.projectId === 'function' ? host.projectId() : host?.projectId;
+    const projectId = rawProjectId
+      ?? host?.projectStore?.projectId
+      ?? host?.existingProjectId?.()
+      ?? host?.project?.id
+      ?? '';
+    const sequenceName = typeof host?.sequenceName === 'function'
+      ? host.sequenceName()
+      : (host?.sequenceName ?? host?.sequence ?? '');
+    const projectName = host?.project?.name
+      ?? (typeof host?.name === 'function' ? host.name() : host?.name)
+      ?? this.editor?.state?.story?.title
+      ?? '';
+    return `${String(projectId ?? '')}::${String(sequenceName ?? '')}::${String(projectName ?? '')}`;
+  }
+
+  resetForProject() {
+    this.close({ restoreFocus: false });
+    this._matrixLoadToken += 1;
+    this.identityMatrix = null;
+    this.identityMatrixError = '';
+    this.identityMatrixLoading = false;
+    this._identityMatrixProjectKey = null;
+    this.viewMode = 'sheet';
+    if (this.matrixTabBtn) {
+      this.matrixTabBtn.setAttribute('aria-pressed', 'false');
+      this.matrixTabBtn.classList.remove('is-active');
+    }
+    for (const [key, btn] of this.filterButtons ?? []) {
+      btn.setAttribute('aria-pressed', String(key === this.filter));
+    }
   }
 
   _ensureDialog() {
@@ -1702,9 +1742,26 @@ export class ContinuitySheetModal {
       mountTarget.append(dialog);
     }
 
+    const projectKey = this._currentProjectKey();
+    if (this._identityMatrixProjectKey !== null && this._identityMatrixProjectKey !== projectKey) {
+      this._matrixLoadToken += 1;
+      this.identityMatrix = null;
+      this.identityMatrixError = '';
+      this.identityMatrixLoading = false;
+    }
+    this._identityMatrixProjectKey = projectKey;
+
     this.isOpen = true;
     this._setStatus('');
     this.render();
+    if (
+      this.viewMode === 'matrix'
+      && !this.identityMatrix
+      && !this.identityMatrixError
+      && !this.identityMatrixLoading
+    ) {
+      void this.loadIdentityMatrix();
+    }
 
     if (typeof dialog.showModal === 'function') {
       try {
@@ -1731,6 +1788,8 @@ export class ContinuitySheetModal {
   close({ restoreFocus = true } = {}) {
     const wasOpen = this.isOpen || Boolean(this.dialog?.open);
     this.isOpen = false;
+    this._matrixLoadToken += 1;
+    this.identityMatrixLoading = false;
     if (activeOpenSheet === this) activeOpenSheet = null;
     detachCaptureGuards(this._captureTargets);
     this._captureTargets = [];
@@ -1783,14 +1842,23 @@ export class ContinuitySheetModal {
   }
 
   async loadIdentityMatrix({ fetchImpl = null } = {}) {
+    const token = ++this._matrixLoadToken;
+    const projectKey = this._currentProjectKey();
+    this._identityMatrixProjectKey = projectKey;
+    const isStale = () => token !== this._matrixLoadToken || this._currentProjectKey() !== projectKey;
+
     const fetcher = fetchImpl ?? this.fetchImpl ?? globalThis.fetch;
     const state = this.editor?.state ?? { boxes: [] };
-    const name = this.editor?.host?.project?.name ?? this.editor?.host?.name?.() ?? '';
+    const name = this.editor?.host?.project?.name
+      ?? this.editor?.host?.sequenceName?.()
+      ?? this.editor?.host?.name?.()
+      ?? '';
     this.identityMatrixLoading = true;
     this.identityMatrixError = '';
     if (this.isOpen && this.viewMode === 'matrix') this.render();
 
     if (typeof fetcher !== 'function') {
+      if (isStale()) return null;
       this.identityMatrixLoading = false;
       this.identityMatrix = null;
       this.identityMatrixError = 'Identity consistency analysis requires a live Studio server connection.';
@@ -1808,6 +1876,7 @@ export class ContinuitySheetModal {
           include_recommendations: true,
         }),
       });
+      if (isStale()) return null;
       if (!resp || resp.status === 404 || resp.status === 405 || resp.status === 501) {
         this.identityMatrix = null;
         this.identityMatrixError = 'Identity Consistency Matrix endpoint is not available on this server yet.';
@@ -1819,6 +1888,7 @@ export class ContinuitySheetModal {
       } catch {
         data = null;
       }
+      if (isStale()) return null;
       if (!resp.ok || data?.ok === false) {
         this.identityMatrix = null;
         this.identityMatrixError = String(data?.error || data?.message || `Identity consistency analysis failed (HTTP ${resp.status}).`);
@@ -1828,11 +1898,19 @@ export class ContinuitySheetModal {
       this.identityMatrixError = '';
       return this.identityMatrix;
     } catch {
+      if (isStale()) return null;
       this.identityMatrix = null;
       this.identityMatrixError = 'Identity consistency analysis is currently unavailable (offline or endpoint not reachable).';
       return null;
     } finally {
+      if (token !== this._matrixLoadToken) return;
       this.identityMatrixLoading = false;
+      const currentKey = this._currentProjectKey();
+      if (currentKey !== projectKey) {
+        this.identityMatrix = null;
+        this.identityMatrixError = '';
+        this._identityMatrixProjectKey = currentKey;
+      }
       if (this.isOpen && this.viewMode === 'matrix') this.render();
     }
   }
@@ -2174,7 +2252,24 @@ export class ContinuitySheetModal {
       return wrap;
     }
     if (this.identityMatrixError) {
-      wrap.append(el('div', 'h3ccs-empty', this.identityMatrixError));
+      const errBox = el('div', 'h3ccs-empty h3ccs-empty-error');
+      errBox.append(el('div', 'h3ccs-empty-msg', this.identityMatrixError));
+      const retryBtn = el('button', 'h3ccs-btn', 'Retry');
+      retryBtn.type = 'button';
+      retryBtn.dataset.action = 'retry-identity-matrix';
+      retryBtn.disabled = this.identityMatrixLoading;
+      retryBtn.addEventListener('click', (event) => {
+        event.preventDefault?.();
+        event.stopPropagation?.();
+        if (this.identityMatrixLoading) return;
+        retryBtn.disabled = true;
+        if (typeof document !== 'undefined' && document.activeElement === retryBtn) {
+          this.dialog?.focus?.({ preventScroll: true });
+        }
+        void this.loadIdentityMatrix();
+      });
+      errBox.append(retryBtn);
+      wrap.append(errBox);
       return wrap;
     }
 

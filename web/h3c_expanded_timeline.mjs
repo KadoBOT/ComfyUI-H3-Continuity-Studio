@@ -9,7 +9,7 @@ import {
   sourceSecondsToTimelineFrame,
 } from './h3c_partial_video.mjs?v=8c0be844114d';
 import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=8d1c68c06a4e';
-import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=5ad32d2ec164';
+import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=b5508ac322da';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=33fd225a7b54';
 import { removeAudioClip } from './h3c_audio_lanes.mjs?v=10f6008c1137';
 import { isSubtitleFile } from './h3c_timed_text.mjs?v=56e4a32f7155';
@@ -70,7 +70,7 @@ import {
   createPixelTrackAdapter,
   bindPointerDrag,
 } from './h3c_timeline_interactions.mjs?v=9f5bcf3d4e94';
-import { placeClip } from './h3c_track_editor.mjs?v=caef1f4afc3b';
+import { placeClip } from './h3c_track_editor.mjs?v=d5066fefed3f';
 import { formatLabelWithShortcut, normalizeShortcutMode } from './h3c_shortcuts.mjs?v=62b097868bb8';
 import {
   applyClipRetimeEdit,
