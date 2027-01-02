@@ -144,7 +144,7 @@ function setupDomWithObserverTracking() {
   return { resizeObservers };
 }
 
-function makeHost({ triggerInfo = { wired: false, sourceTitle: '', tokens: '', tokensSource: null } } = {}) {
+function makeHost({ triggerInfo = { wired: false, sourceTitle: '', tokens: '', tokensSource: null }, layers = null } = {}) {
   const s1 = createEmptyPromptSpec();
   s1.summary = 'Nadia @image17 walks past @image9 while @audio1 plays.';
   s1.shots[0].action_chain.primary_action = 'Nadia @image17 walks past broken @image9 in neon rain @audio1.';
@@ -171,6 +171,7 @@ function makeHost({ triggerInfo = { wired: false, sourceTitle: '', tokens: '', t
         frames: 81,
         prompt: 'Nadia @image17 walks past broken @image9 in neon rain @audio1.',
         prompt_spec: s1,
+        ...(Array.isArray(layers) ? { layers } : {}),
       },
     ],
     disabled_refs: [],
@@ -428,6 +429,220 @@ test('Floating Composer mounts PromptPresetsBar, applies preset to active clip, 
   assert.equal(presetsSave.disabled, true, 'Save button disabled when readOnly is active');
   const roApplyBtns = findAll(et._composerEl.querySelector('.h3pf-presets-popover'), (n) => n.tagName === 'BUTTON' && n.textContent === 'Apply');
   assert.ok(roApplyBtns.length > 0 && roApplyBtns.every((b) => b.disabled), 'Apply buttons disabled when readOnly is active');
+
+  editor.destroy();
+});
+
+test('MentionCard.show hover payloads distinguish valid, missing, muted, and muted+disconnected mentions', () => {
+  setupDomWithObserverTracking();
+  const studio = new Studio();
+  document.body.append(studio.root);
+  const { host, editor } = makeHost();
+  studio.host = host;
+  studio.borrow();
+  studio.setTimelineExpanded(true);
+
+  const et = editor.expandedTimeline;
+  const shownCards = [];
+  const origShow = editor.card.show.bind(editor.card);
+  editor.card.show = (payload, rect) => {
+    shownCards.push({ payload, rect });
+    return origShow(payload, rect);
+  };
+
+  et.openClipComposer(0);
+  const hooks = et._composerMentionHooks();
+  const rect = { left: 100, top: 100, right: 160, bottom: 120, width: 60, height: 20 };
+
+  // 1. Valid plugged mention (@image17)
+  hooks.onHover({ name: 'image17', text: '@image17' }, rect);
+  assert.equal(shownCards.length, 1);
+  assert.equal(Boolean(shownCards[0].payload.problem), false, 'Valid mention card is not a problem');
+  assert.ok(String(shownCards[0].payload.title).includes('Nadia'), 'Valid mention card shows connected reference title');
+
+  // 2. Disconnected/missing mention (@image9)
+  hooks.onHover({ name: 'image9', text: '@image9' }, rect);
+  assert.equal(shownCards.length, 2);
+  assert.equal(shownCards[1].payload.problem, true, 'Missing mention card is a problem');
+  assert.match(shownCards[1].payload.title, /isn.?t connected|not connected/i, 'Missing mention reports not connected');
+
+  // 3. Connected + muted mention (@image17 muted)
+  editor.setReferencesEnabled(['image17'], false);
+  hooks.onHover({ name: 'image17', text: '@image17' }, rect);
+  assert.equal(shownCards.length, 3);
+  assert.equal(shownCards[2].payload.problem, true, 'Muted mention card is a problem');
+  assert.equal(shownCards[2].payload.title, '@image17 is muted for renders');
+
+  // 4. Disconnected + muted mention (@image9 also listed in disabled_refs) -> must report disconnected, NOT muted
+  editor.state.disabled_refs = [...new Set([...(editor.state.disabled_refs ?? []), 'image9'])];
+  hooks.onHover({ name: 'image9', text: '@image9' }, rect);
+  assert.equal(shownCards.length, 4);
+  assert.equal(shownCards[3].payload.problem, true);
+  assert.match(shownCards[3].payload.title, /isn.?t connected|not connected/i, 'Muted + disconnected mention reports not connected instead of muted');
+
+  editor.destroy();
+});
+
+test('Insert @slot supports selection replacement and disables with tooltip on non-textarea Sections', () => {
+  setupDomWithObserverTracking();
+  const studio = new Studio();
+  document.body.append(studio.root);
+  const { host, editor } = makeHost();
+  studio.host = host;
+  studio.borrow();
+  studio.setTimelineExpanded(true);
+
+  const et = editor.expandedTimeline;
+  et.openClipComposer(0);
+
+  const ta = et._composerEl.querySelector('.h3cet-prompt-ta');
+  ta.value = 'Nadia greets stranger warmly';
+  ta.focus();
+  // Select "stranger" (indices 13..21)
+  ta.setSelectionRange(13, 21);
+  document.execCommand = () => false;
+
+  const findImage17Btn = () => findAll(et._composerEl, (n) => String(n.dataset?.refThumbKey ?? '').includes('image17'))[0];
+  findImage17Btn().click();
+  et._activePopover.el.querySelector('[data-action="ref-insert"]').click();
+  assert.equal(ta.value, 'Nadia greets @image17 warmly', 'Replaces selected range with @slot without double spaces');
+
+  // Switch to Sections -> non-textarea section (camera / subjects / sound)
+  et._composerSections = true;
+  for (const secKey of ['subjects', 'camera', 'sound']) {
+    et._composerSection = secKey;
+    et._renderComposer();
+    assert.equal(et._findComposerInsertTarget(), null, `${secKey} section has no prompt textarea target`);
+    const refBtn = findImage17Btn();
+    refBtn.click();
+    const insertBtn = et._activePopover.el.querySelector('[data-action="ref-insert"]');
+    assert.equal(insertBtn.disabled, true, `Insert button disabled on non-textarea section "${secKey}"`);
+    assert.ok(insertBtn.title && insertBtn.title.length > 0, `Disabled insert button on "${secKey}" explains why`);
+    et._closeSubPopover({ restoreFocus: true });
+  }
+
+  editor.destroy();
+});
+
+test('Keyboard Moodboard actions target non-base layers, guard draftsBlocked edit/save paths, and clamp to .h3cet-root', async () => {
+  setupDomWithObserverTracking();
+  const studio = new Studio();
+  document.body.append(studio.root);
+  const layerSpec = createEmptyPromptSpec();
+  layerSpec.summary = 'Layer 2 initial summary';
+  layerSpec.shots[0].action_chain.primary_action = 'Layer 2 initial action';
+  const { host, editor } = makeHost({
+    layers: [
+      {
+        id: 'layer_2',
+        label: 'Overlay B',
+        frames: 81,
+        prompt: 'Layer 2 initial action',
+        prompt_spec: layerSpec,
+      },
+    ],
+  });
+  studio.host = host;
+  studio.borrow();
+  studio.setTimelineExpanded(true);
+
+  const et = editor.expandedTimeline;
+  et.openClipComposer(0, 'layer_2');
+  assert.equal(editor.picked, 'layer_2', 'Opening composer on a non-base layer syncs editor.picked');
+
+  // Simulate editor.picked drifting back to base clip, then keyboard focusin (no pointerdown) on Moodboard bar
+  editor.picked = null;
+  const presetsRoot = et._composerPresetsBar.root;
+  presetsRoot.dispatchEvent({ type: 'focusin', target: presetsRoot, bubbles: true });
+  assert.equal(editor.picked, 'layer_2', 'Keyboard focusin re-syncs editor target to the open non-base layer');
+
+  const basePromptBefore = editor.state.boxes[0].prompt;
+  const layerPromptBefore = editor.state.boxes[0].layers[0].prompt;
+  et._composerEl.querySelector('.h3pf-presets-trigger').click();
+  const popover = et._composerEl.querySelector('.h3pf-presets-popover');
+  const applyBtns = findAll(popover, (n) => n.tagName === 'BUTTON' && n.textContent === 'Apply');
+  assert.ok(applyBtns.length > 0);
+  applyBtns[0].click();
+
+  assert.equal(editor.state.boxes[0].prompt, basePromptBefore, 'Base clip prompt remains untouched');
+  assert.notEqual(editor.state.boxes[0].layers[0].prompt, layerPromptBefore, 'Preset applies to the open non-base layer');
+
+  // Test containing-block clamping near top of .h3cet-root when placing above
+  const bar = et._composerPresetsBar;
+  const etRoot = et.root;
+  etRoot.getBoundingClientRect = () => ({ left: 40, top: 80, right: 1040, bottom: 580, width: 1000, height: 500 });
+  bar.els.root.getBoundingClientRect = () => ({ left: 60, top: 440, right: 420, bottom: 472, width: 360, height: 32 });
+  bar.els.popover.getBoundingClientRect = () => ({ left: 40, top: 80, right: 400, bottom: 380, width: 360, height: 300 });
+  bar.open('browse');
+  bar.reposition();
+  const topPx = parseInt(bar.els.popover.style.top, 10);
+  assert.ok(topPx >= 8, `Popover top (${topPx}px) stays within .h3cet-root top margin without clipping`);
+  bar.close({ restoreFocus: false });
+
+  // Test draftsBlocked guards on editBtn, editPreset(), open('save'|'edit'), and savePreset()
+  const customPreset = {
+    id: 'user_mb_1',
+    title: 'Custom Look',
+    category: 'look',
+    description: 'User moodboard',
+    builtin: false,
+    fields: { style: '35mm film grain' },
+  };
+  bar._presets = [customPreset, ...bar._presets];
+  editor.promptDraftsReady = () => false;
+  bar.open('browse');
+  const editBtn = findAll(bar.els.popover, (n) => n.tagName === 'BUTTON' && n.textContent === 'Edit')[0];
+  assert.ok(editBtn, 'Custom preset Edit button renders');
+  assert.equal(editBtn.disabled, true, 'Edit button is disabled when draftsBlocked is true');
+  bar.close({ restoreFocus: false });
+
+  bar.editPreset(customPreset);
+  assert.equal(bar._open, false, 'editPreset() is blocked when draftsBlocked is true');
+  bar.open('save');
+  assert.equal(bar._open, false, 'open("save") is blocked when draftsBlocked is true');
+  bar.open('edit', { preset: customPreset });
+  assert.equal(bar._open, false, 'open("edit") is blocked when draftsBlocked is true');
+  assert.equal(await bar.savePreset(), false, 'savePreset() returns false when draftsBlocked is true');
+
+  editor.destroy();
+});
+
+test('closePopover() follows Escape hierarchy: sub-popover -> presets popover -> floating composer', () => {
+  setupDomWithObserverTracking();
+  const studio = new Studio();
+  document.body.append(studio.root);
+  const { host, editor } = makeHost();
+  studio.host = host;
+  studio.borrow();
+  studio.setTimelineExpanded(true);
+
+  const et = editor.expandedTimeline;
+  et.openClipComposer(0);
+
+  // Open presets popover AND a ref sub-popover
+  et._composerEl.querySelector('.h3pf-presets-trigger').click();
+  assert.equal(et._composerPresetsBar._open, true, 'Presets popover is open');
+  const refBtn = findAll(et._composerEl, (n) => String(n.dataset?.refThumbKey ?? '').includes('image17'))[0];
+  refBtn.click();
+  assert.ok(et._activePopover, 'Sub-popover is open');
+
+  // 1st Escape: closes sub-popover only
+  assert.equal(et.closePopover(), true);
+  assert.equal(et._activePopover, null, '1st Escape closes sub-popover');
+  assert.equal(et._composerPresetsBar._open, true, 'Presets popover stays open after 1st Escape');
+  assert.ok(et._composerEl, 'Floating composer stays open after 1st Escape');
+
+  // 2nd Escape: closes presets popover only
+  assert.equal(et.closePopover(), true);
+  assert.equal(et._composerPresetsBar._open, false, '2nd Escape closes presets popover');
+  assert.ok(et._composerEl, 'Floating composer stays open after 2nd Escape');
+
+  // 3rd Escape: closes floating composer
+  assert.equal(et.closePopover(), true);
+  assert.equal(et._composerEl, null, '3rd Escape closes floating composer');
+
+  // 4th Escape: nothing left to close -> returns false
+  assert.equal(et.closePopover(), false, 'Returns false when nothing is open');
 
   editor.destroy();
 });

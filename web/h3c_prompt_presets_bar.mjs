@@ -531,10 +531,23 @@ export class PromptPresetsBar {
     const margin = 8;
     const gap = 4;
     const rect = anchor.getBoundingClientRect();
-    const width = Math.min(Math.max(rect.width || 320, 280), Math.max(220, vw - margin * 2));
-    const leftVp = Math.max(margin, Math.min(rect.left, vw - width - margin));
-    const spaceBelow = Math.max(0, vh - rect.bottom - gap - margin);
-    const spaceAbove = Math.max(0, rect.top - gap - margin);
+    const cbEl = anchor.closest?.('.h3cet-root') ?? null;
+    const cbRect = cbEl && typeof cbEl.getBoundingClientRect === 'function' ? cbEl.getBoundingClientRect() : null;
+    const hasCb = Boolean(
+      cbRect
+      && Number.isFinite(cbRect.left) && Number.isFinite(cbRect.top)
+      && Number.isFinite(cbRect.right) && Number.isFinite(cbRect.bottom)
+      && cbRect.width > 0 && cbRect.height > 0,
+    );
+    const minX = hasCb ? Math.max(0, cbRect.left) : 0;
+    const minY = hasCb ? Math.max(0, cbRect.top) : 0;
+    const maxX = hasCb ? Math.min(vw, cbRect.right) : vw;
+    const maxY = hasCb ? Math.min(vh, cbRect.bottom) : vh;
+    const boundW = Math.max(220, (maxX - minX) - margin * 2);
+    const width = Math.min(Math.max(rect.width || 320, 280), boundW);
+    const leftVp = Math.max(minX + margin, Math.min(rect.left, maxX - width - margin));
+    const spaceBelow = Math.max(0, maxY - rect.bottom - gap - margin);
+    const spaceAbove = Math.max(0, rect.top - minY - gap - margin);
     const placeAbove = spaceBelow < 260 && spaceAbove > spaceBelow;
     const availH = Math.max(140, Math.min(380, placeAbove ? spaceAbove : spaceBelow));
 
@@ -554,8 +567,8 @@ export class PromptPresetsBar {
     const popH = probe && Number.isFinite(probe.height) && probe.height > 0 ? Math.min(probe.height, availH) : availH;
 
     const topVp = placeAbove
-      ? Math.max(margin, rect.top - gap - popH)
-      : Math.max(margin, Math.min(vh - margin - popH, rect.bottom + gap));
+      ? Math.max(minY + margin, rect.top - gap - popH)
+      : Math.max(minY + margin, Math.min(maxY - margin - popH, rect.bottom + gap));
     pop.style.left = `${Math.round(leftVp - originX)}px`;
     pop.style.top = `${Math.round(topVp - originY)}px`;
   }
@@ -678,13 +691,13 @@ export class PromptPresetsBar {
   }
 
   editPreset(preset) {
-    if (this._destroyed || !preset || preset.builtin || this._isReadOnly() || this._bulk || this._deletingIds.has(preset.id)) return;
+    if (this._destroyed || !preset || preset.builtin || this._isReadOnly() || this._isDraftsBlocked() || this._bulk || this._deletingIds.has(preset.id)) return;
     this.open('edit', {preset});
   }
 
   open(mode = 'browse', {preset = null} = {}) {
     if (this._destroyed) return;
-    if ((mode === 'save' || mode === 'edit') && (this._isReadOnly() || this._bulk)) return;
+    if ((mode === 'save' || mode === 'edit') && (this._isReadOnly() || this._isDraftsBlocked() || this._bulk)) return;
     if (mode === 'edit' && (!preset || preset.builtin || this._deletingIds.has(preset.id))) return;
     if (this._focusManager.isActive()) {
       this._focusManager.deactivate({restoreFocus: false});
@@ -1025,9 +1038,13 @@ export class PromptPresetsBar {
         const editBtn = button('Edit', () => {
           this.editPreset(livePreset());
         });
-        editBtn.disabled = readOnly || deleting;
+        editBtn.disabled = readOnly || draftsBlocked || deleting;
         editBtn.setAttribute('aria-label', `Edit ${presetName}`);
-        editBtn.title = readOnly ? 'Timeline is read-only' : `Edit workspace moodboard "${preset.title}"`;
+        editBtn.title = readOnly
+          ? 'Timeline is read-only'
+          : draftsBlocked
+            ? 'Finish or clear the current prompt draft first'
+            : `Edit workspace moodboard "${preset.title}"`;
         actions.append(editBtn);
 
         const delBtn = button(deleting ? 'Deleting…' : 'Delete', (event) => {
@@ -1359,7 +1376,7 @@ export class PromptPresetsBar {
     const isEdit = this._mode === 'edit' && Boolean(this._editingPresetId);
     const recapture = isEdit && Boolean(bar?.recaptureCheck?.checked);
     const video = this.editor?.video?.();
-    if (!bar || this._isReadOnly()) return false;
+    if (!bar || this._isReadOnly() || this._isDraftsBlocked()) return false;
     if ((!isEdit || recapture) && !video) return false;
     const title = bar.titleInput.value.trim();
     if (!title) {

@@ -56,7 +56,7 @@ import { markCommittedNumberInput } from './h3c_history.mjs?v=a95ce4ce3274';
 import { BRIDGE_COPY, CLIP_RETIME_COPY, FLATTEN_COPY, FLF_REFMODS_COPY, OPTIONAL_SOCKET_COPY, PROMPT_MODE_LABELS, RANGE_EDIT_COPY, describeBridgeBadge, describeBridgeMode } from './h3c_copy.mjs?v=57ebc74834cd';
 import { formatTriggerWordsNotice, unwiredReferenceGroups } from './h3c_timeline_sockets.mjs?v=ee9372d4ee7a';
 import { MentionLayer } from './h3c_mentions.mjs?v=72058750eee0';
-import { PromptPresetsBar } from './h3c_prompt_presets_bar.mjs?v=9056d6a3366f';
+import { PromptPresetsBar } from './h3c_prompt_presets_bar.mjs?v=cc5c5d8c1570';
 import {
   MEMORY_MODES,
   MEMORY_MODE_MAP,
@@ -8090,6 +8090,8 @@ export class ExpandedTimeline {
     if (!box) return;
     this.closeBulkDrawer({ restoreFocus: false });
     if (editor.selected !== idx || this._isMultiSelected()) editor.select(idx);
+    if (layerId && editor.picked !== layerId) editor.pick?.(layerId);
+    else if (!layerId && editor.picked) editor.pick?.(box.id);
     const same = this._composerTarget?.kind === 'clip'
       && this._composerTarget.boxId === box.id
       && (this._composerTarget.layerId ?? null) === (layerId ?? null);
@@ -8189,7 +8191,7 @@ export class ExpandedTimeline {
         return live;
       },
       onHover: (part, rect) => {
-        if ((this.editor?.state?.disabled_refs ?? []).includes(part.name)) {
+        if (base.live().has(part.name) && (this.editor?.state?.disabled_refs ?? []).includes(part.name)) {
           this.editor?.card?.show?.({
             problem: true,
             title: `@${part.name} is muted for renders`,
@@ -8220,12 +8222,14 @@ export class ExpandedTimeline {
         floatingPopover: true,
         onApplied: () => this._afterComposerPresetApplied(),
       });
-      this._composerPresetsBar.root.addEventListener('pointerdown', () => {
+      const syncTarget = () => {
         if (this._composerTarget?.kind === 'clip') {
           const idx = this.editor?.state?.boxes?.findIndex((b) => b.id === this._composerTarget.boxId) ?? -1;
           if (idx >= 0) this._syncEditorTarget(idx, this._composerTarget.layerId ?? null);
         }
-      }, true);
+      };
+      this._composerPresetsBar.root.addEventListener('pointerdown', syncTarget, true);
+      this._composerPresetsBar.root.addEventListener('focusin', syncTarget, true);
     }
     return this._composerPresetsBar;
   }
@@ -8283,8 +8287,8 @@ export class ExpandedTimeline {
     }
   }
 
-  _insertMentionAtCursor(token) {
-    if (!this._composerEl || !token) return false;
+  _findComposerInsertTarget() {
+    if (!this._composerEl) return null;
     const isUsable = (elNode) => Boolean(
       elNode
       && elNode.isConnected !== false
@@ -8292,9 +8296,13 @@ export class ExpandedTimeline {
       && !elNode.readOnly
       && this._composerEl.contains(elNode),
     );
-    const area = isUsable(this._lastFocusedComposerTa)
-      ? this._lastFocusedComposerTa
-      : [...(this._composerEl.querySelectorAll?.('.h3cet-prompt-ta, .h3cet-sec-ta') ?? [])].find(isUsable) ?? null;
+    if (isUsable(this._lastFocusedComposerTa)) return this._lastFocusedComposerTa;
+    return [...(this._composerEl.querySelectorAll?.('.h3cet-prompt-ta, .h3cet-sec-ta') ?? [])].find(isUsable) ?? null;
+  }
+
+  _insertMentionAtCursor(token) {
+    if (!this._composerEl || !token) return false;
+    const area = this._findComposerInsertTarget();
     if (!area) return false;
     const value = String(area.value ?? '');
     const start = typeof area.selectionStart === 'number' ? area.selectionStart : value.length;
@@ -11528,15 +11536,25 @@ export class ExpandedTimeline {
       pop.append(el('div', 'h3cet-pop-title', `${ref.name}${ref.slot ? ` (@${ref.slot})` : ''}`));
       const list = el('div', 'h3cet-pop-list');
       if (insertSlot) {
+        const hasInsertTarget = Boolean(this._findComposerInsertTarget());
         const insertBtn = el('button', 'h3cet-pop-item is-primary-action', `Insert @${insertSlot} at cursor`);
         insertBtn.type = 'button';
         insertBtn.dataset.action = 'ref-insert';
         insertBtn.dataset.refSlot = insertSlot;
-        insertBtn.disabled = readOnly || trackLocked || draftsBlocked;
+        insertBtn.disabled = readOnly || trackLocked || draftsBlocked || !hasInsertTarget;
+        if (!hasInsertTarget && !readOnly && !trackLocked && !draftsBlocked) {
+          insertBtn.title = 'Switch to the main prompt or a text section (Summary, Shots, Dialogue) to insert @mentions.';
+        }
         insertBtn.addEventListener('click', () => {
           if (readOnly || trackLocked || editor.promptDraftsReady?.() === false) return;
+          if (!this._findComposerInsertTarget()) {
+            this._closeSubPopover({ restoreFocus: true });
+            return;
+          }
           this._closeSubPopover({ restoreFocus: false });
-          this._insertMentionAtCursor(`@${insertSlot}`);
+          if (!this._insertMentionAtCursor(`@${insertSlot}`)) {
+            anchorEl?.focus?.();
+          }
         });
         list.append(insertBtn);
       }
