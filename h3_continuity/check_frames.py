@@ -510,6 +510,72 @@ def post_guide_reset(before_tail, after_head, *, fps=None, before_fps=None, afte
     }
 
 
+def reconcile_post_guide_reset(
+    video_join,
+    before_tail,
+    after_head,
+    *,
+    fps=None,
+    before_fps=None,
+    after_fps=None,
+):
+    """Reconcile post-guide reset and localized pop-in diagnostics across `seam_checks.video_join`
+    and `check_frames.post_guide_reset`.
+
+    Reads `post_guide_reset`, `post_seam_jump_ratio`, `post_reset_frame`, `localized_pop`,
+    `localized_pop_ratio`, and `pop_cell` from `video_join` whenever `status == "ok"`.
+    Otherwise (e.g., mixed-resolution joins where `video_join` returns `status: "unavailable"`
+    or when `seam_checks` is unavailable), falls back to resolution-normalized
+    `check_frames.post_guide_reset` with localized pop-in metrics left unavailable.
+    """
+    if isinstance(video_join, dict) and video_join.get("status") == "ok":
+        reset_flag = bool(video_join.get("post_guide_reset"))
+        jump_ratio = video_join.get("post_seam_jump_ratio")
+        reset_frame = video_join.get("post_reset_frame")
+        pop_flag = bool(video_join.get("localized_pop"))
+        pop_ratio = video_join.get("localized_pop_ratio")
+        pop_cell = video_join.get("pop_cell")
+        source = "video_join"
+    else:
+        fallback = post_guide_reset(
+            before_tail,
+            after_head,
+            fps=fps,
+            before_fps=before_fps,
+            after_fps=after_fps,
+        )
+        reset_flag = bool(fallback["post_guide_reset"])
+        jump_ratio = fallback["post_seam_jump_ratio"]
+        reset_frame = fallback["post_reset_frame"]
+        pop_flag = False
+        pop_ratio = None
+        pop_cell = None
+        source = "check_frames"
+
+    norm_jump = (
+        round(float(jump_ratio), 3)
+        if jump_ratio is not None and not isinstance(jump_ratio, bool) and np.isfinite(float(jump_ratio))
+        else None
+    )
+    norm_pop = (
+        round(float(pop_ratio), 3)
+        if pop_ratio is not None and not isinstance(pop_ratio, bool) and np.isfinite(float(pop_ratio))
+        else None
+    )
+    norm_frame = int(reset_frame) if reset_frame is not None and not isinstance(reset_frame, bool) else None
+    norm_cell = [int(pop_cell[0]), int(pop_cell[1])] if pop_cell is not None else None
+
+    return {
+        "source": source,
+        "post_guide_reset": reset_flag,
+        "post_seam_jump_ratio": norm_jump,
+        "post_reset_frame": norm_frame,
+        "localized_pop": pop_flag,
+        "localized_pop_ratio": norm_pop,
+        "pop_cell": norm_cell,
+    }
+
+
 def hold_records(found, joined):
     """checks.json entries for `found` holds. With `joined`, frame 0 is the previous box's last frame, so a hold
     starting there is at the join and later frames count from the box's first played frame."""
