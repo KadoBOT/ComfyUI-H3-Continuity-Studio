@@ -3427,4 +3427,107 @@ test('Initial poll failure hides empty state, shows dash count, and Retry now di
   }
 });
 
+test('Failing mutations, applyDetail, and start during in-flight refresh never leave loading or manualRetrying stuck true', async () => {
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const {studio, editor} = makeRealExportToastStudio({ok: true});
+  editor.state = {version: 1, boxes: [{id: 'c1', frames: 30}]};
+  editor.statusOf = () => ({status: 'done', video: {file: {filename: 'c1.mp4'}}});
+
+  const listResolvers = [];
+  let enqueueMode = 'fail_payload';
+  Object.assign(studio.host, {
+    sequenceName: () => 'demo_seq',
+    listDeliveryQueue: () => new Promise((resolve) => { listResolvers.push(resolve); }),
+    enqueueDeliveryJob: async () => {
+      if (enqueueMode === 'throw') throw new Error('Network error');
+      return {ok: false, error: 'Queue temporarily locked'};
+    },
+    startDeliveryQueue: async () => ({
+      ok: true,
+      running: true,
+      jobs: [{id: 'j_started', sequence: 'demo_seq', state: 'running', delivery_spec: {profile: 'h264_mp4'}}],
+    }),
+  });
+
+  const dialog = studio.openExportDialog();
+  const ctrl = studio._getDeliveryQueueController();
+  const countBadge = findAll(dialog, (n) => n.classList?.contains('h3cx-export-queue-count'))[0];
+  const loadingEl = findAll(dialog, (n) => n.getAttribute?.('data-delivery-queue-loading') === 'true')[0];
+  const retryPollBtn = findAll(dialog, (n) => n.getAttribute?.('data-delivery-queue-retry-poll') === 'true')[0];
+
+  // 1. Failing enqueue ({ok: false} and throw) during in-flight initial refresh must not strand loading = true
+  assert.equal(ctrl.getState().loading, true);
+  assert.equal(loadingEl.hidden, false);
+  assert.equal(countBadge.textContent, 'Loading…');
+
+  const failRes1 = await ctrl.enqueue({profile: 'h264_mp4'});
+  assert.equal(failRes1?.ok, false);
+  enqueueMode = 'throw';
+  const failRes2 = await ctrl.enqueue({profile: 'h264_mp4'});
+  assert.equal(failRes2?.ok, false);
+
+  // Initial refresh was NOT superseded by the failed mutations, so settling it clears loading cleanly
+  assert.equal(listResolvers.length, 1);
+  listResolvers[0]({ok: false, error: 'Initial poll failed'});
+  await flush();
+  assert.equal(ctrl.getState().loading, false, 'loading must clear after initial refresh settles despite earlier failed mutations');
+  assert.equal(loadingEl.hidden, true);
+  assert.equal(countBadge.textContent, '—');
+
+  // 2. Failing enqueue during in-flight manual Retry now must not strand manualRetrying = true
+  clickEl(retryPollBtn);
+  assert.equal(ctrl.getState().manualRetrying, true);
+  assert.equal(retryPollBtn.disabled, true);
+  assert.equal(retryPollBtn.textContent, 'Retrying…');
+
+  const failRes3 = await ctrl.enqueue({profile: 'h264_mp4'});
+  assert.equal(failRes3?.ok, false);
+  assert.equal(listResolvers.length, 2);
+  listResolvers[1]({ok: false, error: 'Still down'});
+  await flush();
+  assert.equal(ctrl.getState().manualRetrying, false, 'manualRetrying must clear after manual refresh settles despite failed mutation');
+  assert.equal(retryPollBtn.disabled, false);
+  assert.equal(retryPollBtn.textContent, 'Retry now');
+
+  // 3. applyDetail arriving during in-flight manual Retry now immediately clears manualRetrying & loading
+  clickEl(retryPollBtn);
+  assert.equal(ctrl.getState().manualRetrying, true);
+  assert.equal(retryPollBtn.disabled, true);
+  assert.equal(listResolvers.length, 3);
+
+  studio.notifyDeliveryQueueUpdated({
+    running: false,
+    job: {id: 'j_push', sequence: 'demo_seq', state: 'queued', delivery_spec: {profile: 'h264_mp4'}},
+  });
+  assert.equal(ctrl.getState().manualRetrying, false, 'applyDetail must reset manualRetrying immediately');
+  assert.equal(ctrl.getState().loading, false);
+  assert.equal(retryPollBtn.disabled, false);
+  assert.equal(retryPollBtn.textContent, 'Retry now');
+
+  // Stale superseded manual refresh settling later must remain a clean no-op
+  listResolvers[2]({ok: false, error: 'Stale error'});
+  await flush();
+  assert.equal(ctrl.getState().pollError, '', 'Superseded manual refresh must not overwrite applyDetail state');
+  assert.equal(ctrl.getState().manualRetrying, false);
+
+  // 4. start() succeeding during in-flight manual Retry now clears manualRetrying immediately
+  const pManual = ctrl.refresh({manual: true});
+  assert.equal(ctrl.getState().manualRetrying, true);
+  assert.equal(listResolvers.length, 4);
+
+  const startRes = await ctrl.start();
+  assert.equal(startRes?.ok, true);
+  assert.equal(ctrl.getState().manualRetrying, false, 'start() success must reset manualRetrying immediately');
+  assert.equal(ctrl.getState().loading, false);
+  assert.equal(ctrl.getState().running, true);
+
+  listResolvers[3]({ok: false, error: 'Stale error after start'});
+  assert.equal(await pManual, null);
+  assert.equal(ctrl.getState().manualRetrying, false);
+  assert.equal(ctrl.getState().pollError, '');
+
+  studio.closeExportDialog();
+  ctrl.stop();
+});
+
 

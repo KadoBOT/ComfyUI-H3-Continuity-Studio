@@ -1297,6 +1297,8 @@ function createDeliveryQueueController(studio, options = {}) {
   let globalActionBusy = false;
   let manualRetrying = false;
   let requestSeq = 0;
+  let activeRefreshToken = 0;
+  let manualRetryToken = 0;
   let sessionGen = 0;
   let pollTimer = null;
   let dismissedSignature = '';
@@ -1346,6 +1348,8 @@ function createDeliveryQueueController(studio, options = {}) {
       clearPollTimer();
       sessionGen += 1;
       requestSeq += 1;
+      activeRefreshToken = 0;
+      manualRetryToken = 0;
       jobs = [];
       running = false;
       loading = false;
@@ -1387,6 +1391,8 @@ function createDeliveryQueueController(studio, options = {}) {
     const opGen = sessionGen;
     const host = studio.host;
     if (!host || typeof host.listDeliveryQueue !== 'function') {
+      activeRefreshToken = 0;
+      manualRetryToken = 0;
       loading = false;
       loaded = true;
       pollError = '';
@@ -1397,9 +1403,11 @@ function createDeliveryQueueController(studio, options = {}) {
     }
     clearPollTimer();
     const token = ++requestSeq;
+    activeRefreshToken = token;
     if (manual) {
       consecutiveErrors = 0;
       manualRetrying = true;
+      manualRetryToken = token;
     }
     if (!loaded) {
       loading = true;
@@ -1439,6 +1447,25 @@ function createDeliveryQueueController(studio, options = {}) {
       notify();
       schedulePoll(deliveryQueueBackoffMs(consecutiveErrors, {baseMs: basePollMs, maxMs: maxPollMs}));
       return {ok: false, error: pollError};
+    } finally {
+      if (opGen === sessionGen) {
+        let changed = false;
+        if (activeRefreshToken === token) {
+          activeRefreshToken = 0;
+          if (loading) {
+            loading = false;
+            changed = true;
+          }
+        }
+        if (manualRetryToken === token) {
+          manualRetryToken = 0;
+          if (manualRetrying) {
+            manualRetrying = false;
+            changed = true;
+          }
+        }
+        if (changed) notify();
+      }
     }
   };
 
@@ -1449,7 +1476,6 @@ function createDeliveryQueueController(studio, options = {}) {
     if (globalActionBusy || !host || typeof host.enqueueDeliveryJob !== 'function') return null;
     const opGen = sessionGen;
     globalActionBusy = true;
-    requestSeq += 1;
     notify();
     try {
       const res = await host.enqueueDeliveryJob(opts);
@@ -1491,7 +1517,6 @@ function createDeliveryQueueController(studio, options = {}) {
     if (globalActionBusy || !host || typeof host.startDeliveryQueue !== 'function') return null;
     const opGen = sessionGen;
     globalActionBusy = true;
-    requestSeq += 1;
     notify();
     try {
       const res = await host.startDeliveryQueue({sequence: seq});
@@ -1500,6 +1525,8 @@ function createDeliveryQueueController(studio, options = {}) {
         return {ok: false, error: formatUserError(res?.error, 'Could not start Render Queue.')};
       }
       requestSeq += 1;
+      activeRefreshToken = 0;
+      manualRetryToken = 0;
       if (Array.isArray(res.jobs)) {
         jobs = res.jobs;
       }
@@ -1508,6 +1535,7 @@ function createDeliveryQueueController(studio, options = {}) {
       loading = false;
       pollError = '';
       consecutiveErrors = 0;
+      manualRetrying = false;
       dismissedSignature = '';
       notify();
       schedulePoll();
@@ -1531,7 +1559,6 @@ function createDeliveryQueueController(studio, options = {}) {
     if (!id || pendingJobActions.has(id) || !host || typeof host.cancelDeliveryJob !== 'function') return null;
     const opGen = sessionGen;
     pendingJobActions.set(id, 'cancel');
-    requestSeq += 1;
     notify();
     try {
       const res = await host.cancelDeliveryJob(jobId);
@@ -1570,7 +1597,6 @@ function createDeliveryQueueController(studio, options = {}) {
     if (!id || pendingJobActions.has(id) || !host || typeof host.retryDeliveryJob !== 'function') return null;
     const opGen = sessionGen;
     pendingJobActions.set(id, 'retry');
-    requestSeq += 1;
     notify();
     try {
       const res = await host.retryDeliveryJob(jobId, {start: true});
@@ -1614,6 +1640,8 @@ function createDeliveryQueueController(studio, options = {}) {
       }
       if (detail.job && typeof detail.job === 'object') {
         requestSeq += 1;
+        activeRefreshToken = 0;
+        manualRetryToken = 0;
         const idx = jobs.findIndex((j) => j.id === detail.job.id);
         if (idx >= 0) {
           jobs = jobs.map((j, i) => (i === idx ? detail.job : j));
@@ -1625,6 +1653,7 @@ function createDeliveryQueueController(studio, options = {}) {
         loading = false;
         pollError = '';
         consecutiveErrors = 0;
+        manualRetrying = false;
         if (hasPendingJobs()) dismissedSignature = '';
         notify();
         schedulePoll();
@@ -1644,6 +1673,8 @@ function createDeliveryQueueController(studio, options = {}) {
     clearPollTimer();
     sessionGen += 1;
     requestSeq += 1;
+    activeRefreshToken = 0;
+    manualRetryToken = 0;
   };
 
   const reset = () => {
