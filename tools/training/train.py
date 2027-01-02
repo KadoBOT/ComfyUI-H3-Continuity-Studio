@@ -22,7 +22,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from tools.training.config import (
@@ -1026,26 +1026,49 @@ def _sanitize_json_value(obj: Any) -> Any:
 
 def _dit_lora_checkpoints_dir(out_dir: Path, recipe_name: str) -> Path:
     """Return the recipe-scoped DiT LoRA checkpoints directory ``<out_dir>/checkpoints/<recipe_name>``."""
-    raw_name = str(recipe_name).strip()
+    if not isinstance(recipe_name, str):
+        raise ValueError(
+            f"Invalid recipe name for checkpoints directory: {recipe_name!r} "
+            "(must be a single non-empty path segment without leading/trailing whitespace, separators, colons, or '..')."
+        )
+    raw_name = recipe_name
     if (
         not raw_name
+        or raw_name != raw_name.strip()
         or raw_name in (".", "..")
         or "/" in raw_name
         or "\\" in raw_name
+        or ":" in raw_name
         or "\x00" in raw_name
+        or PureWindowsPath(raw_name).drive != ""
         or Path(raw_name).parts != (raw_name,)
         or Path(raw_name).name != raw_name
     ):
         raise ValueError(
             f"Invalid recipe name for checkpoints directory: {recipe_name!r} "
-            "(must be a single non-empty path segment without separators or '..')."
+            "(must be a single non-empty path segment without leading/trailing whitespace, separators, colons, or '..')."
         )
-    checkpoints_root = (out_dir / "checkpoints").resolve()
-    scoped_dir = out_dir / "checkpoints" / raw_name
-    if scoped_dir.resolve().parent != checkpoints_root:
+    try:
+        checkpoints_root = (out_dir / "checkpoints").resolve()
+    except (OSError, RuntimeError) as exc:
         raise ValueError(
             f"Invalid recipe name for checkpoints directory: {recipe_name!r} "
-            "(resolved path escapes checkpoints root)."
+            f"(failed to resolve checkpoints root: {exc})."
+        ) from exc
+    scoped_dir = out_dir / "checkpoints" / raw_name
+    try:
+        is_symlink = scoped_dir.is_symlink()
+        resolved_scoped = scoped_dir.resolve()
+    except (OSError, RuntimeError) as exc:
+        raise ValueError(
+            f"Invalid recipe name for checkpoints directory: {recipe_name!r} "
+            f"(failed to resolve checkpoints path: {exc})."
+        ) from exc
+    expected_resolved = checkpoints_root / raw_name
+    if is_symlink or os.path.normcase(str(resolved_scoped)) != os.path.normcase(str(expected_resolved)):
+        raise ValueError(
+            f"Invalid recipe name for checkpoints directory: {recipe_name!r} "
+            "(resolved path escapes or redirects within checkpoints root)."
         )
     return scoped_dir
 
@@ -1401,6 +1424,10 @@ def train_dit_lora(
     eval_every: int | None = None,
     resume: str | None = None,
 ) -> tuple[Path, dict[str, Any]]:
+    legacy_checkpoints_dir = out_dir / "checkpoints"
+    checkpoints_dir = _dit_lora_checkpoints_dir(out_dir, recipe.name)
+    best_ckpt_path = checkpoints_dir / "best.safetensors"
+
     import torch
     import torch.nn as nn
     import torch.nn.functional as F
@@ -1571,10 +1598,6 @@ def train_dit_lora(
         raise ValueError(f"checkpoint_every must be >= 0, got {resolved_ckpt_every}")
     if resolved_eval_every < 0:
         raise ValueError(f"eval_every must be >= 0, got {resolved_eval_every}")
-
-    legacy_checkpoints_dir = out_dir / "checkpoints"
-    checkpoints_dir = _dit_lora_checkpoints_dir(out_dir, recipe.name)
-    best_ckpt_path = checkpoints_dir / "best.safetensors"
 
     lora_export_metadata = {
         "architecture": str(mdl.get("architecture", "MiniMaxH3Model")),

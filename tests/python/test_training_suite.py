@@ -9231,13 +9231,48 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
             tmp_dir = Path(tmp)
 
             # 1) Path safety validation in _dit_lora_checkpoints_dir and CLI help text
-            for bad_name in ("", "   ", ".", "..", "../escape", "foo/bar", "foo\\bar", "bad\x00name"):
+            for bad_name in (
+                "",
+                "   ",
+                " leading",
+                "trailing ",
+                ".",
+                "..",
+                "../escape",
+                "foo/bar",
+                "foo\\bar",
+                "bad\x00name",
+                "C:",
+                "C:foo",
+                "foo:bar",
+                None,
+                123,
+            ):
                 with self.assertRaisesRegex(ValueError, "Invalid recipe name"):
-                    train_mod._dit_lora_checkpoints_dir(tmp_dir, bad_name)
+                    train_mod._dit_lora_checkpoints_dir(tmp_dir, bad_name)  # type: ignore[arg-type]
             self.assertEqual(
                 train_mod._dit_lora_checkpoints_dir(tmp_dir, "seam_continuity_lora"),
                 tmp_dir / "checkpoints" / "seam_continuity_lora",
             )
+            # Symlink confinement: external escape, sibling redirect, and self-loop must all raise ValueError
+            symlink_out = tmp_dir / "symlink_out"
+            symlink_root = symlink_out / "checkpoints"
+            symlink_root.mkdir(parents=True, exist_ok=True)
+            external_dir = tmp_dir / "external_target"
+            external_dir.mkdir(parents=True, exist_ok=True)
+            sibling_dir = symlink_root / "recipe_b"
+            sibling_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                (symlink_root / "escape_link").symlink_to(external_dir, target_is_directory=True)
+                (symlink_root / "sibling_link").symlink_to(sibling_dir, target_is_directory=True)
+                (symlink_root / "self_loop").symlink_to(symlink_root / "self_loop")
+                symlinks_supported = True
+            except OSError:
+                symlinks_supported = False
+            if symlinks_supported:
+                for link_name in ("escape_link", "sibling_link", "self_loop"):
+                    with self.assertRaisesRegex(ValueError, "Invalid recipe name"):
+                        train_mod._dit_lora_checkpoints_dir(symlink_out, link_name)
             help_text = train_mod.build_parser().format_help()
             self.assertIn("<output_dir>/checkpoints/<recipe_name>/", help_text)
 
@@ -9251,6 +9286,11 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
             )
             plan = train_cfg.resolve_runtime_plan(recipe_a_2, gpu_info=train_cfg.GPUInfo(cuda_available=False))
             target_blocks = [int(b) for b in recipe_a_2.model["target_blocks"]]
+
+            # Fail-fast validation in train_dit_lora before loading dataset or checkpoints
+            bad_recipe = dataclasses.replace(recipe_a_2, name="C:foo")
+            with self.assertRaisesRegex(ValueError, "Invalid recipe name"):
+                train_mod.train_dit_lora(bad_recipe, plan, tmp_dir / "missing_dataset.pt", tmp_dir / "unused_out")
 
             # 2) Two dit_lora recipes sharing one out_dir isolate checkpoints and both remain resumable
             shared_out = tmp_dir / "shared_out"
