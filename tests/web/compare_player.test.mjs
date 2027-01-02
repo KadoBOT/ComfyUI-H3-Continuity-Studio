@@ -2787,3 +2787,196 @@ test('ComparePlayer surfaces per-pane error overlay with Retry on videoA, videoB
   }
 });
 
+test('ComparePlayer error overlays handle phase transitions, candidate switching, async error races, failed retries, and stage-click guards', () => {
+  const media = makeMediaDom();
+  try {
+    const candidates = [
+      { key: 'a', label: 'Active', url: '/view/a.mp4', isActive: true, usable: true },
+      { key: 'b', label: 'Take 2', url: '/view/b.mp4', isActive: false, usable: true },
+      { key: 'c', label: 'Take 3', url: '/view/c.mp4', isActive: false, usable: true },
+    ];
+    const player = new ComparePlayer({
+      srcA: '/view/a.mp4',
+      srcB: '/view/b.mp4',
+      labelA: 'A · Active',
+      labelB: 'B · Take 2',
+      candidates,
+      indexA: 0,
+      indexB: 1,
+      leadIn: { available: true, clipNumber: 1, url: '/view/lead.mp4', startSec: 0, endSec: 1.5, durationSec: 1.5, fps: 24 },
+      leadInEnabled: true,
+    });
+
+    // 1. Lead-in error shows during lead-in phase, but hides when scrubbing past the cut into Take phase
+    assert.equal(player.inLeadInPhase, true);
+    player.leadVideoA.dispatchEvent(new CustomEvent('error'));
+    player.leadVideoB.dispatchEvent(new CustomEvent('error'));
+    assert.equal(player.errorOverlayA.hidden, false);
+    assert.equal(player.errorOverlayA.dataset.errorMedia, 'leadVideoA');
+    assert.equal(player.errorOverlayB.hidden, false);
+    assert.equal(player.errorOverlayB.dataset.errorMedia, 'leadVideoB');
+
+    // Scrub past the 1.5s seam into Take phase -> healthy Take A/B videos must not be obscured
+    player.seekVirtual(2.0);
+    assert.equal(player.inLeadInPhase, false);
+    assert.equal(player.errorOverlayA.hidden, true, 'leadVideoA error hidden outside lead-in phase');
+    assert.equal(player.errorOverlayB.hidden, true, 'leadVideoB error hidden outside lead-in phase');
+
+    // Scrubbing back into lead-in phase restores the lead-in error overlay; setLeadIn(false) clears it
+    player.seekVirtual(0.5);
+    assert.equal(player.inLeadInPhase, true);
+    assert.equal(player.errorOverlayA.hidden, false);
+    player.setLeadIn(false);
+    assert.equal(player.errorOverlayA.hidden, true, 'setLeadIn(false) hides lead-in error overlay');
+    assert.equal(player.errorOverlayB.hidden, true);
+
+    // Async error event arriving on unloaded leadVideoA after setLeadIn(false) must be ignored
+    assert.equal(player.leadVideoA.getAttribute('src'), null);
+    player.leadVideoA.dispatchEvent(new CustomEvent('error'));
+    assert.equal(player.errorOverlayA.hidden, true, 'async error on unloaded leadVideoA ignored');
+
+    // 2. Failed retry re-enables the Retry button and restores its label
+    player.videoA.error = { code: 2 };
+    player.videoA.dispatchEvent(new CustomEvent('error'));
+    assert.equal(player.errorOverlayA.hidden, false);
+    assert.equal(player.errorRetryA.disabled, false);
+    assert.equal(player.errorRetryA.textContent, 'Retry');
+
+    player.errorRetryA.click();
+    assert.equal(player.errorRetryA.disabled, true);
+    assert.equal(player.errorRetryA.textContent, 'Retrying…');
+
+    // Retry fails with another error event -> button re-enables
+    player.videoA.error = { code: 3 };
+    player.videoA.dispatchEvent(new CustomEvent('error'));
+    assert.equal(player.errorOverlayA.hidden, false);
+    assert.equal(player.errorRetryA.disabled, false, 'failed retry re-enables Retry button');
+    assert.equal(player.errorRetryA.textContent, 'Retry');
+
+    // 3. Stage-click suppression on overlay / Retry click in wipe and flip modes
+    player.stage.getBoundingClientRect = () => ({ left: 0, width: 200, top: 0, height: 100 });
+    player.setLayout('wipe');
+    player.setWipe(50);
+    const overlayStageClick = new CustomEvent('click', { bubbles: true });
+    overlayStageClick.button = 0;
+    overlayStageClick.clientX = 160;
+    Object.defineProperty(overlayStageClick, 'target', { value: player.errorOverlayA });
+    player.stage.dispatchEvent(overlayStageClick);
+    assert.equal(player.wipe, 50, 'stage click on error overlay must not move wipe');
+
+    const retryStageClick = new CustomEvent('click', { bubbles: true });
+    retryStageClick.button = 0;
+    retryStageClick.clientX = 160;
+    Object.defineProperty(retryStageClick, 'target', { value: player.errorRetryA });
+    player.stage.dispatchEvent(retryStageClick);
+    assert.equal(player.wipe, 50, 'stage click on Retry button must not move wipe');
+
+    player.setLayout('flip');
+    player.setFlipSide('a');
+    const flipOverlayClick = new CustomEvent('click', { bubbles: true });
+    flipOverlayClick.button = 0;
+    Object.defineProperty(flipOverlayClick, 'target', { value: player.errorOverlayA });
+    player.stage.dispatchEvent(flipOverlayClick);
+    assert.equal(player.flipSide, 'a', 'stage click on error overlay must not flip A/B');
+
+    const flipRetryClick = new CustomEvent('click', { bubbles: true });
+    flipRetryClick.button = 0;
+    Object.defineProperty(flipRetryClick, 'target', { value: player.errorRetryA });
+    player.stage.dispatchEvent(flipRetryClick);
+    assert.equal(player.flipSide, 'a', 'stage click on Retry button must not flip A/B');
+
+    // 4. Candidate switching via updateSources / setTakeA / setTakeB clears stale errors
+    player.videoB.error = { code: 4 };
+    player.videoB.dispatchEvent(new CustomEvent('error'));
+    assert.equal(player.errorOverlayA.hidden, false);
+    assert.equal(player.errorOverlayB.hidden, false);
+
+    player.setTakeB(2); // switches B from /view/b.mp4 to /view/c.mp4
+    assert.equal(player.errorOverlayB.hidden, true, 'setTakeB clears stale videoB error');
+    assert.equal(player.errorOverlayA.hidden, false, 'videoA error unaffected by setTakeB');
+
+    player.setTakeA(1); // switches A from /view/a.mp4 to /view/b.mp4
+    assert.equal(player.errorOverlayA.hidden, true, 'setTakeA clears stale videoA error');
+
+    player.videoA.dispatchEvent(new CustomEvent('error'));
+    player.videoB.dispatchEvent(new CustomEvent('error'));
+    assert.equal(player.errorOverlayA.hidden, false);
+    assert.equal(player.errorOverlayB.hidden, false);
+    player.updateSources({ srcA: '/view/a-new.mp4', srcB: '/view/b-new.mp4' });
+    assert.equal(player.errorOverlayA.hidden, true, 'updateSources clears stale videoA error');
+    assert.equal(player.errorOverlayB.hidden, true, 'updateSources clears stale videoB error');
+
+    // 5. Empty url guard in _retryPaneMedia() does not wedge button into Retrying…
+    player.videoA.dispatchEvent(new CustomEvent('error'));
+    assert.equal(player.errorOverlayA.hidden, false);
+    player.videoA.removeAttribute('src');
+    player._mediaUrls.videoA = '';
+    const loadsBeforeEmptyRetry = player.videoA._loadCalls;
+    player._retryPaneMedia('a');
+    assert.equal(player.videoA._loadCalls, loadsBeforeEmptyRetry, 'empty url retry does not call load()');
+    assert.equal(player.errorRetryA.disabled, false, 'empty url retry does not disable Retry button');
+    assert.equal(player.errorRetryA.textContent, 'Retry');
+
+    // 6. release() resets _mediaUrls and ignores async error events fired after src removal
+    player.updateSources({ srcA: '/view/a-final.mp4', srcB: '/view/b-final.mp4' });
+    player.release();
+    assert.equal(player._mediaUrls.videoA, '');
+    assert.equal(player._mediaUrls.videoB, '');
+    assert.equal(player._mediaUrls.leadVideoA, '');
+    assert.equal(player._mediaUrls.leadVideoB, '');
+    player.videoA.dispatchEvent(new CustomEvent('error'));
+    player.videoB.dispatchEvent(new CustomEvent('error'));
+    assert.equal(player.errorOverlayA.hidden, true, 'async error after release() does not show ghost overlay');
+    assert.equal(player.errorOverlayB.hidden, true, 'async error after release() does not show ghost overlay');
+
+    player.destroy();
+  } finally {
+    media.restore();
+  }
+});
+
+test('ComparePlayer destroy() disconnects ResizeObserver and cancels pending overflow animation frame', () => {
+  const media = makeMediaDom();
+  const prevRO = globalThis.ResizeObserver;
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevCancelRaf = globalThis.cancelAnimationFrame;
+  const observed = [];
+  let disconnected = 0;
+  let nextRafId = 41;
+  const cancelledRafIds = [];
+
+  globalThis.ResizeObserver = class MockResizeObserver {
+    constructor(cb) { this.cb = cb; }
+    observe(target) { observed.push(target); }
+    disconnect() { disconnected += 1; }
+  };
+  globalThis.requestAnimationFrame = () => {
+    const id = nextRafId;
+    nextRafId += 1;
+    return id;
+  };
+  globalThis.cancelAnimationFrame = (id) => {
+    cancelledRafIds.push(id);
+  };
+
+  try {
+    const player = new ComparePlayer({ srcA: '/view/a.mp4', srcB: '/view/b.mp4' });
+    assert.equal(observed.length, 1);
+    assert.equal(observed[0], player.controlsSecondaryTrack);
+    const pendingRafId = player._overflowRafId;
+    assert.equal(typeof pendingRafId, 'number', 'initial mount schedules overflow rAF');
+    assert.equal(cancelledRafIds.includes(pendingRafId), false, 'pending rAF not yet cancelled before destroy()');
+
+    player.destroy();
+    assert.equal(disconnected, 1, 'destroy() calls ResizeObserver.disconnect()');
+    assert.equal(player._overflowObserver, null);
+    assert.equal(cancelledRafIds.at(-1), pendingRafId, 'destroy() calls cancelAnimationFrame() for pending overflow rAF');
+    assert.equal(player._overflowRafId, null);
+  } finally {
+    globalThis.ResizeObserver = prevRO;
+    globalThis.requestAnimationFrame = prevRaf;
+    globalThis.cancelAnimationFrame = prevCancelRaf;
+    media.restore();
+  }
+});
+

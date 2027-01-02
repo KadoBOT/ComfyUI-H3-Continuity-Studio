@@ -1214,9 +1214,7 @@ export class ComparePlayer {
       if (this._mediaErrors[mainKey]) return mainKey;
       return null;
     }
-    if (this._mediaErrors[mainKey]) return mainKey;
-    if (this._mediaErrors[leadKey]) return leadKey;
-    return null;
+    return this._mediaErrors[mainKey] ? mainKey : null;
   }
 
   _syncErrorOverlays() {
@@ -1245,8 +1243,9 @@ export class ComparePlayer {
 
   _setMediaError(key, video) {
     if (this._destroyed || this._suppressMediaErrors) return;
-    const url = video?.getAttribute?.('src') || this._mediaUrls[key] || '';
-    if (url) this._mediaUrls[key] = url;
+    const url = video?.getAttribute?.('src') || '';
+    if (!url) return;
+    this._mediaUrls[key] = url;
     this._mediaErrors[key] = {
       detail: this._mediaErrorDetail(video),
       retrying: false,
@@ -1276,14 +1275,13 @@ export class ComparePlayer {
     const video = this[key];
     if (!video) return;
     const url = video.getAttribute?.('src') || this._mediaUrls[key] || '';
+    if (!url) return;
     if (this._mediaErrors[key]) {
       this._mediaErrors[key] = { ...this._mediaErrors[key], retrying: true };
       this._syncErrorOverlays();
     }
-    if (url) {
-      this._mediaUrls[key] = url;
-      video.src = url;
-    }
+    this._mediaUrls[key] = url;
+    video.src = url;
     try { video.load?.(); } catch {}
   }
 
@@ -2681,6 +2679,12 @@ export class ComparePlayer {
     this._stopLeadInPlayback();
     this._pendingTimeA = null;
     this._pendingTimeB = null;
+    if (this._mediaUrls) {
+      this._mediaUrls.videoA = '';
+      this._mediaUrls.videoB = '';
+      this._mediaUrls.leadVideoA = '';
+      this._mediaUrls.leadVideoB = '';
+    }
     this._clearAllMediaErrors();
     const prevSuppress = this._suppressMediaErrors;
     this._suppressMediaErrors = true;
