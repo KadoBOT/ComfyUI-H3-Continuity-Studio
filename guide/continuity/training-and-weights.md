@@ -42,6 +42,13 @@ Every continuity weight artifact is defined by a recipe under `configs/training/
 | `package` | Validate a trained `.safetensors` artifact and its evaluation/training provenance, then update `h3_continuity/weights/manifest.json`. |
 | `verify-manifest` | Verify SHA-256 hashes, recipe metadata, external storage status, and the 5 MB bundled git budget in `h3_continuity/weights/manifest.json`. |
 
+### Exporting a dataset from Studio
+
+Before running `extract`, you can curate and export an `h3c-dataset-v1` bundle directly from Studio via **Project settings → Project & Checkpoints → Advanced & maintenance → Export dataset** (see [Export dataset](../output/full-video-and-projects.md#export-dataset)):
+
+- Enable **Continuation clips only** when you want to filter the export to continuation takes.
+- Leave **Include parent clips for continuation pairs (even if filtered out)** (`include_lineage_parents`, checked by default) enabled so Studio automatically retains parent clips needed to form valid continuation training pairs even when filters such as minimum rating, tags, or **Continuation clips only** would otherwise exclude them.
+
 ### End-to-end workflow
 
 1. **Extract a dataset bundle (CPU-only, read-only):**
@@ -75,7 +82,7 @@ Every continuity weight artifact is defined by a recipe under `configs/training/
       --eval-every 16
     ```
 
-    For `dit_lora` recipes, resume an interrupted run with `--resume latest` (or a checkpoint path under `<output_dir>/checkpoints/`). Pass `--package` to package immediately after training; post-training validation regression gating blocks packaging if metrics regress, and **`--allow-regression` cannot override non-finite (`NaN`/`Inf`) metrics**.
+    For `dit_lora` recipes, resume an interrupted run with `--resume latest` (or a checkpoint path under `<output_dir>/checkpoints/`). Pass `--package` to package immediately after training; post-training validation regression gating enforces built-in per-kind `GATE_PROFILES` rules (`dit_lora` checks five lower-is-better validation metrics plus `val_euler_hf_grad_ratio` bounded to `[0.85, 1.15]` around target `1.0`; `seam_adapter` checks three seam pairs plus the non-overridable `max_carry_err == 0.0` invariant; `vae_calibrator` checks dynamic `stage_a2_hop<N>_{psnr_db,ssim,delta_e76,latent_mse}_{before,after}` pairs alongside `baseline_hops`). **`--allow-regression` cannot override non-finite (`NaN`/`Inf`) metrics or `max_carry_err == 0.0`.**
 
 4. **Evaluate the trained artifact:**
 
@@ -93,7 +100,7 @@ Every continuity weight artifact is defined by a recipe under `configs/training/
       --output .tmp/eval_report.json
     ```
 
-    You can also benchmark a rendered multi-segment sequence against a baseline with `--sequence`, `--baseline`, and threshold gates such as `--max-delta-e` and `--max-seam-luma-step`.
+    You can also benchmark a rendered multi-segment sequence against a baseline with `--sequence`, `--baseline`, and threshold or drift-slope gates: alongside core gates such as `--max-delta-e` and `--max-seam-luma-step`, both `evaluate` and `tools/smoke.py` accept all six drift-slope flags (`--max-delta-e-slope`, `--max-crackle-slope`, `--max-crush16-slope`, `--min-lightness-slope`, `--min-saturation-slope`, and `--min-texture-slope`). All nine absolute slope gate keys (also including `max_lightness_slope`, `max_saturation_slope`, and `max_texture_slope`) work via `--gate KEY=VALUE`, while `--gate` delta rules and `--regression-gate` accept `slope:<name>` or `<name>_slope` targets (formatted to 6 decimals, or 8 decimals for `crackle`). See [`tools/training/README.md`](https://github.com/KadoBOT/ComfyUI-H3-Continuity-Studio/blob/main/tools/training/README.md) for the complete flag table.
 
 5. **Package into `h3_continuity/weights/manifest.json` and verify:**
 
@@ -108,7 +115,7 @@ Every continuity weight artifact is defined by a recipe under `configs/training/
     python -m tools.training verify-manifest
     ```
 
-    `package` enforces fail-closed provenance checks: evaluation reports and training results must pass invariants and gates, contain matching `recipe`, `kind`, and `sha256` provenance fields, and have only finite metrics.
+    `package` enforces fail-closed provenance and gate checks: evaluation reports and training results must pass invariants and per-kind `GATE_PROFILES` gates, contain matching `recipe`, `kind`, and `sha256` provenance fields, and have only finite metrics. Flat `--metrics-json` payloads are also gated against the target `kind` with `allow_regression=False` and `allow_after_only_pairs=True`, so finite after-only summaries pass when no `*_before` keys are present while non-finite values, `max_carry_err != 0.0`, or regressed pairs fail closed.
 
 ## Bundled 5 MB weight budget and external LoRA storage
 
@@ -133,11 +140,11 @@ Every continuity weight artifact is defined by a recipe under `configs/training/
     ComfyUI/models/loras/h3_antiburn_universal_v1.safetensors
     ```
 
-3. Restart or refresh Studio. `GET /h3c/loras` automatically detects external LoRAs in `ComfyUI/models/loras/` and reports `external_status: "local_installed"` (shown as **`Local · Router`** in the Clip **Continuity** tab and Bulk Inspector, or **`Verified · Router`** if packaged into `manifest.json` with its SHA-256). See [Continuity weight status badges in Studio](long-chains.md#continuity-weight-status-badges-in-studio).
+3. Restart or refresh Studio. `GET /h3c/loras` automatically detects external LoRAs in `ComfyUI/models/loras/` and reports `external_status: "local_installed"` (shown as **`Local · Router`** in the Clip **Continuity** tab and **Bulk Inspector → Clip LoRAs**, or **`Verified · Router`** if packaged into `manifest.json` with its SHA-256). Click any chip (`Seam LoRA`, `Anti-burn LoRA`, or `Seam adapter`) in the interactive **`Continuity weights:`** chip strip to open its detail popover—displaying storage/SHA-256 metadata, setup status, compatible nodes, **Copy source path** (for bundled weights) or **Copy path** (for external weights) and **Copy recipe** actions, and quick-add (**Add to clip** / **Add to selected clips**) for installed `dit_lora` weights. See [Continuity weight status badges in Studio](long-chains.md#continuity-weight-status-badges-in-studio).
 
 ## Verifying weights with `tools/smoke.py`
 
-Before running smoke renders or CI checks, validate that all `.safetensors` weights referenced by a smoke spec match `h3_continuity/weights/manifest.json` and `configs/training/` (including symlink containment and streaming SHA-256 checks via `h3_continuity/weights_manifest.py`):
+Before running smoke renders or CI checks, validate that all `.safetensors` weights referenced by a smoke spec match `h3_continuity/weights/manifest.json` and `configs/training/` (including symlink containment and streaming SHA-256 checks via `h3_continuity/weights_manifest.py`). In addition to explicit `.safetensors` strings, `--check-weights` resolves **implicit bundled continuity weights** activated by node strength or config across `graph`, `graph_patches`, `$select:` selectors, and merged `scene` and `arm` `timeline` or `settings`:
 
 ```bash
 # Metadata-only check on a fresh checkout without local external LoRA files
@@ -162,7 +169,7 @@ python tools/smoke.py \
 
 | Flag | Behavior |
 | --- | --- |
-| `--check-weights` | Validate referenced `.safetensors` weights against `h3_continuity/weights/manifest.json` and `configs/training/`, print the JSON report, and exit without rendering. |
+| `--check-weights` | Validate explicit `.safetensors` references and implicit bundled continuity weights (activated via node strength or `graph`, `graph_patches`, `$select:` selectors, and merged `scene`/`arm` `timeline` or `settings`) against `h3_continuity/weights/manifest.json` and `configs/training/`, print the JSON report, and exit without rendering. |
 | `--external-dir <path>` | Local directory containing external `.safetensors` weight files (for example `ComfyUI/models/loras`) to verify on disk. |
 | `--allow-unpublished-external` | Allow `external_status: "unpublished"` artifacts without local files on disk (useful for metadata-only CI checks). |
 | `--arm <name>` | Repeatable flag that restricts weight validation (and smoke rendering) to the named arm(s) in the spec. |
