@@ -522,3 +522,252 @@ test('Studio Export Dialog does not block export on disabled unrendered or missi
   assert.equal(rangeVideoBtn.disabled, false);
 });
 
+test('Expanded Timeline disable toggle, More overflow menu, interactive Disabled badge, scoped D, and shortcutMode copy', async () => {
+  installDom();
+  const body = document.createElement('body');
+  document.body = body;
+  const proto = Object.getPrototypeOf(document.createElement('div'));
+  proto.getBoundingClientRect ??= () => ({ left: 0, top: 0, right: 1440, bottom: 900, width: 1440, height: 900 });
+  proto.getClientRects ??= () => [proto.getBoundingClientRect()];
+  proto.focus ??= function focus() { document.activeElement = this; };
+  proto.blur ??= function blur() { if (document.activeElement === this) document.activeElement = null; };
+  proto.scrollIntoView ??= () => {};
+  proto.setCustomValidity ??= () => {};
+  proto.validity ??= { valid: true };
+  proto.click = function click() {
+    if (!this.disabled) {
+      this.dispatchEvent({ type: 'click', target: this, bubbles: true, button: 0, preventDefault() {}, stopPropagation() {} });
+    }
+  };
+  proto.matches ??= function matches(sel) {
+    const s = sel.trim();
+    const parts = s.split('.');
+    const tagPart = parts[0];
+    const classes = parts.slice(1);
+    if (tagPart && this.tagName !== tagPart.toUpperCase()) return false;
+    return classes.every((c) => this.classList?.contains(c));
+  };
+  proto.querySelectorAll ??= function querySelectorAll(sel) {
+    return findAll(this, (n) => n !== this && sel.split(',').some((p) => n.matches?.(p)));
+  };
+  proto.querySelector ??= function querySelector(sel) { return this.querySelectorAll(sel)[0] ?? null; };
+  const baseCreateElement = document.createElement;
+  document.createElement = (tag) => {
+    const node = baseCreateElement(tag);
+    node.style.setProperty ??= (k, v) => { node.style[k] = v; };
+    node.style.removeProperty ??= (k) => { delete node.style[k]; };
+    return node;
+  };
+  globalThis.window ??= globalThis;
+  globalThis.innerWidth = 1440;
+  globalThis.innerHeight = 900;
+  globalThis.matchMedia ??= () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  globalThis.MutationObserver ??= class { observe() {} disconnect() {} };
+  document.addEventListener ??= () => {};
+  document.removeEventListener ??= () => {};
+
+  const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs');
+  const { Studio } = await import('../../web/h3c_studio.mjs');
+
+  const history = [];
+  let currentJson = JSON.stringify({
+    version: 1,
+    requires: ['clip-edits-1', 'audio-mix-1', 'join-bridges-1'],
+    prompt: 'Expanded disable test',
+    boxes: [
+      {
+        id: 'c1', frames: 39, prompt: 'Clip 1', seed: 1,
+        patches: [{ id: 'p1', kind: 'audio_patch', audio_mode: 'mute', in_frame: 0, out_frame: 17 }],
+      },
+      { id: 'c2', frames: 22, cut: true, prompt: 'Clip 2', seed: 2 },
+    ],
+    bridges: [{ before: 'c2', mode: 'insert', frames: 12, seed: 9, prompt: 'Bridge' }],
+    audio_clips: [{ slot: 'audio1', start: 0, duration: 2 }],
+  });
+
+  const host = {
+    read: () => currentJson,
+    write: (text) => { currentJson = text; },
+    changed: () => {},
+    context: () => 39,
+    connected: () => ({ images: [], audios: ['audio1'], videos: [] }),
+    viewUrl: (f) => `/view/${f}`,
+    status: () => null,
+    undoStep: () => { history.push(currentJson); },
+    undo: () => {
+      if (history.length > 1) {
+        history.pop();
+        currentJson = history[history.length - 1];
+        host.editor.load(currentJson);
+      }
+    },
+    size: () => ({ width: 1280, height: 720 }),
+    hasVideo: () => true,
+    feeding: () => false,
+    watch: () => null,
+  };
+
+  const editor = new TimelineEditor(host);
+  host.editor = editor;
+  editor.load(currentJson);
+  history.push(currentJson);
+
+  const et = editor.expandedTimeline;
+  assert.ok(et, 'expected ExpandedTimeline instance');
+  et.controlBar.clientWidth = 1440;
+  et.controlBar.scrollWidth = 1200;
+  et.setActive(true);
+
+  // 1. Wide context bar Disable/Enable toggle button (single clip + undo)
+  const disableBtn = et._ctxDisableBtn;
+  assert.ok(disableBtn, 'expected _ctxDisableBtn in persistent ctxBar');
+  assert.equal(disableBtn.dataset.action, 'toggle-disable');
+  assert.equal(disableBtn.hidden, false);
+  assert.equal(disableBtn.textContent, 'Disable');
+  assert.equal(disableBtn.getAttribute('aria-pressed'), 'false');
+  assert.equal(disableBtn.classList.contains('is-active'), false);
+  assert.match(disableBtn.title, /\(D\)$/);
+
+  const beforeUndoLen = history.length;
+  disableBtn.click();
+  assert.equal(editor.state.boxes[0].disabled, true);
+  assert.ok(history.length > beforeUndoLen, 'disabling via context bar records an undo step');
+  assert.equal(disableBtn.textContent, 'Enable');
+  assert.equal(disableBtn.getAttribute('aria-pressed'), 'true');
+  assert.equal(disableBtn.classList.contains('is-active'), true);
+
+  // 2. Interactive Disabled badge button re-enables clip immediately
+  const badgeBtn = findAll(et.root, (n) => n.tagName === 'BUTTON' && n.dataset?.disabledBadge === 'c1')[0];
+  assert.ok(badgeBtn, 'expected interactive Disabled <button> badge on editable clip card');
+  assert.equal(badgeBtn.textContent, 'Disabled');
+  assert.equal(badgeBtn.getAttribute('aria-label'), 'Re-enable Clip 1');
+  assert.match(badgeBtn.title, /Click to re-enable \(D\)/);
+
+  badgeBtn.click();
+  assert.equal(editor.state.boxes[0].disabled, undefined);
+  assert.equal(disableBtn.textContent, 'Disable');
+  assert.equal(disableBtn.getAttribute('aria-pressed'), 'false');
+  assert.equal(findAll(et.root, (n) => n.dataset?.disabledBadge === 'c1').length, 0);
+
+  // 3. Multi-select: mixed state -> Disable (2) with aria-pressed="mixed" -> Enable (2) with aria-pressed="true"
+  editor.setClipsDisabled([1], true);
+  editor.selectedIds = new Set(['c1', 'c2']);
+  et.render();
+  assert.equal(disableBtn.textContent, 'Disable (2)');
+  assert.equal(disableBtn.getAttribute('aria-pressed'), 'mixed');
+  disableBtn.click();
+  assert.equal(editor.state.boxes[0].disabled, true);
+  assert.equal(editor.state.boxes[1].disabled, true);
+  assert.equal(disableBtn.textContent, 'Enable (2)');
+  assert.equal(disableBtn.getAttribute('aria-pressed'), 'true');
+  disableBtn.click();
+  assert.equal(editor.state.boxes[0].disabled, undefined);
+  assert.equal(editor.state.boxes[1].disabled, undefined);
+  editor.selectedIds = new Set(['c1']);
+  et.render();
+
+  // 4. Compact overflow More menu mirrors toggle-disable and executes toggle
+  et.controlBar.clientWidth = 1024;
+  et.render();
+  assert.equal(disableBtn.hidden, true);
+  assert.equal(et._ctxMoreBtn.hidden, false);
+  et._ctxMoreBtn.click();
+  const moreToggle = findAll(et.root, (n) => n.getAttribute?.('role') === 'menuitem' && n.dataset?.action === 'toggle-disable')[0];
+  assert.ok(moreToggle, 'expected toggle-disable menuitem in compact More popover');
+  assert.equal(moreToggle.textContent, 'Disable');
+  moreToggle.click();
+  assert.equal(editor.state.boxes[0].disabled, true);
+  et.controlBar.clientWidth = 1440;
+  et.render();
+
+  // 5. shortcutMode formatting in both Expanded Timeline and Compact view
+  editor.setShortcutMode('modifier');
+  assert.match(disableBtn.title, /\(Alt\+Shift\+D\)$/);
+  const modBadge = findAll(et.root, (n) => n.tagName === 'BUTTON' && n.dataset?.disabledBadge === 'c1')[0];
+  assert.match(modBadge.title, /Click to re-enable \(Alt\+Shift\+D\)/);
+  assert.match(editor.clipEnabledRow.title, /\(Alt\+Shift\+D\)$/);
+  assert.match(editor.clipEnabledInput.getAttribute('aria-description') ?? '', /\(Alt\+Shift\+D\)$/);
+  assert.equal(editor.clipEnabledHint.textContent, 'Disabled · press Alt+Shift+D to enable');
+
+  editor.setShortcutMode('off');
+  assert.doesNotMatch(disableBtn.title, /\bD\b|press D/i);
+  assert.doesNotMatch(modBadge.title, /\bD\b|press D/i);
+  assert.doesNotMatch(editor.clipEnabledRow.title, /\(D\)|press D/i);
+  assert.doesNotMatch(editor.clipEnabledInput.getAttribute('aria-description') ?? '', /\(D\)|press D/i);
+  assert.equal(editor.clipEnabledHint.textContent, 'Disabled');
+  assert.equal(editor.clipEnabledHint.hidden, false);
+
+  // Re-enable clip in 'off' mode and inspect Compact view -> Compact hint hides completely
+  et.setActive(false);
+  editor.setClipsDisabled([0], false);
+  assert.equal(editor.clipEnabledHint.textContent, '');
+  assert.equal(editor.clipEnabledHint.hidden, true);
+  editor.setShortcutMode('single');
+  assert.equal(editor.clipEnabledHint.textContent, 'Shortcut: D');
+  assert.equal(editor.clipEnabledHint.hidden, false);
+  et.setActive(true);
+
+  // 6. Read-only mode: disables context bar button and renders Disabled badge as static <span>
+  editor.setClipsDisabled([0], true);
+  const savedEditableJson = currentJson;
+  const roDoc = JSON.parse(currentJson);
+  roDoc.requires = [...new Set([...(roDoc.requires ?? []), 'future-feature-9'])];
+  currentJson = JSON.stringify(roDoc);
+  editor.load();
+  et.render();
+  assert.ok(editor.readOnly.length > 0, 'expected readOnly timeline from unknown requires feature');
+  assert.equal(disableBtn.disabled, true);
+  const roBadge = findAll(et.root, (n) => n.dataset?.disabledBadge === 'c1')[0];
+  assert.ok(roBadge, 'expected Disabled badge in read-only mode');
+  assert.equal(roBadge.tagName, 'SPAN', 'read-only Disabled badge must be a static <span>');
+  assert.doesNotMatch(roBadge.title, /press D/i);
+  currentJson = savedEditableJson;
+  editor.load();
+  et.render();
+
+  // 7. Prompt drafts blocked: disables context bar button and badge button
+  const origPromptForm = editor.promptForm;
+  editor.promptForm = { hasDrafts: () => true, canLeave: () => false };
+  et.render();
+  assert.equal(disableBtn.disabled, true);
+  const draftBadge = findAll(et.root, (n) => n.tagName === 'BUTTON' && n.dataset?.disabledBadge === 'c1')[0];
+  assert.ok(draftBadge);
+  assert.equal(draftBadge.disabled, true);
+  editor.promptForm = origPromptForm;
+  et.render();
+
+  // 8. Scoped D in Studio.toggleSelectedDisabled() ignores stale Compact inspectorTarget when expanded
+  editor.setClipsDisabled([0], false);
+  const studio = Object.create(Studio.prototype);
+  studio.host = host;
+  studio.isTimelineExpanded = () => true;
+
+  // Stale Compact patch target must NOT toggle patch bypass when expanded
+  studio.inspectorTarget = { kind: 'patch', boxId: 'c1', patchId: 'p1' };
+  assert.equal(studio.toggleSelectedDisabled(), true);
+  assert.equal(editor.state.boxes[0].disabled, true, 'expanded D should toggle selected clip');
+  assert.equal(Boolean(editor.state.boxes[0].patches[0].bypass), false, 'stale Compact patch must not be mutated');
+
+  // Stale Compact audio target must NOT mute audio clip when expanded audio slot is not selected
+  studio.inspectorTarget = { kind: 'audio', slot: 'audio1' };
+  assert.equal(studio.toggleSelectedDisabled(), true);
+  assert.equal(editor.state.boxes[0].disabled, undefined, 'expanded D should re-enable selected clip');
+  assert.equal(editor.state.audio_clips[0].muted, undefined, 'stale Compact audio target must not be mutated');
+
+  // Stale Compact overlap/text target must still toggle expanded clip selection
+  studio.inspectorTarget = { kind: 'overlap', box: 'c1' };
+  assert.equal(studio.toggleSelectedDisabled(), true);
+  assert.equal(editor.state.boxes[0].disabled, true);
+  studio.inspectorTarget = { kind: 'text', slot: 't1' };
+  assert.equal(studio.toggleSelectedDisabled(), true);
+  assert.equal(editor.state.boxes[0].disabled, undefined);
+
+  // Calm deselected in expanded mode still blocks D
+  et._calmDeselected = true;
+  studio.inspectorTarget = { kind: 'patch', boxId: 'c1', patchId: 'p1' };
+  assert.equal(studio.toggleSelectedDisabled(), false);
+  assert.equal(editor.state.boxes[0].disabled, undefined);
+  assert.equal(Boolean(editor.state.boxes[0].patches[0].bypass), false);
+});
+
+

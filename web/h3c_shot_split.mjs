@@ -1,7 +1,7 @@
 import { promptShots } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import { clearNonLastLoop, FPS, GRID, isFresh, isLoopClosing, isMarkerReconcileSuppressed, limits, newId, newSeed, reconcileMarkers, snapshotClipPlacements, visibleFrames } from './h3c_timeline_model.mjs?v=759e818babe7';
-import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
-import {splitWindows} from './h3c_audio_windows.mjs?v=2b0a2a6bda5b';
+import { clampMarkers, clearNonLastLoop, FPS, getMarkerRipple, GRID, isFresh, isLoopClosing, isMarkerReconcileSuppressed, limits, newId, newSeed, reconcileMarkers, snapshotClipPlacements, visibleFrames } from './h3c_timeline_model.mjs?v=a8d94bf08c82';
+import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
+import {splitWindows} from './h3c_audio_windows.mjs?v=79c2a7cb0963';
 import {compilePromptSpec, normalizePromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 
 const number = (shot) => Number(/\d+/.exec(shot.label)[0]);
@@ -300,7 +300,8 @@ function halfPromptSpec(spec, keptShots, shared, localOffsetMs, first, last, dur
 }
 
 export function splitBox(state, index, shotNumber, context) {
-  const beforeMarkers = state.markers?.length && !isMarkerReconcileSuppressed(state)
+  const canReconcileMarkers = Boolean(state.markers?.length && !isMarkerReconcileSuppressed(state));
+  const beforeMarkers = canReconcileMarkers && getMarkerRipple(state)
     ? snapshotClipPlacements(state)
     : null;
   const timing = splitTiming(state, index, shotNumber, context);
@@ -400,16 +401,20 @@ export function splitBox(state, index, shotNumber, context) {
     tracks.resolveOverlaps(state, { trackId: original.track, duration: (_, i) => visibleFrames(state, i) });
   }
   clearNonLastLoop(state);
-  if (beforeMarkers) {
-    const boundary = Math.round(timing.cut);
-    const totalOrig = Math.max(boundary + 1, Number(original.frames) || 0);
-    const segs = timing.left
-      ? [
-        { id: left.id, mediaIn: 0, mediaOut: boundary },
-        { id: right.id, mediaIn: boundary, mediaOut: totalOrig },
-      ]
-      : [{ id: right.id, mediaIn: boundary, mediaOut: totalOrig }];
-    reconcileMarkers(state, beforeMarkers, { splitRanges: new Map([[original.id, segs]]) });
+  if (canReconcileMarkers) {
+    if (beforeMarkers) {
+      const boundary = Math.round(timing.cut);
+      const totalOrig = Math.max(boundary + 1, Number(original.frames) || 0);
+      const segs = timing.left
+        ? [
+          { id: left.id, mediaIn: 0, mediaOut: boundary },
+          { id: right.id, mediaIn: boundary, mediaOut: totalOrig },
+        ]
+        : [{ id: right.id, mediaIn: boundary, mediaOut: totalOrig }];
+      reconcileMarkers(state, beforeMarkers, { splitRanges: new Map([[original.id, segs]]) });
+    } else {
+      clampMarkers(state);
+    }
   }
   return timing;
 }

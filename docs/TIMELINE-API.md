@@ -93,6 +93,19 @@ If `box_id` is included in the JSON body it must match the path `clip_id` (a
 mismatch returns 400); success advances the revision and returns the updated
 project alongside `extend_plan`.
 
+Each track in `timeline.tracks[]` accepts an optional boolean `"locked"` (`true`
+when locked; omitted when unlocked). While a track remains `"locked": true`,
+mutating its `boxes`, `audio_clips` (except `muted`/`solo` auditioning fields),
+or `text_lanes`—or deleting the track—through `PUT /projects/{id}` or
+`POST /projects/{id}/clips/{clip_id}/extend` fails with 409 `track_locked`.
+Because `PUT /projects/{id}` is a full-document replacement whose canonical
+unlocked serialization omits `"locked"` (matching Studio UI saves and MCP
+`set_track_lock(..., locked=false)`), either setting `"locked": false` or
+omitting `"locked"` on that track in the incoming `timeline.tracks[]` payload
+unlocks the track in that same request (`"locked": false` is normalized to
+omitted on save). Legacy timelines without `"locked"` fields load and save
+normally as unlocked.
+
 Plan body: `{"expected_revision":1,"selection":{"kind":"all"}}`.
 For a box use `{"kind":"boxes","ids":["opening"],"rerender":true}`. The plan
 reports required dependency closure, blocked reasons, reuse, native frame ranges,
