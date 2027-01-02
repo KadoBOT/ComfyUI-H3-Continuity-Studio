@@ -3011,7 +3011,7 @@ def duplicate_project(project_id, new_title=None) -> dict:
                 if takes.busy(src_folder):
                     raise ValueError(takes.BUSY)
                 os.makedirs(os.path.dirname(dst_folder), exist_ok=True)
-                shutil.copytree(src_folder, dst_folder, ignore=shutil.ignore_patterns(".latent_cache"))
+                shutil.copytree(src_folder, dst_folder, ignore=shutil.ignore_patterns(".latent_cache", ".proxies"))
                 copied_dir = True
                 manifest_path = os.path.join(dst_folder, store.MANIFEST)
                 if os.path.isfile(manifest_path):

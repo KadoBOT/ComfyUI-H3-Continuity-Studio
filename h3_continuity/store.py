@@ -586,16 +586,38 @@ def placed(manifest, count):
     return [entry for entry in manifest["segments"] if 1 <= entry["index"] <= count]
 
 
-def free_stem(folder, manifest, index):
-    """`seg_{index}`, or `seg_{index}-2`, `-3`... when files or another saved segment already use that name, so a
-    box that moved never writes over the files of the box that was there."""
-    used = {entry["stem"] for entry in manifest["segments"]}
-    names = os.listdir(folder) if os.path.isdir(folder) else []
-    candidate, number = stem(index), 1
-    while candidate in used or any(name.startswith((candidate + ".", candidate + "_")) for name in names):
+def free_stem_for(folder, manifest, base_stem, *, extra_used=()):
+    """Return `base_stem`, or `base_stem-2`, `-3`... when any manifest entry or file in `folder` already uses it."""
+    if (
+        not isinstance(base_stem, str)
+        or not base_stem
+        or base_stem in (".", "..")
+        or base_stem.startswith(".")
+        or "/" in base_stem
+        or "\\" in base_stem
+        or "\x00" in base_stem
+        or os.path.basename(base_stem) != base_stem
+    ):
+        raise ValueError(f"Invalid stem: {base_stem!r}")
+    used = {s.lower() for s in _stems(manifest) if isinstance(s, str) and s}
+    if extra_used:
+        used.update(s.lower() for s in extra_used if isinstance(s, str) and s)
+    names = [name.lower() for name in (os.listdir(folder) if os.path.isdir(folder) else [])]
+    candidate, number = base_stem, 1
+    while True:
+        cand_lower = candidate.lower()
+        if cand_lower not in used and not any(
+            name == cand_lower or name.startswith((cand_lower + ".", cand_lower + "_")) for name in names
+        ):
+            return candidate
         number += 1
-        candidate = f"{stem(index)}-{number}"
-    return candidate
+        candidate = f"{base_stem}-{number}"
+
+
+def free_stem(folder, manifest, index):
+    """`seg_{index}`, or `seg_{index}-2`, `-3`... when files or another saved entry already use that name, so a
+    box that moved never writes over the files of the box that was there."""
+    return free_stem_for(folder, manifest, stem(index))
 
 
 def archive_box(folder, manifest, box_id, now, *, waiting=None):
@@ -659,16 +681,20 @@ def restore_takes(folder, relatives):
         if not os.path.isdir(take_dir):
             continue
         try:
-            for name in list(os.listdir(take_dir)):
-                src = os.path.join(take_dir, name)
-                dst = os.path.join(folder, name)
+            entries = list(os.listdir(take_dir))
+        except OSError:
+            continue
+        for name in entries:
+            src = os.path.join(take_dir, name)
+            dst = os.path.join(folder, name)
+            try:
                 if os.path.exists(dst):
-                    try:
-                        os.remove(src)
-                    except OSError:
-                        pass
+                    os.remove(src)
                 else:
-                    shutil.move(src, dst)
+                    _replace_with_retry(src, dst)
+            except OSError:
+                pass
+        try:
             if not os.listdir(take_dir):
                 os.rmdir(take_dir)
         except OSError:
@@ -680,6 +706,86 @@ def restore_takes(folder, relatives):
                 os.rmdir(takes_root)
         except OSError:
             pass
+
+
+class SaveTransaction:
+    """Transactional save guard for sequence writes, deferred take archival, and manifest commits.
+
+    Allocates collision-free stems before writing outputs, tracks newly written stems and staged temp files,
+    and records archived take folders appended to `manifest["takes"]`. On any `BaseException` (including
+    ComfyUI `InterruptProcessingException`) before `commit()` succeeds, restores every take archived during
+    the transaction, removes all files belonging to tracked new stems and staged files, and re-raises.
+    """
+
+    def __init__(self, folder, manifest):
+        self.folder = folder
+        self.manifest = manifest
+        self.stems = []
+        self.staged_paths = []
+        self.takes_before = len((manifest or {}).get("takes") or [])
+        self.committed = False
+
+    def allocate_stem(self, base_or_index):
+        """Allocate and track a collision-free stem for an arbitrary prefix (`bridge@`, `layer@`, `patch@`,
+        `replace@`, `seg_`) or 1-based segment index."""
+        if isinstance(base_or_index, bool):
+            raise ValueError(f"Invalid stem: {base_or_index!r}")
+        base_stem = stem(base_or_index) if isinstance(base_or_index, int) else base_or_index
+        allocated = free_stem_for(self.folder, self.manifest, base_stem, extra_used=self.stems)
+        return self.track_stem(allocated)
+
+    def track_stem(self, stem_name):
+        if stem_name and stem_name not in self.stems:
+            self.stems.append(stem_name)
+        return stem_name
+
+    def track_staged(self, path):
+        if path and path not in self.staged_paths:
+            self.staged_paths.append(path)
+        return path
+
+    def untrack_staged(self, path):
+        if path in self.staged_paths:
+            self.staged_paths.remove(path)
+
+    def commit(self, manifest=None):
+        """Persist `manifest` atomically and mark the transaction committed before releasing held files."""
+        target = self.manifest if manifest is None else manifest
+        write_manifest(self.folder, target, release_held_files=False)
+        self.committed = True
+        flush_held(self.folder, target)
+        return target
+
+    def mark_committed(self):
+        """Mark the transaction committed when an external helper persisted the manifest."""
+        self.committed = True
+
+    def rollback(self):
+        """Best-effort rollback of archived takes, tracked new stems, and tracked staged temp files."""
+        relatives = []
+        for item in ((self.manifest or {}).get("takes") or [])[self.takes_before:]:
+            if isinstance(item, dict) and item.get("folder"):
+                rel = item["folder"]
+                if rel not in relatives:
+                    relatives.append(rel)
+        if relatives:
+            restore_takes(self.folder, relatives)
+        for stem_name in reversed(self.stems):
+            remove_stem_files(self.folder, stem_name)
+        for path in reversed(self.staged_paths):
+            try:
+                if path and os.path.exists(path):
+                    os.remove(path)
+            except OSError:
+                pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        if exc_type is not None and not self.committed:
+            self.rollback()
+        return False
 
 
 def _take_folder(folder, stem, now):
@@ -703,7 +809,7 @@ def move_take(folder, stem, now):
     moves = []
     try:
         _hold(folder, files=move_files(folder, stem, relative, moves))
-    except OSError:
+    except BaseException:
         undo_moves(folder, moves, None)
         shutil.rmtree(os.path.join(folder, relative), ignore_errors=True)
         raise

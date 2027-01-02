@@ -19,7 +19,7 @@ import torch
 import folder_paths
 from comfy_api.latest import io, ui
 
-from . import atomic_io, audio_tracks, bridges, continuity_resolution, disk_cache, generation_history, latents, media, run_record, store, timing, validation
+from . import atomic_io, audio_tracks, bridges, continuity_resolution, disk_cache, generation_history, latents, media, run_record, scene_join, store, timing, validation
 from .interrupt import check_interrupted
 
 CATEGORY = "H3 Continuity"
@@ -1257,128 +1257,131 @@ class H3C_SaveSegment(io.ComfyNode):
             folder = sequence.folder
             os.makedirs(folder, exist_ok=True)
             manifest = store.load_manifest(folder)
-            if segment.regeneration:
-                from . import regeneration, timeline as rules
-                recovery = segment.regeneration
-                approved = regeneration.validate(folder, rules.parse(json.dumps(recovery["timeline"])),
-                                                 recovery["settings"], recovery["box"], recovery["receipt"])
-                archived = []
-                stem = store.free_stem(folder, manifest, sequence.index)
-            elif segment.box_order is not None:
-                # A Timeline box replaces only its own earlier take; every other box keeps its saved segment. This
-                # take is written first, under file names nothing uses, and the earlier one moves to takes/ after:
-                # a program that has the earlier take open must never cost this run.
-                store.align(manifest, segment.box_order)
-                archived = []
-                stem = store.free_stem(folder, manifest, sequence.index)
-            else:
-                archived = store.archive_from(folder, manifest, sequence.index, now, only=segment.preserve_following)
-                stem = store.stem(sequence.index)
-            context = segment.context_frames
-            carried_audio_flag = segment.carried_ticks > 0
-            carried_audio_source_start = getattr(segment, "carried_audio_source_start", None)
-            if segment.carried_audio_start or carried_audio_source_start is not None:
-                audio_pin_rec = {'start_tick': segment.carried_audio_start, 'ticks': segment.carried_ticks}
-                if carried_audio_source_start is not None:
-                    audio_pin_rec['source_start_tick'] = carried_audio_source_start
-            else:
-                audio_pin_rec = None
-            carried_from_rec = (sequence.base or {}).get("created") if segment.carried_video is not None else None
-            ge_applied_rec = None
-            ge_active_stitch = None
-            ext_run_frames = frames
-            ge_stitch = (segment.timeline or {}).get("generative_extend_stitch")
-            if isinstance(ge_stitch, dict) and ge_stitch.get("base_stem"):
-                from . import generative_extend
-                base_stub = {"stem": ge_stitch["base_stem"]}
-                if segment.ge_base_video is not None:
-                    base_video = segment.ge_base_video
-                    base_audio = segment.ge_base_audio
+            keys = (segment.timeline or {}).get("splice", {})
+            with store.SaveTransaction(folder, manifest) as tx:
+                if segment.regeneration:
+                    from . import regeneration, timeline as rules
+                    recovery = segment.regeneration
+                    approved = regeneration.validate(folder, rules.parse(json.dumps(recovery["timeline"])),
+                                                     recovery["settings"], recovery["box"], recovery["receipt"])
+                    archived = []
+                    stem = tx.allocate_stem(sequence.index)
+                elif segment.box_order is not None:
+                    # A Timeline box replaces only its own earlier take; every other box keeps its saved segment. This
+                    # take is written first, under file names nothing uses, and the earlier one moves to takes/ after:
+                    # a program that has the earlier take open must never cost this run.
+                    store.align(manifest, segment.box_order)
+                    archived = []
+                    stem = tx.allocate_stem(sequence.index)
                 else:
-                    base_video, base_audio = store.load_segment_latents(folder, base_stub)
-                stitched = generative_extend.stitch_extended_latents(
-                    base_video,
-                    base_audio,
-                    video,
-                    audio_latent,
-                    direction=ge_stitch["direction"],
-                    context_frames=int(ge_stitch["anchor_context_frames"]),
-                )
-                video = stitched["video"]
-                audio_latent = stitched["audio"]
-                frames = int(stitched["stitched_frames"])
-                context = int(ge_stitch.get("base_context_frames") or 0)
-                generative_extend.verify_stitched_extend_length(
-                    frames,
-                    context,
-                    ge_stitch.get("target_box_frames"),
-                    direction=str(ge_stitch["direction"]),
-                )
-                carried_audio_flag = bool(ge_stitch.get("base_carried_audio"))
-                audio_pin_rec = copy.deepcopy(ge_stitch.get("base_audio_pin"))
-                carried_from_rec = ge_stitch.get("base_carried_from")
-                base_frames = int(ge_stitch.get("base_frames") or timing.frames_for_tokens(int(base_video.shape[2])))
-                base_waveform = store.load_waveform(folder, base_stub)
-                base_sr = ge_stitch.get("base_audio_sample_rate")
-                strip_ctx = int(ge_stitch.get("base_strip_context_frames") or 0)
-                strip_sr = int(base_sr or sample_rate or 0)
-                if strip_ctx > 0 and base_waveform is not None and strip_sr > 0:
-                    strip_samples = timing.sample_at_frame(strip_ctx, strip_sr)
-                    base_waveform = (
-                        base_waveform[..., strip_samples:]
-                        if strip_samples < base_waveform.shape[-1]
-                        else base_waveform[..., :0]
-                    )
-                if base_waveform is not None or waveform is not None:
-                    waveform, sample_rate = media.stitch_extended_waveform(
-                        base_waveform,
-                        base_sr,
-                        waveform,
-                        sample_rate,
+                    # Write new outputs to a free stem before archiving prior sequence takes so an interrupt or disk
+                    # error never leaves manifest.json pointing at missing files.
+                    archived = []
+                    stem = tx.allocate_stem(sequence.index)
+                context = segment.context_frames
+                carried_audio_flag = segment.carried_ticks > 0
+                carried_audio_source_start = getattr(segment, "carried_audio_source_start", None)
+                if segment.carried_audio_start or carried_audio_source_start is not None:
+                    audio_pin_rec = {'start_tick': segment.carried_audio_start, 'ticks': segment.carried_ticks}
+                    if carried_audio_source_start is not None:
+                        audio_pin_rec['source_start_tick'] = carried_audio_source_start
+                else:
+                    audio_pin_rec = None
+                carried_from_rec = (sequence.base or {}).get("created") if segment.carried_video is not None else None
+                ge_applied_rec = None
+                ge_active_stitch = None
+                ext_run_frames = frames
+                ge_stitch = (segment.timeline or {}).get("generative_extend_stitch")
+                if isinstance(ge_stitch, dict) and ge_stitch.get("base_stem"):
+                    from . import generative_extend
+                    base_stub = {"stem": ge_stitch["base_stem"]}
+                    if segment.ge_base_video is not None:
+                        base_video = segment.ge_base_video
+                        base_audio = segment.ge_base_audio
+                    else:
+                        base_video, base_audio = store.load_segment_latents(folder, base_stub)
+                    stitched = generative_extend.stitch_extended_latents(
+                        base_video,
+                        base_audio,
+                        video,
+                        audio_latent,
                         direction=ge_stitch["direction"],
-                        base_frames=base_frames,
-                        anchor_context_frames=int(ge_stitch["anchor_context_frames"]),
-                        stitched_frames=frames,
+                        context_frames=int(ge_stitch["anchor_context_frames"]),
                     )
-                ge_active_stitch = {
-                    **ge_stitch,
-                    "base_frames": base_frames,
-                    "ext_run_frames": ext_run_frames,
-                    "added_frames": int(stitched["added_frames"]),
+                    video = stitched["video"]
+                    audio_latent = stitched["audio"]
+                    frames = int(stitched["stitched_frames"])
+                    context = int(ge_stitch.get("base_context_frames") or 0)
+                    generative_extend.verify_stitched_extend_length(
+                        frames,
+                        context,
+                        ge_stitch.get("target_box_frames"),
+                        direction=str(ge_stitch["direction"]),
+                    )
+                    carried_audio_flag = bool(ge_stitch.get("base_carried_audio"))
+                    audio_pin_rec = copy.deepcopy(ge_stitch.get("base_audio_pin"))
+                    carried_from_rec = ge_stitch.get("base_carried_from")
+                    base_frames = int(ge_stitch.get("base_frames") or timing.frames_for_tokens(int(base_video.shape[2])))
+                    base_waveform = store.load_waveform(folder, base_stub)
+                    base_sr = ge_stitch.get("base_audio_sample_rate")
+                    strip_ctx = int(ge_stitch.get("base_strip_context_frames") or 0)
+                    strip_sr = int(base_sr or sample_rate or 0)
+                    if strip_ctx > 0 and base_waveform is not None and strip_sr > 0:
+                        strip_samples = timing.sample_at_frame(strip_ctx, strip_sr)
+                        base_waveform = (
+                            base_waveform[..., strip_samples:]
+                            if strip_samples < base_waveform.shape[-1]
+                            else base_waveform[..., :0]
+                        )
+                    if base_waveform is not None or waveform is not None:
+                        waveform, sample_rate = media.stitch_extended_waveform(
+                            base_waveform,
+                            base_sr,
+                            waveform,
+                            sample_rate,
+                            direction=ge_stitch["direction"],
+                            base_frames=base_frames,
+                            anchor_context_frames=int(ge_stitch["anchor_context_frames"]),
+                            stitched_frames=frames,
+                        )
+                    ge_active_stitch = {
+                        **ge_stitch,
+                        "base_frames": base_frames,
+                        "ext_run_frames": ext_run_frames,
+                        "added_frames": int(stitched["added_frames"]),
+                    }
+                    ge_applied_rec = {
+                        "direction": ge_stitch["direction"],
+                        "added_frames": int(stitched["added_frames"]),
+                        "anchor_context_frames": int(ge_stitch["anchor_context_frames"]),
+                        "anchor_max_diff": round(float(stitched["anchor_max_diff"]), 8),
+                    }
+                    notes.append(
+                        f"Stitched generative {ge_stitch['direction']} extend (+{stitched['added_frames']}f, "
+                        f"total {frames}f, carryErr=0.0)."
+                    )
+                width, height = latents.pixel_size(video)
+                entry = {
+                    "index": sequence.index, "stem": stem, "frames": frames,
+                    "context_frames": context, "carried_audio": carried_audio_flag,
+                    "latent_width": width, "latent_height": height, "video": None, "audio_sample_rate": sample_rate,
+                    "description": description or segment.description or "", "created": now.isoformat(timespec="seconds"),
                 }
-                ge_applied_rec = {
-                    "direction": ge_stitch["direction"],
-                    "added_frames": int(stitched["added_frames"]),
-                    "anchor_context_frames": int(ge_stitch["anchor_context_frames"]),
-                    "anchor_max_diff": round(float(stitched["anchor_max_diff"]), 8),
-                }
-                notes.append(
-                    f"Stitched generative {ge_stitch['direction']} extend (+{stitched['added_frames']}f, "
-                    f"total {frames}f, carryErr=0.0)."
-                )
-            width, height = latents.pixel_size(video)
-            entry = {
-                "index": sequence.index, "stem": stem, "frames": frames,
-                "context_frames": context, "carried_audio": carried_audio_flag,
-                "latent_width": width, "latent_height": height, "video": None, "audio_sample_rate": sample_rate,
-                "description": description or segment.description or "", "created": now.isoformat(timespec="seconds"),
-            }
-            if audio_pin_rec:
-                entry['audio_pin'] = audio_pin_rec
-            if getattr(segment, "audio_continuation", "freeze") != "freeze" and carried_audio_flag:
-                entry['audio_continuation'] = segment.audio_continuation
-            if carried_from_rec:
-                # the render this box continued, for takes and lineage
-                entry["carried_from"] = carried_from_rec
-            if segment.timeline:
-                entry["timeline"] = {key: value for key, value in segment.timeline.items() if key not in UNSAVED}
-                if ge_applied_rec is not None:
-                    entry["timeline"]["generative_extend_applied"] = ge_applied_rec
-            # A box that drops generated frames plays only its first `played` new frames; its latent keeps them all.
-            played = (segment.timeline or {}).get("played")
-            if played is not None:
-                entry["played"] = played
-            try:
+                if audio_pin_rec:
+                    entry['audio_pin'] = audio_pin_rec
+                if getattr(segment, "audio_continuation", "freeze") != "freeze" and carried_audio_flag:
+                    entry['audio_continuation'] = segment.audio_continuation
+                if carried_from_rec:
+                    # the render this box continued, for takes and lineage
+                    entry["carried_from"] = carried_from_rec
+                if segment.timeline:
+                    entry["timeline"] = {key: value for key, value in segment.timeline.items() if key not in UNSAVED}
+                    if ge_applied_rec is not None:
+                        entry["timeline"]["generative_extend_applied"] = ge_applied_rec
+                # A box that drops generated frames plays only its first `played` new frames; its latent keeps them all.
+                played = (segment.timeline or {}).get("played")
+                if played is not None:
+                    entry["played"] = played
                 if ge_active_stitch is not None:
                     stitched_images = None
                     if images is not None:
@@ -1415,35 +1418,30 @@ class H3C_SaveSegment(io.ComfyNode):
                             store.save_memory_frames(folder, entry, images)
                 store.save_segment(folder, entry, video, audio_latent, waveform)
                 if segment.regeneration:
-                    manifest = regeneration.commit(folder, entry, segment.regeneration, now)
+                    manifest = regeneration.commit(
+                        folder, entry, segment.regeneration, now, on_committed=tx.mark_committed
+                    )
+                    tx.mark_committed()
                     archived = [sequence.index, *(item["number"] for item in approved["affected"])]
-            except Exception:
-                if segment.regeneration or segment.box_order is not None:
-                    # This stem was free before the save; only this failed attempt's files can use it.
-                    for file in store._stem_files(folder, stem):
-                        try:
-                            os.remove(os.path.join(folder, file))
-                        except OSError:
-                            pass  # the save's own error is the one to report
-                raise
-            if not segment.regeneration:
-                if segment.box_order is not None:
-                    waiting = []
-                    archived = store.archive_box(folder, manifest, (segment.timeline or {}).get("box"), now,
-                                                 waiting=waiting)
-                    if waiting:
-                        notes.append("Its earlier take is open in another program; it moves to takes/ once that "
-                                     "program closes it.")
-                for key in ("full_video", "draft_video", "preview_video", "partial_video"):
-                    manifest.pop(key, None)
-                manifest["segments"].append(entry)
-                manifest["segments"].sort(key=lambda e: e["index"])
-            # The Timeline lists its bridges in `splice`; a Timeline record without it lists none.
-            keys = (segment.timeline or {}).get("splice", {})
-            if segment.timeline and not segment.regeneration:
-                bridges.keep(folder, manifest, keys, now)
-            if not segment.regeneration:
-                store.write_manifest(folder, manifest)
+                else:
+                    if segment.box_order is not None:
+                        waiting = []
+                        archived = store.archive_box(folder, manifest, (segment.timeline or {}).get("box"), now,
+                                                     waiting=waiting)
+                        if waiting:
+                            notes.append("Its earlier take is open in another program; it moves to takes/ once that "
+                                         "program closes it.")
+                    else:
+                        archived = store.archive_from(folder, manifest, sequence.index, now,
+                                                      only=segment.preserve_following)
+                    for key in ("full_video", "draft_video", "preview_video", "partial_video"):
+                        manifest.pop(key, None)
+                    manifest["segments"].append(entry)
+                    manifest["segments"].sort(key=lambda e: e["index"])
+                    # The Timeline lists its bridges in `splice`; a Timeline record without it lists none.
+                    if segment.timeline:
+                        bridges.keep(folder, manifest, keys, now)
+                    tx.commit(manifest)
             archived_folders = [
                 t["folder"]
                 for t in (manifest.get("takes") or [])[-max(1, len(archived)):]
@@ -1488,43 +1486,45 @@ class H3C_SaveSegment(io.ComfyNode):
             folder = sequence.folder
             os.makedirs(folder, exist_ok=True)
             manifest = store.load_manifest(folder)
-            for key in ("full_video", "draft_video", "preview_video", "partial_video"):
-                manifest.pop(key, None)
             store.align(manifest, segment.box_order)
             earlier = bridges.saved(manifest, record["bridge"])
-            if earlier is not None:
-                bridges.archive(folder, manifest, earlier, now)
-            width, height = latents.pixel_size(video)
-            entry = {
-                "box": record["bridge"], "stem": bridges.stem(record["bridge"]), "frames": frames,
-                "context_frames": segment.context_frames, "carried_audio": segment.carried_ticks > 0,
-                "latent_width": width, "latent_height": height, "video": None, "audio_sample_rate": sample_rate,
-                "description": description or segment.description or "", "created": now.isoformat(timespec="seconds"),
-                "timeline": {key: value for key, value in record.items() if key not in UNSAVED}, "played": record["played"],
-            }
-            trim_start = int(record.get("trim_start_frames") or 0)
-            if trim_start > 0:
-                entry["trim_start_frames"] = trim_start
-            carried_audio_source_start = getattr(segment, "carried_audio_source_start", None)
-            if segment.carried_audio_start or carried_audio_source_start is not None:
-                pin = {'start_tick': segment.carried_audio_start, 'ticks': segment.carried_ticks}
-                if carried_audio_source_start is not None:
-                    pin['source_start_tick'] = carried_audio_source_start
-                entry['audio_pin'] = pin
-            if getattr(segment, "audio_continuation", "freeze") != "freeze" and segment.carried_ticks > 0:
-                entry['audio_continuation'] = segment.audio_continuation
-            if images is not None:
-                _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec,
-                             run_record.of(cls, segment), check_cancel=check_interrupted)
-                from . import color
-                if (abs(float(fps) - 24.0) <= 1e-3 and images.shape[0] >= entry["frames"]
-                        and images.shape[1] == height and images.shape[2] == width
-                        and color_space not in color.HDR_SPACES):
-                    store.save_memory_frames(folder, entry, images)
-            store.save_segment(folder, entry, video, audio_latent, waveform)
-            manifest.setdefault("bridges", []).append(entry)
-            bridges.keep(folder, manifest, keys, now)
-            store.write_manifest(folder, manifest)
+            with store.SaveTransaction(folder, manifest) as tx:
+                stem = tx.allocate_stem(bridges.stem(record["bridge"]))
+                width, height = latents.pixel_size(video)
+                entry = {
+                    "box": record["bridge"], "stem": stem, "frames": frames,
+                    "context_frames": segment.context_frames, "carried_audio": segment.carried_ticks > 0,
+                    "latent_width": width, "latent_height": height, "video": None, "audio_sample_rate": sample_rate,
+                    "description": description or segment.description or "", "created": now.isoformat(timespec="seconds"),
+                    "timeline": {key: value for key, value in record.items() if key not in UNSAVED}, "played": record["played"],
+                }
+                trim_start = int(record.get("trim_start_frames") or 0)
+                if trim_start > 0:
+                    entry["trim_start_frames"] = trim_start
+                carried_audio_source_start = getattr(segment, "carried_audio_source_start", None)
+                if segment.carried_audio_start or carried_audio_source_start is not None:
+                    pin = {'start_tick': segment.carried_audio_start, 'ticks': segment.carried_ticks}
+                    if carried_audio_source_start is not None:
+                        pin['source_start_tick'] = carried_audio_source_start
+                    entry['audio_pin'] = pin
+                if getattr(segment, "audio_continuation", "freeze") != "freeze" and segment.carried_ticks > 0:
+                    entry['audio_continuation'] = segment.audio_continuation
+                if images is not None:
+                    _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec,
+                                 run_record.of(cls, segment), check_cancel=check_interrupted)
+                    from . import color
+                    if (abs(float(fps) - 24.0) <= 1e-3 and images.shape[0] >= entry["frames"]
+                            and images.shape[1] == height and images.shape[2] == width
+                            and color_space not in color.HDR_SPACES):
+                        store.save_memory_frames(folder, entry, images)
+                store.save_segment(folder, entry, video, audio_latent, waveform)
+                for key in ("full_video", "draft_video", "preview_video", "partial_video"):
+                    manifest.pop(key, None)
+                if earlier is not None:
+                    bridges.archive(folder, manifest, earlier, now)
+                manifest.setdefault("bridges", []).append(entry)
+                bridges.keep(folder, manifest, keys, now)
+                tx.commit(manifest)
 
             played = entry["played"]
             info = (f"Saved the bridge before box {sequence.index} of '{sequence.name}': {played} new frames "
@@ -1552,34 +1552,36 @@ class H3C_SaveSegment(io.ComfyNode):
             folder = sequence.folder
             os.makedirs(folder, exist_ok=True)
             manifest = store.load_manifest(folder)
-            for key in ("full_video", "draft_video", "preview_video", "partial_video"):
-                manifest.pop(key, None)
             store.align(manifest, segment.box_order)
             earlier = layers.saved(manifest, record["layer"])
-            if earlier is not None:
-                layers.archive(folder, manifest, earlier, now)
-            width, height = latents.pixel_size(video)
-            entry = {
-                "layer": record["layer"], "box": record["box"], "stem": layers.stem(record["layer"]), "frames": frames,
-                "context_frames": segment.context_frames, "latent_width": width, "latent_height": height,
-                "video": None, "audio_sample_rate": sample_rate,
-                "description": description or segment.description or "", "created": now.isoformat(timespec="seconds"),
-                "timeline": {key: value for key, value in record.items() if key not in UNSAVED},
-            }
-            if "played" in record:
-                entry["played"] = record["played"]
-            if images is not None:
-                _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec,
-                             run_record.of(cls, segment), check_cancel=check_interrupted)
-                from . import color
-                if (abs(float(fps) - 24.0) <= 1e-3 and images.shape[0] >= entry["frames"]
-                        and images.shape[1] == height and images.shape[2] == width
-                        and color_space not in color.HDR_SPACES):
-                    store.save_memory_frames(folder, entry, images)
-            store.save_segment(folder, entry, video, audio_latent, waveform)
-            manifest.setdefault("layers", []).append(entry)
-            layers.keep(folder, manifest, set(record.get("layer_ids", [record["layer"]])), now)
-            store.write_manifest(folder, manifest)
+            with store.SaveTransaction(folder, manifest) as tx:
+                stem = tx.allocate_stem(layers.stem(record["layer"]))
+                width, height = latents.pixel_size(video)
+                entry = {
+                    "layer": record["layer"], "box": record["box"], "stem": stem, "frames": frames,
+                    "context_frames": segment.context_frames, "latent_width": width, "latent_height": height,
+                    "video": None, "audio_sample_rate": sample_rate,
+                    "description": description or segment.description or "", "created": now.isoformat(timespec="seconds"),
+                    "timeline": {key: value for key, value in record.items() if key not in UNSAVED},
+                }
+                if "played" in record:
+                    entry["played"] = record["played"]
+                if images is not None:
+                    _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec,
+                                 run_record.of(cls, segment), check_cancel=check_interrupted)
+                    from . import color
+                    if (abs(float(fps) - 24.0) <= 1e-3 and images.shape[0] >= entry["frames"]
+                            and images.shape[1] == height and images.shape[2] == width
+                            and color_space not in color.HDR_SPACES):
+                        store.save_memory_frames(folder, entry, images)
+                store.save_segment(folder, entry, video, audio_latent, waveform)
+                for key in ("full_video", "draft_video", "preview_video", "partial_video"):
+                    manifest.pop(key, None)
+                if earlier is not None:
+                    layers.archive(folder, manifest, earlier, now)
+                manifest.setdefault("layers", []).append(entry)
+                layers.keep(folder, manifest, set(record.get("layer_ids", [record["layer"]])), now)
+                tx.commit(manifest)
 
             played = store.played_frames(entry)
             info = (f"Saved video {record['layer']} of clip {sequence.index} of '{sequence.name}': {played} frames "
@@ -1622,120 +1624,124 @@ class H3C_SaveSegment(io.ComfyNode):
             now, created = unique_created(folder, manifest)
             earlier = next((item for item in manifest.get("patches", []) if item.get("patch") == patch_id), None)
 
-            if record.get("audio_only") or segment.get("audio_only"):
-                entry = cls._save_audio_only_patch(
-                    folder,
-                    manifest,
-                    segment,
-                    record,
-                    patch_id,
-                    audio_latent,
-                    waveform,
-                    sample_rate,
-                    description,
-                    now,
-                    created,
-                    earlier,
-                    video_latent=video,
-                )
-            else:
-                for key in ("full_video", "draft_video", "preview_video", "partial_video"):
-                    manifest.pop(key, None)
-                if segment.box_order is not None:
-                    store.align(manifest, segment.box_order)
-                if earlier is not None:
-                    relative = store.move_take(folder, earlier["stem"], now)
-                    manifest.setdefault("takes", []).append(
-                        {"patch": patch_id, "archived": created, "folder": relative}
+            with store.SaveTransaction(folder, manifest) as tx:
+                if record.get("audio_only") or segment.get("audio_only"):
+                    entry = cls._save_audio_only_patch(
+                        folder,
+                        manifest,
+                        segment,
+                        record,
+                        patch_id,
+                        audio_latent,
+                        waveform,
+                        sample_rate,
+                        description,
+                        now,
+                        created,
+                        earlier,
+                        video_latent=video,
+                        tx=tx,
                     )
-                    manifest["patches"] = [other for other in manifest.get("patches", []) if other is not earlier]
+                else:
+                    if segment.box_order is not None:
+                        store.align(manifest, segment.box_order)
 
-                base_take = record.get("base_take") or segment.get("base_take")
-                if base_take is None and record.get("box"):
-                    base_seg = next(
-                        (e for e in manifest.get("segments", []) if store.box_of(e) == record.get("box")),
-                        None,
-                    )
-                    if base_seg is not None:
-                        base_take = base_seg.get("created")
+                    base_take = record.get("base_take") or segment.get("base_take")
+                    if base_take is None and record.get("box"):
+                        base_seg = next(
+                            (e for e in manifest.get("segments", []) if store.box_of(e) == record.get("box")),
+                            None,
+                        )
+                        if base_seg is not None:
+                            base_take = base_seg.get("created")
 
-                patch_window = record.get("patch_window") or segment.get("patch_window")
-                save_video, save_audio = video, audio_latent
-                entry_context = segment.context_frames
-                entry_origin = 0
-                is_full_window = not isinstance(patch_window, dict) or bool(patch_window.get("is_full_clip", True))
-                latent_is_full_clip = is_full_window
-                if not is_full_window:
-                    out_start_l = int(patch_window.get("output_start_l") or 0)
-                    base_ctx = int(patch_window.get("context_frames") or 0)
-                    entry_context = max(0, base_ctx - out_start_l)
-                    entry_origin = max(0, out_start_l - base_ctx)
-                    # Splice edited tokens into base full latent when available and grid-aligned.
-                    edit_start_l = patch_window.get("edit_start_l")
-                    edit_end_l = patch_window.get("edit_end_l")
-                    if (edit_start_l is not None and edit_end_l is not None and out_start_l % timing.GRID_STEP == 0
-                            and base_take):
-                        from . import stacks
-                        base_found = stacks._find_take_by_created(folder, manifest, base_take)
-                        if base_found is not None and store.has_segment_latents(*base_found):
-                            base_v, base_a = store.load_segment_latents(*base_found)
-                            if base_v.shape[3:] == video.shape[3:]:
-                                spliced_v = base_v[:1].clone()
-                                spliced_a = base_a[:1].clone()
-                                t_off = _frame_to_token(out_start_l)
-                                t0 = _frame_to_token(int(edit_start_l))
-                                total_base_frames = timing.frames_for_tokens(spliced_v.shape[2])
-                                t1 = (spliced_v.shape[2] if int(edit_end_l) >= total_base_frames
-                                      else _frame_to_token(int(edit_end_l)))
-                                rel0, rel1 = t0 - t_off, t1 - t_off
-                                if 0 <= rel0 < rel1 <= video.shape[2] and t1 <= spliced_v.shape[2]:
-                                    spliced_v[:, :, t0:t1] = video[:, :, rel0:rel1].to(device=spliced_v.device, dtype=spliced_v.dtype)
-                                    a_off = timing.ticks_for_frames(out_start_l)
-                                    a0 = timing.ticks_for_frames(int(edit_start_l))
-                                    a1 = min(spliced_a.shape[-1], timing.ticks_for_frames(int(edit_end_l)))
-                                    ra0, ra1 = a0 - a_off, a1 - a_off
-                                    if 0 <= ra0 < ra1 <= audio_latent.shape[-1]:
-                                        spliced_a[..., a0:a1] = audio_latent[..., ra0:ra1].to(
-                                            device=spliced_a.device, dtype=spliced_a.dtype
-                                        )
-                                    save_video, save_audio = spliced_v, spliced_a
-                                    latent_is_full_clip = True
+                    patch_window = record.get("patch_window") or segment.get("patch_window")
+                    save_video, save_audio = video, audio_latent
+                    entry_context = segment.context_frames
+                    entry_origin = 0
+                    is_full_window = not isinstance(patch_window, dict) or bool(patch_window.get("is_full_clip", True))
+                    latent_is_full_clip = is_full_window
+                    if not is_full_window:
+                        out_start_l = int(patch_window.get("output_start_l") or 0)
+                        base_ctx = int(patch_window.get("context_frames") or 0)
+                        entry_context = max(0, base_ctx - out_start_l)
+                        entry_origin = max(0, out_start_l - base_ctx)
+                        # Splice edited tokens into base full latent when available and grid-aligned.
+                        edit_start_l = patch_window.get("edit_start_l")
+                        edit_end_l = patch_window.get("edit_end_l")
+                        if (edit_start_l is not None and edit_end_l is not None and out_start_l % timing.GRID_STEP == 0
+                                and base_take):
+                            from . import stacks
+                            base_found = stacks._find_take_by_created(folder, manifest, base_take)
+                            if base_found is not None and store.has_segment_latents(*base_found):
+                                base_v, base_a = store.load_segment_latents(*base_found)
+                                if base_v.shape[3:] == video.shape[3:]:
+                                    spliced_v = base_v[:1].clone()
+                                    spliced_a = base_a[:1].clone()
+                                    t_off = _frame_to_token(out_start_l)
+                                    t0 = _frame_to_token(int(edit_start_l))
+                                    total_base_frames = timing.frames_for_tokens(spliced_v.shape[2])
+                                    t1 = (spliced_v.shape[2] if int(edit_end_l) >= total_base_frames
+                                          else _frame_to_token(int(edit_end_l)))
+                                    rel0, rel1 = t0 - t_off, t1 - t_off
+                                    if 0 <= rel0 < rel1 <= video.shape[2] and t1 <= spliced_v.shape[2]:
+                                        spliced_v[:, :, t0:t1] = video[:, :, rel0:rel1].to(device=spliced_v.device, dtype=spliced_v.dtype)
+                                        a_off = timing.ticks_for_frames(out_start_l)
+                                        a0 = timing.ticks_for_frames(int(edit_start_l))
+                                        a1 = min(spliced_a.shape[-1], timing.ticks_for_frames(int(edit_end_l)))
+                                        ra0, ra1 = a0 - a_off, a1 - a_off
+                                        if 0 <= ra0 < ra1 <= audio_latent.shape[-1]:
+                                            spliced_a[..., a0:a1] = audio_latent[..., ra0:ra1].to(
+                                                device=spliced_a.device, dtype=spliced_a.dtype
+                                            )
+                                        save_video, save_audio = spliced_v, spliced_a
+                                        latent_is_full_clip = True
 
-                width, height = latents.pixel_size(video)
-                entry = {
-                    "patch": patch_id,
-                    "box": record.get("box"),
-                    "stem": patch_stem(patch_id),
-                    "frames": frames,
-                    "context_frames": entry_context,
-                    "base_take": base_take,
-                    "latent_is_full_clip": bool(latent_is_full_clip),
-                    "latent_width": width,
-                    "latent_height": height,
-                    "video": None,
-                    "audio_sample_rate": sample_rate,
-                    "description": description or segment.description or "",
-                    "created": created,
-                    "timeline": {key: value for key, value in record.items() if key not in UNSAVED},
-                }
-                if patch_window is not None:
-                    entry["patch_window"] = copy.deepcopy(patch_window)
-                if entry_origin:
-                    entry["patch_origin_frame"] = entry_origin
-                if "played" in record:
-                    entry["played"] = record["played"]
-                base_played = record.get("base_played")
-                if base_played is None and isinstance(segment.patch_meta, dict):
-                    base_played = segment.patch_meta.get("base_played")
-                if base_played is not None and is_full_window and int(base_played) > 0:
-                    entry["played"] = int(base_played)
-                if images is not None:
-                    _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec,
-                                 run_record.of(cls, segment), check_cancel=check_interrupted)
-                store.save_segment(folder, entry, save_video, save_audio, waveform)
+                    stem = tx.allocate_stem(patch_stem(patch_id))
+                    width, height = latents.pixel_size(video)
+                    entry = {
+                        "patch": patch_id,
+                        "box": record.get("box"),
+                        "stem": stem,
+                        "frames": frames,
+                        "context_frames": entry_context,
+                        "base_take": base_take,
+                        "latent_is_full_clip": bool(latent_is_full_clip),
+                        "latent_width": width,
+                        "latent_height": height,
+                        "video": None,
+                        "audio_sample_rate": sample_rate,
+                        "description": description or segment.description or "",
+                        "created": created,
+                        "timeline": {key: value for key, value in record.items() if key not in UNSAVED},
+                    }
+                    if patch_window is not None:
+                        entry["patch_window"] = copy.deepcopy(patch_window)
+                    if entry_origin:
+                        entry["patch_origin_frame"] = entry_origin
+                    if "played" in record:
+                        entry["played"] = record["played"]
+                    base_played = record.get("base_played")
+                    if base_played is None and isinstance(segment.patch_meta, dict):
+                        base_played = segment.patch_meta.get("base_played")
+                    if base_played is not None and is_full_window and int(base_played) > 0:
+                        entry["played"] = int(base_played)
+                    if images is not None:
+                        _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec,
+                                     run_record.of(cls, segment), check_cancel=check_interrupted)
+                    store.save_segment(folder, entry, save_video, save_audio, waveform)
 
-            manifest.setdefault("patches", []).append(entry)
-            store.write_manifest(folder, manifest)
+                    for key in ("full_video", "draft_video", "preview_video", "partial_video"):
+                        manifest.pop(key, None)
+                    if earlier is not None:
+                        relative = store.move_take(folder, earlier["stem"], now)
+                        manifest.setdefault("takes", []).append(
+                            {"patch": patch_id, "archived": created, "folder": relative}
+                        )
+                        manifest["patches"] = [other for other in manifest.get("patches", []) if other is not earlier]
+
+                manifest.setdefault("patches", []).append(entry)
+                tx.commit(manifest)
 
             played = store.played_frames(entry)
             info = (f"Saved patch {patch_id} of clip {sequence.index} of '{sequence.name}': {played} frames "
@@ -1772,6 +1778,7 @@ class H3C_SaveSegment(io.ComfyNode):
         earlier,
         *,
         video_latent=None,
+        tx=None,
     ):
         """Arm D audio-only patch save: splice regenerated 40 Hz audio ticks into the base clip's full latent
         (or save windowed latents for latentless imported clips), decode via raw `audio_vae` (or lazy workflow
@@ -1997,31 +2004,66 @@ class H3C_SaveSegment(io.ComfyNode):
         if base_mp4_path is not None and not os.path.isfile(base_mp4_path):
             raise ValueError(f"H3 Save Segment: base clip video {base_vid_meta['file']!r} is missing")
 
-        stem = patch_stem(patch_id)
+        own_tx = store.SaveTransaction(folder, manifest) if tx is None else None
+        active_tx = tx if tx is not None else own_tx
+        stem = active_tx.allocate_stem(patch_stem(patch_id))
         video_meta = None
         staged_mp4 = None
-        if base_mp4_path is not None:
-            base_fps = float(base_vid_meta.get("fps") or 0)
-            max_packets = None
-            if base_fps > 0 and base_played > 0:
-                expected_packets = media.window_at_fps(0, base_played, base_fps)[1]
-                if int(base_vid_meta.get("frames") or 0) > expected_packets:
-                    max_packets = expected_packets
-            fd, staged_mp4 = tempfile.mkstemp(dir=folder, prefix=".h3c_audio_patch_", suffix=".staged.mp4")
-            os.close(fd)
-            try:
+        try:
+            if base_mp4_path is not None:
+                base_fps = float(base_vid_meta.get("fps") or 0)
+                max_packets = None
+                if base_fps > 0 and base_played > 0:
+                    expected_packets = media.window_at_fps(0, base_played, base_fps)[1]
+                    if int(base_vid_meta.get("frames") or 0) > expected_packets:
+                        max_packets = expected_packets
+                fd, staged_mp4 = tempfile.mkstemp(dir=folder, prefix=".h3c_audio_patch_", suffix=".staged.mp4")
+                os.close(fd)
+                active_tx.track_staged(staged_mp4)
                 video_meta = media.stream_copy_video_with_audio(
                     base_mp4_path, staged_mp4, (played_wave, sr), max_frames=max_packets
                 )
-            except BaseException:
-                if os.path.exists(staged_mp4):
-                    os.remove(staged_mp4)
-                raise
-            if isinstance(video_meta, dict):
-                video_meta = {**video_meta, "file": stem + ".mp4"}
+                if isinstance(video_meta, dict):
+                    video_meta = {**video_meta, "file": stem + ".mp4"}
 
-        # All validation, decoding, splicing, and stream-copy muxing succeeded; now archive prior take and persist.
-        try:
+            # Write all new files to the free stem before archiving any earlier take.
+            if staged_mp4 is not None:
+                store._replace_with_retry(staged_mp4, os.path.join(folder, stem + ".mp4"))
+                active_tx.untrack_staged(staged_mp4)
+                staged_mp4 = None
+            base_first = os.path.join(base_dir, base_entry["stem"] + "_first.png")
+            dst_first = os.path.join(folder, stem + "_first.png")
+            if os.path.isfile(base_first) and os.path.abspath(base_first) != os.path.abspath(dst_first):
+                shutil.copy2(base_first, dst_first)
+            base_last = os.path.join(base_dir, base_entry["stem"] + "_last.png")
+            dst_last = os.path.join(folder, stem + "_last.png")
+            if os.path.isfile(base_last) and os.path.abspath(base_last) != os.path.abspath(dst_last):
+                shutil.copy2(base_last, dst_last)
+
+            width, height = latents.pixel_size(save_video_latent)
+            entry = {
+                "patch": patch_id,
+                "box": record.get("box") or store.box_of(base_entry),
+                "stem": stem,
+                "frames": entry_frames,
+                "context_frames": entry_context,
+                "played": base_played,
+                "base_take": base_take,
+                "patch_origin_frame": 0,
+                "latent_is_full_clip": bool(latent_is_full_clip),
+                "latent_width": width,
+                "latent_height": height,
+                "video": video_meta,
+                "audio_sample_rate": sr,
+                "description": description or segment.description or "",
+                "created": created,
+                "timeline": {key: value for key, value in record.items() if key not in UNSAVED},
+            }
+            if audio_window:
+                entry["audio_window"] = copy.deepcopy(audio_window)
+            store.save_segment(folder, entry, save_video_latent, save_audio_latent, spliced_wave)
+
+            # All new outputs succeeded; now archive prior take right before caller writes manifest.
             for key in ("full_video", "draft_video", "preview_video", "partial_video"):
                 manifest.pop(key, None)
             if segment.box_order is not None:
@@ -2032,45 +2074,13 @@ class H3C_SaveSegment(io.ComfyNode):
                     {"patch": patch_id, "archived": created, "folder": relative}
                 )
                 manifest["patches"] = [other for other in manifest.get("patches", []) if other is not earlier]
-
-            if staged_mp4 is not None:
-                os.replace(staged_mp4, os.path.join(folder, stem + ".mp4"))
-                staged_mp4 = None
-            base_first = os.path.join(base_dir, base_entry["stem"] + "_first.png")
-            dst_first = os.path.join(folder, stem + "_first.png")
-            if os.path.isfile(base_first) and os.path.abspath(base_first) != os.path.abspath(dst_first):
-                shutil.copy2(base_first, dst_first)
-            base_last = os.path.join(base_dir, base_entry["stem"] + "_last.png")
-            dst_last = os.path.join(folder, stem + "_last.png")
-            if os.path.isfile(base_last) and os.path.abspath(base_last) != os.path.abspath(dst_last):
-                shutil.copy2(base_last, dst_last)
-        finally:
-            if staged_mp4 and os.path.exists(staged_mp4):
-                os.remove(staged_mp4)
-
-        width, height = latents.pixel_size(save_video_latent)
-        entry = {
-            "patch": patch_id,
-            "box": record.get("box") or store.box_of(base_entry),
-            "stem": stem,
-            "frames": entry_frames,
-            "context_frames": entry_context,
-            "played": base_played,
-            "base_take": base_take,
-            "patch_origin_frame": 0,
-            "latent_is_full_clip": bool(latent_is_full_clip),
-            "latent_width": width,
-            "latent_height": height,
-            "video": video_meta,
-            "audio_sample_rate": sr,
-            "description": description or segment.description or "",
-            "created": created,
-            "timeline": {key: value for key, value in record.items() if key not in UNSAVED},
-        }
-        if audio_window:
-            entry["audio_window"] = copy.deepcopy(audio_window)
-        store.save_segment(folder, entry, save_video_latent, save_audio_latent, spliced_wave)
-        return entry
+            if own_tx is not None:
+                own_tx.mark_committed()
+            return entry
+        except BaseException:
+            if own_tx is not None:
+                own_tx.rollback()
+            raise
 
     @classmethod
     def save_flatten(cls, segment, video, audio_latent, frames, fps, crf, images, waveform, sample_rate,
@@ -2120,116 +2130,119 @@ class H3C_SaveSegment(io.ComfyNode):
             staged_last_rgb = None
             overlap_src = flatten_meta.get("overlap_source")
             overlap_meta = flatten_meta.get("overlap_meta")
-            new_stem = None
-            takes_before = None
             try:
-                if images is None and isinstance(stack_video, dict) and stack_video.get("file"):
-                    src_mp4 = os.path.join(stack_dir, stack_video["file"])
-                    if not os.path.isfile(src_mp4):
-                        raise ValueError(f"H3 Save Segment: flattened stack video {stack_video['file']!r} is missing")
-                    fd, staged_mp4 = tempfile.mkstemp(dir=folder, prefix=".h3c_flatten_", suffix=".tmp.mp4")
-                    os.close(fd)
-                    shutil.copy2(src_mp4, staged_mp4)
-                    frame_total = int(stack_video.get("frames") or record.get("played") or frames)
-                    last_idx = max(0, frame_total - 1)
-                    edge_frames = media.read_frames(staged_mp4, [0, last_idx])
-                    staged_first_rgb = edge_frames[0]
-                    staged_last_rgb = edge_frames[last_idx]
+                with store.SaveTransaction(folder, manifest) as tx:
+                    if images is None and isinstance(stack_video, dict) and stack_video.get("file"):
+                        src_mp4 = os.path.join(stack_dir, stack_video["file"])
+                        if not os.path.isfile(src_mp4):
+                            raise ValueError(f"H3 Save Segment: flattened stack video {stack_video['file']!r} is missing")
+                        fd, staged_mp4 = tempfile.mkstemp(dir=folder, prefix=".h3c_flatten_", suffix=".tmp.mp4")
+                        os.close(fd)
+                        tx.track_staged(staged_mp4)
+                        shutil.copy2(src_mp4, staged_mp4)
+                        frame_total = int(stack_video.get("frames") or record.get("played") or frames)
+                        last_idx = max(0, frame_total - 1)
+                        edge_frames = media.read_frames(staged_mp4, [0, last_idx])
+                        staged_first_rgb = edge_frames[0]
+                        staged_last_rgb = edge_frames[last_idx]
 
-                if out_ctx > 0 and isinstance(overlap_src, str) and os.path.isfile(overlap_src):
-                    ofd, staged_overlap = tempfile.mkstemp(dir=folder, prefix=".h3c_flatten_overlap_", suffix=".tmp.mp4")
-                    os.close(ofd)
-                    shutil.copy2(overlap_src, staged_overlap)
+                    if out_ctx > 0 and isinstance(overlap_src, str) and os.path.isfile(overlap_src):
+                        ofd, staged_overlap = tempfile.mkstemp(dir=folder, prefix=".h3c_flatten_overlap_", suffix=".tmp.mp4")
+                        os.close(ofd)
+                        tx.track_staged(staged_overlap)
+                        shutil.copy2(overlap_src, staged_overlap)
 
-                new_stem = store.free_stem(folder, manifest, sequence.index)
-                width, height = latents.pixel_size(video)
-                entry = {
-                    "index": sequence.index,
-                    "stem": new_stem,
-                    "frames": frames,
-                    "context_frames": out_ctx,
-                    "carried_audio": bool(out_ctx > 0 and flatten_meta.get("carried_audio")),
-                    "latent_width": width,
-                    "latent_height": height,
-                    "video": None,
-                    "audio_sample_rate": sample_rate,
-                    "description": description or segment.description or "",
-                    "created": created,
-                    "timeline": {key: value for key, value in record.items() if key not in UNSAVED},
-                }
-                if out_ctx > 0 and flatten_meta.get("carried_from"):
-                    entry["carried_from"] = flatten_meta["carried_from"]
-                if out_ctx > 0 and flatten_meta.get("carried_audio") and flatten_meta.get("audio_carried_from"):
-                    entry["audio_carried_from"] = flatten_meta["audio_carried_from"]
-                if out_ctx > 0 and flatten_meta.get("audio_pin") is not None:
-                    entry["audio_pin"] = copy.deepcopy(flatten_meta["audio_pin"])
-                raw_v_aliases = flatten_meta.get("lineage_aliases")
-                if isinstance(raw_v_aliases, list):
-                    v_aliases = [a for a in raw_v_aliases if isinstance(a, str) and a and a != created]
-                    if v_aliases:
-                        entry["lineage_aliases"] = v_aliases
-                raw_a_aliases = flatten_meta.get("audio_lineage_aliases")
-                if isinstance(raw_a_aliases, list):
-                    a_aliases = [
-                        copy.deepcopy(a)
-                        for a in raw_a_aliases
-                        if isinstance(a, dict)
-                        and isinstance(a.get("created"), str)
-                        and a["created"]
-                        and a["created"] != created
-                    ]
-                    if a_aliases:
-                        entry["audio_lineage_aliases"] = a_aliases
-                if "played" in record and record["played"] is not None:
-                    entry["played"] = int(record["played"])
+                    new_stem = tx.allocate_stem(sequence.index)
+                    width, height = latents.pixel_size(video)
+                    entry = {
+                        "index": sequence.index,
+                        "stem": new_stem,
+                        "frames": frames,
+                        "context_frames": out_ctx,
+                        "carried_audio": bool(out_ctx > 0 and flatten_meta.get("carried_audio")),
+                        "latent_width": width,
+                        "latent_height": height,
+                        "video": None,
+                        "audio_sample_rate": sample_rate,
+                        "description": description or segment.description or "",
+                        "created": created,
+                        "timeline": {key: value for key, value in record.items() if key not in UNSAVED},
+                    }
+                    if out_ctx > 0 and flatten_meta.get("carried_from"):
+                        entry["carried_from"] = flatten_meta["carried_from"]
+                    if out_ctx > 0 and flatten_meta.get("carried_audio") and flatten_meta.get("audio_carried_from"):
+                        entry["audio_carried_from"] = flatten_meta["audio_carried_from"]
+                    if out_ctx > 0 and flatten_meta.get("audio_pin") is not None:
+                        entry["audio_pin"] = copy.deepcopy(flatten_meta["audio_pin"])
+                    raw_v_aliases = flatten_meta.get("lineage_aliases")
+                    if isinstance(raw_v_aliases, list):
+                        v_aliases = [a for a in raw_v_aliases if isinstance(a, str) and a and a != created]
+                        if v_aliases:
+                            entry["lineage_aliases"] = v_aliases
+                    raw_a_aliases = flatten_meta.get("audio_lineage_aliases")
+                    if isinstance(raw_a_aliases, list):
+                        a_aliases = [
+                            copy.deepcopy(a)
+                            for a in raw_a_aliases
+                            if isinstance(a, dict)
+                            and isinstance(a.get("created"), str)
+                            and a["created"]
+                            and a["created"] != created
+                        ]
+                        if a_aliases:
+                            entry["audio_lineage_aliases"] = a_aliases
+                    if "played" in record and record["played"] is not None:
+                        entry["played"] = int(record["played"])
 
-                if images is not None:
-                    _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec,
-                                 run_record.of(cls, segment), check_cancel=check_interrupted)
-                elif staged_mp4 is not None:
-                    dst_file = new_stem + ".mp4"
-                    dst_mp4 = os.path.join(folder, dst_file)
-                    os.replace(staged_mp4, dst_mp4)
-                    staged_mp4 = None
-                    store.save_first_frame(folder, entry, torch.from_numpy(staged_first_rgb.astype("float32") / 255.0))
-                    store.save_last_frame(folder, entry, torch.from_numpy(staged_last_rgb.astype("float32") / 255.0))
-                    entry["video"] = {k: v for k, v in stack_video.items() if k != "overlap"} | {"file": dst_file}
+                    if images is not None:
+                        _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec,
+                                     run_record.of(cls, segment), check_cancel=check_interrupted)
+                    elif staged_mp4 is not None:
+                        dst_file = new_stem + ".mp4"
+                        dst_mp4 = os.path.join(folder, dst_file)
+                        store._replace_with_retry(staged_mp4, dst_mp4)
+                        tx.untrack_staged(staged_mp4)
+                        staged_mp4 = None
+                        store.save_first_frame(folder, entry, torch.from_numpy(staged_first_rgb.astype("float32") / 255.0))
+                        store.save_last_frame(folder, entry, torch.from_numpy(staged_last_rgb.astype("float32") / 255.0))
+                        entry["video"] = {k: v for k, v in stack_video.items() if k != "overlap"} | {"file": dst_file}
 
-                if staged_overlap is not None and isinstance(entry.get("video"), dict):
-                    dst_overlap_file = new_stem + store.OVERLAP_SUFFIX
-                    dst_overlap_path = os.path.join(folder, dst_overlap_file)
-                    os.replace(staged_overlap, dst_overlap_path)
-                    staged_overlap = None
-                    if isinstance(overlap_meta, dict):
-                        entry["video"]["overlap"] = {**overlap_meta, "file": dst_overlap_file}
-                    else:
-                        entry["video"]["overlap"] = {
-                            "file": dst_overlap_file,
-                            "fps": entry["video"].get("fps") or timing.FPS,
-                            "color_space": entry["video"].get("color_space") or "sRGB",
-                            "codec": entry["video"].get("codec") or "H.264",
-                        }
-
-                store.save_segment(folder, entry, video, audio_latent, waveform)
-
-                takes_before = len(manifest.get("takes") or [])
-                archived = store.archive_box(folder, manifest, box_id, now)
-                patch_ids = set(record.get("patch_ids") or [])
-                if patch_ids and manifest.get("patches"):
-                    kept_patches = []
-                    for p_entry in manifest["patches"]:
-                        if p_entry.get("patch") in patch_ids:
-                            rel = store.move_take(folder, p_entry["stem"], now)
-                            manifest.setdefault("takes", []).append(
-                                {"patch": p_entry["patch"], "archived": created, "folder": rel}
-                            )
+                    if staged_overlap is not None and isinstance(entry.get("video"), dict):
+                        dst_overlap_file = new_stem + store.OVERLAP_SUFFIX
+                        dst_overlap_path = os.path.join(folder, dst_overlap_file)
+                        store._replace_with_retry(staged_overlap, dst_overlap_path)
+                        tx.untrack_staged(staged_overlap)
+                        staged_overlap = None
+                        if isinstance(overlap_meta, dict):
+                            entry["video"]["overlap"] = {**overlap_meta, "file": dst_overlap_file}
                         else:
-                            kept_patches.append(p_entry)
-                    manifest["patches"] = kept_patches
+                            entry["video"]["overlap"] = {
+                                "file": dst_overlap_file,
+                                "fps": entry["video"].get("fps") or timing.FPS,
+                                "color_space": entry["video"].get("color_space") or "sRGB",
+                                "codec": entry["video"].get("codec") or "H.264",
+                            }
 
-                manifest["segments"].append(entry)
-                manifest["segments"].sort(key=lambda e: e["index"])
-                store.write_manifest(folder, manifest)
+                    store.save_segment(folder, entry, video, audio_latent, waveform)
+
+                    takes_before = len(manifest.get("takes") or [])
+                    archived = store.archive_box(folder, manifest, box_id, now)
+                    patch_ids = set(record.get("patch_ids") or [])
+                    if patch_ids and manifest.get("patches"):
+                        kept_patches = []
+                        for p_entry in manifest["patches"]:
+                            if p_entry.get("patch") in patch_ids:
+                                rel = store.move_take(folder, p_entry["stem"], now)
+                                manifest.setdefault("takes", []).append(
+                                    {"patch": p_entry["patch"], "archived": created, "folder": rel}
+                                )
+                            else:
+                                kept_patches.append(p_entry)
+                        manifest["patches"] = kept_patches
+
+                    manifest["segments"].append(entry)
+                    manifest["segments"].sort(key=lambda e: e["index"])
+                    tx.commit(manifest)
                 archived_folders = [
                     t["folder"]
                     for t in (manifest.get("takes") or [])[takes_before:]
@@ -2242,17 +2255,6 @@ class H3C_SaveSegment(io.ComfyNode):
                     kind="box",
                     archived_folders=archived_folders,
                 )
-            except BaseException:
-                if takes_before is not None:
-                    archived_relatives = [
-                        t["folder"] for t in (manifest.get("takes") or [])[takes_before:]
-                        if isinstance(t, dict) and t.get("folder")
-                    ]
-                    if archived_relatives:
-                        store.restore_takes(folder, archived_relatives)
-                if new_stem:
-                    store.remove_stem_files(folder, new_stem)
-                raise
             finally:
                 if staged_mp4 and os.path.exists(staged_mp4):
                     os.remove(staged_mp4)
@@ -2297,44 +2299,46 @@ class H3C_SaveSegment(io.ComfyNode):
                 candidate = replacement_candidates.candidate_id(box, f"{now.isoformat()}#{salt}", record["seed"],
                                                                 record["region"])
                 salt += 1
-            width, height = latents.pixel_size(video)
-            entry = {
-                "box": box, "candidate": candidate, "stem": replacement_candidates.stem(box, candidate),
-                "frames": frames, "context_frames": segment.context_frames, "carried_audio": segment.carried_ticks > 0,
-                "latent_width": width, "latent_height": height, "video": None, "audio_sample_rate": sample_rate,
-                "description": description or segment.description or "", "created": now.isoformat(timespec="seconds"),
-                "timeline": {**{key: value for key, value in record.items() if key not in UNSAVED},
-                             "candidate": candidate},
-                "played": record["played"],
-            }
-            carried_audio_source_start = getattr(segment, "carried_audio_source_start", None)
-            if segment.carried_audio_start or carried_audio_source_start is not None:
-                pin = {'start_tick': segment.carried_audio_start, 'ticks': segment.carried_ticks}
-                if carried_audio_source_start is not None:
-                    pin['source_start_tick'] = carried_audio_source_start
-                entry['audio_pin'] = pin
-            if getattr(segment, "audio_continuation", "freeze") != "freeze" and segment.carried_ticks > 0:
-                entry['audio_continuation'] = segment.audio_continuation
-            if images is not None:
-                _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec,
-                             run_record.of(cls, segment), check_cancel=check_interrupted)
-                from . import color
-                if (abs(float(fps) - 24.0) <= 1e-3 and images.shape[0] >= entry["frames"]
-                        and images.shape[1] == height and images.shape[2] == width
-                        and color_space not in color.HDR_SPACES):
-                    store.save_memory_frames(folder, entry, images)
-            store.save_segment(folder, entry, video, audio_latent, waveform)
-            if images is not None:
-                try:
-                    note = write_previews(folder, manifest, entry, crf,
-                                          bridges.spliced(folder, manifest, record["splice"]) if record.get("splice") else [],
-                                          record.get("soundtrack", ()))
-                except (OSError, ValueError, RuntimeError) as error:
-                    note = f"No preview: {error}"
-                if note:
-                    notes.append(note)
-            replacement_candidates.add(manifest, entry)
-            store.write_manifest(folder, manifest)
+            with store.SaveTransaction(folder, manifest) as tx:
+                stem = tx.allocate_stem(replacement_candidates.stem(box, candidate))
+                width, height = latents.pixel_size(video)
+                entry = {
+                    "box": box, "candidate": candidate, "stem": stem,
+                    "frames": frames, "context_frames": segment.context_frames, "carried_audio": segment.carried_ticks > 0,
+                    "latent_width": width, "latent_height": height, "video": None, "audio_sample_rate": sample_rate,
+                    "description": description or segment.description or "", "created": now.isoformat(timespec="seconds"),
+                    "timeline": {**{key: value for key, value in record.items() if key not in UNSAVED},
+                                 "candidate": candidate},
+                    "played": record["played"],
+                }
+                carried_audio_source_start = getattr(segment, "carried_audio_source_start", None)
+                if segment.carried_audio_start or carried_audio_source_start is not None:
+                    pin = {'start_tick': segment.carried_audio_start, 'ticks': segment.carried_ticks}
+                    if carried_audio_source_start is not None:
+                        pin['source_start_tick'] = carried_audio_source_start
+                    entry['audio_pin'] = pin
+                if getattr(segment, "audio_continuation", "freeze") != "freeze" and segment.carried_ticks > 0:
+                    entry['audio_continuation'] = segment.audio_continuation
+                if images is not None:
+                    _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec,
+                                 run_record.of(cls, segment), check_cancel=check_interrupted)
+                    from . import color
+                    if (abs(float(fps) - 24.0) <= 1e-3 and images.shape[0] >= entry["frames"]
+                            and images.shape[1] == height and images.shape[2] == width
+                            and color_space not in color.HDR_SPACES):
+                        store.save_memory_frames(folder, entry, images)
+                store.save_segment(folder, entry, video, audio_latent, waveform)
+                if images is not None:
+                    try:
+                        note = write_previews(folder, manifest, entry, crf,
+                                              bridges.spliced(folder, manifest, record["splice"]) if record.get("splice") else [],
+                                              record.get("soundtrack", ()))
+                    except (OSError, ValueError, RuntimeError) as error:
+                        note = f"No preview: {error}"
+                    if note:
+                        notes.append(note)
+                replacement_candidates.add(manifest, entry)
+                tx.commit(manifest)
             info = (f"Saved replacement candidate {candidate} before box {sequence.index} of '{sequence.name}': "
                     f"{entry['played']} frames ({timing.seconds(entry['played']):.2f} s) in place of the same number. "
                     "Select it in the Studio to play it in the full video.")
@@ -3258,18 +3262,8 @@ def _generated_audio(
     part_cursor = 0
 
     def _entry_join(entry, box_id_val):
-        if timeline is not None and box_id_val in box_indices:
-            b = timeline.boxes[box_indices[box_id_val]]
-            if bool(getattr(b, "new_scene", False)):
-                return "new_scene"
-            return "cut" if bool(getattr(b, "cut", False)) else "continue"
-        if isinstance(entry, dict):
-            if entry.get("new_scene") or (entry.get("timeline") or {}).get("new_scene"):
-                return "new_scene"
-            raw_j = entry.get("join") or (entry.get("timeline") or {}).get("join")
-            if isinstance(raw_j, str) and raw_j.strip().lower() == "new_scene":
-                return "new_scene"
-        return "cut"
+        box_obj = timeline.boxes[box_indices[box_id_val]] if (timeline is not None and box_id_val in box_indices) else None
+        return scene_join.resolve_entry_join(entry, box=box_obj)
 
     def _load_wave(entry, allow_missing_file):
         sr_val = entry.get("audio_sample_rate") if entry is not None else None
@@ -3467,7 +3461,8 @@ def write_previews(folder, manifest, candidate, crf, spliced=(), soundtrack=()):
 def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *, managed_owner=None, replaced=(),
                        background=False, kind="full", restack=None, blend_seams=None, preset=None, loop_trim=False,
                        timeline=None, mastering=None, color_match=None, loudness_preset=None, declick_seams=None,
-                       balance_clips=None, delivery=None, check_cancel=None, layout_spliced=None):
+                       balance_clips=None, delivery=None, check_cancel=None, layout_spliced=None,
+                       unique_filename=False):
     """Joins the saved segments, each `spliced` bridge before the segment of its box and each `replaced` candidate in
     place of the frames it covers. With `soundtrack` clips (`audio_tracks.marked`), it routes audio according to
     `delivery['audio_routing']` (`replace`, `mix`, or `generated_only`).
@@ -3522,7 +3517,7 @@ def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *
             existing_master = store.current_full_video(folder, manifest, [*spliced, *replaced], sources,
                                                        key="full_video", blend_seams=True,
                                                        loop_trim=effective_loop_trim, mastering=mastering_opts, cut_transitions=ct_fp)
-            if existing_master is not None:
+            if existing_master is not None and not (unique_filename and existing_master.get("file") == f"{name}{VIDEO_KINDS['full'][1]}"):
                 return f"Full video: {os.path.join(folder, existing_master['file'])}."
         if background:
             plan, note = _plan_full_video(folder, name, manifest, effective_crf, spliced, soundtrack, replaced,
@@ -3537,7 +3532,8 @@ def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *
         if plan is not None:
             plan["kind"] = kind if spec.get("is_default_mp4", True) else "delivery"
             plan["restack"] = restack
-            if not background and check_cancel is not None:
+            plan["unique_filename"] = bool(unique_filename)
+            if check_cancel is not None:
                 plan["check_cancel"] = check_cancel
         if plan is None:
             return note
@@ -3669,6 +3665,50 @@ def wait_full_video(folder, timeout=None):
                 return
 
 
+def clear_video_build_errors(folder):
+    """Clear cached non-running video build error entries for `folder` so retries run a fresh encode."""
+    if not isinstance(folder, str) or not folder.strip():
+        return 0
+    cleared = 0
+    with _BUILDS_LOCK:
+        to_delete = []
+        for key, build in _BUILDS.items():
+            if not isinstance(build, dict):
+                continue
+            thread = build.get("thread")
+            if thread is not None and thread.is_alive():
+                continue
+            if not build.get("error"):
+                continue
+            build_folder = key[0] if isinstance(key, tuple) and key else key
+            if _same_folder(build_folder, folder):
+                to_delete.append(key)
+        for key in to_delete:
+            _BUILDS.pop(key, None)
+            cleared += 1
+    return cleared
+
+
+def _is_request_cancelled(exc):
+    try:
+        from .takes import RequestCancelled
+        if isinstance(exc, RequestCancelled):
+            return True
+    except Exception:
+        pass
+    return type(exc).__name__ == "RequestCancelled"
+
+
+def _queue_pinned_files(sequence):
+    if not isinstance(sequence, str) or not sequence.strip():
+        return set()
+    try:
+        from . import delivery_queue
+        return delivery_queue.pinned_output_files(sequence)
+    except Exception:
+        return set()
+
+
 def _start_full_video(plan):
     key = (os.path.normcase(plan["folder"]), plan.get("kind", "full"))
     build_fp = plan.get("build_fingerprint") or plan["fingerprint"]
@@ -3682,6 +3722,7 @@ def _start_full_video(plan):
 
         def run():
             stale = False
+            cancelled_exc = False
             try:
                 note = _finish_full_video(plan)
                 if note == _STALE_FULL_VIDEO or note.startswith("Full video not recorded:"):
@@ -3690,9 +3731,13 @@ def _start_full_video(plan):
                 else:
                     error = None if note.startswith("Full video:") else note
             except Exception as failure:  # an encode error must not kill ComfyUI's server thread
-                error = f"Full video could not be saved: {failure}"
+                if _is_request_cancelled(failure):
+                    cancelled_exc = True
+                    error = None
+                else:
+                    error = f"Full video could not be saved: {failure}"
             with _BUILDS_LOCK:
-                if stale:
+                if stale or cancelled_exc:
                     if (_BUILDS.get(key) or {}).get("thread") is thread:
                         _BUILDS.pop(key, None)
                 else:
@@ -4050,9 +4095,12 @@ def _finish_full_video(plan):
     dkey = media.delivery_fingerprint_key(spec)
     key, base_suffix = VIDEO_KINDS[kind]
     ext = spec.get("extension", ".mp4")
+    unique_filename = bool(plan.get("unique_filename", False))
     if kind == "delivery":
         profile_tag = spec.get("profile") or spec.get("video_codec", "custom").lower().replace(" ", "_")
         suffix = f"_{profile_tag}_{plan['fingerprint'][:8]}{ext}"
+    elif unique_filename:
+        suffix = f"{base_suffix.removesuffix(ext)}_{plan['fingerprint'][:8]}{ext}"
     else:
         suffix = base_suffix
     loop_trim = bool(plan.get("loop_trim", False))
@@ -4110,6 +4158,9 @@ def _finish_full_video(plan):
         )
         if spec.get("burn_in_captions") else None
     )
+    check_cancel = plan.get("check_cancel")
+    if check_cancel is not None:
+        check_cancel()
     stems = []
     if spec.get("export_stems"):
         stems = media.export_audio_stems(
@@ -4156,6 +4207,8 @@ def _finish_full_video(plan):
     discarded_written = False
     superseded_existing = None
     record = None
+    pinned = None
+    sidecars_handled = False
     kept_stems = set()
     kept_subtitles = set()
     pruned_superseded_master = False
@@ -4170,6 +4223,8 @@ def _finish_full_video(plan):
         )
         if staged is None:
             return note
+        if check_cancel is not None:
+            check_cancel()
         if spec.get("export_subtitles") and plan.get("timeline") is not None:
             subtitles_out = _subtitles.export_delivery_subtitles(
                 folder,
@@ -4178,12 +4233,23 @@ def _finish_full_video(plan):
                 spec,
                 active_bridges=plan.get("active_bridges"),
             )
+        if check_cancel is not None:
+            check_cancel()
+        pinned = _queue_pinned_files(name)
         promoted = (kind == "draft" and spec.get("is_default_mp4", True) and report.get("copy") is True
                     and not plan.get("has_active_seams") and not plan.get("has_active_transitions")
                     and plan.get("master_fingerprint") is not None)
         expected_fp = plan["master_fingerprint"] if promoted else plan["fingerprint"]
         verify_blend = True if promoted else plan.get("blend_seams", kind == "full")
-        target_key, target_suffix = VIDEO_KINDS["full"] if promoted else (key, suffix)
+        if promoted:
+            target_key, target_base = VIDEO_KINDS["full"]
+            target_suffix = (
+                f"{target_base.removesuffix(ext)}_{expected_fp[:8]}{ext}"
+                if unique_filename
+                else target_base
+            )
+        else:
+            target_key, target_suffix = key, suffix
         with sequence_lock(folder):
             latest = store.load_manifest(folder)
             restack = plan.get("restack")
@@ -4198,17 +4264,19 @@ def _finish_full_video(plan):
                     folder, {**view, "segments": joined}, plan["bridges"], plan["sources"],
                     blend_seams=verify_blend, loop_trim=loop_trim, cut_transitions=ct_fp, delivery_key=dkey) != expected_fp):
                 discarded_written = True
-                kept_stems = _kept_manifest_stems(latest)
-                kept_subtitles = _kept_manifest_subtitles(latest)
+                kept_stems = _kept_manifest_stems(latest) | pinned
+                kept_subtitles = _kept_manifest_subtitles(latest) | pinned
                 _remove_unreferenced_sidecars(folder, stems, kept_stems, subtitles_out, kept_subtitles)
-            elif kind == "draft" and store.current_full_video(
+                sidecars_handled = True
+            elif (not unique_filename and kind == "draft" and store.current_full_video(
                     folder, {**view, "segments": joined}, plan["bridges"], plan["sources"],
                     key="full_video", blend_seams=True, loop_trim=loop_trim,
-                    mastering=mastering_opts, cut_transitions=ct_fp) is not None:
+                    mastering=mastering_opts, cut_transitions=ct_fp) is not None):
                 superseded_existing = latest["full_video"]["file"]
-                kept_stems = _kept_manifest_stems(latest)
-                kept_subtitles = _kept_manifest_subtitles(latest)
+                kept_stems = _kept_manifest_stems(latest) | pinned
+                kept_subtitles = _kept_manifest_subtitles(latest) | pinned
                 _remove_unreferenced_sidecars(folder, stems, kept_stems, subtitles_out, kept_subtitles)
+                sidecars_handled = True
             else:
                 dest_path = os.path.join(folder, f"{name}{target_suffix}")
                 with media.staged_replace(staged, dest_path) as (written, replace_note):
@@ -4239,16 +4307,18 @@ def _finish_full_video(plan):
                             latest.pop("full_video", None)
                             pruned_superseded_master = True
                     store.write_manifest(folder, latest)
+                    sidecars_handled = True
                 if key == "full_video":
                     plan["manifest"].pop("draft_video", None)
                 elif pruned_superseded_master:
                     plan["manifest"].pop("full_video", None)
                 plan["manifest"][key] = record
-                kept_videos = _kept_manifest_videos(latest)
-                kept_stems = _kept_manifest_stems(latest)
-                kept_subtitles = _kept_manifest_subtitles(latest)
+                kept_videos = _kept_manifest_videos(latest) | pinned
+                kept_stems = _kept_manifest_stems(latest) | pinned
+                kept_subtitles = _kept_manifest_subtitles(latest) | pinned
                 if kind != "delivery":
-                    _prune_video_files(folder, name, suffix, keep_file=record["file"], keep_files=kept_videos)
+                    prune_suffix = VIDEO_KINDS["full"][1] if key == "full_video" else base_suffix
+                    _prune_video_files(folder, name, prune_suffix, keep_file=record["file"], keep_files=kept_videos)
                 if key == "full_video":
                     _prune_video_files(folder, name, VIDEO_KINDS["draft"][1], keep_file=None, keep_files=kept_videos)
                 elif pruned_superseded_master:
@@ -4261,6 +4331,20 @@ def _finish_full_video(plan):
                 os.remove(staged)
             except OSError:
                 pass
+        if not sidecars_handled and (stems or subtitles_out):
+            if pinned is None:
+                pinned = _queue_pinned_files(name)
+            try:
+                with sequence_lock(folder):
+                    latest_for_cleanup = store.load_manifest(folder)
+                    kept_stems = _kept_manifest_stems(latest_for_cleanup) | pinned
+                    kept_subtitles = _kept_manifest_subtitles(latest_for_cleanup) | pinned
+                    _remove_unreferenced_sidecars(folder, stems, kept_stems, subtitles_out, kept_subtitles)
+            except Exception:
+                latest_for_cleanup = plan.get("manifest") or {}
+                kept_stems = _kept_manifest_stems(latest_for_cleanup) | pinned
+                kept_subtitles = _kept_manifest_subtitles(latest_for_cleanup) | pinned
+                _remove_unreferenced_sidecars(folder, stems, kept_stems, subtitles_out, kept_subtitles)
     if superseded_existing is not None:
         return f"Full video: {os.path.join(folder, superseded_existing)}."
     if discarded_written:

@@ -1,10 +1,10 @@
 // Collapsible workspace-wide Generation History drawer for H3 Continuity Studio.
 // Plain DOM ES module without ComfyUI imports so offline Node DOM tests run directly.
-import * as model from './h3c_timeline_model.mjs?v=8c63eb7e0297';
+import * as model from './h3c_timeline_model.mjs?v=a857f59032fa';
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=13b1a5354f5a';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {decorateIcon, icon} from './h3c_icons.mjs?v=614983894ecd';
-import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=f47d5c069896';
+import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=96d0a5637e7b';
 import {commitWithUndoToast, isEditorReadOnly, UNDO_MUTATION_NOOP} from './h3c_history.mjs?v=a95ce4ce3274';
 import {formatUserError} from './h3c_copy.mjs?v=57ebc74834cd';
 
