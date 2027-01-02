@@ -765,9 +765,9 @@ export class PatchInspector {
       return false;
     }
     this.target = nextKey ? {boxId, patchId} : null;
-    if (prevKey !== nextKey) {
+    if (prevKey !== nextKey || (!nextKey && force && (this._maskOpen || this._maskDirty || this._maskStrokes.length || this._maskRedoStrokes.length))) {
       this.closeVisualBoxesOverlay();
-      this.closeMaskEditor({restoreFocus: false, force: true});
+      this.closeMaskEditor({restoreFocus: false, force: true, discardDirty: true});
       this._resetMaskCanvasState({resetParams: true});
       this._boxFeatherPx = 16;
       this._advMaskAutoKey = null;
@@ -1650,11 +1650,13 @@ export class PatchInspector {
       this._maskBaseImage = img;
       this._maskBaseFileKey = fileKey;
       this._redrawMaskCanvas();
+      this._syncMaskToolbarState();
     };
     img.onerror = () => {
       if (ticket !== this._maskLoadTicket) return;
       this._maskBaseImage = null;
       this._maskBaseFileKey = null;
+      this._syncMaskToolbarState();
     };
     img.src = url;
   }
@@ -1965,6 +1967,7 @@ export class PatchInspector {
 
   undoMaskStroke() {
     if (!this._maskOpen || this._maskBusy || !this._maskStrokes.length) return false;
+    if (this._resolve()?.readOnly) return false;
     this._maskDrawing = false;
     this._maskDragStart = null;
     this._maskDragCurrent = null;
@@ -1988,6 +1991,7 @@ export class PatchInspector {
 
   redoMaskStroke() {
     if (!this._maskOpen || this._maskBusy || !this._maskRedoStrokes.length) return false;
+    if (this._resolve()?.readOnly) return false;
     this._maskDrawing = false;
     this._maskDragStart = null;
     this._maskDragCurrent = null;
@@ -2052,13 +2056,23 @@ export class PatchInspector {
     if (pending?.type === 'switch') {
       this.show(pending.boxId, pending.patchId, {force: true});
     } else if (pending?.type === 'inspect') {
-      this.closeMaskEditor({restoreFocus: false, force: true});
+      this.closeMaskEditor({restoreFocus: false, force: true, discardDirty: true});
+      if (pending.target?.kind !== 'patch') {
+        this._resetMaskCanvasState({resetParams: true});
+      }
       this.studio?.inspect?.(pending.target);
+    } else if (pending?.type === 'paintKeyframe') {
+      this.paintMaskKeyframe(pending.frame, {force: true});
+    } else if (pending?.type === 'selectKeyframe') {
+      this.selectMaskKeyframe(pending.frame, {force: true});
+    } else if (pending?.type === 'removeKeyframe') {
+      this.removeMaskKeyframe(pending.frame, {force: true});
     } else {
       this.closeMaskEditor({
         restoreFocus: pending?.restoreFocus ?? true,
         keepBaseTake: pending?.keepBaseTake ?? false,
         force: true,
+        discardDirty: true,
       });
     }
   }
@@ -2408,7 +2422,7 @@ export class PatchInspector {
     rectRow.append(rectControls, presetsWrap);
 
     const confirmStrip = el('div', 'h3cp-mask-confirm');
-    confirmStrip.setAttribute('role', 'alertdialog');
+    confirmStrip.setAttribute('role', 'group');
     confirmStrip.setAttribute('aria-label', 'Unsaved mask changes');
     confirmStrip.hidden = true;
     const confirmText = el('span', 'h3cp-mask-confirm-text', 'Unsaved mask strokes.');
@@ -2509,9 +2523,14 @@ export class PatchInspector {
       if (this._maskTool === 'brush' || this._maskTool === 'eraser') {
         const current = this._maskStrokes[this._maskStrokes.length - 1];
         if (current) {
+          const wasDirty = this._maskDirty;
+          if (this._maskSavedDepth === this._maskStrokes.length) {
+            this._maskSavedDepth = -1;
+          }
           current.points.push(pt);
           this._maskDirty = true;
           this._redrawMaskCanvas();
+          if (!wasDirty) this._syncMaskToolbarState();
         }
       } else if (this._maskTool === 'rect') {
         this._redrawMaskCanvas(true);
@@ -2568,6 +2587,9 @@ export class PatchInspector {
         if (this._maskKeyStrokeActive && (this._maskTool === 'brush' || this._maskTool === 'eraser')) {
           const current = this._maskStrokes[this._maskStrokes.length - 1];
           if (current && current.tool === this._maskTool && Array.isArray(current.points)) {
+            if (this._maskSavedDepth === this._maskStrokes.length) {
+              this._maskSavedDepth = -1;
+            }
             current.points.push({...next});
             this._maskDirty = true;
             this._syncMaskToolbarState();
@@ -3049,7 +3071,7 @@ export class PatchInspector {
     });
   }
 
-  closeMaskEditor({restoreFocus = true, keepBaseTake = false, force = false} = {}) {
+  closeMaskEditor({restoreFocus = true, keepBaseTake = false, force = false, discardDirty = false} = {}) {
     if (!force && this._maskOpen && this._maskDirty) {
       this._requestMaskExit({type: 'close', restoreFocus, keepBaseTake});
       return false;
@@ -3062,10 +3084,11 @@ export class PatchInspector {
     this._clearMaskCanvasWrapRect();
     this._maskSaveTargetFrame = null;
     this._syncMaskSaveOverlayBtn();
-    if (!this._maskDirty) {
+    if (!this._maskDirty || discardDirty) {
       this._maskStrokes = [];
       this._maskRedoStrokes = [];
       this._maskSavedDepth = 0;
+      this._maskDirty = false;
       this._maskBaseImage = null;
       this._maskBaseFileKey = null;
       this._maskBaseBbox = null;
@@ -3249,9 +3272,6 @@ export class PatchInspector {
       if (this._targetKey() === reqKey) {
         this._maskDirty = false;
         this._clearMaskUnsavedPrompt();
-        if (!isKeyframeOverride) {
-          this._maskBaseBbox = nextMask?.bbox ? [...nextMask.bbox] : null;
-        }
         if (isKeyframeOverride && fromCanvas) {
           this._maskLoadTicket += 1;
           const snapshot = this._maskOpen ? this._snapshotMaskCanvas() : null;
@@ -3277,6 +3297,9 @@ export class PatchInspector {
           this._maskSavedDepth = 0;
           this._maskBaseImage = null;
           this._maskBaseFileKey = null;
+          if (!isKeyframeOverride) {
+            this._maskBaseBbox = nextMask?.bbox ? [...nextMask.bbox] : null;
+          }
           if (this._maskOpen && live && nextMask) {
             this._loadExistingMaskBase(live, nextMask, {keyframeFrame: isKeyframeOverride ? keyframeFrame : this._maskSaveTargetFrame});
             this._redrawMaskCanvas();
@@ -3312,13 +3335,17 @@ export class PatchInspector {
     return this.uploadSpatialMaskFile(blob, {bbox, fromCanvas: true, keyframeFrame: targetFrame});
   }
 
-  paintMaskKeyframe(frame = null) {
+  paintMaskKeyframe(frame = null, {force = false} = {}) {
     const ctx = this._resolve();
     if (!ctx || ctx.readOnly || this._maskBusy || !ctx.patch.spatial_mask) return null;
     const targetFrame = Number.isInteger(frame)
       ? frame
       : this._activeMaskKeyframe(ctx.box.id, ctx.patch)?.frame;
     if (!Number.isInteger(targetFrame)) return null;
+    if (!force && this._maskOpen && this._maskDirty) {
+      this._requestMaskExit({type: 'paintKeyframe', frame: targetFrame});
+      return null;
+    }
     const reqKey = `${ctx.box.id}:${ctx.patch.id}`;
     this._selectedMaskKeyframeFrames.set(reqKey, targetFrame);
     this._maskStrokes = [];
@@ -3390,12 +3417,22 @@ export class PatchInspector {
     return active;
   }
 
-  selectMaskKeyframe(frame) {
+  selectMaskKeyframe(frame, {force = false} = {}) {
     const ctx = this._resolve();
     if (!ctx || ctx.readOnly || this._maskBusy || !ctx.patch.spatial_mask) return null;
     const keyframes = maskKeyframesOf(ctx.patch);
     const matched = keyframes.find((kf) => kf.frame === frame);
     if (!matched) return null;
+    if (
+      !force
+      && this._maskOpen
+      && this._maskDirty
+      && Number.isInteger(this._maskSaveTargetFrame)
+      && this._maskSaveTargetFrame !== matched.frame
+    ) {
+      this._requestMaskExit({type: 'selectKeyframe', frame: matched.frame});
+      return null;
+    }
     const reqKey = `${ctx.box.id}:${ctx.patch.id}`;
     this._selectedMaskKeyframeFrames.set(reqKey, matched.frame);
     this._maskNotes.delete(reqKey);
@@ -3472,7 +3509,7 @@ export class PatchInspector {
     return updated ? nextFrame : null;
   }
 
-  removeMaskKeyframe(frame = null) {
+  removeMaskKeyframe(frame = null, {force = false} = {}) {
     const ctx = this._resolve();
     if (!ctx || ctx.readOnly || this._maskBusy || !ctx.patch.spatial_mask) return null;
     const keyframes = maskKeyframesOf(ctx.patch);
@@ -3482,6 +3519,10 @@ export class PatchInspector {
     const targetFrame = Number.isInteger(frame) ? frame : this._activeMaskKeyframe(ctx.box.id, ctx.patch)?.frame;
     const idx = keyframes.findIndex((kf) => kf.frame === targetFrame);
     if (idx < 0) return null;
+    if (!force && this._maskOpen && this._maskDirty && this._maskSaveTargetFrame === targetFrame) {
+      this._requestMaskExit({type: 'removeKeyframe', frame: targetFrame});
+      return null;
+    }
     const nextKeyframes = keyframes.filter((kf) => kf.frame !== targetFrame);
     this._maskNotes.delete(reqKey);
     let updated;
