@@ -93,7 +93,7 @@ function stepRaf(deltaMs = 16) {
   for (const [, cb] of batch) cb(fakeNowMs);
 }
 
-const {buildSequencePlaylist, hasPlayableSequence, findAudioWindow, SequencePlayer} = await import('../../web/h3c_sequence_player.mjs');
+const {buildSequencePlaylist, computeTrackMixGain, hasPlayableSequence, findAudioWindow, SequencePlayer} = await import('../../web/h3c_sequence_player.mjs');
 
 const viewUrl = (file) => `/view/${file.filename}${file.v ? `?v=${file.v}` : ''}`;
 
@@ -4080,6 +4080,89 @@ test('SequencePlayer applies window.speed to soundtrack playbackRate/source sync
     player.seek(3.0);
     assert.equal(audioEl.paused, true, 'reversed locked window must cleanly pause HTML audio element');
     assert.equal(player._masterAudioOutputTime(), null, 'reversed locked window must not drive master audio clock');
+  } finally {
+    player.destroy();
+  }
+});
+
+test('SequencePlayer multi-track mode computes output-time spanEndSec for fade_out_sec and schedules speed-scaled volume_keyframes ramps', () => {
+  const audioFile = {type: 'input', subfolder: '', filename: 'tracks_retime_mix.wav'};
+  const state = {
+    version: 1,
+    requires: ['tracks-1', 'clip-edits-1', 'box-audio-windows-1'],
+    tracks: [{id: 'v1', type: 'video', name: 'V1'}],
+    boxes: [
+      {id: 'fast', track: 'v1', start: 0, frames: 96, exact: true, cut: true, speed: 2.0, prompt: 'Fast 2x'},
+      {id: 'fast_rev', track: 'v1', start: 48, frames: 96, exact: true, cut: true, speed: 2.0, reverse: true, prompt: 'Fast 2x rev'},
+    ],
+    audio_clips: [
+      {
+        slot: 'audio1',
+        file: audioFile,
+        start: 0,
+        source_start: 0,
+        duration: 8,
+        in_full_video: true,
+        fade_out_sec: 1.0,
+        volume_keyframes: [
+          {t_sec: 0.0, gain_db: 0},
+          {t_sec: 3.0, gain_db: -12},
+          {t_sec: 7.0, gain_db: -6},
+          {t_sec: 8.0, gain_db: 0},
+        ],
+        box_windows: {
+          version: 1,
+          source: {file: audioFile},
+          placement: {start: 0, source_start: 0, duration: 8},
+          by_box: {
+            fast: {offset: 0, source_start: 0, duration: 4},
+            fast_rev: {offset: 0, source_start: 4, duration: 4},
+          },
+        },
+      },
+    ],
+  };
+  const status = {
+    ok: true,
+    boxes: [
+      makeStatusBox('fast', 'fast.mp4', {frames: 96}),
+      makeStatusBox('fast_rev', 'fast_rev.mp4', {frames: 96}),
+    ],
+  };
+
+  const pl = buildSequencePlaylist(state, status, viewUrl);
+  assert.equal(pl.audioTracks.length, 1);
+  const track = pl.audioTracks[0];
+  // In tracks-1 mode (isFullOutput=false), spanEndSec must be 4.0s output (2.0s + 2.0s), NOT 8.0s source
+  assert.ok(Math.abs(track.spanStartSec - 0) < 1e-6, `expected spanStartSec=0, got ${track.spanStartSec}`);
+  assert.ok(Math.abs(track.spanEndSec - 4.0) < 1e-6, `expected spanEndSec=4.0, got ${track.spanEndSec}`);
+
+  // fadeOutSec=1.0 ramps down over [3.0s, 4.0s]: at t=3.5s gain is halved by 0.5x fade envelope
+  const gBeforeFade = computeTrackMixGain(track, pl.audioTracks, 2.5);
+  const gMidFade = computeTrackMixGain(track, pl.audioTracks, 3.5);
+  assert.ok(gBeforeFade > 0.2);
+  assert.ok(gMidFade < gBeforeFade, 'fade_out_sec must attenuate inside [3.0s, 4.0s]');
+  assert.ok(computeTrackMixGain(track, pl.audioTracks, 4.0) < 1e-6, 'fade_out_sec must reach 0 at spanEndSec=4.0s');
+
+  // _scheduleTrackGainAutomation must schedule keyframe t_sec=3.0 at outT=1.5s (2.0x forward)
+  // and keyframe t_sec=7.0 at outT=2.0 + (8.0 - 7.0)/2.0 = 2.5s (2.0x reversed)
+  const player = new SequencePlayer(pl);
+  try {
+    const ramps = [];
+    const fakeGain = {
+      gain: {
+        cancelScheduledValues() {},
+        setValueAtTime() {},
+        linearRampToValueAtTime(val, t) { ramps.push({val, t}); },
+      },
+    };
+    player._audioCtx = {currentTime: 10.0};
+    player._playing = true;
+    player._playbackRate = 1.0;
+    player._scheduleTrackGainAutomation(fakeGain, track, pl.audioTracks, 0.0, 1.0);
+    const scheduledOutTimes = ramps.map((r) => Number((r.t - 10.0).toFixed(4)));
+    assert.ok(scheduledOutTimes.some((t) => Math.abs(t - 1.5) < 1e-3), `expected ramp at 1.5s for 2x forward kf=3.0s, got ${JSON.stringify(scheduledOutTimes)}`);
+    assert.ok(scheduledOutTimes.some((t) => Math.abs(t - 2.5) < 1e-3), `expected ramp at 2.5s for 2x reversed kf=7.0s, got ${JSON.stringify(scheduledOutTimes)}`);
   } finally {
     player.destroy();
   }

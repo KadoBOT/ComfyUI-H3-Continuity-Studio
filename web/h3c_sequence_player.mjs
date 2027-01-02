@@ -755,6 +755,14 @@ function computeUnslicedSpanSec(clip, resolved, spanProjected, isFullOutput) {
       lastEnd = wEnd;
     }
   }
+  const firstSpeed = typeof firstW.speed === 'number' && Number.isFinite(firstW.speed) && firstW.speed > 0 ? firstW.speed : 1;
+  const lastSpeed = typeof lastW.speed === 'number' && Number.isFinite(lastW.speed) && lastW.speed > 0 ? lastW.speed : 1;
+  const firstSrcDur = typeof firstW.source_duration === 'number' && Number.isFinite(firstW.source_duration)
+    ? firstW.source_duration
+    : (Number(firstW.duration) || 0) * firstSpeed;
+  const lastSrcDur = typeof lastW.source_duration === 'number' && Number.isFinite(lastW.source_duration)
+    ? lastW.source_duration
+    : (Number(lastW.duration) || 0) * lastSpeed;
   const boxResolved = Array.isArray(resolved) ? resolved.filter((w) => w && w.box != null) : [];
   if (boxResolved.length > 0) {
     if (isFullOutput) {
@@ -762,47 +770,53 @@ function computeUnslicedSpanSec(clip, resolved, spanProjected, isFullOutput) {
     }
     const byBox = new Map(boxResolved.map((w) => [w.box, w]));
     const resStart = Math.min(...boxResolved.map((w) => Number(w.start) || 0));
-    const resEnd = Math.max(...boxResolved.map((w) => (Number(w.start) || 0) + (Number(w.duration) || 0)));
     const rFirst = byBox.get(firstW.box);
     let spanStartSec;
     if (rFirst) {
-      let firstTl;
+      const earlierBoxes = Math.max(0, (Number(rFirst.start) || 0) - resStart);
+      let headInBoxSrc;
       if (firstW.reverse) {
         const rFirstEndOff = (Number(rFirst.offset) || 0) + (Number(rFirst.duration) || 0);
-        const wFirstEndOff = (Number(firstW.offset) || 0) + (Number(firstW.duration) || 0);
-        firstTl = (Number(rFirst.start) || 0) + (rFirstEndOff - wFirstEndOff);
+        const wFirstEndOff = (Number(firstW.offset) || 0) + firstSrcDur;
+        headInBoxSrc = rFirstEndOff - wFirstEndOff;
       } else {
-        firstTl = (Number(rFirst.start) || 0) + ((Number(firstW.offset) || 0) - (Number(rFirst.offset) || 0));
+        headInBoxSrc = (Number(firstW.offset) || 0) - (Number(rFirst.offset) || 0);
       }
-      spanStartSec = (Number(firstW.start) || 0) - (firstTl - resStart);
+      spanStartSec = (Number(firstW.start) || 0) - earlierBoxes - (headInBoxSrc / firstSpeed);
     } else {
       const resSrcStart = Math.min(...boxResolved.map((w) => Number(w.source_start) || 0));
-      spanStartSec = (Number(firstW.start) || 0) - ((Number(firstW.source_start) || 0) - resSrcStart);
+      spanStartSec = (Number(firstW.start) || 0) - (((Number(firstW.source_start) || 0) - resSrcStart) / firstSpeed);
     }
     const rLast = byBox.get(lastW.box);
     let spanEndSec;
     if (rLast) {
-      let lastTlEnd;
+      let tailInBoxSrc;
       if (lastW.reverse) {
-        lastTlEnd = (Number(rLast.start) || 0)
-          + (Number(rLast.duration) || 0)
-          - ((Number(lastW.offset) || 0) - (Number(rLast.offset) || 0));
+        tailInBoxSrc = (Number(lastW.offset) || 0) - (Number(rLast.offset) || 0);
       } else {
-        lastTlEnd = (Number(rLast.start) || 0)
-          + ((Number(lastW.offset) || 0) - (Number(rLast.offset) || 0))
-          + (Number(lastW.duration) || 0);
+        const rLastEndOff = (Number(rLast.offset) || 0) + (Number(rLast.duration) || 0);
+        const wLastEndOff = (Number(lastW.offset) || 0) + lastSrcDur;
+        tailInBoxSrc = rLastEndOff - wLastEndOff;
       }
-      spanEndSec = lastEnd + (resEnd - lastTlEnd);
+      const rLastStart = Number(rLast.start) || 0;
+      const laterBoxes = boxResolved.filter((w) => (Number(w.start) || 0) > rLastStart + 1e-9);
+      let laterSec = 0;
+      if (laterBoxes.length > 0) {
+        const laterStart = Math.min(...laterBoxes.map((w) => Number(w.start) || 0));
+        const laterEnd = Math.max(...laterBoxes.map((w) => (Number(w.start) || 0) + (Number(w.duration) || 0)));
+        laterSec = Math.max(0, laterEnd - laterStart);
+      }
+      spanEndSec = lastEnd + (tailInBoxSrc / lastSpeed) + laterSec;
     } else {
       const resSrcEnd = Math.max(...boxResolved.map((w) => (Number(w.source_start) || 0) + (Number(w.duration) || 0)));
-      spanEndSec = lastEnd + (resSrcEnd - ((Number(lastW.source_start) || 0) + (Number(lastW.duration) || 0)));
+      spanEndSec = lastEnd + ((resSrcEnd - ((Number(lastW.source_start) || 0) + lastSrcDur)) / lastSpeed);
     }
     return {spanStartSec, spanEndSec};
   }
   const clipSrcStart = Number(clip.source_start) || 0;
   const clipSrcEnd = clipSrcStart + (Number(clip.duration) || 0);
-  const elapsedBefore = (Number(firstW.source_start) || 0) - clipSrcStart;
-  const remainingAfter = clipSrcEnd - ((Number(lastW.source_start) || 0) + (Number(lastW.duration) || 0));
+  const elapsedBefore = ((Number(firstW.source_start) || 0) - clipSrcStart) / firstSpeed;
+  const remainingAfter = (clipSrcEnd - ((Number(lastW.source_start) || 0) + lastSrcDur)) / lastSpeed;
   return {
     spanStartSec: (Number(firstW.start) || 0) - elapsedBefore,
     spanEndSec: lastEnd + remainingAfter,
@@ -2499,13 +2513,14 @@ export class SequencePlayer {
         pushTime(wEnd);
         const baseSrc = Number.isFinite(Number(w.clipSourceStartSec)) ? Number(w.clipSourceStartSec) : fallbackBase;
         const winSrc = Number.isFinite(Number(w.sourceStartSec)) ? Number(w.sourceStartSec) : baseSrc;
+        const speed = Number.isFinite(Number(w.speed)) && Number(w.speed) > 0 ? Number(w.speed) : 1;
         const localStart = winSrc - baseSrc;
-        const localEnd = localStart + wDur;
+        const localEnd = localStart + wDur * speed;
         for (const kf of kfs) {
           if (kf.tSec < localStart - 1e-6 || kf.tSec > localEnd + 1e-6) continue;
           const outT = w.reverse
-            ? wStart + (localEnd - kf.tSec)
-            : wStart + (kf.tSec - localStart);
+            ? wStart + (localEnd - kf.tSec) / speed
+            : wStart + (kf.tSec - localStart) / speed;
           pushTime(clamp(outT, wStart, wEnd));
         }
       }

@@ -1549,6 +1549,133 @@ class StacksEndToEndRetimingTest(unittest.TestCase):
         self.assertGreater(float(rev_chunk[0, -sr // 10:].mean()), 0.2)
         self.assertLess(float(rev_chunk[0, -sr // 10:].mean()), 0.35)
 
+        # 3) Placement clock + mid-window chunk slicing [0.5s, 1.5s) on a 2.0x window [0.0s, 2.0s)
+        placement = {"start": 0.0, "source_start": 0.0, "duration": 4.0}
+        mid_chunk = audio_tracks_mod.samples(source, fast_win, sr // 2, (3 * sr) // 2, placement=placement)
+        self.assertEqual(tuple(mid_chunk.shape), (1, sr))
+        # Slice [0.5s, 1.5s) of 2.0x [0..1] ramp spans source [1.0s, 3.0s) -> values ~[0.25..0.75]
+        self.assertGreater(float(mid_chunk[0, :sr // 10].mean()), 0.2)
+        self.assertLess(float(mid_chunk[0, :sr // 10].mean()), 0.4)
+        self.assertGreater(float(mid_chunk[0, -sr // 10:].mean()), 0.65)
+        self.assertLess(float(mid_chunk[0, -sr // 10:].mean()), 0.85)
+
+        # 4) 0.25x and 4.0x bounds + defensive clamping of out-of-range speeds (0.1 -> 0.25, 8.0 -> 4.0)
+        slow_win = [{"box": "b_slow", "offset": 0.0, "start": 0.0, "source_start": 0.0, "duration": 4.0, "source_duration": 1.0, "speed": 0.25}]
+        slow_chunk = audio_tracks_mod.samples(source, slow_win, 0, 4 * sr)
+        self.assertEqual(tuple(slow_chunk.shape), (1, 4 * sr))
+
+        ultra_fast_win = [{"box": "b_fast4", "offset": 0.0, "start": 0.0, "source_start": 0.0, "duration": 1.0, "source_duration": 4.0, "speed": 4.0}]
+        ultra_fast_chunk = audio_tracks_mod.samples(source, ultra_fast_win, 0, sr)
+        self.assertEqual(tuple(ultra_fast_chunk.shape), (1, sr))
+
+        clamped_low = [{"box": "b_lo", "offset": 0.0, "start": 0.0, "source_start": 0.0, "duration": 2.0, "source_duration": 0.5, "speed": 0.1}]
+        clamped_hi = [{"box": "b_hi", "offset": 0.0, "start": 0.0, "source_start": 0.0, "duration": 1.0, "source_duration": 4.0, "speed": 8.0}]
+        self.assertEqual(tuple(audio_tracks_mod.samples(source, clamped_low, 0, 2 * sr).shape), (1, 2 * sr))
+        self.assertEqual(tuple(audio_tracks_mod.samples(source, clamped_hi, 0, sr).shape), (1, sr))
+
+        # 5) _unsliced_clip_span(is_full_output=False) and _render_clip_windows on 2.0x locked clip with volume_keyframes + fade_out_sec
+        clip = {
+            "slot": "audio1",
+            "start": 0.0,
+            "source_start": 0.0,
+            "duration": 4.0,
+            "fade_out_sec": 0.5,
+            "volume_keyframes": [
+                {"t_sec": 0.0, "gain_db": 0.0},
+                {"t_sec": 2.0, "gain_db": -12.0},
+                {"t_sec": 4.0, "gain_db": -12.0},
+            ],
+        }
+        resolved = [{"box": "b1", "offset": 0.0, "start": 0.0, "source_start": 0.0, "duration": 4.0}]
+        span_start, span_end = audio_tracks_mod._unsliced_clip_span(clip, resolved, fast_win, is_full_output=False)
+        self.assertAlmostEqual(span_start, 0.0, places=6)
+        self.assertAlmostEqual(span_end, 2.0, places=6)
+
+        ones = torch.ones((1, 4 * sr), dtype=torch.float32)
+        target = torch.zeros((1, 2 * sr), dtype=torch.float32)
+        audio_tracks_mod._render_clip_windows(ones, sr, clip, fast_win, 0, 2 * sr, span_start, span_end, target)
+        # At t=1.0s output (= 2.0s source at 2.0x), volume_keyframes reaches -12dB (~0.251 linear) before fade_out starts at 1.5s
+        self.assertAlmostEqual(float(target[0, sr]), 10 ** (-12.0 / 20.0), places=2)
+        # Fade out over [1.5s, 2.0s] ramps down toward 0 at the end of the 2.0s output clip
+        self.assertLess(float(target[0, -1]), 0.01)
+
+    def test_delivery_apply_clip_mix_envelope_scales_keyframes_by_speed(self):
+        """delivery.apply_clip_mix_envelope scales volume_keyframes local time by speed on forward and reversed windows."""
+        delivery = importlib.import_module("h3_continuity.delivery")
+        sr = 100
+        # 2.0s output window at 2.0x speed -> spans [0.0s, 4.0s] clip-local time
+        ones = [[1.0] * (2 * sr)]
+        kfs = [
+            {"t_sec": 0.0, "gain_db": 0.0},
+            {"t_sec": 3.0, "gain_db": -12.0},
+            {"t_sec": 4.0, "gain_db": -12.0},
+        ]
+        out_fwd = delivery.apply_clip_mix_envelope(
+            ones,
+            sr,
+            window_start_sec=0.0,
+            clip_start_sec=0.0,
+            clip_end_sec=2.0,
+            volume_keyframes=kfs,
+            source_offset_sec=0.0,
+            reverse=False,
+            keyframe_duration_sec=4.0,
+            speed=2.0,
+        )
+        expected_db12 = 10.0 ** (-12.0 / 20.0)
+        # Output t=1.5s -> local_t=3.0s -> -12dB
+        self.assertAlmostEqual(out_fwd[0][int(1.5 * sr)], expected_db12, places=3)
+        # Output t=0.0s -> local_t=0.0s -> 0dB
+        self.assertAlmostEqual(out_fwd[0][0], 1.0, places=3)
+
+        # Reversed 2.0x: output t=0.5s -> local_t = (2.0 - 0.5) * 2.0 = 3.0s -> -12dB
+        out_rev = delivery.apply_clip_mix_envelope(
+            ones,
+            sr,
+            window_start_sec=0.0,
+            clip_start_sec=0.0,
+            clip_end_sec=2.0,
+            volume_keyframes=kfs,
+            source_offset_sec=0.0,
+            reverse=True,
+            keyframe_duration_sec=4.0,
+            speed=2.0,
+        )
+        self.assertAlmostEqual(out_rev[0][int(0.5 * sr)], expected_db12, places=3)
+        self.assertAlmostEqual(out_rev[0][int(1.99 * sr)], 1.0, places=1)
+
+    def test_audio_windows_on_output_speed_bounds_025x_and_4x(self):
+        """audio_windows.on_output projects exact duration and source_duration at 0.25x and 4.0x bounds."""
+        audio_windows = importlib.import_module("h3_continuity.audio_windows")
+        clip = {
+            "slot": "audio1",
+            "start": 0.0,
+            "source_start": 0.0,
+            "duration": 8.0,
+            "box_windows": {
+                "version": 1,
+                "source": {"file": {"filename": "a.wav", "subfolder": "", "type": "input"}},
+                "placement": {"start": 0.0, "source_start": 0.0, "duration": 8.0},
+                "by_box": {
+                    "b_slow": {"offset": 0.0, "source_start": 0.0, "duration": 4.0},
+                    "b_fast": {"offset": 0.0, "source_start": 4.0, "duration": 4.0},
+                },
+            },
+        }
+        resolved = [
+            {"box": "b_slow", "offset": 0.0, "start": 0.0, "source_start": 0.0, "duration": 4.0},
+            {"box": "b_fast", "offset": 0.0, "start": 16.0, "source_start": 4.0, "duration": 4.0},
+        ]
+        parts = [
+            {"frames": 384, "coverage": [{"box": "b_slow", "first": 0, "frames": 384, "speed": 0.25, "reverse": False, "source_start": 0, "source_end": 96, "visible_frames": 384}], "inserted": False},
+            {"frames": 24, "coverage": [{"box": "b_fast", "first": 0, "frames": 24, "speed": 4.0, "reverse": False, "source_start": 0, "source_end": 96, "visible_frames": 24}], "inserted": False},
+        ]
+        out_wins = audio_windows.on_output(clip, resolved, parts)
+        self.assertEqual(out_wins, [
+            {"box": "b_slow", "offset": 0.0, "start": 0.0, "source_start": 0.0, "duration": 16.0, "source_duration": 4.0, "speed": 0.25},
+            {"box": "b_fast", "offset": 0.0, "start": 16.0, "source_start": 4.0, "duration": 1.0, "source_duration": 4.0, "speed": 4.0},
+        ])
+
 
 if __name__ == "__main__":
     unittest.main()
