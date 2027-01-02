@@ -524,6 +524,7 @@ test('BulkInspector and PromptPresetsBar disable all-locked selections and skip 
   assert.equal(editor.bulkInspector.pasteBtn.disabled, true);
   assert.equal(editor.bulkInspector.duplicateBtn.disabled, true);
   assert.equal(editor.bulkInspector.copyBtn.disabled, false, 'copyAttributes stays enabled');
+  assert.equal(editor.bulkInspector.renderBtn.disabled, false, 'Render Selected stays enabled for locked clips');
   assert.equal(editor.bulkInspector.clearBtn.disabled, false, 'Clear Selection stays enabled');
   assert.equal(editor.bulkInspector.moodboardBar.els.trigger.disabled, true);
 
@@ -562,43 +563,177 @@ test('BulkInspector and PromptPresetsBar disable all-locked selections and skip 
   editor.destroy();
 });
 
-test('ExpandedTimeline disables +Head/+Tail chips on locked clips and blocks _openExtendPopover', async () => {
+test('ExpandedTimeline disables Composer strip controls and +Head/+Tail chips on locked clips and blocks popovers & retry seed-roll', async () => {
   const state = makeMultitrackState();
+  state.boxes[1].seed = 12345;
   tracks.setTrackLocked(state, 'v1', true);
   const { editor, toasts } = await createEditorHarness(state);
-  editor.status = {
-    ok: true,
-    boxes: {
-      b1: { status: 'done', video: { file: 'b1.mp4', frames: 48 } },
-      b3: { status: 'done', video: { file: 'b3.mp4', frames: 48 } },
-    },
-  };
+  const doneB1 = { status: 'done', video: { file: 'b1.mp4', frames: 48 } };
+  const doneB2 = { status: 'done', video: { file: 'b2.mp4', frames: 48 } };
+  const doneB3 = { status: 'done', video: { file: 'b3.mp4', frames: 48 } };
+  editor.status = { ok: true, boxes: { b1: doneB1, b2: doneB2, b3: doneB3 } };
+  editor.statusById = new Map([['b1', doneB1], ['b2', doneB2], ['b3', doneB3]]);
   const { ExpandedTimeline } = await import('../../web/h3c_expanded_timeline.mjs');
   const et = new ExpandedTimeline(editor);
   et.active = true;
   document.body.append(et.root);
 
-  // Render inspector strip for locked clip b1
-  editor.select(0);
+  // Render inspector strip for locked clip b2 (idx 1 so memBtn is also rendered)
+  editor.select(1);
   et.render();
-  const headBtn = findAll(et.root, (n) => n.dataset?.extendHead === 'b1')[0];
-  const tailBtn = findAll(et.root, (n) => n.dataset?.extendTail === 'b1')[0];
-  if (headBtn) {
-    assert.equal(headBtn.disabled, true);
-    assert.match(headBtn.title, /Video 1 is locked/i);
-  }
-  if (tailBtn) {
-    assert.equal(tailBtn.disabled, true);
-    assert.match(tailBtn.title, /Video 1 is locked/i);
-  }
+  const promptCard = findAll(et.promptGrid, (n) => n.dataset?.promptClip === 'b2')[0];
+  assert.ok(promptCard, 'prompt card for b2 rendered');
+  promptCard.click();
+  assert.ok(et._composerEl, 'Floating Composer opened for b2');
 
-  // Calling _openExtendPopover directly on locked clip returns early and shows toast
+  const headBtn = findAll(et._composerEl, (n) => n.dataset?.extendHead === 'b2')[0];
+  const tailBtn = findAll(et._composerEl, (n) => n.dataset?.extendTail === 'b2')[0];
+  assert.ok(headBtn, '+Head chip is rendered for done clip');
+  assert.ok(tailBtn, '+Tail chip is rendered for done clip');
+  assert.equal(headBtn.disabled, true);
+  assert.match(headBtn.title, /Video 1 is locked/i);
+  assert.equal(tailBtn.disabled, true);
+  assert.match(tailBtn.title, /Video 1 is locked/i);
+
+  const durIn = findAll(et._composerEl, (n) => n.dataset?.durInput === 'b2')[0];
+  const speedBtn = findAll(et._composerEl, (n) => n.dataset?.speedClip === 'b2')[0];
+  const camBtn = findAll(et._composerEl, (n) => n.dataset?.camClip === 'b2')[0];
+  const memBtn = findAll(et._composerEl, (n) => n.dataset?.memClip === 'b2')[0];
+  assert.ok(durIn, 'durIn is rendered');
+  assert.ok(speedBtn, 'speedBtn is rendered');
+  assert.ok(camBtn, 'camBtn is rendered');
+  assert.ok(memBtn, 'memBtn is rendered');
+  assert.equal(durIn.disabled, true);
+  assert.match(durIn.title, /Video 1 is locked/i);
+  assert.equal(speedBtn.disabled, true);
+  assert.match(speedBtn.title, /Video 1 is locked/i);
+  assert.equal(camBtn.disabled, true);
+  assert.match(camBtn.title, /Video 1 is locked/i);
+  assert.equal(memBtn.disabled, true);
+  assert.match(memBtn.title, /Video 1 is locked/i);
+
+  // Calling popovers directly on locked clip returns early and shows toast
   const anchor = document.createElement('button');
-  et._openExtendPopover(0, 'tail', anchor);
+  et._openExtendPopover(1, 'tail', anchor);
   assert.equal(et._activePopover, null, 'extend popover does not open for locked clip');
   assert.match(toasts.at(-1) ?? '', /Video 1 is locked/i);
 
+  toasts.length = 0;
+  et._openSpeedPopover(1, anchor);
+  assert.equal(et._activePopover, null, 'speed popover does not open for locked clip');
+  assert.match(toasts.at(-1) ?? '', /Video 1 is locked/i);
+
+  toasts.length = 0;
+  et._openCameraPopover(1, null, anchor);
+  assert.equal(et._activePopover, null, 'camera popover does not open for locked clip');
+  assert.match(toasts.at(-1) ?? '', /Video 1 is locked/i);
+
+  toasts.length = 0;
+  et._openMemoryModePopover(1, null, anchor);
+  assert.equal(et._activePopover, null, 'memory mode popover does not open for locked clip');
+  assert.match(toasts.at(-1) ?? '', /Video 1 is locked/i);
+
+  // Try Again seed-roll on locked clip is blocked before mutating video.seed
+  const goBtn = findAll(et._composerEl, (n) => n.dataset?.goClip === 'b2')[0];
+  assert.ok(goBtn, 'goBtn is rendered');
+  toasts.length = 0;
+  goBtn.dispatchEvent(new Event('click'));
+  await Promise.resolve();
+  assert.equal(editor.state.boxes[1].seed, 12345, 'Try Again does not mutate seed on locked clip');
+  assert.match(toasts.at(-1) ?? '', /Video 1 is locked/i);
+
   et.destroy?.();
+  editor.destroy();
+});
+
+test('PromptFormPanel disables controls on locked tracks and guards Use typed dialogue', async () => {
+  const state = makeMultitrackState();
+  state.boxes[0].dialogue = 'auto';
+  tracks.setTrackLocked(state, 'v1', true);
+  const { editor, toasts } = await createEditorHarness(state);
+  editor.select(0);
+  editor.renderPanel();
+  const form = editor.ensurePromptForm();
+
+  assert.ok(form, 'promptForm is mounted');
+  assert.equal(form._isLocked(), true);
+  form.render();
+  assert.equal(form.root.disabled, true, 'PromptFormPanel fieldset disabled on locked track');
+
+  // Force recording cues present so "Use typed dialogue" button renders
+  form._hasRecordingCues = () => true;
+  form.section = 'shots';
+  form.render();
+  const dlgBtn = findAll(form.root, (n) => n.tagName === 'BUTTON' && n.textContent === 'Use typed dialogue')[0];
+  assert.ok(dlgBtn, 'Use typed dialogue button rendered');
+  assert.equal(dlgBtn.disabled, true, 'Use typed dialogue button disabled on locked track');
+
+  // Direct handler invocation still blocked by track lock
+  toasts.length = 0;
+  dlgBtn.disabled = false;
+  dlgBtn.dispatchEvent(new Event('click'));
+  assert.notEqual(editor.state.boxes[0].dialogue, 'manual', 'dialogue not mutated on locked track');
+  assert.match(toasts.at(-1) ?? '', /Video 1 is locked/i);
+
+  // Switching to unlocked clip re-enables PromptFormPanel
+  editor.select(2);
+  editor.renderPanel();
+  form.render();
+  assert.equal(form._isLocked(), false);
+  assert.equal(form.root.disabled, false);
+
+  editor.destroy();
+});
+
+test('Clip Inspector subsections (LoRAs, bridge, cut transition, refmod, memory) reflect and guard track lock', async () => {
+  const state = makeMultitrackState();
+  state.boxes[1].cut = true;
+  state.boxes[1].memory = 'scene';
+  state.boxes[1].lora_overrides = [{ name: 'style.safetensors', strength_model: 1.0, enabled: true }];
+  tracks.setTrackLocked(state, 'v1', true);
+  const { editor, toasts } = await createEditorHarness(state);
+  editor.select(1);
+  editor.activeTab = 'box';
+  editor.renderPanel();
+
+  // LoRA section disabled & setClipLorasEnabled / addClipLoraOverride blocked
+  assert.equal(editor.loraSection.head.disabled, true, 'LoRA switch disabled on locked clip');
+  assert.match(editor.loraSection.head.title, /Video 1 is locked/i);
+  toasts.length = 0;
+  assert.equal(editor.setClipLorasEnabled(false, 1), false);
+  assert.equal(editor.state.boxes[1].lora_overrides.length, 1);
+  assert.match(toasts.at(-1) ?? '', /Video 1 is locked/i);
+
+  toasts.length = 0;
+  editor.loraChoices = ['other.safetensors'];
+  await editor.addClipLoraOverride('other.safetensors');
+  assert.equal(editor.state.boxes[1].lora_overrides.length, 1);
+  assert.match(toasts.at(-1) ?? '', /Video 1 is locked/i);
+
+  // Bridge & Cut Transition switches disabled & handlers guarded
+  assert.equal(editor.bridgeDetails.head.disabled, true, 'Bridge switch disabled on locked clip');
+  assert.match(editor.bridgeDetails.head.title, /Video 1 is locked/i);
+  assert.equal(editor.cutTransitionDetails.head.disabled, true, 'Cut transition switch disabled on locked clip');
+  assert.match(editor.cutTransitionDetails.head.title, /Video 1 is locked/i);
+  toasts.length = 0;
+  editor.toggleCutTransition(true);
+  assert.equal(editor.state.boxes[1].cut_transition, undefined);
+  assert.match(toasts.at(-1) ?? '', /Video 1 is locked/i);
+
+  // Refmod section disabled with lock tooltip
+  assert.equal(editor.refmodSection.head.disabled, true, 'Refmod section disabled on locked clip');
+  assert.match(editor.refmodSection.head.title, /Video 1 is locked/i);
+
+  // Memory subsection disabled & mode change guarded
+  editor.renderMemory();
+  assert.ok(editor._memoryShell, 'memory shell rendered');
+  assert.equal(editor._memoryShell.mode.disabled, true, 'memory mode select disabled on locked clip');
+  toasts.length = 0;
+  editor._memoryShell.mode.value = 'scene_tail';
+  editor._memoryShell.mode.dispatchEvent(new Event('change'));
+  assert.equal(editor.state.boxes[1].memory, 'scene', 'memory mode not mutated on locked clip');
+  assert.match(toasts.at(-1) ?? '', /Video 1 is locked/i);
+
   editor.destroy();
 });
 

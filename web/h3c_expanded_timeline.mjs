@@ -8559,11 +8559,20 @@ export class ExpandedTimeline {
     const secCount = this._composerEl.querySelector?.(`[data-sec-count="${box.id}"]`);
     if (secCount) setText(secCount, `· ${summary.sections.count} of ${summary.sections.total} written`);
 
+    const readOnly = (editor.readOnly?.length ?? 0) > 0;
+    const trackLocked = tracks.isBoxOnLockedTrack(state, box);
+    const trackLockMsg = trackLocked ? tracks.trackLockedMessage(state, box.track) : '';
+
     const activeShotCam = summary.shots[this._activeShotIdx]?.cameraLabel || summary.cameraLabel || 'Any';
     const camBtn = this._composerEl.querySelector?.(`[data-cam-clip="${box.id}"]`);
     const camVal = camBtn?.querySelector?.('.h3cet-chip-v');
     if (camVal) setText(camVal, activeShotCam);
-    if (camBtn) camBtn.title = `Camera: ${activeShotCam === 'Any' ? 'Choose framing & movement' : activeShotCam}`;
+    if (camBtn) {
+      camBtn.disabled = readOnly || trackLocked;
+      camBtn.title = trackLocked
+        ? trackLockMsg
+        : `Camera: ${activeShotCam === 'Any' ? 'Choose framing & movement' : activeShotCam}`;
+    }
 
     const durIn = this._composerEl.querySelector?.(`[data-dur-input="${box.id}"]`);
     if (durIn) {
@@ -8574,6 +8583,9 @@ export class ExpandedTimeline {
       const isRetimed = model.isClipRetimed(box);
       const maxF = (isTrimmed || isRetimed) ? model.maxVisibleFramesByTrim(state, idx) : model.maxFrames(state);
       durIn.max = model.seconds(maxF);
+      durIn.disabled = readOnly || trackLocked || box.imported === true;
+      if (trackLocked) durIn.title = trackLockMsg;
+      else if (durIn.title) durIn.title = '';
       if (durIn !== activeEl) {
         const nextSec = model.seconds(model.visibleFrames(state, idx));
         if (durIn.value !== nextSec) durIn.value = nextSec;
@@ -8582,21 +8594,22 @@ export class ExpandedTimeline {
 
     const speedBtn = this._composerEl.querySelector?.(`[data-speed-clip="${box.id}"]`);
     if (speedBtn) {
-      const readOnly = (editor.readOnly?.length ?? 0) > 0;
       const isRetimed = model.isClipRetimed(box);
       const badge = isRetimed ? model.formatRetimeBadge(box) : '1×';
       speedBtn.classList.toggle('is-retimed', isRetimed);
       speedBtn.classList.toggle('is-open', this._activePopover?.key === `speed:${box.id}`);
-      speedBtn.disabled = readOnly || Boolean(box.freeze);
+      speedBtn.disabled = readOnly || trackLocked || Boolean(box.freeze);
       speedBtn.setAttribute('aria-label', `Speed & reverse: ${badge}`);
       speedBtn.setAttribute('aria-expanded', String(this._activePopover?.key === `speed:${box.id}`));
       speedBtn.title = readOnly
         ? 'Timeline is read-only — speed and reverse are disabled.'
-        : box.freeze
-          ? 'Speed and reverse are unavailable on freeze clips.'
-          : isRetimed
-            ? `Clip retime: ${badge}${model.clipSpeed(box) !== 1 && !model.clipAudioPitchPreserve(box) ? ' (varispeed)' : ''}. Click to edit or reset speed & reverse.`
-            : 'Clip speed & reverse (1×). Non-destructive CPU retiming.';
+        : trackLocked
+          ? trackLockMsg
+          : box.freeze
+            ? 'Speed and reverse are unavailable on freeze clips.'
+            : isRetimed
+              ? `Clip retime: ${badge}${model.clipSpeed(box) !== 1 && !model.clipAudioPitchPreserve(box) ? ' (varispeed)' : ''}. Click to edit or reset speed & reverse.`
+              : 'Clip speed & reverse (1×). Non-destructive CPU retiming.';
       const speedLbl = speedBtn.querySelector?.('.h3cet-speed-chip-lbl');
       if (speedLbl) setText(speedLbl, badge);
     }
@@ -8609,6 +8622,10 @@ export class ExpandedTimeline {
         ?? 'nothing';
       memBtn.dataset.memMode = mode;
       memBtn.className = `h3cet-chip h3cet-chip-mem mem-${mode}`;
+      memBtn.disabled = readOnly || trackLocked;
+      memBtn.title = trackLocked
+        ? trackLockMsg
+        : 'What earlier clips this clip remembers — click for visual modes';
       const memVal = memBtn.querySelector?.('.h3cet-chip-v');
       if (memVal) setText(memVal, phrase);
     }
@@ -9205,6 +9222,8 @@ export class ExpandedTimeline {
           : isTrimmed
             ? `Trimmed visible length (up to ${model.seconds(maxF)} s non-destructively; edit Rendered frames in More to re-render).`
             : `Up to ${model.seconds(maxF)} s. Snaps to the H3 frame grid unless Exact is on.`;
+    const trackLocked = tracks.isBoxOnLockedTrack(state, box);
+    const trackLockMsg = trackLocked ? tracks.trackLockedMessage(state, box.track) : '';
     const durIn = el('input');
     durIn.type = 'number';
     durIn.step = '0.5';
@@ -9214,10 +9233,19 @@ export class ExpandedTimeline {
     durIn.dataset.durInput = box.id;
     durIn.setAttribute('aria-label', 'Length (seconds)');
     durIn.value = model.seconds(visFrames);
-    durIn.disabled = readOnly || isImported;
+    durIn.disabled = readOnly || trackLocked || isImported;
+    if (trackLocked) {
+      durIn.title = trackLockMsg;
+      durChip.title = trackLockMsg;
+    }
     markCommittedNumberInput(durIn);
     durIn.addEventListener('change', () => {
       if (readOnly || isImported || editor.promptDraftsReady?.() === false) return;
+      if (editor.guardTrackLock?.(box) === false) {
+        durIn.value = model.seconds(model.visibleFrames(state, idx));
+        markCommittedNumberInput(durIn);
+        return;
+      }
       const secs = Number(durIn.value);
       if (!Number.isFinite(secs) || secs <= 0) {
         durIn.value = model.seconds(model.visibleFrames(state, idx));
@@ -9253,14 +9281,16 @@ export class ExpandedTimeline {
     speedBtn.setAttribute('aria-haspopup', 'dialog');
     speedBtn.setAttribute('aria-expanded', String(speedPopOpen));
     speedBtn.setAttribute('aria-label', `Speed & reverse: ${speedBadge}`);
-    speedBtn.disabled = readOnly || Boolean(box.freeze);
+    speedBtn.disabled = readOnly || trackLocked || Boolean(box.freeze);
     speedBtn.title = readOnly
       ? 'Timeline is read-only — speed and reverse are disabled.'
-      : box.freeze
-        ? 'Speed and reverse are unavailable on freeze clips.'
-        : isRetimed
-          ? `Clip retime: ${speedBadge}${model.clipSpeed(box) !== 1 && !model.clipAudioPitchPreserve(box) ? ' (varispeed)' : ''}. Click to edit or reset speed & reverse.`
-          : 'Clip speed & reverse (1×). Non-destructive CPU retiming.';
+      : trackLocked
+        ? trackLockMsg
+        : box.freeze
+          ? 'Speed and reverse are unavailable on freeze clips.'
+          : isRetimed
+            ? `Clip retime: ${speedBadge}${model.clipSpeed(box) !== 1 && !model.clipAudioPitchPreserve(box) ? ' (varispeed)' : ''}. Click to edit or reset speed & reverse.`
+            : 'Clip speed & reverse (1×). Non-destructive CPU retiming.';
     const speedLbl = el('span', 'h3cet-speed-chip-lbl', speedBadge);
     speedBtn.append(speedLbl, icon('chevron'));
     speedBtn.addEventListener('click', (e) => {
@@ -9277,8 +9307,6 @@ export class ExpandedTimeline {
       const ctxFrames = editor.host?.context?.() ?? 39;
       const headElig = canGenerativeExtend(state, idx, 'head', { contextFrames: ctxFrames });
       const tailElig = canGenerativeExtend(state, idx, 'tail', { contextFrames: ctxFrames });
-      const trackLocked = tracks.isBoxOnLockedTrack(state, box);
-      const trackLockMsg = trackLocked ? tracks.trackLockedMessage(state, box.track) : '';
 
       const headPopOpen = this._activePopover?.key === `extend:${box.id}`;
       const headBtn = el('button', `h3cet-chip h3cet-chip-extend${headPopOpen && this._extendPopoverDir === 'head' ? ' is-open' : ''}`, '+Head');
@@ -9335,8 +9363,8 @@ export class ExpandedTimeline {
     const camBtn = el('button', 'h3cet-chip h3cet-chip-cam');
     camBtn.type = 'button';
     camBtn.dataset.camClip = box.id;
-    camBtn.title = `Camera: ${activeShotCam || 'Choose framing & movement'}`;
-    camBtn.disabled = readOnly;
+    camBtn.title = trackLocked ? trackLockMsg : `Camera: ${activeShotCam || 'Choose framing & movement'}`;
+    camBtn.disabled = readOnly || trackLocked;
     camBtn.append(
       el('span', 'h3cet-chip-k', 'Camera'),
       el('span', 'h3cet-chip-v', activeShotCam || 'Any'),
@@ -9359,8 +9387,8 @@ export class ExpandedTimeline {
       memBtn.dataset.memClip = box.id;
       memBtn.dataset.memMode = memMode;
       memBtn.setAttribute('aria-haspopup', 'menu');
-      memBtn.title = 'What earlier clips this clip remembers — click for visual modes';
-      memBtn.disabled = readOnly;
+      memBtn.title = trackLocked ? trackLockMsg : 'What earlier clips this clip remembers — click for visual modes';
+      memBtn.disabled = readOnly || trackLocked;
       memBtn.append(
         el('span', 'h3cet-chip-k', 'Remembers'),
         el('span', 'h3cet-chip-v', phrase),
@@ -9432,6 +9460,10 @@ export class ExpandedTimeline {
       const liveSt = editor.videoStatusOf?.(box, video.id) ?? editor.statusOf?.(box);
       const seedMode = video.seed_mode ?? box.seed_mode ?? 'fixed';
       const rollForRetry = liveSt?.status === 'done' && !rebuild && seedMode !== 'randomize';
+      if (rollForRetry && editor.guardTrackLock?.(box) === false) {
+        goBtn.disabled = false;
+        return;
+      }
       const prevSeed = video.seed;
       if (rollForRetry) {
         editor.host?.undoStep?.();
@@ -11372,6 +11404,7 @@ export class ExpandedTimeline {
     if (!box) return;
     const readOnly = (editor.readOnly?.length ?? 0) > 0;
     if (readOnly || box.freeze) return;
+    if (editor.guardTrackLock?.(box) === false) return;
     const boxId = box.id;
     const key = `speed:${boxId}`;
     const resolveLiveAnchor = () => this._composerEl?.querySelector?.(`[data-speed-clip="${boxId}"]`) ?? anchorEl;
@@ -11943,6 +11976,8 @@ export class ExpandedTimeline {
   _openCameraPopover(idx, layerId, anchorEl) {
     const editor = this.editor;
     const box = editor.state.boxes[idx];
+    if (!box) return;
+    if (editor.guardTrackLock?.(box) === false) return;
     const readOnly = (editor.readOnly?.length ?? 0) > 0;
     this._openAnchoredPopover(`cam:${box.id}`, anchorEl, (pop) => {
       const titleRow = el('div', 'h3cet-pop-row');
@@ -11963,6 +11998,7 @@ export class ExpandedTimeline {
     const state = editor?.state;
     const box = state?.boxes?.[idx];
     if (!box) return;
+    if (editor.guardTrackLock?.(box) === false) return;
     const layer = layerId ? (box.layers ?? []).find((l) => l.id === layerId) : null;
     const video = layer ?? box;
     const readOnly = (editor.readOnly?.length ?? 0) > 0;

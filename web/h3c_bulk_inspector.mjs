@@ -1934,7 +1934,10 @@ export class BulkInspector {
         setText(this.lockBannerEl, '');
       }
     }
-    const renderDisabled = blocked
+    const readOnlyBlocked = Boolean(editor._destroyed)
+      || (editor.readOnly?.length ?? 0) > 0
+      || editor.promptDraftsReady?.() === false;
+    const renderDisabled = readOnlyBlocked
       || Boolean(editor.batchBusy)
       || Boolean(editor.queuing)
       || Boolean(editor.host?.feeding?.())

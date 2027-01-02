@@ -8,7 +8,7 @@ import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
 import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=362aef240a07';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=68901e457dac';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=a1f388d2b133';
 import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=f4182389662c';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import * as model from './h3c_timeline_model.mjs?v=a8d94bf08c82';
@@ -38,7 +38,7 @@ import { formatCastChanges } from './h3c_story_client.mjs?v=db42e5830af3';
 import { createContinuityBadge, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=7cdb79cebb32';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=2bba31bcee72';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=0a220fd6149e';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=1433f23cea06';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=24b4e6b2cf0b';
 import { applyCutawayRecipe, cutawayBlockedReason, openCutawayAssistantDialog } from './h3c_cutaway_assistant.mjs?v=81176a644c16';
 import { TimelineIndex } from './h3c_timeline_index.mjs?v=1192f15a77a8';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=6417426bb14a';
@@ -118,7 +118,7 @@ import {
   extractClipAttributes,
   openPasteAttributesDialog,
   selectedBoxIndices,
-} from './h3c_bulk_inspector.mjs?v=0e5129ab19ac';
+} from './h3c_bulk_inspector.mjs?v=8edd44b2f905';
 import {
   applyClipRetimeEdit,
   commitCustomSpeedInput,
@@ -8475,6 +8475,7 @@ export class TimelineEditor {
     if (this.readOnly.length) return false;
     const box = this.state.boxes[index];
     if (!box) return false;
+    if (!this.guardTrackLock(box)) return false;
     if (on) {
       this.ensureLorasLoaded({ force: true });
       if (!Array.isArray(box.lora_overrides) || !box.lora_overrides.length) {
@@ -8494,6 +8495,7 @@ export class TimelineEditor {
     if (this._destroyed || this.readOnly.length) return;
     let box = this.state.boxes[this.selected];
     if (!box) return;
+    if (!this.guardTrackLock(box)) return;
     if (this.loraChoices === null && typeof this.host?.listLoras === 'function') {
       const targetBoxId = box.id;
       const hadOverrides = Array.isArray(box.lora_overrides) && box.lora_overrides.length > 0;
@@ -8503,6 +8505,7 @@ export class TimelineEditor {
       if (this._destroyed || this.readOnly.length || (this.selectedIds?.size > 1)) return;
       box = this.state.boxes[this.selected];
       if (!box || box.id !== targetBoxId) return;
+      if (!this.guardTrackLock(box)) return;
       if (this.loraChoices === null) return;
       if (!hadOverrides && Array.isArray(box.lora_overrides) && box.lora_overrides.length > 0) return;
     }
@@ -8567,13 +8570,13 @@ export class TimelineEditor {
       item.toggle.type = 'checkbox';
       item.toggle.title = 'Enable or disable this LoRA override for this clip';
       item.toggle.addEventListener('change', () => {
-        if (this.readOnly.length || !item.entry) return;
+        if (this.readOnly.length || !item.entry || !this.guardTrackLock(item.box)) return;
         item.entry.enabled = item.toggle.checked;
         this.commit();
       });
 
       item.select.addEventListener('change', () => {
-        if (this.readOnly.length || !item.entry) return;
+        if (this.readOnly.length || !item.entry || !this.guardTrackLock(item.box)) return;
         item.entry.name = item.select.value;
         this.commit();
       });
@@ -8584,7 +8587,7 @@ export class TimelineEditor {
       item.smInput.max = '5';
       item.smInput.title = 'Model strength';
       item.smInput.addEventListener('change', () => {
-        if (this.readOnly.length || !item.entry) return;
+        if (this.readOnly.length || !item.entry || !this.guardTrackLock(item.box)) return;
         const val = Number(item.smInput.value);
         if (!Number.isFinite(val)) return;
         item.entry.strength_model = val;
@@ -8600,7 +8603,7 @@ export class TimelineEditor {
       item.scInput.title = 'Optional CLIP strength — patches H3C_Timeline positive prompt encoding (leave blank for model-only; upstream negative conditioning is unaffected)';
       item.scWrap.title = item.scInput.title;
       item.scInput.addEventListener('change', () => {
-        if (this.readOnly.length || !item.entry) return;
+        if (this.readOnly.length || !item.entry || !this.guardTrackLock(item.box)) return;
         if (item.scInput.value.trim() === '') {
           delete item.entry.strength_clip;
         } else {
@@ -8613,7 +8616,7 @@ export class TimelineEditor {
       item.scWrap.append(item.scLabel, item.scInput);
 
       item.removeBtn = button('Remove', 'Remove LoRA', () => {
-        if (this.readOnly.length || !item.box || !Array.isArray(item.box.lora_overrides)) return;
+        if (this.readOnly.length || !item.box || !Array.isArray(item.box.lora_overrides) || !this.guardTrackLock(item.box)) return;
         item.box.lora_overrides.splice(item.index, 1);
         if (!item.box.lora_overrides.length) {
           delete item.box.lora_overrides;
@@ -8637,14 +8640,15 @@ export class TimelineEditor {
       this._loraCatalog?.close?.();
       return;
     }
-    const locked = this.readOnly.length > 0;
+    const trackLocked = tracks.isBoxOnLockedTrack(this.state, box);
+    const locked = this.readOnly.length > 0 || trackLocked;
     const overrides = Array.isArray(box.lora_overrides) ? box.lora_overrides : [];
     const on = overrides.length > 0 || this._loraOpenForBox === box.id;
     const activeCount = overrides.filter((item) => item?.enabled !== false && item?.name).length;
     this.loraSection.set(on, {
       disabled: locked,
       state: activeCount ? `${activeCount} active` : (on ? 'None' : ''),
-      title: 'Apply per-clip LoRA overrides from models/loras.',
+      title: trackLocked ? tracks.trackLockedMessage(this.state, box.track) : 'Apply per-clip LoRA overrides from models/loras.',
     });
     if (!on) {
       this._loraCatalog?.close?.();
@@ -8878,6 +8882,7 @@ export class TimelineEditor {
 
   // On adds an In-Place Replace (0s), FLF2VA Insert, or Latent Insert bridge when available; off removes it.
   toggleBridge(on) {
+    if (!this.guardTrackLock(this.box())) return;
     if (!on) model.removeBridge(this.state, this.selected);
     else {
       const mode = !this.bridges.blocked('edit') ? 'edit'
@@ -8900,6 +8905,8 @@ export class TimelineEditor {
     const insert = this.bridges.blocked('insert');
     const replace = this.bridges.unavailable() || this.bridges.blocked('replace');
     const why = bridge ? '' : (edit && flf && insert && replace ? edit : '');
+    const trackLocked = tracks.isBoxOnLockedTrack(this.state, box);
+    const lockWhy = trackLocked ? tracks.trackLockedMessage(this.state, box.track) : '';
     let stateText = why;
     if (bridge) {
       if (bridge.bypass === true) stateText = 'Bypassed';
@@ -8908,11 +8915,12 @@ export class TimelineEditor {
       else if (model.isReplacement(bridge)) stateText = 'Replacing around the cut';
       else stateText = `${bridge.frames} frames inserted`;
     }
-    this.bridgeDetails.set(!!bridge, {disabled: this.readOnly.length > 0 || !!why, title: why, state: stateText});
+    this.bridgeDetails.set(!!bridge, {disabled: this.readOnly.length > 0 || trackLocked || !!why, title: lockWhy || why, state: stateText});
     this.renderCutTransitionSwitch();
   }
 
   toggleCutTransition(on) {
+    if (!this.guardTrackLock(this.box())) return;
     if (!on) model.removeCutTransition(this.state, this.selected);
     else model.setCutTransition(this.state, this.selected, { type: 'cross_dissolve', frames: 12 });
     this.commit();
@@ -8925,9 +8933,10 @@ export class TimelineEditor {
     if (!fresh) return;
     const tr = model.cutTransitionOf(this.state, index);
     const label = model.cutTransitionBadgeLabel(tr);
+    const trackLocked = tracks.isBoxOnLockedTrack(this.state, box);
     this.cutTransitionDetails.set(!!tr, {
-      disabled: this.readOnly.length > 0,
-      title: 'Deterministic CPU visual transitions and J/L audio split edits',
+      disabled: this.readOnly.length > 0 || trackLocked,
+      title: trackLocked ? tracks.trackLockedMessage(this.state, box.track) : 'Deterministic CPU visual transitions and J/L audio split edits',
       state: label || 'Hard cut',
     });
   }
@@ -9848,6 +9857,10 @@ export class TimelineEditor {
       mode.addEventListener('change', () => {
         const current = this.video();
         if (!current) return;
+        if (!this.guardTrackLock(this.box())) {
+          mode.value = current.memory || 'off';
+          return;
+        }
         current.memory = mode.value;
         this.commit();
       });
@@ -9855,14 +9868,15 @@ export class TimelineEditor {
       const modeHint = el('p', 'h3ct-hint');
       const sourcesEl = el('p', 'h3ct-hint h3ct-memory-sources');
       const postureWarn = el('div', 'h3ct-row h3ct-memory-posture-warning');
+      const useSceneTailBtn = button('Use Scene tail', 'Anchor memory to the previous clip ending instead of scene-start frame 0', () => {
+        const current = this.video();
+        if (!current || !this.guardTrackLock(this.box())) return;
+        current.memory = 'scene_tail';
+        this.commit();
+      });
       postureWarn.append(
         el('span', 'h3ct-hint problem', 'Same scene pulls frame 0 of the scene start (before earlier continuations). If a character changed pose or blocking since then, switch to Scene tail.'),
-        button('Use Scene tail', 'Anchor memory to the previous clip ending instead of scene-start frame 0', () => {
-          const current = this.video();
-          if (!current) return;
-          current.memory = 'scene_tail';
-          this.commit();
-        }),
+        useSceneTailBtn,
       );
       const selectedWrap = el('div');
       const noEarlierHint = el('p', 'h3ct-hint', 'The first clip has no earlier clip to remember.');
@@ -9899,7 +9913,7 @@ export class TimelineEditor {
       text.setAttribute('aria-label', 'What to remember at this moment');
       const remember = button('Remember', '', () => {
         const current = this.video(), draft = this.memoryDraft;
-        if (!current || !draft) return;
+        if (!current || !draft || !this.guardTrackLock(this.box())) return;
         current.memories ??= [];
         current.memories.push({box: draft.source, frame: draft.frame, label: draft.label.trim()});
         draft.label = '';
@@ -9907,10 +9921,14 @@ export class TimelineEditor {
       });
       const syncReady = () => {
         const current = this.video(), draft = this.memoryDraft;
+        const hostBox = this.box();
+        const isTrackLocked = Boolean(hostBox && tracks.isBoxOnLockedTrack(this.state, hostBox));
+        const isLocked = this.readOnly.length > 0 || isTrackLocked;
         const full = (current?.memories?.length ?? 0) >= MAX_MOMENTS;
         const trimmed = draft?.label?.trim() ?? '';
-        remember.disabled = full || !trimmed;
-        remember.title = full ? `Remove a moment to remember another (maximum ${MAX_MOMENTS})`
+        remember.disabled = isLocked || full || !trimmed;
+        remember.title = isTrackLocked ? tracks.trackLockedMessage(this.state, hostBox.track)
+          : full ? `Remove a moment to remember another (maximum ${MAX_MOMENTS})`
           : trimmed ? 'Remember this moment of the earlier clip with what you typed'
             : 'Type what to remember first';
       };
@@ -9930,7 +9948,7 @@ export class TimelineEditor {
       wrap.append(modeField, modeHint, sourcesEl, postureWarn, selectedWrap);
       root.replaceChildren(wrap);
       this._memoryShell = {
-        wrap, mode, castOpt, modeHint, sourcesEl, postureWarn,
+        wrap, mode, castOpt, modeHint, sourcesEl, postureWarn, useSceneTailBtn,
         selectedWrap, noEarlierHint, selectedBody, picker, pickerSig: '', player, unrenderedHint,
         time, timeHint, text, remember, syncReady, countLabel, emptyMomentsHint, momentsEl, momentRows: [], automaticHint,
       };
@@ -9942,10 +9960,21 @@ export class TimelineEditor {
     }
     if (root.firstChild !== sh.wrap || root.childNodes.length !== 1) root.replaceChildren(sh.wrap);
     sh.wrap.hidden = false;
+    const hostBox = this.box();
+    const trackLocked = Boolean(hostBox && tracks.isBoxOnLockedTrack(this.state, hostBox));
+    const locked = this.readOnly.length > 0 || trackLocked;
+    const lockMsg = trackLocked ? tracks.trackLockedMessage(this.state, hostBox.track) : '';
     const showCast = Boolean(this.state.bible || box.memory === 'cast');
     sh.castOpt.hidden = !showCast;
     sh.castOpt.disabled = !showCast;
     sh.mode.value = box.memory;
+    sh.mode.disabled = locked;
+    sh.mode.title = lockMsg || '';
+    if (sh.useSceneTailBtn) {
+      sh.useSceneTailBtn.disabled = locked;
+      sh.useSceneTailBtn.title = lockMsg || 'Anchor memory to the previous clip ending instead of scene-start frame 0';
+    }
+    sh.text.disabled = locked;
     setText(sh.modeHint, box.memory === 'selected'
       ? 'Up to three moments you pick from earlier clips. On a same-scene cut without speech the clip also sees a '
         + 'trailing replay (up to 22 frames) of the previous shot, or its last 5 frames when someone speaks; a new '
@@ -10027,6 +10056,10 @@ export class TimelineEditor {
       label.addEventListener('change', () => {
         const mem = this.video()?.memories?.[idx];
         if (!mem) return;
+        if (!this.guardTrackLock(this.box())) {
+          label.value = mem.label ?? '';
+          return;
+        }
         mem.label = label.value;
         this.commit();
       });
@@ -10039,13 +10072,13 @@ export class TimelineEditor {
       });
       const removeBtn = button('Remove', 'Forget this moment', () => {
         const current = this.video();
-        if (!current?.memories) return;
+        if (!current?.memories || !this.guardTrackLock(this.box())) return;
         current.memories.splice(idx, 1);
         this.commit();
       });
       row.append(atEl, label, showBtn, removeBtn);
       sh.momentsEl.append(row);
-      sh.momentRows.push({row, atEl, label});
+      sh.momentRows.push({row, atEl, label, removeBtn});
     }
     for (let i = 0; i < sh.momentRows.length; i++) {
       const entry = sh.momentRows[i];
@@ -10057,7 +10090,9 @@ export class TimelineEditor {
       entry.row.hidden = false;
       setText(entry.atEl, `Clip ${clipOf(memory.box) || '?'} · ${at(memory.frame)}`);
       if (document.activeElement !== entry.label && entry.label.value !== (memory.label ?? '')) entry.label.value = memory.label ?? '';
+      entry.label.disabled = locked;
       entry.label.setAttribute('aria-label', `What remembered moment ${i + 1} keeps`);
+      if (entry.removeBtn) entry.removeBtn.disabled = locked;
     }
     const automatic = sources.filter(item => !memories.includes(item));
     sh.automaticHint.hidden = !automatic.length;
@@ -11042,7 +11077,8 @@ export class TimelineEditor {
       if (this.refmodSection) {
         this.refmodSection.hidden = !!layer;
         if (!layer) {
-          const locked = this.readOnly.length > 0;
+          const trackLocked = tracks.isBoxOnLockedTrack(this.state, box);
+          const locked = this.readOnly.length > 0 || trackLocked;
           const on = !!box.flf_refmods;
           const conversion = model.flfConversion(this.state, this.selected, connectedSets, context, renderIndex);
           const blocked = !conversion.ok;
@@ -11053,13 +11089,15 @@ export class TimelineEditor {
             : blocked
               ? (ref2va ? FLF_REFMODS_COPY.unavailableState : FLF_REFMODS_COPY.needsFirstState)
               : ref2va ? FLF_REFMODS_COPY.convertActionState : '';
-          const title = blocked
-            ? conversion.reason
-            : on
-              ? FLF_REFMODS_COPY.turnOffTooltip
-              : ref2va
-                ? FLF_REFMODS_COPY.turnOnFromRefTooltip
-                : (this.refmodFramesField?.title ?? '');
+          const title = trackLocked
+            ? tracks.trackLockedMessage(this.state, box.track)
+            : blocked
+              ? conversion.reason
+              : on
+                ? FLF_REFMODS_COPY.turnOffTooltip
+                : ref2va
+                  ? FLF_REFMODS_COPY.turnOnFromRefTooltip
+                  : (this.refmodFramesField?.title ?? '');
           this.refmodSection.set(on, {disabled, title, state});
           const showProblem = blocked && (on || ref2va);
           if (this.refmodProblemEl) {

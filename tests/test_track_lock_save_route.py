@@ -1,9 +1,13 @@
-"""Unit tests for shared backend track-lock validation and POST /h3c/projects/{id}/save."""
+"""Unit tests for shared backend track-lock validation, project_store.save_current, and POST /h3c/projects/{id}/save."""
 
 import asyncio
 import copy
+import importlib
 import json
+import os
+import shutil
 import sys
+import tempfile
 import types
 import unittest
 from unittest import mock
@@ -104,14 +108,39 @@ class SharedTrackLockValidationTests(unittest.TestCase):
         self.assertEqual(v_del["track_id"], "v1")
 
 
+def _load_project_store_with_temp_db(tmp_dir):
+    """Import h3_continuity.project_store backed by a temporary SQLite studio_db."""
+    fp = types.ModuleType("folder_paths")
+    fp.get_system_user_directory = lambda name: os.path.join(tmp_dir, name)
+    fp.get_output_directory = lambda: os.path.join(tmp_dir, "output")
+    fp.get_input_directory = lambda: os.path.join(tmp_dir, "input")
+    fp.get_temp_directory = lambda: os.path.join(tmp_dir, "temp")
+
+    stub_modules = {"folder_paths": fp}
+    for name in (
+        "h3_continuity.nodes",
+        "h3_continuity.store",
+        "h3_continuity.takes",
+        "h3_continuity.project_archive",
+    ):
+        if name not in sys.modules:
+            mod = types.ModuleType(name)
+            if name == "h3_continuity.store":
+                mod.validate_name = lambda s: s
+            stub_modules[name] = mod
+
+    patcher = mock.patch.dict(sys.modules, stub_modules)
+    patcher.start()
+    for mod_name in ("h3_continuity.studio_db", "h3_continuity.project_store"):
+        if mod_name in sys.modules:
+            del sys.modules[mod_name]
+    studio_db = importlib.import_module("h3_continuity.studio_db")
+    project_store = importlib.import_module("h3_continuity.project_store")
+    return project_store, studio_db, patcher
+
+
 def _import_routes_with_stubs():
     """Import h3_continuity.routes even in offline sandboxes without aiohttp/av/ComfyUI."""
-    try:
-        from h3_continuity import routes
-        return routes
-    except Exception:
-        pass
-
     class _FakeResponse:
         def __init__(self, payload, status=200):
             self.status = status
@@ -176,9 +205,181 @@ def _import_routes_with_stubs():
     with mock.patch.dict(sys.modules, stub_modules):
         if "h3_continuity.routes" in sys.modules:
             del sys.modules["h3_continuity.routes"]
-        import importlib
         routes = importlib.import_module("h3_continuity.routes")
         return routes
+
+
+class ProjectStoreSaveTrackLockTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp_dir = tempfile.mkdtemp(prefix="h3c_track_lock_test_")
+        self.project_store, self.studio_db, self.patcher = _load_project_store_with_temp_db(self.tmp_dir)
+
+    def tearDown(self):
+        for mod_name in ("h3_continuity.project_store", "h3_continuity.studio_db"):
+            sys.modules.pop(mod_name, None)
+        self.patcher.stop()
+        shutil.rmtree(self.tmp_dir, ignore_errors=True)
+
+    def test_first_time_save_normalizes_locked_false(self):
+        first_tl = _base_timeline()
+        first_tl["tracks"][1]["locked"] = False
+
+        res = self.project_store.save_current(
+            "proj-first",
+            title="First",
+            sequence="seq-first",
+            timeline=first_tl,
+            enforce_track_locks=True,
+            _notify=False,
+        )
+        self.assertFalse(res.get("conflict"))
+        self.assertEqual(res["revision"], 1)
+
+        loaded = self.project_store.load_current("proj-first")
+        self.assertIsNotNone(loaded)
+        self.assertNotIn("locked", loaded["timeline"]["tracks"][1])
+        self.assertTrue(loaded["timeline"]["tracks"][0]["locked"])
+
+    def test_save_current_enforces_track_locks_atomically_and_allows_audition_and_unlock(self):
+        base_tl = _base_timeline()
+        first = self.project_store.save_current(
+            "proj-atomic",
+            title="Demo",
+            sequence="seq-atomic",
+            timeline=base_tl,
+            enforce_track_locks=True,
+            _notify=False,
+        )
+        self.assertEqual(first["revision"], 1)
+
+        # 1. Locked video mutation -> conflict track_locked, DB unchanged
+        bad_video = copy.deepcopy(base_tl)
+        bad_video["boxes"][0]["prompt"] = "illegal edit"
+        res_v = self.project_store.save_current(
+            "proj-atomic",
+            title="Demo",
+            sequence="seq-atomic",
+            timeline=bad_video,
+            expected_revision=1,
+            enforce_track_locks=True,
+            _notify=False,
+        )
+        self.assertTrue(res_v.get("conflict"))
+        self.assertEqual(res_v.get("error_code"), "track_locked")
+        self.assertEqual(res_v.get("code"), "track_locked")
+        self.assertEqual(res_v.get("track_id"), "v1")
+        self.assertEqual(res_v.get("track_name"), "Final Video")
+        self.assertEqual(self.project_store.load_current("proj-atomic")["revision"], 1)
+
+        # 2. Locked audio mutation -> conflict track_locked, DB unchanged
+        bad_audio = copy.deepcopy(base_tl)
+        bad_audio["audio_clips"][0]["duration"] = 5.0
+        res_a = self.project_store.save_current(
+            "proj-atomic",
+            title="Demo",
+            sequence="seq-atomic",
+            timeline=bad_audio,
+            expected_revision=1,
+            enforce_track_locks=True,
+            _notify=False,
+        )
+        self.assertTrue(res_a.get("conflict"))
+        self.assertEqual(res_a.get("error_code"), "track_locked")
+        self.assertEqual(res_a.get("track_id"), "a1")
+        self.assertEqual(self.project_store.load_current("proj-atomic")["revision"], 1)
+
+        # 3. Audio mute/solo audition-only change -> succeeds
+        audition_tl = copy.deepcopy(base_tl)
+        audition_tl["audio_clips"][0]["muted"] = True
+        res_mute = self.project_store.save_current(
+            "proj-atomic",
+            title="Demo",
+            sequence="seq-atomic",
+            timeline=audition_tl,
+            expected_revision=1,
+            enforce_track_locks=True,
+            _notify=False,
+        )
+        self.assertFalse(res_mute.get("conflict"))
+        self.assertEqual(res_mute["revision"], 2)
+
+        # 4. Unlocking video track (locked: false) + editing its clip in same save -> succeeds and normalized
+        unlock_tl = copy.deepcopy(audition_tl)
+        unlock_tl["tracks"][0]["locked"] = False
+        unlock_tl["boxes"][0]["prompt"] = "now unlocked"
+        res_ok = self.project_store.save_current(
+            "proj-atomic",
+            title="Demo",
+            sequence="seq-atomic",
+            timeline=unlock_tl,
+            expected_revision=2,
+            enforce_track_locks=True,
+            _notify=False,
+        )
+        self.assertFalse(res_ok.get("conflict"))
+        self.assertEqual(res_ok["revision"], 3)
+        loaded = self.project_store.load_current("proj-atomic")
+        self.assertNotIn("locked", loaded["timeline"]["tracks"][0])
+        self.assertEqual(loaded["timeline"]["boxes"][0]["prompt"], "now unlocked")
+
+    def test_stale_expected_revision_takes_precedence_over_track_locked(self):
+        # Rev 1: initial project with locked v1
+        rev1_tl = _base_timeline()
+        r1 = self.project_store.save_current(
+            "proj-rev",
+            title="Rev Test",
+            sequence="seq-rev",
+            timeline=rev1_tl,
+            enforce_track_locks=True,
+            _notify=False,
+        )
+        self.assertEqual(r1["revision"], 1)
+
+        # Rev 2: another tab updates locked v1 by unlocking+editing+relocking (or updating server state)
+        rev2_tl = copy.deepcopy(rev1_tl)
+        rev2_tl["tracks"][0]["locked"] = False
+        rev2_tl["boxes"][0]["prompt"] = "updated on server"
+        r2a = self.project_store.save_current(
+            "proj-rev",
+            title="Rev Test",
+            sequence="seq-rev",
+            timeline=rev2_tl,
+            expected_revision=1,
+            enforce_track_locks=True,
+            _notify=False,
+        )
+        self.assertEqual(r2a["revision"], 2)
+        rev2_locked = copy.deepcopy(rev2_tl)
+        rev2_locked["tracks"][0]["locked"] = True
+        r2b = self.project_store.save_current(
+            "proj-rev",
+            title="Rev Test",
+            sequence="seq-rev",
+            timeline=rev2_locked,
+            expected_revision=2,
+            enforce_track_locks=True,
+            _notify=False,
+        )
+        self.assertEqual(r2b["revision"], 3)
+
+        # Stale tab (at revision 1) edits ONLY unlocked track v2, still carrying old v1 prompt.
+        # Must get revision conflict with `project` for recovery, NOT misclassified as track_locked!
+        stale_tl = copy.deepcopy(rev1_tl)
+        stale_tl["boxes"][1]["prompt"] = "stale tab unlocked edit"
+        res_stale = self.project_store.save_current(
+            "proj-rev",
+            title="Rev Test",
+            sequence="seq-rev",
+            timeline=stale_tl,
+            expected_revision=1,
+            enforce_track_locks=True,
+            _notify=False,
+        )
+        self.assertTrue(res_stale.get("conflict"))
+        self.assertNotEqual(res_stale.get("error_code"), "track_locked")
+        self.assertEqual(res_stale.get("revision"), 3)
+        self.assertIsInstance(res_stale.get("project"), dict)
+        self.assertEqual(res_stale["project"]["revision"], 3)
 
 
 class ProjectSaveRouteTrackLockTests(unittest.TestCase):
@@ -193,76 +394,48 @@ class ProjectSaveRouteTrackLockTests(unittest.TestCase):
 
         return FakeRequest({"id": pid}, payload)
 
-    def test_project_save_rejects_locked_video_and_audio_edits_and_allows_unlock(self):
+    def test_project_save_route_delegates_enforce_track_locks_and_maps_409(self):
         routes = _import_routes_with_stubs()
-        stored_timeline = _base_timeline()
-        existing_project = {
-            "id": "proj-1",
-            "title": "Demo",
-            "sequence": "seq-1",
-            "revision": 3,
-            "timeline": stored_timeline,
-        }
-        save_calls = []
-
-        def fake_load_current(pid):
-            return copy.deepcopy(existing_project) if pid == "proj-1" else None
+        captured_kwargs = []
 
         def fake_save_current(pid, **kwargs):
-            save_calls.append((pid, copy.deepcopy(kwargs)))
+            captured_kwargs.append((pid, copy.deepcopy(kwargs)))
+            if kwargs.get("timeline", {}).get("trigger_lock"):
+                return {
+                    "id": pid,
+                    "revision": 3,
+                    "conflict": True,
+                    "error": "Final Video is locked.",
+                    "error_code": "track_locked",
+                    "code": "track_locked",
+                    "track_id": "v1",
+                    "track_name": "Final Video",
+                }
             return {"id": pid, "revision": 4, "updated": 100}
 
         async def run_checks():
-            # 1. Mutating clip on locked video track -> HTTP 409 track_locked, save_current not called
-            bad_video = copy.deepcopy(stored_timeline)
-            bad_video["boxes"][0]["prompt"] = "illegal edit"
-            resp_v = await routes.project_save(
-                self._make_request("proj-1", {"title": "Demo", "sequence": "seq-1", "timeline": bad_video})
+            resp_locked = await routes.project_save(
+                self._make_request(
+                    "proj-1",
+                    {"title": "Demo", "sequence": "seq-1", "timeline": {"trigger_lock": True}, "expected_revision": 3},
+                )
             )
-            self.assertEqual(resp_v.status, 409)
-            body_v = json.loads(resp_v.text)
-            self.assertEqual(body_v["error_code"], "track_locked")
-            self.assertEqual(body_v["code"], "track_locked")
-            self.assertEqual(body_v["track_id"], "v1")
-            self.assertEqual(body_v["track_name"], "Final Video")
-            self.assertEqual(len(save_calls), 0)
+            self.assertEqual(resp_locked.status, 409)
+            body = json.loads(resp_locked.text)
+            self.assertEqual(body["error_code"], "track_locked")
+            self.assertEqual(captured_kwargs[-1][1]["enforce_track_locks"], True)
+            self.assertEqual(captured_kwargs[-1][1]["expected_revision"], 3)
 
-            # 2. Mutating audio clip on locked audio track -> HTTP 409 track_locked
-            bad_audio = copy.deepcopy(stored_timeline)
-            bad_audio["audio_clips"][0]["duration"] = 5.0
-            resp_a = await routes.project_save(
-                self._make_request("proj-1", {"title": "Demo", "sequence": "seq-1", "timeline": bad_audio})
-            )
-            self.assertEqual(resp_a.status, 409)
-            body_a = json.loads(resp_a.text)
-            self.assertEqual(body_a["error_code"], "track_locked")
-            self.assertEqual(body_a["track_id"], "a1")
-            self.assertEqual(len(save_calls), 0)
-
-            # 3. Audio mute/solo audition-only change -> HTTP 200
-            audition_tl = copy.deepcopy(stored_timeline)
-            audition_tl["audio_clips"][0]["muted"] = True
-            resp_mute = await routes.project_save(
-                self._make_request("proj-1", {"title": "Demo", "sequence": "seq-1", "timeline": audition_tl})
-            )
-            self.assertEqual(resp_mute.status, 200)
-            self.assertEqual(len(save_calls), 1)
-
-            # 4. Unlocking video track (locked: false) + editing its clip in same save -> HTTP 200 and normalized
-            unlock_tl = copy.deepcopy(stored_timeline)
-            unlock_tl["tracks"][0]["locked"] = False
-            unlock_tl["boxes"][0]["prompt"] = "now unlocked"
             resp_ok = await routes.project_save(
-                self._make_request("proj-1", {"title": "Demo", "sequence": "seq-1", "timeline": unlock_tl})
+                self._make_request(
+                    "proj-1",
+                    {"title": "Demo", "sequence": "seq-1", "timeline": {"version": 1}, "expected_revision": 3},
+                )
             )
             self.assertEqual(resp_ok.status, 200)
-            self.assertEqual(len(save_calls), 2)
-            saved_tl = save_calls[-1][1]["timeline"]
-            self.assertNotIn("locked", saved_tl["tracks"][0])
-            self.assertEqual(saved_tl["boxes"][0]["prompt"], "now unlocked")
+            self.assertEqual(captured_kwargs[-1][1]["enforce_track_locks"], True)
 
-        with mock.patch.object(routes.project_store, "load_current", side_effect=fake_load_current, create=True), \
-             mock.patch.object(routes.project_store, "save_current", side_effect=fake_save_current, create=True):
+        with mock.patch.object(routes.project_store, "save_current", side_effect=fake_save_current, create=True):
             asyncio.run(run_checks())
 
 
