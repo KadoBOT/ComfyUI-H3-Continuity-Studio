@@ -9,15 +9,16 @@ When you pass an explicit `lora_path` to **H3 Scene Memory LoRA** (`H3C_SceneMem
 - **ComfyUI `loras` directories** (`folder_paths.get_folder_paths("loras")`)
 - **Sequence `scene_anchors/` directories** (`<seq_folder>/scene_anchors/` under `h3_sequences`)
 
-Relative `lora_path` values are resolved through ComfyUI's `loras` directories only. Absolute paths are allowed only when their canonical target (`os.path.realpath`) stays inside an allowed `loras` directory or a sequence `scene_anchors/` directory.
+Relative `lora_path` values are resolved first through ComfyUI's `loras` directories (`folder_paths.get_full_path("loras", ...)` and configured `loras` folders), and then fall back to `h3_sequences` directories when the canonical target (`os.path.realpath`) stays inside `<seq_folder>/scene_anchors/`. Absolute paths are allowed only when their canonical target (`os.path.realpath`) stays inside an allowed `loras` directory or a sequence `<seq_folder>/scene_anchors/` directory.
 
 ### Rejected inputs (`ValueError`)
 
-`H3C_SceneMemoryLoRA` raises `ValueError` during input validation or path resolution when `lora_path` violates any of these rules:
+On `H3C_SceneMemoryLoRA`, leaving `lora_path` empty (`""`, the default) or whitespace-only means **no override** (`resolve_explicit_lora_path` returns `("", None)` for normal online TTT / passthrough). Calling `confine_explicit_lora_path` directly rejects empty or whitespace-only strings with `ValueError`, and both reject non-string inputs and any path violating these rules:
 
 | Condition | Result |
 | --- | --- |
-| Empty, whitespace-only, or non-string path | Rejected with `ValueError`. |
+| Non-string path | Rejected with `ValueError` by both `H3C_SceneMemoryLoRA` (`resolve_explicit_lora_path`) and `confine_explicit_lora_path`. |
+| Empty or whitespace-only string | Treated as no override on `H3C_SceneMemoryLoRA` (`resolve_explicit_lora_path` returns `("", None)`); rejected with `ValueError` when calling `confine_explicit_lora_path` directly. |
 | Missing `.safetensors` extension (raw input or resolved target) | Rejected with `ValueError`. |
 | Null bytes (`\x00`) | Rejected with `ValueError`. |
 | Windows device path prefixes (such as `\\?\` or `\\.\`) | Rejected with `ValueError`. |

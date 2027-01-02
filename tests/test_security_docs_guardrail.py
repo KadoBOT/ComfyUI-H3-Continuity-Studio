@@ -31,6 +31,13 @@ CROSS_LINKED_GUIDES = (
     VIDEO_EDITING_DOC,
     TROUBLESHOOTING_DOC,
     API_DOC,
+    TRAINING_README,
+)
+
+UPLOAD_LIMIT_DOCS = (
+    API_DOC,
+    VIDEO_EDITING_DOC,
+    TROUBLESHOOTING_DOC,
 )
 
 
@@ -215,6 +222,12 @@ class SecurityDocsGuardrailTest(unittest.TestCase):
 
         max_bytes = _extract_image_upload_max_bytes(ROUTES_PATH)
         cap_mib = max_bytes // (1024 * 1024)
+        for doc_path in UPLOAD_LIMIT_DOCS:
+            doc_text = doc_path.read_text(encoding="utf-8")
+            rel = doc_path.relative_to(ROOT).as_posix()
+            self.assertIn(f"{cap_mib} MiB", doc_text, f"{rel} must document the active {cap_mib} MiB upload cap")
+            self.assertIn("413", doc_text, f"{rel} must document HTTP 413")
+
         mcp_section = _extract_mcp_tool_section(MCP_DOC.read_text(encoding="utf-8"), "h3_upload_media")
         self.assertIn(f"{cap_mib} MiB", mcp_section, "docs/MCP.md h3_upload_media must document the active MiB cap")
         self.assertIn("413", mcp_section, "docs/MCP.md h3_upload_media must document HTTP 413")
