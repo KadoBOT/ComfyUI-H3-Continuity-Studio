@@ -325,6 +325,18 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Routes**: `GET /view`, `GET /h3c/refmods/thumbnail`, `GET /h3c/api/v1/artifacts/{artifact_id}`, `GET /h3c/api/v1/artifacts/{artifact_id}/download`, `GET /h3c/api/v1/assets/{asset_id}`
 - **Behavior**: Fetches an image from ComfyUI `/view`, a RefMod thumbnail, or a managed asset/artifact and returns native MCP `ImageContent` plus structured metadata so multimodal agents can visually inspect frames, stills, guides, and scene maps directly.
 
+#### `h3_list_luts`
+- **Safety**: `RO`, `IDEM`
+- **Parameters**: none
+- **Routes**: `GET /h3c/api/v1/luts`
+- **Behavior**: Lists validated `.cube` 1D/3D LUTs available in the configured Studio LUT directory with parsed title, dimensionality (`1D` or `3D`), grid size, byte size, and SHA-256 fingerprint.
+
+#### `h3_set_color_grade`
+- **Safety**: `WRITE`, `IDEM`
+- **Parameters**: `target`, `expected_revision`, `scope` (`clip` | `sequence`, default `clip`), `clip_id?`, `exposure?` (`-4.0..4.0`), `contrast?` (`0.0..3.0`), `saturation?` (`0.0..3.0`), `temperature?` (`-1.0..1.0`), `tint?` (`-1.0..1.0`), `lift?` (`[r,g,b]`), `gamma?` (`[r,g,b]`), `gain?` (`[r,g,b]`), `lut_name?`, `lut_intensity?` (`0.0..1.0`), `enabled?`, `reset` (default `false`)
+- **Routes**: `PUT /h3c/api/v1/projects/{project_id}/clips/{clip_id}/color-grade`, `PUT /h3c/api/v1/projects/{project_id}/look-lut`
+- **Behavior**: Sets, updates, or resets non-destructive `clip-edits-1` per-clip primary color grading (`scope="clip"`) or sequence-level `.cube` `look_lut` (`scope="sequence"`) without altering `layout_key()` or invalidating base renders.
+
 ### Takes tools
 
 #### `h3_takes_list`

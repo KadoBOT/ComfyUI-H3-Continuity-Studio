@@ -80,7 +80,7 @@ function findLegacyDocViolations(relPath, content) {
 test('Studio tour and Timeline guides document all live Clip Inspector tabs from h3c_timeline_editor.mjs', () => {
   const editorSource = readRepoFile('web/h3c_timeline_editor.mjs');
   const liveTabs = extractLiveClipInspectorTabs(editorSource);
-  assert.equal(liveTabs.length, 4, `Expected 4 Clip Inspector tabs, got ${JSON.stringify(liveTabs)}`);
+  assert.equal(liveTabs.length, 5, `Expected 5 Clip Inspector tabs, got ${JSON.stringify(liveTabs)}`);
 
   for (const relPath of TAB_INVENTORY_GUIDES) {
     const content = readRepoFile(relPath);

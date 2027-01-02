@@ -9,14 +9,14 @@ import {
   AUDIO_VOLUME_KEYFRAMES_MAX,
   keptCutTransitions,
   isCutTransitionAudioActive,
-} from './h3c_timeline_model.mjs?v=8c63eb7e0297';
-import {applyVideoPitchPreserve} from './h3c_partial_video.mjs?v=5443fe82f2be';
+} from './h3c_timeline_model.mjs?v=0a91e2b5eef3';
+import {applyVideoPitchPreserve} from './h3c_partial_video.mjs?v=b693b58de181';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
 import {timelineAudioParts, resolveWindows, indexAudioParts, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=33fd225a7b54';
-import {icon} from './h3c_icons.mjs?v=614983894ecd';
+import {icon} from './h3c_icons.mjs?v=6ff8fe04aa7e';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindActionButton, syncToggleButton} from './h3c_a11y.mjs?v=07682f0adb7b';
-import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=d7627579d6ab';
+import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=11f41ef22a27';
 import {
   VIEWER_ZOOM_MIN,
   VIEWER_ZOOM_MAX,
@@ -29,6 +29,15 @@ import {
   createGuideSvgElement,
   StageViewportController,
 } from './h3c_stage_viewport.mjs?v=91c4a50e9bc7';
+import {
+  normalizeColorGrade,
+  isColorGradeActive,
+  normalizeLookLut,
+  isLookLutActive,
+  parseCubeLut,
+  buildCssFilterFallback,
+  WebGL2ColorGradeRenderer,
+} from './h3c_color_grade.mjs?v=d78c37bd4682';
 
 export {
   VIEWER_ZOOM_MIN,
@@ -148,6 +157,10 @@ const CSS = `
 .h3csp-video {
   position: absolute; inset: 0; width: 100%; height: 100%;
   object-fit: contain; background: #000;
+}
+.h3csp-grade-canvas {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  object-fit: contain; z-index: 2; pointer-events: none;
 }
 .h3csp-active { opacity: 1; z-index: 2; }
 .h3csp-standby { opacity: 0; z-index: 1; pointer-events: none; }
@@ -1323,6 +1336,8 @@ export function buildSequencePlaylist(state, status, viewUrl, options = {}) {
       if (!stacked && spd !== 1.0) seg.playbackRate = spd;
       if (!stacked && rev) seg.reverse = true;
       if (!stacked && !box.freeze && !pitchPreserve) seg.audioPitchPreserve = false;
+      const boxGrade = normalizeColorGrade(box.color_grade);
+      if (boxGrade && isColorGradeActive(boxGrade)) seg.colorGrade = boxGrade;
       segments.push(seg);
       segmentMeta.push({
         isFirstSpan: spanOffset === 0 && seenCount === 0,
@@ -1580,6 +1595,7 @@ export function buildSequencePlaylist(state, status, viewUrl, options = {}) {
   }
   const key = keyParts.join('');
 
+  const lookLut = normalizeLookLut(state?.look_lut);
   return {
     mode,
     segments,
@@ -1592,6 +1608,7 @@ export function buildSequencePlaylist(state, status, viewUrl, options = {}) {
     totalBoxes,
     hasOverlapApprox,
     hasPendingBridge,
+    ...(lookLut ? {lookLut} : {}),
     clock,
     key,
   };
@@ -1739,6 +1756,13 @@ export class SequencePlayer {
     this._webAudioUnavailable = false;
     this._slotListeners = [];
     this._failedProxyUrls = new Set();
+    this._gradeOverrides = new Map();
+    this._lookLutOverride = undefined;
+    this._gradeBypass = false;
+    this._lutCache = new Map();
+    this._fetchImpl = typeof options.fetchImpl === 'function'
+      ? options.fetchImpl
+      : (typeof fetch === 'function' ? fetch.bind(globalThis) : null);
 
     // Build DOM: .h3csp-root > (.h3csp-stage + .h3csp-controls + hidden .h3csp-audio-bin)
     this.root = document.createElement('div');
@@ -1763,13 +1787,18 @@ export class SequencePlayer {
 
     // Strictly 2 <video> elements (active + standby preloader) with explicit integer width/height.
     this._slots = [this._createVideoSlot(width, height, true), this._createVideoSlot(width, height, false)];
+    this._gradeCanvas = document.createElement('canvas');
+    this._gradeCanvas.className = 'h3csp-grade-canvas';
+    this._gradeCanvas.hidden = true;
+    this._gradeCanvas.setAttribute('aria-hidden', 'true');
+    this._gradeRenderer = new WebGL2ColorGradeRenderer(this._gradeCanvas);
     this._gapOverlay = document.createElement('div');
     this._gapOverlay.className = 'h3csp-gap-overlay';
     this._gapOverlay.hidden = true;
 
     this._guidesSvg = createGuideSvgElement('h3csp-guides');
 
-    this._viewport.append(this._slots[0], this._slots[1], this._gapOverlay, this._guidesSvg);
+    this._viewport.append(this._slots[0], this._slots[1], this._gradeCanvas, this._gapOverlay, this._guidesSvg);
     this._stage.append(this._viewport);
 
     this._viewportController = new StageViewportController({
@@ -2003,8 +2032,19 @@ export class SequencePlayer {
       }
     };
     const onReady = () => {
-      if (video === this._activeSlot()) this._maybePreloadStandby();
+      if (video === this._activeSlot()) {
+        this._maybePreloadStandby();
+        this.renderColorGradeFrame();
+      }
     };
+    const onFrameUpdate = () => {
+      if (video === this._activeSlot() && !this._destroyed) {
+        this.renderColorGradeFrame();
+      }
+    };
+    video.addEventListener('seeked', onFrameUpdate);
+    video.addEventListener('timeupdate', onFrameUpdate);
+    this._slotListeners.push([video, 'seeked', onFrameUpdate], [video, 'timeupdate', onFrameUpdate]);
     const onEnded = () => {
       if (video === this._activeSlot() && this._playing && !this._destroyed) {
         const segments = this.playlist?.segments ?? [];
@@ -3540,6 +3580,7 @@ export class SequencePlayer {
       const clampedLocal = clamp(rawLocal, 0, outputDur);
       this._outputTime = seg.outputStartSec + clampedLocal;
     }
+    this.renderColorGradeFrame();
 
     // Check active playRegion boundary first.
     if (this._region && this._outputTime >= this._region.end - REGION_END_EPSILON_SEC) {
@@ -3657,7 +3698,17 @@ export class SequencePlayer {
 
   updatePlaylist(nextPlaylist) {
     if (!nextPlaylist || this._destroyed) return;
-    if (this.playlist && nextPlaylist.key === this.playlist.key) return;
+    // Always sync non-destructive color grades / look_lut without reloading video slots.
+    if (this.playlist && nextPlaylist.key === this.playlist.key) {
+      this.playlist.lookLut = nextPlaylist.lookLut ?? null;
+      const curSegs = this.playlist.segments ?? [];
+      const nextSegs = nextPlaylist.segments ?? [];
+      for (let i = 0; i < Math.min(curSegs.length, nextSegs.length); i += 1) {
+        curSegs[i].colorGrade = nextSegs[i].colorGrade ?? null;
+      }
+      this.renderColorGradeFrame();
+      return;
+    }
 
     const prevPlaylist = this.playlist;
     const prevTime = this._outputTime;
@@ -3905,9 +3956,141 @@ export class SequencePlayer {
     this._viewportController?.syncLayout();
   }
 
+  // -------------------------------------------------------------------------
+  // Real-time WebGL2 primary color grading & 3D LUT preview (+ CSS fallback)
+  // -------------------------------------------------------------------------
+
+  get webgl2GradingAvailable() {
+    return Boolean(this._gradeRenderer?.webgl2Available);
+  }
+
+  setSegmentGrade(boxId, grade) {
+    if (!boxId || this._destroyed) return;
+    const norm = normalizeColorGrade(grade);
+    if (!norm) this._gradeOverrides.delete(boxId);
+    else this._gradeOverrides.set(boxId, norm);
+    if (norm?.lut_name) this._ensureLutLoaded(norm.lut_name);
+    this.renderColorGradeFrame();
+  }
+
+  setLookLut(lookLut) {
+    if (this._destroyed) return;
+    this._lookLutOverride = normalizeLookLut(lookLut);
+    if (this._lookLutOverride?.lut_name) this._ensureLutLoaded(this._lookLutOverride.lut_name);
+    this.renderColorGradeFrame();
+  }
+
+  setGradeBypass(bypass) {
+    if (this._destroyed) return;
+    this._gradeBypass = Boolean(bypass);
+    this.renderColorGradeFrame();
+  }
+
+  setParsedLut(lutName, parsedLut) {
+    if (!lutName) return;
+    if (parsedLut) this._lutCache.set(lutName, parsedLut);
+    else this._lutCache.delete(lutName);
+    this.renderColorGradeFrame();
+  }
+
+  _effectiveLookLut() {
+    return this._lookLutOverride !== undefined ? this._lookLutOverride : (this.playlist?.lookLut ?? null);
+  }
+
+  _effectiveGradeForSegment(seg) {
+    if (!seg || seg.kind !== 'box') return null;
+    if (seg.boxId && this._gradeOverrides.has(seg.boxId)) {
+      return this._gradeOverrides.get(seg.boxId);
+    }
+    return seg.colorGrade ?? null;
+  }
+
+  _ensureLutLoaded(lutName) {
+    if (!lutName || this._lutCache.has(lutName) || !this._fetchImpl) return;
+    this._lutCache.set(lutName, 'loading');
+    const url = `/h3c/api/v1/luts/${encodeURIComponent(lutName)}`;
+    Promise.resolve(this._fetchImpl(url))
+      .then((res) => (res && res.ok ? res.text() : null))
+      .then((text) => {
+        if (this._destroyed) return;
+        if (!text) {
+          this._lutCache.set(lutName, null);
+          return;
+        }
+        try {
+          const parsed = parseCubeLut(text, {name: lutName});
+          this._lutCache.set(lutName, parsed);
+          this.renderColorGradeFrame();
+        } catch {
+          this._lutCache.set(lutName, null);
+        }
+      })
+      .catch(() => {
+        if (!this._destroyed) this._lutCache.set(lutName, null);
+      });
+  }
+
+  renderColorGradeFrame() {
+    if (this._destroyed || !this._gradeCanvas) return;
+    const segments = this.playlist?.segments ?? [];
+    const seg = segments[this._activeIndex] ?? null;
+    const active = this._activeSlot();
+    const standby = this._standbySlot();
+    if (standby?.style) standby.style.filter = '';
+
+    if (this._gradeBypass || !seg || seg.kind === 'gap' || !active) {
+      this._gradeCanvas.hidden = true;
+      if (active?.style) active.style.filter = '';
+      return;
+    }
+
+    const grade = this._effectiveGradeForSegment(seg);
+    const lookLut = this._effectiveLookLut();
+    const gradeActive = isColorGradeActive(grade);
+    const lookActive = isLookLutActive(lookLut);
+
+    if (!gradeActive && !lookActive) {
+      this._gradeCanvas.hidden = true;
+      if (active.style) active.style.filter = '';
+      return;
+    }
+
+    if (gradeActive && grade?.lut_name) this._ensureLutLoaded(grade.lut_name);
+    if (lookActive && lookLut?.lut_name) this._ensureLutLoaded(lookLut.lut_name);
+
+    const clipLutObj = gradeActive && grade?.lut_name ? this._lutCache.get(grade.lut_name) : null;
+    const lookLutObj = lookActive && lookLut?.lut_name ? this._lutCache.get(lookLut.lut_name) : null;
+    const clipLut = clipLutObj && clipLutObj !== 'loading' ? clipLutObj : null;
+    const lookLutParsed = lookLutObj && lookLutObj !== 'loading' ? lookLutObj : null;
+
+    if (this._gradeRenderer?.webgl2Available) {
+      const rendered = this._gradeRenderer.renderFrame(active, {
+        grade: gradeActive ? grade : null,
+        clipLut,
+        lookLut: lookLutParsed,
+        lookLutIntensity: lookActive ? Number(lookLut.lut_intensity ?? 1) : 0,
+      });
+      if (rendered) {
+        this._gradeCanvas.hidden = false;
+        if (active.style) active.style.filter = '';
+        return;
+      }
+    }
+
+    // Graceful CSS filter fallback when WebGL2 is unavailable or video frame not yet decoded
+    this._gradeCanvas.hidden = true;
+    if (active.style) {
+      active.style.filter = gradeActive ? buildCssFilterFallback(grade) : '';
+    }
+  }
+
   destroy() {
     this._destroyed = true;
     this.release();
+    this._gradeRenderer?.destroy();
+    this._gradeRenderer = null;
+    this._lutCache.clear();
+    this._gradeOverrides.clear();
     this._viewportController?.destroy();
     this._viewportController = null;
     for (const chain of this._videoNodes.values()) {

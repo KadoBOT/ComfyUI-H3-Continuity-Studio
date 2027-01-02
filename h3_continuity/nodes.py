@@ -3852,9 +3852,11 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
             seam_samples=seam_samples,
             clip_spans=clip_spans,
         )
+    from . import timeline as rules
+    has_grades = timeline is not None and rules.has_active_color_grades(timeline)
     window_scenes = (
         sequence_mastering.window_scenes_for_ordered_parts(video_ordered, timeline=timeline)
-        if sequence_mastering.is_video_active(mastering_opts)
+        if (sequence_mastering.is_video_active(mastering_opts) or has_grades)
         else None
     )
     from . import export_seams
@@ -3867,7 +3869,7 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
             "segment_indices": [seg["index"] for seg in segments] if has_range else None,
             "bridges": [copy.deepcopy(entry) for entry in [*spliced, *replaced]], "sources": sources,
             "fingerprint": fingerprint, "master_fingerprint": master_fingerprint,
-            "build_fingerprint": sequence_mastering.cache_tag(fingerprint, mastering_opts),
+            "build_fingerprint": sequence_mastering.cache_tag(fingerprint, mastering_opts, timeline=timeline),
             "mastering": mastering_opts, "window_scenes": window_scenes,
             "has_soundtrack": bool(soundtrack), "ordered": copy.deepcopy(ordered), "timeline": timeline,
             "blend_seams": blend_seams, "preset": preset, "has_active_seams": has_active_seams,
@@ -4075,9 +4077,16 @@ def _finish_full_video(plan):
     }
     if seams and any(item is not None for item in seams):
         kwargs["seams"] = seams
-    if sequence_mastering.is_video_active(mastering_opts):
+    from . import timeline as rules
+    plan_tl = plan.get("timeline")
+    plan_has_grades = plan_tl is not None and rules.has_active_color_grades(plan_tl)
+    if sequence_mastering.is_video_active(mastering_opts) or plan_has_grades:
         kwargs["color_match"] = mastering_opts["color_match"]
         kwargs["window_scenes"] = plan.get("window_scenes")
+        if plan_tl is not None:
+            plan_look = rules.timeline_look_lut(plan_tl)
+            if plan_look is not None:
+                kwargs["look_lut"] = plan_look
     if transitions and any(item is not None for item in transitions):
         kwargs["transitions"] = transitions
     if caption_renderer is not None:

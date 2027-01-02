@@ -1139,15 +1139,16 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
             mixed=sound,
             stem_format=spec.get('stem_format', 'wav'),
         )
+    has_grades = rules.has_active_color_grades(parsed) if parsed is not None else False
     row_graders = (
         sequence_mastering.prepare_track_row_graders(
             folder, video_rows, entries, sig_by_id, width, height, color, parsed=parsed, color_match=opts['color_match']
         )
-        if sequence_mastering.is_video_active(opts)
+        if (sequence_mastering.is_video_active(opts) or has_grades)
         else None
     )
     ext = spec.get('extension', '.mp4')
-    file_key = sequence_mastering.cache_tag(key, opts)
+    file_key = sequence_mastering.cache_tag(key, opts, timeline=parsed)
     filename = f'tracks@{file_key}{ext}'
     path = os.path.join(folder, filename)
     temporary = path+f'.{threading.get_ident()}.tmp{ext}'
@@ -1248,7 +1249,7 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                             rgb = next(streams[row['sources'][0]['id']])
                         else:
                             rgb = sum(next(streams[s['id']]) * np.float32(s['weight']) for s in row['sources'])
-                        if row_grader is not None and (not row_grader.is_identity or (row_grader.boundary_ramp_frames > 0 and pos < row_grader.boundary_ramp_frames)):
+                        if row_grader is not None and (not row_grader.is_identity or row_grader.has_user_grade or (row_grader.boundary_ramp_frames > 0 and pos < row_grader.boundary_ramp_frames)):
                             rgb = row_grader.grade_in_space(rgb, target_space, color, frame_idx=pos, total_frames=out_count)
                         if incoming_gain != 1.0 and decay_pos < decay_len:
                             w_decay = 0.5 * (1.0 + math.cos(math.pi * (decay_pos + 1) / (decay_len + 1)))
@@ -1447,7 +1448,7 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
             and sequence_mastering.options_match(saved.get('mastering'), mastering)):
         return saved, False, saved.get('note', '')
     opts = sequence_mastering.normalize_options(mastering)
-    build_key = sequence_mastering.cache_tag(key, opts)
+    build_key = sequence_mastering.cache_tag(key, opts, timeline=parsed)
     job_key = (os.path.normcase(folder), mode, quality if spec.get('is_default_mp4', True) else f'delivery:{key[:12]}')
     with _LOCK:
         job = _JOBS.get(job_key) or {}

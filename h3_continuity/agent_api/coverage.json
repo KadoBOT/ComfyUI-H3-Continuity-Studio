@@ -117,6 +117,17 @@
         "h3_job_status"
       ]
     },
+    "GET /h3c/api/v1/luts": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_list_luts"
+      ]
+    },
+    "GET /h3c/api/v1/luts/{lut_name}": {
+      "status": "ui_only",
+      "tools": [],
+      "reason": "Streams raw .cube LUT file text to the browser WebGL2 live viewer preview renderer"
+    },
     "GET /h3c/api/v1/projects": {
       "status": "mcp_covered",
       "tools": [
@@ -906,6 +917,18 @@
         "h3_timeline_edit"
       ]
     },
+    "PUT /h3c/api/v1/projects/{project_id}/clips/{clip_id}/color-grade": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_set_color_grade"
+      ]
+    },
+    "PUT /h3c/api/v1/projects/{project_id}/look-lut": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_set_color_grade"
+      ]
+    },
     "PUT /h3c/cast-assets/{id}": {
       "status": "mcp_covered",
       "tools": [
@@ -1448,6 +1471,17 @@
         "h3_save_cast_asset",
         "h3_delete_cast_asset",
         "h3_import_cast_assets"
+      ],
+      "source": "docs/MCP.md"
+    },
+    "color_grading": {
+      "exposure": "tools",
+      "skills": [
+        "h3-continuity-editing"
+      ],
+      "tools": [
+        "h3_list_luts",
+        "h3_set_color_grade"
       ],
       "source": "docs/MCP.md"
     },

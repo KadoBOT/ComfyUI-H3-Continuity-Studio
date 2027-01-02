@@ -298,11 +298,17 @@ def _encode_partial(folder, name, parsed, source, found, rendered_count, fingerp
         kwargs["preset"] = preset
     if blend_seams and any(item is not None for item in merged_seams):
         kwargs["seams"] = merged_seams
-    if sequence_mastering.is_video_active(opts):
+    from . import timeline as _rules
+    has_grades = parsed is not None and _rules.has_active_color_grades(parsed)
+    if sequence_mastering.is_video_active(opts) or has_grades:
         kwargs["color_match"] = opts["color_match"]
         kwargs["window_scenes"] = sequence_mastering.window_scenes_for_partial(
             found, window_part_indices, timeline=parsed
         )
+        if parsed is not None:
+            partial_look = _rules.timeline_look_lut(parsed)
+            if partial_look is not None:
+                kwargs["look_lut"] = partial_look
     if stage_only:
         kwargs["stage_only"] = True
     written, note = media.build_full_video(os.path.join(folder, f"{name}_partial.mp4"), windows, audio, crf, **kwargs)
@@ -388,7 +394,7 @@ def start_build(folder, name, parsed, manifest, done, soundtrack, crf, *, blend_
             and os.path.isfile(os.path.join(folder, record["file"]))
             and sequence_mastering.options_match(record.get("mastering"), opts)):
         return record, False, ""
-    build_fp = sequence_mastering.cache_tag(fingerprint, opts)
+    build_fp = sequence_mastering.cache_tag(fingerprint, opts, timeline=parsed)
     job_key = os.path.normcase(folder)
     with _LOCK:
         job = _JOBS.get(job_key) or {}

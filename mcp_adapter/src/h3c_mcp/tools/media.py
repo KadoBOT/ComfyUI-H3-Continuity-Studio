@@ -234,3 +234,141 @@ class MediaTools(ToolGroup):
             ],
             structured_content=meta,
         )
+
+    @studio_tool(
+        'h3_list_luts',
+        read_only=True,
+        destructive=False,
+        idempotent=True,
+        open_world=False,
+        routes=('GET /h3c/api/v1/luts',),
+    )
+    def h3_list_luts(self) -> dict[str, Any]:
+        """List validated `.cube` 1D/3D LUTs available in the configured Studio LUT directory."""
+        return self.client.json(PREFIX + '/luts')
+
+    @studio_tool(
+        'h3_set_color_grade',
+        read_only=False,
+        destructive=False,
+        idempotent=True,
+        open_world=False,
+        routes=(
+            'PUT /h3c/api/v1/projects/{project_id}/clips/{clip_id}/color-grade',
+            'PUT /h3c/api/v1/projects/{project_id}/look-lut',
+        ),
+    )
+    def h3_set_color_grade(
+        self,
+        target: Target,
+        expected_revision: dict[str, StrictInt],
+        scope: Literal['clip', 'sequence'] = 'clip',
+        clip_id: str | None = None,
+        exposure: float | None = Field(default=None, ge=-4.0, le=4.0),
+        contrast: float | None = Field(default=None, ge=0.0, le=3.0),
+        saturation: float | None = Field(default=None, ge=0.0, le=3.0),
+        temperature: float | None = Field(default=None, ge=-1.0, le=1.0),
+        tint: float | None = Field(default=None, ge=-1.0, le=1.0),
+        lift: list[float] | None = None,
+        gamma: list[float] | None = None,
+        gain: list[float] | None = None,
+        lut_name: str | None = None,
+        lut_intensity: float | None = Field(default=None, ge=0.0, le=1.0),
+        enabled: bool | None = None,
+        reset: bool = False,
+    ) -> dict[str, Any]:
+        """Set, update, or reset non-destructive per-clip primary color grading or sequence-level `.cube` look_lut."""
+        if scope == 'clip' and (not isinstance(clip_id, str) or not clip_id.strip()):
+            raise StudioError('clip_id is required when scope="clip".', code='invalid_arguments')
+
+        if scope == 'sequence':
+            look_payload: dict[str, Any] | None = None
+            if not reset and lut_name is not None and lut_name.strip():
+                look_payload = {
+                    'lut_name': lut_name.strip(),
+                    'lut_intensity': 1.0 if lut_intensity is None else float(lut_intensity),
+                    'enabled': True if enabled is None else bool(enabled),
+                }
+            if target.kind == 'managed':
+                rev = expected_revision.get('revision')
+                if type(rev) is not int or rev < 1:
+                    raise StudioError('expected_revision.revision must be a positive integer for managed projects.', code='invalid_arguments')
+                path = PREFIX + '/projects/' + quote(target.project_id, safe='') + '/look-lut'
+                return self.client.json(
+                    path,
+                    method='PUT',
+                    body={'expected_revision': rev, 'look_lut': look_payload, 'reset': bool(reset)},
+                )
+            view = self.post('/h3c/agent/projects/read', {'target': target.wire()})
+            doc = parse_json_object(view['document_json'])
+            tl = doc.setdefault('timeline', {'version': 1, 'boxes': []})
+            if reset or look_payload is None:
+                tl.pop('look_lut', None)
+            else:
+                tl['look_lut'] = look_payload
+                reqs = tl.setdefault('requires', [])
+                if 'clip-edits-1' not in reqs:
+                    reqs.append('clip-edits-1')
+                    reqs.sort()
+            return self.post(
+                '/h3c/agent/projects/save',
+                {'target': target.wire(), 'expected_revision': expected_revision, 'document': doc},
+            )
+
+        grade_patch: dict[str, Any] = {}
+        if not reset:
+            for key, val in (
+                ('exposure', exposure),
+                ('contrast', contrast),
+                ('saturation', saturation),
+                ('temperature', temperature),
+                ('tint', tint),
+                ('lift', lift),
+                ('gamma', gamma),
+                ('gain', gain),
+                ('lut_name', lut_name),
+                ('lut_intensity', lut_intensity),
+                ('enabled', enabled),
+            ):
+                if val is not None:
+                    grade_patch[key] = val
+
+        if target.kind == 'managed':
+            rev = expected_revision.get('revision')
+            if type(rev) is not int or rev < 1:
+                raise StudioError('expected_revision.revision must be a positive integer for managed projects.', code='invalid_arguments')
+            path = (
+                PREFIX
+                + '/projects/'
+                + quote(target.project_id, safe='')
+                + '/clips/'
+                + quote(clip_id.strip(), safe='')
+                + '/color-grade'
+            )
+            return self.client.json(
+                path,
+                method='PUT',
+                body={'expected_revision': rev, 'color_grade': None if reset else grade_patch, 'reset': bool(reset)},
+            )
+
+        view = self.post('/h3c/agent/projects/read', {'target': target.wire()})
+        doc = parse_json_object(view['document_json'])
+        tl = doc.setdefault('timeline', {'version': 1, 'boxes': []})
+        boxes = tl.get('boxes') or []
+        target_box = next((b for b in boxes if isinstance(b, dict) and b.get('id') == clip_id.strip()), None)
+        if target_box is None:
+            raise StudioError(f'Clip {clip_id!r} was not found in timeline.', code='not_found')
+        if reset:
+            target_box.pop('color_grade', None)
+        else:
+            merged = dict(target_box.get('color_grade') or {})
+            merged.update(grade_patch)
+            target_box['color_grade'] = merged
+            reqs = tl.setdefault('requires', [])
+            if 'clip-edits-1' not in reqs:
+                reqs.append('clip-edits-1')
+                reqs.sort()
+        return self.post(
+            '/h3c/agent/projects/save',
+            {'target': target.wire(), 'expected_revision': expected_revision, 'document': doc},
+        )

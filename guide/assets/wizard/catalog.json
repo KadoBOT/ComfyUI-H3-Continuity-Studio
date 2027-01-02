@@ -4354,6 +4354,52 @@
       "description": "Stream-ingest a local external video onto a native sequence (CPU-only), optionally adding/relinking the clip on the timeline."
     },
     {
+      "name": "h3_list_luts",
+      "category": "media",
+      "category_label": "Media & visual review",
+      "routes": [
+        "GET /h3c/api/v1/luts"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [],
+      "description": "List available .cube 1D/3D LUT files in the configured Studio LUT directory with parsed metadata."
+    },
+    {
+      "name": "h3_set_color_grade",
+      "category": "media",
+      "category_label": "Media & visual review",
+      "routes": [
+        "PUT /h3c/api/v1/projects/{project_id}/clips/{clip_id}/color-grade",
+        "PUT /h3c/api/v1/projects/{project_id}/look-lut"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision",
+        "scope",
+        "clip_id",
+        "exposure",
+        "contrast",
+        "saturation",
+        "temperature",
+        "tint",
+        "lift",
+        "gamma",
+        "gain",
+        "lut_name",
+        "lut_intensity",
+        "enabled",
+        "reset"
+      ],
+      "description": "Set, update, bypass, or reset a non-destructive per-clip primary color grade and .cube 3D LUT or sequence-wide look_lut."
+    },
+    {
       "name": "h3_inspect_audio",
       "category": "host",
       "category_label": "Host & discovery",
@@ -6227,9 +6273,20 @@
         ],
         "tools": [],
         "source": "docs/research/2026-11-08-mcp-capability-audit.md"
+      },
+      "color_grading": {
+        "exposure": "tools",
+        "skills": [
+          "h3-continuity-editing"
+        ],
+        "tools": [
+          "h3_list_luts",
+          "h3_set_color_grade"
+        ],
+        "source": "docs/MCP.md"
       }
     },
-    "route_count": 144
+    "route_count": 148
   },
   "guided": {
     "goals": [

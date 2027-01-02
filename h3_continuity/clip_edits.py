@@ -17,6 +17,37 @@ DEFAULT_CLIP_SPEED = 1.0
 MIN_CLIP_SPEED = 0.25
 MAX_CLIP_SPEED = 4.0
 
+DEFAULT_COLOR_GRADE: dict[str, Any] = {
+    "exposure": 0.0,
+    "contrast": 1.0,
+    "saturation": 1.0,
+    "temperature": 0.0,
+    "tint": 0.0,
+    "lift": [0.0, 0.0, 0.0],
+    "gamma": [1.0, 1.0, 1.0],
+    "gain": [1.0, 1.0, 1.0],
+    "lut_name": None,
+    "lut_intensity": 1.0,
+    "enabled": True,
+}
+
+COLOR_GRADE_SCALAR_RANGES: dict[str, tuple[float, float]] = {
+    "exposure": (-4.0, 4.0),
+    "contrast": (0.0, 3.0),
+    "saturation": (0.0, 3.0),
+    "temperature": (-1.0, 1.0),
+    "tint": (-1.0, 1.0),
+    "lut_intensity": (0.0, 1.0),
+}
+
+COLOR_GRADE_RGB_RANGES: dict[str, tuple[float, float]] = {
+    "lift": (-1.0, 1.0),
+    "gamma": (0.1, 4.0),
+    "gain": (0.0, 4.0),
+}
+
+_GRADE_EPS = 1e-6
+
 
 def _is_int(value: Any) -> bool:
     return type(value) is int
@@ -24,6 +55,163 @@ def _is_int(value: Any) -> bool:
 
 def _is_finite_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and type(value) is not bool and math.isfinite(value)
+
+
+def validate_lut_name(raw: Any, label: str = "lut_name") -> str | None:
+    """Validate a `.cube` LUT filename, rejecting path traversal and unsafe characters."""
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise ValueError(f"{label} must be a string or null")
+    name = raw.strip()
+    if not name:
+        return None
+    if "\x00" in name or "/" in name or "\\" in name or ".." in name:
+        raise ValueError(f"{label} must be a plain .cube filename without path separators or '..'")
+    if name in (".", "..") or name.startswith("."):
+        raise ValueError(f"{label} must not start with '.'")
+    if not name.lower().endswith(".cube"):
+        raise ValueError(f"{label} must end with '.cube'")
+    if len(name) > 255:
+        raise ValueError(f"{label} is too long")
+    return name
+
+
+def _normalize_rgb_triplet(raw: Any, default: list[float], bounds: tuple[float, float], label: str) -> list[float]:
+    if raw is None:
+        return list(default)
+    if not isinstance(raw, (list, tuple)) or len(raw) != 3:
+        raise ValueError(f"{label} must be a 3-element [r, g, b] list")
+    lo, hi = bounds
+    out: list[float] = []
+    for idx, item in enumerate(raw):
+        if not _is_finite_number(item):
+            raise ValueError(f"{label}[{idx}] must be a finite number")
+        val = float(item)
+        if val < lo or val > hi:
+            raise ValueError(f"{label}[{idx}] must be between {lo} and {hi}")
+        out.append(round(val, 6))
+    return out
+
+
+def normalize_color_grade(raw: Any, label: str = "color_grade") -> dict[str, Any] | None:
+    """Validate and canonicalize a per-clip `color_grade` dict, returning None when omitted."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError(f"{label} must be a JSON object")
+    unknown = set(raw.keys()) - set(DEFAULT_COLOR_GRADE.keys())
+    if unknown:
+        raise ValueError(f"{label} has unknown fields: {', '.join(sorted(unknown))}")
+
+    result: dict[str, Any] = {}
+    for key, (lo, hi) in COLOR_GRADE_SCALAR_RANGES.items():
+        val = raw.get(key, DEFAULT_COLOR_GRADE[key])
+        if val is None:
+            val = DEFAULT_COLOR_GRADE[key]
+        if not _is_finite_number(val):
+            raise ValueError(f"{label}.{key} must be a finite number")
+        fval = float(val)
+        if fval < lo or fval > hi:
+            raise ValueError(f"{label}.{key} must be between {lo} and {hi}")
+        result[key] = round(fval, 6)
+
+    for key, bounds in COLOR_GRADE_RGB_RANGES.items():
+        result[key] = _normalize_rgb_triplet(raw.get(key), DEFAULT_COLOR_GRADE[key], bounds, f"{label}.{key}")
+
+    result["lut_name"] = validate_lut_name(raw.get("lut_name"), f"{label}.lut_name")
+
+    enabled = raw.get("enabled", True)
+    if enabled is None:
+        enabled = True
+    if type(enabled) is not bool:
+        raise ValueError(f"{label}.enabled must be true or false")
+    result["enabled"] = enabled
+    return result
+
+
+def is_color_grade_active(grade: dict[str, Any] | None) -> bool:
+    """Return True when `grade` is enabled and has any non-identity primary adjustment or LUT."""
+    if not isinstance(grade, dict):
+        return False
+    if grade.get("enabled", True) is False:
+        return False
+    for key in ("exposure", "contrast", "saturation", "temperature", "tint"):
+        val = grade.get(key, DEFAULT_COLOR_GRADE[key])
+        if _is_finite_number(val) and abs(float(val) - float(DEFAULT_COLOR_GRADE[key])) > _GRADE_EPS:
+            return True
+    for key in ("lift", "gamma", "gain"):
+        vec = grade.get(key)
+        default_vec = DEFAULT_COLOR_GRADE[key]
+        if isinstance(vec, (list, tuple)) and len(vec) == 3:
+            if any(_is_finite_number(v) and abs(float(v) - d) > _GRADE_EPS for v, d in zip(vec, default_vec)):
+                return True
+    lut_name = grade.get("lut_name")
+    lut_intensity = grade.get("lut_intensity", 1.0)
+    if isinstance(lut_name, str) and lut_name.strip() and _is_finite_number(lut_intensity) and float(lut_intensity) > _GRADE_EPS:
+        return True
+    return False
+
+
+def has_primary_grade_adjustments(grade: dict[str, Any] | None) -> bool:
+    """Return True when `grade` is enabled and has non-identity primary controls (excluding LUT)."""
+    if not isinstance(grade, dict) or grade.get("enabled", True) is False:
+        return False
+    for key in ("exposure", "contrast", "saturation", "temperature", "tint"):
+        val = grade.get(key, DEFAULT_COLOR_GRADE[key])
+        if _is_finite_number(val) and abs(float(val) - float(DEFAULT_COLOR_GRADE[key])) > _GRADE_EPS:
+            return True
+    for key in ("lift", "gamma", "gain"):
+        vec = grade.get(key)
+        default_vec = DEFAULT_COLOR_GRADE[key]
+        if isinstance(vec, (list, tuple)) and len(vec) == 3:
+            if any(_is_finite_number(v) and abs(float(v) - d) > _GRADE_EPS for v, d in zip(vec, default_vec)):
+                return True
+    return False
+
+
+def normalize_look_lut(raw: Any, label: str = "look_lut") -> dict[str, Any] | None:
+    """Validate and canonicalize optional sequence-level `look_lut` (string filename or dict)."""
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        lut_name = validate_lut_name(raw, label)
+        if lut_name is None:
+            return None
+        return {"lut_name": lut_name, "lut_intensity": 1.0, "enabled": True}
+    if not isinstance(raw, dict):
+        raise ValueError(f"{label} must be a .cube filename string or JSON object")
+    unknown = set(raw.keys()) - {"lut_name", "lut_intensity", "enabled"}
+    if unknown:
+        raise ValueError(f"{label} has unknown fields: {', '.join(sorted(unknown))}")
+    lut_name = validate_lut_name(raw.get("lut_name"), f"{label}.lut_name")
+    if lut_name is None:
+        return None
+    raw_int = raw.get("lut_intensity", 1.0)
+    if raw_int is None:
+        raw_int = 1.0
+    if not _is_finite_number(raw_int):
+        raise ValueError(f"{label}.lut_intensity must be a finite number")
+    intensity = float(raw_int)
+    if intensity < 0.0 or intensity > 1.0:
+        raise ValueError(f"{label}.lut_intensity must be between 0.0 and 1.0")
+    enabled = raw.get("enabled", True)
+    if enabled is None:
+        enabled = True
+    if type(enabled) is not bool:
+        raise ValueError(f"{label}.enabled must be true or false")
+    return {"lut_name": lut_name, "lut_intensity": round(intensity, 6), "enabled": enabled}
+
+
+def is_look_lut_active(look_lut: dict[str, Any] | None) -> bool:
+    """Return True when a sequence-level `look_lut` is enabled and has non-zero intensity."""
+    if not isinstance(look_lut, dict):
+        return False
+    if look_lut.get("enabled", True) is False:
+        return False
+    name = look_lut.get("lut_name")
+    intensity = look_lut.get("lut_intensity", 1.0)
+    return isinstance(name, str) and bool(name.strip()) and _is_finite_number(intensity) and float(intensity) > _GRADE_EPS
 
 
 def retimed_frames(trimmed_frames: int, speed: float) -> int:

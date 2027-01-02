@@ -254,29 +254,33 @@ test('tabPanels.prompt renders Core Strip at the top and tabPanels.box groups Co
   assert.equal(withMap.editor.sceneMap.root.parentNode, withMap.editor.continuitySettingsGroup, 'SceneMapSection stays in Continuity and memory when scene map data exists');
 });
 
-test('inspector tabs order Clip, Continuity, Takes, Still shots with preserved DOM IDs and keyboard navigation', () => {
+test('inspector tabs order Clip, Continuity, Color, Takes, Still shots with preserved DOM IDs and keyboard navigation', () => {
   const { editor } = makeEditor({
     version: 1,
     boxes: [{ id: 'b1', frames: 56, seed: 1, cut: true, prompt: 'A scene.' }],
   });
   assert.equal(editor.tabButtons.prompt.textContent, 'Clip');
   assert.equal(editor.tabButtons.box.textContent, 'Continuity');
+  assert.equal(editor.tabButtons.color.textContent, 'Color');
   assert.equal(editor.tabButtons.takes.textContent, 'Takes');
   const stillTab = editor.tabButtons.still;
   assert.equal(stillTab.textContent, 'Still shots');
   assert.match(editor.tabButtons.prompt.id, /^h3ct-tab-prompt-/);
   assert.match(editor.tabButtons.box.id, /^h3ct-tab-box-/);
+  assert.match(editor.tabButtons.color.id, /^h3ct-tab-color-/);
   assert.match(editor.tabButtons.takes.id, /^h3ct-tab-takes-/);
   assert.match(stillTab.id, /^h3ct-tab-still-/);
   assert.equal(stillTab.getAttribute('aria-controls'), editor.tabPanels.still.id);
   assert.equal(editor.tabPanels.still.getAttribute('aria-labelledby'), stillTab.id);
 
-  // Starter workflow (still_image unwired, zero stills): Still shots is hidden and keyboard nav wraps across 3 visible tabs
+  // Starter workflow (still_image unwired, zero stills): Still shots is hidden and keyboard nav wraps across 4 visible tabs
   assert.equal(stillTab.hidden, true, 'Still shots tab is hidden when still_image is unwired and zero stills exist');
   editor.setTab('prompt');
   editor.tabButtons.prompt.dispatchEvent({ type: 'keydown', key: 'ArrowRight', preventDefault() {}, stopPropagation() {} });
   assert.equal(editor.activeTab, 'box');
   editor.tabButtons.box.dispatchEvent({ type: 'keydown', key: 'ArrowRight', preventDefault() {}, stopPropagation() {} });
+  assert.equal(editor.activeTab, 'color');
+  editor.tabButtons.color.dispatchEvent({ type: 'keydown', key: 'ArrowRight', preventDefault() {}, stopPropagation() {} });
   assert.equal(editor.activeTab, 'takes');
   editor.tabButtons.takes.dispatchEvent({ type: 'keydown', key: 'ArrowRight', preventDefault() {}, stopPropagation() {} });
   assert.equal(editor.activeTab, 'prompt');

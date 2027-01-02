@@ -5,12 +5,21 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=13b1a5354f5a';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=8c63eb7e0297';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=0a91e2b5eef3';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=33fd225a7b54';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=8c63eb7e0297';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=0a91e2b5eef3';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
-import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=d4d528502571';
+import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=826b584abcaf';
 import {CACHED_REF_COPY, CONTINUITY_PROMPT_COPY} from './h3c_copy.mjs?v=57ebc74834cd';
+import {
+  DEFAULT_COLOR_GRADE,
+  cloneDefaultColorGrade,
+  normalizeColorGrade,
+  isColorGradeActive,
+  normalizeLookLut,
+  isLookLutActive,
+} from './h3c_color_grade.mjs?v=d78c37bd4682';
+export { DEFAULT_COLOR_GRADE, normalizeColorGrade, isColorGradeActive, normalizeLookLut, isLookLutActive };
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
 export const MAX_FRAMES = 362;
@@ -1725,6 +1734,8 @@ function parseMarkers(raw) {
 function parseClipEdits(box) {
   const patches = parsePatches(box.patches);
   const freeze = parseFreeze(box.freeze);
+  const colorGrade = normalizeColorGrade(box.color_grade);
+  const keepGrade = colorGrade && (isColorGradeActive(colorGrade) || colorGrade.enabled === false);
   const rawSpeed = box.speed;
   const validSpeed = typeof rawSpeed === 'number' && Number.isFinite(rawSpeed) && rawSpeed >= MIN_CLIP_SPEED && rawSpeed <= MAX_CLIP_SPEED && rawSpeed !== DEFAULT_CLIP_SPEED;
   return {
@@ -1738,6 +1749,7 @@ function parseClipEdits(box) {
     ...(box.reverse === true ? { reverse: true } : {}),
     ...(box.audio_pitch_preserve === false ? { audio_pitch_preserve: false } : {}),
     ...(box.disabled === true ? { disabled: true } : {}),
+    ...(keepGrade ? { color_grade: colorGrade } : {}),
     ...(patches.length ? { patches } : {}),
     ...(record(box.generative_extend) ? { generative_extend: structuredClone(box.generative_extend) } : {}),
   };
@@ -1746,6 +1758,8 @@ function parseClipEdits(box) {
 function serializeClipEdits(box) {
   const patches = serializePatches(box.patches);
   const freeze = parseFreeze(box.freeze);
+  const colorGrade = normalizeColorGrade(box.color_grade);
+  const keepGrade = colorGrade && (isColorGradeActive(colorGrade) || colorGrade.enabled === false);
   const rawSpeed = box.speed;
   const validSpeed = typeof rawSpeed === 'number' && Number.isFinite(rawSpeed) && rawSpeed >= MIN_CLIP_SPEED && rawSpeed <= MAX_CLIP_SPEED && rawSpeed !== DEFAULT_CLIP_SPEED;
   return {
@@ -1759,6 +1773,7 @@ function serializeClipEdits(box) {
     ...(box.reverse === true ? { reverse: true } : {}),
     ...(box.audio_pitch_preserve === false ? { audio_pitch_preserve: false } : {}),
     ...(box.disabled === true ? { disabled: true } : {}),
+    ...(keepGrade ? { color_grade: colorGrade } : {}),
     ...(patches.length ? { patches } : {}),
     ...(record(box.generative_extend) ? { generative_extend: structuredClone(box.generative_extend) } : {}),
   };
@@ -1860,6 +1875,7 @@ export function parseState(text) {
     ...(record(data.dialogue) ? { dialogue: parseDialogue(data.dialogue) } : {}),
     ...(Array.isArray(data.requires) ? { requires: data.requires.filter((item) => typeof item === 'string') } : {}),
     ...(Number.isInteger(data.max_frames) ? { max_frames: data.max_frames } : {}),
+    ...(normalizeLookLut(data.look_lut) ? { look_lut: normalizeLookLut(data.look_lut) } : {}),
     ...(markers.length ? { markers } : {}),
     boxes: boxes.map((box, index) => {
       const promptSpec = record(box.prompt_spec) ? normalizePromptSpec(box.prompt_spec) : null;
@@ -1950,6 +1966,7 @@ export function serialize(state) {
     ...(keptCutTransitions(state).length ? { cut_transitions: keptCutTransitions(state) } : {}),
     ...(state.dialogue ? { dialogue: state.dialogue } : {}),
     ...(Number.isInteger(state.max_frames) ? { max_frames: state.max_frames } : {}),
+    ...(normalizeLookLut(state.look_lut) ? { look_lut: normalizeLookLut(state.look_lut) } : {}),
     ...(markers.length ? { markers } : {}),
     boxes: state.boxes.map((box) => {
       const boxSpec = record(box.prompt_spec) ? normalizePromptSpec(box.prompt_spec) : null;
@@ -2150,6 +2167,7 @@ export function hasStructuredPrompts(state) {
 
 export function hasClipEdits(state) {
   if ((state?.markers?.length ?? 0) > 0) return true;
+  if (normalizeLookLut(state?.look_lut)) return true;
   return (state?.boxes ?? []).some((box) =>
     (Number.isInteger(box?.trim_in) && box.trim_in > 0)
     || box?.trim_out != null
@@ -2159,6 +2177,7 @@ export function hasClipEdits(state) {
     || isClipRetimed(box)
     || box?.audio_pitch_preserve === false
     || box?.disabled === true
+    || (box?.color_grade != null && (isColorGradeActive(box.color_grade) || box.color_grade?.enabled === false))
     || (Array.isArray(box?.patches) && box.patches.length > 0)
     || record(box?.generative_extend));
 }
@@ -5207,6 +5226,7 @@ function cloneClipMeta(box) {
     ...(!box.freeze && box.speed !== undefined && box.speed !== DEFAULT_CLIP_SPEED ? { speed: box.speed } : {}),
     ...(!box.freeze && box.reverse === true ? { reverse: true } : {}),
     ...(!box.freeze && box.audio_pitch_preserve === false ? { audio_pitch_preserve: false } : {}),
+    ...(normalizeColorGrade(box.color_grade) ? { color_grade: normalizeColorGrade(box.color_grade) } : {}),
     ...(loraOverrides.length ? { lora_overrides: loraOverrides } : {}),
     ...(clipColor(box) ? { color: clipColor(box) } : {}),
   };
@@ -6938,3 +6958,45 @@ export function computeSnappedPatchWindow(
     is_full_clip: isFullClip,
   };
 }
+
+// --- Per-clip primary color grading & sequence look_lut (`clip-edits-1`) ---
+
+export function clipColorGrade(boxOrState, index) {
+  const box = (Number.isInteger(index) && Array.isArray(boxOrState?.boxes))
+    ? boxOrState.boxes[index]
+    : boxOrState;
+  return normalizeColorGrade(box?.color_grade) ?? cloneDefaultColorGrade();
+}
+
+export function setClipColorGrade(state, index, patch, { reset = false } = {}) {
+  const box = state?.boxes?.[index];
+  if (!box) return null;
+  if (reset || patch === null) {
+    delete box.color_grade;
+    return null;
+  }
+  const current = clipColorGrade(box);
+  const merged = normalizeColorGrade({ ...current, ...(patch && typeof patch === 'object' ? patch : {}) });
+  if (!merged || (!isColorGradeActive(merged) && merged.enabled !== false)) {
+    delete box.color_grade;
+    return null;
+  }
+  box.color_grade = merged;
+  return merged;
+}
+
+export function resetClipColorGrade(state, index) {
+  return setClipColorGrade(state, index, null, { reset: true });
+}
+
+export function setSequenceLookLut(state, lookLut) {
+  if (!state) return null;
+  const normalized = normalizeLookLut(lookLut);
+  if (!normalized) {
+    delete state.look_lut;
+    return null;
+  }
+  state.look_lut = normalized;
+  return normalized;
+}
+
