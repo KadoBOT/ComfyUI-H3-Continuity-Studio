@@ -426,8 +426,8 @@ test('retimed audioBoxSpans, timelineAudioParts, and outputWindows align locked 
 
   const spans = model.audioBoxSpans(state);
   assert.deepEqual(spans, [
-    { id: 'b_slow', start: 0, duration: 4 },
-    { id: 'b_fast', start: 4, duration: 2, inserted: 1 },
+    { id: 'b_slow', start: 0, duration: 4, base_duration: 2 },
+    { id: 'b_fast', start: 4, duration: 2, base_duration: 4, inserted: 1 },
   ]);
 
   const parts = timelineAudioParts(state);
@@ -473,8 +473,8 @@ test('retimed audioBoxSpans, timelineAudioParts, and outputWindows align locked 
   const revOut = outputWindows(lockedClip, revResolved, revParts);
   assert.equal(revOut.length, 2);
   assert.deepEqual(
-    { box: revOut[0].box, start: revOut[0].start, source_start: revOut[0].source_start, duration: revOut[0].duration },
-    { box: 'b_slow_trim', start: 0, source_start: 0, duration: 4 },
+    { box: revOut[0].box, start: revOut[0].start, source_start: revOut[0].source_start, duration: revOut[0].duration, source_duration: revOut[0].source_duration, speed: revOut[0].speed },
+    { box: 'b_slow_trim', start: 0, source_start: 1, duration: 4, source_duration: 2, speed: 0.5 },
   );
   assert.deepEqual(
     { box: revOut[1].box, start: revOut[1].start, source_start: revOut[1].source_start, duration: revOut[1].duration, reverse: revOut[1].reverse },
@@ -807,14 +807,14 @@ test('conformTimedText aligns with retimed visible spans and inverts cues/words 
       source_start: 0,
       duration: 8,
       cues: [
-        { id: 'c_slow_tail', start: 3.0, end: 4.0, text: 'Slow tail' },
+        { id: 'c_slow_tail', start: 2.5, end: 3.0, text: 'Slow tail' },
         { id: 'c_rev_early', start: 4.5, end: 5.5, text: 'Rev early' },
       ],
     },
   }));
   const conformed = conformTimedText(state);
   const byId = Object.fromEntries(conformed.cues.map((c) => [c.id, c]));
-  assert.ok(byId.c_slow_tail, 'slowed trimmed clip must retain tail cue at [3.0, 4.0)');
+  assert.ok(byId.c_slow_tail, 'slowed trimmed clip must project [2.5, 3.0) at 0.5x to output [3.0, 4.0)');
   assert.equal(byId.c_slow_tail.outputStartSec, 3.0);
   assert.equal(byId.c_slow_tail.outputEndSec, 4.0);
   // In reversed b_rev [4.0, 8.0), source [4.5, 5.5) maps to output [6.5, 7.5).

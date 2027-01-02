@@ -56,11 +56,13 @@ def resolve(clip, boxes):
         bindings = capture(clip, boxes, None)['by_box']
     else:
         return [dict(box=None, offset=0, **{key: clip[key] for key in KEYS})]
+    locked = 'box_windows' in clip
     result = []
     for box in boxes:
         window = bindings.get(box['id'])
         if window:
-            duration = min(window['duration'], box['duration'] - window['offset'])
+            box_dur = box.get('base_duration', box['duration']) if locked else box['duration']
+            duration = min(window['duration'], box_dur - window['offset'])
             if duration > 0:
                 result.append({**window, 'box': box['id'], 'start': box['start'] + window['offset'], 'duration': duration})
     if through and result:
@@ -82,12 +84,21 @@ def coalesce(windows):
     """Adjacent source-continuous windows are one clock for cues crossing a box edge."""
     result = []
     for window in sorted(windows, key=lambda w: w['start']):
-        if (result and result[-1].get('slot') == window.get('slot')
-                and not result[-1].get('reverse') and not window.get('reverse')
-                and all(abs(result[-1][key] + result[-1]['duration'] - window[key]) < 1e-9 for key in ('start', 'source_start'))):
-            result[-1]['duration'] += window['duration']
-        else:
-            result.append(dict(window))
+        if result:
+            prev = result[-1]
+            prev_speed = prev.get('speed', 1.0)
+            cur_speed = window.get('speed', 1.0)
+            prev_src_dur = prev.get('source_duration', prev['duration'])
+            if (prev.get('slot') == window.get('slot')
+                    and not prev.get('reverse') and not window.get('reverse')
+                    and abs(prev_speed - cur_speed) < 1e-9
+                    and abs(prev['start'] + prev['duration'] - window['start']) < 1e-9
+                    and abs(prev['source_start'] + prev_src_dur - window['source_start']) < 1e-9):
+                prev['duration'] += window['duration']
+                if 'source_duration' in prev or 'source_duration' in window:
+                    prev['source_duration'] = prev_src_dur + window.get('source_duration', window['duration'])
+                continue
+        result.append(dict(window))
     return result
 
 
@@ -145,16 +156,35 @@ def on_output(clip, windows, parts, *, movie_offset=0):
             speed = float(raw_speed) if isinstance(raw_speed, (int, float)) and not isinstance(raw_speed, bool) and math.isfinite(raw_speed) and raw_speed > 0 else 1.0
             reverse = cover.get('reverse') is True
             first, last = cover['first']/24, (cover['first']+cover['frames'])/24
-            if reverse and is_locked:
-                vis_total = _cover_visible_frames(cover, speed) / 24
-                inv_first, inv_last = vis_total - last, vis_total - first
+            if is_locked and (reverse or speed != 1.0):
+                src_s = cover.get('source_start')
+                src_e = cover.get('source_end')
+                has_src_s = isinstance(src_s, (int, float)) and not isinstance(src_s, bool) and math.isfinite(src_s)
+                has_src_e = isinstance(src_e, (int, float)) and not isinstance(src_e, bool) and math.isfinite(src_e)
+                src_start_sec = src_s / 24 if has_src_s else 0.0
+                src_end_sec = src_e / 24 if has_src_e else src_start_sec + (_cover_visible_frames(cover, speed) / 24) * speed
+                if reverse:
+                    base_first = max(src_start_sec, src_end_sec - last * speed)
+                    base_last = max(src_start_sec, src_end_sec - first * speed)
+                else:
+                    base_first = min(src_end_sec, src_start_sec + first * speed)
+                    base_last = min(src_end_sec, src_start_sec + last * speed)
                 for window in windows:
                     if window['box'] != cover['box']: continue
-                    left, right = max(inv_first, window['offset']), min(inv_last, window['offset'] + window['duration'])
+                    left, right = max(base_first, window['offset']), min(base_last, window['offset'] + window['duration'])
                     if right > left:
-                        result.append(dict(box=window['box'], offset=left, start=output + cursor/24 + (inv_last - right),
-                                           source_start=window['source_start'] + left - window['offset'],
-                                           duration=right - left, reverse=True))
+                        src_dur = right - left
+                        out_dur = src_dur / speed
+                        out_start = output + cursor/24 + ((base_last - right) if reverse else (left - base_first)) / speed
+                        entry = dict(box=window['box'], offset=left, start=out_start,
+                                     source_start=window['source_start'] + left - window['offset'],
+                                     duration=out_dur)
+                        if speed != 1.0:
+                            entry['source_duration'] = src_dur
+                            entry['speed'] = speed
+                        if reverse:
+                            entry['reverse'] = True
+                        result.append(entry)
             else:
                 for window in windows:
                     if window['box'] != cover['box']: continue
@@ -177,4 +207,10 @@ def on_output(clip, windows, parts, *, movie_offset=0):
 
 def equivalent(left, right):
     left, right = coalesce(left), coalesce(right)
-    return len(left)==len(right) and all(all(abs(a[key]-b[key]) < 1e-9 for key in KEYS) for a,b in zip(left,right))
+    return len(left)==len(right) and all(
+        all(abs(a[key]-b[key]) < 1e-9 for key in KEYS)
+        and abs(a.get('speed', 1.0) - b.get('speed', 1.0)) < 1e-9
+        and bool(a.get('reverse')) == bool(b.get('reverse'))
+        and abs(a.get('source_duration', a['duration']) - b.get('source_duration', b['duration'])) < 1e-9
+        for a,b in zip(left,right)
+    )

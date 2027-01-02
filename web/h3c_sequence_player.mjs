@@ -9,14 +9,14 @@ import {
   AUDIO_VOLUME_KEYFRAMES_MAX,
   keptCutTransitions,
   isCutTransitionAudioActive,
-} from './h3c_timeline_model.mjs?v=8c63eb7e0297';
-import {applyVideoPitchPreserve} from './h3c_partial_video.mjs?v=5443fe82f2be';
+} from './h3c_timeline_model.mjs?v=baa194cdc5dc';
+import {applyVideoPitchPreserve} from './h3c_partial_video.mjs?v=376c3cfdce3d';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
-import {timelineAudioParts, resolveWindows, indexAudioParts, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=33fd225a7b54';
+import {timelineAudioParts, resolveWindows, indexAudioParts, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=4a4a6c17f938';
 import {icon} from './h3c_icons.mjs?v=614983894ecd';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindActionButton, syncToggleButton} from './h3c_a11y.mjs?v=07682f0adb7b';
-import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=d7627579d6ab';
+import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=dd43cfc0e6ee';
 import {
   VIEWER_ZOOM_MIN,
   VIEWER_ZOOM_MAX,
@@ -472,9 +472,8 @@ function buildAudioBoxSpans(state, trackIndex) {
     const retimed = isClipRetimed(box);
     const trimIn = !retimed && isTracks && Number.isInteger(box?.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
     const isFreeze = Boolean(Number.isInteger(box.freeze?.frames) && box.freeze.frames > 0);
-    const baseFrames = retimed
-      ? vis
-      : (isFreeze ? box.freeze.frames : (Number(box.frames) || vis));
+    const renderedFrames = isFreeze ? box.freeze.frames : (Number(box.frames) || vis);
+    const baseFrames = retimed ? vis : renderedFrames;
     let insertedFrames = 0;
     if (cutBridges.length) {
       let lo = 0, hi = cutBridges.length;
@@ -489,6 +488,7 @@ function buildAudioBoxSpans(state, trackIndex) {
       id: box.id,
       start: (p.start - trimIn) / FPS,
       duration: baseFrames / FPS,
+      ...(retimed && renderedFrames !== vis ? {base_duration: renderedFrames / FPS} : {}),
       ...(insertedFrames ? {inserted: insertedFrames / FPS} : {}),
     };
   });
@@ -609,11 +609,12 @@ function _windowLocalKeyframeTime(win, fallbackClipSourceStart, t, side) {
   const winEnd = Number(win.outputEndSec) || winStart;
   const winDur = Math.max(0, winEnd - winStart);
   const elapsed = t - winStart;
+  const speed = Number.isFinite(Number(win.speed)) && Number(win.speed) > 0 ? Number(win.speed) : 1;
   if (win.reverse) {
-    const localTimeSec = (winSrc - baseSrc) + winDur - elapsed;
+    const localTimeSec = (winSrc - baseSrc) + (winDur - elapsed) * speed;
     return {localTimeSec, effectiveSide: side === 'left' ? 'right' : 'left'};
   }
-  return {localTimeSec: (winSrc - baseSrc) + elapsed, effectiveSide: side};
+  return {localTimeSec: (winSrc - baseSrc) + elapsed * speed, effectiveSide: side};
 }
 
 function resolveTrackKeyframeTime(windows, spanStart, clipSourceStartSec, outputTimeSec, {side = 'right'} = {}) {
@@ -851,10 +852,15 @@ function buildAudioTracks(state, status, viewUrl, trackIndex, parts, totalDurati
       const outputEndSec = clamp(rawEnd, 0, totalDuration);
       if (outputEndSec <= outputStartSec + 1e-6) continue;
       const reverse = Boolean(w.reverse);
+      const speed = typeof w.speed === 'number' && Number.isFinite(w.speed) && w.speed > 0 ? w.speed : 1.0;
       const sourceStartSec = reverse
-        ? (Number(w.source_start) || 0) + (rawEnd - outputEndSec)
-        : (Number(w.source_start) || 0) + (outputStartSec - rawStart);
+        ? (Number(w.source_start) || 0) + (rawEnd - outputEndSec) * speed
+        : (Number(w.source_start) || 0) + (outputStartSec - rawStart) * speed;
       const winObj = {outputStartSec, outputEndSec, sourceStartSec};
+      if (speed !== 1.0) {
+        winObj.speed = speed;
+        winObj.sourceDurationSec = (outputEndSec - outputStartSec) * speed;
+      }
       if (reverse || hasKeyframes) {
         winObj.reverse = reverse;
         winObj.clipSourceStartSec = clipSourceStartSec;
@@ -2820,10 +2826,15 @@ export class SequencePlayer {
     const tracksList = this._cachedAudioTracks;
     const tracksBySlot = this._cachedAudioTracksBySlot;
     const hasPreFaderBus = Boolean(this._mixBus && this._masterGain);
-    const rate = this._playbackRate;
+    const baseRate = this._playbackRate;
     for (const [slot, audio] of this._audioElements.entries()) {
       const meta = tracksBySlot.get(slot);
       const track = meta?.track ?? null;
+      const activeWin = track ? findAudioWindow(track.windows, outputTimeSec, 0.005, -0.005, this._syncWindowHints, slot) : null;
+      const winSpeed = activeWin && Number.isFinite(Number(activeWin.speed)) && Number(activeWin.speed) > 0
+        ? Number(activeWin.speed)
+        : 1;
+      const rate = clamp(baseRate * winSpeed, 0.0625, 16);
       const chain = this._audioNodes.get(slot) ?? (this._webAudioArmed ? this._ensureAudioChain(slot, audio) : null);
       let last = this._audioLastApplied.get(slot);
       if (!last) {
@@ -3001,8 +3012,9 @@ export class SequencePlayer {
       if (!audio || audio.paused !== false || audio.seeking || audio.ended) continue;
       if ((audio.readyState ?? 0) < 2) continue;
       const win = findAudioWindow(track.windows, t, 0.05, 0.15, this._masterWindowHints, track.slot);
-      if (!win) continue;
-      const audioOut = win.outputStartSec + ((Number(audio.currentTime) || 0) - win.sourceStartSec);
+      if (!win || win.reverse) continue;
+      const winSpeed = Number.isFinite(Number(win.speed)) && Number(win.speed) > 0 ? Number(win.speed) : 1;
+      const audioOut = win.outputStartSec + ((Number(audio.currentTime) || 0) - win.sourceStartSec) / winSpeed;
       if (Number.isFinite(audioOut) && Math.abs(audioOut - t) <= AUDIO_HARD_DRIFT_SEC) return audioOut;
     }
     return null;
@@ -3023,8 +3035,24 @@ export class SequencePlayer {
       const audio = this._audioElements.get(track.slot);
       if (!audio) continue;
       const win = findAudioWindow(track.windows, t, 0.005, -0.005, this._syncWindowHints, track.slot);
+      if (win && win.reverse) {
+        // HTML <audio> cannot natively play backwards; cleanly pause/mute during reversed locked windows.
+        audio.pause?.();
+        if (force) {
+          const winSpeed = Number.isFinite(Number(win.speed)) && Number(win.speed) > 0 ? Number(win.speed) : 1;
+          safeSetCurrentTime(audio, Math.max(0, win.sourceStartSec + Math.max(0, win.outputEndSec - t) * winSpeed));
+        }
+        continue;
+      }
       if (win && this._playing) {
-        const expected = Math.max(0, win.sourceStartSec + Math.max(0, t - win.outputStartSec));
+        const winSpeed = Number.isFinite(Number(win.speed)) && Number(win.speed) > 0 ? Number(win.speed) : 1;
+        const targetRate = clamp(this._playbackRate * winSpeed, 0.0625, 16);
+        if (Math.abs((Number(audio.playbackRate) || 1) - targetRate) >= AUDIO_VALUE_EPSILON) {
+          audio.playbackRate = targetRate;
+          const last = this._audioLastApplied.get(track.slot);
+          if (last) last.playbackRate = targetRate;
+        }
+        const expected = Math.max(0, win.sourceStartSec + Math.max(0, t - win.outputStartSec) * winSpeed);
         const cur = Number(audio.currentTime) || 0;
         const wasPaused = audio.paused !== false;
         const canDriftSeek = (audio.readyState ?? 1) >= 1 && !audio.seeking;
@@ -3045,7 +3073,8 @@ export class SequencePlayer {
       } else {
         audio.pause?.();
         if (win && force) {
-          safeSetCurrentTime(audio, Math.max(0, win.sourceStartSec + Math.max(0, t - win.outputStartSec)));
+          const winSpeed = Number.isFinite(Number(win.speed)) && Number(win.speed) > 0 ? Number(win.speed) : 1;
+          safeSetCurrentTime(audio, Math.max(0, win.sourceStartSec + Math.max(0, t - win.outputStartSec) * winSpeed));
         }
       }
     }

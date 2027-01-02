@@ -3460,7 +3460,7 @@ class RetimedFCPXMLAndEDLTests(unittest.TestCase):
             root_seq = ET.fromstring(xml_seq.split("<!DOCTYPE fcpxml>\n", 1)[1])
             aud_seq = [el for el in root_seq.findall(".//spine//asset-clip") if el.attrib.get("lane") == "-1"]
             self.assertEqual(len(aud_seq), 1)
-            self.assertEqual(aud_seq[0].attrib["start"], "0s")
+            self.assertEqual(aud_seq[0].attrib["start"], "2400/2400s")
             self.assertEqual(aud_seq[0].attrib["duration"], "9600/2400s")
 
             # Multi-track: same clip on track v1 at [0, 96)
@@ -3488,7 +3488,7 @@ class RetimedFCPXMLAndEDLTests(unittest.TestCase):
             root_mt = ET.fromstring(xml_mt.split("<!DOCTYPE fcpxml>\n", 1)[1])
             aud_mt = [el for el in root_mt.findall(".//spine//asset-clip") if el.attrib.get("lane") == "-1"]
             self.assertEqual(len(aud_mt), 1)
-            self.assertEqual(aud_mt[0].attrib["start"], "0s")
+            self.assertEqual(aud_mt[0].attrib["start"], "2400/2400s")
             self.assertEqual(aud_mt[0].attrib["duration"], "9600/2400s")
 
     def test_collect_captions_inverts_reversed_box_windows_cues(self):

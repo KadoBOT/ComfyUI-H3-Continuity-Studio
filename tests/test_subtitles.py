@@ -1432,8 +1432,8 @@ class CaptionBurnInRenderTest(unittest.TestCase):
         self.assertEqual(
             audio_boxes,
             [
-                {"id": "b_slow", "start": 0.0, "duration": 4.0},
-                {"id": "b_fast", "start": 4.0, "duration": 2.0, "inserted": 1.0},
+                {"id": "b_slow", "start": 0.0, "duration": 4.0, "base_duration": 2.0},
+                {"id": "b_fast", "start": 4.0, "duration": 2.0, "base_duration": 4.0, "inserted": 1.0},
             ],
         )
         parts = subtitles._output_parts(tl_speed, bp, spans)
@@ -1716,6 +1716,87 @@ class CaptionBurnInRenderTest(unittest.TestCase):
         # Source [0.5, 1.5) on_screen and [1.5, 2.5) voiceover invert inside [0, 4) to:
         #   voiceover [1.5, 2.5) -> frames (36, 60), then on_screen [2.5, 3.5) -> frames (60, 84).
         self.assertEqual(proj[0]["segments"], [(36, 60, "voiceover"), (60, 84, "on_screen")])
+
+        # 7. Locked audio on sped-up (2.0x), slowed (0.5x), and trimmed reversed (trim_in=24, reverse=True) clips
+        tl_locked_retime = SimpleNamespace(
+            boxes=[
+                SimpleNamespace(id="b_slow", frames=96, cut=True),
+                SimpleNamespace(id="b_fast", frames=96, cut=True),
+                SimpleNamespace(id="b_trim_rev", frames=96, cut=True),
+            ],
+            tracks=None,
+            placements={},
+            bridges=[],
+            all_bridges=[],
+            overlap_switches=[],
+            trim_in=[24, 0, 24],
+            trim_out=[72, None, None],
+            freeze=[None, None, None],
+            speed=[0.5, 2.0, 1.0],
+            reverse=[False, False, True],
+            disabled=[False, False, False],
+            disabled_refs=[],
+            pictures=[],
+            voice_clips=[],
+            manual_dialogue=[],
+            loop_to_start=False,
+            reference_replacements={},
+            audio_clips=[
+                {
+                    "slot": "audio1",
+                    "file": rec_file,
+                    "start": 0.0,
+                    "source_start": 0.0,
+                    "duration": 12.0,
+                    "box_windows": {
+                        "version": 1,
+                        "source": {"file": rec_file},
+                        "placement": {"start": 0.0, "source_start": 0.0, "duration": 12.0},
+                        "by_box": {
+                            "b_slow": {"offset": 0.0, "source_start": 0.0, "duration": 4.0},
+                            "b_fast": {"offset": 0.0, "source_start": 4.0, "duration": 4.0},
+                            "b_trim_rev": {"offset": 0.0, "source_start": 8.0, "duration": 4.0},
+                        },
+                    },
+                }
+            ],
+            dialogue={
+                "version": 1,
+                "cues": [
+                    {"id": "d_slow", "recording": {"slot": "audio1", "file": rec_file}, "start": 1.5, "end": 2.5, "text": "Slow mid", "speaker": "", "portrayal": "on_screen", "spans": []},
+                    {"id": "d_fast_late", "recording": {"slot": "audio1", "file": rec_file}, "start": 6.0, "end": 8.0, "text": "Fast late", "speaker": "", "portrayal": "on_screen", "spans": []},
+                    {"id": "d_rev_trimmed", "recording": {"slot": "audio1", "file": rec_file}, "start": 8.0, "end": 8.8, "text": "Trimmed head", "speaker": "", "portrayal": "on_screen", "spans": []},
+                    {"id": "d_rev_early", "recording": {"slot": "audio1", "file": rec_file}, "start": 9.0, "end": 10.0, "text": "Rev early", "speaker": "", "portrayal": "on_screen", "spans": []},
+                    {"id": "d_rev_late", "recording": {"slot": "audio1", "file": rec_file}, "start": 11.0, "end": 12.0, "text": "Rev late", "speaker": "", "portrayal": "on_screen", "spans": []},
+                ],
+                "observed": [],
+            },
+            timed_text={
+                "enabled": True,
+                "sync_audio": True,
+                "audio_slot": "audio1",
+                "cues": [
+                    {"id": "t_slow", "start": 1.5, "end": 2.5, "text": "Slow mid"},
+                    {"id": "t_fast_late", "start": 6.0, "end": 8.0, "text": "Fast late"},
+                    {"id": "t_rev_trimmed", "start": 8.0, "end": 8.8, "text": "Trimmed head"},
+                    {"id": "t_rev_early", "start": 9.0, "end": 10.0, "text": "Rev early"},
+                    {"id": "t_rev_late", "start": 11.0, "end": 12.0, "text": "Rev late"},
+                ],
+            },
+            text_lanes=[],
+        )
+        cues_lr = subtitles.collect_cues(tl_locked_retime, source="both")
+        by_id_lr = {c["id"]: (c["start_ms"], c["end_ms"]) for c in cues_lr}
+        self.assertNotIn("d_rev_trimmed", by_id_lr)
+        self.assertNotIn("t_rev_trimmed", by_id_lr)
+        self.assertEqual(by_id_lr["d_slow"], (1000, 3000))
+        self.assertEqual(by_id_lr["t_slow"], (1000, 3000))
+        self.assertEqual(by_id_lr["d_fast_late"], (5000, 6000))
+        self.assertEqual(by_id_lr["t_fast_late"], (5000, 6000))
+        self.assertEqual(by_id_lr["d_rev_late"], (6000, 7000))
+        self.assertEqual(by_id_lr["t_rev_late"], (6000, 7000))
+        self.assertEqual(by_id_lr["d_rev_early"], (8000, 9000))
+        self.assertEqual(by_id_lr["t_rev_early"], (8000, 9000))
 
 
 class SubtitleImportAndRoundTripTest(unittest.TestCase):

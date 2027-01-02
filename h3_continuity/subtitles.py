@@ -619,17 +619,20 @@ def _audio_box_spans_from_spans(
     for p in box_placements:
         inserted_frames = sum(frames for at, frames in bridge_events if at <= p["start"])
         is_retimed = bool(p.get("reverse")) or float(p.get("speed", 1.0) or 1.0) != 1.0
+        played_frames = p.get("played", max(0, p["end"] - p["start"]))
         if is_retimed:
             span_start_frames = p["start"]
             span_dur_frames = p.get("visible", max(0, p["end"] - p["start"]))
         else:
             span_start_frames = p.get("base_start", p["start"])
-            span_dur_frames = p.get("played", max(0, p["end"] - p["start"]))
+            span_dur_frames = played_frames
         item: dict[str, Any] = {
             "id": p["id"],
             "start": span_start_frames / float(FPS),
             "duration": span_dur_frames / float(FPS),
         }
+        if is_retimed and played_frames != span_dur_frames:
+            item["base_duration"] = played_frames / float(FPS)
         if inserted_frames:
             item["inserted"] = inserted_frames / float(FPS)
         result.append(item)
@@ -711,23 +714,29 @@ def _collect_timed_text_attachment(
     items: list[dict[str, Any]] = []
     if windows is not None:
         for window in windows:
+            win_speed = float(window.get("speed", 1.0) or 1.0)
+            src_dur = float(window.get("source_duration", window["duration"]))
             win_eff = {
                 "start": window["start"],
                 "source_start": window["source_start"],
-                "duration": window["duration"],
+                "duration": src_dur,
                 "resolved": True,
             }
             win_items = timed_text._ranges(
                 attachment.get("cues", []),
                 win_eff,
                 win_eff["source_start"],
-                win_eff["source_start"] + win_eff["duration"],
+                win_eff["source_start"] + src_dur,
             )
             if window.get("reverse"):
-                win_high = win_eff["source_start"] + win_eff["duration"]
+                win_high = win_eff["source_start"] + src_dur
                 for item in win_items:
-                    item["movie_start"] = win_eff["start"] + (win_high - item["source_end"])
-                    item["movie_end"] = win_eff["start"] + (win_high - item["source_start"])
+                    item["movie_start"] = win_eff["start"] + (win_high - item["source_end"]) / win_speed
+                    item["movie_end"] = win_eff["start"] + (win_high - item["source_start"]) / win_speed
+            elif abs(win_speed - 1.0) > 1e-9:
+                for item in win_items:
+                    item["movie_start"] = win_eff["start"] + (item["source_start"] - win_eff["source_start"]) / win_speed
+                    item["movie_end"] = win_eff["start"] + (item["source_end"] - win_eff["source_start"]) / win_speed
             items.extend(win_items)
     else:
         items.extend(
@@ -827,20 +836,23 @@ def _projected_dialogue(
                 out_windows = audio_windows.coalesce(resolved)
             places = []
             for win in out_windows:
-                where = dialogue.placed(cue, win)
+                win_speed = float(win.get("speed", 1.0) or 1.0)
+                src_dur = float(win.get("source_duration", win["duration"]))
+                win_for_placed = win if src_dur == win["duration"] else {**win, "duration": src_dur}
+                where = dialogue.placed(cue, win_for_placed)
                 if where is None:
                     continue
                 if win.get("reverse"):
-                    win_high = win["source_start"] + win["duration"]
+                    win_high = win["source_start"] + src_dur
                     src_s, src_e = where["source"]
-                    rev_start = win["start"] + (win_high - src_e)
-                    rev_end = win["start"] + (win_high - src_s)
+                    rev_start = win["start"] + (win_high - src_e) / win_speed
+                    rev_end = win["start"] + (win_high - src_s) / win_speed
                     rev_segments = []
                     for seg_first, seg_last, portrayal in dialogue._segments(cue):
                         seg_first, seg_last = max(seg_first, src_s), min(seg_last, src_e)
                         if seg_last - seg_first > dialogue.EPSILON:
-                            r_s = win["start"] + (win_high - seg_last)
-                            r_e = win["start"] + (win_high - seg_first)
+                            r_s = win["start"] + (win_high - seg_last) / win_speed
+                            r_e = win["start"] + (win_high - seg_first) / win_speed
                             rev_segments.append((dialogue.frame_floor(r_s), dialogue.frame_ceil(r_e), portrayal))
                     rev_segments.reverse()
                     where = {
@@ -848,6 +860,23 @@ def _projected_dialogue(
                         "sequence": (rev_start, rev_end),
                         "frames": (dialogue.frame_floor(rev_start), dialogue.frame_ceil(rev_end)),
                         "segments": rev_segments,
+                    }
+                elif abs(win_speed - 1.0) > 1e-9:
+                    src_s, src_e = where["source"]
+                    sc_start = win["start"] + (src_s - win["source_start"]) / win_speed
+                    sc_end = win["start"] + (src_e - win["source_start"]) / win_speed
+                    sc_segments = []
+                    for seg_first, seg_last, portrayal in dialogue._segments(cue):
+                        seg_first, seg_last = max(seg_first, src_s), min(seg_last, src_e)
+                        if seg_last - seg_first > dialogue.EPSILON:
+                            s_s = win["start"] + (seg_first - win["source_start"]) / win_speed
+                            s_e = win["start"] + (seg_last - win["source_start"]) / win_speed
+                            sc_segments.append((dialogue.frame_floor(s_s), dialogue.frame_ceil(s_e), portrayal))
+                    where = {
+                        **where,
+                        "sequence": (sc_start, sc_end),
+                        "frames": (dialogue.frame_floor(sc_start), dialogue.frame_ceil(sc_end)),
+                        "segments": sc_segments,
                     }
                 places.append(where)
             for where in places or [None]:

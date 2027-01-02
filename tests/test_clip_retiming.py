@@ -1441,6 +1441,114 @@ class StacksEndToEndRetimingTest(unittest.TestCase):
             expected_samples = int(round((12 / float(fps)) * sr))
             self.assertLessEqual(abs(int(out_audio.shape[-1]) - expected_samples), sr // fps)
 
+    def test_locked_audio_windows_nle_and_subtitles_parity_for_speed_and_trimmed_reverse(self):
+        from h3_continuity import audio_windows, subtitles
+
+        doc = {
+            "version": 1,
+            "requires": ["clip-edits-1", "box-audio-windows-1"],
+            "boxes": [
+                {"id": "b_slow", "frames": 96, "exact": True, "cut": True, "trim_in": 24, "trim_out": 72, "speed": 0.5, "prompt": "Slow trim"},
+                {"id": "b_fast", "frames": 96, "exact": True, "cut": True, "speed": 2.0, "prompt": "Fast 2x"},
+                {"id": "b_rev", "frames": 96, "exact": True, "cut": True, "trim_in": 24, "reverse": True, "prompt": "Trim rev"},
+            ],
+            "audio_clips": [
+                {
+                    "slot": "audio1",
+                    "file": {"type": "input", "subfolder": "", "filename": "line.wav"},
+                    "start": 0.0,
+                    "source_start": 0.0,
+                    "duration": 12.0,
+                    "in_full_video": True,
+                    "box_windows": {
+                        "version": 1,
+                        "source": {"file": {"type": "input", "subfolder": "", "filename": "line.wav"}},
+                        "placement": {"start": 0.0, "source_start": 0.0, "duration": 12.0},
+                        "by_box": {
+                            "b_slow": {"offset": 0.0, "source_start": 0.0, "duration": 4.0},
+                            "b_fast": {"offset": 0.0, "source_start": 4.0, "duration": 4.0},
+                            "b_rev": {"offset": 0.0, "source_start": 8.0, "duration": 4.0},
+                        },
+                    },
+                }
+            ],
+            "timed_text": {
+                "version": 1,
+                "source_name": "line.srt",
+                "source_sha256": "0" * 64,
+                "enabled": True,
+                "sync_audio": True,
+                "audio_slot": "audio1",
+                "start": 0.0,
+                "source_start": 0.0,
+                "duration": 12.0,
+                "direction": "",
+                "cues": [
+                    {"id": "c_slow", "start": 1.5, "end": 2.5, "text": "Slow mid"},
+                    {"id": "c_fast_late", "start": 6.0, "end": 8.0, "text": "Fast late"},
+                    {"id": "c_rev_head", "start": 8.0, "end": 8.8, "text": "Trimmed head"},
+                    {"id": "c_rev_early", "start": 9.0, "end": 10.0, "text": "Rev early"},
+                    {"id": "c_rev_late", "start": 11.0, "end": 12.0, "text": "Rev late"},
+                ],
+            },
+        }
+        parsed = timeline.parse(json.dumps(doc))
+        spans = timeline.audio_box_spans(parsed)
+        resolved = audio_windows.resolve(parsed.audio_clips[0], spans)
+        parts = [
+            {"frames": 96, "coverage": [{"box": "b_slow", "first": 0, "frames": 96, "speed": 0.5, "reverse": False, "source_start": 24, "source_end": 72, "visible_frames": 96}], "inserted": False},
+            {"frames": 48, "coverage": [{"box": "b_fast", "first": 0, "frames": 48, "speed": 2.0, "reverse": False, "source_start": 0, "source_end": 96, "visible_frames": 48}], "inserted": False},
+            {"frames": 72, "coverage": [{"box": "b_rev", "first": 0, "frames": 72, "speed": 1.0, "reverse": True, "source_start": 24, "source_end": 96, "visible_frames": 72}], "inserted": False},
+        ]
+        out_wins = audio_windows.on_output(parsed.audio_clips[0], resolved, parts)
+        self.assertEqual(out_wins, [
+            {"box": "b_slow", "offset": 1.0, "start": 0.0, "source_start": 1.0, "duration": 4.0, "source_duration": 2.0, "speed": 0.5},
+            {"box": "b_fast", "offset": 0.0, "start": 4.0, "source_start": 4.0, "duration": 2.0, "source_duration": 4.0, "speed": 2.0},
+            {"box": "b_rev", "offset": 1.0, "start": 6.0, "source_start": 9.0, "duration": 3.0, "reverse": True},
+        ])
+
+        sub_cues = [(c["id"], round(c["start_ms"] / 1000.0, 3), round(c["end_ms"] / 1000.0, 3)) for c in subtitles.collect_cues(parsed, source="timed_text")]
+        projector = nle_interchange._BridgeProjector([])
+        nle_cues = [
+            (c["id"], round(c["start_sec"], 3), round(c["end_sec"], 3))
+            for c in nle_interchange._collect_subtitle_cues(parsed, projector, coverage_parts=parts)
+        ]
+        expected = [
+            ("c_slow", 1.0, 3.0),
+            ("c_fast_late", 5.0, 6.0),
+            ("c_rev_late", 6.0, 7.0),
+            ("c_rev_early", 8.0, 9.0),
+        ]
+        self.assertEqual(sub_cues, expected)
+        self.assertEqual(nle_cues, expected)
+
+    @unittest.skipUnless(_HAS_AV_AND_NUMPY and _has_spec("torch"), "requires av, numpy, and torch")
+    def test_audio_tracks_samples_retimes_speed_and_trimmed_reversed_windows(self):
+        import torch
+
+        audio_tracks_mod = importlib.import_module("h3_continuity.audio_tracks")
+        sr = 24000
+        # 4.0s linear ramp from 0.0 to 1.0 so we can verify speed duration and reversed slice [1.0s, 4.0s)
+        total_samples = 4 * sr
+        ramp = torch.linspace(0.0, 1.0, total_samples, dtype=torch.float32).unsqueeze(0)
+        source = {"waveform": ramp, "sample_rate": sr}
+
+        # 1) 2.0x speed window: 4.0s source compressed to 2.0s output
+        fast_win = [{"box": "b1", "offset": 0.0, "start": 0.0, "source_start": 0.0, "duration": 2.0, "source_duration": 4.0, "speed": 2.0}]
+        fast_chunk = audio_tracks_mod.samples(source, fast_win, 0, 2 * sr)
+        self.assertEqual(tuple(fast_chunk.shape), (1, 2 * sr))
+        # Ramp energy increases from start to end of the 2.0s output
+        self.assertGreater(float(fast_chunk[0, -sr // 4:].mean()), float(fast_chunk[0, :sr // 4].mean()) + 0.3)
+
+        # 2) Trimmed reversed window [1.0s, 4.0s) -> 3.0s reversed output, excluding [0.0s, 1.0s) head
+        rev_win = [{"box": "b2", "offset": 1.0, "start": 0.0, "source_start": 1.0, "duration": 3.0, "reverse": True}]
+        rev_chunk = audio_tracks_mod.samples(source, rev_win, 0, 3 * sr)
+        self.assertEqual(tuple(rev_chunk.shape), (1, 3 * sr))
+        # Reversed [0.25..1.0] ramp starts near 1.0 and ends near 0.25 (never drops near 0.0 from trimmed-out head)
+        self.assertGreater(float(rev_chunk[0, :sr // 10].mean()), 0.9)
+        self.assertGreater(float(rev_chunk[0, -sr // 10:].mean()), 0.2)
+        self.assertLess(float(rev_chunk[0, -sr // 10:].mean()), 0.35)
+
 
 if __name__ == "__main__":
     unittest.main()

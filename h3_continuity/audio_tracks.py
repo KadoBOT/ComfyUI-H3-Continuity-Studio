@@ -139,6 +139,49 @@ def samples(source, windows, first, last, placement=None):
     rate, wave = source['sample_rate'], source['waveform']
     chunk = wave.new_zeros((*wave.shape[:-1], last-first))
     for window in windows:
+        raw_speed = window.get('speed', 1.0)
+        win_speed = float(raw_speed) if isinstance(raw_speed, (int, float)) and not isinstance(raw_speed, bool) and math.isfinite(raw_speed) and raw_speed > 0 else 1.0
+        is_rev = bool(window.get('reverse'))
+        win_start = round(window['start']*rate)
+        win_end = round((window['start']+window['duration'])*rate)
+        if is_rev or abs(win_speed - 1.0) > 1e-9:
+            out_left = max(first, win_start)
+            out_right = min(last, win_end)
+            win_target_samples = win_end - win_start
+            if out_right <= out_left or win_target_samples <= 0:
+                continue
+            src_dur = float(window.get('source_duration', window['duration'] * win_speed))
+            if placement:
+                original = placement['start'] + window['source_start'] - placement['source_start']
+                base = round(placement['source_start']*rate) - round(placement['start']*rate)
+                source_first = round(original*rate) + base
+                source_last = round((original+src_dur)*rate) + base
+            else:
+                source_first = round(window['source_start']*rate)
+                source_last = round((window['source_start']+src_dur)*rate)
+            src_len = max(0, source_last - source_first)
+            if src_len <= 0:
+                continue
+            src_slice = wave.new_zeros((*wave.shape[:-1], src_len))
+            valid_lo = max(0, source_first)
+            valid_hi = min(wave.shape[-1], source_last)
+            if valid_hi > valid_lo:
+                src_slice[..., valid_lo - source_first:valid_hi - source_first] = wave[..., valid_lo:valid_hi]
+            from . import audio_retime
+            pitch_preserve = window.get('audio_pitch_preserve', True) is not False
+            retimed = audio_retime.retime_waveform(
+                src_slice.reshape(-1, src_len),
+                int(rate),
+                speed=win_speed,
+                reverse=is_rev,
+                pitch_preserve=pitch_preserve,
+                target_samples=win_target_samples,
+            ).to(device=wave.device, dtype=wave.dtype).reshape(*wave.shape[:-1], -1)
+            rel_start = out_left - win_start
+            copy_len = min(out_right - out_left, max(0, retimed.shape[-1] - rel_start))
+            if copy_len > 0:
+                chunk[..., out_left - first:out_left - first + copy_len] = retimed[..., rel_start:rel_start + copy_len]
+            continue
         if placement:
             original = placement['start'] + window['source_start'] - placement['source_start']
             base = round(placement['source_start']*rate) - round(placement['start']*rate)
@@ -150,23 +193,11 @@ def samples(source, windows, first, last, placement=None):
             source_first = round(window['source_start']*rate)
             offset = source_first-round(window['start']*rate)
             source_last = round((window['start']+window['duration'])*rate)+offset
-        win_start = round(window['start']*rate)
-        win_end = round((window['start']+window['duration'])*rate)
-        if window.get('reverse'):
-            src_lo = max(0, source_first)
-            src_hi = min(wave.shape[-1], source_last)
-            left = max(first, win_start, source_last + win_start - src_hi)
-            right = min(last, win_end, source_last + win_start - src_lo)
-            if right > left:
-                s_left = source_last + win_start - right
-                s_right = source_last + win_start - left
-                chunk[..., left-first:right-first] = wave[..., s_left:s_right].flip(-1)
-        else:
-            # A quantized destination can be one sample longer: pad, never borrow the next owner's sample.
-            left = max(first, win_start, source_first-offset, -offset)
-            right = min(last, win_end, source_last-offset, wave.shape[-1]-offset)
-            if right > left:
-                chunk[...,left-first:right-first] = wave[...,left+offset:right+offset]
+        # A quantized destination can be one sample longer: pad, never borrow the next owner's sample.
+        left = max(first, win_start, source_first-offset, -offset)
+        right = min(last, win_end, source_last-offset, wave.shape[-1]-offset)
+        if right > left:
+            chunk[...,left-first:right-first] = wave[...,left+offset:right+offset]
     return chunk
 
 

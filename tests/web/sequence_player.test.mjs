@@ -4008,3 +4008,80 @@ test('buildSequencePlaylist offsets stacked segments by head_handle_frames and s
   assert.equal(plLegacy.segments[1].sourceEndSec, 2);
   assert.equal(plLegacy.cutTransitions.length, 0, 'legacy 0-handle stacks must not schedule invalid handle transitions');
 });
+
+test('SequencePlayer applies window.speed to soundtrack playbackRate/source sync and cleanly pauses reversed locked windows', () => {
+  const audioFile = {type: 'input', subfolder: '', filename: 'locked_retime.wav'};
+  const state = {
+    version: 1,
+    requires: ['clip-edits-1', 'box-audio-windows-1'],
+    boxes: [
+      {id: 'fast', frames: 96, exact: true, cut: true, speed: 2.0, prompt: 'Fast 2x'},
+      {id: 'rev', frames: 96, exact: true, cut: true, trim_in: 24, reverse: true, prompt: 'Trimmed reverse'},
+    ],
+    audio_clips: [
+      {
+        slot: 'audio1',
+        file: audioFile,
+        start: 0,
+        source_start: 0,
+        duration: 8,
+        in_full_video: true,
+        box_windows: {
+          version: 1,
+          source: {file: audioFile},
+          placement: {start: 0, source_start: 0, duration: 8},
+          by_box: {
+            fast: {offset: 0, source_start: 0, duration: 4},
+            rev: {offset: 0, source_start: 4, duration: 4},
+          },
+        },
+      },
+    ],
+  };
+  const status = {
+    ok: true,
+    boxes: [
+      makeStatusBox('fast', 'fast.mp4', {frames: 96}),
+      makeStatusBox('rev', 'rev.mp4', {frames: 96}),
+    ],
+  };
+
+  const pl = buildSequencePlaylist(state, status, viewUrl);
+  assert.equal(pl.audioTracks.length, 1);
+  const wins = pl.audioTracks[0].windows;
+  assert.equal(wins.length, 2);
+  assert.deepEqual(
+    {outputStartSec: wins[0].outputStartSec, outputEndSec: wins[0].outputEndSec, sourceStartSec: wins[0].sourceStartSec, speed: wins[0].speed, sourceDurationSec: wins[0].sourceDurationSec},
+    {outputStartSec: 0, outputEndSec: 2, sourceStartSec: 0, speed: 2, sourceDurationSec: 4},
+  );
+  assert.deepEqual(
+    {outputStartSec: wins[1].outputStartSec, outputEndSec: wins[1].outputEndSec, sourceStartSec: wins[1].sourceStartSec, reverse: wins[1].reverse},
+    {outputStartSec: 2, outputEndSec: 5, sourceStartSec: 5, reverse: true},
+  );
+
+  const player = new SequencePlayer(pl);
+  try {
+    player.play();
+    const audioEl = player._audioElements.get('audio1');
+    assert.ok(audioEl, 'expected soundtrack audio element');
+
+    // At output t=1.25s inside 2.0x window [0, 2.0), playbackRate=2.0 and source time=2.5s
+    player.seek(1.25);
+    assert.equal(audioEl.playbackRate, 2);
+    assert.ok(Math.abs(audioEl.currentTime - 2.5) < 1e-3, `expected source time 2.5s, got ${audioEl.currentTime}`);
+    // Master audio clock maps source time back to output time via / win.speed
+    audioEl.readyState = 4;
+    audioEl.paused = false;
+    audioEl.currentTime = 2.6;
+    const masterT = player._masterAudioOutputTime();
+    assert.ok(Math.abs(masterT - 1.3) < 1e-3, `expected master audio output time 1.3s, got ${masterT}`);
+
+    // At output t=3.0s inside reversed locked window [2.0, 5.0), audio pauses cleanly and does not drive master clock
+    player.seek(3.0);
+    assert.equal(audioEl.paused, true, 'reversed locked window must cleanly pause HTML audio element');
+    assert.equal(player._masterAudioOutputTime(), null, 'reversed locked window must not drive master audio clock');
+  } finally {
+    player.destroy();
+  }
+});
+

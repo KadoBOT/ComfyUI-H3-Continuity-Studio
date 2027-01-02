@@ -12,8 +12,8 @@ import {
   isZeroTimeBridge,
   isBypassedBridge,
   isLoopTrimActive,
-} from './h3c_timeline_model.mjs?v=8c63eb7e0297';
-import {coalesceWindows, outputWindows, resolveWindows} from './h3c_audio_windows.mjs?v=33fd225a7b54';
+} from './h3c_timeline_model.mjs?v=baa194cdc5dc';
+import {coalesceWindows, outputWindows, resolveWindows} from './h3c_audio_windows.mjs?v=4a4a6c17f938';
 
 function error(field, message) {
   return new Error(`timed_text.${field} ${message}`);
@@ -830,12 +830,15 @@ function conformSingleAttachment(state, value, layout) {
       const p = trackIndex.placements[i];
       const retimed = isClipRetimed(box);
       const trimIn = !retimed && isTracks && Number.isInteger(box?.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
-      const dur = retimed ? Math.max(0, p.end - p.start) : renderedFrames(state, i);
+      const rendered = renderedFrames(state, i);
+      const vis = Math.max(0, p.end - p.start);
+      const dur = retimed ? vis : rendered;
       const inserted = activeBridges.reduce((acc, br) => (br.seamFrame <= p.start ? acc + br.frames : acc), 0);
       return {
         id: box.id,
         start: (p.start - trimIn) / FPS,
         duration: dur / FPS,
+        ...(retimed && rendered !== vis ? {base_duration: rendered / FPS} : {}),
         ...(inserted ? {inserted: inserted / FPS} : {}),
       };
     });
@@ -851,9 +854,10 @@ function conformSingleAttachment(state, value, layout) {
         const ov1 = Math.min(partOut1, w1);
         if (ov1 <= ov0 + TIME_EPSILON) continue;
         const wSrc = Number(w.source_start) || 0;
+        const wSpeed = typeof w.speed === 'number' && Number.isFinite(w.speed) && w.speed > 0 ? w.speed : 1.0;
         const isRev = w.reverse === true;
-        const src0 = isRev ? wSrc + (w1 - ov1) : wSrc + (ov0 - w0);
-        const src1 = isRev ? wSrc + (w1 - ov0) : wSrc + (ov1 - w0);
+        const src0 = isRev ? wSrc + (w1 - ov1) * wSpeed : wSrc + (ov0 - w0) * wSpeed;
+        const src1 = isRev ? wSrc + (w1 - ov0) * wSpeed : wSrc + (ov1 - w0) * wSpeed;
         const moves = part.kind !== 'bridge';
         const tl0 = moves ? part.timelineStartFrame / FPS + (ov0 - partOut0) : part.seamFrame / FPS;
         const tl1 = moves ? part.timelineStartFrame / FPS + (ov1 - partOut0) : part.seamFrame / FPS;
@@ -868,6 +872,7 @@ function conformSingleAttachment(state, value, layout) {
           boxIndex: part.boxIndex ?? null,
           boxId: part.boxId ?? null,
           ...(isRev ? {reverse: true} : {}),
+          ...(wSpeed !== 1.0 ? {speed: wSpeed} : {}),
         });
       }
     }
