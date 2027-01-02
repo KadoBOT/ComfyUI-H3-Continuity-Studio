@@ -1,4 +1,4 @@
-import {decorateIcon,setIconLabel} from './h3c_icons.mjs?v=614983894ecd';
+import {decorateIcon,setIconLabel} from './h3c_icons.mjs?v=16b364896c84';
 // One explicit batch owns the editable prompts; previews and render jobs do not invalidate its source.
 import {replaceChanged,setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {hasStillData,hasStillImageCapability} from './h3c_timeline_sockets.mjs?v=ee9372d4ee7a';

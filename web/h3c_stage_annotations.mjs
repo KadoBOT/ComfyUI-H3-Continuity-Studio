@@ -1,7 +1,7 @@
 // Shared letterbox-accurate Stage bounding-box visual feedback overlay and pure box model helpers.
 // Mirrors h3_continuity/visual_boxes.py validation, interpolation, occlusion hold-forward, and rebasing 1:1.
 import { ensureFocusStyle, setText } from './h3c_dom.mjs?v=59dbfd6fe908';
-import { icon } from './h3c_icons.mjs?v=614983894ecd';
+import { icon } from './h3c_icons.mjs?v=16b364896c84';
 import { captureFocusOrigin, restoreFocus } from './h3c_focus.mjs?v=6ff91d818c20';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 import {

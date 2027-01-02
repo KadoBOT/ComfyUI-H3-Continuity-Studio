@@ -9,14 +9,15 @@ import {
   AUDIO_VOLUME_KEYFRAMES_MAX,
   keptCutTransitions,
   isCutTransitionAudioActive,
-} from './h3c_timeline_model.mjs?v=8c63eb7e0297';
-import {applyVideoPitchPreserve} from './h3c_partial_video.mjs?v=5443fe82f2be';
+} from './h3c_timeline_model.mjs?v=3d2f431b65ef';
+import {applyVideoPitchPreserve} from './h3c_partial_video.mjs?v=927cf57ae4a1';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
 import {timelineAudioParts, resolveWindows, indexAudioParts, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=33fd225a7b54';
-import {icon} from './h3c_icons.mjs?v=614983894ecd';
+import {icon} from './h3c_icons.mjs?v=16b364896c84';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindActionButton, syncToggleButton} from './h3c_a11y.mjs?v=07682f0adb7b';
-import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=d7627579d6ab';
+import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=f5309efe15b0';
+import {VideoScopesDrawer} from './h3c_video_scopes.mjs?v=a1974623d7ca';
 import {
   VIEWER_ZOOM_MIN,
   VIEWER_ZOOM_MAX,
@@ -170,6 +171,32 @@ const CSS = `
 .h3csp-btn:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
 .h3csp-btn svg { width: 16px; height: 16px; }
 .h3csp-btn.is-muted { color: #e28b8b; }
+.h3csp-btn.h3csp-scopes {
+  gap: 5px; padding: 3px 8px;
+  border-color: var(--h3c-border-control, #3a4150);
+  background: var(--h3c-surface-low, #1b1f27);
+  color: var(--h3c-text, #dfe3ea);
+  font: 500 11px/1.2 system-ui, sans-serif;
+  white-space: nowrap;
+}
+.h3csp-btn.h3csp-scopes:hover:not(:disabled) {
+  border-color: var(--h3c-border-strong, #5b667a);
+  background: var(--h3c-surface-hover, #242a35);
+}
+.h3csp-btn.h3csp-scopes[aria-pressed="true"],
+.h3csp-btn.h3csp-scopes[aria-pressed="true"]:hover:not(:disabled) {
+  background: var(--h3b-accent, #3d6bb8);
+  border-color: var(--h3b-accent-line, #5283d6);
+  color: var(--h3c-text-on-accent, #ffffff);
+  font-weight: 600;
+}
+@media (forced-colors: active) {
+  .h3csp-btn.h3csp-scopes[aria-pressed="true"] {
+    background: var(--h3c-forced-active-bg, Highlight);
+    color: var(--h3c-forced-active-text, HighlightText);
+    border-color: var(--h3c-state-active-border, Highlight);
+  }
+}
 .h3csp-scrubber-wrap {
   position: relative; flex: 1 1 auto; min-width: 60px;
   display: flex; align-items: center; height: 24px;
@@ -1896,6 +1923,29 @@ export class SequencePlayer {
     this._zoomCustomOption = this._viewportController.zoomCustomOption;
     this._guideSelect = this._viewportController.guideSelect;
 
+    this._scopesDrawer = new VideoScopesDrawer({
+      storageNamespace: 'sequence',
+      compareMode: false,
+      getSources: () => this._getScopeSources(),
+      isPlaying: () => this._playing,
+      onToggle: () => {
+        this._syncScopesButton();
+        this.syncViewerLayout();
+      },
+    });
+
+    this._scopesBtn = document.createElement('button');
+    this._scopesBtn.type = 'button';
+    this._scopesBtn.className = 'h3csp-btn h3csp-scopes';
+    this._scopesBtn.setAttribute('aria-controls', this._scopesDrawer.id);
+    const scopesLabel = document.createElement('span');
+    scopesLabel.textContent = 'Scopes';
+    this._scopesBtn.append(icon('scopes'), scopesLabel);
+    this._syncScopesButton();
+    bindActionButton(this._scopesBtn, () => {
+      this.toggleScopes();
+    });
+
     this._captureBtn = document.createElement('button');
     this._captureBtn.type = 'button';
     this._captureBtn.className = 'h3csp-btn h3csp-capture';
@@ -1952,6 +2002,7 @@ export class SequencePlayer {
       this._resolutionSelect,
       this._zoomSelect,
       this._guideSelect,
+      this._scopesBtn,
       this._captureBtn,
       this._muteBtn,
       this._fullscreenBtn,
@@ -1961,7 +2012,7 @@ export class SequencePlayer {
     this._audioBin.className = 'h3csp-audio-bin';
     this._audioBin.hidden = true;
 
-    this.root.append(this._stage, this._controls, this._audioBin);
+    this.root.append(this._stage, this._controls, this._scopesDrawer.root, this._audioBin);
     registerSequencePlayer(this);
 
     this._syncAudioElements();
@@ -2003,7 +2054,15 @@ export class SequencePlayer {
       }
     };
     const onReady = () => {
-      if (video === this._activeSlot()) this._maybePreloadStandby();
+      if (video === this._activeSlot()) {
+        this._maybePreloadStandby();
+        this._scopesDrawer?.sampleNow();
+      }
+    };
+    const onSeeked = () => {
+      if (video === this._activeSlot() && !this._destroyed) {
+        this._scopesDrawer?.sampleNow();
+      }
     };
     const onEnded = () => {
       if (video === this._activeSlot() && this._playing && !this._destroyed) {
@@ -2059,11 +2118,13 @@ export class SequencePlayer {
     video.addEventListener('loadedmetadata', onLoadedMetadata);
     video.addEventListener('loadeddata', onReady);
     video.addEventListener('canplay', onReady);
+    video.addEventListener('seeked', onSeeked);
     video.addEventListener('ended', onEnded);
     video.addEventListener('error', onError);
     this._slotListeners.push([video, 'loadedmetadata', onLoadedMetadata],
       [video, 'loadeddata', onReady],
       [video, 'canplay', onReady],
+      [video, 'seeked', onSeeked],
       [video, 'ended', onEnded],
       [video, 'error', onError]);
     return video;
@@ -3364,6 +3425,7 @@ export class SequencePlayer {
     }
     this._syncAudio(true);
     this._syncControls();
+    this._scopesDrawer?.sampleNow();
     if (emit) this.onTimeUpdate?.(this._outputTime);
   }
 
@@ -3441,6 +3503,7 @@ export class SequencePlayer {
     }
     this._startTick();
     this._syncControls();
+    this._scopesDrawer?.notifyPlaybackState(true);
     if (!wasPlaying) this.onPlayStateChange?.(true);
     return Promise.resolve();
   }
@@ -3462,6 +3525,8 @@ export class SequencePlayer {
     this._setVideoSlotGain(this._standbySlot(), 0, replaces, {cancel: false});
     this._emitSilentAudioLevel();
     this._syncControls();
+    this._scopesDrawer?.notifyPlaybackState(false);
+    this._scopesDrawer?.sampleNow();
     if (wasPlaying) this.onPlayStateChange?.(false);
   }
 
@@ -3634,6 +3699,7 @@ export class SequencePlayer {
       }
       this._syncAudio(false, {bypassThrottle: true});
       this._syncControls();
+      this._scopesDrawer?.sampleNow();
       this.onTimeUpdate?.(this._outputTime);
       return;
     }
@@ -3852,7 +3918,41 @@ export class SequencePlayer {
     this._invalidateAudioMixCache();
     this._emitSilentAudioLevel();
     this._syncControls();
+    this._scopesDrawer?.notifyPlaybackState(false);
+    this._scopesDrawer?.clear();
     if (wasPlaying) this.onPlayStateChange?.(false);
+  }
+
+  get scopesOpen() { return Boolean(this._scopesDrawer?.open); }
+  get scopesDrawer() { return this._scopesDrawer ?? null; }
+
+  setScopesOpen(open) {
+    this._scopesDrawer?.setOpen(Boolean(open));
+  }
+
+  toggleScopes() {
+    return this._scopesDrawer?.toggle() ?? false;
+  }
+
+  _syncScopesButton() {
+    if (!this._scopesBtn) return;
+    const open = Boolean(this._scopesDrawer?.open);
+    this._scopesBtn.setAttribute('aria-pressed', String(open));
+    this._scopesBtn.setAttribute('aria-label', open ? 'Hide video scopes' : 'Show video scopes');
+    this._scopesBtn.title = open ? 'Hide live video scopes' : 'Show live video scopes';
+  }
+
+  _getScopeSources() {
+    if (this._destroyed) return [];
+    const seg = this.playlist?.segments?.[this._activeIndex] ?? null;
+    if (!seg || seg.kind === 'gap') return [];
+    const video = this._activeSlot?.();
+    if (!video) return [];
+    const totalBoxes = this.playlist?.totalBoxes ?? 0;
+    const label = seg.kind === 'bridge'
+      ? `Bridge ${seg.clipNumber ?? ''}`.trim()
+      : `Clip ${seg.clipNumber ?? 1}/${totalBoxes || 1}`;
+    return [{ id: 'active', slot: 'a', label, video }];
   }
 
   get viewerZoom() { return this._viewportController?.viewerZoom ?? 'fit'; }
@@ -3908,6 +4008,8 @@ export class SequencePlayer {
   destroy() {
     this._destroyed = true;
     this.release();
+    this._scopesDrawer?.destroy();
+    this._scopesDrawer = null;
     this._viewportController?.destroy();
     this._viewportController = null;
     for (const chain of this._videoNodes.values()) {

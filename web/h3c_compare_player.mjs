@@ -3,14 +3,15 @@
 // Zero ComfyUI imports: pure DOM so it runs cleanly in both browsers and Node unit tests.
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { bindActionButton, syncToggleButton } from './h3c_a11y.mjs?v=07682f0adb7b';
-import { decorateIcon, icon } from './h3c_icons.mjs?v=614983894ecd';
+import { decorateIcon, icon } from './h3c_icons.mjs?v=16b364896c84';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 import { seedValue } from './h3c_project.mjs?v=13b1a5354f5a';
-import * as model from './h3c_timeline_model.mjs?v=8c63eb7e0297';
+import * as model from './h3c_timeline_model.mjs?v=3d2f431b65ef';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
-import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper } from './h3c_partial_video.mjs?v=5443fe82f2be';
+import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper } from './h3c_partial_video.mjs?v=927cf57ae4a1';
 import { createGuideSvgElement, StageViewportController } from './h3c_stage_viewport.mjs?v=91c4a50e9bc7';
 import { formatLabelWithShortcut, formatShortcutHint, resolvePrefsInput } from './h3c_shortcuts.mjs?v=6b69e91a8cf8';
+import { VideoScopesDrawer } from './h3c_video_scopes.mjs?v=a1974623d7ca';
 
 const STYLE_ID = 'h3ccmp-style';
 export const DRIFT_THRESHOLD_SEC = 0.06;
@@ -337,6 +338,26 @@ const CSS = `
 .h3ccmp-controls .h3ccmp-swap[aria-pressed="true"],
 .h3cx-studio .h3ccmp-controls .h3ccmp-swap:not([role=tab])[aria-pressed="true"] {
   background: var(--h3b-pressed); border-color: var(--h3b-pressed-line); color: var(--h3c-accent-text);
+}
+.h3ccmp-controls .h3ccmp-scopes,
+.h3cx-studio .h3ccmp-controls .h3ccmp-scopes:not([role=tab]) {
+  display: inline-flex; align-items: center; gap: 4px;
+}
+.h3ccmp-controls .h3ccmp-scopes svg {
+  width: 14px; height: 14px; flex: 0 0 14px;
+}
+.h3ccmp-controls .h3ccmp-scopes[aria-pressed="true"],
+.h3ccmp-controls .h3ccmp-scopes[aria-pressed="true"]:hover:not(:disabled),
+.h3cx-studio .h3ccmp-controls .h3ccmp-scopes:not([role=tab])[aria-pressed="true"],
+.h3cx-studio .h3ccmp-controls .h3ccmp-scopes:not([role=tab])[aria-pressed="true"]:hover:not(:disabled) {
+  background: var(--h3b-accent); border-color: var(--h3b-accent-line); color: var(--h3c-text-on-accent); font-weight: 600;
+}
+@media (forced-colors: active) {
+  .h3ccmp-controls .h3ccmp-scopes[aria-pressed="true"] {
+    background: var(--h3c-forced-active-bg, Highlight);
+    color: var(--h3c-forced-active-text, HighlightText);
+    border-color: var(--h3c-state-active-border, Highlight);
+  }
 }
 .h3ccmp-spacer { flex: 1 1 auto; min-width: 4px; }
 .h3ccmp-viewport-controls {
@@ -1254,8 +1275,24 @@ export class ComparePlayer {
     this.audioMuteButton = makeBtn('Mute', 'Mute both takes (M)', () => this.setAudioSource('mute'), 'h3ccmp-audio-mute');
     audioGroup.append(this.audioAButton, this.audioBButton, this.audioMuteButton);
 
+    this._scopesDrawer = new VideoScopesDrawer({
+      storageNamespace: 'compare',
+      compareMode: true,
+      getSources: (selectedSource) => this._getScopeSources(selectedSource),
+      isPlaying: () => !this.paused,
+      onToggle: () => {
+        this._syncScopesButton();
+        this.syncViewerLayout();
+      },
+    });
+
+    this.scopesButton = makeBtn('', 'Show live video scopes', () => this.toggleScopes(), 'h3ccmp-scopes');
+    this.scopesButton.setAttribute('aria-controls', this._scopesDrawer.id);
+    this.scopesButton.append(icon('scopes'), el('span', '', 'Scopes'));
+    this._syncScopesButton();
+
     const viewportControls = this.viewportControls = el('div', 'h3ccmp-viewport-controls');
-    viewportControls.append(this._viewportController.zoomSelect, this._viewportController.guideSelect);
+    viewportControls.append(this._viewportController.zoomSelect, this._viewportController.guideSelect, this.scopesButton);
 
     const spacer = el('span', 'h3ccmp-spacer');
 
@@ -1272,10 +1309,19 @@ export class ComparePlayer {
     controlsSecondaryTrack.append(wipeGroup, pickersGroup, this.leadInButton, audioGroup, this.swapButton, viewportControls);
     controlsSecondary.append(controlsSecondaryTrack);
     controls.append(controlsPrimary, controlsSecondary);
-    root.append(stage, scrubberBar, controls);
+    root.append(stage, scrubberBar, controls, this._scopesDrawer.root);
     this._syncShortcutTooltips();
 
     this._bindVideoEvents();
+    const onScopeFrameEvent = () => {
+      if (!this._destroyed) this._scopesDrawer?.sampleNow();
+    };
+    for (const vid of [this.videoA, this.videoB, this.leadVideoA, this.leadVideoB]) {
+      if (!vid) continue;
+      vid.addEventListener('seeked', onScopeFrameEvent);
+      vid.addEventListener('loadeddata', onScopeFrameEvent);
+      this._listeners.push([vid, 'seeked', onScopeFrameEvent], [vid, 'loadeddata', onScopeFrameEvent]);
+    }
     this._bindControlsOverflow();
     this._applyPaneSides();
     this._applyWipe();
@@ -2449,6 +2495,7 @@ export class ComparePlayer {
     this._syncPlayButton();
     if (srcAChanged && wasPlayingA) this._onStateChange?.();
     this._syncScrubber(this._pendingTimeA != null ? this._pendingTimeA : this.virtualTime);
+    this._scopesDrawer?.sampleNow();
   }
 
   get layout() { return this._layout; }
@@ -2468,6 +2515,7 @@ export class ComparePlayer {
       }
     }
     this._applyLayout();
+    this._scopesDrawer?.sampleNow();
     this._onLayoutChange?.(next);
   }
 
@@ -2476,6 +2524,7 @@ export class ComparePlayer {
     const next = side === 'b' ? 'b' : 'a';
     this._flipSide = next;
     this._applyLayout();
+    this._scopesDrawer?.sampleNow();
   }
 
   flipAB() {
@@ -2483,11 +2532,13 @@ export class ComparePlayer {
       this._layout = 'flip';
       this._flipSide = 'b';
       this._applyLayout();
+      this._scopesDrawer?.sampleNow();
       this._onLayoutChange?.('flip');
       return;
     }
     this._flipSide = this._flipSide === 'a' ? 'b' : 'a';
     this._applyLayout();
+    this._scopesDrawer?.sampleNow();
   }
 
   get candidates() { return this._candidates; }
@@ -2614,6 +2665,7 @@ export class ComparePlayer {
     if (next === this._swapped) return;
     this._swapped = next;
     this._applyPaneSides();
+    this._scopesDrawer?.sampleNow();
     this._onSwapChange?.(next);
   }
 
@@ -2720,6 +2772,7 @@ export class ComparePlayer {
         this._startLeadInPlayback();
       }
       this._syncScrubber(target, { fromScrubber });
+      this._scopesDrawer?.sampleNow();
       this._onTimeChange?.(this.currentTime);
       return;
     }
@@ -2768,6 +2821,7 @@ export class ComparePlayer {
       ? this._seamSec() + Math.max(0, targetA - this._takeEntrySec())
       : targetA;
     this._syncScrubber(scrubPos, { fromScrubber });
+    this._scopesDrawer?.sampleNow();
     this._onTimeChange?.(targetA);
   }
 
@@ -2818,6 +2872,7 @@ export class ComparePlayer {
       const pLead = this._startLeadInPlayback();
       if (!this._leadInReverse()) this._startSyncLoop();
       this._syncPlayButton();
+      this._scopesDrawer?.notifyPlaybackState(true);
       this._onStateChange?.();
       if (pLead && typeof pLead.then === 'function') {
         return Promise.resolve(pLead).catch(() => {
@@ -2841,6 +2896,7 @@ export class ComparePlayer {
     }
     this._startSyncLoop();
     this._syncPlayButton();
+    this._scopesDrawer?.notifyPlaybackState(true);
     this._onStateChange?.();
     if (pA && typeof pA.then === 'function') {
       return Promise.resolve(pA).catch(() => {
@@ -2862,7 +2918,54 @@ export class ComparePlayer {
     this.videoB?.pause?.();
     if (!this._inLeadInPhase) this._syncFollower({ force: true });
     this._syncPlayButton();
+    this._scopesDrawer?.notifyPlaybackState(false);
+    this._scopesDrawer?.sampleNow();
     this._onStateChange?.();
+  }
+
+  get scopesOpen() { return Boolean(this._scopesDrawer?.open); }
+  get scopesDrawer() { return this._scopesDrawer ?? null; }
+
+  setScopesOpen(open) {
+    this._scopesDrawer?.setOpen(Boolean(open));
+  }
+
+  toggleScopes() {
+    return this._scopesDrawer?.toggle() ?? false;
+  }
+
+  _syncScopesButton() {
+    if (!this.scopesButton) return;
+    const open = Boolean(this._scopesDrawer?.open);
+    this.scopesButton.setAttribute('aria-pressed', String(open));
+    this.scopesButton.setAttribute('aria-label', open ? 'Hide video scopes' : 'Show video scopes');
+    this.scopesButton.title = open ? 'Hide live video scopes' : 'Show live video scopes';
+  }
+
+  _getScopeSources(selectedSource = 'both') {
+    if (this._destroyed) return [];
+    const inLead = this._leadInActive() && this._inLeadInPhase;
+    if (inLead) {
+      const leadLabel = this._leadIn?.label || 'Lead-in';
+      const leadA = { id: 'lead-a', slot: 'a', label: leadLabel, video: this.leadVideoA };
+      const hasLeadB = Boolean(this.leadVideoB?.getAttribute?.('src'));
+      if (selectedSource === 'b' && hasLeadB) {
+        return [{ id: 'lead-b', slot: 'b', label: leadLabel, video: this.leadVideoB }];
+      }
+      if (selectedSource === 'both' && this._layout === 'side-by-side' && hasLeadB) {
+        const leadB = { id: 'lead-b', slot: 'b', label: leadLabel, video: this.leadVideoB };
+        return this._swapped ? [leadB, leadA] : [leadA, leadB];
+      }
+      return [leadA];
+    }
+    const srcA = { id: 'a', slot: 'a', label: this._labelA, video: this.videoA };
+    const srcB = { id: 'b', slot: 'b', label: this._labelB, video: this.videoB };
+    if (selectedSource === 'a') return [srcA];
+    if (selectedSource === 'b') return [srcB];
+    if (this._layout === 'flip') {
+      return [this._flipSide === 'b' ? srcB : srcA];
+    }
+    return this._swapped ? [srcB, srcA] : [srcA, srcB];
   }
 
   get viewerZoom() { return this._viewportController?.viewerZoom ?? 'fit'; }
@@ -2918,11 +3021,15 @@ export class ComparePlayer {
       this._suppressMediaErrors = prevSuppress;
     }
     this._syncPlayButton();
+    this._scopesDrawer?.notifyPlaybackState(false);
+    this._scopesDrawer?.clear();
   }
 
   destroy() {
     if (this._destroyed) return;
     this._destroyed = true;
+    this._scopesDrawer?.destroy();
+    this._scopesDrawer = null;
     this._scrubbing = false;
     this._scrubPointerId = null;
     this._lastScrubSeekTime = null;
