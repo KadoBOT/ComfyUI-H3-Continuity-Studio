@@ -1277,8 +1277,9 @@ class H3C_SaveSegment(io.ComfyNode):
                 base_waveform = store.load_waveform(folder, base_stub)
                 base_sr = ge_stitch.get("base_audio_sample_rate")
                 strip_ctx = int(ge_stitch.get("base_strip_context_frames") or 0)
-                if strip_ctx > 0 and base_waveform is not None and base_sr:
-                    strip_samples = timing.sample_at_frame(strip_ctx, base_sr)
+                strip_sr = int(base_sr or sample_rate or 0)
+                if strip_ctx > 0 and base_waveform is not None and strip_sr > 0:
+                    strip_samples = timing.sample_at_frame(strip_ctx, strip_sr)
                     base_waveform = (
                         base_waveform[..., strip_samples:]
                         if strip_samples < base_waveform.shape[-1]
@@ -2535,6 +2536,7 @@ def _save_ge_stitched_guides_and_memory(folder, entry, guide_frames, stitched_im
     base_frames = int(ge_stitch["base_frames"])
     base_context = int(ge_stitch.get("base_context_frames") or 0)
     strip_ctx = int(ge_stitch.get("base_strip_context_frames") or 0)
+    base_played = int(ge_stitch.get("base_played") or 0)
     added_frames = int(ge_stitch["added_frames"])
     ext_run_frames = int(ge_stitch["ext_run_frames"])
     context = int(entry["context_frames"])
@@ -2678,7 +2680,10 @@ def _save_ge_stitched_guides_and_memory(folder, entry, guide_frames, stitched_im
                 ext_end = min(ext_run_frames, end_idx - ext_start)
                 entry["exit_motion"] = round(media.exit_motion_score(guide_frames[:ext_end], fps=24.0), 4)
         else:
-            if end_idx == total_frames:
+            at_base_tail = end_idx == total_frames or (
+                base_played > 0 and end_idx == front + added_frames + base_played
+            )
+            if at_base_tail:
                 g_last = store.load_continuation_frame(folder, base_stub)
                 if g_last is None and stitched_images is not None and stitched_images.shape[0] > 0:
                     g_last = stitched_images[-1]

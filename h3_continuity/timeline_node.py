@@ -1752,8 +1752,11 @@ def _resolve_tail_carry(folder, parsed, previous_index, previous_entry, context,
     context = int(context)
     trim_in, trim_end, _base_frames = stacks._box_trim(parsed, previous_index)
     is_retimed = stacks._is_retimed(parsed, previous_index)
-    visible = rules.visible_frames(parsed, previous_index) if is_retimed else max(0, trim_end - trim_in)
     freeze = stacks._box_freeze(parsed, previous_index)
+    base_played = store.played_frames(base_entry)
+    if freeze is None and base_played > 0 and trim_end > base_played:
+        trim_end = base_played
+    visible = rules.visible_frames(parsed, previous_index) if is_retimed else max(0, trim_end - trim_in)
     active_patches = stacks._active_patches(folder, parsed, manifest, previous_index, base_entry)
 
     if (trim_in > 0 or is_retimed) and visible < context:
@@ -5151,11 +5154,20 @@ class H3C_Timeline(io.ComfyNode):
                 base_grid = prior_total_frames
                 stripped_base = False
                 if base_valid and ge_dir == "head":
+                    _, target_trim_end, _ = stacks._box_trim(parsed, next_index)
                     if prior_played < generative_extend.GRID_BASE:
                         base_valid = False
                         ge_fallback_note = (
                             f"Generative head extend fallback: prior take has only {prior_played} played frames "
                             f"after stripping {prior_base_ctx}f carried context (minimum {generative_extend.GRID_BASE} required); "
+                            "rendering full clip (shifted clip coordinates preserved)."
+                        )
+                    elif target_trim_end > ge_new_frames + prior_played:
+                        base_valid = False
+                        ge_fallback_note = (
+                            f"Generative head extend fallback: clip requires {target_trim_end} visible frames up to trim_out, "
+                            f"exceeding {ge_new_frames + prior_played} played frames available from stitching "
+                            f"{ge_new_frames}f onto {prior_played}f prior played frames; "
                             "rendering full clip (shifted clip coordinates preserved)."
                         )
                     else:
@@ -5207,7 +5219,7 @@ class H3C_Timeline(io.ComfyNode):
                                 strip_src_video,
                                 prior_base_ctx,
                                 base_grid,
-                                raw_vae,
+                                _resolve_cal_vae(),
                                 warm_halo=True,
                                 bias_cancel=True,
                             )
@@ -5471,7 +5483,7 @@ class H3C_Timeline(io.ComfyNode):
         if defer_full_video:
             segment.timeline["defer_full_video"] = True
         if ge_played_frames is not None:
-            segment.timeline["played"] = ge_played_frames
+            segment.timeline["played"] = min(ge_played_frames, int(box.frames))
         elif box.generated > box.frames + box.carried:
             segment.timeline["played"] = box.frames
         if rules.text_chain(parsed, next_index, context):
