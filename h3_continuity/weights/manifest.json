@@ -15,8 +15,6 @@
       "sha256": "3ba32382a448d54b4fbc2a1de88d589d2d92f765f61eb901c211291c8e21f5ef",
       "comfyui_loader": "learned_continuity",
       "compatible_nodes": [
-        "H3C_ContextAVDecode",
-        "H3C_ExportContinuousLatent",
         "H3C_Timeline",
         "H3C_LearnedContinuity"
       ],
