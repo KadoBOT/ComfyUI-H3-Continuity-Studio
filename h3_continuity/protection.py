@@ -116,6 +116,8 @@ _PHOTO_DEVICE_CONSTS_LOCK = threading.Lock()
 def _photo_device_consts(device) -> _PhotoDeviceConsts:
     """Return cached immutable float32 photometric projection constants resident on `device`."""
     dev = device if isinstance(device, torch.device) else torch.device(device)
+    if dev.type == "cuda" and dev.index is None:
+        dev = torch.device("cuda", torch.cuda.current_device())
     cached = _PHOTO_DEVICE_CONSTS_CACHE.get(dev)
     if cached is not None:
         return cached
@@ -123,7 +125,7 @@ def _photo_device_consts(device) -> _PhotoDeviceConsts:
         cached = _PHOTO_DEVICE_CONSTS_CACHE.get(dev)
         if cached is not None:
             return cached
-        with torch.no_grad():
+        with torch.inference_mode(False), torch.no_grad():
             a = _H3_LATENT_RGB_FACTORS.detach().to(device=dev, dtype=torch.float32)
             bias = _H3_LATENT_RGB_BIAS.detach().to(device=dev, dtype=torch.float32)
             pinv = _H3_RGB_RIDGE_PINV.detach().to(device=dev, dtype=torch.float32)
