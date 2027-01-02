@@ -143,6 +143,7 @@ class StudioBatchesTest(unittest.TestCase):
         self.assertIn("idx_studio_batches_state", indexes)
         self.assertIn("idx_studio_batches_sequence", indexes)
         self.assertIn("idx_studio_batches_request_key", indexes)
+        self.assertIn("idx_studio_batches_active_prompts", indexes)
         self.assertEqual(existing_title, "Existing")
 
     def test_request_key_idempotent_replay_and_conflict(self):
@@ -246,6 +247,153 @@ class StudioBatchesTest(unittest.TestCase):
         raw = studio_batches.get_batch(keyed["id"], include_graph=True)
         self.assertEqual(raw["graph_json"], "{}")
         self.assertEqual(raw["base_timeline_json"], "{}")
+
+    def test_summary_queries_project_columns_and_active_prompt_ids(self):
+        from contextlib import contextmanager
+
+        running, _ = studio_batches.insert_batch(
+            {
+                **_sample_record(sequence="seq_a", state="running", request_key="rk-run", request_digest="dig-run"),
+                "current_prompt_id": "pid-running",
+            }
+        )
+        paused, _ = studio_batches.insert_batch(
+            {
+                **_sample_record(sequence="seq_b", state="paused"),
+                "current_prompt_id": "pid-paused",
+            }
+        )
+        studio_batches.insert_batch(
+            {
+                **_sample_record(sequence="seq_c", state="queued"),
+                "current_prompt_id": None,
+            }
+        )
+        studio_batches.insert_batch(
+            {
+                **_sample_record(sequence="seq_d", state="queued"),
+                "current_prompt_id": "",
+            }
+        )
+        studio_batches.insert_batch(
+            {
+                **_sample_record(sequence="seq_done", state="succeeded"),
+                "current_prompt_id": "pid-terminal",
+            }
+        )
+
+        executed_sql: list[str] = []
+        fetched_columns: list[set[str]] = []
+        orig_connect = studio_db.connect
+
+        class _TracingCursor:
+            def __init__(self, cursor):
+                self._cursor = cursor
+
+            def fetchall(self):
+                rows = self._cursor.fetchall()
+                for row in rows:
+                    fetched_columns.append(set(row.keys()))
+                return rows
+
+            def fetchone(self):
+                row = self._cursor.fetchone()
+                if row is not None:
+                    fetched_columns.append(set(row.keys()))
+                return row
+
+            def __getattr__(self, name):
+                return getattr(self._cursor, name)
+
+        class _TracingConn:
+            def __init__(self, conn):
+                self._conn = conn
+
+            def execute(self, sql, params=()):
+                executed_sql.append(sql)
+                return _TracingCursor(self._conn.execute(sql, params))
+
+            def __getattr__(self, name):
+                return getattr(self._conn, name)
+
+        @contextmanager
+        def _tracing_connect():
+            with orig_connect() as conn:
+                yield _TracingConn(conn)
+
+        forbidden_cols = {"graph_json", "base_timeline_json", "request_digest"}
+        with mock.patch.object(studio_db, "connect", side_effect=_tracing_connect):
+            active_list = studio_batches.list_batches(include_finished=False)
+            seq_list = studio_batches.list_batches(sequence="seq_a", include_finished=True)
+            single = studio_batches.get_batch(running["id"], include_graph=False)
+            found_active = studio_batches._find_active_batch_for_sequence("seq_a")
+            unfinished = studio_batches._list_unfinished_batches()
+
+        self.assertEqual(len(active_list), 4)
+        self.assertEqual([b["id"] for b in seq_list], [running["id"]])
+        self.assertIsNotNone(single)
+        self.assertEqual(single["id"], running["id"])
+        self.assertIsNotNone(found_active)
+        self.assertEqual(found_active["id"], running["id"])
+        self.assertGreaterEqual(len(unfinished), 1)
+        self.assertGreaterEqual(len(executed_sql), 5)
+        for sql in executed_sql:
+            self.assertNotIn("SELECT *", sql.upper())
+            for col in forbidden_cols:
+                self.assertNotIn(col, sql)
+        self.assertTrue(fetched_columns)
+        for cols in fetched_columns:
+            self.assertTrue(cols.isdisjoint(forbidden_cols), f"Unexpected heavy columns selected: {cols & forbidden_cols}")
+
+        # include_graph=True still returns heavy payload columns and request_digest.
+        with_graph = studio_batches.get_batch(running["id"], include_graph=True)
+        self.assertIsNotNone(with_graph)
+        self.assertIn("graph_json", with_graph)
+        self.assertIn("base_timeline_json", with_graph)
+        self.assertEqual(with_graph["request_digest"], "dig-run")
+
+        # _list_active_prompt_ids returns only non-empty prompt IDs for active batches
+        # and uses the partial covering index.
+        self.assertEqual(studio_batches._list_active_prompt_ids(), {"pid-running", "pid-paused"})
+        with studio_db.connect() as db:
+            plan_rows = db.execute(f"EXPLAIN QUERY PLAN {studio_batches._ACTIVE_PROMPT_IDS_SQL}").fetchall()
+        plan_text = " ".join(str(row[3]) for row in plan_rows)
+        self.assertIn("COVERING INDEX idx_studio_batches_active_prompts", plan_text)
+
+        # StudioBatchRunner.list_batches(sequence=...) calls list_batches once and uses _list_active_prompt_ids.
+        fake_server = types.SimpleNamespace(
+            prompt_queue=types.SimpleNamespace(get_current_queue_volatile=lambda: ([], [])),
+            loop=None,
+        )
+        runner = studio_batches.StudioBatchRunner(fake_server)
+        with (
+            mock.patch.object(studio_batches, "list_batches", wraps=studio_batches.list_batches) as spy_list,
+            mock.patch.object(
+                studio_batches,
+                "_list_active_prompt_ids",
+                wraps=studio_batches._list_active_prompt_ids,
+            ) as spy_pids,
+            mock.patch.object(
+                studio_batches,
+                "active_sequence_prompts",
+                return_value=[],
+            ) as spy_prompts,
+        ):
+            payload = asyncio.run(runner.list_batches(sequence="seq_a", include_finished=True))
+
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["active_batch_id"], running["id"])
+        self.assertEqual([b["id"] for b in payload["batches"]], [running["id"]])
+        self.assertEqual(payload["sequence_prompts"], [])
+        self.assertEqual(spy_list.call_count, 1)
+        spy_list.assert_called_once_with(sequence="seq_a", include_finished=True)
+        spy_pids.assert_called_once_with()
+        spy_prompts.assert_called_once_with(
+            fake_server,
+            "seq_a",
+            exclude_ids={"pid-running", "pid-paused"},
+        )
+        self.assertEqual(paused["state"], "paused")
 
     def test_prepare_batch_step_bakes_trim_rolls_seed_and_validates_eligibility(self):
         tl = {
