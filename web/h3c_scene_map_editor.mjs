@@ -75,7 +75,7 @@ export function inputFile(value) {
   return {filename: parts.pop(), subfolder: parts.join('/'), type: 'input'};
 }
 
-// options: {layout, image, onLayout(layout), onImage(name), linked() -> bool, background, ghost, notice, height,
+// options: {layout, image, onLayout(layout), onDragCancel(), onImage(name), linked() -> bool, background, ghost, notice, height,
 // decorate(panel, marker), markerId() -> string, api}. `image` is a name in ComfyUI's input folder (subfolder/name.png);
 // `background` is a file shown instead while linked() is true; `ghost` is a layout drawn faintly under the live one;
 // `height` 0 fills the parent.
@@ -201,7 +201,14 @@ export class SceneMapEditor {
     this.canvas.addEventListener('pointermove', event => this.pointerMove(event));
     this.canvas.addEventListener('pointerup', event => this.pointerUp(event));
     this.canvas.addEventListener('pointercancel', event => this.cancelDrag(event));
+    this.canvas.addEventListener('lostpointercapture', event => this.cancelDrag(event));
     this.canvas.addEventListener('keydown', event => this.keyDown(event));
+    this.onWindowBlur = () => {
+      if (this.drag) this.cancelDrag();
+    };
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('blur', this.onWindowBlur);
+    }
 
     this.itemSelect = el('select', {className: 'h3csm-item-select', title: 'Select a marker, the camera, or its aim target'});
     this.itemSelect.addEventListener('change', () => {
@@ -223,7 +230,7 @@ export class SceneMapEditor {
       el('label', {className: 'h3csm-inline-label'}, 'Size', this.scaleInput));
     const hint = el('div', {className: 'h3csm-hint', textContent:
       'The arrow is the camera: its tip is the lens. The dashed view cone and aim ring are only shown here, never drawn into the map. '
-      + 'Keyboard: Tab or [ / ] cycles items, Arrow keys nudge (Shift for fine), Enter/Space places in Add/Camera mode, Delete removes, Escape clears selection.'});
+      + 'Keyboard: Tab or [ / ] cycles items, Arrow keys nudge (Shift for fine), Enter/Space places in Add/Camera mode, Delete removes, Escape cancels drag or clears selection.'});
     this.root = el('div', {className: 'h3csm'}, pictureRow, toolRow, iconRow, colorRow, this.notice, this.stage, itemRow, this.panel, legendRow, hint);
     this.renderTools();
   }
@@ -244,10 +251,21 @@ export class SceneMapEditor {
   // Replaces the layout without reporting it back; a selected marker stays selected when it is still there. The same
   // layout again leaves the panel alone, so a field being typed in keeps its focus.
   setLayout(layout, extra = {}) {
+    const hadDrag = Boolean(this.drag);
+    if (hadDrag) {
+      const pointerId = this.drag.pointerId;
+      this.drag = null;
+      this.moved = false;
+      this.cancelScheduledDraw();
+      if (pointerId !== undefined) {
+        try { this.canvas.releasePointerCapture?.(pointerId); } catch {}
+      }
+      this.options.onDragCancel?.();
+    }
     const marker = this.selectedMarker(), parsed = parseLayout(layout);
     if ('ghost' in extra) this.ghost = extra.ghost ? parseLayout(extra.ghost) : null;
     if ('notice' in extra && this.notice.textContent !== (extra.notice ?? '')) this.notice.textContent = extra.notice ?? '';
-    if (serializeLayout(parsed) === this.last && !extra.force) return this.draw();
+    if (serializeLayout(parsed) === this.last && !extra.force && !hadDrag) return this.draw();
     this.layout = parsed;
     this.last = serializeLayout(parsed);
     if (marker) {
@@ -708,6 +726,7 @@ export class SceneMapEditor {
     const camera = this.layout.camera;
     if (drag.kind === 'marker') {
       const marker = this.layout.markers[drag.index];
+      if (!marker) return;
       marker.x = clamp(p.u + (drag.dx ?? 0));
       marker.y = clamp(p.v + (drag.dy ?? 0));
     } else if (drag.kind === 'camera' && camera) {
@@ -731,17 +750,17 @@ export class SceneMapEditor {
     if (drag.pointerId !== undefined && event?.pointerId !== undefined && event.pointerId !== drag.pointerId) return;
     event.stopPropagation();
     const pointerId = drag.pointerId ?? event?.pointerId;
-    if (pointerId !== undefined) {
-      try { this.canvas.releasePointerCapture?.(pointerId); } catch {}
-    }
     const added = drag.kind === 'marker' && this.mode === 'marker';
     const moved = this.moved;
     const pendingDraw = this.drawFrame != null;
-    this.cancelScheduledDraw();
     this.drag = null;
+    this.moved = false;
+    this.cancelScheduledDraw();
+    if (pointerId !== undefined) {
+      try { this.canvas.releasePointerCapture?.(pointerId); } catch {}
+    }
     if (moved || added || this.mode === 'camera') this.commit();
     else if (pendingDraw) this.draw();
-    this.moved = false;
     if (moved) this.renderPanel();
     if (this.mode === 'camera') { this.mode = 'move'; this.renderTools(); }
   }
@@ -752,13 +771,15 @@ export class SceneMapEditor {
     if (drag.pointerId !== undefined && event?.pointerId !== undefined && event.pointerId !== drag.pointerId) return;
     event?.stopPropagation?.();
     const pointerId = drag.pointerId ?? event?.pointerId;
+    this.drag = null;
+    this.moved = false;
+    this.cancelScheduledDraw();
     if (pointerId !== undefined) {
       try { this.canvas.releasePointerCapture?.(pointerId); } catch {}
     }
-    this.cancelScheduledDraw();
-    this.layout = drag.beforeLayout;
-    this.drag = null;
-    this.moved = false;
+    for (const key of Object.keys(this.layout)) delete this.layout[key];
+    Object.assign(this.layout, drag.beforeLayout);
+    this.options.onDragCancel?.();
     this.select(drag.beforeSelected);
     this.announce('Drag canceled.');
   }
@@ -820,18 +841,19 @@ export class SceneMapEditor {
   }
 
   keyDown(event) {
+    if (this.drag) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.key === 'Escape') this.cancelDrag(event);
+      return;
+    }
     if (event.key === 'Delete' || event.key === 'Backspace') {
       event.preventDefault();
       event.stopPropagation();
       this.removeSelected();
     } else if (event.key === 'Escape') {
       event.stopPropagation();
-      if (this.drag) {
-        event.preventDefault();
-        this.cancelDrag(event);
-      } else {
-        this.select(null, {announce: true});
-      }
+      this.select(null, {announce: true});
     } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown' || event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
       if (!this.selected) return;
       event.preventDefault();
@@ -874,13 +896,18 @@ export class SceneMapEditor {
 
   destroy() {
     this.destroyed = true;
-    if (this.drag) {
-      const pointerId = this.drag.pointerId;
+    const drag = this.drag;
+    if (drag) {
+      const pointerId = drag.pointerId;
+      this.drag = null;
+      this.moved = false;
       if (pointerId !== undefined) {
         try { this.canvas.releasePointerCapture?.(pointerId); } catch {}
       }
-      this.drag = null;
-      this.moved = false;
+    }
+    if (this.onWindowBlur && typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('blur', this.onWindowBlur);
+      this.onWindowBlur = null;
     }
     this.imagesResource?.destroy?.();
     this.cancelScheduledDraw();

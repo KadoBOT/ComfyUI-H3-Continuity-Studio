@@ -657,3 +657,155 @@ test('destroy during an active drag clears drag state and releases pointer captu
   assert.equal(made.moved, false);
   assert.deepEqual(released, [1]);
 });
+
+test('secondary pointerDown is ignored during an active drag', () => {
+  const {made, reported} = editor();
+  const pressWith = (x, y, pointerId) => ({...press(x, y), pointerId});
+
+  made.pointerDown(pressWith(40, 50, 1));
+  assert.equal(made.drag.kind, 'marker');
+  assert.equal(made.drag.pointerId, 1);
+  assert.deepEqual(made.selected, {kind: 'marker', index: 0});
+
+  // Secondary pointer pressing on the camera must not replace drag state or selection
+  made.pointerDown(pressWith(100, 90, 2));
+  assert.equal(made.drag.kind, 'marker');
+  assert.equal(made.drag.pointerId, 1);
+  assert.deepEqual(made.selected, {kind: 'marker', index: 0});
+
+  made.pointerMove(pressWith(100, 50, 1));
+  made.pointerUp(pressWith(100, 50, 1));
+  assert.equal(made.drag, null);
+  assert.equal(reported.length, 1);
+  assert.ok(Math.abs(reported[0].markers[0].x - 0.5) < 1e-9);
+});
+
+test('lostpointercapture, window blur, and setLayout cancel active drags and preserve pointerUp commit safety', t => {
+  const raf = mockRaf(t);
+  const windowListeners = new Map();
+  const prevAdd = window.addEventListener;
+  const prevRemove = window.removeEventListener;
+  window.addEventListener = (type, fn) => {
+    if (!windowListeners.has(type)) windowListeners.set(type, new Set());
+    windowListeners.get(type).add(fn);
+  };
+  window.removeEventListener = (type, fn) => {
+    windowListeners.get(type)?.delete(fn);
+  };
+  t.after(() => {
+    window.addEventListener = prevAdd;
+    window.removeEventListener = prevRemove;
+  });
+
+  let cancelCallbacks = 0;
+  const {made, reported} = editor({onDragCancel: () => { cancelCallbacks++; }});
+  const released = [];
+  made.canvas.setPointerCapture = () => {};
+  made.canvas.releasePointerCapture = id => {
+    released.push(id);
+    // Simulate browser firing synchronous lostpointercapture on release
+    made.canvas.dispatchEvent({type: 'lostpointercapture', pointerId: id, stopPropagation() {}});
+  };
+
+  // 1. pointerUp clears drag BEFORE releasePointerCapture so synchronous lostpointercapture does not roll back commit
+  made.pointerDown(press(40, 50));
+  made.pointerMove(press(100, 50));
+  made.pointerUp(press(100, 50));
+  assert.equal(made.drag, null);
+  assert.equal(cancelCallbacks, 0);
+  assert.equal(reported.length, 1);
+  assert.ok(Math.abs(made.layout.markers[0].x - 0.5) < 1e-9);
+
+  // Reset layout back to LAYOUT
+  made.setLayout(LAYOUT, {force: true});
+  const layoutBeforeCancel = made.layout;
+
+  // 2. Unexpected lostpointercapture rolls back drag in place (preserving layout identity) and invokes onDragCancel
+  made.pointerDown(press(40, 50));
+  made.pointerMove(press(140, 20));
+  made.canvas.dispatchEvent({type: 'lostpointercapture', pointerId: 1, stopPropagation() {}});
+  assert.equal(made.drag, null);
+  assert.equal(made.layout, layoutBeforeCancel, 'cancelDrag must restore layout in place to preserve WeakMap identity');
+  assert.deepEqual([made.layout.markers[0].x, made.layout.markers[0].y], [0.2, 0.5]);
+  assert.equal(cancelCallbacks, 1);
+  assert.equal(reported.length, 1);
+
+  // 3. window blur cancels an active drag
+  made.pointerDown(press(40, 50));
+  made.pointerMove(press(160, 70));
+  assert.ok(made.drag);
+  for (const fn of [...(windowListeners.get('blur') ?? [])]) fn();
+  assert.equal(made.drag, null);
+  assert.equal(made.layout, layoutBeforeCancel);
+  assert.deepEqual([made.layout.markers[0].x, made.layout.markers[0].y], [0.2, 0.5]);
+  assert.equal(cancelCallbacks, 2);
+  assert.equal(reported.length, 1);
+
+  // 4. setLayout(..., {force: true}) during active drag clears drag, releases capture, cancels rAF, and prevents stale cancel/move
+  released.length = 0;
+  made.pointerDown(press(40, 50));
+  made.pointerMove(press(150, 80));
+  assert.equal(raf.pending.size, 1);
+  const newClipLayout = {width: 2000, height: 1000, markers: [{id: 'm9', x: 0.8, y: 0.2, label: 'OTHER'}], camera: null};
+  made.setLayout(newClipLayout, {force: true});
+  assert.equal(made.drag, null);
+  assert.equal(made.moved, false);
+  assert.equal(raf.pending.size, 0);
+  assert.deepEqual(released, [1]);
+  assert.equal(cancelCallbacks, 3);
+  assert.equal(made.layout.markers[0].id, 'm9');
+
+  // Subsequent pointercancel / Escape / pointerMove must not restore previous clip's beforeLayout or throw
+  made.canvas.dispatchEvent({type: 'pointercancel', ...press(150, 80)});
+  made.keyDown(keyEvent('Escape'));
+  made.pointerMove(press(120, 60));
+  assert.equal(made.layout.markers[0].id, 'm9');
+  assert.deepEqual([made.layout.markers[0].x, made.layout.markers[0].y], [0.8, 0.2]);
+
+  // 5. setLayout(sameLayout) without force during active drag still resets mutated in-memory coordinates
+  made.setLayout(LAYOUT, {force: true});
+  made.pointerDown(press(40, 50));
+  made.pointerMove(press(140, 80));
+  assert.ok(Math.abs(made.layout.markers[0].x - 0.7) < 1e-9);
+  made.setLayout(LAYOUT);
+  assert.equal(made.drag, null);
+  assert.deepEqual([made.layout.markers[0].x, made.layout.markers[0].y], [0.2, 0.5]);
+
+  // 6. destroy() unregisters the window blur listener
+  assert.equal(windowListeners.get('blur')?.size, 1);
+  made.destroy();
+  assert.equal(windowListeners.get('blur')?.size, 0);
+});
+
+test('non-Escape keys are ignored and prevented during an active drag and missing markers do not throw in pointerMove', () => {
+  const {made, reported} = editor();
+
+  made.pointerDown(press(40, 50));
+  made.pointerMove(press(100, 50));
+  assert.ok(made.drag);
+
+  for (const key of ['Delete', 'Backspace', 'ArrowRight', 'Enter', ' ', 'Tab', '[', ']']) {
+    const ev = keyEvent(key);
+    made.keyDown(ev);
+    assert.equal(ev.prevented, true, `${key} should be prevented during active drag`);
+    assert.equal(ev.stopped, true, `${key} should stop propagation during active drag`);
+  }
+
+  // Marker still exists, drag still active, nothing committed
+  assert.equal(made.layout.markers.length, 1);
+  assert.ok(made.drag);
+  assert.equal(reported.length, 0);
+
+  // Defensive check: if markers array were mutated externally mid-drag, pointerMove must not throw
+  made.layout.markers.length = 0;
+  assert.doesNotThrow(() => made.pointerMove(press(120, 60)));
+
+  // Escape still cancels and restores the pre-drag marker
+  const esc = keyEvent('Escape');
+  made.keyDown(esc);
+  assert.equal(made.drag, null);
+  assert.equal(made.layout.markers.length, 1);
+  assert.deepEqual([made.layout.markers[0].x, made.layout.markers[0].y], [0.2, 0.5]);
+  assert.equal(reported.length, 0);
+});
+
