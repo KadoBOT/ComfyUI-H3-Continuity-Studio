@@ -975,6 +975,698 @@ class SubspaceDriftDamperTests(unittest.TestCase):
             self.assertEqual(float((saved_a[..., c_start : c_start + c_ticks] - prot_seg.carried_audio).abs().max().item()), 0.0)
             self.assertEqual((entry2.get("timeline") or {}).get("degradation_protection", {}).get("soft_prefix_sigma"), 0.05)
 
+    def test_multi_window_damping_pins_clean_prefix_subspace_across_steps(self):
+        """Multi-window soft-prefix sampling: Window 1 builds & pins clean-prefix SVD basis;
+        overlapping Window 2 and non-overlapping Window 3 damp all local generated tokens using
+        that exact pinned basis across decreasing sigma steps without ever rebuilding from generated tokens.
+        """
+        torch.manual_seed(303)
+        window_t, total_t = 8, 16
+        lat_h, lat_w, d_dim = 4, 6, 128
+        ft = (lat_h // 2) * (lat_w // 2)
+        layout = PackedLayout(4, window_t, lat_h, lat_w, 6)
+        va, vb, _ = next(s for s in layout.segments if s[2] == "video")
+
+        def inplace_block(args):
+            # Simulates DiTBlock._mod_gate in-place mutation producing strong orthogonal residuals.
+            x = args["img"]
+            x.add_(torch.sin(x * 1.7) * 0.45 + torch.cos(x * 0.9) * 0.25)
+            return {"img": x}
+
+        mask_state = sps._ForwardMaskState(active=True, run_epoch=1)
+        receipt = sps.SubspaceDamperReceipt()
+        damper = sps.SubspaceDriftDamper(
+            24,
+            rank=8,
+            damping=0.60,
+            prefix_tokens=6,
+            clean_prefix_tokens=4,
+            ending_tokens=0,
+            total_tokens=total_t,
+            collect_diagnostics=True,
+            receipt=receipt,
+            _mask_state=mask_state,
+        )
+
+        w1 = types.SimpleNamespace(index_list=list(range(0, 8)))    # clean 0..3, held soft 4..5, gen 6..7
+        w2 = types.SimpleNamespace(index_list=list(range(4, 12)))   # held soft 0..1 (gp 4..5), gen 2..7 (gp 6..11)
+        w3 = types.SimpleNamespace(index_list=list(range(8, 16)))   # all gen 0..7 (gp 8..15)
+
+        pinned_basis_obj = None
+        for step_idx, sigma in enumerate((1.0, 0.6, 0.2)):
+            mask_state.sigma = sigma
+            for w_idx, (cw, held_end_lp) in enumerate(((w1, 6), (w2, 2), (w3, 0))):
+                gen = torch.Generator("cpu").manual_seed(1000 + step_idx * 10 + w_idx)
+                h_in = torch.randn((layout.seq_len, d_dim), generator=gen, dtype=torch.float32)
+                ref_out = inplace_block({"img": h_in.clone()})["img"]
+                res = damper(
+                    {"img": h_in.clone(), "layout": layout, "transformer_options": {"context_window": cw}},
+                    {"original_block": inplace_block},
+                )
+                out = res["img"]
+
+                if step_idx == 0 and w_idx == 0:
+                    pinned_basis_obj = damper._cached_subspace
+                    self.assertIsNotNone(pinned_basis_obj)
+                    self.assertTrue(damper._cached_pinned)
+                else:
+                    # Exact same clean-prefix AnchorSubspace object reused across all later windows & steps!
+                    self.assertIs(damper._cached_subspace, pinned_basis_obj)
+
+                # All non-video tokens before `va` and after `vb` remain bit-identical.
+                self.assertTrue(torch.equal(out[:va], ref_out[:va]))
+                self.assertTrue(torch.equal(out[vb:], ref_out[vb:]))
+
+                # Held prefix frames (clean + soft) remain bit-identical; every local generated frame is damped!
+                gen_start = va + held_end_lp * ft
+                if held_end_lp > 0:
+                    self.assertTrue(torch.equal(out[va:gen_start], ref_out[va:gen_start]))
+                for lp in range(held_end_lp, window_t):
+                    f0 = va + lp * ft
+                    f1 = f0 + ft
+                    self.assertFalse(
+                        torch.equal(out[f0:f1], ref_out[f0:f1]),
+                        f"step {step_idx} window {w_idx + 1} local frame {lp} was not damped",
+                    )
+
+        self.assertEqual(receipt.block_calls, 9)
+        self.assertEqual(receipt.subspace_builds, 1)
+        self.assertEqual(receipt.damped_blocks, {24})
+        self.assertLess(receipt.last_in_subspace_error, 1e-5)
+        self.assertLess(receipt.last_perp_ratio, 1.0)
+
+    def test_multi_window_ending_tokens_and_wrapped_non_contiguous_spans(self):
+        """When ending_tokens > 0, Window 1 damps its trailing generated tokens and only the final
+        window protects the global ending tokens; wrapped windows damp non-contiguous gen_ranges cleanly.
+        """
+        torch.manual_seed(404)
+        window_t, total_t = 8, 16
+        lat_h, lat_w, d_dim = 4, 6, 128
+        ft = (lat_h // 2) * (lat_w // 2)
+        layout = PackedLayout(4, window_t, lat_h, lat_w, 6)
+        va, vb, _ = next(s for s in layout.segments if s[2] == "video")
+
+        def inplace_block(args):
+            x = args["img"]
+            x.add_(torch.sin(x * 1.5) * 0.5)
+            return {"img": x}
+
+        mask_state = sps._ForwardMaskState(active=True, sigma=1.0, run_epoch=1)
+        receipt = sps.SubspaceDamperReceipt()
+        damper = sps.SubspaceDriftDamper(
+            30,
+            rank=8,
+            damping=0.60,
+            prefix_tokens=6,
+            clean_prefix_tokens=4,
+            ending_tokens=2,
+            total_tokens=total_t,
+            receipt=receipt,
+            _mask_state=mask_state,
+        )
+
+        # Window 1 [0..7]: trailing local frames 6..7 are GENERATED (gp 6..7 < 14), NOT ending!
+        w1 = types.SimpleNamespace(index_list=list(range(0, 8)))
+        h1 = torch.randn(layout.seq_len, d_dim)
+        ref1 = inplace_block({"img": h1.clone()})["img"]
+        out1 = damper(
+            {"img": h1.clone(), "layout": layout, "transformer_options": {"context_window": w1}},
+            {"original_block": inplace_block},
+        )["img"]
+        self.assertTrue(torch.equal(out1[: va + 6 * ft], ref1[: va + 6 * ft]))
+        self.assertFalse(torch.equal(out1[va + 6 * ft : vb], ref1[va + 6 * ft : vb]))
+        self.assertEqual(receipt.subspace_builds, 1)
+        pinned_sub = damper._cached_subspace
+
+        # Window 3 [8..15]: local 0..5 (gp 8..13) are generated; ONLY local 6..7 (gp 14..15) are protected ending!
+        w3 = types.SimpleNamespace(index_list=list(range(8, 16)))
+        h3 = torch.randn(layout.seq_len, d_dim)
+        ref3 = inplace_block({"img": h3.clone()})["img"]
+        out3 = damper(
+            {"img": h3.clone(), "layout": layout, "transformer_options": {"context_window": w3}},
+            {"original_block": inplace_block},
+        )["img"]
+        self.assertTrue(torch.equal(out3[:va], ref3[:va]))
+        for lp in range(0, 6):
+            self.assertFalse(torch.equal(out3[va + lp * ft : va + (lp + 1) * ft], ref3[va + lp * ft : va + (lp + 1) * ft]))
+        self.assertTrue(torch.equal(out3[va + 6 * ft : vb], ref3[va + 6 * ft : vb]))
+        self.assertTrue(torch.equal(out3[vb:], ref3[vb:]))
+        # Pinned clean-prefix basis was NOT overwritten by Window 3's ending tokens.
+        self.assertIs(damper._cached_subspace, pinned_sub)
+        self.assertEqual(receipt.subspace_builds, 1)
+
+        # Wrapped window with non-contiguous generated spans: [10, 11, 0, 1, 2, 3, 4, 5, 6, 7]
+        layout_wrap = PackedLayout(4, 10, lat_h, lat_w, 6)
+        va_w, vb_w, _ = next(s for s in layout_wrap.segments if s[2] == "video")
+        w_wrap = types.SimpleNamespace(index_list=[10, 11, 0, 1, 2, 3, 4, 5, 6, 7])
+        rec_wrap = sps.SubspaceDamperReceipt()
+        damper_wrap = sps.SubspaceDriftDamper(
+            30,
+            rank=8,
+            damping=0.60,
+            prefix_tokens=6,
+            clean_prefix_tokens=4,
+            ending_tokens=0,
+            total_tokens=total_t,
+            receipt=rec_wrap,
+        )
+        h_w = torch.randn(layout_wrap.seq_len, d_dim)
+        ref_w = inplace_block({"img": h_w.clone()})["img"]
+        out_w = damper_wrap(
+            {"img": h_w.clone(), "layout": layout_wrap, "transformer_options": {"context_window": w_wrap}},
+            {"original_block": inplace_block},
+        )["img"]
+        # Local 0..1 (gp 10..11) and 8..9 (gp 6..7) are damped; local 2..7 (gp 0..5) remain bit-identical!
+        self.assertFalse(torch.equal(out_w[va_w : va_w + 2 * ft], ref_w[va_w : va_w + 2 * ft]))
+        self.assertTrue(torch.equal(out_w[va_w + 2 * ft : va_w + 8 * ft], ref_w[va_w + 2 * ft : va_w + 8 * ft]))
+        self.assertFalse(torch.equal(out_w[va_w + 8 * ft : vb_w], ref_w[va_w + 8 * ft : vb_w]))
+        self.assertEqual(rec_wrap.subspace_builds, 1)
+
+        # Autograd out-of-place safety on non-contiguous gen_ranges
+        h_grad = torch.randn(layout_wrap.seq_len, d_dim, requires_grad=True)
+        res_grad = damper_wrap(
+            {"img": h_grad, "layout": layout_wrap, "transformer_options": {"context_window": w_wrap}},
+            {"original_block": lambda a: {"img": a["img"] + 0.3 * torch.tanh(a["img"])}},
+        )
+        self.assertIsNot(res_grad["img"], h_grad)
+
+    def test_multi_window_fallback_basis_upgrade_and_no_anchor_skip(self):
+        """If a non-prefix window executes before Window 1:
+        - With no anchors and no cached basis: skips damping without building from generated tokens.
+        - With cond/ref_img anchors: builds temporary fallback basis and upgrades when Window 1 runs.
+        """
+        torch.manual_seed(505)
+        window_t, total_t = 8, 16
+        lat_h, lat_w, d_dim = 4, 6, 128
+        ft = (lat_h // 2) * (lat_w // 2)
+
+        def inplace_block(args):
+            x = args["img"]
+            x.add_(torch.sin(x * 1.4) * 0.4)
+            return {"img": x}
+
+        # 1. No cond/ref_img: Window 3 before Window 1 skips damping cleanly
+        layout_plain = PackedLayout(4, window_t, lat_h, lat_w, 6)
+        mask_state = sps._ForwardMaskState(active=True, sigma=1.0, run_epoch=1)
+        rec1 = sps.SubspaceDamperReceipt()
+        damper1 = sps.SubspaceDriftDamper(
+            24, rank=8, damping=0.60, prefix_tokens=6, clean_prefix_tokens=4,
+            total_tokens=total_t, receipt=rec1, _mask_state=mask_state,
+        )
+        w3 = types.SimpleNamespace(index_list=list(range(8, 16)))
+        h3 = torch.randn(layout_plain.seq_len, d_dim)
+        ref3 = inplace_block({"img": h3.clone()})["img"]
+        out3 = damper1(
+            {"img": h3.clone(), "layout": layout_plain, "transformer_options": {"context_window": w3}},
+            {"original_block": inplace_block},
+        )["img"]
+        self.assertTrue(torch.equal(out3, ref3))
+        self.assertEqual(rec1.block_calls, 0)
+        self.assertEqual(rec1.subspace_builds, 0)
+        self.assertIsNone(damper1._cached_subspace)
+
+        # 2. Layout with ref_img: Window 2 builds temporary fallback, Window 1 upgrades & pins, Window 3 reuses pinned
+        va_ref = 4 + 2 * ft  # text(4) + ref_img(2*ft)
+        vb_ref = va_ref + window_t * ft
+        seq_len_ref = vb_ref + 6
+        layout_with_ref = types.SimpleNamespace(
+            signature=(1, window_t, lat_h, lat_w),
+            segments=[
+                (0, 4, "text"),
+                (4, va_ref, "ref_img"),
+                (va_ref, vb_ref, "video"),
+                (vb_ref, seq_len_ref, "audio"),
+            ],
+        )
+        rec2 = sps.SubspaceDamperReceipt()
+        damper2 = sps.SubspaceDriftDamper(
+            24, rank=8, damping=0.60, prefix_tokens=6, clean_prefix_tokens=4,
+            total_tokens=total_t, receipt=rec2, _mask_state=mask_state,
+        )
+        w2 = types.SimpleNamespace(index_list=list(range(4, 12)))
+        w1 = types.SimpleNamespace(index_list=list(range(0, 8)))
+
+        h_w2 = torch.randn(seq_len_ref, d_dim)
+        ref_w2 = inplace_block({"img": h_w2.clone()})["img"]
+        out_w2 = damper2(
+            {"img": h_w2.clone(), "layout": layout_with_ref, "transformer_options": {"context_window": w2}},
+            {"original_block": inplace_block},
+        )["img"]
+        self.assertFalse(torch.equal(out_w2[va_ref + 2 * ft : vb_ref], ref_w2[va_ref + 2 * ft : vb_ref]))
+        self.assertTrue(torch.equal(out_w2[: va_ref + 2 * ft], ref_w2[: va_ref + 2 * ft]))
+        self.assertEqual(rec2.subspace_builds, 1)
+        self.assertFalse(damper2._cached_pinned)
+        fallback_sub = damper2._cached_subspace
+
+        # Now Window 1 runs: upgrades fallback to pinned clean-prefix basis!
+        h_w1 = torch.randn(seq_len_ref, d_dim)
+        damper2(
+            {"img": h_w1.clone(), "layout": layout_with_ref, "transformer_options": {"context_window": w1}},
+            {"original_block": inplace_block},
+        )
+        self.assertEqual(rec2.subspace_builds, 2)
+        self.assertTrue(damper2._cached_pinned)
+        pinned_sub = damper2._cached_subspace
+        self.assertIsNot(pinned_sub, fallback_sub)
+
+        # Now Window 3 runs: reuses upgraded pinned clean-prefix basis without rebuilding!
+        h_w3 = torch.randn(seq_len_ref, d_dim)
+        damper2(
+            {"img": h_w3.clone(), "layout": layout_with_ref, "transformer_options": {"context_window": w3}},
+            {"original_block": inplace_block},
+        )
+        self.assertEqual(rec2.subspace_builds, 2)
+        self.assertIs(damper2._cached_subspace, pinned_sub)
+
+    def test_multi_window_malformed_context_window_and_causal_anchor_skip_safely(self):
+        """Malformed context_window objects, causal_anchor_index windows, and missing total_tokens
+        when ending_tokens > 0 skip damping cleanly without errors or token mutation.
+        """
+        torch.manual_seed(606)
+        window_t, lat_h, lat_w, d_dim = 8, 4, 6, 128
+        layout = PackedLayout(4, window_t, lat_h, lat_w, 6)
+
+        def inplace_block(args):
+            x = args["img"]
+            x.add_(torch.sin(x) * 0.5)
+            return {"img": x}
+
+        rec = sps.SubspaceDamperReceipt()
+        damper = sps.SubspaceDriftDamper(
+            24, rank=8, damping=0.60, prefix_tokens=4, clean_prefix_tokens=3,
+            ending_tokens=0, total_tokens=16, receipt=rec,
+        )
+
+        bad_windows = (
+            object(),
+            types.SimpleNamespace(index_list=None),
+            types.SimpleNamespace(index_list=[0, 1]),
+            types.SimpleNamespace(index_list=["x"] * window_t),
+            types.SimpleNamespace(index_list=[True] + list(range(1, window_t))),
+            types.SimpleNamespace(index_list=[-1] + list(range(1, window_t))),
+            types.SimpleNamespace(index_list=list(range(window_t)), causal_anchor_index=0),
+        )
+        for bad_cw in bad_windows:
+            h_in = torch.randn(layout.seq_len, d_dim)
+            ref = inplace_block({"img": h_in.clone()})["img"]
+            out = damper(
+                {"img": h_in.clone(), "layout": layout, "transformer_options": {"context_window": bad_cw}},
+                {"original_block": inplace_block},
+            )["img"]
+            self.assertTrue(torch.equal(out, ref))
+        self.assertEqual(rec.block_calls, 0)
+        self.assertEqual(rec.subspace_builds, 0)
+
+        # Ending tokens > 0 without total_tokens in windowed mode also skips safely (fail-closed).
+        rec_no_total = sps.SubspaceDamperReceipt()
+        damper_no_total = sps.SubspaceDriftDamper(
+            24, rank=8, damping=0.60, prefix_tokens=4, clean_prefix_tokens=3,
+            ending_tokens=2, total_tokens=None, receipt=rec_no_total,
+        )
+        h_nt = torch.randn(layout.seq_len, d_dim)
+        ref_nt = inplace_block({"img": h_nt.clone()})["img"]
+        out_nt = damper_no_total(
+            {"img": h_nt.clone(), "layout": layout, "transformer_options": {"context_window": types.SimpleNamespace(index_list=list(range(window_t)))}},
+            {"original_block": inplace_block},
+        )["img"]
+        self.assertTrue(torch.equal(out_nt, ref_nt))
+        self.assertEqual(rec_no_total.block_calls, 0)
+
+    def test_multi_window_outer_sample_fallback_total_tokens_and_protection_wiring(self):
+        """Verify `_outer_sample_wrapper` captures `total_tokens` from `latent_shapes` for standalone
+        callers, and `protection.patch_model` passes `total_tokens` into `apply_subspace_drift_damper`.
+        """
+        import comfy.patcher_extension as pe
+        from h3_continuity import protection
+
+        base = make_tiny_patcher(num_layers=3, hidden_size=256)
+        text = torch.randn(1, 5, 64)
+
+        # Standalone apply_subspace_drift_damper without explicit total_tokens:
+        # _outer_sample_wrapper populates mask_state.total_tokens from latent_shapes!
+        patched, rec = sps.apply_subspace_drift_damper(
+            base,
+            rank=8,
+            damping=0.55,
+            blocks=(2,),
+            prefix_tokens=4,
+            clean_prefix_tokens=3,
+            ending_tokens=2,
+        )
+        damper_b2 = patched.model_options["transformer_options"]["patches_replace"]["dit"][("double_block", 2)]
+        self.assertIsNone(damper_b2.total_tokens)
+
+        v_full = torch.randn(1, 24, 10, 4, 6)
+        a_full = torch.randn(1, 32, 2, 16)
+        full_shapes = [v_full.shape, a_full.shape]
+
+        dm_wrappers = pe.get_all_wrappers(pe.WrappersMP.DIFFUSION_MODEL, patched.model_options, is_model_options=True)
+        outer_wrappers = pe.get_all_wrappers(pe.WrappersMP.OUTER_SAMPLE, patched.model_options, is_model_options=True)
+        topts_base = dict(patched.model_options["transformer_options"])
+
+        w1 = types.SimpleNamespace(index_list=[0, 1, 2, 3, 4, 5])  # clean 0..2, soft 3, gen 4..5
+        w2 = types.SimpleNamespace(index_list=[4, 5, 6, 7, 8, 9])  # gen 0..3 (gp 4..7), ending 4..5 (gp 8..9)
+
+        def _fake_outer_executor(noise, latent_image, sampler, sigmas, denoise_mask=None, callback=None,
+                                 disable_pbar=False, seed=None, latent_shapes=None):
+            exec_dm = pe.WrapperExecutor.new_executor(patched.model.diffusion_model.forward, dm_wrappers)
+            for s_val in (1.0, 0.5):
+                ts = torch.tensor([s_val * 1000.0])
+                for cw in (w1, w2):
+                    v_win = v_full[:, :, cw.index_list].clone()
+                    a_win = a_full[:, :, :, :10].clone()
+                    with torch.no_grad():
+                        exec_dm.execute(
+                            [v_win, a_win], ts, text, dict(topts_base, context_window=cw),
+                        )
+            return latent_image
+
+        exec_outer = pe.WrapperExecutor.new_executor(_fake_outer_executor, outer_wrappers)
+        exec_outer.execute(None, NestedTensor((v_full, a_full)), None, torch.tensor([1.0, 0.5, 0.0]),
+                           latent_shapes=full_shapes)
+
+        # 2 steps x 2 windows = 4 block_calls, 1 subspace build (pinned on Window 1), total_tokens restored after run!
+        self.assertEqual(rec.block_calls, 4)
+        self.assertEqual(rec.subspace_builds, 1)
+        self.assertIsNone(damper_b2._mask_state.total_tokens)
+
+        # Verify protection.patch_model passes total_tokens into installed SubspaceDriftDamper patches.
+        src = make_h3_av_latent(tokens=12, h=4, w=6, seed=61)
+        tgt = make_h3_av_latent(tokens=17, h=4, w=6, seed=62)
+        src_v, src_a = latents.split_h3_latent(src, "test")
+        src_frames = timing.frames_for_tokens(int(src_v.shape[2]))
+        src_w, src_h = latents.pixel_size(src_v)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            folder = os.path.join(tmpdir, "cw_prot_seq")
+            os.makedirs(folder, exist_ok=True)
+            entry1 = {
+                "index": 1, "stem": store.stem(1), "frames": src_frames, "context_frames": 0,
+                "carried_audio": False, "latent_width": src_w, "latent_height": src_h,
+                "video": None, "audio_sample_rate": None, "description": "root", "created": "2026-12-30T00:00:00",
+            }
+            store.save_segment(folder, entry1, src_v, src_a, None)
+            store.write_manifest(folder, {"version": 1, "name": "cw_prot_seq", "segments": [entry1], "takes": []})
+            seq = nodes.SequenceRef("cw_prot_seq", folder, 2, entry1, src_v, src_a)
+            soft_lat, _, _, soft_plan, _, _ = nodes.H3C_Continue.execute(
+                seq, tgt, "22", True, soft_prefix_sigma=0.05, soft_prefix_tail_tokens=3
+            ).args
+            prot_model, _, _, _ = protection.H3C_ContinuityProtection.execute(
+                make_tiny_patcher(num_layers=4, hidden_size=256), soft_lat, soft_plan, enabled=True, strength=0.70,
+            ).args
+            dit_patches = ((prot_model.model_options.get("transformer_options") or {}).get("patches_replace") or {}).get("dit") or {}
+            dampers = [p for p in dit_patches.values() if getattr(p, "_h3c_subspace_damper", False)]
+            self.assertGreater(len(dampers), 0)
+            expected_total = int(soft_lat["samples"].tensors[0].shape[2])
+            for d in dampers:
+                self.assertEqual(d.total_tokens, expected_total)
+
+    def test_multi_window_prefix_tokens_none_unwrapped_and_wrapped_fail_closed(self):
+        """When prefix_tokens is None in windowed mode:
+        - Contiguous ascending windows classify clean prefix / held soft prefix / ending / gen from mask state.
+        - Wrapped or non-contiguous index_list fails closed without mutating held prefix frames.
+        """
+        torch.manual_seed(707)
+        window_t, total_t = 8, 16
+        lat_h, lat_w, d_dim = 4, 6, 128
+        ft = (lat_h // 2) * (lat_w // 2)
+        layout = PackedLayout(4, window_t, lat_h, lat_w, 6)
+        va, vb, _ = next(s for s in layout.segments if s[2] == "video")
+
+        def inplace_block(args):
+            x = args["img"]
+            x.add_(torch.sin(x * 1.6) * 0.45)
+            return {"img": x}
+
+        mask_state = sps._ForwardMaskState(active=True, sigma=1.0, run_epoch=1, total_tokens=total_t)
+        rec = sps.SubspaceDamperReceipt()
+        damper = sps.SubspaceDriftDamper(
+            24,
+            rank=8,
+            damping=0.60,
+            prefix_tokens=None,
+            clean_prefix_tokens=None,
+            ending_tokens=0,
+            total_tokens=total_t,
+            receipt=rec,
+            _mask_state=mask_state,
+        )
+
+        # Unwrapped Window 1 [0..7]: clean 0..3, held soft 4..5, gen 6..7
+        mask_state.ctx_tok, mask_state.clean_ctx_tok, mask_state.end_tok = 6, 4, 0
+        w1 = types.SimpleNamespace(index_list=list(range(0, 8)))
+        h1 = torch.randn(layout.seq_len, d_dim)
+        ref1 = inplace_block({"img": h1.clone()})["img"]
+        out1 = damper(
+            {"img": h1.clone(), "layout": layout, "transformer_options": {"context_window": w1}},
+            {"original_block": inplace_block},
+        )["img"]
+        self.assertTrue(torch.equal(out1[: va + 6 * ft], ref1[: va + 6 * ft]))
+        self.assertFalse(torch.equal(out1[va + 6 * ft : vb], ref1[va + 6 * ft : vb]))
+        self.assertEqual(rec.subspace_builds, 1)
+        self.assertTrue(damper._cached_pinned)
+        pinned_sub = damper._cached_subspace
+
+        # Unwrapped Window 2 [4..11]: held soft 0..1 (clean=0), gen 2..7 -> reuses pinned basis
+        mask_state.ctx_tok, mask_state.clean_ctx_tok, mask_state.end_tok = 2, 0, 0
+        w2 = types.SimpleNamespace(index_list=list(range(4, 12)))
+        h2 = torch.randn(layout.seq_len, d_dim)
+        ref2 = inplace_block({"img": h2.clone()})["img"]
+        out2 = damper(
+            {"img": h2.clone(), "layout": layout, "transformer_options": {"context_window": w2}},
+            {"original_block": inplace_block},
+        )["img"]
+        self.assertTrue(torch.equal(out2[: va + 2 * ft], ref2[: va + 2 * ft]))
+        self.assertFalse(torch.equal(out2[va + 2 * ft : vb], ref2[va + 2 * ft : vb]))
+        self.assertIs(damper._cached_subspace, pinned_sub)
+        self.assertEqual(rec.subspace_builds, 1)
+
+        # Unwrapped Window 3 [8..15]: gen 0..5, ending 6..7 -> reuses pinned basis, protects ending
+        mask_state.ctx_tok, mask_state.clean_ctx_tok, mask_state.end_tok = 0, 0, 2
+        w3 = types.SimpleNamespace(index_list=list(range(8, 16)))
+        h3 = torch.randn(layout.seq_len, d_dim)
+        ref3 = inplace_block({"img": h3.clone()})["img"]
+        out3 = damper(
+            {"img": h3.clone(), "layout": layout, "transformer_options": {"context_window": w3}},
+            {"original_block": inplace_block},
+        )["img"]
+        self.assertFalse(torch.equal(out3[va : va + 6 * ft], ref3[va : va + 6 * ft]))
+        self.assertTrue(torch.equal(out3[va + 6 * ft : vb], ref3[va + 6 * ft : vb]))
+        self.assertIs(damper._cached_subspace, pinned_sub)
+        self.assertEqual(rec.block_calls, 3)
+
+        # Wrapped window [10, 11, 0, 1, 2, 3, 4, 5, 6, 7] with prefix_tokens=None MUST fail closed!
+        layout_wrap = PackedLayout(4, 10, lat_h, lat_w, 6)
+        w_wrap = types.SimpleNamespace(index_list=[10, 11, 0, 1, 2, 3, 4, 5, 6, 7])
+        rec_wrap = sps.SubspaceDamperReceipt()
+        damper_wrap = sps.SubspaceDriftDamper(
+            24, rank=8, damping=0.60, prefix_tokens=None, total_tokens=total_t,
+            receipt=rec_wrap, _mask_state=mask_state,
+        )
+        h_w = torch.randn(layout_wrap.seq_len, d_dim)
+        ref_w = inplace_block({"img": h_w.clone()})["img"]
+        out_w = damper_wrap(
+            {"img": h_w.clone(), "layout": layout_wrap, "transformer_options": {"context_window": w_wrap}},
+            {"original_block": inplace_block},
+        )["img"]
+        self.assertTrue(torch.equal(out_w, ref_w))
+        self.assertEqual(rec_wrap.block_calls, 0)
+        self.assertEqual(rec_wrap.subspace_builds, 0)
+
+        # Non-contiguous strided window [0, 2, 4, 6, 8, 10, 12, 14] with prefix_tokens=None also fails closed.
+        w_stride = types.SimpleNamespace(index_list=[0, 2, 4, 6, 8, 10, 12, 14])
+        h_s = torch.randn(layout.seq_len, d_dim)
+        ref_s = inplace_block({"img": h_s.clone()})["img"]
+        out_s = damper_wrap(
+            {"img": h_s.clone(), "layout": layout, "transformer_options": {"context_window": w_stride}},
+            {"original_block": inplace_block},
+        )["img"]
+        self.assertTrue(torch.equal(out_s, ref_s))
+        self.assertEqual(rec_wrap.block_calls, 0)
+
+    def test_multi_window_epoch_increment_sigma_reset_and_cache_across_steps_false(self):
+        """Verify run_epoch increment, sigma_reset, and cache_across_steps=False behavior in windowed mode."""
+        torch.manual_seed(808)
+        window_t, total_t = 8, 16
+        lat_h, lat_w, d_dim = 4, 6, 128
+        ft = (lat_h // 2) * (lat_w // 2)
+        layout = PackedLayout(4, window_t, lat_h, lat_w, 6)
+        va, vb, _ = next(s for s in layout.segments if s[2] == "video")
+
+        def inplace_block(args):
+            x = args["img"]
+            x.add_(torch.sin(x * 1.5) * 0.45)
+            return {"img": x}
+
+        w1 = types.SimpleNamespace(index_list=list(range(0, 8)))
+        w3 = types.SimpleNamespace(index_list=list(range(8, 16)))
+
+        # 1. run_epoch increment invalidates cache: Window 3 (no anchors) skips, Window 1 rebuilds.
+        mask_state = sps._ForwardMaskState(active=True, sigma=1.0, run_epoch=1)
+        rec = sps.SubspaceDamperReceipt()
+        damper = sps.SubspaceDriftDamper(
+            24, rank=8, damping=0.60, prefix_tokens=6, clean_prefix_tokens=4,
+            total_tokens=total_t, receipt=rec, _mask_state=mask_state,
+        )
+        damper(
+            {"img": torch.randn(layout.seq_len, d_dim), "layout": layout, "transformer_options": {"context_window": w1}},
+            {"original_block": inplace_block},
+        )
+        epoch1_sub = damper._cached_subspace
+        self.assertIsNotNone(epoch1_sub)
+        self.assertEqual(rec.subspace_builds, 1)
+
+        mask_state.run_epoch = 2
+        mask_state.sigma = 0.8
+        h_w3 = torch.randn(layout.seq_len, d_dim)
+        ref_w3 = inplace_block({"img": h_w3.clone()})["img"]
+        out_w3 = damper(
+            {"img": h_w3.clone(), "layout": layout, "transformer_options": {"context_window": w3}},
+            {"original_block": inplace_block},
+        )["img"]
+        self.assertTrue(torch.equal(out_w3, ref_w3))
+        self.assertEqual(rec.block_calls, 1)
+
+        damper(
+            {"img": torch.randn(layout.seq_len, d_dim), "layout": layout, "transformer_options": {"context_window": w1}},
+            {"original_block": inplace_block},
+        )
+        self.assertEqual(rec.subspace_builds, 2)
+        self.assertIsNot(damper._cached_subspace, epoch1_sub)
+        epoch2_sub = damper._cached_subspace
+
+        # 2. sigma_reset (increasing sigma within same epoch) clears cache: Window 3 skips, Window 1 rebuilds.
+        mask_state.sigma = 0.5
+        damper(
+            {"img": torch.randn(layout.seq_len, d_dim), "layout": layout, "transformer_options": {"context_window": w3}},
+            {"original_block": inplace_block},
+        )
+        self.assertIs(damper._cached_subspace, epoch2_sub)
+        self.assertEqual(rec.block_calls, 3)
+
+        mask_state.sigma = 0.9  # sigma_reset!
+        h_w3_reset = torch.randn(layout.seq_len, d_dim)
+        ref_w3_reset = inplace_block({"img": h_w3_reset.clone()})["img"]
+        out_w3_reset = damper(
+            {"img": h_w3_reset.clone(), "layout": layout, "transformer_options": {"context_window": w3}},
+            {"original_block": inplace_block},
+        )["img"]
+        self.assertTrue(torch.equal(out_w3_reset, ref_w3_reset))
+        self.assertIsNone(damper._cached_subspace)
+        self.assertEqual(rec.block_calls, 3)
+
+        damper(
+            {"img": torch.randn(layout.seq_len, d_dim), "layout": layout, "transformer_options": {"context_window": w1}},
+            {"original_block": inplace_block},
+        )
+        self.assertEqual(rec.subspace_builds, 3)
+        self.assertIsNot(damper._cached_subspace, epoch2_sub)
+
+        # 3. cache_across_steps=False: Window 1 rebuilds at each decreasing sigma step while Window 3 reuses it.
+        mask_nocache = sps._ForwardMaskState(active=True, sigma=1.0, run_epoch=1)
+        rec_nc = sps.SubspaceDamperReceipt()
+        damper_nc = sps.SubspaceDriftDamper(
+            24, rank=8, damping=0.60, prefix_tokens=6, clean_prefix_tokens=4,
+            total_tokens=total_t, cache_across_steps=False, receipt=rec_nc, _mask_state=mask_nocache,
+        )
+        damper_nc(
+            {"img": torch.randn(layout.seq_len, d_dim), "layout": layout, "transformer_options": {"context_window": w1}},
+            {"original_block": inplace_block},
+        )
+        step1_sub = damper_nc._cached_subspace
+        self.assertEqual(rec_nc.subspace_builds, 1)
+
+        # Window 3 at same step reuses step1_sub without rebuilding.
+        damper_nc(
+            {"img": torch.randn(layout.seq_len, d_dim), "layout": layout, "transformer_options": {"context_window": w3}},
+            {"original_block": inplace_block},
+        )
+        self.assertIs(damper_nc._cached_subspace, step1_sub)
+        self.assertEqual(rec_nc.subspace_builds, 1)
+
+        # Next step (decreasing sigma): Window 1 rebuilds because cache_across_steps=False!
+        mask_nocache.sigma = 0.5
+        damper_nc(
+            {"img": torch.randn(layout.seq_len, d_dim), "layout": layout, "transformer_options": {"context_window": w1}},
+            {"original_block": inplace_block},
+        )
+        self.assertEqual(rec_nc.subspace_builds, 2)
+        self.assertIsNot(damper_nc._cached_subspace, step1_sub)
+        self.assertEqual(rec_nc.block_calls, 3)
+
+    def test_multi_window_total_tokens_validation_bounds_and_plain_5d_outer_fallback(self):
+        """Verify total_tokens < 1 / bool / non-int rejection, gp >= total_tokens fail-closed behavior,
+        and plain 5D video tensor support in _outer_sample_wrapper.
+        """
+        import comfy.patcher_extension as pe
+
+        torch.manual_seed(909)
+        base = make_tiny_patcher(num_layers=2, hidden_size=256)
+        for bad_total in (-5, -1, 0, True, False, 1.5, "8"):
+            with self.assertRaises(ValueError):
+                sps.SubspaceDriftDamper(24, total_tokens=bad_total)
+            with self.assertRaises(ValueError):
+                sps.apply_subspace_drift_damper(base, total_tokens=bad_total)
+
+        window_t, lat_h, lat_w, d_dim = 8, 4, 6, 128
+        layout = PackedLayout(4, window_t, lat_h, lat_w, 6)
+
+        def inplace_block(args):
+            x = args["img"]
+            x.add_(torch.sin(x * 1.4) * 0.5)
+            return {"img": x}
+
+        # gp >= total_tokens must fail closed (both with explicit prefix_tokens and prefix_tokens=None).
+        oob_cw = types.SimpleNamespace(index_list=[6, 7, 8, 9, 10, 11, 12, 13])
+        for prefix_tok, end_tok in ((4, 0), (4, 2), (None, 0)):
+            rec_oob = sps.SubspaceDamperReceipt()
+            damper_oob = sps.SubspaceDriftDamper(
+                24, rank=8, damping=0.60, prefix_tokens=prefix_tok, ending_tokens=end_tok,
+                total_tokens=12, receipt=rec_oob,
+            )
+            h_in = torch.randn(layout.seq_len, d_dim)
+            ref = inplace_block({"img": h_in.clone()})["img"]
+            out = damper_oob(
+                {"img": h_in.clone(), "layout": layout, "transformer_options": {"context_window": oob_cw}},
+                {"original_block": inplace_block},
+            )["img"]
+            self.assertTrue(torch.equal(out, ref))
+            self.assertEqual(rec_oob.block_calls, 0)
+            self.assertEqual(rec_oob.subspace_builds, 0)
+
+        # Degenerate _mask_state.total_tokens <= 0 also fails closed.
+        rec_zero = sps.SubspaceDamperReceipt()
+        damper_zero = sps.SubspaceDriftDamper(
+            24, rank=8, damping=0.60, prefix_tokens=4, total_tokens=None, receipt=rec_zero,
+            _mask_state=sps._ForwardMaskState(active=True, total_tokens=0),
+        )
+        h_z = torch.randn(layout.seq_len, d_dim)
+        ref_z = inplace_block({"img": h_z.clone()})["img"]
+        out_z = damper_zero(
+            {"img": h_z.clone(), "layout": layout, "transformer_options": {"context_window": types.SimpleNamespace(index_list=list(range(window_t)))}},
+            {"original_block": inplace_block},
+        )["img"]
+        self.assertTrue(torch.equal(out_z, ref_z))
+        self.assertEqual(rec_zero.block_calls, 0)
+
+        # Plain 5D video tensor passed to _outer_sample_wrapper populates mask_state.total_tokens.
+        patched, _ = sps.apply_subspace_drift_damper(
+            base, rank=8, damping=0.55, blocks=(1,), prefix_tokens=4, ending_tokens=2,
+        )
+        damper_b1 = patched.model_options["transformer_options"]["patches_replace"]["dit"][("double_block", 1)]
+        outer_wrappers = pe.get_all_wrappers(pe.WrappersMP.OUTER_SAMPLE, patched.model_options, is_model_options=True)
+        seen_total: list[int | None] = []
+
+        def _fake_outer_5d(noise, latent_image, sampler, sigmas, denoise_mask=None, callback=None,
+                           disable_pbar=False, seed=None, latent_shapes=None):
+            seen_total.append(damper_b1._mask_state.total_tokens)
+            return latent_image
+
+        exec_outer = pe.WrapperExecutor.new_executor(_fake_outer_5d, outer_wrappers)
+        plain_5d = torch.randn(1, 24, 14, 4, 6)
+        exec_outer.execute(None, plain_5d, None, torch.tensor([1.0, 0.0]), latent_shapes=None)
+        self.assertEqual(seen_total, [14])
+        self.assertIsNone(damper_b1._mask_state.total_tokens)
+
     def test_unprotected_soft_prefix_with_continue_model_restores_at_sampler_exit(self):
         """Unprotected soft-prefix run with model wired through H3C_Continue yields drift == 0.0 before VAEDecode."""
         patcher = make_tiny_patcher(num_layers=3, hidden_size=256)

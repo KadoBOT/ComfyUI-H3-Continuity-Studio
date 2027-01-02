@@ -1752,8 +1752,11 @@ def _resolve_tail_carry(folder, parsed, previous_index, previous_entry, context,
     context = int(context)
     trim_in, trim_end, _base_frames = stacks._box_trim(parsed, previous_index)
     is_retimed = stacks._is_retimed(parsed, previous_index)
-    visible = rules.visible_frames(parsed, previous_index) if is_retimed else max(0, trim_end - trim_in)
     freeze = stacks._box_freeze(parsed, previous_index)
+    base_played = store.played_frames(base_entry)
+    if freeze is None and base_played > 0 and trim_end > base_played:
+        trim_end = base_played
+    visible = rules.visible_frames(parsed, previous_index) if is_retimed else max(0, trim_end - trim_in)
     active_patches = stacks._active_patches(folder, parsed, manifest, previous_index, base_entry)
 
     if (trim_in > 0 or is_retimed) and visible < context:
@@ -2679,9 +2682,14 @@ def _resolve_edit_audio_pin(folder, parsed, manifest, bridge, before_idx, after_
     return {"waveform": wave.unsqueeze(0), "sample_rate": out_sr}, None
 
 
+def _is_calibrated_vae_wrapper(vae) -> bool:
+    """Return True when `vae` is a CalibratedVAEWrapper proxy around a Video VAE."""
+    return vae is not None and type(vae).__name__ == "CalibratedVAEWrapper" and hasattr(vae, "_vae")
+
+
 def _unwrap_vae(vae):
     """Return the underlying raw Video VAE if `vae` is a CalibratedVAEWrapper."""
-    while vae is not None and type(vae).__name__ == "CalibratedVAEWrapper" and hasattr(vae, "_vae"):
+    while _is_calibrated_vae_wrapper(vae):
         vae = vae._vae
     return vae
 
@@ -4251,7 +4259,42 @@ class H3C_Timeline(io.ComfyNode):
                     lora_stamps.append((lora_name, disk_cache.weight_fingerprint(lora_name, ("loras",))))
             if lora_stamps:
                 value += (("clip_loras", lora_stamps),)
-            if parsed.vae_calibrator_strength > 0.0:
+            vae_in = kwargs.get("vae")
+            if _is_calibrated_vae_wrapper(vae_in):
+                if parsed.vae_calibrator_strength > 0.0:
+                    eff_strength = parsed.vae_calibrator_strength
+                else:
+                    raw_in_strength = getattr(vae_in, "strength", 0.0)
+                    if isinstance(raw_in_strength, bool):
+                        return float("nan")
+                    eff_strength = float(raw_in_strength or 0.0)
+                    if not math.isfinite(eff_strength):
+                        return float("nan")
+                if eff_strength > 0.0:
+                    in_offset = int(getattr(vae_in, "abs_offset", 0) or 0)
+                    w_path = getattr(vae_in, "weight_path", None)
+                    w_name = getattr(vae_in, "weight_name", None)
+                    if w_path is not None:
+                        w_path_str = str(w_path)
+                        w_label = str(w_name) if w_name is not None else os.path.basename(w_path_str)
+                        w_fp = disk_cache.weight_fingerprint_for_path(w_path)
+                        cal_fp = ("vae_calibrator_wired", w_label, w_path_str, w_fp, eff_strength, in_offset)
+                    elif getattr(vae_in, "_calibrator", None) is not None:
+                        cal_fp = ("vae_calibrator_wired", w_name, id(vae_in._calibrator), eff_strength, in_offset)
+                    else:
+                        bundled_fp = disk_cache.bundled_weight_fingerprint(
+                            "vae_calibrator",
+                            continuity_resolution.vae_calibrator_path,
+                            continuity_resolution.vae_calibrator_filename,
+                            eff_strength,
+                        )
+                        if disk_cache._is_nan(bundled_fp):
+                            return float("nan")
+                        cal_fp = (bundled_fp, eff_strength, in_offset)
+                    if disk_cache._is_nan(cal_fp):
+                        return float("nan")
+                    value += (cal_fp,)
+            elif parsed.vae_calibrator_strength > 0.0:
                 cal_fp = disk_cache.bundled_weight_fingerprint(
                     "vae_calibrator",
                     continuity_resolution.vae_calibrator_path,
@@ -4407,7 +4450,47 @@ class H3C_Timeline(io.ComfyNode):
             nonlocal _cal_vae_cache
             if _cal_vae_cache is not None:
                 return _cal_vae_cache
-            if raw_vae is None or parsed.vae_calibrator_strength <= 0.0:
+            if raw_vae is None:
+                _cal_vae_cache = None
+                return _cal_vae_cache
+            if _is_calibrated_vae_wrapper(vae):
+                in_strength = float(getattr(vae, "strength", 0.0) or 0.0)
+                in_offset = int(getattr(vae, "abs_offset", 0) or 0)
+                in_calibrator = getattr(vae, "_calibrator", None)
+                in_weight_path = getattr(vae, "weight_path", None)
+                in_weight_name = getattr(vae, "weight_name", None)
+                if parsed.vae_calibrator_strength <= 0.0:
+                    _cal_vae_cache = vae if in_strength > 0.0 else raw_vae
+                    return _cal_vae_cache
+                if in_calibrator is not None:
+                    if in_strength == parsed.vae_calibrator_strength and vae._vae is raw_vae:
+                        _cal_vae_cache = vae
+                        return _cal_vae_cache
+                    import sys as _sys
+                    lc_mod = _sys.modules.get("h3_continuity.learned_continuity")
+                    if lc_mod is None:
+                        from . import learned_continuity as lc_mod
+                    _cal_vae_cache = lc_mod.CalibratedVAEWrapper(
+                        raw_vae,
+                        in_calibrator,
+                        strength=parsed.vae_calibrator_strength,
+                        abs_offset=in_offset,
+                        weight_path=in_weight_path,
+                        weight_name=in_weight_name,
+                    )
+                    return _cal_vae_cache
+                import sys as _sys
+                lc_mod = _sys.modules.get("h3_continuity.learned_continuity")
+                if lc_mod is None:
+                    from . import learned_continuity as lc_mod
+                _cal_vae_cache = lc_mod.wrap_vae_with_calibrator(
+                    raw_vae,
+                    strength=parsed.vae_calibrator_strength,
+                    abs_offset=in_offset,
+                    path=in_weight_path,
+                )
+                return _cal_vae_cache
+            if parsed.vae_calibrator_strength <= 0.0:
                 _cal_vae_cache = raw_vae
                 return _cal_vae_cache
             import sys as _sys
@@ -4916,15 +4999,17 @@ class H3C_Timeline(io.ComfyNode):
             and prev_resolved is None
             and not prev_is_imported
             and timing.frames_for_tokens(video.shape[2]) == int(previous.get("frames") or 0)
-            and not stacks.has_clip_edits(parsed, previous_index)
+            and stacks.clip_edits_preserve_audio_tail(
+                parsed,
+                previous_index,
+                context,
+                expected_played_frames=store.played_frames(previous),
+            )
         ):
             trim_in, trim_end, _ = stacks._box_trim(parsed, previous_index)
             tail_start_clip = max(trim_in, trim_end - context)
-            if (
-                trim_end == store.played_frames(previous)
-                and not _layers_affect_tail(
-                    parsed, previous_index, tail_start_clip, trim_end, carry_audio=effective_carry_audio
-                )
+            if not _layers_affect_tail(
+                parsed, previous_index, tail_start_clip, trim_end, carry_audio=effective_carry_audio
             ):
                 intact_base_carry = True
         cum_frames = (
@@ -5030,6 +5115,8 @@ class H3C_Timeline(io.ComfyNode):
         ge_fp = None
         ge_stitch_meta = None
         ge_active = False
+        ge_played_frames = None
+        ge_fallback_note = None
         prior_entry = None
         ge_dir = None
         if ge_spec is not None:
@@ -5058,12 +5145,101 @@ class H3C_Timeline(io.ComfyNode):
                 ge_halo_ticks = int(ge_spec.get("halo_ticks", generative_extend.DEFAULT_HALO_TICKS) or generative_extend.DEFAULT_HALO_TICKS)
                 prior_total_frames = timing.frames_for_tokens(int(prior_video.shape[2]))
                 prior_base_ctx = int(prior_entry.get("context_frames") or 0)
-                if (
+                prior_played = store.played_frames(prior_entry)
+                base_valid = (
                     prior_audio is not None
-                    and prior_total_frames >= ge_anchor_ctx
-                    and store.played_frames(prior_entry) == prior_total_frames - prior_base_ctx
-                ):
-                    run_total = ge_anchor_ctx + ge_new_frames
+                    and prior_played == prior_total_frames - prior_base_ctx
+                )
+                eff_anchor_ctx = ge_anchor_ctx
+                base_video = prior_video
+                base_audio = prior_audio
+                base_grid = prior_total_frames
+                stripped_base = False
+                if base_valid and ge_dir == "head":
+                    _, target_trim_end, _ = stacks._box_trim(parsed, next_index)
+                    if prior_played < generative_extend.GRID_BASE:
+                        base_valid = False
+                        ge_fallback_note = (
+                            f"Generative head extend fallback: prior take has only {prior_played} played frames "
+                            f"after stripping {prior_base_ctx}f carried context (minimum {generative_extend.GRID_BASE} required); "
+                            "rendering full clip (shifted clip coordinates preserved)."
+                        )
+                    elif target_trim_end > ge_new_frames + prior_played:
+                        base_valid = False
+                        ge_fallback_note = (
+                            f"Generative head extend fallback: clip requires {target_trim_end} visible frames up to trim_out, "
+                            f"exceeding {ge_new_frames + prior_played} played frames available from stitching "
+                            f"{ge_new_frames}f onto {prior_played}f prior played frames; "
+                            "rendering full clip (shifted clip coordinates preserved)."
+                        )
+                    else:
+                        try:
+                            eff_anchor_ctx = generative_extend._resolve_anchor_context(
+                                ge_anchor_ctx, prior_played, ge_new_frames, parsed.max_frames
+                            )
+                        except ValueError:
+                            base_valid = False
+                            ge_fallback_note = (
+                                f"Generative head extend fallback: cannot fit a valid 17k+5 anchor within "
+                                f"{prior_played} played frames and max_frames={parsed.max_frames}; "
+                                "rendering full clip (shifted clip coordinates preserved)."
+                            )
+                    if base_valid and prior_base_ctx > 0:
+                        has_usable_vae = (
+                            raw_vae is not None
+                            and callable(getattr(raw_vae, "decode", None))
+                            and callable(getattr(raw_vae, "encode", None))
+                        )
+                        strip_tick = timing.ticks_for_frames(prior_base_ctx)
+                        if not has_usable_vae:
+                            base_valid = False
+                            ge_fallback_note = (
+                                f"Generative head extend fallback: VAE is unavailable to strip {prior_base_ctx}f "
+                                "carried context from prior take; rendering full clip (shifted clip coordinates preserved)."
+                            )
+                        elif int(prior_audio.shape[-1]) <= strip_tick:
+                            base_valid = False
+                            ge_fallback_note = (
+                                f"Generative head extend fallback: prior audio has only {int(prior_audio.shape[-1])} ticks "
+                                f"for {prior_base_ctx}f carried context; rendering full clip (shifted clip coordinates preserved)."
+                            )
+                        else:
+                            import torch
+                            from . import latent_handover
+                            base_grid = timing.GRID_STEP * max(
+                                0, math.ceil((prior_played - generative_extend.GRID_BASE) / timing.GRID_STEP)
+                            ) + generative_extend.GRID_BASE
+                            strip_src_video = prior_video
+                            if prior_base_ctx + base_grid > prior_total_frames:
+                                pad_chunk = (
+                                    prior_video[:1, :, -5:]
+                                    if int(prior_video.shape[2]) >= 5
+                                    else prior_video[:1, :, -1:].expand(-1, -1, 5, -1, -1)
+                                )
+                                strip_src_video = torch.cat([prior_video[:1], pad_chunk], dim=2)
+                            base_video = latent_handover.offgrid_window_video(
+                                strip_src_video,
+                                prior_base_ctx,
+                                base_grid,
+                                _resolve_cal_vae(),
+                                warm_halo=True,
+                                bias_cancel=True,
+                            )
+                            base_audio = prior_audio[:1, ..., strip_tick:].clone()
+                            target_base_ticks = timing.ticks_for_frames(base_grid)
+                            if int(base_audio.shape[-1]) < target_base_ticks:
+                                pad_ticks = target_base_ticks - int(base_audio.shape[-1])
+                                base_audio = torch.cat(
+                                    [base_audio, base_audio[..., -1:].expand(-1, -1, -1, pad_ticks)],
+                                    dim=-1,
+                                )
+                            elif int(base_audio.shape[-1]) > target_base_ticks:
+                                base_audio = base_audio[..., :target_base_ticks]
+                            stripped_base = True
+                elif base_valid:
+                    base_valid = prior_total_frames >= ge_anchor_ctx
+                if base_valid:
+                    run_total = eff_anchor_ctx + ge_new_frames
                     ext_prompt = str(ge_spec.get("prompt") or "").strip() or box.prompt
                     ext_box = copy.copy(box)
                     ext_box.prompt = ext_prompt
@@ -5074,7 +5250,7 @@ class H3C_Timeline(io.ComfyNode):
                         ext_box.fresh = True
                     else:
                         ext_box.frames = ge_new_frames
-                        ext_box.carried = ge_anchor_ctx
+                        ext_box.carried = eff_anchor_ctx
                         ext_box.generated = run_total
                         ext_box.fresh = False
                     positive, latent = conditioning.encode(
@@ -5084,10 +5260,10 @@ class H3C_Timeline(io.ComfyNode):
                     )
                     if ge_dir == "head":
                         ext = generative_extend.build_head_precursor_latent(
-                            prior_video,
-                            prior_audio,
+                            base_video,
+                            base_audio,
                             ge_new_frames,
-                            context_frames=ge_anchor_ctx,
+                            context_frames=eff_anchor_ctx,
                             max_frames=parsed.max_frames,
                             carry_audio=ge_carry_audio,
                             audio_continuation=ge_audio_cont,
@@ -5103,19 +5279,21 @@ class H3C_Timeline(io.ComfyNode):
                             context_frames=0,
                             carried_ticks=0,
                             frames=ext["run_total_frames"],
-                            latent_size=tuple(prior_video.shape[3:]),
+                            latent_size=tuple(base_video.shape[3:]),
                             carried_video=None,
                             carried_audio=None,
                             ending_video=ext["ending_video"],
                             ending_audio=ext["ending_audio"],
                             audio_continuation=ge_audio_cont if ge_carry_audio else "freeze",
+                            ge_base_video=base_video if stripped_base else None,
+                            ge_base_audio=base_audio if stripped_base else None,
                         )
                     else:
                         ext = generative_extend.build_tail_extension_latent(
                             prior_video,
                             prior_audio,
                             ge_new_frames,
-                            context_frames=ge_anchor_ctx,
+                            context_frames=eff_anchor_ctx,
                             max_frames=parsed.max_frames,
                             carry_audio=ge_carry_audio,
                             audio_continuation=ge_audio_cont,
@@ -5141,32 +5319,46 @@ class H3C_Timeline(io.ComfyNode):
                             audio_continuation=ge_audio_cont if ge_carry_audio else "freeze",
                             carried_audio_start=(timing.ticks_for_frames(ext["anchor_context_frames"]) - c_ticks) if c_ticks else 0,
                         )
+                    if stripped_base and base_grid > prior_played:
+                        ge_played_frames = int(ext["generated_new_frames"]) + prior_played
                     ge_stitch_meta = {
                         "direction": ge_dir,
                         "anchor_context_frames": int(ext["anchor_context_frames"]),
                         "generated_new_frames": int(ext["generated_new_frames"]),
                         "base_stem": prior_entry["stem"],
-                        "base_context_frames": int(prior_entry.get("context_frames") or 0),
-                        "base_frames": int(prior_entry.get("frames") or prior_total_frames),
-                        "base_played": store.played_frames(prior_entry),
-                        "base_carried_audio": bool(prior_entry.get("carried_audio")),
-                        "base_audio_pin": copy.deepcopy(prior_entry.get("audio_pin")),
-                        "base_carried_from": prior_entry.get("carried_from"),
+                        "base_context_frames": 0 if stripped_base else int(prior_entry.get("context_frames") or 0),
+                        "base_strip_context_frames": prior_base_ctx if stripped_base else 0,
+                        "base_frames": base_grid if stripped_base else int(prior_entry.get("frames") or prior_total_frames),
+                        "base_played": prior_played,
+                        "base_carried_audio": False if stripped_base else bool(prior_entry.get("carried_audio")),
+                        "base_audio_pin": None if stripped_base else copy.deepcopy(prior_entry.get("audio_pin")),
+                        "base_carried_from": None if stripped_base else prior_entry.get("carried_from"),
                         "base_video_file": (prior_entry.get("video") or {}).get("file"),
                         "base_audio_sample_rate": prior_entry.get("audio_sample_rate"),
-                        "base_overlap": copy.deepcopy((prior_entry.get("video") or {}).get("overlap")),
+                        "base_overlap": None if stripped_base else copy.deepcopy((prior_entry.get("video") or {}).get("overlap")),
                         "head_frame_shift": int(ge_spec.get("head_frame_shift") or 0),
                         "target_box_frames": int(box.frames),
                     }
                     ge_active = True
+                    strip_note = (
+                        f" (stripped {prior_base_ctx}f carried context to clean fresh base)"
+                        if stripped_base
+                        else ""
+                    )
+                    shrink_note = (
+                        f" (anchor context shrunk from {ge_anchor_ctx}f to {ext['anchor_context_frames']}f to fit {prior_played}f played)"
+                        if int(ext["anchor_context_frames"]) < ge_anchor_ctx
+                        else ""
+                    )
                     box.notes.append(
                         f"Generative {ge_dir} extend: synthesizing {ge_new_frames} new frames "
-                        f"anchored to {ext['anchor_context_frames']}f of saved take '{prior_entry['stem']}'."
+                        f"anchored to {ext['anchor_context_frames']}f of saved take '{prior_entry['stem']}'{strip_note}{shrink_note}."
                     )
             if not ge_active and ge_fp is not None:
                 box.notes.append(
-                    "Generative extend fallback: no compatible prior latent on disk; rendering full clip "
-                    "(shifted clip coordinates preserved)."
+                    ge_fallback_note
+                    or "Generative extend fallback: no compatible prior latent on disk; rendering full clip "
+                       "(shifted clip coordinates preserved)."
                 )
 
         if not ge_active:
@@ -5292,7 +5484,9 @@ class H3C_Timeline(io.ComfyNode):
             segment.timeline["loop_media"] = loop_media_hash
         if defer_full_video:
             segment.timeline["defer_full_video"] = True
-        if box.generated > box.frames + box.carried:
+        if ge_played_frames is not None:
+            segment.timeline["played"] = min(ge_played_frames, int(box.frames))
+        elif box.generated > box.frames + box.carried:
             segment.timeline["played"] = box.frames
         if rules.text_chain(parsed, next_index, context):
             segment.timeline["text_chain"] = rules.text_chain(parsed, next_index, context)
@@ -6387,12 +6581,46 @@ class H3C_Timeline(io.ComfyNode):
     def _load_gpu_flatten_context_frames(
         folder, parsed, manifest, index, base_entry, base_video, out_ctx, width, height, vae
     ):
-        """Return `(out_ctx, height, width, 3)` float RGB context frames from predecessor tail or `vae.decode`, or None."""
+        """Return `(out_ctx, height, width, 3)` float RGB context frames from `vae.decode(base_video)` or clean predecessor tail, or None."""
         from fractions import Fraction
         import av
         import numpy as np
         import torch
         from . import color as color_mod, media as media_mod
+
+        if out_ctx <= 0:
+            return None
+
+        raw_vae = _unwrap_vae(vae)
+        if base_video is not None and raw_vae is not None and callable(getattr(raw_vae, "decode", None)):
+            ctx_tokens = timing.tokens_for_frames(out_ctx)
+            if base_video.ndim == 5 and base_video.shape[2] >= ctx_tokens:
+                try:
+                    from comfy import model_management
+                    interrupt_exc = getattr(model_management, "InterruptProcessingException", None)
+                    if not (isinstance(interrupt_exc, type) and issubclass(interrupt_exc, BaseException)):
+                        interrupt_exc = ()
+                except ImportError:
+                    interrupt_exc = ()
+                decoded_px = None
+                try:
+                    with torch.no_grad():
+                        decoded_px = raw_vae.decode(base_video[:1, :, :ctx_tokens])
+                except interrupt_exc:
+                    raise
+                except Exception as exc:
+                    _LOGGER.warning(
+                        "H3 Timeline: GPU Flatten context vae.decode failed (%s); falling back to predecessor MP4.",
+                        exc,
+                    )
+                if decoded_px is not None:
+                    ctx_t = decoded_px.reshape(-1, *decoded_px.shape[-3:])[..., :3].detach().float().cpu().clamp(0.0, 1.0)
+                    if ctx_t.shape[0] > 0:
+                        if ctx_t.shape[1] != height or ctx_t.shape[2] != width:
+                            ctx_t = torch.nn.functional.interpolate(
+                                ctx_t.movedim(-1, 1), size=(height, width), mode="bilinear", align_corners=False
+                            ).movedim(1, -1)
+                        return media_mod.fit_frame_count(ctx_t, out_ctx)
 
         carried_from = base_entry.get("carried_from") if isinstance(base_entry, dict) else None
         pred_dir, pred = None, None
@@ -6407,7 +6635,13 @@ class H3C_Timeline(io.ComfyNode):
                 if found is not None:
                     pred_dir, pred = found
 
-        if pred_dir and isinstance(pred, dict) and isinstance(pred.get("video"), dict) and pred["video"].get("file"):
+        if (
+            pred_dir
+            and isinstance(pred, dict)
+            and isinstance(pred.get("video"), dict)
+            and pred["video"].get("file")
+            and not box_checks.is_post_processed_video(pred)
+        ):
             pred_path = os.path.join(pred_dir, pred["video"]["file"])
             if os.path.isfile(pred_path):
                 _, _, _, _, pred_rate, pred_space = media_mod._signature(pred_path)
@@ -6435,16 +6669,6 @@ class H3C_Timeline(io.ComfyNode):
                         pos += 1
                     if len(decoded_ctx) == out_ctx:
                         return torch.from_numpy(np.stack(decoded_ctx, axis=0)).float()
-
-        if base_video is not None and vae is not None and hasattr(vae, "decode"):
-            ctx_tokens = timing.tokens_for_frames(out_ctx)
-            decoded_px = vae.decode(base_video[:1, :, :ctx_tokens])
-            ctx_t = decoded_px.reshape(-1, *decoded_px.shape[-3:])[..., :3].float().cpu()
-            if ctx_t.shape[1] != height or ctx_t.shape[2] != width:
-                ctx_t = torch.nn.functional.interpolate(
-                    ctx_t.movedim(-1, 1), size=(height, width), mode="bilinear", align_corners=False
-                ).movedim(1, -1)
-            return media_mod.fit_frame_count(ctx_t, out_ctx)
         return None
 
     @classmethod
@@ -6496,7 +6720,7 @@ class H3C_Timeline(io.ComfyNode):
         overlap_meta = cont.overlap_meta
         base_ctx = int(base_entry.get("context_frames") or 0) if isinstance(base_entry, dict) else 0
 
-        cal_wrapper = vae if (type(vae).__name__ == "CalibratedVAEWrapper" and hasattr(vae, "_vae")) else None
+        cal_wrapper = vae if _is_calibrated_vae_wrapper(vae) else None
         raw_vae = _unwrap_vae(vae)
 
         base_video = None
