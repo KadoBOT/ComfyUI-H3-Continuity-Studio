@@ -916,7 +916,82 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
     active_inserting = _active_inserting_bridges(parsed, entries, active_bridges=active_bridges)
     caption_renderer = _subtitles.make_burn_in_renderer(parsed, spec, active_bridges=active_inserting)
     source = manifest.get('source')
-    used = list(dict.fromkeys(s['id'] for row in rows for s in row['sources']))
+    box_index = {box.id: idx for idx, box in enumerate(parsed.boxes)}
+    tr_by_box = cut_transitions.by_before(getattr(parsed, 'cut_transitions', None))
+
+    def _same_track_transition(prev_row, curr_row):
+        if not prev_row or not curr_row or prev_row['bridgeId'] or curr_row['bridgeId']:
+            return None
+        if len(prev_row['sources']) != 1 or len(curr_row['sources']) != 1:
+            return None
+        psrc, csrc = prev_row['sources'][0], curr_row['sources'][0]
+        if psrc['weight'] != 1 or csrc['weight'] != 1:
+            return None
+        pidx, cidx = box_index.get(psrc['id']), box_index.get(csrc['id'])
+        if pidx is None or cidx is None or rules.previous_index(parsed, cidx) != pidx:
+            return None
+        tr = tr_by_box.get(csrc['id'])
+        return tr if cut_transitions.is_visual_active(tr) else None
+
+    in_frame = spec.get('in_frame')
+    out_frame = spec.get('out_frame')
+    has_range = in_frame is not None and out_frame is not None
+    video_rows = rows
+    video_pad_in = 0
+    use_video_trim = False
+    visual_pad_fn = getattr(cut_transitions, 'visual_range_pad', None)
+    visual_pad = visual_pad_fn(getattr(parsed, 'cut_transitions', None)) if (has_range and callable(visual_pad_fn)) else 0
+    if has_range and visual_pad > 0:
+        full_row_list = edit_list(parsed, view, loop_trim=loop_trim, active_bridges=active_bridges)
+        total_frames = full_row_list[-1]['outputEnd'] if full_row_list else 0
+        vpad_in, vpad_out = cut_transitions.padded_visual_range(in_frame, out_frame, total_frames, pad=visual_pad)
+        raw_pad_rows = edit_list(
+            parsed,
+            view,
+            loop_trim=loop_trim,
+            active_bridges=active_bridges,
+            in_frame=vpad_in,
+            out_frame=vpad_out,
+        )
+
+        def _missing_video(row):
+            count = row['outputEnd'] - row['outputStart']
+            for src in row['sources']:
+                entry = entries.get(src['id'])
+                if not entry or not entry.get('video') or not os.path.isfile(os.path.join(folder, entry['video']['file'])):
+                    return src['id']
+                if src['first'] + count > store.played_frames(entry):
+                    return src['id']
+            return None
+
+        in_range_idxs = [
+            i for i, r in enumerate(raw_pad_rows)
+            if vpad_in + r['outputEnd'] > in_frame and vpad_in + r['outputStart'] < out_frame
+        ]
+        if in_range_idxs and all(_missing_video(raw_pad_rows[i]) is None for i in in_range_idxs):
+            lo_idx = in_range_idxs[0]
+            while lo_idx > 0 and _missing_video(raw_pad_rows[lo_idx - 1]) is None:
+                lo_idx -= 1
+            hi_idx = in_range_idxs[-1]
+            while hi_idx + 1 < len(raw_pad_rows) and _missing_video(raw_pad_rows[hi_idx + 1]) is None:
+                hi_idx += 1
+            cand_rows = raw_pad_rows[lo_idx:hi_idx + 1]
+            shift = cand_rows[0]['outputStart']
+            eff_pad_in = vpad_in + shift
+            eff_pad_out = vpad_in + cand_rows[-1]['outputEnd']
+            rebased_rows = [
+                {**r, 'outputStart': r['outputStart'] - shift, 'outputEnd': r['outputEnd'] - shift}
+                for r in cand_rows
+            ]
+            if (eff_pad_in < in_frame or eff_pad_out > out_frame) and any(
+                _same_track_transition(rebased_rows[i], rebased_rows[i + 1]) is not None
+                for i in range(len(rebased_rows) - 1)
+            ):
+                video_rows = rebased_rows
+                video_pad_in = eff_pad_in
+                use_video_trim = True
+
+    used = list(dict.fromkeys(s['id'] for row in video_rows for s in row['sources']))
     if not used and parsed.boxes and all(_clip_disabled(parsed, i) for i in range(len(parsed.boxes))):
         return None, 'All clips are disabled.'
     sig_by_id = {identity: media._signature(os.path.join(folder, entries[identity]['video']['file'])) for identity in used}
@@ -950,31 +1025,35 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
     out_rate = Fraction(FPS) if abs(out_fps - FPS) < 1e-3 else Fraction(str(round(out_fps, 6)))
     k_mult = media._fps_multiplier(out_fps)
     decay_len = max(1, round(media.OVERLAP_EXPOSURE_DECAY_SECONDS * out_fps))
-    box_index = {box.id: idx for idx, box in enumerate(parsed.boxes)}
-    tr_by_box = cut_transitions.by_before(getattr(parsed, 'cut_transitions', None))
-
-    def _same_track_transition(prev_row, curr_row):
-        if not prev_row or not curr_row or prev_row['bridgeId'] or curr_row['bridgeId']:
-            return None
-        if len(prev_row['sources']) != 1 or len(curr_row['sources']) != 1:
-            return None
-        psrc, csrc = prev_row['sources'][0], curr_row['sources'][0]
-        if psrc['weight'] != 1 or csrc['weight'] != 1:
-            return None
-        pidx, cidx = box_index.get(psrc['id']), box_index.get(csrc['id'])
-        if pidx is None or cidx is None or rules.previous_index(parsed, cidx) != pidx:
-            return None
-        tr = tr_by_box.get(csrc['id'])
-        return tr if cut_transitions.is_visual_active(tr) else None
-
-    row_out_windows = [
-        media.window_at_fps(row['outputStart'], row['outputEnd'] - row['outputStart'], out_fps)
-        for row in rows
-    ]
+    if use_video_trim:
+        pad_out_origin = round(video_pad_in * out_fps / float(FPS))
+        row_out_windows = []
+        for row in video_rows:
+            abs_start, count = media.window_at_fps(
+                video_pad_in + row['outputStart'],
+                row['outputEnd'] - row['outputStart'],
+                out_fps,
+            )
+            row_out_windows.append((abs_start - pad_out_origin, count))
+        in_out = round(in_frame * out_fps / float(FPS))
+        out_out = round(out_frame * out_fps / float(FPS))
+        video_trim_range = (max(0, in_out - pad_out_origin), max(0, out_out - pad_out_origin))
+        unpadded_row_out_counts = [
+            media.window_at_fps(in_frame + row['outputStart'], row['outputEnd'] - row['outputStart'], out_fps)[1]
+            for row in rows
+        ]
+    else:
+        pad_out_origin = 0
+        row_out_windows = [
+            media.window_at_fps(row['outputStart'], row['outputEnd'] - row['outputStart'], out_fps)
+            for row in video_rows
+        ]
+        video_trim_range = None
+        unpadded_row_out_counts = [out_count for _, out_count in row_out_windows]
     row_out_counts = [out_count for _, out_count in row_out_windows]
-    row_next_cut = [None] * len(rows)
-    for row_idx in range(len(rows) - 1):
-        cut_tr = _same_track_transition(rows[row_idx], rows[row_idx + 1])
+    row_next_cut = [None] * len(video_rows)
+    for row_idx in range(len(video_rows) - 1):
+        cut_tr = _same_track_transition(video_rows[row_idx], video_rows[row_idx + 1])
         out_count = row_out_counts[row_idx]
         next_out_count = row_out_counts[row_idx + 1]
         if cut_tr is not None and out_count > 0 and next_out_count > 0:
@@ -987,12 +1066,15 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
         fps = entries[src['id']]['video'].get('fps') or FPS
         fps_frac = Fraction(str(round(float(fps), 6)))
         total_src = max(1, int(entries[src['id']]['video'].get('frames') or 0) or 10**9)
-        tl_offset = (Fraction(out_start + out_f) + Fraction(1, 2)) * Fraction(FPS) / out_rate - Fraction(row['outputStart'])
+        tl_offset = (
+            (Fraction(pad_out_origin + out_start + out_f) + Fraction(1, 2)) * Fraction(FPS) / out_rate
+            - Fraction(video_pad_in + row['outputStart'])
+        )
         raw_idx = math.floor((Fraction(src['first']) + tl_offset) * fps_frac / Fraction(FPS))
         return min(total_src - 1, max(0, raw_idx))
 
     picks = {identity: [] for identity in used}
-    for row_idx, (row, (out_start, out_count)) in enumerate(zip(rows, row_out_windows)):
+    for row_idx, (row, (out_start, out_count)) in enumerate(zip(video_rows, row_out_windows)):
         prev_cut = row_next_cut[row_idx - 1] if row_idx > 0 else None
         if prev_cut is not None and prev_cut[1] > 0:
             b_src = row['sources'][0]
@@ -1051,7 +1133,7 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
         )
     row_graders = (
         sequence_mastering.prepare_track_row_graders(
-            folder, rows, entries, sig_by_id, width, height, color, parsed=parsed, color_match=opts['color_match']
+            folder, video_rows, entries, sig_by_id, width, height, color, parsed=parsed, color_match=opts['color_match']
         )
         if sequence_mastering.is_video_active(opts)
         else None
@@ -1086,6 +1168,7 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
     target_codec = codec if spec.get('is_default_mp4', True) else spec.get('video_codec', codec)
     target_audio_fmt = spec.get('audio_format', 'aac')
     black_rgb = np.zeros((height, width, 3), dtype=np.float32)
+    rendered_frames = 0
     encoded_frames = 0
     out_rate_float = float(out_rate)
     try:
@@ -1098,7 +1181,11 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                      if sound is not None else None)
 
             def _emit_rgb(rgb_arr):
-                nonlocal encoded_frames
+                nonlocal rendered_frames, encoded_frames
+                frame_idx = rendered_frames
+                rendered_frames += 1
+                if video_trim_range is not None and not (video_trim_range[0] <= frame_idx < video_trim_range[1]):
+                    return
                 if caption_renderer is not None:
                     rgb_arr = caption_renderer.apply(rgb_arr, encoded_frames / out_rate_float, target_space=target_space)
                 container.mux(video.encode(media._rgb_to_frame(rgb_arr, video, target_space, hdr)))
@@ -1106,7 +1193,7 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
             decay_box_id = None
             incoming_gain, decay_pos = 1.0, 0
             pending_cut = None  # (cut_tr, left, right, a_tail, a_post_handles, a_edge)
-            for row_idx, (row, out_count) in enumerate(zip(rows, row_out_counts)):
+            for row_idx, (row, out_count) in enumerate(zip(video_rows, row_out_counts)):
                 if check_cancel is not None:
                     check_cancel()
                 row_grader = row_graders[row_idx] if row_graders is not None else None
@@ -1115,7 +1202,7 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                     incoming_gain, decay_pos, decay_box_id = 1.0, 0, None
                 active_cut = pending_cut
                 pending_cut = None
-                next_row = rows[row_idx + 1] if row_idx + 1 < len(rows) else None
+                next_row = video_rows[row_idx + 1] if row_idx + 1 < len(video_rows) else None
                 next_cut = row_next_cut[row_idx]
                 next_cut_tr = next_cut[0] if next_cut is not None else None
                 next_cut_span = (next_cut[1], next_cut[2]) if next_cut is not None else (0, 0)
@@ -1249,7 +1336,7 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
     from . import export_seams
     seam_boundaries = export_seams.boundaries_from_track_rows(
         rows,
-        row_out_counts,
+        unpadded_row_out_counts,
         parsed,
         out_fps=out_fps,
         tr_by_box=tr_by_box,
