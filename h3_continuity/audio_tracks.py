@@ -325,6 +325,8 @@ def _render_clip_windows(wave, rate, clip, windows, range_first, range_last, spa
     volume_keyframes = clip.get('volume_keyframes')
     placement = clip.get('sample_clock')
     src = dict(waveform=wave, sample_rate=rate)
+    clip_buf = torch.zeros_like(target)
+    wrote = False
     for window in windows:
         win_start_sample = round(window['start'] * rate)
         win_end_sample = round((window['start'] + window['duration']) * rate)
@@ -353,7 +355,10 @@ def _render_clip_windows(wave, rate, clip, windows, range_first, range_last, spa
             reverse=is_rev,
             keyframe_duration_sec=clip_dur,
         )
-        target[:, seg_first - range_first : seg_last - range_first] += win_chunk
+        clip_buf[:, seg_first - range_first : seg_last - range_first] = win_chunk
+        wrote = True
+    if wrote:
+        target += clip_buf
 
 
 def place(clips, sources, parts, *, loop_wrap=False, movie_offset=0, clip_spans=None):

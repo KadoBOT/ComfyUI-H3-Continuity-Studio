@@ -1689,7 +1689,236 @@ test('buildAudioTracks and computeTrackMixGain evaluate volume_keyframes in reve
   // In reverse over [0, 4s], source t_sec=1.0 plays at output_t = 4.0 - 1.0 = 3.0s
   assert.ok(Math.abs(computeTrackMixGain(track, playlist.audioTracks, 3.0) - duckGain) < 1e-5, 'duck fires at output_t=3.0 (source 1.0s)');
   assert.ok(Math.abs(computeTrackMixGain(track, playlist.audioTracks, 0.0) - 1.0) < 1e-6, 'output_t=0.0 evaluates source 4.0s (0 dB)');
+  // At output_t = 4.0 (source 0.0s), gain is 0 dB
   assert.ok(Math.abs(computeTrackMixGain(track, playlist.audioTracks, 4.0) - 1.0) < 1e-6, 'output_t=4.0 evaluates source 0.0s (0 dB)');
+});
+
+test('resolveTrackKeyframeTime and _scheduleTrackGainAutomation step cleanly at adjacent forward->reversed window boundary', () => {
+  const prevAudioCtx = globalThis.AudioContext;
+  class FakeGainParam {
+    constructor() { this.value = 1; this.setCalls = []; this.rampCalls = []; this.cancelCalls = []; }
+    setValueAtTime(v, t) { this.setCalls.push([v, t]); this.value = v; }
+    linearRampToValueAtTime(v, t) { this.rampCalls.push([v, t]); this.value = v; }
+    cancelScheduledValues(t) { this.cancelCalls.push(t); }
+  }
+  class FakeAudioContext {
+    constructor() {
+      this.state = 'running';
+      this.currentTime = 0;
+      this.destination = {connect() {}};
+      this.createdGains = [];
+    }
+    createMediaElementSource() { return {connect() {}, disconnect() {}}; }
+    createGain() {
+      const g = {gain: new FakeGainParam(), connect() {}, disconnect() {}};
+      this.createdGains.push(g);
+      return g;
+    }
+    createAnalyser() { return {fftSize: 256, smoothingTimeConstant: 0.7, connect() {}, disconnect() {}, getFloatTimeDomainData() {}}; }
+    resume() { return Promise.resolve(); }
+    close() { return Promise.resolve(); }
+  }
+  globalThis.AudioContext = FakeAudioContext;
+  try {
+    // Adjacent boxes: b1 (0..2s forward) + b2 (2..4s reversed)
+    // Keyframes: 0s -> 0 dB, 2s -> -24 dB, 4s -> 0 dB
+    // At t = 2.0s: left-limit (end of w0 forward) is source 2.0s (-24 dB),
+    // right-limit (start of w1 reversed) is source 4.0s (0 dB).
+    const state = {
+      version: 1,
+      requires: ['box-audio-windows-1', 'clip-edits-1', model.AUDIO_MIX_FEATURE],
+      boxes: [
+        {id: 'b1', frames: 48, exact: true},
+        {id: 'b2', frames: 48, exact: true, cut: true, reverse: true},
+      ],
+      audio_clips: [
+        {
+          slot: 'audio4',
+          file: {type: 'input', filename: 'music.wav'},
+          start: 0,
+          source_start: 0,
+          duration: 4.0,
+          in_full_video: true,
+          box_windows: {
+            version: 1,
+            placement: {start: 0, source_start: 0, duration: 4.0},
+            by_box: {
+              b1: {offset: 0, source_start: 0, duration: 2.0},
+              b2: {offset: 0, source_start: 2.0, duration: 2.0},
+            },
+          },
+          volume_keyframes: [
+            {t_sec: 0.0, gain_db: 0},
+            {t_sec: 2.0, gain_db: -24},
+            {t_sec: 4.0, gain_db: 0},
+          ],
+        },
+      ],
+    };
+    const status = {
+      ok: true,
+      boxes: [
+        {id: 'b1', status: 'done', video: {file: {filename: 'b1.mp4'}, frames: 48, fps: 24, width: 640, height: 360}},
+        {id: 'b2', status: 'done', video: {file: {filename: 'b2.mp4'}, frames: 48, fps: 24, width: 640, height: 360}},
+      ],
+    };
+    const playlist = buildSequencePlaylist(state, status, viewUrl);
+    assert.equal(playlist.audioTracks.length, 1);
+    const track = playlist.audioTracks[0];
+    assert.equal(track.windows.length, 2);
+    assert.equal(track.windows[0].reverse, false);
+    assert.equal(track.windows[1].reverse, true);
+
+    const duckGain = Math.pow(10, -24 / 20);
+    assert.ok(
+      Math.abs(computeTrackMixGain(track, playlist.audioTracks, 2.0, {side: 'left'}) - duckGain) < 1e-5,
+      'left-limit at boundary t=2.0s evaluates end of forward w0 (-24 dB)',
+    );
+    assert.ok(
+      Math.abs(computeTrackMixGain(track, playlist.audioTracks, 2.0, {side: 'right'}) - 1.0) < 1e-5,
+      'right-limit at boundary t=2.0s evaluates start of reversed w1 (source 4.0s -> 0 dB)',
+    );
+
+    const player = new SequencePlayer(playlist, {loop: false});
+    player.play();
+    const chain = player._audioNodes.get('audio4');
+    assert.ok(chain?.gainNode?.gain, 'audio GainNode created');
+    const rampToDuckAt2 = chain.gainNode.gain.rampCalls.find(([v, t]) => Math.abs(t - 2.0) < 1e-3 && Math.abs(v - duckGain) < 1e-4);
+    const stepToUnityAt2 = chain.gainNode.gain.setCalls.find(([v, t]) => Math.abs(t - 2.0) < 1e-3 && Math.abs(v - 1.0) < 1e-4);
+    assert.ok(rampToDuckAt2, 'schedules ramp down to -24 dB arriving at t=2.0s');
+    assert.ok(stepToUnityAt2, 'schedules instantaneous step up to 0 dB entering reversed w1 at t=2.0s');
+    player.destroy();
+  } finally {
+    globalThis.AudioContext = prevAudioCtx;
+  }
+});
+
+test('ExpandedTimeline audio mix overlay maps bridge-split and reversed segments in clip-elapsed source time', () => {
+  // 1. Bridge-split 6.0s clip across a 48f (2.0s) inserted bridge:
+  //    seg 0: output [0, 2], source [0, 2]
+  //    seg 1: output [4, 8], source [2, 6]
+  //    Keyframe at t_sec=4.0 must appear at 50% of seg 1 (NOT 0%).
+  const bridgeState = model.parseState(JSON.stringify({
+    boxes: [
+      {id: 'b1', frames: 48, exact: true},
+      {id: 'b2', frames: 96, exact: true, cut: true},
+    ],
+    bridges: [
+      {before: 'b2', mode: 'insert', frames: 48, kept: true},
+    ],
+    audio_clips: [
+      {
+        slot: 'audio4',
+        title: 'Bridge Split',
+        file: {type: 'input', filename: 'split.wav'},
+        start: 0.0,
+        source_start: 0.0,
+        duration: 6.0,
+        source_duration: 10.0,
+        in_full_video: true,
+        gain_db: 0,
+        volume_keyframes: [
+          {t_sec: 0.0, gain_db: 0},
+          {t_sec: 4.0, gain_db: -24},
+        ],
+      },
+    ],
+  }));
+  const makeExpEditor = (st) => {
+    const ed = {
+      state: st,
+      playheadFrame: 0,
+      readOnly: [],
+      selected: 0,
+      status: {ok: true, boxes: []},
+      host: {
+        connected: () => ({images: [], audios: [], videos: [], video_audios: []}),
+        viewUrl,
+        context: () => 39,
+        undoStep: () => {},
+        settings: () => ({width: 960, height: 540}),
+      },
+      commit() { exp.render(); },
+      promptDraftsReady: () => true,
+    };
+    const exp = new ExpandedTimeline(ed, {onClose: () => {}});
+    exp.active = true;
+    exp.render();
+    return {ed, exp};
+  };
+
+  const {exp: bridgeExp} = makeExpEditor(bridgeState);
+  const clipBars = all(bridgeExp.audioTrack).filter((n) => n.classList?.contains('h3cet-audio-clip') && n.dataset?.audioSlot === 'audio4');
+  assert.equal(clipBars.length, 2, 'renders 2 split segment bars around bridge');
+  const seg1KfNode = all(clipBars[1]).find((n) => n.classList?.contains('h3ct-audio-kf-node'));
+  assert.ok(seg1KfNode, 'post-bridge segment renders keyframe at t_sec=4.0');
+  assert.equal(seg1KfNode.style.left, '50.00%', 't_sec=4.0 sits at 50% of post-bridge segment [source 2..6s]');
+
+  // Playhead at base frame 72 (3.0s base -> output 5.0s -> 1.0s into post-bridge seg 1 -> source 3.0s)
+  bridgeExp.placePlayhead(72);
+  assert.equal(bridgeExp.addAudioKeyframeAtPlayhead('audio4'), true);
+  assert.ok(
+    bridgeState.audio_clips[0].volume_keyframes.some((k) => Math.abs(k.t_sec - 3.0) < 1e-3),
+    `expected playhead keyframe in post-bridge segment at source t_sec=3.0s, got ${JSON.stringify(bridgeState.audio_clips[0].volume_keyframes)}`,
+  );
+
+  // Alt-click at 75% of post-bridge segment bar (source 2 + 0.75 * 4 = 5.0s)
+  const clipBarsAfter = all(bridgeExp.audioTrack).filter((n) => n.classList?.contains('h3cet-audio-clip') && n.dataset?.audioSlot === 'audio4');
+  clipBarsAfter[1].getBoundingClientRect = () => ({left: 0, top: 0, width: 400, height: 40});
+  clipBarsAfter[1].dispatchEvent({
+    type: 'pointerdown',
+    altKey: true,
+    button: 0,
+    clientX: 300,
+    clientY: 20,
+    target: clipBarsAfter[1],
+    stopPropagation() {},
+    preventDefault() {},
+  });
+  assert.ok(
+    bridgeState.audio_clips[0].volume_keyframes.some((k) => Math.abs(k.t_sec - 5.0) < 1e-3),
+    `expected Alt-click at 75% of post-bridge segment to add t_sec=5.0s, got ${JSON.stringify(bridgeState.audio_clips[0].volume_keyframes)}`,
+  );
+
+  // 2. Reversed box-locked 4.0s clip: keyframe at t_sec=1.0 plays at output_t=3.0s (75% of bar)
+  const revState = model.parseState(JSON.stringify({
+    requires: ['box-audio-windows-1', 'clip-edits-1', model.AUDIO_MIX_FEATURE],
+    boxes: [{id: 'b1', frames: 96, exact: true, reverse: true}],
+    audio_clips: [
+      {
+        slot: 'audio4',
+        title: 'Reversed Clip',
+        file: {type: 'input', filename: 'rev.wav'},
+        start: 0.0,
+        source_start: 0.0,
+        duration: 4.0,
+        source_duration: 10.0,
+        in_full_video: true,
+        box_windows: {
+          version: 1,
+          placement: {start: 0, source_start: 0, duration: 4.0},
+          by_box: {b1: {offset: 0, source_start: 0, duration: 4.0}},
+        },
+        volume_keyframes: [
+          {t_sec: 1.0, gain_db: -24},
+        ],
+      },
+    ],
+  }));
+  const {exp: revExp} = makeExpEditor(revState);
+  const revBars = all(revExp.audioTrack).filter((n) => n.classList?.contains('h3cet-audio-clip') && n.dataset?.audioSlot === 'audio4');
+  assert.equal(revBars.length, 1);
+  const revKfNode = all(revBars[0]).find((n) => n.classList?.contains('h3ct-audio-kf-node'));
+  assert.ok(revKfNode, 'reversed segment renders keyframe at t_sec=1.0');
+  assert.equal(revKfNode.style.left, '75.00%', 'reversed t_sec=1.0 sits at 75% (output_t=3.0s)');
+
+  // Playhead at frame 24 (output_t=1.0s) on reversed 4.0s clip maps to source t_sec=3.0s
+  revExp.placePlayhead(24);
+  assert.equal(revExp.addAudioKeyframeAtPlayhead('audio4'), true);
+  assert.ok(
+    revState.audio_clips[0].volume_keyframes.some((k) => Math.abs(k.t_sec - 3.0) < 1e-3),
+    `expected playhead at output 1.0s on reversed 4.0s clip to add t_sec=3.0s, got ${JSON.stringify(revState.audio_clips[0].volume_keyframes)}`,
+  );
 });
 
 test('AudioLanes inspector Source in (s) input shifts, prunes, and deletes volume_keyframes matching editAudioClip', () => {

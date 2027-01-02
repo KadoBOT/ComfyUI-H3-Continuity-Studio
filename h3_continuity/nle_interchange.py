@@ -2425,10 +2425,15 @@ def _collect_interchange_model(
             hi = min(resolved_out, ac_end)
             if hi <= lo:
                 continue
+            lead_trim = lo - ac_start
+            trail_trim = ac_end - hi
             new_ac = dict(ac)
             new_ac["timeline_start"] = lo - resolved_in
             new_ac["duration"] = hi - lo
-            new_ac["source_start"] = ac.get("source_start", 0) + (lo - ac_start)
+            src_trim = trail_trim if ac.get("reverse") else lead_trim
+            new_ac["source_start"] = ac.get("source_start", 0) + src_trim
+            if "source_offset_sec" in ac and ac["source_offset_sec"] is not None:
+                new_ac["source_offset_sec"] = ac["source_offset_sec"] + (src_trim / float(FPS))
             if "span_start_sec" in ac:
                 new_ac["span_start_sec"] = ac["span_start_sec"] - (resolved_in / float(FPS))
             if "span_end_sec" in ac:

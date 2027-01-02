@@ -30,7 +30,7 @@ import {
   clearAudioClipKeyframes,
   commitAudioMixEdit,
   highlightAudioKeyframeNode,
-} from './h3c_audio_mix_overlay.mjs?v=e729441e6822';
+} from './h3c_audio_mix_overlay.mjs?v=4cf45e222fe9';
 
 export {gainDbToPercent, percentToGainDb};
 

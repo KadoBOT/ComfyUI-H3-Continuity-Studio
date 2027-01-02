@@ -5,9 +5,12 @@ from __future__ import annotations
 import importlib
 import math
 import sys
+import tempfile
 import types
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -82,6 +85,59 @@ class DeliverySourceTimeEnvelopeTest(unittest.TestCase):
         self.assertAlmostEqual(out[0][25], expected_at_025, places=4)
         # Reversed keyframe at t_sec=1.0 fires at output_t = 3.0 (idx 300)
         self.assertAlmostEqual(out[0][300], duck, places=5)
+
+    def test_apply_clip_mix_envelope_parity_across_torch_numpy_and_python_list(self):
+        delivery = _load_delivery()
+        try:
+            import numpy as np
+            import torch
+        except ImportError:
+            self.skipTest("numpy and torch are required for cross-backend parity test")
+
+        sr = 100
+        n = 4 * sr
+        base_list = [[0.75] * n, [0.5] * n]
+        kfs = [
+            {"t_sec": 0.0, "gain_db": -6.0},
+            {"t_sec": 1.5, "gain_db": 0.0},
+            {"t_sec": 3.0, "gain_db": -24.0},
+            {"t_sec": 5.0, "gain_db": -3.0},
+        ]
+        cases = [
+            dict(
+                window_start_sec=4.0,
+                clip_start_sec=0.0,
+                clip_end_sec=8.0,
+                fade_in_sec=0.5,
+                fade_out_sec=0.75,
+                volume_keyframes=kfs,
+                source_offset_sec=-2.0,
+                reverse=False,
+                keyframe_duration_sec=6.0,
+            ),
+            dict(
+                window_start_sec=0.0,
+                clip_start_sec=0.0,
+                clip_end_sec=4.0,
+                fade_in_sec=0.5,
+                fade_out_sec=0.75,
+                volume_keyframes=kfs,
+                source_offset_sec=0.5,
+                reverse=True,
+                keyframe_duration_sec=5.0,
+            ),
+        ]
+        for kwargs in cases:
+            py_out = delivery.apply_clip_mix_envelope([list(ch) for ch in base_list], sr, **kwargs)
+            np_out = delivery.apply_clip_mix_envelope(np.array(base_list, dtype=np.float32), sr, **kwargs)
+            pt_out = delivery.apply_clip_mix_envelope(torch.tensor(base_list, dtype=torch.float32), sr, **kwargs)
+
+            py_arr = np.asarray(py_out, dtype=np.float32)
+            pt_arr = pt_out.detach().cpu().numpy()
+            self.assertEqual(np_out.shape, py_arr.shape)
+            self.assertEqual(pt_arr.shape, py_arr.shape)
+            self.assertLess(float(np.max(np.abs(np_out - py_arr))), 1e-5)
+            self.assertLess(float(np.max(np.abs(pt_arr - py_arr))), 1e-5)
 
 
 class NleInterchangeSourceTimeKeyframesTest(unittest.TestCase):
@@ -178,6 +234,165 @@ class NleInterchangeSourceTimeKeyframesTest(unittest.TestCase):
         }
         rev_segs = nle._project_soundtrack_segments(rev_sc, projector, rev_parts)
         self.assertEqual(rev_segs, [(0, 0, 96, True)])
+
+    def test_collect_interchange_model_and_build_fcpxml_in_out_range_slice_forward_and_reversed(self):
+        nle = _load_nle_interchange()
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            (tmp / "b1.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42")
+            (tmp / "song.wav").write_bytes(b"RIFF\x00\x00\x00\x00WAVE")
+
+            # 1. Forward 6.0s (144f) clip with -24 dB duck at t_sec=4.0 sliced to [in_frame=24, out_frame=120)
+            fwd_parsed = SimpleNamespace(
+                boxes=[SimpleNamespace(id="b1", frames=144, cut=True)],
+                tracks=None,
+                placements={},
+                all_bridges=[],
+                bridges=[],
+                overlap_switches=[],
+                cut_transitions=[],
+                markers=[],
+                timed_text=[],
+                text_lanes=[],
+                audio_clips=[],
+            )
+            fwd_manifest = {
+                "segments": [
+                    {
+                        "timeline": {"box": "b1"},
+                        "frames": 144,
+                        "context_frames": 0,
+                        "video": {"file": "b1.mp4", "fps": 24, "width": 1280, "height": 720},
+                        "audio_sample_rate": 48000,
+                    }
+                ],
+                "bridges": [],
+            }
+            fwd_sc = [{
+                "slot": "audio4",
+                "path": str(tmp / "song.wav"),
+                "start": 0.0,
+                "source_start": 0.0,
+                "duration": 6.0,
+                "in_full_video": True,
+                "volume_keyframes": [
+                    {"t_sec": 0.0, "gain_db": 0.0},
+                    {"t_sec": 3.5, "gain_db": 0.0},
+                    {"t_sec": 4.0, "gain_db": -24.0},
+                ],
+            }]
+            fwd_model = nle._collect_interchange_model(
+                str(tmp),
+                "fwd_range",
+                fwd_parsed,
+                fwd_manifest,
+                soundtrack_clips=fwd_sc,
+                in_frame=24,
+                out_frame=120,
+            )
+            self.assertEqual(len(fwd_model["connected_audio"]), 1)
+            fwd_ac = fwd_model["connected_audio"][0]
+            self.assertEqual(fwd_ac["timeline_start"], 0)
+            self.assertEqual(fwd_ac["duration"], 96)
+            self.assertEqual(fwd_ac["source_start"], 24)
+            self.assertAlmostEqual(fwd_ac["source_offset_sec"], 1.0, places=5)
+
+            fwd_xml, _ = nle.build_fcpxml(
+                str(tmp),
+                "fwd_range",
+                fwd_parsed,
+                fwd_manifest,
+                soundtrack_clips=fwd_sc,
+                in_frame=24,
+                out_frame=120,
+            )
+            fwd_root = ET.fromstring(fwd_xml.split("<!DOCTYPE fcpxml>\n", 1)[1])
+            fwd_kfs = {
+                kf.attrib["time"]: kf.attrib["value"]
+                for kf in fwd_root.findall(".//adjust-volume/param/keyframeAnimation/keyframe")
+            }
+            # t_sec=3.5 -> frame 84 (8400/2400s), t_sec=4.0 -> frame 96 (9600/2400s)
+            self.assertEqual(fwd_kfs.get("2400/2400s"), "0dB")
+            self.assertEqual(fwd_kfs.get("8400/2400s"), "0dB")
+            self.assertEqual(fwd_kfs.get("9600/2400s"), "-24dB")
+
+            # 2. Reversed 4.0s (96f) box-locked clip with -24 dB duck at t_sec=1.0 sliced to [in_frame=24, out_frame=84)
+            # lead_trim = 24f, trail_trim = 12f -> source_start advances by trail_trim=12, source_offset_sec=0.5s
+            rev_parsed = SimpleNamespace(
+                boxes=[SimpleNamespace(id="b1", frames=96, cut=True)],
+                reverse=[True],
+                tracks=None,
+                placements={},
+                all_bridges=[],
+                bridges=[],
+                overlap_switches=[],
+                cut_transitions=[],
+                markers=[],
+                timed_text=[],
+                text_lanes=[],
+                audio_clips=[],
+            )
+            rev_manifest = {
+                "segments": [
+                    {
+                        "timeline": {"box": "b1"},
+                        "frames": 96,
+                        "context_frames": 0,
+                        "video": {"file": "b1.mp4", "fps": 24, "width": 1280, "height": 720},
+                        "audio_sample_rate": 48000,
+                    }
+                ],
+                "bridges": [],
+            }
+            rev_sc = [{
+                "slot": "audio4",
+                "path": str(tmp / "song.wav"),
+                "start": 0.0,
+                "source_start": 0.0,
+                "duration": 4.0,
+                "in_full_video": True,
+                "box_locked": True,
+                "windows": [{"box": "b1", "offset": 0.0, "start": 0.0, "source_start": 0.0, "duration": 4.0}],
+                "volume_keyframes": [
+                    {"t_sec": 0.0, "gain_db": 0.0},
+                    {"t_sec": 1.0, "gain_db": -24.0},
+                    {"t_sec": 4.0, "gain_db": 0.0},
+                ],
+            }]
+            rev_model = nle._collect_interchange_model(
+                str(tmp),
+                "rev_range",
+                rev_parsed,
+                rev_manifest,
+                soundtrack_clips=rev_sc,
+                in_frame=24,
+                out_frame=84,
+            )
+            self.assertEqual(len(rev_model["connected_audio"]), 1)
+            rev_ac = rev_model["connected_audio"][0]
+            self.assertTrue(rev_ac.get("reverse"))
+            self.assertEqual(rev_ac["timeline_start"], 0)
+            self.assertEqual(rev_ac["duration"], 60)
+            self.assertEqual(rev_ac["source_start"], 12)
+            self.assertAlmostEqual(rev_ac["source_offset_sec"], 0.5, places=5)
+
+            rev_xml, _ = nle.build_fcpxml(
+                str(tmp),
+                "rev_range",
+                rev_parsed,
+                rev_manifest,
+                soundtrack_clips=rev_sc,
+                in_frame=24,
+                out_frame=84,
+            )
+            rev_root = ET.fromstring(rev_xml.split("<!DOCTYPE fcpxml>\n", 1)[1])
+            rev_kfs = {
+                kf.attrib["time"]: kf.attrib["value"]
+                for kf in rev_root.findall(".//adjust-volume/param/keyframeAnimation/keyframe")
+            }
+            # In reversed [0..4s], t_sec=1.0 fires at output_t=3.0s (frame 72);
+            # inside sliced [24..84), that is 48f after start -> clip_src_start(12) + 48 = 60f (6000/2400s)
+            self.assertEqual(rev_kfs.get("6000/2400s"), "-24dB")
 
 
 class AudioTracksPlaceSourceTimeTest(unittest.TestCase):
@@ -323,6 +538,75 @@ class AudioTracksPlaceSourceTimeTest(unittest.TestCase):
         self.assertAlmostEqual(float(out[0, idx].item()), expected_sample * duck, places=4)
         # At output_t = 0.0s (source 4.0s): 0 dB gain on last sample (1.0)
         self.assertAlmostEqual(float(out[0, 0].item()), 1.0, places=4)
+
+    def test_place_loop_wrap_applies_source_time_keyframes_on_extra_tail(self):
+        audio_tracks, torch = self._import_audio_tracks_with_stubs()
+        sr = 240
+        # 5.0s constant 1.0 waveform so extra tail frame past 4.0s has valid audio
+        src_wave = torch.ones((1, 1, 5 * sr), dtype=torch.float32)
+        kfs = [
+            {"t_sec": 0.0, "gain_db": 0.0},
+            {"t_sec": 3.0, "gain_db": 0.0},
+            {"t_sec": 3.5, "gain_db": -24.0},
+            {"t_sec": 4.5, "gain_db": -24.0},
+        ]
+        # 48f (2.0s) video, 48f (2.0s) bridge, 48f (2.0s) video => 144f (6.0s) total, 4.0s clip source
+        parts = [
+            {"frames": 48, "coverage": [{"box": "b1", "first": 0, "frames": 48}]},
+            {"frames": 48, "coverage": []},
+            {"frames": 48, "coverage": [{"box": "b2", "first": 0, "frames": 48}]},
+        ]
+        clip = {
+            "slot": "audio4",
+            "start": 0.0,
+            "source_start": 0.0,
+            "duration": 4.5,
+            "volume_keyframes": kfs,
+        }
+        out_wrap, out_sr = audio_tracks.place(
+            [clip],
+            {"audio4": {"waveform": src_wave, "sample_rate": sr}},
+            parts,
+            loop_wrap=True,
+        )
+        self.assertEqual(out_sr, sr)
+        duck = 10.0 ** (-24.0 / 20.0)
+        # First sample is crossfaded from the extra tail (source 4.0s -> -24 dB) toward start (0 dB),
+        # so sample 0 is near duck (~0.072) rather than 1.0 (which an un-enveloped tail would produce)
+        sample0 = float(out_wrap[0, 0].item())
+        self.assertGreaterEqual(sample0, duck - 1e-4)
+        self.assertLess(sample0, 0.15)
+
+    def test_place_44100hz_adjacent_windows_do_not_double_add_boundary_sample(self):
+        audio_tracks, torch = self._import_audio_tracks_with_stubs()
+        sr = 44100
+        # 3.0s constant 1.0 mono waveform at 44.1 kHz
+        src_wave = torch.ones((1, 1, 3 * sr), dtype=torch.float32)
+        # Adjacent windows at frames 0->7, 7->23, 23->48 where at 44.1 kHz
+        # round((7/24 + 16/24) * 44100) == 42263 while round((23/24) * 44100) == 42262
+        parts = [
+            {"frames": 7, "coverage": [{"box": "b1", "first": 0, "frames": 7}]},
+            {"frames": 16, "coverage": [{"box": "b2", "first": 0, "frames": 16}]},
+            {"frames": 25, "coverage": [{"box": "b3", "first": 0, "frames": 25}]},
+        ]
+        clip = {
+            "slot": "audio4",
+            "start": 0.0,
+            "source_start": 0.0,
+            "duration": 2.0,
+            "box_locked": True,
+            "windows": [
+                {"box": "b1", "offset": 0.0, "start": 0.0, "source_start": 0.0, "duration": 7 / 24.0},
+                {"box": "b2", "offset": 0.0, "start": 7 / 24.0, "source_start": 7 / 24.0, "duration": 16 / 24.0},
+                {"box": "b3", "offset": 0.0, "start": 23 / 24.0, "source_start": 23 / 24.0, "duration": 25 / 24.0},
+            ],
+            "volume_keyframes": [{"t_sec": 0.0, "gain_db": 0.0}, {"t_sec": 2.0, "gain_db": 0.0}],
+        }
+        out, out_sr = audio_tracks.place([clip], {"audio4": {"waveform": src_wave, "sample_rate": sr}}, parts)
+        self.assertEqual(out_sr, sr)
+        # No sample should ever exceed 1.0 (no +6 dB double-add at boundary sample 42262)
+        self.assertLessEqual(float(out.abs().max().item()), 1.0 + 1e-5)
+        self.assertAlmostEqual(float(out[0, 42262].item()), 1.0, places=5)
 
 
 if __name__ == "__main__":

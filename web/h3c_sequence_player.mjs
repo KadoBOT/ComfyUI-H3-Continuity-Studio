@@ -695,7 +695,7 @@ function resolveTrackKeyframeTime(windows, spanStart, clipSourceStartSec, output
       }
     }
   } else {
-    win = findAudioWindow(windows, outputTimeSec, 1e-6, 1e-6);
+    win = findAudioWindow(windows, outputTimeSec, 1e-6, -1e-9) || findAudioWindow(windows, outputTimeSec, 1e-6, 1e-6);
   }
   if (!win) {
     let fallback = null;
