@@ -16,7 +16,7 @@ import { StoryClient } from './h3c_story_client.mjs?v=db42e5830af3';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import { freezeContinuityWeights } from './h3c_continuity_weights.mjs?v=b02ef5521e06';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
-import { WATCH_EVENTS, classifyRenderFailure, estimateRemainingMs, formatDuration, idleWatch, progressText, stageLabel, statusRetryDelay, watchEvent, watchForPrompt, watchStatus } from './h3c_render_watch.mjs?v=778a7265822b';
+import { WATCH_EVENTS, classifyRenderFailure, estimateRemainingMs, formatDuration, idleWatch, progressText, stageLabel, statusRetryDelay, watchEvent, watchForPrompt, watchStatus } from './h3c_render_watch.mjs?v=c53d8b491e31';
 import {
   batchProgressText,
   createBatch,
@@ -33,7 +33,7 @@ import {
   pauseBatch as pauseServerBatch,
   resumeBatch as resumeServerBatch,
   stopScopedRuns,
-} from './h3c_batch_client.mjs?v=133a9cd803f0';
+} from './h3c_batch_client.mjs?v=cc460a3635f8';
 import {
   DEFAULT_AHEAD,
   DirectRunMonitor,
@@ -47,17 +47,17 @@ import {
 } from './h3c_queue_feed.mjs?v=21397ccc972f';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=344fd0974f7d';
 import { createAsyncLock } from './h3c_async.mjs?v=0bfe6bac6bbe';
-import { studio } from './h3c_studio.mjs?v=dcabc02244fe';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=d28523d5dd42';
+import { studio } from './h3c_studio.mjs?v=ba87756209d8';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=374e32549ec9';
 import { computeStudioCapabilities, optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=ee9372d4ee7a';
 import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=57ebc74834cd';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=1cd9458ad923';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=d279f877105a';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=0daa5676a46c';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=36ccb285b4f2';
 import { pictureRefs } from './h3c_pictures.mjs?v=707627bcf0a5';
 import { voiceRefs } from './h3c_voices.mjs?v=4b5d39ba88a5';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=484d42e99041';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=1e6c03c3666b';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=7c53a8c10017';
 import {boundarySnapshot} from './h3c_frame_images.mjs?v=1f1d3b1e4a80';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=64e47611fb54';
 import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=d51be93a4eb0';
