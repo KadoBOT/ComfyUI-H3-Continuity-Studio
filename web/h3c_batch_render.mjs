@@ -12,7 +12,7 @@ import {
   applyContinuityAutoFixes,
   filterStaticPreflightWarnings,
   createContinuityPreflightPanel,
-} from './h3c_continuity_preflight.mjs?v=f7112e3285b8';
+} from './h3c_continuity_preflight.mjs?v=0ef2ad728049';
 
 const STYLE_ID = 'h3cb-batch-style';
 const AUTO_LAYER_STATUSES = new Set(['pending', 'waiting', 'next']);

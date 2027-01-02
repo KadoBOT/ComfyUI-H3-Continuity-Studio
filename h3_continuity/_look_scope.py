@@ -191,7 +191,7 @@ def in_look_window(
 
     When `look_start` is `None`, no lower look boundary is enforced.
     """
-    if src_index == target_index:
+    if src_index < 0 or target_index < 0 or src_index == target_index:
         return False
     if scope is None:
         if src_index >= target_index:

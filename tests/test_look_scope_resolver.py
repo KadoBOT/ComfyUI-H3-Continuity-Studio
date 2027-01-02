@@ -65,6 +65,11 @@ class LookScopeResolverTest(unittest.TestCase):
         self.assertTrue(resolver.in_look_window(2, 3, None, scope=scope))
         # V2 clip is excluded from V1 window.
         self.assertFalse(resolver.in_look_window(0, 3, None, scope=scope))
+        # Negative indices are rejected on both flat and multi-track timelines.
+        self.assertFalse(resolver.in_look_window(-1, 2, None))
+        self.assertFalse(resolver.in_look_window(0, -1, None))
+        self.assertFalse(resolver.in_look_window(-1, 3, None, scope=scope))
+        self.assertFalse(resolver.in_look_window(1, -1, None, scope=scope))
         # Only V1 pin survives; V2 pin is ignored.
         self.assertEqual(
             resolver.valid_entity_pins(ent, ids, 3, position=pos, scope=scope, played_frames_fn=lambda _i: 56),

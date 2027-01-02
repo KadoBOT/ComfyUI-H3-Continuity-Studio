@@ -870,7 +870,7 @@ function activeLookInfo(ent, indexById, index, scope = null) {
 }
 
 function inLookWindow(srcIdx, targetIdx, lookStart, scope = null) {
-  if (srcIdx === targetIdx) return false;
+  if (srcIdx < 0 || targetIdx < 0 || srcIdx === targetIdx) return false;
   if (!scope) {
     if (srcIdx >= targetIdx) return false;
     if (lookStart != null && srcIdx < lookStart) return false;

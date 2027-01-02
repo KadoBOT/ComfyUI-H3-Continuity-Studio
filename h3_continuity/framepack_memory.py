@@ -359,10 +359,12 @@ def select_tier1_landmarks(
     target_entities: Iterable[str] = (),
     recency_half_life: float = DEFAULT_RECENCY_HALF_LIFE,
     recency_floor: float = DEFAULT_RECENCY_FLOOR,
+    scope: dict[str, Any] | None = None,
 ) -> list[FramePackCandidate]:
     """Greedy submodular Tier-1 selector combining 8x8 RGB cosine novelty, entity coverage & recency.
 
-    Returns selected candidates sorted in chronological `clip_index` order.
+    Returns selected candidates sorted in chronological order (`story_bible.order_key` when `scope` is set,
+    else `clip_index`).
     """
     if max_landmarks <= 0 or not candidates:
         return []
@@ -447,7 +449,7 @@ def select_tier1_landmarks(
             active_sigs.append(sigs[best_pos])  # type: ignore[arg-type]
 
     chosen = [candidates[p] for p in selected_positions]
-    chosen.sort(key=lambda item: (item.clip_index, item.frame))
+    chosen.sort(key=lambda item: (*story_bible.order_key(item.clip_index, scope), item.frame))
     return chosen
 
 
@@ -961,6 +963,7 @@ def _collect_plan_candidates(timeline, index: int) -> dict[str, Any]:
         "pool": sorted(pool_map.values(), key=lambda d: (*story_bible.order_key(d["source"], scope), d["frame"])),
         "target_entities": unshown_target_entities,
         "is_new_scene_cut": is_new_scene_cut,
+        "scope": scope,
     }
 
 
@@ -1017,6 +1020,7 @@ def plan_sources(
         max_landmarks=max_tier1_landmarks,
         covered_entities=covered_ent,
         target_entities=target_entities,
+        scope=spec["scope"],
     )
 
     out: list[tuple[int, int, str]] = []
@@ -1499,6 +1503,7 @@ def build_records(
         seed_signatures=seed_sigs,
         covered_entities=covered_ent,
         target_entities=target_entities,
+        scope=spec["scope"],
     )
 
     records: list[dict[str, Any]] = []
