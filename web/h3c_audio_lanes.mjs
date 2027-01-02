@@ -1,7 +1,7 @@
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
 import * as model from './h3c_timeline_model.mjs?v=8d1c68c06a4e';
-import { MAX_SUBTITLE_BYTES, importSubtitles, isSubtitleFile, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=56e4a32f7155';
-import { TranscriptPanel } from './h3c_transcript_panel.mjs?v=10f2e373acb5';
+import { MAX_SUBTITLE_BYTES, importSubtitles, isSubtitleFile, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=108c84884148';
+import { TranscriptPanel } from './h3c_transcript_panel.mjs?v=ef25895d7e64';
 import { loadAudio, loaded, beatTimes, drawWave } from './h3c_waveform.mjs?v=162256e10b5b';
 import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=33fd225a7b54';
 import {replaceChanged, setText} from './h3c_dom.mjs?v=59dbfd6fe908';

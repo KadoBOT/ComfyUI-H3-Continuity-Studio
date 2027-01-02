@@ -1,6 +1,6 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=614983894ecd';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
-import {TrackEditor} from './h3c_track_editor.mjs?v=d5066fefed3f';
+import {TrackEditor} from './h3c_track_editor.mjs?v=c949e277da40';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=df9388543ac6';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
@@ -13,7 +13,7 @@ import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=b429021255a7';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import * as model from './h3c_timeline_model.mjs?v=8d1c68c06a4e';
 import * as videoLayers from './h3c_layers.mjs?v=8d1c68c06a4e';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=a1ef19a05778';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=680677891fc2';
 import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=8d1c68c06a4e';
 import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=7cd62b2f69dd';
 import {StillBatchControl} from './h3c_still_batch.mjs?v=0cc912e74876';
@@ -26,7 +26,7 @@ import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=6787640e3b9b';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=b68acb03a5f4';
 import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=b5508ac322da';
 import { canInspectSeam } from './h3c_seam_inspector.mjs?v=b89abf70e55b';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=48789dbd511c';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=0a4de589ab26';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=0ad159018a8a';
 import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=8c0be844114d';
 import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=21dba8614bef';
@@ -39,13 +39,14 @@ import { createContinuityBadge, evaluateTimelineContinuity, openClipContinuityPa
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=c9c2da1786e2';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=fd14cc58b712';
 import { openContinuityPreflightDialog, runContinuityPreflight } from './h3c_continuity_preflight.mjs?v=93ba0dd994dc';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=be62e67b6955';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=6f39acfcb340';
 import { applyCutawayRecipe, cutawayBlockedReason, openCutawayAssistantDialog } from './h3c_cutaway_assistant.mjs?v=82394d7a2c76';
 import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=7ecf88641374';
 import { TimelineIndex } from './h3c_timeline_index.mjs?v=d08193ac15af';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=9f5bcf3d4e94';
 import { normalizeVisualBoxes } from './h3c_stage_annotations.mjs?v=d4d528502571';
-import { applyExtendClipToTimeline } from './h3c_generative_extend.mjs?v=73cb34618744';
+import { applyExtendClipToTimeline, canGenerativeExtend } from './h3c_generative_extend.mjs?v=73cb34618744';
+import { closeExtendDialog, formatExtendButtonTooltip, formatPendingExtendBadge, openExtendDialog } from './h3c_extend_dialog.mjs?v=ad345a72e415';
 import { formatTriggerWordsNotice, hasActiveStillJob, hasStillData, hasStillImageCapability, unwiredReferenceGroups } from './h3c_timeline_sockets.mjs?v=ee9372d4ee7a';
 import { describeContinuityLoraBadge, findContinuityWeight } from './h3c_continuity_weights.mjs?v=83d56831e039';
 import {
@@ -619,6 +620,30 @@ const CSS = `
 .h3ct-loop-badge.warn, .h3ct-loop-badge.stale { background: #4a3216; border-color: #d9a04a; color: #f6e3bf; }
 .h3ct-retime-badge { display: inline-flex; align-items: center; margin-left: 3px; padding: 0 5px; border-radius: 999px;
   background: rgba(54,36,78,.92); border: 1px solid #9b74e8; color: #e5d8ff; font-size: 10px; font-weight: 600; line-height: 14px; }
+.h3ct-extend-badge { display: inline-flex; align-items: center; margin-left: 3px; padding: 1px 6px; border-radius: 4px;
+  background: rgba(196,146,52,.22); border: 1px solid rgba(240,185,95,.48); color: #ffd089;
+  font: 600 10px/14px system-ui, sans-serif; font-variant-numeric: tabular-nums; white-space: nowrap; flex: 0 0 auto; pointer-events: auto; }
+button.h3ct-extend-badge { cursor: pointer; min-height: 18px; }
+button.h3ct-extend-badge:hover { background: rgba(196,146,52,.36); border-color: #ffb95f; color: #ffebd0; }
+button.h3ct-extend-badge:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
+.h3ct-extend-card { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; padding: 9px 10px;
+  border: 1px solid var(--h3c-border, #343a46); border-radius: 8px; background: var(--h3c-surface-low, #14171d); }
+.h3ct-extend-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.h3ct-extend-title { font-size: 12px; font-weight: 600; color: var(--h3c-text-strong, #dfe3ea); }
+.h3ct-extend-status { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px;
+  background: rgba(196,146,52,.2); border: 1px solid rgba(240,185,95,.45); color: #ffd089;
+  font: 600 10.5px/1.35 system-ui, sans-serif; font-variant-numeric: tabular-nums; white-space: nowrap; cursor: pointer; }
+.h3ct-extend-status:hover:not(:disabled) { background: rgba(196,146,52,.34); border-color: #ffb95f; }
+.h3ct-extend-status:disabled { cursor: default; opacity: .8; }
+.h3ct-extend-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.h3ct-extend-btn { min-height: max(28px, var(--h3c-target-min, 24px)); padding: 4px 10px; border-radius: 999px;
+  border: 1px solid var(--h3c-border-control, #3c4454); background: var(--h3c-surface-recessed, #10131a);
+  color: var(--h3c-text-strong, #dfe3ea); font: 600 11.5px/1.2 system-ui, sans-serif; cursor: pointer; }
+.h3ct-extend-btn:hover:not(:disabled) { background: var(--h3c-surface-hover, #242a36); border-color: var(--h3c-border-strong, #556078); }
+.h3ct-extend-btn.is-primary { background: var(--h3b-pressed, rgba(37,99,235,.22)); border-color: var(--h3c-accent, #5a8ef7); color: var(--h3c-accent-text, #c2d7ff); }
+.h3ct-extend-btn.is-primary:hover:not(:disabled) { background: rgba(37,99,235,.34); }
+.h3ct-extend-btn:disabled { opacity: .45; cursor: default; }
+.h3ct-extend-btn:focus-visible, .h3ct-extend-status:focus-visible { outline: 2px solid #8fbcff; outline-offset: 2px; }
 .h3ct-retime-body { display: flex; flex-direction: column; gap: 6px; }
 .h3ct-retime-speed-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .h3ct-retime-speed-row select { flex: 1 1 auto; min-width: 0; }
@@ -1786,6 +1811,38 @@ export class TimelineEditor {
       this.commit();
     }, joins);
     this.lengthGridBadge = el('span', 'h3ct-grid-badge');
+    this.extendCard = el('div', 'h3ct-extend-card');
+    this.extendCard.hidden = true;
+    const extendHeadRow = el('div', 'h3ct-extend-head');
+    extendHeadRow.append(el('span', 'h3ct-extend-title', 'Generative Extend'));
+    this.extendStatusBtn = el('button', 'h3ct-extend-status');
+    this.extendStatusBtn.type = 'button';
+    this.extendStatusBtn.hidden = true;
+    this.extendStatusBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      const box = this.state?.boxes?.[this.selected];
+      const ge = box?.generative_extend;
+      const dir = ge?.direction === 'head' ? 'head' : 'tail';
+      this.openExtendDialog(this.selected, { direction: dir, anchorEl: this.extendStatusBtn });
+    });
+    extendHeadRow.append(this.extendStatusBtn);
+    const extendActions = el('div', 'h3ct-extend-actions');
+    this.extendHeadBtn = el('button', 'h3ct-extend-btn', '+Head');
+    this.extendHeadBtn.type = 'button';
+    this.extendHeadBtn.setAttribute('aria-haspopup', 'dialog');
+    this.extendHeadBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      this.openExtendDialog(this.selected, { direction: 'head', anchorEl: this.extendHeadBtn });
+    });
+    this.extendTailBtn = el('button', 'h3ct-extend-btn is-primary', '+Tail');
+    this.extendTailBtn.type = 'button';
+    this.extendTailBtn.setAttribute('aria-haspopup', 'dialog');
+    this.extendTailBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      this.openExtendDialog(this.selected, { direction: 'tail', anchorEl: this.extendTailBtn });
+    });
+    extendActions.append(this.extendHeadBtn, this.extendTailBtn);
+    this.extendCard.append(extendHeadRow, extendActions);
     this.lengthSettings = section('Exact length', (on) => {
       const controls = model.clipControlState(this.state, this.selected, {
         readOnly: this.readOnly,
@@ -2147,6 +2204,7 @@ export class TimelineEditor {
       this.clipColorRow,
       this.joinSettings.root,
       this.lengthSettings.root,
+      this.extendCard,
       this.retimeSettings.root,
       this.seedSettings.root,
     );
@@ -4016,22 +4074,36 @@ export class TimelineEditor {
     }
   }
 
-  locateClipAtFrame(globalFrame = this.playheadFrame, { preferSplitInterior = false } = {}) {
+  locateClipAtFrame(globalFrame = this.playheadFrame, { preferSplitInterior = false, boxIndex = null } = {}) {
     if (!this.state.boxes.length || !Number.isFinite(globalFrame)) return null;
     const f = Math.round(globalFrame);
     const duration = (item, i) => model.visibleFrames(this.state, i);
     const spans = tracks.placements(this.state, duration).map((p, index) => ({ ...p, index }));
-    const inInterior = (p) => p.start < f && f < p.end;
-    const inClosed = (p) => p.start <= f && f <= p.end;
-    const selSpan = spans[this.selected];
+    const isEnabled = (p) => Boolean(p && this.state.boxes[p.index]?.disabled !== true);
+    const inInterior = (p) => isEnabled(p) && p.start < f && f < p.end;
+    const inClosed = (p) => isEnabled(p) && p.start <= f && f <= p.end;
     let hit = null;
-    if (selSpan && (preferSplitInterior ? inInterior(selSpan) : inClosed(selSpan))) {
-      hit = selSpan;
+    if (boxIndex != null) {
+      const explicitSpan = Number.isInteger(boxIndex) && boxIndex >= 0 && boxIndex < spans.length ? spans[boxIndex] : null;
+      if (explicitSpan && (preferSplitInterior ? inInterior(explicitSpan) : inClosed(explicitSpan))) {
+        hit = explicitSpan;
+      } else {
+        return null;
+      }
+    }
+    if (!hit) {
+      const selSpan = spans[this.selected];
+      if (selSpan && (preferSplitInterior ? inInterior(selSpan) : inClosed(selSpan))) {
+        hit = selSpan;
+      }
     }
     if (!hit && tracks.enabled(this.state)) {
       const visible = tracks.visibleSpans(this.state, duration);
       const visHit = visible.find((s) => s.id && (preferSplitInterior ? (s.start < f && f < s.end) : (s.start <= f && f <= s.end)));
-      if (visHit) hit = spans.find((p) => p.id === visHit.id) ?? null;
+      if (visHit) {
+        const candidate = spans.find((p) => p.id === visHit.id) ?? null;
+        if (candidate && isEnabled(candidate)) hit = candidate;
+      }
     }
     if (!hit) {
       hit = spans.find(preferSplitInterior ? inInterior : inClosed) ?? spans.find(inClosed) ?? null;
@@ -4042,9 +4114,9 @@ export class TimelineEditor {
     return { index: hit.index, box, start: hit.start, end: hit.end, localFrame };
   }
 
-  splitAtPlayhead(globalFrame = this.playheadFrame) {
+  splitAtPlayhead(globalFrame = this.playheadFrame, { boxIndex = null } = {}) {
     if (this.readOnly.length || this.promptDraftsReady?.() === false) return null;
-    const target = this.locateClipAtFrame(globalFrame, { preferSplitInterior: true });
+    const target = this.locateClipAtFrame(globalFrame, { preferSplitInterior: true, boxIndex });
     if (!target) {
       this.followNote = 'Move the playhead inside a clip to split it.';
       this.renderHint();
@@ -5707,6 +5779,35 @@ export class TimelineEditor {
     }
   }
 
+  closeExtendDialog(options = {}) {
+    return closeExtendDialog(options);
+  }
+
+  openExtendDialog(indexOrId, { direction = 'tail', anchorEl = null, initialDeltaFrames = null, mount = null, onClose = null } = {}) {
+    if (this.promptDraftsReady?.() === false) return null;
+    if (this.readOnly?.length) return null;
+    const boxes = this.state?.boxes ?? [];
+    const idx = typeof indexOrId === 'number'
+      ? indexOrId
+      : boxes.findIndex((b) => b?.id === indexOrId);
+    if (idx < 0 || idx >= boxes.length) return null;
+    if (tracks.isBoxOnLockedTrack(this.state, boxes[idx])) {
+      this.host?.showToast?.(tracks.trackLockedMessage(this.state, boxes[idx].track));
+      return null;
+    }
+    if (!this.isClipRendered(idx)) return null;
+    if (this.selected !== idx) this.select(idx);
+    return openExtendDialog({
+      editor: this,
+      idx,
+      direction,
+      anchorEl,
+      initialDeltaFrames,
+      mount,
+      onClose,
+    });
+  }
+
   async extendClip(indexOrId, options = {}) {
     if (this.promptDraftsReady?.() === false) return null;
     if (this.readOnly?.length) return null;
@@ -5716,6 +5817,9 @@ export class TimelineEditor {
       : boxes.findIndex((b) => b?.id === indexOrId);
     if (idx < 0 || idx >= boxes.length) throw new Error('Clip not found.');
     const box = boxes[idx];
+    if (tracks.isBoxOnLockedTrack(this.state, box)) {
+      throw new Error(tracks.trackLockedMessage(this.state, box.track));
+    }
     const direction = options.direction;
     const deltaFrames = Number(options.deltaFrames ?? options.delta_frames);
     const snapMode = options.snapMode ?? options.snap_mode ?? 'grid';
@@ -7382,7 +7486,7 @@ export class TimelineEditor {
       item.addEventListener('contextmenu', (event) => {
         event.preventDefault();
         event.stopPropagation();
-        this.trackEditor?._openClipContextMenu?.(event, index);
+        this.trackEditor?._openClipContextMenu?.(index, item, event);
       });
       item.dataset.status = status?.status ?? '';
       item.dataset.loop = !isLoopClosing ? '' : loopInfo?.stale ? 'stale' : (loopInfo && !loopInfo.ready) ? 'warn' : 'on';
@@ -7450,6 +7554,29 @@ export class TimelineEditor {
           spd !== 1 ? (pitch ? 'Pitch preserved' : 'Varispeed pitch') : '',
         ].filter(Boolean).join(' · ');
         label.append(retimeBadge);
+      }
+      const pendingExtend = formatPendingExtendBadge(box, status?.status);
+      if (pendingExtend) {
+        const trackLocked = tracks.isBoxOnLockedTrack(this.state, box);
+        const trackLockedMessage = trackLocked ? tracks.trackLockedMessage(this.state, box.track) : '';
+        if (!this.readOnly.length && !trackLocked) {
+          const extBadge = el('button', 'h3ct-extend-badge', pendingExtend.label);
+          extBadge.type = 'button';
+          extBadge.dataset.extendBadge = box.id;
+          extBadge.setAttribute('aria-label', pendingExtend.ariaLabel(index + 1));
+          extBadge.title = pendingExtend.title({ readOnly: false, trackLocked: false });
+          extBadge.addEventListener('pointerdown', (event) => event.stopPropagation());
+          extBadge.addEventListener('click', (event) => {
+            event.stopPropagation();
+            this.openExtendDialog(index, { direction: pendingExtend.direction, anchorEl: extBadge });
+          });
+          label.append(extBadge);
+        } else {
+          const extBadge = el('span', 'h3ct-extend-badge', pendingExtend.label);
+          extBadge.dataset.extendBadge = box.id;
+          extBadge.title = pendingExtend.title({ readOnly: this.readOnly.length > 0, trackLocked, trackLockedMessage });
+          label.append(extBadge);
+        }
       }
       item.append(label);
       if (isMissing && !this.readOnly.length && typeof this.host.importVideo === 'function') {
@@ -9193,6 +9320,7 @@ export class TimelineEditor {
           : '';
     this.framesInput.value = String(controls.frames.value);
     this.framesInput.dataset.h3cCommittedValue = this.framesInput.value;
+    this.renderExtendPanel();
     const retimeDisabled = locked || isFreezeBox;
     const matchedPreset = model.CLIP_SPEED_PRESETS.find((p) => Math.abs(p - curSpeed) < 1e-6);
     this.retimeSpeedSelect.value = matchedPreset !== undefined ? String(matchedPreset) : 'custom';
@@ -10936,10 +11064,56 @@ export class TimelineEditor {
     }
   }
 
+  renderExtendPanel() {
+    if (!this.extendCard) return;
+    const box = this.box();
+    if (!box) {
+      this.extendCard.hidden = true;
+      return;
+    }
+    const locked = this.readOnly.length > 0;
+    const trackLocked = tracks.isBoxOnLockedTrack(this.state, box);
+    const trackLockedMessage = trackLocked ? tracks.trackLockedMessage(this.state, box.track) : '';
+    const isRenderedSelected = this.isClipRendered(this.selected);
+    const ctxFrames = this.host.context?.() ?? 39;
+    this.extendCard.hidden = !isRenderedSelected;
+    if (isRenderedSelected) {
+      const headElig = canGenerativeExtend(this.state, this.selected, 'head', { contextFrames: ctxFrames });
+      const tailElig = canGenerativeExtend(this.state, this.selected, 'tail', { contextFrames: ctxFrames });
+      this.extendHeadBtn.dataset.inspectorExtendHead = box.id;
+      this.extendHeadBtn.disabled = locked || trackLocked || !headElig.allowed;
+      this.extendHeadBtn.title = formatExtendButtonTooltip('head', headElig, { readOnly: locked, trackLocked, trackLockedMessage, isRendered: true });
+      this.extendHeadBtn.setAttribute('aria-label', `+Head — extend start of Clip ${this.selected + 1}`);
+
+      this.extendTailBtn.dataset.inspectorExtendTail = box.id;
+      this.extendTailBtn.disabled = locked || trackLocked || !tailElig.allowed;
+      this.extendTailBtn.title = formatExtendButtonTooltip('tail', tailElig, { readOnly: locked, trackLocked, trackLockedMessage, isRendered: true });
+      this.extendTailBtn.setAttribute('aria-label', `+Tail — extend end of Clip ${this.selected + 1}`);
+
+      const selStatus = this.statusOf(box)?.status;
+      const pendingExtend = formatPendingExtendBadge(box, selStatus);
+      if (pendingExtend) {
+        this.extendStatusBtn.hidden = false;
+        setText(this.extendStatusBtn, pendingExtend.label);
+        this.extendStatusBtn.dataset.extendBadge = box.id;
+        this.extendStatusBtn.disabled = locked || trackLocked;
+        this.extendStatusBtn.title = pendingExtend.title({ readOnly: locked, trackLocked, trackLockedMessage });
+        this.extendStatusBtn.setAttribute('aria-label', pendingExtend.ariaLabel(this.selected + 1));
+      } else {
+        this.extendStatusBtn.hidden = true;
+        delete this.extendStatusBtn.dataset.extendBadge;
+      }
+    } else {
+      this.extendStatusBtn.hidden = true;
+      delete this.extendStatusBtn.dataset.extendBadge;
+    }
+  }
+
   renderPanelInfo(cache = null, { dirtyOthers = true } = {}) {
     this.syncInspectorTabCapabilities();
     const box = this.box();
     if (!box) return;
+    this.renderExtendPanel();
     this._syncTriggerWordsNotice();
     const context = this.host.context();
     const renderIndex = cache?.renderIndex ?? model.buildAudioIndex(this.state);
