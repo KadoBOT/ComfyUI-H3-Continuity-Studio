@@ -1,16 +1,17 @@
 // Descript-style Interactive Transcript & Paper-Edit Panel for H3 Continuity Studio.
 // Pure client-side DOM over existing `timed_text` / `text_lanes`, `TimelineEditor`, and `h3c_timed_text.mjs`.
-import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
-import * as model from './h3c_timeline_model.mjs?v=759e818babe7';
-import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
+import * as model from './h3c_timeline_model.mjs?v=a8d94bf08c82';
+import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
 import {
   conformTimedText,
   formatSrt,
   formatVtt,
   textClock,
   validateTimedText,
-} from './h3c_timed_text.mjs?v=67590113e297';
+} from './h3c_timed_text.mjs?v=1ab01c6c87d1';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
+import {RANGE_EDIT_COPY} from './h3c_copy.mjs?v=9c6375399648';
 
 const STYLE_ID = 'h3c-transcript-panel-style';
 const PLAYHEAD_HOOK = Symbol.for('h3c.transcriptPlayheadListeners');
@@ -88,6 +89,9 @@ const CSS = `
 }
 .h3ctp-sel-clear {
   min-height: var(--h3c-target-min, 24px); padding: 1px 7px !important; font-size: 11px;
+}
+.h3ctp-actions-fieldset {
+  border: 0; margin: 0; padding: 0; min-width: 0;
 }
 .h3ctp-actions {
   display: flex; align-items: center; gap: 5px; flex-wrap: wrap; min-width: 0;
@@ -386,14 +390,16 @@ export class TranscriptPanel {
     this.selClearBtn.setAttribute('aria-label', 'Clear word selection');
     selHead.append(this.selQuoteEl, this.selRangeEl, this.selClearBtn);
 
+    this.actionsFieldset = el('fieldset', 'h3ctp-actions-fieldset');
+    this.actionsFieldset.disabled = this._isReadOnlyForRender();
     const actionsRow = el('div', 'h3ctp-actions');
     this.aiEditBtn = btn(
-      'AI Edit Words',
-      'Prepare a surgical [In, Out] visual+audio AI chunk patch over the selected words',
+      RANGE_EDIT_COPY.buttonLabel,
+      RANGE_EDIT_COPY.transcriptWordsTooltip,
       () => this.aiEditSelection(),
       'h3ct-primary h3ctp-act-ai',
     );
-    this.aiEditBtn.setAttribute('aria-label', 'AI Edit Words');
+    this.aiEditBtn.setAttribute('aria-label', RANGE_EDIT_COPY.buttonLabel);
 
     this.muteBtn = btn(
       'Mute Words',
@@ -420,7 +426,8 @@ export class TranscriptPanel {
     this.splitBtn.setAttribute('aria-label', 'Split Clip at Word Boundary');
 
     actionsRow.append(this.aiEditBtn, this.muteBtn, this.duckBtn, this.splitBtn);
-    this.actionBarEl.append(selHead, actionsRow);
+    this.actionsFieldset.append(actionsRow);
+    this.actionBarEl.append(selHead, this.actionsFieldset);
 
     this.streamEl = el('div', 'h3ctp-stream');
     this.gestureHintEl = el(
@@ -459,6 +466,20 @@ export class TranscriptPanel {
     if (typeof globalThis.removeEventListener === 'function') {
       globalThis.removeEventListener('pointerup', this._onGlobalPointerUp);
     }
+  }
+
+  isReadOnly() {
+    return (this.editor?.readOnly?.length ?? 0) > 0 || this.editor?.promptDraftsReady?.() === false;
+  }
+
+  _isReadOnlyForRender() {
+    if ((this.editor?.readOnly?.length ?? 0) > 0) return true;
+    if (this.editor?.promptForm?.hasDrafts?.()) return true;
+    if (typeof this.editor?.promptForm?.hasDrafts === 'function') return false;
+    if (typeof this.editor?.promptDraftsReady === 'function' && Object.hasOwn(this.editor, 'promptDraftsReady')) {
+      return this.editor.promptDraftsReady() === false;
+    }
+    return false;
   }
 
   showError(message) {
@@ -617,8 +638,8 @@ export class TranscriptPanel {
     const range = this.selectedFrameRange();
     const editor = this.editor;
     if (!range || !editor?.state?.boxes?.length) return {routed: 'none', reason: 'empty'};
-    if (editor.readOnly?.length) {
-      this.showError('Timeline is read-only.');
+    if (this.isReadOnly()) {
+      this.showError(editor.readOnly?.length ? 'Timeline is read-only.' : 'Prompt editor is still loading.');
       return {routed: 'none', reason: 'readonly'};
     }
     if (typeof editor.setRange === 'function') editor.setRange(range.inFrame, range.outFrame);
@@ -682,8 +703,8 @@ export class TranscriptPanel {
     const range = this.selectedFrameRange();
     const editor = this.editor;
     if (!range || !editor?.state?.boxes?.length) return {routed: 'none', reason: 'empty'};
-    if (editor.readOnly?.length) {
-      this.showError('Timeline is read-only.');
+    if (this.isReadOnly()) {
+      this.showError(editor.readOnly?.length ? 'Timeline is read-only.' : 'Prompt editor is still loading.');
       return {routed: 'none', reason: 'readonly'};
     }
     if (typeof editor.setRange === 'function') editor.setRange(range.inFrame, range.outFrame);
@@ -779,8 +800,8 @@ export class TranscriptPanel {
     const range = this.selectedFrameRange();
     const editor = this.editor;
     if (!range || !editor?.state?.boxes?.length) return null;
-    if (editor.readOnly?.length) {
-      this.showError('Timeline is read-only.');
+    if (this.isReadOnly()) {
+      this.showError(editor.readOnly?.length ? 'Timeline is read-only.' : 'Prompt editor is still loading.');
       return null;
     }
 
@@ -913,6 +934,7 @@ export class TranscriptPanel {
   }
 
   _applySearchAndSelection() {
+    if (this.actionsFieldset) this.actionsFieldset.disabled = this._isReadOnlyForRender();
     const conformed = this._conformed;
     const words = conformed?.words ?? [];
     const queryTrim = this.query.trim();
@@ -1038,6 +1060,7 @@ export class TranscriptPanel {
   render(value = null, audioClips = this._getClips()) {
     const state = this.editor?.state;
     this._lastValue = value;
+    if (this.actionsFieldset) this.actionsFieldset.disabled = this._isReadOnlyForRender();
 
     if (!value) {
       this._conformed = null;

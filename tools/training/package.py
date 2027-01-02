@@ -301,8 +301,10 @@ def _enforce_metrics_non_finite_and_gate(
     metrics_dict: dict[str, Any],
     *,
     source_label: str,
+    kind: str | None = None,
     allow_regression: bool = False,
     used_train_split_fallback: bool = False,
+    allow_after_only_pairs: bool = False,
 ) -> None:
     """Fail closed if ``metrics_dict`` contains non-finite values or fails the shared regression gate."""
     non_finite_items = find_non_finite_metric_items(metrics_dict)
@@ -313,9 +315,11 @@ def _enforce_metrics_non_finite_and_gate(
         )
     recomputed_gate = evaluate_regression_gate(
         metrics_dict,
+        kind=kind,
         allow_regression=allow_regression,
         packaging_requested=True,
         used_train_split_fallback=used_train_split_fallback,
+        allow_after_only_pairs=allow_after_only_pairs,
     )
     if recomputed_gate["checked"] and not (recomputed_gate["passed"] or recomputed_gate["overridden"]):
         reasons = recomputed_gate.get("reasons") or []
@@ -430,9 +434,19 @@ def extract_metrics_payload(
                     )
                 summary_dict = raw_summary or {}
                 used_fallback = bool((eval_cfg or {}).get("used_train_split_fallback", False))
+                ds_kind = (
+                    ds_eval["kind"].strip()
+                    if isinstance(ds_eval.get("kind"), str) and ds_eval["kind"].strip()
+                    else (
+                        payload["kind"].strip()
+                        if isinstance(payload.get("kind"), str) and payload["kind"].strip()
+                        else expected_kind
+                    )
+                )
                 _enforce_metrics_non_finite_and_gate(
                     summary_dict,
                     source_label="evaluation report dataset_evaluation.summary",
+                    kind=ds_kind,
                     allow_regression=gate_overridden or ds_gate_overridden,
                     used_train_split_fallback=used_fallback,
                 )
@@ -451,9 +465,15 @@ def extract_metrics_payload(
                     payload["regression_gate"],
                     source_label="training results",
                 )
+            train_kind = (
+                payload["kind"].strip()
+                if isinstance(payload.get("kind"), str) and payload["kind"].strip()
+                else expected_kind
+            )
             _enforce_metrics_non_finite_and_gate(
                 payload["metrics"],
                 source_label="training results metrics",
+                kind=train_kind,
                 allow_regression=gate_overridden,
             )
 
@@ -498,9 +518,15 @@ def extract_metrics_payload(
                         f"Refusing to package: evaluation report manifest_metrics contains non-finite values: {details}"
                     )
             else:
+                mm_kind = (
+                    payload["kind"].strip()
+                    if isinstance(payload.get("kind"), str) and payload["kind"].strip()
+                    else expected_kind
+                )
                 _enforce_metrics_non_finite_and_gate(
                     manifest_metrics,
                     source_label="evaluation report manifest_metrics",
+                    kind=mm_kind,
                     allow_regression=gate_overridden,
                 )
             return manifest_metrics
@@ -560,9 +586,15 @@ def extract_metrics_payload(
                 f"(got {type(eval_cfg).__name__})"
             )
         used_fallback = bool((eval_cfg or {}).get("used_train_split_fallback", False))
+        ds_summary_kind = (
+            payload["kind"].strip()
+            if isinstance(payload.get("kind"), str) and payload["kind"].strip()
+            else expected_kind
+        )
         _enforce_metrics_non_finite_and_gate(
             payload["summary"],
             source_label="dataset evaluation summary",
+            kind=ds_summary_kind,
             allow_regression=gate_overridden,
             used_train_split_fallback=used_fallback,
         )
@@ -593,12 +625,13 @@ def extract_metrics_payload(
             "or omit envelope keys from flat metrics"
         )
 
-    non_finite_items = find_non_finite_metric_items(payload)
-    if non_finite_items:
-        details = "; ".join(f"{path}={val}" for path, val in non_finite_items)
-        raise ValueError(
-            f"Refusing to package: flat metrics payload contains non-finite values: {details}"
-        )
+    _enforce_metrics_non_finite_and_gate(
+        payload,
+        source_label="flat metrics payload",
+        kind=expected_kind,
+        allow_regression=False,
+        allow_after_only_pairs=True,
+    )
 
     return dict(payload)
 

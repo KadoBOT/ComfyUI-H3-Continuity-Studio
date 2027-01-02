@@ -301,12 +301,14 @@ class SoftPrefixConditioningTests(unittest.TestCase):
             os.makedirs(folder, exist_ok=True)
             seq = nodes.SequenceRef("soft_seq", folder, 2, {"index": 1, "created": "2026-12-26T00:00:00"}, src_v, src_a)
 
-            frozen_lat, _, _, frozen_plan, _ = nodes.H3C_Continue.execute(
+            frozen_lat, _, _, frozen_plan, _, frozen_model = nodes.H3C_Continue.execute(
                 seq, tgt, "22", True, soft_prefix_sigma=0.0
             ).args
-            soft_lat, _, _, soft_plan, soft_info = nodes.H3C_Continue.execute(
+            self.assertIsNone(frozen_model)
+            soft_lat, _, _, soft_plan, soft_info, soft_model = nodes.H3C_Continue.execute(
                 seq, tgt, "22", True, soft_prefix_sigma=0.06, soft_prefix_tail_tokens=3
             ).args
+            self.assertIsNone(soft_model)
             self.assertIn("Soft-prefix micro-uncertainty 0.060 on last 3 prefix tokens.", soft_info)
             self.assertIsNotNone(soft_plan.soft_prefix)
 
@@ -351,9 +353,10 @@ class SoftPrefixConditioningTests(unittest.TestCase):
             self.assertGreater(float((vel_soft[:, :, 7:] - vel_frozen[:, :, 7:]).abs().max().item()), 1e-5)
 
             # Simulate sampler perturbation on tail prefix tokens and save via H3C_SaveSegment:
-            # verify H3C_SaveSegment restores bit-exact carried_video (carryErr == 0.0, no drift warning).
+            # verify H3C_SaveSegment restores bit-exact carried_video (carryErr == 0.0 on disk)
+            # AND emits a clear warning that decoded MP4 frames came from drifted prefix tokens.
             sampled_v = v_in.clone()
-            sampled_v[:, :, 4:7] += 0.04  # would trigger > 1e-3 drift warning without restoration!
+            sampled_v[:, :, 4:7] += 0.04  # triggers > 1e-3 soft-prefix MP4 mismatch warning!
             sampled_v[:, :, 7:] = torch.randn_like(sampled_v[:, :, 7:])
             sampled_lat = {"samples": NestedTensor((sampled_v, a_in.clone()))}
 
@@ -363,6 +366,8 @@ class SoftPrefixConditioningTests(unittest.TestCase):
                 )
             save_msg = save_out.args[0]
             self.assertNotIn("Warning: the carried frames changed", save_msg)
+            self.assertIn("Warning: soft-prefix carried tokens drifted before save", save_msg)
+            self.assertIn("decoded MP4 frames came from drifted prefix tokens", save_msg)
 
             manifest = store.load_manifest(folder)
             saved_v, saved_a = store.load_segment_latents(folder, manifest["segments"][-1])
@@ -838,10 +843,11 @@ class SubspaceDriftDamperTests(unittest.TestCase):
             store.write_manifest(folder, {"version": 1, "name": "soft_prot_seq", "segments": [entry1], "takes": []})
 
             seq = nodes.SequenceRef("soft_prot_seq", folder, 2, entry1, src_v, src_a)
-            soft_lat, _, _, soft_plan, _ = nodes.H3C_Continue.execute(
-                seq, tgt, "22", True, soft_prefix_sigma=0.05, soft_prefix_tail_tokens=3
+            soft_lat, _, _, soft_plan, _, cont_model = nodes.H3C_Continue.execute(
+                seq, tgt, "22", True, soft_prefix_sigma=0.05, soft_prefix_tail_tokens=3, model=patcher
             ).args
             self.assertIsNotNone(soft_plan.soft_prefix)
+            self.assertIsNot(cont_model, patcher)
 
             # Negative check: non-zero mask inside clean leading prefix must still be rejected by prepare_latent
             bad_lat = dict(soft_lat)
@@ -851,8 +857,10 @@ class SubspaceDriftDamperTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "mask"):
                 protection.prepare_latent(bad_lat, soft_plan)
 
+            # Downstream H3C_ContinuityProtection must cleanly replace H3C_Continue's OUTER_SAMPLE restorer
+            # without double-failing receipt digests.
             prot_model, prot_lat, prot_seg, prot_info = protection.H3C_ContinuityProtection.execute(
-                patcher, soft_lat, soft_plan, enabled=True, strength=0.70, mode="wavelet_ot"
+                cont_model, soft_lat, soft_plan, enabled=True, strength=0.70, mode="wavelet_ot"
             ).args
             self.assertIn("mode wavelet_ot", prot_info)
             self.assertIn("Subspace drift damper active", prot_info)
@@ -966,6 +974,221 @@ class SubspaceDriftDamperTests(unittest.TestCase):
             c_ticks = int(prot_seg.carried_audio.shape[-1])
             self.assertEqual(float((saved_a[..., c_start : c_start + c_ticks] - prot_seg.carried_audio).abs().max().item()), 0.0)
             self.assertEqual((entry2.get("timeline") or {}).get("degradation_protection", {}).get("soft_prefix_sigma"), 0.05)
+
+    def test_unprotected_soft_prefix_with_continue_model_restores_at_sampler_exit(self):
+        """Unprotected soft-prefix run with model wired through H3C_Continue yields drift == 0.0 before VAEDecode."""
+        patcher = make_tiny_patcher(num_layers=3, hidden_size=256)
+        src = make_h3_av_latent(tokens=12, h=4, w=6, seed=51)
+        tgt = make_h3_av_latent(tokens=17, h=4, w=6, seed=52)
+        src_v, src_a = latents.split_h3_latent(src, "test")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            folder = os.path.join(tmpdir, "unprot_soft_seq")
+            os.makedirs(folder, exist_ok=True)
+            seq = nodes.SequenceRef("unprot_soft_seq", folder, 2, {"index": 1, "created": "2026-12-30T00:00:00"}, src_v, src_a)
+
+            # soft_prefix_sigma == 0.0 passes model through untouched with zero wrapper overhead.
+            _, _, _, zero_plan, _, zero_model = nodes.H3C_Continue.execute(
+                seq, tgt, "22", True, soft_prefix_sigma=0.0, model=patcher
+            ).args
+            self.assertIsNone(zero_plan.soft_prefix)
+            self.assertIs(zero_model, patcher)
+
+            # soft_prefix_sigma > 0.0 with model connected attaches lightweight OUTER_SAMPLE restorer.
+            soft_lat, _, _, soft_plan, soft_info, restorer_model = nodes.H3C_Continue.execute(
+                seq, tgt, "22", True, soft_prefix_sigma=0.06, soft_prefix_tail_tokens=3, model=patcher
+            ).args
+            self.assertIsNotNone(soft_plan.soft_prefix)
+            self.assertIsNot(restorer_model, patcher)
+            self.assertIn("Sampler-exit prefix restoration attached.", soft_info)
+            dit_patches = ((restorer_model.model_options.get("transformer_options") or {}).get("patches_replace") or {}).get("dit") or {}
+            self.assertEqual(len(dit_patches), 0)
+
+            guider = RealTinyGuider(restorer_model, torch.randn(1, 5, 64))
+            sampler = comfy.samplers.ksampler("euler")
+            sigmas = torch.tensor([1.0, 0.5, 0.0], dtype=torch.float32)
+
+            class _Noise:
+                def __init__(self, seed: int):
+                    self.seed = seed
+
+                def generate_noise(self, input_latent):
+                    s = input_latent["samples"]
+                    gen = torch.Generator("cpu").manual_seed(self.seed)
+                    return NestedTensor(tuple(torch.randn(t.shape, generator=gen, dtype=t.dtype) for t in s.tensors))
+
+            sampled_out = SamplerCustomAdvanced.execute(
+                _Noise(91), guider, sampler, sigmas, soft_lat
+            ).args[0]
+            out_v, out_a = latents.split_h3_latent(sampled_out, "test")
+            drift = latents.carried_difference(
+                out_v, out_a, soft_plan.carried_video, soft_plan.carried_audio,
+                audio_start=soft_plan.carried_audio_start,
+            )
+            self.assertEqual(drift, 0.0)
+
+            with mock.patch("h3_continuity.timeline_api.service.authorize_sequence"):
+                save_info = nodes.H3C_SaveSegment.execute(
+                    soft_plan, sampled_out, 24.0, False, 16, images=None, audio=None
+                ).args[0]
+            self.assertNotIn("Warning:", save_info)
+
+    def test_pause_malloc_graph_guards_svd_and_device_transfers_with_nullcontext_fallback(self):
+        from contextlib import ExitStack, contextmanager, nullcontext
+        import sys
+
+        @contextmanager
+        def _patch_model_prefetch(fake_mod):
+            with ExitStack() as stack:
+                comfy_pkg = sys.modules.get("comfy")
+                if comfy_pkg is not None:
+                    stack.enter_context(mock.patch.dict(sys.modules, {"comfy.model_prefetch": fake_mod}))
+                    if fake_mod is None:
+                        if hasattr(comfy_pkg, "model_prefetch"):
+                            stack.enter_context(mock.patch.object(comfy_pkg, "model_prefetch", None))
+                    else:
+                        stack.enter_context(mock.patch.object(comfy_pkg, "model_prefetch", fake_mod, create=True))
+                elif fake_mod is None:
+                    stack.enter_context(mock.patch.dict(sys.modules, {"comfy.model_prefetch": None}))
+                else:
+                    fake_comfy = types.SimpleNamespace(model_prefetch=fake_mod)
+                    stack.enter_context(
+                        mock.patch.dict(sys.modules, {"comfy": fake_comfy, "comfy.model_prefetch": fake_mod})
+                    )
+                yield
+
+        layout = PackedLayout(4, 5, 4, 6, 6)
+        h_in = torch.randn(layout.seq_len, 64, dtype=torch.float32)
+
+        def simple_block(args):
+            x = args["img"]
+            return {"img": x + 0.25 * torch.sin(x)}
+
+        events: list[str] = []
+
+        class _PauseSpy:
+            def __enter__(self):
+                events.append("enter")
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                events.append("exit")
+                return False
+
+        fake_prefetch = types.SimpleNamespace(pause_malloc_graph=lambda *a, **k: _PauseSpy())
+        real_compute = sps.compute_anchor_subspace
+
+        def wrapped_compute(*args, **kwargs):
+            self.assertEqual(events[-1:], ["enter"], "compute_anchor_subspace must run inside pause_malloc_graph")
+            events.append("svd")
+            return real_compute(*args, **kwargs)
+
+        damper = sps.SubspaceDriftDamper(0, rank=6, damping=0.5, prefix_tokens=2)
+        with _patch_model_prefetch(fake_prefetch):
+            with mock.patch.object(sps, "compute_anchor_subspace", side_effect=wrapped_compute):
+                damper({"img": h_in.clone(), "layout": layout}, {"original_block": simple_block})
+        self.assertEqual(events, ["enter", "svd", "exit"])
+
+        # Cross-device AnchorSubspace transfer must also execute inside pause_malloc_graph()
+        real_sub = damper._cached_subspace
+        assert real_sub is not None
+        transfer_events: list[str] = []
+
+        class _FakeRemoteTensor:
+            device = torch.device("meta")
+
+            def __init__(self, inner: torch.Tensor):
+                self._inner = inner
+
+            def to(self, *, device=None, dtype=None):
+                transfer_events.append("to")
+                self.assert_in_pause()
+                return self._inner.to(device=device, dtype=dtype)
+
+            def assert_in_pause(self):
+                assert events and events[-1] == "enter", "AnchorSubspace.to() must run inside pause_malloc_graph"
+
+        damper._cached_subspace = sps.AnchorSubspace(
+            basis=_FakeRemoteTensor(real_sub.basis),  # type: ignore[arg-type]
+            mean=_FakeRemoteTensor(real_sub.mean),  # type: ignore[arg-type]
+            std=_FakeRemoteTensor(real_sub.std),  # type: ignore[arg-type]
+            singular_values=_FakeRemoteTensor(real_sub.singular_values),  # type: ignore[arg-type]
+            anchor_count=real_sub.anchor_count,
+        )
+        events.clear()
+        with _patch_model_prefetch(fake_prefetch):
+            damper({"img": h_in.clone(), "layout": layout}, {"original_block": simple_block})
+        self.assertEqual(events, ["enter", "exit"])
+        self.assertEqual(len(transfer_events), 4)
+        self.assertEqual(damper._cached_subspace.basis.device, torch.device("cpu"))
+
+        # Offline fallback when comfy.model_prefetch is unavailable returns nullcontext without raising
+        with _patch_model_prefetch(None):
+            fallback_ctx = sps._pause_malloc_graph()
+            self.assertIsInstance(fallback_ctx, nullcontext)
+            with fallback_ctx:
+                pass
+
+    def test_outer_sample_wrapper_clears_caches_in_finally_and_stages_prefix_on_cpu(self):
+        base = make_tiny_patcher(num_layers=3, hidden_size=256)
+        text = torch.randn(1, 5, 64)
+        src = make_h3_av_latent(tokens=7, h=4, w=6, seed=61)
+        tgt = make_h3_av_latent(tokens=12, h=4, w=6, seed=62)
+        src_v, src_a = latents.split_h3_latent(src, "test")
+        cont, carried_v, carried_a, _ = latents.build_continuation(tgt, src_v, src_a, 22, True)
+        end_v = carried_v[:, :, :1].clone()
+        end_a = carried_a[..., :2].clone()
+
+        patched, _rec = sps.apply_subspace_drift_damper(
+            base,
+            rank=8,
+            damping=0.50,
+            blocks=(1, 2),
+            carried_video=carried_v,
+            carried_audio=carried_a,
+            ending_video=end_v,
+            ending_audio=end_a,
+        )
+        dit_patches = patched.model_options["transformer_options"]["patches_replace"]["dit"]
+        patches = [dit_patches[("double_block", 1)], dit_patches[("double_block", 2)]]
+
+        # Verify closure-staged carried/ending tensors reside on CPU
+        outer_wrappers = patched.model_options["transformer_options"]["wrappers"]["outer_sample"][sps.METHOD]
+        self.assertEqual(len(outer_wrappers), 1)
+        wrapper_fn = outer_wrappers[0]
+        closure_tensors = [
+            cell.cell_contents
+            for cell in (wrapper_fn.__closure__ or ())
+            if torch.is_tensor(cell.cell_contents)
+        ]
+        self.assertEqual(len(closure_tensors), 4)
+        for t in closure_tensors:
+            self.assertEqual(t.device.type, "cpu")
+
+        # 1. Normal completion clears every patch's _cached_subspace
+        guider = RealTinyGuider(patched, text)
+        noise = types.SimpleNamespace(
+            seed=7,
+            generate_noise=lambda lat: NestedTensor([torch.randn_like(t) for t in lat["samples"].tensors]),
+        )
+        sigmas = torch.linspace(1.0, 0.0, 3)
+        SamplerCustomAdvanced.execute(noise, guider, object(), sigmas, cont)
+        for p in patches:
+            self.assertIsNone(p._cached_subspace)
+
+        # 2. Exception inside executor still clears every patch's _cached_subspace via finally
+        dummy_sub = sps.compute_anchor_subspace(torch.randn(16, 32), rank=4)
+        assert dummy_sub is not None
+
+        def _failing_executor(*args, **kwargs):
+            for p in patches:
+                p._cached_subspace = dummy_sub
+            raise RuntimeError("simulated interrupt")
+
+        with self.assertRaisesRegex(RuntimeError, "simulated interrupt"):
+            wrapper_fn(_failing_executor, None, None, None, None)
+        for p in patches:
+            self.assertIsNone(p._cached_subspace)
 
     def test_default_matches_collect_diagnostics_bit_identically(self):
         """Default `collect_diagnostics=False` must produce bit-identical outputs to `collect_diagnostics=True`

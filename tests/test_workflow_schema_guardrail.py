@@ -8,361 +8,41 @@ Runs in two tiers:
 
 from __future__ import annotations
 
-import ast
 import asyncio
 import copy
 import json
 import os
+import sys
 import unittest
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
-H3C_DIR = ROOT / "h3_continuity"
-EXTENSION_PATH = H3C_DIR / "extension.py"
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from tools.ast_node_schemas import (  # noqa: E402
+    CONTROL_AFTER_GENERATE_OPTIONS,
+    EXTENSION_PATH,
+    EXTERNAL_NATIVE_INPUTS,
+    EXTERNAL_NATIVE_WIDGETS,
+    H3C_DIR,
+    SEED_WIDGET_NAMES,
+    WIDGET_INPUT_KINDS,
+    WidgetSpec,
+    _AstModuleCache,
+    _discover_extension_node_sources,
+    discover_ast_node_schemas,
+    discover_ast_widget_schemas,
+)
+
 EXAMPLES_DIR = ROOT / "examples"
 REFERENCE_WORKFLOW_NAME = "h3c_reference_all_nodes_studio.json"
-
-WIDGET_INPUT_KINDS = {"String", "Int", "Float", "Boolean", "Combo"}
-CONTROL_AFTER_GENERATE_OPTIONS = ("fixed", "increment", "decrement", "randomize")
-SEED_WIDGET_NAMES = {"seed", "noise_seed"}
 MODEL_LOADER_NODE_TYPES = ("UNETLoader", "CLIPLoader", "VAELoader", "LoraLoaderModelOnly")
-
-_UNRESOLVED = object()
-
-
-@dataclass(frozen=True)
-class WidgetSpec:
-    name: str
-    kind: str
-    options: tuple[str, ...] | None = None
-
-
-# ComfyUI core node schemas unpacked by H3C wrapper nodes (cannot be parsed from this repo's AST alone;
-# verified live by test_runtime_schemas_match_ast_extractor when ComfyUI is installed).
-EXTERNAL_NATIVE_WIDGETS: dict[str, list[WidgetSpec]] = {
-    "MiniMaxH3ReferenceToVideo": [
-        WidgetSpec("prompt", "String"),
-        WidgetSpec("width", "Int"),
-        WidgetSpec("height", "Int"),
-        WidgetSpec("length", "Int"),
-        WidgetSpec("ref_image_size", "Combo", ("match", "max")),
-    ],
-}
-
-
-def _module_file_for(rel_module: str, base_dir: Path = H3C_DIR) -> Path | None:
-    parts = rel_module.split(".")
-    candidate = base_dir.joinpath(*parts).with_suffix(".py")
-    if candidate.is_file():
-        return candidate
-    pkg_init = base_dir.joinpath(*parts) / "__init__.py"
-    if pkg_init.is_file():
-        return pkg_init
-    return None
-
-
-class _AstModuleCache:
-    """Pure-stdlib AST constant resolver for h3_continuity modules."""
-
-    def __init__(self) -> None:
-        self._trees: dict[Path, ast.Module] = {}
-        self._envs: dict[Path, dict[str, Any]] = {}
-        self._imports: dict[Path, dict[str, Path]] = {}
-
-    def parse(self, path: Path) -> ast.Module:
-        tree = self._trees.get(path)
-        if tree is None:
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-            self._trees[path] = tree
-        return tree
-
-    def module_env(self, path: Path) -> dict[str, Any]:
-        if path in self._envs:
-            return self._envs[path]
-        env: dict[str, Any] = {}
-        sibling_modules: dict[str, Path] = {}
-        self._envs[path] = env
-        self._imports[path] = sibling_modules
-
-        tree = self.parse(path)
-        base_dir = path.parent
-
-        for stmt in tree.body:
-            if isinstance(stmt, ast.ImportFrom) and stmt.level >= 1:
-                rel_base = base_dir
-                for _ in range(stmt.level - 1):
-                    rel_base = rel_base.parent
-                if stmt.module is None:
-                    for alias in stmt.names:
-                        target = _module_file_for(alias.name, rel_base)
-                        if target is not None:
-                            sibling_modules[alias.asname or alias.name] = target
-                else:
-                    target = _module_file_for(stmt.module, rel_base)
-                    if target is not None:
-                        target_env = self.module_env(target)
-                        for alias in stmt.names:
-                            if alias.name in target_env:
-                                env[alias.asname or alias.name] = target_env[alias.name]
-            elif isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
-                val = self.eval_expr(stmt.value, path, env)
-                if val is not _UNRESOLVED:
-                    env[stmt.targets[0].id] = val
-        return env
-
-    def eval_expr(self, node: ast.AST, path: Path, env: dict[str, Any]) -> Any:
-        if isinstance(node, ast.Constant):
-            return node.value
-        if isinstance(node, ast.UnaryOp):
-            operand = self.eval_expr(node.operand, path, env)
-            if operand is _UNRESOLVED:
-                return _UNRESOLVED
-            if isinstance(node.op, ast.USub) and isinstance(operand, (int, float)) and not isinstance(operand, bool):
-                return -operand
-            if isinstance(node.op, ast.UAdd) and isinstance(operand, (int, float)) and not isinstance(operand, bool):
-                return +operand
-            return _UNRESOLVED
-        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-            left = self.eval_expr(node.left, path, env)
-            right = self.eval_expr(node.right, path, env)
-            if left is _UNRESOLVED or right is _UNRESOLVED:
-                return _UNRESOLVED
-            if type(left) is type(right) and isinstance(left, (str, list, tuple, int, float)):
-                return left + right
-            return _UNRESOLVED
-        if isinstance(node, ast.Name):
-            return env.get(node.id, _UNRESOLVED)
-        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
-            sibling_modules = self._imports.get(path, {})
-            mod_path = sibling_modules.get(node.value.id)
-            if mod_path is not None:
-                return self.module_env(mod_path).get(node.attr, _UNRESOLVED)
-            return _UNRESOLVED
-        if isinstance(node, (ast.List, ast.Tuple)):
-            out: list[Any] = []
-            for elt in node.elts:
-                if isinstance(elt, ast.Starred):
-                    starred_val = self.eval_expr(elt.value, path, env)
-                    if not isinstance(starred_val, (list, tuple)):
-                        return _UNRESOLVED
-                    out.extend(starred_val)
-                else:
-                    val = self.eval_expr(elt, path, env)
-                    if val is _UNRESOLVED:
-                        return _UNRESOLVED
-                    out.append(val)
-            return tuple(out) if isinstance(node, ast.Tuple) else out
-        if isinstance(node, ast.Dict):
-            out_dict: dict[Any, Any] = {}
-            for k_node, v_node in zip(node.keys, node.values):
-                if k_node is None:
-                    return _UNRESOLVED
-                k = self.eval_expr(k_node, path, env)
-                v = self.eval_expr(v_node, path, env)
-                if k is _UNRESOLVED:
-                    return _UNRESOLVED
-                out_dict[k] = None if v is _UNRESOLVED else v
-            return out_dict
-        if isinstance(node, ast.Subscript):
-            container = self.eval_expr(node.value, path, env)
-            key = self.eval_expr(node.slice, path, env)
-            if container is _UNRESOLVED or key is _UNRESOLVED:
-                return _UNRESOLVED
-            try:
-                return container[key]
-            except (KeyError, IndexError, TypeError):
-                return _UNRESOLVED
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("list", "tuple"):
-            if len(node.args) == 1 and not node.keywords:
-                arg = self.eval_expr(node.args[0], path, env)
-                if isinstance(arg, dict):
-                    items = list(arg.keys())
-                elif isinstance(arg, (list, tuple)):
-                    items = list(arg)
-                else:
-                    return _UNRESOLVED
-                return tuple(items) if node.func.id == "tuple" else items
-        return _UNRESOLVED
-
-
-def _kwarg_node(call: ast.Call, name: str) -> ast.AST | None:
-    for kw in call.keywords:
-        if kw.arg == name:
-            return kw.value
-    return None
-
-
-def _extract_input_call_widgets(
-    call: ast.Call,
-    path: Path,
-    env: dict[str, Any],
-    cache: _AstModuleCache,
-) -> list[WidgetSpec]:
-    """Extract 0, 1, or 2 WidgetSpecs (with implicit control_after_generate) from an io.<Kind>.Input(...) call."""
-    if not (
-        isinstance(call.func, ast.Attribute)
-        and call.func.attr == "Input"
-        and isinstance(call.func.value, ast.Attribute)
-        and isinstance(call.func.value.value, ast.Name)
-        and call.func.value.value.id in ("io", "_comfy_io")
-    ):
-        return []
-
-    kind = call.func.value.attr
-    if kind not in WIDGET_INPUT_KINDS:
-        return []
-
-    force_input_node = _kwarg_node(call, "force_input")
-    if force_input_node is not None and cache.eval_expr(force_input_node, path, env) is True:
-        return []
-
-    name_node = call.args[0] if call.args else _kwarg_node(call, "id") or _kwarg_node(call, "name")
-    if name_node is None:
-        raise AssertionError(f"Could not determine widget name in {path}:{call.lineno}")
-    name = cache.eval_expr(name_node, path, env)
-    if not isinstance(name, str):
-        raise AssertionError(f"Non-string widget name {name!r} in {path}:{call.lineno}")
-
-    options: tuple[str, ...] | None = None
-    if kind == "Combo":
-        opts_node = _kwarg_node(call, "options")
-        if opts_node is None and len(call.args) >= 2:
-            opts_node = call.args[1]
-        if opts_node is not None:
-            resolved_opts = cache.eval_expr(opts_node, path, env)
-            if isinstance(resolved_opts, (list, tuple)) and all(isinstance(o, str) for o in resolved_opts):
-                options = tuple(resolved_opts)
-
-    specs = [WidgetSpec(name=name, kind=kind, options=options)]
-
-    if kind == "Int":
-        cag_node = _kwarg_node(call, "control_after_generate")
-        cag_val = cache.eval_expr(cag_node, path, env) if cag_node is not None else _UNRESOLVED
-        has_cag = (cag_val is True) or (name in SEED_WIDGET_NAMES and cag_val is not False)
-        if has_cag:
-            specs.append(
-                WidgetSpec(
-                    name="control_after_generate",
-                    kind="Combo",
-                    options=CONTROL_AFTER_GENERATE_OPTIONS,
-                )
-            )
-
-    return specs
-
-
-def _discover_extension_node_sources() -> dict[str, Path]:
-    tree = ast.parse(EXTENSION_PATH.read_text(encoding="utf-8"), filename=str(EXTENSION_PATH))
-    imported: dict[str, Path] = {}
-    for stmt in tree.body:
-        if isinstance(stmt, ast.ImportFrom) and stmt.level == 1 and stmt.module:
-            mod_path = _module_file_for(stmt.module, H3C_DIR)
-            if mod_path is not None:
-                for alias in stmt.names:
-                    imported[alias.asname or alias.name] = mod_path
-
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ClassDef) and node.name == "H3ContinuityExtension":
-            for item in node.body:
-                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name == "get_node_list":
-                    for stmt in item.body:
-                        if isinstance(stmt, ast.Return) and isinstance(stmt.value, ast.List):
-                            names = [elt.id for elt in stmt.value.elts if isinstance(elt, ast.Name)]
-                            missing = [n for n in names if n not in imported]
-                            if missing:
-                                raise AssertionError(f"Could not resolve source module for nodes: {missing}")
-                            return {n: imported[n] for n in names}
-    raise AssertionError("Could not locate H3ContinuityExtension.get_node_list() in h3_continuity/extension.py")
-
-
-def _extract_node_widgets_ast(cls_name: str, path: Path, cache: _AstModuleCache) -> list[WidgetSpec]:
-    tree = cache.parse(path)
-    env = cache.module_env(path)
-
-    for node in ast.walk(tree):
-        if not (isinstance(node, ast.ClassDef) and node.name == cls_name):
-            continue
-        for item in node.body:
-            if not (isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name == "define_schema"):
-                continue
-
-            # Track local `native = ...<NativeNode>.define_schema()` bindings (e.g. H3C_StillConditioning)
-            native_bindings: dict[str, str] = {}
-            for stmt in item.body:
-                if (
-                    isinstance(stmt, ast.Assign)
-                    and len(stmt.targets) == 1
-                    and isinstance(stmt.targets[0], ast.Name)
-                    and isinstance(stmt.value, ast.Call)
-                    and isinstance(stmt.value.func, ast.Attribute)
-                    and stmt.value.func.attr == "define_schema"
-                    and isinstance(stmt.value.func.value, ast.Attribute)
-                ):
-                    native_bindings[stmt.targets[0].id] = stmt.value.func.value.attr
-
-            for stmt in item.body:
-                if not (isinstance(stmt, ast.Return) and isinstance(stmt.value, ast.Call)):
-                    continue
-                schema_call = stmt.value
-                inputs_node = _kwarg_node(schema_call, "inputs")
-                if inputs_node is None:
-                    return []
-                if not isinstance(inputs_node, (ast.List, ast.Tuple)):
-                    raise AssertionError(f"Unsupported inputs expression in {cls_name}.define_schema() ({path})")
-
-                widgets: list[WidgetSpec] = []
-                for elt in inputs_node.elts:
-                    if isinstance(elt, ast.Call):
-                        widgets.extend(_extract_input_call_widgets(elt, path, env, cache))
-                    elif isinstance(elt, ast.Starred):
-                        starred = elt.value
-                        if (
-                            isinstance(starred, ast.ListComp)
-                            and len(starred.generators) == 1
-                            and isinstance(starred.generators[0].target, ast.Name)
-                            and isinstance(starred.elt, ast.Call)
-                        ):
-                            gen = starred.generators[0]
-                            iterable = cache.eval_expr(gen.iter, path, env)
-                            if isinstance(iterable, dict):
-                                seq = list(iterable.keys())
-                            elif isinstance(iterable, (list, tuple)):
-                                seq = list(iterable)
-                            else:
-                                raise AssertionError(
-                                    f"Could not evaluate starred list comprehension iterable in {cls_name} ({path})"
-                                )
-                            for val in seq:
-                                loop_env = {**env, gen.target.id: val}
-                                widgets.extend(_extract_input_call_widgets(starred.elt, path, loop_env, cache))
-                        elif (
-                            isinstance(starred, ast.Attribute)
-                            and starred.attr == "inputs"
-                            and isinstance(starred.value, ast.Name)
-                            and starred.value.id in native_bindings
-                        ):
-                            native_name = native_bindings[starred.value.id]
-                            if native_name not in EXTERNAL_NATIVE_WIDGETS:
-                                raise AssertionError(
-                                    f"Unknown external native schema {native_name!r} unpacked by {cls_name}"
-                                )
-                            widgets.extend(EXTERNAL_NATIVE_WIDGETS[native_name])
-                        else:
-                            raise AssertionError(f"Unsupported starred input in {cls_name}.define_schema() ({path})")
-                return widgets
-
-    raise AssertionError(f"Could not locate {cls_name}.define_schema() in {path}")
 
 
 def discover_ast_schemas() -> dict[str, list[WidgetSpec]]:
-    cache = _AstModuleCache()
-    node_sources = _discover_extension_node_sources()
-    return {
-        cls_name: _extract_node_widgets_ast(cls_name, path, cache)
-        for cls_name, path in sorted(node_sources.items())
-    }
+    return discover_ast_widget_schemas()
 
 
 def discover_runtime_schemas() -> dict[str, list[WidgetSpec]] | None:

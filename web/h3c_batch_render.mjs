@@ -4,7 +4,7 @@
 import { createLiveAnnouncer } from './h3c_a11y.mjs?v=07682f0adb7b';
 import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
-import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
 
 import {
   ensureContinuityPreflightStyle,
@@ -12,7 +12,7 @@ import {
   applyContinuityAutoFixes,
   filterStaticPreflightWarnings,
   createContinuityPreflightPanel,
-} from './h3c_continuity_preflight.mjs?v=ae05d1f866c4';
+} from './h3c_continuity_preflight.mjs?v=b6d81ed59a26';
 
 const STYLE_ID = 'h3cb-batch-style';
 const AUTO_LAYER_STATUSES = new Set(['pending', 'waiting', 'next']);
@@ -92,6 +92,9 @@ const CSS = `
 }
 .h3cb-badge-lock {
   border-color: rgba(143, 188, 255, 0.35); background: rgba(61, 107, 184, 0.18); color: #b7d2ff;
+}
+.h3cb-badge-extend {
+  border-color: rgba(82, 196, 138, 0.45); background: rgba(46, 132, 92, 0.2); color: #9ee6bf;
 }
 .h3cb-subrow {
   margin-left: 24px; font-size: 12px; color: #aab1bd;
@@ -968,6 +971,21 @@ export function openBatchRenderDialog({
       top.append(el('span', 'h3cb-item-label', item.label));
       if (item.deferred) {
         top.append(el('span', 'h3cb-badge', 'Overlap checked on run'));
+      }
+      const geMeta = item.kind === 'box' ? (boxMeta[item.id]?.generative_extend ?? null) : null;
+      if (geMeta) {
+        const geDir = geMeta.direction === 'head' ? 'Head' : 'Tail';
+        const geAdded = Number.isInteger(geMeta.generated_new_frames) ? geMeta.generated_new_frames : 0;
+        const geFallback = Boolean(geMeta.fallback_full_render);
+        const geText = geFallback
+          ? `Extend ${geDir} +${geAdded}f · full render`
+          : `Extend ${geDir} +${geAdded}f`;
+        const geBadge = el('span', 'h3cb-badge h3cb-badge-extend', geText);
+        geBadge.dataset.extendBadge = item.id;
+        geBadge.title = geFallback
+          ? `Pending generative ${geMeta.direction} extend (+${geAdded}f; prior latent unavailable, will run full render).`
+          : `Pending generative ${geMeta.direction} extend (+${geAdded}f, anchor ${geMeta.anchor_context_frames ?? 39}f).`;
+        top.append(geBadge);
       }
       if (isMutual) {
         const others = lock.mutual_group
