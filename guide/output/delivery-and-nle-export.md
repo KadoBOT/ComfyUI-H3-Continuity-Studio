@@ -10,7 +10,7 @@ Open **Export ▾** in the Stage bar to choose an export workflow:
 | --- | --- | --- |
 | **Export master** / **Export video** | Background MP4 assembly | You want a single downloadable `<name>_full.mp4`, `<name>_sofar.mp4`, or `<name>_partial.mp4` ([Full video and projects](full-video-and-projects.md#the-full-video)). |
 | **Continuous Export** | Pre-flight check and continuous latent export | You want seamless latent-space video and BigVGAN Halo audio decoding without pixel-space seam blending. |
-| **Delivery & Audio Stems…** | **Export** dialog (**Video Delivery** tab) | You need mezzanine or archival codecs (`ProRes`, `DNxHR`, `FFV1`), ITU-R BS.1770-4 loudness targeting, lossless `WAV`/`FLAC` stems, or `[in_frame, out_frame)` range exports. |
+| **Delivery & Audio Stems…** | **Export** dialog (**Video Delivery** tab) | You need mezzanine or archival codecs (`ProRes`, `DNxHR`, `FFV1`), ITU-R BS.1770-4 loudness targeting, lossless `WAV`/`FLAC` stems, `[in_frame, out_frame)` range exports, or the sequential **Render Queue** to batch multiple deliveries. |
 | **Export FCPXML / EDL…** | **Export** dialog (**NLE Interchange** tab) | You want to hand off the editable timeline to DaVinci Resolve, Final Cut Pro, Premiere Pro, Avid, or an OpenTimelineIO pipeline. |
 | **Export Subtitles (SRT / VTT)…** | **Export** dialog (**Subtitles** tab) | You want sequence-aligned `SRT` or `WebVTT` sidecar captions or burned-in open captions. |
 
