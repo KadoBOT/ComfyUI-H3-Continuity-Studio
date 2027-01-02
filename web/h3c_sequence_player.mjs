@@ -6,17 +6,18 @@ import {
   isClipRetimed,
   isLoopTrimActive,
   clipAudioPitchPreserve,
+  clipCropX,
   AUDIO_VOLUME_KEYFRAMES_MAX,
   keptCutTransitions,
   isCutTransitionAudioActive,
-} from './h3c_timeline_model.mjs?v=8c63eb7e0297';
-import {applyVideoPitchPreserve} from './h3c_partial_video.mjs?v=5443fe82f2be';
+} from './h3c_timeline_model.mjs?v=a94ec6a94ddb';
+import {applyVideoPitchPreserve} from './h3c_partial_video.mjs?v=86fcd1983f04';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
 import {timelineAudioParts, resolveWindows, indexAudioParts, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=33fd225a7b54';
 import {icon} from './h3c_icons.mjs?v=614983894ecd';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindActionButton, syncToggleButton} from './h3c_a11y.mjs?v=07682f0adb7b';
-import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=d7627579d6ab';
+import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=fbc9e06ce644';
 import {
   VIEWER_ZOOM_MIN,
   VIEWER_ZOOM_MAX,
@@ -25,10 +26,11 @@ import {
   normalizeViewerZoom,
   normalizeViewerGuide,
   computeViewerContentRect,
+  computeCropGuideRect,
   clampViewerPan,
   createGuideSvgElement,
   StageViewportController,
-} from './h3c_stage_viewport.mjs?v=91c4a50e9bc7';
+} from './h3c_stage_viewport.mjs?v=3de7dd0665a6';
 
 export {
   VIEWER_ZOOM_MIN,
@@ -38,6 +40,7 @@ export {
   normalizeViewerZoom,
   normalizeViewerGuide,
   computeViewerContentRect,
+  computeCropGuideRect,
   clampViewerPan,
 };
 
@@ -1323,6 +1326,8 @@ export function buildSequencePlaylist(state, status, viewUrl, options = {}) {
       if (!stacked && spd !== 1.0) seg.playbackRate = spd;
       if (!stacked && rev) seg.reverse = true;
       if (!stacked && !box.freeze && !pitchPreserve) seg.audioPitchPreserve = false;
+      const cropX = clipCropX(box);
+      if (cropX !== 0) seg.cropX = cropX;
       segments.push(seg);
       segmentMeta.push({
         isFirstSpan: spanOffset === 0 && seenCount === 0,
@@ -1772,6 +1777,9 @@ export class SequencePlayer {
     this._viewport.append(this._slots[0], this._slots[1], this._gapOverlay, this._guidesSvg);
     this._stage.append(this._viewport);
 
+    this._cropXOverride = null;
+    this._getActiveCropX = typeof options.getActiveCropX === 'function' ? options.getActiveCropX : null;
+
     this._viewportController = new StageViewportController({
       root: this.root,
       stage: this._stage,
@@ -1786,6 +1794,7 @@ export class SequencePlayer {
         }];
       },
       getActiveVideoDims: () => this._activeVideoDims(),
+      getActiveCropX: () => this._activeCropX(),
       defaultWidth: width,
       defaultHeight: height,
       viewerZoom: options.viewerZoom,
@@ -3863,6 +3872,31 @@ export class SequencePlayer {
 
   getGuideRect() {
     return this._viewportController?.getGuideRect() ?? {left: 0, top: 0, width: this._defaultWidth, height: this._defaultHeight};
+  }
+
+  _activeCropX() {
+    if (this._cropXOverride != null) return this._cropXOverride;
+    if (this._getActiveCropX) {
+      const val = Number(this._getActiveCropX());
+      if (Number.isFinite(val)) return Math.max(-1, Math.min(1, val));
+    }
+    const seg = this.playlist?.segments?.[this._activeIndex];
+    const segCrop = Number(seg?.cropX);
+    return Number.isFinite(segCrop) ? Math.max(-1, Math.min(1, segCrop)) : 0;
+  }
+
+  setActiveCropX(cropX) {
+    if (cropX == null) {
+      this._cropXOverride = null;
+    } else {
+      const num = Number(cropX);
+      this._cropXOverride = Number.isFinite(num) ? Math.max(-1, Math.min(1, num)) : 0;
+    }
+    this.syncViewerLayout();
+  }
+
+  getCropGuideRect() {
+    return this._viewportController?.getCropGuideRect() ?? null;
   }
 
   _isPanInteractionBlocked() {

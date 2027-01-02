@@ -204,6 +204,7 @@ class Timeline:
     reverse: list = field(default_factory=list)
     audio_pitch_preserve: list = field(default_factory=list)
     disabled: list = field(default_factory=list)
+    crop_x: list = field(default_factory=list)
     generative_extend: list = field(default_factory=list)
     patches: list = field(default_factory=list)
     markers: list = field(default_factory=list)
@@ -380,6 +381,7 @@ def parse(text):
     parsed.reverse = [_reverse(raw, n) for n, raw in enumerate(boxes, 1)]
     parsed.audio_pitch_preserve = [_audio_pitch_preserve(raw, n) for n, raw in enumerate(boxes, 1)]
     parsed.disabled = [_disabled(raw, n) for n, raw in enumerate(boxes, 1)]
+    parsed.crop_x = [_crop_x(raw, n) for n, raw in enumerate(boxes, 1)]
     parsed.generative_extend = [_generative_extend(raw, n) for n, raw in enumerate(boxes, 1)]
     parsed.markers = _markers(data.get("markers"))
     tracks.validate(parsed, data, lambda box, index: visible_frames(parsed, index))
@@ -1480,6 +1482,18 @@ def _disabled(raw, n):
     return value
 
 
+def _crop_x(raw, n):
+    value = raw.get("crop_x")
+    if value is None:
+        return 0.0
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise _error(f"box {n} crop_x must be a number between -1.0 and 1.0")
+    val = float(value)
+    if not math.isfinite(val) or val < -1.0 or val > 1.0:
+        raise _error(f"box {n} crop_x must be between -1.0 and 1.0, got {value!r}")
+    return 0.0 if abs(val) < 1e-6 else round(val, 4)
+
+
 def _markers(raw):
     if raw is None:
         return []
@@ -2207,6 +2221,14 @@ def clip_disabled(timeline, index):
     """Whether box `index` is non-destructively disabled (False when unset)."""
     flags = getattr(timeline, "disabled", ())
     return bool(flags[index]) if 0 <= index < len(flags) else False
+
+
+def clip_crop_x(timeline, index):
+    """Normalized horizontal pan anchor in [-1.0, 1.0] for box `index` (0.0 when unset)."""
+    values = getattr(timeline, "crop_x", ())
+    if 0 <= index < len(values) and values[index] is not None:
+        return float(values[index])
+    return 0.0
 
 
 def _generative_extend(raw, n):

@@ -64,6 +64,7 @@ class TimelineOperation(BaseModel):
         'trim_box',
         'extend_clip',
         'retime_box',
+        'reframe_box',
         'split_box',
         'freeze_frame',
         'add_patch',
@@ -129,6 +130,8 @@ class TimelineOperation(BaseModel):
     reverse: bool | None = None
     audio_pitch_preserve: bool | None = None
     reset_retime: bool = False
+    # reframe_box
+    crop_x: float | None = None
     # freeze_frame
     freeze: dict[str, Any] | None = None
     # patches
@@ -793,6 +796,8 @@ def _box_has_clip_edits(box: dict[str, Any]) -> bool:
         or box.get('reverse') is True
         or box.get('audio_pitch_preserve') is False
     )
+    crop_x = box.get('crop_x')
+    has_crop_x = isinstance(crop_x, (int, float)) and type(crop_x) is not bool and abs(float(crop_x)) > 1e-6
     return bool(
         (isinstance(patches, list) and len(patches) > 0)
         or box.get('trim_in') is not None
@@ -803,6 +808,7 @@ def _box_has_clip_edits(box: dict[str, Any]) -> bool:
         or box.get('audio_source_take') is not None
         or box.get('disabled') is True
         or is_retimed
+        or has_crop_x
     )
 
 
@@ -3262,6 +3268,7 @@ _BOX_TRACK_LOCK_OPS = frozenset({
     'trim_box',
     'extend_clip',
     'retime_box',
+    'reframe_box',
     'split_box',
     'freeze_frame',
     'add_patch',
@@ -3739,6 +3746,22 @@ def apply_timeline_operations(
             if before_markers is not None:
                 _reconcile_markers(tl, before_markers, ripple=True)
             applied.append(f'retime_box:{item.box_id}')
+
+        elif op == 'reframe_box':
+            if not item.box_id:
+                raise StudioError('reframe_box requires box_id.', code='invalid_arguments')
+            if item.crop_x is None or type(item.crop_x) is bool or not math.isfinite(float(item.crop_x)):
+                raise StudioError('reframe_box requires crop_x as a finite number between -1.0 and 1.0.', code='invalid_arguments')
+            cx = float(item.crop_x)
+            if cx < -1.0 or cx > 1.0:
+                raise StudioError('crop_x must be between -1.0 and 1.0.', code='invalid_arguments')
+            _, box = _find_box(tl, item.box_id)
+            if abs(cx) < 1e-6:
+                box.pop('crop_x', None)
+            else:
+                box['crop_x'] = round(cx, 4)
+            _sync_clip_edits_requires(tl)
+            applied.append(f'reframe_box:{item.box_id}')
 
         elif op == 'split_box':
             if not item.box_id or not item.new_box_id or item.frame is None or item.frame <= 0:
@@ -5381,8 +5404,10 @@ class TimelineTools(ToolGroup):
         burn_in_captions: bool = False,
         in_frame: StrictInt | None = None,
         out_frame: StrictInt | None = None,
+        aspect_preset: Literal['native', 'vertical_9_16', 'square_1_1', 'portrait_4_5', 'landscape_16_9'] | None = None,
+        framing_mode: Literal['center_crop', 'fit_letterbox', 'fit_blur_bg'] | None = None,
     ) -> dict[str, Any]:
-        """Trigger on-demand build of a timeline's draft preview, blended master MP4, or custom mezzanine delivery video (H.264, HEVC, ProRes 422/HQ, DNxHR, FFV1) with optional In/Out range bounds, CIELAB color matching, audio bus routing, audio clip protection, scene-scoped room-tone matching (default true; pass room_tone_matching=False for raw diagnostic exports), LUFS loudness mastering/normalization, lossless stems, subtitle sidecars (SRT/VTT), and open caption burn-in."""
+        """Trigger on-demand build of a timeline's draft preview, blended master MP4, or custom mezzanine/social delivery video (H.264, HEVC, ProRes 422/HQ, DNxHR, FFV1; optional 9:16/1:1/4:5/16:9 aspect presets with center_crop/fit_letterbox/fit_blur_bg reframing) with optional In/Out range bounds, CIELAB color matching, audio bus routing, audio clip protection, scene-scoped room-tone matching (default true; pass room_tone_matching=False for raw diagnostic exports), LUFS loudness mastering/normalization, lossless stems, subtitle sidecars (SRT/VTT), and open caption burn-in."""
         if quality not in ('draft', 'master'):
             raise StudioError("quality must be 'draft' or 'master'.", code='invalid_arguments')
         if color_match not in ('off', 'scene_lock', 'seam_grade'):
@@ -5428,6 +5453,8 @@ class TimelineTools(ToolGroup):
             ('loudness_target_lufs', loudness_target_lufs),
             ('in_frame', in_frame),
             ('out_frame', out_frame),
+            ('aspect_preset', aspect_preset),
+            ('framing_mode', framing_mode),
         ):
             if value is not None:
                 extra[key] = value
@@ -5504,8 +5531,10 @@ class TimelineTools(ToolGroup):
         burn_in_captions: bool = False,
         in_frame: StrictInt | None = None,
         out_frame: StrictInt | None = None,
+        aspect_preset: Literal['native', 'vertical_9_16', 'square_1_1', 'portrait_4_5', 'landscape_16_9'] | None = None,
+        framing_mode: Literal['center_crop', 'fit_letterbox', 'fit_blur_bg'] | None = None,
     ) -> dict[str, Any]:
-        """Manage the persistent server-side sequential delivery render queue: enqueue one or more delivery presets, list jobs and finished outputs, start sequential Render All processing, cancel a queued or active job, or retry a failed/cancelled job."""
+        """Manage the persistent server-side sequential delivery render queue: enqueue one or more delivery presets (including social aspect_preset / framing_mode), list jobs and finished outputs, start sequential Render All processing, cancel a queued or active job, or retry a failed/cancelled job."""
         if action == 'list':
             params: dict[str, str] = {}
             if sequence:
@@ -5563,6 +5592,8 @@ class TimelineTools(ToolGroup):
             ('loudness_target_lufs', loudness_target_lufs),
             ('in_frame', in_frame),
             ('out_frame', out_frame),
+            ('aspect_preset', aspect_preset),
+            ('framing_mode', framing_mode),
         ):
             if value is not None:
                 extra[key] = value

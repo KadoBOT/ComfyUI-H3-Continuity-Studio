@@ -476,6 +476,7 @@ def fingerprint(folder, parsed, manifest, mode, crf=16, quality='master', *, act
         _subtitles.attach_subtitle_digest(delivery, parsed, active_bridges=active_inserting)
         if delivery else delivery
     )
+    effective_delivery = media.attach_reframing_digest(effective_delivery, parsed) if effective_delivery else effective_delivery
     dkey = media.delivery_fingerprint_key(effective_delivery)
     if dkey is not None:
         payload['delivery'] = dkey
@@ -498,7 +499,8 @@ def _missing(folder, parsed, row, entries):
     return None
 
 
-def _track_frames(path, picks, size, source_space, target_space='sRGB', *, check_cancel=None):
+def _track_frames(path, picks, size, source_space, target_space='sRGB', *, check_cancel=None,
+                  framing_mode='center_crop', crop_x=0.0, reframe=False):
     """Decode picked frames of `path` to float32 [H, W, 3] in [0, 1] in `target_space` at `size`."""
     if not picks:
         return
@@ -512,7 +514,10 @@ def _track_frames(path, picks, size, source_space, target_space='sRGB', *, check
                 break
             if number < picks[position]:
                 continue
-            last = media._frame_to_rgb(frame, source_space, target_space, width, height, color)
+            last = media._frame_to_rgb(
+                frame, source_space, target_space, width, height, color,
+                framing_mode=framing_mode, crop_x=crop_x, reframe=reframe,
+            )
             while position < len(picks) and picks[position] == number:
                 yield last
                 position += 1
@@ -1024,6 +1029,11 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
     hdr = target_space in color.HDR_SPACES
     codec = media.CODEC_OF_STREAM.get(all_sigs[0][0], 'H.264') if all_sigs else 'H.264'
     width, height = min((s[2:4] for s in all_sigs), key=lambda p: p[0] * p[1], default=(256, 144))
+    has_social_reframe = bool(spec.get('target_width') and spec.get('target_height'))
+    framing_mode = spec.get('framing_mode', 'center_crop')
+    if has_social_reframe:
+        width = max(2, int(spec['target_width']) - (int(spec['target_width']) % 2))
+        height = max(2, int(spec['target_height']) - (int(spec['target_height']) % 2))
     out_fps = max((float((entries[s].get('video') or {}).get('fps') or FPS)
                    for s in used if s in entries and entries[s].get('video')), default=0.0)
     if out_fps <= 0:
@@ -1096,10 +1106,17 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
             a_src = row['sources'][0]
             for out_f in range(out_count, out_count + next_cut[2]):
                 picks[a_src['id']].append(_source_pick(row, a_src, out_start, out_f))
-    streams = {identity: _track_frames(os.path.join(folder, entries[identity]['video']['file']), frames,
-                                       (width, height), sig_by_id[identity][5], target_space,
-                                       check_cancel=check_cancel)
-               for identity, frames in picks.items()}
+    streams = {
+        identity: _track_frames(
+            os.path.join(folder, entries[identity]['video']['file']), frames,
+            (width, height), sig_by_id[identity][5], target_space,
+            check_cancel=check_cancel,
+            framing_mode=framing_mode,
+            crop_x=(rules.clip_crop_x(parsed, box_index[identity]) if identity in box_index else 0.0),
+            reframe=has_social_reframe,
+        )
+        for identity, frames in picks.items()
+    }
     loudness_report = {}
     sound, generated_sound, slot_audios = _assemble_rows_audio(
         folder,

@@ -11,7 +11,13 @@ const DEFAULT_STAGE_HEIGHT = 720;
 export const VIEWER_ZOOM_MIN = 0.5;
 export const VIEWER_ZOOM_MAX = 4;
 export const VIEWER_ZOOM_PRESETS = Object.freeze(['fit', 0.5, 1.5, 2, 4]);
-export const VIEWER_GUIDE_MODES = Object.freeze(['off', 'thirds', 'safe', 'crosshair']);
+export const VIEWER_GUIDE_MODES = Object.freeze(['off', 'thirds', 'safe', 'crosshair', '9:16', '1:1', '4:5']);
+
+export const SOCIAL_CROP_GUIDE_RATIOS = Object.freeze({
+  '9:16': 9 / 16,
+  '1:1': 1,
+  '4:5': 4 / 5,
+});
 
 const ZOOM_PRESET_OPTIONS = Object.freeze([
   ['fit', 'Fit (100%)'],
@@ -26,6 +32,9 @@ const GUIDE_OPTIONS = Object.freeze([
   ['thirds', 'Rule of Thirds'],
   ['safe', 'Safe 90/80'],
   ['crosshair', 'Crosshair'],
+  ['9:16', 'Crop 9:16 (Vertical)'],
+  ['1:1', 'Crop 1:1 (Square)'],
+  ['4:5', 'Crop 4:5 (Portrait)'],
 ]);
 
 function clamp(v, lo, hi) {
@@ -127,7 +136,30 @@ function measureElementBounds(el, fallbackWidth = DEFAULT_STAGE_WIDTH, fallbackH
   return {width, height};
 }
 
-export function renderGuidesIntoSvg(svg, guideMode, stageW, stageH, rect) {
+export function computeCropGuideRect(contentRect, guideMode, cropX = 0) {
+  const ratio = SOCIAL_CROP_GUIDE_RATIOS[guideMode];
+  if (!ratio || !contentRect) return null;
+  const left = Number(contentRect.left) || 0;
+  const top = Number(contentRect.top) || 0;
+  const width = Number(contentRect.width) || 0;
+  const height = Number(contentRect.height) || 0;
+  if (width <= 0 || height <= 0) return null;
+  const srcAspect = width / height;
+  const rawPan = Number(cropX);
+  const pan = Number.isFinite(rawPan) ? clamp(rawPan, -1, 1) : 0;
+  if (srcAspect > ratio) {
+    const cropH = height;
+    const cropW = Math.min(width, height * ratio);
+    const cropLeft = left + ((pan + 1) * 0.5) * (width - cropW);
+    return {left: cropLeft, top, width: cropW, height: cropH};
+  }
+  const cropW = width;
+  const cropH = Math.min(height, width / ratio);
+  const cropTop = top + (height - cropH) * 0.5;
+  return {left, top: cropTop, width: cropW, height: cropH};
+}
+
+export function renderGuidesIntoSvg(svg, guideMode, stageW, stageH, rect, {cropX = 0} = {}) {
   if (!svg) return;
   if (guideMode === 'off' || stageW <= 0 || stageH <= 0 || rect.width <= 0 || rect.height <= 0) {
     svg.setAttribute('hidden', '');
@@ -189,6 +221,33 @@ export function renderGuidesIntoSvg(svg, guideMode, stageW, stageH, rect) {
       makeLine(left, cy, left + width, cy, 'h3csp-guide-center'),
       circle,
     );
+  } else if (Object.prototype.hasOwnProperty.call(SOCIAL_CROP_GUIDE_RATIOS, guideMode)) {
+    const rawPan = Number(cropX);
+    const pan = Number.isFinite(rawPan) ? clamp(rawPan, -1, 1) : 0;
+    const crop = computeCropGuideRect(rect, guideMode, pan);
+    if (crop) {
+      const leftBarW = Math.max(0, crop.left - left);
+      const rightBarX = crop.left + crop.width;
+      const rightBarW = Math.max(0, (left + width) - rightBarX);
+      const topBarH = Math.max(0, crop.top - top);
+      const bottomBarY = crop.top + crop.height;
+      const bottomBarH = Math.max(0, (top + height) - bottomBarY);
+      if (leftBarW > 0.25) nodes.push(makeRect(left, top, leftBarW, height, 'h3csp-guide-matte'));
+      if (rightBarW > 0.25) nodes.push(makeRect(rightBarX, top, rightBarW, height, 'h3csp-guide-matte'));
+      if (topBarH > 0.25) nodes.push(makeRect(left, top, width, topBarH, 'h3csp-guide-matte'));
+      if (bottomBarH > 0.25) nodes.push(makeRect(left, bottomBarY, width, bottomBarH, 'h3csp-guide-matte'));
+      const cropRect = makeRect(crop.left, crop.top, crop.width, crop.height, 'h3csp-guide-crop');
+      cropRect.setAttribute('data-guide-aspect', guideMode);
+      cropRect.setAttribute('data-crop-x', String(Math.round(pan * 10000) / 10000));
+      nodes.push(cropRect);
+      const cx = crop.left + crop.width / 2;
+      const cy = crop.top + crop.height / 2;
+      const tick = Math.max(6, Math.min(crop.width, crop.height) * 0.03);
+      nodes.push(
+        makeLine(cx - tick, cy, cx + tick, cy, 'h3csp-guide-line'),
+        makeLine(cx, cy - tick, cx, cy + tick, 'h3csp-guide-line'),
+      );
+    }
   }
   svg.replaceChildren(...nodes);
 }
@@ -213,6 +272,13 @@ const CSS = `
 }
 .h3csp-guide-center {
   stroke: rgba(255, 255, 255, 0.75); stroke-width: 1;
+  vector-effect: non-scaling-stroke; fill: none;
+}
+.h3csp-guide-matte {
+  fill: rgba(0, 0, 0, 0.52); stroke: none;
+}
+.h3csp-guide-crop {
+  stroke: rgba(143, 188, 255, 0.92); stroke-width: 1.5;
   vector-effect: non-scaling-stroke; fill: none;
 }
 .h3csp-select {
@@ -272,6 +338,9 @@ const CSS = `
   .h3csp-guide-line, .h3csp-guide-rect, .h3csp-guide-rect-inner, .h3csp-guide-center {
     stroke: CanvasText;
   }
+  .h3csp-guide-crop {
+    stroke: CanvasText;
+  }
 }
 `;
 
@@ -295,6 +364,7 @@ export class StageViewportController {
     getGuideTargets = null,
     measurePanBounds = null,
     getActiveVideoDims = null,
+    getActiveCropX = null,
     defaultWidth = DEFAULT_STAGE_WIDTH,
     defaultHeight = DEFAULT_STAGE_HEIGHT,
     viewerZoom = 'fit',
@@ -314,6 +384,7 @@ export class StageViewportController {
     this._getGuideTargets = typeof getGuideTargets === 'function' ? getGuideTargets : () => [];
     this._measurePanBounds = typeof measurePanBounds === 'function' ? measurePanBounds : null;
     this._getActiveVideoDims = typeof getActiveVideoDims === 'function' ? getActiveVideoDims : null;
+    this._getActiveCropX = typeof getActiveCropX === 'function' ? getActiveCropX : null;
     this._defaultWidth = Number.isFinite(Number(defaultWidth)) && Number(defaultWidth) > 0
       ? Number(defaultWidth) : DEFAULT_STAGE_WIDTH;
     this._defaultHeight = Number.isFinite(Number(defaultHeight)) && Number(defaultHeight) > 0
@@ -457,6 +528,18 @@ export class StageViewportController {
 
   getGuideRect() {
     return {...this._guideRect};
+  }
+
+  _resolveActiveCropX() {
+    if (this._getActiveCropX) {
+      const val = Number(this._getActiveCropX());
+      if (Number.isFinite(val)) return clamp(val, -1, 1);
+    }
+    return 0;
+  }
+
+  getCropGuideRect() {
+    return computeCropGuideRect(this._guideRect, this._viewerGuide, this._resolveActiveCropX());
   }
 
   effectiveScale() {
@@ -664,7 +747,8 @@ export class StageViewportController {
         this._guideRect = rect;
         recordedPrimary = true;
       }
-      renderGuidesIntoSvg(entry.svg, this._viewerGuide, bounds.width, bounds.height, rect);
+      const cropX = entry.cropX != null ? Number(entry.cropX) : this._resolveActiveCropX();
+      renderGuidesIntoSvg(entry.svg, this._viewerGuide, bounds.width, bounds.height, rect, {cropX});
     }
   }
 
@@ -776,6 +860,7 @@ export class SingleClipStage {
   constructor(video, {
     viewerZoom = 'fit',
     viewerGuide = 'off',
+    getActiveCropX = null,
     isViewerInteractionBlocked = null,
     onViewerTransformChange = null,
     onViewerPrefsChange = null,
@@ -815,6 +900,7 @@ export class SingleClipStage {
         width: Number(this.video?.videoWidth) || 0,
         height: Number(this.video?.videoHeight) || 0,
       }),
+      getActiveCropX,
       defaultWidth: width,
       defaultHeight: height,
       viewerZoom,
@@ -854,6 +940,10 @@ export class SingleClipStage {
 
   getGuideRect() {
     return this._viewportController?.getGuideRect() ?? {left: 0, top: 0, width: 0, height: 0};
+  }
+
+  getCropGuideRect() {
+    return this._viewportController?.getCropGuideRect() ?? null;
   }
 
   setViewerZoom(zoom, opts) {

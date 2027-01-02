@@ -6122,12 +6122,26 @@
         ],
         "tools": [
           "h3_timeline_build_video",
+          "h3_delivery_queue",
           "h3_export_stems",
           "h3_export_interchange",
           "h3_timeline_export_nle",
           "h3_export_subtitles"
         ],
         "source": "docs/TIMELINE-FULL-VIDEO.md"
+      },
+      "social_delivery_and_reframing": {
+        "exposure": "tools",
+        "skills": [
+          "h3-continuity-editing",
+          "h3-continuity-api"
+        ],
+        "tools": [
+          "h3_timeline_edit",
+          "h3_timeline_build_video",
+          "h3_delivery_queue"
+        ],
+        "source": "docs/MCP.md"
       },
       "identity_consistency": {
         "exposure": "tools",

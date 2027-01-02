@@ -26,13 +26,16 @@ except ImportError:
 from . import store
 from .timing import AUDIO_TICKS_PER_SECOND, audio_tail_start, sample_at_frame, ticks_for_frames
 from .delivery import (
+    ASPECT_PRESETS,
     AUDIO_FORMATS,
     AUDIO_ROUTING_MODES,
     CONTAINERS,
     DELIVERY_PROFILES,
+    FRAMING_MODES,
     LOUDNESS_PRESETS,
     STEM_FORMATS,
     VIDEO_CODECS,
+    attach_reframing_digest,
     delivery_fingerprint_key,
     encode_audio_to_stream,
     export_audio_stems,
@@ -1485,10 +1488,138 @@ def _rgb_to_yuv420p_bt709_frame(rgb, width, height, target_space):
     return frame
 
 
-def _frame_to_rgb(frame, source_space, target_space, width, height, color_mod):
+def compute_crop_window(src_w: int, src_h: int, dst_w: int, dst_h: int, crop_x: float = 0.0) -> tuple[int, int, int, int]:
+    """Compute `(x0, y0, crop_w, crop_h)` in source pixels for filling `(dst_w, dst_h)` with horizontal pan `crop_x` in [-1, 1]."""
+    sw = max(1, int(src_w))
+    sh = max(1, int(src_h))
+    dw = max(1, int(dst_w))
+    dh = max(1, int(dst_h))
+    pan = max(-1.0, min(1.0, float(crop_x or 0.0)))
+    src_aspect = sw / sh
+    dst_aspect = dw / dh
+    if src_aspect > dst_aspect:
+        crop_h = sh
+        crop_w = max(1, min(sw, int(round(sh * dst_aspect))))
+        slack_x = sw - crop_w
+        x0 = max(0, min(slack_x, int(round(((pan + 1.0) * 0.5) * slack_x))))
+        y0 = 0
+    else:
+        crop_w = sw
+        crop_h = max(1, min(sh, int(round(sw / dst_aspect))))
+        x0 = 0
+        y0 = max(0, min(sh - crop_h, int(round((sh - crop_h) * 0.5))))
+    return x0, y0, crop_w, crop_h
+
+
+def _resize_rgb_pyav(rgb: np.ndarray, dst_w: int, dst_h: int, *, high_bit_depth: bool = False) -> np.ndarray:
+    """Resize float32 `[H, W, 3]` RGB array in `[0, 1]` to `(dst_w, dst_h)` on CPU using PyAV swscale."""
+    src_h, src_w = rgb.shape[:2]
+    if src_w == dst_w and src_h == dst_h:
+        return rgb
+    clipped = np.clip(rgb, 0.0, 1.0)
+    if high_bit_depth:
+        arr = np.ascontiguousarray(np.rint(clipped * 65535.0).astype(np.uint16))
+        vf = av.VideoFrame.from_ndarray(arr, format="rgb48le").reformat(
+            width=dst_w, height=dst_h, format="rgb48le"
+        )
+        return vf.to_ndarray(format="rgb48le").astype(np.float32) / 65535.0
+    arr = np.ascontiguousarray(np.rint(clipped * 255.0).astype(np.uint8))
+    vf = av.VideoFrame.from_ndarray(arr, format="rgb24").reformat(
+        width=dst_w, height=dst_h, format="rgb24"
+    )
+    return vf.to_ndarray(format="rgb24").astype(np.float32) / 255.0
+
+
+def _box_blur_rgb(rgb: np.ndarray, radius: int = 4, passes: int = 2) -> np.ndarray:
+    """Separable 1D box blur in numpy (CPU, float32, HDR-safe)."""
+    out = rgb.astype(np.float32, copy=True)
+    r = max(1, int(radius))
+    k = 2 * r + 1
+    for _ in range(max(1, int(passes))):
+        # Horizontal pass
+        padded = np.pad(out, ((0, 0), (r, r), (0, 0)), mode="edge")
+        cs = np.cumsum(padded, axis=1, dtype=np.float32)
+        cs = np.concatenate([np.zeros((out.shape[0], 1, 3), dtype=np.float32), cs], axis=1)
+        out = (cs[:, k:, :] - cs[:, :-k, :]) / float(k)
+        # Vertical pass
+        padded = np.pad(out, ((r, r), (0, 0), (0, 0)), mode="edge")
+        cs = np.cumsum(padded, axis=0, dtype=np.float32)
+        cs = np.concatenate([np.zeros((1, out.shape[1], 3), dtype=np.float32), cs], axis=0)
+        out = (cs[k:, :, :] - cs[:-k, :, :]) / float(k)
+    return np.clip(out, 0.0, 1.0)
+
+
+def reframe_rgb_frame(
+    rgb: np.ndarray,
+    dst_w: int,
+    dst_h: int,
+    *,
+    framing_mode: str = "center_crop",
+    crop_x: float = 0.0,
+    high_bit_depth: bool = False,
+) -> np.ndarray:
+    """Reframe float32 `[H, W, 3]` RGB frame into `(dst_w, dst_h)` using `center_crop`, `fit_letterbox`, or `fit_blur_bg`."""
+    src_h, src_w = rgb.shape[:2]
+    mode = framing_mode if framing_mode in FRAMING_MODES else "center_crop"
+    if mode == "center_crop":
+        x0, y0, crop_w, crop_h = compute_crop_window(src_w, src_h, dst_w, dst_h, crop_x)
+        cropped = rgb[y0:y0 + crop_h, x0:x0 + crop_w, :]
+        return _resize_rgb_pyav(cropped, dst_w, dst_h, high_bit_depth=high_bit_depth)
+
+    scale = min(dst_w / max(1, src_w), dst_h / max(1, src_h))
+    fit_w = max(1, min(dst_w, int(round(src_w * scale))))
+    fit_h = max(1, min(dst_h, int(round(src_h * scale))))
+    fg = _resize_rgb_pyav(rgb, fit_w, fit_h, high_bit_depth=high_bit_depth)
+    ox = (dst_w - fit_w) // 2
+    oy = (dst_h - fit_h) // 2
+    if mode == "fit_letterbox":
+        canvas = np.zeros((dst_h, dst_w, 3), dtype=np.float32)
+    else:
+        bg_x0, bg_y0, bg_cw, bg_ch = compute_crop_window(src_w, src_h, dst_w, dst_h, 0.0)
+        bg_crop = rgb[bg_y0:bg_y0 + bg_ch, bg_x0:bg_x0 + bg_cw, :]
+        small_w = max(16, min(dst_w, int(round(dst_w / 12))))
+        small_h = max(16, min(dst_h, int(round(dst_h / 12))))
+        small = _resize_rgb_pyav(bg_crop, small_w, small_h, high_bit_depth=high_bit_depth)
+        blurred = _box_blur_rgb(small, radius=4, passes=2) * 0.65
+        canvas = _resize_rgb_pyav(blurred, dst_w, dst_h, high_bit_depth=high_bit_depth)
+    canvas[oy:oy + fit_h, ox:ox + fit_w, :] = fg
+    return canvas
+
+
+def _frame_to_rgb(frame, source_space, target_space, width, height, color_mod, *,
+                  framing_mode="center_crop", crop_x=0.0, reframe=False):
     """Decode PyAV `frame` into float32 [H, W, 3] in [0, 1] in `target_space` at `(width, height)`."""
     hdr_src = source_space in color_mod.HDR_SPACES
     hdr_dst = target_space in color_mod.HDR_SPACES
+    if reframe:
+        if source_space != target_space:
+            array = frame.to_ndarray(format="rgb48le", src_colorspace="bt2020" if hdr_src else "itu709")
+            rgb_native = color_mod.convert(
+                torch.from_numpy(array.astype(np.float32) / 65535.0), source_space, target_space
+            ).clamp(0.0, 1.0).numpy()
+        elif (
+            not hdr_dst
+            and target_space == "sRGB"
+            and frame.format.name == "yuv420p"
+            and (frame.width % 2 == 0)
+            and (frame.height % 2 == 0)
+            and frame.color_range != 2
+            and frame.colorspace in (0, 1, 2)
+        ):
+            rgb_native = _yuv420p_bt709_to_rgb(frame)
+        else:
+            high_bit_depth = hdr_dst or _is_high_bit_depth_pix_fmt(frame.format)
+            src_colorspace = "bt2020" if hdr_dst else "itu709"
+            if high_bit_depth:
+                array = frame.to_ndarray(format="rgb48le", src_colorspace=src_colorspace)
+                rgb_native = array.astype(np.float32) / 65535.0
+            else:
+                rgb_native = frame.to_ndarray(format="rgb24", src_colorspace=src_colorspace).astype(np.float32) / 255.0
+        return reframe_rgb_frame(
+            rgb_native, width, height,
+            framing_mode=framing_mode, crop_x=crop_x,
+            high_bit_depth=(hdr_dst or _is_high_bit_depth_pix_fmt(frame.format)),
+        )
     if source_space != target_space:
         array = frame.to_ndarray(format="rgb48le", src_colorspace="bt2020" if hdr_src else "itu709")
         rgb = color_mod.convert(torch.from_numpy(array.astype(np.float32) / 65535.0), source_space, target_space)
@@ -1552,7 +1683,8 @@ def _rgb_to_frame(rgb, video_stream, target_space, hdr):
     return frame
 
 
-def _decode_overlap(overlap_path, target_space, width, height, rate, color_mod):
+def _decode_overlap(overlap_path, target_space, width, height, rate, color_mod, *,
+                    framing_mode="center_crop", crop_x=0.0, reframe=False):
     """Decode saved overlap sidecar into float32 [M, H, W, 3] in `target_space`, or None if incompatible."""
     try:
         with av.open(overlap_path) as container:
@@ -1560,8 +1692,13 @@ def _decode_overlap(overlap_path, target_space, width, height, rate, color_mod):
             if stream.average_rate is not None and abs(float(stream.average_rate) - float(rate)) > 1e-2:
                 return None
             source_space = video_stream_color_space(stream) or "sRGB"
-            decoded = [_frame_to_rgb(frame, source_space, target_space, width, height, color_mod)
-                       for frame in container.decode(stream)]
+            decoded = [
+                _frame_to_rgb(
+                    frame, source_space, target_space, width, height, color_mod,
+                    framing_mode=framing_mode, crop_x=crop_x, reframe=reframe,
+                )
+                for frame in container.decode(stream)
+            ]
     except (OSError, ValueError, IndexError, av.error.FFmpegError):
         return None
     return np.stack(decoded, axis=0) if decoded else None
@@ -1734,7 +1871,8 @@ def _active_transitions(windows, transitions):
 def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, seams=None, transitions=None,
                      preset="medium", report=None, color_match="off", window_scenes=None, codec=None,
                      container_format=None, video_bitrate=None, audio_format="aac", audio_bitrate=None,
-                     caption_burn_in=None, check_cancel=None, output_trim=None, clock_origin=None, stage_only=False):
+                     caption_burn_in=None, check_cancel=None, output_trim=None, clock_origin=None, stage_only=False,
+                     framing_mode="center_crop", window_crop_x=None):
     """Concatenate segment videos into `path` with `audio` = (waveform, sample_rate) or None. Each video is a path, or
     (path, first frame, frames) for a window of it.
     Videos may differ in frame rate, size, aspect ratio, colour space and codec: the join takes
@@ -1763,6 +1901,15 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
     space = color.target_space([signature[5] for signature in signatures])
     hdr = space in color.HDR_SPACES
     width, height = size or min((signature[2:4] for signature in signatures), key=lambda pair: pair[0] * pair[1])
+    if size is not None:
+        width = max(2, int(width) - (int(width) % 2))
+        height = max(2, int(height) - (int(height) % 2))
+    has_crop_x = bool(window_crop_x and any(abs(float(x or 0.0)) > 1e-6 for x in window_crop_x))
+    size_differs = any(sig[2:4] != (width, height) for sig in signatures)
+    has_reframe = (
+        (size is not None and (size_differs or framing_mode != "center_crop" or has_crop_x))
+        or framing_mode != "center_crop"
+    )
     active_seams = _active_seams(windows, signatures, rate, seams)
     active_trs = _active_transitions(windows, transitions)
     has_seams = any(item is not None for item in active_seams)
@@ -1794,6 +1941,7 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
         or target_audio_fmt != "aac"
         or (audio_bitrate is not None and int(audio_bitrate) != AUDIO_BIT_RATE)
         or has_burn_in
+        or has_reframe
     )
     if clock_origin is None:
         clip0_clock = None
@@ -1973,19 +2121,30 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                         a_post_max = max(a_post_needed) if a_post_needed else -1
                         a_post_decoded = {}
                         last_visible_rgb = None
+                        win_crop_x = (
+                            float(window_crop_x[idx])
+                            if (window_crop_x and idx < len(window_crop_x) and window_crop_x[idx] is not None)
+                            else 0.0
+                        )
                         position = 0
                         for number, frame in enumerate(source_container.decode(source)):
                             if check_cancel is not None and (number % _CANCEL_CHECK_INTERVAL == 0):
                                 check_cancel()
                             # Collect incoming B pre-roll trim handles before picks[0]
                             if in_tr is not None and not in_a_flushed and number in b_pre_needed:
-                                b_pre_handles[number] = _frame_to_rgb(frame, source_space, space, width, height, color)
+                                b_pre_handles[number] = _frame_to_rgb(
+                                    frame, source_space, space, width, height, color,
+                                    framing_mode=framing_mode, crop_x=win_crop_x, reframe=has_reframe,
+                                )
                                 continue
                             if position >= len(picks):
                                 # Collect outgoing A post-roll trim handles after picks[-1]
                                 if a_post_needed and number <= a_post_max:
                                     if number in a_post_needed:
-                                        a_post_decoded[number] = _frame_to_rgb(frame, source_space, space, width, height, color)
+                                        a_post_decoded[number] = _frame_to_rgb(
+                                            frame, source_space, space, width, height, color,
+                                            framing_mode=framing_mode, crop_x=win_crop_x, reframe=has_reframe,
+                                        )
                                     if number >= a_post_max:
                                         break
                                     continue
@@ -1998,7 +2157,10 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                                 # Flush pending A-side transition frames once B[0] is available
                                 if in_tr is not None and not in_a_flushed:
                                     if rgb_cached is None:
-                                        rgb_cached = _frame_to_rgb(frame, source_space, space, width, height, color)
+                                        rgb_cached = _frame_to_rgb(
+                                            frame, source_space, space, width, height, color,
+                                            framing_mode=framing_mode, crop_x=win_crop_x, reframe=has_reframe,
+                                        )
                                     b0_rgb = rgb_cached
                                     tr_info = in_tr["tr"]
                                     for k, a_rgb in enumerate(in_tr["a_tail"]):
@@ -2027,9 +2189,12 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                                     position += 1
                                     continue
                                 needs_caption = emit_now and has_burn_in and caption_burn_in.has_caption_at(encoded / rate_float)
-                                if needs_grade or in_b_blend or needs_gain or in_tail or in_tr_tail or need_last_rgb or needs_caption:
+                                if needs_grade or in_b_blend or needs_gain or in_tail or in_tr_tail or need_last_rgb or needs_caption or has_reframe:
                                     if rgb_cached is None:
-                                        rgb_cached = _frame_to_rgb(frame, source_space, space, width, height, color)
+                                        rgb_cached = _frame_to_rgb(
+                                            frame, source_space, space, width, height, color,
+                                            framing_mode=framing_mode, crop_x=win_crop_x, reframe=has_reframe,
+                                        )
                                     rgb = rgb_cached
                                     if needs_grade:
                                         rgb = grader.grade_in_space(
@@ -2114,7 +2279,15 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                                 "a_last": a_last,
                             }
                         elif next_seam is not None and tail_buf:
-                            overlap_rgb = _decode_overlap(next_seam["overlap"], space, width, height, rate, color)
+                            next_crop_x = (
+                                float(window_crop_x[idx + 1])
+                                if (window_crop_x and idx + 1 < len(window_crop_x) and window_crop_x[idx + 1] is not None)
+                                else 0.0
+                            )
+                            overlap_rgb = _decode_overlap(
+                                next_seam["overlap"], space, width, height, rate, color,
+                                framing_mode=framing_mode, crop_x=next_crop_x, reframe=has_reframe,
+                            )
                             next_grader = (
                                 window_graders[idx + 1]
                                 if (window_graders is not None and idx + 1 < len(window_graders))

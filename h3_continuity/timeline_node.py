@@ -3337,6 +3337,7 @@ def expected_video_export(body, manifest, delivery_spec):
     delivery_spec = _subtitles.attach_subtitle_digest(
         delivery_spec, parsed, active_bridges=active_bridge_ids
     )
+    delivery_spec = media.attach_reframing_digest(delivery_spec, parsed)
     dkey = media.delivery_fingerprint_key(delivery_spec)
     if not is_default_mp4:
         fp = store.full_video_fingerprint(
@@ -3477,6 +3478,7 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
         delivery_spec = _subtitles.attach_subtitle_digest(
             delivery_spec, parsed, active_bridges=subtitle_bridge_ids
         )
+        delivery_spec = _delivery.attach_reframing_digest(delivery_spec, parsed)
         sync_error = ""
         if track_mode:
             mode = 'full' if (has_range or (complete and not waiting)) else ('partial' if parsed.video_slices else 'so_far')

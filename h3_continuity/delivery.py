@@ -23,6 +23,95 @@ DEFAULT_AUDIO_BIT_RATE = 192000
 AUDIO_ROUTING_MODES = ("replace", "mix", "generated_only")
 STEM_FORMATS = ("wav", "flac")
 
+ASPECT_PRESETS: dict[str, dict[str, Any]] = {
+    "native": {
+        "id": "native",
+        "label": "Native (timeline resolution)",
+        "width": None,
+        "height": None,
+        "aspect_ratio": None,
+    },
+    "vertical_9_16": {
+        "id": "vertical_9_16",
+        "label": "9:16 Vertical (1080×1920)",
+        "width": 1080,
+        "height": 1920,
+        "aspect_ratio": "9:16",
+    },
+    "square_1_1": {
+        "id": "square_1_1",
+        "label": "1:1 Square (1080×1080)",
+        "width": 1080,
+        "height": 1080,
+        "aspect_ratio": "1:1",
+    },
+    "portrait_4_5": {
+        "id": "portrait_4_5",
+        "label": "4:5 Portrait (1080×1350)",
+        "width": 1080,
+        "height": 1350,
+        "aspect_ratio": "4:5",
+    },
+    "landscape_16_9": {
+        "id": "landscape_16_9",
+        "label": "16:9 Landscape (1920×1080)",
+        "width": 1920,
+        "height": 1080,
+        "aspect_ratio": "16:9",
+    },
+}
+
+_ASPECT_PRESET_ALIASES: dict[str, str] = {
+    "default": "native",
+    "source": "native",
+    "original": "native",
+    "9:16": "vertical_9_16",
+    "9x16": "vertical_9_16",
+    "vertical": "vertical_9_16",
+    "reels": "vertical_9_16",
+    "tiktok": "vertical_9_16",
+    "shorts": "vertical_9_16",
+    "1:1": "square_1_1",
+    "1x1": "square_1_1",
+    "square": "square_1_1",
+    "4:5": "portrait_4_5",
+    "4x5": "portrait_4_5",
+    "portrait": "portrait_4_5",
+    "16:9": "landscape_16_9",
+    "16x9": "landscape_16_9",
+    "landscape": "landscape_16_9",
+    "widescreen": "landscape_16_9",
+}
+
+FRAMING_MODES = ("center_crop", "fit_letterbox", "fit_blur_bg")
+
+FRAMING_MODE_SPECS: dict[str, dict[str, Any]] = {
+    "center_crop": {
+        "id": "center_crop",
+        "label": "Fill & Crop (uses per-clip pan)",
+        "description": "Crop to fill target aspect ratio using each clip's horizontal pan anchor (crop_x).",
+    },
+    "fit_letterbox": {
+        "id": "fit_letterbox",
+        "label": "Fit (Black Letterbox)",
+        "description": "Scale full frame to fit inside target dimensions with black bars.",
+    },
+    "fit_blur_bg": {
+        "id": "fit_blur_bg",
+        "label": "Fit (Blurred Background)",
+        "description": "Scale full frame to fit inside target dimensions over a blurred background fill.",
+    },
+}
+
+_FRAMING_MODE_ALIASES: dict[str, str] = {
+    "crop": "center_crop",
+    "fill": "center_crop",
+    "letterbox": "fit_letterbox",
+    "pad": "fit_letterbox",
+    "blur": "fit_blur_bg",
+    "blur_bg": "fit_blur_bg",
+}
+
 LOUDNESS_TRUE_PEAK_DBTP = -1.0
 LOUDNESS_TRUE_PEAK_CEILING = math.pow(10.0, LOUDNESS_TRUE_PEAK_DBTP / 20.0)
 LOUDNESS_ABSOLUTE_GATE_LUFS = -70.0
@@ -360,6 +449,8 @@ def probe_capabilities(*, force: bool = False) -> dict[str, Any]:
         "containers": containers,
         "profiles": profiles,
         "audio_routing_modes": list(AUDIO_ROUTING_MODES),
+        "aspect_presets": [copy.deepcopy(spec) for spec in ASPECT_PRESETS.values()],
+        "framing_modes": [copy.deepcopy(spec) for spec in FRAMING_MODE_SPECS.values()],
         "loudness_presets": [copy.deepcopy(spec) for spec in LOUDNESS_PRESETS.values()],
         "stem_formats": [
             {"id": "wav", "label": "24-bit WAV", "extension": ".wav", "available": audio_formats["pcm_s24le"]["available"]},
@@ -611,6 +702,39 @@ def resolve_delivery_spec(
         out_frame = None
     has_range = in_frame is not None and out_frame is not None
 
+    raw_aspect = raw.get("aspect_preset")
+    if raw_aspect is not None and raw_aspect != "":
+        if isinstance(raw_aspect, bool):
+            raise ValueError(
+                f"Unknown aspect_preset {raw_aspect!r}; choose one of {', '.join(ASPECT_PRESETS)}."
+            )
+        aspect_norm = str(raw_aspect).strip().lower()
+        aspect_preset = _ASPECT_PRESET_ALIASES.get(aspect_norm, aspect_norm)
+        if aspect_preset not in ASPECT_PRESETS:
+            raise ValueError(
+                f"Unknown aspect_preset {raw_aspect!r}; choose one of {', '.join(ASPECT_PRESETS)}."
+            )
+    else:
+        aspect_preset = "native"
+    aspect_spec = ASPECT_PRESETS[aspect_preset]
+    target_width: int | None = aspect_spec["width"]
+    target_height: int | None = aspect_spec["height"]
+
+    raw_framing = raw.get("framing_mode")
+    if raw_framing is not None and raw_framing != "":
+        if isinstance(raw_framing, bool):
+            raise ValueError(
+                f"Unknown framing_mode {raw_framing!r}; choose one of {', '.join(FRAMING_MODES)}."
+            )
+        framing_norm = str(raw_framing).strip().lower()
+        framing_mode = _FRAMING_MODE_ALIASES.get(framing_norm, framing_norm)
+        if framing_mode not in FRAMING_MODES:
+            raise ValueError(
+                f"Unknown framing_mode {raw_framing!r}; choose one of {', '.join(FRAMING_MODES)}."
+            )
+    else:
+        framing_mode = "center_crop"
+
     if check_available:
         caps = probe_capabilities()
         if not caps["video_codecs"][video_codec]["available"]:
@@ -645,6 +769,7 @@ def resolve_delivery_spec(
         and not export_subtitles
         and not burn_in_captions
         and not has_range
+        and aspect_preset == "native"
     )
 
     return {
@@ -673,8 +798,39 @@ def resolve_delivery_spec(
         "burn_in_captions": burn_in_captions,
         "in_frame": in_frame,
         "out_frame": out_frame,
+        "aspect_preset": aspect_preset,
+        "framing_mode": framing_mode,
+        "target_width": target_width,
+        "target_height": target_height,
         "is_default_mp4": is_default_mp4,
     }
+
+
+def attach_reframing_digest(spec: dict[str, Any] | None, timeline: Any = None) -> dict[str, Any] | None:
+    """Attach a deterministic digest of non-zero per-clip `crop_x` anchors when social reframing is active."""
+    if not isinstance(spec, dict):
+        return spec
+    if spec.get("aspect_preset", "native") == "native":
+        return spec
+    if timeline is None:
+        return spec
+    crop_values = getattr(timeline, "crop_x", None) or ()
+    boxes = getattr(timeline, "boxes", None) or ()
+    entries = []
+    for idx, box in enumerate(boxes):
+        val = float(crop_values[idx]) if idx < len(crop_values) and crop_values[idx] is not None else 0.0
+        if abs(val) > 1e-6:
+            entries.append((getattr(box, "id", str(idx)), round(val, 4)))
+    if not entries:
+        if "reframing_digest" in spec:
+            updated = dict(spec)
+            updated.pop("reframing_digest", None)
+            return updated
+        return spec
+    import hashlib
+    import json
+    digest = hashlib.sha1(json.dumps(entries, separators=(",", ":")).encode("utf-8")).hexdigest()[:16]
+    return {**spec, "reframing_digest": digest}
 
 
 def delivery_fingerprint_key(spec: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -710,6 +866,13 @@ def delivery_fingerprint_key(spec: dict[str, Any] | None) -> dict[str, Any] | No
     if spec.get("in_frame") is not None or spec.get("out_frame") is not None:
         key["in_frame"] = spec.get("in_frame")
         key["out_frame"] = spec.get("out_frame")
+    if spec.get("aspect_preset", "native") != "native":
+        key["aspect_preset"] = spec["aspect_preset"]
+        key["framing_mode"] = spec.get("framing_mode", "center_crop")
+        key["target_width"] = spec.get("target_width")
+        key["target_height"] = spec.get("target_height")
+        if spec.get("reframing_digest"):
+            key["reframing_digest"] = spec["reframing_digest"]
     return key
 
 

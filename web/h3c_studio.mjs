@@ -7,24 +7,24 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { classifyRenderFailure, estimateRemainingMs, formatDuration, formatRenderFailureForCopy, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=778a7265822b';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=133a9cd803f0';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=3836233532b1';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=fef9bb8ab965';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=4e8100ebabc3';
 import { formatCastChanges } from './h3c_story_client.mjs?v=db42e5830af3';
-import { addBox, clampMarkers, clipAudioPitchPreserve, clipReverse, clipSpeed, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, reconcileMarkers, removeBridge, renderedFrames, resolveSpatialMaskAtFrame, serialize, setAudioClipMix, snapFrames, snapshotClipPlacements, soundtrackLine, soundtrackSlots, sourceFrameToTimelineOffset, timelineOffsetToSourceFrame, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=8c63eb7e0297';
-import { addPictures } from './h3c_pictures.mjs?v=130d46306e48';
+import { addBox, clampMarkers, clipAudioPitchPreserve, clipCropX, clipReverse, clipSpeed, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, reconcileMarkers, removeBridge, renderedFrames, resolveSpatialMaskAtFrame, serialize, setAudioClipMix, setClipCropX, snapFrames, snapshotClipPlacements, soundtrackLine, soundtrackSlots, sourceFrameToTimelineOffset, timelineOffsetToSourceFrame, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=a94ec6a94ddb';
+import { addPictures } from './h3c_pictures.mjs?v=c24ad52a9299';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
 
-import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame as partialTimelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=5443fe82f2be';
-import { buildSequencePlaylist, hasPlayableSequence, normalizePlaybackResolution, SequencePlayer } from './h3c_sequence_player.mjs?v=d9160055447a';
-import { normalizeViewerGuide, normalizeViewerZoom, SingleClipStage } from './h3c_stage_viewport.mjs?v=91c4a50e9bc7';
+import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame as partialTimelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=86fcd1983f04';
+import { buildSequencePlaylist, hasPlayableSequence, normalizePlaybackResolution, SequencePlayer } from './h3c_sequence_player.mjs?v=274d03fd13b3';
+import { normalizeViewerGuide, normalizeViewerZoom, SingleClipStage } from './h3c_stage_viewport.mjs?v=3de7dd0665a6';
 import {
   ComparePlayer,
   describeCandidate,
   pickDefaultPair,
   resolvePrecedingLeadIn,
   resolveSectionCandidates,
-} from './h3c_compare_player.mjs?v=d4ac7bed7d9c';
+} from './h3c_compare_player.mjs?v=fe13bbd38742';
 import {historyShortcut} from './h3c_history.mjs?v=a95ce4ce3274';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
@@ -34,18 +34,18 @@ import {createModalFocusManager, getActiveModalLayers, openAccessibleModalDialog
 import {createConfirmDialog, createPromptDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=5497b187c813';
 import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=0bfe6bac6bbe';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
-import {StageTransport} from './h3c_transport.mjs?v=1027280ab8eb';
-import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=bf29e62fcb80';
+import {StageTransport} from './h3c_transport.mjs?v=c21ac674c827';
+import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=ebf67701f393';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=d4d528502571';
-import {StoryboardView} from './h3c_storyboard_view.mjs?v=f277e3b09179';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=f47d5c069896';
-import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=8ee687f47930';
-import {NLE_EXPORT_URL, buildNleExportPayload} from './h3c_nle_export.mjs?v=22ed7a0d75ef';
-import {executeMatchFrame, resolveLivePlayheadMatch} from './h3c_frame_capture.mjs?v=d7627579d6ab';
+import {StoryboardView} from './h3c_storyboard_view.mjs?v=df999467069a';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=caf63942be6b';
+import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=018405c5b6f6';
+import {NLE_EXPORT_URL, buildNleExportPayload} from './h3c_nle_export.mjs?v=7722bb7b1647';
+import {executeMatchFrame, resolveLivePlayheadMatch} from './h3c_frame_capture.mjs?v=fbc9e06ce644';
 import {CACHED_REF_COPY, CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=57ebc74834cd';
 import {computeStudioCapabilities} from './h3c_timeline_sockets.mjs?v=ee9372d4ee7a';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=344fd0974f7d';
-import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=cfce1792e104';
+import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=205adc14a65c';
 import {
   KEYMAP_PRESETS,
   SHORTCUT_MODE_OPTIONS,
@@ -518,6 +518,8 @@ const CSS = `
 .h3cx-export-grid { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:12px; margin:0; }
 .h3cx-export-field { display:flex; flex-direction:column; gap:5px; min-width:0; font-size:12px; font-weight:500; color:#c2c6d6; }
 .h3cx-export-field-wide { grid-column:1 / -1; }
+.h3cx-export-crop-pan { display:flex; align-items:center; gap:8px; width:100%; }
+.h3cx-export-crop-pan input[type="range"] { flex:1 1 auto; min-width:0; }
 .h3cx-export-field.is-disabled { opacity:.55; }
 .h3cx-export-field select, .h3cx-export-field input { width:100%; min-width:0; box-sizing:border-box; height:34px; background:var(--h3c-surface-recessed,#12151b); color:var(--h3c-text,#dfe3ea);
   border:1px solid var(--h3c-border-control,#6b768c); border-radius:var(--h3c-control-radius,6px); padding:0 10px; font-size:13px; color-scheme:dark; }
@@ -5862,7 +5864,7 @@ export class Studio {
             try {
               const [loaded, {openCheckpointDiffModal}] = await Promise.all([
                 host.projectStore.loadCheckpoint(cp.id),
-                import('./h3c_checkpoint_diff.mjs?v=91bf959dd86d'),
+                import('./h3c_checkpoint_diff.mjs?v=853a82673826'),
               ]);
               if (!loaded) throw new Error('Checkpoint not found.');
               return {loaded, openCheckpointDiffModal};
@@ -5961,7 +5963,7 @@ export class Studio {
           const loaded = await runAsyncAction({button: compareFileBtn, busyLabel: 'Loading…', lock: projectLock}, async () => {
             try {
               const [{openCheckpointDiffModal, extractTimelinePayload}, rawText] = await Promise.all([
-                import('./h3c_checkpoint_diff.mjs?v=91bf959dd86d'),
+                import('./h3c_checkpoint_diff.mjs?v=853a82673826'),
                 file.text(),
               ]);
               const extracted = extractTimelinePayload(rawText);
@@ -7767,7 +7769,7 @@ export class Studio {
       this.showErrorNotice?.(msg);
     };
     try {
-      const { openCheckpointDiffModal, pickAndCompareSnapshotFile } = await import('./h3c_checkpoint_diff.mjs?v=91bf959dd86d');
+      const { openCheckpointDiffModal, pickAndCompareSnapshotFile } = await import('./h3c_checkpoint_diff.mjs?v=853a82673826');
       if (host !== this.host || (host.projectStore?.projectId ?? null) !== expectedPid) return null;
       let targetId = checkpointId;
       let targetCp = null;
@@ -8293,6 +8295,18 @@ export class Studio {
       srt: {id: 'srt', label: 'SubRip (.srt)', extension: '.srt', mime_type: 'application/x-subrip', available: true},
       vtt: {id: 'vtt', label: 'WebVTT (.vtt)', extension: '.vtt', mime_type: 'text/vtt', available: true},
     };
+    const defaultAspectPresets = {
+      native: {id: 'native', label: 'Native (timeline resolution)', width: null, height: null, aspect_ratio: null},
+      vertical_9_16: {id: 'vertical_9_16', label: '9:16 Vertical (1080×1920)', width: 1080, height: 1920, aspect_ratio: '9:16'},
+      square_1_1: {id: 'square_1_1', label: '1:1 Square (1080×1080)', width: 1080, height: 1080, aspect_ratio: '1:1'},
+      portrait_4_5: {id: 'portrait_4_5', label: '4:5 Portrait (1080×1350)', width: 1080, height: 1350, aspect_ratio: '4:5'},
+      landscape_16_9: {id: 'landscape_16_9', label: '16:9 Landscape (1920×1080)', width: 1920, height: 1080, aspect_ratio: '16:9'},
+    };
+    const defaultFramingModes = {
+      center_crop: {id: 'center_crop', label: 'Fill & Crop (uses per-clip pan)'},
+      fit_letterbox: {id: 'fit_letterbox', label: 'Fit (Black Letterbox)'},
+      fit_blur_bg: {id: 'fit_blur_bg', label: 'Fit (Blurred Background)'},
+    };
     const normalizeById = raw => {
       const map = {};
       if (Array.isArray(raw)) {
@@ -8322,6 +8336,10 @@ export class Studio {
     const loudnessPresets = Object.keys(parsedLoudnessPresets).length ? parsedLoudnessPresets : defaultLoudnessPresets;
     const parsedSubtitleFormats = normalizeById(caps?.subtitle_formats);
     const subtitleFormats = Object.keys(parsedSubtitleFormats).length ? parsedSubtitleFormats : defaultSubtitleFormats;
+    const parsedAspectPresets = normalizeById(caps?.aspect_presets);
+    const aspectPresets = Object.keys(parsedAspectPresets).length ? parsedAspectPresets : defaultAspectPresets;
+    const parsedFramingModes = normalizeById(caps?.framing_modes);
+    const framingModes = Object.keys(parsedFramingModes).length ? parsedFramingModes : defaultFramingModes;
     const resolveCodecKey = raw => {
       if (!raw) return null;
       if (Object.prototype.hasOwnProperty.call(codecs, raw)) return raw;
@@ -8676,6 +8694,110 @@ export class Studio {
       ['flac', 'FLAC (Lossless)'],
     ]);
 
+    const aspectPresetSelect = el('select');
+    aspectPresetSelect.setAttribute('data-export-field', 'aspect_preset');
+    addOptions(aspectPresetSelect, Object.entries(aspectPresets).map(([key, item]) => [
+      key,
+      item.label || key,
+      false,
+    ]));
+    const guideToAspectPreset = {
+      '9:16': 'vertical_9_16',
+      '1:1': 'square_1_1',
+      '4:5': 'portrait_4_5',
+    };
+    const aspectPresetToGuide = {
+      vertical_9_16: '9:16',
+      square_1_1: '1:1',
+      portrait_4_5: '4:5',
+    };
+    const currentGuide = this._activeViewportOwner?.()?.viewerGuide ?? this.layout?.viewerGuide ?? 'off';
+    const initialAspectPreset = guideToAspectPreset[currentGuide] && Object.prototype.hasOwnProperty.call(aspectPresets, guideToAspectPreset[currentGuide])
+      ? guideToAspectPreset[currentGuide]
+      : (Object.prototype.hasOwnProperty.call(aspectPresets, 'native') ? 'native' : (Object.keys(aspectPresets)[0] || 'native'));
+    aspectPresetSelect.value = initialAspectPreset;
+
+    const framingModeSelect = el('select');
+    framingModeSelect.setAttribute('data-export-field', 'framing_mode');
+    addOptions(framingModeSelect, Object.entries(framingModes).map(([key, item]) => [
+      key,
+      item.label || key,
+      false,
+    ]));
+    framingModeSelect.value = Object.prototype.hasOwnProperty.call(framingModes, 'center_crop')
+      ? 'center_crop'
+      : (Object.keys(framingModes)[0] || 'center_crop');
+    const framingModeField = makeField('Framing mode', framingModeSelect);
+
+    const selectedClipIdx = Number.isInteger(editor?.selected) && editor.selected >= 0 && editor.selected < (editor?.state?.boxes?.length ?? 0)
+      ? editor.selected
+      : (editor?.state?.boxes?.length ? 0 : -1);
+    const activeClip = selectedClipIdx >= 0 ? editor.state.boxes[selectedClipIdx] : null;
+    const cropPanInput = Object.assign(el('input'), {
+      type: 'range',
+      min: '-1',
+      max: '1',
+      step: '0.05',
+      value: String(clipCropX(activeClip)),
+    });
+    cropPanInput.setAttribute('data-export-field', 'clip_crop_x');
+    cropPanInput.setAttribute('aria-label', 'Selected clip horizontal pan anchor');
+    const cropPanValue = el('span', 'h3cx-note', `${Math.round(clipCropX(activeClip) * 100)}%`);
+    const cropPanWrap = el('div', 'h3cx-export-crop-pan');
+    cropPanWrap.append(cropPanInput, cropPanValue);
+    const cropPanField = makeField(
+      selectedClipIdx >= 0 ? `Clip ${selectedClipIdx + 1} horizontal pan` : 'Clip horizontal pan',
+      cropPanWrap,
+      'h3cx-export-field-wide',
+    );
+    const syncFramingState = () => {
+      const isNative = (aspectPresetSelect.value || 'native') === 'native';
+      framingModeSelect.disabled = isNative;
+      framingModeField.classList.toggle('is-disabled', isNative);
+      const cropActive = !isNative && framingModeSelect.value === 'center_crop' && selectedClipIdx >= 0;
+      cropPanInput.disabled = !cropActive;
+      cropPanField.classList.toggle('is-disabled', !cropActive);
+      cropPanField.hidden = isNative;
+    };
+    const syncViewerGuideFromAspect = () => {
+      const nextGuide = aspectPresetToGuide[aspectPresetSelect.value];
+      const owner = this._activeViewportOwner?.();
+      if (nextGuide) {
+        if (owner?.setViewerGuide) owner.setViewerGuide(nextGuide);
+        else if (this.layout) {
+          this.layout.viewerGuide = normalizeViewerGuide(nextGuide);
+          this._scheduleSaveLayout?.();
+        }
+      } else {
+        const cur = owner?.viewerGuide ?? this.layout?.viewerGuide ?? 'off';
+        if (Object.prototype.hasOwnProperty.call(guideToAspectPreset, cur)) {
+          if (owner?.setViewerGuide) owner.setViewerGuide('off');
+          else if (this.layout) {
+            this.layout.viewerGuide = 'off';
+            this._scheduleSaveLayout?.();
+          }
+        }
+      }
+    };
+    aspectPresetSelect.addEventListener('change', () => {
+      syncFramingState();
+      syncViewerGuideFromAspect();
+    });
+    framingModeSelect.addEventListener('change', syncFramingState);
+    cropPanInput.addEventListener('input', () => {
+      if (selectedClipIdx < 0 || !editor?.state) return;
+      const val = Number(cropPanInput.value) || 0;
+      const {changed, crop_x: nextCropX} = setClipCropX(editor.state, selectedClipIdx, val);
+      setText(cropPanValue, `${Math.round(nextCropX * 100)}%`);
+      if (changed) {
+        editor.commit?.('Reframe clip');
+      }
+      const owner = this._activeViewportOwner?.();
+      if (owner?.setActiveCropX) owner.setActiveCropX(nextCropX);
+      else owner?.syncViewerLayout?.();
+    });
+    syncFramingState();
+
     const routingSelect = el('select');
     routingSelect.setAttribute('data-export-field', 'audio_routing');
     addOptions(routingSelect, [
@@ -8740,6 +8862,9 @@ export class Studio {
       makeField('Container', containerSelect),
       makeField('Video codec', codecSelect),
       crfField,
+      makeField('Aspect ratio', aspectPresetSelect),
+      framingModeField,
+      cropPanField,
       makeField('Audio format', audioFormatSelect, 'h3cx-export-field-wide'),
     );
     const stemsRow = el('label', 'h3cx-autosave-row');
@@ -9175,6 +9300,11 @@ export class Studio {
         export_stems: Boolean(stemsCheckbox.checked),
         stem_format: stemFormatSelect.value,
       };
+      const aspectVal = aspectPresetSelect.value || 'native';
+      if (aspectVal !== 'native') {
+        opts.aspect_preset = aspectVal;
+        opts.framing_mode = framingModeSelect.value || 'center_crop';
+      }
       if (exportSubtitlesCheckbox.checked) {
         opts.export_subtitles = true;
         opts.subtitle_format = subtitleFormatSelect.value;
@@ -9312,10 +9442,20 @@ export class Studio {
           const badge = el('span', 'h3cx-export-queue-badge', formatQueueStateLabel(job.state));
           badge.setAttribute('data-state', String(job.state || 'queued'));
           primary.append(titleSpan, badge);
-          const detailParts = [
+          const detailParts = [];
+          const aspectKey = job.delivery_spec?.aspect_preset;
+          if (aspectKey && aspectKey !== 'native') {
+            const aspectLabel = aspectPresets[aspectKey]?.label || aspectKey;
+            const framingKey = job.delivery_spec?.framing_mode;
+            const framingSuffix = framingKey && framingKey !== 'center_crop'
+              ? ` (${framingModes[framingKey]?.label || framingKey})`
+              : '';
+            detailParts.push(`${aspectLabel}${framingSuffix}`);
+          }
+          detailParts.push(
             formatQueueLoudnessLabel(job.delivery_spec),
             formatQueueRangeLabel(job.delivery_spec),
-          ];
+          );
           if (job.delivery_spec?.export_stems) detailParts.push('Stems');
           if (job.delivery_spec?.export_subtitles) detailParts.push('Subtitles');
           const details = el('span', 'h3cx-export-queue-details', detailParts.join(' · '));
@@ -12842,6 +12982,13 @@ export class Studio {
     return {
       viewerZoom: this._hasActiveStageOverlay?.() ? 'fit' : (this.layout?.viewerZoom ?? 'fit'),
       viewerGuide: this.layout?.viewerGuide ?? 'off',
+      getActiveCropX: () => {
+        const ed = this.host?.editor;
+        const boxes = ed?.state?.boxes;
+        if (!Array.isArray(boxes) || !boxes.length) return 0;
+        const idx = Number.isInteger(ed.selected) && ed.selected >= 0 && ed.selected < boxes.length ? ed.selected : 0;
+        return clipCropX(boxes[idx]);
+      },
       isViewerInteractionBlocked: () => Boolean(this._hasActiveStageOverlay?.()),
       onViewerTransformChange: () => {
         this.syncStageMaskPreview?.();

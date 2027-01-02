@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=13b1a5354f5a';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=8c63eb7e0297';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=a94ec6a94ddb';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=33fd225a7b54';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=8c63eb7e0297';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=a94ec6a94ddb';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=d4d528502571';
 import {CACHED_REF_COPY, CONTINUITY_PROMPT_COPY} from './h3c_copy.mjs?v=57ebc74834cd';
@@ -312,6 +312,34 @@ export function clipAudioPitchPreserve(box) {
 
 export function clipDisabled(box) {
   return box?.disabled === true;
+}
+
+export function normalizeCropX(value) {
+  if (value == null || value === '' || typeof value === 'boolean') return 0;
+  const num = Number(value);
+  if (!Number.isFinite(num)) return 0;
+  const clamped = Math.max(-1, Math.min(1, num));
+  return Math.abs(clamped) < 1e-6 ? 0 : Math.round(clamped * 10000) / 10000;
+}
+
+export function clipCropX(box) {
+  return normalizeCropX(box?.crop_x);
+}
+
+export function setClipCropX(state, indexOrIndices, cropX) {
+  const indices = Array.isArray(indexOrIndices) ? indexOrIndices : [indexOrIndices];
+  const next = normalizeCropX(cropX);
+  let changed = false;
+  for (const idx of indices) {
+    const box = state?.boxes?.[idx];
+    if (!box) continue;
+    const prev = clipCropX(box);
+    if (prev === next) continue;
+    if (next !== 0) box.crop_x = next;
+    else delete box.crop_x;
+    changed = true;
+  }
+  return { changed, crop_x: next };
 }
 
 export function setClipDisabled(state, indexOrIndices, disabled) {
@@ -1727,6 +1755,7 @@ function parseClipEdits(box) {
   const freeze = parseFreeze(box.freeze);
   const rawSpeed = box.speed;
   const validSpeed = typeof rawSpeed === 'number' && Number.isFinite(rawSpeed) && rawSpeed >= MIN_CLIP_SPEED && rawSpeed <= MAX_CLIP_SPEED && rawSpeed !== DEFAULT_CLIP_SPEED;
+  const cropX = normalizeCropX(box.crop_x);
   return {
     ...(Number.isInteger(box.trim_in) && box.trim_in > 0 ? { trim_in: box.trim_in } : {}),
     ...(Number.isInteger(box.trim_out) && box.trim_out > 0 ? { trim_out: box.trim_out } : {}),
@@ -1738,6 +1767,7 @@ function parseClipEdits(box) {
     ...(box.reverse === true ? { reverse: true } : {}),
     ...(box.audio_pitch_preserve === false ? { audio_pitch_preserve: false } : {}),
     ...(box.disabled === true ? { disabled: true } : {}),
+    ...(cropX !== 0 ? { crop_x: cropX } : {}),
     ...(patches.length ? { patches } : {}),
     ...(record(box.generative_extend) ? { generative_extend: structuredClone(box.generative_extend) } : {}),
   };
@@ -1748,6 +1778,7 @@ function serializeClipEdits(box) {
   const freeze = parseFreeze(box.freeze);
   const rawSpeed = box.speed;
   const validSpeed = typeof rawSpeed === 'number' && Number.isFinite(rawSpeed) && rawSpeed >= MIN_CLIP_SPEED && rawSpeed <= MAX_CLIP_SPEED && rawSpeed !== DEFAULT_CLIP_SPEED;
+  const cropX = normalizeCropX(box.crop_x);
   return {
     ...(Number.isInteger(box.trim_in) && box.trim_in > 0 ? { trim_in: box.trim_in } : {}),
     ...(Number.isInteger(box.trim_out) && box.trim_out > 0 ? { trim_out: box.trim_out } : {}),
@@ -1759,6 +1790,7 @@ function serializeClipEdits(box) {
     ...(box.reverse === true ? { reverse: true } : {}),
     ...(box.audio_pitch_preserve === false ? { audio_pitch_preserve: false } : {}),
     ...(box.disabled === true ? { disabled: true } : {}),
+    ...(cropX !== 0 ? { crop_x: cropX } : {}),
     ...(patches.length ? { patches } : {}),
     ...(record(box.generative_extend) ? { generative_extend: structuredClone(box.generative_extend) } : {}),
   };
@@ -2159,6 +2191,7 @@ export function hasClipEdits(state) {
     || isClipRetimed(box)
     || box?.audio_pitch_preserve === false
     || box?.disabled === true
+    || clipCropX(box) !== 0
     || (Array.isArray(box?.patches) && box.patches.length > 0)
     || record(box?.generative_extend));
 }

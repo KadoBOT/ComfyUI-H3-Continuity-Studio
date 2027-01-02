@@ -3311,6 +3311,32 @@ def _video_windows(folder, parts):
             for e, first, count, *_ in parts]
 
 
+def _window_crop_x(parts, timeline):
+    """Per-part normalized horizontal pan anchor `crop_x` aligned with `parts` (0.0 when unset)."""
+    if timeline is None or not getattr(timeline, "crop_x", None):
+        return None
+    by_id = {
+        box.id: float(timeline.crop_x[idx]) if idx < len(timeline.crop_x) and timeline.crop_x[idx] is not None else 0.0
+        for idx, box in enumerate(getattr(timeline, "boxes", ()))
+    }
+    result = []
+    any_nonzero = False
+    for entry, _, _, _ in parts:
+        val = 0.0
+        if isinstance(entry, dict):
+            box_id = (entry.get("timeline") or {}).get("box") or entry.get("box")
+            if box_id in by_id:
+                val = by_id[box_id]
+            elif isinstance(entry.get("index"), int):
+                bidx = entry["index"] - 1
+                if 0 <= bidx < len(timeline.crop_x) and timeline.crop_x[bidx] is not None:
+                    val = float(timeline.crop_x[bidx])
+        if abs(val) > 1e-6:
+            any_nonzero = True
+        result.append(val)
+    return result if any_nonzero else None
+
+
 def _video_transitions(parts, timeline):
     """Per-part incoming deterministic visual cut transition aligned with `parts`, or None."""
     from . import cut_transitions as ct
@@ -3667,6 +3693,7 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
     }
     spec = delivery or media.resolve_delivery_spec(None, default_crf=crf, check_available=False)
     spec = _subtitles.attach_subtitle_digest(spec, timeline, active_bridges=active_bridge_ids)
+    spec = media.attach_reframing_digest(spec, timeline)
     dkey = media.delivery_fingerprint_key(spec)
     in_frame = spec.get("in_frame")
     out_frame = spec.get("out_frame")
@@ -3875,6 +3902,7 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
             "loop_trim": bool(loop_trim), "delivery": spec, "timeline": timeline,
             "active_bridges": active_bridge_ids,
             "windows": _video_windows(folder, video_ordered),
+            "window_crop_x": _window_crop_x(video_ordered, timeline),
             "output_trim": video_output_trim,
             "clock_origin": video_clock_origin,
             "seam_boundaries": seam_boundaries,
@@ -4082,6 +4110,11 @@ def _finish_full_video(plan):
         kwargs["transitions"] = transitions
     if caption_renderer is not None:
         kwargs["caption_burn_in"] = caption_renderer
+    if spec.get("target_width") and spec.get("target_height"):
+        kwargs["size"] = (int(spec["target_width"]), int(spec["target_height"]))
+        kwargs["framing_mode"] = spec.get("framing_mode", "center_crop")
+        if plan.get("window_crop_x") is not None:
+            kwargs["window_crop_x"] = plan["window_crop_x"]
     if plan.get("output_trim") is not None:
         kwargs["output_trim"] = plan["output_trim"]
     if plan.get("clock_origin") is not None:
