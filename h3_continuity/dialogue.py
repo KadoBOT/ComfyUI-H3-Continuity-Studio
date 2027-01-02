@@ -333,6 +333,7 @@ def lock_conflicts(timeline):
     advice = "switch this bridge to In-Place Replace (0s) to keep recordings in sync, bypass it, or remove the bridge"
     messages = []
     positions = {box.id: index for index, box in enumerate(timeline.boxes)}
+    active_bridges = rules.active_inserted_bridges(timeline)
     for clip in locked_clips(timeline):
         slot = clip["slot"]
         if clip.get("in_full_video") is not True:
@@ -345,10 +346,10 @@ def lock_conflicts(timeline):
             start,end=min(w['start'] for w in windows),max(w['start']+w['duration'] for w in windows)
         else:
             start, end = clip['start'], clip['start'] + clip['duration']
-        for bridge in timeline.bridges:
-            if bridge.get("mode", "insert") in ("edit", "replace") or bridge.get("bypass") is True:
+        for bridge in active_bridges:
+            index = positions.get(bridge["before"])
+            if index is None:
                 continue
-            index = positions[bridge["before"]]
             join = rules.box_start(timeline, index)
             # A recording that plays through bridges runs on under the bridge.
             if start < join < end and clip.get("through_bridges") is not True:

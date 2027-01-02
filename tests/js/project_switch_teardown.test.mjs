@@ -1133,3 +1133,37 @@ test('LibraryManager blocks trashing and deleting currentId when adapter.busyRea
   assert.equal(posted.length, 1);
   assert.match(posted[0].path, /\/proj-B\/delete$/);
 });
+
+test('resetEditorForProject resets ContinuitySheetModal and closes SeamInspectorModal instances without restoring focus', () => {
+  const calls = [];
+  const editor = {
+    selected: 3,
+    checks: {
+      continuitySheet: {
+        resetForProject() { calls.push('continuitySheet.resetForProject'); },
+      },
+    },
+    bridges: {
+      seamInspector: {
+        close(opts) { calls.push(`bridges.seamInspector.close:${Boolean(opts?.restoreFocus)}`); },
+      },
+    },
+    trackEditor: {
+      overlap: {
+        seamInspector: {
+          close(opts) { calls.push(`overlap.seamInspector.close:${Boolean(opts?.restoreFocus)}`); },
+        },
+      },
+    },
+    setStatus(v) { calls.push(`setStatus:${v}`); },
+  };
+
+  resetEditorForProject(editor);
+
+  assert.deepEqual(calls, [
+    'continuitySheet.resetForProject',
+    'bridges.seamInspector.close:false',
+    'overlap.seamInspector.close:false',
+    'setStatus:null',
+  ]);
+});
