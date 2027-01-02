@@ -467,7 +467,9 @@ def evaluate_seam_adapter(
             gt_before_psnr.append(compute_psnr(px_pert[:, :, sf:], px_true[:, :, sf:]))
             gt_after_psnr.append(compute_psnr(px_fix[:, :, sf:], px_true[:, :, sf:]))
 
-    pairs_all = list(cont_pairs or [])
+    from tools.training.dataset import is_partial_patch_pair
+
+    pairs_all = [p for p in (cont_pairs or []) if not is_partial_patch_pair(p)]
     eval_pairs = [p for p in pairs_all if p.get("split") == "test"]
     used_train_pair_fallback = False
     if not eval_pairs and pairs_all:

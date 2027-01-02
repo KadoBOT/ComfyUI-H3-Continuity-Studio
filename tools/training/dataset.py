@@ -787,7 +787,7 @@ def _load_h3c_bundles(
             primary_loaded += 1
             if created:
                 loaded_created.add(created)
-            if ctx_frames > 0 and carried_from and carried_from != created:
+            if latent_is_full_clip is not False and ctx_frames > 0 and carried_from and carried_from != created:
                 needed_parents.add(carried_from)
 
         if needed_parents:
@@ -797,7 +797,7 @@ def _load_h3c_bundles(
                     continue
 
                 latent_is_full_clip = _parse_latent_is_full_clip(rec.get("latent_is_full_clip"))
-                if not allow_partial_patches and latent_is_full_clip is False:
+                if latent_is_full_clip is False:
                     num_skipped_partial_patches += 1
                     continue
 

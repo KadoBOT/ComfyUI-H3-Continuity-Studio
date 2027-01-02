@@ -827,7 +827,7 @@ def train_seam_adapter(
         sched.step()
     adapter.eval()
 
-    test_latents = [c["video"] for c in test_clips]
+    test_latents = [c["video"] for c in test_clips if not is_partial_patch_clip(c)]
     vae_dtype = _precision_to_torch_dtype(plan.precision)
     vae_ckpt = _download_checkpoint(recipe.base_checkpoints["vae"], plan.hf_cache_dir)
     vae = StandaloneMiniMaxH3VideoVAE.from_safetensors(vae_ckpt, device=device, dtype=vae_dtype)
@@ -1487,7 +1487,7 @@ def train_dit_lora(
     max_eval = int(ev.get("max_eval_windows_16gb", 6) if use_16gb_cap else ev.get("max_eval_windows", 8))
 
     eval_items = prepare_dit_eval_items(
-        [c["video"] for c in test_clips],
+        [c["video"] for c in test_clips if not is_partial_patch_clip(c)],
         test_pairs,
         spatial_tile_cap=plan.spatial_tile_cap,
         max_tokens=max_tokens,
