@@ -2,7 +2,7 @@ import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=9c4c93a4ede6';
 import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=f5e913307a62';
 import {LibraryManager} from './h3c_library_manager.mjs?v=68f0806d4025';
 import {MediaPoolDrawer} from './h3c_media_pool.mjs?v=1ac978ec32fb';
-import {GenerationHistoryDrawer} from './h3c_generation_history.mjs?v=f339905e93ec';
+import {GenerationHistoryDrawer} from './h3c_generation_history.mjs?v=a173c8ca6691';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
@@ -5647,6 +5647,7 @@ export class Studio {
     if (this.mediaPoolVisible && this.mediaPoolDrawer && !this.mediaPoolDrawer.root?.hidden) {
       void this.mediaPoolDrawer.load({ projectId: nextProjectId, sync: true });
     }
+    this.genHistoryDrawer?.resetForProject?.();
     this.view = this.chosen = this.candidate = this.bridgeBox = this.resumeAt = this.remembered = this.inUseSeen = null;
     this.historySignature = null;
     this.pinNote.textContent = '';

@@ -123,7 +123,25 @@ const CSS = `
   border-bottom: 1px solid #242934;
   flex: 0 0 auto;
 }
-.h3cgh-status.is-error { color: #f6a6a6; background: #2c191c; }
+.h3cgh-status.is-error {
+  color: #f6a6a6;
+  background: #2c191c;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.h3cgh-status-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  word-break: break-word;
+}
+.h3cgh-retry-btn {
+  flex: 0 0 auto;
+  min-height: 24px;
+  padding: 2px 9px;
+  font-size: 11px;
+}
 .h3cgh-list {
   flex: 1 1 auto;
   min-height: 0;
@@ -139,6 +157,10 @@ const CSS = `
   font-size: 12px;
   color: var(--h3c-text-muted, #9ca5b5);
   line-height: 1.5;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
 }
 .h3cgh-card {
   display: flex;
@@ -474,6 +496,11 @@ export class GenerationHistoryDrawer {
     this.cardNotes = new Map();
     this._abort = null;
     this._ticket = 0;
+    this._projectEpoch = 0;
+    this._swapping = false;
+    this._swappingItemId = null;
+    this._swapToken = 0;
+    this._emptyRetryBtn = null;
     this._debounceTimer = null;
     this._returnFocusEl = null;
 
@@ -686,6 +713,37 @@ export class GenerationHistoryDrawer {
     }
   }
 
+  resetForProject() {
+    this._clearDebounce();
+    this._abort?.abort?.();
+    this._abort = null;
+    this._ticket += 1;
+    this._projectEpoch += 1;
+    this._swapping = false;
+    this._swappingItemId = null;
+    this.loading = false;
+    this.error = '';
+    this.cardNotes.clear();
+    this._lastContext = null;
+    if (this.scope !== 'all') {
+      this.items = [];
+      this.total = 0;
+      this.nextCursor = null;
+    }
+    this.render();
+    if (this.isOpen) {
+      void this.fetchHistory({reset: true});
+    }
+  }
+
+  _isSwapStale(epoch, startCtx) {
+    if (epoch !== this._projectEpoch) return true;
+    const cur = this._currentContext();
+    return cur.projectId !== startCtx.projectId
+      || cur.sequence !== startCtx.sequence
+      || cur.boxId !== startCtx.boxId;
+  }
+
   async _fetchJson(url, {signal} = {}) {
     const fetchFn = this._fetcher ?? (typeof fetch === 'function' ? fetch : null);
     if (!fetchFn) throw new Error('Fetch API is unavailable.');
@@ -797,6 +855,9 @@ export class GenerationHistoryDrawer {
   }
 
   async loadIntoSelectedClip(item) {
+    if (this._swapping) {
+      return {ok: false, mode: 'busy', reason: 'A take swap is already in progress.'};
+    }
     const editor = this._getEditor();
     const host = this._getHost();
     const ctx = this._currentContext();
@@ -839,85 +900,119 @@ export class GenerationHistoryDrawer {
       return {ok: false, mode: 'preview', reason};
     }
 
-    // Verify box_fit compatibility via standard /h3c/timeline/takes listing first.
-    const boxId = ctx.boxId;
-    const listed = await host.takes('list', {box: boxId});
-    const takesArr = listed?.ok ? (listed.box?.takes ?? []) : [];
-    const matched = takesArr.find((t) =>
-      (item.take_folder && t.folder === item.take_folder)
-      || (item.created && t.created === item.created)
-    );
-    if (matched && matched.usable === false) {
-      const why = matched.why || 'this take is incompatible with the current clip';
-      const reason = `Cannot swap directly (${why}). Previewing in player — use Reuse Prompt & Seed instead.`;
-      if (item?.video?.filename) this.previewInPlayer(item);
-      this._setCardNote(item.id, reason, {warn: true});
-      return {ok: false, mode: 'preview', reason};
-    }
+    const epoch = this._projectEpoch;
+    const swapToken = ++this._swapToken;
+    this._swapping = true;
+    this._swappingItemId = item?.id ?? null;
+    this.render();
 
-    const takeFolder = matched?.folder || item.take_folder;
-    const takeSeed = matched?.seed !== undefined ? matched.seed : resolveSeed(item);
-    const timeline = parseJSON(model.serialize(editor.state));
-    const postedBox = timeline.boxes?.find((b) => b.id === boxId);
-    if (!postedBox) return {ok: false, mode: 'error', reason: 'Selected clip not found.'};
-    if (takeSeed !== undefined) postedBox.seed = takeSeed;
-    delete postedBox.source_take;
-    delete postedBox.source_box;
-    delete postedBox.freeze;
-
-    const takeEventDetail = {
-      action: 'use',
-      scope: null,
-      boxId,
-      box: boxId,
-      bridge: false,
-      patchId: null,
-      take: takeFolder ?? null,
-      created: item.created ?? null,
-    };
-    host.undoStep?.();
-    this.root.dispatchEvent(new CustomEvent('h3c-takes-changing', {bubbles: true, detail: takeEventDetail}));
-    let res = null;
     try {
-      res = await host.takes('use', {
+      // Verify box_fit compatibility via standard /h3c/timeline/takes listing first.
+      const boxId = ctx.boxId;
+      const listed = await host.takes('list', {box: boxId});
+      if (this._isSwapStale(epoch, ctx)) {
+        return {ok: false, mode: 'cancelled', reason: 'Project or selected clip changed.'};
+      }
+      const takesArr = listed?.ok ? (listed.box?.takes ?? []) : [];
+      const matched = takesArr.find((t) =>
+        (item.take_folder && t.folder === item.take_folder)
+        || (item.created && t.created === item.created)
+      );
+      if (matched && matched.usable === false) {
+        const why = matched.why || 'this take is incompatible with the current clip';
+        const reason = `Cannot swap directly (${why}). Previewing in player — use Reuse Prompt & Seed instead.`;
+        if (item?.video?.filename) this.previewInPlayer(item);
+        this._setCardNote(item.id, reason, {warn: true});
+        return {ok: false, mode: 'preview', reason};
+      }
+
+      const takeFolder = matched?.folder || item.take_folder;
+      const takeSeed = matched?.seed !== undefined ? matched.seed : resolveSeed(item);
+      const timeline = parseJSON(model.serialize(editor.state));
+      const postedBox = timeline.boxes?.find((b) => b.id === boxId);
+      if (!postedBox) return {ok: false, mode: 'error', reason: 'Selected clip not found.'};
+      if (takeSeed !== undefined) postedBox.seed = takeSeed;
+      delete postedBox.source_take;
+      delete postedBox.source_box;
+      delete postedBox.freeze;
+
+      const takeEventDetail = {
+        action: 'use',
+        scope: null,
+        boxId,
         box: boxId,
         bridge: false,
-        take: takeFolder,
-        created: item.created,
-        timeline: stringifyJSON(timeline),
-      });
-      if (res?.ok) {
-        host.setActiveTake?.(boxId, item.created ?? res.created ?? null);
-        const live = editor.state.boxes.find((b) => b.id === boxId);
-        if (live) {
-          if (takeSeed !== undefined) live.seed = takeSeed;
-          delete live.source_take;
-          delete live.source_box;
-          delete live.freeze;
-          if (res.box_patch) applyTakeBoxPatch(live, res.box_patch, editor.state);
+        patchId: null,
+        take: takeFolder ?? null,
+        created: item.created ?? null,
+      };
+      host.undoStep?.();
+      this.root.dispatchEvent(new CustomEvent('h3c-takes-changing', {bubbles: true, detail: takeEventDetail}));
+      let res = null;
+      try {
+        res = await host.takes('use', {
+          box: boxId,
+          bridge: false,
+          take: takeFolder,
+          created: item.created,
+          timeline: stringifyJSON(timeline),
+        });
+        if (this._isSwapStale(epoch, ctx)) {
+          return {ok: false, mode: 'cancelled', reason: 'Project or selected clip changed.'};
         }
-        editor.commit?.();
-        host.undoStep?.();
+        if (res?.ok) {
+          host.setActiveTake?.(boxId, item.created ?? res.created ?? null);
+          const live = editor.state.boxes.find((b) => b.id === boxId);
+          if (live) {
+            if (takeSeed !== undefined) live.seed = takeSeed;
+            delete live.source_take;
+            delete live.source_box;
+            delete live.freeze;
+            if (res.box_patch) applyTakeBoxPatch(live, res.box_patch, editor.state);
+          }
+          editor.commit?.();
+          host.undoStep?.();
+        }
+      } finally {
+        this.root.dispatchEvent(new CustomEvent('h3c-takes-changed', {bubbles: true, detail: takeEventDetail}));
       }
-    } finally {
-      this.root.dispatchEvent(new CustomEvent('h3c-takes-changed', {bubbles: true, detail: takeEventDetail}));
-    }
-    if (!res?.ok) {
-      const errText = res?.error || 'Take could not be activated.';
-      const reason = `${errText} Previewing in player — use Reuse Prompt & Seed instead.`;
-      if (item?.video?.filename) this.previewInPlayer(item);
-      this._setCardNote(item.id, reason, {warn: true});
-      return {ok: false, mode: 'preview', reason};
-    }
+      if (!res?.ok) {
+        const errText = res?.error || 'Take could not be activated.';
+        const reason = `${errText} Previewing in player — use Reuse Prompt & Seed instead.`;
+        if (item?.video?.filename) this.previewInPlayer(item);
+        this._setCardNote(item.id, reason, {warn: true});
+        return {ok: false, mode: 'preview', reason};
+      }
 
-    const clipNum = editor.state.boxes.findIndex((b) => b.id === boxId) + 1;
-    const msg = `Loaded take into Clip ${clipNum}.`;
-    host.showUndoToast?.(msg);
-    this._setCardNote(item.id, msg, {warn: false});
-    return {ok: true, mode: 'swap', message: msg};
+      const clipNum = editor.state.boxes.findIndex((b) => b.id === boxId) + 1;
+      const msg = `Loaded take into Clip ${clipNum}.`;
+      host.showUndoToast?.(msg);
+      this._setCardNote(item.id, msg, {warn: false});
+      return {ok: true, mode: 'swap', message: msg};
+    } finally {
+      if (this._swapToken === swapToken) {
+        this._swapping = false;
+        this._swappingItemId = null;
+        this.render();
+      }
+    }
+  }
+
+  _makeRetryButton() {
+    const btn = el('button', 'h3ct-button h3cgh-retry-btn', 'Retry');
+    btn.type = 'button';
+    btn.dataset.action = 'retry';
+    btn.disabled = Boolean(this.loading);
+    btn.addEventListener('click', () => {
+      if (!this.loading) void this.fetchHistory({reset: true});
+    });
+    return btn;
   }
 
   _renderStatus() {
+    if (this._emptyRetryBtn) {
+      this._emptyRetryBtn.disabled = Boolean(this.loading);
+    }
     if (this.loading) {
       this.statusEl.hidden = false;
       this.statusEl.className = 'h3cgh-status';
@@ -927,7 +1022,8 @@ export class GenerationHistoryDrawer {
     if (this.error) {
       this.statusEl.hidden = false;
       this.statusEl.className = 'h3cgh-status is-error';
-      setText(this.statusEl, this.error);
+      const msgEl = el('span', 'h3cgh-status-text', this.error);
+      this.statusEl.replaceChildren(msgEl, this._makeRetryButton());
       return;
     }
     this.statusEl.hidden = true;
@@ -1009,9 +1105,12 @@ export class GenerationHistoryDrawer {
     reuseBtn.dataset.action = 'reuse';
     reuseBtn.addEventListener('click', () => this.reusePromptAndSeed(item));
 
-    const loadBtn = el('button', 'h3ct-button', 'Load into Selected Clip');
+    const isSwapTarget = this._swapping && this._swappingItemId != null && this._swappingItemId === item.id;
+    const loadBtn = el('button', 'h3ct-button', isSwapTarget ? 'Loading take…' : 'Load into Selected Clip');
     loadBtn.type = 'button';
     loadBtn.dataset.action = 'load';
+    loadBtn.disabled = Boolean(this._swapping);
+    if (isSwapTarget) loadBtn.setAttribute('aria-busy', 'true');
     loadBtn.addEventListener('click', () => this.loadIntoSelectedClip(item));
 
     actions.append(reuseBtn, loadBtn);
@@ -1026,13 +1125,22 @@ export class GenerationHistoryDrawer {
   }
 
   render() {
+    this._emptyRetryBtn = null;
     this._renderStatus();
     setText(this.countEl, this.total > 0 ? `${this.items.length} of ${this.total}` : '');
     if (!this.items.length && !this.loading) {
-      const msg = this.error
-        ? 'Fix the error above and click Refresh.'
-        : 'No matching renders found. Try broadening the scope or clearing search filters.';
-      this.listEl.replaceChildren(el('div', 'h3cgh-empty', msg));
+      const emptyEl = el('div', 'h3cgh-empty');
+      if (this.error) {
+        const retryBtn = this._makeRetryButton();
+        this._emptyRetryBtn = retryBtn;
+        emptyEl.append(
+          el('div', 'h3cgh-empty-msg', 'Could not load generation history.'),
+          retryBtn,
+        );
+      } else {
+        emptyEl.textContent = 'No matching renders found. Try broadening the scope or clearing search filters.';
+      }
+      this.listEl.replaceChildren(emptyEl);
     } else {
       const cards = this.items.map((item) => this._buildCard(item));
       this.listEl.replaceChildren(...cards);
@@ -1045,6 +1153,10 @@ export class GenerationHistoryDrawer {
     this._clearDebounce();
     this._abort?.abort?.();
     this._abort = null;
+    this._ticket += 1;
+    this._projectEpoch += 1;
+    this._swapping = false;
+    this._swappingItemId = null;
     this.root?.remove?.();
   }
 }
