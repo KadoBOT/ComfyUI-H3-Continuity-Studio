@@ -15,7 +15,7 @@ import {
   formatVramBytes,
   lowerClipDurationsInTimeline,
   releaseLocalLlm,
-} from './h3c_vram_meter.mjs?v=dd3436718268';
+} from './h3c_vram_meter.mjs?v=721ad01c1da9';
 
 export const STYLE_ID = 'h3c-continuity-preflight-style';
 let preflightDialogSeq = 0;

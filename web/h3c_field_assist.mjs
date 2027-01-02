@@ -1,7 +1,7 @@
 import {decorateIcon} from './h3c_icons.mjs?v=9c4c93a4ede6';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {shotTiming} from './h3c_prompt_shots.mjs?v=59b262db412f';
-import {lookAt} from './h3c_timeline_model.mjs?v=8d5e03757ae6';
+import {shotTiming} from './h3c_prompt_shots.mjs?v=5f1d9f7d3d3d';
+import {lookAt} from './h3c_timeline_model.mjs?v=6d6580d5e2da';
 import * as tracks from './h3c_tracks.mjs?v=9ff01949afc2';
 
 export const ACTIVE_ASSIST_MESSAGE = 'Finish, discard, or cancel the active AI suggestion first.';

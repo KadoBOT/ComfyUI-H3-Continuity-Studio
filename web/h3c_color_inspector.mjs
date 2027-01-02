@@ -1,6 +1,6 @@
 // Per-clip primary color grading, 3D LUT picker, and sequence Look LUT inspector panel.
 // Zero ComfyUI imports: pure DOM + timeline model so it runs cleanly in both browsers and Node tests.
-import * as model from './h3c_timeline_model.mjs?v=8d5e03757ae6';
+import * as model from './h3c_timeline_model.mjs?v=6d6580d5e2da';
 import {
   DEFAULT_COLOR_GRADE,
   COLOR_GRADE_SCALAR_RANGES,
@@ -9,7 +9,7 @@ import {
   isColorGradeActive,
   normalizeLookLut,
   isLookLutActive,
-} from './h3c_color_grade.mjs?v=97d2bdafdae5';
+} from './h3c_color_grade.mjs?v=162dab8eee06';
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { icon } from './h3c_icons.mjs?v=9c4c93a4ede6';
 
@@ -68,7 +68,9 @@ function ensureStyle() {
 .h3cc-lut-select { flex: 1 1 auto; min-width: 0; min-height: 30px; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--h3c-border, currentColor); background: var(--h3c-surface-alt, transparent); color: inherit; font: inherit; font-size: 12px; }
 .h3cc-lut-select:focus-visible { outline: 2px solid var(--h3c-focus-ring, currentColor); outline-offset: 2px; }
 .h3cc-note { font-size: 11px; opacity: 0.76; margin: 0; }
+.h3cc-note-warn { opacity: 1; color: var(--h3c-warning-text, currentColor); font-weight: 500; }
 .h3cc-bypass-banner { font-size: 12px; padding: 6px 8px; border-radius: 6px; border: 1px dashed var(--h3c-border, currentColor); opacity: 0.85; }
+.h3cc-warning-banner { font-size: 11px; line-height: 1.35; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--h3c-warning-border, var(--h3c-border, currentColor)); background: var(--h3c-warning-surface, var(--h3c-surface-alt, transparent)); color: var(--h3c-warning-text, currentColor); }
 `;
   document.head.append(style);
 }
@@ -94,6 +96,7 @@ export class ColorInspector {
     this._lutsLoaded = false;
     this._lutsLoading = false;
     this._lutError = '';
+    this._runtimeStatus = { fallbackActive: false, lutErrors: [], warnings: [], message: '' };
     this._primaryInputs = {};
     this._primaryOutputs = {};
     this._rgbInputs = {};
@@ -145,6 +148,12 @@ export class ColorInspector {
 
     this.bypassBanner = el('div', 'h3cc-bypass-banner', 'Color grade is bypassed for this clip.');
     this.bypassBanner.hidden = true;
+
+    this.runtimeStatusBanner = el('div', 'h3cc-warning-banner', '');
+    this.runtimeStatusBanner.dataset.role = 'color-grade-runtime-warning';
+    this.runtimeStatusBanner.setAttribute('role', 'status');
+    this.runtimeStatusBanner.setAttribute('aria-live', 'polite');
+    this.runtimeStatusBanner.hidden = true;
 
     // Primary sliders section.
     const primarySection = el('section', 'h3cc-section');
@@ -325,6 +334,8 @@ export class ColorInspector {
     lutSection.append(clipLutIntRow);
 
     this.lutNoteEl = el('p', 'h3cc-note', '');
+    this.lutNoteEl.setAttribute('role', 'status');
+    this.lutNoteEl.setAttribute('aria-live', 'polite');
     this.lutNoteEl.hidden = true;
     lutSection.append(this.lutNoteEl);
 
@@ -376,7 +387,7 @@ export class ColorInspector {
     lookIntRow.append(lookIntLabel, this.lookLutIntensityInput, this.lookLutIntensityOutput);
     lookSection.append(lookIntRow);
 
-    this.root.append(toolbar, this.bypassBanner, primarySection, balanceSection, lutSection, lookSection);
+    this.root.append(toolbar, this.bypassBanner, this.runtimeStatusBanner, primarySection, balanceSection, lutSection, lookSection);
   }
 
   _selectedClip() {
@@ -460,6 +471,30 @@ export class ColorInspector {
     selectEl.value = prev;
   }
 
+  setRuntimeStatus(status) {
+    const next = status && typeof status === 'object'
+      ? {
+          fallbackActive: Boolean(status.fallbackActive),
+          lutErrors: Array.isArray(status.lutErrors) ? status.lutErrors : [],
+          warnings: Array.isArray(status.warnings) ? status.warnings : [],
+          message: String(status.message || ''),
+        }
+      : { fallbackActive: false, lutErrors: [], warnings: [], message: '' };
+    this._runtimeStatus = next;
+    this._syncRuntimeStatus();
+    this._syncLutOptions();
+  }
+
+  _syncRuntimeStatus() {
+    if (!this.runtimeStatusBanner) return;
+    const fallbackWarn = (this._runtimeStatus.warnings ?? []).find((w) => w?.kind === 'webgl2-fallback');
+    const text = this._runtimeStatus.fallbackActive
+      ? (fallbackWarn?.message || 'WebGL2 unavailable: using CSS filter fallback (3D LUTs are inactive and scopes show ungraded video).')
+      : '';
+    setText(this.runtimeStatusBanner, text);
+    this.runtimeStatusBanner.hidden = !text;
+  }
+
   _syncLutOptions() {
     const sel = this._selectedClip();
     const grade = sel ? model.clipColorGrade(this.editor.state, sel.index) : { ...DEFAULT_COLOR_GRADE };
@@ -467,13 +502,23 @@ export class ColorInspector {
     this._populateSelect(this.clipLutSelect, grade.lut_name || '');
     this._populateSelect(this.lookLutSelect, look?.lut_name || '');
 
-    if (this._lutError) {
+    const runtimeLutErrors = (this._runtimeStatus?.lutErrors ?? [])
+      .map((e) => String(e?.message || '').trim())
+      .filter(Boolean);
+    if (runtimeLutErrors.length > 0) {
+      this.lutNoteEl.className = 'h3cc-note h3cc-note-warn';
+      setText(this.lutNoteEl, runtimeLutErrors.join(' '));
+      this.lutNoteEl.hidden = false;
+    } else if (this._lutError) {
+      this.lutNoteEl.className = 'h3cc-note h3cc-note-warn';
       setText(this.lutNoteEl, this._lutError);
       this.lutNoteEl.hidden = false;
     } else if (this._lutsLoaded && this._availableLuts.length === 0) {
+      this.lutNoteEl.className = 'h3cc-note';
       setText(this.lutNoteEl, 'Place .cube LUT files in the Studio luts directory and click Refresh.');
       this.lutNoteEl.hidden = false;
     } else {
+      this.lutNoteEl.className = 'h3cc-note';
       setText(this.lutNoteEl, '');
       this.lutNoteEl.hidden = true;
     }
