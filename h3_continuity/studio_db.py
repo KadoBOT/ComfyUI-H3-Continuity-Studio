@@ -365,6 +365,9 @@ CREATE INDEX IF NOT EXISTS idx_studio_batches_state ON studio_batches(state, cre
 CREATE INDEX IF NOT EXISTS idx_studio_batches_sequence ON studio_batches(sequence, updated DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_studio_batches_request_key
     ON studio_batches(request_key) WHERE request_key IS NOT NULL AND request_key != '';
+CREATE INDEX IF NOT EXISTS idx_studio_batches_active_prompts
+    ON studio_batches(state, current_prompt_id)
+    WHERE state IN ('queued', 'running', 'paused') AND current_prompt_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS pending_media_deletes (
     staged_name TEXT PRIMARY KEY,
@@ -504,6 +507,13 @@ def _ensure_schema(target: str, real_path: str) -> None:
                 """
                 CREATE INDEX IF NOT EXISTS idx_checkpoints_project_list
                 ON project_checkpoints(project_id, created DESC, id DESC, name, kind, sequence, box_count, active_takes_json)
+                """
+            )
+            conn.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_studio_batches_active_prompts
+                ON studio_batches(state, current_prompt_id)
+                WHERE state IN ('queued', 'running', 'paused') AND current_prompt_id IS NOT NULL
                 """
             )
             conn.execute(
