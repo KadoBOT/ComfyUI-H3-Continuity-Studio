@@ -531,14 +531,15 @@ export class ColorInspector {
       this.editor?.host?.undoStep?.();
     }
     const updated = model.setClipColorGrade(this.editor.state, sel.index, patch);
-    this._notifyLiveGrade(sel.clip.id, updated);
+    const effective = updated ?? { ...DEFAULT_COLOR_GRADE };
+    this._notifyLiveGrade(sel.clip.id, commit ? updated : effective);
     if (commit) {
       this._dragSnapshotActive = false;
       this.editor?.commit?.(false);
       this.editor?.host?.undoStep?.();
       this.render({ locked: this._locked });
     } else {
-      this._syncBypassAndButtons(updated);
+      this._syncBypassAndButtons(effective);
     }
     return true;
   }
@@ -593,13 +594,14 @@ export class ColorInspector {
   }
 
   _syncBypassAndButtons(grade) {
-    const bypassed = grade.enabled === false;
+    const effective = grade ?? DEFAULT_COLOR_GRADE;
+    const bypassed = effective.enabled === false;
     this.bypassButton.setAttribute('aria-pressed', String(bypassed));
     this.bypassBanner.hidden = !bypassed;
-    const hasGrade = isColorGradeActive({ ...grade, enabled: true }) || bypassed;
+    const hasGrade = isColorGradeActive({ ...effective, enabled: true }) || bypassed;
     this.resetButton.disabled = this._locked || !hasGrade;
     this.pasteButton.disabled = this._locked || !this._copiedGrade;
-    this.clipLutIntensityInput.disabled = this._locked || !grade.lut_name;
+    this.clipLutIntensityInput.disabled = this._locked || !effective.lut_name;
   }
 
   onTabActivated() {

@@ -334,7 +334,7 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 #### `h3_set_color_grade`
 - **Safety**: `WRITE`, `IDEM`
 - **Parameters**: `target`, `expected_revision`, `scope` (`clip` | `sequence`, default `clip`), `clip_id?`, `exposure?` (`-4.0..4.0`), `contrast?` (`0.0..3.0`), `saturation?` (`0.0..3.0`), `temperature?` (`-1.0..1.0`), `tint?` (`-1.0..1.0`), `lift?` (`[r,g,b]`), `gamma?` (`[r,g,b]`), `gain?` (`[r,g,b]`), `lut_name?`, `lut_intensity?` (`0.0..1.0`), `enabled?`, `reset` (default `false`)
-- **Routes**: `PUT /h3c/api/v1/projects/{project_id}/clips/{clip_id}/color-grade`, `PUT /h3c/api/v1/projects/{project_id}/look-lut`
+- **Routes**: `PUT /h3c/api/v1/projects/{project_id}/clips/{clip_id}/color-grade`, `PUT /h3c/api/v1/projects/{project_id}/look-lut`, `POST /h3c/agent/projects/read`, `POST /h3c/agent/projects/save`
 - **Behavior**: Sets, updates, or resets non-destructive `clip-edits-1` per-clip primary color grading (`scope="clip"`) or sequence-level `.cube` `look_lut` (`scope="sequence"`) without altering `layout_key()` or invalidating base renders.
 
 ### Takes tools

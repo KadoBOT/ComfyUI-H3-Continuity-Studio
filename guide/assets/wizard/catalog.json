@@ -4382,7 +4382,9 @@
       "category_label": "Media & visual review",
       "routes": [
         "PUT /h3c/api/v1/projects/{project_id}/clips/{clip_id}/color-grade",
-        "PUT /h3c/api/v1/projects/{project_id}/look-lut"
+        "PUT /h3c/api/v1/projects/{project_id}/look-lut",
+        "POST /h3c/agent/projects/read",
+        "POST /h3c/agent/projects/save"
       ],
       "read_only": false,
       "destructive": false,
