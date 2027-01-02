@@ -47,7 +47,7 @@ import {
 } from './h3c_queue_feed.mjs?v=21397ccc972f';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=344fd0974f7d';
 import { createAsyncLock } from './h3c_async.mjs?v=0bfe6bac6bbe';
-import { studio } from './h3c_studio.mjs?v=d0a1c82c358d';
+import { studio } from './h3c_studio.mjs?v=87b91d15aa09';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=c25eb3192a78';
 import { computeStudioCapabilities, optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=ee9372d4ee7a';
 import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=57ebc74834cd';
@@ -134,6 +134,7 @@ const EXPORT_STEMS_URL = '/h3c/timeline/export/stems';
 const EXPORT_INTERCHANGE_URL = '/h3c/timeline/export/interchange';
 const EXPORT_SUBTITLES_URL = '/h3c/timeline/export/subtitles';
 const IMPORT_VIDEO_URL = '/h3c/timeline/import-video';
+const SAMPLE_SEQUENCE_URL = '/h3c/timeline/sample-sequence';
 const BIBLE_URL = '/h3c/timeline/bible';
 const CONVERT_PROMPT_URL = '/h3c/prompts/convert';
 const SETTINGS = ['width', 'height', 'context_frames', 'carry_audio', 'ref_image_size', 'audio_context_frames', 'pin_target_audio'];
@@ -437,6 +438,7 @@ export class TimelineHost {
       uploadAudio: (file) => this.uploadAudio(file),
       uploadPicture: (file) => this.uploadPicture(file),
       importVideo: (file, opts) => this.importVideo(file, opts),
+      createSampleSequence: (opts) => this.createSampleSequence(opts),
       timelineSize: () => this.timelineSize(),
       setSize: (width, height) => this.setSize(width, height),
       importGuide: file => this.importGuide(file),
@@ -3582,6 +3584,29 @@ export class TimelineHost {
     return result;
   }
 
+  async createSampleSequence({ boxes = null } = {}) {
+    if (this.project) throw new Error('Sample sequence demo is available on the H3 Timeline node’s own sequence.');
+    const sequence = this.sequenceName();
+    if (!sequence) throw new Error('Set a Timeline sequence name before loading the sample sequence.');
+    const response = await api.fetchApi(SAMPLE_SEQUENCE_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: stringifyJSON({ name: sequence, ...(Array.isArray(boxes) ? { boxes } : {}) }),
+    });
+    if (response.status === 404) throw new Error('Restart ComfyUI to enable the sample sequence demo, then refresh this page.');
+    let result = null;
+    try { result = await response.json(); } catch { result = null; }
+    if (!response.ok || !result?.ok) {
+      throw new Error(result?.error || `Could not create sample sequence (HTTP ${response.status}).`);
+    }
+    for (const clip of result.clips ?? []) {
+      if (clip?.box_id && typeof clip?.entry?.created === 'string' && clip.entry.created) {
+        this.setActiveTake(clip.box_id, clip.entry.created);
+      }
+    }
+    return result;
+  }
+
   timelineSize() {
     const width = Number(widgetValue(this.node, 'width'));
     const height = Number(widgetValue(this.node, 'height'));
@@ -4383,6 +4408,10 @@ export class TimelineHost {
         this._setModelPreflight(report, pendingAction);
         return { blocked: true };
       }
+      const shownForPreflight = studio();
+      if (shownForPreflight.host === this) {
+        shownForPreflight.onModelPreflightResult?.(report, { reason: 'ok' });
+      }
     }
     if (this.modelPreflight) {
       this._setModelPreflight(null, null, { reason: meta && !skipPreflight ? 'resolved' : null });
@@ -4964,6 +4993,11 @@ export class TimelineHost {
           this.editor.setStatus(status);
           if (building && !this.timer) {
             this.schedule(15000, {force: true});
+          } else if (!building) {
+            const shownForExport = studio();
+            if (shownForExport.host === this) {
+              shownForExport.onVideoBuildSuccess?.(status);
+            }
           }
         }
       } else if (status && status.ok === false && buildRequest === this.videoBuildRequest && unchanged()) {

@@ -846,6 +846,11 @@
         "h3_import_subtitles"
       ]
     },
+    "POST /h3c/timeline/sample-sequence": {
+      "status": "ui_only",
+      "tools": [],
+      "reason": "Interactive Studio onboarding demo that synthesizes procedural sample clips for first-time UI exploration."
+    },
     "POST /h3c/timeline/takes/delete": {
       "status": "mcp_covered",
       "tools": [

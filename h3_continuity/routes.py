@@ -36,6 +36,7 @@ from . import (
     prompt_spec,
     reference_assets,
     refmods,
+    sample_sequence,
     still_prompt_preparation,
     stills,
     store,
@@ -200,6 +201,7 @@ async def _single_flight(kind, body, executor, fn):
 STATUS_ROUTE = "/h3c/timeline/status"
 TIMELINE_PROXY_ROUTE = "/h3c/timeline/proxy"
 IMPORT_VIDEO_ROUTE = "/h3c/timeline/import-video"
+SAMPLE_SEQUENCE_ROUTE = "/h3c/timeline/sample-sequence"
 VIDEO_BUILD_ROUTE = "/h3c/timeline/video/build"
 DELIVERY_QUEUE_JOBS_ROUTE = "/h3c/timeline/delivery-queue/jobs"
 DELIVERY_QUEUE_START_ROUTE = "/h3c/timeline/delivery-queue/start"
@@ -580,6 +582,32 @@ async def timeline_import_video(request):
     finally:
         if tmp_path:
             await _run(_SEQUENCE_EXECUTOR, _cleanup_import_upload_temp, tmp_path)
+
+
+async def timeline_sample_sequence(request):
+    """Synthesize/reuse two procedural H3-aligned sample clips and register them as playable takes."""
+    try:
+        body = await request.json()
+    except ValueError:
+        return web.json_response({"ok": False, "error": "H3 Timeline: the sample sequence request is not JSON"}, status=400)
+    if not isinstance(body, dict):
+        return web.json_response({"ok": False, "error": "H3 Timeline: the sample sequence request must be a JSON object"}, status=400)
+    raw_name = str(body.get("name") or body.get("sequence") or "").strip()
+    if not raw_name:
+        return web.json_response({"ok": False, "error": "H3 Timeline: sequence name is required"}, status=400)
+    try:
+        seq_name = store.validate_name(raw_name)
+        folder = store.sequence_dir(continuity.sequences_root(), seq_name)
+    except ValueError as exc:
+        return web.json_response({"ok": False, "error": str(exc)}, status=400)
+    if takes.busy(folder):
+        return web.json_response({"ok": False, "error": takes.BUSY}, status=409)
+    boxes = body.get("boxes") if isinstance(body.get("boxes"), list) else None
+    try:
+        result = await _run(_SEQUENCE_EXECUTOR, sample_sequence.create_sample_sequence, folder, boxes=boxes)
+    except (ValueError, OSError) as exc:
+        return web.json_response({"ok": False, "error": str(exc)}, status=400)
+    return web.json_response(result, status=200)
 
 
 async def timeline_video_build(request):
@@ -3620,6 +3648,7 @@ def register():
     routes.get("/h3c/diagnostics/bundle")(diagnostics_bundle)
     routes.post(STATUS_ROUTE)(timeline_status)
     routes.post(IMPORT_VIDEO_ROUTE)(timeline_import_video)
+    routes.post(SAMPLE_SEQUENCE_ROUTE)(timeline_sample_sequence)
     routes.post(VIDEO_BUILD_ROUTE)(timeline_video_build)
     routes.get(DELIVERY_QUEUE_JOBS_ROUTE)(timeline_delivery_queue_list)
     routes.post(DELIVERY_QUEUE_JOBS_ROUTE)(timeline_delivery_queue_enqueue)
