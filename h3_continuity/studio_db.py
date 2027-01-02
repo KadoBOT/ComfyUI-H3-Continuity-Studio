@@ -389,6 +389,11 @@ CREATE TABLE IF NOT EXISTS delivery_queue_jobs (
 );
 CREATE INDEX IF NOT EXISTS idx_delivery_queue_state ON delivery_queue_jobs(state, created ASC);
 CREATE INDEX IF NOT EXISTS idx_delivery_queue_sequence ON delivery_queue_jobs(sequence, created ASC);
+CREATE INDEX IF NOT EXISTS idx_delivery_queue_summary
+    ON delivery_queue_jobs(
+        sequence, state, created, updated, finished, id, quality,
+        delivery_spec_json, output_json, error, cancel_requested, started
+    );
 
 PRAGMA user_version = 1;
 """
@@ -504,6 +509,15 @@ def _ensure_schema(target: str, real_path: str) -> None:
                 """
                 CREATE INDEX IF NOT EXISTS idx_checkpoints_project_list
                 ON project_checkpoints(project_id, created DESC, id DESC, name, kind, sequence, box_count, active_takes_json)
+                """
+            )
+            conn.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_delivery_queue_summary
+                ON delivery_queue_jobs(
+                    sequence, state, created, updated, finished, id, quality,
+                    delivery_spec_json, output_json, error, cancel_requested, started
+                )
                 """
             )
             conn.execute(
