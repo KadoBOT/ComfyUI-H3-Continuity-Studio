@@ -2824,20 +2824,23 @@ test('h3c_shortcuts shared module: persistence, character matcher (incl. macOS e
     getItem: (k) => (map.has(k) ? map.get(k) : null),
     setItem: (k, v) => map.set(k, String(v)),
   };
-  assert.deepEqual(loadShortcutPrefs(fakeStorage), { mode: 'single' });
+  assert.deepEqual(loadShortcutPrefs(fakeStorage), { version: 2, mode: 'single', presetId: 'h3-default', overrides: {} });
+  // Legacy v1 { mode } payload migrates cleanly to v2
+  map.set(SHORTCUTS_PREFS_KEY, JSON.stringify({ mode: 'modifier' }));
+  assert.deepEqual(loadShortcutPrefs(fakeStorage), { version: 2, mode: 'modifier', presetId: 'h3-default', overrides: {} });
   saveShortcutPrefs({ mode: 'modifier' }, fakeStorage);
-  assert.equal(map.get(SHORTCUTS_PREFS_KEY), JSON.stringify({ mode: 'modifier' }));
-  assert.deepEqual(loadShortcutPrefs(fakeStorage), { mode: 'modifier' });
+  assert.equal(map.get(SHORTCUTS_PREFS_KEY), JSON.stringify({ version: 2, mode: 'modifier', presetId: 'h3-default', overrides: {} }));
+  assert.deepEqual(loadShortcutPrefs(fakeStorage), { version: 2, mode: 'modifier', presetId: 'h3-default', overrides: {} });
   map.set(SHORTCUTS_PREFS_KEY, '{broken-json');
-  assert.deepEqual(loadShortcutPrefs(fakeStorage), { mode: 'single' });
+  assert.deepEqual(loadShortcutPrefs(fakeStorage), { version: 2, mode: 'single', presetId: 'h3-default', overrides: {} });
   map.set(SHORTCUTS_PREFS_KEY, JSON.stringify({ mode: 'unknown-mode' }));
-  assert.deepEqual(loadShortcutPrefs(fakeStorage), { mode: 'single' });
+  assert.deepEqual(loadShortcutPrefs(fakeStorage), { version: 2, mode: 'single', presetId: 'h3-default', overrides: {} });
   const throwingStorage = {
     getItem() { throw new Error('denied'); },
     setItem() { throw new Error('denied'); },
   };
-  assert.deepEqual(loadShortcutPrefs(throwingStorage), { mode: 'single' });
-  assert.deepEqual(saveShortcutPrefs({ mode: 'off' }, throwingStorage), { mode: 'off' });
+  assert.deepEqual(loadShortcutPrefs(throwingStorage), { version: 2, mode: 'single', presetId: 'h3-default', overrides: {} });
+  assert.deepEqual(saveShortcutPrefs({ mode: 'off' }, throwingStorage), { version: 2, mode: 'off', presetId: 'h3-default', overrides: {} });
 
   // Throwing globalThis.localStorage getter (strict privacy mode / sandboxed iframe SecurityError)
   const origLocalStorageDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
@@ -2850,8 +2853,8 @@ test('h3c_shortcuts shared module: persistence, character matcher (incl. macOS e
         throw err;
       },
     });
-    assert.deepEqual(loadShortcutPrefs(), { mode: 'single' }, 'loadShortcutPrefs() must not throw when localStorage getter throws SecurityError');
-    assert.deepEqual(saveShortcutPrefs({ mode: 'off' }), { mode: 'off' }, 'saveShortcutPrefs() must not throw when localStorage getter throws SecurityError');
+    assert.deepEqual(loadShortcutPrefs(), { version: 2, mode: 'single', presetId: 'h3-default', overrides: {} }, 'loadShortcutPrefs() must not throw when localStorage getter throws SecurityError');
+    assert.deepEqual(saveShortcutPrefs({ mode: 'off' }), { version: 2, mode: 'off', presetId: 'h3-default', overrides: {} }, 'saveShortcutPrefs() must not throw when localStorage getter throws SecurityError');
   } finally {
     if (origLocalStorageDesc) Object.defineProperty(globalThis, 'localStorage', origLocalStorageDesc);
     else delete globalThis.localStorage;

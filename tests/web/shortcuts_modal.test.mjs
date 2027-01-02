@@ -1024,6 +1024,342 @@ test('WCAG 2.2 SC 2.1.4: shortcutMode off/modifier gates ALL RC.1 character hotk
   editor.destroy();
 });
 
+test('Keybinding registry: all 4 built-in NLE presets have zero intra-scope conflicts and Escape is never remappable', async () => {
+  const {
+    DEFAULT_KEYMAP,
+    KEYMAP_PRESET_IDS,
+    bindingFromKeyboardEvent,
+    findBindingConflicts,
+    getEffectiveBinding,
+    normalizeShortcutPrefs,
+    parseKeymapJson,
+  } = await import('../../web/h3c_shortcuts.mjs');
+
+  assert.deepEqual([...KEYMAP_PRESET_IDS], ['h3-default', 'davinci-resolve', 'premiere-pro', 'final-cut-pro']);
+
+  for (const presetId of KEYMAP_PRESET_IDS) {
+    const prefs = normalizeShortcutPrefs({ mode: 'single', presetId, overrides: {} });
+    for (const action of Object.values(DEFAULT_KEYMAP)) {
+      const { binding } = getEffectiveBinding(action.id, prefs);
+      if (!binding) continue;
+      const conflicts = findBindingConflicts(action.id, binding, prefs, action.scope);
+      assert.deepEqual(
+        conflicts,
+        [],
+        `Preset "${presetId}" has conflict for "${action.id}" (${action.scope}): ${JSON.stringify(conflicts)}`,
+      );
+    }
+  }
+
+  // Escape is strictly reserved and cannot be captured or overridden via prefs or JSON import
+  assert.equal(bindingFromKeyboardEvent({ key: 'Escape', code: 'Escape' }), null);
+  assert.equal(bindingFromKeyboardEvent({ key: 'Escape', code: 'Escape', ctrlKey: true }), null);
+  const crafted = normalizeShortcutPrefs({
+    mode: 'single',
+    presetId: 'h3-default',
+    overrides: {
+      closeStudio: { key: 'q', code: 'KeyQ', mod: true },
+      split: { key: 'Escape', code: 'Escape' },
+    },
+  });
+  assert.equal(crafted.overrides.closeStudio, undefined);
+  assert.equal(crafted.overrides.split, undefined);
+  assert.equal(getEffectiveBinding('closeStudio', crafted).binding.key, 'Escape');
+
+  const parsedEsc = parseKeymapJson(JSON.stringify({
+    version: 2,
+    presetId: 'h3-default',
+    mode: 'single',
+    overrides: { closeStudio: { key: 'q', code: 'KeyQ', mod: true } },
+  }));
+  assert.equal(parsedEsc.ok, true);
+  assert.equal(parsedEsc.prefs.overrides.closeStudio, undefined);
+});
+
+test('NLE presets: switching presets updates live dispatch, tooltips, modal badges, and v2 persistence', async () => {
+  setupStudioDom();
+  const store = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+  };
+  const [{ Studio }, { TimelineEditor }, { loadShortcutPrefs }] = await Promise.all([
+    import('../../web/h3c_studio.mjs'),
+    import('../../web/h3c_timeline_editor.mjs'),
+    import('../../web/h3c_shortcuts.mjs'),
+  ]);
+
+  const doc = {
+    version: 1,
+    boxes: [
+      { id: 'a', frames: 72, exact: true, cut: true, prompt: 'Clip 1.', seed: 1 },
+      { id: 'b', frames: 72, exact: true, cut: true, prompt: 'Clip 2.', seed: 2 },
+    ],
+  };
+  const host = {
+    text: JSON.stringify(doc),
+    read() { return this.text; },
+    write(v) { this.text = v; },
+    context: () => 39,
+    connected: () => ({ images: [], audios: [] }),
+    viewUrl: (f) => `/view?filename=${f.filename}`,
+    changed() {},
+    undoStep() {},
+    history: { canUndo: false, canRedo: false, entries: [], index: 0, endGroup() {} },
+    watch: () => ({ running: false, preview: null }),
+    runningBox: () => null,
+    title: () => 'Preset Test',
+    titleOf: (id) => id,
+    savedBar: document.createElement('span'),
+  };
+  const editor = new TimelineEditor(host);
+  host.editor = editor;
+  const studio = new Studio();
+  studio.host = host;
+  studio.root.hidden = false;
+  document.body.append(studio.root);
+  studio.borrow();
+  studio.refresh();
+
+  try {
+    let splitCalls = 0;
+    studio.splitAtPlayhead = () => { splitCalls += 1; };
+
+    // Default H3 preset: S splits, B does not
+    studio.key(makeKeyEvent('b', studio.root, { code: 'KeyB' }));
+    assert.equal(splitCalls, 0);
+    studio.key(makeKeyEvent('s', studio.root, { code: 'KeyS' }));
+    assert.equal(splitCalls, 1);
+
+    // Switch to DaVinci Resolve via ShortcutsModal preset dropdown
+    studio.openShortcuts();
+    assert.ok(studio.shortcutsModal.presetSelect, 'preset select exists');
+    studio.shortcutsModal.presetSelect.value = 'davinci-resolve';
+    studio.shortcutsModal.presetSelect.dispatchEvent({ type: 'change', target: studio.shortcutsModal.presetSelect });
+
+    assert.equal(studio.getShortcutPrefs().presetId, 'davinci-resolve');
+    assert.equal(loadShortcutPrefs().presetId, 'davinci-resolve');
+    assert.equal(studio.root.dataset.shortcutPreset, 'davinci-resolve');
+    // Modal keycap badge for split reflects 'B'
+    const splitKeycap = findAll(studio.shortcutsModal.gridEl, (n) => n.dataset?.keycapAction === 'split')[0];
+    assert.ok(splitKeycap);
+    assert.equal(splitKeycap.textContent, 'B');
+    // Transport seam loop tooltip reflects '/' in Resolve preset
+    const seamBtn = studio.transport.actionButtons?.get?.('audition-seam');
+    if (seamBtn) assert.match(seamBtn.title, /\(\/\)/);
+    studio.shortcutsModal.close();
+
+    // Dispatch in DaVinci Resolve: B splits, old S does NOT split
+    splitCalls = 0;
+    studio.key(makeKeyEvent('s', studio.root, { code: 'KeyS' }));
+    assert.equal(splitCalls, 0, 'Old S must not split under DaVinci Resolve preset');
+    studio.key(makeKeyEvent('b', studio.root, { code: 'KeyB' }));
+    assert.equal(splitCalls, 1, 'B splits under DaVinci Resolve preset');
+
+    // Switch to Premiere Pro: C splits, Shift+E toggles disable
+    studio.setShortcutPreset('premiere-pro', { announce: false });
+    splitCalls = 0;
+    studio.key(makeKeyEvent('b', studio.root, { code: 'KeyB' }));
+    assert.equal(splitCalls, 0);
+    studio.key(makeKeyEvent('c', studio.root, { code: 'KeyC' }));
+    assert.equal(splitCalls, 1, 'C splits under Premiere Pro preset');
+    assert.equal(Boolean(editor.state.boxes[0].disabled), false);
+    studio.key(makeKeyEvent('E', studio.root, { shiftKey: true, code: 'KeyE' }));
+    assert.equal(editor.state.boxes[0].disabled, true, 'Shift+E toggles disable under Premiere Pro preset');
+
+    // Switch to Final Cut Pro: B splits, V toggles disable, Ctrl+P jumps timecode
+    studio.setShortcutPreset('final-cut-pro', { announce: false });
+    splitCalls = 0;
+    studio.key(makeKeyEvent('b', studio.root, { code: 'KeyB' }));
+    assert.equal(splitCalls, 1, 'B splits under Final Cut Pro preset');
+    studio.key(makeKeyEvent('v', studio.root, { code: 'KeyV' }));
+    assert.equal(Boolean(editor.state.boxes[0].disabled), false, 'V toggles disable under Final Cut Pro preset');
+    const ctrlP = makeKeyEvent('p', studio.root, { ctrlKey: true, code: 'KeyP' });
+    studio.key(ctrlP);
+    assert.equal(ctrlP.defaultPrevented, true, 'Ctrl+P opens timecode jump under Final Cut Pro preset');
+    assert.equal(studio.transport.isEditingTimecode(), true);
+    studio.transport.closeTimecodeInput();
+  } finally {
+    studio.giveBack();
+    editor.destroy();
+  }
+});
+
+test('Inline key capture, conflict resolution (Cancel/Reassign/Swap), cross-scope isolation, reset, JSON import/export, and WCAG 2.1.4 on remapped keys', async () => {
+  setupStudioDom();
+  const store = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+  };
+  const [{ Studio }, { TimelineEditor }, { exportKeymapJson, loadShortcutPrefs, matchesActionShortcut }] = await Promise.all([
+    import('../../web/h3c_studio.mjs'),
+    import('../../web/h3c_timeline_editor.mjs'),
+    import('../../web/h3c_shortcuts.mjs'),
+  ]);
+
+  const doc = {
+    version: 1,
+    boxes: [{ id: 'a', frames: 72, exact: true, cut: true, prompt: 'Clip 1.', seed: 1 }],
+  };
+  const host = {
+    text: JSON.stringify(doc),
+    read() { return this.text; },
+    write(v) { this.text = v; },
+    context: () => 39,
+    connected: () => ({ images: [], audios: [] }),
+    viewUrl: (f) => `/view?filename=${f.filename}`,
+    changed() {},
+    undoStep() {},
+    history: { canUndo: false, canRedo: false, entries: [], index: 0, endGroup() {} },
+    watch: () => ({ running: false, preview: null }),
+    runningBox: () => null,
+    title: () => 'Remap Test',
+    titleOf: (id) => id,
+    savedBar: document.createElement('span'),
+  };
+  const editor = new TimelineEditor(host);
+  host.editor = editor;
+  const studio = new Studio();
+  studio.host = host;
+  studio.root.hidden = false;
+  document.body.append(studio.root);
+  studio.borrow();
+  studio.refresh();
+
+  try {
+    studio.openShortcuts();
+    const modal = studio.shortcutsModal;
+
+    // 1) Start capture on split -> Esc cancels capture WITHOUT closing modal; Tab passes through
+    assert.equal(modal.startCapture('split'), true);
+    assert.equal(modal.isCapturing(), true);
+    assert.match(modal.liveStatusEl.textContent, /Press a new key/i);
+
+    const tabEv = makeKeyEvent('Tab', modal.dialog, { code: 'Tab' });
+    document.dispatchEvent(tabEv);
+    assert.equal(tabEv.defaultPrevented, false, 'Tab must pass through during capture');
+    assert.equal(modal.isCapturing(), true);
+
+    const escEv = makeKeyEvent('Escape', modal.dialog, { code: 'Escape' });
+    document.dispatchEvent(escEv);
+    assert.equal(modal.isCapturing(), false, 'Esc cancels capture');
+    assert.equal(modal.isOpen, true, 'Esc during capture must NOT close modal');
+    assert.match(modal.liveStatusEl.textContent, /cancelled/i);
+
+    // 2) Capture a new chord (Ctrl+Shift+B) for split -> saves, persists, shows (Modified) & per-row Reset
+    assert.equal(modal.startCapture('split'), true);
+    document.dispatchEvent(makeKeyEvent('B', modal.dialog, { ctrlKey: true, shiftKey: true, code: 'KeyB' }));
+    assert.equal(modal.isCapturing(), false);
+    assert.deepEqual(studio.getShortcutPrefs().overrides.split, { key: 'b', code: 'KeyB', mod: true, shift: true });
+    assert.deepEqual(loadShortcutPrefs().overrides.split, { key: 'b', code: 'KeyB', mod: true, shift: true });
+    const activeOpt = modal.presetSelect.childNodes.find((o) => o.value === 'h3-default');
+    assert.match(activeOpt.textContent, /\(Modified\)/);
+    assert.equal(modal.resetPresetButton.disabled, false);
+    const resetSplitBtn = findAll(modal.gridEl, (n) => n.dataset?.resetAction === 'split')[0];
+    assert.ok(resetSplitBtn, 'Per-row reset button appears for customized action');
+
+    // 3) Backspace unbinds action -> renders Unbound and suppresses key
+    assert.equal(modal.startCapture('split'), true);
+    document.dispatchEvent(makeKeyEvent('Backspace', modal.dialog, { code: 'Backspace' }));
+    assert.equal(studio.getShortcutPrefs().overrides.split, null);
+    const unboundKeycap = findAll(modal.gridEl, (n) => n.dataset?.keycapAction === 'split')[0];
+    assert.match(unboundKeycap.textContent, /Unbound/);
+
+    // 4) Per-row reset restores split to H3 Default ('S')
+    const resetBtnAfterUnbind = findAll(modal.gridEl, (n) => n.dataset?.resetAction === 'split')[0];
+    assert.ok(resetBtnAfterUnbind);
+    resetBtnAfterUnbind.click();
+    assert.equal(studio.getShortcutPrefs().overrides.split, undefined);
+    assert.equal(modal.resetPresetButton.disabled, true);
+
+    // 5) Same-scope conflict: bind split to Ctrl+K (openProjectLibrary) -> Cancel, Reassign, Swap
+    assert.equal(modal.startCapture('split'), true);
+    document.dispatchEvent(makeKeyEvent('k', modal.dialog, { ctrlKey: true, code: 'KeyK' }));
+    assert.ok(modal.pendingConflict, 'Conflict banner appears when binding split to Ctrl+K');
+    assert.equal(modal.pendingConflict.conflicts[0].actionId, 'openProjectLibrary');
+    assert.ok(findAll(modal.gridEl, (n) => n.classList?.contains?.('h3c-sc-conflict')).length === 1);
+
+    // Cancel leaves both unchanged
+    modal.resolveConflict('cancel');
+    assert.equal(modal.pendingConflict, null);
+    assert.equal(studio.getShortcutPrefs().overrides.split, undefined);
+    assert.equal(studio.getShortcutPrefs().overrides.openProjectLibrary, undefined);
+
+    // Swap exchanges split ('s') and openProjectLibrary ('Ctrl+K')
+    assert.equal(modal.startCapture('split'), true);
+    document.dispatchEvent(makeKeyEvent('k', modal.dialog, { ctrlKey: true, code: 'KeyK' }));
+    modal.resolveConflict('swap');
+    assert.equal(modal.pendingConflict, null);
+    assert.deepEqual(studio.getShortcutPrefs().overrides.split, { key: 'k', code: 'KeyK', mod: true });
+    assert.deepEqual(studio.getShortcutPrefs().overrides.openProjectLibrary, { key: 's', code: 'KeyS' });
+
+    // Reset all preserves shortcutMode ('modifier')
+    studio.setShortcutMode('modifier', { announce: false });
+    modal.resetPresetButton.click();
+    assert.deepEqual(studio.getShortcutPrefs().overrides, {});
+    assert.equal(studio.getShortcutPrefs().mode, 'modifier', 'Reset to preset preserves shortcutMode');
+    studio.setShortcutMode('single', { announce: false });
+
+    // Reassign moves Ctrl+K to split and unbinds openProjectLibrary
+    assert.equal(modal.startCapture('split'), true);
+    document.dispatchEvent(makeKeyEvent('k', modal.dialog, { ctrlKey: true, code: 'KeyK' }));
+    modal.resolveConflict('reassign');
+    assert.deepEqual(studio.getShortcutPrefs().overrides.split, { key: 'k', code: 'KeyK', mod: true });
+    assert.equal(studio.getShortcutPrefs().overrides.openProjectLibrary, null);
+
+    // 6) Cross-scope isolation: Take Compare tab can bind tcSwapAB to Ctrl+K with ZERO conflict against studio!
+    modal.setScope('takeCompare');
+    assert.equal(modal.scope, 'takeCompare');
+    const tcSwapKeycap = findAll(modal.gridEl, (n) => n.dataset?.keycapAction === 'tcSwapAB')[0];
+    assert.ok(tcSwapKeycap, 'Take Compare actions render in takeCompare tab');
+    assert.equal(modal.startCapture('tcSwapAB'), true);
+    document.dispatchEvent(makeKeyEvent('k', modal.dialog, { ctrlKey: true, code: 'KeyK' }));
+    assert.equal(modal.pendingConflict, null, 'Cross-scope binding must not conflict with studio scope');
+    assert.deepEqual(studio.getShortcutPrefs().overrides.tcSwapAB, { key: 'k', code: 'KeyK', mod: true });
+    assert.equal(matchesActionShortcut(makeKeyEvent('k', studio.root, { ctrlKey: true, code: 'KeyK' }), 'tcSwapAB', studio.getShortcutPrefs(), 'takeCompare'), true);
+
+    // 7) JSON export & import (valid and invalid)
+    const exported = exportKeymapJson(studio.getShortcutPrefs());
+    studio.setShortcutPreset('davinci-resolve', { announce: false });
+    assert.equal(studio.getShortcutPrefs().presetId, 'davinci-resolve');
+    const badRes = modal.importKeymapText('{not-json');
+    assert.equal(badRes.ok, false);
+    assert.equal(studio.getShortcutPrefs().presetId, 'davinci-resolve', 'Invalid import must not corrupt current prefs');
+    const goodRes = modal.importKeymapText(exported);
+    assert.equal(goodRes.ok, true);
+    assert.equal(studio.getShortcutPrefs().presetId, 'h3-default');
+    assert.deepEqual(studio.getShortcutPrefs().overrides.tcSwapAB, { key: 'k', code: 'KeyK', mod: true });
+
+    // 8) WCAG 2.2 SC 2.1.4 enforcement on remapped single-character keys in BOTH studio and takeCompare scopes
+    studio.setShortcutOverride('split', { key: 'x', code: 'KeyX' }, { announce: false });
+    studio.setShortcutOverride('tcSwapAB', { key: 'z', code: 'KeyZ' }, { announce: false });
+    modal.close();
+
+    // Single mode: bare x / z match
+    studio.setShortcutMode('single', { announce: false });
+    assert.equal(matchesActionShortcut(makeKeyEvent('x', studio.root, { code: 'KeyX' }), 'split', studio.getShortcutPrefs(), 'studio'), true);
+    assert.equal(matchesActionShortcut(makeKeyEvent('z', studio.root, { code: 'KeyZ' }), 'tcSwapAB', studio.getShortcutPrefs(), 'takeCompare'), true);
+
+    // Modifier mode: bare x / z blocked; Alt+Shift+X / Alt+Shift+Z match
+    studio.setShortcutMode('modifier', { announce: false });
+    assert.equal(matchesActionShortcut(makeKeyEvent('x', studio.root, { code: 'KeyX' }), 'split', studio.getShortcutPrefs(), 'studio'), false);
+    assert.equal(matchesActionShortcut(makeKeyEvent('X', studio.root, { altKey: true, shiftKey: true, code: 'KeyX' }), 'split', studio.getShortcutPrefs(), 'studio'), true);
+    assert.equal(matchesActionShortcut(makeKeyEvent('z', studio.root, { code: 'KeyZ' }), 'tcSwapAB', studio.getShortcutPrefs(), 'takeCompare'), false);
+    assert.equal(matchesActionShortcut(makeKeyEvent('Z', studio.root, { altKey: true, shiftKey: true, code: 'KeyZ' }), 'tcSwapAB', studio.getShortcutPrefs(), 'takeCompare'), true);
+
+    // Off mode: both bare and Alt+Shift blocked
+    studio.setShortcutMode('off', { announce: false });
+    assert.equal(matchesActionShortcut(makeKeyEvent('x', studio.root, { code: 'KeyX' }), 'split', studio.getShortcutPrefs(), 'studio'), false);
+    assert.equal(matchesActionShortcut(makeKeyEvent('X', studio.root, { altKey: true, shiftKey: true, code: 'KeyX' }), 'split', studio.getShortcutPrefs(), 'studio'), false);
+    assert.equal(matchesActionShortcut(makeKeyEvent('z', studio.root, { code: 'KeyZ' }), 'tcSwapAB', studio.getShortcutPrefs(), 'takeCompare'), false);
+    assert.equal(matchesActionShortcut(makeKeyEvent('Z', studio.root, { altKey: true, shiftKey: true, code: 'KeyZ' }), 'tcSwapAB', studio.getShortcutPrefs(), 'takeCompare'), false);
+  } finally {
+    studio.giveBack();
+    editor.destroy();
+  }
+});
+
 test('ShortcutsModal registers Add volume keyframe at playhead command, documents Alt/Option+click, and inserts keyframe on selected audio clip', async () => {
   const doc = {
     version: 1,
@@ -1142,3 +1478,461 @@ test('ShortcutsModal registers Add volume keyframe at playhead command, document
   studio.giveBack();
   editor.destroy();
 });
+
+test('PR #733 review: modifier mode across all 4 presets & Take Compare 1/2/3, shifted ?/< / >, dead keys, prototype safety, and formatActionCombos/skipInModifierMode', async () => {
+  const {
+    DEFAULT_KEYMAP,
+    KEYMAP_PRESET_IDS,
+    bindingFromKeyboardEvent,
+    findBindingConflicts,
+    formatActionCombos,
+    formatBindingKeys,
+    formatShortcutHint,
+    getEffectiveBinding,
+    matchesActionShortcut,
+    normalizeShortcutPrefs,
+    parseKeymapJson,
+    sanitizeBinding,
+  } = await import('../../web/h3c_shortcuts.mjs');
+
+  // 1) All 4 presets have zero intra-scope conflicts in BOTH single and modifier modes
+  for (const mode of ['single', 'modifier']) {
+    for (const presetId of KEYMAP_PRESET_IDS) {
+      const prefs = normalizeShortcutPrefs({ mode, presetId, overrides: {} });
+      for (const action of Object.values(DEFAULT_KEYMAP)) {
+        const { binding } = getEffectiveBinding(action.id, prefs);
+        if (!binding) continue;
+        const conflicts = findBindingConflicts(action.id, binding, prefs, action.scope);
+        assert.deepEqual(
+          conflicts,
+          [],
+          `Preset "${presetId}" (${mode} mode) has conflict for "${action.id}" (${action.scope}): ${JSON.stringify(conflicts)}`,
+        );
+      }
+    }
+  }
+
+  // 2) Take Compare 1/2/3 and NLE presets match in modifier mode (Alt+Shift with shifted ASCII chars)
+  const modDefault = normalizeShortcutPrefs({ mode: 'modifier', presetId: 'h3-default', overrides: {} });
+  assert.equal(matchesActionShortcut({ key: '!', code: 'Digit1', altKey: true, shiftKey: true }, 'tcModeSide', modDefault, 'takeCompare'), true);
+  assert.equal(matchesActionShortcut({ key: '@', code: 'Digit2', altKey: true, shiftKey: true }, 'tcModeWipe', modDefault, 'takeCompare'), true);
+  assert.equal(matchesActionShortcut({ key: '#', code: 'Digit3', altKey: true, shiftKey: true }, 'tcModeFlip', modDefault, 'takeCompare'), true);
+
+  const modResolve = normalizeShortcutPrefs({ mode: 'modifier', presetId: 'davinci-resolve', overrides: {} });
+  assert.equal(matchesActionShortcut({ key: 'F', code: 'KeyF', altKey: true, shiftKey: true }, 'matchFrame', modResolve, 'studio'), true);
+  assert.equal(matchesActionShortcut({ key: 'R', code: 'KeyR', altKey: true, shiftKey: true }, 'frameCapture', modResolve, 'studio'), true);
+  assert.equal(matchesActionShortcut({ key: 'A', code: 'KeyA', altKey: true, shiftKey: true }, 'auditionSeam', modResolve, 'studio'), true);
+  assert.equal(matchesActionShortcut({ key: '?', code: 'Slash', altKey: true, shiftKey: true }, 'help', modResolve, 'studio'), true);
+  assert.equal(matchesActionShortcut({ key: '?', code: 'Slash', altKey: true, shiftKey: true }, 'auditionSeam', modResolve, 'studio'), false);
+
+  const modPremiere = normalizeShortcutPrefs({ mode: 'modifier', presetId: 'premiere-pro', overrides: {} });
+  assert.equal(matchesActionShortcut({ key: 'F', code: 'KeyF', altKey: true, shiftKey: true }, 'matchFrame', modPremiere, 'studio'), true);
+  assert.equal(matchesActionShortcut({ key: 'R', code: 'KeyR', altKey: true, shiftKey: true }, 'frameCapture', modPremiere, 'studio'), true);
+  assert.equal(matchesActionShortcut({ key: 'M', code: 'KeyM', altKey: true, shiftKey: true }, 'marker', modPremiere, 'studio'), true);
+  assert.equal(matchesActionShortcut({ key: 'N', code: 'KeyN', altKey: true, shiftKey: true }, 'nextMarker', modPremiere, 'studio'), true);
+
+  const modFcp = normalizeShortcutPrefs({ mode: 'modifier', presetId: 'final-cut-pro', overrides: {} });
+  assert.equal(matchesActionShortcut({ key: ':', code: 'Semicolon', altKey: true, shiftKey: true }, 'prevCut', modFcp, 'studio'), true);
+  assert.equal(matchesActionShortcut({ key: '"', code: 'Quote', altKey: true, shiftKey: true }, 'nextCut', modFcp, 'studio'), true);
+
+  // findBindingConflicts detects modifier-mode collisions (e.g. Shift+I vs I in modifier mode)
+  const modConflicts = findBindingConflicts('split', { key: 'i', code: 'KeyI', shift: true }, modDefault, 'studio');
+  assert.equal(modConflicts.some((c) => c.actionId === 'markIn'), true, 'modifier mode detects Shift+I colliding with markIn (I)');
+
+  // 3) Capturing or sanitizing ?, <, > preserves shift:true + allowUnshiftedExactKey:true so bindings stay live
+  for (const [key, code] of [['?', 'Slash'], ['<', 'Comma'], ['>', 'Period']]) {
+    const captured = bindingFromKeyboardEvent({ key, code, shiftKey: true });
+    assert.equal(captured?.key, key);
+    assert.equal(captured?.shift, true, `captured "${key}" preserves shift: true`);
+    assert.equal(captured?.allowUnshiftedExactKey, true);
+    const prefsWithShifted = normalizeShortcutPrefs({ mode: 'single', presetId: 'h3-default', overrides: { split: captured } });
+    assert.equal(matchesActionShortcut({ key, code, shiftKey: true }, 'split', prefsWithShifted, 'studio'), true, `shifted "${key}" matches`);
+    assert.equal(matchesActionShortcut({ key, code, shiftKey: false }, 'split', prefsWithShifted, 'studio'), true, `unshifted exact "${key}" matches`);
+    assert.deepEqual(formatBindingKeys(captured, 'single').keys, [key], `display suppresses redundant Shift+ for "${key}"`);
+  }
+  const sanitizedQ = sanitizeBinding({ key: '?', code: 'Slash' });
+  assert.equal(sanitizedQ?.shift, true);
+  assert.equal(sanitizedQ?.allowUnshiftedExactKey, true);
+
+  // 4) Dead/unidentified keys and unknown multi-char strings are rejected
+  for (const badKey of ['Dead', 'Unidentified', 'Process', 'Compose', 'AudioVolumeMute', 'BogusKey']) {
+    assert.equal(bindingFromKeyboardEvent({ key: badKey, code: 'KeyA' }), null, `bindingFromKeyboardEvent rejects "${badKey}"`);
+    assert.equal(sanitizeBinding({ key: badKey }), undefined, `sanitizeBinding rejects "${badKey}"`);
+  }
+  assert.equal(bindingFromKeyboardEvent({ key: 'Dead', code: 'KeyE', altKey: true }), null, 'macOS Option+Dead rejected');
+
+  // 5) Prototype-key safety on untrusted JSON & corrupt prefs
+  const protoJson = parseKeymapJson(JSON.stringify({
+    version: 2,
+    presetId: 'h3-default',
+    mode: 'single',
+    overrides: {
+      toString: { key: 'x', code: 'KeyX' },
+      constructor: { key: 'y', code: 'KeyY' },
+      valueOf: null,
+    },
+  }));
+  assert.equal(protoJson.ok, true);
+  assert.deepEqual(protoJson.prefs.overrides, {});
+  assert.equal(getEffectiveBinding('toString', protoJson.prefs).source, 'missing');
+  assert.equal(getEffectiveBinding('constructor', protoJson.prefs).source, 'missing');
+  assert.equal(matchesActionShortcut({ key: 'x', code: 'KeyX' }, 'toString', protoJson.prefs, 'studio'), false);
+  assert.equal(formatShortcutHint('constructor', protoJson.prefs), '');
+
+  // 6) commandPalette is non-remappable, altBindings are deduped, and skipInModifierMode hides in modifier mode
+  const cmdPalAttempt = normalizeShortcutPrefs({
+    mode: 'single',
+    presetId: 'h3-default',
+    overrides: { commandPalette: { key: 'p', code: 'KeyP', mod: true } },
+  });
+  assert.equal(cmdPalAttempt.overrides.commandPalette, undefined);
+  assert.equal(DEFAULT_KEYMAP.commandPalette.remappable, false);
+
+  const dupRedoPrefs = normalizeShortcutPrefs({
+    mode: 'single',
+    presetId: 'h3-default',
+    overrides: { redo: { key: 'y', code: 'KeyY', mod: true } },
+  });
+  const redoCombos = formatActionCombos('redo', dupRedoPrefs);
+  assert.deepEqual(redoCombos.combos, [['Ctrl', 'Y']], 'duplicate Ctrl+Y altBinding is deduplicated');
+
+  const trackLockModCombos = formatActionCombos('toggleTrackLock', modDefault);
+  assert.deepEqual(trackLockModCombos.combos, [['Alt', 'L']], 'Alt+Shift+L altBinding hidden in modifier mode');
+  assert.equal(formatBindingKeys({ key: 'l', code: 'KeyL', alt: true, shift: true, skipInModifierMode: true }, 'modifier').disabled, true);
+});
+
+test('PR #733 review: undo/redo independence, searchTimeline editable guard, Space pass-through decoupling, full 16-action takeCompare dispatch, tooltip propagation, and capture cancel', async () => {
+  setupStudioDom();
+  const store = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+  };
+  const [{ Studio }, { TimelineEditor }, { ComparePlayer }] = await Promise.all([
+    import('../../web/h3c_studio.mjs'),
+    import('../../web/h3c_timeline_editor.mjs'),
+    import('../../web/h3c_compare_player.mjs'),
+  ]);
+
+  const doc = {
+    version: 1,
+    boxes: [
+      { id: 'a', frames: 72, exact: true, cut: true, prompt: 'Clip 1.', seed: 1 },
+      { id: 'b', frames: 72, exact: true, cut: true, prompt: 'Clip 2.', seed: 2 },
+    ],
+  };
+  let undoCalls = 0;
+  let redoCalls = 0;
+  const host = {
+    text: JSON.stringify(doc),
+    read() { return this.text; },
+    write(v) { this.text = v; },
+    context: () => 39,
+    connected: () => ({ images: [], audios: [] }),
+    viewUrl: (f) => `/view?filename=${f.filename}`,
+    changed() {},
+    undoStep() {},
+    undo() { undoCalls += 1; },
+    redo() { redoCalls += 1; },
+    history: { canUndo: true, canRedo: true, entries: [], index: 0, endGroup() {} },
+    watch: () => ({ running: false, preview: null }),
+    runningBox: () => null,
+    title: () => 'Review Test',
+    titleOf: (id) => id,
+    savedBar: document.createElement('span'),
+  };
+  const editor = new TimelineEditor(host);
+  host.editor = editor;
+  const studio = new Studio();
+  studio.host = host;
+  studio.root.hidden = false;
+  document.body.append(studio.root);
+  studio.borrow();
+  studio.refresh();
+
+  try {
+    // 1) Customizing undo leaves default redo intact, and Ctrl+Z can be bound to another action (split)
+    let splitCalls = 0;
+    studio.splitAtPlayhead = () => { splitCalls += 1; };
+    studio.setShortcutOverride('undo', { key: 'u', code: 'KeyU', mod: true }, { announce: false });
+    studio.setShortcutOverride('split', { key: 'z', code: 'KeyZ', mod: true }, { announce: false });
+
+    studio.key(makeKeyEvent('y', studio.root, { ctrlKey: true, code: 'KeyY' }));
+    assert.equal(redoCalls, 1, 'default Ctrl+Y redo still works when only undo is customized');
+    studio.key(makeKeyEvent('u', studio.root, { ctrlKey: true, code: 'KeyU' }));
+    assert.equal(undoCalls, 1, 'custom Ctrl+U undo fires');
+    studio.key(makeKeyEvent('z', studio.root, { ctrlKey: true, code: 'KeyZ' }));
+    assert.equal(splitCalls, 1, 'Ctrl+Z fires remapped split instead of being swallowed by early return');
+
+    // Inside editable input, Ctrl+Z stops propagation and does NOT fire remapped split
+    const textInput = document.createElement('input');
+    textInput.type = 'text';
+    studio.root.append(textInput);
+    const editCtrlZ = makeKeyEvent('z', textInput, { ctrlKey: true, code: 'KeyZ' });
+    studio.key(editCtrlZ);
+    assert.equal(splitCalls, 1, 'Ctrl+Z inside editable input does not fire remapped split');
+    assert.equal(editCtrlZ._stopped, true, 'Ctrl+Z inside editable input still stops propagation');
+
+    // 2) Remapped single-key searchTimeline does NOT fire while typing in editable input
+    let searchFocused = 0;
+    const origFocusSearch = editor.timelineIndex.focusSearch.bind(editor.timelineIndex);
+    editor.timelineIndex.focusSearch = () => { searchFocused += 1; };
+    studio.setShortcutOverride('searchTimeline', { key: '/', code: 'Slash' }, { announce: false });
+    studio.key(makeKeyEvent('/', textInput, { code: 'Slash' }));
+    assert.equal(searchFocused, 0, 'remapped plain-key searchTimeline must not steal focus from editable input');
+    studio.key(makeKeyEvent('/', studio.root, { code: 'Slash' }));
+    assert.equal(searchFocused, 1, 'remapped plain-key searchTimeline fires outside editable input');
+    editor.timelineIndex.focusSearch = origFocusSearch;
+
+    // 3) Native Space pass-through is coupled to unmodified Space, not togglePlayback
+    const btn = document.createElement('button');
+    studio.root.append(btn);
+    studio.setShortcutOverride('split', { key: ' ', code: 'Space' }, { announce: false });
+    studio.setShortcutOverride('togglePlayback', { key: 'Enter', code: 'Enter' }, { announce: false });
+    let playCalls = 0;
+    studio.togglePlayback = () => { playCalls += 1; };
+    const spaceOnBtn = makeKeyEvent(' ', btn, { code: 'Space' });
+    studio.key(spaceOnBtn);
+    assert.equal(splitCalls, 1, 'Space on native button passes through even when split is bound to Space');
+    assert.equal(spaceOnBtn.defaultPrevented, false);
+    studio.key(makeKeyEvent('Enter', btn, { code: 'Enter' }));
+    assert.equal(playCalls, 1, 'togglePlayback remapped to Enter is not blocked by shouldNativeSpacePassThrough');
+
+    // Reset overrides before testing compare & tooltips
+    studio.resetShortcutsToPreset({ announce: false });
+
+    // 4) Tooltip propagation to Compact Inspector, Expanded Timeline, Transport Clear Range, and ComparePlayer
+    studio.setShortcutPreset('premiere-pro', { announce: false });
+    assert.match(studio.transport.clearRangeButton.title, /Ctrl\+Shift\+X/, 'clearRangeButton tooltip updates for Premiere Pro');
+    assert.match(editor.clipEnabledRow.title, /Shift\+E/, 'Compact Inspector tooltip updates for Premiere Pro');
+    if (editor.expandedTimeline?._ctxDisableBtn) {
+      assert.match(editor.expandedTimeline._ctxDisableBtn.title, /Shift\+E/, 'Expanded Timeline disable button tooltip updates for Premiere Pro');
+    }
+
+    const cmp = new ComparePlayer({
+      srcA: 'a.mp4',
+      srcB: 'b.mp4',
+      leadIn: { available: true, url: 'prev.mp4', durationSec: 1.0, clipNumber: 1 },
+      shortcutPrefs: studio.getShortcutPrefs(),
+    });
+    studio.comparePlayer = cmp;
+    studio.setShortcutOverride('tcSwapAB', { key: 'w', code: 'KeyW' }, { announce: false });
+    studio.setShortcutOverride('tcToggleMute', { key: 'u', code: 'KeyU' }, { announce: false });
+    studio.setShortcutOverride('tcTogglePlay', { key: 'k', code: 'KeyK' }, { announce: false });
+    assert.match(cmp.swapButton.title, /\(W\)/, 'ComparePlayer swapButton tooltip updates on override');
+    assert.match(cmp.audioMuteButton.title, /\(U\)/, 'ComparePlayer audioMuteButton tooltip updates on override');
+    assert.match(cmp.playButton.title, /\(K\)/, 'ComparePlayer playButton tooltip updates on override');
+
+    // 5) All 16 takeCompare actions dispatch through studio.key() in compare view before studio scope
+    studio.resetShortcutsToPreset({ announce: false });
+    studio.setShortcutPreset('h3-default', { announce: false });
+    studio.view = 'compare';
+    studio.focusPage = null;
+    const calls = [];
+    studio.togglePlayback = () => calls.push('tcTogglePlay');
+    studio.stepFrames = (n) => calls.push(`step:${n}`);
+    studio.toggleLoop = () => calls.push('tcToggleLoop');
+    studio.shuttle = (dir) => calls.push(`shuttle:${dir}`);
+    editor.setRangeIn = () => calls.push('tcMarkIn');
+    editor.setRangeOut = () => calls.push('tcMarkOut');
+    editor.clearRange = () => calls.push('tcClearRange');
+    cmp.setLayout = (l) => calls.push(`layout:${l}`);
+    cmp.flipAB = () => calls.push('tcFlipAB');
+    cmp.toggleSwap = () => calls.push('tcSwapAB');
+    cmp.toggleLeadIn = () => calls.push('tcToggleLeadIn');
+    cmp.setAudioSource = (s) => calls.push(`audio:${s}`);
+
+    // L triggers tcToggleLoop (NOT studio shuttleForward!)
+    studio.key(makeKeyEvent('l', studio.root, { code: 'KeyL' }));
+    studio.key(makeKeyEvent(' ', studio.root, { code: 'Space' }));
+    studio.key(makeKeyEvent(',', studio.root, { code: 'Comma' }));
+    studio.key(makeKeyEvent('.', studio.root, { code: 'Period' }));
+    studio.key(makeKeyEvent('<', studio.root, { shiftKey: true, code: 'Comma' }));
+    studio.key(makeKeyEvent('>', studio.root, { shiftKey: true, code: 'Period' }));
+    studio.key(makeKeyEvent('1', studio.root, { code: 'Digit1' }));
+    studio.key(makeKeyEvent('2', studio.root, { code: 'Digit2' }));
+    studio.key(makeKeyEvent('3', studio.root, { code: 'Digit3' }));
+    studio.key(makeKeyEvent('f', studio.root, { code: 'KeyF' }));
+    studio.key(makeKeyEvent('s', studio.root, { code: 'KeyS' }));
+    studio.key(makeKeyEvent('p', studio.root, { code: 'KeyP' }));
+    studio.key(makeKeyEvent('m', studio.root, { code: 'KeyM' }));
+    studio.key(makeKeyEvent('i', studio.root, { code: 'KeyI' }));
+    studio.key(makeKeyEvent('o', studio.root, { code: 'KeyO' }));
+    studio.key(makeKeyEvent('x', studio.root, { altKey: true, code: 'KeyX' }));
+
+    assert.deepEqual(calls, [
+      'tcToggleLoop',
+      'tcTogglePlay',
+      'step:-1',
+      'step:1',
+      'step:-17',
+      'step:17',
+      'layout:side-by-side',
+      'layout:wipe',
+      'layout:flip',
+      'tcFlipAB',
+      'tcSwapAB',
+      'tcToggleLeadIn',
+      'audio:mute',
+      'tcMarkIn',
+      'tcMarkOut',
+      'tcClearRange',
+    ]);
+
+    // Help (?) still opens ShortcutsModal while in compare view
+    studio.key(makeKeyEvent('?', studio.root, { shiftKey: true, code: 'Slash' }));
+    assert.equal(studio.shortcutsModal.isOpen, true, 'help (?) stays active in compare view');
+
+    // 6) Clicking empty dialog space or focusing searchInput cancels active key capture
+    const modal = studio.shortcutsModal;
+    assert.equal(modal.startCapture('split'), true);
+    assert.equal(modal.isCapturing(), true);
+    modal.searchInput.dispatchEvent({ type: 'focus', target: modal.searchInput });
+    assert.equal(modal.isCapturing(), false, 'focusing searchInput cancels capture');
+
+    assert.equal(modal.startCapture('split'), true);
+    assert.equal(modal.isCapturing(), true);
+    modal.dialog.dispatchEvent({ type: 'click', target: modal.bodyEl, preventDefault() {}, stopPropagation() {} });
+    assert.equal(modal.isCapturing(), false, 'clicking empty modal space cancels capture');
+    modal.close();
+    cmp.destroy();
+  } finally {
+    studio.giveBack();
+    editor.destroy();
+  }
+});
+
+test('PR #733 Round 2 review: takeCompare beats Ctrl+K/F/Z/Y, Space pass-through guards all actions, custom Ctrl+Y beats default redo, and getShortcutPrefs is memoized', async () => {
+  setupStudioDom();
+  const store = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+  };
+  const [{ Studio }, { TimelineEditor }, { ComparePlayer }] = await Promise.all([
+    import('../../web/h3c_studio.mjs'),
+    import('../../web/h3c_timeline_editor.mjs'),
+    import('../../web/h3c_compare_player.mjs'),
+  ]);
+
+  const doc = {
+    version: 1,
+    boxes: [
+      { id: 'a', frames: 72, exact: true, cut: true, prompt: 'Clip 1.', seed: 1 },
+    ],
+  };
+  const events = [];
+  const host = {
+    text: JSON.stringify(doc),
+    read() { return this.text; },
+    write(v) { this.text = v; },
+    context: () => 39,
+    connected: () => ({ images: [], audios: [] }),
+    viewUrl: (f) => `/view?filename=${f.filename}`,
+    changed() {},
+    undoStep() {},
+    undo() { events.push('undo'); },
+    redo() { events.push('redo'); },
+    history: { canUndo: true, canRedo: true, entries: [], index: 0, endGroup() {} },
+    watch: () => ({ running: false, preview: null }),
+    runningBox: () => null,
+    title: () => 'Round 2 Test',
+    titleOf: (id) => id,
+    savedBar: document.createElement('span'),
+  };
+  const editor = new TimelineEditor(host);
+  host.editor = editor;
+  const studio = new Studio();
+  studio.host = host;
+  studio.root.hidden = false;
+  document.body.append(studio.root);
+  studio.borrow();
+  studio.refresh();
+
+  try {
+    // 1) Studio.getShortcutPrefs() is memoized and avoids redundant StageTransport label rewrites
+    const prefsA = studio.getShortcutPrefs();
+    const prefsB = studio.getShortcutPrefs();
+    assert.strictEqual(prefsA, prefsB, 'getShortcutPrefs returns the same memoized object across calls');
+    let transportSetCalls = 0;
+    const origSetPrefs = studio.transport.setShortcutPrefs.bind(studio.transport);
+    studio.transport.setShortcutPrefs = (p) => {
+      transportSetCalls += 1;
+      return origSetPrefs(p);
+    };
+    studio.transport.update({ frame: 1, shortcutPrefs: studio.getShortcutPrefs() });
+    studio.transport.update({ frame: 2, shortcutPrefs: studio.getShortcutPrefs() });
+    assert.equal(transportSetCalls, 0, 'StageTransport.update skips setShortcutPrefs when prefs reference is unchanged');
+    studio.setShortcutPreset('davinci-resolve', { announce: false });
+    assert.ok(transportSetCalls >= 1, 'StageTransport updates when shortcutPrefs actually changes');
+    studio.transport.setShortcutPrefs = origSetPrefs;
+    studio.setShortcutPreset('h3-default', { announce: false });
+
+    // 2) Cross-scope remaps in takeCompare (Ctrl+K, Ctrl+F, Ctrl+Z, Ctrl+Y) beat Studio scope
+    const cmp = new ComparePlayer({
+      srcA: 'a.mp4',
+      srcB: 'b.mp4',
+      shortcutPrefs: studio.getShortcutPrefs(),
+    });
+    cmp.flipAB = () => events.push('tcFlipAB');
+    cmp.toggleSwap = () => events.push('tcSwapAB');
+    cmp.toggleLeadIn = () => events.push('tcToggleLeadIn');
+    cmp.setAudioSource = (s) => events.push(`tcAudio:${s}`);
+    studio.comparePlayer = cmp;
+    studio.view = 'compare';
+    studio.focusPage = null;
+
+    editor.timelineIndex.focusSearch = () => events.push('searchTimeline');
+    studio.openLibrary = () => events.push('openProjectLibrary');
+
+    studio.setShortcutOverride('tcFlipAB', { key: 'k', code: 'KeyK', mod: true }, { announce: false });
+    studio.setShortcutOverride('tcSwapAB', { key: 'f', code: 'KeyF', mod: true }, { announce: false });
+    studio.setShortcutOverride('tcToggleLeadIn', { key: 'z', code: 'KeyZ', mod: true }, { announce: false });
+    studio.setShortcutOverride('tcToggleMute', { key: 'y', code: 'KeyY', mod: true }, { announce: false });
+
+    studio.key(makeKeyEvent('k', studio.root, { ctrlKey: true, code: 'KeyK' }));
+    studio.key(makeKeyEvent('f', studio.root, { ctrlKey: true, code: 'KeyF' }));
+    studio.key(makeKeyEvent('z', studio.root, { ctrlKey: true, code: 'KeyZ' }));
+    studio.key(makeKeyEvent('y', studio.root, { ctrlKey: true, code: 'KeyY' }));
+    assert.deepEqual(events, ['tcFlipAB', 'tcSwapAB', 'tcToggleLeadIn', 'tcAudio:mute']);
+
+    // 3) Binding searchTimeline, openProjectLibrary, undo, or redo to bare Space still honors shouldNativeSpacePassThrough
+    studio.view = 'viewer';
+    studio.comparePlayer = null;
+    events.length = 0;
+    const btn = document.createElement('button');
+    studio.root.append(btn);
+    for (const actionId of ['searchTimeline', 'openProjectLibrary', 'undo', 'redo']) {
+      studio.resetShortcutsToPreset({ announce: false });
+      studio.setShortcutOverride(actionId, { key: ' ', code: 'Space' }, { announce: false });
+      const spaceEvt = makeKeyEvent(' ', btn, { code: 'Space' });
+      studio.key(spaceEvt);
+      assert.equal(spaceEvt.defaultPrevented, false, `Space on button passes through when ${actionId} is bound to Space`);
+      assert.equal(events.length, 0, `${actionId} bound to Space does not fire on native button`);
+    }
+
+    // 4) Custom Ctrl+Y bindings (undo or another studio action like split) are not shadowed by default redo's Ctrl+Y fallback
+    studio.resetShortcutsToPreset({ announce: false });
+    studio.splitAtPlayhead = () => events.push('split');
+    studio.setShortcutOverride('undo', { key: 'y', code: 'KeyY', mod: true }, { announce: false });
+    studio.key(makeKeyEvent('y', studio.root, { ctrlKey: true, code: 'KeyY' }));
+    assert.deepEqual(events, ['undo'], 'custom Ctrl+Y undo fires ahead of default redo historyShortcut fallback');
+
+    events.length = 0;
+    studio.resetShortcutsToPreset({ announce: false });
+    studio.setShortcutOverride('split', { key: 'y', code: 'KeyY', mod: true }, { announce: false });
+    studio.key(makeKeyEvent('y', studio.root, { ctrlKey: true, code: 'KeyY' }));
+    assert.deepEqual(events, ['split'], 'custom Ctrl+Y split fires instead of being shadowed by default redo altBinding');
+
+    // Default Ctrl+Shift+Z redo still works when split claims Ctrl+Y
+    events.length = 0;
+    studio.key(makeKeyEvent('z', studio.root, { ctrlKey: true, shiftKey: true, code: 'KeyZ' }));
+    assert.deepEqual(events, ['redo'], 'default Ctrl+Shift+Z redo still works when another action claims Ctrl+Y');
+
+    cmp.destroy();
+  } finally {
+    studio.giveBack();
+    editor.destroy();
+  }
+});
+
