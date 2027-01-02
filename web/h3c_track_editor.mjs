@@ -1,15 +1,15 @@
-import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=7f589efd639a';
-import {hasCheckIssue} from './h3c_check.mjs?v=0da4f23a0238';
+import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=de28599aa973';
+import {hasCheckIssue} from './h3c_check.mjs?v=08846c6981ee';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
-import * as model from './h3c_timeline_model.mjs?v=8c63eb7e0297';
-import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=8c63eb7e0297';
+import * as model from './h3c_timeline_model.mjs?v=5363cfe8a68d';
+import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=5363cfe8a68d';
 import {icon,iconButton} from './h3c_icons.mjs?v=614983894ecd';
 import {replaceChanged} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {attachAccessibleSlider,formatFrameTime,preserveHandleFocus} from './h3c_accessible_handle.mjs?v=623d7a13445c';
-import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=f47d5c069896';
-import {resolveSnap,resolveSnapFrame,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=dbe364edd9cb';
-import {canGenerativeExtend} from './h3c_generative_extend.mjs?v=d5e69b8d461f';
-import {formatExtendButtonTooltip,formatPendingExtendBadge} from './h3c_extend_dialog.mjs?v=748f2daad644';
+import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=39d93d9f4b43';
+import {resolveSnap,resolveSnapFrame,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=d8cdedf0f585';
+import {canGenerativeExtend} from './h3c_generative_extend.mjs?v=9396e75fa9ab';
+import {formatExtendButtonTooltip,formatPendingExtendBadge} from './h3c_extend_dialog.mjs?v=5c8c8943d933';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
 // A lane's type as an icon and its number, with the full name for screen readers and as a tooltip.
 function laneLabel(track) {
@@ -539,9 +539,9 @@ export class TrackEditor {
      label:()=>{const l=this.editor.state.boxes.findIndex(b=>b.id===leftBoxId),r=this.editor.state.boxes.findIndex(b=>b.id===rightBoxId);return `Seam ${(l>=0?l:leftIdx)+1}-${(r>=0?r:rightIdx)+1}`;},
      hintKind:'seam',
      isDisabled:()=>this.editor.readOnly.length>0,
-     getMin:()=>{const l=this.editor.state.boxes.findIndex(b=>b.id===leftBoxId);if(l<0)return 0;const b=this.editor.state.boxes[l];return (Number.isInteger(b.trim_in)&&b.trim_in>0?b.trim_in:0)+1;},
-     getMax:()=>{const l=this.editor.state.boxes.findIndex(b=>b.id===leftBoxId);return l>=0?model.renderedFrames(this.editor.state,l):1;},
-     getValue:()=>{const l=this.editor.state.boxes.findIndex(b=>b.id===leftBoxId);if(l<0)return 0;const b=this.editor.state.boxes[l],t=model.renderedFrames(this.editor.state,l);return Number.isInteger(b.trim_out)?Math.min(t,b.trim_out):t;},
+     getMin:()=>{const l=this.editor.state.boxes.findIndex(b=>b.id===leftBoxId);return l>=0?model.visualEdgeTrimBounds(this.editor.state,l).right.min:0;},
+     getMax:()=>{const l=this.editor.state.boxes.findIndex(b=>b.id===leftBoxId);return l>=0?model.visualEdgeTrimBounds(this.editor.state,l).right.max:1;},
+     getValue:()=>{const l=this.editor.state.boxes.findIndex(b=>b.id===leftBoxId);return l>=0?model.visualEdgeTrimBounds(this.editor.state,l).right.value:0;},
      step:1,coarseStep:10,
      formatValue:v=>`Seam ${formatFrameTime(v,model.FPS)}`,
      onChange:next=>this.nudgeTrim(leftBoxId,'right',next),
@@ -795,7 +795,10 @@ export class TrackEditor {
   if(editable){
    item.addEventListener('pointerdown',event=>{
     const idx=Number(item.dataset.index);
-    if(isRendered&&event.shiftKey&&(isTrimmedLeft||isTrimmedRight))return this.slipDrag(event,idx,item,item.parentNode);
+    const curBox=this.editor.state.boxes[idx];
+    const curRendered=curBox?model.renderedFrames(this.editor.state,idx):0;
+    const curTrimmed=Boolean(curBox&&((Number.isInteger(curBox.trim_in)&&curBox.trim_in>0)||(Number.isInteger(curBox.trim_out)&&curBox.trim_out<curRendered)));
+    if(this.editor.isClipRendered?.(idx)&&event.shiftKey&&curTrimmed)return this.slipDrag(event,idx,item,item.parentNode);
     return this.drag(event,idx,item,item.parentNode,false);
    });
    if(isRendered){
@@ -808,9 +811,9 @@ export class TrackEditor {
      label:()=>{const i=this.editor.state.boxes.findIndex(b=>b.id===boxId);return `Clip ${(i>=0?i:index)+1} trim In`;},
      hintKind:'trim',
      isDisabled:()=>this.editor.readOnly.length>0,
-     getMin:()=>0,
-     getMax:()=>{const i=this.editor.state.boxes.findIndex(b=>b.id===boxId);if(i<0)return 0;const b=this.editor.state.boxes[i],t=model.renderedFrames(this.editor.state,i);return Math.max(0,(Number.isInteger(b.trim_out)?Math.min(t,b.trim_out):t)-1);},
-     getValue:()=>{const b=this.editor.state.boxes.find(x=>x.id===boxId);return Number.isInteger(b?.trim_in)&&b.trim_in>0?b.trim_in:0;},
+     getMin:()=>{const i=this.editor.state.boxes.findIndex(b=>b.id===boxId);return i>=0?model.visualEdgeTrimBounds(this.editor.state,i).left.min:0;},
+     getMax:()=>{const i=this.editor.state.boxes.findIndex(b=>b.id===boxId);return i>=0?model.visualEdgeTrimBounds(this.editor.state,i).left.max:0;},
+     getValue:()=>{const i=this.editor.state.boxes.findIndex(b=>b.id===boxId);return i>=0?model.visualEdgeTrimBounds(this.editor.state,i).left.value:0;},
      step:1,coarseStep:10,
      formatValue:v=>`In ${formatFrameTime(v,model.FPS)}`,
      onChange:next=>this.nudgeTrim(boxId,'left',next),
@@ -824,9 +827,9 @@ export class TrackEditor {
      label:()=>{const i=this.editor.state.boxes.findIndex(b=>b.id===boxId);return `Clip ${(i>=0?i:index)+1} trim Out`;},
      hintKind:'trim',
      isDisabled:()=>this.editor.readOnly.length>0,
-     getMin:()=>{const b=this.editor.state.boxes.find(x=>x.id===boxId);return (Number.isInteger(b?.trim_in)&&b.trim_in>0?b.trim_in:0)+1;},
-     getMax:()=>{const i=this.editor.state.boxes.findIndex(b=>b.id===boxId);return i>=0?model.renderedFrames(this.editor.state,i):1;},
-     getValue:()=>{const i=this.editor.state.boxes.findIndex(b=>b.id===boxId);if(i<0)return 0;const b=this.editor.state.boxes[i],t=model.renderedFrames(this.editor.state,i);return Number.isInteger(b.trim_out)?Math.min(t,b.trim_out):t;},
+     getMin:()=>{const i=this.editor.state.boxes.findIndex(b=>b.id===boxId);return i>=0?model.visualEdgeTrimBounds(this.editor.state,i).right.min:1;},
+     getMax:()=>{const i=this.editor.state.boxes.findIndex(b=>b.id===boxId);return i>=0?model.visualEdgeTrimBounds(this.editor.state,i).right.max:1;},
+     getValue:()=>{const i=this.editor.state.boxes.findIndex(b=>b.id===boxId);return i>=0?model.visualEdgeTrimBounds(this.editor.state,i).right.value:0;},
      step:1,coarseStep:10,
      formatValue:v=>`Out ${formatFrameTime(v,model.FPS)}`,
      onChange:next=>this.nudgeTrim(boxId,'right',next),
@@ -858,7 +861,9 @@ export class TrackEditor {
  nudgeTrim(boxId,edge,nextVal) {
   const idx=this.editor.state.boxes.findIndex(b=>b.id===boxId);
   if(idx<0)return;
-  this.mutate(state=>{model.trimClip(state,idx,edge==='left'?{trim_in:nextVal}:{trim_out:nextVal});return boxId;});
+  const mapped=model.visualEdgeValueToTrimArgs(this.editor.state,idx,edge,nextVal);
+  if(!mapped.changed)return;
+  this.mutate(state=>{model.trimClip(state,idx,mapped.trimArgs);return boxId;});
  }
  nudgeSlide(leftBoxId,rightBoxId,delta) {
   if(!delta)return;
@@ -875,8 +880,7 @@ export class TrackEditor {
    const lb=this.editor.state.boxes[l],rb=this.editor.state.boxes[r];
    if(lb&&rb&&lb.start+tracks.visibleLength(lb)===rb.start){this.nudgeSlide(lb.id,rb.id,delta);return;}
   }
-  const b=this.editor.state.boxes[idx],t=model.renderedFrames(this.editor.state,idx);
-  const cur=edge==='left'?(Number.isInteger(b.trim_in)&&b.trim_in>0?b.trim_in:0):(Number.isInteger(b.trim_out)?Math.min(t,b.trim_out):t);
+  const cur=model.visualEdgeTrimBounds(this.editor.state,idx)[edge].value;
   this.nudgeTrim(boxId,edge,cur+delta*10);
  }
  nudgeResize(boxId,targetFrames) {
@@ -908,8 +912,6 @@ export class TrackEditor {
   const initOut=Number.isInteger(box.trim_out)?Math.min(rendered,box.trim_out):rendered;
   const initVis=model.visibleFrames(this.editor.state,index);
   const initStart=box.start,initEnd=initStart+initVis;
-  const spd=box.freeze?1:model.clipSpeed(box);
-  const rev=box.freeze?false:model.clipReverse(box);
   const rect=body.getBoundingClientRect();
   const adapter=createPercentTrackAdapter({span:this.span,widthPx:rect.width});
   const origLeft=item.style.left,origWidth=item.style.width;
@@ -930,15 +932,9 @@ export class TrackEditor {
      edge:edge==='left'?'start':'end',
     });
     if(snapped.guide!==null)delta=edge==='left'?(snapped.start-initStart):(snapped.end-initEnd);
-    const srcDelta=spd===1?delta:Math.round(delta*spd);
-    const trimArgs=rev
-     ?(edge==='left'?{trim_out:initOut-srcDelta}:{trim_in:initIn-srcDelta})
-     :(edge==='left'?{trim_in:initIn+srcDelta}:{trim_out:initOut+srcDelta});
     const trial=structuredClone(this.editor.state);
-    const res=model.trimClip(trial,index,trimArgs);
-    pendingTrim=rev
-     ?(edge==='left'?{trim_out:res.trim_out}:{trim_in:res.trim_in})
-     :(edge==='left'?{trim_in:res.trim_in}:{trim_out:res.trim_out});
+    const res=model.trimClipByTimelineDelta(trial,index,edge,delta);
+    pendingTrim=res.trimArgs;
     const tBox=trial.boxes[index];
     adapter.applyGeometry(item,{start:tBox.start,frames:res.visible});
     mutatedStyle=true;
@@ -985,8 +981,8 @@ export class TrackEditor {
    onMove:(_e,{dx})=>{
     const rawDelta=adapter.deltaPxToFrames(dx);
     const trial=structuredClone(this.editor.state);
-    const res=model.slipClip(trial,index,rawDelta);
-    pendingDelta=res.trim_in-initIn;
+    const res=model.slipClipByTimelineDelta(trial,index,rawDelta);
+    pendingDelta=res.delta;
     const sign=pendingDelta>0?'+':'';
     if(badge){
      badge.textContent=`Slip ${sign}${pendingDelta}f (f${res.trim_in}–f${res.trim_out})`;

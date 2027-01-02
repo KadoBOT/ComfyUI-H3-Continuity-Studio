@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=13b1a5354f5a';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=8c63eb7e0297';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=5363cfe8a68d';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=33fd225a7b54';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=8c63eb7e0297';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=5363cfe8a68d';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=d4d528502571';
 import {CACHED_REF_COPY, CONTINUITY_PROMPT_COPY} from './h3c_copy.mjs?v=57ebc74834cd';
@@ -5520,6 +5520,250 @@ export function slipClip(state, index, deltaFrames) {
   const nextOut = prevOut + actual;
   setTrimFields(box, nextIn, nextOut, rendered);
   return { trim_in: nextIn, trim_out: nextOut, delta: actual };
+}
+
+// Compute source trim bounds, effective speed/reverse (frozen clips use 1x forward),
+// tracks-mode neighbor headroom, and visual-edge slider bounds for left/right trim handles.
+export function visualEdgeTrimBounds(state, index) {
+  const box = state?.boxes?.[index];
+  if (!box) {
+    return {
+      rendered: 0,
+      trimIn: 0,
+      trimOut: 0,
+      visible: 0,
+      speed: DEFAULT_CLIP_SPEED,
+      reverse: false,
+      minIn: 0,
+      maxOut: 0,
+      trackMaxPlayed: Infinity,
+      left: { field: 'trim_in', min: 0, max: 0, value: 0 },
+      right: { field: 'trim_out', min: 0, max: 0, value: 0 },
+    };
+  }
+  const rendered = renderedFrames(state, index);
+  const speed = box.freeze ? DEFAULT_CLIP_SPEED : clipSpeed(box);
+  const reverse = box.freeze ? false : clipReverse(box);
+  if (rendered < 1) {
+    return {
+      rendered: 0,
+      trimIn: 0,
+      trimOut: 0,
+      visible: 0,
+      speed,
+      reverse,
+      minIn: 0,
+      maxOut: 0,
+      trackMaxPlayed: Infinity,
+      left: { field: reverse ? 'trim_out' : 'trim_in', min: 0, max: 0, value: 0 },
+      right: { field: reverse ? 'trim_in' : 'trim_out', min: 0, max: 0, value: 0 },
+    };
+  }
+  const trimIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+  const trimOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
+  const visible = visibleFrames(state, index);
+
+  let minIn = 0;
+  let maxOut = rendered;
+  let trackMaxPlayed = Infinity;
+  if (tracks.enabled(state)) {
+    const spans = tracks.placements(state, (_, i) => visibleFrames(state, i));
+    const curStart = box.start;
+    const curEnd = curStart + visible;
+    let minStart = 0;
+    let maxEnd = Infinity;
+    for (const p of spans) {
+      if (p.id === box.id || p.track !== box.track) continue;
+      if (p.end <= curStart && p.end > minStart) minStart = p.end;
+      if (p.start >= curEnd && p.start < maxEnd) maxEnd = p.start;
+    }
+    const leftHeadroomSrc = Math.floor(Math.max(0, curStart - minStart) * speed);
+    const rightHeadroomSrc = Number.isFinite(maxEnd) ? Math.floor(Math.max(0, maxEnd - curEnd) * speed) : Infinity;
+    if (reverse) {
+      maxOut = Math.min(rendered, trimOut + leftHeadroomSrc);
+      minIn = Number.isFinite(rightHeadroomSrc) ? Math.max(0, trimIn - rightHeadroomSrc) : 0;
+    } else {
+      minIn = Math.max(0, trimIn - leftHeadroomSrc);
+      maxOut = Number.isFinite(rightHeadroomSrc) ? Math.min(rendered, trimOut + rightHeadroomSrc) : rendered;
+    }
+    if (Number.isFinite(maxEnd)) trackMaxPlayed = Math.max(visible, maxEnd - curStart);
+  }
+
+  const leftMin = reverse ? (rendered - maxOut) : minIn;
+  const leftMax = Math.max(leftMin, reverse ? (rendered - (trimIn + 1)) : (trimOut - 1));
+  const leftVal = reverse ? (rendered - trimOut) : trimIn;
+
+  const rightMin = reverse ? (rendered - (trimOut - 1)) : (trimIn + 1);
+  const rightMax = Math.max(rightMin, reverse ? (rendered - minIn) : maxOut);
+  const rightVal = reverse ? (rendered - trimIn) : trimOut;
+
+  return {
+    rendered,
+    trimIn,
+    trimOut,
+    visible,
+    speed,
+    reverse,
+    minIn,
+    maxOut,
+    trackMaxPlayed,
+    left: {
+      field: reverse ? 'trim_out' : 'trim_in',
+      min: leftMin,
+      max: leftMax,
+      value: leftVal,
+    },
+    right: {
+      field: reverse ? 'trim_in' : 'trim_out',
+      min: rightMin,
+      max: rightMax,
+      value: rightVal,
+    },
+  };
+}
+
+// Convert a visual-edge slider value ('left' or 'right') into clamped source-frame trimClip args.
+export function visualEdgeValueToTrimArgs(state, index, edge, targetVisualValue) {
+  const isLeft = edge === 'left';
+  const bounds = visualEdgeTrimBounds(state, index);
+  const edgeBounds = isLeft ? bounds.left : bounds.right;
+  const field = edgeBounds.field;
+  const prevValue = field === 'trim_in' ? bounds.trimIn : bounds.trimOut;
+  const raw = Number(targetVisualValue);
+  if (!Number.isFinite(raw) || bounds.rendered < 1) {
+    return {
+      field,
+      value: prevValue,
+      prevValue,
+      changed: false,
+      trimArgs: field === 'trim_in' ? { trim_in: prevValue } : { trim_out: prevValue },
+      bounds,
+    };
+  }
+  const clampedVisual = Math.max(edgeBounds.min, Math.min(edgeBounds.max, Math.round(raw)));
+  const sourceValue = bounds.reverse ? (bounds.rendered - clampedVisual) : clampedVisual;
+  const trimArgs = field === 'trim_in' ? { trim_in: sourceValue } : { trim_out: sourceValue };
+  return {
+    field,
+    value: sourceValue,
+    prevValue,
+    changed: sourceValue !== prevValue,
+    trimArgs,
+    bounds,
+  };
+}
+
+// Commit a visual-edge slider value ('left' or 'right') through trimClip.
+export function trimClipVisualEdgeValue(state, index, edge, targetVisualValue, { rippleMarkers } = {}) {
+  const mapped = visualEdgeValueToTrimArgs(state, index, edge, targetVisualValue);
+  const res = trimClip(state, index, {
+    ...mapped.trimArgs,
+    ...(typeof rippleMarkers === 'boolean' ? { rippleMarkers } : {}),
+  });
+  return {
+    ...res,
+    field: mapped.field,
+    changed: res.trim_in !== mapped.bounds.trimIn || res.trim_out !== mapped.bounds.trimOut,
+    trimArgs: mapped.field === 'trim_in' ? { trim_in: res.trim_in } : { trim_out: res.trim_out },
+  };
+}
+
+// Convert a timeline-space drag delta (visible frames) on a visual edge ('left' or 'right')
+// into clamped source-frame trimClip args, overflow (for generative extend), and preview visible frames.
+export function visualEdgeDeltaToTrimArgs(state, index, edge, deltaTimelineFrames) {
+  const isLeft = edge === 'left';
+  const box = state?.boxes?.[index];
+  const bounds = visualEdgeTrimBounds(state, index);
+  const { rendered, trimIn, trimOut, speed, reverse, minIn, maxOut } = bounds;
+  const rawTimelineDelta = Number(deltaTimelineFrames) || 0;
+  const scaled = speed === DEFAULT_CLIP_SPEED ? Math.round(rawTimelineDelta) : Math.round(rawTimelineDelta * speed);
+  const sourceDelta = scaled === 0 ? 0 : scaled;
+
+  let field;
+  let rawTarget;
+  let rawOverflow;
+  let clampedTarget;
+  let nextIn = trimIn;
+  let nextOut = trimOut;
+
+  if (isLeft) {
+    if (reverse) {
+      field = 'trim_out';
+      rawTarget = trimOut - sourceDelta;
+      rawOverflow = rawTarget - rendered;
+      clampedTarget = Math.max(trimIn + 1, Math.min(maxOut, rawTarget));
+      nextOut = clampedTarget;
+    } else {
+      field = 'trim_in';
+      rawTarget = trimIn + sourceDelta;
+      rawOverflow = -rawTarget;
+      clampedTarget = Math.max(minIn, Math.min(trimOut - 1, rawTarget));
+      nextIn = clampedTarget;
+    }
+  } else if (reverse) {
+    field = 'trim_in';
+    rawTarget = trimIn - sourceDelta;
+    rawOverflow = -rawTarget;
+    clampedTarget = Math.max(minIn, Math.min(trimOut - 1, rawTarget));
+    nextIn = clampedTarget;
+  } else {
+    field = 'trim_out';
+    rawTarget = trimOut + sourceDelta;
+    rawOverflow = rawTarget - rendered;
+    clampedTarget = Math.max(trimIn + 1, Math.min(maxOut, rawTarget));
+    nextOut = clampedTarget;
+  }
+
+  const prevValue = field === 'trim_in' ? trimIn : trimOut;
+  const trimArgs = field === 'trim_in' ? { trim_in: clampedTarget } : { trim_out: clampedTarget };
+  const span = Math.max(0, nextOut - nextIn);
+  const visible = box?.freeze ? span : retimedFrames(span, speed);
+  return {
+    field,
+    sourceDelta,
+    rawTarget,
+    rawOverflow,
+    value: clampedTarget,
+    prevValue,
+    changed: clampedTarget !== prevValue,
+    trimArgs,
+    visible,
+    bounds,
+  };
+}
+
+// Apply a timeline-space visual-edge trim delta ('left' or 'right') through trimClip.
+export function trimClipByTimelineDelta(state, index, edge, deltaTimelineFrames, { rippleMarkers } = {}) {
+  const mapped = visualEdgeDeltaToTrimArgs(state, index, edge, deltaTimelineFrames);
+  const res = trimClip(state, index, {
+    ...mapped.trimArgs,
+    ...(typeof rippleMarkers === 'boolean' ? { rippleMarkers } : {}),
+  });
+  return {
+    ...res,
+    field: mapped.field,
+    sourceDelta: mapped.sourceDelta,
+    trimArgs: mapped.field === 'trim_in' ? { trim_in: res.trim_in } : { trim_out: res.trim_out },
+  };
+}
+
+// Convert a timeline-space slip drag delta (visible frames) to a source-frame slip delta.
+// Scales by effective clip speed and negates on reversed clips; frozen clips use 1x forward.
+export function timelineDeltaToSlipSourceDelta(state, index, deltaTimelineFrames) {
+  const box = state?.boxes?.[index];
+  if (!box) return 0;
+  const speed = box.freeze ? DEFAULT_CLIP_SPEED : clipSpeed(box);
+  const reverse = box.freeze ? false : clipReverse(box);
+  const raw = Number(deltaTimelineFrames) || 0;
+  const scaled = speed === DEFAULT_CLIP_SPEED ? Math.round(raw) : Math.round(raw * speed);
+  const signed = reverse ? -scaled : scaled;
+  return signed === 0 ? 0 : signed;
+}
+
+// Slip a clip by a timeline-space delta (visible frames), delegating to slipClip in source coordinates.
+export function slipClipByTimelineDelta(state, index, deltaTimelineFrames) {
+  const sourceDelta = timelineDeltaToSlipSourceDelta(state, index, deltaTimelineFrames);
+  return slipClip(state, index, sourceDelta);
 }
 
 // Slide the shared cut seam between adjacent clips in lockstep (left.trim_out, right.trim_in, and right.start in tracks mode).
