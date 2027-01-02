@@ -210,13 +210,29 @@ def patch_stem(patch_id: str) -> str:
     return "patch@_" + hashlib.sha1(patch_id.encode("utf-8")).hexdigest()[:12]
 
 
-def decode_raw_audio_latent(audio_vae, audio_latent: torch.Tensor) -> tuple[torch.Tensor, int]:
+def decode_raw_audio_latent(
+    audio_vae,
+    audio_latent: torch.Tensor,
+    *,
+    room_tone_profile=None,
+    room_tone_join: str = "continue",
+) -> tuple[torch.Tensor, int]:
     """Decode an H3 audio latent via chunked Halo decoding, bypassing ComfyUI `VAEDecodeAudio`'s
-    global `std * 5.0` limiter so unedited clip loudness never drifts and long patches stay VRAM-bounded."""
+    global `std * 5.0` limiter so unedited clip loudness never drifts and long patches stay VRAM-bounded.
+
+    Optional `room_tone_profile` and `room_tone_join` forward to `audio_halo.decode_audio_halo` so
+    single-segment callers can opt into scene room-tone matching cleanly.
+    """
     if audio_vae is None or not hasattr(audio_vae, "decode"):
         raise ValueError("H3 Save Segment: audio_vae with decode() is required for raw audio decoding.")
     from . import audio_halo
-    return audio_halo.decode_audio_halo(audio_vae, audio_latent, normalize="raw")
+    return audio_halo.decode_audio_halo(
+        audio_vae,
+        audio_latent,
+        normalize="raw",
+        room_tone_profile=room_tone_profile,
+        room_tone_join=room_tone_join,
+    )
 
 
 def sequences_root():
@@ -469,9 +485,11 @@ class H3C_Continue(io.ComfyNode):
                 io.Combo.Input('audio_continuation', options=['freeze', 'guide'], default='freeze', optional=True,
                                tooltip='freeze: freeze carried audio in the target latent. guide: keep target audio free (audio_mask=1.0) and condition via native cond_audio keyframe.'),
                 io.Float.Input('soft_prefix_sigma', optional=True, default=0.0, min=0.0, max=0.08, step=0.005,
-                               tooltip='Opt-in CausVid / Diffusion-Forcing monotone tail-ramped prefix micro-uncertainty (0.0 = exact frozen pass-through; try 0.02-0.05 on long chains). Exact carried prefix latents are restored on save.'),
+                               tooltip='Opt-in CausVid / Diffusion-Forcing monotone tail-ramped prefix micro-uncertainty (0.0 = exact frozen pass-through; try 0.02-0.05 on long chains). Connect model (or use H3C_ContinuityProtection or H3C_SeamLatentPolish before VAEDecode) so carried prefix tokens are restored before decoding and decoded video frames match saved latents.'),
                 io.Int.Input('soft_prefix_tail_tokens', optional=True, default=3, min=1, max=16,
                              tooltip='Trailing carried prefix video tokens ramped smoothly up to soft_prefix_sigma while leading anchor tokens stay frozen at 0.0.'),
+                io.Model.Input('model', optional=True,
+                               tooltip='Optional model pass-through. When soft_prefix_sigma > 0, attaches a lightweight OUTER_SAMPLE wrapper that restores exact carried prefix tokens immediately after sampling so VAEDecode and H3C_SeamLatentPolish see zero prefix drift. Passed through untouched when soft_prefix_sigma == 0.0.'),
             ],
             outputs=[
                 io.Latent.Output(display_name="latent"),
@@ -479,6 +497,7 @@ class H3C_Continue(io.ComfyNode):
                 io.Conditioning.Output(display_name="negative"),
                 SegmentType.Output(display_name="segment"),
                 io.String.Output(display_name="info"),
+                io.Model.Output(display_name="model"),
             ],
         )
 
@@ -500,16 +519,17 @@ class H3C_Continue(io.ComfyNode):
     @classmethod
     def execute(cls, sequence, latent, context_frames, carry_audio, positive=None, negative=None,
                 audio_context_frames=0, audio_continuation="freeze",
-                soft_prefix_sigma=0.0, soft_prefix_tail_tokens=3) -> io.NodeOutput:
+                soft_prefix_sigma=0.0, soft_prefix_tail_tokens=3, model=None) -> io.NodeOutput:
         out, positive, negative, plan, removed = prepare_segment(
             sequence, latent, context_frames, carry_audio, positive, negative,
             audio_context_frames=audio_context_frames, audio_continuation=audio_continuation,
             soft_prefix_sigma=soft_prefix_sigma, soft_prefix_tail_tokens=soft_prefix_tail_tokens)
+        out_model = model
         frames = plan.frames
         if sequence.video is None:
             info = (f"Segment {sequence.index}: first segment, nothing carried; "
                     f"{frames} frames ({timing.seconds(frames):.2f} s).")
-            return io.NodeOutput(out, positive, negative, plan, info)
+            return io.NodeOutput(out, positive, negative, plan, info, out_model)
         context, ticks = plan.context_frames, plan.carried_ticks
         new = frames - context
         info = (f"Segment {sequence.index}: carrying the last {context} frames ({timing.seconds(context):.2f} s)"
@@ -522,7 +542,18 @@ class H3C_Continue(io.ComfyNode):
         if plan.soft_prefix is not None:
             tail_n = plan.soft_prefix.effective_tail_tokens
             info += f" Soft-prefix micro-uncertainty {plan.soft_prefix.sigma:.3f} on last {tail_n} prefix {_plural(tail_n, 'token')}."
-        return io.NodeOutput(out, positive, negative, plan, info)
+            if model is not None:
+                from . import soft_prefix_subspace
+                out_model, _ = soft_prefix_subspace.attach_soft_prefix_restorer(
+                    model,
+                    carried_video=plan.carried_video,
+                    carried_audio=plan.carried_audio,
+                    audio_start=plan.carried_audio_start,
+                    ending_video=plan.ending_video,
+                    ending_audio=plan.ending_audio,
+                )
+                info += " Sampler-exit prefix restoration attached."
+        return io.NodeOutput(out, positive, negative, plan, info, out_model)
 
 
 _UNSET = object()
@@ -1134,13 +1165,6 @@ class H3C_SaveSegment(io.ComfyNode):
             raise ValueError(f"H3 Save Segment: this latent ({frames} frames) does not match the one H3 Continue or "
                              f"H3 Timeline prepared ({segment.frames} frames). Connect the output of the sampler that "
                              "received its latent.")
-        if getattr(segment, "soft_prefix", None) is not None:
-            from . import soft_prefix_subspace
-            latent = soft_prefix_subspace.restore_exact_carried_prefix(
-                latent, segment.carried_video, segment.carried_audio,
-                audio_start=segment.carried_audio_start,
-                ending_video=segment.ending_video, ending_audio=segment.ending_audio)
-            video, audio_latent = latents.split_h3_latent(latent, "H3 Save Segment")
         notes = []
         if video.shape[0] > 1:
             notes.append(f"Batch of {video.shape[0]}: saved the first item only.")
@@ -1149,7 +1173,22 @@ class H3C_SaveSegment(io.ComfyNode):
                                           audio_start=segment.carried_audio_start)
         drift = max(drift, latents.carried_difference(video, audio_latent, segment.ending_video,
                                                     segment.ending_audio, at_end=True))
-        if drift > 1e-3:
+        if getattr(segment, "soft_prefix", None) is not None:
+            from . import soft_prefix_subspace
+            latent = soft_prefix_subspace.restore_exact_carried_prefix(
+                latent, segment.carried_video, segment.carried_audio,
+                audio_start=segment.carried_audio_start,
+                ending_video=segment.ending_video, ending_audio=segment.ending_audio)
+            video, audio_latent = latents.split_h3_latent(latent, "H3 Save Segment")
+            video, audio_latent = video[:1], audio_latent[:1]
+            if drift > 1e-3:
+                notes.append(
+                    f"Warning: soft-prefix carried tokens drifted before save (max difference {drift:.3g}); "
+                    "the saved latent was restored to exact carried anchors, but decoded MP4 frames came from drifted "
+                    "prefix tokens. Connect H3 Continue's model output, H3C_ContinuityProtection, or "
+                    "H3C_SeamLatentPolish before VAEDecode to keep decoded video and saved latents synchronized."
+                )
+        elif drift > 1e-3:
             notes.append(f"Warning: the carried frames changed during sampling (max difference {drift:.3g}). "
                          "Make sure the sampler gets its latent from H3 Continue or H3 Timeline.")
         waveform = sample_rate = None
@@ -2009,6 +2048,8 @@ class H3C_SaveSegment(io.ComfyNode):
             staged_last_rgb = None
             overlap_src = flatten_meta.get("overlap_source")
             overlap_meta = flatten_meta.get("overlap_meta")
+            new_stem = None
+            takes_before = None
             try:
                 if images is None and isinstance(stack_video, dict) and stack_video.get("file"):
                     src_mp4 = os.path.join(stack_dir, stack_video["file"])
@@ -2027,20 +2068,6 @@ class H3C_SaveSegment(io.ComfyNode):
                     ofd, staged_overlap = tempfile.mkstemp(dir=folder, prefix=".h3c_flatten_overlap_", suffix=".tmp.mp4")
                     os.close(ofd)
                     shutil.copy2(overlap_src, staged_overlap)
-
-                archived = store.archive_box(folder, manifest, box_id, now)
-                patch_ids = set(record.get("patch_ids") or [])
-                if patch_ids and manifest.get("patches"):
-                    kept_patches = []
-                    for p_entry in manifest["patches"]:
-                        if p_entry.get("patch") in patch_ids:
-                            rel = store.move_take(folder, p_entry["stem"], now)
-                            manifest.setdefault("takes", []).append(
-                                {"patch": p_entry["patch"], "archived": created, "folder": rel}
-                            )
-                        else:
-                            kept_patches.append(p_entry)
-                    manifest["patches"] = kept_patches
 
                 new_stem = store.free_stem(folder, manifest, sequence.index)
                 width, height = latents.pixel_size(video)
@@ -2112,9 +2139,36 @@ class H3C_SaveSegment(io.ComfyNode):
                         }
 
                 store.save_segment(folder, entry, video, audio_latent, waveform)
+
+                takes_before = len(manifest.get("takes") or [])
+                archived = store.archive_box(folder, manifest, box_id, now)
+                patch_ids = set(record.get("patch_ids") or [])
+                if patch_ids and manifest.get("patches"):
+                    kept_patches = []
+                    for p_entry in manifest["patches"]:
+                        if p_entry.get("patch") in patch_ids:
+                            rel = store.move_take(folder, p_entry["stem"], now)
+                            manifest.setdefault("takes", []).append(
+                                {"patch": p_entry["patch"], "archived": created, "folder": rel}
+                            )
+                        else:
+                            kept_patches.append(p_entry)
+                    manifest["patches"] = kept_patches
+
                 manifest["segments"].append(entry)
                 manifest["segments"].sort(key=lambda e: e["index"])
                 store.write_manifest(folder, manifest)
+            except BaseException:
+                if takes_before is not None:
+                    archived_relatives = [
+                        t["folder"] for t in (manifest.get("takes") or [])[takes_before:]
+                        if isinstance(t, dict) and t.get("folder")
+                    ]
+                    if archived_relatives:
+                        store.restore_takes(folder, archived_relatives)
+                if new_stem:
+                    store.remove_stem_files(folder, new_stem)
+                raise
             finally:
                 if staged_mp4 and os.path.exists(staged_mp4):
                     os.remove(staged_mp4)
@@ -3030,8 +3084,9 @@ def _assemble_routed_audio(folder, soundtrack, parts_for_soundtrack, ordered, *,
     need_st = bool(soundtrack) and (need_stems or routing in ("replace", "mix"))
 
     gen_parts = audio_ordered if audio_ordered is not None else ordered
+    room_tone_matching = bool(spec.get("room_tone_matching", True))
     gen_audio = (_generated_audio(folder, gen_parts, loop_wrap=loop_wrap, manifest=manifest, timeline=timeline,
-                                  audio_trim=audio_trim)
+                                  audio_trim=audio_trim, room_tone_matching=room_tone_matching)
                  if need_gen else None)
     st_audio = None
     slot_audios = {}
@@ -3059,7 +3114,16 @@ def _assemble_routed_audio(folder, soundtrack, parts_for_soundtrack, ordered, *,
     return final_audio, gen_audio, slot_audios
 
 
-def _generated_audio(folder, parts, *, loop_wrap=False, manifest=None, timeline=None, audio_trim=None):
+def _generated_audio(
+    folder,
+    parts,
+    *,
+    loop_wrap=False,
+    manifest=None,
+    timeline=None,
+    audio_trim=None,
+    room_tone_matching: bool = True,
+):
     """The parts' own audio, each window from its saved waveform, tick-aligned across carried seams.
     Zero-time `edit` bridges with `audio_mode == 'keep_original'` expand into the untouched original audio
     of their `before` tail and `after` head (zero Audio-VAE generational loss).
@@ -3072,6 +3136,7 @@ def _generated_audio(folder, parts, *, loop_wrap=False, manifest=None, timeline=
 
     items = []
     cut_audio = []
+    item_joins = []
     prev_was_bridge = False
     tr_by_box = ct.by_before(getattr(timeline, "cut_transitions", None)) if timeline is not None else {}
     active_bridge_boxes = {
@@ -3085,6 +3150,20 @@ def _generated_audio(folder, parts, *, loop_wrap=False, manifest=None, timeline=
     trim_lo = audio_trim[0] if audio_trim is not None else None
     trim_hi = (audio_trim[0] + audio_trim[1]) if audio_trim is not None else None
     part_cursor = 0
+
+    def _entry_join(entry, box_id_val):
+        if timeline is not None and box_id_val in box_indices:
+            b = timeline.boxes[box_indices[box_id_val]]
+            if bool(getattr(b, "new_scene", False)):
+                return "new_scene"
+            return "cut" if bool(getattr(b, "cut", False)) else "continue"
+        if isinstance(entry, dict):
+            if entry.get("new_scene") or (entry.get("timeline") or {}).get("new_scene"):
+                return "new_scene"
+            raw_j = entry.get("join") or (entry.get("timeline") or {}).get("join")
+            if isinstance(raw_j, str) and raw_j.strip().lower() == "new_scene":
+                return "new_scene"
+        return "cut"
 
     def _load_wave(entry, allow_missing_file):
         sr_val = entry.get("audio_sample_rate") if entry is not None else None
@@ -3107,6 +3186,7 @@ def _generated_audio(folder, parts, *, loop_wrap=False, manifest=None, timeline=
         if e is None:
             items.append((None, 0, count, None, None, None, True, False))
             cut_audio.append(None)
+            item_joins.append("new_scene")
             prev_was_bridge = False
             continue
         rec = e.get("timeline") or {}
@@ -3143,6 +3223,8 @@ def _generated_audio(folder, parts, *, loop_wrap=False, manifest=None, timeline=
                         sub_wave, sub_sr = _load_wave(sub_e, in_pad_margin)
                         items.append((sub_e, sub_base + lo - cursor, hi - lo, store.played_frames(sub_e), sub_wave, sub_sr, False, False))
                         cut_audio.append(None)
+                        sub_box = (sub_e.get("timeline") or {}).get("box") if isinstance(sub_e, dict) else None
+                        item_joins.append(_entry_join(sub_e, sub_box))
                         added_any = True
                     cursor += sub_len
                 if added_any:
@@ -3162,8 +3244,17 @@ def _generated_audio(folder, parts, *, loop_wrap=False, manifest=None, timeline=
             }
         items.append((e, first, count, store.played_frames(e), wave, sr, break_seam))
         cut_audio.append(ca)
+        item_joins.append(_entry_join(e, box_id))
         prev_was_bridge = is_bridge
-    assembled = media.assemble_entry_audio(items, loop_wrap=loop_wrap, cut_audio=cut_audio if any(cut_audio) else None)
+    assemble_kwargs = {
+        "loop_wrap": loop_wrap,
+        "cut_audio": cut_audio if any(cut_audio) else None,
+    }
+    if any(j == "new_scene" for j in item_joins):
+        assemble_kwargs["joins"] = item_joins
+    if not room_tone_matching:
+        assemble_kwargs["room_tone_matching"] = False
+    assembled = media.assemble_entry_audio(items, **assemble_kwargs)
     if audio_trim is not None:
         return media.slice_audio_frames(assembled, audio_trim[0], audio_trim[1])
     return assembled
@@ -3351,6 +3442,7 @@ def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *
 _BUILDS = {}
 _BUILDS_LOCK = threading.Lock()
 BUILDING = "The full video is being built in the background."
+_STALE_FULL_VIDEO = "Full video not recorded: the saved boxes changed while it was built; it is built again from them."
 VIDEO_KINDS = {
     "full": ("full_video", "_full.mp4"),
     "draft": ("draft_video", "_draft.mp4"),
@@ -3480,13 +3572,22 @@ def _start_full_video(plan):
             return build["error"]  # the same segments failed already; a change to them tries again
 
         def run():
+            stale = False
             try:
                 note = _finish_full_video(plan)
-                error = None if note.startswith("Full video:") else note
+                if note == _STALE_FULL_VIDEO or note.startswith("Full video not recorded:"):
+                    stale = True
+                    error = None
+                else:
+                    error = None if note.startswith("Full video:") else note
             except Exception as failure:  # an encode error must not kill ComfyUI's server thread
                 error = f"Full video could not be saved: {failure}"
             with _BUILDS_LOCK:
-                _BUILDS[key] = {"fingerprint": build_fp, "thread": None, "error": error}
+                if stale:
+                    if (_BUILDS.get(key) or {}).get("thread") is thread:
+                        _BUILDS.pop(key, None)
+                else:
+                    _BUILDS[key] = {"fingerprint": build_fp, "thread": None, "error": error}
             _notify(plan["name"])
 
         thread = threading.Thread(target=run, name=f"h3c-{plan.get('kind', 'full')}-video-{plan['name']}", daemon=True)
@@ -3678,6 +3779,15 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
             "crf": crf, "heard": audio_tracks.named(soundtrack) if soundtrack else ""}, ""
 
 
+def _kept_manifest_videos(manifest):
+    """Return the set of video filenames currently referenced by manifest records."""
+    kept = set()
+    for record in (manifest or {}).values():
+        if isinstance(record, dict) and isinstance(record.get("file"), str) and record["file"]:
+            kept.add(record["file"])
+    return kept
+
+
 def _kept_manifest_stems(manifest):
     """Return the set of stem filenames currently referenced by manifest video records."""
     kept = set()
@@ -3732,17 +3842,35 @@ def _prune_video_subtitle_files(folder, name, keep_files=()):
                 pass
 
 
-def _prune_video_files(folder, name, suffix, keep_file=None):
-    """Remove superseded `{name}{suffix}` and dated `{name}{stem}_*.mp4` files except `keep_file`."""
+def _prune_video_files(folder, name, suffix, keep_file=None, keep_files=()):
+    """Remove superseded `{name}{suffix}` and dated `{name}{stem}_*.mp4` files except kept files."""
     stem = f"{name}{suffix.removesuffix('.mp4')}"
+    keep = set(keep_files)
+    if keep_file:
+        keep.add(keep_file)
     try:
         entries = os.listdir(folder)
     except OSError:
         return
     for file in entries:
-        if file != keep_file and (file == f"{stem}.mp4" or (file.startswith(f"{stem}_") and file.endswith(".mp4"))):
+        if file not in keep and (file == f"{stem}.mp4" or (file.startswith(f"{stem}_") and file.endswith(".mp4"))):
             try:
                 os.remove(os.path.join(folder, file))
+            except OSError:
+                pass
+
+
+def _remove_unreferenced_sidecars(folder, stems, kept_stems, subtitles_out, kept_subtitles):
+    for s in stems:
+        if isinstance(s, dict) and s.get("file") and s["file"] not in kept_stems:
+            try:
+                os.remove(os.path.join(folder, s["file"]))
+            except OSError:
+                pass
+    for s in subtitles_out:
+        if isinstance(s, dict) and s.get("file") and s["file"] not in kept_subtitles:
+            try:
+                os.remove(os.path.join(folder, s["file"]))
             except OSError:
                 pass
 
@@ -3850,131 +3978,121 @@ def _finish_full_video(plan):
         kwargs["caption_burn_in"] = caption_renderer
     if plan.get("check_cancel") is not None:
         kwargs["check_cancel"] = plan["check_cancel"]
-    written, note = media.build_full_video(os.path.join(folder, f"{name}{suffix}"), plan["windows"], audio,
-                                           plan["crf"], **kwargs)
-    if written is None:
-        return note
+    staged = None
+    written = None
     subtitles_out = []
-    if spec.get("export_subtitles") and plan.get("timeline") is not None:
-        subtitles_out = _subtitles.export_delivery_subtitles(
-            folder,
-            f"{name}_{plan['fingerprint'][:8]}",
-            plan["timeline"],
-            spec,
-            active_bridges=plan.get("active_bridges"),
-        )
-    promoted = (kind == "draft" and spec.get("is_default_mp4", True) and report.get("copy") is True
-                and not plan.get("has_active_seams") and not plan.get("has_active_transitions")
-                and plan.get("master_fingerprint") is not None)
-    expected_fp = plan["master_fingerprint"] if promoted else plan["fingerprint"]
-    verify_blend = True if promoted else plan.get("blend_seams", kind == "full")
-    target_key, target_suffix = VIDEO_KINDS["full"] if promoted else (key, suffix)
     discarded_written = False
+    superseded_existing = None
     record = None
     kept_stems = set()
     kept_subtitles = set()
-    with sequence_lock(folder):
-        latest = store.load_manifest(folder)
-        restack = plan.get("restack")
-        view = restack(folder, latest, plan["crf"], make=False) if restack is not None else latest
-        plan_indices = plan.get("segment_indices")
-        if plan_indices is not None:
-            index_set = set(plan_indices)
-            joined = [entry for entry in view["segments"] if entry["index"] in index_set]
-        else:
-            joined = [entry for entry in view["segments"] if 1 <= entry["index"] <= len(plan["segments"])]
-        if (joined != plan["segments"] or store.full_video_fingerprint(
-                folder, {**view, "segments": joined}, plan["bridges"], plan["sources"],
-                blend_seams=verify_blend, loop_trim=loop_trim, cut_transitions=ct_fp, delivery_key=dkey) != expected_fp):
-            discarded_written = True
-            kept_stems = _kept_manifest_stems(latest)
-            kept_subtitles = _kept_manifest_subtitles(latest)
-        elif kind == "draft" and store.current_full_video(
-                folder, {**view, "segments": joined}, plan["bridges"], plan["sources"],
-                key="full_video", blend_seams=True, loop_trim=loop_trim,
-                mastering=mastering_opts, cut_transitions=ct_fp) is not None:
-            discarded_written = True
-            kept_stems = _kept_manifest_stems(latest)
-            kept_subtitles = _kept_manifest_subtitles(latest)
-            existing = latest["full_video"]["file"]
+    pruned_superseded_master = False
+    try:
+        staged, note = media.build_full_video(
+            os.path.join(folder, f"{name}{suffix}"),
+            plan["windows"],
+            audio,
+            plan["crf"],
+            stage_only=True,
+            **kwargs,
+        )
+        if staged is None:
+            return note
+        if spec.get("export_subtitles") and plan.get("timeline") is not None:
+            subtitles_out = _subtitles.export_delivery_subtitles(
+                folder,
+                f"{name}_{plan['fingerprint'][:8]}",
+                plan["timeline"],
+                spec,
+                active_bridges=plan.get("active_bridges"),
+            )
+        promoted = (kind == "draft" and spec.get("is_default_mp4", True) and report.get("copy") is True
+                    and not plan.get("has_active_seams") and not plan.get("has_active_transitions")
+                    and plan.get("master_fingerprint") is not None)
+        expected_fp = plan["master_fingerprint"] if promoted else plan["fingerprint"]
+        verify_blend = True if promoted else plan.get("blend_seams", kind == "full")
+        target_key, target_suffix = VIDEO_KINDS["full"] if promoted else (key, suffix)
+        with sequence_lock(folder):
+            latest = store.load_manifest(folder)
+            restack = plan.get("restack")
+            view = restack(folder, latest, plan["crf"], make=False) if restack is not None else latest
+            plan_indices = plan.get("segment_indices")
+            if plan_indices is not None:
+                index_set = set(plan_indices)
+                joined = [entry for entry in view["segments"] if entry["index"] in index_set]
+            else:
+                joined = [entry for entry in view["segments"] if 1 <= entry["index"] <= len(plan["segments"])]
+            if (joined != plan["segments"] or store.full_video_fingerprint(
+                    folder, {**view, "segments": joined}, plan["bridges"], plan["sources"],
+                    blend_seams=verify_blend, loop_trim=loop_trim, cut_transitions=ct_fp, delivery_key=dkey) != expected_fp):
+                discarded_written = True
+                kept_stems = _kept_manifest_stems(latest)
+                kept_subtitles = _kept_manifest_subtitles(latest)
+                _remove_unreferenced_sidecars(folder, stems, kept_stems, subtitles_out, kept_subtitles)
+            elif kind == "draft" and store.current_full_video(
+                    folder, {**view, "segments": joined}, plan["bridges"], plan["sources"],
+                    key="full_video", blend_seams=True, loop_trim=loop_trim,
+                    mastering=mastering_opts, cut_transitions=ct_fp) is not None:
+                superseded_existing = latest["full_video"]["file"]
+                kept_stems = _kept_manifest_stems(latest)
+                kept_subtitles = _kept_manifest_subtitles(latest)
+                _remove_unreferenced_sidecars(folder, stems, kept_stems, subtitles_out, kept_subtitles)
+            else:
+                dest_path = os.path.join(folder, f"{name}{target_suffix}")
+                with media.staged_replace(staged, dest_path) as (written, replace_note):
+                    staged = None
+                    if replace_note:
+                        note = (note + " " + replace_note).strip()
+                    key, suffix = target_key, target_suffix
+                    record = {"file": os.path.basename(written), "sources": expected_fp}
+                    if sequence_mastering.is_active(mastering_opts):
+                        record["mastering"] = mastering_opts
+                    if isinstance(report.get("frames"), int) and report["frames"] > 0:
+                        record["output_frames"] = int(report["frames"])
+                    if key == "preview_video":
+                        record["boxes"] = len(plan["segments"])
+                    if not spec.get("is_default_mp4", True):
+                        record["delivery"] = {k: v for k, v in spec.items() if k != "is_default_mp4"}
+                    if loudness_report:
+                        record["loudness"] = dict(loudness_report)
+                    if stems:
+                        record["stems"] = [{k: v for k, v in s.items() if k != "path"} for s in stems]
+                    if subtitles_out:
+                        record["subtitles"] = [{k: v for k, v in s.items() if k != "path"} for s in subtitles_out]
+                    latest[key] = record
+                    if key == "full_video":
+                        latest.pop("draft_video", None)
+                    elif key == "draft_video" and isinstance(latest.get("full_video"), dict):
+                        if not sequence_mastering.options_match(latest["full_video"].get("mastering"), mastering_opts):
+                            latest.pop("full_video", None)
+                            pruned_superseded_master = True
+                    store.write_manifest(folder, latest)
+                if key == "full_video":
+                    plan["manifest"].pop("draft_video", None)
+                elif pruned_superseded_master:
+                    plan["manifest"].pop("full_video", None)
+                plan["manifest"][key] = record
+                kept_videos = _kept_manifest_videos(latest)
+                kept_stems = _kept_manifest_stems(latest)
+                kept_subtitles = _kept_manifest_subtitles(latest)
+                if kind != "delivery":
+                    _prune_video_files(folder, name, suffix, keep_file=record["file"], keep_files=kept_videos)
+                if key == "full_video":
+                    _prune_video_files(folder, name, VIDEO_KINDS["draft"][1], keep_file=None, keep_files=kept_videos)
+                elif pruned_superseded_master:
+                    _prune_video_files(folder, name, VIDEO_KINDS["full"][1], keep_file=None, keep_files=kept_videos)
+                _prune_video_stem_files(folder, name, keep_files=kept_stems)
+                _prune_video_subtitle_files(folder, name, keep_files=kept_subtitles)
+    finally:
+        if staged and os.path.exists(staged):
             try:
-                os.remove(written)
+                os.remove(staged)
             except OSError:
                 pass
-            for s in stems:
-                if isinstance(s, dict) and s.get("file") and s["file"] not in kept_stems:
-                    try:
-                        os.remove(os.path.join(folder, s["file"]))
-                    except OSError:
-                        pass
-            for s in subtitles_out:
-                if isinstance(s, dict) and s.get("file") and s["file"] not in kept_subtitles:
-                    try:
-                        os.remove(os.path.join(folder, s["file"]))
-                    except OSError:
-                        pass
-            return f"Full video: {os.path.join(folder, existing)}."
-        else:
-            if promoted:
-                written, replace_note = media._replace(written, os.path.join(folder, f"{name}{target_suffix}"))
-                if replace_note:
-                    note = (note + " " + replace_note).strip()
-            key, suffix = target_key, target_suffix
-            record = {"file": os.path.basename(written), "sources": expected_fp}
-            if sequence_mastering.is_active(mastering_opts):
-                record["mastering"] = mastering_opts
-            if isinstance(report.get("frames"), int) and report["frames"] > 0:
-                record["output_frames"] = int(report["frames"])
-            if key == "preview_video":
-                record["boxes"] = len(plan["segments"])
-            if not spec.get("is_default_mp4", True):
-                record["delivery"] = {k: v for k, v in spec.items() if k != "is_default_mp4"}
-            if loudness_report:
-                record["loudness"] = dict(loudness_report)
-            if stems:
-                record["stems"] = [{k: v for k, v in s.items() if k != "path"} for s in stems]
-            if subtitles_out:
-                record["subtitles"] = [{k: v for k, v in s.items() if k != "path"} for s in subtitles_out]
-            latest[key] = record
-            pruned_superseded_master = False
-            if key == "full_video":
-                latest.pop("draft_video", None)
-                plan["manifest"].pop("draft_video", None)
-            elif key == "draft_video" and isinstance(latest.get("full_video"), dict):
-                if not sequence_mastering.options_match(latest["full_video"].get("mastering"), mastering_opts):
-                    latest.pop("full_video", None)
-                    plan["manifest"].pop("full_video", None)
-                    pruned_superseded_master = True
-            store.write_manifest(folder, latest)
-            plan["manifest"][key] = record
-            kept_stems = _kept_manifest_stems(latest)
-            kept_subtitles = _kept_manifest_subtitles(latest)
+    if superseded_existing is not None:
+        return f"Full video: {os.path.join(folder, superseded_existing)}."
     if discarded_written:
-        try:
-            os.remove(written)
-        except OSError:
-            pass
-        for s in stems:
-            if isinstance(s, dict) and s.get("file") and s["file"] not in kept_stems:
-                try:
-                    os.remove(os.path.join(folder, s["file"]))
-                except OSError:
-                    pass
-        for s in subtitles_out:
-            if isinstance(s, dict) and s.get("file") and s["file"] not in kept_subtitles:
-                try:
-                    os.remove(os.path.join(folder, s["file"]))
-                except OSError:
-                    pass
-        return "Full video not recorded: the saved boxes changed while it was built; it is built again from them."
-    if kind != "delivery":
-        _prune_video_files(folder, name, suffix, keep_file=record["file"])
-    if key == "full_video":
-        _prune_video_files(folder, name, VIDEO_KINDS["draft"][1], keep_file=None)
-    elif pruned_superseded_master:
-        _prune_video_files(folder, name, VIDEO_KINDS["full"][1], keep_file=None)
-    _prune_video_stem_files(folder, name, keep_files=kept_stems)
-    _prune_video_subtitle_files(folder, name, keep_files=kept_subtitles)
+        return _STALE_FULL_VIDEO
     seam_boundaries = plan.get("seam_boundaries") or []
     if seam_boundaries:
         from . import export_seams

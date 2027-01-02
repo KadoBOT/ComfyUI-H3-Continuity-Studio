@@ -225,44 +225,44 @@ def read(prompt, story_id=None, boxes=None, *, timeline_id=None, settings=None, 
     )
     folder = store.sequence_dir(continuity.sequences_root(), name)
     from . import stacks
-    with continuity.SEQUENCE_LOCK:
+    with continuity.sequence_read_lock(folder):
         manifest = store.load_manifest(folder)
-    segments = manifest["segments"]
-    first = {}
-    for entry in segments:
-        first.setdefault((entry.get("timeline") or {}).get("box"), entry)
-    rendered = {}
-    for idx, box in enumerate(parsed.boxes):
-        if stacks.has_clip_edits(parsed, idx):
-            res = stacks._resolve_base_entry(folder, parsed, manifest, idx)
-            if res is not None and res[1].get("video"):
-                entry_dir, base_entry = res
-                stack_entry = stacks.current(folder, parsed, idx, base_entry, manifest=manifest, base_dir=entry_dir)
-                if stack_entry is not None:
-                    rendered[box.id] = stack_entry
-                else:
-                    rendered[box.id] = {**base_entry, "_entry_dir": entry_dir} if entry_dir != folder else base_entry
-        elif (first.get(box.id) or {}).get("video"):
-            rendered[box.id] = first[box.id]
-    ids = [box.id for box in parsed.boxes]
-    if boxes is None:
-        if not rendered:
-            raise ValueError(NOTHING_RENDERED)
-        records = box_checks.load(folder)
-        chosen = [box_id for box_id, entry in rendered.items() if not box_checks.current(records.get(box_id), entry)
-                  or records[box_id].get("export_only")
-                  or vision and not records[box_id].get("model")]
-        if not chosen:
-            raise ValueError(ALL_CURRENT)
-    else:
-        if not isinstance(boxes, list) or not boxes or not all(isinstance(item, str) for item in boxes):
-            raise ValueError("The check request's boxes must be a list of box ids.")
-        for box_id in boxes:
-            if box_id not in ids:
-                raise ValueError(UNKNOWN_BOX)
-            if box_id not in rendered:
-                raise ValueError(NOT_RENDERED.format(number=ids.index(box_id) + 1))
-        chosen = [box_id for box_id in ids if box_id in boxes]
+        segments = manifest["segments"]
+        first = {}
+        for entry in segments:
+            first.setdefault((entry.get("timeline") or {}).get("box"), entry)
+        rendered = {}
+        for idx, box in enumerate(parsed.boxes):
+            if stacks.has_clip_edits(parsed, idx):
+                res = stacks._resolve_base_entry(folder, parsed, manifest, idx)
+                if res is not None and res[1].get("video"):
+                    entry_dir, base_entry = res
+                    stack_entry = stacks.current(folder, parsed, idx, base_entry, manifest=manifest, base_dir=entry_dir)
+                    if stack_entry is not None:
+                        rendered[box.id] = stack_entry
+                    else:
+                        rendered[box.id] = {**base_entry, "_entry_dir": entry_dir} if entry_dir != folder else base_entry
+            elif (first.get(box.id) or {}).get("video"):
+                rendered[box.id] = first[box.id]
+        ids = [box.id for box in parsed.boxes]
+        if boxes is None:
+            if not rendered:
+                raise ValueError(NOTHING_RENDERED)
+            records = box_checks.load(folder)
+            chosen = [box_id for box_id, entry in rendered.items() if not box_checks.current(records.get(box_id), entry)
+                      or records[box_id].get("export_only")
+                      or vision and not records[box_id].get("model")]
+            if not chosen:
+                raise ValueError(ALL_CURRENT)
+        else:
+            if not isinstance(boxes, list) or not boxes or not all(isinstance(item, str) for item in boxes):
+                raise ValueError("The check request's boxes must be a list of box ids.")
+            for box_id in boxes:
+                if box_id not in ids:
+                    raise ValueError(UNKNOWN_BOX)
+                if box_id not in rendered:
+                    raise ValueError(NOT_RENDERED.format(number=ids.index(box_id) + 1))
+            chosen = [box_id for box_id in ids if box_id in boxes]
 
     reference_replacements.refmods(parsed)
     pictures = {}
@@ -801,40 +801,32 @@ def _continuity_metrics(ctx, index, entry, frames):
                 pct = round((1.0 - float(v_join["contrast_drop_ratio"])) * 100)
                 add_issue("video", "contrast_flash", f"contrast flash (-{pct}% std) at join from {prev_label}")
 
-            if v_join.get("status") == "ok":
-                reset_flag = bool(v_join.get("post_guide_reset"))
-                jump_ratio = v_join.get("post_seam_jump_ratio")
-                reset_frame = v_join.get("post_reset_frame")
-                pop_flag = bool(v_join.get("localized_pop"))
-                pop_ratio = v_join.get("localized_pop_ratio")
-                pop_cell = v_join.get("pop_cell")
-            else:
-                fallback_reset = check_frames.post_guide_reset(
-                    before_tail, after_head, before_fps=fps_b, after_fps=fps_a
-                )
-                reset_flag = bool(fallback_reset["post_guide_reset"])
-                jump_ratio = fallback_reset["post_seam_jump_ratio"]
-                reset_frame = fallback_reset["post_reset_frame"]
-                pop_flag = False
-                pop_ratio = None
-                pop_cell = None
+            reconciled = check_frames.reconcile_post_guide_reset(
+                v_join, before_tail, after_head, before_fps=fps_b, after_fps=fps_a
+            )
+            reset_flag = reconciled["post_guide_reset"]
+            jump_ratio = reconciled["post_seam_jump_ratio"]
+            reset_frame = reconciled["post_reset_frame"]
+            pop_flag = reconciled["localized_pop"]
+            pop_ratio = reconciled["localized_pop_ratio"]
+            pop_cell = reconciled["pop_cell"]
 
             metrics["post_guide_reset"] = reset_flag
             raw_stage["post_guide_reset"] = reset_flag
             if jump_ratio is not None:
-                metrics["post_seam_jump_ratio"] = round(float(jump_ratio), 3)
-                raw_stage["post_seam_jump_ratio"] = metrics["post_seam_jump_ratio"]
+                metrics["post_seam_jump_ratio"] = jump_ratio
+                raw_stage["post_seam_jump_ratio"] = jump_ratio
             if reset_frame is not None:
-                metrics["post_reset_frame"] = int(reset_frame)
-                raw_stage["post_reset_frame"] = int(reset_frame)
+                metrics["post_reset_frame"] = reset_frame
+                raw_stage["post_reset_frame"] = reset_frame
             metrics["localized_pop"] = pop_flag
             raw_stage["localized_pop"] = pop_flag
             if pop_ratio is not None:
-                metrics["localized_pop_ratio"] = round(float(pop_ratio), 3)
-                raw_stage["localized_pop_ratio"] = metrics["localized_pop_ratio"]
+                metrics["localized_pop_ratio"] = pop_ratio
+                raw_stage["localized_pop_ratio"] = pop_ratio
             if pop_cell is not None:
-                metrics["pop_cell"] = [int(pop_cell[0]), int(pop_cell[1])]
-                raw_stage["pop_cell"] = list(metrics["pop_cell"])
+                metrics["pop_cell"] = list(pop_cell)
+                raw_stage["pop_cell"] = list(pop_cell)
 
             if reset_flag:
                 rf = int(reset_frame or 1)

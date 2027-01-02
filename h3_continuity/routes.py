@@ -22,6 +22,7 @@ from . import (
     audio_tracks,
     cast_library,
     dataset_export,
+    delivery_queue,
     diagnostics,
     field_assist,
     imported_videos,
@@ -199,6 +200,10 @@ async def _single_flight(kind, body, executor, fn):
 STATUS_ROUTE = "/h3c/timeline/status"
 IMPORT_VIDEO_ROUTE = "/h3c/timeline/import-video"
 VIDEO_BUILD_ROUTE = "/h3c/timeline/video/build"
+DELIVERY_QUEUE_JOBS_ROUTE = "/h3c/timeline/delivery-queue/jobs"
+DELIVERY_QUEUE_START_ROUTE = "/h3c/timeline/delivery-queue/start"
+DELIVERY_QUEUE_CANCEL_ROUTE = "/h3c/timeline/delivery-queue/jobs/{id}/cancel"
+DELIVERY_QUEUE_RETRY_ROUTE = "/h3c/timeline/delivery-queue/jobs/{id}/retry"
 EXPORT_STEMS_ROUTE = "/h3c/timeline/export/stems"
 EXPORT_INTERCHANGE_ROUTE = "/h3c/timeline/export/interchange"
 EXPORT_SUBTITLES_ROUTE = "/h3c/timeline/export/subtitles"
@@ -242,6 +247,8 @@ BLOCK_ASSIST_ROUTE = "/h3c/prompt/block-assist"
 CONVERT_PROMPT_ROUTE = "/h3c/prompts/convert"
 PROMPT_PRESETS_ROUTE = "/h3c/prompt-presets"
 PROMPT_PRESET_ITEM_ROUTE = "/h3c/prompt-presets/{id}"
+PROMPT_PRESET_APPLY_ROUTE = "/h3c/prompt-presets/apply"
+PROMPT_PRESET_MEDIA_ROUTE = "/h3c/prompt-presets/{id}/media/{filename}"
 CAST_ASSETS_ROUTE = "/h3c/cast-assets"
 CAST_ASSET_ITEM_ROUTE = "/h3c/cast-assets/{id}"
 CAST_ASSET_IMPORT_ROUTE = "/h3c/cast-assets/import"
@@ -417,6 +424,15 @@ def _open_import_upload_temp(stage_dir):
     return out_f, tmp_path
 
 
+_IMPORT_VIDEO_TEXT_FIELD_MAX_BYTES = 4096
+
+
+def _format_upload_limit(max_bytes: int) -> str:
+    if max_bytes >= 1024 * 1024 and max_bytes % (1024 * 1024) == 0:
+        return f"{max_bytes // (1024 * 1024)} MB"
+    return f"{max_bytes} bytes"
+
+
 async def timeline_import_video(request):
     """Stream a multipart video upload to disk and ingest it CPU-only as an imported Timeline clip."""
     tmp_path = None
@@ -430,20 +446,52 @@ async def timeline_import_video(request):
         seed = 0
         saw_video = False
         total_bytes = 0
+        total_upload_bytes = 0
         max_bytes = int(imported_videos.IMPORT_MAX_BYTES)
+
+        async def _read_text_field(part) -> str:
+            nonlocal total_upload_bytes
+            remaining = max_bytes - total_upload_bytes
+            if remaining <= 0:
+                probe = await part.read_chunk(1024)
+                if probe:
+                    total_upload_bytes += len(probe)
+                    raise _MultipartFieldTooLargeError(
+                        f"H3 Timeline: imported video exceeds maximum size of {_format_upload_limit(max_bytes)}."
+                    )
+                return ""
+            field_limit = min(_IMPORT_VIDEO_TEXT_FIELD_MAX_BYTES, remaining)
+            try:
+                raw = await _read_multipart_field_bounded(
+                    part,
+                    field_limit,
+                    chunk_size=min(1024, field_limit),
+                    label=f"{part.name} field",
+                )
+            except _MultipartFieldTooLargeError:
+                if remaining < _IMPORT_VIDEO_TEXT_FIELD_MAX_BYTES:
+                    raise _MultipartFieldTooLargeError(
+                        f"H3 Timeline: imported video exceeds maximum size of {_format_upload_limit(max_bytes)}."
+                    ) from None
+                raise
+            total_upload_bytes += len(raw)
+            try:
+                return raw.decode("utf-8").strip()
+            except UnicodeDecodeError as exc:
+                raise ValueError(f"H3 Timeline: {part.name} field must be valid UTF-8 text") from exc
 
         while True:
             field = await reader.next()
             if field is None:
                 break
             if field.name == "sequence":
-                sequence = (await field.text()).strip()
+                sequence = await _read_text_field(field)
             elif field.name == "box_id":
-                box_id = (await field.text()).strip()
+                box_id = await _read_text_field(field)
             elif field.name == "filename":
-                filename = os.path.basename((await field.text()).strip())
+                filename = os.path.basename(await _read_text_field(field))
             elif field.name == "seed":
-                raw_seed = (await field.text()).strip()
+                raw_seed = await _read_text_field(field)
                 if raw_seed:
                     try:
                         seed = int(raw_seed)
@@ -464,9 +512,10 @@ async def timeline_import_video(request):
                         if not chunk:
                             break
                         total_bytes += len(chunk)
-                        if total_bytes > max_bytes:
-                            raise ValueError(
-                                f"H3 Timeline: imported video exceeds maximum size of {max_bytes // (1024 * 1024)} MB."
+                        total_upload_bytes += len(chunk)
+                        if total_bytes > max_bytes or total_upload_bytes > max_bytes:
+                            raise _MultipartFieldTooLargeError(
+                                f"H3 Timeline: imported video exceeds maximum size of {_format_upload_limit(max_bytes)}."
                             )
                         pending_write = _run(_SEQUENCE_EXECUTOR, out_f.write, chunk)
                         await asyncio.shield(pending_write)
@@ -481,9 +530,15 @@ async def timeline_import_video(request):
             else:
                 # Drain any unknown fields cleanly without buffering unbounded data in RAM.
                 while True:
-                    chunk = await field.read_chunk(65536)
+                    read_size = min(65536, max(1, max_bytes - total_upload_bytes + 1))
+                    chunk = await field.read_chunk(read_size)
                     if not chunk:
                         break
+                    total_upload_bytes += len(chunk)
+                    if total_upload_bytes > max_bytes:
+                        raise _MultipartFieldTooLargeError(
+                            f"H3 Timeline: imported video exceeds maximum size of {_format_upload_limit(max_bytes)}."
+                        )
 
         if not sequence:
             raise ValueError("H3 Timeline: video import requires a sequence name")
@@ -517,6 +572,8 @@ async def timeline_import_video(request):
             else None
         )
         return web.json_response(result)
+    except _MultipartFieldTooLargeError as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=413)
     except (ValueError, TypeError, OSError) as error:
         return web.json_response({"ok": False, "error": str(error)}, status=400)
     finally:
@@ -530,8 +587,163 @@ async def timeline_video_build(request):
         body = await request.json()
     except ValueError:
         return web.json_response({"ok": False, "error": "H3 Timeline: the video build request is not JSON"}, status=400)
+    if _delivery_queue_runner().is_running():
+        return web.json_response(
+            {
+                "ok": False,
+                "code": "delivery_queue_active",
+                "error": "A delivery render queue job is currently encoding. Wait for it to finish or cancel it before starting another video export.",
+            },
+            status=409,
+        )
     result = await _single_flight("video_build", body, _SEQUENCE_EXECUTOR, timeline_node.request_video_build)
     return web.json_response(result, status=200 if result.get("ok") else 400)
+
+
+def _delivery_queue_error_response(error):
+    payload = {"ok": False, "error": str(error), "code": error.code}
+    if isinstance(error.details, dict):
+        payload.update(error.details)
+    return web.json_response(payload, status=error.status)
+
+
+def _delivery_queue_runner():
+    return delivery_queue.get_runner()
+
+
+async def timeline_delivery_queue_list(request):
+    try:
+        query = getattr(request, "query", None) or {}
+        sequence = query.get("sequence") or None
+        state = query.get("state") or None
+        runner = _delivery_queue_runner()
+        jobs = await runner.list_jobs(sequence=sequence, state=state)
+        return web.json_response({"ok": True, "jobs": jobs, "running": runner.is_running()})
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="timeline_delivery_queue_list")
+    except delivery_queue.DeliveryQueueError as error:
+        return _delivery_queue_error_response(error)
+
+
+async def timeline_delivery_queue_enqueue(request):
+    body = await _object(request)
+    if body is None:
+        return web.json_response(
+            {
+                "ok": False,
+                "error": "H3 Timeline: delivery queue request requires a JSON object",
+                "code": "invalid_delivery_spec",
+            },
+            status=400,
+        )
+    try:
+        runner = _delivery_queue_runner()
+        jobs = await runner.enqueue_jobs(body)
+        return web.json_response(
+            {
+                "ok": True,
+                "jobs": jobs,
+                "job": jobs[0] if jobs else None,
+                "running": runner.is_running(),
+            },
+            status=201,
+        )
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="timeline_delivery_queue_enqueue")
+    except delivery_queue.DeliveryQueueError as error:
+        return _delivery_queue_error_response(error)
+
+
+async def timeline_delivery_queue_start(request):
+    body = {}
+    if getattr(request, "can_read_body", False):
+        raw = await request.text()
+        if raw.strip():
+            try:
+                parsed = json.loads(raw)
+            except ValueError:
+                return web.json_response(
+                    {
+                        "ok": False,
+                        "error": "H3 Timeline: delivery queue start request is not valid JSON",
+                        "code": "invalid_delivery_spec",
+                    },
+                    status=400,
+                )
+            if not isinstance(parsed, dict):
+                return web.json_response(
+                    {
+                        "ok": False,
+                        "error": "H3 Timeline: delivery queue start request requires a JSON object",
+                        "code": "invalid_delivery_spec",
+                    },
+                    status=400,
+                )
+            body = parsed
+    try:
+        sequence = body.get("sequence") or body.get("name") or None
+        runner = _delivery_queue_runner()
+        started, jobs = await runner.start_queue(sequence=sequence)
+        return web.json_response(
+            {
+                "ok": True,
+                "started": started,
+                "running": runner.is_running(),
+                "jobs": jobs,
+            }
+        )
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="timeline_delivery_queue_start")
+    except delivery_queue.DeliveryQueueError as error:
+        return _delivery_queue_error_response(error)
+
+
+async def timeline_delivery_queue_cancel(request):
+    try:
+        runner = _delivery_queue_runner()
+        job = await runner.cancel_job(request.match_info["id"])
+        return web.json_response({"ok": True, "job": job, "running": runner.is_running()})
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="timeline_delivery_queue_cancel")
+    except delivery_queue.DeliveryQueueError as error:
+        return _delivery_queue_error_response(error)
+
+
+async def timeline_delivery_queue_retry(request):
+    body = {}
+    if getattr(request, "can_read_body", False):
+        raw = await request.text()
+        if raw.strip():
+            try:
+                parsed = json.loads(raw)
+            except ValueError:
+                return web.json_response(
+                    {
+                        "ok": False,
+                        "error": "H3 Timeline: delivery queue retry request is not valid JSON",
+                        "code": "invalid_delivery_spec",
+                    },
+                    status=400,
+                )
+            if not isinstance(parsed, dict):
+                return web.json_response(
+                    {
+                        "ok": False,
+                        "error": "H3 Timeline: delivery queue retry request requires a JSON object",
+                        "code": "invalid_delivery_spec",
+                    },
+                    status=400,
+                )
+            body = parsed
+    try:
+        runner = _delivery_queue_runner()
+        auto_start = bool(body.get("start") or body.get("auto_start"))
+        job = await runner.retry_job(request.match_info["id"], auto_start=auto_start)
+        return web.json_response({"ok": True, "job": job, "running": runner.is_running()})
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="timeline_delivery_queue_retry")
+    except delivery_queue.DeliveryQueueError as error:
+        return _delivery_queue_error_response(error)
 
 
 async def timeline_export_stems(request):
@@ -741,24 +953,141 @@ async def timeline_export_nle(request):
         return web.json_response({"ok": False, "error": "H3 Timeline: NLE export requires a JSON object"}, status=400)
     query = getattr(request, "query", None) or {}
     want_download = bool(body.get("download", False)) or str(query.get("download", "")).strip().lower() in ("1", "true", "yes")
+
+    tmp_path = None
+    prepared = False
+    resp = None
+    pending_export = None
+    pending_open = None
     try:
-        result = await _run(_SEQUENCE_EXECUTOR, nle_export.handle_export_request, body, download=want_download)
+        pending_export = _run(_SEQUENCE_EXECUTOR, nle_export.handle_export_request, body, download=want_download)
+        try:
+            result = await asyncio.shield(pending_export)
+            pending_export = None
+        except asyncio.CancelledError:
+            def _cleanup_orphaned_export(fut):
+                if not fut.cancelled() and fut.exception() is None:
+                    res = fut.result()
+                    if isinstance(res, dict) and res.get("temp_file") and isinstance(res.get("file_path"), str):
+                        if _SEQUENCE_EXECUTOR is not None:
+                            _SEQUENCE_EXECUTOR.submit(_cleanup_import_upload_temp, res["file_path"])
+                        else:
+                            _cleanup_import_upload_temp(res["file_path"])
+            pending_export.add_done_callback(_cleanup_orphaned_export)
+            raise
+
+        file_path = result.get("file_path")
+        if result.get("temp_file") and isinstance(file_path, str):
+            tmp_path = file_path
+
+        if want_download and isinstance(file_path, str):
+            file_size = result.get("size")
+            if not isinstance(file_size, int):
+                file_size = await _run(_FAST_EXECUTOR, os.path.getsize, file_path)
+            headers = {
+                "Content-Type": result["mime_type"],
+                "Content-Disposition": f'attachment; filename="{result["filename"]}"',
+                "Content-Length": str(file_size),
+                "X-H3C-Export-Filename": result["filename"],
+                "X-H3C-Export-SHA256": result["sha256"],
+            }
+            resp = web.StreamResponse(status=200, headers=headers)
+            await resp.prepare(request)
+            prepared = True
+            pending_open = _run(_SEQUENCE_EXECUTOR, open, file_path, "rb")
+            try:
+                handle = await asyncio.shield(pending_open)
+                pending_open = None
+            except asyncio.CancelledError:
+                def _close_orphaned_nle_handle(fut, cleanup_path=tmp_path):
+                    if not fut.cancelled() and fut.exception() is None:
+                        h = fut.result()
+                        def _close_and_unlink():
+                            try:
+                                h.close()
+                            finally:
+                                if cleanup_path:
+                                    _cleanup_import_upload_temp(cleanup_path)
+                        if _SEQUENCE_EXECUTOR is not None:
+                            _SEQUENCE_EXECUTOR.submit(_close_and_unlink)
+                        else:
+                            _close_and_unlink()
+                pending_open.add_done_callback(_close_orphaned_nle_handle)
+                raise
+            pending_read = None
+            try:
+                while True:
+                    pending_read = _run(_SEQUENCE_EXECUTOR, handle.read, 1024 * 1024)
+                    chunk = await asyncio.shield(pending_read)
+                    pending_read = None
+                    if not chunk:
+                        break
+                    await resp.write(chunk)
+            finally:
+                if pending_read is not None and not pending_read.done():
+                    try:
+                        await asyncio.shield(pending_read)
+                    except BaseException:
+                        pass
+                try:
+                    await asyncio.shield(_run(_SEQUENCE_EXECUTOR, handle.close))
+                except BaseException:
+                    pass
+            await resp.write_eof()
+            return resp
+
+        if want_download and isinstance(result.get("raw_bytes"), bytes):
+            raw_bytes = result["raw_bytes"]
+            headers = {
+                "Content-Disposition": f'attachment; filename="{result["filename"]}"',
+                "X-H3C-Export-Filename": result["filename"],
+                "X-H3C-Export-SHA256": result["sha256"],
+            }
+            return web.Response(body=raw_bytes, content_type=result["mime_type"], headers=headers)
+
+        result.pop("raw_bytes", None)
+        result.pop("file_path", None)
+        result.pop("temp_file", None)
+        return web.json_response(result)
+    except ConnectionResetError:
+        if prepared:
+            return resp
+        return web.json_response({"ok": False, "error": "Client connection reset during NLE export."}, status=499)
     except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        if prepared:
+            raise
         return _storage_error_response(error, route="timeline_export_nle")
     except APIError as error:
+        if prepared:
+            raise
         return web.json_response(error.response(), status=error.status)
     except (ValueError, TypeError, KeyError, OSError) as error:
+        if prepared:
+            raise
         return web.json_response({"ok": False, "error": str(error)}, status=400)
-    if want_download and isinstance(result.get("raw_bytes"), bytes):
-        raw_bytes = result["raw_bytes"]
-        headers = {
-            "Content-Disposition": f'attachment; filename="{result["filename"]}"',
-            "X-H3C-Export-Filename": result["filename"],
-            "X-H3C-Export-SHA256": result["sha256"],
-        }
-        return web.Response(body=raw_bytes, content_type=result["mime_type"], headers=headers)
-    result.pop("raw_bytes", None)
-    return web.json_response(result)
+    finally:
+        if pending_open is not None:
+            try:
+                orphan_handle = await asyncio.shield(pending_open)
+            except BaseException:
+                orphan_handle = None
+            if orphan_handle is not None:
+                try:
+                    await asyncio.shield(_run(_SEQUENCE_EXECUTOR, orphan_handle.close))
+                except BaseException:
+                    pass
+        if pending_export is not None and not pending_export.done():
+            try:
+                res = await asyncio.shield(pending_export)
+                if not tmp_path and isinstance(res, dict) and res.get("temp_file") and isinstance(res.get("file_path"), str):
+                    tmp_path = res["file_path"]
+            except BaseException:
+                pass
+        if tmp_path:
+            try:
+                await asyncio.shield(_run(_SEQUENCE_EXECUTOR, _cleanup_import_upload_temp, tmp_path))
+            except BaseException:
+                pass
 
 
 async def timeline_identity_matrix(request):
@@ -858,6 +1187,7 @@ def _continuous_export_preflight_sync(body: dict) -> dict:
         generated_gain_db=body.get("generated_gain_db"),
         soundtrack_gain_db=body.get("soundtrack_gain_db"),
         audio_clip_protection=body.get("audio_clip_protection"),
+        room_tone_matching=body.get("room_tone_matching"),
         loudness_preset=body.get("loudness_preset"),
         loudness_target_lufs=body.get("loudness_target_lufs"),
         export_stems=body.get("export_stems"),
@@ -971,10 +1301,7 @@ async def _read_multipart_field_bounded(
             break
         chunk_len = len(chunk)
         if total + chunk_len > max_bytes:
-            if max_bytes >= 1024 * 1024 and max_bytes % (1024 * 1024) == 0:
-                limit_desc = f"{max_bytes // (1024 * 1024)} MB"
-            else:
-                limit_desc = f"{max_bytes} bytes"
+            limit_desc = _format_upload_limit(max_bytes)
             raise _MultipartFieldTooLargeError(
                 f"H3 Timeline: {label} exceeds maximum size of {limit_desc}."
             )
@@ -2073,6 +2400,40 @@ async def project_snapshot(request):
         return web.json_response({"error": str(error)}, status=400)
 
 
+async def project_backup_settings_get(request):
+    try:
+        settings = await _run(_FAST_EXECUTOR, project_store.load_backup_settings)
+        return web.json_response({"ok": True, "settings": settings})
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="project_backup_settings_get")
+    except (ValueError, OSError, KeyError, TypeError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
+async def project_backup_settings_save(request):
+    try:
+        body = await _object(request)
+        if body is None:
+            raise ValueError("Backup settings request must be a JSON object.")
+        if "settings" in body:
+            nested = body.get("settings")
+            if not isinstance(nested, dict):
+                raise ValueError("Backup settings must be a JSON object.")
+            updates = nested
+        else:
+            updates = {
+                key: body[key]
+                for key in project_store.DEFAULT_BACKUP_SETTINGS
+                if key in body
+            }
+        settings = await _run(_FAST_EXECUTOR, project_store.save_backup_settings, updates)
+        return web.json_response({"ok": True, "settings": settings})
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="project_backup_settings_save")
+    except (ValueError, OSError, KeyError, TypeError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
 async def project_checkpoint_save(request):
     try:
         pid = request.match_info["id"]
@@ -2095,8 +2456,12 @@ async def project_checkpoint_save(request):
             body.get("name"),
             timeline=timeline,
             sequence=sequence,
+            kind=body.get("kind", "manual"),
         )
-        return web.json_response({"checkpoint": checkpoint})
+        return web.json_response({
+            "checkpoint": checkpoint,
+            "skipped": bool(checkpoint.get("skipped", False)),
+        })
     except (studio_db.StudioStorageError, sqlite3.Error) as error:
         return _storage_error_response(error, route="project_checkpoint_save")
     except (ValueError, OSError, KeyError, TypeError) as error:
@@ -2859,6 +3224,8 @@ async def prompt_presets_create(request):
             lambda: prompt_presets.create_preset(
                 title=body.get("title", ""),
                 fields=body.get("fields"),
+                style_images=body.get("style_images"),
+                clip_loras=body.get("clip_loras"),
                 category=body.get("category", "look"),
                 description=body.get("description", ""),
                 preset_id=body.get("id"),
@@ -2885,6 +3252,8 @@ async def prompt_presets_update(request):
                 preset_id,
                 title=body.get("title") if "title" in body else None,
                 fields=body.get("fields") if "fields" in body else None,
+                style_images=body.get("style_images") if "style_images" in body else None,
+                clip_loras=body.get("clip_loras") if "clip_loras" in body else None,
                 category=body.get("category") if "category" in body else None,
                 description=body.get("description") if "description" in body else None,
             ),
@@ -2909,6 +3278,52 @@ async def prompt_presets_delete(request):
         return web.json_response({"ok": False, "error": str(error)}, status=404)
     except (ValueError, TypeError, OSError) as error:
         return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
+async def prompt_presets_apply(request):
+    try:
+        body = await _object(request)
+        if body is None:
+            return web.json_response({"ok": False, "error": "Request body must be a JSON object."}, status=400)
+        result = await _run(
+            _FAST_EXECUTOR,
+            lambda: prompt_presets.apply_preset(
+                preset_id=body.get("preset_id") or body.get("id") or "",
+                timeline=body.get("timeline"),
+                box_ids=body.get("box_ids"),
+            ),
+        )
+        return web.json_response(result)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="prompt_presets_apply")
+    except LookupError as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=404)
+    except (ValueError, TypeError, KeyError, OSError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
+async def prompt_presets_media(request):
+    try:
+        preset_id = request.match_info.get("id", "")
+        filename = request.match_info.get("filename", "")
+        content_type = prompt_presets.media_content_type(filename)
+        if content_type is None:
+            raise web.HTTPNotFound()
+        found = await _run(_FAST_EXECUTOR, lambda: prompt_presets.resolve_preset_media_path(preset_id, filename))
+        if found:
+            safe_name = os.path.basename(found)
+            return web.FileResponse(
+                found,
+                headers={
+                    "Content-Type": content_type,
+                    "X-Content-Type-Options": "nosniff",
+                    "Content-Security-Policy": "default-src 'none'; sandbox",
+                    "Content-Disposition": f'inline; filename="{safe_name}"',
+                },
+            )
+    except (ValueError, OSError):
+        pass
+    raise web.HTTPNotFound()
 
 
 async def diagnostics_bundle(request):
@@ -3086,6 +3501,11 @@ def register():
     routes.post(STATUS_ROUTE)(timeline_status)
     routes.post(IMPORT_VIDEO_ROUTE)(timeline_import_video)
     routes.post(VIDEO_BUILD_ROUTE)(timeline_video_build)
+    routes.get(DELIVERY_QUEUE_JOBS_ROUTE)(timeline_delivery_queue_list)
+    routes.post(DELIVERY_QUEUE_JOBS_ROUTE)(timeline_delivery_queue_enqueue)
+    routes.post(DELIVERY_QUEUE_START_ROUTE)(timeline_delivery_queue_start)
+    routes.post(DELIVERY_QUEUE_CANCEL_ROUTE)(timeline_delivery_queue_cancel)
+    routes.post(DELIVERY_QUEUE_RETRY_ROUTE)(timeline_delivery_queue_retry)
     routes.post(EXPORT_STEMS_ROUTE)(timeline_export_stems)
     routes.post(EXPORT_INTERCHANGE_ROUTE)(timeline_export_interchange)
     routes.post(EXPORT_SUBTITLES_ROUTE)(timeline_export_subtitles)
@@ -3155,8 +3575,10 @@ def register():
     routes.post(BLOCK_ASSIST_ROUTE)(prompt_block_assist)
     routes.get(PROMPT_PRESETS_ROUTE)(prompt_presets_list)
     routes.post(PROMPT_PRESETS_ROUTE)(prompt_presets_create)
+    routes.post(PROMPT_PRESET_APPLY_ROUTE)(prompt_presets_apply)
     routes.put(PROMPT_PRESET_ITEM_ROUTE)(prompt_presets_update)
     routes.delete(PROMPT_PRESET_ITEM_ROUTE)(prompt_presets_delete)
+    routes.get(PROMPT_PRESET_MEDIA_ROUTE)(prompt_presets_media)
     routes.get(CAST_ASSETS_ROUTE)(cast_assets_list)
     routes.post(CAST_ASSETS_ROUTE)(cast_assets_create)
     routes.post(CAST_ASSET_IMPORT_ROUTE)(cast_assets_import)
@@ -3164,6 +3586,8 @@ def register():
     routes.delete(CAST_ASSET_ITEM_ROUTE)(cast_assets_delete)
     routes.get(CAST_ASSET_MEDIA_ROUTE)(cast_assets_media)
     routes.get("/h3c/projects")(projects_list)
+    routes.get("/h3c/projects/backup-settings")(project_backup_settings_get)
+    routes.post("/h3c/projects/backup-settings")(project_backup_settings_save)
     routes.get("/h3c/projects/by-sequence/{sequence}")(project_by_sequence)
     routes.post("/h3c/projects/import")(project_import)
     routes.post("/h3c/projects/import-archive")(project_import_archive)
@@ -3199,15 +3623,18 @@ def register():
     agent_routes.register(instance)
     if hasattr(instance, "app") and hasattr(instance.app, "on_startup") and hasattr(instance.app, "on_cleanup"):
         runner = studio_batches.get_runner(instance)
+        dq_runner = delivery_queue.get_runner(instance)
 
         async def _batches_start(app):
             await runner.start()
+            await dq_runner.start()
             try:
                 await _run(_SEQUENCE_EXECUTOR, project_store.cleanup_stale_deleting_media)
             except Exception:
                 logger.debug("routes: startup cleanup of stale deleting media failed", exc_info=True)
 
         async def _batches_close(app):
+            await dq_runner.close()
             await runner.close()
 
         async def _executors_close(app):

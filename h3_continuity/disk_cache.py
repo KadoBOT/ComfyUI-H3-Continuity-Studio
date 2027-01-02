@@ -708,26 +708,41 @@ class GraphHasher:
             for dyn_k in ('enabled', 'strength', 'rank', 'steps', 'lr', 'blocks', 'targets', 'spatial_crop', 'lora_path'):
                 if is_link(inputs.get(dyn_k)):
                     raise Uncacheable('scene memory LoRA dynamic link inputs cannot be pre-hashed')
-            enabled_flag = inputs.get('enabled', True) is not False
-            strength_val = inputs.get('strength', scene_lora.DEFAULT_STRENGTH)
-            segment = None
-            segment_link = inputs.get('segment')
-            if enabled_flag and float(strength_val) != 0.0 and is_link(segment_link):
-                segment = self._resolve_segment(segment_link)
-                if segment is _SEGMENT_UNAVAILABLE or segment is None:
-                    raise Uncacheable('scene memory LoRA requires evaluated Timeline segment')
+            enabled_raw = inputs.get('enabled', True)
+            if not isinstance(enabled_raw, bool):
+                raise Uncacheable(f'scene memory LoRA enabled is invalid: {enabled_raw!r}')
+            enabled_flag = enabled_raw is not False
             if enabled_flag:
+                strength_raw = inputs.get('strength', scene_lora.DEFAULT_STRENGTH)
+                try:
+                    if isinstance(strength_raw, bool):
+                        raise TypeError('boolean strength is invalid')
+                    strength_val = float(strength_raw)
+                    if not math.isfinite(strength_val):
+                        raise ValueError('non-finite strength is invalid')
+                except (TypeError, ValueError) as err:
+                    raise Uncacheable(f'scene memory LoRA uncacheable: {err}') from None
+                lora_path_raw = inputs.get('lora_path', '')
+                if lora_path_raw is not None and not isinstance(lora_path_raw, str):
+                    raise Uncacheable(f'scene memory LoRA lora_path is invalid: {lora_path_raw!r}')
+                lora_path_str = (lora_path_raw or '').strip()
+                segment = None
+                segment_link = inputs.get('segment')
+                if strength_val != 0.0 and not lora_path_str and is_link(segment_link):
+                    segment = self._resolve_segment(segment_link)
+                    if segment is _SEGMENT_UNAVAILABLE or segment is None:
+                        raise Uncacheable('scene memory LoRA requires evaluated Timeline segment')
                 try:
                     scene_lora_desc = scene_lora.cache_descriptor(
                         segment,
-                        strength=float(strength_val),
+                        strength=strength_val,
                         rank=int(inputs.get('rank', scene_lora.DEFAULT_RANK)),
                         steps=int(inputs.get('steps', scene_lora.DEFAULT_STEPS)),
                         lr=float(inputs.get('lr', scene_lora.DEFAULT_LR)),
                         blocks=str(inputs.get('blocks', scene_lora.DEFAULT_BLOCKS)),
                         targets=str(inputs.get('targets', 'attn')),
                         spatial_crop=int(inputs.get('spatial_crop', scene_lora.DEFAULT_SPATIAL_CROP)),
-                        lora_path=str(inputs.get('lora_path', '')),
+                        lora_path=lora_path_str,
                     )
                 except (TypeError, ValueError, OSError) as err:
                     raise Uncacheable(f'scene memory LoRA uncacheable: {err}') from None
@@ -931,11 +946,17 @@ class GraphHasher:
                 if needs_continues
                 else False
             )
+            bundled_weights = continuity_resolution.resolve_node_bundled_weights(
+                class_type, inputs, continues=continues, include_invalid=True
+            )
+            for bw in bundled_weights:
+                if bw.invalid_input is not None or getattr(bw, "path_is_link", False):
+                    raise Uncacheable(
+                        f"{self.label(node_id)} has invalid or linked weight input {bw.invalid_input or bw.name!r}"
+                    )
             resolved = continuity_resolution.ResolvedContinuityNode(
                 inputs=inputs,
-                bundled_weights=continuity_resolution.resolve_node_bundled_weights(
-                    class_type, inputs, continues=continues
-                ),
+                bundled_weights=bundled_weights,
             )
         h = hashlib.sha256(b"class" + class_type.encode())
         if scene_lora_desc is not None:
@@ -966,6 +987,10 @@ class GraphHasher:
             if not bundled and resolved.seam_lora is not None:
                 bundled = (resolved.seam_lora,)
             for bw in bundled:
+                if getattr(bw, "invalid_input", None) is not None or getattr(bw, "path_is_link", False):
+                    raise Uncacheable(
+                        f"{self.label(node_id)} has invalid or linked weight input {getattr(bw, 'invalid_input', None) or bw.name!r}"
+                    )
                 fp = weight_fingerprint_for_path(bw.path)
                 kind = getattr(bw, "kind", "seam_lora")
                 if kind == "seam_lora":

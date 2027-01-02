@@ -713,5 +713,561 @@ class TestTimelineVisualMemoryAndConditioningIntegration(unittest.TestCase):
             self.assertEqual(still_plan["mode"], "framepack")
 
 
+class _FramePackEditFakeVAE:
+    """Deterministic fake VAE that encodes mean RGB into channels 0..2 and decodes channel 2 back to luma."""
+
+    def __init__(self):
+        self.encode_calls = 0
+        self.decode_calls = 0
+        self.encoded_batches: list[torch.Tensor] = []
+
+    def encode(self, frames_t: torch.Tensor) -> torch.Tensor:
+        self.encode_calls += 1
+        self.encoded_batches.append(frames_t.detach().clone())
+        n = int(frames_t.shape[0])
+        h = max(2, int(frames_t.shape[1]) // 16)
+        w = max(2, int(frames_t.shape[2]) // 16)
+        tokens = timing.tokens_for_frames(n)
+        out = torch.zeros((1, 24, tokens, h, w), dtype=torch.float32)
+        mean_rgb = frames_t.mean(dim=(0, 1, 2))
+        out[:, 0] = mean_rgb[0]
+        out[:, 1] = mean_rgb[1]
+        out[:, 2] = mean_rgb[2]
+        out[:, 3] = float(frames_t[0].mean())
+        out[:, 4] = float(frames_t[-1].mean())
+        return out
+
+    def decode(self, latents: torch.Tensor) -> torch.Tensor:
+        self.decode_calls += 1
+        tokens = int(latents.shape[2])
+        n_frames = timing.frames_for_tokens(tokens)
+        h = int(latents.shape[3]) * 16
+        w = int(latents.shape[4]) * 16
+        out = torch.zeros((n_frames, h, w, 3), dtype=torch.float32)
+        for i in range(n_frames):
+            t_idx = min(tokens - 1, i * tokens // max(1, n_frames))
+            out[i] = float(latents[0, 2, t_idx, 0, 0])
+        return out
+
+
+class TestFramePackEditLoadingParity(unittest.TestCase):
+    """Verify FramePack visual memory honors patches, speed, reverse, and trim with full visual_memory parity."""
+
+    @staticmethod
+    def _write_seg(
+        folder: str,
+        index: int,
+        box_id: str,
+        frames: int,
+        latent: torch.Tensor,
+        *,
+        rgb: tuple[int, int, int] = (200, 20, 20),
+        context_frames: int = 0,
+        px_w: int = 64,
+        px_h: int = 64,
+        write_video: bool = True,
+        write_mem_zip: bool = True,
+        created: str | None = None,
+        layout: str | None = None,
+    ) -> dict:
+        from h3_continuity import media
+
+        stem = store.stem(index)
+        played = max(1, frames - context_frames)
+        entry = {
+            "index": index,
+            "stem": stem,
+            "frames": frames,
+            "context_frames": context_frames,
+            "played": played,
+            "latent_width": px_w,
+            "latent_height": px_h,
+            "created": created or f"2026-12-20T10:00:{index:02d}",
+            "timeline": {"box": box_id, "layout": layout or f"lay_{box_id}"},
+        }
+        save_file(
+            {"video": latent, "audio": torch.zeros(1, 32, 2, timing.ticks_for_frames(frames))},
+            os.path.join(folder, f"{stem}.safetensors"),
+        )
+        if write_video:
+            vid_frames = torch.zeros((played, px_h, px_w, 3), dtype=torch.float32)
+            vid_frames[..., 0] = rgb[0] / 255.0
+            vid_frames[..., 1] = rgb[1] / 255.0
+            vid_frames[..., 2] = rgb[2] / 255.0
+            media.write_segment_video(os.path.join(folder, f"{stem}.mp4"), vid_frames, fps=24.0, crf=0)
+            entry["video"] = {
+                "file": f"{stem}.mp4",
+                "fps": 24.0,
+                "width": px_w,
+                "height": px_h,
+                "frames": played,
+                "color_space": "sRGB",
+            }
+        if write_mem_zip:
+            buf = io.BytesIO()
+            Image.new("RGB", (px_w, px_h), rgb).save(buf, format="JPEG", quality=95)
+            jpg = buf.getvalue()
+            with zipfile.ZipFile(os.path.join(folder, f"{stem}_mem.zip"), "w") as zf:
+                for f_idx in range(frames):
+                    zf.writestr(f"{f_idx:06d}.jpg", jpg)
+        return entry
+
+    @staticmethod
+    def _write_patch(
+        folder: str,
+        patch_id: str,
+        box_id: str,
+        frames: int,
+        latent: torch.Tensor,
+        *,
+        rgb: tuple[int, int, int] = (20, 220, 30),
+        origin: int = 0,
+        is_full_clip: bool = True,
+        latent_is_full_clip: bool = True,
+        output_start_l: int = 0,
+        base_take: str = "2026-12-20T10:00:02",
+        created: str = "2026-12-20T10:05:00",
+        px_w: int = 64,
+        px_h: int = 64,
+    ) -> dict:
+        from h3_continuity import media
+
+        stem = f"patch@{patch_id}"
+        entry = {
+            "patch": patch_id,
+            "box": box_id,
+            "stem": stem,
+            "frames": frames,
+            "context_frames": 0,
+            "played": frames,
+            "base_take": base_take,
+            "latent_width": px_w,
+            "latent_height": px_h,
+            "created": created,
+            "video": {
+                "file": f"{stem}.mp4",
+                "fps": 24.0,
+                "width": px_w,
+                "height": px_h,
+                "frames": frames,
+                "color_space": "sRGB",
+            },
+            "timeline": {"box": box_id, "patch": patch_id},
+            "patch_window": {
+                "is_full_clip": is_full_clip,
+                "output_start_l": output_start_l,
+                "context_frames": 0,
+            },
+        }
+        if origin:
+            entry["patch_origin_frame"] = origin
+        if latent_is_full_clip:
+            entry["latent_is_full_clip"] = True
+        save_file(
+            {"video": latent, "audio": torch.zeros(1, 32, 2, timing.ticks_for_frames(frames))},
+            os.path.join(folder, f"{stem}.safetensors"),
+        )
+        vid_frames = torch.zeros((frames, px_h, px_w, 3), dtype=torch.float32)
+        vid_frames[..., 0] = rgb[0] / 255.0
+        vid_frames[..., 1] = rgb[1] / 255.0
+        vid_frames[..., 2] = rgb[2] / 255.0
+        media.write_segment_video(os.path.join(folder, f"{stem}.mp4"), vid_frames, fps=24.0, crf=0)
+        return entry
+
+    def test_unedited_framepack_records_omit_edit_metadata_and_remain_backward_compatible(self):
+        px_w, px_h = 64, 64
+        lat_h, lat_w = px_h // 16, px_w // 16
+        tl = parse(
+            [
+                box("b1", 39, prompt="Root.", cut=True, new_scene=True, memory="off"),
+                box("b2", 39, prompt="Mid.", cut=True, new_scene=False, memory="framepack"),
+                box("b3", 39, prompt="Prev.", cut=True, new_scene=False, memory="framepack"),
+                box("b4", 22, prompt="Target.", cut=True, new_scene=False, memory="framepack"),
+            ]
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            entries = {}
+            for i in range(3):
+                lat = _structured_latent(timing.tokens_for_frames(39), lat_h, lat_w, seed=10 + i)
+                entries[i + 1] = self._write_seg(folder, i + 1, f"b{i + 1}", 39, lat, px_w=px_w, px_h=px_h)
+
+            # Callers omitting optional manifest, take_index, timeline must continue to work identically.
+            recs = visual_memory.records(tl, 3, folder, entries, lambda _i, _e: True, width=px_w, height=px_h)
+            self.assertEqual([r["framepack_tier"] for r in recs], [0, 1, 2])
+            for rec in recs:
+                for key in ("patches", "speed", "reverse", "trim_in", "trim_end"):
+                    self.assertNotIn(key, rec)
+                self.assertIn("framepack_tier", rec)
+                self.assertIn("spatial_scale", rec)
+                self.assertIn("stabilize_to_root", rec)
+
+            windows = visual_memory.load(folder, entries, recs, width=px_w, height=px_h)
+            self.assertEqual(len(windows), 3)
+            self.assertEqual(tuple(windows[0].shape), (1, 24, 1, 4, 4))
+            self.assertEqual(tuple(windows[1].shape), (1, 24, 1, 2, 2))
+            self.assertEqual(tuple(windows[2].shape), (1, 24, 2, 4, 4))
+
+    def test_single_unfaded_ai_patch_uses_zero_vae_fast_path_and_updates_phase0_and_pixels(self):
+        from h3_continuity import stacks
+
+        px_w, px_h = 64, 64
+        lat_h, lat_w = px_h // 16, px_w // 16
+        tok_39 = timing.tokens_for_frames(39)
+        patch_spec = {
+            "id": "p_mid",
+            "kind": "ai_chunk",
+            "in_frame": 17,
+            "out_frame": 39,
+            "prompt": "Fixed jacket.",
+            "seed": 42,
+        }
+        b2_dict = box("b2", 39, prompt="Mid.", cut=True, new_scene=False, memory="framepack")
+        b2_dict["patches"] = [patch_spec]
+        tl = parse(
+            [
+                box("b1", 39, prompt="Root.", cut=True, new_scene=True, memory="off"),
+                b2_dict,
+                box("b3", 39, prompt="Prev.", cut=True, new_scene=False, memory="framepack"),
+                box("b4", 22, prompt="Target.", cut=True, new_scene=False, memory="framepack"),
+            ],
+            requires=["clip-edits-1"],
+        )
+
+        with tempfile.TemporaryDirectory() as folder:
+            fp._PHASE0_TOKEN_CACHE.clear()
+            base_lat = torch.full((1, 24, tok_39, lat_h, lat_w), 1.0, dtype=torch.float32)
+            entries = {
+                1: self._write_seg(folder, 1, "b1", 39, base_lat.clone(), rgb=(220, 20, 20), px_w=px_w, px_h=px_h),
+                2: self._write_seg(folder, 2, "b2", 39, base_lat.clone(), rgb=(220, 20, 20), px_w=px_w, px_h=px_h),
+                3: self._write_seg(folder, 3, "b3", 39, base_lat.clone(), rgb=(220, 20, 20), px_w=px_w, px_h=px_h),
+            }
+            # Windowed ai_chunk patch starting at frame 17 (output_start_l=17, origin=17), length 22f (7 tokens).
+            patch_lat = torch.full((1, 24, timing.tokens_for_frames(22), lat_h, lat_w), 6.5, dtype=torch.float32)
+            p_entry = self._write_patch(
+                folder,
+                "p_mid",
+                "b2",
+                22,
+                patch_lat,
+                rgb=(15, 235, 25),
+                origin=17,
+                is_full_clip=False,
+                latent_is_full_clip=False,
+                output_start_l=17,
+                base_take=entries[2]["created"],
+                px_w=px_w,
+                px_h=px_h,
+            )
+            manifest = {"name": "fp_patch", "segments": list(entries.values()), "patches": [p_entry]}
+            store.write_manifest(folder, manifest)
+
+            recs = visual_memory.records(
+                tl, 3, folder, entries, lambda _i, _e: True, width=px_w, height=px_h, manifest=manifest
+            )
+            tier1 = [r for r in recs if r["framepack_tier"] == 1]
+            self.assertEqual(len(tier1), 1)
+            self.assertEqual(tier1[0]["box"], "b2")
+            self.assertIn("patches", tier1[0])
+            self.assertEqual(len(tier1[0]["patches"]), 1)
+            self.assertEqual(tier1[0]["patches"][0]["id"], "p_mid")
+            self.assertIn("file_stamp", tier1[0]["patches"][0])
+
+            # Verify _try_load_phase0_disk_token reads the patch's 6.5 raw latent (not stale base 1.0).
+            mb = [manifest]
+            tb = [None]
+            res_b2 = fp._resolve_source_entry(
+                tl, 3, 1, 19, "earlier scene landmark view", folder, entries, lambda _i, _e: True,
+                px_w, px_h, None, mb, tb,
+            )
+            disk_tok = fp._try_load_phase0_disk_token(
+                folder, tl, res_b2, width=px_w, height=px_h, manifest_box=mb, take_index_box=tb
+            )
+            self.assertIsNotNone(disk_tok)
+            assert disk_tok is not None
+            self.assertTrue(torch.allclose(disk_tok, torch.full_like(disk_tok, 6.5)))
+
+            # Zero-VAE fast path: neither vae.encode nor stacks.ensure_clip_stack may be called!
+            fake_vae = _FramePackEditFakeVAE()
+            with mock.patch.object(stacks, "ensure_clip_stack", side_effect=AssertionError("must not build stack@")):
+                windows = visual_memory.load(
+                    folder, entries, recs, vae=fake_vae, width=px_w, height=px_h, manifest=manifest, timeline=tl
+                )
+                pixels = visual_memory.load_pixels(folder, entries, recs, manifest=manifest, timeline=tl)
+
+            self.assertEqual(fake_vae.encode_calls, 0)
+            self.assertEqual(tuple(windows[1].shape), (1, 24, 1, 2, 2))  # Tier-1 H/2 x W/2 pooled!
+            # Tier-1 pixels come from the GREEN patch video and are downsampled 2x to 32x32!
+            self.assertIsNotNone(pixels[1])
+            assert pixels[1] is not None
+            rgb_t1, _ = pixels[1]
+            self.assertEqual(tuple(rgb_t1.shape), (1, px_h // 2, px_w // 2, 3))
+            self.assertGreater(float(rgb_t1[..., 1].mean()), 0.7)
+            self.assertLess(float(rgb_t1[..., 0].mean()), 0.3)
+
+    def test_faded_patch_skips_stale_phase0_and_composites_via_clip_stack(self):
+        from h3_continuity import media, stacks
+
+        px_w, px_h = 64, 64
+        lat_h, lat_w = px_h // 16, px_w // 16
+        tok_39 = timing.tokens_for_frames(39)
+        faded_patch = {
+            "id": "p_fade",
+            "kind": "ai_chunk",
+            "in_frame": 17,
+            "out_frame": 39,
+            "fade_in": 6,
+            "prompt": "Blended fix.",
+            "seed": 9,
+        }
+        b2_dict = box("b2", 39, prompt="Mid.", cut=True, new_scene=False, memory="framepack")
+        b2_dict["patches"] = [faded_patch]
+        tl = parse(
+            [
+                box("b1", 39, prompt="Root.", cut=True, new_scene=True, memory="off"),
+                b2_dict,
+                box("b3", 39, prompt="Prev.", cut=True, new_scene=False, memory="framepack"),
+                box("b4", 22, prompt="Target.", cut=True, new_scene=False, memory="framepack"),
+            ],
+            requires=["clip-edits-1"],
+        )
+
+        with tempfile.TemporaryDirectory() as folder:
+            fp._PHASE0_TOKEN_CACHE.clear()
+            base_lat = torch.full((1, 24, tok_39, lat_h, lat_w), 1.0, dtype=torch.float32)
+            entries = {
+                1: self._write_seg(folder, 1, "b1", 39, base_lat.clone(), rgb=(220, 20, 20), px_w=px_w, px_h=px_h),
+                2: self._write_seg(folder, 2, "b2", 39, base_lat.clone(), rgb=(220, 20, 20), px_w=px_w, px_h=px_h),
+                3: self._write_seg(folder, 3, "b3", 39, base_lat.clone(), rgb=(220, 20, 20), px_w=px_w, px_h=px_h),
+            }
+            p_entry = self._write_patch(
+                folder, "p_fade", "b2", 39, torch.full_like(base_lat, 5.0),
+                rgb=(15, 235, 25), base_take=entries[2]["created"], px_w=px_w, px_h=px_h,
+            )
+            # Pre-create a blue stack@b2.mp4 to verify composited stack fallback is used.
+            stack_frames = torch.zeros((39, px_h, px_w, 3), dtype=torch.float32)
+            stack_frames[..., 0] = 10 / 255.0
+            stack_frames[..., 1] = 20 / 255.0
+            stack_frames[..., 2] = 235 / 255.0
+            media.write_segment_video(os.path.join(folder, "stack@b2.mp4"), stack_frames, fps=24.0, crf=0)
+            stack_entry = {
+                "stack": "b2",
+                "stem": "stack@b2",
+                "frames": 39,
+                "context_frames": 0,
+                "played": 39,
+                "video": {"file": "stack@b2.mp4", "fps": 24.0, "width": px_w, "height": px_h, "frames": 39, "color_space": "sRGB"},
+                "timeline": {"box": "b2"},
+            }
+            manifest = {"name": "fp_fade", "segments": list(entries.values()), "patches": [p_entry]}
+            store.write_manifest(folder, manifest)
+
+            # _try_load_phase0_disk_token MUST return None so novelty scoring never inspects stale pre-edit latents.
+            mb = [manifest]
+            tb = [None]
+            res_b2 = fp._resolve_source_entry(
+                tl, 3, 1, 19, "earlier scene landmark view", folder, entries, lambda _i, _e: True,
+                px_w, px_h, None, mb, tb,
+            )
+            self.assertIsNone(
+                fp._try_load_phase0_disk_token(
+                    folder, tl, res_b2, width=px_w, height=px_h, manifest_box=mb, take_index_box=tb
+                )
+            )
+
+            recs = visual_memory.records(
+                tl, 3, folder, entries, lambda _i, _e: True, width=px_w, height=px_h, manifest=manifest
+            )
+            fake_vae = _FramePackEditFakeVAE()
+            with mock.patch.object(stacks, "ensure_clip_stack", return_value=stack_entry) as mock_stack:
+                windows = visual_memory.load(
+                    folder, entries, recs, vae=fake_vae, width=px_w, height=px_h, manifest=manifest, timeline=tl
+                )
+                pixels = visual_memory.load_pixels(folder, entries, recs, manifest=manifest, timeline=tl)
+
+            self.assertEqual(mock_stack.call_count, 2)
+            self.assertEqual(fake_vae.encode_calls, 1)
+            self.assertEqual(tuple(windows[1].shape), (1, 24, 1, 2, 2))
+            self.assertIsNotNone(pixels[1])
+            assert pixels[1] is not None
+            rgb_t1, _ = pixels[1]
+            self.assertEqual(tuple(rgb_t1.shape), (1, px_h // 2, px_w // 2, 3))
+            self.assertGreater(float(rgb_t1[..., 2].mean()), 0.7)
+            self.assertLess(float(rgb_t1[..., 0].mean()), 0.3)
+
+    def test_retimed_and_reversed_framepack_sources_emit_metadata_retime_in_pixel_space_and_pool(self):
+        px_w, px_h = 64, 64
+        lat_h, lat_w = px_h // 16, px_w // 16
+        tok_56 = timing.tokens_for_frames(56)
+        tl = parse(
+            [
+                box("b1", 56, prompt="Root.", cut=True, new_scene=True, memory="off"),
+                box("b2", 56, prompt="Mid.", cut=True, new_scene=False, memory="framepack", speed=2.0),
+                box("b3", 56, prompt="Prev.", cut=True, new_scene=False, memory="framepack", reverse=True, trim_in=5, trim_out=51),
+                box("b4", 22, prompt="Target.", cut=True, new_scene=False, memory="framepack"),
+            ],
+            requires=["clip-edits-1"],
+        )
+
+        with tempfile.TemporaryDirectory() as folder:
+            fp._PHASE0_TOKEN_CACHE.clear()
+            # Latent-only segments (write_video=False) with strictly increasing channel 2 ramp across tokens.
+            ramp_lat = torch.zeros((1, 24, tok_56, lat_h, lat_w), dtype=torch.float32)
+            for t in range(tok_56):
+                ramp_lat[:, 2, t] = (t + 1) / float(tok_56)
+            entries = {
+                1: self._write_seg(folder, 1, "b1", 56, ramp_lat.clone(), write_video=False, write_mem_zip=False, px_w=px_w, px_h=px_h),
+                2: self._write_seg(folder, 2, "b2", 56, ramp_lat.clone(), write_video=False, write_mem_zip=False, px_w=px_w, px_h=px_h),
+                3: self._write_seg(folder, 3, "b3", 56, ramp_lat.clone(), write_video=False, write_mem_zip=False, px_w=px_w, px_h=px_h),
+            }
+            # Write distinct luma per frame into _mem.zip for b3 so load_pixels can verify reversed frame selection.
+            with zipfile.ZipFile(os.path.join(folder, f"{entries[3]['stem']}_mem.zip"), "w") as zf:
+                for f_idx in range(56):
+                    lvl = int(round(20 + (215 * f_idx) / 55.0))
+                    buf = io.BytesIO()
+                    Image.new("RGB", (px_w, px_h), (lvl, lvl, lvl)).save(buf, format="JPEG", quality=95)
+                    zf.writestr(f"{f_idx:06d}.jpg", buf.getvalue())
+
+            recs = visual_memory.records(tl, 3, folder, entries, lambda _i, _e: True, width=px_w, height=px_h)
+            self.assertEqual([r["framepack_tier"] for r in recs], [0, 1, 2])
+            r0, r1, r2 = recs
+
+            # Tier 0 (unedited b1): no edit metadata.
+            self.assertNotIn("speed", r0)
+            self.assertNotIn("reverse", r0)
+
+            # Tier 1 (sped-up 2.0x b2): speed/reverse/trim metadata present and _try_load_phase0_disk_token returns None.
+            self.assertEqual(r1["box"], "b2")
+            self.assertEqual(r1["speed"], 2.0)
+            self.assertFalse(r1["reverse"])
+            self.assertEqual(r1["trim_in"], 0)
+            self.assertEqual(r1["trim_end"], 56)
+            expected_b2_frame = visual_memory._map_retimed_moment(
+                28, 0, 56, 56, 2.0, False, r1["label"], is_selected=False
+            )
+            self.assertEqual(r1["frame"], expected_b2_frame)
+            mb = [None]
+            tb = [None]
+            res_b2 = fp._resolve_source_entry(
+                tl, 3, 1, 28, r1["label"], folder, entries, lambda _i, _e: True, px_w, px_h, None, mb, tb
+            )
+            self.assertIsNone(fp._try_load_phase0_disk_token(folder, tl, res_b2, manifest_box=mb, take_index_box=tb))
+
+            # Tier 2 (reversed b3 with trim [5, 51)): "the moment before this cut" maps to trim_in=5 (visible tail of reversed clip!).
+            self.assertEqual(r2["box"], "b3")
+            self.assertEqual(r2["speed"], 1.0)
+            self.assertTrue(r2["reverse"])
+            self.assertEqual(r2["trim_in"], 5)
+            self.assertEqual(r2["trim_end"], 51)
+            self.assertEqual(r2["frame"], 5)
+
+            # load_packed_latents must decode -> reorder in pixel space -> VAE encode -> stabilize & pool!
+            fake_vae = _FramePackEditFakeVAE()
+            windows = visual_memory.load(
+                folder, entries, recs, vae=fake_vae, width=px_w, height=px_h, timeline=tl
+            )
+            self.assertEqual(len(windows), 3)
+            self.assertEqual(tuple(windows[0].shape), (1, 24, 1, 4, 4))
+            self.assertEqual(tuple(windows[1].shape), (1, 24, 1, 2, 2))  # Pooled to H/2 x W/2 after VAE re-encode!
+            self.assertEqual(tuple(windows[2].shape), (1, 24, 2, 4, 4))
+            self.assertEqual(fake_vae.decode_calls, 2)  # b2 (speed 2.0x) and b3 (reversed)
+            self.assertEqual(fake_vae.encode_calls, 2)
+            # For reversed b3 window [9, 8, 7, 6, 5], encoded pixels must be monotonically non-increasing!
+            b3_pixels = fake_vae.encoded_batches[1]
+            self.assertEqual(b3_pixels.shape[0], 5)
+            b3_means = [float(b3_pixels[i].mean()) for i in range(5)]
+            self.assertGreaterEqual(b3_means[0], b3_means[-1])
+
+            # load_pixels for reversed b3 Tier 2 must pick visible first frame of [9, 8, 7, 6, 5] -> raw frame 9!
+            pixels = visual_memory.load_pixels(folder, entries, recs, timeline=tl)
+            self.assertIsNotNone(pixels[2])
+            assert pixels[2] is not None
+            expected_lvl_9 = round(20 + (215 * 9) / 55.0)
+            self.assertAlmostEqual(float(pixels[2][0][0].mean()) * 255.0, expected_lvl_9, delta=2.0)
+
+    def test_patch_and_retime_edits_invalidate_downstream_framepack_clip(self):
+        from h3_continuity import timeline_node
+
+        px_w, px_h = 64, 64
+        lat_h, lat_w = px_h // 16, px_w // 16
+        tok_39 = timing.tokens_for_frames(39)
+        tok_22 = timing.tokens_for_frames(22)
+
+        tl_plain = parse(
+            [
+                box("b1", 39, prompt="Root.", cut=True, new_scene=True, memory="off"),
+                box("b2", 39, prompt="Mid.", cut=True, new_scene=False, memory="framepack"),
+                box("b3", 39, prompt="Prev.", cut=True, new_scene=False, memory="framepack"),
+                box("b4", 22, prompt="Target.", cut=True, new_scene=False, memory="framepack"),
+            ]
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            fp._PHASE0_TOKEN_CACHE.clear()
+            base_lat = torch.full((1, 24, tok_39, lat_h, lat_w), 1.0, dtype=torch.float32)
+            entries = {
+                1: self._write_seg(folder, 1, "b1", 39, base_lat.clone(), px_w=px_w, px_h=px_h),
+                2: self._write_seg(folder, 2, "b2", 39, base_lat.clone(), px_w=px_w, px_h=px_h),
+                3: self._write_seg(folder, 3, "b3", 39, base_lat.clone(), px_w=px_w, px_h=px_h),
+            }
+            slots_b4 = rules.box_slots(tl_plain, 3, 39)
+            settings_b4 = rules.box_settings(True, slots_b4.mode, px_w, px_h, 39, True, "match")
+            layout_b4 = rules.layout_key(tl_plain, 3, 39)
+            saved_mems = visual_memory.records(tl_plain, 3, folder, entries, lambda _i, _e: True, px_w, px_h)
+            e4 = self._write_seg(
+                folder, 4, "b4", 22, torch.full((1, 24, tok_22, lat_h, lat_w), 2.0),
+                px_w=px_w, px_h=px_h, layout=layout_b4,
+            )
+            e4["timeline"]["memories"] = saved_mems
+            e4["timeline"]["settings"] = settings_b4
+            entries[4] = e4
+            manifest = {"name": "fp_stale", "segments": list(entries.values()), "patches": []}
+            store.write_manifest(folder, manifest)
+            known = {"width": px_w, "height": px_h, "context_frames": 39, "carry_audio": True, "ref_image_size": "match"}
+
+            self.assertIsNone(
+                timeline_node.box_problem(tl_plain, 3, e4, folder, entries, known, 39, lambda _i, _e: True, manifest=manifest)
+            )
+
+            # Adding an overlapping visual patch on b2 invalidates b4 ("remembered").
+            patch_spec = {"id": "p1", "kind": "ai_chunk", "in_frame": 17, "out_frame": 39, "prompt": "Fix.", "seed": 1}
+            p_entry = self._write_patch(
+                folder, "p1", "b2", 39, torch.full_like(base_lat, 4.0),
+                base_take=entries[2]["created"], px_w=px_w, px_h=px_h,
+            )
+            manifest["patches"] = [p_entry]
+            store.write_manifest(folder, manifest)
+            b2_patched = box("b2", 39, prompt="Mid.", cut=True, new_scene=False, memory="framepack")
+            b2_patched["patches"] = [patch_spec]
+            tl_patched = parse(
+                [
+                    box("b1", 39, prompt="Root.", cut=True, new_scene=True, memory="off"),
+                    b2_patched,
+                    box("b3", 39, prompt="Prev.", cut=True, new_scene=False, memory="framepack"),
+                    box("b4", 22, prompt="Target.", cut=True, new_scene=False, memory="framepack"),
+                ],
+                requires=["clip-edits-1"],
+            )
+            prob_patch = timeline_node.box_problem(
+                tl_patched, 3, e4, folder, entries, known, 39, lambda _i, _e: True, manifest=manifest
+            )
+            self.assertIsNotNone(prob_patch)
+            self.assertEqual(prob_patch[0], "remembered")
+
+            # Reversing b3 invalidates b4 ("sources").
+            tl_reversed = parse(
+                [
+                    box("b1", 39, prompt="Root.", cut=True, new_scene=True, memory="off"),
+                    box("b2", 39, prompt="Mid.", cut=True, new_scene=False, memory="framepack"),
+                    box("b3", 39, prompt="Prev.", cut=True, new_scene=False, memory="framepack", reverse=True),
+                    box("b4", 22, prompt="Target.", cut=True, new_scene=False, memory="framepack"),
+                ],
+                requires=["clip-edits-1"],
+            )
+            prob_rev = timeline_node.box_problem(
+                tl_reversed, 3, e4, folder, entries, known, 39, lambda _i, _e: True, manifest=manifest
+            )
+            self.assertIsNotNone(prob_rev)
+            self.assertEqual(prob_rev[0], "sources")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -45,4 +45,6 @@ jobs:
           python-version: "3.12"
       - name: Check for undefined names in h3_continuity
         run: uvx "ruff>=0.9,<1" check --select F821,F822,F823 h3_continuity/
-      - run: python -m unittest tests.test_mcp_coverage_guardrail tests.test_workflow_schema_guardrail tests.test_onboarding_docs_guardrail tests.python.test_reference_workflow -v
+      - name: Check Feature Wizard catalog schema parity
+        run: python tools/sync_wizard_catalog.py --check
+      - run: python -m unittest tests.test_mcp_coverage_guardrail tests.test_workflow_schema_guardrail tests.test_onboarding_docs_guardrail tests.test_continuity_docs_parity tests.python.test_reference_workflow tests.python.test_wizard_catalog -v

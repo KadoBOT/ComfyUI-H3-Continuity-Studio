@@ -74,7 +74,7 @@ class FakeElement {
 
   // Markup equality: everything this fake keeps as attributes, plus the children.
   isEqualNode(other) {
-    const own = (node) => JSON.stringify([node.tagName, node.text, node.className, node.title, node.id, node.hidden,
+    const own = (node) => JSON.stringify([node.tagName, node.text, node.className, node.title, node.id, node.hidden, node.disabled,
       [...node.attributes].sort(), Object.entries(node.dataset).sort(), Object.entries(node.style).sort()]);
     return own(this) === own(other) && this.childNodes.length === other.childNodes.length
       && this.childNodes.every((child, index) => child.isEqualNode(other.childNodes[index]));

@@ -1,13 +1,14 @@
 // Dialogue cues: a recording's exact words at its own source times, mirroring h3_continuity/dialogue.py. Boxes speak
 // them as <d> lines, and replacement bridges keep the footage where someone speaks on screen. The pure helpers seed
 // cues from a transcript or a Story and compute the check key; DialoguePanel edits them on the Audio page.
-import * as model from './h3c_timeline_model.mjs?v=759e818babe7';
-import {visibleLength} from './h3c_tracks.mjs?v=59007ed75699';
-import {resolveWindows,coalesceWindows} from './h3c_audio_windows.mjs?v=2b0a2a6bda5b';
+import * as model from './h3c_timeline_model.mjs?v=a8d94bf08c82';
+import {visibleLength} from './h3c_tracks.mjs?v=b260649e5924';
+import {resolveWindows,coalesceWindows} from './h3c_audio_windows.mjs?v=79c2a7cb0963';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
-import {DIALOGUE_CUE_COPY} from './h3c_copy.mjs?v=3663aac9052f';
-import {MAX_SUBTITLE_BYTES, MAX_SUBTITLE_CUES, detectSubtitleFormat, isSubtitleFile, parseSubtitles} from './h3c_timed_text.mjs?v=67590113e297';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
+import {DIALOGUE_CUE_COPY, formatUserError} from './h3c_copy.mjs?v=9c6375399648';
+import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=436057b1a295';
+import {MAX_SUBTITLE_BYTES, MAX_SUBTITLE_CUES, detectSubtitleFormat, isSubtitleFile, parseSubtitles} from './h3c_timed_text.mjs?v=1ab01c6c87d1';
 
 export const PORTRAYALS = [['on_screen', 'On screen'], ['voiceover', 'Voiceover'], ['unknown', 'Unknown']];
 const AUDIO_SLOT = /^audio[1-9]\d*$/;
@@ -301,6 +302,7 @@ export class DialoguePanel {
   constructor(editor) {
     injectStyle();
     this.editor = editor;
+    this._importLock = createAsyncLock();
     this.root = el('details', 'h3ct-audio-settings h3cd');
     this.summary = el('summary', null, 'Dialogue cues');
     this.slotSelect = el('select', 'h3ct-select');
@@ -313,7 +315,9 @@ export class DialoguePanel {
       if (file) this.importTranscript(file);
     });
     this.importButton = button('Import transcript…', 'Add cues from a timed transcript or subtitle file of this recording '
-      + '(SRT, WebVTT, or Whisper JSON); segments and speaker prefixes keep their speaker', () => this.upload.click());
+      + '(SRT, WebVTT, or Whisper JSON); segments and speaker prefixes keep their speaker', () => {
+      if (!this._importLock.busy) this.upload.click();
+    });
     this.storyButton = button('From Story', "Add cues from the dialogue Story planned for each clip, placed through this recording's clip",
       () => this.fromStory());
     this.lockButton = button('Lock recording', 'Keep this recording on the sequence clock: no bridge may then add time '
@@ -370,22 +374,36 @@ export class DialoguePanel {
 
   async importTranscript(file) {
     if (this.editor.readOnly?.length) return;
-    const originalState = this.editor.state;
-    const clip = this.clip();
-    if (!clip) return;
-    const targetSlot = clip.slot;
-    try {
-      if (typeof file?.size === 'number' && file.size > MAX_SUBTITLE_BYTES) {
-        throw new Error(`H3 Subtitles: subtitle file exceeds maximum size of ${MAX_SUBTITLE_BYTES / (1024 * 1024)} MiB.`);
+    if (!this.clip()) return;
+    const result = await runAsyncAction({
+      button: this.importButton,
+      busyLabel: 'Importing…',
+      lock: this._importLock,
+      onBusyChange: () => {
+        this.importButton.disabled = !this.clip() || this._importLock.busy;
+      },
+    }, async () => {
+      const originalState = this.editor.state;
+      const clip = this.clip();
+      if (!clip) return null;
+      const targetSlot = clip.slot;
+      try {
+        if (typeof file?.size === 'number' && file.size > MAX_SUBTITLE_BYTES) {
+          throw new Error(`H3 Subtitles: subtitle file exceeds maximum size of ${MAX_SUBTITLE_BYTES / (1024 * 1024)} MiB.`);
+        }
+        const text = await file.text();
+        if (originalState !== this.editor.state || this.editor.readOnly?.length) {
+          throw new Error('The project changed; import the file again.');
+        }
+        const activeClip = this.clips().find((item) => item.slot === targetSlot);
+        if (!activeClip) throw new Error('The recording changed; import the file again.');
+        return {found: cuesFromTranscript(text, activeClip, this.cues, {filename: file.name}), filename: file.name};
+      } catch (error) {
+        this.message.textContent = formatUserError(error, 'Could not import subtitle file. Try again.');
+        return null;
       }
-      const text = await file.text();
-      if (originalState !== this.editor.state || this.editor.readOnly?.length) {
-        throw new Error('The project changed; import the file again.');
-      }
-      const activeClip = this.clips().find((item) => item.slot === targetSlot);
-      if (!activeClip) throw new Error('The recording changed; import the file again.');
-      this.add(cuesFromTranscript(text, activeClip, this.cues, {filename: file.name}), file.name);
-    } catch (error) { this.message.textContent = error.message; }
+    });
+    if (result) this.add(result.found, result.filename);
   }
 
   fromStory() {
@@ -535,7 +553,8 @@ export class DialoguePanel {
     }));
     if (clips.some((clip) => clip.slot === chosen)) this.slotSelect.value = chosen;
     const clip = this.clip();
-    for (const node of [this.importButton, this.storyButton]) node.disabled = !clip;
+    this.importButton.disabled = !clip || this._importLock.busy;
+    this.storyButton.disabled = !clip;
     this.storyButton.hidden = !hasStoryDialogue(state);
     this.lockButton.hidden = !clip || clip.locked === true;
     if (!clip) this.message.textContent = 'Upload a recording to an audio lane to add its cues.';

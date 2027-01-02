@@ -21,8 +21,10 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 import copy
+import functools
 import math
 import os
+import sys
 import threading
 import weakref
 from pathlib import Path
@@ -259,6 +261,53 @@ def _frame_center_time(token_idx: int) -> float:
 
 _REPLICA_LOCK = threading.Lock()
 _DEVICE_REPLICAS: weakref.WeakKeyDictionary[nn.Module, dict[str, nn.Module]] = weakref.WeakKeyDictionary()
+_SIDECAR_RUNNERS_LOCK = threading.Lock()
+_SIDECAR_RUNNERS: weakref.WeakSet[Any] = weakref.WeakSet()
+_UNLOAD_HOOK_LOCK = threading.Lock()
+_UNLOAD_HOOK_MARKER = "_h3c_learned_continuity_unload_hook"
+
+
+def clear_device_caches() -> None:
+    """Clear all GPU/device replicas and live sidecar LoRA device caches while keeping CPU singletons intact."""
+    with _REPLICA_LOCK:
+        _DEVICE_REPLICAS.clear()
+    with _SIDECAR_RUNNERS_LOCK:
+        runners = list(_SIDECAR_RUNNERS)
+    for runner in runners:
+        runner.clear_device_cache()
+
+
+def install_comfy_unload_hook(model_management_mod: Any | None = None) -> bool:
+    """Idempotently wrap ``comfy.model_management.unload_all_models`` to flush learned-continuity device caches.
+
+    Returns ``True`` when the unload hook is installed (or already installed), ``False`` if
+    ``comfy.model_management.unload_all_models`` is unavailable.
+    """
+    mm = model_management_mod
+    if mm is None:
+        try:
+            import comfy.model_management as mm  # type: ignore[import-not-found]
+        except Exception:
+            return False
+
+    with _UNLOAD_HOOK_LOCK:
+        orig = getattr(mm, "unload_all_models", None)
+        if not callable(orig):
+            return False
+        if getattr(orig, _UNLOAD_HOOK_MARKER, False):
+            return True
+
+        @functools.wraps(orig)
+        def _h3c_unload_all_models(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return orig(*args, **kwargs)
+            finally:
+                clear_device_caches()
+
+        setattr(_h3c_unload_all_models, _UNLOAD_HOOK_MARKER, True)
+        setattr(_h3c_unload_all_models, "_h3c_wrapped_unload_all_models", orig)
+        mm.unload_all_models = _h3c_unload_all_models
+        return True
 
 
 def _pause_malloc_graph():
@@ -289,6 +338,7 @@ def _module_for_device(mod: nn.Module, target_device: torch.device) -> Any:
     if _module_device(mod) == target_device:
         return mod
     dev_key = str(target_device)
+    created = False
     with _REPLICA_LOCK:
         per_dev = _DEVICE_REPLICAS.get(mod)
         if per_dev is None:
@@ -300,7 +350,10 @@ def _module_for_device(mod: nn.Module, target_device: torch.device) -> Any:
                 replica = copy.deepcopy(mod).to(target_device)
                 replica.eval()
             per_dev[dev_key] = replica
-        return replica
+            created = True
+    if created and "comfy.model_management" in sys.modules:
+        install_comfy_unload_hook()
+    return replica
 
 
 def _extract_leading_frozen_tokens(denoise_mask: torch.Tensor | None, t_tok: int) -> int:
@@ -383,6 +436,13 @@ class _SidecarLoRARunner:
                     if proj_mod is not None:
                         targets.append((proj_mod, b_idx, proj_name, d_w, u_w, sc))
         self._targets: tuple[tuple[nn.Module, int, str, torch.Tensor, torch.Tensor, float], ...] = tuple(targets)
+        with _SIDECAR_RUNNERS_LOCK:
+            _SIDECAR_RUNNERS.add(self)
+
+    def clear_device_cache(self) -> None:
+        """Release all cached device-resident LoRA weight tensors while keeping CPU source weights intact."""
+        with self._lock:
+            self._dev_cache.clear()
 
     def _get_device_weights(
         self,
@@ -394,6 +454,7 @@ class _SidecarLoRARunner:
     ) -> tuple[torch.Tensor, torch.Tensor]:
         dev_key = str(device)
         key = (b_idx, proj_name)
+        created = False
         with self._lock:
             per_dev = self._dev_cache.get(dev_key)
             if per_dev is None:
@@ -404,7 +465,10 @@ class _SidecarLoRARunner:
                 with _pause_malloc_graph():
                     pair = (down_cpu.to(device=device), up_cpu.to(device=device))
                 per_dev[key] = pair
-            return pair
+                created = True
+        if created and "comfy.model_management" in sys.modules:
+            install_comfy_unload_hook()
+        return pair
 
     def run(
         self,
@@ -1061,7 +1125,7 @@ def _weight_cache_key(path: Path) -> tuple[str, int | None, int | None, int | No
 
 
 def clear_weight_caches() -> None:
-    """Clear all in-memory bundled weight caches in a thread-safe manner."""
+    """Clear all in-memory bundled weight caches and device replicas in a thread-safe manner."""
     global _CACHED_CALIBRATOR_PAIR, _CACHED_CALIBRATOR_KEY
     global _CACHED_SEAM_ADAPTER, _CACHED_SEAM_ADAPTER_KEY
     global _CACHED_SEAM_LORA, _CACHED_SEAM_LORA_KEY
@@ -1072,6 +1136,7 @@ def clear_weight_caches() -> None:
         _CACHED_SEAM_ADAPTER_KEY = None
         _CACHED_SEAM_LORA = None
         _CACHED_SEAM_LORA_KEY = None
+    clear_device_caches()
 
 
 def _strip_prefix(sd: dict[str, torch.Tensor], prefix: str) -> dict[str, torch.Tensor]:
@@ -1417,10 +1482,23 @@ def apply_seam_continuity_lora(
                 transformer_options,
             )
 
+        def _outer_sample_wrapper(executor: Any, *args: Any, **kwargs: Any) -> Any:
+            try:
+                return executor(*args, **kwargs)
+            finally:
+                runner.clear_device_cache()
+
         pe.add_wrapper_with_key(
             pe.WrappersMP.DIFFUSION_MODEL,
             "h3c_seam_continuity_lora_v1",
             _wrapper,
+            cloned.model_options,
+            is_model_options=True,
+        )
+        pe.add_wrapper_with_key(
+            pe.WrappersMP.OUTER_SAMPLE,
+            "h3c_seam_continuity_lora_v1",
+            _outer_sample_wrapper,
             cloned.model_options,
             is_model_options=True,
         )
@@ -1462,95 +1540,22 @@ LEARNED_CONTINUITY_WHO = "H3 Learned Continuity (Colab Weights)"
 SEAM_POLISH_WHO = "H3 Seam Latent Polish"
 
 
-_BUILTIN_KINDS_BY_FILENAME: dict[str, str] = {
-    VAE_CALIBRATOR_FILENAME: "vae_calibrator",
-    SEAM_LORA_FILENAME: "dit_lora",
-    SEAM_ADAPTER_FILENAME: "seam_adapter",
-}
-_COMFY_WEIGHT_FOLDER_NAMES: tuple[str, ...] = (
-    "loras",
-    "vae",
-    "checkpoints",
-    "diffusion_models",
-    "unet",
-    "vae_approx",
-)
+_BUILTIN_KINDS_BY_FILENAME = continuity_resolution._BUILTIN_KINDS_BY_FILENAME
+_COMFY_WEIGHT_FOLDER_NAMES = continuity_resolution._COMFY_WEIGHT_FOLDER_NAMES
 
 
 def _normalize_weight_kind(kind: str | None) -> str | None:
-    if not isinstance(kind, str) or not kind.strip():
-        return None
-    cleaned = kind.strip()
-    return weights_manifest._KIND_ALIASES.get(cleaned, cleaned)
+    return continuity_resolution._normalize_weight_kind(kind)
 
 
 def _manifest_artifact_kinds() -> dict[str, str]:
     """Return ``{filename: normalized_kind}`` from ``manifest.json``, falling back to built-in defaults."""
-    kinds = dict(_BUILTIN_KINDS_BY_FILENAME)
-    try:
-        manifest = load_weights_manifest()
-    except (OSError, ValueError, TypeError):
-        return kinds
-    artifacts = manifest.get("artifacts") if isinstance(manifest, dict) else None
-    if not isinstance(artifacts, dict):
-        return kinds
-    for key, entry in artifacts.items():
-        if not isinstance(entry, dict):
-            continue
-        norm_kind = _normalize_weight_kind(entry.get("kind"))
-        if not norm_kind:
-            continue
-        if isinstance(key, str) and key.strip():
-            kinds[key.strip()] = norm_kind
-        fname = entry.get("filename")
-        if isinstance(fname, str) and fname.strip():
-            kinds[fname.strip()] = norm_kind
-    return kinds
+    return continuity_resolution._manifest_artifact_kinds(weights_dir=Path(WEIGHTS_DIR))
 
 
 def _allowed_weight_roots() -> list[Path]:
     """Return allowed canonical root directories for node-selected continuity weights."""
-    raw_roots: list[Path] = [Path(WEIGHTS_DIR)]
-    try:
-        import folder_paths  # type: ignore[import-not-found]
-    except ImportError:
-        folder_paths = None
-
-    if folder_paths is not None:
-        get_folder_paths = getattr(folder_paths, "get_folder_paths", None)
-        folder_map = getattr(folder_paths, "folder_names_and_paths", None)
-        if isinstance(folder_map, dict):
-            for name in _COMFY_WEIGHT_FOLDER_NAMES:
-                spec = folder_map.get(name)
-                if isinstance(spec, (tuple, list)) and spec and isinstance(spec[0], (list, tuple)):
-                    for dir_entry in spec[0]:
-                        if isinstance(dir_entry, (str, os.PathLike)) and str(dir_entry).strip():
-                            raw_roots.append(Path(dir_entry))
-        if callable(get_folder_paths):
-            for name in _COMFY_WEIGHT_FOLDER_NAMES:
-                try:
-                    dirs = get_folder_paths(name)
-                except Exception:
-                    continue
-                if isinstance(dirs, (list, tuple)):
-                    for dir_entry in dirs:
-                        if isinstance(dir_entry, (str, os.PathLike)) and str(dir_entry).strip():
-                            raw_roots.append(Path(dir_entry))
-        models_dir = getattr(folder_paths, "models_dir", None)
-        if isinstance(models_dir, (str, os.PathLike)) and str(models_dir).strip():
-            raw_roots.append(Path(models_dir))
-
-    deduped: list[Path] = []
-    seen: set[str] = set()
-    for root in raw_roots:
-        try:
-            canon = os.path.normcase(os.path.realpath(root))
-        except OSError:
-            continue
-        if canon not in seen:
-            seen.add(canon)
-            deduped.append(root)
-    return deduped
+    return continuity_resolution._allowed_weight_roots(weights_dir=Path(WEIGHTS_DIR))
 
 
 def list_bundled_safetensors(
@@ -1613,72 +1618,20 @@ def _resolve_weight_file(
 ) -> tuple[Path | None, str]:
     """Resolve a combo/path weight selection to `(optional_custom_path_or_None_for_default_cache, display_name)`."""
     default_path = Path(os.path.realpath(WEIGHTS_DIR / default_filename))
-    if selected is None or str(selected).strip() == "":
+    if selected is None or (isinstance(selected, str) and "\x00" not in selected and selected.strip() == ""):
+        continuity_resolution.confine_selectable_weight_path(
+            default_filename,
+            expected_kind=expected_kind,
+            require_exists=False,
+            weights_dir=Path(WEIGHTS_DIR),
+        )
         return None, default_filename
-    raw = str(selected).strip()
-    cand = Path(raw)
-    if ".." in cand.parts:
-        raise ValueError(f"H3 continuity weight path must not contain '..' segments: {raw!r}")
-    if cand.is_absolute():
-        target = cand
-    else:
-        has_win_drive = bool(cand.drive) or (len(raw) >= 2 and raw[1] == ":" and raw[0].isalpha())
-        if len(cand.parts) != 1 or "/" in raw or "\\" in raw or has_win_drive:
-            raise ValueError(f"Relative H3 continuity weight selection must be a plain filename: {raw!r}")
-        target = WEIGHTS_DIR / cand.parts[0]
-
-    if target.suffix.lower() != ".safetensors":
-        raise ValueError(f"H3 continuity weight file must have a .safetensors extension: {raw!r}")
-    if weights_manifest._is_link_or_junction(target):
-        raise ValueError(f"H3 continuity weight file must not be a symlink or junction: {target}")
-
-    canon_target = os.path.normcase(os.path.realpath(target))
-    matched_root: Path | None = None
-    for root in _allowed_weight_roots():
-        canon_root = os.path.normcase(os.path.realpath(root))
-        try:
-            contained = os.path.commonpath([canon_root, canon_target]) == canon_root
-        except ValueError:
-            contained = False
-        if contained and canon_target != canon_root:
-            matched_root = root
-            break
-    if matched_root is None:
-        raise ValueError(f"H3 continuity weight path escapes allowed weight directories: {target}")
-
-    # Reject symlinks or NTFS junctions on intermediate components below the matched root.
-    abs_target = Path(os.path.abspath(target))
-    base_root: Path | None = None
-    rel_parts: tuple[str, ...] = ()
-    for candidate_root in (Path(os.path.abspath(matched_root)), Path(os.path.realpath(matched_root))):
-        try:
-            rel_parts = abs_target.relative_to(candidate_root).parts
-            base_root = candidate_root
-            break
-        except ValueError:
-            continue
-    if base_root is None:
-        raise ValueError(f"H3 continuity weight path escapes allowed weight directories: {target}")
-    cur = base_root
-    for part in rel_parts:
-        cur = cur / part
-        if weights_manifest._is_link_or_junction(cur):
-            raise ValueError(f"H3 continuity weight file must not be a symlink or junction: {cur}")
-
-    resolved = Path(os.path.realpath(target))
-    if resolved.suffix.lower() != ".safetensors":
-        raise ValueError(f"H3 continuity weight file must have a .safetensors extension: {resolved}")
-    if not resolved.is_file():
-        raise FileNotFoundError(f"Trained H3 continuity weights not found: {resolved}")
-
-    norm_expected = _normalize_weight_kind(expected_kind)
-    if norm_expected is not None:
-        declared_kind = _manifest_artifact_kinds().get(resolved.name)
-        if declared_kind is not None and declared_kind != norm_expected:
-            raise ValueError(
-                f"Weight file {resolved.name!r} has manifest kind {declared_kind!r}, expected {norm_expected!r}."
-            )
-
+    resolved = continuity_resolution.confine_selectable_weight_path(
+        selected,
+        expected_kind=expected_kind,
+        require_exists=True,
+        weights_dir=Path(WEIGHTS_DIR),
+    )
     if os.path.normcase(str(resolved)) == os.path.normcase(str(default_path)):
         return None, resolved.name
     return resolved, resolved.name
@@ -2371,6 +2324,97 @@ if _comfy_io is not None:
                 )
             end_ticks = max(0, min(total_ticks - ctx_ticks, int(end_ticks)))
 
+            from . import latents, soft_prefix_subspace
+
+            def _measure_carry_err(vid_t: torch.Tensor, aud_t: torch.Tensor, ref_vid: torch.Tensor, ref_aud: torch.Tensor) -> float:
+                if segment is not None:
+                    c_vid = getattr(segment, "carried_video", None)
+                    c_aud = getattr(segment, "carried_audio", None)
+                    c_a_start = int(getattr(segment, "carried_audio_start", 0) or 0)
+                    e_vid = getattr(segment, "ending_video", None)
+                    e_aud = getattr(segment, "ending_audio", None)
+                    err = 0.0
+                    if (
+                        torch.is_tensor(c_vid)
+                        and c_vid.ndim == 5
+                        and int(c_vid.shape[2]) <= int(vid_t.shape[2])
+                        and tuple(c_vid.shape[3:]) == tuple(vid_t.shape[3:])
+                    ):
+                        aud_for_diff = (
+                            c_aud
+                            if (
+                                torch.is_tensor(c_aud)
+                                and c_a_start >= 0
+                                and c_a_start + int(c_aud.shape[-1]) <= int(aud_t.shape[-1])
+                            )
+                            else None
+                        )
+                        err = max(
+                            err,
+                            float(latents.carried_difference(vid_t, aud_t, c_vid, aud_for_diff, audio_start=c_a_start)),
+                        )
+                    if (
+                        torch.is_tensor(e_vid)
+                        and e_vid.ndim == 5
+                        and int(e_vid.shape[2]) <= int(vid_t.shape[2])
+                        and tuple(e_vid.shape[3:]) == tuple(vid_t.shape[3:])
+                    ):
+                        err = max(
+                            err,
+                            float(latents.carried_difference(vid_t, aud_t, e_vid, e_aud, at_end=True)),
+                        )
+                    return err
+
+                carried_ref = latent.get(soft_prefix_subspace.SOFT_PREFIX_CARRIED_KEY)
+                if (
+                    torch.is_tensor(carried_ref)
+                    and carried_ref.ndim == 5
+                    and int(carried_ref.shape[2]) <= int(vid_t.shape[2])
+                    and tuple(carried_ref.shape[3:]) == tuple(vid_t.shape[3:])
+                ):
+                    return float(latents.carried_difference(vid_t, aud_t, carried_ref, None))
+
+                err = 0.0
+                if ctx_tok > 0:
+                    err = max(err, float((vid_t[:, :, :ctx_tok] - ref_vid[:, :, :ctx_tok]).abs().max().item()))
+                if end_tok > 0:
+                    err = max(err, float((vid_t[:, :, t_tok - end_tok :] - ref_vid[:, :, t_tok - end_tok :]).abs().max().item()))
+                if audio_pin_ticks > 0:
+                    err = max(
+                        err,
+                        float(
+                            (
+                                aud_t[..., audio_pin_start : audio_pin_start + audio_pin_ticks]
+                                - ref_aud[..., audio_pin_start : audio_pin_start + audio_pin_ticks]
+                            )
+                            .abs()
+                            .max()
+                            .item()
+                        ),
+                    )
+                elif ctx_ticks > 0:
+                    err = max(err, float((aud_t[..., :ctx_ticks] - ref_aud[..., :ctx_ticks]).abs().max().item()))
+                if end_ticks > 0:
+                    err = max(
+                        err,
+                        float((aud_t[..., total_ticks - end_ticks :] - ref_aud[..., total_ticks - end_ticks :]).abs().max().item()),
+                    )
+                return err
+
+            pre_restore_drift = _measure_carry_err(video, audio, video, audio)
+            restored_prefix = False
+            if segment is not None and getattr(segment, "soft_prefix", None) is not None:
+                restored_samples = soft_prefix_subspace.restore_exact_carried_prefix(
+                    samples,
+                    getattr(segment, "carried_video", None),
+                    getattr(segment, "carried_audio", None),
+                    audio_start=int(getattr(segment, "carried_audio_start", 0) or 0),
+                    ending_video=getattr(segment, "ending_video", None),
+                    ending_audio=getattr(segment, "ending_audio", None),
+                )
+                video, audio = restored_samples.tensors[0], restored_samples.tensors[1]
+                restored_prefix = True
+
             video_out = video.clone()
             audio_out = audio.clone()
             notes: list[str] = []
@@ -2475,6 +2519,16 @@ if _comfy_io is not None:
                 except Exception:
                     pass
 
+            carry_err = _measure_carry_err(video_out, audio_out, video, audio)
+            carry_err_str = "0.0" if carry_err == 0.0 else f"{carry_err:.3g}"
+            drift_detail = (
+                f"carryErr={carry_err_str}, preRestoreDrift={pre_restore_drift:.3g}"
+                if (restored_prefix and pre_restore_drift > 0.0)
+                else f"carryErr={carry_err_str}"
+            )
             summary = "; ".join(notes) if notes else "no active polish stages"
-            info = f"{SEAM_POLISH_WHO}: {summary} (carryErr=0.0)."
+            info = f"{SEAM_POLISH_WHO}: {summary} ({drift_detail})."
             return _comfy_io.NodeOutput(out_latent, info)
+
+
+install_comfy_unload_hook()
