@@ -718,11 +718,22 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
             prev_tail_layers = _layers_affect_tail(
                 parsed, prev_idx, prev_tail_start, prev_trim_end, carry_audio=carried_audio_flag
             )
-            expected_tail = (
-                recorded_tail
-                if recorded_tail is not None
-                else _default_tail_digest(prev_base, carried_c, has_layers=prev_tail_layers)
-            )
+            default_tail = _default_tail_digest(prev_base, carried_c, has_layers=prev_tail_layers)
+            expected_tail = recorded_tail if recorded_tail is not None else default_tail
+            if recorded_tail is not None and current_tail is not None and current_tail == default_tail:
+                entry_cf = entry.get("carried_from")
+                video_alias_match = bool(
+                    entry_cf
+                    and prev_base.get("created") != entry_cf
+                    and store.matches_lineage(prev_base, entry_cf, channel="video")
+                )
+                entry_audio_cf = entry.get("audio_carried_from") or entry_cf
+                audio_alias_match = (
+                    not carried_audio_flag
+                    or bool(entry_audio_cf and store.matches_lineage(prev_base, entry_audio_cf, channel="audio"))
+                )
+                if video_alias_match and audio_alias_match:
+                    expected_tail = default_tail
             if current_tail is not None and expected_tail is not None and current_tail != expected_tail:
                 seam_warns.setdefault(index, []).append({
                     "kind": "tail_changed",
@@ -6688,7 +6699,7 @@ class H3C_Timeline(io.ComfyNode):
         base_dir, base_entry = base_pair if base_pair is not None else (folder, None)
         audio_pair = stacks._resolve_audio_base_entry(folder, parsed, manifest, index, base_pair=base_pair)
         audio_dir, audio_entry = audio_pair if audio_pair is not None else (base_dir, base_entry)
-        trim_in, _, _ = stacks._box_trim(parsed, index)
+        trim_in, trim_end, base_played = stacks._box_trim(parsed, index)
         active = stacks._active_patches(folder, parsed, manifest, index, base_entry) if base_entry is not None else []
         cont = flatten_mod.resolve_flatten_continuity(
             base_dir,
@@ -6753,6 +6764,19 @@ class H3C_Timeline(io.ComfyNode):
                 ctx_frames_t = None
 
         grid_frames = flatten_mod._grid_frames_for(out_ctx + visible)
+        video_aliases, audio_aliases = flatten_mod.resolve_flatten_outgoing_lineage(
+            base_entry,
+            audio_entry,
+            base_played,
+            trim_in,
+            trim_end,
+            out_ctx,
+            active,
+            freeze=stacks._box_freeze(parsed, index),
+            retimed=stacks._is_retimed(parsed, index),
+            switch=stacks._switch(parsed, index, None),
+            clip_id=box.id,
+        )
 
         video_path = os.path.join(stack_dir, stack_entry["video"]["file"])
         video_latent, _ = chunked_encode.encode_video_file(
@@ -6934,6 +6958,8 @@ class H3C_Timeline(io.ComfyNode):
                     "stack_dir": stack_dir,
                     "audio_dir": audio_dir,
                     "audio_entry": copy.deepcopy(audio_entry) if isinstance(audio_entry, dict) else None,
+                    "lineage_aliases": video_aliases,
+                    "audio_lineage_aliases": audio_aliases,
                 },
                 "skip_video_decode": True,
                 "use_raw_audio_vae": True,
