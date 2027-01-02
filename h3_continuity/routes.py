@@ -454,12 +454,19 @@ async def timeline_import_video(request):
                     )
                 return ""
             field_limit = min(_IMPORT_VIDEO_TEXT_FIELD_MAX_BYTES, remaining)
-            raw = await _read_multipart_field_bounded(
-                part,
-                field_limit,
-                chunk_size=min(1024, field_limit),
-                label=f"{part.name} field",
-            )
+            try:
+                raw = await _read_multipart_field_bounded(
+                    part,
+                    field_limit,
+                    chunk_size=min(1024, field_limit),
+                    label=f"{part.name} field",
+                )
+            except _MultipartFieldTooLargeError:
+                if remaining < _IMPORT_VIDEO_TEXT_FIELD_MAX_BYTES:
+                    raise _MultipartFieldTooLargeError(
+                        f"H3 Timeline: imported video exceeds maximum size of {_format_upload_limit(max_bytes)}."
+                    ) from None
+                raise
             total_upload_bytes += len(raw)
             try:
                 return raw.decode("utf-8").strip()
