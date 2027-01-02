@@ -707,7 +707,7 @@ def export_archive_to_path(
         project_bytes = json.dumps(payload, ensure_ascii=False, allow_nan=False, indent=2).encode("utf-8")
         project_info = _write_bytes_to_zip(zf, PROJECT_JSON, project_bytes, compress_type=zipfile.ZIP_DEFLATED)
 
-        # 1. Stream sequence folder files (excluding .latent_cache and unreferenced takes/ unless include_archived_takes=True).
+        # 1. Stream sequence folder files (excluding .latent_cache, .proxies, and unreferenced takes/ unless include_archived_takes=True).
         if seq_folder and os.path.isdir(seq_folder):
             real_seq_folder = os.path.realpath(seq_folder)
             for dirpath, dirnames, filenames in os.walk(seq_folder, followlinks=False):
@@ -718,7 +718,7 @@ def export_archive_to_path(
                     full_d = os.path.join(dirpath, dname)
                     if os.path.islink(full_d):
                         continue
-                    if dname == ".latent_cache":
+                    if dname in (".latent_cache", ".proxies"):
                         continue
                     if not include_archived_takes:
                         if rel_dir == "." and dname == "takes":
