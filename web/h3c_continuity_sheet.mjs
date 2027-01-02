@@ -1,12 +1,12 @@
 // Multi-scene visual continuity contact sheet, pinned scene-root drift comparison rail,
 // and self-contained printable HTML/PDF storyboard & continuity audit report.
 // Plain DOM without ComfyUI imports or innerHTML so Node tests run directly with fake_dom.mjs.
-import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
+import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
-import * as model from './h3c_timeline_model.mjs?v=5700b163df21';
-import * as tracks from './h3c_tracks.mjs?v=cb9837041661';
+import * as model from './h3c_timeline_model.mjs?v=a8d94bf08c82';
+import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
 import { promptSections, promptShots } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import { endpointGuide, endpointReference } from './h3c_shot_preview.mjs?v=5700b163df21';
+import { endpointGuide, endpointReference } from './h3c_shot_preview.mjs?v=a8d94bf08c82';
 import { CONTINUITY_SHEET_COPY } from './h3c_copy.mjs?v=9c6375399648';
 
 export const STYLE_ID = 'h3c-continuity-sheet-style';

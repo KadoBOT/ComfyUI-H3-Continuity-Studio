@@ -2,6 +2,9 @@
 
 After rendering, Studio's configured **AI source** (a Vision-capable ComfyUI Generate Text node or HTTP API endpoint) can check each rendered clip against [Cast](../story/cast.md), its pictures and the clip before it, and every check measures how far the clip's colours drifted. **The check only reads the renders.** Nothing renders again unless you press **Retake**.
 
+!!! tip "Looking for pre-render Batch Render warnings?"
+    To catch timing grid conflicts, missing upstream clips, disconnected same-scene cuts, and schedule gaps *before* spending GPU time, see [Continuity preflight](preflight.md).
+
 ## Check and Check rendered clips
 
 In the Studio, the **Takes** tab of a rendered clip shows **Continuity check**.
