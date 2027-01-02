@@ -340,11 +340,11 @@ export class DialoguePanel {
       + 'speak them as <d> lines on their own clock, and replacement bridges keep the footage where someone speaks on '
       + 'screen. Check a cue once its words and times match the recording.'), head, this.list, this.draftEl);
     this.root.addEventListener('dragover', (event) => {
-      if (this.editor.readOnly?.length) return;
+      if (this.isReadOnly()) return;
       if (event.dataTransfer?.types?.includes('Files')) { event.preventDefault(); event.stopPropagation(); }
     });
     this.root.addEventListener('drop', (event) => {
-      if (this.editor.readOnly?.length) return;
+      if (this.isReadOnly()) return;
       const file = event.dataTransfer?.files?.[0];
       if (file && isSubtitleFile(file)) {
         event.preventDefault(); event.stopPropagation();
@@ -367,17 +367,37 @@ export class DialoguePanel {
   }
 
   isReadOnly() {
-    return Boolean(this.editor.readOnly?.length);
+    return (this.editor?.readOnly?.length ?? 0) > 0 || this.editor?.promptDraftsReady?.() === false;
   }
 
-  commitDialogueChange(mutate, {renderPanel = true, successMessage = null} = {}) {
+  _isReadOnlyForRender() {
+    if ((this.editor?.readOnly?.length ?? 0) > 0) return true;
+    if (this.editor?.promptForm?.hasDrafts?.()) return true;
+    if (typeof this.editor?.promptForm?.hasDrafts === 'function') return false;
+    if (typeof this.editor?.promptDraftsReady === 'function' && Object.hasOwn(this.editor, 'promptDraftsReady')) {
+      return this.editor.promptDraftsReady() === false;
+    }
+    return false;
+  }
+
+  commitDialogueChange(mutate, {renderPanel = true, successMessage = null, rollback = null} = {}) {
     if (this.isReadOnly()) return false;
+    const state = this.editor.state;
+    const hadDialogue = Object.hasOwn(state, 'dialogue');
+    const prevDialogue = hadDialogue ? structuredClone(state.dialogue) : undefined;
     this.editor.host?.undoStep?.();
     if (mutate() === false) return false;
-    const committed = this.editor.commit(renderPanel) === true;
+    const committed = this.editor.commit(renderPanel) !== false;
+    if (!committed) {
+      if (rollback) rollback();
+      if (hadDialogue) state.dialogue = prevDialogue;
+      else delete state.dialogue;
+      this.render(true, {forceValues: true});
+      return false;
+    }
     this.editor.host?.undoStep?.();
-    if (committed && successMessage !== null) setText(this.message, successMessage);
-    return committed;
+    if (successMessage !== null) setText(this.message, successMessage);
+    return true;
   }
 
   add(found, what) {
@@ -398,7 +418,7 @@ export class DialoguePanel {
       busyLabel: 'Importing…',
       lock: this._importLock,
       onBusyChange: () => {
-        this.importButton.disabled = this.isReadOnly() || !this.clip() || this._importLock.busy;
+        this.importButton.disabled = this._isReadOnlyForRender() || !this.clip() || this._importLock.busy;
       },
     }, async () => {
       const originalState = this.editor.state;
@@ -434,8 +454,15 @@ export class DialoguePanel {
     if (this.isReadOnly()) return false;
     const clip = this.clip();
     if (!clip) return false;
+    const hadLocked = Object.hasOwn(clip, 'locked');
+    const prevLocked = clip.locked;
     return this.commitDialogueChange(() => {
       clip.locked = true;
+    }, {
+      rollback: () => {
+        if (hadLocked) clip.locked = prevLocked;
+        else delete clip.locked;
+      },
     });
   }
 
@@ -451,7 +478,7 @@ export class DialoguePanel {
     const committed = this.commitDialogueChange(() => {
       this.editor.state.dialogue.cues[index] = copy;
     }, {renderPanel: false, successMessage: ''});
-    this.render(true);
+    if (committed) this.render(true);
     return committed;
   }
 
@@ -473,7 +500,7 @@ export class DialoguePanel {
     return input;
   }
 
-  cueRow(cue, index, {readOnly = this.isReadOnly(), forceValues = false} = {}) {
+  cueRow(cue, {readOnly = this._isReadOnlyForRender(), forceValues = false} = {}) {
     const cueId = cue.id;
     let entry = this._cueRows.get(cueId);
     if (!entry) {
@@ -510,17 +537,26 @@ export class DialoguePanel {
           return;
         }
         const liveIndex = this.cues.findIndex((item) => item.id === cueId);
-        if (liveIndex < 0) return;
+        if (liveIndex < 0) {
+          this.render(true, {forceValues: true});
+          return;
+        }
         const current = this.cues[liveIndex];
         const copy = structuredClone(current);
         await setChecked(copy, checked.checked, this.editor.state);
-        if (this.isReadOnly()) return;
+        if (this.isReadOnly()) {
+          this.render(true, {forceValues: true});
+          return;
+        }
         const afterIndex = this.cues.findIndex((item) => item.id === cueId);
-        if (afterIndex < 0 || this.cues[afterIndex] !== current) return;
-        this.commitDialogueChange(() => {
+        if (afterIndex < 0 || this.cues[afterIndex] !== current) {
+          this.render(true, {forceValues: true});
+          return;
+        }
+        const committed = this.commitDialogueChange(() => {
           this.editor.state.dialogue.cues[afterIndex] = copy;
         }, {renderPanel: false});
-        this.render(true);
+        if (committed) this.render(true);
       });
       const checkField = labelled('Checked', checked);
       checkField.title = 'The words and times match the recording this slot plays now; editing them clears the check';
@@ -551,9 +587,9 @@ export class DialoguePanel {
     const nextSpeaker = cue.speaker ?? '';
     if ((forceValues || active !== entry.speaker) && entry.speaker.value !== nextSpeaker) entry.speaker.value = nextSpeaker;
     const nextPortrayal = cue.portrayal;
-    if ((forceValues || active !== entry.portrayal) && entry.portrayal.value !== nextPortrayal) entry.portrayal.value = nextPortrayal;
+    if (entry.portrayal.value !== nextPortrayal) entry.portrayal.value = nextPortrayal;
     const nextChecked = item ? Boolean(item.aligned && item.state !== 'changed') : !!cue.aligned;
-    if ((forceValues || active !== entry.checked) && entry.checked.checked !== nextChecked) entry.checked.checked = nextChecked;
+    if (entry.checked.checked !== nextChecked) entry.checked.checked = nextChecked;
     const nextText = cue.text;
     if ((forceValues || active !== entry.text) && entry.text.value !== nextText) entry.text.value = nextText;
 
@@ -574,7 +610,7 @@ export class DialoguePanel {
     return entry.row;
   }
 
-  renderDraft(clip, readOnly = this.isReadOnly()) {
+  renderDraft(clip, readOnly = this._isReadOnlyForRender()) {
     if (!clip) {
       if (this.draftEl.childNodes.length) this.draftEl.replaceChildren();
       this._draftControls = null;
@@ -608,9 +644,10 @@ export class DialoguePanel {
         currentDraft.id = freeIds(this.cues)();
         const problem = cueProblem(currentDraft);
         if (problem) { setText(this.message, problem); return; }
-        this.draft = null;
-        if (!this.add({cues: [currentDraft], skipped: 0}, 'the form')) {
-          this.draft = currentDraft;
+        const cueCopy = structuredClone(currentDraft);
+        if (this.add({cues: [cueCopy], skipped: 0}, 'the form')) {
+          this.draft = null;
+          this.renderDraft(this.clip());
         }
       });
       const row = el('div', 'h3ct-row');
@@ -625,7 +662,7 @@ export class DialoguePanel {
     if ((resetDraft || active !== controls.endInput) && controls.endInput.value !== nextEnd) controls.endInput.value = nextEnd;
     setText(controls.slotHint, `s of @${clip.slot}`);
     if ((resetDraft || active !== controls.speaker) && controls.speaker.value !== draft.speaker) controls.speaker.value = draft.speaker;
-    if ((resetDraft || active !== controls.portrayal) && controls.portrayal.value !== draft.portrayal) controls.portrayal.value = draft.portrayal;
+    if (controls.portrayal.value !== draft.portrayal) controls.portrayal.value = draft.portrayal;
     if ((resetDraft || active !== controls.text) && controls.text.value !== draft.text) controls.text.value = draft.text;
 
     controls.startInput.disabled = readOnly;
@@ -642,14 +679,18 @@ export class DialoguePanel {
   render(force = false, {forceValues = false} = {}) {
     const state = this.editor.state, clips = this.clips();
     const cues = this.cues;
-    const readOnly = this.isReadOnly();
+    const readOnly = this._isReadOnlyForRender();
     const checked = cues.filter((cue) => this.serverCue(cue.id)?.aligned).length;
     setText(this.summary, `Dialogue cues${cues.length ? ` · ${cues.length}${this.editor.stale ? '' : `, ${checked} checked`}` : ''}`);
     this.root.hidden = !clips.length && !cues.length;
     const signature = JSON.stringify([readOnly, state.dialogue, clips.map((clip) => [clip.slot, clip.file, clip.locked, clip.box_windows]),
       (state.boxes ?? []).map((box) => [box.id, box.frames, promptDialogueLines(box.prompt).length]),
       this.editor.stale ? null : this.editor.status?.dialogue]);
-    const typing = this.root.contains(document.activeElement) && ['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName);
+    const activeEl = document.activeElement;
+    const typing = Boolean(activeEl && this.root.contains(activeEl) && (
+      activeEl.tagName === 'TEXTAREA'
+      || (activeEl.tagName === 'INPUT' && String(activeEl.type || 'text').toLowerCase() !== 'checkbox')
+    ));
     if (!force && (this.signature === signature || (typing && readOnly === this._wasReadOnly))) return;
     this.signature = signature;
     const optionSpecs = clips.map((clip) => [clip.slot, `@${clip.slot} · ${clip.title ?? 'Audio'}${clip.locked ? ' · locked' : ''}`]);
@@ -674,8 +715,11 @@ export class DialoguePanel {
     this.storyButton.hidden = !hasStoryDialogue(state);
     this.lockButton.disabled = readOnly || !clip || clip.locked === true;
     this.lockButton.hidden = !clip || clip.locked === true;
-    if (readOnly) setText(this.message, 'Read-only timeline: dialogue cues cannot be edited here.');
-    else if (!clip) setText(this.message, 'Upload a recording to an audio lane to add its cues.');
+    if (readOnly) {
+      setText(this.message, (this.editor?.readOnly?.length ?? 0) > 0
+        ? 'Read-only timeline: dialogue cues cannot be edited here.'
+        : 'Apply or discard pending prompt edits before editing dialogue cues.');
+    } else if (!clip) setText(this.message, 'Upload a recording to an audio lane to add its cues.');
     else if (this._wasReadOnly) setText(this.message, '');
     this._wasReadOnly = readOnly;
 
@@ -683,7 +727,7 @@ export class DialoguePanel {
     for (const id of this._cueRows.keys()) {
       if (!activeIds.has(id)) this._cueRows.delete(id);
     }
-    const rows = cues.map((cue, index) => this.cueRow(cue, index, {readOnly, forceValues}));
+    const rows = cues.map((cue) => this.cueRow(cue, {readOnly, forceValues}));
     syncChildren(this.list, rows);
     this.renderDraft(clip, readOnly);
   }
