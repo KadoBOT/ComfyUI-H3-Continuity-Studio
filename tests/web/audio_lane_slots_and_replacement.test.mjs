@@ -963,4 +963,149 @@ test('ExpandedTimeline renders missing-audio badge, inline relink button, and re
   }
 });
 
+test('relinkAudioClip renders disabled Relinking… state during upload, toasts errors/aborts, and restores buttons in finally', async () => {
+  const toasts = [];
+  const editor = makeEditor({
+    tracks: [
+      {id: 'v1', type: 'video', name: 'V1'},
+      {id: 'a1', type: 'audio', name: 'A1'},
+    ],
+    boxes: [{id: 'b1', frames: 96, exact: true, track: 'v1', start: 0}],
+    audio_clips: [{
+      slot: 'audio4',
+      track: 'a1',
+      title: 'missing_busy.wav',
+      file: {type: 'input', subfolder: 'h3_audio', filename: 'missing_busy.wav'},
+      start: 0,
+      source_start: 0,
+      duration: 3,
+      source_duration: 6,
+      peaks: [0.2, 0.4],
+    }],
+  });
+  editor.status = {
+    ok: true,
+    audio_clips: [{slot: 'audio4', status: 'missing', filename: 'missing_busy.wav'}],
+  };
+  editor.statusById = new Map();
+  editor.selected = 0;
+  editor.select = () => {};
+  editor.trackEditor = {message: {textContent: ''}};
+  editor.host.showToast = (msg) => toasts.push(msg);
+
+  const lanes = new AudioLanes(editor);
+  editor.audioLanes = lanes;
+  lanes.selected = 'audio4';
+
+  const {ExpandedTimeline} = await import('../../web/h3c_expanded_timeline.mjs');
+  const et = new ExpandedTimeline(editor);
+  editor.expandedTimeline = et;
+  et.active = true;
+
+  let resolveUpload;
+  let rejectUpload;
+  editor.host.uploadAudio = () => new Promise((resolve, reject) => {
+    resolveUpload = resolve;
+    rejectUpload = reject;
+  });
+
+  lanes.render(96, 800);
+  et.render();
+
+  const getLaneRelinkBtn = () => all(lanes.lanes).find((n) => n.tagName === 'BUTTON' && n.dataset?.audioRelink === 'audio4');
+  const getSettingsRelinkBtn = () => all(lanes.settings).find((n) => n.tagName === 'BUTTON' && n.dataset?.audioRelink === 'audio4');
+  const getEtRelinkBtn = () => all(et.audioTrack).find((n) => n.tagName === 'BUTTON' && n.dataset?.audioRelink === 'audio4');
+
+  // Initial state: enabled Relink audio buttons everywhere.
+  assert.equal(getLaneRelinkBtn()?.textContent, 'Relink audio');
+  assert.equal(getLaneRelinkBtn()?.disabled, false);
+  assert.equal(getSettingsRelinkBtn()?.textContent, 'Relink audio');
+  assert.equal(getSettingsRelinkBtn()?.disabled, false);
+  assert.equal(getEtRelinkBtn()?.textContent, 'Relink audio');
+  assert.equal(getEtRelinkBtn()?.disabled, false);
+
+  // 1. Start upload -> all three surfaces immediately render disabled Relinking… button.
+  const pendingReject = lanes.relinkAudioClip('audio4', {name: 'broken.wav'});
+  assert.equal(lanes.busy, true);
+  assert.equal(lanes.relinkingSlot, 'audio4');
+  assert.equal(getLaneRelinkBtn()?.textContent, 'Relinking…');
+  assert.equal(getLaneRelinkBtn()?.disabled, true);
+  assert.equal(getSettingsRelinkBtn()?.textContent, 'Relinking…');
+  assert.equal(getSettingsRelinkBtn()?.disabled, true);
+  assert.equal(getEtRelinkBtn()?.textContent, 'Relinking…');
+  assert.equal(getEtRelinkBtn()?.disabled, true);
+
+  // Reject upload -> error is toasted and written to messages, and finally restores enabled buttons.
+  rejectUpload(new Error('Upload timed out'));
+  assert.equal(await pendingReject, false);
+  assert.equal(lanes.busy, false);
+  assert.equal(lanes.relinkingSlot, null);
+  assert.equal(lanes.message.textContent, 'Upload timed out');
+  assert.equal(editor.trackEditor.message.textContent, 'Upload timed out');
+  assert.equal(toasts.at(-1), 'Upload timed out');
+  assert.equal(getLaneRelinkBtn()?.textContent, 'Relink audio');
+  assert.equal(getLaneRelinkBtn()?.disabled, false);
+  assert.equal(getSettingsRelinkBtn()?.textContent, 'Relink audio');
+  assert.equal(getSettingsRelinkBtn()?.disabled, false);
+  assert.equal(getEtRelinkBtn()?.textContent, 'Relink audio');
+  assert.equal(getEtRelinkBtn()?.disabled, false);
+
+  // 2. Invalid upload payload -> toasts validation error and restores buttons.
+  const pendingInvalid = lanes.relinkAudioClip('audio4', {name: 'empty.wav'});
+  assert.equal(getEtRelinkBtn()?.textContent, 'Relinking…');
+  assert.equal(getEtRelinkBtn()?.disabled, true);
+  resolveUpload({file: {}, duration: 0});
+  assert.equal(await pendingInvalid, false);
+  assert.equal(lanes.message.textContent, 'This file has no playable audio.');
+  assert.equal(editor.trackEditor.message.textContent, 'This file has no playable audio.');
+  assert.equal(toasts.at(-1), 'This file has no playable audio.');
+  assert.equal(getLaneRelinkBtn()?.textContent, 'Relink audio');
+  assert.equal(getLaneRelinkBtn()?.disabled, false);
+  assert.equal(getSettingsRelinkBtn()?.textContent, 'Relink audio');
+  assert.equal(getSettingsRelinkBtn()?.disabled, false);
+  assert.equal(getEtRelinkBtn()?.textContent, 'Relink audio');
+  assert.equal(getEtRelinkBtn()?.disabled, false);
+
+  // 3. Inactive ExpandedTimeline is not redrawn when relinking.
+  et.active = false;
+  let etRenderCalls = 0;
+  const origEtRender = et.render.bind(et);
+  et.render = (...args) => {
+    etRenderCalls += 1;
+    return origEtRender(...args);
+  };
+  const pendingInactive = lanes.relinkAudioClip('audio4', {name: 'inactive.wav'});
+  resolveUpload({file: {}, duration: 0});
+  assert.equal(await pendingInactive, false);
+  assert.equal(etRenderCalls, 0);
+
+  // 4. Mid-upload project state change -> toasts abort message and redraws active ExpandedTimeline in finally.
+  et.active = true;
+  etRenderCalls = 0;
+  const originalState = editor.state;
+  const pendingStateChange = lanes.relinkAudioClip('audio4', {name: 'changed.wav'});
+  assert.equal(etRenderCalls, 1, 'active ExpandedTimeline renders busy state before upload');
+  editor.state = model.parseState(JSON.stringify({boxes: [{id: 'other', frames: 48, exact: true}]}));
+  resolveUpload({file: {type: 'input', subfolder: 'h3_audio', filename: 'changed.wav'}, title: 'changed.wav', duration: 8, peaks: [0.5]});
+  assert.equal(await pendingStateChange, false);
+  assert.equal(lanes.busy, false);
+  assert.equal(lanes.relinkingSlot, null);
+  assert.equal(toasts.at(-1), 'The project changed while relinking audio; try again.');
+  assert.equal(etRenderCalls, 2, 'active ExpandedTimeline redraws in finally after project change');
+
+  // 5. Mid-upload clip removal -> toasts abort message and redraws active ExpandedTimeline in finally.
+  editor.state = originalState;
+  etRenderCalls = 0;
+  const pendingClipRemoved = lanes.relinkAudioClip('audio4', {name: 'removed.wav'});
+  assert.equal(etRenderCalls, 1);
+  editor.state.audio_clips = [];
+  resolveUpload({file: {type: 'input', subfolder: 'h3_audio', filename: 'removed.wav'}, title: 'removed.wav', duration: 8, peaks: [0.5]});
+  assert.equal(await pendingClipRemoved, false);
+  assert.equal(lanes.busy, false);
+  assert.equal(lanes.relinkingSlot, null);
+  assert.equal(toasts.at(-1), 'The audio clip was removed while relinking.');
+  assert.equal(etRenderCalls, 2, 'active ExpandedTimeline redraws in finally after clip removal');
+});
+
+
 

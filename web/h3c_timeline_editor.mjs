@@ -14,7 +14,7 @@ import {ColorInspector} from './h3c_color_inspector.mjs?v=38cd3768f2d5';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import * as model from './h3c_timeline_model.mjs?v=8d5e03757ae6';
 import * as videoLayers from './h3c_layers.mjs?v=8d5e03757ae6';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=9f67666dd58a';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=8d8553be0d16';
 import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=8d5e03757ae6';
 import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=54ced38d6034';
 import {StillBatchControl} from './h3c_still_batch.mjs?v=0f449b65b589';
@@ -42,7 +42,7 @@ import { hasMediaPoolDrag, parseMediaPoolDrag, insertMediaPoolAsset } from './h3
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=be4dcbf7db55';
 import { openContinuityPreflightDialog, runContinuityPreflight } from './h3c_continuity_preflight.mjs?v=364833cbd368';
 import { loadRenderStepTiming } from './h3c_render_watch.mjs?v=d0f0d995ed54';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=4c7cf5d96e65';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=0710d461ac17';
 import { applyCutawayRecipe, cutawayBlockedReason, openCutawayAssistantDialog } from './h3c_cutaway_assistant.mjs?v=82394d7a2c76';
 import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=106e07ec7488';
 import { TimelineIndex } from './h3c_timeline_index.mjs?v=69f9f1aab01b';
