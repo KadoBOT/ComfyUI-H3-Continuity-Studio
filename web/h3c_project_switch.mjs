@@ -101,6 +101,27 @@ export function resetEditorForProject(editor) {
       if (section) section.confirm = section.note = null;
     }
   }
+  const continuitySheet = editor.checks?.continuitySheet ?? editor.check?.continuitySheet;
+  if (continuitySheet) {
+    if (typeof continuitySheet.resetForProject === 'function') {
+      continuitySheet.resetForProject();
+    } else {
+      continuitySheet.close?.({restoreFocus: false});
+      continuitySheet.identityMatrix = null;
+      continuitySheet.identityMatrixError = '';
+      continuitySheet.identityMatrixLoading = false;
+      if ('_identityMatrixProjectKey' in continuitySheet) continuitySheet._identityMatrixProjectKey = null;
+    }
+  }
+  for (const inspector of [
+    editor.bridges?.seamInspector,
+    editor.bridge?.seamInspector,
+    editor.trackEditor?.overlap?.seamInspector,
+    editor.trackEditor?.overlapInspector?.seamInspector,
+    typeof editor.trackEditor?.overlapInspector?.close === 'function' ? editor.trackEditor.overlapInspector : null,
+  ]) {
+    inspector?.close?.({restoreFocus: false});
+  }
   editor.setStatus?.(null);
 }
 

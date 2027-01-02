@@ -900,8 +900,10 @@ test('SeamInspectorModal renders an inline Retry button on frame-load error, cle
     assert.equal(retryBtn.textContent, 'Retry');
     assert.equal(retryBtn.classList.contains('h3csi-btn'), true);
 
-    // Click Retry: enters loading state and clears Retry button while in flight
+    // Click Retry while focused: moves focus to dialogEl, enters loading state, and clears Retry button while in flight
+    document.activeElement = retryBtn;
     retryBtn.click();
+    assert.equal(document.activeElement, modal.dialogEl, 'activating focused Retry keeps focus inside dialogEl');
     assert.equal(modal.loading, true);
     assert.match(modal.emptyEl.textContent, /Loading boundary frames/);
     assert.equal(
@@ -925,6 +927,144 @@ test('SeamInspectorModal renders an inline Retry button on frame-load error, cle
     modal.close();
   } finally {
     document.createElement = origCreate;
+  }
+});
+
+test('SeamInspectorModal omits Retry button when !resolved.ok (unrendered clips) and drops stale/post-close frameLoader results across refresh() and stepSeam()', async () => {
+  setupDom();
+  const state = model.parseState(JSON.stringify({
+    version: 1,
+    boxes: [
+      { id: 'a', frames: 90, cut: true, prompt: 'A.' },
+      { id: 'b', frames: 90, cut: false, prompt: 'B.' },
+      { id: 'c', frames: 90, cut: false, prompt: 'C.' },
+    ],
+  }));
+  const file = (filename) => ({ filename, type: 'output' });
+
+  // 1) Unrendered seam (!resolved.ok) must NOT render inline Retry button
+  {
+    const unrenderedEditor = {
+      state,
+      selected: 1,
+      stale: false,
+      readOnly: [],
+      status: {
+        ok: true,
+        boxes: [
+          { id: 'a', status: 'pending' },
+          { id: 'b', status: 'pending' },
+          { id: 'c', status: 'pending' },
+        ],
+      },
+      statusOf(b) { return this.status.boxes.find((x) => x.id === b?.id); },
+      bridgeStatusOf: () => null,
+      host: { viewUrl: (f) => `/view?filename=${f.filename}` },
+    };
+    const modal = new SeamInspectorModal(unrenderedEditor, {
+      frameLoader: async () => { throw new Error('should not be called for unrendered clips'); },
+    });
+    await modal.open({ index: 1 });
+    assert.equal(modal.resolved?.ok, false);
+    assert.equal(modal.emptyEl.hidden, false);
+    assert.equal(
+      findAll(modal.emptyEl, (n) => n.tagName === 'BUTTON' && n.dataset?.action === 'retry-seam-frames').length,
+      0,
+      'unrendered seam (!resolved.ok) must not render a no-op Retry button',
+    );
+    modal.close({ restoreFocus: false });
+  }
+
+  // 2) Out-of-order resolution/rejection across stepSeam() & refresh(), plus closing mid-retry
+  {
+    const editor = {
+      state,
+      selected: 1,
+      stale: false,
+      readOnly: [],
+      status: {
+        ok: true,
+        boxes: [
+          { id: 'a', status: 'done', thumb: file('a_last.png') },
+          { id: 'b', status: 'done', first_thumb: file('b_first.png'), thumb: file('b_last.png') },
+          { id: 'c', status: 'done', first_thumb: file('c_first.png') },
+        ],
+      },
+      statusOf(b) { return this.status.boxes.find((x) => x.id === b?.id); },
+      bridgeStatusOf: () => null,
+      host: { viewUrl: (f) => `/view?filename=${f.filename}` },
+    };
+
+    const pending = [];
+    const modal = new SeamInspectorModal(editor, {
+      frameLoader: (desc) => new Promise((resolve, reject) => {
+        pending.push({ url: desc.imageUrl, resolve, reject });
+      }),
+    });
+
+    // Open on seam 1 (Clip 1 -> Clip 2) — leaves 2 pending loads (a_last, b_first)
+    const openPromise = modal.open({ index: 1 });
+    assert.equal(pending.length, 2);
+    assert.equal(modal.loading, true);
+
+    // Immediately step to seam 2 (Clip 2 -> Clip 3) — starts 2 new loads (b_last, c_first)
+    modal.stepSeam(1);
+    assert.equal(pending.length, 4);
+    assert.equal(modal.loading, true);
+
+    // Resolve seam 2 first
+    const seam2FrameA = makeSolidFrame(20, 12, [40, 50, 60]);
+    const seam2FrameB = makeSolidFrame(20, 12, [42, 52, 62]);
+    pending[2].resolve(seam2FrameA);
+    pending[3].resolve(seam2FrameB);
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(modal.loading, false);
+    assert.equal(modal.frameA, seam2FrameA);
+    assert.equal(modal.frameB, seam2FrameB);
+    assert.equal(modal.loadError, '');
+
+    // Late rejection from seam 1 must be dropped without overwriting seam 2's frames or setting loadError
+    pending[0].reject(new Error('stale seam 1 decode error'));
+    pending[1].reject(new Error('stale seam 1 decode error'));
+    await openPromise;
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(modal.frameA, seam2FrameA, 'stale seam 1 rejection must not clobber seam 2 frameA');
+    assert.equal(modal.frameB, seam2FrameB, 'stale seam 1 rejection must not clobber seam 2 frameB');
+    assert.equal(modal.loadError, '', 'stale seam 1 rejection must not set loadError');
+
+    // Out-of-order refresh(): reqA resolves AFTER reqB starts and resolves
+    const pRefreshA = modal.refresh();
+    assert.equal(pending.length, 6);
+    const pRefreshB = modal.refresh();
+    assert.equal(pending.length, 8);
+    const freshFrameA = makeSolidFrame(20, 12, [120, 130, 140]);
+    const freshFrameB = makeSolidFrame(20, 12, [121, 131, 141]);
+    pending[6].resolve(freshFrameA);
+    pending[7].resolve(freshFrameB);
+    await pRefreshB;
+    assert.equal(modal.frameA, freshFrameA);
+    assert.equal(modal.frameB, freshFrameB);
+
+    pending[4].resolve(makeSolidFrame(20, 12, [1, 2, 3]));
+    pending[5].resolve(makeSolidFrame(20, 12, [4, 5, 6]));
+    await pRefreshA;
+    assert.equal(modal.frameA, freshFrameA, 'older refresh resolve must not overwrite newer refresh frameA');
+    assert.equal(modal.frameB, freshFrameB, 'older refresh resolve must not overwrite newer refresh frameB');
+
+    // Close mid-retry: late resolution must be dropped and loading cleared
+    const pRetry = modal.refresh();
+    assert.equal(pending.length, 10);
+    assert.equal(modal.loading, true);
+    modal.close({ restoreFocus: false });
+    assert.equal(modal.isOpen(), false);
+    assert.equal(modal.loading, false, 'closing mid-retry clears loading');
+
+    pending[8].resolve(makeSolidFrame(20, 12, [200, 200, 200]));
+    pending[9].resolve(makeSolidFrame(20, 12, [201, 201, 201]));
+    await pRetry;
+    assert.equal(modal.frameA, null, 'late resolution after close must be dropped');
+    assert.equal(modal.frameB, null, 'late resolution after close must be dropped');
+    assert.equal(modal.loadError, '');
   }
 });
 

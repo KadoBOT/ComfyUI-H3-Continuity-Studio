@@ -1452,6 +1452,7 @@ export class SeamInspectorModal {
   _cleanupAfterClose() {
     const wasOpen = this._open;
     this._open = false;
+    this.loading = false;
     this._dialogController = null;
     this._loadToken += 1;
     this._draggingWipe = false;
@@ -1462,12 +1463,12 @@ export class SeamInspectorModal {
     if (wasOpen) this.onClose?.();
   }
 
-  close() {
+  close({ restoreFocus = true } = {}) {
     if (!this._open && !this._dialogController) return;
     const controller = this._dialogController;
     this._dialogController = null;
     if (controller) {
-      controller.close({ restoreFocus: true });
+      controller.close({ restoreFocus });
       return;
     }
     this._cleanupAfterClose();
@@ -1744,7 +1745,7 @@ export class SeamInspectorModal {
       this.emptyEl.hidden = false;
       const msg = this.loadError || res?.reason || 'Render both adjacent clips to inspect their boundary frames.';
       const children = [el('div', 'h3csi-empty-msg', msg)];
-      if (this.loadError) {
+      if (res?.ok && this.loadError) {
         const retryBtn = el('button', 'h3csi-btn', 'Retry');
         retryBtn.type = 'button';
         retryBtn.dataset.action = 'retry-seam-frames';
@@ -1753,6 +1754,9 @@ export class SeamInspectorModal {
           event.stopPropagation?.();
           if (this.loading) return;
           retryBtn.disabled = true;
+          if (typeof document !== 'undefined' && document.activeElement === retryBtn) {
+            this.dialogEl?.focus?.({ preventScroll: true });
+          }
           void this.refresh();
         });
         children.push(retryBtn);

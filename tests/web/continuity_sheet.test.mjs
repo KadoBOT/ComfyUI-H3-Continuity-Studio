@@ -275,10 +275,10 @@ const {
   formatSequenceTimecode,
   renderStoryboardReportHtml,
   sanitizeReportImageSrc,
-} = await import('../../web/h3c_continuity_sheet.mjs?v=836c7c8f1725');
-const { CheckPanel } = await import('../../web/h3c_check.mjs?v=cb981f334a14');
-const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs?v=09e25b91fa7e');
-const { Studio } = await import('../../web/h3c_studio.mjs?v=fe56ee34a9e3');
+} = await import('../../web/h3c_continuity_sheet.mjs?v=04f56ae2bdc4');
+const { CheckPanel } = await import('../../web/h3c_check.mjs?v=9c0aec5b009f');
+const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs?v=fd063fa81698');
+const { Studio } = await import('../../web/h3c_studio.mjs?v=2af853389dd7');
 
 const thumbFile = (filename, v = '2026-12-26T05:00:00') => ({
   filename,
@@ -1395,6 +1395,7 @@ test('ContinuitySheetModal renders inline Retry button on matrix error and recov
 
   let defaultPrevented = false;
   let propagationStopped = false;
+  document.activeElement = retryBtn;
   retryBtn.dispatchEvent({
     type: 'click',
     bubbles: true,
@@ -1403,6 +1404,7 @@ test('ContinuitySheetModal renders inline Retry button on matrix error and recov
   });
   assert.equal(defaultPrevented, true);
   assert.equal(propagationStopped, true);
+  assert.equal(document.activeElement, modal.dialog, 'activating focused Retry moves focus to dialog instead of document.body');
   assert.equal(modal.identityMatrixLoading, true);
   assert.equal(calls, 2);
 
@@ -1432,13 +1434,21 @@ test('ContinuitySheetModal drops out-of-order, post-switch, and post-close ident
       { id: 'c2', status: 'done' },
     ],
   };
+  let currentProjectId = 'proj-a';
+  let currentSequenceName = 'seq-a';
   const editor = {
     state,
     status,
     selected: 0,
     readOnly: [],
     statusOf: (box) => status.boxes.find((b) => b.id === box.id) ?? null,
-    host: { project: { id: 'proj-a', name: 'Project A' }, context: () => 39, connected: () => ({ images: [] }) },
+    // Matches production editor.host adapter shape (projectId & sequenceName functions, no story.title)
+    host: {
+      projectId: () => currentProjectId,
+      sequenceName: () => currentSequenceName,
+      context: () => 39,
+      connected: () => ({ images: [] }),
+    },
   };
 
   const pending = [];
@@ -1479,12 +1489,13 @@ test('ContinuitySheetModal drops out-of-order, post-switch, and post-close ident
   assert.equal(modal.identityMatrixError, '');
   assert.equal(modal.identityMatrix?.drifted, false);
 
-  // 2) Project switch while request is in flight: late response from Project A is ignored
+  // 2) Project switch while latest request is in flight: late Project A response is dropped AND loading is unwedged
   const p3 = modal.loadIdentityMatrix();
   assert.equal(pending.length, 3);
   assert.equal(modal.identityMatrixLoading, true);
 
-  editor.host.project = { id: 'proj-b', name: 'Project B' };
+  currentProjectId = 'proj-b';
+  currentSequenceName = 'seq-b';
   pending[2].resolve({
     ok: true,
     status: 200,
@@ -1498,16 +1509,13 @@ test('ContinuitySheetModal drops out-of-order, post-switch, and post-close ident
     }),
   });
   await p3;
-  assert.equal(modal.identityMatrix?.clips?.[0]?.id, 'c1', 'stale Project A response must not overwrite matrix');
-  assert.equal(modal.identityMatrixLoading, true, 'stale Project A finally must not clear loading');
-
-  // Re-opening on Project B resets cached matrix, error, and loading
-  modal.open();
-  assert.equal(modal.identityMatrix, null);
+  assert.equal(modal.identityMatrix, null, 'stale Project A response must not leak into Project B');
   assert.equal(modal.identityMatrixError, '');
-  assert.equal(modal.identityMatrixLoading, false);
+  assert.equal(modal.identityMatrixLoading, false, 'in-flight project switch on latest token must not wedge loading=true');
+  const refreshBtn = findAll(modal.bodyEl, (n) => n.dataset?.action === 'refresh-identity-matrix')[0];
+  assert.equal(refreshBtn?.disabled, false, 'Refresh Matrix button is re-enabled after unwedging');
 
-  // 3) Closing modal invalidates in-flight request
+  // 3) Re-opening in viewMode === 'matrix' after mid-load close() auto-loads instead of showing false empty state
   const p4 = modal.loadIdentityMatrix();
   assert.equal(pending.length, 4);
   assert.equal(modal.identityMatrixLoading, true);
@@ -1526,5 +1534,46 @@ test('ContinuitySheetModal drops out-of-order, post-switch, and post-close ident
   await p4;
   assert.equal(modal.identityMatrix, null, 'response arriving after close must be dropped');
   assert.equal(modal.identityMatrixError, '');
+
+  // Reopen while still in viewMode === 'matrix' -> automatically kicks off a fresh matrix load
+  modal.open();
+  assert.equal(pending.length, 5, 'reopening in matrix mode with empty cache auto-triggers loadIdentityMatrix()');
+  assert.equal(modal.identityMatrixLoading, true);
+  pending[4].resolve({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      ok: true,
+      drifted: false,
+      clips: [{ id: 'proj-b-1' }],
+      cast_clusters: {},
+      alerts: [],
+      recommendations: [],
+    }),
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(modal.identityMatrixLoading, false);
+  assert.equal(modal.identityMatrix?.clips?.[0]?.id, 'proj-b-1');
+
+  // 4) Switching projects while modal is closed and reopening in matrix mode clears old cache and auto-loads new project
+  modal.close({ restoreFocus: false });
+  currentProjectId = 'proj-c';
+  currentSequenceName = 'seq-c';
+  modal.open();
+  assert.equal(modal.identityMatrix, null);
+  assert.equal(pending.length, 6, 'reopening on new project in matrix mode auto-loads new project matrix');
+  assert.equal(modal.identityMatrixLoading, true);
+
+  // 5) resetForProject() closes without restoring focus, clears cached matrix/error/loading, and resets viewMode
+  const opener = document.createElement('button');
+  modal.opener = opener;
+  document.activeElement = modal.closeBtn;
+  modal.resetForProject();
+  assert.equal(modal.isOpen, false);
+  assert.equal(modal.viewMode, 'sheet');
+  assert.equal(modal.identityMatrix, null);
+  assert.equal(modal.identityMatrixError, '');
+  assert.equal(modal.identityMatrixLoading, false);
+  assert.notEqual(document.activeElement, opener, 'resetForProject must not restore focus to old opener');
 });
 
