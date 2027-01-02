@@ -7,6 +7,7 @@ follow public ideas from ComfyUI-MiniMaxH3-PrefixStream (MIT) and sfumato-ai/tel
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import logging
 import math
@@ -24,7 +25,7 @@ import comfy.model_management
 from comfy_api.latest import io, ui
 from comfy_api.latest._input_impl.video_types import set_video_color_properties
 
-from . import audio_halo, continuity_resolution, cut_transitions, delivery, disk_cache, latents, media, store, subtitles, timeline as rules, timing, vae_streaming_fusion, validation, vram_fit
+from . import audio_halo, continuity_resolution, cut_transitions, delivery, disk_cache, latents, media, scene_join, store, subtitles, timeline as rules, timing, vae_streaming_fusion, validation, vram_fit
 from .interrupt import check_interrupted
 from .nodes import CATEGORY, SegmentType, sequence_read_lock, sequences_root
 
@@ -626,27 +627,11 @@ def _entry_join_mode(
     box_by_id: dict[str, Any] | None = None,
 ) -> str:
     """Resolve `"new_scene"` vs `"cut"` / `"continue"` for a manifest segment entry."""
-    tl_meta = entry.get("timeline") if isinstance(entry, dict) else None
-    if parsed_timeline is not None and getattr(parsed_timeline, "boxes", None):
-        box = None
-        box_id = tl_meta.get("box") if isinstance(tl_meta, dict) else None
-        if isinstance(box_id, str) and box_by_id is not None and box_id in box_by_id:
-            box = box_by_id[box_id]
-        elif "index" in entry:
-            raw_idx = int(entry["index"]) - 1
-            if 0 <= raw_idx < len(parsed_timeline.boxes):
-                box = parsed_timeline.boxes[raw_idx]
-        if box is not None:
-            if bool(getattr(box, "new_scene", False)):
-                return "new_scene"
-            return "cut" if bool(getattr(box, "cut", False)) else "continue"
-    if isinstance(entry, dict):
-        if entry.get("new_scene") or (isinstance(tl_meta, dict) and tl_meta.get("new_scene")):
-            return "new_scene"
-        raw_join = entry.get("join") or (tl_meta.get("join") if isinstance(tl_meta, dict) else None)
-        if isinstance(raw_join, str) and raw_join.strip().lower() == "new_scene":
-            return "new_scene"
-    return "cut"
+    return scene_join.resolve_entry_join(
+        entry,
+        timeline=parsed_timeline,
+        box_by_id=box_by_id,
+    )
 
 
 def _assemble_fallback_audio(
@@ -939,6 +924,122 @@ def _non_latent_constructs(
     return found
 
 
+_SUBTITLE_TIMING_EDITS = frozenset({
+    "bridges",
+    "trim_in",
+    "trim_out",
+    "freeze",
+    "speed",
+    "reverse",
+    "disabled",
+    "tracks",
+    "overlap_switches",
+})
+
+
+def _entry_box_id(
+    parsed_timeline,
+    entry: dict,
+    box_index_by_id: dict[str, int] | None = None,
+) -> str | None:
+    """Resolve a manifest segment entry to its timeline box ID."""
+    if parsed_timeline is None or not getattr(parsed_timeline, "boxes", None):
+        return None
+    tl_meta = entry.get("timeline")
+    box_id = tl_meta.get("box") if isinstance(tl_meta, dict) else None
+    if isinstance(box_id, str):
+        if box_index_by_id is None:
+            if any(b.id == box_id for b in parsed_timeline.boxes):
+                return box_id
+        elif box_id in box_index_by_id:
+            return box_id
+    if "index" in entry:
+        raw_idx = int(entry["index"]) - 1
+        if 0 <= raw_idx < len(parsed_timeline.boxes):
+            return parsed_timeline.boxes[raw_idx].id
+    return None
+
+
+def _build_continuous_subtitle_clock(
+    parsed_timeline,
+    by_index: dict[int, dict],
+    first_segment: int,
+    scene_windows: list[tuple[int, SceneRun, int, int, bool]],
+    full_movie_frames: int,
+) -> dict[str, Any]:
+    """Build a 0-based raw segment frame clock for subtitle burn-in and sidecar export."""
+    boxes = getattr(parsed_timeline, "boxes", None) or () if parsed_timeline is not None else ()
+    preceding_frames = 0
+    for idx in range(1, first_segment):
+        if idx in by_index:
+            preceding_frames += int(store.played_frames(by_index[idx]))
+        elif idx - 1 < len(boxes):
+            preceding_frames += int(rules.played_frames(parsed_timeline, idx - 1))
+    box_index_by_id = (
+        {box.id: i for i, box in enumerate(parsed_timeline.boxes)}
+        if (parsed_timeline is not None and getattr(parsed_timeline, "boxes", None))
+        else {}
+    )
+    raw_placements: list[dict[str, Any]] = []
+    for _s_idx, scene, sc_start, sc_end, _is_last in scene_windows:
+        cursor = int(sc_start)
+        for entry in scene.entries:
+            played = int(store.played_frames(entry))
+            seg_start = cursor
+            seg_end = min(int(sc_end), seg_start + played)
+            vis = max(0, seg_end - seg_start)
+            cursor = seg_end
+            box_id = _entry_box_id(parsed_timeline, entry, box_index_by_id)
+            if box_id is not None and vis > 0:
+                raw_placements.append({
+                    "id": box_id,
+                    "track": None,
+                    "start": seg_start,
+                    "end": seg_end,
+                    "trim_in": 0,
+                    "trim_out": vis,
+                    "base_start": seg_start,
+                    "played": played,
+                    "visible": vis,
+                    "speed": 1.0,
+                    "reverse": False,
+                    "disabled": False,
+                })
+    return {
+        "box_placements": raw_placements,
+        "timeline_offset_frames": int(preceding_frames),
+        "duration_frames": int(full_movie_frames),
+    }
+
+
+def _subtitle_raw_clock_note(
+    parsed_timeline,
+    by_index: dict[int, dict],
+    last_segment: int,
+    spec: dict[str, Any],
+) -> str | None:
+    """Return a transparency note when ignored timeline timing edits affect raw-frame subtitle projection."""
+    if parsed_timeline is None or not (spec.get("burn_in_captions") or spec.get("export_subtitles")):
+        return None
+    boxes = getattr(parsed_timeline, "boxes", None) or ()
+    scope_entries: list[dict] = []
+    for idx in range(1, last_segment + 1):
+        if idx in by_index:
+            scope_entries.append(by_index[idx])
+        elif idx - 1 < len(boxes):
+            scope_entries.append({"index": idx})
+    timing_edits = [
+        c for c in _timeline_non_latent_constructs(parsed_timeline, scope_entries)
+        if c in _SUBTITLE_TIMING_EDITS
+    ]
+    if not timing_edits:
+        return None
+    return (
+        "Note: subtitle/caption timing projected onto raw decoded segment frames "
+        f"(ignoring timeline timing edits: {', '.join(timing_edits)})."
+    )
+
+
 def _collect_transparency_notes(
     manifest: dict,
     entries: list[dict],
@@ -986,6 +1087,21 @@ def _collect_transparency_notes(
         notes.append(
             f"Note: exported raw saved segment latents directly (ignoring {', '.join(non_latent_constructs)}; "
             "flatten clips first or use Studio's standard export to include pixel layers/bridges/patches/tracks)."
+        )
+    if (
+        parsed_timeline is None
+        and scenes is not None
+        and len(scenes) > 1
+        and any(
+            not scene_join.has_explicit_join_metadata(s.entries[0])
+            for s in scenes[1:]
+            if s.entries
+        )
+    ):
+        notes.append(
+            "Note: exported multiple latent scene runs without a timeline and one or more scene-boundary "
+            "manifest entries lack explicit scene-boundary metadata (cut/new_scene/join); those cut boundaries "
+            "default to same-scene room-tone matching ('cut'). Re-save segments or pass a timeline to isolate new scenes."
         )
     return notes
 
@@ -1280,6 +1396,9 @@ def preflight_continuous_export(
         scenes=scenes,
         parsed_timeline=parsed_timeline,
     )
+    subtitle_clock_note = _subtitle_raw_clock_note(parsed_timeline, by_index, last, spec)
+    if subtitle_clock_note:
+        notes.append(subtitle_clock_note)
     full_total_frames = sum(scene.played_frames for scene in scenes)
     range_in = spec.get("in_frame")
     range_out = spec.get("out_frame")
@@ -1539,12 +1658,25 @@ def export_continuous_latent(
                 (s_idx, scene, int(scene.leading_skip_frames), sc_end - sc_start, is_last_scene)
             )
 
-    sub_spec = {**spec, "out_frame": effective_out} if has_range else spec
-    if first > 1 and (spec.get("burn_in_captions") or spec.get("export_subtitles")) and parsed_timeline is not None:
-        notes.append(
-            "Note: subtitle/caption timestamps are aligned to the full timeline "
-            "(first_segment > 1 exported a segment subset)."
+    subtitle_raw_clock = (
+        _build_continuous_subtitle_clock(
+            parsed_timeline,
+            by_index,
+            first,
+            scene_windows,
+            full_movie_frames,
         )
+        if parsed_timeline is not None
+        else None
+    )
+    sub_spec = (
+        {**spec, "in_frame": int(range_in), "out_frame": int(effective_out)}
+        if has_range
+        else spec
+    )
+    subtitle_clock_note = _subtitle_raw_clock_note(parsed_timeline, by_index, last, spec)
+    if subtitle_clock_note:
+        notes.append(subtitle_clock_note)
     caption_renderer = None
     if spec.get("burn_in_captions"):
         if parsed_timeline is not None:
@@ -1552,6 +1684,7 @@ def export_continuous_latent(
                 parsed_timeline,
                 sub_spec,
                 active_bridges=(),
+                raw_clock=subtitle_raw_clock,
             )
         else:
             notes.append("Note: burn_in_captions requested without a timeline; no caption cues available.")
@@ -2119,12 +2252,14 @@ def export_continuous_latent(
             parsed_timeline,
             sub_spec,
             active_bridges=(),
+            raw_clock=subtitle_raw_clock,
         )
 
     if written_path and len(entries) >= 2 and not has_range:
         from . import export_seams
         boundaries = export_seams.boundaries_from_continuous_entries(
             entries,
+            timeline=parsed_timeline,
             scene_start_indices=scene_start_indices,
         )
         entries_by_box = {
@@ -2304,6 +2439,9 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
                              tooltip="Inclusive start frame for range export (-1 = full sequence)."),
                 io.Int.Input("out_frame", default=-1, min=-1, max=10000000, optional=True, advanced=True,
                              tooltip="Exclusive end frame for range export (-1 = full sequence)."),
+                io.String.Input("timeline", default="", multiline=True, optional=True, advanced=True,
+                                tooltip="Optional Timeline JSON for subtitle sidecars and burned-in captions "
+                                        "(paste Timeline JSON or connect a STRING node supplying Timeline JSON)."),
             ],
             outputs=[
                 io.String.Output(display_name="video_path"),
@@ -2341,6 +2479,7 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
         burn_in_captions=False,
         in_frame=-1,
         out_frame=-1,
+        timeline="",
         **kwargs,
     ):
         if (
@@ -2348,16 +2487,13 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
             or first_segment is None
             or last_segment is None
             or output_suffix is None
-            or vae_calibrator_strength is None
+            or timeline is None
+            or not isinstance(timeline, str)
             or isinstance(first_segment, bool)
             or isinstance(last_segment, bool)
-            or isinstance(vae_calibrator_strength, bool)
         ):
             return float("nan")
         try:
-            cal_strength = float(vae_calibrator_strength)
-            if not math.isfinite(cal_strength):
-                return float("nan")
             spec = delivery.resolve_delivery_spec(
                 _node_delivery_params(
                     profile=profile,
@@ -2407,17 +2543,11 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
                 if entry is None:
                     return float("nan")
                 stamps.append((idx, *store.latent_stamp(folder, entry)))
+            trimmed_timeline = timeline.strip()
+            timeline_fp = hashlib.sha256(trimmed_timeline.encode("utf-8")).hexdigest() if trimmed_timeline else ""
         except (AttributeError, KeyError, OSError, TypeError, ValueError):
             return float("nan")
-        cal_fp = disk_cache.bundled_weight_fingerprint(
-            "vae_calibrator",
-            continuity_resolution.vae_calibrator_path,
-            continuity_resolution.vae_calibrator_filename,
-            cal_strength,
-        )
-        if disk_cache._is_nan(cal_fp):
-            return float("nan")
-        return (manifest_fp, first, last, tuple(stamps), safe_suffix, cal_strength, cal_fp, dkey_fp)
+        return (manifest_fp, first, last, tuple(stamps), safe_suffix, dkey_fp, timeline_fp)
 
     @classmethod
     def validate_inputs(
@@ -2457,6 +2587,7 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
         burn_in_captions=None,
         in_frame=None,
         out_frame=None,
+        timeline=None,
         **kwargs,
     ):
         checks = [
@@ -2526,6 +2657,20 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
                 checks.append("H3 Export Continuous Latent: output_suffix must be a string.")
             else:
                 checks.append(validation.validate_callable(_sanitize_suffix, output_suffix))
+        if timeline is not None:
+            if not isinstance(timeline, str):
+                checks.append(
+                    validation.validate_timeline_json(timeline, rules.parse, node="H3 Export Continuous Latent")
+                )
+            elif timeline.strip():
+                checks.append(
+                    validation.validate_timeline_json(timeline, rules.parse, node="H3 Export Continuous Latent")
+                )
+            elif bool(export_subtitles) or bool(burn_in_captions):
+                checks.append(
+                    "H3 Export Continuous Latent: timeline JSON is required when "
+                    "export_subtitles or burn_in_captions is enabled."
+                )
         if validation.first_error(*checks) is True:
             delivery_params = _node_delivery_params(
                 profile=profile,
@@ -2614,6 +2759,7 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
         burn_in_captions=False,
         in_frame=-1,
         out_frame=-1,
+        timeline="",
     ) -> io.NodeOutput:
         folder = store.sequence_dir(sequences_root(), name)
         seq_name = os.path.basename(folder)
@@ -2672,6 +2818,7 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
             burn_in_captions=params["burn_in_captions"],
             in_frame=params.get("in_frame"),
             out_frame=params.get("out_frame"),
+            timeline=timeline,
             audio_core_ticks=audio_core_ticks,
             audio_halo_ticks=audio_halo_ticks,
             loop_trim=loop_trim,
@@ -3050,15 +3197,6 @@ class H3C_ContextAVDecode(io.ComfyNode):
                 vae_calibrator_strength, label="vae_calibrator_strength", min_value=0.0, max_value=1.0,
                 node="H3 Context AV Decode",
             ),
-        )
-
-    @classmethod
-    def fingerprint_inputs(cls, vae_calibrator_strength=0.0, **kwargs):
-        return disk_cache.bundled_weight_fingerprint(
-            "vae_calibrator",
-            continuity_resolution.vae_calibrator_path,
-            continuity_resolution.vae_calibrator_filename,
-            vae_calibrator_strength,
         )
 
     @classmethod

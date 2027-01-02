@@ -958,6 +958,8 @@ class GraphHasher:
                 inputs=inputs,
                 bundled_weights=bundled_weights,
             )
+        elif class_type in ("H3C_ContextAVDecode", "H3C_ExportContinuousLatent"):
+            inputs = {k: v for k, v in inputs.items() if k != "vae_calibrator_strength"}
         h = hashlib.sha256(b"class" + class_type.encode())
         if scene_lora_desc is not None:
             h.update(b"scene_lora" + _literal(scene_lora_desc).encode())
