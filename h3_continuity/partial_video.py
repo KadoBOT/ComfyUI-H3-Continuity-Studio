@@ -137,7 +137,10 @@ def _prepare(folder, parsed, manifest, done, soundtrack, *, blend_seams=True):
             return None, None, 0, None, NO_FRAMES
         items.append([entry, stamps, first, count])
     if soundtrack:
-        items.append(["soundtrack", audio_tracks.soundtrack_sources(soundtrack)])
+        try:
+            items.append(["soundtrack", audio_tracks.soundtrack_sources(soundtrack)])
+        except ValueError as error:
+            return None, None, len(rendered), None, str(error)
     ct_fp = cut_transitions.fingerprint_payload(getattr(parsed, "cut_transitions", None))
     if ct_fp:
         items.append(["cut_transitions", ct_fp])
