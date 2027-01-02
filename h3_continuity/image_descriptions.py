@@ -345,7 +345,7 @@ def _read_story_text(prompt, value, depth=0):
 
 
 async def providers(body):
-    from . import story_inputs, story_vram, story_writer
+    from . import field_assist, story_inputs, story_vram, story_writer
     prompt = body.get("prompt")
     if not isinstance(prompt, dict):
         return {}, []
@@ -364,6 +364,8 @@ async def providers(body):
         busy = story_writer.WRITER_JOBS.busy()
         if busy:
             raise ValueError(busy["error"])
+        if field_assist.FIELD_ASSIST_LOCK.locked():
+            raise ValueError(field_assist.BUSY_MESSAGE)
         comfy = story_vram.Comfy()
         if comfy.busy():
             raise ValueError("Wait for the ComfyUI queue to finish before describing an image.")
@@ -983,10 +985,10 @@ async def describe_continuity(
                     )
                     candidates = []
 
-        from . import story_writer
+        from . import field_assist, story_writer
 
         async with GENERATING:
-            if story_writer.WRITER_JOBS.busy():
+            if story_writer.WRITER_JOBS.busy() or field_assist.FIELD_ASSIST_LOCK.locked():
                 return _empty_continuity()
             comfy_available = True
             try:

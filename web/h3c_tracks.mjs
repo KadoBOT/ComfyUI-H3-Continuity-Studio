@@ -158,7 +158,8 @@ export function endFrame(state, id, durationOrIndex = null) {
   }
   return 0;
 }
-export function visibleSpans(state, durationOrIndex = null) {
+export function visibleSpans(state, durationOrIndex = null, options = null) {
+  const includeSound = Boolean(options?.includeSound);
   const allSpans = durationOrIndex && typeof durationOrIndex === 'object' && durationOrIndex.placements
     ? durationOrIndex.placements
     : placements(state, typeof durationOrIndex === 'function' ? durationOrIndex : length);
@@ -237,6 +238,7 @@ export function visibleSpans(state, durationOrIndex = null) {
         }
       }
     }
+    let soundId = top ? top.id : null;
     if (top && switchCount > 0) {
       for (let s = 0; s < switchCount; s++) {
         const sw = switches[s];
@@ -251,14 +253,25 @@ export function visibleSpans(state, durationOrIndex = null) {
           }
           if (fromSpan !== null && toSpan !== null) {
             top = start < sw.at ? fromSpan : toSpan;
+            soundId = (sw.sound && sw.sound !== 'screen' && (sw.sound === sw.from || sw.sound === sw.to))
+              ? sw.sound
+              : top.id;
+            break;
           }
         }
       }
     }
     const id = top ? top.id : null;
     const last = result.length > 0 ? result[result.length - 1] : null;
-    if (last && last.id === id) last.end = end;
-    else result.push({start, end, id});
+    if (includeSound) {
+      const resolvedSoundId = top ? soundId : null;
+      if (last && last.id === id && last.soundId === resolvedSoundId) last.end = end;
+      else result.push({start, end, id, soundId: resolvedSoundId});
+    } else if (last && last.id === id) {
+      last.end = end;
+    } else {
+      result.push({start, end, id});
+    }
   }
   return result;
 }
