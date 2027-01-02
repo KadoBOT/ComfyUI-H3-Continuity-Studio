@@ -424,13 +424,6 @@ const CSS = `
   color: #d7c9ff;
   border: 1px solid rgba(154, 128, 224, 0.45);
 }
-.h3csb-card-badges {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-  flex-wrap: nowrap;
-}
 .h3csb-badge-extend {
   background: rgba(196, 146, 52, 0.22);
   color: #ffd089;
