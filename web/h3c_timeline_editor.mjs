@@ -9,7 +9,7 @@ import * as tracks from './h3c_tracks.mjs?v=f03e4eec6bae';
 import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=72058750eee0';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
 import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=c4633aaa74c6';
-import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=b45737371a9c';
+import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=8263588df198';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import * as model from './h3c_timeline_model.mjs?v=a857f59032fa';
 import * as videoLayers from './h3c_layers.mjs?v=a857f59032fa';
@@ -26,8 +26,8 @@ import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=ec67d3ee4a2c';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=8abe04f8e175';
 import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=3e28645a20b6';
 import { canInspectSeam } from './h3c_seam_inspector.mjs?v=f52a846163e1';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=23dc20a17bc9';
-import { ChainSettings } from './h3c_chain_settings.mjs?v=c22d2cb91e50';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=dd525c6b81e3';
+import { ChainSettings } from './h3c_chain_settings.mjs?v=dc1c9c280aac';
 import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=b37ba4844024';
 import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=42fe6f9bb125';
 import { drawsSame, replaceChanged, setAccessibleLabel, setText, showImages, syncChildren } from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -48,7 +48,7 @@ import { normalizeVisualBoxes } from './h3c_stage_annotations.mjs?v=d4d528502571
 import { applyExtendClipToTimeline, canGenerativeExtend } from './h3c_generative_extend.mjs?v=6c7857e722ab';
 import { closeExtendDialog, formatExtendButtonTooltip, formatPendingExtendBadge, openExtendDialog } from './h3c_extend_dialog.mjs?v=f4ca2aa99048';
 import { formatTriggerWordsNotice, hasActiveStillJob, hasStillData, hasStillImageCapability, unwiredReferenceGroups } from './h3c_timeline_sockets.mjs?v=ee9372d4ee7a';
-import { describeContinuityLoraBadge, findContinuityWeight } from './h3c_continuity_weights.mjs?v=d2fae1becac1';
+import { describeContinuityLoraBadge, findContinuityWeight } from './h3c_continuity_weights.mjs?v=b02ef5521e06';
 import {
   formatLabelWithShortcut,
   formatShortcutHint,
@@ -65,7 +65,7 @@ import {
   pickNextLoraName,
   resolveLoraOptions,
   syncLoraSelectOptions,
-} from './h3c_lora_controls.mjs?v=3ee955f08755';
+} from './h3c_lora_controls.mjs?v=3fd20867034e';
 
 const REVISE_MEDIA_MODES = [
   ['auto', 'Auto'],
@@ -123,7 +123,7 @@ import {
   extractClipAttributes,
   openPasteAttributesDialog,
   selectedBoxIndices,
-} from './h3c_bulk_inspector.mjs?v=2e289a34cf40';
+} from './h3c_bulk_inspector.mjs?v=212551609f2c';
 import {
   applyClipRetimeEdit,
   commitCustomSpeedInput,
