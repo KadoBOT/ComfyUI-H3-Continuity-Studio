@@ -2969,6 +2969,15 @@
           "lazy": false,
           "default": -1,
           "note": "Exclusive end frame for range export (-1 = full sequence)."
+        },
+        {
+          "name": "timeline",
+          "type": "STRING",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": "",
+          "note": "Optional Timeline JSON for subtitle sidecars and burned-in captions (paste Timeline JSON or connect a STRING node supplying Timeline JSON)."
         }
       ],
       "outputs": [

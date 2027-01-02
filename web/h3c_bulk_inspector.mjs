@@ -8,7 +8,7 @@ import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { bindLabeledControl } from './h3c_a11y.mjs?v=07682f0adb7b';
 import { CLIP_RETIME_COPY, FLF_REFMODS_COPY } from './h3c_copy.mjs?v=57ebc74834cd';
-import { describeContinuityLoraBadge, findContinuityWeight } from './h3c_continuity_weights.mjs?v=83d56831e039';
+import { describeContinuityLoraBadge, findContinuityWeight } from './h3c_continuity_weights.mjs?v=d2fae1becac1';
 import {
   buildLoraChoiceSet,
   createContinuityWeightCatalog,
@@ -19,8 +19,8 @@ import {
   pickNextLoraName,
   resolveLoraOptions,
   syncLoraSelectOptions,
-} from './h3c_lora_controls.mjs?v=a14c7870aa13';
-import { PromptPresetsBar } from './h3c_prompt_presets_bar.mjs?v=ac29637ead1e';
+} from './h3c_lora_controls.mjs?v=3ee955f08755';
+import { PromptPresetsBar } from './h3c_prompt_presets_bar.mjs?v=b45737371a9c';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=a95ce4ce3274';
 import { formatClipSpeedInputValue, parseCustomSpeedInput } from './h3c_retime_controls.mjs?v=978f19b48daa';
 
