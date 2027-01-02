@@ -4206,7 +4206,7 @@ class LoRAFormattingAndManifestTests(unittest.TestCase):
             )
             self.assertEqual(
                 cal_entry["compatible_nodes"],
-                ["H3C_ContextAVDecode", "H3C_ExportContinuousLatent", "H3C_Timeline", "H3C_LearnedContinuity"],
+                ["H3C_Timeline", "H3C_LearnedContinuity"],
             )
 
             lora_entry = train_pkg.package_artifact(
@@ -4714,9 +4714,25 @@ class LoRAFormattingAndManifestTests(unittest.TestCase):
                     continues=True,
                 )
                 bw_cal = continuity_resolution.resolve_node_bundled_weights(
-                    "H3C_ContextAVDecode",
-                    {"vae_calibrator_strength": 0.7},
+                    "H3C_Timeline",
+                    {"timeline": json.dumps({"vae_calibrator_strength": 0.7})},
                     continues=False,
+                )
+                self.assertEqual(
+                    continuity_resolution.resolve_node_bundled_weights(
+                        "H3C_ContextAVDecode",
+                        {"vae_calibrator_strength": 0.7},
+                        continues=False,
+                    ),
+                    (),
+                )
+                self.assertEqual(
+                    continuity_resolution.resolve_node_bundled_weights(
+                        "H3C_ExportContinuousLatent",
+                        {"vae_calibrator_strength": 0.7},
+                        continues=False,
+                    ),
+                    (),
                 )
                 self.assertEqual(bw_lora[0].name, v1_to_v2[lc.SEAM_LORA_FILENAME])
                 self.assertEqual(bw_lora[0].path, w_dir / v1_to_v2[lc.SEAM_LORA_FILENAME])
@@ -4728,17 +4744,26 @@ class LoRAFormattingAndManifestTests(unittest.TestCase):
                 # run_record.generation records the exact same v2 filenames and fingerprints
                 prompt = {
                     "m": {"class_type": "UNETLoader", "inputs": {"unet_name": "base.safetensors"}},
+                    "tl": {
+                        "class_type": "H3C_Timeline",
+                        "inputs": {"timeline": json.dumps({"vae_calibrator_strength": 0.7})},
+                    },
                     "cont": {
                         "class_type": "H3C_ContinuationModel",
                         "inputs": {"model": ["m", 0], "seam_lora_strength": 0.5, "seam_lora_scoped": False},
                     },
                     "prot": {
                         "class_type": "H3C_ContinuityProtection",
-                        "inputs": {"model": ["cont", 0], "enabled": True, "seam_adapter_strength": 0.4},
+                        "inputs": {
+                            "model": ["cont", 0],
+                            "segment": ["tl", 3],
+                            "enabled": True,
+                            "seam_adapter_strength": 0.4,
+                        },
                     },
                     "dec": {
                         "class_type": "H3C_ContextAVDecode",
-                        "inputs": {"samples": ["prot", 0], "vae_calibrator_strength": 0.7},
+                        "inputs": {"samples": ["prot", 0], "vae_calibrator_strength": 0.9},
                     },
                 }
                 fingerprinted_paths: list[Path] = []
@@ -4752,7 +4777,7 @@ class LoRAFormattingAndManifestTests(unittest.TestCase):
                 self.assertEqual(gen["loras"][0]["name"], v1_to_v2[lc.SEAM_LORA_FILENAME])
                 self.assertEqual(
                     [item["name"] for item in gen["bundled_weights"]],
-                    [v1_to_v2[lc.SEAM_ADAPTER_FILENAME], v1_to_v2[lc.VAE_CALIBRATOR_FILENAME]],
+                    [v1_to_v2[lc.VAE_CALIBRATOR_FILENAME], v1_to_v2[lc.SEAM_ADAPTER_FILENAME]],
                 )
                 for new_name in v1_to_v2.values():
                     self.assertIn(new_name, gen["fingerprints"])

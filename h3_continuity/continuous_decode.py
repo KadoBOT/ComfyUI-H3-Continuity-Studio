@@ -2348,16 +2348,11 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
             or first_segment is None
             or last_segment is None
             or output_suffix is None
-            or vae_calibrator_strength is None
             or isinstance(first_segment, bool)
             or isinstance(last_segment, bool)
-            or isinstance(vae_calibrator_strength, bool)
         ):
             return float("nan")
         try:
-            cal_strength = float(vae_calibrator_strength)
-            if not math.isfinite(cal_strength):
-                return float("nan")
             spec = delivery.resolve_delivery_spec(
                 _node_delivery_params(
                     profile=profile,
@@ -2409,15 +2404,7 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
                 stamps.append((idx, *store.latent_stamp(folder, entry)))
         except (AttributeError, KeyError, OSError, TypeError, ValueError):
             return float("nan")
-        cal_fp = disk_cache.bundled_weight_fingerprint(
-            "vae_calibrator",
-            continuity_resolution.vae_calibrator_path,
-            continuity_resolution.vae_calibrator_filename,
-            cal_strength,
-        )
-        if disk_cache._is_nan(cal_fp):
-            return float("nan")
-        return (manifest_fp, first, last, tuple(stamps), safe_suffix, cal_strength, cal_fp, dkey_fp)
+        return (manifest_fp, first, last, tuple(stamps), safe_suffix, dkey_fp)
 
     @classmethod
     def validate_inputs(
@@ -3050,15 +3037,6 @@ class H3C_ContextAVDecode(io.ComfyNode):
                 vae_calibrator_strength, label="vae_calibrator_strength", min_value=0.0, max_value=1.0,
                 node="H3 Context AV Decode",
             ),
-        )
-
-    @classmethod
-    def fingerprint_inputs(cls, vae_calibrator_strength=0.0, **kwargs):
-        return disk_cache.bundled_weight_fingerprint(
-            "vae_calibrator",
-            continuity_resolution.vae_calibrator_path,
-            continuity_resolution.vae_calibrator_filename,
-            vae_calibrator_strength,
         )
 
     @classmethod

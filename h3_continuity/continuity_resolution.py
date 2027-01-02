@@ -167,7 +167,7 @@ BUNDLED_WEIGHT_SPECS: dict[str, BundledWeightSpec] = {
         filename_attr="VAE_CALIBRATOR_FILENAME",
         default_filename=VAE_CALIBRATOR_FILENAME,
         strength_input="vae_calibrator_strength",
-        nodes=("H3C_ContextAVDecode", "H3C_ExportContinuousLatent", "H3C_Timeline"),
+        nodes=("H3C_Timeline",),
         requires_continues=False,
         timeline_json_nodes=("H3C_Timeline",),
         provenance_bucket="bundled_weights",
@@ -240,26 +240,6 @@ NODE_WEIGHT_SPECS: dict[str, tuple[NodeWeightSpec, ...]] = {
             requires_continues=True,
             provenance_bucket="bundled_weights",
             vram_stage="lora",
-        ),
-    ),
-    "H3C_ContextAVDecode": (
-        NodeWeightSpec(
-            kind="vae_calibrator",
-            node_id="H3C_ContextAVDecode",
-            strength_input="vae_calibrator_strength",
-            default_strength=0.0,
-            provenance_bucket="bundled_weights",
-            vram_stage="vae",
-        ),
-    ),
-    "H3C_ExportContinuousLatent": (
-        NodeWeightSpec(
-            kind="vae_calibrator",
-            node_id="H3C_ExportContinuousLatent",
-            strength_input="vae_calibrator_strength",
-            default_strength=0.0,
-            provenance_bucket="bundled_weights",
-            vram_stage="vae",
         ),
     ),
     "H3C_Timeline": (

@@ -8,7 +8,7 @@ Verifies:
   `mode="refresh"`, remain stable when unchanged (including Run 1 -> Run 2 continuous export),
   and return `float("nan")` on linked, unparseable, or missing inputs.
 - `H3C_StoryTurn` and `H3C_ReleaseLocalAI` declare `not_idempotent=True`,
-  `H3C_ContinuityProtection` and `H3C_ContextAVDecode` fingerprint their bundled weights while
+  `H3C_ContinuityProtection` fingerprints its bundled seam adapter while
   `GraphHasher` preserves passthrough sampling cache hits on `H3C_ContinuityProtection`
   (`enabled=False`, fresh, bridge, replacement, or layer segments), and
   `H3C_DiskCache.check_lazy_status` keeps lazy sampler gating intact.
@@ -51,7 +51,6 @@ FINGERPRINTED_NODES = {
     "H3C_ContinuationModel",
     "H3C_ClipLoraRouter",
     "H3C_ContinuityProtection",
-    "H3C_ContextAVDecode",
     "H3C_LearnedContinuity",
     "H3C_SeamLatentPolish",
     "H3C_SceneMemoryLoRA",
@@ -66,6 +65,7 @@ NOT_IDEMPOTENT_NODES = {
 # or perform independent side effects without upstream invalidation.
 PURE_OR_UPSTREAM_DRIVEN_NODES = {
     "H3C_Continue",
+    "H3C_ContextAVDecode",
     "H3C_SigmasTail",
     "H3C_SaveSegment",
     "H3C_Story",
@@ -557,8 +557,8 @@ class NodeFingerprintAndNotIdempotentBehaviorTest(unittest.TestCase):
             fp_other_suffix = H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp", output_suffix="_master")
             self.assertNotEqual(fp_other_suffix, fp_run1)
 
-            # Changing vae_calibrator_strength changes the fingerprint, and mutating the calibrator
-            # weight file invalidates only when strength > 0.0.
+            # Deprecated vae_calibrator_strength is ignored: changing it, passing linked/invalid values,
+            # mutating the calibrator file, or removing the calibrator file must not invalidate export.
             cal_file = os.path.join(self.tmp, "h3_vae_roundtrip_calibrator_v1.safetensors")
             with open(cal_file, "wb") as f:
                 f.write(b"cal-export-v1" * 16)
@@ -566,22 +566,23 @@ class NodeFingerprintAndNotIdempotentBehaviorTest(unittest.TestCase):
                 fp_cal_off_v1 = H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp", vae_calibrator_strength=0.0)
                 fp_cal_on_v1 = H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp", vae_calibrator_strength=0.5)
                 self.assertEqual(fp_cal_off_v1, fp_run1)
-                self.assertNotEqual(fp_cal_on_v1, fp_run1)
+                self.assertEqual(fp_cal_on_v1, fp_run1)
 
                 _touch_with_delta(cal_file, b"cal-export-v2" * 16)
                 fp_cal_off_v2 = H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp", vae_calibrator_strength=0.0)
                 fp_cal_on_v2 = H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp", vae_calibrator_strength=0.5)
-                self.assertEqual(fp_cal_off_v2, fp_cal_off_v1)
-                self.assertNotEqual(fp_cal_on_v2, fp_cal_on_v1)
+                self.assertEqual(fp_cal_off_v2, fp_run1)
+                self.assertEqual(fp_cal_on_v2, fp_run1)
 
-            # Missing -> present calibrator file transition invalidates active fingerprint only.
+            # Missing -> present calibrator file transition must not invalidate export fingerprint.
             missing_cal = os.path.join(self.tmp, "missing_export_cal.safetensors")
             with mock.patch.object(self.continuity_resolution, "vae_calibrator_path", return_value=Path(missing_cal)):
                 fp_cal_missing = H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp", vae_calibrator_strength=0.5)
+                self.assertEqual(fp_cal_missing, fp_run1)
                 with open(missing_cal, "wb") as f:
                     f.write(b"cal-export-created" * 16)
                 fp_cal_created = H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp", vae_calibrator_strength=0.5)
-                self.assertNotEqual(fp_cal_missing, fp_cal_created)
+                self.assertEqual(fp_cal_created, fp_run1)
 
             # Updating a segment latent invalidates fingerprint.
             _touch_with_delta(os.path.join(folder, "seg_0001.safetensors"), b"latent-1-new")
@@ -593,15 +594,17 @@ class NodeFingerprintAndNotIdempotentBehaviorTest(unittest.TestCase):
             fp_seg_added = H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp")
             self.assertNotEqual(fp_seg_added, fp_seg_changed)
 
-            # Linked, reserved suffix, non-finite/bool strength, or missing sequence/manifest returns NaN.
+            # Linked or unusual deprecated vae_calibrator_strength values stay invariant instead of returning NaN.
+            self.assertEqual(H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp", vae_calibrator_strength=None), fp_seg_added)
+            self.assertEqual(H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp", vae_calibrator_strength=True), fp_seg_added)
+            self.assertEqual(H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp", vae_calibrator_strength=float("nan")), fp_seg_added)
+            self.assertEqual(H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp", vae_calibrator_strength=float("inf")), fp_seg_added)
+
+            # Linked required inputs, reserved suffix, or missing sequence/manifest still return NaN.
             self.assertTrue(math.isnan(H3C_ExportContinuousLatent.fingerprint_inputs(None)))
             self.assertTrue(math.isnan(H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp", first_segment=None)))
             self.assertTrue(math.isnan(H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp", output_suffix=None)))
             self.assertTrue(math.isnan(H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp", output_suffix="_full")))
-            self.assertTrue(math.isnan(H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp", vae_calibrator_strength=None)))
-            self.assertTrue(math.isnan(H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp", vae_calibrator_strength=True)))
-            self.assertTrue(math.isnan(H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp", vae_calibrator_strength=float("nan"))))
-            self.assertTrue(math.isnan(H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp", vae_calibrator_strength=float("inf"))))
             self.assertTrue(math.isnan(H3C_ExportContinuousLatent.fingerprint_inputs("no_such_seq")))
 
     def test_still_conditioning_fingerprint_tracks_refmods_replacements_guides_and_pins(self):
@@ -1771,43 +1774,49 @@ class NodeFingerprintAndNotIdempotentBehaviorTest(unittest.TestCase):
                     _hash_router(_make_graph(seam_lora_strength=bad_strength, is_changed="OMIT"), fresh_segment),
                 )
 
-    def test_context_av_decode_fingerprint_tracks_vae_calibrator_and_stays_stable_when_off(self):
+    def test_context_av_decode_omits_calibrator_fingerprint_and_ignores_deprecated_strength(self):
         H3C_ContextAVDecode = self.continuous_decode.H3C_ContextAVDecode
         self.assertFalse(getattr(H3C_ContextAVDecode.define_schema(), "not_idempotent", False))
+        self.assertNotIn("fingerprint_inputs", H3C_ContextAVDecode.__dict__)
+        self.assertFalse(self.disk_cache._has_fingerprint(H3C_ContextAVDecode))
 
         cal_file = Path(self.tmp) / "h3_vae_roundtrip_calibrator_v1.safetensors"
         cal_file.write_bytes(b"vae-calibrator-v1" * 16)
 
-        with mock.patch.object(self.continuity_resolution, "vae_calibrator_path", return_value=cal_file):
-            # Off (default or 0.0): deterministic off-sentinel, invariant to calibrator file edits
-            fp_default = H3C_ContextAVDecode.fingerprint_inputs()
-            fp_zero = H3C_ContextAVDecode.fingerprint_inputs(vae_calibrator_strength=0.0)
-            self.assertFalse(self.disk_cache._is_nan(fp_default))
-            self.assertEqual(fp_default, fp_zero)
-            self.assertIsInstance(self.disk_cache._literal(fp_default), str)
+        class _DynPrompt:
+            def __init__(self, nodes_map):
+                self._nodes = nodes_map
 
-            # Positive or linked strength: deterministic and invalidates when calibrator file changes
-            fp_on_1 = H3C_ContextAVDecode.fingerprint_inputs(vae_calibrator_strength=0.5)
-            fp_on_2 = H3C_ContextAVDecode.fingerprint_inputs(vae_calibrator_strength=0.5)
-            fp_linked_1 = H3C_ContextAVDecode.fingerprint_inputs(vae_calibrator_strength=None)
-            self.assertFalse(self.disk_cache._is_nan(fp_on_1))
-            self.assertEqual(fp_on_1, fp_on_2)
-            self.assertEqual(fp_on_1, fp_linked_1)
-            self.assertNotEqual(fp_on_1, fp_zero)
-            self.assertIsInstance(self.disk_cache._literal(fp_on_1), str)
+            def has_node(self, node_id):
+                return node_id in self._nodes
+
+            def get_node(self, node_id):
+                return self._nodes[node_id]
+
+        def _hash_decode(strength):
+            prompt = {
+                "src": {"class_type": "FloatLiteral", "inputs": {"value": 0.5}},
+                "dec": {
+                    "class_type": "H3C_ContextAVDecode",
+                    "inputs": {"audio_normalize": "raw", "vae_calibrator_strength": strength},
+                },
+            }
+            return self.disk_cache.GraphHasher(_DynPrompt(prompt), {}, lambda _nid: None).node("dec")
+
+        with (
+            mock.patch.object(self.continuity_resolution, "vae_calibrator_path", return_value=cal_file),
+            mock.patch.object(self.disk_cache, "node_class", return_value=H3C_ContextAVDecode),
+        ):
+            h_zero = _hash_decode(0.0)
+            h_on = _hash_decode(0.5)
+            h_linked = _hash_decode(["src", 0])
+            self.assertEqual(h_zero, h_on)
+            self.assertEqual(h_zero, h_linked)
 
             _touch_with_delta(str(cal_file), b"vae-calibrator-v2-retrained" * 16)
-            self.assertEqual(H3C_ContextAVDecode.fingerprint_inputs(vae_calibrator_strength=0.0), fp_zero)
-            fp_on_v2 = H3C_ContextAVDecode.fingerprint_inputs(vae_calibrator_strength=0.5)
-            fp_linked_v2 = H3C_ContextAVDecode.fingerprint_inputs(vae_calibrator_strength=None)
-            self.assertNotEqual(fp_on_v2, fp_on_1)
-            self.assertEqual(fp_linked_v2, fp_on_v2)
-
-            # Invalid / boolean / non-finite inputs fall back to NaN
-            self.assertTrue(math.isnan(H3C_ContextAVDecode.fingerprint_inputs(vae_calibrator_strength=True)))
-            self.assertTrue(math.isnan(H3C_ContextAVDecode.fingerprint_inputs(vae_calibrator_strength=float("nan"))))
-            self.assertTrue(math.isnan(H3C_ContextAVDecode.fingerprint_inputs(vae_calibrator_strength=float("inf"))))
-            self.assertTrue(math.isnan(H3C_ContextAVDecode.fingerprint_inputs(vae_calibrator_strength="bad")))
+            self.assertEqual(_hash_decode(0.0), h_zero)
+            self.assertEqual(_hash_decode(0.5), h_zero)
+            self.assertEqual(_hash_decode(["src", 0]), h_zero)
 
     def test_learned_continuity_weight_loaders_stat_keyed_cache_and_invalidation(self):
         lc = self.learned_continuity

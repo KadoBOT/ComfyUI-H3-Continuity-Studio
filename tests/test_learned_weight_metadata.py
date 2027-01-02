@@ -110,22 +110,30 @@ class SchemaDriftGuardrailTest(unittest.TestCase):
                 )
 
     def test_every_weight_loading_h3c_node_is_registered_and_fingerprinted(self):
+        # Deprecated compatibility-only inputs ignored at runtime must stay deregistered.
+        deprecated_ignored_inputs = {
+            ("H3C_ContextAVDecode", "vae_calibrator_strength"),
+            ("H3C_ExportContinuousLatent", "vae_calibrator_strength"),
+        }
         discovered = _discover_h3c_classes()
         weight_nodes: dict[str, list[str]] = {}
         for node_id, (_path, _cls, inputs) in discovered.items():
             matched = [
                 inp for inp in inputs
-                if inp in WEIGHT_INPUT_NAMES or inp.endswith("_weights") or inp.endswith("_lora_strength")
+                if (inp in WEIGHT_INPUT_NAMES or inp.endswith("_weights") or inp.endswith("_lora_strength"))
+                and (node_id, inp) not in deprecated_ignored_inputs
             ]
             if matched:
                 weight_nodes[node_id] = matched
+
+        for deregistered in ("H3C_ContextAVDecode", "H3C_ExportContinuousLatent"):
+            self.assertNotIn(deregistered, continuity_resolution.NODE_WEIGHT_SPECS)
+            self.assertNotIn(deregistered, continuity_resolution.BUNDLED_WEIGHT_SPECS["vae_calibrator"].nodes)
 
         for expected in (
             "H3C_ContinuationModel",
             "H3C_ClipLoraRouter",
             "H3C_ContinuityProtection",
-            "H3C_ContextAVDecode",
-            "H3C_ExportContinuousLatent",
             "H3C_LearnedContinuity",
             "H3C_SeamLatentPolish",
             "H3C_SceneMemoryLoRA",
@@ -613,6 +621,28 @@ class VramFitLearnedWeightsTest(unittest.TestCase):
                 est_vae = vram_fit.estimate_prompt_vram(graph_vae)
                 self.assertFalse(est_vae.unknown)
                 self.assertEqual(est_vae.peak_stage_bytes, 200 * MIB + cal_size)
+
+    def test_decode_and_export_deprecated_calibrator_adds_zero_vram_even_when_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            missing_cal = Path(tmp) / "missing_calibrator.safetensors"
+            sizes = {"vid_vae.safetensors": 200 * MIB}
+            p_fp, p_size = _patch_fake_models(sizes)
+            with p_fp, p_size, mock.patch.object(continuity_resolution, "vae_calibrator_path", return_value=missing_cal):
+                graph = {
+                    "1": {"class_type": "VAELoader", "inputs": {"vae_name": "vid_vae.safetensors"}},
+                    "2": {
+                        "class_type": "H3C_ContextAVDecode",
+                        "inputs": {"vae": ["1", 0], "vae_calibrator_strength": 0.8},
+                    },
+                    "3": {
+                        "class_type": "H3C_ExportContinuousLatent",
+                        "inputs": {"vae": ["1", 0], "vae_calibrator_strength": ["4", 0]},
+                    },
+                    "4": {"class_type": "FloatLiteral", "inputs": {"value": 0.6}},
+                }
+                est = vram_fit.estimate_prompt_vram(graph)
+                self.assertFalse(est.unknown)
+                self.assertEqual(est.peak_stage_bytes, 200 * MIB)
 
     def test_upstream_vae_loader_preserves_downstream_vae_addon_stage(self):
         with tempfile.TemporaryDirectory() as tmp:

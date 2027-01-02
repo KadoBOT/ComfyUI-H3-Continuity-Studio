@@ -1602,7 +1602,7 @@ class ImplicitBundledWeightsTest(unittest.TestCase):
                 [self.SEAM_ADAPTER],
             ),
             (
-                "H3C_ContextAVDecode graph_patches set_inputs",
+                "H3C_ContextAVDecode graph_patches set_inputs (deprecated calibrator ignored)",
                 {
                     "graph_patches": [
                         {
@@ -1612,12 +1612,12 @@ class ImplicitBundledWeightsTest(unittest.TestCase):
                         }
                     ]
                 },
-                [self.VAE_CALIBRATOR],
+                [],
             ),
             (
-                "H3C_ExportContinuousLatent $select",
+                "H3C_ExportContinuousLatent $select (deprecated calibrator ignored)",
                 {"graph": {"$select:class_type=H3C_ExportContinuousLatent": {"inputs": {"vae_calibrator_strength": 0.4}}}},
-                [self.VAE_CALIBRATOR],
+                [],
             ),
             (
                 "H3C_Timeline $select:role=timeline json",
@@ -1903,9 +1903,9 @@ class ImplicitBundledWeightsTest(unittest.TestCase):
                             "class_type": "H3C_ContinuityProtection",
                             "inputs": {"seam_adapter_strength": 0.5},
                         },
-                        "decode": {
-                            "class_type": "H3C_ContextAVDecode",
-                            "inputs": {"vae_calibrator_strength": 0.5},
+                        "tl": {
+                            "class_type": "H3C_Timeline",
+                            "inputs": {"timeline": json.dumps({"vae_calibrator_strength": 0.5})},
                         },
                     }
                 }

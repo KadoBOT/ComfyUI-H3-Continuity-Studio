@@ -13,8 +13,6 @@ artifact:
   storage: bundled
   comfyui_loader: learned_continuity
   compatible_nodes:
-    - H3C_ContextAVDecode
-    - H3C_ExportContinuousLatent
     - H3C_Timeline
     - H3C_LearnedContinuity
 
