@@ -13,7 +13,7 @@ import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=d2bc62d20de9';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import * as model from './h3c_timeline_model.mjs?v=8d1c68c06a4e';
 import * as videoLayers from './h3c_layers.mjs?v=8d1c68c06a4e';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=10f6008c1137';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=c51110d64000';
 import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=8d1c68c06a4e';
 import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=7cd62b2f69dd';
 import {StillBatchControl} from './h3c_still_batch.mjs?v=0cc912e74876';
@@ -26,7 +26,7 @@ import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=6787640e3b9b';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=b68acb03a5f4';
 import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=526f1f2ac757';
 import { canInspectSeam } from './h3c_seam_inspector.mjs?v=b89abf70e55b';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=48789dbd511c';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=0a4de589ab26';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=0ad159018a8a';
 import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=8c0be844114d';
 import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=21dba8614bef';
@@ -39,7 +39,7 @@ import { createContinuityBadge, evaluateTimelineContinuity, openClipContinuityPa
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=c9c2da1786e2';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=fd14cc58b712';
 import { openContinuityPreflightDialog, runContinuityPreflight } from './h3c_continuity_preflight.mjs?v=93ba0dd994dc';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=8b05a66e4295';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=195849c84a07';
 import { applyCutawayRecipe, cutawayBlockedReason, openCutawayAssistantDialog } from './h3c_cutaway_assistant.mjs?v=82394d7a2c76';
 import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=7ecf88641374';
 import { TimelineIndex } from './h3c_timeline_index.mjs?v=d08193ac15af';
@@ -4227,22 +4227,36 @@ export class TimelineEditor {
     }
   }
 
-  locateClipAtFrame(globalFrame = this.playheadFrame, { preferSplitInterior = false } = {}) {
+  locateClipAtFrame(globalFrame = this.playheadFrame, { preferSplitInterior = false, boxIndex = null } = {}) {
     if (!this.state.boxes.length || !Number.isFinite(globalFrame)) return null;
     const f = Math.round(globalFrame);
     const duration = (item, i) => model.visibleFrames(this.state, i);
     const spans = tracks.placements(this.state, duration).map((p, index) => ({ ...p, index }));
-    const inInterior = (p) => p.start < f && f < p.end;
-    const inClosed = (p) => p.start <= f && f <= p.end;
-    const selSpan = spans[this.selected];
+    const isEnabled = (p) => Boolean(p && this.state.boxes[p.index]?.disabled !== true);
+    const inInterior = (p) => isEnabled(p) && p.start < f && f < p.end;
+    const inClosed = (p) => isEnabled(p) && p.start <= f && f <= p.end;
     let hit = null;
-    if (selSpan && (preferSplitInterior ? inInterior(selSpan) : inClosed(selSpan))) {
-      hit = selSpan;
+    if (boxIndex != null) {
+      const explicitSpan = Number.isInteger(boxIndex) && boxIndex >= 0 && boxIndex < spans.length ? spans[boxIndex] : null;
+      if (explicitSpan && (preferSplitInterior ? inInterior(explicitSpan) : inClosed(explicitSpan))) {
+        hit = explicitSpan;
+      } else {
+        return null;
+      }
+    }
+    if (!hit) {
+      const selSpan = spans[this.selected];
+      if (selSpan && (preferSplitInterior ? inInterior(selSpan) : inClosed(selSpan))) {
+        hit = selSpan;
+      }
     }
     if (!hit && tracks.enabled(this.state)) {
       const visible = tracks.visibleSpans(this.state, duration);
       const visHit = visible.find((s) => s.id && (preferSplitInterior ? (s.start < f && f < s.end) : (s.start <= f && f <= s.end)));
-      if (visHit) hit = spans.find((p) => p.id === visHit.id) ?? null;
+      if (visHit) {
+        const candidate = spans.find((p) => p.id === visHit.id) ?? null;
+        if (candidate && isEnabled(candidate)) hit = candidate;
+      }
     }
     if (!hit) {
       hit = spans.find(preferSplitInterior ? inInterior : inClosed) ?? spans.find(inClosed) ?? null;
@@ -4253,15 +4267,19 @@ export class TimelineEditor {
     return { index: hit.index, box, start: hit.start, end: hit.end, localFrame };
   }
 
-  splitAtPlayhead(globalFrame = this.playheadFrame) {
+  splitAtPlayhead(globalFrame = this.playheadFrame, { boxIndex = null } = {}) {
     if (this.readOnly.length || this.promptDraftsReady?.() === false) return null;
-    const target = this.locateClipAtFrame(globalFrame, { preferSplitInterior: true });
+    const target = this.locateClipAtFrame(globalFrame, { preferSplitInterior: true, boxIndex });
     if (!target) {
       this.followNote = 'Move the playhead inside a clip to split it.';
       this.renderHint();
       return null;
     }
-    if (!this.guardTrackLock(target.box)) return null;
+    if (typeof this.guardTrackLock === 'function') {
+      if (!this.guardTrackLock(target.box)) return null;
+    } else if (tracks.isBoxOnLockedTrack(this.state, target.box)) {
+      return null;
+    }
     try {
       const activeTake = this.activeTakeCreatedFor(target.index);
       const patchMap = this.patchCreatedMapFor(target.index);

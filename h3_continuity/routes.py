@@ -198,6 +198,7 @@ async def _single_flight(kind, body, executor, fn):
         entry.waiters -= 1
 
 STATUS_ROUTE = "/h3c/timeline/status"
+TIMELINE_PROXY_ROUTE = "/h3c/timeline/proxy"
 IMPORT_VIDEO_ROUTE = "/h3c/timeline/import-video"
 VIDEO_BUILD_ROUTE = "/h3c/timeline/video/build"
 DELIVERY_QUEUE_JOBS_ROUTE = "/h3c/timeline/delivery-queue/jobs"
@@ -598,6 +599,124 @@ async def timeline_video_build(request):
         )
     result = await _single_flight("video_build", body, _SEQUENCE_EXECUTOR, timeline_node.request_video_build)
     return web.json_response(result, status=200 if result.get("ok") else 400)
+
+
+_PROXY_VIDEO_EXTS = frozenset({".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi"})
+_PROXY_VALID_SCALES = frozenset({"half", "quarter"})
+_PROXY_SAFE_STEM_RE = re.compile(r"[^A-Za-z0-9_.\-]+")
+
+
+def _resolve_proxy_request(query):
+    """Validate proxy query params and return (folder_real, source_path, cache_path, scale, version)."""
+    scale = str(query.get("scale", "")).strip().lower()
+    if scale not in _PROXY_VALID_SCALES:
+        raise ValueError(f"H3 Timeline proxy: invalid scale {scale!r}; expected 'half' or 'quarter'")
+
+    subfolder = str(query.get("subfolder", "")).strip().replace("\\", "/").strip("/")
+    sequence = str(query.get("sequence", "")).strip()
+    if subfolder:
+        parts = [p for p in subfolder.split("/") if p]
+        if len(parts) != 2 or parts[0] != "h3_sequences" or ".." in parts:
+            raise ValueError(f"H3 Timeline proxy: invalid sequence subfolder {subfolder!r}")
+        seq_name = store.validate_name(parts[1])
+    elif sequence:
+        seq_name = store.validate_name(sequence)
+    else:
+        raise ValueError("H3 Timeline proxy: missing 'subfolder' or 'sequence' parameter")
+
+    filename = str(query.get("filename", "")).strip()
+    if (
+        not filename
+        or "/" in filename
+        or "\\" in filename
+        or "\x00" in filename
+        or filename in (".", "..")
+        or filename.startswith(".")
+        or os.path.basename(filename) != filename
+    ):
+        raise ValueError(f"H3 Timeline proxy: invalid filename {filename!r}")
+    ext = os.path.splitext(filename)[1].lower()
+    if ext not in _PROXY_VIDEO_EXTS:
+        raise ValueError(f"H3 Timeline proxy: unsupported video extension for {filename!r}")
+
+    root_real = os.path.realpath(continuity.sequences_root())
+    folder = store.sequence_dir(root_real, seq_name)
+    folder_real = os.path.realpath(folder)
+    if os.path.commonpath([root_real, folder_real]) != root_real or folder_real == root_real:
+        raise ValueError("H3 Timeline proxy: sequence path escapes sequences root")
+
+    source_path = os.path.realpath(os.path.join(folder_real, filename))
+    if os.path.commonpath([folder_real, source_path]) != folder_real or source_path == folder_real:
+        raise ValueError("H3 Timeline proxy: filename escapes sequence folder")
+    if not os.path.isfile(source_path):
+        raise FileNotFoundError(f"H3 Timeline proxy: segment {filename!r} not found")
+
+    version = str(query.get("v", "")).strip()
+    st = os.stat(source_path)
+    key_material = f"{filename}|{scale}|{st.st_mtime_ns}|{st.st_size}".encode("utf-8")
+    digest = hashlib.sha256(key_material).hexdigest()[:16]
+    safe_stem = (_PROXY_SAFE_STEM_RE.sub("_", os.path.splitext(filename)[0]).strip("._") or "segment")[:64].rstrip("._") or "segment"
+    cache_path = os.path.join(folder_real, ".proxies", scale, f"{safe_stem}_{digest}.mp4")
+    return folder_real, source_path, cache_path, scale, version
+
+
+def _ensure_timeline_proxy(body, cancelled=None):
+    from . import media
+
+    cache_path = body["cache_path"]
+    if os.path.isfile(cache_path):
+        return cache_path
+
+    def _check_cancel():
+        if cancelled is not None and cancelled.is_set():
+            raise takes.RequestCancelled()
+
+    media.transcode_proxy_video(
+        body["source_path"],
+        cache_path,
+        body["scale"],
+        check_cancel=_check_cancel,
+    )
+    return cache_path
+
+
+async def timeline_proxy(request):
+    try:
+        folder_real, source_path, cache_path, scale, version = await _run(
+            _FAST_EXECUTOR,
+            _resolve_proxy_request,
+            request.query,
+        )
+    except FileNotFoundError as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=404)
+    except (ValueError, TypeError, OSError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+    try:
+        exists = await _run(_FAST_EXECUTOR, os.path.isfile, cache_path)
+        if not exists:
+            body = {
+                "folder": folder_real,
+                "source_path": source_path,
+                "cache_path": cache_path,
+                "scale": scale,
+            }
+            cache_path = await _single_flight("timeline_proxy", body, _SEQUENCE_EXECUTOR, _ensure_timeline_proxy)
+    except FileNotFoundError as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=404)
+    except (ValueError, av.error.FFmpegError, OSError) as error:
+        logger.warning("Timeline proxy transcode failed for %s (%s): %s", source_path, scale, error)
+        return web.json_response({"ok": False, "error": str(error)}, status=500)
+
+    cache_control = "public, max-age=31536000, immutable" if version else "private, max-age=3600"
+    return web.FileResponse(
+        cache_path,
+        headers={
+            "Content-Type": "video/mp4",
+            "Cache-Control": cache_control,
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 def _delivery_queue_error_response(error):
@@ -3531,6 +3650,7 @@ def register():
     routes.post(RATE_TAKE_ROUTE)(timeline_rate_take)
     routes.post(PREPARE_ROUTE)(timeline_prepare)
     routes.get(INSTRUCTIONS_ROUTE)(timeline_instructions)
+    routes.get(TIMELINE_PROXY_ROUTE)(timeline_proxy)
     routes.post(BIBLE_ROUTE)(timeline_bible)
     routes.post("/h3c/audio/info")(audio_info)
     routes.post("/h3c/images/description")(image_description)
