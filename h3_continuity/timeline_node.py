@@ -15,7 +15,7 @@ from comfy_execution.graph_utils import ExecutionBlocker
 from . import conditioning, latents, media, store, timing, shot_preview, refmods, audio_tracks, visual_memory, trajectory_carry
 from . import box_checks, bridges, dialogue, studio_pictures, voice_clips, reference_replacements, replacement_candidates
 from . import partial_video, patches, replacement, regeneration, layers, stacks, stills, track_output, tracks, imported_videos, sequence_mastering
-from . import continuity_resolution, disk_cache
+from . import continuity_resolution, disk_cache, scene_join
 from . import nodes as continuity
 from . import timeline as rules
 from . import validation
@@ -5641,7 +5641,8 @@ class H3C_Timeline(io.ComfyNode):
         segment.timeline = {"box": box.box.id, "layout": box_layout, "mode": box.slots.mode,
                             "settings": box.settings, "media": hashes[next_index].of(box.slots),
                             "references": hashes[next_index].of(box.slots, keyframes=False),
-                            "guide_chain": rules.guide_chain(parsed, next_index, context), "seed": effective_seed}
+                            "guide_chain": rules.guide_chain(parsed, next_index, context), "seed": effective_seed,
+                            **scene_join.box_boundary_metadata(box.box)}
         if ge_fp is not None:
             segment.timeline["generative_extend_done"] = ge_fp
         if ge_stitch_meta is not None:
@@ -7124,6 +7125,7 @@ class H3C_Timeline(io.ComfyNode):
                 "use_raw_audio_vae": True,
                 "defer_full_video": defer_full_video,
                 "flattened": True,
+                **scene_join.box_boundary_metadata(parsed_after.boxes[index]),
             },
         )
         known = bridges.settings(width, height, context, carry_audio, audio_context_frames=audio_context_frames,
