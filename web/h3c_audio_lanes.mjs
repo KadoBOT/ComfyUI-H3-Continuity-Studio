@@ -13,7 +13,7 @@ import {markCommittedNumberInput} from './h3c_history.mjs?v=357d9cc23bca';
 import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=6be30b690d43';
 import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=0bfe6bac6bbe';
 import {formatUserError} from './h3c_copy.mjs?v=57ebc74834cd';
-import {hasMediaPoolDrag, parseMediaPoolDrag, insertMediaPoolAsset} from './h3c_media_pool.mjs?v=1ac978ec32fb';
+import {hasMediaPoolDrag, parseMediaPoolDrag, insertMediaPoolAsset} from './h3c_media_pool.mjs?v=f6858ce6d6db';
 import {
   gainDbToPercent,
   percentToGainDb,

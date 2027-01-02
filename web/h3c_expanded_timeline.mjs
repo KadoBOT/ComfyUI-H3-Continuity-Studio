@@ -11,7 +11,7 @@ import {
 import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=8d5e03757ae6';
 import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=80a562c00e50';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=4a4a6c17f938';
-import { removeAudioClip, setAudioClipSourceStart } from './h3c_audio_lanes.mjs?v=9f67666dd58a';
+import { removeAudioClip, setAudioClipSourceStart } from './h3c_audio_lanes.mjs?v=25fee288053a';
 import { isSubtitleFile } from './h3c_timed_text.mjs?v=63f656db8fab';
 import {
   addAudioClipKeyframeAtPlayhead,
@@ -44,7 +44,7 @@ import { createContinuityBadge, decorateJoinPillContinuity, evaluateTimelineCont
 import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=8d5e03757ae6';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
 import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=b6c337ab4125';
-import { hasMediaPoolDrag, parseMediaPoolDrag, insertMediaPoolAsset } from './h3c_media_pool.mjs?v=1ac978ec32fb';
+import { hasMediaPoolDrag, parseMediaPoolDrag, insertMediaPoolAsset } from './h3c_media_pool.mjs?v=f6858ce6d6db';
 import {
   GRID_STEP as EXTEND_GRID_STEP,
   canGenerativeExtend,
@@ -1440,18 +1440,18 @@ const CSS = `
 .h3cet-clip-card:hover .h3cet-edge-handle::after, .h3cet-edge-handle:hover::after, .h3cet-edge-handle:focus-visible::after { opacity: 0.85; }
 .h3cet-edge-handle.left:hover { background: linear-gradient(90deg, rgba(110,165,255,0.22) 0, rgba(110,165,255,0.22) 8px, transparent 8px); }
 .h3cet-edge-handle.right:hover { background: linear-gradient(270deg, rgba(110,165,255,0.22) 0, rgba(110,165,255,0.22) 8px, transparent 8px); }
-.h3cet-root .h3cet-trim-toggle.is-active { background: #3b2d18; border-color: #e8b04a; color: #ffe7b8; box-shadow: inset 0 0 0 1px rgba(232,176,74,0.45); }
+.h3cet-root .h3cet-trim-toggle.is-active { background: var(--h3c-warning-surface); border-color: var(--h3c-warning-border); color: var(--h3c-warning-text); box-shadow: inset 0 0 0 1px var(--h3c-warning-border); }
 .h3cet-root.is-trim-mode .h3cet-clip-card[data-trim-hover="roll"],
 .h3cet-root.is-trim-mode .h3cet-clip-card[data-trim-hover="roll"] .h3cet-edge-handle,
 .h3cet-root.is-trim-mode .h3cet-seam-col[data-roll-seam] { cursor: col-resize; }
-.h3cet-root.is-trim-mode .h3cet-clip-card[data-trim-hover="slip"] { cursor: ew-resize; box-shadow: inset 0 2px 0 0 #e8b04a; }
-.h3cet-root.is-trim-mode .h3cet-clip-card[data-trim-hover="slide"] { cursor: move; box-shadow: inset 0 -2px 0 0 #66d9a8; }
-.h3cet-root.is-trim-mode .h3cet-clip-card[data-trim-hover="roll"] { border-color: #e8b04a; }
-.h3cet-clip-card.is-trim-slipping { outline: 2px solid #e8b04a; z-index: 20; cursor: ew-resize; }
-.h3cet-clip-card.is-trim-rolling { outline: 2px solid #e8b04a; z-index: 20; cursor: col-resize; }
-.h3cet-clip-card.is-trim-sliding { outline: 2px solid #66d9a8; z-index: 20; cursor: move; }
-.h3cet-slip-handles { position: absolute; left: 4px; right: 4px; bottom: 4px; height: 6px; border-radius: 3px; background: rgba(12,15,22,0.88); border: 1px solid rgba(232,176,74,0.5); overflow: hidden; pointer-events: none; z-index: 15; }
-.h3cet-slip-window { position: absolute; top: 0; bottom: 0; background: #e8b04a; border-radius: 2px; }
+.h3cet-root.is-trim-mode .h3cet-clip-card[data-trim-hover="slip"] { cursor: ew-resize; box-shadow: inset 0 2px 0 0 var(--h3c-status-warn); }
+.h3cet-root.is-trim-mode .h3cet-clip-card[data-trim-hover="slide"] { cursor: move; box-shadow: inset 0 -2px 0 0 var(--h3c-status-ok); }
+.h3cet-root.is-trim-mode .h3cet-clip-card[data-trim-hover="roll"] { border-color: var(--h3c-status-warn); }
+.h3cet-clip-card.is-trim-slipping { outline: 2px solid var(--h3c-status-warn); z-index: 20; cursor: ew-resize; }
+.h3cet-clip-card.is-trim-rolling { outline: 2px solid var(--h3c-status-warn); z-index: 20; cursor: col-resize; }
+.h3cet-clip-card.is-trim-sliding { outline: 2px solid var(--h3c-status-ok); z-index: 20; cursor: move; }
+.h3cet-slip-handles { position: absolute; left: 4px; right: 4px; bottom: 4px; height: 6px; border-radius: 3px; background: var(--h3c-surface-overlay); border: 1px solid var(--h3c-warning-border); overflow: hidden; pointer-events: none; z-index: 15; }
+.h3cet-slip-window { position: absolute; top: 0; bottom: 0; background: var(--h3c-status-warn); border-radius: 2px; }
 .h3cet-onscreen-track { position: absolute; top: 0; left: 0; right: 0; height: 5px; background: rgba(0,0,0,0.72); z-index: 3; pointer-events: none; }
 .h3cet-onscreen-span { position: absolute; top: 0; bottom: 0; background: #f1c25b; }
 .h3cet-thumb-tags { position: absolute; bottom: 5px; right: calc(min(var(--h3c-target-min, 24px), 35%) + var(--h3c-target-gap, 4px)); max-width: calc(100% - 56px); display: flex; align-items: center; gap: var(--h3c-target-gap, 4px); pointer-events: none; z-index: 6; }

@@ -809,4 +809,142 @@ test('fillReferenceSwitches renders Disable all and Enable all with .h3ct-button
   assert.equal(enableAll.classList.contains('h3ct-button'), true, 'Enable all must carry .h3ct-button');
 });
 
+test('five migrated Studio panels call ensureThemeStyle(), use only declared THEME_CSS tokens, and contain zero bare hex literals', () => {
+  // Collect all canonical --h3c-* / --h3b-* custom properties declared in web/h3c_theme.mjs
+  const declaredTokens = new Set(
+    [...THEME_CSS.matchAll(/(--h3[cb]-[a-z0-9-]+)\s*:/gi)].map((m) => m[1]),
+  );
+  assert.ok(declaredTokens.size >= 50, 'Expected canonical --h3c-*/--h3b-* tokens in THEME_CSS');
+
+  // Ensure all five modules import h3c_theme.mjs and invoke ensureThemeStyle()
+  for (const file of [
+    'h3c_color_inspector.mjs',
+    'h3c_media_pool.mjs',
+    'h3c_generation_history.mjs',
+    'h3c_studio.mjs',
+    'h3c_expanded_timeline.mjs',
+  ]) {
+    const src = readWeb(file);
+    assert.match(src, /h3c_theme\.mjs/, `${file} must import web/h3c_theme.mjs`);
+    assert.match(src, /ensureThemeStyle\s*\(/, `${file} must invoke ensureThemeStyle()`);
+  }
+
+  const colorSrc = readWeb('h3c_color_inspector.mjs');
+  const colorCssMatch = /style\.textContent\s*=\s*`([\s\S]*?)`;/.exec(colorSrc);
+  assert.ok(colorCssMatch, 'Expected style.textContent CSS block in web/h3c_color_inspector.mjs');
+  const colorCss = colorCssMatch[1];
+
+  const mediaPoolSrc = readWeb('h3c_media_pool.mjs');
+  const mediaPoolCssMatch = /const\s+CSS\s*=\s*`([\s\S]*?)`;/.exec(mediaPoolSrc);
+  assert.ok(mediaPoolCssMatch, 'Expected const CSS block in web/h3c_media_pool.mjs');
+  const mediaPoolCss = mediaPoolCssMatch[1];
+
+  const genHistSrc = readWeb('h3c_generation_history.mjs');
+  const genHistCssMatch = /const\s+CSS\s*=\s*`([\s\S]*?)`;/.exec(genHistSrc);
+  assert.ok(genHistCssMatch, 'Expected const CSS block in web/h3c_generation_history.mjs');
+  const genHistCss = genHistCssMatch[1];
+
+  const studioSrc = readWeb('h3c_studio.mjs');
+  const checklistStart = studioSrc.indexOf('.h3cx-checklist{');
+  const checklistEnd = studioSrc.indexOf('.h3cx-empty-inspector{', checklistStart);
+  assert.ok(checklistStart > 0 && checklistEnd > checklistStart, 'Expected .h3cx-checklist .. .h3cx-sample-demo-bar CSS block in web/h3c_studio.mjs');
+  const checklistCss = studioSrc.slice(checklistStart, checklistEnd);
+
+  const expandedSrc = readWeb('h3c_expanded_timeline.mjs');
+  const trimStart = expandedSrc.indexOf('.h3cet-root .h3cet-trim-toggle.is-active');
+  const trimEnd = expandedSrc.indexOf('.h3cet-onscreen-track {', trimStart);
+  assert.ok(trimStart > 0 && trimEnd > trimStart, 'Expected Trim Mode CSS block in web/h3c_expanded_timeline.mjs');
+  const trimCss = expandedSrc.slice(trimStart, trimEnd);
+
+  const blocks = [
+    ['web/h3c_color_inspector.mjs (#h3c-color-inspector-style)', colorCss],
+    ['web/h3c_media_pool.mjs (#h3cmp-style)', mediaPoolCss],
+    ['web/h3c_generation_history.mjs (#h3cgh-style)', genHistCss],
+    ['web/h3c_studio.mjs (Checklist & Sample Demo bar)', checklistCss],
+    ['web/h3c_expanded_timeline.mjs (Trim Mode)', trimCss],
+  ];
+
+  for (const [label, css] of blocks) {
+    const hexes = css.match(/#[0-9a-fA-F]{3,8}\b/g) || [];
+    assert.deepEqual(
+      hexes,
+      [],
+      `${label} must not contain bare hardcoded hex literals; found: ${[...new Set(hexes)].join(', ')}`,
+    );
+
+    const refs = [...css.matchAll(/var\(\s*(--h3[cb]-[a-z0-9-]+)/gi)].map((m) => m[1]);
+    assert.ok(refs.length > 0, `${label} must consume canonical --h3c-* / --h3b-* tokens`);
+
+    const undefinedRefs = [...new Set(refs.filter((tok) => !declaredTokens.has(tok)))];
+    assert.deepEqual(
+      undefinedRefs,
+      [],
+      `${label} references undefined theme tokens not declared in web/h3c_theme.mjs: ${undefinedRefs.join(', ')}`,
+    );
+  }
+
+  // Color Inspector defines distinct RGB channel accent rules for .h3cc-ch-r, .h3cc-ch-g, and .h3cc-ch-b
+  for (const cls of ['.h3cc-ch-r', '.h3cc-ch-g', '.h3cc-ch-b']) {
+    assert.ok(colorCss.includes(cls), `web/h3c_color_inspector.mjs must define accent rules for ${cls}`);
+  }
+  assert.doesNotMatch(
+    colorCss,
+    /--h3c-(?:surface-alt|accent|accent-soft|focus-ring)(?![a-z0-9-])/,
+    'web/h3c_color_inspector.mjs must not reference undefined legacy tokens',
+  );
+  assert.doesNotMatch(
+    genHistCss,
+    /--h3c-surface-panel(?![a-z0-9-])/,
+    'web/h3c_generation_history.mjs must not reference undefined --h3c-surface-panel',
+  );
+});
+
+test('ColorInspector, MediaPoolDrawer, and GenerationHistoryDrawer inject #h3c-theme-style automatically when mounted standalone', async () => {
+  const {ColorInspector} = await import('../../web/h3c_color_inspector.mjs');
+  const {MediaPoolDrawer} = await import('../../web/h3c_media_pool.mjs');
+  const {GenerationHistoryDrawer} = await import('../../web/h3c_generation_history.mjs');
+
+  // ColorInspector standalone
+  resetHead();
+  new ColorInspector({
+    selectedBox: () => null,
+    selectedId: null,
+    doc: {boxes: []},
+    isReadOnly: () => false,
+    render() {},
+  });
+  const ciTheme = document.getElementById(THEME_STYLE_ID);
+  const ciPanel = document.getElementById('h3c-color-inspector-style');
+  assert.ok(ciTheme, 'ColorInspector must inject #h3c-theme-style');
+  assert.ok(ciPanel, 'ColorInspector must inject #h3c-color-inspector-style');
+  assert.ok(
+    document.head.childNodes.indexOf(ciTheme) < document.head.childNodes.indexOf(ciPanel),
+    '#h3c-theme-style must be injected before #h3c-color-inspector-style',
+  );
+
+  // MediaPoolDrawer standalone
+  resetHead();
+  new MediaPoolDrawer({editor: null}, {fetchImpl: async () => ({ok: true, json: async () => ({})})});
+  const mpTheme = document.getElementById(THEME_STYLE_ID);
+  const mpPanel = document.getElementById('h3cmp-style');
+  assert.ok(mpTheme, 'MediaPoolDrawer must inject #h3c-theme-style');
+  assert.ok(mpPanel, 'MediaPoolDrawer must inject #h3cmp-style');
+  assert.ok(
+    document.head.childNodes.indexOf(mpTheme) < document.head.childNodes.indexOf(mpPanel),
+    '#h3c-theme-style must be injected before #h3cmp-style',
+  );
+
+  // GenerationHistoryDrawer standalone
+  resetHead();
+  new GenerationHistoryDrawer({editor: null}, {fetcher: async () => ({ok: true, items: [], total: 0})});
+  const ghTheme = document.getElementById(THEME_STYLE_ID);
+  const ghPanel = document.getElementById('h3cgh-style');
+  assert.ok(ghTheme, 'GenerationHistoryDrawer must inject #h3c-theme-style');
+  assert.ok(ghPanel, 'GenerationHistoryDrawer must inject #h3cgh-style');
+  assert.ok(
+    document.head.childNodes.indexOf(ghTheme) < document.head.childNodes.indexOf(ghPanel),
+    '#h3c-theme-style must be injected before #h3cgh-style',
+  );
+});
+
 
