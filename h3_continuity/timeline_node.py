@@ -4516,6 +4516,7 @@ class H3C_Timeline(io.ComfyNode):
                 generated_gain_db=_opt_delivery_float("generated_gain_db", 0.0),
                 soundtrack_gain_db=_opt_delivery_float("soundtrack_gain_db", 0.0),
                 audio_clip_protection=_opt_delivery_bool("audio_clip_protection", True),
+                room_tone_matching=_opt_delivery_bool("room_tone_matching", True),
                 loudness_preset=str(opts["loudness_preset"]) if opts.get("loudness_preset") not in (None, "") else "off",
                 loudness_target_lufs=_opt_delivery_float("loudness_target_lufs", None),
                 export_stems=_opt_delivery_bool("export_stems", False),
