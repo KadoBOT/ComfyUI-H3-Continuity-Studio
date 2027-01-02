@@ -95,8 +95,12 @@ def busy(folder):
         has_active_proxy = getattr(routes_mod, "has_active_proxy_transcode", None)
         if callable(has_active_proxy) and has_active_proxy(folder):
             return True
-    from . import studio_batches
-    return studio_batches.has_active_batch(folder) or studio_batches.has_active_draft_build(folder)
+    from . import delivery_queue, studio_batches
+    return (
+        studio_batches.has_active_batch(folder)
+        or studio_batches.has_active_draft_build(folder)
+        or delivery_queue.has_active_job(folder)
+    )
 
 
 def read_entry(path, *, _stat=None):

@@ -4089,6 +4089,9 @@ def _remove_unreferenced_sidecars(folder, stems, kept_stems, subtitles_out, kept
 
 
 def _finish_full_video(plan):
+    check_cancel = plan.get("check_cancel")
+    if check_cancel is not None:
+        check_cancel()
     folder, name = plan["folder"], plan["name"]
     kind = plan.get("kind", "full")
     spec = plan.get("delivery") or media.resolve_delivery_spec(None, default_crf=plan["crf"], check_available=False)
@@ -4163,6 +4166,8 @@ def _finish_full_video(plan):
         check_cancel()
     stems = []
     if spec.get("export_stems"):
+        if check_cancel is not None:
+            check_cancel()
         stems = media.export_audio_stems(
             folder,
             f"{name}_{plan['fingerprint'][:8]}",
@@ -4251,6 +4256,8 @@ def _finish_full_video(plan):
         else:
             target_key, target_suffix = key, suffix
         with sequence_lock(folder):
+            if check_cancel is not None:
+                check_cancel()
             latest = store.load_manifest(folder)
             restack = plan.get("restack")
             view = restack(folder, latest, plan["crf"], make=False) if restack is not None else latest
@@ -4331,6 +4338,11 @@ def _finish_full_video(plan):
                 os.remove(staged)
             except OSError:
                 pass
+        if temporary and os.path.exists(temporary):
+            try:
+                os.remove(temporary)
+            except OSError:
+                pass
         if not sidecars_handled and (stems or subtitles_out):
             if pinned is None:
                 pinned = _queue_pinned_files(name)
@@ -4351,6 +4363,8 @@ def _finish_full_video(plan):
         return _STALE_FULL_VIDEO
     seam_boundaries = plan.get("seam_boundaries") or []
     if seam_boundaries:
+        if check_cancel is not None:
+            check_cancel()
         from . import export_seams
         entries_by_box = {
             ((seg.get("timeline") or {}).get("box") or f"segment_{seg['index']}"): seg

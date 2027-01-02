@@ -36,7 +36,7 @@ import {createConfirmDialog, createPromptDialog, openConfirmDialog} from './h3c_
 import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=0bfe6bac6bbe';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
 import {StageTransport} from './h3c_transport.mjs?v=9d4966427a52';
-import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=7524e5d9d6b6';
+import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=0b81d3154014';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=d4d528502571';
 import {StoryboardView} from './h3c_storyboard_view.mjs?v=2d93551e6835';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=96d0a5637e7b';
@@ -387,7 +387,7 @@ const CSS = `
   border-color: var(--h3b-pressed-line); color: #e3edff; }
 .h3cx-studio .h3cx-switch-track .h3ct-button:focus-visible { outline: 2px solid #8fbcff; outline-offset: -2px; }
 .h3cx-studio .h3cx-bridge-view { min-height: 28px; padding: 2px 10px; font-size: 12px; white-space: nowrap; }
-.h3cx-export-status { display:flex; align-items:center; gap:8px; margin:0; overflow-wrap:anywhere; }
+.h3cx-export-status { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin:0; overflow-wrap:anywhere; }
 .h3cx-export-status progress { width:80px; flex:0 0 80px; accent-color:var(--h3b-accent); }
 .h3cx-export-menu-wrap { position:relative; display:inline-flex; align-items:center; }
 .h3cx-studio .h3cx-export-menu-btn { min-height:28px; padding:2px 10px; font-size:12px; white-space:nowrap; }
@@ -732,7 +732,8 @@ const CSS = `
   .h3cx-delivery-queue-pill { width:100%; gap:6px; }
   .h3cx-delivery-queue-pill-detail { max-width:100%; }
 }
-.h3cx-export-status { display:flex; align-items:center; gap:8px; margin:0; padding:6px 10px; background:var(--h3c-surface-overlay); border:1px solid var(--h3c-border-strong); font-size:12px; color:var(--h3c-text); overflow-wrap:anywhere; }
+.h3cx-export-status { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin:0; padding:6px 10px; background:var(--h3c-surface-overlay); border:1px solid var(--h3c-border-strong); font-size:12px; color:var(--h3c-text); overflow-wrap:anywhere; }
+.h3cx-export-status-message { flex:1 1 auto; min-width:0; }
 .h3cx-export-status[hidden] { display:none !important; }
 .h3cx-export-status.is-error { background:var(--h3c-danger-toast-surface); border-color:var(--h3c-danger-toast-border); color:var(--h3c-danger-toast-text); }
 .h3cx-studio .h3cx-export-status .h3cx-export-toast-action { flex:0 0 auto; display:inline-flex; align-items:center; justify-content:center; min-height:max(var(--h3c-target-min,24px), 26px); padding:3px 10px; border:1px solid var(--h3c-border-control); border-radius:5px; background:rgba(255,255,255,.04); color:var(--h3c-accent-muted); font-size:12px; font-weight:600; line-height:1.2; text-decoration:none; white-space:nowrap; }
@@ -940,6 +941,7 @@ const CSS = `
  .h3cx-bar .h3cx-name { flex:1; max-width:none; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
  .h3cx-bar .h3cx-grow { display:none; }
  .h3cx-toasts { bottom:64px; left:8px; right:8px; transform:none; max-width:none; align-items:stretch; }
+ .h3cx-export-status { gap:6px; }
  .h3cx-activity { min-height:0; max-height:22dvh; overflow:auto; padding:6px 10px; gap:6px; font-size:12px; }
  .h3cx-activity.h3cx-empty { display:none; }
  .h3cx-progress-bar { width:72px; min-width:48px; flex:0 1 72px; height:5px; }
@@ -995,7 +997,8 @@ const CSS = `
  .h3cx-studio .h3ct-track-footer .h3ct-button,
  .h3cx-studio .h3ct-track-footer .h3ci-button { min-height:34px; min-width:34px; padding:4px 8px; }
  .h3cx-studio .h3cx-track-toolbar .h3ct-button.h3cx-mobile-edit-clip { display:inline-flex; position:sticky; right:0; z-index:2; order:10; margin-left:auto; background:var(--h3b-bg,#252a33); box-shadow:-14px 0 12px -2px #1a1c22; }
- .h3cx-studio .h3cx-toasts .h3ct-button { min-height:30px; padding:3px 8px; font-size:12px; }
+ .h3cx-studio .h3cx-toasts .h3ct-button,
+ .h3cx-studio .h3cx-toasts .h3cx-export-toast-action { min-height:30px; padding:3px 8px; font-size:12px; }
  .h3cx-live-pip { width:min(340px, calc(100vw - 24px)); right:12px; bottom:66px; }
  .h3cx-studio .h3cx-live-pip .h3ct-button { min-height:30px; padding:3px 8px; font-size:11px; }
  .h3cx-studio .h3cx-live-pip .h3cx-live-pip-close { min-width:30px; padding:3px 6px; }
@@ -1033,6 +1036,9 @@ const CSS = `
  .h3cx-studio .h3ct-marker { width:var(--h3c-target-min, 24px); height:var(--h3c-target-min, 24px); min-width:0; min-height:0; padding:0; }
  .h3cx-studio .h3ct-marker::before { content:""; position:absolute; inset:-10px; }
  .h3cx-studio .h3cx-links.h3cx-pin-menu .h3ct-button, .h3cx-studio .h3cx-beat-cast .h3ct-button { min-height:var(--h3c-target-coarse, 44px); }
+}
+@media (pointer: coarse) {
+ .h3cx-studio .h3cx-export-status .h3cx-export-toast-action { min-height:var(--h3c-target-coarse,44px); }
 }
 .h3cx-conflict-banner, .h3cx-sync-notice { flex:0 0 auto; display:flex; align-items:center; gap:8px; flex-wrap:wrap;
   padding:6px 12px; font-size:12px; border:1px solid #2c313c; }
@@ -1833,6 +1839,7 @@ export class Studio {
     this._deliveryCompletedSig = '';
     this._dismissedDeliverySig = '';
     this._activeDeliveryToastSig = '';
+    this._exportDialogTab = null;
     this._lastPrimaryExportToast = null;
     this._activityOverride = null;
     this._stillBatchActivity = false;
@@ -2813,7 +2820,7 @@ export class Studio {
     this.exportStatus = el('div', 'h3cx-export-status');
     this.exportProgress = el('progress');
     this.exportProgress.setAttribute('aria-label', 'Assembling video');
-    this.exportMessage = el('span');
+    this.exportMessage = el('span', 'h3cx-export-status-message');
     this.exportDownloadLink = link('h3cx-export-toast-action h3cx-export-download', 'Download', 'Download delivery export');
     this.exportDownloadLink.hidden = true;
     this.exportReopenBtn = button('Reopen', 'Reopen export dialog on Video Delivery tab', () => {
@@ -5294,8 +5301,8 @@ export class Studio {
     }
   }
 
-  _teardownTransientUi() {
-    this.closeStageOverlays?.({restoreFocus: false});
+  _teardownTransientUi({discardMaskDirty = false} = {}) {
+    this.closeStageOverlays?.({restoreFocus: false, discardMaskDirty});
     this.transport?.frameCapture?.close?.({restoreFocus: false});
     this.closeToolsMenu?.();
     this.closeAssistantsMenu?.();
@@ -5326,7 +5333,8 @@ export class Studio {
     const host = this.host;
     if (!host) return;
     this._projectSwitchToken = (this._projectSwitchToken ?? 0) + 1;
-    this._teardownTransientUi();
+    this.patchInspector?.show?.(null, null, {force: true});
+    this._teardownTransientUi({discardMaskDirty: true});
     this._teardownExportUi();
     host.editor?.clearReviseBoxes?.();
     this._hideStageMaskPreview?.();
@@ -6181,6 +6189,7 @@ export class Studio {
     }
     if (this.host !== host) {
       this._deliveryQueueController?.reset?.();
+      this.patchInspector?.show?.(null, null, {force: true});
       this.giveBack();
       this.invalidateSequencePlaylist();
       this.host = host;
@@ -6584,7 +6593,8 @@ export class Studio {
     this._newProjectController?.close({ restoreFocus: false });
     this.host?.history.endGroup();
     this._deliveryQueueController?.stop?.();
-    this._teardownTransientUi();
+    this.patchInspector?.show?.(null, null, {force: true});
+    this._teardownTransientUi({discardMaskDirty: true});
     if (this._activeStillBatchLock && this._activeStillBatchLock !== this._stillBatchLock) {
       this._unsubStillBatchLock?.();
       this._activeStillBatchLock = this._stillBatchLock ?? null;
@@ -6875,8 +6885,17 @@ export class Studio {
         this.closeStageBoxOverlay();
       }
     }
+    if (this.patchInspector?._maskOpen && this.patchInspector?._maskDirty) {
+      const samePatch = target.kind === 'patch'
+        && this.patchInspector.target?.boxId === target.boxId
+        && this.patchInspector.target?.patchId === target.patchId;
+      if (!samePatch) {
+        this.patchInspector._requestMaskExit?.({type: 'inspect', target});
+        return;
+      }
+    }
     if (target.kind !== 'patch' && this.patchInspector?._maskOpen) {
-      this.patchInspector.closeMaskEditor({restoreFocus: false});
+      this.patchInspector.closeMaskEditor({restoreFocus: false, force: true});
     }
     this.inspectorTarget = target;
     if (this.host?.editor) {
@@ -7272,6 +7291,16 @@ export class Studio {
     return null;
   }
 
+  _acknowledgeDeliveryToast(delivery) {
+    if (!delivery || delivery.state === 'building') return;
+    const deliverySig = String(delivery.signature || '');
+    if (!deliverySig) return;
+    this._dismissedDeliverySig = deliverySig;
+    if (this._deliveryCompletedSig === deliverySig) {
+      this._deliveryCompletedSig = '';
+    }
+  }
+
   _resyncExportToast() {
     if (!this.exportStatus || !this.exportMessage || !this.exportProgress) return;
     const primary = this._lastPrimaryExportToast ?? {building: false, exportError: '', message: ''};
@@ -7304,7 +7333,11 @@ export class Studio {
     let deliveryActive = false;
     this._activeDeliveryToastSig = '';
 
-    if (!primaryMessage && delivery && !this.exportDialog) {
+    if (delivery && this.exportDialog) {
+      if (this._exportDialogTab === 'video') {
+        this._acknowledgeDeliveryToast(delivery);
+      }
+    } else if (!primaryMessage && delivery && !this.exportDialog) {
       const deliverySig = String(delivery.signature || '');
       const deliverySuppressed = Boolean(
         delivery.state !== 'building'
@@ -8249,7 +8282,11 @@ export class Studio {
     const dlg = this.exportDialog;
     const focus = this._exportDialogFocus;
     const cleanup = this._exportDialogCleanup;
+    if (resyncToast && this._exportDialogTab === 'video') {
+      this._acknowledgeDeliveryToast(this._resolveDeliveryToast(this.host?.editor?.status ?? null));
+    }
     this.exportDialog = null;
+    this._exportDialogTab = null;
     this._exportDialogSync = null;
     this._exportDialogFocus = null;
     this._exportDialogCleanup = null;
@@ -9716,7 +9753,11 @@ export class Studio {
           });
         } else if (dv?.error) {
           state.pending = false;
-          lastRenderedDeliverySig = deliverySignature(dv);
+          const sig = deliverySignature(dv);
+          lastRenderedDeliverySig = sig;
+          if (activeTab === 'video') {
+            this._acknowledgeDeliveryToast({state: 'error', signature: sig});
+          }
           setTabStatus('video', formatUserError(dv.error, 'Delivery export failed.'), {error: true});
         } else if (dv?.file) {
           state.pending = false;
@@ -10039,6 +10080,7 @@ export class Studio {
     setActiveTab = (nextKey) => {
       if (!panelsByKey[nextKey]) return;
       activeTab = nextKey;
+      this._exportDialogTab = activeTab;
       for (const [key, panelEl] of Object.entries(panelsByKey)) {
         panelEl.hidden = key !== activeTab;
       }
@@ -10048,6 +10090,9 @@ export class Studio {
       tablistController?.sync(activeTab);
       syncRangeWarningVisibility();
       updateBusyState();
+      if (activeTab === 'video' && this.exportDialog === dialog) {
+        this._acknowledgeDeliveryToast(this._resolveDeliveryToast(this.host?.editor?.status ?? null));
+      }
     };
 
     tablistController = bindTablist({
@@ -12502,6 +12547,11 @@ export class Studio {
       }
     }
     if (action) {
+      if (this.patchInspector?._maskOpen) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
       event.preventDefault();
       event.stopPropagation();
       this.host?.[action]();
@@ -14452,7 +14502,7 @@ export class Studio {
     if (!this.stage) return false;
     this._resetActiveViewerZoom?.({ emit: false });
     if (this.patchInspector?._maskOpen) {
-      this.patchInspector.closeMaskEditor({ restoreFocus: false, keepBaseTake: Boolean(config.forceBaseTake) });
+      this.patchInspector.closeMaskEditor({ restoreFocus: false, keepBaseTake: Boolean(config.forceBaseTake), force: true });
     }
     if (this._stageAnnotations?.isOpen?.()) {
       this._stageAnnotations.close();
@@ -14515,14 +14565,14 @@ export class Studio {
     return false;
   }
 
-  closeStageOverlays({ restoreFocus = false } = {}) {
+  closeStageOverlays({ restoreFocus = false, discardMaskDirty = false } = {}) {
     let closed = false;
     if (this._stageAnnotations?.isOpen?.()) {
       this._stageAnnotations.close();
       closed = true;
     }
-    if (this.patchInspector?._maskOpen) {
-      this.patchInspector.closeMaskEditor({ restoreFocus });
+    if (this.patchInspector?._maskOpen || (discardMaskDirty && this.patchInspector?._maskDirty)) {
+      this.patchInspector.closeMaskEditor({ restoreFocus, force: true, discardDirty: discardMaskDirty });
       closed = true;
     }
     if (this._forceBaseTake) {
