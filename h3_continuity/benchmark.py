@@ -400,6 +400,27 @@ def _unavailable_latent_overlap(reason: str, carried_tokens: int = 0) -> dict[st
     }
 
 
+def _played_audio_slice(wave: np.ndarray, entry: dict[str, Any], sr: int) -> np.ndarray:
+    """Slice a segment's saved waveform to its played `[context_frames, context_frames + played)` window."""
+    ctx = max(0, int(entry.get("context_frames") or 0))
+    play_start = timing.sample_at_frame(ctx, sr) if ctx > 0 else 0
+    total_samples = wave.shape[-1]
+    if play_start >= total_samples:
+        return wave[:, :0]
+    if entry.get("played") is not None:
+        played_frames = int(entry["played"])
+    elif entry.get("frames") is not None:
+        played_frames = int(entry["frames"]) - ctx
+    else:
+        return wave[:, play_start:]
+    if played_frames <= 0:
+        return wave[:, :0]
+    play_end = min(total_samples, timing.sample_at_frame(ctx + played_frames, sr))
+    if play_end <= play_start:
+        return wave[:, :0]
+    return wave[:, play_start:play_end]
+
+
 def _evaluate_audio_seams(
     folder: str,
     prev_entry: dict[str, Any],
@@ -443,12 +464,9 @@ def _evaluate_audio_seams(
     if curr_np.ndim == 1:
         curr_np = curr_np[None, :]
 
-    prev_ctx = int(prev_entry.get("context_frames") or 0)
     curr_ctx = int(entry.get("context_frames") or 0)
-    prev_play_start = timing.sample_at_frame(prev_ctx, sr) if prev_ctx > 0 else 0
-    curr_play_start = timing.sample_at_frame(curr_ctx, sr) if curr_ctx > 0 else 0
-    before_played = prev_np[:, prev_play_start:] if prev_play_start < prev_np.shape[-1] else prev_np
-    after_played = curr_np[:, curr_play_start:] if curr_play_start < curr_np.shape[-1] else curr_np
+    before_played = _played_audio_slice(prev_np, prev_entry, sr)
+    after_played = _played_audio_slice(curr_np, entry, sr)
 
     aj = seam_checks.audio_join(before_played, after_played, sr)
 
