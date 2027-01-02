@@ -3005,6 +3005,7 @@ async def project_checkpoint_cherry_pick(request):
             expected_revision=body.get("expected_revision"),
             client_id=str(body.get("client_id") or ""),
             folder=project.get("folder"),
+            enforce_track_locks=True,
         )
         if save_res.get("conflict"):
             return web.json_response(

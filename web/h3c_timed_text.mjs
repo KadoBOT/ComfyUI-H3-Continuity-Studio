@@ -1,5 +1,5 @@
 // Exact transcript import and source/movie clocks; mirrors h3_continuity/timed_text.py.
-import * as tracks from './h3c_tracks.mjs?v=f03e4eec6bae';
+import * as tracks from './h3c_tracks.mjs?v=9ff01949afc2';
 import {
   FPS,
   resolvedAudio,
@@ -12,8 +12,8 @@ import {
   isZeroTimeBridge,
   isBypassedBridge,
   isLoopTrimActive,
-} from './h3c_timeline_model.mjs?v=7b0681b2664b';
-import {coalesceWindows, outputWindows, resolveWindows} from './h3c_audio_windows.mjs?v=33fd225a7b54';
+} from './h3c_timeline_model.mjs?v=487508172fba';
+import {coalesceWindows, outputWindows, resolveWindows} from './h3c_audio_windows.mjs?v=4a4a6c17f938';
 
 function error(field, message) {
   return new Error(`timed_text.${field} ${message}`);
@@ -584,12 +584,43 @@ function buildSourceWordTokens(value) {
   const rawWords = Array.isArray(value?.words) ? value.words : [];
   const rawCues = Array.isArray(value?.cues) ? value.cues : [];
   if (rawWords.length) {
+    const indexedCues = rawCues
+      .map((cue, origIndex) => ({cue, origIndex}))
+      .sort((a, b) => a.cue.start - b.cue.start || a.origIndex - b.origIndex);
+    const cuePrefixMaxEnd = new Array(indexedCues.length);
+    let maxCueEnd = -Infinity;
+    for (let i = 0; i < indexedCues.length; i += 1) {
+      const end = indexedCues[i].cue.end;
+      if (end > maxCueEnd) maxCueEnd = end;
+      cuePrefixMaxEnd[i] = maxCueEnd;
+    }
+    const findParentCue = (mid) => {
+      const len = indexedCues.length;
+      if (!len) return null;
+      const upperBound = mid + MERGE_EPSILON;
+      let lo = 0;
+      let hi = len;
+      while (lo < hi) {
+        const midIdx = (lo + hi) >>> 1;
+        if (indexedCues[midIdx].cue.start <= upperBound) lo = midIdx + 1;
+        else hi = midIdx;
+      }
+      const lowerBound = mid - MERGE_EPSILON;
+      let best = null;
+      for (let i = lo - 1; i >= 0 && cuePrefixMaxEnd[i] >= lowerBound; i -= 1) {
+        const entry = indexedCues[i];
+        if (entry.cue.start - MERGE_EPSILON <= mid && mid <= entry.cue.end + MERGE_EPSILON) {
+          if (!best || entry.origIndex < best.origIndex) best = entry;
+        }
+      }
+      return best ? best.cue : null;
+    };
     return rawWords
       .map((item) => {
         const text = String(item?.text ?? '').trim();
         if (!text) return null;
         const mid = (item.start + item.end) / 2;
-        const parentCue = rawCues.find((c) => c.start - MERGE_EPSILON <= mid && mid <= c.end + MERGE_EPSILON);
+        const parentCue = findParentCue(mid);
         return {
           id: item.id,
           cueId: parentCue?.id ?? null,
@@ -686,6 +717,8 @@ function buildSequenceLayout(state) {
 
   const parts = [];
   const bridgesOut = [];
+  const firstPartOutStart = new Array(boxes.length).fill(-1);
+  const lastPartOutEnd = new Array(boxes.length).fill(-1);
   let outputFrameCursor = 0;
 
   for (const piece of orderedPieces) {
@@ -729,7 +762,7 @@ function buildSequenceLayout(state) {
       const box = boxes[boxIndex];
       const placement = trackIndex.placementById.get(piece.boxId);
       const isFreeze = Boolean(box.freeze && Number.isInteger(box.freeze.frames));
-      const rendered = renderedFrames(state, boxIndex);
+      const rendered = renderedFrames(state, boxIndex, trackIndex);
       const tIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
       const tOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
       const spd = (!isFreeze && typeof box.speed === 'number' && Number.isFinite(box.speed) && box.speed >= 0.25 && box.speed <= 4.0)
@@ -767,23 +800,29 @@ function buildSequenceLayout(state) {
         outputEndFrame: outEnd,
         coverage: [cov],
       });
+      if (firstPartOutStart[boxIndex] < 0) firstPartOutStart[boxIndex] = outStart;
+      lastPartOutEnd[boxIndex] = outEnd;
       outputFrameCursor = outEnd;
     }
   }
 
   const clipsMeta = boxes.map((box, boxIndex) => {
     const p = trackIndex.placements[boxIndex];
-    const rendered = renderedFrames(state, boxIndex);
+    const rendered = renderedFrames(state, boxIndex, trackIndex);
     const trimIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
     const trimOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
-    const boxParts = parts.filter((part) => part.kind === 'box' && part.boxIndex === boxIndex);
-    const insBefore = activeBridges
-      .filter((br) => br.seamFrame <= p.start)
-      .reduce((acc, br) => acc + br.frames, 0);
-    const outStartSec = boxParts.length ? boxParts[0].outputStartFrame / FPS : (p.start + insBefore) / FPS;
-    const outEndSec = boxParts.length
-      ? boxParts[boxParts.length - 1].outputEndFrame / FPS
-      : (p.end + insBefore) / FPS;
+    let outStartSec;
+    let outEndSec;
+    if (firstPartOutStart[boxIndex] >= 0) {
+      outStartSec = firstPartOutStart[boxIndex] / FPS;
+      outEndSec = lastPartOutEnd[boxIndex] / FPS;
+    } else {
+      const insBefore = activeBridges
+        .filter((br) => br.seamFrame <= p.start)
+        .reduce((acc, br) => acc + br.frames, 0);
+      outStartSec = (p.start + insBefore) / FPS;
+      outEndSec = (p.end + insBefore) / FPS;
+    }
     return {
       boxIndex,
       boxId: box.id,
@@ -830,12 +869,15 @@ function conformSingleAttachment(state, value, layout) {
       const p = trackIndex.placements[i];
       const retimed = isClipRetimed(box);
       const trimIn = !retimed && isTracks && Number.isInteger(box?.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
-      const dur = retimed ? Math.max(0, p.end - p.start) : renderedFrames(state, i);
+      const rendered = layout.clipsMeta[i]?.renderedFrames ?? renderedFrames(state, i, trackIndex);
+      const vis = Math.max(0, p.end - p.start);
+      const dur = retimed ? vis : rendered;
       const inserted = activeBridges.reduce((acc, br) => (br.seamFrame <= p.start ? acc + br.frames : acc), 0);
       return {
         id: box.id,
         start: (p.start - trimIn) / FPS,
         duration: dur / FPS,
+        ...(retimed && rendered !== vis ? {base_duration: rendered / FPS} : {}),
         ...(inserted ? {inserted: inserted / FPS} : {}),
       };
     });
@@ -851,9 +893,10 @@ function conformSingleAttachment(state, value, layout) {
         const ov1 = Math.min(partOut1, w1);
         if (ov1 <= ov0 + TIME_EPSILON) continue;
         const wSrc = Number(w.source_start) || 0;
+        const wSpeed = typeof w.speed === 'number' && Number.isFinite(w.speed) && w.speed > 0 ? w.speed : 1.0;
         const isRev = w.reverse === true;
-        const src0 = isRev ? wSrc + (w1 - ov1) : wSrc + (ov0 - w0);
-        const src1 = isRev ? wSrc + (w1 - ov0) : wSrc + (ov1 - w0);
+        const src0 = isRev ? wSrc + (w1 - ov1) * wSpeed : wSrc + (ov0 - w0) * wSpeed;
+        const src1 = isRev ? wSrc + (w1 - ov0) * wSpeed : wSrc + (ov1 - w0) * wSpeed;
         const moves = part.kind !== 'bridge';
         const tl0 = moves ? part.timelineStartFrame / FPS + (ov0 - partOut0) : part.seamFrame / FPS;
         const tl1 = moves ? part.timelineStartFrame / FPS + (ov1 - partOut0) : part.seamFrame / FPS;
@@ -868,6 +911,7 @@ function conformSingleAttachment(state, value, layout) {
           boxIndex: part.boxIndex ?? null,
           boxId: part.boxId ?? null,
           ...(isRev ? {reverse: true} : {}),
+          ...(wSpeed !== 1.0 ? {speed: wSpeed} : {}),
         });
       }
     }
@@ -892,7 +936,7 @@ function conformSingleAttachment(state, value, layout) {
         } else {
           baseOriginFrames[i] = cursor;
           originByRoot.set(rootId, cursor);
-          cursor += renderedFrames(state, i);
+          cursor += layout.clipsMeta[i]?.renderedFrames ?? renderedFrames(state, i, trackIndex);
         }
       }
     }
@@ -942,11 +986,11 @@ function conformSingleAttachment(state, value, layout) {
       if (visEnd > visStart) {
         const inFrame = Math.max(visStart, Math.min(visEnd - 1, Math.round(tl0 * FPS)));
         const outFrame = Math.max(inFrame + 1, Math.min(visEnd, Math.round(tl1 * FPS)));
-        const rendered = renderedFrames(state, slice.boxIndex);
+        const rendered = layout.clipsMeta[slice.boxIndex]?.renderedFrames ?? renderedFrames(state, slice.boxIndex, trackIndex);
         const tIn = Number.isInteger(box?.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
         const tOut = Number.isInteger(box?.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
-        const srcA = timelineOffsetToSourceFrame(state, slice.boxIndex, inFrame - visStart);
-        const srcB = timelineOffsetToSourceFrame(state, slice.boxIndex, outFrame - visStart);
+        const srcA = timelineOffsetToSourceFrame(state, slice.boxIndex, inFrame - visStart, {trackIndex});
+        const srcB = timelineOffsetToSourceFrame(state, slice.boxIndex, outFrame - visStart, {trackIndex});
         const rawLo = Math.min(srcA, srcB);
         const rawHi = Math.max(srcA, srcB);
         const localInFrame = tOut > tIn ? Math.max(tIn, Math.min(tOut - 1, rawLo)) : rawLo;
@@ -964,12 +1008,41 @@ function conformSingleAttachment(state, value, layout) {
     return {inFrame, outFrame, localInFrame: null, localOutFrame: null};
   };
 
+  const indexedSlices = slices
+    .map((slice, origIndex) => ({slice, origIndex}))
+    .sort((a, b) => a.slice.sourceStartSec - b.slice.sourceStartSec || a.origIndex - b.origIndex);
+  const prefixMaxEnd = new Array(indexedSlices.length);
+  let runningMaxEnd = -Infinity;
+  for (let i = 0; i < indexedSlices.length; i += 1) {
+    const end = indexedSlices[i].slice.sourceEndSec;
+    if (end > runningMaxEnd) runningMaxEnd = end;
+    prefixMaxEnd[i] = runningMaxEnd;
+  }
+
+  const forEachOverlappingSlice = (itemStart, itemEnd, visit) => {
+    const len = indexedSlices.length;
+    if (!len || !(itemEnd > itemStart + TIME_EPSILON)) return;
+    const upperBound = itemEnd - TIME_EPSILON;
+    let lo = 0;
+    let hi = len;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (indexedSlices[mid].slice.sourceStartSec < upperBound) lo = mid + 1;
+      else hi = mid;
+    }
+    const lowerBound = itemStart + TIME_EPSILON;
+    for (let i = lo - 1; i >= 0 && prefixMaxEnd[i] > lowerBound; i -= 1) {
+      const {slice} = indexedSlices[i];
+      const s0 = Math.max(itemStart, slice.sourceStartSec);
+      const s1 = Math.min(itemEnd, slice.sourceEndSec);
+      if (s1 <= s0 + TIME_EPSILON) continue;
+      visit(slice, s0, s1);
+    }
+  };
+
   const rawCueSlices = [];
   for (const cue of value.cues ?? []) {
-    for (const slice of slices) {
-      const s0 = Math.max(cue.start, slice.sourceStartSec);
-      const s1 = Math.min(cue.end, slice.sourceEndSec);
-      if (s1 <= s0 + TIME_EPSILON) continue;
+    forEachOverlappingSlice(cue.start, cue.end, (slice, s0, s1) => {
       const spd = slice.speed ?? 1.0;
       const off0 = (slice.reverse ? (slice.sourceEndSec - s1) : (s0 - slice.sourceStartSec)) / spd;
       const off1 = (slice.reverse ? (slice.sourceEndSec - s0) : (s1 - slice.sourceStartSec)) / spd;
@@ -993,7 +1066,7 @@ function conformSingleAttachment(state, value, layout) {
         boxId: slice.boxId,
         clipNumber: slice.boxIndex != null ? slice.boxIndex + 1 : null,
       });
-    }
+    });
   }
   rawCueSlices.sort((a, b) => a.outputStartSec - b.outputStartSec || a.sourceStartSec - b.sourceStartSec);
 
@@ -1014,10 +1087,7 @@ function conformSingleAttachment(state, value, layout) {
   const sourceWords = buildSourceWordTokens(value);
   const rawWordSlices = [];
   for (const word of sourceWords) {
-    for (const slice of slices) {
-      const s0 = Math.max(word.start, slice.sourceStartSec);
-      const s1 = Math.min(word.end, slice.sourceEndSec);
-      if (s1 <= s0 + TIME_EPSILON) continue;
+    forEachOverlappingSlice(word.start, word.end, (slice, s0, s1) => {
       const spd = slice.speed ?? 1.0;
       const off0 = (slice.reverse ? (slice.sourceEndSec - s1) : (s0 - slice.sourceStartSec)) / spd;
       const off1 = (slice.reverse ? (slice.sourceEndSec - s0) : (s1 - slice.sourceStartSec)) / spd;
@@ -1045,22 +1115,23 @@ function conformSingleAttachment(state, value, layout) {
         boxIndex: slice.boxIndex,
         boxId: slice.boxId,
         clipNumber: slice.boxIndex != null ? slice.boxIndex + 1 : null,
-        _sliceDur: out1 - out0,
       });
-    }
+    });
   }
   rawWordSlices.sort((a, b) => a.outputStartSec - b.outputStartSec || a.sourceStartSec - b.sourceStartSec);
 
   const coalescedWords = [];
+  let prevSliceDur = 0;
   for (const item of rawWordSlices) {
     const prev = coalescedWords.length ? coalescedWords[coalescedWords.length - 1] : null;
+    const itemSliceDur = item.outputEndSec - item.outputStartSec;
     if (
       prev
       && prev.id === item.id
       && Math.abs(prev.outputEndSec - item.outputStartSec) < MERGE_EPSILON
       && Math.abs(prev.sourceEndSec - item.sourceStartSec) < MERGE_EPSILON
     ) {
-      if (item._sliceDur > prev._sliceDur && item.boxIndex != null) {
+      if (itemSliceDur > prevSliceDur && item.boxIndex != null) {
         prev.boxIndex = item.boxIndex;
         prev.boxId = item.boxId;
         prev.clipNumber = item.clipNumber;
@@ -1068,13 +1139,14 @@ function conformSingleAttachment(state, value, layout) {
         prev.outFrame = item.outFrame;
         prev.localInFrame = item.localInFrame;
         prev.localOutFrame = item.localOutFrame;
-        prev._sliceDur = item._sliceDur;
+        prevSliceDur = itemSliceDur;
       }
       prev.outputEndSec = item.outputEndSec;
       prev.sourceEndSec = item.sourceEndSec;
       prev.timelineEndSec = Math.max(prev.timelineEndSec, item.timelineEndSec);
     } else {
       coalescedWords.push({...item});
+      prevSliceDur = itemSliceDur;
     }
   }
 
@@ -1133,9 +1205,7 @@ export function conformTimedText(state, attachment = undefined) {
       if (rc.boxIndex != null && clips[rc.boxIndex]) clips[rc.boxIndex].cues.push(rc);
     }
     for (const w of part.words) {
-      const clean = {...w};
-      delete clean._sliceDur;
-      allWords.push(clean);
+      allWords.push(w);
     }
   }
 

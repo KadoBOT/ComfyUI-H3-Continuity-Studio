@@ -848,17 +848,17 @@ test('Unsynced and sync_audio conformance preserve trim_in, scale speed (0.5x/2.
     ],
   );
 
-  // 2. sync_audio: true with locked box_windows keeps 1.0x visible-timeline soundtrack rate (matching subtitles.py)
-  //    a: trimmed [24..72) at 0.5x -> visible 4s [0..4s)
-  //    b: 96f at 2.0x -> visible 2s [4..6s)
-  //    c: 96f at 2.0x reversed -> visible 2s [6..8s)
-  const visibleSpans = [
+  // 2. sync_audio: true with locked box_windows projects base-frame coordinates with speed scaling and trim_in reverse
+  //    a: 96f trimmed [24..72) ([1..3s)) at 0.5x -> visible 4s [0..4s)
+  //    b: 96f [0..4s) at 2.0x -> visible 2s [4..6s) (retains late cues in [2..4s) of b!)
+  //    c: 96f trimmed [24..96) ([1..4s)) reversed at 1.0x -> visible 3s [6..9s) (drops trimmed-out [0..1s) head!)
+  const baseSpans = [
     {id: 'a', start: 0, duration: 4},
-    {id: 'b', start: 4, duration: 2},
-    {id: 'c', start: 6, duration: 2},
+    {id: 'b', start: 4, duration: 4},
+    {id: 'c', start: 8, duration: 4},
   ];
-  const audioClip = {slot: 'audio1', file: AUDIO_FILE, start: 0, source_start: 0, duration: 8, in_full_video: true};
-  audioClip.box_windows = captureWindows(audioClip, visibleSpans, {file: AUDIO_FILE});
+  const audioClip = {slot: 'audio1', file: AUDIO_FILE, start: 0, source_start: 0, duration: 12, in_full_video: true};
+  audioClip.box_windows = captureWindows(audioClip, baseSpans, {file: AUDIO_FILE});
 
   const syncedState = model.parseState(JSON.stringify({
     version: 1,
@@ -867,18 +867,19 @@ test('Unsynced and sync_audio conformance preserve trim_in, scale speed (0.5x/2.
     boxes: [
       {id: 'a', frames: 96, exact: true, cut: true, trim_in: 24, trim_out: 72, speed: 0.5, prompt: 'Slow trim'},
       {id: 'b', frames: 96, exact: true, cut: true, speed: 2.0, prompt: 'Fast'},
-      {id: 'c', frames: 96, exact: true, cut: true, speed: 2.0, reverse: true, prompt: 'Fast rev'},
+      {id: 'c', frames: 96, exact: true, cut: true, trim_in: 24, reverse: true, prompt: 'Trim rev'},
     ],
     audio_clips: [audioClip],
     timed_text: makeTimedText({
       sync_audio: true,
       audio_slot: 'audio1',
-      duration: 8,
+      duration: 12,
       cues: [
-        {id: 's_slow_tail', start: 3.0, end: 4.0, text: 'Slow tail'},
-        {id: 's_fast', start: 4.5, end: 5.5, text: 'Fast mid'},
-        {id: 's_rev1', start: 6.0, end: 6.5, text: 'Rev early'},
-        {id: 's_rev2', start: 7.5, end: 8.0, text: 'Rev late'},
+        {id: 's_slow_mid', start: 1.5, end: 2.5, text: 'Slow mid'},
+        {id: 's_fast_late', start: 6.0, end: 8.0, text: 'Fast late'},
+        {id: 's_rev_trimmed_head', start: 8.0, end: 8.8, text: 'Trimmed out head'},
+        {id: 's_rev_early', start: 9.0, end: 10.0, text: 'Rev early'},
+        {id: 's_rev_late', start: 11.0, end: 12.0, text: 'Rev late'},
       ],
     }),
   }));
@@ -887,10 +888,10 @@ test('Unsynced and sync_audio conformance preserve trim_in, scale speed (0.5x/2.
   assert.deepEqual(
     synced.cues.map((c) => [c.id, Number(c.outputStartSec.toFixed(3)), Number(c.outputEndSec.toFixed(3))]),
     [
-      ['s_slow_tail', 3.0, 4.0],
-      ['s_fast', 4.5, 5.5],
-      ['s_rev2', 6.0, 6.5],
-      ['s_rev1', 7.5, 8.0],
+      ['s_slow_mid', 1.0, 3.0],   // (1.5 - 1.0)/0.5 = 1.0 .. (2.5 - 1.0)/0.5 = 3.0
+      ['s_fast_late', 5.0, 6.0],  // 4.0 + (6.0 - 4.0)/2.0 = 5.0 .. 4.0 + (8.0 - 4.0)/2.0 = 6.0
+      ['s_rev_late', 6.0, 7.0],   // 6.0 + (12.0 - 12.0) = 6.0 .. 6.0 + (12.0 - 11.0) = 7.0
+      ['s_rev_early', 8.0, 9.0],  // 6.0 + (12.0 - 10.0) = 8.0 .. 6.0 + (12.0 - 9.0) = 9.0
     ],
   );
 
@@ -1143,4 +1144,281 @@ test('splitAtSelection ignores disabled and occluded clips and splits retimed/re
   const quantRes = quantPanel.splitAtSelection('start');
   assert.deepEqual(quantRes, {split: false, positionedFrame: 1});
   assert.equal(quantEditor.state.boxes.length, 1);
+});
+
+test('conformTimedText slice index handles unsorted/overlapping cues, reversed clips, duplicated source_box slices, empty inputs, and multi-track continuing clips', () => {
+  // 1. Unsorted cues, overlapping cues, reversed clip, and duplicated source_box slices (overlapping in source time)
+  const complexState = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: '',
+    requires: ['clip-edits-1'],
+    boxes: [
+      {id: 'a', frames: 96, exact: true, cut: true, trim_in: 0, trim_out: 96, source_take: 'T1', prompt: 'Clip A'},
+      {id: 'a_dup_rev', frames: 96, exact: true, cut: true, trim_in: 24, trim_out: 72, reverse: true, source_take: 'T1', source_box: 'a', prompt: 'Dup rev'},
+      {id: 'b', frames: 96, exact: true, cut: true, prompt: 'Clip B'},
+    ],
+    timed_text: makeTimedText({
+      duration: 8,
+      cues: [
+        // Deliberately unsorted and overlapping
+        {id: 'c_late', start: 5.0, end: 6.5, text: 'Late cue'},
+        {id: 'c_long', start: 0.5, end: 3.5, text: 'Spanning cue'},
+        {id: 'c_inner', start: 1.5, end: 2.5, text: 'Nested cue'},
+      ],
+      words: [
+        {id: 'w_late', start: 5.0, end: 6.0, text: 'Late'},
+        {id: 'w_inner', start: 1.5, end: 2.5, text: 'Nested'},
+        {id: 'w_early', start: 0.5, end: 1.5, text: 'Spanning'},
+      ],
+    }),
+  }));
+
+  const complexConf = conformTimedText(complexState);
+  // Clip A: source [0..4s) -> output [0..4s)
+  // Clip a_dup_rev: source [1..3s) reversed -> output [4..6s)
+  // Clip B: source [4..8s) -> output [6..10s)
+  assert.deepEqual(
+    complexConf.cues.map((c) => [c.id, Number(c.outputStartSec.toFixed(3)), Number(c.outputEndSec.toFixed(3)), c.boxId]),
+    [
+      ['c_long', 0.5, 3.5, 'a'],
+      ['c_inner', 1.5, 2.5, 'a'],
+      ['c_long', 4.0, 6.0, 'a_dup_rev'],
+      ['c_inner', 4.5, 5.5, 'a_dup_rev'],
+      ['c_late', 7.0, 8.5, 'b'],
+    ],
+  );
+  // Word 'Nested' appears in both Clip A (normal) and a_dup_rev (reversed), with parent cueId matching first rawCue in source order
+  assert.deepEqual(
+    complexConf.words.map((w) => [w.id, w.cueId, Number(w.outputStartSec.toFixed(3)), Number(w.outputEndSec.toFixed(3)), w.boxId]),
+    [
+      ['w_early', 'c_long', 0.5, 1.5, 'a'],
+      ['w_inner', 'c_long', 1.5, 2.5, 'a'],
+      ['w_inner', 'c_long', 4.5, 5.5, 'a_dup_rev'],
+      ['w_early', 'c_long', 5.5, 6.0, 'a_dup_rev'],
+      ['w_late', 'c_late', 7.0, 8.0, 'b'],
+    ],
+  );
+
+  // 2. Empty cues and empty slices (outside timed_text window) return cleanly without error
+  const emptyCuesState = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: '',
+    boxes: [{id: 'a', frames: 96, exact: true, cut: true, prompt: 'A'}],
+    timed_text: makeTimedText({duration: 4, cues: [], words: []}),
+  }));
+  const emptyCuesConf = conformTimedText(emptyCuesState);
+  assert.equal(emptyCuesConf.cues.length, 0);
+  assert.equal(emptyCuesConf.words.length, 0);
+
+  const emptySlicesState = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: '',
+    boxes: [{id: 'a', frames: 96, exact: true, cut: true, prompt: 'A'}],
+    timed_text: makeTimedText({
+      start: 20,
+      duration: 4,
+      cues: [{id: 'c_out', start: 0, end: 2, text: 'Outside'}],
+    }),
+  }));
+  const emptySlicesConf = conformTimedText(emptySlicesState);
+  assert.equal(emptySlicesConf.cues.length, 0);
+  assert.equal(emptySlicesConf.words.length, 0);
+
+  // 3. Multi-track continuing clips: timelineOffsetToSourceFrame with {trackIndex} matches omitting trackIndex
+  const contState = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: '',
+    requires: ['tracks-1', 'clip-edits-1'],
+    tracks: [
+      {id: 'v1', type: 'video', name: 'V1'},
+      {id: 'v2', type: 'video', name: 'V2'},
+    ],
+    boxes: [
+      {id: 'v1_a', frames: 96, cut: true, track: 'v1', start: 0, prompt: 'Fresh V1'},
+      {id: 'v1_b', frames: 96, cut: false, track: 'v1', start: 96, prompt: 'Continuing V1'},
+      {id: 'v2_c', frames: 48, cut: true, track: 'v2', start: 120, prompt: 'Cutaway V2'},
+    ],
+    timed_text: makeTimedText({
+      duration: 10,
+      cues: [
+        {id: 'c1', start: 1.0, end: 3.0, text: 'First shot'},
+        {id: 'c2', start: 4.2, end: 7.5, text: 'Continuing shot'},
+      ],
+      words: [
+        {id: 'w1', start: 1.0, end: 2.0, text: 'First'},
+        {id: 'w2', start: 4.2, end: 5.0, text: 'Continuing'},
+        {id: 'w3', start: 5.2, end: 6.0, text: 'Cutaway'},
+      ],
+    }),
+  }));
+  const ti = tracks.buildIndex(contState, (_box, i) => model.visibleFrames(contState, i));
+  for (let i = 0; i < contState.boxes.length; i += 1) {
+    for (const off of [0, 12, 24, 48]) {
+      assert.equal(
+        model.timelineOffsetToSourceFrame(contState, i, off, {trackIndex: ti}),
+        model.timelineOffsetToSourceFrame(contState, i, off),
+      );
+      assert.equal(
+        model.timelineOffsetToSourceFrame(contState, i, off, {inclusive: true, trackIndex: ti}),
+        model.timelineOffsetToSourceFrame(contState, i, off, {inclusive: true}),
+      );
+    }
+  }
+  const contConf = conformTimedText(contState);
+  assert.equal(contConf.words.length, 3);
+  assert.equal(contConf.words[1].boxId, 'v1_b');
+  assert.equal(contConf.words[2].boxId, 'v2_c');
+});
+
+test('conformTimedText multi-track 500-clip regression matches linear scan and stays within latency bound', () => {
+  const clipCount = 500;
+  const framesPerClip = 96; // 4s at 24fps
+  const boxes = [];
+  const cues = [];
+  const words = [];
+
+  for (let i = 0; i < clipCount; i += 1) {
+    const id = `b${i + 1}`;
+    const startFrame = i * framesPerClip;
+    const isCutaway = i > 0 && i % 5 === 0;
+    const isRev = i % 11 === 3;
+    boxes.push({
+      id,
+      frames: framesPerClip,
+      exact: true,
+      cut: i === 0 || isCutaway,
+      track: isCutaway ? 'v2' : 'v1',
+      start: isCutaway ? startFrame - 24 : startFrame,
+      ...(isRev ? {reverse: true} : {}),
+      prompt: `Shot ${i + 1}`,
+    });
+    const cueStart = i * 4.0 + 0.1;
+    const cueEnd = i * 4.0 + 3.9;
+    const cueId = `c${i + 1}`;
+    cues.push({id: cueId, start: cueStart, end: cueEnd, text: `Line ${i + 1} alpha bravo charlie delta`});
+    const toks = ['Line', String(i + 1), 'alpha', 'bravo', 'charlie', 'delta'];
+    const wd = (cueEnd - cueStart) / toks.length;
+    for (let w = 0; w < toks.length; w += 1) {
+      words.push({
+        id: `${cueId}_w${w + 1}`,
+        start: cueStart + w * wd,
+        end: cueStart + (w + 1) * wd,
+        text: toks[w],
+      });
+    }
+  }
+
+  const state = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: '',
+    requires: ['tracks-1', 'clip-edits-1'],
+    tracks: [
+      {id: 'v1', type: 'video', name: 'Video 1'},
+      {id: 'v2', type: 'video', name: 'Video 2'},
+    ],
+    boxes,
+    timed_text: makeTimedText({
+      duration: clipCount * 4.0,
+      cues,
+      words,
+    }),
+  }));
+
+  // Reference linear-scan projection on the same multi-track layout for exact parity verification
+  const TIME_EPS = 1e-7;
+  const MERGE_EPS = 1e-4;
+  const FPS = 24;
+  const ti = tracks.buildIndex(state, (_box, i) => model.visibleFrames(state, i));
+  const rawPieces = tracks.visibleSpans(state, ti).filter((s) => s.end > s.start);
+  const slices = [];
+  let cursor = 0;
+  for (const piece of rawPieces) {
+    const frames = piece.end - piece.start;
+    if (piece.id != null) {
+      const boxIndex = ti.indexById.get(piece.id);
+      const box = state.boxes[boxIndex];
+      const placement = ti.placements[boxIndex];
+      const rendered = model.renderedFrames(state, boxIndex, ti);
+      const spanOffset = piece.start - placement.start;
+      const rev = box.reverse === true;
+      const srcStartF = rev ? Math.max(0, rendered - (spanOffset + frames)) : Math.min(rendered, spanOffset);
+      const srcEndF = rev ? Math.max(0, rendered - spanOffset) : Math.min(rendered, spanOffset + frames);
+      const movie0 = (placement.start + srcStartF) / FPS;
+      const movie1 = (placement.start + srcEndF) / FPS;
+      const ov0 = Math.max(movie0, 0);
+      const ov1 = Math.min(movie1, clipCount * 4.0);
+      if (ov1 > ov0 + TIME_EPS) {
+        const off0 = rev ? (movie1 - ov1) : (ov0 - movie0);
+        const off1 = rev ? (movie1 - ov0) : (ov1 - movie0);
+        slices.push({
+          sourceStartSec: ov0,
+          sourceEndSec: ov1,
+          outputStartSec: cursor / FPS + off0,
+          outputEndSec: cursor / FPS + off1,
+          timelineStartSec: piece.start / FPS + off0,
+          timelineEndSec: piece.start / FPS + off1,
+          boxIndex,
+          boxId: box.id,
+          reverse: rev,
+        });
+      }
+    }
+    cursor += frames;
+  }
+
+  const refRawCues = [];
+  for (const cue of cues) {
+    for (const slice of slices) {
+      const s0 = Math.max(cue.start, slice.sourceStartSec);
+      const s1 = Math.min(cue.end, slice.sourceEndSec);
+      if (s1 <= s0 + TIME_EPS) continue;
+      const off0 = slice.reverse ? (slice.sourceEndSec - s1) : (s0 - slice.sourceStartSec);
+      const off1 = slice.reverse ? (slice.sourceEndSec - s0) : (s1 - slice.sourceStartSec);
+      const p = ti.placements[slice.boxIndex];
+      const tl0 = slice.timelineStartSec + off0;
+      const tl1 = slice.timelineStartSec + off1;
+      const inFrame = Math.max(p.start, Math.min(p.end - 1, Math.round(tl0 * FPS)));
+      const outFrame = Math.max(inFrame + 1, Math.min(p.end, Math.round(tl1 * FPS)));
+      refRawCues.push({
+        id: cue.id,
+        outputStartSec: slice.outputStartSec + off0,
+        outputEndSec: slice.outputStartSec + off1,
+        inFrame,
+        outFrame,
+        boxIndex: slice.boxIndex,
+        boxId: slice.boxId,
+      });
+    }
+  }
+  refRawCues.sort((a, b) => a.outputStartSec - b.outputStartSec || a.inFrame - b.inFrame);
+  const refCues = [];
+  for (const item of refRawCues) {
+    const prev = refCues.at(-1);
+    if (prev && prev.id === item.id && Math.abs(prev.outputEndSec - item.outputStartSec) < MERGE_EPS) {
+      prev.outputEndSec = item.outputEndSec;
+      prev.outFrame = Math.max(prev.outFrame, item.outFrame);
+    } else {
+      refCues.push({...item});
+    }
+  }
+
+  // Warmup and measure median latency
+  let actual = conformTimedText(state);
+  conformTimedText(state);
+  const samples = [];
+  for (let r = 0; r < 7; r += 1) {
+    const t0 = performance.now();
+    actual = conformTimedText(state);
+    samples.push(performance.now() - t0);
+  }
+  samples.sort((a, b) => a - b);
+  const medianMs = samples[Math.floor(samples.length / 2)];
+
+  assert.equal(actual.cues.length, refCues.length);
+  assert.deepEqual(
+    actual.cues.map((c) => [c.id, Number(c.outputStartSec.toFixed(6)), Number(c.outputEndSec.toFixed(6)), c.inFrame, c.outFrame, c.boxId]),
+    refCues.map((c) => [c.id, Number(c.outputStartSec.toFixed(6)), Number(c.outputEndSec.toFixed(6)), c.inFrame, c.outFrame, c.boxId]),
+  );
+  assert.ok(actual.words.length > 2500, `expected >2500 conformed words, got ${actual.words.length}`);
+  assert.ok(medianMs < 40, `expected 500-clip multi-track conformTimedText median < 40ms, got ${medianMs.toFixed(2)}ms`);
 });

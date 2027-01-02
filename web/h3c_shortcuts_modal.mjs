@@ -5,11 +5,11 @@ import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { wireRadioGroup } from './h3c_a11y.mjs?v=07682f0adb7b';
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { icon } from './h3c_icons.mjs?v=9c4c93a4ede6';
-import { exportedVideo, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=e358213e6fad';
-import { AUDIO_VOLUME_KEYFRAMES_MAX, FPS, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=7b0681b2664b';
-import { canGenerativeExtend } from './h3c_generative_extend.mjs?v=1a0b627d904a';
-import { addAudioClipKeyframeAtPlayhead, commitAudioMixEdit, highlightAudioKeyframeNode } from './h3c_audio_mix_overlay.mjs?v=aa5c31ef289b';
-import * as tracks from './h3c_tracks.mjs?v=f03e4eec6bae';
+import { exportedVideo, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=e2b0340addbe';
+import { AUDIO_VOLUME_KEYFRAMES_MAX, FPS, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=487508172fba';
+import { canGenerativeExtend } from './h3c_generative_extend.mjs?v=d8514a8ec5fe';
+import { addAudioClipKeyframeAtPlayhead, commitAudioMixEdit, highlightAudioKeyframeNode } from './h3c_audio_mix_overlay.mjs?v=6a82706a8aee';
+import * as tracks from './h3c_tracks.mjs?v=9ff01949afc2';
 import {
   DEFAULT_KEYMAP,
   KEYMAP_PRESETS,
@@ -33,7 +33,7 @@ import {
   resolvePrefsInput,
   saveShortcutPrefs,
   shortcutsDialogNote,
-} from './h3c_shortcuts.mjs?v=6344eb6fa4ac';
+} from './h3c_shortcuts.mjs?v=3b3385518055';
 
 const STYLE_ID = 'h3c-shortcuts-modal-style';
 export const DEFAULT_SEAM_LOOP_LEAD_SEC = 1.5;
