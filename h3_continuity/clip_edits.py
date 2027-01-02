@@ -14,6 +14,8 @@ from typing import Any, Callable
 from . import patches
 
 DEFAULT_CLIP_SPEED = 1.0
+MIN_CLIP_SPEED = 0.25
+MAX_CLIP_SPEED = 4.0
 
 
 def _is_int(value: Any) -> bool:
@@ -32,6 +34,100 @@ def retimed_frames(trimmed_frames: int, speed: float) -> int:
     if rate == 1.0:
         return int(trimmed_frames)
     return max(1, math.floor(trimmed_frames / rate + 0.5))
+
+
+def box_speed(box: dict[str, Any]) -> float:
+    """Effective constant playback speed for raw `box` dict (1.0 for freeze clips or unset/invalid)."""
+    if not isinstance(box, dict) or isinstance(box.get("freeze"), dict):
+        return DEFAULT_CLIP_SPEED
+    raw_speed = box.get("speed")
+    if _is_finite_number(raw_speed):
+        speed = float(raw_speed)
+        if MIN_CLIP_SPEED <= speed <= MAX_CLIP_SPEED:
+            return speed
+    return DEFAULT_CLIP_SPEED
+
+
+def box_retimed_frames(trimmed_frames: int, box: dict[str, Any]) -> int:
+    """Retimed visible frame count for `trimmed_frames` on `box` (unretimed for freeze clips or speed=1.0)."""
+    if trimmed_frames <= 0:
+        return 0
+    if isinstance(box, dict) and isinstance(box.get("freeze"), dict):
+        return int(trimmed_frames)
+    return retimed_frames(trimmed_frames, box_speed(box))
+
+
+def _shift_non_first_previews(previews: Any, shift: int) -> None:
+    for preview in previews or ():
+        if not isinstance(preview, dict) or not _is_int(preview.get("frame")):
+            continue
+        target = preview.get("target") if isinstance(preview.get("target"), dict) else None
+        is_first = (target is not None and target.get("kind") == "first") or (target is None and preview.get("shot") == 1)
+        if not is_first:
+            preview["frame"] += shift
+
+
+def shift_head_coordinates(tl: dict[str, Any], box: dict[str, Any], shift: int) -> None:
+    """Shift all clip-local frame indices on `box` (and cross-box/bible refs targeting `box`) by `+shift`."""
+    if not _is_int(shift) or shift <= 0 or not isinstance(box, dict):
+        return
+    for patch in box.get("patches") or ():
+        if not isinstance(patch, dict):
+            continue
+        for key in ("in_frame", "out_frame", "snapped_start", "snapped_end", "guide_frame"):
+            if _is_int(patch.get(key)):
+                patch[key] += shift
+        raw_guides = patch.get("keyframe_guides")
+        if isinstance(raw_guides, list):
+            for guide in raw_guides:
+                if isinstance(guide, dict) and _is_int(guide.get("frame")):
+                    guide["frame"] += shift
+        spatial_mask = patch.get("spatial_mask")
+        if isinstance(spatial_mask, dict) and isinstance(spatial_mask.get("keyframes"), list):
+            for kf in spatial_mask["keyframes"]:
+                if isinstance(kf, dict) and _is_int(kf.get("frame")):
+                    kf["frame"] += shift
+        raw_vboxes = patch.get("visual_boxes")
+        if isinstance(raw_vboxes, list):
+            for vbox in raw_vboxes:
+                if isinstance(vbox, dict) and isinstance(vbox.get("keyframes"), list):
+                    for kf in vbox["keyframes"]:
+                        if isinstance(kf, dict) and _is_int(kf.get("frame")):
+                            kf["frame"] += shift
+    switch = box.get("switch")
+    if isinstance(switch, dict) and isinstance(switch.get("cuts"), list):
+        for cut in switch["cuts"]:
+            if isinstance(cut, dict) and _is_int(cut.get("at")):
+                cut["at"] += shift
+    for change in box.get("plate_changes") or ():
+        if isinstance(change, dict) and _is_int(change.get("frame")):
+            change["frame"] += shift
+    _shift_non_first_previews(box.get("previews"), shift)
+    for layer in box.get("layers") or ():
+        if isinstance(layer, dict):
+            _shift_non_first_previews(layer.get("previews"), shift)
+    box_id = box.get("id")
+    if isinstance(box_id, str) and box_id and isinstance(tl, dict):
+        for other in tl.get("boxes") or ():
+            if not isinstance(other, dict):
+                continue
+            for mem in other.get("memories") or ():
+                if isinstance(mem, dict) and mem.get("box") == box_id and _is_int(mem.get("frame")):
+                    mem["frame"] += shift
+            for layer in other.get("layers") or ():
+                if not isinstance(layer, dict):
+                    continue
+                for mem in layer.get("memories") or ():
+                    if isinstance(mem, dict) and mem.get("box") == box_id and _is_int(mem.get("frame")):
+                        mem["frame"] += shift
+        bible = tl.get("bible")
+        if isinstance(bible, dict):
+            for entity in bible.get("entities") or ():
+                if not isinstance(entity, dict):
+                    continue
+                for pin in entity.get("pins") or ():
+                    if isinstance(pin, dict) and pin.get("box") == box_id and _is_int(pin.get("frame")):
+                        pin["frame"] += shift
 
 
 def _rebase_keyframe_guides(
