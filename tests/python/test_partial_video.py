@@ -395,6 +395,8 @@ class PartialVideoTest(unittest.TestCase):
             box("c", 22, cut=True),
             box("d", 22, cut=True),
             box("e", 22, cut=True),
+            box("f", 22, cut=True),
+            box("g", 22, cut=True),
         ]
         self.parsed = parse(
             boxes,
@@ -405,7 +407,7 @@ class PartialVideoTest(unittest.TestCase):
                 {"before": "e", "type": "wipe", "frames": 6, "direction": "right"},
             ],
         )
-        self.keep(frames=112)
+        self.keep(frames=156)
         with mock.patch.object(media, "build_full_video", wraps=media.build_full_video) as encode:
             record, note = self.build(done={0})
         self.assertEqual(note, "")
@@ -413,23 +415,27 @@ class PartialVideoTest(unittest.TestCase):
         encode.assert_called_once()
         videos = encode.call_args.args[1]
         kw = encode.call_args.kwargs
-        # b and c split at the dip_to_black; c and d coalesce; d and e split at the wipe.
+        # Clips immediately before/after active transitions (b, c, d, e) stay unmerged; non-adjacent f + g coalesce.
         self.assertEqual([(os.path.basename(p), s, n) for p, s, n in videos], [
             ("seg_0001.mp4", 0, 22),
             ("seq_source.mp4", 22, 22),
-            ("seq_source.mp4", 44, 44),
+            ("seq_source.mp4", 44, 22),
+            ("seq_source.mp4", 66, 22),
             ("seq_source.mp4", 88, 22),
+            ("seq_source.mp4", 110, 44),
         ])
         self.assertEqual(kw["transitions"], [
             None,
             None,
             {"type": "dip_to_black", "frames": 6, "direction": "left"},
+            None,
             {"type": "wipe", "frames": 6, "direction": "right"},
+            None,
         ])
         out_path = os.path.join(self.folder, record["file"])
         with av.open(out_path) as container:
             total_out = sum(1 for _ in container.decode(container.streams.video[0]))
-        self.assertEqual(total_out, 22 * 5)
+        self.assertEqual(total_out, 22 * 7)
         # Midpoint of dip_to_black between b (22..43) and c (44..65) is noticeably darker than unblended source frames.
         frames = media.read_frames(out_path, [30, 43, 44])
         self.assertLess(frames[43].mean(), frames[30].mean() * 0.6)
@@ -535,6 +541,7 @@ class PartialVideoTest(unittest.TestCase):
             box("b", 22, cut=True),
             box("c", 22, cut=True),
             box("d", 22, cut=True),
+            box("e", 22, cut=True),
         ]
         self.parsed = parse(
             boxes,
@@ -544,7 +551,8 @@ class PartialVideoTest(unittest.TestCase):
                 {"before": "c", "type": "none", "frames": 0, "audio_offset": 0, "audio_crossfade": 4},
             ],
         )
-        self.keep(frames=90)
+        # Use a loud source level (0.9) vs rendered clip a (0.1) to detect any spurious 100 ms pre-roll bleed.
+        self.keep(frames=112, sound=0.9)
         with mock.patch.object(media, "assemble_entry_audio", wraps=media.assemble_entry_audio) as assemble, \
                 mock.patch.object(media, "build_full_video", wraps=media.build_full_video) as encode:
             record, note = self.build(done={0})
@@ -552,24 +560,162 @@ class PartialVideoTest(unittest.TestCase):
         self.assertIsNotNone(record)
         assemble.assert_called_once()
         pieces = assemble.call_args.args[0]
-        # Audio splits at b -> c, while c + d coalesce into a single 44-frame run.
+        # Clips immediately before/after the active audio cut (b and c) stay unmerged; non-adjacent d + e coalesce.
+        # Non-cut unrendered runs (b and d+e) slice off pre-roll head (first=0) while incoming cut run c keeps first=44.
         self.assertEqual([(p[0] is not None, p[1], p[2]) for p in pieces], [
             (True, 0, 22),
-            (False, 22, 22),
-            (False, 44, 44),
+            (False, 0, 22),
+            (False, 44, 22),
+            (False, 0, 44),
         ])
         self.assertEqual(assemble.call_args.kwargs.get("cut_audio"), [
             None,
             None,
             {"offset_frames": 0, "crossfade_frames": 4},
+            None,
         ])
-        # Video has no active visual transitions, so b + c + d still coalesce into one window.
+        # Tail of rendered clip a (frames 20..21) must stay at 0.1 with no source pre-roll bleed from b (0.9).
+        out_wave, out_rate = encode.call_args.args[2]
+        self.assertEqual(out_rate, RATE)
+        for frame in (20, 21):
+            self.assertAlmostEqual(out_wave[0, frame * RATE // 24].item(), 0.1, places=4)
+        # Video has no active visual transitions, so b + c + d + e still coalesce into one window.
         videos = encode.call_args.args[1]
         self.assertEqual([(os.path.basename(p), s, n) for p, s, n in videos], [
             ("seg_0001.mp4", 0, 22),
-            ("seq_source.mp4", 22, 66),
+            ("seq_source.mp4", 22, 88),
         ])
         self.assertNotIn("transitions", encode.call_args.kwargs)
+
+    def test_active_bridge_suppresses_audio_only_cut_transition(self):
+        boxes = [box("a", 22), box("b", 22, cut=True), box("c", 22, cut=True)]
+        self.keep(frames=70)
+        # Active AI bridge on cut into b suppresses audio-only cut_audio on b.
+        self.parsed = parse(
+            boxes,
+            video_slices=["video1"],
+            requires=["cut-transitions-1"],
+            bridges=[{"before": "b", "frames": 12, "prompt": "smooth bridge"}],
+            cut_transitions=[
+                {"before": "b", "type": "none", "frames": 0, "audio_offset": -4, "audio_crossfade": 2},
+            ],
+        )
+        with mock.patch.object(media, "assemble_entry_audio", wraps=media.assemble_entry_audio) as assemble:
+            record, note = self.build(done={0})
+        self.assertEqual(note, "")
+        self.assertIsNotNone(record)
+        assemble.assert_called_once()
+        self.assertNotIn("cut_audio", assemble.call_args.kwargs)
+
+        # Bypassing the bridge invalidates the cache and re-enables cut_audio on b.
+        self.parsed = parse(
+            boxes,
+            video_slices=["video1"],
+            requires=["cut-transitions-1"],
+            bridges=[{"before": "b", "frames": 12, "prompt": "smooth bridge", "bypass": True}],
+            cut_transitions=[
+                {"before": "b", "type": "none", "frames": 0, "audio_offset": -4, "audio_crossfade": 2},
+            ],
+        )
+        with mock.patch.object(media, "assemble_entry_audio", wraps=media.assemble_entry_audio) as assemble:
+            record2, note = self.build(done={0})
+        self.assertEqual(note, "")
+        self.assertIsNotNone(record2)
+        self.assertNotEqual(record2["sources"], record["sources"])
+        assemble.assert_called_once()
+        self.assertEqual(assemble.call_args.kwargs.get("cut_audio"), [
+            None,
+            {"offset_frames": -4, "crossfade_frames": 2},
+            None,
+        ])
+
+    def test_stacked_clip_with_trim_head_handle_and_mixed_fps_with_cut_transitions(self):
+        # Box a (unrendered 24fps source, 22f) -> Box b (rendered stacked clip at 48fps with 8f baked head handle, 22f played).
+        boxes = [box("a", 22), box("b", 22, cut=True)]
+        self.parsed = parse(
+            boxes,
+            video_slices=["video1"],
+            requires=["cut-transitions-1"],
+            cut_transitions=[
+                {"before": "b", "type": "dip_to_black", "frames": 6, "audio_offset": -6, "audio_crossfade": 0},
+            ],
+        )
+        head_handle = 8
+        played = 22
+        tail_handle = 4
+        total_baked = head_handle + played + tail_handle
+        stack_fps = 48
+        stack_entry = {
+            "index": 2,
+            "stem": store.stem(2),
+            "stack": True,
+            "frames": played,
+            "context_frames": 0,
+            "played": played,
+            "trim_head_handle": head_handle,
+            "trim_tail_handle": tail_handle,
+            "audio_sample_rate": RATE,
+            "timeline": {"box": "b"},
+            "video": {
+                "file": f"{store.stem(2)}.mp4",
+                "frames": total_baked * 2,
+                "fps": stack_fps,
+                "width": SEGMENT_SIZE,
+                "height": SEGMENT_SIZE,
+            },
+        }
+        media.write_segment_video(
+            os.path.join(self.folder, stack_entry["video"]["file"]),
+            coded(total_baked * 2, 2, SEGMENT_SIZE),
+            stack_fps,
+            16,
+        )
+        stack_wave = torch.zeros(1, total_baked * RATE // 24)
+        s_head = head_handle * RATE // 24
+        s_body_end = (head_handle + played) * RATE // 24
+        stack_wave[:, :s_head] = 0.85
+        stack_wave[:, s_head:s_body_end] = 0.35
+        stack_wave[:, s_body_end:] = 0.65
+        store.save_segment(
+            self.folder, stack_entry, torch.zeros(1, 1, 1, 1, 1), torch.zeros(1, 1, 1, 1), stack_wave
+        )
+        self.manifest = {"segments": [stack_entry]}
+        store.write_manifest(self.folder, self.manifest)
+        self.keep(frames=50, sound=0.2)
+
+        with mock.patch.object(media, "build_full_video", wraps=media.build_full_video) as encode:
+            record, note = self.build(done={1})
+        self.assertEqual(note, "")
+        self.assertIsNotNone(record)
+        encode.assert_called_once()
+        videos = encode.call_args.args[1]
+        self.assertEqual([(os.path.basename(p), s, n) for p, s, n in videos], [
+            ("seq_source.mp4", 0, 22),
+            ("seg_0002.mp4", head_handle * 2, played * 2),
+        ])
+        self.assertEqual(encode.call_args.kwargs["transitions"], [
+            None,
+            {"type": "dip_to_black", "frames": 6, "direction": "left"},
+        ])
+        out_path = os.path.join(self.folder, record["file"])
+        with av.open(out_path) as container:
+            stream = container.streams.video[0]
+            out_fps = float(stream.average_rate)
+            total_out = sum(1 for _ in container.decode(stream))
+        # Mixed 24fps source + 48fps stacked clip exports at 48fps (88 frames for 44 timeline frames).
+        self.assertAlmostEqual(out_fps, 48.0, places=1)
+        self.assertEqual(total_out, 44 * 2)
+        frames = media.read_frames(out_path, [10, 43, 44])
+        self.assertLess(frames[43].mean(), frames[10].mean() * 0.6)
+        self.assertLess(frames[44].mean(), frames[10].mean() * 0.6)
+
+        # J-cut (-6f) pulls stacked clip b's baked trim_head_handle audio (0.85) over a's tail (frames 16..22).
+        out_wave, out_rate = encode.call_args.args[2]
+        self.assertEqual(out_rate, RATE)
+        self.assertEqual(out_wave.shape[-1], round(44 * RATE / 24))
+        self.assertAlmostEqual(out_wave[0, 10 * RATE // 24].item(), 0.2, places=4)
+        self.assertAlmostEqual(out_wave[0, 19 * RATE // 24].item(), 0.85, places=4)
+        self.assertAlmostEqual(out_wave[0, 30 * RATE // 24].item(), 0.35, places=4)
 
     def test_marked_soundtrack_keeps_visual_transitions_without_cut_audio(self):
         boxes = [box("a", 22), box("b", 22, cut=True), box("c", 22, cut=True)]
