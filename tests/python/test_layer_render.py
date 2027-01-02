@@ -141,9 +141,9 @@ class LayerRenderTest(unittest.TestCase):
         self.assertEqual(saved["segments"], before)
         self.assertEqual([entry["layer"] for entry in saved["layers"]], ["b2"])
         entry = saved["layers"][0]
-        self.assertEqual((entry["box"], entry["stem"], entry["timeline"]["layout"]), ("b", "layer@b2", "new"))
+        self.assertEqual((entry["box"], entry["stem"], entry["timeline"]["layout"]), ("b", "layer@b2-2", "new"))
         self.assertNotIn("layer_ids", entry["timeline"])
-        self.assertTrue(os.path.isfile(os.path.join(self.folder, "layer@b2.mp4")))
+        self.assertTrue(os.path.isfile(os.path.join(self.folder, "layer@b2-2.mp4")))
         self.assertTrue(store.has_segment_latents(self.folder, entry))
         self.assertEqual(sorted(take["layer"] for take in saved["takes"]), ["b2", "gone"])
         self.assertFalse(os.path.exists(os.path.join(self.folder, "layer@gone.safetensors")))
