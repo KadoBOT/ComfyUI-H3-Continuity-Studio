@@ -9,6 +9,7 @@ audio mode. A stack is saved as `stack@<clip id>` and rebuilt only when its sour
 import bisect
 import contextlib
 import copy
+import dataclasses
 import datetime
 import hashlib
 import json
@@ -1737,19 +1738,36 @@ def _sound(
     return sound
 
 
-def _fast_patch_window(fast_entry: dict | None) -> dict | None:
-    """Return the `patch_window` metadata dict for a single-pass patch entry, or None."""
-    if not isinstance(fast_entry, dict):
+def _fast_patch_window(
+    main_entry: dict,
+    played: int | None,
+    fast_patch: dict,
+    fast_entry: dict | None,
+) -> dict | None:
+    """Return the `patch_window` metadata dict for a single-pass patch, falling back to `patches.compute_window`."""
+    if isinstance(fast_entry, dict):
+        win = fast_entry.get("patch_window")
+        if isinstance(win, dict) and win:
+            return win
+        tl = fast_entry.get("timeline")
+        if isinstance(tl, dict):
+            tl_win = tl.get("patch_window")
+            if isinstance(tl_win, dict) and tl_win:
+                return tl_win
+    base_ctx = int(main_entry.get("context_frames") or 0)
+    played_frames = int(played if played is not None else (main_entry.get("played") or 0))
+    rendered_frames = max(played_frames, int(main_entry.get("frames") or 0) - base_ctx)
+    if rendered_frames <= 0:
         return None
-    win = fast_entry.get("patch_window")
-    if isinstance(win, dict) and win:
-        return win
-    tl = fast_entry.get("timeline")
-    if isinstance(tl, dict):
-        tl_win = tl.get("patch_window")
-        if isinstance(tl_win, dict) and tl_win:
-            return tl_win
-    return None
+    try:
+        in_frame = int(fast_patch.get("in_frame") or 0)
+        out_frame = int(fast_patch.get("out_frame") or 0)
+        exit_mode = fast_patch.get("exit_mode") or "keep_ending"
+        return dataclasses.asdict(
+            patches.compute_window(rendered_frames, base_ctx, in_frame, out_frame, exit_mode)
+        )
+    except (TypeError, ValueError):
+        return None
 
 
 def _incoming_video_intact(main_entry, clip_id, trim_in, freeze, fast, visual_patches, switch, *, retimed=False):
@@ -1763,30 +1781,19 @@ def _incoming_video_intact(main_entry, clip_id, trim_in, freeze, fast, visual_pa
         return False
     if fast is not None:
         fast_patch, _, fast_entry = fast
-        win = _fast_patch_window(fast_entry)
-        patch_snapped_start = fast_patch.get("snapped_start")
-        if patch_snapped_start is not None and int(patch_snapped_start) <= 0:
+        win = _fast_patch_window(main_entry, main_entry.get("played"), fast_patch, fast_entry)
+        if not isinstance(win, dict):
             return False
-        win_edit_start_l = None
-        win_snapped_start = None
-        if isinstance(win, dict):
-            if win.get("has_prefix_pin") is False:
-                return False
-            win_edit_start_l = win.get("edit_start_l")
-            if win_edit_start_l is not None and int(win_edit_start_l) <= base_ctx:
-                return False
-            win_snapped_start = win.get("snapped_start")
-            if win_snapped_start is not None and int(win_snapped_start) <= 0:
-                return False
-        if win_edit_start_l is None and win_snapped_start is None and patch_snapped_start is None:
-            in_l = base_ctx + int(fast_patch.get("in_frame") or 0)
-            snapped_edit_start_l = (
-                0
-                if in_l < patches.GRID_BASE
-                else ((in_l - patches.GRID_BASE) // patches.GRID_STEP) * patches.GRID_STEP + patches.GRID_BASE
-            )
-            if snapped_edit_start_l <= base_ctx:
-                return False
+        snapped_start = win.get("snapped_start")
+        edit_start_l = win.get("edit_start_l")
+        if (
+            not bool(win.get("has_prefix_pin"))
+            or snapped_start is None
+            or int(snapped_start) <= 0
+            or edit_start_l is None
+            or int(edit_start_l) <= base_ctx
+        ):
+            return False
     if any(_patch_weight(p, 0.0) > 0.0 for p, _, _ in visual_patches):
         return False
     if switch is not None:
@@ -1843,46 +1850,22 @@ def _video_tail_intact(main_entry, played, trim_end, freeze, fast, visual_patche
         return False
     if fast is not None:
         fast_patch, _, fast_entry = fast
-        if fast_patch.get("exit_mode") == "continue_to_end":
+        if (fast_patch.get("exit_mode") or "keep_ending") == "continue_to_end":
             return False
         base_ctx = int(main_entry.get("context_frames") or 0)
-        win = _fast_patch_window(fast_entry)
-        patch_snapped_end = fast_patch.get("snapped_end")
-        if patch_snapped_end is not None and int(patch_snapped_end) >= played:
+        win = _fast_patch_window(main_entry, played, fast_patch, fast_entry)
+        if not isinstance(win, dict):
             return False
-        win_edit_end_l = None
-        win_snapped_end = None
-        if isinstance(win, dict):
-            if win.get("has_suffix_pin") is False:
-                return False
-            win_edit_end_l = win.get("edit_end_l")
-            if win_edit_end_l is not None and int(win_edit_end_l) >= base_ctx + played:
-                return False
-            win_snapped_end = win.get("snapped_end")
-            if win_snapped_end is not None and int(win_snapped_end) >= played:
-                return False
-        if win_edit_end_l is None and win_snapped_end is None and patch_snapped_end is None:
-            total_l = max(base_ctx + played, int(main_entry.get("frames") or 0))
-            in_l = base_ctx + int(fast_patch.get("in_frame") or 0)
-            out_l = base_ctx + int(fast_patch.get("out_frame") or 0)
-            if in_l < patches.GRID_BASE:
-                edit_start_l = 0
-                has_prefix = False
-            else:
-                edit_start_l = ((in_l - patches.GRID_BASE) // patches.GRID_STEP) * patches.GRID_STEP + patches.GRID_BASE
-                has_prefix = True
-            if (total_l - out_l) < patches.GRID_BASE:
-                snapped_edit_end_l = total_l
-            else:
-                min_edit = (patches.GRID_STEP - patches.GRID_BASE) if has_prefix else patches.GRID_STEP
-                snapped_edit_end_l = max(
-                    edit_start_l + min_edit,
-                    ((out_l + patches.GRID_STEP - 1) // patches.GRID_STEP) * patches.GRID_STEP,
-                )
-                if total_l - snapped_edit_end_l < patches.GRID_BASE:
-                    snapped_edit_end_l = total_l
-            if snapped_edit_end_l >= base_ctx + played:
-                return False
+        snapped_end = win.get("snapped_end")
+        edit_end_l = win.get("edit_end_l")
+        if (
+            not bool(win.get("has_suffix_pin"))
+            or snapped_end is None
+            or int(snapped_end) >= played
+            or edit_end_l is None
+            or int(edit_end_l) >= base_ctx + played
+        ):
+            return False
     tail_frame = float(max(0, played - 1))
     if any(_patch_weight(p, tail_frame) > 0.0 for p, _, _ in visual_patches):
         return False

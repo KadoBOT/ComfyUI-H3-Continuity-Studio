@@ -1462,6 +1462,26 @@ class StackAndFlattenSeamTests(unittest.TestCase):
                 self.assertNotIn("base_frames", st_t)
                 self.assertFalse(media.continuation_seam_eligible(st_t, seg3_t))
 
+        # 4. Legacy entry without patch_window on a genuinely interior span preserves both seams via compute_window fallback.
+        with self.subTest(case="interior_legacy_fallback"):
+            tl_leg, manifest_leg, seg1_l, seg2_l, seg3_l = self._three_clip_fast_patch_setup(
+                {"kind": "ai_chunk", "in_frame": 17, "out_frame": 34, "audio_mode": "keep_original"},
+                f2=51,
+                patch_id="p_interior_legacy",
+                include_patch_window=False,
+            )
+            view_l, _ = stacks.substitute(self.folder, tl_leg, manifest_leg, 3, 16)
+            st_l = view_l["segments"][1]
+            self.assertEqual(st_l["context_frames"], ctx)
+            self.assertTrue(media.continuation_seam_eligible(seg1_l, st_l))
+            self.assertEqual(
+                media.carried_local_sample(seg1_l, end1, st_l, 0, RATE),
+                media.carried_local_sample(seg1_l, end1, seg2_l, 0, RATE),
+            )
+            self.assertEqual(st_l.get("base_created"), seg2_l["created"])
+            self.assertEqual(st_l.get("base_frames"), seg2_l["frames"])
+            self.assertTrue(media.continuation_seam_eligible(st_l, seg3_l))
+
     def test_single_pass_trimmed_fast_path_patches_respect_trim_boundaries(self):
         ctx, f1, f2 = 22, 56, 51
         end1 = timing.sample_at_frame(f1, RATE)
