@@ -336,12 +336,21 @@ class ActiveClipTimelineTests(unittest.TestCase):
             ],
         }
         tl = timeline.parse(json.dumps(doc))
+        # s2a itself is a cut+new_scene clip -> active_same_scene_previous must NOT leak to s1a.
+        self.assertIsNone(timeline.active_same_scene_previous(tl, 1))
         # s2b must NOT pull s1a from Scene 1 because disabled s2a started Scene 2.
         self.assertIsNone(timeline.active_same_scene_previous(tl, 2))
         self.assertEqual(timeline.active_scene_span(tl, 2), (2, []))
         self.assertEqual(timeline.scene_sources(tl, 2), [])
         self.assertFalse(timeline.replays_previous(tl, 2))
         self.assertEqual(timeline.memory_sources(tl, 2), [])
+
+        # Even when a scene-opening clip is active, active_same_scene_previous must return None.
+        doc_active_opener = json.loads(json.dumps(doc))
+        doc_active_opener["boxes"][1].pop("disabled", None)
+        tl_active_opener = timeline.parse(json.dumps(doc_active_opener))
+        self.assertIsNone(timeline.active_same_scene_previous(tl_active_opener, 1))
+        self.assertEqual(timeline.active_same_scene_previous(tl_active_opener, 2), 1)
 
         # s2c uses s2b (index 2) as its establishing anchor, never s1a (0) or disabled s2a (1).
         self.assertEqual(timeline.active_scene_span(tl, 3), (2, [2]))
@@ -372,6 +381,128 @@ class ActiveClipTimelineTests(unittest.TestCase):
         sources = timeline.memory_sources(tl, 2)
         self.assertTrue(all(s[0] != 1 for s in sources))
         self.assertEqual({s[0] for s in sources}, {0})
+
+    def test_multitrack_cutaway_and_retimed_trimmed_frozen_disabled_clips(self):
+        doc = {
+            "version": 1,
+            "requires": ["clip-edits-1", "timeline-tracks-1"],
+            "bible": _bible(),
+            "tracks": [
+                {"id": "v1", "type": "video", "name": "V1"},
+                {"id": "v2", "type": "video", "name": "V2"},
+            ],
+            "boxes": [
+                {
+                    "id": "v1_1",
+                    "track": "v1",
+                    "start": 0,
+                    "frames": 56,
+                    "prompt": "Alice at the cafe on v1.",
+                    "seed": 1,
+                    "schedule": {"entities": ["e1"], "place": "e3"},
+                },
+                {
+                    "id": "v1_2",
+                    "track": "v1",
+                    "start": 56,
+                    "frames": 73,
+                    "speed": 2.0,
+                    "reverse": True,
+                    "trim_in": 4,
+                    "trim_out": 8,
+                    "cut": True,
+                    "disabled": True,
+                    "prompt": "Muted retimed reversed trimmed v1 clip.",
+                    "seed": 2,
+                    "schedule": {"entities": ["e1"], "place": "e3"},
+                },
+                {
+                    "id": "v1_3",
+                    "track": "v1",
+                    "start": 100,
+                    "frames": 56,
+                    "cut": True,
+                    "memory": "framepack",
+                    "prompt": "Active v1 shot after muted retimed clip.",
+                    "seed": 3,
+                    "schedule": {"entities": ["e1"], "place": "e3"},
+                },
+                {
+                    "id": "v2_1",
+                    "track": "v2",
+                    "start": 0,
+                    "frames": 56,
+                    "cut": True,
+                    "disabled": True,
+                    "freeze": {"source_take": "v1_1", "source_frame": 10},
+                    "prompt": "Muted frozen v2 cutaway.",
+                    "seed": 4,
+                    "schedule": {"entities": ["e1"], "place": "e3"},
+                },
+                {
+                    "id": "v2_2",
+                    "track": "v2",
+                    "start": 56,
+                    "frames": 56,
+                    "cut": True,
+                    "memory": "scene",
+                    "prompt": "Active v2 cutaway root.",
+                    "seed": 5,
+                    "schedule": {"entities": ["e1"], "place": "e3"},
+                },
+                {
+                    "id": "v2_3",
+                    "track": "v2",
+                    "start": 112,
+                    "frames": 56,
+                    "cut": True,
+                    "memory": "cast",
+                    "prompt": "Second active v2 cutaway.",
+                    "seed": 6,
+                    "schedule": {"entities": ["e1"], "place": "e3"},
+                },
+            ],
+        }
+        tl = timeline.parse(json.dumps(doc))
+        # Track-scoped active indices stay isolated per track and exclude muted clips.
+        self.assertEqual(timeline.active_track_indices(tl, 2), [0, 2])
+        self.assertEqual(timeline.active_track_indices(tl, 5), [4, 5])
+        self.assertEqual(timeline.active_same_scene_previous(tl, 2), 0)
+        self.assertIsNone(timeline.active_same_scene_previous(tl, 4))
+        self.assertEqual(timeline.active_same_scene_previous(tl, 5), 4)
+        self.assertEqual(timeline.active_scene_span(tl, 2), (0, [0]))
+        self.assertEqual(timeline.active_scene_span(tl, 4), (4, []))
+        self.assertEqual(timeline.active_scene_span(tl, 5), (4, [4]))
+
+        # Visual memory on v1_3 skips muted retimed/reversed/trimmed v1_2 and never pulls v2 clips.
+        fp_v1_3 = framepack_memory.plan_sources(tl, 2)
+        self.assertTrue(fp_v1_3)
+        self.assertEqual({s[0] for s in fp_v1_3}, {0})
+
+        # Visual memory on v2_2 has no active earlier clip on v2; v2_3 uses active v2_2 (index 4).
+        self.assertEqual(timeline.memory_sources(tl, 4), [])
+        v2_3_wins = cast_memory.windows(tl, 5)
+        self.assertTrue(v2_3_wins)
+        self.assertEqual({w[0] for w in v2_3_wins}, {4})
+
+    def test_all_disabled_timeline_queries_are_safe(self):
+        doc = {
+            "version": 1,
+            "requires": ["clip-edits-1"],
+            "boxes": [
+                {"id": "b1", "frames": 56, "prompt": "Muted 1.", "seed": 1, "disabled": True},
+                {"id": "b2", "frames": 56, "prompt": "Muted 2.", "seed": 2, "cut": True, "disabled": True, "memory": "scene"},
+            ],
+        }
+        tl = timeline.parse(json.dumps(doc))
+        self.assertEqual(timeline.active_track_indices(tl, 0), [])
+        self.assertEqual(timeline.active_track_indices(tl, 1), [])
+        self.assertIsNone(timeline.active_previous_index(tl, 1, adjacent=False))
+        self.assertIsNone(timeline.active_same_scene_previous(tl, 1))
+        self.assertEqual(timeline.active_scene_span(tl, 1), (1, []))
+        self.assertEqual(timeline.memory_sources(tl, 1), [])
+        self.assertEqual(framepack_memory.plan_sources(tl, 1), [])
+        self.assertEqual(framepack_memory.plan_inverted_milestones(tl, stride=1, min_span_boxes=2, continuous_only=False), [])
 
 
 class ActiveClipFramePackCastStillTests(unittest.TestCase):
@@ -642,8 +773,7 @@ class ActiveClipPreflightTests(unittest.TestCase):
             norm = continuity_preflight.normalize_preflight_timeline(doc)
             layout = continuity_preflight._build_layout(norm)
             self.assertEqual(layout["track_groups"]["legacy"], [0, 1, 2])
-            self.assertEqual(layout["active_track_groups"]["legacy"], [0, 2])
-            self.assertEqual(layout["active_prev_any"][2], 0)
+            self.assertEqual(layout["active_prev_same_scene"][2], 0)
 
             deps = continuity_preflight._memory_source_dependencies(norm, layout, 2)
             self.assertTrue(
@@ -692,6 +822,100 @@ class ActiveClipPreflightTests(unittest.TestCase):
         self.assertFalse(cont_warnings[0]["auto_fixable"])
         self.assertIn("Cut", cont_warnings[0]["suggestion"])
         self.assertIn("unmute", cont_warnings[0]["suggestion"])
+
+    def test_preflight_flags_disabled_loop_to_start_anchor(self):
+        doc = {
+            "version": 1,
+            "boxes": [
+                {"id": "b1", "frames": 56, "prompt": "Muted opening clip.", "seed": 1, "disabled": True},
+                {"id": "b2", "frames": 56, "prompt": "Active middle clip.", "seed": 2, "cut": True, "memory": "scene"},
+                {"id": "b3", "frames": 56, "prompt": "Closing loop clip.", "seed": 3, "cut": True, "memory": "scene", "loop_to_start": True},
+            ],
+        }
+        # Pending muted Clip 1 -> blocking error (matching runtime requirement on first_clip_index).
+        rep_pending = continuity_preflight.run_continuity_preflight(
+            doc,
+            steps=[{"kind": "box", "id": "b3", "number": 3}],
+            box_statuses={"b1": "pending", "b2": "done", "b3": "pending"},
+        )
+        loop_errs = [w for w in rep_pending["warnings"] if w["id"] == "upstream_prerequisite_missing:disabled_loop:b3<-b1"]
+        self.assertEqual(len(loop_errs), 1)
+        self.assertEqual(loop_errs[0]["severity"], "error")
+        self.assertFalse(loop_errs[0]["auto_fixable"])
+        self.assertEqual(rep_pending["summary"]["error_count"], 1)
+
+        # Rendered muted Clip 1 -> non-blocking warning.
+        rep_done = continuity_preflight.run_continuity_preflight(
+            doc,
+            steps=[{"kind": "box", "id": "b3", "number": 3}],
+            box_statuses={"b1": "done", "b2": "done", "b3": "pending"},
+        )
+        loop_warns = [w for w in rep_done["warnings"] if w["id"] == "upstream_prerequisite_missing:disabled_loop:b3<-b1"]
+        self.assertEqual(len(loop_warns), 1)
+        self.assertEqual(loop_warns[0]["severity"], "warning")
+        self.assertFalse(loop_warns[0]["auto_fixable"])
+        self.assertEqual(rep_done["summary"]["error_count"], 0)
+
+    def test_preflight_story_bible_disabled_pin_warns_only_when_winning_pin_is_disabled(self):
+        # Older disabled pin on b1 + newer active pin on b2 -> active pin wins -> no noisy warning.
+        doc_active_wins = {
+            "version": 1,
+            "bible": _bible(alice_pins=[{"box": "b1", "frame": 10}, {"box": "b2", "frame": 12}]),
+            "boxes": [
+                {"id": "b1", "frames": 56, "prompt": "Muted old pin.", "seed": 1, "disabled": True, "schedule": {"entities": ["e1"], "place": "e3"}},
+                {"id": "b2", "frames": 56, "prompt": "Active newer pin.", "seed": 2, "cut": True, "schedule": {"entities": ["e1"], "place": "e3"}},
+                {"id": "b3", "frames": 56, "prompt": "Alice speaks.", "seed": 3, "cut": True, "memory": "cast", "schedule": {"entities": ["e1"], "place": "e3"}},
+            ],
+        }
+        rep_active = continuity_preflight.run_continuity_preflight(
+            doc_active_wins,
+            steps=[{"kind": "box", "id": "b3", "number": 3}],
+            box_statuses={"b1": "pending", "b2": "done", "b3": "pending"},
+        )
+        self.assertEqual(rep_active["warnings"], [])
+
+        # Older active pin on b1 + newer disabled pin on b2 -> disabled pin would win -> emits warning for b2 only.
+        doc_disabled_wins = {
+            "version": 1,
+            "bible": _bible(alice_pins=[{"box": "b1", "frame": 10}, {"box": "b2", "frame": 12}]),
+            "boxes": [
+                {"id": "b1", "frames": 56, "prompt": "Active older pin.", "seed": 1, "schedule": {"entities": ["e1"], "place": "e3"}},
+                {"id": "b2", "frames": 56, "prompt": "Muted newer pin.", "seed": 2, "cut": True, "disabled": True, "schedule": {"entities": ["e1"], "place": "e3"}},
+                {"id": "b3", "frames": 56, "prompt": "Alice speaks.", "seed": 3, "cut": True, "memory": "cast", "schedule": {"entities": ["e1"], "place": "e3"}},
+            ],
+        }
+        rep_disabled = continuity_preflight.run_continuity_preflight(
+            doc_disabled_wins,
+            steps=[{"kind": "box", "id": "b3", "number": 3}],
+            box_statuses={"b1": "done", "b2": "pending", "b3": "pending"},
+        )
+        self.assertEqual(
+            [w["id"] for w in rep_disabled["warnings"]],
+            ["upstream_prerequisite_missing:disabled_entity_pin:b3<-b2:e1"],
+        )
+
+    def test_preflight_empty_and_all_disabled_timelines_are_clean(self):
+        rep_empty = continuity_preflight.run_continuity_preflight(
+            {"version": 1, "boxes": []},
+            steps=[],
+            box_statuses={},
+        )
+        self.assertEqual(rep_empty["warnings"], [])
+        self.assertEqual(rep_empty["summary"]["error_count"], 0)
+
+        rep_all_disabled = continuity_preflight.run_continuity_preflight(
+            {
+                "version": 1,
+                "boxes": [
+                    {"id": "b1", "frames": 56, "prompt": "Muted 1.", "seed": 1, "disabled": True},
+                    {"id": "b2", "frames": 56, "prompt": "Muted 2.", "seed": 2, "cut": True, "disabled": True, "loop_to_start": True},
+                ],
+            },
+            steps=[],
+            box_statuses={"b1": "pending", "b2": "pending"},
+        )
+        self.assertEqual(rep_all_disabled["warnings"], [])
+        self.assertEqual(rep_all_disabled["summary"]["error_count"], 0)
 
 
 if __name__ == "__main__":

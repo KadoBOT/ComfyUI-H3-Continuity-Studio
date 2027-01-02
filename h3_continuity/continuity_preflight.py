@@ -548,35 +548,23 @@ def _build_layout(norm: dict) -> dict:
         )
         first_clip_idx = render_order[0] if render_order else None
 
-    active_track_groups: dict[str, list[int]] = {}
-    active_prev_any: list[int | None] = [None] * n
     active_prev_same_scene: list[int | None] = [None] * n
-    for key, group in track_groups.items():
-        active_group: list[int] = []
-        last_active: int | None = None
+    for group in track_groups.values():
         last_active_in_scene: int | None = None
         for p, i in enumerate(group):
             b = boxes[i]
             if p == 0 or (b["cut"] and b["new_scene"]):
                 last_active_in_scene = None
-            active_prev_any[i] = last_active
             active_prev_same_scene[i] = last_active_in_scene
             if not b.get("disabled"):
-                active_group.append(i)
-                last_active = i
                 last_active_in_scene = i
-        active_track_groups[key] = active_group
-
-    active_first_clip_idx = next((i for i in render_order if not boxes[i].get("disabled")), None)
 
     return {
         "is_tracks": is_tracks,
         "index_by_id": index_by_id,
         "track_groups": track_groups,
-        "active_track_groups": active_track_groups,
         "pos_in_track": pos_in_track,
         "prev_any": prev_any,
-        "active_prev_any": active_prev_any,
         "active_prev_same_scene": active_prev_same_scene,
         "next_any": next_any,
         "prev_adj": prev_adj,
@@ -587,7 +575,6 @@ def _build_layout(norm: dict) -> dict:
         "starts": starts,
         "ends": ends,
         "first_clip_idx": first_clip_idx,
-        "active_first_clip_idx": active_first_clip_idx,
         "render_order": render_order,
     }
 
@@ -1569,6 +1556,44 @@ def run_continuity_preflight(
                             break
                         chain_cursor = layout["prev_adj"][chain_cursor]
 
+                # Flag disabled `loop_to_start` anchor clip (runtime requires raw first_clip_index).
+                first_idx = layout["first_clip_idx"]
+                if box["loop_to_start"] and first_idx is not None and first_idx != idx:
+                    loop_box = boxes[first_idx]
+                    if (
+                        loop_box.get("disabled")
+                        and loop_box["id"] not in queued_ids
+                        and loop_box["id"] not in seen_upstream_for_box
+                    ):
+                        seen_upstream_for_box.add(loop_box["id"])
+                        up_status = statuses.get(loop_box["id"], "done")
+                        is_pending = up_status == "pending"
+                        push({
+                            "id": f"upstream_prerequisite_missing:disabled_loop:{box['id']}<-{loop_box['id']}",
+                            "kind": "upstream_prerequisite_missing",
+                            "severity": "error" if is_pending else "warning",
+                            "box_id": box["id"],
+                            "box_number": box["number"],
+                            "prev_box_id": loop_box["id"],
+                            "prev_box_number": loop_box["number"],
+                            "title": "Disabled loop-to-start anchor clip",
+                            "message": (
+                                f"Clip {box['number']} loops back to Clip {loop_box['number']}, which is muted (disabled)."
+                            ),
+                            "suggestion": (
+                                f"Turn off Loop to start on Clip {box['number']} or unmute Clip {loop_box['number']}."
+                            ),
+                            "auto_fixable": False,
+                            "fix_action": None,
+                            "fix_target": None,
+                            "details": {
+                                "dependency_kind": "loop",
+                                "disabled_box_id": loop_box["id"],
+                                "disabled_box_number": loop_box["number"],
+                                "upstream_status": up_status,
+                            },
+                        })
+
                 # Warn (non-blocking) when an active clip explicitly pins a disabled clip.
                 if box["memory"] in ("selected", "framepack"):
                     for item in box["memories"]:
@@ -1626,7 +1651,7 @@ def run_continuity_preflight(
                             look_start = _look_scope.active_look_start(
                                 ent, (), idx, position=pin_index_by_id, scope=pin_scope
                             )
-                            for pin in _look_scope.valid_entity_pins(
+                            all_valid_pins = _look_scope.valid_entity_pins(
                                 ent,
                                 (),
                                 idx,
@@ -1634,40 +1659,43 @@ def run_continuity_preflight(
                                 scope=pin_scope,
                                 look_start=look_start,
                                 played_frames_fn=lambda src: pin_played[src],
-                            ):
-                                pin_idx = pin[1]
-                                if not boxes[pin_idx].get("disabled"):
-                                    continue
-                                pin_box = boxes[pin_idx]
-                                push({
-                                    "id": f"upstream_prerequisite_missing:disabled_entity_pin:{box['id']}<-{pin_box['id']}:{ent_id}",
-                                    "kind": "upstream_prerequisite_missing",
-                                    "severity": "warning",
-                                    "box_id": box["id"],
-                                    "box_number": box["number"],
-                                    "prev_box_id": pin_box["id"],
-                                    "prev_box_number": pin_box["number"],
-                                    "title": "Pinned Story bible clip is muted",
-                                    "message": (
-                                        f"Clip {box['number']} references {ent['name']}, whose Story bible pin targets "
-                                        f"muted (disabled) Clip {pin_box['number']} and will be skipped."
-                                    ),
-                                    "suggestion": (
-                                        f"Unmute Clip {pin_box['number']} to restore the pin for {ent['name']}, "
-                                        f"or update the Story bible pin."
-                                    ),
-                                    "auto_fixable": False,
-                                    "fix_action": None,
-                                    "fix_target": None,
-                                    "details": {
-                                        "dependency_kind": "disabled_pin",
-                                        "pin_source": "story_bible",
-                                        "entity_id": ent_id,
-                                        "entity_name": ent["name"],
-                                        "disabled_box_id": pin_box["id"],
-                                        "disabled_box_number": pin_box["number"],
-                                    },
-                                })
+                            )
+                            if not all_valid_pins:
+                                continue
+                            winning_pin = max(all_valid_pins)
+                            pin_idx = winning_pin[1]
+                            if not boxes[pin_idx].get("disabled"):
+                                continue
+                            pin_box = boxes[pin_idx]
+                            push({
+                                "id": f"upstream_prerequisite_missing:disabled_entity_pin:{box['id']}<-{pin_box['id']}:{ent_id}",
+                                "kind": "upstream_prerequisite_missing",
+                                "severity": "warning",
+                                "box_id": box["id"],
+                                "box_number": box["number"],
+                                "prev_box_id": pin_box["id"],
+                                "prev_box_number": pin_box["number"],
+                                "title": "Pinned Story bible clip is muted",
+                                "message": (
+                                    f"Clip {box['number']} references {ent['name']}, whose Story bible pin targets "
+                                    f"muted (disabled) Clip {pin_box['number']} and will be skipped."
+                                ),
+                                "suggestion": (
+                                    f"Unmute Clip {pin_box['number']} to restore the pin for {ent['name']}, "
+                                    f"or update the Story bible pin."
+                                ),
+                                "auto_fixable": False,
+                                "fix_action": None,
+                                "fix_target": None,
+                                "details": {
+                                    "dependency_kind": "disabled_pin",
+                                    "pin_source": "story_bible",
+                                    "entity_id": ent_id,
+                                    "entity_name": ent["name"],
+                                    "disabled_box_id": pin_box["id"],
+                                    "disabled_box_number": pin_box["number"],
+                                },
+                            })
 
                 for src_idx, dep_kind in _memory_source_dependencies(norm, layout, idx, plan):
                     up_box = boxes[src_idx]

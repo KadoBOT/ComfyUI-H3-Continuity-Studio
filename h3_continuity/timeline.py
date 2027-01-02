@@ -2018,7 +2018,10 @@ def active_previous_index(timeline, index, adjacent=True):
 
 
 def active_same_scene_previous(timeline, index):
-    """Nearest earlier non-disabled box index on `index`'s track within the same scene (not crossing a disabled `new_scene` cut)."""
+    """Nearest earlier non-disabled box index on `index`'s track within the same scene (not crossing a `new_scene` cut)."""
+    box = timeline.boxes[index]
+    if box.cut and box.new_scene:
+        return None
     indices = track_indices(timeline, index)
     position = indices.index(index)
     for pos in range(position - 1, -1, -1):

@@ -948,6 +948,101 @@ test('1:1 cross-language parity for disabled clips, disabled pins, and disabled 
   assert.ok(ids.includes('upstream_prerequisite_missing:disabled_entity_pin:b4<-b2:e1'));
   assert.ok(ids.includes('upstream_prerequisite_missing:disabled_continuation:b6<-b5'));
   assert.equal(rep.summary.error_count, 0);
+
+  // Disabled loop_to_start anchor: pending Clip 1 -> error; rendered Clip 1 -> warning.
+  const loopTimeline = {
+    version: 1,
+    boxes: [
+      {id: 'l1', frames: 56, prompt: 'Muted opener.', seed: 1, disabled: true},
+      {id: 'l2', frames: 56, prompt: 'Active middle.', seed: 2, cut: true, memory: 'scene'},
+      {id: 'l3', frames: 56, prompt: 'Loop closer.', seed: 3, cut: true, memory: 'scene', loop_to_start: true},
+    ],
+  };
+  const loopPendingRep = assertPythonJsParity({
+    timeline: loopTimeline,
+    steps: [{kind: 'box', id: 'l3', number: 3}],
+    box_statuses: {l1: 'pending', l2: 'done', l3: 'pending'},
+    context_frames: 39,
+  });
+  assert.deepEqual(
+    loopPendingRep.warnings.map((w) => `${w.id}:${w.severity}`),
+    ['upstream_prerequisite_missing:disabled_loop:l3<-l1:error'],
+  );
+  assert.equal(loopPendingRep.summary.error_count, 1);
+
+  const loopDoneRep = assertPythonJsParity({
+    timeline: loopTimeline,
+    steps: [{kind: 'box', id: 'l3', number: 3}],
+    box_statuses: {l1: 'done', l2: 'done', l3: 'pending'},
+    context_frames: 39,
+  });
+  assert.deepEqual(
+    loopDoneRep.warnings.map((w) => `${w.id}:${w.severity}`),
+    ['upstream_prerequisite_missing:disabled_loop:l3<-l1:warning'],
+  );
+  assert.equal(loopDoneRep.summary.error_count, 0);
+
+  // Story bible pin ranking: newer active pin suppresses older disabled pin warning.
+  const bibleActiveWins = makeBible();
+  bibleActiveWins.entities[0].pins = [{box: 'p1', frame: 10}, {box: 'p2', frame: 12}];
+  const pinActiveWinsRep = assertPythonJsParity({
+    timeline: {
+      version: 1,
+      bible: bibleActiveWins,
+      boxes: [
+        {id: 'p1', frames: 56, prompt: 'Muted old pin.', seed: 1, disabled: true, schedule: {entities: ['e1'], place: 'e3'}},
+        {id: 'p2', frames: 56, prompt: 'Active newer pin.', seed: 2, cut: true, schedule: {entities: ['e1'], place: 'e3'}},
+        {id: 'p3', frames: 56, prompt: 'Alice speaks.', seed: 3, cut: true, memory: 'cast', schedule: {entities: ['e1'], place: 'e3'}},
+      ],
+    },
+    steps: [{kind: 'box', id: 'p3', number: 3}],
+    box_statuses: {p1: 'pending', p2: 'done', p3: 'pending'},
+    context_frames: 39,
+  });
+  assert.equal(pinActiveWinsRep.warnings.length, 0);
+
+  // Multi-track cutaway (v1/v2) with retimed/reversed/trimmed/frozen disabled clips.
+  const multiTrackDisabledRep = assertPythonJsParity({
+    timeline: {
+      version: 1,
+      bible: makeBible(),
+      tracks: [{id: 'v1', type: 'video'}, {id: 'v2', type: 'video'}],
+      boxes: [
+        {id: 'v1_1', track: 'v1', start: 0, frames: 56, prompt: 'Active v1 root.', seed: 1, schedule: {entities: ['e1'], place: 'e3'}},
+        {id: 'v1_2', track: 'v1', start: 56, frames: 73, speed: 2.0, reverse: true, trim_in: 4, trim_out: 8, cut: true, disabled: true, prompt: 'Muted retimed v1.', seed: 2, schedule: {entities: ['e1'], place: 'e3'}},
+        {id: 'v1_3', track: 'v1', start: 100, frames: 56, cut: true, memory: 'framepack', prompt: 'Active v1 shot.', seed: 3, schedule: {entities: ['e1'], place: 'e3'}},
+        {id: 'v2_1', track: 'v2', start: 0, frames: 56, cut: true, disabled: true, freeze: {source_take: 'v1_1', source_frame: 10}, prompt: 'Muted frozen v2.', seed: 4, schedule: {entities: ['e1'], place: 'e3'}},
+        {id: 'v2_2', track: 'v2', start: 56, frames: 56, cut: true, memory: 'scene', prompt: 'Active v2 cutaway.', seed: 5, schedule: {entities: ['e1'], place: 'e3'}},
+      ],
+    },
+    steps: [{kind: 'box', id: 'v1_3', number: 3}, {kind: 'box', id: 'v2_2', number: 5}],
+    box_statuses: {v1_1: 'done', v1_2: 'pending', v1_3: 'pending', v2_1: 'pending', v2_2: 'pending'},
+    context_frames: 39,
+  });
+  assert.equal(multiTrackDisabledRep.warnings.length, 0);
+
+  // Empty and all-disabled timelines stay clean with 1:1 parity.
+  const emptyRep = assertPythonJsParity({
+    timeline: {version: 1, boxes: []},
+    steps: [],
+    box_statuses: {},
+    context_frames: 39,
+  });
+  assert.equal(emptyRep.warnings.length, 0);
+
+  const allDisabledRep = assertPythonJsParity({
+    timeline: {
+      version: 1,
+      boxes: [
+        {id: 'd1', frames: 56, prompt: 'Muted 1.', seed: 1, disabled: true},
+        {id: 'd2', frames: 56, prompt: 'Muted 2.', seed: 2, cut: true, disabled: true, loop_to_start: true},
+      ],
+    },
+    steps: [],
+    box_statuses: {d1: 'pending', d2: 'pending'},
+    context_frames: 39,
+  });
+  assert.equal(allDisabledRep.warnings.length, 0);
 });
 
 test('1:1 cross-language parity for retimed multi-track timelines and freeze clips', () => {

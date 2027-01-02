@@ -641,12 +641,8 @@ function buildLayout(norm) {
     }
   }
 
-  const activeTrackGroups = new Map();
-  const activePrevAny = new Array(n).fill(null);
   const activePrevSameScene = new Array(n).fill(null);
-  for (const [key, group] of trackGroups.entries()) {
-    const activeGroup = [];
-    let lastActive = null;
+  for (const group of trackGroups.values()) {
     let lastActiveInScene = null;
     for (let p = 0; p < group.length; p += 1) {
       const i = group[p];
@@ -654,26 +650,19 @@ function buildLayout(norm) {
       if (p === 0 || (b.cut && b.new_scene)) {
         lastActiveInScene = null;
       }
-      activePrevAny[i] = lastActive;
       activePrevSameScene[i] = lastActiveInScene;
       if (!b.disabled) {
-        activeGroup.push(i);
-        lastActive = i;
         lastActiveInScene = i;
       }
     }
-    activeTrackGroups.set(key, activeGroup);
   }
-  const activeFirstClipIdx = renderOrder.find((i) => !boxes[i].disabled) ?? null;
 
   return {
     isTracks,
     indexById,
     trackGroups,
-    activeTrackGroups,
     posInTrack,
     prevAny,
-    activePrevAny,
     activePrevSameScene,
     nextAny,
     prevAdj,
@@ -684,7 +673,6 @@ function buildLayout(norm) {
     starts,
     ends,
     firstClipIdx,
-    activeFirstClipIdx,
     renderOrder,
   };
 }
@@ -1832,6 +1820,38 @@ export function runContinuityPreflight(
           }
         }
 
+        // Flag disabled `loop_to_start` anchor clip (runtime requires raw first_clip_index).
+        const firstIdx = layout.firstClipIdx;
+        if (box.loop_to_start && firstIdx != null && firstIdx !== idx) {
+          const loopBox = boxes[firstIdx];
+          if (loopBox.disabled && !queuedIds.has(loopBox.id) && !seenUpstreamForBox.has(loopBox.id)) {
+            seenUpstreamForBox.add(loopBox.id);
+            const upStatus = statuses.get(loopBox.id) ?? 'done';
+            const isPending = upStatus === 'pending';
+            push({
+              id: `upstream_prerequisite_missing:disabled_loop:${box.id}<-${loopBox.id}`,
+              kind: 'upstream_prerequisite_missing',
+              severity: isPending ? 'error' : 'warning',
+              box_id: box.id,
+              box_number: box.number,
+              prev_box_id: loopBox.id,
+              prev_box_number: loopBox.number,
+              title: 'Disabled loop-to-start anchor clip',
+              message: `Clip ${box.number} loops back to Clip ${loopBox.number}, which is muted (disabled).`,
+              suggestion: `Turn off Loop to start on Clip ${box.number} or unmute Clip ${loopBox.number}.`,
+              auto_fixable: false,
+              fix_action: null,
+              fix_target: null,
+              details: {
+                dependency_kind: 'loop',
+                disabled_box_id: loopBox.id,
+                disabled_box_number: loopBox.number,
+                upstream_status: upStatus,
+              },
+            });
+          }
+        }
+
         // Warn (non-blocking) when an active clip explicitly pins a disabled clip.
         if (box.memory === 'selected' || box.memory === 'framepack') {
           for (const item of box.memories) {
@@ -1884,34 +1904,35 @@ export function runContinuityPreflight(
               const ent = norm.bible_entities.get(entId);
               if (!ent || shownByPicture(box, pinIndexById, idx, ent, pinScope)) continue;
               const {lookStart} = activeLookInfo(ent, pinIndexById, idx, pinScope);
-              for (const pin of validEntityPins(ent, pinIndexById, idx, {scope: pinScope, lookStart, played: pinPlayed})) {
-                const pinIdx = pin[1];
-                if (!boxes[pinIdx].disabled) continue;
-                const pinBox = boxes[pinIdx];
-                push({
-                  id: `upstream_prerequisite_missing:disabled_entity_pin:${box.id}<-${pinBox.id}:${entId}`,
-                  kind: 'upstream_prerequisite_missing',
-                  severity: 'warning',
-                  box_id: box.id,
-                  box_number: box.number,
-                  prev_box_id: pinBox.id,
-                  prev_box_number: pinBox.number,
-                  title: 'Pinned Story bible clip is muted',
-                  message: `Clip ${box.number} references ${ent.name}, whose Story bible pin targets muted (disabled) Clip ${pinBox.number} and will be skipped.`,
-                  suggestion: `Unmute Clip ${pinBox.number} to restore the pin for ${ent.name}, or update the Story bible pin.`,
-                  auto_fixable: false,
-                  fix_action: null,
-                  fix_target: null,
-                  details: {
-                    dependency_kind: 'disabled_pin',
-                    pin_source: 'story_bible',
-                    entity_id: entId,
-                    entity_name: ent.name,
-                    disabled_box_id: pinBox.id,
-                    disabled_box_number: pinBox.number,
-                  },
-                });
-              }
+              const allValidPins = validEntityPins(ent, pinIndexById, idx, {scope: pinScope, lookStart, played: pinPlayed});
+              const winningPin = bestEntityPin(allValidPins);
+              if (winningPin == null) continue;
+              const pinIdx = winningPin[1];
+              if (!boxes[pinIdx].disabled) continue;
+              const pinBox = boxes[pinIdx];
+              push({
+                id: `upstream_prerequisite_missing:disabled_entity_pin:${box.id}<-${pinBox.id}:${entId}`,
+                kind: 'upstream_prerequisite_missing',
+                severity: 'warning',
+                box_id: box.id,
+                box_number: box.number,
+                prev_box_id: pinBox.id,
+                prev_box_number: pinBox.number,
+                title: 'Pinned Story bible clip is muted',
+                message: `Clip ${box.number} references ${ent.name}, whose Story bible pin targets muted (disabled) Clip ${pinBox.number} and will be skipped.`,
+                suggestion: `Unmute Clip ${pinBox.number} to restore the pin for ${ent.name}, or update the Story bible pin.`,
+                auto_fixable: false,
+                fix_action: null,
+                fix_target: null,
+                details: {
+                  dependency_kind: 'disabled_pin',
+                  pin_source: 'story_bible',
+                  entity_id: entId,
+                  entity_name: ent.name,
+                  disabled_box_id: pinBox.id,
+                  disabled_box_number: pinBox.number,
+                },
+              });
             }
           }
         }
