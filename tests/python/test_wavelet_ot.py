@@ -839,6 +839,70 @@ class WaveletOTEndingAnchorTest(unittest.TestCase):
         )
         self.assertTrue(torch.equal(no_end, zero_feather))
 
+    def test_post_cut_suffix_pinned_anchors_swd_and_ortho_to_end_stats_across_full_span(self):
+        h, w = 24, 32
+        u_perp = wavelet_ot.H3_ORTHO_NULLSPACE_BASIS
+        root_ortho = torch.einsum('bthwk,ck->bcthw', torch.full((1, 5, h, w, 21), -0.30), u_perp)
+        end_ortho = torch.einsum('bthwk,ck->bcthw', torch.full((1, 5, h, w, 21), 0.30), u_perp)
+        root_lat = _latent_from_rgb_map(torch.full((1, 3, 5, h, w), -0.25)) + root_ortho
+        end_lat = _latent_from_rgb_map(torch.full((1, 3, 5, h, w), 0.25)) + end_ortho
+        r_st = wavelet_ot.compute_wavelet_phase_stats(root_lat, abs_offset=0)
+
+        t_gen = 16
+        e_st = wavelet_ot.compute_ending_head_wavelet_stats(end_lat, abs_offset=t_gen)
+        gen_lat = _latent_from_rgb_map(torch.zeros(1, 3, t_gen, h, w))
+
+        # Post-cut head extend (same_shot=False, tail_stats=None, end_feather=8):
+        # all tokens — including early lead-in tokens at distance > 8 from suffix pin — anchor strictly to end_*.
+        out_cut = wavelet_ot.stabilize_wavelet_ot(
+            gen_lat, r_st, abs_offset=0, strength=1.0,
+            tail_stats=None, end_stats=e_st, same_shot=False,
+            seam_feather=0, end_feather=protection.SEAM_FEATHER_TOKENS, seam_ramp=0, end_ramp=2,
+        )
+        luma_cut = _rgb_map_luma(_latent_to_rgb_map(out_cut)).mean(dim=(0, 2, 3))  # [16]
+        ortho_cut = torch.einsum('bcthw,ck->bkthw', out_cut.float(), u_perp).mean(dim=(0, 1, 3, 4))  # [16]
+        for k in (0, 1, 4, 7, 11, 15):
+            self.assertLess(abs(float(luma_cut[k].item()) - 0.25), 0.03)
+            self.assertLess(abs(float(ortho_cut[k].item()) - 0.30), 0.03)
+
+        # Single-token span (t_gen=1) also anchors strictly to end_* when same_shot=False.
+        e_st_1 = wavelet_ot.compute_ending_head_wavelet_stats(end_lat, abs_offset=1)
+        out_1 = wavelet_ot.stabilize_wavelet_ot(
+            _latent_from_rgb_map(torch.zeros(1, 3, 1, h, w)), r_st, abs_offset=0, strength=1.0,
+            tail_stats=None, end_stats=e_st_1, same_shot=False,
+            seam_feather=0, end_feather=protection.SEAM_FEATHER_TOKENS, seam_ramp=0, end_ramp=2,
+        )
+        luma_1 = float(_rgb_map_luma(_latent_to_rgb_map(out_1)).mean().item())
+        ortho_1 = float(torch.einsum('bcthw,ck->bkthw', out_1.float(), u_perp).mean().item())
+        self.assertLess(abs(luma_1 - 0.25), 0.03)
+        self.assertLess(abs(ortho_1 - 0.30), 0.03)
+
+        # open_ramp weighting is preserved when seam_ramp > 0 (token 0 ramps in smoothly toward end_*, never root).
+        out_ramp = wavelet_ot.stabilize_wavelet_ot(
+            gen_lat, r_st, abs_offset=0, strength=1.0,
+            tail_stats=None, end_stats=e_st, same_shot=False,
+            seam_feather=0, end_feather=protection.SEAM_FEATHER_TOKENS, seam_ramp=2, end_ramp=2,
+        )
+        luma_ramp = _rgb_map_luma(_latent_to_rgb_map(out_ramp)).mean(dim=(0, 2, 3))
+        ortho_ramp = torch.einsum('bcthw,ck->bkthw', out_ramp.float(), u_perp).mean(dim=(0, 1, 3, 4))
+        self.assertGreater(float(luma_ramp[0].item()), 0.05)
+        self.assertLess(float(luma_ramp[0].item()), float(luma_ramp[2].item()) - 0.05)
+        self.assertGreater(float(ortho_ramp[0].item()), 0.05)
+        self.assertLess(float(ortho_ramp[0].item()), float(ortho_ramp[2].item()) - 0.05)
+
+        # Contrast with same_shot=True: early lead-in tokens outside end_feather still pull toward root.
+        out_same = wavelet_ot.stabilize_wavelet_ot(
+            gen_lat, r_st, abs_offset=0, strength=1.0,
+            tail_stats=None, end_stats=e_st, same_shot=True,
+            seam_feather=0, end_feather=protection.SEAM_FEATHER_TOKENS, seam_ramp=0, end_ramp=2,
+        )
+        luma_same = _rgb_map_luma(_latent_to_rgb_map(out_same)).mean(dim=(0, 2, 3))
+        ortho_same = torch.einsum('bcthw,ck->bkthw', out_same.float(), u_perp).mean(dim=(0, 1, 3, 4))
+        self.assertLess(abs(float(luma_same[0].item()) - (-0.25)), 0.03)
+        self.assertLess(abs(float(ortho_same[0].item()) - (-0.30)), 0.03)
+        self.assertLess(abs(float(luma_same[-1].item()) - 0.25), 0.03)
+        self.assertLess(abs(float(ortho_same[-1].item()) - 0.30), 0.03)
+
     def test_patch_model_wavelet_mode_wires_end_stats_and_end_feather_only_when_ending_present(self):
         torch.manual_seed(909)
         anchor = _latent_from_rgb_map(torch.full((1, 3, 12, 4, 4), -0.10))

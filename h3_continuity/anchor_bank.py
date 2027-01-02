@@ -147,18 +147,8 @@ def _bible_index(parsed):
     return by_id, places_by_name, non_place_slots, place_slot_owners
 
 
-def _safe_look_at(entity: dict, ids: list[str], index: int, position: dict[str, int]) -> int:
-    looks = entity.get("looks")
-    if not isinstance(looks, list) or not looks:
-        return 0
-    chosen, start = 0, -1
-    for number, look in enumerate(looks, 1):
-        if not isinstance(look, dict):
-            continue
-        at = position.get(look.get("from"))
-        if at is not None and start < at <= index:
-            chosen, start = number, at
-    return chosen
+def _safe_look_at(entity: dict, ids: list[str], index: int, position: dict[str, int], scope=None) -> int:
+    return story_bible.look_at(entity, ids, index, position=position, scope=scope)
 
 
 def _safe_wording(entity: dict, look_num: int) -> str:
@@ -168,36 +158,30 @@ def _safe_wording(entity: dict, look_num: int) -> str:
     return str(entity.get("description") or "")
 
 
-def _safe_pictures_at(entity: dict, ids: list[str], index: int, position: dict[str, int]) -> tuple[str, ...]:
-    base_pics = [s for s in (entity.get("pictures") or ()) if timeline.is_picture_slot(s)]
-    looks = entity.get("looks")
-    if not isinstance(looks, list) or not looks:
-        return tuple(sorted(set(base_pics), key=timeline.slot_number))
-    chosen, start = base_pics, -1
-    for look in looks:
-        if not isinstance(look, dict):
-            continue
-        at = position.get(look.get("from"))
-        lpics = [s for s in (look.get("pictures") or ()) if timeline.is_picture_slot(s)]
-        if lpics and at is not None and start < at <= index:
-            chosen, start = lpics, at
-    return tuple(sorted(set(chosen), key=timeline.slot_number))
+def _safe_pictures_at(
+    entity: dict, ids: list[str], index: int, position: dict[str, int], scope=None
+) -> tuple[str, ...]:
+    pics = story_bible.pictures_at(
+        entity, ids, index, position=position, scope=scope, picture_filter=timeline.is_picture_slot
+    )
+    return tuple(sorted(set(pics), key=timeline.slot_number))
 
 
-def _look_compatibility_token(entity: dict, ids: list[str], index: int, position: dict[str, int]) -> tuple:
+def _look_compatibility_token(
+    entity: dict, ids: list[str], index: int, position: dict[str, int], scope=None
+) -> tuple:
     """Return a hashable look token matching identical `look_at` indices and look reverts with identical wording+pictures."""
-    looks = entity.get("looks")
-    if not isinstance(looks, list) or not looks:
-        return ("look", 0)
-    look_num = _safe_look_at(entity, ids, index, position)
+    look_num = _safe_look_at(entity, ids, index, position, scope=scope)
     desc = _norm_text(_safe_wording(entity, look_num))
-    pics = _safe_pictures_at(entity, ids, index, position)
+    pics = _safe_pictures_at(entity, ids, index, position, scope=scope)
     if desc or pics:
         return ("sig", desc, pics)
     return ("look", look_num)
 
 
-def _place_identity(parsed, index: int, ids: list[str], position: dict[str, int], bible_info) -> tuple | None:
+def _place_identity(
+    parsed, index: int, ids: list[str], position: dict[str, int], bible_info, scope=None
+) -> tuple | None:
     """Return `(place_key, look_token, entity_or_none)` for box `index`, or `None` when unset."""
     by_id, places_by_name, _, _ = bible_info
     story_list = getattr(parsed, "story", ()) or ()
@@ -231,7 +215,7 @@ def _place_identity(parsed, index: int, ids: list[str], position: dict[str, int]
         # Only accept bible entities that represent places (ignore accidental character ID in malformed data).
         if entity.get("kind") not in (None, "place"):
             return None
-        look_tok = _look_compatibility_token(entity, ids, index, position)
+        look_tok = _look_compatibility_token(entity, ids, index, position, scope=scope)
         return (("entity", entity["id"]), look_tok, entity)
     return (("name", norm), ("look", 0), None)
 
@@ -302,7 +286,9 @@ def _prompt_binds_slot_as_environment(full_prompt: str, slot: str) -> bool:
     return False
 
 
-def _env_plate_keys(parsed, index: int, ids: list[str], position: dict[str, int], bible_info) -> list[tuple]:
+def _env_plate_keys(
+    parsed, index: int, ids: list[str], position: dict[str, int], bible_info, scope=None
+) -> list[tuple]:
     """Return ordered, deduplicated environment/location `@imageN` plate keys active on box `index`."""
     _, _, non_place_slots, place_slot_owners = bible_info
     box = parsed.boxes[index]
@@ -379,9 +365,9 @@ def _env_plate_keys(parsed, index: int, ids: list[str], position: dict[str, int]
     for slot in mentioned_images:
         if slot in place_slot_owners:
             ent = place_slot_owners[slot]
-            active_pics = _safe_pictures_at(ent, ids, index, position)
+            active_pics = _safe_pictures_at(ent, ids, index, position, scope=scope)
             if slot in active_pics or not ent.get("looks"):
-                look_tok = _look_compatibility_token(ent, ids, index, position)
+                look_tok = _look_compatibility_token(ent, ids, index, position, scope=scope)
                 add_key(("env_plate", slot, _slot_revision_sig(parsed, index, slot), look_tok))
 
     # 3. Structured `prompt_spec` `role == "environment"` sources.
@@ -469,6 +455,7 @@ class LocationAnchorBank:
         parsed = self.parsed
         ids = [b.id for b in parsed.boxes]
         position = {bid: idx for idx, bid in enumerate(ids)}
+        scope = story_bible.track_scope(parsed)
         bible_info = _bible_index(parsed)
         _, places_by_name, _, _ = bible_info
         place_names = set(places_by_name)
@@ -482,9 +469,9 @@ class LocationAnchorBank:
                 self.place_identities[idx] = None
                 continue
             box = parsed.boxes[idx]
-            place_info = _place_identity(parsed, idx, ids, position, bible_info)
+            place_info = _place_identity(parsed, idx, ids, position, bible_info, scope=scope)
             self.place_identities[idx] = place_info
-            plate_keys = _env_plate_keys(parsed, idx, ids, position, bible_info)
+            plate_keys = _env_plate_keys(parsed, idx, ids, position, bible_info, scope=scope)
 
             chain = timeline.continuation_chain(parsed, idx)
             prior_root: int | None = None
@@ -503,7 +490,7 @@ class LocationAnchorBank:
                 prior_root = None
             elif box.new_scene:
                 matched = self._match_returning_location(
-                    idx, pos, indices, track_order, ids, position, place_info, plate_keys, place_names
+                    idx, pos, indices, track_order, ids, position, place_info, plate_keys, place_names, scope=scope
                 )
                 if matched is not None:
                     prior_root = matched.root_index
@@ -573,6 +560,7 @@ class LocationAnchorBank:
         place_info: tuple | None,
         plate_keys: list[tuple],
         place_names: set[str],
+        scope=None,
     ) -> LocationAnchor | None:
         parsed = self.parsed
         box = parsed.boxes[idx]
@@ -586,10 +574,15 @@ class LocationAnchorBank:
             for order, pin in enumerate(place_ent.get("pins") or ()):
                 if not isinstance(pin, dict):
                     continue
-                t_idx = position.get(pin.get("box"))
+                pin_box = pin.get("box")
+                if not isinstance(pin_box, str):
+                    continue
+                t_idx = position.get(pin_box)
                 if t_idx is None or track_order.get(t_idx, pos) >= pos:
                     continue
-                if _look_compatibility_token(place_ent, ids, t_idx, position) != cur_look_tok:
+                if not story_bible.in_look_window(t_idx, idx, None, scope=scope):
+                    continue
+                if _look_compatibility_token(place_ent, ids, t_idx, position, scope=scope) != cur_look_tok:
                     continue
                 canon = self.canonical_roots.get(t_idx, t_idx)
                 if not _box_is_imported(parsed, canon, self.entries):
@@ -830,6 +823,10 @@ def _trace_manifest_scene_root(folder: str, manifest: dict, entry: dict | None):
     segments = manifest.get("segments") or ()
     by_box = {store.box_of(e): e for e in segments if isinstance(e, dict) and store.box_of(e)}
     by_created = {e.get("created"): e for e in segments if isinstance(e, dict) and e.get("created")}
+    for e in segments:
+        if isinstance(e, dict):
+            for alias in store.video_lineage_ids(e):
+                by_created.setdefault(alias, e)
 
     cur = entry
     visited = set()
