@@ -1575,8 +1575,11 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
         check_cancel()
     spec = delivery or media.resolve_delivery_spec(None, default_crf=crf, check_available=False)
     effective_crf = spec['crf'] if spec.get('crf') is not None else crf
-    key = fingerprint(folder, parsed, manifest, mode, effective_crf, quality=quality,
-                      active_bridges=active_bridges, delivery=spec)
+    try:
+        key = fingerprint(folder, parsed, manifest, mode, effective_crf, quality=quality,
+                          active_bridges=active_bridges, delivery=spec)
+    except ValueError as error:
+        return None, False, str(error)
     record_key = _record_key(mode, quality) if spec.get('is_default_mp4', True) else 'track_delivery'
     saved = manifest.get(record_key)
     if (saved and saved.get('sources') == key and os.path.isfile(os.path.join(folder, saved['file']))

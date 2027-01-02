@@ -7,9 +7,9 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
-import { classifyRenderFailure, estimateRemainingMs, formatDuration, formatRenderFailureForCopy, liveBadge, normalizeRenderFailure, progressText, watchStatus } from './h3c_render_watch.mjs?v=c53d8b491e31';
-import { isBatchActive, isBatchFailed, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=cc460a3635f8';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=a412c0ce29bf';
+import { classifyRenderFailure, estimateRemainingMs, formatDuration, formatRenderFailureForCopy, liveBadge, normalizeRenderFailure, progressText, watchStatus } from './h3c_render_watch.mjs?v=d0f0d995ed54';
+import { isBatchActive, isBatchFailed, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=4c2258147f68';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=0f449b65b589';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=a105cc5694a8';
 import { formatCastChanges } from './h3c_story_client.mjs?v=db42e5830af3';

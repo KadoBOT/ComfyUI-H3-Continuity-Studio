@@ -5741,6 +5741,25 @@
       "description": "Fetch an image from ComfyUI /view, RefMod thumbnail, or managed asset/artifact and return MCP ImageContent + metadata."
     },
     {
+      "name": "h3_vram_estimate",
+      "category": "timeline",
+      "category_label": "Timeline & render",
+      "routes": [
+        "POST /h3c/timeline/vram/estimate"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "prompt",
+        "partial_execution_targets",
+        "workload",
+        "timing"
+      ],
+      "description": "Estimate live GPU VRAM headroom, OOM risk tier, resident local LLM state, and pre-render duration without queueing GPU work."
+    },
+    {
       "name": "h3_media_pool_list",
       "category": "library",
       "category_label": "Library Manager",
@@ -5928,6 +5947,7 @@
           "h3_save_project",
           "h3_timeline_edit",
           "h3_plan_video",
+          "h3_vram_estimate",
           "h3_render_video"
         ],
         "source": "guide/build/video-layers.md"
@@ -6412,7 +6432,7 @@
         "source": "docs/MCP.md"
       }
     },
-    "route_count": 155
+    "route_count": 157
   },
   "guided": {
     "goals": [
@@ -6652,7 +6672,7 @@
       {
         "id": "ai_automation",
         "title": "AI agent automation",
-        "subtitle": "Drive Studio headlessly via h3c-mcp (91 typed tools) or the Timeline HTTP API.",
+        "subtitle": "Drive Studio headlessly via h3c-mcp (92 typed tools) or the Timeline HTTP API.",
         "recommended_view": "mcp_api",
         "nodes": [
           "H3C_Timeline",
@@ -6893,7 +6913,7 @@
         "id": "mcp_api",
         "name": "Headless MCP / HTTP API",
         "best_for": "AI agents, scripted batch pipelines, automated story/prompt authoring, and CI checks",
-        "layout": "91 typed h3_* stdio MCP tools and Timeline API v1 endpoints operating directly on Studio projects",
+        "layout": "92 typed h3_* stdio MCP tools and Timeline API v1 endpoints operating directly on Studio projects",
         "prompts": "Structured prompt_spec v1 JSON via h3_prompt_fields, h3_prompt_convert, and h3_prompt_assist",
         "bridges_layers": "Full timeline & bridge schema edits via h3_timeline_edit + h3_story_draft",
         "audio_text": "Upload/inspect audio, timed_text, audio_windows, and pin_target_audio via h3_upload_media & h3_timeline_edit",

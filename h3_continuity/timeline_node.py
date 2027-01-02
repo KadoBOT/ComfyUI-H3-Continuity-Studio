@@ -443,6 +443,8 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                     })
                     if partial and partial.get("mastering"):
                         video_export["mastering"] = partial["mastering"]
+                elif export_error and not video_export.get("error"):
+                    video_export["error"] = export_error
             if not current and not unchecked and soundtrack is not None and video_export["mode"] == "none":
                 so_far_placed = store.placed(view, so_far_count) if so_far_count >= 1 else []
                 can_build_sf = (so_far_count >= 1 and len(so_far_placed) == so_far_count
@@ -466,10 +468,12 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
         movie_seconds = store.sequence_seconds(joined, spliced)
         if loop_trim and complete and movie_seconds > 1 / timing.FPS:
             movie_seconds -= 1 / timing.FPS
+        missing_audio = audio_tracks.missing_slots(parsed)
         status = rules.status_payload(name, parsed, segments, next_index, thumb, full_video,
                                       movie_seconds, done, kept,
                                       missing_indices=missing,
-                                      prerequisite_reasons=prereq_reasons)
+                                      prerequisite_reasons=prereq_reasons,
+                                      missing_audio_slots=missing_audio)
         status["complete"] = bool(complete)
         if building and (full_video is None or (video_export and video_export.get("building_quality") == "master")):
             status["full_video_building"] = True

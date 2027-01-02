@@ -14,10 +14,10 @@ import {ColorInspector} from './h3c_color_inspector.mjs?v=38cd3768f2d5';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import * as model from './h3c_timeline_model.mjs?v=8d5e03757ae6';
 import * as videoLayers from './h3c_layers.mjs?v=8d5e03757ae6';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=344461897681';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=9f67666dd58a';
 import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=8d5e03757ae6';
 import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=54ced38d6034';
-import {StillBatchControl} from './h3c_still_batch.mjs?v=a412c0ce29bf';
+import {StillBatchControl} from './h3c_still_batch.mjs?v=0f449b65b589';
 import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=a959653b1cf2';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=30be713334be';
 import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=6f629798d5c1';
@@ -39,9 +39,10 @@ import { formatCastChanges } from './h3c_story_client.mjs?v=db42e5830af3';
 import { createContinuityBadge, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=d8a758463356';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=b6c337ab4125';
 import { hasMediaPoolDrag, parseMediaPoolDrag, insertMediaPoolAsset } from './h3c_media_pool.mjs?v=1ac978ec32fb';
-import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=274f601e8517';
-import { openContinuityPreflightDialog, runContinuityPreflight } from './h3c_continuity_preflight.mjs?v=c6d7d973cecf';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=3ada7a1c6b0a';
+import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=be4dcbf7db55';
+import { openContinuityPreflightDialog, runContinuityPreflight } from './h3c_continuity_preflight.mjs?v=364833cbd368';
+import { loadRenderStepTiming } from './h3c_render_watch.mjs?v=d0f0d995ed54';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=4c7cf5d96e65';
 import { applyCutawayRecipe, cutawayBlockedReason, openCutawayAssistantDialog } from './h3c_cutaway_assistant.mjs?v=82394d7a2c76';
 import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=106e07ec7488';
 import { TimelineIndex } from './h3c_timeline_index.mjs?v=69f9f1aab01b';
@@ -495,6 +496,10 @@ const CSS = `
 .h3ct-audio-video { position: absolute; inset: 0 auto 0 0; border-right: 1px dashed #aaa; background: #283339; }
 .h3ct-audio-clip { position: absolute; height: 44px; top: 2px; min-width: 4px; border: 1px solid #72b8ad;
   background: #205d54; border-radius: 3px; cursor: grab; touch-action: none; user-select: none; overflow: hidden; isolation: isolate; }
+.h3ct-audio-clip.missing { border-color: #d9a04a; background: #3b2a17; }
+.h3ct-audio-missing-bar { position: absolute; left: 9px; bottom: 2px; z-index: 4; display: inline-flex; align-items: center; gap: 4px; max-width: calc(100% - 18px); }
+.h3ct-audio-missing-bar .h3ct-missing-badge { margin-left: 0; white-space: nowrap; }
+.h3ct-audio-clip .h3ct-tile-relink { position: relative; margin: 0; padding: 1px 6px; min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); z-index: 4; white-space: nowrap; }
 .h3ct-audio-clip.disabled,
 .h3ct-audio-lane.is-muted .h3ct-audio-clip,
 .h3ct-audio-lane.is-dimmed .h3ct-audio-clip { background: #1f272b; border-color: #5c7078; border-style: dashed; }
@@ -5867,11 +5872,14 @@ export class TimelineEditor {
       contextFrames,
       boxStatuses,
     });
-    if (!report?.warnings?.length) {
-      return { action: 'proceed', steps: normalizedSteps, report };
-    }
-    return (async () => {
-      if (manageBatchBusy) {
+    const estimateVramFn = typeof this.host?.estimateVram === 'function'
+      ? (payload) => this.host.estimateVram(payload)
+      : null;
+    const releaseLocalLlmFn = typeof this.host?.releaseLocalLlm === 'function'
+      ? () => this.host.releaseLocalLlm()
+      : null;
+    const openPreflight = (initialVramEstimate = null, ownsBatchBusy = manageBatchBusy) => (async () => {
+      if (ownsBatchBusy) {
         this.batchBusy = true;
         this.expandedTimeline?.syncQueuingState?.();
         this.renderHead();
@@ -5887,16 +5895,73 @@ export class TimelineEditor {
           editor: this,
           canMutateTimeline: !this.readOnly?.length,
           allowUpstreamPromotion: Boolean(allowUpstreamPromotion),
+          estimateVram: estimateVramFn,
+          initialVramEstimate,
+          releaseLocalLlm: releaseLocalLlmFn,
         });
         return result ?? { action: 'cancel', steps: normalizedSteps };
       } finally {
-        if (manageBatchBusy) {
+        if (ownsBatchBusy) {
           this.batchBusy = false;
           this.expandedTimeline?.syncQueuingState?.();
           this.renderHead();
         }
       }
     })();
+    if (!report?.warnings?.length) {
+      if (!estimateVramFn) {
+        return { action: 'proceed', steps: normalizedSteps, report };
+      }
+      return (async () => {
+        if (manageBatchBusy) {
+          this.batchBusy = true;
+          this.expandedTimeline?.syncQueuingState?.();
+          this.renderHead();
+        }
+        try {
+          const queuedIds = new Set(
+            normalizedSteps.filter((s) => s && s.kind === 'box' && typeof s.id === 'string').map((s) => s.id),
+          );
+          let totalFrames = 0;
+          let maxClipFrames = 0;
+          for (const clip of this.state.boxes) {
+            if (!clip || clip.imported === true || clip.disabled === true) continue;
+            if (queuedIds.size > 0 && !queuedIds.has(clip.id)) continue;
+            const frames = Number(clip.frames);
+            if (Number.isFinite(frames) && frames > 0) {
+              totalFrames += frames;
+              if (frames > maxClipFrames) maxClipFrames = frames;
+            }
+          }
+          let vramEst = null;
+          try {
+            vramEst = await estimateVramFn({
+              workload: {
+                step_count: normalizedSteps.length,
+                total_frames: totalFrames,
+                max_clip_frames: maxClipFrames,
+                is_video: true,
+                vae_chunking: false,
+              },
+              timing: loadRenderStepTiming(),
+            });
+          } catch {
+            vramEst = null;
+          }
+          if (vramEst && (vramEst.risk === 'tight' || vramEst.risk === 'high_risk')) {
+            return await openPreflight(vramEst, false);
+          }
+          return { action: 'proceed', steps: normalizedSteps, report };
+        } finally {
+          if (manageBatchBusy) {
+            this.batchBusy = false;
+            this.expandedTimeline?.syncQueuingState?.();
+            this.renderHead();
+          }
+        }
+      })();
+    }
+    return openPreflight(null);
   }
 
   async queue() {
@@ -5982,7 +6047,20 @@ export class TimelineEditor {
       }
       if (rerenderAll) {
         if (!preflight.plan.rendered_items?.length && !preflight.plan.steps?.length) return;
-        result = await openBatchRenderDialog({plan: preflight.plan, mode: 'rerender_all', opener});
+        result = await openBatchRenderDialog({
+          plan: preflight.plan,
+          mode: 'rerender_all',
+          opener,
+          timeline: this.state,
+          editor: this,
+          onTimelineMutated: () => { preflight.refreshSnapshot?.(); },
+          estimateVram: typeof this.host?.estimateVram === 'function'
+            ? (payload) => this.host.estimateVram(payload)
+            : null,
+          releaseLocalLlm: typeof this.host?.releaseLocalLlm === 'function'
+            ? () => this.host.releaseLocalLlm()
+            : null,
+        });
         if (!result || result.action === 'cancel') return;
         if (typeof preflight.isUnchanged === 'function' && !preflight.isUnchanged()) {
           this.setStatus({ok: false, error: 'The Timeline changed while reviewing the batch; press Render again.'});
@@ -5992,7 +6070,19 @@ export class TimelineEditor {
         fallbackRemaining = this.remaining();
         if (!fallbackRemaining) return;
       } else {
-        result = await openBatchRenderDialog({plan: preflight.plan, opener});
+        result = await openBatchRenderDialog({
+          plan: preflight.plan,
+          opener,
+          timeline: this.state,
+          editor: this,
+          onTimelineMutated: () => { preflight.refreshSnapshot?.(); },
+          estimateVram: typeof this.host?.estimateVram === 'function'
+            ? (payload) => this.host.estimateVram(payload)
+            : null,
+          releaseLocalLlm: typeof this.host?.releaseLocalLlm === 'function'
+            ? () => this.host.releaseLocalLlm()
+            : null,
+        });
         if (!result || result.action === 'cancel') return;
         if (typeof preflight.isUnchanged === 'function' && !preflight.isUnchanged()) {
           this.setStatus({ok: false, error: 'The Timeline changed while reviewing the batch; press Render again.'});
@@ -6060,6 +6150,15 @@ export class TimelineEditor {
         mode: 'selected',
         initialSelectedIds: ids,
         opener,
+        timeline: this.state,
+        editor: this,
+        onTimelineMutated: () => { preflight.refreshSnapshot?.(); },
+        estimateVram: typeof this.host?.estimateVram === 'function'
+          ? (payload) => this.host.estimateVram(payload)
+          : null,
+        releaseLocalLlm: typeof this.host?.releaseLocalLlm === 'function'
+          ? () => this.host.releaseLocalLlm()
+          : null,
       });
       if (!result || result.action === 'cancel') return;
       if (typeof preflight.isUnchanged === 'function' && !preflight.isUnchanged()) {
