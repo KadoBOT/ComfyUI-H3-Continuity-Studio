@@ -274,7 +274,13 @@ def _last_frame_stamp(folder, entry):
 
 
 def _pixel_source_path(folder, entry, pin):
-    if isinstance(pin, dict) and pin.get('closing') and not pin.get('patch_mode') and not pin.get('patches'):
+    if (
+        isinstance(pin, dict)
+        and not pin.get('patch_mode')
+        and not pin.get('patches')
+        and type(pin.get('moment')) is int
+        and pin.get('moment') == max(0, store.played_frames(entry) - 1)
+    ):
         last_png = _last_frame_path(folder, entry)
         if last_png is not None:
             return last_png, True
@@ -377,8 +383,15 @@ def sources(body):
             if box not in box_index_by_id:
                 continue
             entry_box_idx = box_index_by_id[box]
-            moment = frame - int(bool(entry.get('context_frames'))) if box == body['box'] else store.played_frames(entry) - 1
-            moment = min(max(0, moment), store.played_frames(entry) - 1)
+            entry_played = max(1, store.played_frames(entry))
+            entry_speed, entry_reverse, _ = still_continuity._clip_retiming(parsed, entry_box_idx)
+            if box == body['box']:
+                moment = min(max(0, frame - int(bool(entry.get('context_frames')))), entry_played - 1)
+            else:
+                trim_in, trim_end = still_continuity._trim_window(parsed, entry_box_idx, entry_played)
+                moment = rules.map_retimed_playback_frame(
+                    0, trim_in, trim_end, entry_speed, entry_reverse, delivered=1, closing=True
+                )
             covering, patch_records, single_eligible = still_continuity._resolve_frame_patches(
                 folder, parsed, manifest, entry_box_idx, entry, moment
             )
@@ -410,7 +423,8 @@ def sources(body):
                     except ValueError:
                         continue
             pin = dict(sequence=name, box=box, take=_take(entry), created=entry.get('created'),
-                       layout=(entry.get('timeline') or {}).get('layout'), latent_stamp=stamp, moment=moment)
+                       layout=(entry.get('timeline') or {}).get('layout'), latent_stamp=stamp, moment=moment,
+                       speed=entry_speed, reverse=entry_reverse)
             if pixel_stamp is not None:
                 pin['pixel_stamp'] = pixel_stamp
             if patch_mode is not None:
@@ -470,6 +484,9 @@ def resolve_pin(body, pin):
     box_idx = next((i for i, box in enumerate(parsed.boxes) if box.id == pin.get('box')), None)
     if pin.get('sequence') != name or box_idx is None:
         raise ValueError(label + ' belongs to another sequence or missing box')
+    from . import still_continuity
+    if not still_continuity._pin_retiming_matches(parsed, box_idx, pin):
+        raise ValueError(label + ' changed after selection')
     video_id = pin.get('video_id') or pin.get('layer')
     is_layer = bool(video_id) and video_id != pin.get('box')
     if is_layer:
@@ -589,7 +606,7 @@ def resolve_pin(body, pin):
             try:
                 actual = _stamp(directory, entry, True)
             except ValueError:
-                if pin.get('closing'):
+                if moment == max(0, store.played_frames(entry) - 1):
                     actual = _last_frame_stamp(directory, entry)
                 else:
                     raise
