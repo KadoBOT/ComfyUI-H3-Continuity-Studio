@@ -618,6 +618,196 @@ class PostExportVerificationTest(unittest.TestCase):
                 for box_id in ("b3", "b4", "b5"):
                     self.assertIn("exposure_jump", {i["kind"] for i in results[box_id]["issues"]}, box_id)
 
+    def test_continuous_boundaries_same_scene_new_scene_and_broken_chain_continuations(self):
+        from h3_continuity import continuous_decode
+
+        b1 = rules.Box(id="b1", frames=24, prompt="", cut=False, seed=1, first="", last="", new_scene=False)
+        b2 = rules.Box(id="b2", frames=24, prompt="", cut=True, seed=2, first="", last="", new_scene=False)
+        b3 = rules.Box(id="b3", frames=24, prompt="", cut=False, seed=3, first="", last="", new_scene=False)
+        b4 = rules.Box(id="b4", frames=24, prompt="", cut=False, seed=4, first="", last="", new_scene=False)
+        b5 = rules.Box(id="b5", frames=24, prompt="", cut=False, seed=5, first="", last="", new_scene=False)
+        b6 = rules.Box(id="b6", frames=24, prompt="", cut=True, seed=6, first="", last="", new_scene=True)
+        tl = rules.Timeline(prompt="", boxes=[b1, b2, b3, b4, b5, b6])
+
+        # Build entries that trigger every partition_scenes split condition:
+        # - seg 2: same-scene cut (ctx=0, cut=True, new_scene=False)
+        # - seg 3: trim_break continuation (prev played 20 != 24 full new, ctx=22)
+        # - seg 4: lineage_break continuation (carried_from != prev created, ctx=22)
+        # - seg 5: res_break continuation (latent_width changed, ctx=22)
+        # - seg 6: genuine new-scene cut (ctx=0, cut=True, new_scene=True)
+        entries = [
+            {
+                "index": 1, "frames": 24, "played": 24, "context_frames": 0,
+                "created": "2026-12-27T10:00:01", "latent_width": 32, "latent_height": 18,
+                "timeline": {"box": "b1", "cut": False, "new_scene": False},
+            },
+            {
+                "index": 2, "frames": 24, "played": 20, "context_frames": 0,
+                "created": "2026-12-27T10:00:02", "latent_width": 32, "latent_height": 18,
+                "timeline": {"box": "b2", "cut": True, "new_scene": False},
+            },
+            {
+                "index": 3, "frames": 46, "played": 24, "context_frames": 22,
+                "created": "2026-12-27T10:00:03", "carried_from": "2026-12-27T10:00:02",
+                "latent_width": 32, "latent_height": 18,
+                "timeline": {"box": "b3", "cut": False, "new_scene": False},
+            },
+            {
+                "index": 4, "frames": 46, "played": 24, "context_frames": 22,
+                "created": "2026-12-27T10:00:04", "carried_from": "2026-12-27T09:59:59",
+                "latent_width": 32, "latent_height": 18,
+                "timeline": {"box": "b4", "cut": False, "new_scene": False},
+            },
+            {
+                "index": 5, "frames": 46, "played": 24, "context_frames": 22,
+                "created": "2026-12-27T10:00:05", "carried_from": "2026-12-27T10:00:04",
+                "latent_width": 40, "latent_height": 22,
+                "timeline": {"box": "b5", "cut": False, "new_scene": False},
+            },
+            {
+                "index": 6, "frames": 24, "played": 24, "context_frames": 0,
+                "created": "2026-12-27T10:00:06", "latent_width": 40, "latent_height": 22,
+                "timeline": {"box": "b6", "cut": True, "new_scene": True},
+            },
+        ]
+        runs = continuous_decode.partition_scenes(entries)
+        scene_start_indices = {int(s.entries[0]["index"]) for s in runs if s.entries}
+        self.assertEqual(scene_start_indices, {1, 2, 3, 4, 5, 6})
+
+        expected = {
+            "b2": (True, False),   # same-scene cut
+            "b3": (True, True),    # trim_break continuation
+            "b4": (True, True),    # lineage_break continuation
+            "b5": (True, True),    # res_break continuation
+            "b6": (False, False),  # genuine new-scene cut
+        }
+
+        # 1. Timeline-backed export (Studio)
+        tb = export_seams.boundaries_from_continuous_entries(
+            entries, timeline=tl, scene_start_indices=scene_start_indices
+        )
+        self.assertEqual({b["box_id"]: (b["same_scene"], b["continuous"]) for b in tb}, expected)
+
+        # 2. Manifest-only export (standalone H3C_ExportContinuousLatent)
+        mb = export_seams.boundaries_from_continuous_entries(
+            entries, scene_start_indices=scene_start_indices
+        )
+        self.assertEqual({b["box_id"]: (b["same_scene"], b["continuous"]) for b in mb}, expected)
+
+        # 3. Timeline takes precedence over stale/missing manifest flags
+        stale_entries = [
+            {"index": 1, "played": 24, "context_frames": 0, "timeline": {"box": "b1"}},
+            {"index": 2, "played": 20, "context_frames": 0, "timeline": {"box": "b2", "cut": True, "new_scene": True}},
+            {"index": 3, "played": 24, "context_frames": 22, "timeline": {"box": "b3", "cut": True, "new_scene": True}},
+            {"index": 6, "played": 24, "context_frames": 0, "timeline": {"box": "b6"}},
+        ]
+        pb = export_seams.boundaries_from_continuous_entries(
+            stale_entries, timeline=tl, scene_start_indices={1, 2, 3, 6}
+        )
+        self.assertEqual(
+            {b["box_id"]: (b["same_scene"], b["continuous"]) for b in pb},
+            {"b2": (True, False), "b3": (True, True), "b6": (False, False)},
+        )
+
+        # 4. Legacy manifests without cut/new_scene and no timeline default to same_scene=True,
+        #    continuous=bool(context_frames) instead of letting scene_start_indices force False.
+        legacy_entries = [
+            {"index": 1, "played": 24, "context_frames": 0, "timeline": {"box": "b1"}},
+            {"index": 2, "played": 24, "context_frames": 0, "timeline": {"box": "b2"}},
+            {"index": 3, "played": 24, "context_frames": 22, "timeline": {"box": "b3"}},
+        ]
+        lb = export_seams.boundaries_from_continuous_entries(legacy_entries, scene_start_indices={1, 2, 3})
+        self.assertEqual(
+            {b["box_id"]: (b["same_scene"], b["continuous"]) for b in lb},
+            {"b2": (True, False), "b3": (True, True)},
+        )
+
+    def test_continuous_export_seams_verify_same_scene_cut_and_broken_chain_defects(self):
+        def _moving_bar(x_pos, *, bar_w=12):
+            arr = np.full((H, W, 3), 60, dtype=np.uint8)
+            x0 = int(x_pos) % W
+            for dx in range(bar_w):
+                arr[:, (x0 + dx) % W, :] = 220
+            return arr
+
+        def _checkerboard(phase=0):
+            yy, xx = np.indices((H, W))
+            mask = (((yy // 8) + (xx // 8) + phase) % 2) == 0
+            arr = np.where(mask[..., None], 230, 25).astype(np.uint8)
+            return np.repeat(arr, 3, axis=2)
+
+        sr = 24000
+        fps = 24
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # A. Same-scene cut (cut=True, new_scene=False) emits exposure_jump & chroma_shift,
+            #    while genuine new-scene cut (cut=True, new_scene=True) suppresses them.
+            neutral_dark = _solid(90, 90, 90)
+            warm_bright = _solid(225, 165, 95)
+            frames_cut = [neutral_dark] * 24 + [warm_bright] * 24 + [neutral_dark] * 24
+            mp4_cut = os.path.join(tmp, "cut_seams.mp4")
+            _write_test_mp4(mp4_cut, frames_cut, fps=fps, audio=_sine_wave(3 * sr, sr, freq=220.0, amp=0.15), sample_rate=sr)
+
+            b1 = rules.Box(id="b1", frames=24, prompt="", cut=False, seed=1, first="", last="", new_scene=False)
+            b2 = rules.Box(id="b2", frames=24, prompt="", cut=True, seed=2, first="", last="", new_scene=False)
+            b3 = rules.Box(id="b3", frames=24, prompt="", cut=True, seed=3, first="", last="", new_scene=True)
+            tl_cut = rules.Timeline(prompt="", boxes=[b1, b2, b3])
+            entries_cut = [
+                {"index": 1, "played": 24, "context_frames": 0, "timeline": {"box": "b1", "cut": False, "new_scene": False}},
+                {"index": 2, "played": 24, "context_frames": 0, "timeline": {"box": "b2", "cut": True, "new_scene": False}},
+                {"index": 3, "played": 24, "context_frames": 0, "timeline": {"box": "b3", "cut": True, "new_scene": True}},
+            ]
+            for timeline_arg in (tl_cut, None):
+                built = export_seams.boundaries_from_continuous_entries(
+                    entries_cut, timeline=timeline_arg, scene_start_indices={1, 2, 3}
+                )
+                res, meta = export_seams.verify_export_seams(mp4_cut, built, export_kind="continuous_latent")
+                self.assertEqual(meta["status"], "ok")
+                b2_kinds = {i["kind"] for i in res["b2"]["issues"]}
+                self.assertIn("exposure_jump", b2_kinds)
+                self.assertIn("chroma_shift", b2_kinds)
+                self.assertNotIn("seam_freeze", b2_kinds)
+                self.assertNotIn("speed_ratio", b2_kinds)
+                self.assertNotIn("contrast_flash", b2_kinds)
+                b3_video_kinds = {i["kind"] for i in res["b3"]["issues"] if i["category"] in ("video", "chroma")}
+                self.assertEqual(b3_video_kinds, set())
+
+            # B. Broken-chain continuation (seg 2 in scene_start_indices) runs freeze, speed, and flash checks.
+            cont_entries = [
+                {"index": 1, "played": 24, "context_frames": 0, "timeline": {"box": "b1", "cut": False, "new_scene": False}},
+                {"index": 2, "played": 24, "context_frames": 22, "timeline": {"box": "b2", "cut": False, "new_scene": False}},
+            ]
+            cont_boundaries = export_seams.boundaries_from_continuous_entries(
+                cont_entries, scene_start_indices={1, 2}
+            )
+            self.assertTrue(cont_boundaries[0]["same_scene"])
+            self.assertTrue(cont_boundaries[0]["continuous"])
+
+            # B1. Synthetic seam_freeze (moving bar repeats the boundary frame once)
+            before_freeze = [_moving_bar(i * 3) for i in range(24)]
+            after_freeze = [_moving_bar(23 * 3)] + [_moving_bar((24 + i) * 3) for i in range(23)]
+            mp4_freeze = os.path.join(tmp, "cont_freeze.mp4")
+            _write_test_mp4(mp4_freeze, before_freeze + after_freeze, fps=fps, audio=_sine_wave(2 * sr, sr, amp=0.15), sample_rate=sr)
+            res_f, _ = export_seams.verify_export_seams(mp4_freeze, cont_boundaries, export_kind="continuous_latent")
+            self.assertIn("seam_freeze", {i["kind"] for i in res_f["b2"]["issues"]})
+
+            # B2. Synthetic speed_ratio (1 px/frame before seam -> 6 px/frame after seam)
+            before_speed = [_moving_bar(i * 1) for i in range(24)]
+            after_speed = [_moving_bar(24 + i * 6) for i in range(24)]
+            mp4_speed = os.path.join(tmp, "cont_speed.mp4")
+            _write_test_mp4(mp4_speed, before_speed + after_speed, fps=fps, audio=_sine_wave(2 * sr, sr, amp=0.15), sample_rate=sr)
+            res_s, _ = export_seams.verify_export_seams(mp4_speed, cont_boundaries, export_kind="continuous_latent")
+            self.assertIn("speed_ratio", {i["kind"] for i in res_s["b2"]["issues"]})
+
+            # B3. Synthetic contrast_flash (high-contrast checkerboard drops to flat gray on after_frames[0])
+            chk = _checkerboard(0)
+            before_flash = [chk for _ in range(24)]
+            after_flash = [_solid(128, 128, 128)] + [chk for _ in range(23)]
+            mp4_flash = os.path.join(tmp, "cont_flash.mp4")
+            _write_test_mp4(mp4_flash, before_flash + after_flash, fps=fps, audio=_sine_wave(2 * sr, sr, amp=0.15), sample_rate=sr)
+            res_c, _ = export_seams.verify_export_seams(mp4_flash, cont_boundaries, export_kind="continuous_latent")
+            self.assertIn("contrast_flash", {i["kind"] for i in res_c["b2"]["issues"]})
+
 
 if __name__ == "__main__":
     unittest.main()

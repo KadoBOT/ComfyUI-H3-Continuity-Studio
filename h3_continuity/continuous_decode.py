@@ -2125,6 +2125,7 @@ def export_continuous_latent(
         from . import export_seams
         boundaries = export_seams.boundaries_from_continuous_entries(
             entries,
+            timeline=parsed_timeline,
             scene_start_indices=scene_start_indices,
         )
         entries_by_box = {

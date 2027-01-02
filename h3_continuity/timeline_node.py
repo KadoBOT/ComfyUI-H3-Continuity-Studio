@@ -5550,6 +5550,7 @@ class H3C_Timeline(io.ComfyNode):
             seeded_timeline.boxes[next_index].seed = effective_seed
             box_layout = rules.layout_key(seeded_timeline, next_index, context)
         segment.timeline = {"box": box.box.id, "layout": box_layout, "mode": box.slots.mode,
+                            "cut": bool(box.box.cut), "new_scene": bool(box.box.new_scene),
                             "settings": box.settings, "media": hashes[next_index].of(box.slots),
                             "references": hashes[next_index].of(box.slots, keyframes=False),
                             "guide_chain": rules.guide_chain(parsed, next_index, context), "seed": effective_seed}
