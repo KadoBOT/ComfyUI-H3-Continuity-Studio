@@ -42,6 +42,7 @@ class ClipLorasMcpTest(unittest.TestCase):
                     'kind': 'dit_lora',
                     'version': 'v1',
                     'storage': 'bundled',
+                    'recipe': 'configs/training/seam_continuity_lora.yaml',
                     'compatible_nodes': ['H3C_ContinuationModel', 'H3C_ClipLoraRouter'],
                     'available': True,
                     'size_bytes': 2528872,
@@ -54,10 +55,28 @@ class ClipLorasMcpTest(unittest.TestCase):
                     'version': 'v1',
                     'storage': 'external',
                     'external_status': 'unpublished',
-                    'compatible_nodes': ['H3C_ContinuationModel'],
+                    'recipe': 'configs/training/antiburn_universal_lora.yaml',
+                    'download_url': None,
+                    'storage_note': 'Exceeds the 5 MB bundled git budget; train locally or sync from external release storage.',
+                    'compatible_nodes': ['H3C_ContinuationModel', 'H3C_ClipLoraRouter'],
                     'available': False,
                     'size_bytes': None,
                     'sha256': None,
+                    'sha256_verified': False,
+                },
+                {
+                    'filename': 'h3_custom_published_v1.safetensors',
+                    'kind': 'dit_lora',
+                    'version': 'v1',
+                    'storage': 'external',
+                    'external_status': 'published',
+                    'recipe': 'configs/training/custom_published.yaml',
+                    'download_url': 'https://example.com/weights/h3_custom_published_v1.safetensors',
+                    'storage_note': 'Download into ComfyUI/models/loras/.',
+                    'compatible_nodes': ['H3C_ClipLoraRouter'],
+                    'available': False,
+                    'size_bytes': 8388608,
+                    'sha256': 'c' * 64,
                     'sha256_verified': False,
                 },
             ],
@@ -84,10 +103,21 @@ class ClipLorasMcpTest(unittest.TestCase):
         result = self.tools.h3_list_loras()
         self.assertEqual(result['loras'], ['style.safetensors', 'motion.safetensors'])
         self.assertEqual(result['entries'], [{'name': 'style.safetensors'}, {'name': 'motion.safetensors'}])
-        self.assertEqual(len(result['continuity_weights']), 2)
+        self.assertEqual(len(result['continuity_weights']), 3)
         self.assertTrue(result['continuity_weights'][0]['available'])
         self.assertTrue(result['continuity_weights'][0]['sha256_verified'])
+        self.assertEqual(result['continuity_weights'][0]['recipe'], 'configs/training/seam_continuity_lora.yaml')
         self.assertEqual(result['continuity_weights'][1]['external_status'], 'unpublished')
+        self.assertEqual(result['continuity_weights'][1]['recipe'], 'configs/training/antiburn_universal_lora.yaml')
+        self.assertIsNone(result['continuity_weights'][1]['download_url'])
+        self.assertIn('5 MB', result['continuity_weights'][1]['storage_note'])
+        self.assertEqual(result['continuity_weights'][2]['external_status'], 'published')
+        self.assertEqual(
+            result['continuity_weights'][2]['download_url'],
+            'https://example.com/weights/h3_custom_published_v1.safetensors',
+        )
+        self.assertEqual(result['continuity_weights'][2]['recipe'], 'configs/training/custom_published.yaml')
+        self.assertEqual(result['continuity_weights'][2]['storage_note'], 'Download into ComfyUI/models/loras/.')
 
     def test_set_box_loras_sets_overrides_and_syncs_clip_loras_requires(self):
         self.tools.h3_timeline_edit(
