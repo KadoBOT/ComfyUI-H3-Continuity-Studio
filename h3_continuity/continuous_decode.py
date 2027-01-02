@@ -976,13 +976,16 @@ def _collect_transparency_notes(
         parsed_timeline is None
         and scenes is not None
         and len(scenes) > 1
-        and entries
-        and not any(scene_join.has_explicit_join_metadata(entry) for entry in entries)
+        and any(
+            not scene_join.has_explicit_join_metadata(s.entries[0])
+            for s in scenes[1:]
+            if s.entries
+        )
     ):
         notes.append(
-            "Note: exported multiple latent scene runs without a timeline and none of the manifest entries "
-            "carry explicit scene-boundary metadata (cut/new_scene/join); cut boundaries default to "
-            "same-scene room-tone matching ('cut'). Re-save segments or pass a timeline to isolate new scenes."
+            "Note: exported multiple latent scene runs without a timeline and one or more scene-boundary "
+            "manifest entries lack explicit scene-boundary metadata (cut/new_scene/join); those cut boundaries "
+            "default to same-scene room-tone matching ('cut'). Re-save segments or pass a timeline to isolate new scenes."
         )
     return notes
 
@@ -2122,6 +2125,7 @@ def export_continuous_latent(
         from . import export_seams
         boundaries = export_seams.boundaries_from_continuous_entries(
             entries,
+            timeline=parsed_timeline,
             scene_start_indices=scene_start_indices,
         )
         entries_by_box = {

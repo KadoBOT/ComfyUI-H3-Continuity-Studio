@@ -118,13 +118,15 @@ def resolve_entry_join(
                     if getattr(candidate, "id", None) == target_id:
                         live_box = candidate
                         break
-        if live_box is None and boxes and isinstance(entry, dict) and "index" in entry:
-            try:
-                raw_idx = int(entry["index"]) - 1
-            except (TypeError, ValueError):
-                raw_idx = -1
-            if 0 <= raw_idx < len(boxes):
-                live_box = boxes[raw_idx]
+        elif live_box is None and boxes and isinstance(entry, dict) and "index" in entry:
+            raw_entry_idx = entry["index"]
+            if not isinstance(raw_entry_idx, bool):
+                try:
+                    raw_idx = int(raw_entry_idx) - 1
+                except (TypeError, ValueError):
+                    raw_idx = -1
+                if 0 <= raw_idx < len(boxes):
+                    live_box = boxes[raw_idx]
     if live_box is not None:
         return resolve_box_join(live_box)
 

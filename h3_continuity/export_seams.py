@@ -433,8 +433,10 @@ def boundaries_from_ordered_parts(ordered, *, timeline=None, transitions=None):
             same_scene = join != "new_scene"
             if box_obj is not None:
                 continuous = not rules.is_fresh(timeline, curr_idx)
+            elif join == "new_scene" or (join == "cut" and scene_join.has_explicit_join_metadata(entry)):
+                continuous = False
             else:
-                continuous = False if join == "new_scene" else bool(entry.get("context_frames"))
+                continuous = bool(entry.get("context_frames"))
             tr = transitions[idx] if transitions and idx < len(transitions) else None
             tr_type = (tr.get("type") or None) if cut_transitions.is_visual_active(tr) else None
             boundaries.append({
@@ -495,25 +497,37 @@ def boundaries_from_track_rows(rows, row_out_counts, parsed, *, out_fps=None, tr
     return boundaries
 
 
-def boundaries_from_continuous_entries(entries, *, scene_start_indices=None):
+def boundaries_from_continuous_entries(entries, *, timeline=None, scene_start_indices=None):
     """Build export seam boundaries from `continuous_decode.export_continuous_latent()` entries."""
+    del scene_start_indices  # Kept for backward compatibility; decoder run splits are not semantic scene cuts.
     boundaries = []
-    scene_starts = set(scene_start_indices or ())
+    box_by_id = {b.id: (idx, b) for idx, b in enumerate(timeline.boxes)} if timeline is not None else {}
     cum_frames = 0
     prev_id = None
     prev_idx = None
+    prev_timeline_idx = None
     for idx, entry in enumerate(entries):
         tl_meta = entry.get("timeline") or {}
         seg_idx = entry.get("index", idx + 1)
         box_id = tl_meta.get("box") or f"segment_{seg_idx}"
+        curr_idx = box_by_id[box_id][0] if box_id in box_by_id else None
+        box_obj = box_by_id[box_id][1] if curr_idx is not None else None
         if idx > 0 and prev_id:
-            is_scene_cut = int(seg_idx) in scene_starts
-            join = scene_join.resolve_entry_join(entry)
-            same_scene = (join != "new_scene") and not is_scene_cut
-            continuous = bool(entry.get("context_frames")) and not is_scene_cut and join != "new_scene"
+            join = scene_join.resolve_entry_join(entry, box=box_obj)
+            same_scene = join != "new_scene"
+            if box_obj is not None:
+                continuous = (
+                    prev_timeline_idx == rules.previous_index(timeline, curr_idx)
+                    and not rules.is_fresh(timeline, curr_idx)
+                    and bool(entry.get("context_frames"))
+                )
+            elif join == "new_scene" or (join == "cut" and scene_join.has_explicit_join_metadata(entry)):
+                continuous = False
+            else:
+                continuous = bool(entry.get("context_frames"))
             boundaries.append({
                 "box_id": box_id,
-                "box_index": seg_idx,
+                "box_index": (curr_idx + 1) if curr_idx is not None else seg_idx,
                 "previous_box": prev_id,
                 "previous_index": prev_idx,
                 "boundary_frame": int(cum_frames),
@@ -525,7 +539,8 @@ def boundaries_from_continuous_entries(entries, *, scene_start_indices=None):
         played = int(entry.get("played") or max(0, int(entry.get("frames") or 0) - int(entry.get("context_frames") or 0)))
         cum_frames += played
         prev_id = box_id
-        prev_idx = seg_idx
+        prev_idx = (curr_idx + 1) if curr_idx is not None else seg_idx
+        prev_timeline_idx = curr_idx
     return boundaries
 
 

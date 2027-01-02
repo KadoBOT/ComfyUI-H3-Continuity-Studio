@@ -87,6 +87,7 @@ def _install_comfy_stubs_if_needed() -> None:
         comfy.__path__ = []
         mm = types.ModuleType("comfy.model_management")
         mm.get_torch_device = lambda: "cpu"
+        mm.cpu_mode = lambda: True
         mm.soft_empty_cache = lambda: None
         mm.throw_exception_if_processing_interrupted = lambda: None
         mm.processing_interrupted = lambda: False
@@ -324,6 +325,35 @@ class SceneJoinUnitTest(unittest.TestCase):
         self.assertTrue(self.sj.has_explicit_join_metadata({"timeline": {"join": "continue"}}))
         self.assertTrue(self.sj.has_explicit_join_metadata({"new_scene": True}))
 
+    def test_resolve_entry_join_unmatched_explicit_box_id_does_not_fallback_to_index(self):
+        tl = types.SimpleNamespace(
+            boxes=[
+                types.SimpleNamespace(id="b1", cut=False, new_scene=False),
+                types.SimpleNamespace(id="b2", cut=True, new_scene=True),
+            ]
+        )
+        # Unmatched explicit entry["timeline"]["box"] must NOT fall back to timeline.boxes[index - 1].
+        entry_unmatched_tl_box = {
+            "index": 2,
+            "timeline": {"box": "deleted_box", "cut": False, "new_scene": False, "join": "continue"},
+        }
+        self.assertEqual(self.sj.resolve_entry_join(entry_unmatched_tl_box, timeline=tl), "continue")
+
+        # Unmatched explicit box_id kwarg must also NOT fall back to timeline.boxes[index - 1].
+        entry_unmatched_kwarg = {
+            "index": 2,
+            "timeline": {"cut": True, "new_scene": False, "join": "cut"},
+        }
+        self.assertEqual(self.sj.resolve_entry_join(entry_unmatched_kwarg, timeline=tl, box_id="missing_id"), "cut")
+
+        # Boolean index must NOT trigger positional fallback (bool is a subclass of int in Python).
+        entry_bool_index = {"index": True, "timeline": {"cut": True, "new_scene": True, "join": "new_scene"}}
+        self.assertEqual(self.sj.resolve_entry_join(entry_bool_index, timeline=tl), "new_scene")
+
+        # When no explicit box_id is present and index is an int, positional fallback still works.
+        entry_no_box_id = {"index": 2, "timeline": {}}
+        self.assertEqual(self.sj.resolve_entry_join(entry_no_box_id, timeline=tl), "new_scene")
+
 
 @unittest.skipUnless(_deps_available(), "av, numpy, torch, PIL, and safetensors required")
 class SceneBoundaryIntegrationTest(unittest.TestCase):
@@ -537,6 +567,28 @@ class SceneBoundaryIntegrationTest(unittest.TestCase):
             )
             self.assertFalse(any("scene-boundary metadata" in n for n in notes_single))
 
+            # Mixed legacy/new manifest: entries[0] has explicit metadata, but cut boundary scenes[1] is legacy.
+            mixed_entries = [
+                {
+                    **manifest["segments"][0],
+                    "timeline": {
+                        **manifest["segments"][0]["timeline"],
+                        "cut": False,
+                        "new_scene": False,
+                        "join": "continue",
+                    },
+                },
+                manifest["segments"][1],
+            ]
+            mixed_scenes = self.continuous_decode.partition_scenes(mixed_entries, folder=folder)
+            notes_mixed = self.continuous_decode._collect_transparency_notes(
+                {"name": "mixed", "segments": mixed_entries},
+                mixed_entries,
+                scenes=mixed_scenes,
+                parsed_timeline=None,
+            )
+            self.assertTrue(any("scene-boundary metadata" in n for n in notes_mixed))
+
     def test_generated_audio_without_timeline_passes_new_scene_joins(self):
         with tempfile.TemporaryDirectory(prefix="h3c_gen_audio_") as tmpdir:
             folder = os.path.join(tmpdir, "seq")
@@ -588,11 +640,58 @@ class SceneBoundaryIntegrationTest(unittest.TestCase):
         self.assertFalse(ordered_bounds[1]["same_scene"])
         self.assertFalse(ordered_bounds[1]["continuous"])
 
-        cont_bounds = self.export_seams.boundaries_from_continuous_entries([e1, e2, e3])
+        # Explicit cut with context_frames > 0 must NOT be marked continuous, while legacy default cut uses context_frames.
+        e_explicit_cut_ctx = {
+            "index": 5,
+            "frames": 44,
+            "context_frames": 22,
+            "timeline": {"box": "b5", "cut": True, "new_scene": False, "join": "cut"},
+        }
+        e_legacy_ctx = {
+            "index": 6,
+            "frames": 44,
+            "context_frames": 22,
+            "timeline": {"box": "b6"},
+        }
+        ordered_ctx = self.export_seams.boundaries_from_ordered_parts(
+            [(e1, 0, 22, 22), (e_explicit_cut_ctx, 22, 22, 22), (e_legacy_ctx, 22, 22, 22)],
+            timeline=None,
+        )
+        self.assertEqual(len(ordered_ctx), 2)
+        self.assertTrue(ordered_ctx[0]["same_scene"])
+        self.assertFalse(ordered_ctx[0]["continuous"])
+        self.assertTrue(ordered_ctx[1]["same_scene"])
+        self.assertTrue(ordered_ctx[1]["continuous"])
+
+        # boundaries_from_continuous_entries must not let decoder scene_start_indices clobber same_scene/continuous.
+        e_cont = {
+            "index": 2,
+            "frames": 44,
+            "played": 22,
+            "context_frames": 22,
+            "timeline": {"box": "b2", "cut": False, "new_scene": False, "join": "continue"},
+        }
+        cont_bounds = self.export_seams.boundaries_from_continuous_entries(
+            [e1, e2, e3], scene_start_indices={1, 2, 3}
+        )
         self.assertEqual(len(cont_bounds), 2)
         self.assertTrue(cont_bounds[0]["same_scene"])
+        self.assertFalse(cont_bounds[0]["continuous"])
         self.assertFalse(cont_bounds[1]["same_scene"])
         self.assertFalse(cont_bounds[1]["continuous"])
+
+        cont_broken_chain = self.export_seams.boundaries_from_continuous_entries(
+            [e1, e_cont, e_explicit_cut_ctx, e_legacy_ctx],
+            scene_start_indices={1, 2, 5, 6},
+        )
+        self.assertEqual(
+            [(b["box_id"], b["same_scene"], b["continuous"]) for b in cont_broken_chain],
+            [
+                ("b2", True, True),
+                ("b5", True, False),
+                ("b6", True, True),
+            ],
+        )
 
         self.assertFalse(self.benchmark._is_new_scene(e1))
         self.assertFalse(self.benchmark._is_new_scene(e2))
@@ -604,6 +703,138 @@ class SceneBoundaryIntegrationTest(unittest.TestCase):
         track_output = importlib.import_module("h3_continuity.track_output")
         self.assertIs(track_output.scene_join, self.scene_join)
         self.assertEqual(track_output.scene_join.resolve_entry_join(e3), "new_scene")
+
+    def test_flatten_instant_cpu_and_gpu_flatten_refresh_scene_boundary_metadata(self):
+        import numpy as np
+        from h3_continuity import flatten as flatten_mod, media, timeline_node
+
+        torch = self.torch
+        sr = 16000
+        frames = 22
+        v_tokens = self.timing.tokens_for_frames(frames)
+        a_ticks = self.timing.ticks_for_frames(frames)
+        n_samples = self.timing.sample_at_frame(frames, sr)
+
+        def _make_sequence_with_legacy_entry(folder: str):
+            os.makedirs(folder, exist_ok=True)
+            mp4_name = "seg_001.mp4"
+            rgb_frames = torch.full((frames, 64, 64, 3), 0.5, dtype=torch.float32)
+            wave_t = torch.zeros((2, n_samples), dtype=torch.float32)
+            media.write_segment_video(
+                os.path.join(folder, mp4_name),
+                rgb_frames,
+                fps=24,
+                crf=16,
+                audio=(wave_t, sr),
+            )
+            entry = {
+                "index": 1,
+                "stem": "seg_001",
+                "frames": frames,
+                "played": frames,
+                "context_frames": 0,
+                "carried_audio": False,
+                "latent_width": 64,
+                "latent_height": 64,
+                "video": {
+                    "file": mp4_name,
+                    "fps": 24,
+                    "width": 64,
+                    "height": 64,
+                    "frames": frames,
+                    "color_space": "sRGB",
+                    "codec": "H.264",
+                },
+                "audio_sample_rate": sr,
+                "description": "Legacy clip",
+                "created": "2027-01-01T00:00:00",
+                # Intentionally stale/mismatched metadata before flatten:
+                "timeline": {
+                    "box": "b1",
+                    "layout": "lay_1",
+                    "mode": "t2v",
+                    "seed": 1,
+                    "cut": False,
+                    "new_scene": False,
+                    "join": "continue",
+                },
+            }
+            v_lat = torch.zeros((1, 4, v_tokens, 4, 4), dtype=torch.float32)
+            a_lat = torch.zeros((1, 4, a_ticks, 4), dtype=torch.float32)
+            self.store.save_segment(folder, entry, v_lat, a_lat, wave_t)
+            manifest = {"name": "flat_test", "segments": [entry]}
+            self.store.write_manifest(folder, manifest)
+            return manifest
+
+        tl = self.timeline.Timeline(
+            prompt="Film",
+            boxes=[
+                self.timeline.Box(
+                    id="b1",
+                    frames=frames,
+                    prompt="Scene 2",
+                    seed=1,
+                    cut=True,
+                    first="",
+                    last="",
+                    new_scene=True,
+                )
+            ],
+        )
+
+        # 1. Instant CPU Flatten refreshes cut/new_scene/join in manifest.json.
+        with tempfile.TemporaryDirectory(prefix="h3c_flat_cpu_") as tmpdir:
+            folder = os.path.join(tmpdir, "seq_cpu")
+            manifest = _make_sequence_with_legacy_entry(folder)
+            res = flatten_mod.flatten_instant_cpu(folder, tl, manifest, 0, crf=16)
+            flat_tl = res["entry"]["timeline"]
+            self.assertEqual(flat_tl["cut"], True)
+            self.assertEqual(flat_tl["new_scene"], True)
+            self.assertEqual(flat_tl["join"], "new_scene")
+            live = self.store.load_manifest(folder)
+            self.assertEqual(live["segments"][0]["timeline"]["join"], "new_scene")
+
+        # 2. GPU Flatten refreshes cut/new_scene/join on SegmentPlan.timeline (persisted by save_flatten).
+        with tempfile.TemporaryDirectory(prefix="h3c_flat_gpu_") as tmpdir:
+            folder = os.path.join(tmpdir, "seq_gpu")
+            manifest = _make_sequence_with_legacy_entry(folder)
+
+            class _FakeEncVideoVAE:
+                def encode(self, pixels):
+                    return torch.zeros((1, 24, v_tokens, 4, 4), dtype=torch.float32)
+
+            class _FakeEncAudioVAE:
+                sample_rate = sr
+
+                def encode(self, audio_dict):
+                    return torch.zeros((1, 8, a_ticks, 16), dtype=torch.float32)
+
+            out = timeline_node.H3C_Timeline.flatten(
+                0,
+                tl,
+                "flat_test",
+                folder,
+                manifest,
+                64,
+                64,
+                22,
+                True,
+                512,
+                22,
+                None,
+                _FakeEncVideoVAE(),
+                _FakeEncAudioVAE(),
+                None,
+            )
+            seg_plan = out.result[3]
+            self.assertEqual(seg_plan.timeline["cut"], True)
+            self.assertEqual(seg_plan.timeline["new_scene"], True)
+            self.assertEqual(seg_plan.timeline["join"], "new_scene")
+            # Confirm UNSAVED does not strip these fields during save_flatten.
+            saved_tl = {k: v for k, v in seg_plan.timeline.items() if k not in self.nodes.UNSAVED}
+            self.assertEqual(saved_tl["cut"], True)
+            self.assertEqual(saved_tl["new_scene"], True)
+            self.assertEqual(saved_tl["join"], "new_scene")
 
 
 if __name__ == "__main__":

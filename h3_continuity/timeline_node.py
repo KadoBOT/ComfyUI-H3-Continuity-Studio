@@ -7036,6 +7036,7 @@ class H3C_Timeline(io.ComfyNode):
                 "use_raw_audio_vae": True,
                 "defer_full_video": defer_full_video,
                 "flattened": True,
+                **scene_join.box_boundary_metadata(parsed_after.boxes[index]),
             },
         )
         known = bridges.settings(width, height, context, carry_audio, audio_context_frames=audio_context_frames,
