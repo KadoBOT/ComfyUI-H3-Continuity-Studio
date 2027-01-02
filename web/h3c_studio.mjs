@@ -16,7 +16,7 @@ import { addPictures } from './h3c_pictures.mjs?v=28c06e526e66';
 import * as tracks from './h3c_tracks.mjs?v=f03e4eec6bae';
 
 import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame as partialTimelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=71575272ebc3';
-import { buildSequencePlaylist, hasPlayableSequence, normalizePlaybackResolution, SequencePlayer } from './h3c_sequence_player.mjs?v=f5bf3fde6476';
+import { buildSequencePlaylist, hasPlayableSequence, normalizePlaybackResolution, SequencePlayer } from './h3c_sequence_player.mjs?v=b4540670ec2b';
 import { normalizeViewerGuide, normalizeViewerZoom, SingleClipStage } from './h3c_stage_viewport.mjs?v=91c4a50e9bc7';
 import {
   ComparePlayer,
@@ -24,7 +24,7 @@ import {
   pickDefaultPair,
   resolvePrecedingLeadIn,
   resolveSectionCandidates,
-} from './h3c_compare_player.mjs?v=24773403362e';
+} from './h3c_compare_player.mjs?v=7316af3fc438';
 import {historyShortcut} from './h3c_history.mjs?v=1a2630e754ae';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
@@ -35,7 +35,7 @@ import {createConfirmDialog, createPromptDialog, openConfirmDialog} from './h3c_
 import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=0bfe6bac6bbe';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
 import {StageTransport} from './h3c_transport.mjs?v=55cc8d34fe74';
-import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=04e42f740526';
+import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=b5251bb6ac8d';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=d3da7e713b25';
 import {StoryboardView} from './h3c_storyboard_view.mjs?v=9da310d6f7e5';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=e959bf048085';

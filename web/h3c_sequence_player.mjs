@@ -17,7 +17,7 @@ import {icon} from './h3c_icons.mjs?v=16b364896c84';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindActionButton, syncToggleButton} from './h3c_a11y.mjs?v=07682f0adb7b';
 import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=9c03145f1609';
-import {VideoScopesDrawer} from './h3c_video_scopes.mjs?v=a1974623d7ca';
+import {VideoScopesDrawer} from './h3c_video_scopes.mjs?v=96af25537cd6';
 import {
   VIEWER_ZOOM_MIN,
   VIEWER_ZOOM_MAX,
@@ -3377,6 +3377,7 @@ export class SequencePlayer {
         this._maybePreloadStandby();
       }
       this.syncViewerLayout();
+      if (this._playing) this._scopesDrawer?.notifyPlaybackState(true);
       return;
     }
     this._gapOverlay.hidden = true;
@@ -3404,6 +3405,7 @@ export class SequencePlayer {
       if (!inTransition) this._maybePreloadStandby();
     }
     this.syncViewerLayout();
+    if (this._playing) this._scopesDrawer?.notifyPlaybackState(true);
   }
 
   _swapToStandby(seg, idx, localOffsetSec, {deferSync = false} = {}) {
@@ -3489,6 +3491,7 @@ export class SequencePlayer {
         this._maybePreloadStandby();
       }
     }
+    if (this._playing) this._scopesDrawer?.notifyPlaybackState(true);
   }
 
   _cancelPendingScrub() {
@@ -3602,6 +3605,7 @@ export class SequencePlayer {
     }
     this._syncAudio(true);
     this._syncControls();
+    if (this._playing) this._scopesDrawer?.notifyPlaybackState(true);
     this._scopesDrawer?.sampleNow();
     if (emit) this.onTimeUpdate?.(this._outputTime);
   }
@@ -3888,6 +3892,7 @@ export class SequencePlayer {
       }
       this._syncAudio(false, {bypassThrottle: true});
       this._syncControls();
+      if (this._playing) this._scopesDrawer?.notifyPlaybackState(true);
       this._scopesDrawer?.sampleNow();
       this.onTimeUpdate?.(this._outputTime);
       return;
@@ -4137,7 +4142,7 @@ export class SequencePlayer {
     if (!this._scopesBtn) return;
     const open = Boolean(this._scopesDrawer?.open);
     this._scopesBtn.setAttribute('aria-pressed', String(open));
-    this._scopesBtn.setAttribute('aria-label', open ? 'Hide video scopes' : 'Show video scopes');
+    this._scopesBtn.setAttribute('aria-label', 'Video scopes');
     this._scopesBtn.title = open ? 'Hide live video scopes' : 'Show live video scopes';
   }
 

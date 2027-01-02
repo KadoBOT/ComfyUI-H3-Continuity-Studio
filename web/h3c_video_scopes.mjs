@@ -539,6 +539,37 @@ function drawIreGraticule(ctx, padLeft, padTop, plotW, plotH) {
   }
 }
 
+// Reusable offscreen scratch surface for single-pass ImageData trace rasterization.
+let _traceScratchCanvas = null;
+let _traceScratchCtx = null;
+let _traceScratchImg = null;
+let _traceScratchW = 0;
+let _traceScratchH = 0;
+
+function getTraceImageBuffer(width, height) {
+  if (typeof document === 'undefined' || width <= 0 || height <= 0) return null;
+  if (!_traceScratchCanvas) {
+    _traceScratchCanvas = document.createElement('canvas');
+    _traceScratchCtx = typeof _traceScratchCanvas.getContext === 'function'
+      ? _traceScratchCanvas.getContext('2d')
+      : null;
+  }
+  const ctx = _traceScratchCtx;
+  if (!ctx || typeof ctx.createImageData !== 'function' || typeof ctx.putImageData !== 'function') {
+    return null;
+  }
+  if (!_traceScratchImg || _traceScratchW !== width || _traceScratchH !== height) {
+    _traceScratchCanvas.width = width;
+    _traceScratchCanvas.height = height;
+    _traceScratchImg = ctx.createImageData(width, height);
+    _traceScratchW = width;
+    _traceScratchH = height;
+  } else {
+    _traceScratchImg.data.fill(0);
+  }
+  return { canvas: _traceScratchCanvas, ctx, imageData: _traceScratchImg, data: _traceScratchImg.data };
+}
+
 export function renderWaveform(canvas, stats, { trace = SCOPE_TRACE_DEFAULT } = {}) {
   const surface = setupCanvas(canvas);
   if (!surface) return;
@@ -554,13 +585,44 @@ export function renderWaveform(canvas, stats, { trace = SCOPE_TRACE_DEFAULT } = 
   if (!stats || !stats.width || !stats.peakWaveform) return;
 
   const cols = stats.width;
+  const rows = 128;
   const gain = normalizeTraceBrightness(trace);
   const norm = Math.max(1, Math.log1p(stats.peakWaveform));
-  const stepX = plotW / cols;
-  const pxW = Math.max(1, Math.ceil(stepX));
-  const pxH = Math.max(1, Math.ceil(plotH / 128));
   const data = stats.waveform;
 
+  const traceBuf = typeof ctx.drawImage === 'function' ? getTraceImageBuffer(cols, rows) : null;
+  if (traceBuf) {
+    const out = traceBuf.data;
+    for (let x = 0; x < cols; x += 1) {
+      const colBase = x * 256;
+      for (let row = 0; row < rows; row += 1) {
+        const bin = row * 2;
+        const count = data[colBase + bin] + data[colBase + bin + 1];
+        if (count === 0) continue;
+        const intensity = Math.min(1, (Math.log1p(count) / norm) * gain);
+        const alpha = Math.min(242, Math.round((0.14 + intensity * 0.82) * 255));
+        const y = rows - 1 - row;
+        const idx = (y * cols + x) * 4;
+        if (intensity > 0.72) {
+          out[idx] = 215;
+          out[idx + 1] = 240;
+          out[idx + 2] = 255;
+        } else {
+          out[idx] = 110;
+          out[idx + 1] = 186;
+          out[idx + 2] = 255;
+        }
+        out[idx + 3] = alpha;
+      }
+    }
+    traceBuf.ctx.putImageData(traceBuf.imageData, 0, 0);
+    ctx.drawImage(traceBuf.canvas, 0, 0, cols, rows, padLeft, padTop, plotW, plotH);
+    return;
+  }
+
+  const stepX = plotW / cols;
+  const pxW = Math.max(1, Math.ceil(stepX));
+  const pxH = Math.max(1, Math.ceil(plotH / rows));
   for (let x = 0; x < cols; x += 1) {
     const colBase = x * 256;
     const drawX = padLeft + x * stepX;
@@ -606,6 +668,7 @@ export function renderParade(canvas, stats, { trace = SCOPE_TRACE_DEFAULT } = {}
   if (!stats || !stats.width || !stats.peakParade) return;
 
   const cols = stats.width;
+  const rows = 128;
   const gain = normalizeTraceBrightness(trace);
   const norm = Math.max(1, Math.log1p(stats.peakParade));
   const channels = [
@@ -615,9 +678,48 @@ export function renderParade(canvas, stats, { trace = SCOPE_TRACE_DEFAULT } = {}
   ];
   const innerPad = 3;
   const usableW = Math.max(1, channelW - innerPad * 2);
+
+  const traceBuf = typeof ctx.drawImage === 'function' ? getTraceImageBuffer(cols, rows) : null;
+  if (traceBuf) {
+    const out = traceBuf.data;
+    for (let c = 0; c < channels.length; c += 1) {
+      if (c > 0) out.fill(0);
+      const ch = channels[c];
+      const xOrigin = padLeft + c * channelW + innerPad;
+      const data = ch.data;
+      const [br, bg, bb] = ch.base;
+      const [pr, pg, pb] = ch.peak;
+      for (let x = 0; x < cols; x += 1) {
+        const colBase = x * 256;
+        for (let row = 0; row < rows; row += 1) {
+          const bin = row * 2;
+          const count = data[colBase + bin] + data[colBase + bin + 1];
+          if (count === 0) continue;
+          const intensity = Math.min(1, (Math.log1p(count) / norm) * gain);
+          const alpha = Math.min(242, Math.round((0.14 + intensity * 0.80) * 255));
+          const y = rows - 1 - row;
+          const idx = (y * cols + x) * 4;
+          if (intensity > 0.72) {
+            out[idx] = pr;
+            out[idx + 1] = pg;
+            out[idx + 2] = pb;
+          } else {
+            out[idx] = br;
+            out[idx + 1] = bg;
+            out[idx + 2] = bb;
+          }
+          out[idx + 3] = alpha;
+        }
+      }
+      traceBuf.ctx.putImageData(traceBuf.imageData, 0, 0);
+      ctx.drawImage(traceBuf.canvas, 0, 0, cols, rows, xOrigin, padTop, usableW, plotH);
+    }
+    return;
+  }
+
   const stepX = usableW / cols;
   const pxW = Math.max(1, Math.ceil(stepX));
-  const pxH = Math.max(1, Math.ceil(plotH / 128));
+  const pxH = Math.max(1, Math.ceil(plotH / rows));
 
   for (let c = 0; c < channels.length; c += 1) {
     const ch = channels[c];
@@ -776,8 +878,34 @@ export function renderVectorscope(canvas, stats, { trace = SCOPE_TRACE_DEFAULT }
   const gain = normalizeTraceBrightness(trace);
   const norm = Math.max(1, Math.log1p(stats.peakVector));
   const data = stats.vector;
-  const cellSize = Math.max(1.5, (radius * 2) / size);
+  const maxRadiusSq = 0.37;
 
+  const traceBuf = typeof ctx.drawImage === 'function' ? getTraceImageBuffer(size, size) : null;
+  if (traceBuf) {
+    const out = traceBuf.data;
+    for (let vy = 0; vy < size; vy += 1) {
+      const rowBase = vy * size;
+      const cr = 0.5 - vy / (size - 1);
+      for (let vx = 0; vx < size; vx += 1) {
+        const count = data[rowBase + vx];
+        if (count === 0) continue;
+        const cb = vx / (size - 1) - 0.5;
+        if (cb * cb + cr * cr > maxRadiusSq) continue;
+        const intensity = Math.min(1, (Math.log1p(count) / norm) * gain);
+        const alpha = Math.min(242, Math.round((0.16 + intensity * 0.80) * 255));
+        const idx = (rowBase + vx) * 4;
+        out[idx] = Math.round(clamp(160 + cr * 190, 90, 255));
+        out[idx + 1] = Math.round(clamp(178 - cr * 50 - cb * 40, 110, 240));
+        out[idx + 2] = Math.round(clamp(175 + cb * 180, 100, 255));
+        out[idx + 3] = alpha;
+      }
+    }
+    traceBuf.ctx.putImageData(traceBuf.imageData, 0, 0);
+    ctx.drawImage(traceBuf.canvas, 0, 0, size, size, cx - radius, cy - radius, radius * 2, radius * 2);
+    return;
+  }
+
+  const cellSize = Math.max(1.5, (radius * 2) / size);
   for (let vy = 0; vy < size; vy += 1) {
     const rowBase = vy * size;
     const cr = 0.5 - vy / (size - 1);
@@ -786,7 +914,7 @@ export function renderVectorscope(canvas, stats, { trace = SCOPE_TRACE_DEFAULT }
       const count = data[rowBase + vx];
       if (count === 0) continue;
       const cb = vx / (size - 1) - 0.5;
-      if (cb * cb + cr * cr > 0.27) continue;
+      if (cb * cb + cr * cr > maxRadiusSq) continue;
       const px = cx + cb * 2 * radius;
       const intensity = Math.min(1, (Math.log1p(count) / norm) * gain);
       const alpha = Math.min(0.95, 0.16 + intensity * 0.80);
@@ -831,7 +959,8 @@ const CSS = `
   display: flex;
   flex-direction: column;
   height: 248px;
-  min-height: 180px;
+  min-height: min(180px, 45%);
+  max-height: 45%;
   background: var(--h3c-surface-recessed, #12151b);
   border-top: 1px solid var(--h3c-border, #2c313c);
   color: var(--h3c-text, #dfe3ea);
@@ -1140,6 +1269,10 @@ export class VideoScopesDrawer {
     this._taintError = '';
     this._sampleCount = 0;
     this._sampleSeq = 0;
+    this._samplingInFlight = false;
+    this._pendingSamplePromise = null;
+    this._resamplingNeeded = false;
+    this._resampleWaiters = [];
 
     // Build DOM
     this.id = `h3c-scopes-drawer-${this._uid}`;
@@ -1280,6 +1413,10 @@ export class VideoScopesDrawer {
     } else {
       this._stopLoop();
       this._disconnectResizeObserver();
+      this._sampleSeq += 1;
+      this._resamplingNeeded = false;
+      this._pendingSamplePromise = null;
+      this._resolveResampleWaiters(false);
     }
     if (emit) this._onToggle?.(next);
   }
@@ -1311,7 +1448,10 @@ export class VideoScopesDrawer {
     for (const [key, btn] of this.sourceButtons.entries()) {
       btn.setAttribute('aria-pressed', String(key === next));
     }
-    if (this._open) this.sampleNow();
+    if (this._open) {
+      this.sampleNow();
+      this._startOrStopLoop();
+    }
     this._onSourceChange?.(next);
   }
 
@@ -1337,7 +1477,18 @@ export class VideoScopesDrawer {
     }
   }
 
+  _resolveResampleWaiters(value) {
+    if (!this._resampleWaiters.length) return;
+    const waiters = this._resampleWaiters;
+    this._resampleWaiters = [];
+    for (const resolve of waiters) resolve(value);
+  }
+
   clear() {
+    this._sampleSeq += 1;
+    this._resamplingNeeded = false;
+    this._pendingSamplePromise = null;
+    this._resolveResampleWaiters(false);
     this._latestEntries = [];
     this._setTaintError('');
     this._updateClipReadout(null);
@@ -1393,6 +1544,12 @@ export class VideoScopesDrawer {
       const name = err?.name || '';
       const msg = String(err?.message || '');
       if (name === 'SecurityError' || /tainted|cross-origin|insecure/i.test(msg)) {
+        if (this._sampleCanvas) {
+          this._sampleCanvas.width = 0;
+          this._sampleCanvas.height = 0;
+          this._sampleCanvas = null;
+          this._sampleCtx = null;
+        }
         return {
           ok: false,
           reason: 'tainted',
@@ -1405,11 +1562,26 @@ export class VideoScopesDrawer {
 
   /**
    * Immediately capture and render a single frame (used on seek, pause, frame step, take switch, or open).
+   * Rapid bursts within the same tick or while a worker job is in-flight are coalesced into a single capture.
    * Strictly no-op when the drawer is closed or destroyed.
    */
   sampleNow() {
     if (this._destroyed || !this._open) return Promise.resolve(false);
-    return this._sampleFrame({ force: true });
+    if (this._samplingInFlight) {
+      this._resamplingNeeded = true;
+      return new Promise((resolve) => {
+        this._resampleWaiters.push(resolve);
+      });
+    }
+    if (!this._pendingSamplePromise) {
+      const queuedSeq = this._sampleSeq;
+      this._pendingSamplePromise = Promise.resolve().then(() => {
+        this._pendingSamplePromise = null;
+        if (this._destroyed || !this._open || queuedSeq !== this._sampleSeq) return false;
+        return this._sampleFrame({ force: true });
+      });
+    }
+    return this._pendingSamplePromise;
   }
 
   async _sampleFrame({ force = false } = {}) {
@@ -1422,7 +1594,7 @@ export class VideoScopesDrawer {
     }
 
     const client = this._ensureWorkerClient();
-    if (!force && client?.isBusy) return false;
+    if (!force && (this._samplingInFlight || client?.isBusy)) return false;
 
     const rawSources = this._getSources(this._compareSource) ?? [];
     const sources = Array.isArray(rawSources) ? rawSources.filter((s) => s && s.video) : [];
@@ -1437,30 +1609,45 @@ export class VideoScopesDrawer {
       return false;
     }
 
-    const results = [];
-    let taintMsg = '';
-    for (const src of sources) {
-      const captured = this._captureSourcePixels(src);
-      if (captured.reason === 'tainted') {
-        taintMsg = captured.message;
-        continue;
+    this._samplingInFlight = true;
+    try {
+      const results = [];
+      let taintMsg = '';
+      for (const src of sources) {
+        const captured = this._captureSourcePixels(src);
+        if (captured.reason === 'tainted') {
+          taintMsg = captured.message;
+          continue;
+        }
+        if (!captured.ok) {
+          results.push({ id: src.id || 'main', slot: src.slot || '', label: src.label || '', stats: null });
+          continue;
+        }
+        this._sampleCount += 1;
+        const stats = await client.compute(captured.rgba, captured.width, captured.height);
+        if (this._destroyed || !this._open || seq !== this._sampleSeq) return false;
+        results.push({ id: src.id || 'main', slot: src.slot || '', label: src.label || '', stats });
       }
-      if (!captured.ok) {
-        results.push({ id: src.id || 'main', slot: src.slot || '', label: src.label || '', stats: null });
-        continue;
-      }
-      this._sampleCount += 1;
-      const stats = await client.compute(captured.rgba, captured.width, captured.height);
-      if (this._destroyed || !this._open || seq !== this._sampleSeq) return false;
-      results.push({ id: src.id || 'main', slot: src.slot || '', label: src.label || '', stats });
-    }
 
-    if (seq !== this._sampleSeq) return false;
-    this._setTaintError(taintMsg);
-    this._latestEntries = results;
-    this._rebuildCanvases(results);
-    this._redrawLatest();
-    return results.length > 0;
+      if (seq !== this._sampleSeq) return false;
+      this._setTaintError(taintMsg);
+      this._latestEntries = results;
+      this._rebuildCanvases(results);
+      this._redrawLatest();
+      return results.length > 0;
+    } finally {
+      this._samplingInFlight = false;
+      if (this._resamplingNeeded && !this._destroyed && this._open) {
+        this._resamplingNeeded = false;
+        const waiters = this._resampleWaiters;
+        this._resampleWaiters = [];
+        this._sampleFrame({ force: true }).then((ok) => {
+          for (const resolve of waiters) resolve(ok);
+        });
+      } else if (this._resampleWaiters.length) {
+        this._resolveResampleWaiters(false);
+      }
+    }
   }
 
   _startOrStopLoop() {
@@ -1468,12 +1655,19 @@ export class VideoScopesDrawer {
       this._stopLoop();
       return;
     }
-    if (this._rafId != null || this._rvfcHandle != null) return;
 
-    const sources = this._getSources(this._compareSource) ?? [];
-    const primaryVideo = Array.isArray(sources) ? sources[0]?.video : null;
+    const rawSources = this._getSources(this._compareSource) ?? [];
+    const sources = Array.isArray(rawSources) ? rawSources.filter((s) => s && s.video) : [];
+    const primaryVideo = sources.find((s) => !s.video.paused)?.video ?? sources[0]?.video ?? null;
+    const canUseRvfc = Boolean(
+      primaryVideo
+      && !primaryVideo.paused
+      && typeof primaryVideo.requestVideoFrameCallback === 'function',
+    );
 
-    if (primaryVideo && typeof primaryVideo.requestVideoFrameCallback === 'function') {
+    if (canUseRvfc) {
+      if (this._rvfcHandle?.video === primaryVideo) return;
+      this._stopLoop();
       const onVideoFrame = () => {
         this._rvfcHandle = null;
         if (this._destroyed || !this._open || !this._isPlaying()) return;
@@ -1485,6 +1679,8 @@ export class VideoScopesDrawer {
       return;
     }
 
+    if (this._rvfcHandle) this._stopLoop();
+    if (this._rafId != null) return;
     if (typeof globalThis.requestAnimationFrame === 'function') {
       const onRaf = () => {
         this._rafId = null;
@@ -1567,6 +1763,11 @@ export class VideoScopesDrawer {
       for (const slot of this._plotSlots) {
         const entry = entries[slot.entryIndex];
         if (slot.colLabelEl && entry) setText(slot.colLabelEl, entry.label || '');
+        if (slot.titleEl) {
+          const { title } = this._scopeMeta(slot.scopeKey);
+          const prefix = entry?.label || '';
+          setText(slot.titleEl, prefix ? `${prefix} · ${title}` : title);
+        }
         if (slot.colClipEl && entry?.stats) {
           setText(slot.colClipEl, `Hi ${entry.stats.clipHighPct.toFixed(1)}% · Lo ${entry.stats.clipLowPct.toFixed(1)}%`);
         }
@@ -1612,12 +1813,12 @@ export class VideoScopesDrawer {
         for (const key of quadOrder) {
           const p = this._createScopePane(key, prefix);
           nodes.push(p.pane);
-          this._plotSlots.push({ entryIndex: 0, scopeKey: key, canvas: p.canvas });
+          this._plotSlots.push({ entryIndex: 0, scopeKey: key, canvas: p.canvas, titleEl: p.titleEl });
         }
       } else {
         const p = this._createScopePane(this._mode, prefix);
         nodes.push(p.pane);
-        this._plotSlots.push({ entryIndex: 0, scopeKey: this._mode, canvas: p.canvas });
+        this._plotSlots.push({ entryIndex: 0, scopeKey: this._mode, canvas: p.canvas, titleEl: p.titleEl });
       }
     }
     this.body.replaceChildren(...nodes);
@@ -1648,6 +1849,10 @@ export class VideoScopesDrawer {
   destroy() {
     if (this._destroyed) return;
     this._destroyed = true;
+    this._sampleSeq += 1;
+    this._resamplingNeeded = false;
+    this._pendingSamplePromise = null;
+    this._resolveResampleWaiters(false);
     this._stopLoop();
     if (this._resizeObserver) {
       try { this._resizeObserver.disconnect(); } catch {}

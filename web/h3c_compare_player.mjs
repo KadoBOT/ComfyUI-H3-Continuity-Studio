@@ -11,7 +11,7 @@ import * as tracks from './h3c_tracks.mjs?v=f03e4eec6bae';
 import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper } from './h3c_partial_video.mjs?v=71575272ebc3';
 import { createGuideSvgElement, StageViewportController } from './h3c_stage_viewport.mjs?v=91c4a50e9bc7';
 import { formatLabelWithShortcut, formatShortcutHint, resolvePrefsInput } from './h3c_shortcuts.mjs?v=6b69e91a8cf8';
-import { VideoScopesDrawer } from './h3c_video_scopes.mjs?v=a1974623d7ca';
+import { VideoScopesDrawer } from './h3c_video_scopes.mjs?v=96af25537cd6';
 
 const STYLE_ID = 'h3ccmp-style';
 export const DRIFT_THRESHOLD_SEC = 0.06;
@@ -1579,6 +1579,7 @@ export class ComparePlayer {
       if (this._destroyed || this._inLeadInPhase) return;
       this._startSyncLoop();
       this._syncPlayButton();
+      this._scopesDrawer?.notifyPlaybackState(true);
       this._onStateChange?.();
     };
     const onPauseA = () => {
@@ -1587,6 +1588,8 @@ export class ComparePlayer {
       if (!this.videoB.paused) this.videoB.pause?.();
       this._syncFollower({ force: true });
       this._syncPlayButton();
+      this._scopesDrawer?.notifyPlaybackState(false);
+      this._scopesDrawer?.sampleNow();
       this._onStateChange?.();
     };
     const onEndedA = () => {
@@ -1600,6 +1603,7 @@ export class ComparePlayer {
       }
       if (!this.videoB.paused) this.videoB.pause?.();
       this._syncPlayButton();
+      this._scopesDrawer?.notifyPlaybackState(false);
       this._onStateChange?.();
     };
     const onEmptiedA = () => {
@@ -1607,6 +1611,7 @@ export class ComparePlayer {
       this._stopSyncLoop();
       if (!this.videoB.paused) this.videoB.pause?.();
       this._syncPlayButton();
+      this._scopesDrawer?.notifyPlaybackState(false);
       this._onStateChange?.();
     };
     const onRateA = () => {
@@ -2319,8 +2324,12 @@ export class ComparePlayer {
       this.videoA.play?.()?.catch?.(() => {});
       this.videoB.play?.()?.catch?.(() => {});
       this._startSyncLoop();
+      this._scopesDrawer?.notifyPlaybackState(true);
+    } else {
+      this._scopesDrawer?.notifyPlaybackState(false);
     }
     this._syncScrubber(this.virtualTime);
+    this._scopesDrawer?.sampleNow();
     this._onTimeChange?.(this.currentTime);
   }
 
@@ -2493,7 +2502,10 @@ export class ComparePlayer {
     this._applyLayout();
     this._applyAudio();
     this._syncPlayButton();
-    if (srcAChanged && wasPlayingA) this._onStateChange?.();
+    if (srcAChanged && wasPlayingA) {
+      this._scopesDrawer?.notifyPlaybackState(false);
+      this._onStateChange?.();
+    }
     this._syncScrubber(this._pendingTimeA != null ? this._pendingTimeA : this.virtualTime);
     this._scopesDrawer?.sampleNow();
   }
@@ -2515,6 +2527,7 @@ export class ComparePlayer {
       }
     }
     this._applyLayout();
+    if (!this.paused) this._scopesDrawer?.notifyPlaybackState(true);
     this._scopesDrawer?.sampleNow();
     this._onLayoutChange?.(next);
   }
@@ -2524,6 +2537,7 @@ export class ComparePlayer {
     const next = side === 'b' ? 'b' : 'a';
     this._flipSide = next;
     this._applyLayout();
+    if (!this.paused) this._scopesDrawer?.notifyPlaybackState(true);
     this._scopesDrawer?.sampleNow();
   }
 
@@ -2532,12 +2546,14 @@ export class ComparePlayer {
       this._layout = 'flip';
       this._flipSide = 'b';
       this._applyLayout();
+      if (!this.paused) this._scopesDrawer?.notifyPlaybackState(true);
       this._scopesDrawer?.sampleNow();
       this._onLayoutChange?.('flip');
       return;
     }
     this._flipSide = this._flipSide === 'a' ? 'b' : 'a';
     this._applyLayout();
+    if (!this.paused) this._scopesDrawer?.notifyPlaybackState(true);
     this._scopesDrawer?.sampleNow();
   }
 
@@ -2609,6 +2625,7 @@ export class ComparePlayer {
 
   setLeadInConfig(leadIn) {
     if (this._destroyed) return;
+    const wasInLeadIn = this._inLeadInPhase;
     this._leadIn = leadIn && typeof leadIn === 'object'
       ? { ...leadIn }
       : { available: false, reason: 'No preceding clip available.' };
@@ -2622,6 +2639,10 @@ export class ComparePlayer {
     this._applyLayout();
     this._applyAudio();
     this._syncScrubber(this.virtualTime);
+    if (wasInLeadIn && !this._inLeadInPhase) {
+      this._scopesDrawer?.notifyPlaybackState(!this.paused);
+      this._scopesDrawer?.sampleNow();
+    }
   }
 
   setLeadIn(enabled) {
@@ -2665,6 +2686,7 @@ export class ComparePlayer {
     if (next === this._swapped) return;
     this._swapped = next;
     this._applyPaneSides();
+    if (!this.paused) this._scopesDrawer?.notifyPlaybackState(true);
     this._scopesDrawer?.sampleNow();
     this._onSwapChange?.(next);
   }
@@ -2770,6 +2792,7 @@ export class ComparePlayer {
       this._applyAudio();
       if (wasPlaying) {
         this._startLeadInPlayback();
+        this._scopesDrawer?.notifyPlaybackState(true);
       }
       this._syncScrubber(target, { fromScrubber });
       this._scopesDrawer?.sampleNow();
@@ -2787,6 +2810,7 @@ export class ComparePlayer {
     if (wasPlaying) {
       this.videoA?.play?.()?.catch?.(() => {});
       this.videoB?.play?.()?.catch?.(() => {});
+      this._scopesDrawer?.notifyPlaybackState(true);
     }
   }
 
@@ -2880,6 +2904,7 @@ export class ComparePlayer {
           this._stopSyncLoop();
           this.leadVideoB?.pause?.();
           this._syncPlayButton();
+          this._scopesDrawer?.notifyPlaybackState(false);
           this._onStateChange?.();
         });
       }
@@ -2904,6 +2929,7 @@ export class ComparePlayer {
         this._stopSyncLoop();
         if (!this.videoB.paused) this.videoB.pause?.();
         this._syncPlayButton();
+        this._scopesDrawer?.notifyPlaybackState(false);
         this._onStateChange?.();
       });
     }
@@ -2938,7 +2964,7 @@ export class ComparePlayer {
     if (!this.scopesButton) return;
     const open = Boolean(this._scopesDrawer?.open);
     this.scopesButton.setAttribute('aria-pressed', String(open));
-    this.scopesButton.setAttribute('aria-label', open ? 'Hide video scopes' : 'Show video scopes');
+    this.scopesButton.setAttribute('aria-label', 'Video scopes');
     this.scopesButton.title = open ? 'Hide live video scopes' : 'Show live video scopes';
   }
 
