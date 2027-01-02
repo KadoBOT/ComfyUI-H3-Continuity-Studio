@@ -77,6 +77,14 @@ Switch to the **Audio Stems** tab to configure mixing, lossless stem output, and
 !!! note "Loudness scope on stems"
     Loudness normalization applies to **Video Delivery** exports and the combined **mix** stem. Individual **generated** and **soundtrack** stems remain un-normalized so you keep full headroom for external DAW mixing.
 
+#### Room-Tone Matching
+
+By default (`room_tone_matching=true`), Studio applies scene-scoped **O(N) room-tone matching** and **equal-power boundary cross-bedding** to generated clip audio across same-scene cuts on video delivery, lossless audio stem, NLE interchange-with-stems (`include_stems=true`), and continuous-latent exports:
+
+- **Same-scene cuts:** Matches room-tone levels per scene in a single O(N) pass (at most once per clip) and cross-beds cut boundaries with equal-power smoothing so ambient noise floors do not jump between adjacent shots.
+- **`new_scene` boundary isolation:** Boundaries marked `new_scene` stay isolated with micro-declick instead of cross-bedding ambience across distinct scenes.
+- **Diagnostic opt-out:** Pass `room_tone_matching=false` via the HTTP API (`POST /h3c/timeline/video/build`, `POST /h3c/timeline/export/stems`, or `POST /h3c/api/v1/projects/{project_id}/export`) or MCP tools (`h3_timeline_build_video`, `h3_export_stems`, `h3_export_interchange`) when you want raw, un-matched clip audio for A/B diagnostics.
+
 ## NLE Interchange (`Export FCPXML / EDL…`)
 
 Click **Export FCPXML / EDL…** in the **Export ▾** menu (or open the **NLE Interchange** tab in the Export dialog) to transfer your editable Timeline—including trims, multi-track video lanes, dissolves, audio windows, speed/reverse retiming, markers, and captions—into an external editor.
@@ -107,12 +115,12 @@ Click **Export Subtitles (SRT / VTT)…** in the **Export ▾** menu (or open th
 
 ## Continuous Export
 
-**Continuous Export** (backed by **`H3C_ExportContinuousLatent`**) decodes contiguous same-scene runs directly from saved native `.safetensors` latents in **O(1) RAM** using chunked Video VAE streaming and BigVGAN Halo audio decoding—eliminating pixel-space seam blending and clip-to-clip audio loudness jumps. See [Continuous latent export & Halo AV decode](../continuity/long-chains.md#continuous-latent-export-halo-av-decode) for the underlying node architecture.
+**Continuous Export** (backed by **`H3C_ExportContinuousLatent`**) decodes contiguous same-scene runs directly from saved native `.safetensors` latents in **O(1) RAM** using chunked Video VAE streaming and BigVGAN Halo audio decoding—eliminating pixel-space seam blending and clip-to-clip audio loudness jumps, with scene-scoped [Room-Tone Matching](#room-tone-matching) and boundary cross-bedding enabled by default across same-scene cuts (while isolating `new_scene` boundaries). See [Continuous latent export & Halo AV decode](../continuity/long-chains.md#continuous-latent-export-halo-av-decode) for the underlying node architecture.
 
 In addition to H.264/HEVC MP4, `H3C_ExportContinuousLatent` supports the same delivery pipeline options as **Delivery & Audio Stems…**:
 
 - **Delivery profiles:** `H.264 MP4`, `HEVC MP4`, `ProRes 422 MOV`, `ProRes 422 HQ MOV`, `DNxHR MOV`, and `FFV1 MKV`.
-- **Loudness mastering:** ITU-R BS.1770-4 presets (`off`, `streaming_14` `-14 LUFS`, `podcast_16` `-16 LUFS`, `broadcast_24` `-24 LUFS`, or a custom LUFS target) plus audio bus routing, gains, and soft-knee clip protection.
+- **Loudness mastering & room-tone matching:** ITU-R BS.1770-4 presets (`off`, `streaming_14` `-14 LUFS`, `podcast_16` `-16 LUFS`, `broadcast_24` `-24 LUFS`, or a custom LUFS target) plus audio bus routing, gains, soft-knee clip protection, and default-on [Room-Tone Matching](#room-tone-matching).
 - **Lossless audio stems:** Aligned `WAV` or `FLAC` stems alongside the exported video.
 - **Subtitles & open captions:** Paired `.srt` / `.vtt` sidecar export and optional Pillow caption burn-in.
 - **Range export:** Half-open `[in_frame, out_frame)` slicing.

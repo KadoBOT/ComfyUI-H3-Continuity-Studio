@@ -53,7 +53,10 @@ Timeline and none of it is cut off the end (see
 [Only the full video gets longer](TIMELINE-BRIDGES.md#only-the-full-video-gets-longer)).
 
 If a ticked clip's file is missing, the full video isn't rebuilt, and the Studio names the file. Box and bridge takes
-keep H3's audio, and unticking every clip brings H3's audio back to the full video.
+keep H3's audio, and unticking every clip brings H3's audio back to the full video. When generated clip audio is
+exported, same-scene cuts receive default-on scene-scoped room-tone matching and boundary cross-bedding (with
+`new_scene` boundaries isolated); see
+[Timeline full video](TIMELINE-FULL-VIDEO.md#unified-pyav-mezzanine-delivery-and-lossless-audio-stems).
 
 ## Audio mix (`audio-mix-1`) and lane locks
 

@@ -536,7 +536,7 @@ def load_record_latent(
                     ),
                 )
             else:
-                stack_start = max(0, win_start_clip - trim_in)
+                stack_start = stacks.head_handle_frames(stack_entry) + max(0, win_start_clip - trim_in)
             want_frames = (
                 min(max(1, delivered), rules.MAX_FRAMES)
                 if record.get("whole")
@@ -807,7 +807,8 @@ def load_pixels(folder, entries, records, layer_entries=None, *, manifest=None, 
                                     for idx in clip_indices
                                 ]
                             else:
-                                stack_clip = [max(0, idx - trim_in) for idx in clip_indices]
+                                head_h = stacks.head_handle_frames(stack_entry)
+                                stack_clip = [head_h + max(0, idx - trim_in) for idx in clip_indices]
                             stack_indices = [media.window_at_fps(idx, 1, s_fps)[0] for idx in stack_clip]
                             try:
                                 found_frames = media.read_frames(s_video_path, stack_indices)

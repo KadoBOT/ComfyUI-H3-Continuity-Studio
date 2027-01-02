@@ -914,21 +914,34 @@ def apply_clip_mix_envelope(
     fade_in_sec: float = 0.0,
     fade_out_sec: float = 0.0,
     volume_keyframes: Any = None,
+    source_offset_sec: float = 0.0,
+    reverse: bool = False,
+    keyframe_duration_sec: float | None = None,
 ) -> Any:
     """Apply per-clip dB gain (or piecewise-linear `volume_keyframes`) and linear fade-in/fade-out ramps over `[clip_start_sec, clip_end_sec]`.
 
     Supports `torch.Tensor`, `numpy.ndarray`, and nested Python `list[list[float]]`.
     `waveform` spans `[window_start_sec, window_start_sec + num_samples / sample_rate)`.
+    When `source_offset_sec` or `reverse` is supplied, `volume_keyframes` are evaluated in
+    clip-elapsed source time while clip-edge fade-in and fade-out ramps remain anchored to
+    `[clip_start_sec, clip_end_sec]`.
     """
     sr = max(1, int(sample_rate))
     gain = _db_to_linear(max(-60.0, min(24.0, float(gain_db or 0.0))))
     dur = max(0.0, float(clip_end_sec) - float(clip_start_sec))
     fin, fout = clamp_audio_fades(fade_in_sec, fade_out_sec, dur)
     has_fade = fin > 1e-9 or fout > 1e-9
-    kfs = _normalize_volume_keyframes(volume_keyframes, dur)
+    kf_dur = (
+        float(keyframe_duration_sec)
+        if keyframe_duration_sec is not None and float(keyframe_duration_sec) > 0.0
+        else dur
+    )
+    kfs = _normalize_volume_keyframes(volume_keyframes, kf_dur)
     has_kfs = len(kfs) > 0
     if not has_kfs and not has_fade and abs(gain - 1.0) <= 1e-9:
         return waveform
+    src_off = float(source_offset_sec or 0.0)
+    is_rev = bool(reverse)
 
     if _is_torch_tensor(waveform):
         import torch
@@ -940,7 +953,7 @@ def apply_clip_mix_envelope(
             return t * gain
         times = float(window_start_sec) + torch.arange(num_samples, dtype=torch.float64, device=t.device) / float(sr)
         if has_kfs:
-            local_t = times - float(clip_start_sec)
+            local_t = (src_off + (float(clip_end_sec) - times)) if is_rev else (src_off + (times - float(clip_start_sec)))
             if len(kfs) == 1:
                 env = torch.full((num_samples,), float(kfs[0][1]), dtype=torch.float64, device=t.device)
             else:
@@ -976,7 +989,7 @@ def apply_clip_mix_envelope(
             return arr * np.float32(gain)
         times = float(window_start_sec) + np.arange(num_samples, dtype=np.float64) / float(sr)
         if has_kfs:
-            local_t = times - float(clip_start_sec)
+            local_t = (src_off + (float(clip_end_sec) - times)) if is_rev else (src_off + (times - float(clip_start_sec)))
             if len(kfs) == 1:
                 env = np.full(num_samples, float(kfs[0][1]), dtype=np.float64)
             else:
@@ -1017,7 +1030,11 @@ def apply_clip_mix_envelope(
         w_start = float(window_start_sec)
         for i in range(num_samples):
             t_val = w_start + i * inv_sr
-            base = _eval_keyframe_gain_scalar(t_val - c_start, kfs) if has_kfs else gain
+            if has_kfs:
+                local_t = (src_off + (c_end - t_val)) if is_rev else (src_off + (t_val - c_start))
+                base = _eval_keyframe_gain_scalar(local_t, kfs)
+            else:
+                base = gain
             factor = 1.0
             if fin > 1e-9 and t_val < c_start + fin:
                 factor *= max(0.0, min(1.0, (t_val - c_start) / fin))
