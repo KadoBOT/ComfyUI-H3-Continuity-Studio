@@ -5,22 +5,22 @@
 // Add/Duplicate/Delete actions, inline <video> preview, and Studio Inspector sync.
 // Zero-dependency ES module safe in browsers and Node fake_dom tests.
 
-import * as model from './h3c_timeline_model.mjs?v=3d2f431b65ef';
-import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
-import * as videoLayers from './h3c_layers.mjs?v=3d2f431b65ef';
+import * as model from './h3c_timeline_model.mjs?v=f1d603cb0d73';
+import * as tracks from './h3c_tracks.mjs?v=f03e4eec6bae';
+import * as videoLayers from './h3c_layers.mjs?v=f1d603cb0d73';
 import {
   buildContinuitySheetModel,
   sanitizeReportImageSrc,
-} from './h3c_continuity_sheet.mjs?v=b870f8f41bab';
+} from './h3c_continuity_sheet.mjs?v=1d4be9489faa';
 import {
   applyVideoPitchPreserve,
   clampPlaybackRate,
   createReverseVideoStepper,
-} from './h3c_partial_video.mjs?v=927cf57ae4a1';
+} from './h3c_partial_video.mjs?v=71575272ebc3';
 import { openConfirmDialog } from './h3c_confirm_dialog.mjs?v=5497b187c813';
 import { PROMPT_MODE_LABELS } from './h3c_copy.mjs?v=57ebc74834cd';
-import { canGenerativeExtend } from './h3c_generative_extend.mjs?v=f56afcef08af';
-import { formatExtendButtonTooltip, formatPendingExtendBadge } from './h3c_extend_dialog.mjs?v=c13957e4513f';
+import { canGenerativeExtend } from './h3c_generative_extend.mjs?v=3328b01443c5';
+import { formatExtendButtonTooltip, formatPendingExtendBadge } from './h3c_extend_dialog.mjs?v=570481a1581a';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=16b364896c84';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 

@@ -1,5 +1,5 @@
 // Exact transcript import and source/movie clocks; mirrors h3_continuity/timed_text.py.
-import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
+import * as tracks from './h3c_tracks.mjs?v=f03e4eec6bae';
 import {
   FPS,
   resolvedAudio,
@@ -12,7 +12,7 @@ import {
   isZeroTimeBridge,
   isBypassedBridge,
   isLoopTrimActive,
-} from './h3c_timeline_model.mjs?v=3d2f431b65ef';
+} from './h3c_timeline_model.mjs?v=f1d603cb0d73';
 import {coalesceWindows, outputWindows, resolveWindows} from './h3c_audio_windows.mjs?v=33fd225a7b54';
 
 function error(field, message) {

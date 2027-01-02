@@ -3,7 +3,7 @@ import {createModalFocusManager} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {decorateIcon} from './h3c_icons.mjs?v=16b364896c84';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {stringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
-import {visibleFrames} from './h3c_timeline_model.mjs?v=3d2f431b65ef';
+import {visibleFrames} from './h3c_timeline_model.mjs?v=f1d603cb0d73';
 
 export const NLE_EXPORT_URL = '/h3c/timeline/export-nle';
 export const STYLE_ID = 'h3c-nle-export-style';

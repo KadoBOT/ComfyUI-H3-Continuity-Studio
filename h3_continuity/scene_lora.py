@@ -40,7 +40,7 @@ import torch.nn.functional as F
 from safetensors import SafetensorError, safe_open
 from safetensors.torch import save_file
 
-from . import lora_keys, story_bible, store, timeline, timing, weights_manifest
+from . import lora_keys, story_bible, store, take_resolution, timeline, timing, weights_manifest
 from .interrupt import check_interrupted
 
 WHO = "H3 Scene Memory LoRA"
@@ -1462,37 +1462,50 @@ def resolve_scene_root(parsed, index: int, seen: set[int] | None = None) -> int 
     return None
 
 
-def source_info(parsed, index: int, entries: Mapping[int, dict], is_done=None, *, folder: str | None = None) -> dict:
+def source_info(
+    parsed,
+    index: int,
+    entries: Mapping[int, dict],
+    is_done=None,
+    *,
+    folder: str | None = None,
+    manifest: dict | None = None,
+    take_index=None,
+) -> dict:
     """Build `scene_lora_source` metadata for Timeline box `index`."""
     if _is_appearance_reset(parsed.boxes[index]):
         return {"status": "skip", "reason": "Appearance change: establishes a new scene root."}
     root = resolve_scene_root(parsed, index)
     if root is None:
         return {"status": "skip", "reason": f"Establishing new scene root (box {index + 1})."}
-    source = entries.get(root + 1)
-    is_imported = bool(
-        source
-        and (
-            source.get("imported")
-            or (source.get("timeline") or {}).get("imported")
-            or source.get("has_latents") is False
-        )
+    manifest_holder = [manifest]
+    source, src_dir, is_imported, is_pinned = take_resolution.resolve_box_source(
+        parsed, root, entries, folder, manifest_holder, take_index=take_index
     )
+    check_dir = src_dir if src_dir is not None else folder
     chain = timeline.continuation_chain(parsed, index)
     is_cut = len(chain) < 2
-    if (
-        not source
-        or store.box_of(source) != parsed.boxes[root].id
-        or (not is_cut and is_done is not None and not is_done(root, source))
-        or (is_cut and not is_imported and folder is not None and not store.has_segment_latents(folder, source))
-    ):
-        return {"status": "skip", "reason": f"Scene root box {root + 1} is not rendered yet."}
-    if is_imported or (folder is not None and not store.has_segment_latents(folder, source)):
-        return {"status": "skip", "reason": "Imported scene root has no native H3 latents."}
+    if is_pinned:
+        if source is None:
+            return {"status": "skip", "reason": f"Scene root box {root + 1} is not rendered yet."}
+        if is_imported:
+            return {"status": "skip", "reason": "Imported scene root has no native H3 latents."}
+        if check_dir is not None and not store.has_segment_latents(check_dir, source):
+            return {"status": "skip", "reason": f"Scene root box {root + 1} is not rendered yet."}
+    else:
+        if (
+            not source
+            or store.box_of(source) != parsed.boxes[root].id
+            or (not is_cut and is_done is not None and not is_done(root, source))
+            or (is_cut and not is_imported and check_dir is not None and not store.has_segment_latents(check_dir, source))
+        ):
+            return {"status": "skip", "reason": f"Scene root box {root + 1} is not rendered yet."}
+        if is_imported or (check_dir is not None and not store.has_segment_latents(check_dir, source)):
+            return {"status": "skip", "reason": "Imported scene root has no native H3 latents."}
     sched = _saved_schedule(parsed, index)
     place_id = sched.get("place") if isinstance(sched, dict) else None
     mode = "scene_return" if (parsed.boxes[index].cut and parsed.boxes[index].new_scene) else ("cut" if is_cut else "continuation")
-    return {
+    info: dict = {
         "status": "ready",
         "mode": mode,
         "root_index": root,
@@ -1500,6 +1513,10 @@ def source_info(parsed, index: int, entries: Mapping[int, dict], is_done=None, *
         "place": place_id,
         "source": copy.deepcopy(source),
     }
+    ext_dir = take_resolution.external_source_dir(src_dir, folder)
+    if ext_dir is not None:
+        info["source_dir"] = ext_dir
+    return info
 
 
 def layer_source_info(
@@ -1510,6 +1527,7 @@ def layer_source_info(
     *,
     folder: str | None = None,
     manifest: dict | None = None,
+    take_index=None,
 ) -> dict:
     """Build `scene_lora_source` for a Video Layer on host clip `index` (matching `anchor_bank.layer_source_info`).
 
@@ -1521,31 +1539,13 @@ def layer_source_info(
     root = resolve_scene_root(parsed, index)
     if root is None:
         root = index
-    source = entries.get(root + 1)
-    src_dir = folder
-    if source is None and folder is not None:
-        from . import stacks
-
-        pinned = stacks._box_source_take(parsed, root)
-        if pinned is not None:
-            man = manifest if manifest is not None else store.load_manifest(folder)
-            resolved = stacks._find_take_by_created(folder, man, pinned)
-            if resolved is not None:
-                src_dir, source = resolved
-    is_imported = bool(
-        timeline.is_imported(parsed, root)
-        or (
-            source
-            and (
-                source.get("imported")
-                or (source.get("timeline") or {}).get("imported")
-                or source.get("has_latents") is False
-            )
-        )
+    manifest_holder = [manifest]
+    source, src_dir, is_imported, is_pinned = take_resolution.resolve_box_source(
+        parsed, root, entries, folder, manifest_holder, take_index=take_index
     )
     if is_imported:
         return {"status": "skip", "reason": "Imported scene root has no native H3 latents."}
-    if not source or store.box_of(source) != parsed.boxes[root].id:
+    if not source or (not is_pinned and store.box_of(source) != parsed.boxes[root].id):
         return {"status": "skip", "reason": f"Scene root box {root + 1} is not rendered yet."}
     check_dir = src_dir if src_dir is not None else folder
     if check_dir is not None and not store.has_segment_latents(check_dir, source):
@@ -1560,12 +1560,9 @@ def layer_source_info(
         "place": place_id,
         "source": copy.deepcopy(source),
     }
-    if (
-        src_dir is not None
-        and folder is not None
-        and os.path.normcase(os.path.abspath(src_dir)) != os.path.normcase(os.path.abspath(folder))
-    ):
-        info["source_dir"] = src_dir
+    ext_dir = take_resolution.external_source_dir(src_dir, folder)
+    if ext_dir is not None:
+        info["source_dir"] = ext_dir
     return info
 
 
@@ -1577,11 +1574,13 @@ def patch_source_info(
     *,
     base_dir: str | None = None,
     folder: str | None = None,
+    manifest: dict | None = None,
+    take_index=None,
 ) -> dict:
     """Build `scene_lora_source` for a visual chunk patch (`ai_chunk` / `keyframe_chunk`)."""
     root = resolve_scene_root(parsed, index)
     if root is not None:
-        info = source_info(parsed, index, entries, folder=folder)
+        info = source_info(parsed, index, entries, folder=folder, manifest=manifest, take_index=take_index)
         if info.get("status") == "ready":
             return info
     if not isinstance(base_entry, dict):
@@ -1601,10 +1600,9 @@ def patch_source_info(
         "root_box": parsed.boxes[index].id,
         "source": copy.deepcopy(base_entry),
     }
-    if base_dir is not None and (
-        folder is None or os.path.normcase(os.path.abspath(base_dir)) != os.path.normcase(os.path.abspath(folder))
-    ):
-        info["source_dir"] = base_dir
+    ext_dir = take_resolution.external_source_dir(base_dir, folder)
+    if ext_dir is not None:
+        info["source_dir"] = ext_dir
     return info
 
 
@@ -1643,24 +1641,22 @@ def _resolve_root_entry(segment) -> tuple[dict, list[int], str, str]:
     if not folder:
         raise ValueError(f"{WHO}: segment has no sequence folder.")
     info = getattr(segment, "scene_lora_source", None)
-    manifest = store.load_manifest(folder)
     if isinstance(info, dict) and info.get("status") == "ready":
-        expected = info["source"]
-        src_dir = info.get("source_dir") or folder
-        expected_box = store.box_of(expected)
-        current = next(
-            (e for e in manifest.get("segments", []) if expected_box and store.box_of(e) == expected_box),
-            None,
+        expected = info.get("source")
+        if not isinstance(expected, dict):
+            raise ValueError(f"{WHO}: scene root source is unavailable; prepare the Timeline again.")
+        resolved = take_resolution.verify_current_take(
+            folder,
+            expected,
+            hinted_dir=info.get("source_dir"),
         )
-        if current is None and expected.get("created"):
-            from . import stacks
-            found = stacks._find_take_by_created(folder, manifest, expected.get("created"))
-            if found is not None:
-                src_dir, current = found
-        if current is None:
-            current = expected
+        if resolved is None:
+            raise ValueError(f"{WHO}: scene root take changed; prepare the Timeline again.")
+        current, src_dir = resolved
+        expected_box = store.box_of(expected)
         root_id = str(info.get("root_box") or expected_box or f"seg{current.get('index', 1)}")
     else:
+        manifest = store.load_manifest(folder)
         current = next((e for e in manifest.get("segments", []) if e.get("index") == 1), None)
         if current is None:
             raise ValueError(f"{WHO}: sequence root segment 1 is unavailable.")
@@ -1676,7 +1672,10 @@ def _resolve_root_entry(segment) -> tuple[dict, list[int], str, str]:
     ):
         raise ValueError(f"{WHO}: scene root resolution differs from current segment; render at matching resolution.")
 
-    stamp = store.latent_stamp(src_dir, current)
+    try:
+        stamp = store.latent_stamp(src_dir, current)
+    except OSError as error:
+        raise ValueError(f"{WHO}: scene root latent is unavailable: {error}") from None
     return current, stamp, src_dir, root_id
 
 
@@ -2640,8 +2639,9 @@ class H3C_SceneMemoryLoRA(io.ComfyNode):
         lora_path=None,
         **kwargs,
     ):
-        from . import validation
+        from . import continuity_resolution, validation
         checks = [
+            validation.validate_bool(enabled, label="enabled", node=WHO),
             validation.validate_float_range(strength, label="strength", min_value=0.0, max_value=MAX_STRENGTH, node=WHO),
             validation.validate_int_range(rank, label="rank", min_value=MIN_RANK, max_value=MAX_RANK, node=WHO),
             validation.validate_int_range(steps, label="steps", min_value=MIN_STEPS, max_value=MAX_STEPS, node=WHO),
@@ -2649,14 +2649,21 @@ class H3C_SceneMemoryLoRA(io.ComfyNode):
             validation.validate_choice(targets, tuple(TARGET_PRESETS.keys()), label="targets", node=WHO),
             validation.validate_int_range(spatial_crop, label="spatial_crop", min_value=0, max_value=256, node=WHO),
         ]
-        if blocks is not None:
+        active_kinds = continuity_resolution.preflight_active_weight_kinds(
+            "H3C_SceneMemoryLoRA",
+            {
+                "enabled": enabled,
+                "strength": strength,
+            },
+        )
+        if blocks is not None and "scene_lora" in active_kinds:
             checks.append(validation.validate_callable(parse_blocks, blocks))
         if spatial_crop is not None and not isinstance(spatial_crop, bool) and isinstance(spatial_crop, int) and spatial_crop > 0 and spatial_crop % 2 != 0:
             checks.append(f"{WHO}: spatial_crop must be 0 or an even integer, got {spatial_crop}.")
         if lora_path is not None:
             if not isinstance(lora_path, str):
                 checks.append(f"{WHO}: lora_path must be a string.")
-            elif "\x00" in lora_path or lora_path.strip():
+            elif "scene_lora" in active_kinds and ("\x00" in lora_path or lora_path.strip()):
                 checks.append(validation.validate_callable(_resolve_explicit_lora_path, lora_path))
         return validation.first_error(*checks)
 
