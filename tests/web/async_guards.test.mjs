@@ -226,10 +226,19 @@ test('Project panel buttons guard double-clicks and coordinate mutually exclusiv
   assert.equal(importBtn.disabled, false);
   assert.equal(deleteStoryBtn.disabled, false);
 
-  // 2. Checkpoint Restore locks conflicting project buttons until finished
+  // 2. Checkpoint Restore opens a single confirmation dialog on rapid double-click,
+  // then locks conflicting project buttons until finished
   const liveRestoreBtn = buttonNamed(studio.checkpointList, 'Restore');
   const liveDeleteCpBtn = buttonNamed(studio.checkpointList, 'Delete');
   liveRestoreBtn.click();
+  liveRestoreBtn.click();
+  await flush();
+  const restoreDialogs = findAll(document.body, (n) => n.tagName === 'DIALOG' && n.classList?.contains('h3cx-confirm-dialog'));
+  assert.equal(restoreDialogs.length, 1, 'rapid double-click must open only one restore confirmation dialog');
+  assert.equal(counts.restore, 0, 'restoreCheckpoint must not fire before confirmation');
+  buttonNamed(restoreDialogs[0], 'Restore checkpoint').click();
+  await flush();
+
   liveRestoreBtn.click();
   dupBtn.click();
   await flush();
