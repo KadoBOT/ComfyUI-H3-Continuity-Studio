@@ -57,8 +57,18 @@ def box_retimed_frames(trimmed_frames: int, box: dict[str, Any]) -> int:
     return retimed_frames(trimmed_frames, box_speed(box))
 
 
+def _shift_non_first_previews(previews: Any, shift: int) -> None:
+    for preview in previews or ():
+        if not isinstance(preview, dict) or not _is_int(preview.get("frame")):
+            continue
+        target = preview.get("target") if isinstance(preview.get("target"), dict) else None
+        is_first = (target is not None and target.get("kind") == "first") or (target is None and preview.get("shot") == 1)
+        if not is_first:
+            preview["frame"] += shift
+
+
 def shift_head_coordinates(tl: dict[str, Any], box: dict[str, Any], shift: int) -> None:
-    """Shift all clip-local frame indices on `box` (and cross-box `memories` targeting `box`) by `+shift`."""
+    """Shift all clip-local frame indices on `box` (and cross-box/bible refs targeting `box`) by `+shift`."""
     if not _is_int(shift) or shift <= 0 or not isinstance(box, dict):
         return
     for patch in box.get("patches") or ():
@@ -92,13 +102,10 @@ def shift_head_coordinates(tl: dict[str, Any], box: dict[str, Any], shift: int) 
     for change in box.get("plate_changes") or ():
         if isinstance(change, dict) and _is_int(change.get("frame")):
             change["frame"] += shift
-    for preview in box.get("previews") or ():
-        if not isinstance(preview, dict) or not _is_int(preview.get("frame")):
-            continue
-        target = preview.get("target") if isinstance(preview.get("target"), dict) else None
-        is_first = (target is not None and target.get("kind") == "first") or (target is None and preview.get("shot") == 1)
-        if not is_first:
-            preview["frame"] += shift
+    _shift_non_first_previews(box.get("previews"), shift)
+    for layer in box.get("layers") or ():
+        if isinstance(layer, dict):
+            _shift_non_first_previews(layer.get("previews"), shift)
     box_id = box.get("id")
     if isinstance(box_id, str) and box_id and isinstance(tl, dict):
         for other in tl.get("boxes") or ():
@@ -107,6 +114,20 @@ def shift_head_coordinates(tl: dict[str, Any], box: dict[str, Any], shift: int) 
             for mem in other.get("memories") or ():
                 if isinstance(mem, dict) and mem.get("box") == box_id and _is_int(mem.get("frame")):
                     mem["frame"] += shift
+            for layer in other.get("layers") or ():
+                if not isinstance(layer, dict):
+                    continue
+                for mem in layer.get("memories") or ():
+                    if isinstance(mem, dict) and mem.get("box") == box_id and _is_int(mem.get("frame")):
+                        mem["frame"] += shift
+        bible = tl.get("bible")
+        if isinstance(bible, dict):
+            for entity in bible.get("entities") or ():
+                if not isinstance(entity, dict):
+                    continue
+                for pin in entity.get("pins") or ():
+                    if isinstance(pin, dict) and pin.get("box") == box_id and _is_int(pin.get("frame")):
+                        pin["frame"] += shift
 
 
 def _rebase_keyframe_guides(

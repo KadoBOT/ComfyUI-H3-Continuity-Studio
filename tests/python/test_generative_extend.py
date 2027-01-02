@@ -510,6 +510,22 @@ class GenerativeExtendTimelineIntegrationTest(unittest.TestCase):
                     "timeline": {
                         "version": 1,
                         "requires": ["clip-edits-1", "video-layers-1"],
+                        "bible": {
+                            "entities": [
+                                {
+                                    "id": "e1",
+                                    "name": "Hero",
+                                    "kind": "character",
+                                    "description": "Protagonist",
+                                    "pictures": [],
+                                    "looks": [],
+                                    "pins": [
+                                        {"box": "b1", "frame": 15},
+                                        {"box": "b2", "frame": 8},
+                                    ],
+                                }
+                            ]
+                        },
                         "boxes": [
                             {
                                 "id": "b1",
@@ -517,7 +533,16 @@ class GenerativeExtendTimelineIntegrationTest(unittest.TestCase):
                                 "seed": 42,
                                 "cut": True,
                                 "prompt": "Hero stands on rooftop",
-                                "layers": [{"id": "b1_alt", "prompt": "Close-up rooftop"}],
+                                "layers": [
+                                    {
+                                        "id": "b1_alt",
+                                        "prompt": "Close-up rooftop",
+                                        "previews": [
+                                            {"frame": 0, "target": {"kind": "first"}},
+                                            {"frame": 22, "target": {"kind": "shot", "shot": 2}},
+                                        ],
+                                    }
+                                ],
                                 "switch": {
                                     "fade": 0,
                                     "sound": "screen",
@@ -560,7 +585,25 @@ class GenerativeExtendTimelineIntegrationTest(unittest.TestCase):
                                         ],
                                     }
                                 ],
-                            }
+                            },
+                            {
+                                "id": "b2",
+                                "frames": 56,
+                                "seed": 43,
+                                "cut": True,
+                                "prompt": "Reverse angle",
+                                "layers": [
+                                    {
+                                        "id": "b2_alt",
+                                        "prompt": "Wide angle",
+                                        "memory": "selected",
+                                        "memories": [
+                                            {"box": "b1", "frame": 18},
+                                        ],
+                                    }
+                                ],
+                                "switch": {"fade": 0, "sound": "screen", "cuts": [{"at": 20, "to": "b2_alt"}]},
+                            },
                         ],
                     },
                 },
@@ -579,6 +622,7 @@ class GenerativeExtendTimelineIntegrationTest(unittest.TestCase):
             )
             self.assertEqual(extended["revision"], 2)
             b1 = extended["timeline"]["boxes"][0]
+            b2 = extended["timeline"]["boxes"][1]
             self.assertEqual(b1["frames"], 73)
             self.assertEqual(b1["generative_extend"]["head_frame_shift"], 17)
             p = b1["patches"][0]
@@ -587,6 +631,13 @@ class GenerativeExtendTimelineIntegrationTest(unittest.TestCase):
             self.assertEqual([k["frame"] for k in p["spatial_mask"]["keyframes"]], [27, 47])
             self.assertEqual([k["frame"] for k in p["visual_boxes"][0]["keyframes"]], [29, 45])
             self.assertEqual(b1["switch"]["cuts"], [{"at": 37, "to": "b1_alt"}, {"at": 57, "to": "b1"}])
+            # Layer previews (first preserved, non-first shifted), layer memories, and bible pins
+            self.assertEqual([pr["frame"] for pr in b1["layers"][0]["previews"]], [0, 39])
+            self.assertEqual(b2["layers"][0]["memories"], [{"box": "b1", "frame": 35}])
+            self.assertEqual(
+                extended["timeline"]["bible"]["entities"][0]["pins"],
+                [{"box": "b1", "frame": 32}, {"box": "b2", "frame": 8}],
+            )
             # Re-validate via parse_patches directly
             parsed_patches = patch_mod.parse_patches(b1, rendered_frames=b1["frames"])
             self.assertEqual([g["frame"] for g in parsed_patches[0]["keyframe_guides"]], [29, 41])
@@ -617,9 +668,13 @@ class GenerativeExtendTimelineIntegrationTest(unittest.TestCase):
         # ripple=True shifts b2 (start=28) and m_boundary (28) by +9 -> 37 while raw spec keeps 17
         plan_fast = operations.extend_clip(doc_fast, box_id="b1", direction="tail", delta_frames=17, ripple=True)
         self.assertEqual(plan_fast.generated_new_frames, 17)
+        self.assertEqual(plan_fast.effective_added_frames, 17)
+        self.assertEqual(plan_fast.visible_frames_before, 28)
+        self.assertEqual(plan_fast.visible_frames_after, 37)
         by_id = {b["id"]: b for b in doc_fast["timeline"]["boxes"]}
         self.assertEqual(by_id["b1"]["frames"], 73)
         self.assertEqual(by_id["b1"]["generative_extend"]["generated_new_frames"], 17)
+        self.assertEqual(by_id["b1"]["generative_extend"]["effective_added_frames"], 17)
         self.assertEqual(by_id["b1"]["generative_extend"]["previous_rendered_frames"], 56)
         self.assertEqual(by_id["b2"]["start"], 37)
         self.assertEqual([m["frame"] for m in doc_fast["timeline"]["markers"]], [10, 37])
@@ -640,7 +695,9 @@ class GenerativeExtendTimelineIntegrationTest(unittest.TestCase):
                 ],
             },
         }
-        operations.extend_clip(doc_slow, box_id="s1", direction="tail", delta_frames=17, ripple=True)
+        plan_slow = operations.extend_clip(doc_slow, box_id="s1", direction="tail", delta_frames=17, ripple=True)
+        self.assertEqual(plan_slow.visible_frames_before, 112)
+        self.assertEqual(plan_slow.visible_frames_after, 146)
         by_id_slow = {b["id"]: b for b in doc_slow["timeline"]["boxes"]}
         self.assertEqual(by_id_slow["s2"]["start"], 146)
         self.assertEqual(doc_slow["timeline"]["markers"][0]["frame"], 146)
@@ -659,7 +716,9 @@ class GenerativeExtendTimelineIntegrationTest(unittest.TestCase):
             },
         }
         # r0 ends at 28; r1 starts at 37 (9f gap); head extend by 17 raw frames adds 9 visible frames -> start becomes 28!
-        operations.extend_clip(doc_rev, box_id="r1", direction="head", delta_frames=17, ripple=False)
+        plan_rev = operations.extend_clip(doc_rev, box_id="r1", direction="head", delta_frames=17, ripple=False)
+        self.assertEqual(plan_rev.visible_frames_before, 28)
+        self.assertEqual(plan_rev.visible_frames_after, 37)
         by_id_rev = {b["id"]: b for b in doc_rev["timeline"]["boxes"]}
         self.assertEqual(by_id_rev["r1"]["start"], 28)
         self.assertEqual(by_id_rev["r1"]["frames"], 73)
@@ -668,6 +727,162 @@ class GenerativeExtendTimelineIntegrationTest(unittest.TestCase):
         with self.assertRaises(contracts.APIError) as rev_err:
             operations.extend_clip(copy.deepcopy(doc_rev), box_id="r1", direction="head", delta_frames=17, ripple=False)
         self.assertEqual(rev_err.exception.code, "invalid_arguments")
+
+    def test_retimed_edge_cases_handle_reveal_exact_snap_freeze_and_gap_overlap(self):
+        # (a) Retimed handle_reveal including fractional rounding (delta_frames=1 at speed=4.0 -> 0 visible delta)
+        doc_reveal = {
+            "settings": {"context_frames": 22},
+            "timeline": {
+                "version": 1,
+                "requires": ["timeline-tracks-1", "clip-edits-1"],
+                "tracks": [{"id": "v1", "type": "video", "name": "Video 1"}],
+                "markers": [{"id": "m_cut", "frame": 10, "label": "Cut"}],
+                "boxes": [
+                    {"id": "b1", "track": "v1", "start": 0, "frames": 56, "trim_out": 40, "speed": 4.0, "cut": True, "prompt": "Fast"},
+                    {"id": "b2", "track": "v1", "start": 10, "frames": 56, "cut": True, "prompt": "Next"},
+                ],
+            },
+        }
+        plan_r1 = operations.extend_clip(doc_reveal, box_id="b1", direction="tail", delta_frames=1, ripple=True)
+        self.assertEqual(plan_r1.mode, "handle_reveal")
+        self.assertEqual(plan_r1.visible_frames_before, 10)
+        self.assertEqual(plan_r1.visible_frames_after, 10)
+        self.assertEqual(doc_reveal["timeline"]["boxes"][0]["trim_out"], 41)
+        self.assertEqual(doc_reveal["timeline"]["boxes"][1]["start"], 10)
+        self.assertEqual(doc_reveal["timeline"]["markers"][0]["frame"], 10)
+
+        # Revealing 1 more frame (41 -> 42 at speed=4.0 -> floor(10.5+0.5)=11) shifts downstream by +1
+        plan_r2 = operations.extend_clip(doc_reveal, box_id="b1", direction="tail", delta_frames=1, ripple=True)
+        self.assertEqual(plan_r2.visible_frames_before, 10)
+        self.assertEqual(plan_r2.visible_frames_after, 11)
+        self.assertEqual(doc_reveal["timeline"]["boxes"][0]["trim_out"], 42)
+        self.assertEqual(doc_reveal["timeline"]["boxes"][1]["start"], 11)
+        self.assertEqual(doc_reveal["timeline"]["markers"][0]["frame"], 11)
+
+        # (b) Retimed snap_mode="exact" on trimmed clip (both tail and head)
+        doc_exact_tail = {
+            "settings": {"context_frames": 22},
+            "timeline": {
+                "version": 1,
+                "requires": ["timeline-tracks-1", "clip-edits-1"],
+                "tracks": [{"id": "v1", "type": "video", "name": "Video 1"}],
+                "boxes": [
+                    {"id": "e1", "track": "v1", "start": 0, "frames": 56, "trim_in": 4, "trim_out": 48, "speed": 2.0, "cut": True, "prompt": "Trimmed"},
+                    {"id": "e2", "track": "v1", "start": 22, "frames": 56, "cut": True, "prompt": "After"},
+                ],
+            },
+        }
+        plan_et = operations.extend_clip(doc_exact_tail, box_id="e1", direction="tail", delta_frames=12, snap_mode="exact", ripple=True)
+        self.assertEqual(plan_et.effective_added_frames, 12)
+        self.assertEqual(plan_et.visible_frames_before, 22)
+        self.assertEqual(plan_et.visible_frames_after, 28)
+        self.assertEqual(doc_exact_tail["timeline"]["boxes"][0]["frames"], 73)
+        self.assertEqual(doc_exact_tail["timeline"]["boxes"][0]["trim_out"], 60)
+        self.assertEqual(doc_exact_tail["timeline"]["boxes"][1]["start"], 28)
+
+        doc_exact_head = {
+            "settings": {"context_frames": 22},
+            "timeline": {
+                "version": 1,
+                "requires": ["timeline-tracks-1", "clip-edits-1"],
+                "tracks": [{"id": "v1", "type": "video", "name": "Video 1"}],
+                "boxes": [
+                    {"id": "eh1", "track": "v1", "start": 0, "frames": 56, "trim_in": 4, "trim_out": 50, "speed": 2.0, "cut": True, "prompt": "Trimmed head"},
+                    {"id": "eh2", "track": "v1", "start": 23, "frames": 56, "cut": True, "prompt": "After"},
+                ],
+            },
+        }
+        plan_eh = operations.extend_clip(doc_exact_head, box_id="eh1", direction="head", delta_frames=10, snap_mode="exact", ripple=True)
+        self.assertEqual(plan_eh.effective_added_frames, 10)
+        self.assertEqual(plan_eh.visible_frames_before, 23)
+        self.assertEqual(plan_eh.visible_frames_after, 28)
+        self.assertEqual(doc_exact_head["timeline"]["boxes"][0]["trim_in"], 11)
+        self.assertEqual(doc_exact_head["timeline"]["boxes"][0]["trim_out"], 67)
+        self.assertEqual(doc_exact_head["timeline"]["boxes"][1]["start"], 28)
+
+        # (c) Freeze clip with stale speed during handle_reveal ignores speed
+        doc_freeze = {
+            "settings": {"context_frames": 22},
+            "timeline": {
+                "version": 1,
+                "requires": ["timeline-tracks-1", "clip-edits-1"],
+                "tracks": [{"id": "v1", "type": "video", "name": "Video 1"}],
+                "boxes": [
+                    {"id": "fz1", "track": "v1", "start": 0, "frames": 48, "freeze": {"frames": 48}, "trim_out": 30, "speed": 2.0, "cut": True, "prompt": "Frozen"},
+                    {"id": "fz2", "track": "v1", "start": 30, "frames": 56, "cut": True, "prompt": "After freeze"},
+                ],
+            },
+        }
+        plan_fz = operations.extend_clip(doc_freeze, box_id="fz1", direction="tail", delta_frames=10, ripple=True)
+        self.assertEqual(plan_fz.mode, "handle_reveal")
+        self.assertEqual(plan_fz.visible_frames_before, 30)
+        self.assertEqual(plan_fz.visible_frames_after, 40)
+        self.assertEqual(doc_freeze["timeline"]["boxes"][0]["trim_out"], 40)
+        self.assertEqual(doc_freeze["timeline"]["boxes"][1]["start"], 40)
+
+        # (d) speed=0.5 with ripple=False against a 20f gap (>17 raw delta_frames, <34 retimed added)
+        doc_gap = {
+            "settings": {"context_frames": 22},
+            "timeline": {
+                "version": 1,
+                "requires": ["timeline-tracks-1", "clip-edits-1"],
+                "tracks": [{"id": "v1", "type": "video", "name": "Video 1"}],
+                "boxes": [
+                    {"id": "g1", "track": "v1", "start": 0, "frames": 56, "speed": 0.5, "cut": True, "prompt": "Slow"},
+                    {"id": "g2", "track": "v1", "start": 132, "frames": 56, "cut": True, "prompt": "Gap 20f"},
+                ],
+            },
+        }
+        with self.assertRaises(contracts.APIError) as gap_err:
+            operations.extend_clip(copy.deepcopy(doc_gap), box_id="g1", direction="tail", delta_frames=17, ripple=False)
+        self.assertEqual(gap_err.exception.code, "invalid_arguments")
+
+        # Exact 34f gap (start=146) succeeds with ripple=False
+        doc_gap["timeline"]["boxes"][1]["start"] = 146
+        plan_gap_ok = operations.extend_clip(doc_gap, box_id="g1", direction="tail", delta_frames=17, ripple=False)
+        self.assertEqual(plan_gap_ok.visible_frames_before, 112)
+        self.assertEqual(plan_gap_ok.visible_frames_after, 146)
+        self.assertEqual(doc_gap["timeline"]["boxes"][1]["start"], 146)
+
+    def test_clip_edits_retiming_and_shift_boundary_inputs(self):
+        from h3_continuity import clip_edits
+
+        # box_speed boundary inputs
+        self.assertEqual(clip_edits.box_speed(None), 1.0)
+        self.assertEqual(clip_edits.box_speed("not-a-dict"), 1.0)
+        self.assertEqual(clip_edits.box_speed({"speed": 2.0, "freeze": {"frames": 24}}), 1.0)
+        for bad in (None, True, False, "2.0", float("nan"), float("inf"), float("-inf"), 0.0, -1.0, 0.24, 4.01):
+            self.assertEqual(clip_edits.box_speed({"speed": bad}), 1.0)
+        self.assertEqual(clip_edits.box_speed({"speed": 0.25}), 0.25)
+        self.assertEqual(clip_edits.box_speed({"speed": 4.0}), 4.0)
+
+        # box_retimed_frames boundary inputs
+        self.assertEqual(clip_edits.box_retimed_frames(0, {"speed": 2.0}), 0)
+        self.assertEqual(clip_edits.box_retimed_frames(-5, {"speed": 0.5}), 0)
+        self.assertEqual(clip_edits.box_retimed_frames(20, {"speed": 2.0, "freeze": {"frames": 20}}), 20)
+        self.assertEqual(clip_edits.box_retimed_frames(1, {"speed": 4.0}), 1)
+        self.assertEqual(clip_edits.box_retimed_frames(3, {"speed": 2.0}), 2)
+
+        # shift_head_coordinates boundary inputs (no-ops and malformed entries)
+        box = {
+            "id": "b1",
+            "patches": [None, {"in_frame": 5, "out_frame": True, "keyframe_guides": [None, {"frame": 6}, {"frame": 6.5}]}],
+            "switch": {"cuts": [None, {"at": 10}, {"at": False}]},
+            "previews": [{"frame": 0, "shot": 1}, {"frame": 12, "shot": 2}],
+        }
+        snap = copy.deepcopy(box)
+        for bad_shift in (0, -17, True, 17.0, None):
+            clip_edits.shift_head_coordinates({}, box, bad_shift)
+        self.assertEqual(box, snap)
+        clip_edits.shift_head_coordinates(None, None, 17)
+        clip_edits.shift_head_coordinates(None, box, 17)
+        self.assertEqual(box["patches"][1]["in_frame"], 22)
+        self.assertIs(box["patches"][1]["out_frame"], True)
+        self.assertEqual(box["patches"][1]["keyframe_guides"][1]["frame"], 23)
+        self.assertEqual(box["patches"][1]["keyframe_guides"][2]["frame"], 6.5)
+        self.assertEqual(box["switch"]["cuts"][1]["at"], 27)
+        self.assertIs(box["switch"]["cuts"][2]["at"], False)
+        self.assertEqual([p["frame"] for p in box["previews"]], [0, 29])
 
     def test_http_route_clip_extend_mounted_and_wired_to_service(self):
         import asyncio

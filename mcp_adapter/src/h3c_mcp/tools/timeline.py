@@ -2474,8 +2474,18 @@ def _resolve_extend_anchor(req_ctx: int, avail_latent: int, gen_new: int, max_fr
     return anchor
 
 
+def _shift_non_first_previews(previews: Any, shift: int) -> None:
+    for preview in previews or ():
+        if not isinstance(preview, dict) or type(preview.get('frame')) is not int:
+            continue
+        target = preview.get('target') if isinstance(preview.get('target'), dict) else None
+        is_first = (target is not None and target.get('kind') == 'first') or (target is None and preview.get('shot') == 1)
+        if not is_first:
+            preview['frame'] += shift
+
+
 def _shift_head_extend_coords(tl: dict[str, Any], box: dict[str, Any], shift: int) -> None:
-    if shift <= 0:
+    if type(shift) is not int or shift <= 0 or not isinstance(box, dict):
         return
     for patch in box.get('patches') or ():
         if not isinstance(patch, dict):
@@ -2508,21 +2518,32 @@ def _shift_head_extend_coords(tl: dict[str, Any], box: dict[str, Any], shift: in
     for change in box.get('plate_changes') or ():
         if isinstance(change, dict) and type(change.get('frame')) is int:
             change['frame'] += shift
-    for preview in box.get('previews') or ():
-        if not isinstance(preview, dict) or type(preview.get('frame')) is not int:
-            continue
-        target = preview.get('target') if isinstance(preview.get('target'), dict) else None
-        is_first = (target is not None and target.get('kind') == 'first') or (target is None and preview.get('shot') == 1)
-        if not is_first:
-            preview['frame'] += shift
+    _shift_non_first_previews(box.get('previews'), shift)
+    for layer in box.get('layers') or ():
+        if isinstance(layer, dict):
+            _shift_non_first_previews(layer.get('previews'), shift)
     box_id = box.get('id')
-    if isinstance(box_id, str) and box_id:
+    if isinstance(box_id, str) and box_id and isinstance(tl, dict):
         for other in tl.get('boxes') or ():
             if not isinstance(other, dict):
                 continue
             for mem in other.get('memories') or ():
                 if isinstance(mem, dict) and mem.get('box') == box_id and type(mem.get('frame')) is int:
                     mem['frame'] += shift
+            for layer in other.get('layers') or ():
+                if not isinstance(layer, dict):
+                    continue
+                for mem in layer.get('memories') or ():
+                    if isinstance(mem, dict) and mem.get('box') == box_id and type(mem.get('frame')) is int:
+                        mem['frame'] += shift
+        bible = tl.get('bible')
+        if isinstance(bible, dict):
+            for entity in bible.get('entities') or ():
+                if not isinstance(entity, dict):
+                    continue
+                for pin in entity.get('pins') or ():
+                    if isinstance(pin, dict) and pin.get('box') == box_id and type(pin.get('frame')) is int:
+                        pin['frame'] += shift
 
 
 def _apply_extend_clip_op(

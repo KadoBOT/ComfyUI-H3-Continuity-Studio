@@ -471,6 +471,22 @@ class GenerativeExtendMCPTest(unittest.TestCase):
                 "version": 1,
                 "requires": ["timeline-tracks-1", "clip-edits-1", "video-layers-1"],
                 "tracks": [{"id": "v1", "type": "video", "name": "Video 1"}],
+                "bible": {
+                    "entities": [
+                        {
+                            "id": "e1",
+                            "name": "Hero",
+                            "kind": "character",
+                            "description": "Protagonist",
+                            "pictures": [],
+                            "looks": [],
+                            "pins": [
+                                {"box": "b1", "frame": 15},
+                                {"box": "b2", "frame": 8},
+                            ],
+                        }
+                    ]
+                },
                 "markers": [
                     {"id": "m1", "frame": 10, "label": "Start"},
                     {"id": "m2", "frame": 28, "label": "Boundary"},
@@ -486,7 +502,16 @@ class GenerativeExtendMCPTest(unittest.TestCase):
                         "seed": 42,
                         "cut": True,
                         "prompt": "Retimed patched clip",
-                        "layers": [{"id": "b1_alt", "prompt": "Alt"}],
+                        "layers": [
+                            {
+                                "id": "b1_alt",
+                                "prompt": "Alt",
+                                "previews": [
+                                    {"frame": 0, "target": {"kind": "first"}},
+                                    {"frame": 22, "target": {"kind": "shot", "shot": 2}},
+                                ],
+                            }
+                        ],
                         "switch": {"fade": 0, "sound": "screen", "cuts": [{"at": 20, "to": "b1_alt"}]},
                         "patches": [
                             {
@@ -518,13 +543,28 @@ class GenerativeExtendMCPTest(unittest.TestCase):
                         "frames": 56,
                         "cut": True,
                         "prompt": "Adjacent clip",
+                        "layers": [
+                            {
+                                "id": "b2_alt",
+                                "prompt": "Wide",
+                                "memory": "selected",
+                                "memories": [
+                                    {"box": "b1", "frame": 18},
+                                ],
+                            }
+                        ],
+                        "switch": {"fade": 0, "sound": "screen", "cuts": [{"at": 20, "to": "b2_alt"}]},
                     },
                 ],
             },
         }
 
         backend_doc = copy.deepcopy(base_doc)
-        backend_ge.apply_extend_clip(backend_doc, box_id="b1", direction="head", delta_frames=17, snap_mode="grid", ripple=True)
+        backend_plan = backend_ge.apply_extend_clip(
+            backend_doc, box_id="b1", direction="head", delta_frames=17, snap_mode="grid", ripple=True
+        )
+        self.assertEqual(backend_plan.visible_frames_before, 28)
+        self.assertEqual(backend_plan.visible_frames_after, 37)
 
         self.native_doc = copy.deepcopy(base_doc)
         res = self.tools.h3_timeline_edit(
@@ -536,6 +576,176 @@ class GenerativeExtendMCPTest(unittest.TestCase):
 
         self.assertEqual(mcp_doc["timeline"]["boxes"], backend_doc["timeline"]["boxes"])
         self.assertEqual(mcp_doc["timeline"]["markers"], backend_doc["timeline"]["markers"])
+        self.assertEqual(mcp_doc["timeline"]["bible"], backend_doc["timeline"]["bible"])
+        self.assertEqual([pr["frame"] for pr in mcp_doc["timeline"]["boxes"][0]["layers"][0]["previews"]], [0, 39])
+        self.assertEqual(
+            mcp_doc["timeline"]["boxes"][1]["layers"][0]["memories"],
+            [{"box": "b1", "frame": 35}],
+        )
+        self.assertEqual(
+            mcp_doc["timeline"]["bible"]["entities"][0]["pins"],
+            [{"box": "b1", "frame": 32}, {"box": "b2", "frame": 8}],
+        )
+
+    def test_retimed_edge_cases_handle_reveal_exact_snap_freeze_and_gap_overlap(self):
+        self.native_doc["settings"]["context_frames"] = 22
+        # (a) Retimed handle_reveal including fractional rounding (delta_frames=1 at speed=4.0 -> 0 visible delta)
+        self.native_doc["timeline"] = {
+            "version": 1,
+            "requires": ["timeline-tracks-1", "clip-edits-1"],
+            "tracks": [{"id": "v1", "type": "video", "name": "Video 1"}],
+            "markers": [{"id": "m_cut", "frame": 10, "label": "Cut"}],
+            "boxes": [
+                {"id": "b1", "track": "v1", "start": 0, "frames": 56, "trim_out": 40, "speed": 4.0, "cut": True, "prompt": "Fast"},
+                {"id": "b2", "track": "v1", "start": 10, "frames": 56, "cut": True, "prompt": "Next"},
+            ],
+        }
+        res_r1 = self.tools.h3_timeline_edit(
+            self.native_target,
+            copy.deepcopy(self.native_rev),
+            [TimelineOperation(op="extend_clip", box_id="b1", direction="tail", delta_frames=1, ripple=True)],
+        )
+        self.assertEqual(res_r1["applied_operations"], ["extend_clip:b1:tail+0"])
+        tl_r1 = json.loads(res_r1["document_json"])["timeline"]
+        self.assertEqual(tl_r1["boxes"][0]["trim_out"], 41)
+        self.assertEqual(tl_r1["boxes"][1]["start"], 10)
+        self.assertEqual(tl_r1["markers"][0]["frame"], 10)
+
+        # Next +1 frame (41 -> 42 at speed=4.0) crosses half-up threshold -> +1 visible frame
+        res_r2 = self.tools.h3_timeline_edit(
+            self.native_target,
+            copy.deepcopy(self.native_rev),
+            [TimelineOperation(op="extend_clip", box_id="b1", direction="tail", delta_frames=1, ripple=True)],
+        )
+        self.assertEqual(res_r2["applied_operations"], ["extend_clip:b1:tail+1"])
+        tl_r2 = json.loads(res_r2["document_json"])["timeline"]
+        self.assertEqual(tl_r2["boxes"][0]["trim_out"], 42)
+        self.assertEqual(tl_r2["boxes"][1]["start"], 11)
+        self.assertEqual(tl_r2["markers"][0]["frame"], 11)
+
+        # (b) Retimed snap_mode="exact" on trimmed clip (tail and head)
+        self.native_doc["timeline"] = {
+            "version": 1,
+            "requires": ["timeline-tracks-1", "clip-edits-1"],
+            "tracks": [{"id": "v1", "type": "video", "name": "Video 1"}],
+            "boxes": [
+                {"id": "e1", "track": "v1", "start": 0, "frames": 56, "trim_in": 4, "trim_out": 48, "speed": 2.0, "cut": True, "prompt": "Trimmed"},
+                {"id": "e2", "track": "v1", "start": 22, "frames": 56, "cut": True, "prompt": "After"},
+            ],
+        }
+        res_et = self.tools.h3_timeline_edit(
+            self.native_target,
+            copy.deepcopy(self.native_rev),
+            [TimelineOperation(op="extend_clip", box_id="e1", direction="tail", delta_frames=12, snap_mode="exact", ripple=True)],
+        )
+        self.assertEqual(res_et["applied_operations"], ["extend_clip:e1:tail+6"])
+        tl_et = json.loads(res_et["document_json"])["timeline"]
+        self.assertEqual(tl_et["boxes"][0]["frames"], 73)
+        self.assertEqual(tl_et["boxes"][0]["trim_out"], 60)
+        self.assertEqual(tl_et["boxes"][0]["generative_extend"]["effective_added_frames"], 12)
+        self.assertEqual(tl_et["boxes"][1]["start"], 28)
+
+        self.native_doc["timeline"] = {
+            "version": 1,
+            "requires": ["timeline-tracks-1", "clip-edits-1"],
+            "tracks": [{"id": "v1", "type": "video", "name": "Video 1"}],
+            "boxes": [
+                {"id": "eh1", "track": "v1", "start": 0, "frames": 56, "trim_in": 4, "trim_out": 50, "speed": 2.0, "cut": True, "prompt": "Trimmed head"},
+                {"id": "eh2", "track": "v1", "start": 23, "frames": 56, "cut": True, "prompt": "After"},
+            ],
+        }
+        res_eh = self.tools.h3_timeline_edit(
+            self.native_target,
+            copy.deepcopy(self.native_rev),
+            [TimelineOperation(op="extend_clip", box_id="eh1", direction="head", delta_frames=10, snap_mode="exact", ripple=True)],
+        )
+        self.assertEqual(res_eh["applied_operations"], ["extend_clip:eh1:head+5"])
+        tl_eh = json.loads(res_eh["document_json"])["timeline"]
+        self.assertEqual(tl_eh["boxes"][0]["trim_in"], 11)
+        self.assertEqual(tl_eh["boxes"][0]["trim_out"], 67)
+        self.assertEqual(tl_eh["boxes"][1]["start"], 28)
+
+        # (c) Freeze clip with stale speed during handle_reveal ignores speed
+        self.native_doc["timeline"] = {
+            "version": 1,
+            "requires": ["timeline-tracks-1", "clip-edits-1"],
+            "tracks": [{"id": "v1", "type": "video", "name": "Video 1"}],
+            "boxes": [
+                {"id": "fz1", "track": "v1", "start": 0, "frames": 48, "freeze": {"frames": 48}, "trim_out": 30, "speed": 2.0, "cut": True, "prompt": "Frozen"},
+                {"id": "fz2", "track": "v1", "start": 30, "frames": 56, "cut": True, "prompt": "After freeze"},
+            ],
+        }
+        res_fz = self.tools.h3_timeline_edit(
+            self.native_target,
+            copy.deepcopy(self.native_rev),
+            [TimelineOperation(op="extend_clip", box_id="fz1", direction="tail", delta_frames=10, ripple=True)],
+        )
+        self.assertEqual(res_fz["applied_operations"], ["extend_clip:fz1:tail+10"])
+        tl_fz = json.loads(res_fz["document_json"])["timeline"]
+        self.assertEqual(tl_fz["boxes"][0]["trim_out"], 40)
+        self.assertEqual(tl_fz["boxes"][1]["start"], 40)
+
+        # (d) speed=0.5 with ripple=False against a 20f gap (>17 raw delta_frames, <34 retimed added)
+        self.native_doc["timeline"] = {
+            "version": 1,
+            "requires": ["timeline-tracks-1", "clip-edits-1"],
+            "tracks": [{"id": "v1", "type": "video", "name": "Video 1"}],
+            "boxes": [
+                {"id": "g1", "track": "v1", "start": 0, "frames": 56, "speed": 0.5, "cut": True, "prompt": "Slow"},
+                {"id": "g2", "track": "v1", "start": 132, "frames": 56, "cut": True, "prompt": "Gap 20f"},
+            ],
+        }
+        with self.assertRaises(StudioError) as gap_err:
+            self.tools.h3_timeline_edit(
+                self.native_target,
+                copy.deepcopy(self.native_rev),
+                [TimelineOperation(op="extend_clip", box_id="g1", direction="tail", delta_frames=17, ripple=False)],
+            )
+        self.assertEqual(gap_err.exception.code, "invalid_arguments")
+
+        # Exact 34f gap (start=146) succeeds with ripple=False
+        self.native_doc["timeline"]["boxes"][1]["start"] = 146
+        res_gap_ok = self.tools.h3_timeline_edit(
+            self.native_target,
+            copy.deepcopy(self.native_rev),
+            [TimelineOperation(op="extend_clip", box_id="g1", direction="tail", delta_frames=17, ripple=False)],
+        )
+        self.assertEqual(res_gap_ok["applied_operations"], ["extend_clip:g1:tail+34"])
+        tl_gap_ok = json.loads(res_gap_ok["document_json"])["timeline"]
+        self.assertEqual(tl_gap_ok["boxes"][1]["start"], 146)
+
+    def test_shift_head_extend_coords_and_retimed_visible_boundary_inputs(self):
+        from h3c_mcp.tools.timeline import _retimed_visible_frames, _shift_head_extend_coords
+
+        self.assertEqual(_retimed_visible_frames(0, {"speed": 2.0}), 0)
+        self.assertEqual(_retimed_visible_frames(-3, {"speed": 0.5}), 0)
+        self.assertEqual(_retimed_visible_frames(20, {"speed": 2.0, "freeze": {"frames": 20}}), 20)
+        self.assertEqual(_retimed_visible_frames(1, {"speed": 4.0}), 1)
+        self.assertEqual(_retimed_visible_frames(3, {"speed": 2.0}), 2)
+        for bad in (None, True, False, "2.0", float("nan"), float("inf"), 0.0, 0.24, 4.01):
+            self.assertEqual(_retimed_visible_frames(20, {"speed": bad}), 20)
+
+        box = {
+            "id": "b1",
+            "patches": [None, {"in_frame": 5, "out_frame": True, "keyframe_guides": [None, {"frame": 6}, {"frame": 6.5}]}],
+            "switch": {"cuts": [None, {"at": 10}, {"at": False}]},
+            "previews": [{"frame": 0, "shot": 1}, {"frame": 12, "shot": 2}],
+            "layers": [None, {"id": "l1", "previews": [{"frame": 0, "target": {"kind": "first"}}, {"frame": 8}]}],
+        }
+        snap = copy.deepcopy(box)
+        for bad_shift in (0, -17, True, 17.0, None):
+            _shift_head_extend_coords({}, box, bad_shift)
+        self.assertEqual(box, snap)
+        _shift_head_extend_coords(None, None, 17)
+        _shift_head_extend_coords(None, box, 17)
+        self.assertEqual(box["patches"][1]["in_frame"], 22)
+        self.assertIs(box["patches"][1]["out_frame"], True)
+        self.assertEqual(box["patches"][1]["keyframe_guides"][1]["frame"], 23)
+        self.assertEqual(box["patches"][1]["keyframe_guides"][2]["frame"], 6.5)
+        self.assertEqual(box["switch"]["cuts"][1]["at"], 27)
+        self.assertIs(box["switch"]["cuts"][2]["at"], False)
+        self.assertEqual([p["frame"] for p in box["previews"]], [0, 29])
+        self.assertEqual([p["frame"] for p in box["layers"][1]["previews"]], [0, 25])
 
 
 if __name__ == "__main__":

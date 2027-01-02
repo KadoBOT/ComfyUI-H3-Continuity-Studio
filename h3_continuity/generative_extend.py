@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import copy
 import math
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import Any
 
 from . import clip_edits
@@ -745,7 +745,7 @@ def apply_extend_clip(
     if "clip-edits-1" not in reqs:
         reqs.append("clip-edits-1")
     _cleanup_loop_flags_dict(tl)
-    return plan
+    return replace(plan, visible_frames_before=visible_before, visible_frames_after=visible_after)
 
 
 # ---------------------------------------------------------------------------
