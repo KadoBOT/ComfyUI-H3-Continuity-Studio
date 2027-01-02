@@ -21,9 +21,10 @@ from __future__ import annotations
 
 import copy
 import math
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import Any
 
+from . import clip_edits
 from .timing import (
     AUDIO_TICKS_PER_SECOND,
     FPS,
@@ -442,7 +443,8 @@ def _box_played_and_visible(tl: dict[str, Any], index: int) -> tuple[int, int, i
     box = boxes[index]
     fresh = _is_fresh_dict(tl, index)
     freeze = box.get("freeze")
-    if isinstance(freeze, dict) and _is_int(freeze.get("frames")):
+    is_freeze = isinstance(freeze, dict)
+    if is_freeze and _is_int(freeze.get("frames")):
         rendered = freeze["frames"]
     else:
         raw_f = _raw_box_frames(box)
@@ -461,7 +463,9 @@ def _box_played_and_visible(tl: dict[str, Any], index: int) -> tuple[int, int, i
     if raw_to is not None and (not _is_int(raw_to) or raw_to <= ti):
         raise ValueError(f"Box {box.get('id')!r} trim_out must be an integer greater than trim_in.")
     eff_to = rendered if raw_to is None else min(rendered, raw_to)
-    return rendered, ti, raw_to, max(0, eff_to - ti), fresh
+    trimmed = max(0, eff_to - ti)
+    visible = trimmed if (is_freeze or trimmed <= 0) else clip_edits.box_retimed_frames(trimmed, box)
+    return rendered, ti, raw_to, visible, fresh
 
 
 def _previous_index_dict(tl: dict[str, Any], index: int, *, adjacent: bool = True) -> int | None:
@@ -566,39 +570,7 @@ def _cleanup_loop_flags_dict(tl: dict[str, Any]) -> None:
 
 def _shift_head_coordinates(tl: dict[str, Any], box: dict[str, Any], shift: int) -> None:
     """Shift clip-local frame indices on `box` (and cross-box `memories` targeting `box`) by `+shift` (`17 * j`)."""
-    if shift <= 0:
-        return
-    for patch in box.get("patches") or ():
-        if not isinstance(patch, dict):
-            continue
-        if _is_int(patch.get("in_frame")):
-            patch["in_frame"] += shift
-        if _is_int(patch.get("out_frame")):
-            patch["out_frame"] += shift
-        if _is_int(patch.get("snapped_start")):
-            patch["snapped_start"] += shift
-        if _is_int(patch.get("snapped_end")):
-            patch["snapped_end"] += shift
-        if _is_int(patch.get("guide_frame")):
-            patch["guide_frame"] += shift
-    for change in box.get("plate_changes") or ():
-        if isinstance(change, dict) and _is_int(change.get("frame")):
-            change["frame"] += shift
-    for preview in box.get("previews") or ():
-        if not isinstance(preview, dict) or not _is_int(preview.get("frame")):
-            continue
-        target = preview.get("target") if isinstance(preview.get("target"), dict) else None
-        is_first = (target is not None and target.get("kind") == "first") or (target is None and preview.get("shot") == 1)
-        if not is_first:
-            preview["frame"] += shift
-    box_id = box.get("id")
-    if isinstance(box_id, str) and box_id:
-        for other in tl.get("boxes") or ():
-            if not isinstance(other, dict):
-                continue
-            for mem in other.get("memories") or ():
-                if isinstance(mem, dict) and mem.get("box") == box_id and _is_int(mem.get("frame")):
-                    mem["frame"] += shift
+    clip_edits.shift_head_coordinates(tl, box, shift)
 
 
 def _coalesce_pending_extend(
@@ -608,7 +580,6 @@ def _coalesce_pending_extend(
     rendered: int,
     trim_in: int,
     raw_trim_out: int | None,
-    visible_before: int,
     fresh: bool,
     direction: str,
     delta_frames: int,
@@ -654,6 +625,7 @@ def _coalesce_pending_extend(
         )
     prev_head_shift = int(existing.get("head_frame_shift") or 0)
     eff_trim_out = rendered if raw_trim_out is None else raw_trim_out
+    trimmed_before = max(0, eff_trim_out - trim_in)
     validate_anchor_context_frames(eff_ctx)
     validate_anchor_context_frames(tl_ctx)
 
@@ -685,13 +657,13 @@ def _coalesce_pending_extend(
         run_ticks = ticks_for_frames(run_total)
         new_trim_out = target_raw if (snap_mode == "exact" and target_raw < grid_target) else None
         eff_end_after = grid_target if new_trim_out is None else new_trim_out
-        visible_after = eff_end_after - trim_in
+        trimmed_after = max(0, eff_end_after - trim_in)
         plan = GenerativeExtendPlan(
             direction="tail",
             mode="tail_continuation",
             snap_mode=snap_mode,
             requested_delta_frames=delta_frames,
-            effective_added_frames=visible_after - visible_before,
+            effective_added_frames=trimmed_after - trimmed_before,
             revealed_handle_frames=revealed,
             generative_requested_frames=rem,
             generated_new_frames=generated_new_frames,
@@ -706,8 +678,8 @@ def _coalesce_pending_extend(
             new_box_frames=grid_target,
             new_trim_in=trim_in,
             new_trim_out=new_trim_out,
-            visible_frames_before=visible_before,
-            visible_frames_after=visible_after,
+            visible_frames_before=trimmed_before,
+            visible_frames_after=trimmed_after,
             head_frame_shift=0,
             carry_audio=eff_carry_audio,
             audio_continuation=eff_audio_cont,
@@ -752,13 +724,13 @@ def _coalesce_pending_extend(
     new_trim_out = None if shifted_end >= new_box_frames else shifted_end
     new_trim_in = (additional_gen - rem) if snap_mode == "exact" else 0
     eff_end_after = new_box_frames if new_trim_out is None else new_trim_out
-    visible_after = eff_end_after - new_trim_in
+    trimmed_after = max(0, eff_end_after - new_trim_in)
     plan = GenerativeExtendPlan(
         direction="head",
         mode="head_precursor",
         snap_mode=snap_mode,
         requested_delta_frames=delta_frames,
-        effective_added_frames=visible_after - visible_before,
+        effective_added_frames=trimmed_after - trimmed_before,
         revealed_handle_frames=revealed,
         generative_requested_frames=rem,
         generated_new_frames=generated_new_frames,
@@ -773,8 +745,8 @@ def _coalesce_pending_extend(
         new_box_frames=new_box_frames,
         new_trim_in=new_trim_in,
         new_trim_out=new_trim_out,
-        visible_frames_before=visible_before,
-        visible_frames_after=visible_after,
+        visible_frames_before=trimmed_before,
+        visible_frames_after=trimmed_after,
         head_frame_shift=total_head_shift,
         carry_audio=eff_carry_audio,
         audio_continuation=eff_audio_cont,
@@ -889,7 +861,6 @@ def apply_extend_clip(
             rendered=rendered,
             trim_in=trim_in,
             raw_trim_out=raw_trim_out,
-            visible_before=visible_before,
             fresh=fresh,
             direction=direction,
             delta_frames=delta_frames,
@@ -906,7 +877,8 @@ def apply_extend_clip(
         )
         coalescing = True
 
-    added = plan.effective_added_frames
+    visible_after = plan.visible_frames_after if has_freeze else clip_edits.box_retimed_frames(plan.visible_frames_after, box)
+    added = visible_after - visible_before
     if _tracks_enabled(tl):
         track_id = box.get("track")
         if direction == "tail":
@@ -968,7 +940,7 @@ def apply_extend_clip(
             if _is_int(prev_req) and prev_req > 0:
                 spec["requested_delta_frames"] = prev_req + delta_frames
             if _is_int(prev_eff) and prev_eff > 0:
-                spec["effective_added_frames"] = prev_eff + added
+                spec["effective_added_frames"] = prev_eff + plan.effective_added_frames
             if _is_int(prev_rev) and prev_rev >= 0:
                 spec["revealed_handle_frames"] = prev_rev + plan.revealed_handle_frames
         box["generative_extend"] = spec
@@ -998,7 +970,7 @@ def apply_extend_clip(
     if "clip-edits-1" not in reqs:
         reqs.append("clip-edits-1")
     _cleanup_loop_flags_dict(tl)
-    return plan
+    return replace(plan, visible_frames_before=visible_before, visible_frames_after=visible_after)
 
 
 # ---------------------------------------------------------------------------

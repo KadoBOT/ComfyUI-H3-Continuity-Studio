@@ -559,6 +559,80 @@ class PendingExtendGuardrailsTest(unittest.TestCase):
             self.assertEqual(after_manifest, orig_manifest)
             self.assertNotIn("generative_extend_done", after_manifest["segments"][0]["timeline"])
 
+    def test_coalescing_preserves_retimed_ripple_and_nested_head_shifts(self):
+        # (a) Retimed tail+tail coalescing (speed=2.0):
+        # 56f -> 28 visible; +17f -> 73f (37 visible, +9); +17f -> 90f (45 visible, +8)
+        doc_tail = {
+            "settings": {"context_frames": 22},
+            "timeline": {
+                "version": 1,
+                "requires": ["timeline-tracks-1", "clip-edits-1"],
+                "tracks": [{"id": "v1", "type": "video", "name": "Video 1"}],
+                "markers": [{"id": "m_cut", "frame": 28, "label": "Cut"}],
+                "boxes": [
+                    {"id": "b1", "track": "v1", "start": 0, "frames": 56, "speed": 2.0, "cut": True, "prompt": "Fast"},
+                    {"id": "b2", "track": "v1", "start": 28, "frames": 56, "cut": True, "prompt": "Next"},
+                ],
+            },
+        }
+        p1 = ge.apply_extend_clip(doc_tail, box_id="b1", direction="tail", delta_frames=17, ripple=True)
+        self.assertEqual((p1.visible_frames_before, p1.visible_frames_after), (28, 37))
+        self.assertEqual(doc_tail["timeline"]["boxes"][1]["start"], 37)
+        self.assertEqual(doc_tail["timeline"]["markers"][0]["frame"], 37)
+
+        p2 = ge.apply_extend_clip(doc_tail, box_id="b1", direction="tail", delta_frames=17, ripple=True)
+        self.assertEqual((p2.visible_frames_before, p2.visible_frames_after), (37, 45))
+        b1_t = doc_tail["timeline"]["boxes"][0]
+        self.assertEqual(b1_t["frames"], 90)
+        self.assertEqual(b1_t["generative_extend"]["previous_rendered_frames"], 56)
+        self.assertEqual(b1_t["generative_extend"]["generated_new_frames"], 34)
+        self.assertEqual(b1_t["generative_extend"]["effective_added_frames"], 34)
+        self.assertEqual(doc_tail["timeline"]["boxes"][1]["start"], 45)
+        self.assertEqual(doc_tail["timeline"]["markers"][0]["frame"], 45)
+
+        # (b) Head+head coalescing shifts nested coords only by net +17 on each call (+34 total)
+        doc_head = {
+            "settings": {"context_frames": 22},
+            "timeline": {
+                "version": 1,
+                "requires": ["clip-edits-1", "video-layers-1"],
+                "bible": {"entities": [{"id": "hero", "pins": [{"box": "b1", "frame": 6}]}]},
+                "boxes": [
+                    {
+                        "id": "b1",
+                        "frames": 39,
+                        "cut": True,
+                        "prompt": "Hero",
+                        "layers": [{"id": "l1", "previews": [{"frame": 0, "target": {"kind": "first"}}, {"frame": 9}]}],
+                        "switch": {"cuts": [{"at": 15, "to": "l1"}]},
+                        "patches": [
+                            {
+                                "id": "p1",
+                                "in_frame": 5,
+                                "out_frame": 25,
+                                "keyframe_guides": [{"frame": 10}],
+                                "spatial_mask": {"keyframes": [{"frame": 12}]},
+                                "visual_boxes": [{"id": 1, "keyframes": [{"frame": 14}]}],
+                            }
+                        ],
+                    }
+                ],
+            },
+        }
+        ge.apply_extend_clip(doc_head, box_id="b1", direction="head", delta_frames=17)
+        ge.apply_extend_clip(doc_head, box_id="b1", direction="head", delta_frames=17)
+        b1_h = doc_head["timeline"]["boxes"][0]
+        self.assertEqual(b1_h["frames"], 73)
+        self.assertEqual(b1_h["generative_extend"]["head_frame_shift"], 34)
+        patch = b1_h["patches"][0]
+        self.assertEqual((patch["in_frame"], patch["out_frame"]), (39, 59))
+        self.assertEqual(patch["keyframe_guides"][0]["frame"], 44)
+        self.assertEqual(patch["spatial_mask"]["keyframes"][0]["frame"], 46)
+        self.assertEqual(patch["visual_boxes"][0]["keyframes"][0]["frame"], 48)
+        self.assertEqual(b1_h["switch"]["cuts"][0]["at"], 49)
+        self.assertEqual([p["frame"] for p in b1_h["layers"][0]["previews"]], [0, 43])
+        self.assertEqual(doc_head["timeline"]["bible"]["entities"][0]["pins"][0]["frame"], 40)
+
 
 if __name__ == "__main__":
     unittest.main()
