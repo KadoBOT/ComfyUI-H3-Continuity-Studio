@@ -2383,6 +2383,19 @@ export function buildStudioCommands(studio) {
       },
     },
     {
+      id: 'open-onboarding-checklist',
+      category: 'Project & View',
+      label: 'First-Sequence Checklist',
+      description: 'Open the 4-step First-Sequence Checklist popover',
+      shortcuts: [],
+      keywords: 'onboarding checklist setup first sequence guide getting started',
+      isEnabled: () => Boolean(studio?.openOnboardingChecklist),
+      run: (s) => {
+        s.closeShortcutsDialog?.({ restoreFocus: false });
+        s.openOnboardingChecklist?.({ user: true, unDismiss: true, focus: true });
+      },
+    },
+    {
       id: 'download-diagnostics',
       category: 'Project & View',
       label: 'Download diagnostics bundle',
@@ -2621,6 +2634,16 @@ export class ShortcutsModal {
       importInput.click?.();
     });
 
+    const checklistBtn = this.checklistButton = el('button', 'h3c-sc-header-btn h3c-sc-checklist-btn', 'First-Sequence Checklist');
+    checklistBtn.type = 'button';
+    checklistBtn.title = 'Open the First-Sequence Checklist popover';
+    checklistBtn.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      this.close({ restoreFocus: false });
+      this.studio?.openOnboardingChecklist?.({ user: true, unDismiss: true, focus: true });
+    });
+
     const resetAllBtn = this.resetPresetButton = el('button', 'h3c-sc-header-btn h3c-sc-reset-preset-btn', 'Reset to preset');
     resetAllBtn.type = 'button';
     resetAllBtn.title = 'Clear all custom shortcut overrides and restore the active preset';
@@ -2644,7 +2667,7 @@ export class ShortcutsModal {
       this.close();
     });
 
-    headActions.append(exportBtn, importBtn, resetAllBtn, closeBtn, importInput);
+    headActions.append(checklistBtn, exportBtn, importBtn, resetAllBtn, closeBtn, importInput);
     titleRow.append(title, headActions);
 
     const diagStatus = this.diagnosticsStatus = el('p', 'h3cx-shortcuts-diagnostics-status');

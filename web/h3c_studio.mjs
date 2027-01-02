@@ -41,7 +41,7 @@ import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMe
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=84af68d3bbc0';
 import {StoryboardView} from './h3c_storyboard_view.mjs?v=87fa9075e279';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=b6c337ab4125';
-import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=566bc9cda886';
+import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=dd775b88e0ce';
 import {NLE_EXPORT_URL, buildNleExportPayload} from './h3c_nle_export.mjs?v=4759ede0c05e';
 import {executeMatchFrame, resolveLivePlayheadMatch} from './h3c_frame_capture.mjs?v=ea1c6d9cfd7e';
 import {CACHED_REF_COPY, CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=57ebc74834cd';
@@ -56,13 +56,16 @@ import {
   buildSampleSequenceClipSpecs,
   countCompletedSteps,
   hasContinuingSecondClip,
+  hasPopulatedTimelineContent,
   isSampleDemoTimeline,
   loadChecklistState,
   resetClipStepsForNewSequence,
   saveChecklistState,
   setChecklistCollapsed,
   setChecklistDismissed,
-} from './h3c_onboarding_checklist.mjs?v=c277322cd656';
+  shouldAutoOpenChecklist,
+  shouldShowChecklistHeaderBadge,
+} from './h3c_onboarding_checklist.mjs?v=e038f7872a08';
 import {
   KEYMAP_PRESETS,
   SHORTCUT_MODE_OPTIONS,
@@ -289,31 +292,35 @@ const CSS = `
 .h3cx-starter-template-title{font-size:12px;font-weight:600;color:#e8ecf5}
 .h3cx-starter-template-desc{font-size:11px;line-height:1.4;color:#a7b2c6}
 .h3cx-starter-template-meta{width:100%;margin-top:6px;padding-top:6px;border-top:1px solid #262c38;font-size:10.5px;line-height:1.35;color:#8e99ad}
-.h3cx-checklist{flex:0 0 auto;margin:0;padding:8px 12px;border-bottom:1px solid #2b3446;background:#161c27;color:#dbe6fa;font-size:12px}
-.h3cx-checklist[hidden]{display:none}
+.h3cx-studio .h3ct-button.h3cx-checklist-toggle{display:inline-flex;align-items:center;gap:5px;min-height:26px;padding:3px 10px;border-radius:999px;border:1px solid var(--h3c-state-active-border,#5b84c9);background:var(--h3c-surface-low,#182030);color:var(--h3c-text-strong,#eef3ff);font-size:11.5px;font-weight:600;line-height:1.2;white-space:nowrap;flex-shrink:0}
+.h3cx-studio .h3ct-button.h3cx-checklist-toggle[hidden]{display:none !important}
+.h3cx-studio .h3ct-button.h3cx-checklist-toggle:hover:not(:disabled){background:var(--h3b-hover,#233049);border-color:var(--h3b-accent-line,#6c98e0)}
+.h3cx-studio .h3ct-button.h3cx-checklist-toggle[aria-expanded="true"]{background:var(--h3b-pressed,#223452);border-color:var(--h3b-accent-line,#6c98e0)}
+.h3cx-checklist{position:absolute;top:0;left:0;z-index:56;width:min(360px,calc(100vw - 16px));max-width:calc(100vw - 16px);max-height:calc(100% - 64px);overflow-y:auto;margin:0;padding:10px 12px;border:1px solid var(--h3c-border-strong,#303848);border-radius:10px;background:var(--h3c-surface,#161c27);color:var(--h3c-text,#dbe6fa);font-size:12px;box-shadow:var(--h3c-dialog-shadow,0 16px 36px rgba(0,0,0,.62))}
+.h3cx-checklist[hidden]{display:none !important}
+.h3cx-checklist:focus-visible{outline:var(--h3c-focus-width,2px) solid var(--h3c-focus-color,#8fbcff);outline-offset:-2px}
 .h3cx-checklist-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .h3cx-checklist-title-wrap{display:inline-flex;align-items:center;gap:8px;min-width:0}
-.h3cx-checklist-title{font-size:12px;font-weight:600;color:#eef3ff}
-.h3cx-checklist-progress{display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;background:#22304a;color:#9cc2ff;font-size:11px;font-weight:600}
-.h3cx-checklist-progress.is-complete{background:#1b3829;color:#8be2b1}
+.h3cx-checklist-title{font-size:12.5px;font-weight:600;color:var(--h3c-text-strong,#eef3ff)}
+.h3cx-checklist-progress{display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;background:var(--h3b-pressed,#22304a);color:var(--h3c-text-strong,#c8deff);font-size:11px;font-weight:600}
+.h3cx-checklist-progress.is-complete{background:var(--h3c-success-surface,#1b3829);color:var(--h3c-success-text,#8be2b1)}
 .h3cx-checklist-controls{display:inline-flex;align-items:center;gap:4px}
-.h3cx-checklist-steps{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:8px}
+.h3cx-checklist-steps{display:flex;flex-direction:column;gap:6px;margin-top:8px}
 .h3cx-checklist-steps[hidden]{display:none}
-.h3cx-checklist-step{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;padding:7px 9px;border:1px solid #2b3446;border-radius:6px;background:#11151d;min-width:0}
-.h3cx-checklist-step.is-done{border-color:#2c5640;background:#13211b}
+.h3cx-checklist-step{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;padding:7px 9px;border:1px solid var(--h3c-border,#2b3446);border-radius:6px;background:var(--h3c-surface-recessed,#11151d);min-width:0}
+.h3cx-checklist-step.is-done{border-color:var(--h3c-success-border,#2c5640);background:var(--h3c-success-surface,#13211b)}
 .h3cx-checklist-step-main{display:flex;align-items:flex-start;gap:7px;min-width:0;flex:1 1 auto}
-.h3cx-checklist-step-badge{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;width:18px;height:18px;margin-top:1px;border-radius:999px;border:1px solid #485874;color:#aebcd6;font-size:10.5px;font-weight:700}
-.h3cx-checklist-step.is-done .h3cx-checklist-step-badge{border-color:#3fa36d;background:#22543a;color:#c9f7dc}
+.h3cx-checklist-step-badge{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;width:18px;height:18px;margin-top:1px;border-radius:999px;border:1px solid var(--h3c-border-control,#485874);color:var(--h3c-text-muted,#aebcd6);font-size:10.5px;font-weight:700}
+.h3cx-checklist-step.is-done .h3cx-checklist-step-badge{border-color:var(--h3c-success-border,#3fa36d);background:var(--h3c-success-surface,#22543a);color:var(--h3c-success-text,#c9f7dc)}
 .h3cx-checklist-step-copy{display:flex;flex-direction:column;gap:2px;min-width:0}
-.h3cx-checklist-step-title{font-size:11.5px;font-weight:600;color:#e6edf9;line-height:1.25}
-.h3cx-checklist-step.is-done .h3cx-checklist-step-title{color:#bcefd0}
-.h3cx-checklist-step-hint{font-size:10.5px;line-height:1.3;color:#93a2bc}
+.h3cx-checklist-step-title{font-size:11.5px;font-weight:600;color:var(--h3c-text-strong,#e6edf9);line-height:1.25}
+.h3cx-checklist-step.is-done .h3cx-checklist-step-title{color:var(--h3c-success-text,#bcefd0)}
+.h3cx-checklist-step-hint{font-size:10.5px;line-height:1.3;color:var(--h3c-text-muted,#93a2bc)}
 .h3cx-checklist-step-action{flex:0 0 auto;padding:3px 7px;font-size:11px;white-space:nowrap}
 .h3cx-sample-demo-bar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:6px 10px;border:1px solid #4f4628;border-radius:6px;background:#242014;color:#f4df9d;font-size:12px}
 .h3cx-sample-demo-bar[hidden]{display:none}
 .h3cx-sample-demo-bar-actions{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
-@media (max-width:1024px){.h3cx-checklist-steps{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media (max-width:760px){.h3cx-checklist{padding:6px 8px}.h3cx-checklist-steps{grid-template-columns:1fr;gap:6px}.h3cx-checklist-step{padding:6px 8px}}
+@media (max-width:760px){.h3cx-checklist{padding:8px 10px}.h3cx-checklist-step{padding:6px 8px}}
 .h3cx-empty-inspector{display:flex;flex-direction:column;align-items:flex-start;gap:10px;padding:12px;border:1px solid #2b303b;border-radius:6px;background:#191d28;color:#a7b2c6;font-size:12px;line-height:1.5}
 .h3cx-template-desc-hint{margin:4px 0 0;font-size:11px;color:#aeb8cc}
 .h3cx-story-pane .h3cs-title{font-size:15px}
@@ -990,7 +997,7 @@ const CSS = `
 @media ${MOBILE_QUERY} {
  .h3cx-studio { height:var(--h3cx-viewport-height,100dvh); top:var(--h3cx-viewport-top,0px); bottom:auto; padding-top:env(safe-area-inset-top); }
  .h3cx-bar { min-height:48px; flex-wrap:nowrap; padding:4px 10px; }
- .h3cx-bar .h3cx-library-nav, .h3cx-bar .h3cx-tools-wrap, .h3cx-tools-menu { display:none; }
+ .h3cx-bar .h3cx-library-nav, .h3cx-bar .h3cx-tools-wrap, .h3cx-tools-menu, .h3cx-studio .h3cx-bar .h3ct-button.h3cx-checklist-toggle { display:none; }
  .h3cx-bar .h3cx-pane-toggles, .h3cx-bar .h3cx-library-toggle, .h3cx-bar .h3cx-timeline-toggle, .h3cx-bar .h3cx-inspector-toggle,
  .h3cx-studio .h3cx-bar .h3cx-library-toggle, .h3cx-studio .h3cx-bar .h3cx-timeline-toggle, .h3cx-studio .h3cx-bar .h3cx-inspector-toggle,
  .h3cx-studio .h3cx-references-bar .h3cx-references-slots-btn { display:none; }
@@ -2445,8 +2452,10 @@ export class Studio {
     const shortcutsLabel = shortcutsButtonLabel(this.shortcutPrefs ?? this.shortcutMode());
     this.shortcutsButton = button('Keyboard shortcuts', shortcutsLabel, () => this.toggleShortcutsDialog(), 'h3cx-shortcuts-button');
     this.shortcutsButton.setAttribute('aria-haspopup', 'dialog');
-    this.checklistToggleBtn = button('First-Sequence Checklist', 'Show or hide the First-Sequence Checklist', () => this.toggleOnboardingChecklistVisibility(), 'h3cx-checklist-toggle');
+    this.checklistToggleBtn = button('Setup 0/4', 'Open First-Sequence Checklist (0/4 done)', () => this.toggleOnboardingChecklistVisibility(), 'h3cx-checklist-toggle');
     this.checklistToggleBtn.setAttribute('aria-controls', 'h3cx-onboarding-checklist');
+    this.checklistToggleBtn.setAttribute('aria-haspopup', 'dialog');
+    this.checklistToggleBtn.setAttribute('aria-expanded', 'false');
     this.mediaPoolVisible = Boolean(this.layout?.mediaPoolOpen);
     this.mediaPoolToggle = button('Media Pool', 'Show or hide Media Pool drawer', () => this.setMediaPoolVisible(!this.mediaPoolVisible, { user: true }), 'h3cx-media-pool-toggle');
     this.mediaPoolToggle.setAttribute('aria-controls', 'h3cx-media-pool');
@@ -2516,7 +2525,7 @@ export class Studio {
     this.paneToggles = el('div', 'h3cx-pane-toggles');
     this.paneToggles.setAttribute('role', 'group');
     this.paneToggles.setAttribute('aria-label', 'Panels');
-    for(const [control,name,label] of [[close,'close','Close the Studio'],[this.undoButton,'undo','Undo'],[this.redoButton,'redo','Redo'],[this.historyButton,'history','History'],[this.genHistoryToggle,'takes','Generation History'],[this.newProjectButton,'new','New project'],[this.projectButton,'settings','Project settings'],[this.downloadVideo,'download','Download video'],[this.checklistToggleBtn,'check','First-Sequence Checklist'],[this.shortcutsButton,'help',shortcutsLabel],[this.mediaPoolToggle,'folder','Toggle Media Pool drawer'],[this.libraryToggle,'panelLeft','Toggle Slots sidebar'],[this.timelineToggle,'panelBottom','Toggle timeline dock'],[this.inspectorToggle,'panelRight','Toggle inspector sidebar']])decorateIcon(control,name,label);
+    for(const [control,name,label] of [[close,'close','Close the Studio'],[this.undoButton,'undo','Undo'],[this.redoButton,'redo','Redo'],[this.historyButton,'history','History'],[this.genHistoryToggle,'takes','Generation History'],[this.newProjectButton,'new','New project'],[this.projectButton,'settings','Project settings'],[this.downloadVideo,'download','Download video'],[this.shortcutsButton,'help',shortcutsLabel],[this.mediaPoolToggle,'folder','Toggle Media Pool drawer'],[this.libraryToggle,'panelLeft','Toggle Slots sidebar'],[this.timelineToggle,'panelBottom','Toggle timeline dock'],[this.inspectorToggle,'panelRight','Toggle inspector sidebar']])decorateIcon(control,name,label);
     this.projectActions.append(this.undoButton, this.redoButton, this.historyButton,
       this.newProjectButton, this.projectButton, this.shortcutsButton, this.downloadVideo);
     this.paneToggles.append(this.mediaPoolToggle, this.libraryToggle, this.timelineToggle, this.inspectorToggle, this.genHistoryToggle);
@@ -3663,7 +3672,7 @@ export class Studio {
     this.toasts.append(this.undoToast, this.statusToast, this.syncNoticeBanner, this.sizeMatchBanner, this.errorToast, activity, this.exportStatus);
     this._buildOnboardingChecklist();
     this.genHistoryDrawer = new GenerationHistoryDrawer(this);
-    root.append(bar, this.persistenceErrorBanner, this.conflictBanner, this.preflightBanner, this.notice, this.onboardingChecklistEl, main, this.splitTrack, this.track, this.mobileNav, this.toasts, this.livePip, this.toolsMenu, this.assistantsMenu, this.genHistoryDrawer.root);
+    root.append(bar, this.persistenceErrorBanner, this.conflictBanner, this.preflightBanner, this.notice, main, this.splitTrack, this.track, this.mobileNav, this.toasts, this.livePip, this.toolsMenu, this.assistantsMenu, this.onboardingChecklistEl, this.genHistoryDrawer.root);
     this.announcer = createLiveAnnouncer({container: root});
     this._lastExportAnnouncement = '';
     this.applyLayout();
@@ -6914,6 +6923,7 @@ export class Studio {
     if (this.root.hidden) return;
     const closingHost = this.host;
     this.closeShortcutsDialog({ restoreFocus: false });
+    this.closeOnboardingChecklist?.({ restoreFocus: false });
     this.libraryManager?.close();
     this._newProjectController?.close({ restoreFocus: false });
     this.host?.history.endGroup();
@@ -12903,6 +12913,8 @@ export class Studio {
         return;
       } else if (this.host?.editor?.cast?.activePopover) {
         this.host.editor.cast.closePopover?.({restoreFocus: true});
+      } else if (this.onboardingChecklistEl && !this.onboardingChecklistEl.hidden) {
+        this.closeOnboardingChecklist({ restoreFocus: true });
       } else if (this.assistantsMenu && !this.assistantsMenu.hidden) {
         this.closeAssistantsMenu({ restoreFocus: true });
       } else if (!this.toolsMenu?.hidden) {
@@ -16001,6 +16013,8 @@ export class Studio {
 
   _buildOnboardingChecklist() {
     this._checklistState = loadChecklistState();
+    this._checklistPopoverOpen = false;
+    this._checklistAutoOpened = false;
     this._checklistClip1Baseline = null;
     this._checklistProjectKey = null;
     this._checklistWasSampleDemo = false;
@@ -16008,7 +16022,17 @@ export class Studio {
 
     const section = el('section', 'h3cx-checklist');
     section.id = 'h3cx-onboarding-checklist';
+    section.setAttribute('role', 'dialog');
     section.setAttribute('aria-label', 'First-Sequence Checklist');
+    section.tabIndex = -1;
+    section.hidden = true;
+    section.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && !section.hidden) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.closeOnboardingChecklist({ restoreFocus: true });
+      }
+    });
 
     const head = el('div', 'h3cx-checklist-head');
     const titleWrap = el('div', 'h3cx-checklist-title-wrap');
@@ -16023,11 +16047,15 @@ export class Studio {
     const controls = el('div', 'h3cx-checklist-controls');
     this.checklistCollapseBtn = button('Collapse', 'Collapse or expand the First-Sequence Checklist', () => {
       this._setChecklistState(setChecklistCollapsed(this._checklistState, !this._checklistState.collapsed));
+      if (this._checklistPopoverOpen) this._positionOnboardingChecklist();
     }, 'h3cx-checklist-collapse');
     this.checklistCollapseBtn.setAttribute('aria-controls', stepsEl.id);
-    this.checklistDismissBtn = button('Dismiss', 'Hide the First-Sequence Checklist (reopen anytime from the header)', () => {
+    this.checklistDismissBtn = button('Dismiss', 'Dismiss the First-Sequence Checklist (reopen anytime from Help & shortcuts)', () => {
+      this._checklistPopoverOpen = false;
+      this._checklistAutoOpened = false;
+      this._detachChecklistPopoverListeners();
       this._setChecklistState(setChecklistDismissed(this._checklistState, true));
-      this.checklistToggleBtn?.focus?.({ preventScroll: true });
+      this._restoreChecklistCloseFocus();
     }, 'h3cx-checklist-dismiss');
     controls.append(this.checklistCollapseBtn, this.checklistDismissBtn);
     head.append(titleWrap, controls);
@@ -16057,6 +16085,120 @@ export class Studio {
     this._renderOnboardingChecklist();
   }
 
+  _restoreChecklistCloseFocus() {
+    if (this.checklistToggleBtn && !this.checklistToggleBtn.hidden && !this.mobileMedia?.matches) {
+      this.checklistToggleBtn.focus?.({ preventScroll: true });
+      return;
+    }
+    if (this.shortcutsButton && !this.shortcutsButton.hidden && this.shortcutsButton.isConnected) {
+      this.shortcutsButton.focus?.({ preventScroll: true });
+      return;
+    }
+    this.root?.focus?.({ preventScroll: true });
+  }
+
+  _detachChecklistPopoverListeners() {
+    if (this._onChecklistOutside) {
+      document.removeEventListener?.('pointerdown', this._onChecklistOutside, true);
+      this._onChecklistOutside = null;
+    }
+    if (this._onChecklistReposition) {
+      this.bar?.removeEventListener?.('scroll', this._onChecklistReposition);
+      globalThis.window?.removeEventListener?.('resize', this._onChecklistReposition);
+      this._onChecklistReposition = null;
+    }
+  }
+
+  _positionOnboardingChecklist() {
+    const popover = this.onboardingChecklistEl;
+    if (!popover || popover.hidden || !this.root) return;
+    const rootRect = this.root.getBoundingClientRect?.() ?? { left: 0, top: 0, width: Number(globalThis.innerWidth) || 0, height: Number(globalThis.innerHeight) || 0 };
+    const barRect = this.bar?.getBoundingClientRect?.() ?? { bottom: rootRect.top + 44 };
+    const triggerRect = this.checklistToggleBtn && !this.checklistToggleBtn.hidden
+      ? this.checklistToggleBtn.getBoundingClientRect?.()
+      : null;
+    const popRect = popover.getBoundingClientRect?.();
+    const rootW = Number(rootRect.width) || Number(globalThis.window?.innerWidth) || 0;
+    const rootH = Number(rootRect.height) || Number(globalThis.window?.innerHeight) || 0;
+    const gap = 6;
+    const pad = 8;
+    const popW = Math.min(Math.max(popRect?.width || 0, popover.offsetWidth || 0, 320), Math.max(240, rootW > 0 ? rootW - pad * 2 : 360));
+    const popH = Math.max(popRect?.height || 0, popover.offsetHeight || 0, 0);
+    let left;
+    let top;
+    if (triggerRect && triggerRect.width > 0 && triggerRect.height > 0) {
+      left = (triggerRect.right - rootRect.left) - popW;
+      top = (triggerRect.bottom - rootRect.top) + gap;
+    } else {
+      left = rootW > 0 ? (rootW - popW - pad) : pad;
+      top = (barRect.bottom - rootRect.top) + gap;
+    }
+    if (rootW > 0) {
+      left = Math.max(pad, Math.min(left, rootW - popW - pad));
+    } else {
+      left = Math.max(0, left);
+    }
+    if (rootH > 0 && popH > 0 && top + popH > rootH - pad) {
+      top = Math.max(pad, rootH - popH - pad);
+    } else {
+      top = Math.max(pad, top);
+    }
+    popover.style.left = `${Math.round(left)}px`;
+    popover.style.top = `${Math.round(top)}px`;
+    popover.style.right = 'auto';
+  }
+
+  openOnboardingChecklist({ user = false, unDismiss = false, focus = false } = {}) {
+    if (!this.onboardingChecklistEl) return;
+    this.closeToolsMenu?.();
+    this.closeAssistantsMenu?.();
+    const current = this._checklistState ?? loadChecklistState();
+    let next = current;
+    if (unDismiss) {
+      if (next.dismissed) next = setChecklistDismissed(next, false);
+      if (next.collapsed) next = setChecklistCollapsed(next, false);
+    }
+    this._checklistPopoverOpen = true;
+    this._checklistAutoOpened = !user;
+    if (next !== current) {
+      this._setChecklistState(next);
+    } else {
+      this._renderOnboardingChecklist();
+    }
+    this._positionOnboardingChecklist();
+    if (!this._onChecklistOutside) {
+      this._onChecklistOutside = (event) => {
+        const target = event?.target;
+        if (target === this.checklistToggleBtn || this.checklistToggleBtn?.contains?.(target)
+          || target === this.onboardingChecklistEl || this.onboardingChecklistEl?.contains?.(target)) return;
+        this.closeOnboardingChecklist({ restoreFocus: false });
+      };
+      document.addEventListener?.('pointerdown', this._onChecklistOutside, true);
+    }
+    if (!this._onChecklistReposition) {
+      this._onChecklistReposition = () => {
+        if (!this.onboardingChecklistEl || this.onboardingChecklistEl.hidden) return;
+        this._positionOnboardingChecklist();
+      };
+      this.bar?.addEventListener?.('scroll', this._onChecklistReposition, { passive: true });
+      globalThis.window?.addEventListener?.('resize', this._onChecklistReposition);
+    }
+    if (focus) {
+      const target = this.onboardingChecklistEl.querySelector?.('button:not(:disabled)') ?? this.onboardingChecklistEl;
+      target?.focus?.({ preventScroll: true });
+    }
+  }
+
+  closeOnboardingChecklist({ restoreFocus = false } = {}) {
+    this._detachChecklistPopoverListeners();
+    this._checklistPopoverOpen = false;
+    this._checklistAutoOpened = false;
+    this._renderOnboardingChecklist();
+    if (restoreFocus) {
+      this._restoreChecklistCloseFocus();
+    }
+  }
+
   _setChecklistState(nextState, { persist = true } = {}) {
     this._checklistState = nextState;
     if (persist) saveChecklistState(this._checklistState);
@@ -16067,7 +16209,9 @@ export class Studio {
     if (!this.onboardingChecklistEl) return;
     const state = this._checklistState ?? loadChecklistState();
     const { done, total } = countCompletedSteps(state);
-    this.onboardingChecklistEl.hidden = Boolean(state.dismissed);
+    const isOpen = Boolean(this._checklistPopoverOpen);
+    const showBadge = shouldShowChecklistHeaderBadge(state);
+    this.onboardingChecklistEl.hidden = !isOpen;
     if (this.checklistStepsEl) {
       this.checklistStepsEl.hidden = Boolean(state.collapsed);
     }
@@ -16080,16 +16224,16 @@ export class Studio {
       this.checklistProgressEl.classList.toggle('is-complete', done === total);
     }
     if (this.checklistToggleBtn) {
-      this.checklistToggleBtn.setAttribute('aria-pressed', String(!state.dismissed));
-      setIconLabel(
-        this.checklistToggleBtn,
-        state.dismissed
-          ? `Show First-Sequence Checklist (${done}/${total} done)`
-          : `Hide First-Sequence Checklist (${done}/${total} done)`,
-      );
+      this.checklistToggleBtn.hidden = !showBadge;
+      setText(this.checklistToggleBtn, `Setup ${done}/${total}`);
+      this.checklistToggleBtn.setAttribute('aria-expanded', String(isOpen));
+      this.checklistToggleBtn.title = isOpen
+        ? `Hide First-Sequence Checklist (${done}/${total} done)`
+        : `Open First-Sequence Checklist (${done}/${total} done)`;
     }
     const boxes = this.host?.editor?.state?.boxes ?? [];
     const attached = this._isProjectAttached();
+    const readOnly = Boolean(this.host?.editor?.readOnly?.length);
     for (const def of CHECKLIST_STEP_DEFS) {
       const entry = this.checklistStepRows?.[def.id];
       if (!entry) continue;
@@ -16097,8 +16241,19 @@ export class Studio {
       entry.row.classList.toggle('is-done', isDone);
       entry.row.dataset.done = String(isDone);
       setText(entry.badge, isDone ? '✓' : String(def.number));
+      if (def.id === 'clip1' && entry.actionBtn) {
+        entry.actionBtn.disabled = readOnly;
+        entry.actionBtn.title = readOnly
+          ? 'Timeline is read-only. Editing Clip 1 is disabled.'
+          : def.hint;
+      }
       if (def.id === 'clip2' && entry.actionBtn) {
-        setText(entry.actionBtn, boxes.length >= 2 ? (def.inspectActionLabel || def.actionLabel) : def.actionLabel);
+        const canInspectJoin = boxes.length >= 2;
+        setText(entry.actionBtn, canInspectJoin ? (def.inspectActionLabel || def.actionLabel) : def.actionLabel);
+        entry.actionBtn.disabled = readOnly && !canInspectJoin;
+        entry.actionBtn.title = readOnly && !canInspectJoin
+          ? 'Timeline is read-only. Adding Clip 2 is disabled.'
+          : def.hint;
       }
       if (def.id === 'exportVideo' && entry.actionBtn) {
         entry.actionBtn.disabled = attached;
@@ -16107,16 +16262,16 @@ export class Studio {
           : def.hint;
       }
     }
+    if (isOpen) {
+      this._positionOnboardingChecklist();
+    }
   }
 
   toggleOnboardingChecklistVisibility() {
-    const current = this._checklistState ?? loadChecklistState();
-    if (current.dismissed) {
-      let next = setChecklistDismissed(current, false);
-      next = setChecklistCollapsed(next, false);
-      this._setChecklistState(next);
+    if (this._checklistPopoverOpen) {
+      this.closeOnboardingChecklist({ restoreFocus: true });
     } else {
-      this._setChecklistState(setChecklistDismissed(current, true));
+      this.openOnboardingChecklist({ user: true, unDismiss: true, focus: true });
     }
   }
 
@@ -16165,6 +16320,20 @@ export class Studio {
     if (prevWasSample && !nextIsSample) {
       this._resetChecklistForNewSequence();
     }
+    const shouldOpen = shouldAutoOpenChecklist(
+      this._checklistState ?? loadChecklistState(),
+      host?.editor?.state,
+      {
+        statusOf: (item) => host?.editor?.statusOf?.(item),
+        viewportWidth: globalThis.innerWidth,
+        viewportHeight: globalThis.innerHeight,
+      },
+    );
+    if (shouldOpen) {
+      this.openOnboardingChecklist({ user: false });
+    } else {
+      this.closeOnboardingChecklist({ restoreFocus: false });
+    }
   }
 
   _resetChecklistForNewSequence() {
@@ -16210,6 +16379,15 @@ export class Studio {
     let next = applyTimelineToChecklist(this._checklistState ?? loadChecklistState(), state, {
       clip1PromptEdited,
     });
+    if (
+      this._checklistAutoOpened
+      && this._checklistPopoverOpen
+      && hasPopulatedTimelineContent(state, (item) => editor?.statusOf?.(item))
+    ) {
+      this._checklistPopoverOpen = false;
+      this._checklistAutoOpened = false;
+      this._detachChecklistPopoverListeners();
+    }
     if (next !== this._checklistState) {
       this._setChecklistState(next);
     } else {
@@ -16396,7 +16574,11 @@ export class Studio {
 
   startWritingClip1() {
     const editor = this.host?.editor;
-    if (!editor || editor.readOnly?.length) return;
+    if (!editor) return;
+    if (editor.readOnly?.length) {
+      this.showStatusToast?.('Timeline is read-only. Editing Clip 1 is unavailable.');
+      return;
+    }
     if ((editor.state?.boxes?.length ?? 0) === 0) {
       editor.addBox();
     } else if (editor.selected !== 0 && typeof editor.select === 'function') {
@@ -16409,7 +16591,11 @@ export class Studio {
 
   addSecondClip() {
     const editor = this.host?.editor;
-    if (!editor || editor.readOnly?.length) return;
+    if (!editor) return;
+    if (editor.readOnly?.length) {
+      this.showStatusToast?.('Timeline is read-only. Adding a second clip is unavailable.');
+      return;
+    }
     if ((editor.state?.boxes?.length ?? 0) === 0) {
       editor.addBox();
     }

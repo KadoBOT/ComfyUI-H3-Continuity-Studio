@@ -137,7 +137,7 @@ function setupStudioDom() {
 
 setupStudioDom();
 
-const { Studio } = await import('../../web/h3c_studio.mjs?v=366587fdfd49');
+const { Studio } = await import('../../web/h3c_studio.mjs?v=fc025cd41cd4');
 const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs?v=ba8abd06c359');
 const { TimelineHistory } = await import('../../web/h3c_history.mjs?v=357d9cc23bca');
 const { parseJSON, stringifyJSON } = await import('../../web/h3c_project.mjs?v=13b1a5354f5a');
@@ -242,10 +242,12 @@ test('Try Sample Sequence populates two H3-aligned procedural clips and First-Se
   const { host, editor, sampleCalls, activeTakes } = makeBlankHost();
   studio.open(host);
 
-  // Empty state: Try Sample Sequence button visible and checklist visible at 0/4
+  // Empty state: Try Sample Sequence button visible, header pill shows Setup 0/4, and checklist popover auto-opens on spacious desktop
   assert.equal(studio.starterCta.hidden, false);
   assert.equal(studio.starterSampleBtn.textContent, 'Try Sample Sequence');
   assert.equal(studio.onboardingChecklistEl.hidden, false);
+  assert.equal(studio.checklistToggleBtn.hidden, false);
+  assert.equal(studio.checklistToggleBtn.textContent, 'Setup 0/4');
   assert.equal(studio.checklistProgressEl.textContent, '0/4 done');
 
   // Click Try Sample Sequence -> loads 2 procedural H3-grid clips
@@ -278,37 +280,45 @@ test('Try Sample Sequence populates two H3-aligned procedural clips and First-Se
   studio.refresh();
   assert.equal(studio.checklistStepRows.clip1.row.dataset.done, 'true');
 
-  // Step 4: Export succeeds -> 4/4 complete
+  // Step 4: Export succeeds -> 4/4 complete, header progress pill auto-hides
   studio.onVideoBuildSuccess({ ok: true });
   assert.equal(studio.checklistStepRows.exportVideo.row.dataset.done, 'true');
   assert.equal(studio.checklistProgressEl.textContent, '4/4 complete');
+  assert.equal(studio.checklistToggleBtn.hidden, true);
 
-  // Switch from sample sequence to real project -> preserves checkModels, resets clip steps
+  // Switch from sample sequence to real project -> preserves checkModels, resets clip steps, header pill reappears at 1/4
   studio.replaceSampleWithRealProject();
   assert.equal(studio.sampleDemoBanner.hidden, true);
   assert.equal(studio.checklistStepRows.checkModels.row.dataset.done, 'true');
   assert.equal(studio.checklistStepRows.clip1.row.dataset.done, 'false');
   assert.equal(studio.checklistStepRows.clip2.row.dataset.done, 'false');
   assert.equal(studio.checklistStepRows.exportVideo.row.dataset.done, 'false');
+  assert.equal(studio.checklistToggleBtn.hidden, false);
+  assert.equal(studio.checklistToggleBtn.textContent, 'Setup 1/4');
 
-  // Collapse & dismiss persist across reload in localStorage, aria-controls wired, focus moves to toggle btn
+  // Collapse & dismiss persist across reload in localStorage, aria-controls wired, dismiss hides pill and focuses Help button
   assert.equal(studio.checklistCollapseBtn.getAttribute('aria-controls'), studio.checklistStepsEl.id);
   assert.ok(studio.checklistStepsEl.id);
   studio.checklistCollapseBtn.click();
   assert.equal(studio.checklistStepsEl.hidden, true);
   studio.checklistDismissBtn.click();
   assert.equal(studio.onboardingChecklistEl.hidden, true);
-  assert.equal(document.activeElement, studio.checklistToggleBtn);
+  assert.equal(studio.checklistToggleBtn.hidden, true);
+  assert.equal(document.activeElement, studio.shortcutsButton);
   assert.ok(storage.get('h3c.onboardingChecklist.v1'));
 
   const reloadedStudio = new Studio();
   assert.equal(reloadedStudio.onboardingChecklistEl.hidden, true);
+  assert.equal(reloadedStudio.checklistToggleBtn.hidden, true);
   assert.equal(reloadedStudio.checklistStepRows.checkModels.row.dataset.done, 'true');
 
-  // Reopen via header toggle button
-  reloadedStudio.checklistToggleBtn.click();
+  // Reopen via Help & shortcuts modal after dismissal
+  reloadedStudio.openShortcutsDialog();
+  assert.ok(reloadedStudio.shortcutsModal?.checklistButton);
+  reloadedStudio.shortcutsModal.checklistButton.click();
   assert.equal(reloadedStudio.onboardingChecklistEl.hidden, false);
   assert.equal(reloadedStudio.checklistStepsEl.hidden, false);
+  assert.equal(reloadedStudio.checklistToggleBtn.hidden, false);
 });
 
 test('non-empty timeline requires confirmation, sets active takes strictly after undoStep, and undo restores clips + activeTakes', async () => {
@@ -547,4 +557,104 @@ test('attached API project disables starterSampleBtn and checklist Step 4 export
   await studio._runChecklistStepAction('exportVideo');
   assert.equal(toasts.length, 1);
   assert.match(toasts[0], /attached/i);
+});
+
+test('populated project and compact viewport keep checklist popover closed by default and support Escape + outside-click dismissal', () => {
+  setupStudioDom();
+  const docListeners = new Map();
+  document.addEventListener = (type, fn) => {
+    if (!docListeners.has(type)) docListeners.set(type, new Set());
+    docListeners.get(type).add(fn);
+  };
+  document.removeEventListener = (type, fn) => {
+    docListeners.get(type)?.delete(fn);
+  };
+
+  // 1. Populated project on spacious 1400x900 viewport -> popover closed, Setup 0/4 pill visible
+  const studio = new Studio();
+  const { host, editor } = makeBlankHost();
+  editor.state.boxes[0].prompt = 'Existing user clip prompt';
+  studio.open(host);
+  assert.equal(studio.onboardingChecklistEl.hidden, true);
+  assert.equal(studio.checklistToggleBtn.hidden, false);
+  assert.equal(studio.checklistToggleBtn.textContent, 'Setup 0/4');
+
+  // Clicking Setup 0/4 opens popover; Escape closes popover and returns focus to pill
+  studio.checklistToggleBtn.click();
+  assert.equal(studio.onboardingChecklistEl.hidden, false);
+  assert.equal(studio.checklistToggleBtn.getAttribute('aria-expanded'), 'true');
+  studio.onboardingChecklistEl.dispatchEvent({
+    type: 'keydown',
+    key: 'Escape',
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  assert.equal(studio.onboardingChecklistEl.hidden, true);
+  assert.equal(studio.checklistToggleBtn.getAttribute('aria-expanded'), 'false');
+  assert.equal(document.activeElement, studio.checklistToggleBtn);
+  assert.equal(studio.checklistToggleBtn.hidden, false);
+
+  // Reopen and dismiss via outside pointerdown
+  studio.checklistToggleBtn.click();
+  assert.equal(studio.onboardingChecklistEl.hidden, false);
+  for (const fn of [...(docListeners.get('pointerdown') ?? [])]) {
+    fn({ target: studio.root });
+  }
+  assert.equal(studio.onboardingChecklistEl.hidden, true);
+  assert.equal(studio.checklistToggleBtn.hidden, false);
+
+  // 2. Blank project on compact 1280x720 viewport -> popover stays closed by default
+  globalThis.innerWidth = 1280;
+  globalThis.innerHeight = 720;
+  const compactStudio = new Studio();
+  const { host: blankHost } = makeBlankHost();
+  compactStudio.open(blankHost);
+  assert.equal(compactStudio.onboardingChecklistEl.hidden, true);
+  assert.equal(compactStudio.checklistToggleBtn.hidden, false);
+});
+
+test('read-only timeline disables mutating clip1/clip2 buttons with tooltips, keeps Inspect join enabled, and emits toasts', () => {
+  setupStudioDom();
+  const studio = new Studio();
+  const { host, editor } = makeBlankHost();
+  const toasts = [];
+  studio.showStatusToast = (msg) => { toasts.push(msg); };
+  host.write(JSON.stringify({
+    version: 1,
+    requires: ['future-feature-v9'],
+    prompt: '',
+    boxes: [{ id: 'b1', frames: 56, prompt: '', seed: 1, cut: false }],
+  }));
+  editor.load();
+  assert.ok(editor.readOnly.length > 0, 'Expected TimelineEditor to be read-only');
+  studio.open(host);
+
+  // Single-clip read-only timeline: both clip1 and clip2 ("Continue Clip 2") are mutating -> disabled with read-only tooltip
+  assert.equal(studio.checklistStepRows.clip1.actionBtn.disabled, true);
+  assert.match(studio.checklistStepRows.clip1.actionBtn.title, /read-only/i);
+  assert.equal(studio.checklistStepRows.clip2.actionBtn.disabled, true);
+  assert.match(studio.checklistStepRows.clip2.actionBtn.title, /read-only/i);
+
+  // Direct calls emit status toasts instead of returning silently
+  studio.startWritingClip1();
+  studio.addSecondClip();
+  assert.equal(toasts.length, 2);
+  assert.match(toasts[0], /read-only/i);
+  assert.match(toasts[1], /read-only/i);
+
+  // Two-clip read-only timeline: clip2 switches to non-mutating "Inspect join" and remains usable
+  host.write(JSON.stringify({
+    version: 1,
+    requires: ['future-feature-v9'],
+    prompt: '',
+    boxes: [
+      { id: 'b1', frames: 56, prompt: 'First clip', seed: 1, cut: false },
+      { id: 'b2', frames: 51, prompt: 'Second clip', seed: 2, cut: false },
+    ],
+  }));
+  editor.load();
+  studio.refresh();
+  assert.equal(studio.checklistStepRows.clip1.actionBtn.disabled, true);
+  assert.equal(studio.checklistStepRows.clip2.actionBtn.textContent, 'Inspect join');
+  assert.equal(studio.checklistStepRows.clip2.actionBtn.disabled, false);
 });
