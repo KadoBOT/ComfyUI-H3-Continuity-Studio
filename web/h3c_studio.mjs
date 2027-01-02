@@ -5566,9 +5566,10 @@ export class Studio {
     this._hideStageMaskPreview?.();
     this.setScreen();
     this.storyboardView?.resetForProject?.();
-    this.mediaPoolDrawer?.resetForProject?.(this._currentProjectId?.() || null);
-    if (this.mediaPoolOpen && this.mediaPoolDrawer && !this.mediaPoolDrawer.root?.hidden) {
-      void this.mediaPoolDrawer.load({ sync: true });
+    const nextProjectId = this._currentProjectId?.(host) || null;
+    this.mediaPoolDrawer?.resetForProject?.(nextProjectId);
+    if (this.mediaPoolVisible && this.mediaPoolDrawer && !this.mediaPoolDrawer.root?.hidden) {
+      void this.mediaPoolDrawer.load({ projectId: nextProjectId, sync: true });
     }
     this.view = this.chosen = this.candidate = this.bridgeBox = this.resumeAt = this.remembered = this.inUseSeen = null;
     this.historySignature = null;

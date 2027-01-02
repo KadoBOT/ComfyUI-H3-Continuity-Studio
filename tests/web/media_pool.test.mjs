@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { installDom, findAll } from './fake_dom.mjs';
+import { Studio } from '../../web/h3c_studio.mjs?v=e88f5f642fff';
 import {
   MEDIA_POOL_DRAG_MIME,
   MediaPoolDrawer,
@@ -680,4 +681,92 @@ test('bin tree exposes aria-level and supports ArrowDown/ArrowUp/Home/End keyboa
   drawer.binTreeEl.dispatchEvent({ type: 'keydown', key: 'Home', preventDefault() {} });
   assert.equal(drawer.selectedBinId, 'b-master');
 });
+
+test('Studio.onProjectSwitched reloads open Media Pool drawer with new projectId and skips load when hidden', async () => {
+  installDom();
+  const body = document.createElement('body');
+  document.body = body;
+  const proto = Object.getPrototypeOf(document.createElement('div'));
+  proto.focus ??= () => {};
+  proto.scrollIntoView ??= () => {};
+
+  const requestedUrls = [];
+  const fetchMock = async (url) => {
+    requestedUrls.push(String(url));
+    const pid = String(url).includes('proj-b') ? 'proj-b' : 'proj-a';
+    const payload = {
+      project_id: pid,
+      master_bin_id: `master-${pid}`,
+      bins: [{ id: `master-${pid}`, name: 'Master', parent_id: null, is_master: true }],
+      assets: [{ id: `asset-${pid}`, bin_id: `master-${pid}`, kind: 'video', label: `${pid}.mp4`, filename: `${pid}.mp4`, meta: {} }],
+    };
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: () => 'application/json' },
+      async json() { return payload; },
+      async text() { return JSON.stringify(payload); },
+    };
+  };
+
+  let currentProjectId = 'proj-a';
+  const host = {
+    projectStore: { projectId: 'proj-a' },
+    editor: {
+      state: makeTimelineState(),
+      box: () => null,
+      clearReviseBoxes() {},
+    },
+  };
+
+  const studioStub = {
+    host,
+    mediaPoolVisible: true,
+    _currentProjectId: (h) => h?.projectStore?.projectId ?? currentProjectId,
+    _teardownTransientUi() {},
+    _teardownExportUi() {},
+    setScreen() {},
+    pinNote: document.createElement('span'),
+    projectActionNote: document.createElement('span'),
+    pinMenu: document.createElement('div'),
+    refreshProjectTrigger() {},
+    refreshNativeStory() {},
+    refreshCheckpoints() {},
+    refresh() {},
+  };
+
+  const drawer = new MediaPoolDrawer(studioStub, { fetchImpl: fetchMock });
+  drawer.root.hidden = false;
+  studioStub.mediaPoolDrawer = drawer;
+
+  await drawer.load({ projectId: 'proj-a', sync: true });
+  assert.equal(drawer.assets.length, 1);
+  assert.equal(drawer.assets[0].id, 'asset-proj-a');
+
+  // Switch project while Media Pool drawer is visible -> resets & reloads for proj-b
+  currentProjectId = 'proj-b';
+  host.projectStore.projectId = 'proj-b';
+  requestedUrls.length = 0;
+  Studio.prototype.onProjectSwitched.call(studioStub);
+  // Allow async load triggered by onProjectSwitched to settle
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(requestedUrls.length, 1);
+  assert.match(requestedUrls[0], /\/h3c\/projects\/proj-b\/media-pool\?sync=1$/);
+  assert.equal(drawer.projectId, 'proj-b');
+  assert.equal(drawer.assets.length, 1);
+  assert.equal(drawer.assets[0].id, 'asset-proj-b');
+
+  // Switch project while Media Pool drawer is closed -> resets without fetching
+  studioStub.mediaPoolVisible = false;
+  drawer.root.hidden = true;
+  currentProjectId = 'proj-c';
+  host.projectStore.projectId = 'proj-c';
+  requestedUrls.length = 0;
+  Studio.prototype.onProjectSwitched.call(studioStub);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(requestedUrls.length, 0);
+  assert.equal(drawer.projectId, 'proj-c');
+  assert.equal(drawer.assets.length, 0);
+});
+
 
