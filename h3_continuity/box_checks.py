@@ -317,7 +317,15 @@ def stale_continuation_problem(folder, parsed, index, entry, entries_by_index, *
         if check["status"] == "ok":
             if not check["stale"]:
                 return None
-            if parsed.context_noise and carried_from and prev_created and store.matches_lineage(previous, carried_from):
+            if (
+                carried_from
+                and prev_created
+                and store.matches_lineage(previous, carried_from)
+                and (
+                    parsed.context_noise
+                    or (prev_created != carried_from and bool((previous.get("timeline") or {}).get("flattened")))
+                )
+            ):
                 return None
             return {
                 "kind": "stale_continuation",

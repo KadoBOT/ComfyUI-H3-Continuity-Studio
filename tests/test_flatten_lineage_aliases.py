@@ -658,7 +658,7 @@ class FlattenLineageAliasesTest(unittest.TestCase):
                 None,
                 0,
                 None,
-                _FakeVideoVAE(fill=0.3),
+                _FakeVideoVAE(fill=0.9),
                 _FakeAudioVAE(fill=0.15),
                 None,
                 defer_full_video=True,
@@ -702,6 +702,9 @@ class FlattenLineageAliasesTest(unittest.TestCase):
             media.carried_local_sample(flat1, timing.sample_at_frame(46, 48000), seg2_after, 0, 48000),
             orig_local_48k,
         )
+        # With .safetensors present, GPU-reencoded/zero-padded latents differ in MAD from seg2's carried overlap,
+        # yet stale_continuation_problem must suppress false staleness for the flattened alias.
+        self.assertIsNone(box_checks.stale_continuation_problem(self.folder, tl, 1, seg2_after, {1: flat1, 2: seg2_after}))
         os.remove(os.path.join(self.folder, flat1["stem"] + ".safetensors"))
         self.assertIsNone(box_checks.stale_continuation_problem(self.folder, tl, 1, seg2_after, {1: flat1, 2: seg2_after}))
 
@@ -790,6 +793,201 @@ class FlattenLineageAliasesTest(unittest.TestCase):
         legacy_next = {"created": "2026-12-01T09:01:00", "frames": 56, "context_frames": 22, "carried_audio": True}
         self.assertTrue(media.continuation_seam_eligible(legacy_prev, legacy_next))
         self.assertIsNotNone(media.carried_local_sample(legacy_prev, timing.sample_at_frame(56, RATE), legacy_next, 0, RATE))
+
+    def test_single_pass_full_clip_continue_to_end_and_snapped_end_drop_aliases(self):
+        from h3_continuity import flatten, patches, timeline as rules
+
+        # Case 1: Single-pass full-clip ai_chunk with exit_mode="continue_to_end" and out_frame < played.
+        # Video tail is modified -> no lineage_aliases; audio_mode="keep_original" keeps audio_lineage_aliases.
+        manifest, seg1, _seg2 = self._setup_two_clip_chain(clip1_frames=56, clip2_played=34, ctx=22)
+        p_cte = self._add_patch_take(manifest, seg1, patch_id="p_cte", frames=56)
+        p_cte["patch_window"] = {"is_full_clip": True, "has_suffix_pin": False, "edit_end_l": 56, "snapped_end": 56}
+        cte_patch = {
+            "id": "p_cte",
+            "kind": "ai_chunk",
+            "in_frame": 0,
+            "out_frame": 17,
+            "exit_mode": "continue_to_end",
+            "audio_mode": "keep_original",
+        }
+        tl_cte = rules.parse(_make_doc([
+            _box("a", 56, "First.", cut=True, patches=[cte_patch]),
+            _box("b", 34, "Second.", cut=False),
+        ], requires=[patches.FEATURE]))
+        flat_cte = flatten.flatten_instant_cpu(self.folder, tl_cte, manifest, 0, crf=16)["entry"]
+        self.assertNotIn("lineage_aliases", flat_cte)
+        self.assertEqual(flat_cte.get("audio_lineage_aliases"), [{"created": seg1["created"], "frames": 56}])
+
+        # Case 2: Single-pass full-clip ai_chunk with exit_mode="continue_to_end" and audio_mode="regenerate"
+        # drops BOTH video and audio lineage aliases.
+        manifest2, seg1b, _seg2b = self._setup_two_clip_chain(clip1_frames=56, clip2_played=34, ctx=22)
+        p_cte_a = self._add_patch_take(manifest2, seg1b, patch_id="p_cte_a", frames=56)
+        p_cte_a["patch_window"] = {"is_full_clip": True, "has_suffix_pin": False, "edit_end_l": 56, "snapped_end": 56}
+        cte_audio_patch = {
+            "id": "p_cte_a",
+            "kind": "ai_chunk",
+            "in_frame": 0,
+            "out_frame": 17,
+            "exit_mode": "continue_to_end",
+            "audio_mode": "regenerate",
+        }
+        tl_cte_a = rules.parse(_make_doc([
+            _box("a", 56, "First.", cut=True, patches=[cte_audio_patch]),
+            _box("b", 34, "Second.", cut=False),
+        ], requires=[patches.FEATURE]))
+        flat_cte_a = flatten.flatten_instant_cpu(self.folder, tl_cte_a, manifest2, 0, crf=16)["entry"]
+        self.assertNotIn("lineage_aliases", flat_cte_a)
+        self.assertNotIn("audio_lineage_aliases", flat_cte_a)
+
+        # Case 3: Snapped patch_window reaching played with out_frame < played (e.g. out_frame=38, 56-38=18 < 22)
+        # drops video aliases, and also drops audio aliases when audio_mode != "keep_original".
+        manifest3, seg1c, _seg2c = self._setup_two_clip_chain(clip1_frames=56, clip2_played=34, ctx=22)
+        p_snap = self._add_patch_take(manifest3, seg1c, patch_id="p_snap", frames=56)
+        p_snap["patch_window"] = {"is_full_clip": True, "has_suffix_pin": False, "edit_end_l": 56, "snapped_end": 56}
+        snap_patch_keep = {
+            "id": "p_snap",
+            "kind": "ai_chunk",
+            "in_frame": 17,
+            "out_frame": 38,
+            "audio_mode": "keep_original",
+        }
+        v_aliases, a_aliases = flatten.resolve_flatten_outgoing_lineage(
+            seg1c, seg1c, 56, 0, 56, 0, [(snap_patch_keep, self.folder, p_snap)], clip_id="a",
+        )
+        self.assertEqual(v_aliases, [])
+        self.assertEqual(a_aliases, [{"created": seg1c["created"], "frames": 56}])
+
+        snap_patch_regen = {**snap_patch_keep, "audio_mode": "regenerate"}
+        v_aliases2, a_aliases2 = flatten.resolve_flatten_outgoing_lineage(
+            seg1c, seg1c, 56, 0, 56, 0, [(snap_patch_regen, self.folder, p_snap)], clip_id="a",
+        )
+        self.assertEqual(v_aliases2, [])
+        self.assertEqual(a_aliases2, [])
+
+        # Case 4: Full-clip ai_audio_only patch with snapped end reaching played drops audio aliases while keeping video.
+        p_aud_snap = self._add_patch_take(manifest3, seg1c, patch_id="p_aud_snap", frames=56)
+        p_aud_snap["audio_window"] = {"is_full_clip": True, "has_suffix_pin": False, "edit_end_l": 56, "snapped_end": 56}
+        aud_snap_patch = {
+            "id": "p_aud_snap",
+            "kind": "audio_patch",
+            "in_frame": 17,
+            "out_frame": 38,
+            "audio_mode": "ai_audio_only",
+        }
+        v_aliases3, a_aliases3 = flatten.resolve_flatten_outgoing_lineage(
+            seg1c, seg1c, 56, 0, 56, 0, [(aud_snap_patch, self.folder, p_aud_snap)], clip_id="a",
+        )
+        self.assertEqual(v_aliases3, [seg1c["created"]])
+        self.assertEqual(a_aliases3, [])
+
+    def test_status_no_false_tail_changed_after_flatten_with_carried_tail(self):
+        from h3_continuity import flatten, patches, store, timeline as rules, timeline_node
+
+        manifest, seg1, seg2 = self._setup_two_clip_chain(clip1_frames=56, clip2_played=34, ctx=22)
+        tl_base = rules.parse(_make_doc([
+            _box("a", 56, "First.", cut=True),
+            _box("b", 34, "Second.", cut=False),
+        ], requires=[patches.FEATURE]))
+        # Record carried_tail on seg2 just as real timeline rendering does.
+        seg2["timeline"]["carried_tail"] = timeline_node._tail_carry_digest(
+            self.folder, tl_base, 0, seg1, manifest, 22, carried_audio=True,
+        )
+        store.write_manifest(self.folder, manifest)
+
+        # Flatten clip 1 with an intact outgoing tail (interior patch [0, 17)).
+        self._add_patch_take(manifest, seg1, patch_id="p_int_status", frames=22)
+        tl_edit = rules.parse(_make_doc([
+            _box("a", 56, "First.", cut=True, patches=[{
+                "id": "p_int_status",
+                "kind": "ai_chunk",
+                "in_frame": 0,
+                "out_frame": 17,
+                "audio_mode": "keep_original",
+            }]),
+            _box("b", 34, "Second.", cut=False),
+        ], requires=[patches.FEATURE]))
+        flatten.flatten_instant_cpu(self.folder, tl_edit, manifest, 0, crf=16)
+
+        live = store.load_manifest(self.folder)
+        status = timeline_node._status(
+            "seq_lineage", self.folder, tl_base, live, lambda _i, _e=None: True, known={"context_frames": 22}
+        )
+        clip2_warns = status["boxes"][1].get("seam_warnings") or []
+        self.assertFalse(any(w.get("kind") == "tail_changed" for w in clip2_warns), clip2_warns)
+
+        # If a new trim_out is later added on the flattened clip, tail_changed MUST fire.
+        tl_trimmed = rules.parse(_make_doc([
+            _box("a", 56, "First.", cut=True, trim_out=10),
+            _box("b", 34, "Second.", cut=False),
+        ], requires=[patches.FEATURE]))
+        status_trimmed = timeline_node._status(
+            "seq_lineage", self.folder, tl_trimmed, live, lambda _i, _e=None: True, known={"context_frames": 22}
+        )
+        clip2_warns_trimmed = status_trimmed["boxes"][1].get("seam_warnings") or []
+        self.assertTrue(any(w.get("kind") == "tail_changed" for w in clip2_warns_trimmed), clip2_warns_trimmed)
+
+        # If the flattened predecessor only preserved video (audio tail modified), carried_audio=True MUST warn,
+        # while carried_audio=False must not warn.
+        live["segments"][0].pop("audio_lineage_aliases", None)
+        store.write_manifest(self.folder, live)
+        status_audio_broken = timeline_node._status(
+            "seq_lineage", self.folder, tl_base, live, lambda _i, _e=None: True, known={"context_frames": 22}
+        )
+        self.assertTrue(
+            any(w.get("kind") == "tail_changed" for w in (status_audio_broken["boxes"][1].get("seam_warnings") or [])),
+        )
+        live["segments"][1]["carried_audio"] = False
+        store.write_manifest(self.folder, live)
+        status_video_only = timeline_node._status(
+            "seq_lineage", self.folder, tl_base, live, lambda _i, _e=None: True, known={"context_frames": 22}
+        )
+        self.assertFalse(
+            any(w.get("kind") == "tail_changed" for w in (status_video_only["boxes"][1].get("seam_warnings") or [])),
+        )
+
+    def test_takes_parent_and_anchor_bank_trace_follow_flattened_aliases(self):
+        from h3_continuity import anchor_bank, takes
+
+        t1 = "2026-12-01T10:00:00"
+        t1_flat = "2026-12-01T10:05:00"
+        t2 = "2026-12-01T10:01:00"
+        t3 = "2026-12-01T10:02:00"
+
+        flat1 = {
+            "stem": "seg_0001_flat",
+            "index": 1,
+            "created": t1_flat,
+            "frames": 56,
+            "context_frames": 0,
+            "lineage_aliases": [t1],
+            "timeline": {"box": "a", "flattened": True},
+        }
+        seg2 = {
+            "stem": "seg_0002",
+            "index": 2,
+            "created": t2,
+            "frames": 56,
+            "context_frames": 22,
+            "carried_from": t1,
+            "timeline": {"box": "b"},
+        }
+        seg3 = {
+            "stem": "seg_0003",
+            "index": 3,
+            "created": t3,
+            "frames": 56,
+            "context_frames": 22,
+            "carried_from": t2,
+            "timeline": {"box": "c", "degradation_protection": {"source_created": t1}},
+        }
+        self.assertTrue(takes._parent(seg2, flat1))
+        self.assertFalse(takes._parent(seg2, {"created": t1_flat}))
+
+        manifest = {"segments": [flat1, seg2, seg3]}
+        _, root_from_seg2 = anchor_bank._trace_manifest_scene_root(self.folder, manifest, seg2)
+        self.assertIs(root_from_seg2, flat1)
+        _, root_from_seg3 = anchor_bank._trace_manifest_scene_root(self.folder, manifest, seg3)
+        self.assertIs(root_from_seg3, flat1)
 
 
 if __name__ == "__main__":

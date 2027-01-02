@@ -142,6 +142,78 @@ def resolve_flatten_continuity(
     )
 
 
+def _resolve_single_pass_patch(active_list, played: int, *, freeze=None, switch=None, retimed: bool = False):
+    """Return `(patch, patch_dir, patch_entry)` matching `stacks._single_pass_patch` criteria, else None."""
+    if retimed or switch is not None or freeze is not None:
+        return None
+    visual_patches = [item for item in active_list if item[0].get("kind") != "audio_patch"]
+    if len(visual_patches) != 1:
+        return None
+    patch, patch_dir, patch_entry = visual_patches[0]
+    if patch.get("kind") not in ("ai_chunk", "keyframe_chunk"):
+        return None
+    if int(patch.get("fade_in") or 0) != 0 or int(patch.get("fade_out") or 0) != 0:
+        return None
+    if patch.get("spatial_mask") is not None:
+        return None
+    if not stacks._is_full_clip_patch(patch_entry, played):
+        return None
+    return patch, patch_dir, patch_entry
+
+
+def _full_clip_patch_touches_tail(base_entry: dict, played: int, patch: dict, patch_entry: dict | None) -> bool:
+    """True when a full-clip patch modifies the outgoing tail via `continue_to_end` or snapped end reaching `played`."""
+    if patch.get("exit_mode") == "continue_to_end":
+        return True
+    base_ctx = int(base_entry.get("context_frames") or 0)
+    patch_snapped_end = patch.get("snapped_end")
+    if patch_snapped_end is not None and int(patch_snapped_end) >= played:
+        return True
+    win = None
+    if isinstance(patch_entry, dict):
+        tl = patch_entry.get("timeline") or {}
+        win = (
+            patch_entry.get("patch_window")
+            or patch_entry.get("audio_window")
+            or (tl.get("patch_window") if isinstance(tl, dict) else None)
+            or (tl.get("audio_window") if isinstance(tl, dict) else None)
+        )
+    win_edit_end_l = None
+    win_snapped_end = None
+    if isinstance(win, dict):
+        if win.get("has_suffix_pin") is False:
+            return True
+        win_edit_end_l = win.get("edit_end_l")
+        if win_edit_end_l is not None and int(win_edit_end_l) >= base_ctx + played:
+            return True
+        win_snapped_end = win.get("snapped_end")
+        if win_snapped_end is not None and int(win_snapped_end) >= played:
+            return True
+    if win_edit_end_l is None and win_snapped_end is None and patch_snapped_end is None:
+        total_l = max(base_ctx + played, int(base_entry.get("frames") or 0))
+        in_l = base_ctx + int(patch.get("in_frame") or 0)
+        out_l = base_ctx + int(patch.get("out_frame") or 0)
+        if in_l < patches.GRID_BASE:
+            edit_start_l = 0
+            has_prefix = False
+        else:
+            edit_start_l = ((in_l - patches.GRID_BASE) // patches.GRID_STEP) * patches.GRID_STEP + patches.GRID_BASE
+            has_prefix = True
+        if (total_l - out_l) < patches.GRID_BASE:
+            snapped_edit_end_l = total_l
+        else:
+            min_edit = (patches.GRID_STEP - patches.GRID_BASE) if has_prefix else patches.GRID_STEP
+            snapped_edit_end_l = max(
+                edit_start_l + min_edit,
+                ((out_l + patches.GRID_STEP - 1) // patches.GRID_STEP) * patches.GRID_STEP,
+            )
+            if total_l - snapped_edit_end_l < patches.GRID_BASE:
+                snapped_edit_end_l = total_l
+        if snapped_edit_end_l >= base_ctx + played:
+            return True
+    return False
+
+
 def resolve_flatten_outgoing_lineage(
     base_entry: dict | None,
     audio_entry: dict | None,
@@ -156,6 +228,7 @@ def resolve_flatten_outgoing_lineage(
     switch=None,
     clip_id: str | None = None,
     exclude_created: str | None = None,
+    fast=None,
 ) -> tuple[list[str], list[dict]]:
     """Evaluate outgoing video/audio tail intactness and return `(video_aliases, audio_aliases)` for flatten.
 
@@ -168,6 +241,8 @@ def resolve_flatten_outgoing_lineage(
     base_ctx = int(base_entry.get("context_frames") or 0)
     eff_audio = audio_entry if isinstance(audio_entry, dict) else base_entry
     active_list = list(active or ())
+    if fast is None:
+        fast = _resolve_single_pass_patch(active_list, played, freeze=freeze, switch=switch, retimed=retimed)
     visual_patches = [
         (p, pd, pe)
         for p, pd, pe in active_list
@@ -178,7 +253,7 @@ def resolve_flatten_outgoing_lineage(
         played,
         trim_end,
         freeze,
-        None,
+        fast,
         visual_patches,
         switch,
         retimed=retimed,
@@ -199,6 +274,16 @@ def resolve_flatten_outgoing_lineage(
         retimed=retimed,
         base_context_frames=base_ctx,
     )
+    if audio_tail_intact:
+        for ap, _, ap_entry in active_list:
+            if (
+                stacks.normalize_audio_mode(ap.get("audio_mode")) != "keep_original"
+                and ap_entry is not None
+                and stacks._is_full_clip_patch(ap_entry, played)
+                and _full_clip_patch_touches_tail(base_entry, played, ap, ap_entry)
+            ):
+                audio_tail_intact = False
+                break
 
     video_aliases = (
         store.collect_video_lineage_aliases(base_entry, exclude_created=exclude_created)

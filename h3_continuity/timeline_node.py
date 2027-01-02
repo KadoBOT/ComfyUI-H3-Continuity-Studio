@@ -718,11 +718,22 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
             prev_tail_layers = _layers_affect_tail(
                 parsed, prev_idx, prev_tail_start, prev_trim_end, carry_audio=carried_audio_flag
             )
-            expected_tail = (
-                recorded_tail
-                if recorded_tail is not None
-                else _default_tail_digest(prev_base, carried_c, has_layers=prev_tail_layers)
-            )
+            default_tail = _default_tail_digest(prev_base, carried_c, has_layers=prev_tail_layers)
+            expected_tail = recorded_tail if recorded_tail is not None else default_tail
+            if recorded_tail is not None and current_tail is not None and current_tail == default_tail:
+                entry_cf = entry.get("carried_from")
+                video_alias_match = bool(
+                    entry_cf
+                    and prev_base.get("created") != entry_cf
+                    and store.matches_lineage(prev_base, entry_cf, channel="video")
+                )
+                entry_audio_cf = entry.get("audio_carried_from") or entry_cf
+                audio_alias_match = (
+                    not carried_audio_flag
+                    or bool(entry_audio_cf and store.matches_lineage(prev_base, entry_audio_cf, channel="audio"))
+                )
+                if video_alias_match and audio_alias_match:
+                    expected_tail = default_tail
             if current_tail is not None and expected_tail is not None and current_tail != expected_tail:
                 seam_warns.setdefault(index, []).append({
                     "kind": "tail_changed",
