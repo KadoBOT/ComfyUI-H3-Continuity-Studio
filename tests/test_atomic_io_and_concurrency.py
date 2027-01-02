@@ -870,9 +870,12 @@ class RoutesExecutorLifecycleTest(unittest.IsolatedAsyncioTestCase):
 
         import server
 
+        proxy_exec = mock.MagicMock()
+
         with mock.patch.object(server.PromptServer, "instance", instance, create=True), \
                 mock.patch.object(routes, "_SEQUENCE_EXECUTOR", seq_exec), \
                 mock.patch.object(routes, "_FAST_EXECUTOR", fast_exec), \
+                mock.patch.object(routes, "_PROXY_EXECUTOR", proxy_exec), \
                 mock.patch.object(routes.studio_batches, "get_runner", return_value=fake_runner), \
                 mock.patch.object(routes.story_vram, "register_prompt_hook"), \
                 mock.patch("h3_continuity.timeline_api.routes.runtime", return_value=mock.MagicMock()), \
@@ -885,20 +888,25 @@ class RoutesExecutorLifecycleTest(unittest.IsolatedAsyncioTestCase):
 
         seq_exec.shutdown.assert_called_once_with(wait=False)
         fast_exec.shutdown.assert_called_once_with(wait=False)
+        proxy_exec.shutdown.assert_called_once_with(wait=False)
         fake_runner.close.assert_awaited_once()
 
-        # Verify atexit fallback handler shuts down both executors
+        # Verify atexit fallback handler shuts down all executors
         seq_exec.reset_mock()
         fast_exec.reset_mock()
+        proxy_exec.reset_mock()
         with mock.patch.object(routes, "_SEQUENCE_EXECUTOR", seq_exec), \
-                mock.patch.object(routes, "_FAST_EXECUTOR", fast_exec):
+                mock.patch.object(routes, "_FAST_EXECUTOR", fast_exec), \
+                mock.patch.object(routes, "_PROXY_EXECUTOR", proxy_exec):
             routes._shutdown_executors(wait=False)
         seq_exec.shutdown.assert_called_once_with(wait=False)
         fast_exec.shutdown.assert_called_once_with(wait=False)
+        proxy_exec.shutdown.assert_called_once_with(wait=False)
 
         # Verify routes.py registers _shutdown_executors with atexit on import
         orig_seq = routes._SEQUENCE_EXECUTOR
         orig_fast = routes._FAST_EXECUTOR
+        orig_proxy = routes._PROXY_EXECUTOR
         try:
             with mock.patch.object(atexit, "register") as mock_atexit:
                 importlib.reload(routes)
@@ -906,10 +914,12 @@ class RoutesExecutorLifecycleTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn(routes._shutdown_executors, registered_fns)
             self.assertEqual(routes._SEQUENCE_EXECUTOR._max_workers, 6)
             self.assertEqual(routes._FAST_EXECUTOR._max_workers, 8)
+            self.assertEqual(routes._PROXY_EXECUTOR._max_workers, 2)
             routes._shutdown_executors(wait=False)
         finally:
             routes._SEQUENCE_EXECUTOR = orig_seq
             routes._FAST_EXECUTOR = orig_fast
+            routes._PROXY_EXECUTOR = orig_proxy
 
 
 if __name__ == "__main__":

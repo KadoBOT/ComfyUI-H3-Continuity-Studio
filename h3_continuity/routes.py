@@ -90,11 +90,12 @@ def _storage_error_response(error: Exception, *, route: str = "") -> web.Respons
 # Dedicated bounded executors isolate heavy sequence operations from fast routes and ComfyUI's default pool.
 _SEQUENCE_EXECUTOR = ThreadPoolExecutor(max_workers=6, thread_name_prefix="h3c-seq")
 _FAST_EXECUTOR = ThreadPoolExecutor(max_workers=8, thread_name_prefix="h3c-fast")
+_PROXY_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="h3c-proxy")
 _INFLIGHT_BY_LOOP = weakref.WeakKeyDictionary()
 
 
 def _shutdown_executors(*, wait=False):
-    for executor in (_SEQUENCE_EXECUTOR, _FAST_EXECUTOR):
+    for executor in (_SEQUENCE_EXECUTOR, _FAST_EXECUTOR, _PROXY_EXECUTOR):
         try:
             executor.shutdown(wait=wait)
         except Exception:
@@ -604,6 +605,164 @@ async def timeline_video_build(request):
 _PROXY_VIDEO_EXTS = frozenset({".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi"})
 _PROXY_VALID_SCALES = frozenset({"half", "quarter"})
 _PROXY_SAFE_STEM_RE = re.compile(r"[^A-Za-z0-9_.\-]+")
+_PROXY_DIGEST_SUFFIX_RE = re.compile(r"^[0-9a-f]{16}\.mp4$")
+_PROXY_CACHE_MAX_BYTES = 512 * 1024 * 1024  # 512 MiB per sequence folder
+_ACTIVE_PROXY_LOCK = threading.Lock()
+_ACTIVE_PROXY_FOLDERS: dict[str, int] = {}
+_ACTIVE_PROXY_CACHE_PATHS: dict[str, int] = {}
+_PROXY_PRUNE_LOCK = threading.Lock()
+
+
+def _norm_proxy_path(path: str) -> str:
+    try:
+        return os.path.normcase(os.path.realpath(path))
+    except OSError:
+        return os.path.normcase(os.path.normpath(path))
+
+
+def _same_proxy_folder(a: str, b: str) -> bool:
+    if not isinstance(a, str) or not isinstance(b, str) or not a.strip() or not b.strip():
+        return False
+    if os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b)):
+        return True
+    try:
+        return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+    except OSError:
+        return False
+
+
+def _begin_proxy_transcode(folder: str, cache_path: str) -> tuple[str, str]:
+    folder_key = _norm_proxy_path(folder)
+    cache_key = _norm_proxy_path(cache_path)
+    with _ACTIVE_PROXY_LOCK:
+        _ACTIVE_PROXY_FOLDERS[folder_key] = _ACTIVE_PROXY_FOLDERS.get(folder_key, 0) + 1
+        _ACTIVE_PROXY_CACHE_PATHS[cache_key] = _ACTIVE_PROXY_CACHE_PATHS.get(cache_key, 0) + 1
+    return folder_key, cache_key
+
+
+def _end_proxy_transcode(folder_key: str | None, cache_key: str | None) -> None:
+    with _ACTIVE_PROXY_LOCK:
+        if folder_key:
+            count = _ACTIVE_PROXY_FOLDERS.get(folder_key, 0)
+            if count <= 1:
+                _ACTIVE_PROXY_FOLDERS.pop(folder_key, None)
+            else:
+                _ACTIVE_PROXY_FOLDERS[folder_key] = count - 1
+        if cache_key:
+            count = _ACTIVE_PROXY_CACHE_PATHS.get(cache_key, 0)
+            if count <= 1:
+                _ACTIVE_PROXY_CACHE_PATHS.pop(cache_key, None)
+            else:
+                _ACTIVE_PROXY_CACHE_PATHS[cache_key] = count - 1
+
+
+def has_active_proxy_transcode(folder: str) -> bool:
+    """Return True if any on-demand proxy transcode is currently active for sequence `folder`."""
+    if not isinstance(folder, str) or not folder.strip():
+        return False
+    with _ACTIVE_PROXY_LOCK:
+        for active_folder, count in _ACTIVE_PROXY_FOLDERS.items():
+            if count > 0 and _same_proxy_folder(active_folder, folder):
+                return True
+    return False
+
+
+def _active_proxy_paths() -> set[str]:
+    with _ACTIVE_PROXY_LOCK:
+        return {path for path, count in _ACTIVE_PROXY_CACHE_PATHS.items() if count > 0}
+
+
+def _proxy_safe_stem(filename: str) -> str:
+    return (_PROXY_SAFE_STEM_RE.sub("_", os.path.splitext(filename)[0]).strip("._") or "segment")[:64].rstrip("._") or "segment"
+
+
+def _touch_proxy_cache(cache_path: str) -> None:
+    try:
+        os.utime(cache_path, None)
+    except OSError:
+        pass
+
+
+def _check_and_touch_proxy_cache(folder_real: str, cache_path: str) -> bool:
+    with continuity.sequence_read_lock(folder_real):
+        if os.path.isfile(cache_path):
+            _touch_proxy_cache(cache_path)
+            return True
+        return False
+
+
+def _prune_proxy_cache(
+    folder_real: str,
+    scale: str,
+    safe_stem: str,
+    *,
+    keep_path: str | None = None,
+    max_bytes: int | None = None,
+) -> None:
+    """Remove superseded proxies for `(scale, safe_stem)` and enforce the per-sequence LRU byte cap."""
+    proxies_root = os.path.join(folder_real, ".proxies")
+    if not os.path.isdir(proxies_root):
+        return
+    limit = _PROXY_CACHE_MAX_BYTES if max_bytes is None else max_bytes
+    with _PROXY_PRUNE_LOCK:
+        protected = _active_proxy_paths()
+        if keep_path:
+            protected.add(_norm_proxy_path(keep_path))
+
+        # 1. Prune superseded versions for the updated clip stem in the same scale directory.
+        scale_dir = os.path.join(proxies_root, scale)
+        stem_prefix = f"{safe_stem}_"
+        if os.path.isdir(scale_dir):
+            try:
+                with os.scandir(scale_dir) as entries:
+                    for entry in entries:
+                        if not entry.name.startswith(stem_prefix):
+                            continue
+                        remainder = entry.name[len(stem_prefix):]
+                        if not _PROXY_DIGEST_SUFFIX_RE.match(remainder):
+                            continue
+                        if _norm_proxy_path(entry.path) in protected:
+                            continue
+                        try:
+                            os.remove(entry.path)
+                        except OSError:
+                            pass
+            except OSError:
+                pass
+
+        # 2. Enforce per-sequence LRU byte cap across `.proxies/`.
+        if limit is None or limit <= 0:
+            return
+        candidates: list[tuple[int, str, int]] = []
+        total_bytes = 0
+        for dirpath, _dirnames, filenames in os.walk(proxies_root):
+            for name in filenames:
+                if name.startswith(".") or not name.endswith(".mp4"):
+                    continue
+                path = os.path.join(dirpath, name)
+                try:
+                    st = os.stat(path)
+                except OSError:
+                    continue
+                total_bytes += st.st_size
+                candidates.append((st.st_mtime_ns, path, st.st_size))
+
+        if total_bytes <= limit:
+            return
+
+        candidates.sort(key=lambda item: (item[0], item[1]))
+        for _mtime_ns, path, size in candidates:
+            if total_bytes <= limit:
+                break
+            if _norm_proxy_path(path) in protected:
+                continue
+            try:
+                os.remove(path)
+                total_bytes -= size
+            except FileNotFoundError:
+                total_bytes -= size
+            except OSError:
+                continue
 
 
 def _resolve_proxy_request(query):
@@ -645,17 +804,20 @@ def _resolve_proxy_request(query):
     if os.path.commonpath([root_real, folder_real]) != root_real or folder_real == root_real:
         raise ValueError("H3 Timeline proxy: sequence path escapes sequences root")
 
-    source_path = os.path.realpath(os.path.join(folder_real, filename))
-    if os.path.commonpath([folder_real, source_path]) != folder_real or source_path == folder_real:
-        raise ValueError("H3 Timeline proxy: filename escapes sequence folder")
-    if not os.path.isfile(source_path):
-        raise FileNotFoundError(f"H3 Timeline proxy: segment {filename!r} not found")
-
     version = str(query.get("v", "")).strip()
-    st = os.stat(source_path)
+    with continuity.sequence_read_lock(folder_real):
+        if not os.path.isdir(folder_real):
+            raise FileNotFoundError(f"H3 Timeline proxy: sequence {seq_name!r} not found")
+        source_path = os.path.realpath(os.path.join(folder_real, filename))
+        if os.path.commonpath([folder_real, source_path]) != folder_real or source_path == folder_real:
+            raise ValueError("H3 Timeline proxy: filename escapes sequence folder")
+        if not os.path.isfile(source_path):
+            raise FileNotFoundError(f"H3 Timeline proxy: segment {filename!r} not found")
+        st = os.stat(source_path)
+
     key_material = f"{filename}|{scale}|{st.st_mtime_ns}|{st.st_size}".encode("utf-8")
     digest = hashlib.sha256(key_material).hexdigest()[:16]
-    safe_stem = (_PROXY_SAFE_STEM_RE.sub("_", os.path.splitext(filename)[0]).strip("._") or "segment")[:64].rstrip("._") or "segment"
+    safe_stem = _proxy_safe_stem(filename)
     cache_path = os.path.join(folder_real, ".proxies", scale, f"{safe_stem}_{digest}.mp4")
     return folder_real, source_path, cache_path, scale, version
 
@@ -663,20 +825,49 @@ def _resolve_proxy_request(query):
 def _ensure_timeline_proxy(body, cancelled=None):
     from . import media
 
+    folder_real = body["folder"]
+    source_path = body["source_path"]
     cache_path = body["cache_path"]
-    if os.path.isfile(cache_path):
-        return cache_path
+    scale = body["scale"]
+    safe_stem = _proxy_safe_stem(os.path.basename(source_path))
 
     def _check_cancel():
         if cancelled is not None and cancelled.is_set():
             raise takes.RequestCancelled()
 
-    media.transcode_proxy_video(
-        body["source_path"],
-        cache_path,
-        body["scale"],
-        check_cancel=_check_cancel,
-    )
+    _check_cancel()
+    with continuity.sequence_read_lock(folder_real):
+        _check_cancel()
+        if not os.path.isdir(folder_real):
+            raise FileNotFoundError("H3 Timeline proxy: sequence folder not found")
+        if not os.path.isfile(source_path):
+            raise FileNotFoundError(f"H3 Timeline proxy: segment {os.path.basename(source_path)!r} not found")
+        if os.path.isfile(cache_path):
+            _touch_proxy_cache(cache_path)
+            return cache_path
+
+        folder_key, cache_key = _begin_proxy_transcode(folder_real, cache_path)
+        try:
+            def _verify_before_commit():
+                _check_cancel()
+                if not os.path.isdir(folder_real):
+                    raise FileNotFoundError("H3 Timeline proxy: sequence folder no longer exists")
+                if not os.path.isfile(source_path):
+                    raise FileNotFoundError(
+                        f"H3 Timeline proxy: segment {os.path.basename(source_path)!r} no longer exists"
+                    )
+
+            media.transcode_proxy_video(
+                source_path,
+                cache_path,
+                scale,
+                check_cancel=_check_cancel,
+                sequence_folder=folder_real,
+                before_commit=_verify_before_commit,
+            )
+            _prune_proxy_cache(folder_real, scale, safe_stem, keep_path=cache_path)
+        finally:
+            _end_proxy_transcode(folder_key, cache_key)
     return cache_path
 
 
@@ -693,7 +884,7 @@ async def timeline_proxy(request):
         return web.json_response({"ok": False, "error": str(error)}, status=400)
 
     try:
-        exists = await _run(_FAST_EXECUTOR, os.path.isfile, cache_path)
+        exists = await _run(_FAST_EXECUTOR, _check_and_touch_proxy_cache, folder_real, cache_path)
         if not exists:
             body = {
                 "folder": folder_real,
@@ -701,7 +892,7 @@ async def timeline_proxy(request):
                 "cache_path": cache_path,
                 "scale": scale,
             }
-            cache_path = await _single_flight("timeline_proxy", body, _SEQUENCE_EXECUTOR, _ensure_timeline_proxy)
+            cache_path = await _single_flight("timeline_proxy", body, _PROXY_EXECUTOR, _ensure_timeline_proxy)
     except FileNotFoundError as error:
         return web.json_response({"ok": False, "error": str(error)}, status=404)
     except (ValueError, av.error.FFmpegError, OSError) as error:

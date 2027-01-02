@@ -23,7 +23,7 @@ except ImportError:
     def video_stream_color_space(*_args, **_kwargs):
         return None
 
-from . import store
+from . import atomic_io, store
 from .timing import AUDIO_TICKS_PER_SECOND, audio_tail_start, sample_at_frame, ticks_for_frames
 from .delivery import (
     AUDIO_FORMATS,
@@ -2597,6 +2597,18 @@ def proxy_dimensions(width: int, height: int, scale: str) -> tuple[int, int]:
     return out_w, out_h
 
 
+def _proxy_parent_sequence_dir(out_dir: str, sequence_folder: str | None = None) -> str:
+    if sequence_folder:
+        return os.path.abspath(sequence_folder)
+    cur = os.path.abspath(out_dir)
+    parent = os.path.dirname(cur)
+    if os.path.basename(cur) == ".proxies":
+        return parent
+    if os.path.basename(parent) == ".proxies":
+        return os.path.dirname(parent)
+    return cur
+
+
 def transcode_proxy_video(
     source_path: str,
     output_path: str,
@@ -2605,11 +2617,13 @@ def transcode_proxy_video(
     check_cancel=None,
     crf: int = 26,
     preset: str = "veryfast",
+    sequence_folder: str | None = None,
+    before_commit=None,
 ) -> dict:
     """Transcode `source_path` into an even-dimension H.264 proxy MP4 (`max_b_frames=0`) at `output_path` atomically.
 
     Preserves the first audio stream (re-encoded to AAC via PyAV) when present and writes via a sibling temp file
-    before committing with `os.replace`.
+    before committing with `atomic_io.replace_with_retry`.
     """
     key = str(scale or "").strip().lower()
     if key not in PROXY_SCALES:
@@ -2620,6 +2634,9 @@ def transcode_proxy_video(
         check_cancel()
 
     out_dir = os.path.dirname(os.path.abspath(output_path))
+    seq_dir = _proxy_parent_sequence_dir(out_dir, sequence_folder)
+    if not os.path.isdir(seq_dir):
+        raise FileNotFoundError(f"Proxy sequence folder not found: {seq_dir}")
     os.makedirs(out_dir, exist_ok=True)
     fd, tmp_path = tempfile.mkstemp(dir=out_dir, prefix=".proxy_", suffix=".mp4")
     os.close(fd)
@@ -2708,7 +2725,13 @@ def transcode_proxy_video(
                     for out_pkt in dst_audio.encode(None):
                         dst.mux(out_pkt)
 
-        os.replace(tmp_path, output_path)
+        if before_commit is not None:
+            before_commit()
+        if not os.path.isdir(seq_dir):
+            raise FileNotFoundError(f"Proxy sequence folder not found: {seq_dir}")
+        if not os.path.isfile(source_path):
+            raise FileNotFoundError(f"Proxy source video not found: {source_path}")
+        atomic_io.replace_with_retry(tmp_path, output_path)
         committed = True
         return {
             "path": output_path,
