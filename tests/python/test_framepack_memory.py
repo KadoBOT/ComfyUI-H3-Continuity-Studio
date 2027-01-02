@@ -1516,6 +1516,67 @@ class TestFramePackEditLoadingParity(unittest.TestCase):
             ],
         )
 
+    def test_freeze_clip_with_residual_speed_and_reverse_uses_played_frames(self):
+        # A freeze clip (freeze.frames=30, played=56) with residual speed=2.0 and reverse=True
+        # must NOT be treated as retimed: clip_speed -> 1.0 and clip_reverse -> False,
+        # so _effective_source_frames returns played_frames (56), not visible_frames (30).
+        tl = parse(
+            [
+                box(
+                    "b1", 56, exact=True, prompt="Frozen shot.", cut=True, new_scene=True, memory="off",
+                    freeze={"source_frame": 0, "frames": 30, "source_take": "2026-12-20T10:00:00"}, speed=2.0, reverse=True,
+                ),
+                box(
+                    "b2", 22, prompt="Next cut.", cut=True, new_scene=False, memory="framepack",
+                    memories=[{"box": "b1", "frame": 32, "label": "pin within played"}],
+                ),
+            ],
+            requires=["clip-edits-1"],
+        )
+        self.assertEqual(fp._effective_source_frames(tl, 0), 56)
+        plan = fp.plan_sources(tl, 1)
+        self.assertIn((0, 32, "pin within played"), plan)
+        self.assertIn((0, 51, "the moment before this cut"), plan)
+
+    def test_reversed_trimmed_continuation_pre_carry_horizon(self):
+        # Reversed + trimmed clip (121f, reverse=True, trim_in=10, trim_out=72 -> visible=62):
+        # pre_carry_end = 62 - 39 = 23 >= 17 -> Tier-2 pre-carry landmark at 23 - 5 = 18 (>= GRID from tier0=0).
+        tl_long = parse(
+            [
+                box(
+                    "b1", 121, exact=True, prompt="Reversed trimmed.", cut=True, new_scene=True, memory="off",
+                    reverse=True, trim_in=10, trim_out=72,
+                ),
+                box("b2", 34, prompt="Continue.", cut=False, new_scene=False, memory="framepack"),
+            ],
+            requires=["clip-edits-1"],
+        )
+        self.assertEqual(fp._effective_source_frames(tl_long, 0), 62)
+        plan_long = fp.plan_sources(tl_long, 1)
+        self.assertEqual(
+            [(src, frame) for src, frame, _lbl in plan_long],
+            [(0, 0), (0, 18)],
+        )
+
+        # Tighter trim (trim_in=10, trim_out=55 -> visible=45):
+        # pre_carry_end = 45 - 39 = 6 < 17 -> Tier-2 pre-carry landmark omitted.
+        tl_short = parse(
+            [
+                box(
+                    "b1", 121, exact=True, prompt="Reversed shorter.", cut=True, new_scene=True, memory="off",
+                    reverse=True, trim_in=10, trim_out=55,
+                ),
+                box("b2", 34, prompt="Continue.", cut=False, new_scene=False, memory="framepack"),
+            ],
+            requires=["clip-edits-1"],
+        )
+        self.assertEqual(fp._effective_source_frames(tl_short, 0), 45)
+        plan_short = fp.plan_sources(tl_short, 1)
+        self.assertEqual(
+            [(src, frame) for src, frame, _lbl in plan_short],
+            [(0, 0)],
+        )
+
 
 class TestFramePackMultiTrackLookScope(unittest.TestCase):
     """Multi-track chronological ordering, look-window isolation, and track-scoped picture checks."""
@@ -1658,6 +1719,89 @@ class TestFramePackMultiTrackLookScope(unittest.TestCase):
         self.assertFalse(fp._shown_by_picture(tl, 1, ent, box_ids))
         # At v1_look (idx 2, start=56): V1's image2 look is active and referenced in the prompt.
         self.assertTrue(fp._shown_by_picture(tl, 2, ent, box_ids))
+
+    def test_multitrack_retimed_explicit_and_bible_pins_use_effective_visible_bounds(self):
+        bible = {
+            "next": 3,
+            "entities": [
+                {
+                    "id": "e1",
+                    "kind": "character",
+                    "name": "Alice",
+                    "pictures": [],
+                    "description": "Alice",
+                    "looks": [],
+                    # v1_slow: 41f @ 0.5x -> visible=82 (frame 60 valid);
+                    # v1_fast: 121f @ 2.0x -> visible=61 (frame 80 out-of-range, must fall back to v1_slow@60).
+                    "pins": [
+                        {"box": "v1_slow", "frame": 60},
+                        {"box": "v1_fast", "frame": 80},
+                    ],
+                },
+                {
+                    "id": "e2",
+                    "kind": "place",
+                    "name": "Studio",
+                    "pictures": [],
+                    "description": "Studio",
+                    "looks": [],
+                    "pins": [],
+                },
+            ],
+        }
+        tl = parse(
+            [
+                box(
+                    "v1_slow", 41, track="v1", start=0, exact=True, speed=0.5,
+                    prompt="Alice slow-mo.", cut=True, new_scene=True,
+                    schedule={"entities": ["e1"], "place": "e2"},
+                ),
+                box(
+                    "v1_fast", 121, track="v1", start=82, exact=True, speed=2.0,
+                    prompt="Alice fast.", cut=True, new_scene=True,
+                    schedule={"entities": ["e1"], "place": "e2"},
+                ),
+                box(
+                    "v1_target", 56, track="v1", start=143, exact=True,
+                    prompt="Alice returns.", cut=True, new_scene=True, memory="framepack",
+                    memories=[
+                        {"box": "v1_slow", "frame": 70, "label": "slow explicit pin"},
+                    ],
+                    schedule={"entities": ["e1"], "place": "e2"},
+                ),
+            ],
+            requires=["timeline-tracks-1", "clip-edits-1"],
+            tracks=self._TRACKS,
+            bible=bible,
+        )
+        plan = fp.plan_sources(tl, 2)
+        # v1_slow@70 (explicit pin in [41, 82)) is valid; v1_fast@80 (bible pin >= 61) is rejected.
+        self.assertIn((0, 70, "slow explicit pin"), plan)
+        self.assertNotIn((1, 80), [(src, frame) for src, frame, _lbl in plan])
+
+        # Out-of-range explicit pin on sped-up multi-track clip (frame 75 >= visible 61) must raise.
+        with self.assertRaises(ValueError):
+            parse(
+                [
+                    box(
+                        "v1_slow", 41, track="v1", start=0, exact=True, speed=0.5,
+                        prompt="Alice slow-mo.", cut=True, new_scene=True,
+                    ),
+                    box(
+                        "v1_fast", 121, track="v1", start=82, exact=True, speed=2.0,
+                        prompt="Alice fast.", cut=True, new_scene=True,
+                    ),
+                    box(
+                        "v1_target", 56, track="v1", start=143, exact=True,
+                        prompt="Alice returns.", cut=True, new_scene=True, memory="framepack",
+                        memories=[
+                            {"box": "v1_fast", "frame": 75, "label": "fast out-of-range pin"},
+                        ],
+                    ),
+                ],
+                requires=["timeline-tracks-1", "clip-edits-1"],
+                tracks=self._TRACKS,
+            )
 
 
 if __name__ == "__main__":
