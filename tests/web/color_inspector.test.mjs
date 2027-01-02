@@ -287,3 +287,256 @@ test('ColorInspector dragging a slider back to neutral does not throw and update
 
   player.destroy();
 });
+
+test('ColorInspector keeps Look Intensity enabled at 0%, supports Look Bypass without overwriting enabled, and resets both LUT sliders on dblclick', async () => {
+  setupDom();
+  const model = await import('../../web/h3c_timeline_model.mjs');
+  const { ColorInspector } = await import('../../web/h3c_color_inspector.mjs');
+
+  const state = model.parseState(JSON.stringify({
+    prompt: 'Shared',
+    boxes: [{ id: 'clip-1', frames: 39, prompt: 'Shot one' }],
+  }));
+
+  const undoSnapshots = [];
+  const lookPreviewEvents = [];
+  let commits = 0;
+  const root = document.createElement('div');
+  document.body.append(root);
+  root.addEventListener('h3c-look-lut-preview', (ev) => lookPreviewEvents.push(ev.detail.lookLut));
+
+  const editor = {
+    state,
+    selected: 0,
+    root,
+    instanceId: 'look-controls-test',
+    commit() { commits += 1; },
+    host: {
+      undoStep() {
+        undoSnapshots.push({
+          clipLutInt: model.clipColorGrade(state, 0).lut_intensity,
+          look: state.look_lut ? { ...state.look_lut } : null,
+        });
+      },
+    },
+  };
+
+  const inspector = new ColorInspector(editor, { instanceId: 'look-controls-test' });
+  root.append(inspector.root);
+  inspector.setAvailableLuts([
+    { name: 'harbor.cube', title: 'Harbor Nocturne', kind: '3D', size: 33 },
+    { name: 'teal.cube', title: 'Teal Amber', kind: '3D', size: 33 },
+  ]);
+  inspector.render({ locked: false });
+
+  // Initially no Look LUT selected -> intensity and bypass disabled
+  assert.equal(inspector.lookLutIntensityInput.disabled, true);
+  assert.equal(inspector.lookBypassButton.disabled, true);
+  assert.equal(inspector.lookBypassButton.getAttribute('aria-pressed'), 'false');
+  assert.equal(inspector.lookBypassBanner.hidden, true);
+
+  // Select a Sequence Look LUT
+  inspector.lookLutSelect.value = 'harbor.cube';
+  inspector.lookLutSelect.dispatchEvent({ type: 'change', bubbles: true });
+  assert.equal(state.look_lut.lut_name, 'harbor.cube');
+  assert.equal(state.look_lut.enabled, true);
+  assert.equal(inspector.lookLutIntensityInput.disabled, false);
+  assert.equal(inspector.lookBypassButton.disabled, false);
+
+  // Drag Look Intensity to 0% -> slider MUST remain enabled and draggable back up
+  inspector.lookLutIntensityInput.value = '0';
+  inspector.lookLutIntensityInput.dispatchEvent({ type: 'input', bubbles: true });
+  inspector.lookLutIntensityInput.dispatchEvent({ type: 'change', bubbles: true });
+  assert.equal(state.look_lut.lut_intensity, 0);
+  assert.equal(inspector.lookLutIntensityOutput.textContent, '0%');
+  assert.equal(inspector.lookLutIntensityInput.disabled, false);
+
+  // Drag back above 0%
+  inspector.lookLutIntensityInput.value = '0.45';
+  inspector.lookLutIntensityInput.dispatchEvent({ type: 'input', bubbles: true });
+  inspector.lookLutIntensityInput.dispatchEvent({ type: 'change', bubbles: true });
+  assert.equal(state.look_lut.lut_intensity, 0.45);
+  assert.equal(inspector.lookLutIntensityOutput.textContent, '45%');
+
+  // Toggle Sequence Look LUT Bypass -> sets enabled=false, aria-pressed=true, shows banner, keeps slider enabled
+  inspector.lookBypassButton.click();
+  assert.equal(state.look_lut.enabled, false);
+  assert.equal(inspector.lookBypassButton.getAttribute('aria-pressed'), 'true');
+  assert.equal(inspector.lookBypassBanner.hidden, false);
+  assert.equal(inspector.lookLutIntensityInput.disabled, false);
+  assert.equal(lookPreviewEvents.at(-1).enabled, false);
+
+  // Adjusting Look Intensity or switching Look LUT while bypassed preserves enabled: false
+  inspector.lookLutIntensityInput.value = '0.7';
+  inspector.lookLutIntensityInput.dispatchEvent({ type: 'input', bubbles: true });
+  inspector.lookLutIntensityInput.dispatchEvent({ type: 'change', bubbles: true });
+  assert.equal(state.look_lut.enabled, false);
+  assert.equal(state.look_lut.lut_intensity, 0.7);
+
+  inspector.lookLutSelect.value = 'teal.cube';
+  inspector.lookLutSelect.dispatchEvent({ type: 'change', bubbles: true });
+  assert.equal(state.look_lut.lut_name, 'teal.cube');
+  assert.equal(state.look_lut.enabled, false);
+
+  // Double-click Look Intensity resets to 100% and records one undo step (pre + post), preserving bypassed state
+  undoSnapshots.length = 0;
+  const commitsBeforeLookDbl = commits;
+  inspector.lookLutIntensityInput.dispatchEvent({ type: 'dblclick', bubbles: true });
+  assert.equal(state.look_lut.lut_intensity, 1);
+  assert.equal(state.look_lut.enabled, false);
+  assert.equal(inspector.lookLutIntensityOutput.textContent, '100%');
+  assert.equal(commits, commitsBeforeLookDbl + 1);
+  assert.equal(undoSnapshots.length, 2);
+  assert.equal(undoSnapshots[0].look.lut_intensity, 0.7);
+  assert.equal(undoSnapshots[1].look.lut_intensity, 1);
+
+  // Un-bypass Look LUT
+  inspector.lookBypassButton.click();
+  assert.equal(state.look_lut.enabled, true);
+  assert.equal(inspector.lookBypassButton.getAttribute('aria-pressed'), 'false');
+  assert.equal(inspector.lookBypassBanner.hidden, true);
+
+  // Double-click Clip LUT Intensity resets to 100% and records one undo step
+  inspector.clipLutSelect.value = 'teal.cube';
+  inspector.clipLutSelect.dispatchEvent({ type: 'change', bubbles: true });
+  inspector.clipLutIntensityInput.value = '0.35';
+  inspector.clipLutIntensityInput.dispatchEvent({ type: 'change', bubbles: true });
+  assert.equal(model.clipColorGrade(state, 0).lut_intensity, 0.35);
+
+  undoSnapshots.length = 0;
+  const commitsBeforeClipDbl = commits;
+  inspector.clipLutIntensityInput.dispatchEvent({ type: 'dblclick', bubbles: true });
+  assert.equal(model.clipColorGrade(state, 0).lut_intensity, 1);
+  assert.equal(inspector.clipLutIntensityOutput.textContent, '100%');
+  assert.equal(commits, commitsBeforeClipDbl + 1);
+  assert.equal(undoSnapshots.length, 2);
+  assert.equal(undoSnapshots[0].clipLutInt, 0.35);
+  assert.equal(undoSnapshots[1].clipLutInt, 1);
+});
+
+test('ColorInspector Refresh shows disabled aria-busy state while loading and Upload .cube persists and handles errors inline', async () => {
+  setupDom();
+  const model = await import('../../web/h3c_timeline_model.mjs');
+  const { ColorInspector } = await import('../../web/h3c_color_inspector.mjs');
+
+  const state = model.parseState(JSON.stringify({
+    prompt: 'Shared',
+    boxes: [{ id: 'clip-1', frames: 39, prompt: 'Shot one' }],
+  }));
+
+  let refreshNotifications = 0;
+  const root = document.createElement('div');
+  document.body.append(root);
+  const editor = {
+    state,
+    selected: 0,
+    root,
+    instanceId: 'upload-refresh-test',
+    commit() {},
+    host: {
+      undoStep() {},
+      onLutsRefreshed() { refreshNotifications += 1; },
+    },
+  };
+
+  let resolveList;
+  let lutsOnServer = [{ name: 'existing.cube', title: 'Existing', kind: '3D', size: 17 }];
+  const requests = [];
+  const fetchImpl = async (url, opts = {}) => {
+    requests.push({ url, method: opts.method || 'GET', body: opts.body });
+    if ((opts.method || 'GET') === 'POST') {
+      const file = opts.body?.get?.('file');
+      if (file?.name === 'bad.cube') {
+        return {
+          ok: false,
+          status: 422,
+          async json() {
+            return { ok: false, error: { code: 'invalid_lut', message: 'LUT is missing required LUT_1D_SIZE or LUT_3D_SIZE header' } };
+          },
+        };
+      }
+      lutsOnServer = [
+        ...lutsOnServer,
+        { name: file.name, title: 'Custom Look', kind: '3D', size: 33 },
+      ];
+      return {
+        ok: true,
+        status: 201,
+        async json() {
+          return { api_version: 1, lut: { name: file.name, title: 'Custom Look', kind: '3D', size: 33 } };
+        },
+      };
+    }
+    if (resolveList) {
+      await new Promise((r) => { resolveList = r; });
+    }
+    return {
+      ok: true,
+      status: 200,
+      async json() {
+        return { luts: lutsOnServer };
+      },
+    };
+  };
+
+  const inspector = new ColorInspector(editor, { fetchImpl, instanceId: 'upload-refresh-test' });
+  root.append(inspector.root);
+  inspector.render({ locked: false });
+
+  // Test Refresh busy state with deferred fetch
+  let releasePending;
+  const deferredFetch = async () => new Promise((resolve) => {
+    releasePending = () => resolve({
+      ok: true,
+      status: 200,
+      async json() { return { luts: lutsOnServer }; },
+    });
+  });
+  inspector.fetchImpl = deferredFetch;
+  const loadPromise = inspector.loadLuts({ force: true });
+  assert.equal(inspector.refreshLutsButton.disabled, true);
+  assert.equal(inspector.refreshLutsButton.getAttribute('aria-busy'), 'true');
+  releasePending();
+  await loadPromise;
+  assert.equal(inspector.refreshLutsButton.disabled, false);
+  assert.equal(inspector.refreshLutsButton.getAttribute('aria-busy'), null);
+
+  // Switch back to full mock fetch for upload tests
+  inspector.fetchImpl = fetchImpl;
+
+  // Reject non-.cube file client-side
+  const badExt = new File(['hello'], 'not_a_lut.txt', { type: 'text/plain' });
+  const extRes = await inspector.uploadLutFile(badExt);
+  assert.equal(extRes, null);
+  assert.equal(inspector.lutNoteEl.hidden, false);
+  assert.match(inspector.lutNoteEl.textContent, /\.cube/i);
+  assert.equal(requests.length, 0);
+
+  // Reject oversized file client-side
+  const hugeFile = { name: 'huge.cube', size: 17 * 1024 * 1024 };
+  const hugeRes = await inspector.uploadLutFile(hugeFile);
+  assert.equal(hugeRes, null);
+  assert.equal(inspector.lutNoteEl.hidden, false);
+  assert.match(inspector.lutNoteEl.textContent, /16 MiB/i);
+  assert.equal(requests.length, 0);
+
+  // Server-side 422 validation error shows inline message
+  const malformed = new File(['not valid cube'], 'bad.cube', { type: 'text/plain' });
+  const badRes = await inspector.uploadLutFile(malformed);
+  assert.equal(badRes, null);
+  assert.equal(inspector.lutNoteEl.hidden, false);
+  assert.match(inspector.lutNoteEl.textContent, /LUT_1D_SIZE or LUT_3D_SIZE/);
+
+  // Valid .cube upload posts to /h3c/api/v1/luts, refreshes both dropdowns, and notifies host
+  const valid = new File(['LUT_3D_SIZE 2\n0 0 0\n'], 'custom_look.cube', { type: 'text/plain' });
+  const okRes = await inspector.uploadLutFile(valid);
+  assert.equal(okRes.name, 'custom_look.cube');
+  assert.equal(inspector.lutNoteEl.hidden, true);
+  assert.equal(refreshNotifications, 1);
+
+  const clipOpts = inspector.clipLutSelect.children.map((opt) => opt.value);
+  const lookOpts = inspector.lookLutSelect.children.map((opt) => opt.value);
+  assert.ok(clipOpts.includes('custom_look.cube'));
+  assert.ok(lookOpts.includes('custom_look.cube'));
+});
+

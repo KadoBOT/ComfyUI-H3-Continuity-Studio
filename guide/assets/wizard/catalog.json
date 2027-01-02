@@ -5698,6 +5698,7 @@
       "category_label": "Media & visual review",
       "routes": [
         "POST /h3c/api/v1/assets",
+        "POST /h3c/api/v1/luts",
         "POST /h3c/stills/import",
         "POST /h3c/patches/mask-upload",
         "POST /upload/image"
@@ -5713,7 +5714,7 @@
         "subfolder",
         "overwrite"
       ],
-      "description": "Upload local media bytes to managed Timeline API assets, native still/mask importers, or ComfyUI /upload/image."
+      "description": "Upload local media bytes to managed Timeline API assets, Studio `.cube` LUT library, native still/mask importers, or ComfyUI /upload/image."
     },
     {
       "name": "h3_view_image",
@@ -6432,7 +6433,7 @@
         "source": "docs/MCP.md"
       }
     },
-    "route_count": 157
+    "route_count": 158
   },
   "guided": {
     "goals": [

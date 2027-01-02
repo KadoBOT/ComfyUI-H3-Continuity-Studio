@@ -12,6 +12,7 @@ import hashlib
 import math
 import os
 from pathlib import Path
+import tempfile
 from typing import Any
 
 from . import clip_edits
@@ -277,6 +278,56 @@ def read_lut_text(lut_dir: str | Path, lut_name: str) -> tuple[str, Path, int]:
         raise ValueError(f"LUT file {lut_name!r} exceeds {MAX_LUT_FILE_BYTES} byte limit")
     text = resolved.read_text(encoding="utf-8")
     return text, resolved, int(stat.st_size)
+
+
+def save_lut_to_dir(
+    lut_dir: str | Path,
+    lut_name: str,
+    raw_bytes: bytes,
+) -> tuple[CubeLUT, Path, int]:
+    """Validate and atomically save a `.cube` LUT file into `lut_dir`."""
+    if not isinstance(raw_bytes, (bytes, bytearray)) or len(raw_bytes) == 0:
+        raise ValueError("LUT file content must be non-empty")
+    if len(raw_bytes) > MAX_LUT_FILE_BYTES:
+        raise ValueError(f"LUT file {lut_name!r} exceeds {MAX_LUT_FILE_BYTES} byte limit")
+
+    root = Path(lut_dir)
+    root.mkdir(parents=True, exist_ok=True)
+    base = root.resolve()
+    resolved = validate_lut_path(base, lut_name)
+    if resolved.is_symlink():
+        raise ValueError(f"Refusing to write LUT through symlink: {lut_name!r}")
+
+    text = bytes(raw_bytes).decode("utf-8")
+    parsed = parse_cube_lut(text, name=resolved.name)
+
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=base,
+            prefix=".h3c_lut_",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(raw_bytes)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, resolved)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    resolved_str = str(resolved)
+    for key in [k for k in _LUT_CACHE if k[0] == resolved_str]:
+        _LUT_CACHE.pop(key, None)
+
+    return parsed, resolved, len(raw_bytes)
 
 
 def load_lut_from_dir(lut_dir: str | Path, lut_name: str) -> CubeLUT:

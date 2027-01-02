@@ -10,6 +10,7 @@ from h3c_mcp.tools.media import MediaTools
 class _StubClient:
     def __init__(self) -> None:
         self.calls: list[tuple[str, str, dict | None]] = []
+        self.uploaded_luts: list[str] = []
 
     def json(self, path: str, *, method: str = "GET", body: dict | None = None, **_kwargs):
         self.calls.append((method, path, body))
@@ -18,6 +19,10 @@ class _StubClient:
         if path.endswith("/look-lut"):
             return {"ok": True, "look_lut": body}
         return {"ok": True, "color_grade": body}
+
+    def upload_lut(self, path: str):
+        self.uploaded_luts.append(path)
+        return {"api_version": 1, "lut": {"name": "film.cube", "title": "Film", "kind": "3D", "size": 33}}
 
 
 def _make_tools():
@@ -40,6 +45,15 @@ class TestMcpColorGradingTools(unittest.TestCase):
         res = tools.h3_list_luts()
         self.assertEqual(res["luts"][0]["name"], "film.cube")
         self.assertEqual(client.calls[0][1], "/h3c/api/v1/luts")
+
+    def test_h3_upload_media_lut_calls_api_and_declares_route(self):
+        tools, client = _make_tools()
+        meta = getattr(MediaTools.h3_upload_media, "_h3c_tool_meta", None)
+        self.assertIsNotNone(meta)
+        self.assertIn("POST /h3c/api/v1/luts", meta["routes"])
+        res = tools.h3_upload_media(path="/tmp/film.cube", kind="lut")
+        self.assertEqual(res["lut"]["name"], "film.cube")
+        self.assertEqual(client.uploaded_luts, ["/tmp/film.cube"])
 
     def test_h3_set_color_grade_managed_clip_and_look_lut(self):
         tools, client = _make_tools()

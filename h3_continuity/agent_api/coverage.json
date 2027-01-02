@@ -366,6 +366,12 @@
         "h3_resume_job"
       ]
     },
+    "POST /h3c/api/v1/luts": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_upload_media"
+      ]
+    },
     "POST /h3c/api/v1/projects": {
       "status": "mcp_covered",
       "tools": [
