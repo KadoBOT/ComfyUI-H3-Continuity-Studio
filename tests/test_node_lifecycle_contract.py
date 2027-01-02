@@ -1132,6 +1132,130 @@ class NodeLifecycleContractTest(unittest.TestCase):
         self._assert_invalid(continuous_decode.H3C_ContextAVDecode, vae_calibrator_strength=1.2)
         self._assert_invalid(continuous_decode.H3C_ContextAVDecode, vae_calibrator_strength=float("inf"))
 
+    def test_continuity_weight_nodes_validate_inputs_gating(self):
+        lc_cls = self.by_name["H3C_LearnedContinuity"]
+        sp_cls = self.by_name["H3C_SeamLatentPolish"]
+        sl_cls = self.by_name["H3C_SceneMemoryLoRA"]
+
+        from h3_continuity import learned_continuity as lc_mod
+
+        # --- H3C_LearnedContinuity ---
+        # Disabled or zero-strength branches skip missing weight file resolution.
+        self._assert_valid(
+            lc_cls,
+            enable_vae_calibrator=False,
+            calibrator_weights="missing_calibrator.safetensors",
+            calibrator_blend=1.0,
+            enable_seam_lora=False,
+            lora_weights="missing_lora.safetensors",
+            seam_lora_strength=0.65,
+        )
+        self._assert_valid(
+            lc_cls,
+            enable_vae_calibrator=True,
+            calibrator_weights="missing_calibrator.safetensors",
+            calibrator_blend=0.0,
+            enable_seam_lora=True,
+            lora_weights="missing_lora.safetensors",
+            seam_lora_strength=0.0,
+        )
+        # Disabling one branch still validates the other active branch.
+        self._assert_valid(
+            lc_cls,
+            enable_vae_calibrator=False,
+            calibrator_weights="missing_calibrator.safetensors",
+            calibrator_blend=1.0,
+            enable_seam_lora=True,
+            lora_weights=lc_mod.SEAM_LORA_FILENAME,
+            seam_lora_strength=0.65,
+        )
+        self._assert_invalid(
+            lc_cls,
+            enable_vae_calibrator=False,
+            calibrator_weights="missing_calibrator.safetensors",
+            calibrator_blend=1.0,
+            enable_seam_lora=True,
+            lora_weights="missing_lora.safetensors",
+            seam_lora_strength=0.65,
+        )
+        # Active and linked-None branches reject missing, out-of-bounds, and mismatched weights.
+        for bad_cal in ("missing_calibrator.safetensors", "../escape.safetensors", lc_mod.SEAM_LORA_FILENAME):
+            self._assert_invalid(lc_cls, enable_vae_calibrator=True, calibrator_blend=1.0, calibrator_weights=bad_cal)
+            self._assert_invalid(lc_cls, enable_vae_calibrator=None, calibrator_blend=None, calibrator_weights=bad_cal)
+            self._assert_invalid(lc_cls, calibrator_weights=bad_cal)
+        for bad_lora in ("missing_lora.safetensors", "../escape.safetensors", lc_mod.VAE_CALIBRATOR_FILENAME):
+            self._assert_invalid(lc_cls, enable_seam_lora=True, seam_lora_strength=0.65, lora_weights=bad_lora)
+            self._assert_invalid(lc_cls, enable_seam_lora=None, seam_lora_strength=None, lora_weights=bad_lora)
+            self._assert_invalid(lc_cls, lora_weights=bad_lora)
+        # Scalar range, bool, and non-string checks stay active even when disabled.
+        self._assert_invalid(lc_cls, enable_vae_calibrator=False, calibrator_blend=-0.1)
+        self._assert_invalid(lc_cls, enable_vae_calibrator=False, calibrator_blend=1.5)
+        self._assert_invalid(lc_cls, enable_seam_lora=False, seam_lora_strength=-0.1)
+        self._assert_invalid(lc_cls, enable_seam_lora=False, seam_lora_strength=2.5)
+        self._assert_invalid(lc_cls, enable_vae_calibrator="no")
+        self._assert_invalid(lc_cls, enable_seam_lora=0)
+        self._assert_invalid(lc_cls, enable_seam_lora=False, seam_scoped="yes")
+        self._assert_invalid(lc_cls, enable_vae_calibrator=False, calibrator_weights=123)
+        self._assert_invalid(lc_cls, enable_seam_lora=False, lora_weights=123)
+
+        # --- H3C_SeamLatentPolish ---
+        self._assert_valid(
+            sp_cls,
+            enable_seam_adapter=False,
+            adapter_weights="missing_adapter.safetensors",
+            seam_adapter_strength=0.6,
+        )
+        self._assert_valid(
+            sp_cls,
+            enable_seam_adapter=True,
+            adapter_weights="missing_adapter.safetensors",
+            seam_adapter_strength=0.0,
+        )
+        for bad_adapter in ("missing_adapter.safetensors", "../escape.safetensors", lc_mod.SEAM_LORA_FILENAME):
+            self._assert_invalid(sp_cls, enable_seam_adapter=True, seam_adapter_strength=0.6, adapter_weights=bad_adapter)
+            self._assert_invalid(sp_cls, enable_seam_adapter=None, seam_adapter_strength=None, adapter_weights=bad_adapter)
+            self._assert_invalid(sp_cls, adapter_weights=bad_adapter)
+        self._assert_invalid(sp_cls, enable_seam_adapter=False, seam_adapter_strength=-0.1)
+        self._assert_invalid(sp_cls, enable_seam_adapter=False, deflicker_strength=1.5)
+        self._assert_invalid(sp_cls, enable_seam_adapter=False, audio_stabilizer_strength=-0.2)
+        self._assert_invalid(sp_cls, enable_seam_adapter="no")
+        self._assert_invalid(sp_cls, enable_seam_adapter=False, enable_phase_deflicker=1)
+        self._assert_invalid(sp_cls, enable_seam_adapter=False, enable_audio_stabilizer="yes")
+        self._assert_invalid(sp_cls, enable_seam_adapter=False, adapter_weights=123)
+
+        # --- H3C_SceneMemoryLoRA ---
+        self._assert_valid(
+            sl_cls,
+            enabled=False,
+            strength=0.85,
+            lora_path="missing_scene.safetensors",
+            blocks="not-a-block",
+        )
+        self._assert_valid(
+            sl_cls,
+            enabled=True,
+            strength=0.0,
+            lora_path="../../outside_escape.safetensors",
+            blocks="not-a-block",
+        )
+        for bad_lora_path in ("missing_scene.safetensors", "../../outside_escape.safetensors"):
+            self._assert_invalid(sl_cls, enabled=True, strength=0.85, lora_path=bad_lora_path)
+            self._assert_invalid(sl_cls, enabled=None, strength=None, lora_path=bad_lora_path)
+            self._assert_invalid(sl_cls, lora_path=bad_lora_path)
+        self._assert_invalid(sl_cls, enabled=True, strength=0.85, blocks="not-a-block")
+        self._assert_invalid(sl_cls, enabled=None, strength=None, blocks="not-a-block")
+        self._assert_invalid(sl_cls, blocks="not-a-block")
+        # Scalar range, choice, bool, and non-string checks stay active even when disabled.
+        self._assert_invalid(sl_cls, enabled=False, strength=-0.1)
+        self._assert_invalid(sl_cls, enabled=False, rank=0)
+        self._assert_invalid(sl_cls, enabled=False, steps=0)
+        self._assert_invalid(sl_cls, enabled=False, lr=0.0)
+        self._assert_invalid(sl_cls, enabled=False, targets="invalid_preset")
+        self._assert_invalid(sl_cls, enabled=False, spatial_crop=3)
+        self._assert_invalid(sl_cls, enabled="no")
+        self._assert_invalid(sl_cls, enabled=0)
+        self._assert_invalid(sl_cls, enabled=False, lora_path=123)
+
 
 if __name__ == "__main__":
     unittest.main()
