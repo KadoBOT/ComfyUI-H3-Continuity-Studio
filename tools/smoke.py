@@ -176,7 +176,22 @@ def extract_typed_weight_references(spec, *, arms=None, root=ROOT):
         if not node_specs:
             return set()
         normalized = _normalize_continuity_inputs(inputs, node_specs)
-        for resolved in resolve_node_bundled_weights(class_type, normalized, continues=True):
+        for resolved in resolve_node_bundled_weights(
+            class_type, normalized, continues=True, include_invalid=True
+        ):
+            if resolved.invalid_input is not None:
+                offending = normalized.get(resolved.invalid_input)
+                if resolved.invalid_input not in normalized and isinstance(normalized.get("timeline"), str):
+                    try:
+                        parsed_tl = json.loads(normalized["timeline"])
+                        if isinstance(parsed_tl, dict) and resolved.invalid_input in parsed_tl:
+                            offending = parsed_tl[resolved.invalid_input]
+                    except ValueError:
+                        pass
+                raise ValueError(
+                    f"Invalid continuity weight input {resolved.invalid_input!r} "
+                    f"on {class_type}: {offending!r}"
+                )
             if resolved.name:
                 _add_weight(resolved.name, is_base_checkpoint=False)
         return {spec_item.filename_input for spec_item in node_specs if spec_item.filename_input}

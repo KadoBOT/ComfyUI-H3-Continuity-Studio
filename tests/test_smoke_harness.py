@@ -1885,6 +1885,290 @@ class ImplicitBundledWeightsTest(unittest.TestCase):
             sorted([self.SEAM_LORA, self.SEAM_ADAPTER, self.VAE_CALIBRATOR]),
         )
 
+    def test_invalid_continuity_weight_inputs_fail_closed(self):
+        import subprocess
+
+        here = Path(__file__).resolve().parents[1]
+        invalid_cases = [
+            (
+                "subdir_posix",
+                "H3C_LearnedContinuity",
+                "calibrator_weights",
+                "weights/custom_cal.safetensors",
+                {
+                    "enable_vae_calibrator": True,
+                    "calibrator_weights": "weights/custom_cal.safetensors",
+                    "enable_seam_lora": False,
+                },
+            ),
+            (
+                "subdir_windows",
+                "H3C_LearnedContinuity",
+                "lora_weights",
+                "sub\\custom_lora.safetensors",
+                {
+                    "enable_vae_calibrator": False,
+                    "enable_seam_lora": True,
+                    "lora_weights": "sub\\custom_lora.safetensors",
+                },
+            ),
+            (
+                "traversal_posix",
+                "H3C_LearnedContinuity",
+                "calibrator_weights",
+                "../evil.safetensors",
+                {
+                    "enable_vae_calibrator": True,
+                    "calibrator_weights": "../evil.safetensors",
+                    "enable_seam_lora": False,
+                },
+            ),
+            (
+                "traversal_windows",
+                "H3C_SeamLatentPolish",
+                "adapter_weights",
+                "..\\evil.safetensors",
+                {
+                    "enable_seam_adapter": True,
+                    "adapter_weights": "..\\evil.safetensors",
+                },
+            ),
+            (
+                "non_safetensors_calibrator",
+                "H3C_LearnedContinuity",
+                "calibrator_weights",
+                "custom_cal.pt",
+                {
+                    "enable_vae_calibrator": True,
+                    "calibrator_weights": "custom_cal.pt",
+                    "enable_seam_lora": False,
+                },
+            ),
+            (
+                "non_safetensors_adapter",
+                "H3C_SeamLatentPolish",
+                "adapter_weights",
+                "custom_adapter.ckpt",
+                {
+                    "enable_seam_adapter": True,
+                    "adapter_weights": "custom_adapter.ckpt",
+                },
+            ),
+            (
+                "wrong_manifest_kind_calibrator",
+                "H3C_LearnedContinuity",
+                "calibrator_weights",
+                self.SEAM_ADAPTER,
+                {
+                    "enable_vae_calibrator": True,
+                    "calibrator_weights": self.SEAM_ADAPTER,
+                    "enable_seam_lora": False,
+                },
+            ),
+            (
+                "wrong_manifest_kind_lora",
+                "H3C_LearnedContinuity",
+                "lora_weights",
+                self.VAE_CALIBRATOR,
+                {
+                    "enable_vae_calibrator": False,
+                    "enable_seam_lora": True,
+                    "lora_weights": self.VAE_CALIBRATOR,
+                },
+            ),
+            (
+                "wrong_manifest_kind_adapter",
+                "H3C_SeamLatentPolish",
+                "adapter_weights",
+                self.SEAM_LORA,
+                {
+                    "enable_seam_adapter": True,
+                    "adapter_weights": self.SEAM_LORA,
+                },
+            ),
+            (
+                "scene_memory_lora_traversal",
+                "H3C_SceneMemoryLoRA",
+                "lora_path",
+                "../evil.safetensors",
+                {
+                    "enabled": True,
+                    "strength": 0.5,
+                    "lora_path": "../evil.safetensors",
+                },
+            ),
+        ]
+
+        for label, class_type, input_name, bad_val, node_inputs in invalid_cases:
+            with self.subTest(case=label):
+                spec = {
+                    "scene": SCENE,
+                    "arms": {
+                        "bad": {
+                            "graph": {
+                                "node1": {
+                                    "class_type": class_type,
+                                    "inputs": node_inputs,
+                                }
+                            }
+                        }
+                    },
+                }
+                with self.assertRaises(ValueError) as ctx_typed:
+                    smoke.extract_typed_weight_references(spec)
+                msg = str(ctx_typed.exception)
+                self.assertIn(class_type, msg)
+                self.assertIn(input_name, msg)
+                self.assertIn(repr(bad_val), msg)
+
+                with self.assertRaises(ValueError):
+                    smoke.extract_weight_references(spec)
+                with self.assertRaises(ValueError):
+                    smoke.validate_spec_weights(spec)
+
+        # Also reject invalid weight inputs supplied via graph_patches
+        patch_spec = {
+            "scene": SCENE,
+            "arms": {
+                "bad_patch": {
+                    "graph_patches": [
+                        {
+                            "op": "add_node",
+                            "id": "lc_patch",
+                            "class_type": "H3C_LearnedContinuity",
+                            "inputs": {
+                                "enable_vae_calibrator": True,
+                                "calibrator_weights": "weights/custom_cal.safetensors",
+                                "enable_seam_lora": False,
+                            },
+                        }
+                    ]
+                }
+            },
+        }
+        with self.assertRaises(ValueError):
+            smoke.extract_typed_weight_references(patch_spec)
+        with self.assertRaises(ValueError):
+            smoke.validate_spec_weights(patch_spec)
+
+        # CLI --check-weights must fail closed (non-zero exit code) on each category
+        cli_cases = [
+            ("subdir", "H3C_LearnedContinuity", {"enable_vae_calibrator": True, "calibrator_weights": "weights/custom_cal.safetensors", "enable_seam_lora": False}),
+            ("traversal", "H3C_LearnedContinuity", {"enable_vae_calibrator": True, "calibrator_weights": "../evil.safetensors", "enable_seam_lora": False}),
+            ("non_safetensors", "H3C_SeamLatentPolish", {"enable_seam_adapter": True, "adapter_weights": "custom_adapter.pt"}),
+            ("wrong_kind", "H3C_LearnedContinuity", {"enable_vae_calibrator": True, "calibrator_weights": self.SEAM_ADAPTER, "enable_seam_lora": False}),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            for label, class_type, node_inputs in cli_cases:
+                with self.subTest(cli_case=label):
+                    spec_path = tmp_dir / f"invalid_{label}.json"
+                    spec_path.write_text(
+                        json.dumps(
+                            {
+                                "scene": SCENE,
+                                "arms": {
+                                    "bad": {
+                                        "graph": {
+                                            "n1": {
+                                                "class_type": class_type,
+                                                "inputs": node_inputs,
+                                            }
+                                        }
+                                    }
+                                },
+                            }
+                        ),
+                        encoding="utf-8",
+                    )
+                    proc = subprocess.run(
+                        [sys.executable, str(here / "tools" / "smoke.py"), "--check-weights", "--spec", str(spec_path)],
+                        cwd=str(here),
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertNotEqual(proc.returncode, 0, msg=f"CLI unexpectedly passed for {label}: {proc.stdout}")
+                    self.assertIn(class_type, proc.stderr)
+
+    def test_inactive_and_linked_continuity_weight_inputs_do_not_fail_closed(self):
+        spec = {
+            "scene": SCENE,
+            "arms": {
+                "edge_cases": {
+                    "graph": {
+                        "lc_disabled": {
+                            "class_type": "H3C_LearnedContinuity",
+                            "inputs": {
+                                "enable_vae_calibrator": False,
+                                "calibrator_weights": "../evil.safetensors",
+                                "enable_seam_lora": False,
+                                "lora_weights": "weights/bad.pt",
+                            },
+                        },
+                        "lc_zero_strength": {
+                            "class_type": "H3C_LearnedContinuity",
+                            "inputs": {
+                                "enable_vae_calibrator": True,
+                                "calibrator_blend": 0.0,
+                                "calibrator_weights": "../evil.safetensors",
+                                "enable_seam_lora": True,
+                                "seam_lora_strength": 0.0,
+                                "lora_weights": self.VAE_CALIBRATOR,
+                            },
+                        },
+                        "polish_disabled": {
+                            "class_type": "H3C_SeamLatentPolish",
+                            "inputs": {
+                                "enable_seam_adapter": False,
+                                "adapter_weights": "sub/bad.ckpt",
+                            },
+                        },
+                        "polish_zero_strength": {
+                            "class_type": "H3C_SeamLatentPolish",
+                            "inputs": {
+                                "enable_seam_adapter": True,
+                                "seam_adapter_strength": 0.0,
+                                "adapter_weights": self.SEAM_LORA,
+                            },
+                        },
+                        "lc_linked": {
+                            "class_type": "H3C_LearnedContinuity",
+                            "inputs": {
+                                "enable_vae_calibrator": ["10", 0],
+                                "calibrator_blend": ["11", 0],
+                                "calibrator_weights": ["12", 0],
+                                "enable_seam_lora": ["13", 0],
+                                "seam_lora_strength": ["14", 0],
+                                "lora_weights": ["15", 0],
+                            },
+                        },
+                        "scene_lora_online": {
+                            "class_type": "H3C_SceneMemoryLoRA",
+                            "inputs": {
+                                "enabled": True,
+                                "strength": 0.8,
+                                "lora_path": "",
+                            },
+                        },
+                        "scene_lora_linked": {
+                            "class_type": "H3C_SceneMemoryLoRA",
+                            "inputs": {
+                                "enabled": True,
+                                "strength": 0.8,
+                                "lora_path": ["20", 0],
+                            },
+                        },
+                    }
+                }
+            },
+        }
+        self.assertEqual(
+            smoke.extract_typed_weight_references(spec),
+            {"managed": [], "base_checkpoint": []},
+        )
+        self.assertEqual(smoke.validate_spec_weights(spec), {"ok": True, "weights": []})
+
     def test_validate_spec_weights_and_cli_fail_on_corrupt_manifest_missing_file_and_missing_recipe(self):
         import subprocess
 
