@@ -30,7 +30,7 @@ import {
 import {
   H3_MODE_LABELS as EDITOR_H3_MODE_LABELS,
   describeH3Mode as editorDescribeH3Mode,
-} from '../../web/h3c_timeline_editor.mjs?v=5bfeba9678d4';
+} from '../../web/h3c_timeline_editor.mjs?v=b823bc38af9e';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const readWeb = (name) => fs.readFileSync(path.join(ROOT, 'web', name), 'utf8');
@@ -451,4 +451,34 @@ test('targeted timeline, bridge, audio, picture, check, take, and render modules
     });
   }
   assert.deepEqual(violations, [], `Found user-facing Box/box wording:\n${violations.join('\n')}`);
+});
+
+test('PromptPresetsBar and BulkInspector use unified Moodboard copy with no leftover Preset or Look labels', () => {
+  const banned = [
+    /Save Look from Clip/,
+    /Moodboard \/ preset name/,
+    /Visual look \/ Moodboards/,
+    /Loading presets/,
+    /No matching presets/,
+    /Search presets/,
+    /Preset scope/,
+    /Preset category/,
+    /Preset description/,
+    /Delete workspace preset/,
+    /Enter a preset name/,
+    /Could not load workspace presets/,
+    /Could not save prompt preset/,
+    /Could not delete prompt preset/,
+    /look fields to this clip/,
+  ];
+  for (const file of ['h3c_prompt_presets_bar.mjs', 'h3c_bulk_inspector.mjs']) {
+    const codeOnly = readWeb(file)
+      .split('\n')
+      .filter((line) => !/^\s*(?:\/\/|\/\*|\*)/.test(line))
+      .map(stripInlineComment)
+      .join('\n');
+    for (const pattern of banned) {
+      assert.doesNotMatch(codeOnly, pattern, `${file} must not contain legacy label ${pattern}`);
+    }
+  }
 });
