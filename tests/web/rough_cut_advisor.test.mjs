@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { findAll, installDom } from './fake_dom.mjs';
 import * as model from '../../web/h3c_timeline_model.mjs?v=796ef0204613';
 import { EditHistory } from '../../web/h3c_history.mjs?v=1a2630e754ae';
-import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs?v=cc69c4d86e18';
+import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs?v=70889afe6d7a';
 import { Studio } from '../../web/h3c_studio.mjs?v=32e127831751';
 import {
   STYLE_ID,
