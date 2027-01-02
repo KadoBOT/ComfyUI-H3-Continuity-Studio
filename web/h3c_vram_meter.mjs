@@ -3,9 +3,9 @@
 // Zero ComfyUI imports so Node unit tests run directly with tests/web/fake_dom.mjs.
 import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
-import {formatDuration} from './h3c_render_watch.mjs?v=c033ae1dc0b3';
-import * as model from './h3c_timeline_model.mjs?v=796ef0204613';
-import {isBoxOnLockedTrack} from './h3c_tracks.mjs?v=f03e4eec6bae';
+import {formatDuration} from './h3c_render_watch.mjs?v=d0f0d995ed54';
+import * as model from './h3c_timeline_model.mjs?v=2a336ef29e77';
+import {isBoxOnLockedTrack} from './h3c_tracks.mjs?v=9ff01949afc2';
 
 export const VRAM_ESTIMATE_ENDPOINT = '/h3c/timeline/vram/estimate';
 export const VRAM_RELEASE_LLM_ENDPOINT = '/h3c/timeline/vram/release-llm';

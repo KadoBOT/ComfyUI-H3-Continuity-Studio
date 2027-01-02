@@ -3,10 +3,10 @@
 // Plain DOM without ComfyUI imports or innerHTML so Node tests run directly with fake_dom.mjs.
 import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
-import * as model from './h3c_timeline_model.mjs?v=796ef0204613';
-import * as tracks from './h3c_tracks.mjs?v=f03e4eec6bae';
+import * as model from './h3c_timeline_model.mjs?v=2a336ef29e77';
+import * as tracks from './h3c_tracks.mjs?v=9ff01949afc2';
 import { promptSections, promptShots } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import { endpointGuide, endpointReference } from './h3c_shot_preview.mjs?v=796ef0204613';
+import { endpointGuide, endpointReference } from './h3c_shot_preview.mjs?v=2a336ef29e77';
 import { commitWithUndoToast, isEditorReadOnly } from './h3c_history.mjs?v=1a2630e754ae';
 import { CONTINUITY_SHEET_COPY } from './h3c_copy.mjs?v=57ebc74834cd';
 
@@ -430,8 +430,9 @@ function summarizeClipPrompt(box) {
       : '');
   if (!raw) return { summary: '', shotCount: 0 };
 
-  const parsedSections = promptSections(raw);
-  const parsedShots = promptShots(raw);
+  const hasStructMarkers = raw.includes(':') || raw.includes('[');
+  const parsedShots = hasStructMarkers ? promptShots(raw) : null;
+  const parsedSections = parsedShots?.sections ?? null;
   const shotFields = parsedShots?.shots ?? [];
   const shotCount = shotFields.length || (Array.isArray(box?.prompt_spec?.shots) ? box.prompt_spec.shots.length : 1);
 
@@ -462,11 +463,29 @@ function escapeRegExp(text) {
   return String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function resolveActiveCastPills(state, index, positionMap) {
+function compileBibleEntityIndex(state) {
+  const entities = Array.isArray(state?.bible?.entities) ? state.bible.entities : [];
+  const byId = new Map();
+  const entries = [];
+  for (const entity of entities) {
+    if (!entity || !entity.id) continue;
+    byId.set(entity.id, entity);
+    const names = [entity.name, ...(Array.isArray(entity.aliases) ? entity.aliases : [])]
+      .map((n) => String(n ?? '').trim())
+      .filter((n) => n.length >= 2);
+    const matcher = names.length
+      ? new RegExp(`\\b(?:${names.map(escapeRegExp).join('|')})\\b`, 'i')
+      : null;
+    entries.push({ entity, matcher });
+  }
+  return { byId, entries };
+}
+
+function resolveActiveCastPills(state, index, positionMap, entityIndex = null) {
   const box = state?.boxes?.[index];
   if (!box) return [];
-  const entities = Array.isArray(state?.bible?.entities) ? state.bible.entities : [];
-  const byId = new Map(entities.filter((e) => e && e.id).map((e) => [e.id, e]));
+  const compiled = entityIndex ?? compileBibleEntityIndex(state);
+  const { byId, entries } = compiled;
   const pills = [];
   const seenIds = new Set();
 
@@ -474,10 +493,12 @@ function resolveActiveCastPills(state, index, positionMap) {
     if (!entity || !entity.id || seenIds.has(entity.id)) return;
     seenIds.add(entity.id);
     let lookIdx = 0;
-    try {
-      lookIdx = model.lookAt?.(entity, state.boxes, index, positionMap) ?? 0;
-    } catch {
-      lookIdx = 0;
+    if (Array.isArray(entity.looks) && entity.looks.length) {
+      try {
+        lookIdx = model.lookAt?.(entity, state.boxes, index, positionMap) ?? 0;
+      } catch {
+        lookIdx = 0;
+      }
     }
     const lookObj = lookIdx > 0 ? entity.looks?.[lookIdx - 1] : null;
     const lookLabel = lookObj?.name ? String(lookObj.name) : (lookIdx > 0 ? `Look ${lookIdx}` : '');
@@ -511,27 +532,27 @@ function resolveActiveCastPills(state, index, positionMap) {
     }
   }
 
-  for (const entity of entities) {
-    if (!entity?.id || seenIds.has(entity.id)) continue;
-    let lookIdx = 0;
-    try {
-      lookIdx = model.lookAt?.(entity, state.boxes, index, positionMap) ?? 0;
-    } catch {
-      lookIdx = 0;
-    }
-    const pics = (lookIdx > 0 ? entity.looks?.[lookIdx - 1]?.pictures : entity.pictures) ?? [];
-    if (pics.some((slot) => mentionedSlots.has(String(slot).toLowerCase()))) {
-      addEntity(entity);
-      continue;
-    }
-    if (!box.schedule) {
-      const names = [entity.name, ...(Array.isArray(entity.aliases) ? entity.aliases : [])]
-        .map((n) => String(n ?? '').trim())
-        .filter((n) => n.length >= 2);
-      const promptText = String(box.prompt ?? '');
-      if (names.some((name) => new RegExp(`\\b${escapeRegExp(name)}\\b`, 'i').test(promptText))) {
-        addEntity(entity);
+  const promptText = !box.schedule ? String(box.prompt ?? '') : '';
+  const hasMentionedSlots = mentionedSlots.size > 0;
+  for (const { entity, matcher } of entries) {
+    if (seenIds.has(entity.id)) continue;
+    if (hasMentionedSlots) {
+      let lookIdx = 0;
+      if (Array.isArray(entity.looks) && entity.looks.length) {
+        try {
+          lookIdx = model.lookAt?.(entity, state.boxes, index, positionMap) ?? 0;
+        } catch {
+          lookIdx = 0;
+        }
       }
+      const pics = (lookIdx > 0 ? entity.looks?.[lookIdx - 1]?.pictures : entity.pictures) ?? [];
+      if (pics.some((slot) => mentionedSlots.has(String(slot).toLowerCase()))) {
+        addEntity(entity);
+        continue;
+      }
+    }
+    if (!box.schedule && matcher && matcher.test(promptText)) {
+      addEntity(entity);
     }
   }
 
@@ -658,19 +679,35 @@ export function buildContinuitySheetModel(editorOrInput, options = {}) {
       ?? 'H3 Continuity Sequence',
   ).trim() || 'H3 Continuity Sequence';
 
+  const statusBoxes = Array.isArray(rootStatus?.boxes) ? rootStatus.boxes : null;
+  const statusBoxById = new Map();
+  if (statusBoxes) {
+    for (const entry of statusBoxes) {
+      if (entry && entry.id && !statusBoxById.has(entry.id)) {
+        statusBoxById.set(entry.id, entry);
+      }
+    }
+  }
+  const statusBridgeByBoxId = new Map();
+  if (Array.isArray(rootStatus?.bridges)) {
+    for (const entry of rootStatus.bridges) {
+      if (entry && entry.box && !statusBridgeByBoxId.has(entry.box)) {
+        statusBridgeByBoxId.set(entry.box, entry);
+      }
+    }
+  }
+
   const statusOfBox = (box, idx) => {
     if (!box) return null;
     if (isEditor) {
       const found = editorOrInput.statusOf(box);
       if (found) return found;
-    }
-    if (typeof editorOrInput?.statusOf === 'function') {
+    } else if (typeof editorOrInput?.statusOf === 'function') {
       const found = editorOrInput.statusOf(box);
       if (found) return found;
     }
-    const list = rootStatus?.boxes;
-    if (!Array.isArray(list)) return null;
-    return list.find((entry) => entry && entry.id === box.id) ?? list[idx] ?? null;
+    if (!statusBoxes) return null;
+    return statusBoxById.get(box.id) ?? statusBoxes[idx] ?? null;
   };
 
   const bridgeStatusOfId = (boxId) => {
@@ -678,27 +715,25 @@ export function buildContinuitySheetModel(editorOrInput, options = {}) {
     if (isEditor && typeof editorOrInput.bridgeStatusOf === 'function') {
       const found = editorOrInput.bridgeStatusOf(boxId);
       if (found) return found;
-    }
-    if (typeof editorOrInput?.bridgeStatusOf === 'function') {
+    } else if (typeof editorOrInput?.bridgeStatusOf === 'function') {
       const found = editorOrInput.bridgeStatusOf(boxId);
       if (found) return found;
     }
-    const list = rootStatus?.bridges;
-    return Array.isArray(list) ? (list.find((entry) => entry && entry.box === boxId) ?? null) : null;
+    return statusBridgeByBoxId.get(boxId) ?? null;
   };
 
-  const durationFn = (_item, idx) => model.visibleFrames(state, idx);
+  const durationFn = (_item, idx, ti) => model.visibleFrames(state, idx, ti);
   const trackIndex = boxes.length ? tracks.buildIndex(state, durationFn) : null;
   const positionMap = new Map(boxes.map((b, i) => [b.id, i]));
   const numberOfBoxId = (id) => {
     const pos = positionMap.get(id);
     return pos === undefined ? null : pos + 1;
   };
-  const entityNames = new Map(
-    (Array.isArray(state.bible?.entities) ? state.bible.entities : [])
-      .filter((e) => e && e.id)
-      .map((e) => [e.id, String(e.name || e.id)]),
-  );
+  const entityIndex = compileBibleEntityIndex(state);
+  const entityNames = new Map();
+  for (const [id, entity] of entityIndex.byId) {
+    entityNames.set(id, String(entity.name || id));
+  }
 
   const activeBridgesByBefore = new Map();
   for (const br of state.bridges ?? []) {
@@ -714,8 +749,8 @@ export function buildContinuitySheetModel(editorOrInput, options = {}) {
   for (let index = 0; index < boxes.length; index += 1) {
     const box = boxes[index];
     const startFrame = trackIndex ? tracks.startFrame(state, box.id, trackIndex) : 0;
-    const visFrames = model.visibleFrames(state, index);
-    const rendFrames = model.renderedFrames(state, index);
+    const visFrames = model.visibleFrames(state, index, trackIndex);
+    const rendFrames = model.renderedFrames(state, index, trackIndex);
     const endFrame = startFrame + visFrames;
     const startTimecode = formatSequenceTimecode(startFrame, fps);
     const endTimecode = formatSequenceTimecode(endFrame, fps);
@@ -808,7 +843,7 @@ export function buildContinuitySheetModel(editorOrInput, options = {}) {
       && !hasExplicitFirstAnchor,
     );
 
-    const castPills = resolveActiveCastPills(state, index, positionMap);
+    const castPills = resolveActiveCastPills(state, index, positionMap, entityIndex);
     const placePill = castPills.find((p) => p.kind === 'place');
     if (!currentScene.placeName && placePill) {
       currentScene.placeName = placePill.name;
@@ -913,9 +948,9 @@ export function buildContinuitySheetModel(editorOrInput, options = {}) {
     if (disconnectedJoin) {
       timelineWarnings.push('Disconnected same-scene cut (Visual memory is Off without a bridge or First frame anchor).');
     }
-    const carryErr = model.carryConflict(state, index, context);
+    const carryErr = model.carryConflict(state, index, context, trackIndex);
     if (carryErr) timelineWarnings.push(carryErr);
-    const dropErr = model.dropConflict(state, index, context);
+    const dropErr = model.dropConflict(state, index, context, trackIndex);
     if (dropErr) timelineWarnings.push(dropErr);
     if (renderStatus === 'missing') {
       timelineWarnings.push(boxStatus?.reason || 'Rendered media file is missing on disk.');
@@ -1027,14 +1062,14 @@ export function buildContinuitySheetModel(editorOrInput, options = {}) {
 
   const totalFrames = boxes.length
     ? (tracks.enabled(state)
-      ? tracks.durationFrames(state, durationFn)
+      ? tracks.durationFrames(state, trackIndex)
       : model.totalFrames(state))
     : 0;
   const currentSceneNumber = currentClipIndex >= 0
     ? (allClips[currentClipIndex]?.sceneNumber ?? 1)
     : 1;
 
-  return {
+  const result = {
     projectTitle,
     fps,
     totalClips: allClips.length,
@@ -1048,6 +1083,12 @@ export function buildContinuitySheetModel(editorOrInput, options = {}) {
     scenes,
     clips: allClips,
   };
+  Object.defineProperty(result, 'trackIndex', {
+    value: trackIndex,
+    enumerable: false,
+    configurable: true,
+  });
+  return result;
 }
 
 export function filterContinuitySheetModel(sheetModel, { filter = 'all' } = {}) {

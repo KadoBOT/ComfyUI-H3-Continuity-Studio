@@ -5,7 +5,7 @@ import { createLiveAnnouncer } from './h3c_a11y.mjs?v=07682f0adb7b';
 import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
-import {loadRenderStepTiming} from './h3c_render_watch.mjs?v=c033ae1dc0b3';
+import {loadRenderStepTiming} from './h3c_render_watch.mjs?v=d0f0d995ed54';
 import {
   canAutoFetchVram,
   createVramMeter,
@@ -14,7 +14,7 @@ import {
   formatRenderEta,
   lowerClipDurationsInTimeline,
   releaseLocalLlm,
-} from './h3c_vram_meter.mjs?v=95e8604e69fa';
+} from './h3c_vram_meter.mjs?v=c37a89c6db99';
 
 import {
   ensureContinuityPreflightStyle,
@@ -22,7 +22,7 @@ import {
   applyContinuityAutoFixes,
   filterStaticPreflightWarnings,
   createContinuityPreflightPanel,
-} from './h3c_continuity_preflight.mjs?v=e2db2d8a5345';
+} from './h3c_continuity_preflight.mjs?v=9b966eb2a7ff';
 
 const STYLE_ID = 'h3cb-batch-style';
 const AUTO_LAYER_STATUSES = new Set(['pending', 'waiting', 'next']);
