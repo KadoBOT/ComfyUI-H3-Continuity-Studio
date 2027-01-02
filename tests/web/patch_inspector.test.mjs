@@ -2122,3 +2122,171 @@ test('Retimed clips: layered renderStack projects on-screen bars, shot ticks, an
   assert.equal(revTick.style.left, '25.000%');
 });
 
+test('Studio global history shortcut never calls host.undo/redo while mask editor is open, and Studio.inspect guards dirty mask switches', async () => {
+  const doc = {
+    version: 1,
+    prompt: '',
+    boxes: [
+      {
+        id: 'b1',
+        frames: 90,
+        exact: true,
+        prompt: 'Wide street.',
+        seed: 7,
+        patches: [
+          { id: 'p1', kind: 'ai_chunk', in_frame: 0, out_frame: 30, prompt: 'Fix 1', audio_mode: 'keep_original' },
+          { id: 'p2', kind: 'ai_chunk', in_frame: 30, out_frame: 60, prompt: 'Fix 2', audio_mode: 'keep_original' },
+        ],
+      },
+    ],
+  };
+  const { studio, host } = await makeHarness(doc, {
+    status: {
+      ok: true,
+      boxes: [{ id: 'b1', status: 'done', video: { file: { filename: 'b1.mp4', subfolder: 'h3', type: 'output' }, frames: 90, fps: 24 } }],
+    },
+  });
+
+  let hostUndoCalls = 0;
+  let hostRedoCalls = 0;
+  host.undo = () => { hostUndoCalls += 1; };
+  host.redo = () => { hostRedoCalls += 1; };
+
+  studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p1' });
+  studio.patchInspector.openMaskEditor();
+  assert.equal(studio.patchInspector._maskOpen, true);
+
+  // Dispatch Ctrl+Z, Ctrl+Shift+Z, and Ctrl+Y directly to studio.root keydown handler while mask is open
+  for (const init of [
+    { key: 'z', code: 'KeyZ', ctrlKey: true, shiftKey: false },
+    { key: 'Z', code: 'KeyZ', ctrlKey: true, shiftKey: true },
+    { key: 'y', code: 'KeyY', ctrlKey: true, shiftKey: false },
+  ]) {
+    let prevented = false;
+    let stopped = false;
+    studio.root.dispatchEvent({
+      type: 'keydown',
+      key: init.key,
+      code: init.code,
+      ctrlKey: init.ctrlKey,
+      metaKey: false,
+      altKey: false,
+      shiftKey: init.shiftKey,
+      repeat: false,
+      isComposing: false,
+      target: studio.patchInspector._maskCanvasEl,
+      preventDefault() { prevented = true; },
+      stopPropagation() { stopped = true; },
+      stopImmediatePropagation() { stopped = true; },
+    });
+    assert.equal(prevented, true);
+    assert.equal(stopped, true);
+  }
+  assert.equal(hostUndoCalls, 0, 'Studio must never call host.undo() while mask editor is open');
+  assert.equal(hostRedoCalls, 0, 'Studio must never call host.redo() while mask editor is open');
+
+  // Paint a stroke so mask is dirty, then attempt Studio.inspect on another patch -> blocked by inline confirmation strip
+  studio.patchInspector.applyMaskRectPercent(25, 25, 50, 50, 'Center');
+  assert.equal(studio.patchInspector._maskDirty, true);
+  studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p2' });
+  assert.equal(studio.inspectorTarget.patchId, 'p1', 'Studio.inspect must keep current patch until dirty guard is resolved');
+  assert.equal(studio.patchInspector._maskConfirmEl.hidden, false);
+
+  // Clicking Discard completes the pending Studio.inspect switch
+  studio.patchInspector._maskConfirmDiscardBtn.click();
+  assert.equal(studio.patchInspector._maskOpen, false);
+  assert.equal(studio.inspectorTarget.patchId, 'p2', 'Discard must complete pending Studio.inspect target switch');
+
+  // Switching from dirty mask to a non-patch target resets mask canvas state including params
+  studio.patchInspector.openMaskEditor();
+  studio.patchInspector._maskFeatherPx = 36;
+  studio.patchInspector._maskDilationPx = 8;
+  studio.patchInspector._maskInvert = true;
+  studio.patchInspector.applyMaskRectPercent(25, 25, 50, 50, 'Center');
+  studio.inspect({ kind: 'clip', box: 'b1' });
+  assert.equal(studio.inspectorTarget.kind, 'patch');
+  assert.equal(studio.patchInspector._maskConfirmEl.hidden, false);
+  studio.patchInspector._maskConfirmDiscardBtn.click();
+  assert.equal(studio.inspectorTarget.kind, 'clip');
+  assert.equal(studio.patchInspector._maskOpen, false);
+  assert.equal(studio.patchInspector._maskDirty, false);
+  assert.equal(studio.patchInspector._maskStrokes.length, 0);
+  assert.equal(studio.patchInspector._maskFeatherPx, 12);
+  assert.equal(studio.patchInspector._maskDilationPx, 0);
+  assert.equal(studio.patchInspector._maskInvert, false);
+});
+
+test('Dirty mask strokes and redo stack do not leak across Studio.onProjectSwitched() or Studio.close()', async () => {
+  const doc = {
+    version: 1,
+    prompt: '',
+    boxes: [
+      {
+        id: 'b1',
+        frames: 90,
+        exact: true,
+        prompt: 'Wide street.',
+        seed: 7,
+        patches: [
+          { id: 'p1', kind: 'ai_chunk', in_frame: 0, out_frame: 30, prompt: 'Fix 1', audio_mode: 'keep_original' },
+        ],
+      },
+    ],
+  };
+  const { studio, host } = await makeHarness(doc, {
+    status: {
+      ok: true,
+      boxes: [{ id: 'b1', status: 'done', video: { file: { filename: 'b1.mp4', subfolder: 'h3', type: 'output' }, frames: 90, fps: 24 } }],
+    },
+  });
+
+  // 1. Create dirty strokes + redo entry, then trigger onProjectSwitched()
+  studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p1' });
+  studio.patchInspector.openMaskEditor();
+  studio.patchInspector.applyMaskRectPercent(10, 10, 30, 30, 'First');
+  studio.patchInspector.applyMaskRectPercent(50, 50, 30, 30, 'Second');
+  studio.patchInspector.undoMaskStroke();
+  assert.equal(studio.patchInspector._maskDirty, true);
+  assert.equal(studio.patchInspector._maskStrokes.length, 1);
+  assert.equal(studio.patchInspector._maskRedoStrokes.length, 1);
+
+  studio.onProjectSwitched();
+  assert.equal(studio.patchInspector._maskOpen, false);
+  assert.equal(studio.patchInspector.target, null);
+  assert.equal(studio.patchInspector._maskTargetKey, null);
+  assert.equal(studio.patchInspector._maskDirty, false);
+  assert.equal(studio.patchInspector._maskStrokes.length, 0);
+  assert.equal(studio.patchInspector._maskRedoStrokes.length, 0);
+
+  // Re-inspecting same b1:p1 in the switched project must start clean
+  studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p1' });
+  studio.patchInspector.openMaskEditor();
+  assert.equal(studio.patchInspector._maskStrokes.length, 0);
+  assert.equal(studio.patchInspector._maskRedoStrokes.length, 0);
+  assert.equal(studio.patchInspector._maskDirty, false);
+
+  // 2. Create dirty strokes + redo entry again, then close Studio and reopen
+  studio.patchInspector.applyMaskRectPercent(20, 20, 40, 40, 'Third');
+  studio.patchInspector.applyMaskRectPercent(60, 60, 20, 20, 'Fourth');
+  studio.patchInspector.undoMaskStroke();
+  assert.equal(studio.patchInspector._maskDirty, true);
+  assert.equal(studio.patchInspector._maskStrokes.length, 1);
+  assert.equal(studio.patchInspector._maskRedoStrokes.length, 1);
+
+  studio.close();
+  assert.equal(studio.patchInspector._maskOpen, false);
+  assert.equal(studio.patchInspector.target, null);
+  assert.equal(studio.patchInspector._maskTargetKey, null);
+  assert.equal(studio.patchInspector._maskDirty, false);
+  assert.equal(studio.patchInspector._maskStrokes.length, 0);
+  assert.equal(studio.patchInspector._maskRedoStrokes.length, 0);
+
+  studio.open(host);
+  studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p1' });
+  studio.patchInspector.openMaskEditor();
+  assert.equal(studio.patchInspector._maskStrokes.length, 0);
+  assert.equal(studio.patchInspector._maskRedoStrokes.length, 0);
+  assert.equal(studio.patchInspector._maskDirty, false);
+});
+
+
