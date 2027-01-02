@@ -23,7 +23,7 @@ import {
   pickDefaultPair,
   resolvePrecedingLeadIn,
   resolveSectionCandidates,
-} from './h3c_compare_player.mjs?v=fe5ec87fa6b6';
+} from './h3c_compare_player.mjs?v=812a7a2e6b20';
 import {historyShortcut} from './h3c_history.mjs?v=74751a8609f1';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
@@ -34,7 +34,7 @@ import {createConfirmDialog, createPromptDialog, openConfirmDialog} from './h3c_
 import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=436057b1a295';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
 import {StageTransport} from './h3c_transport.mjs?v=8ef99b9d0ff6';
-import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=81e3c9637eb2';
+import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=deb3ffef59a1';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=d4d528502571';
 import {StoryboardView} from './h3c_storyboard_view.mjs?v=09caaadf7c1e';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=2bba31bcee72';
@@ -14988,6 +14988,10 @@ export class Studio {
         dataset,
         preserveTime: sameClip,
       });
+    }
+    if (this.badge) {
+      setText(this.badge, '');
+      this.badge.hidden = true;
     }
     this.syncVideoLoop(player);
     const preservingForwardShuttle = !mountedFresh && !player.paused && (this.shuttleSpeed ?? 0) >= 1;
