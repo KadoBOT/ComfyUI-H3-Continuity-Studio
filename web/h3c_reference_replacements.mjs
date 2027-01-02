@@ -1,6 +1,6 @@
-import {referencePools, referenceType, referenceMediaType, setReferenceReplacement, restoreReferenceReplacement, switchReference, applyImageDescription, effectiveRefmods} from './h3c_timeline_model.mjs?v=70cf752b5ccc';
+import {referencePools, referenceType, referenceMediaType, setReferenceReplacement, restoreReferenceReplacement, switchReference, applyImageDescription, effectiveRefmods} from './h3c_timeline_model.mjs?v=a8d94bf08c82';
 import {stringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
-import {referenceChip} from './h3c_reference_pictures.mjs?v=e99fe37305ae';
+import {referenceChip} from './h3c_reference_pictures.mjs?v=71e417e74265';
 import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
