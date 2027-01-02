@@ -427,7 +427,7 @@ def main() -> None:
         desc_input = page.get_by_role("textbox", name="Description (optional)", exact=True)
         assert desc_input.count() == 1, f"expected 1 'Description (optional)' textbox, got {desc_input.count()}"
         assert desc_input.get_attribute("aria-label") is None
-        assert desc_input.get_attribute("aria-description") == "Preset description"
+        assert desc_input.get_attribute("aria-description") == "Moodboard description"
         presets_wrapped_violations = audit_wrapped_labeled_controls(page, ".h3pf-presets-popover")
         assert not presets_wrapped_violations, f"Presets popover wrapped-label violations: {json.dumps(presets_wrapped_violations, indent=2)}"
         if SHOT_DIR:

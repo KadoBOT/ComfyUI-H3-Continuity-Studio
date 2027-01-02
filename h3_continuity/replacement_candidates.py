@@ -94,10 +94,16 @@ def states(folder, timeline, manifest, done, known, context, *, current_takes=No
             match = next((item for item in saved if item["entry"].get("candidate") == chosen), None)
             selected = match["state"] if match else "missing"
         waiting = [n for n in (index, index + 1) if n - 1 not in done]
+        prev_idx = rules.previous_index(timeline, index)
+        endpoint_disabled = rules.clip_disabled(timeline, index) or (
+            prev_idx is not None and rules.clip_disabled(timeline, prev_idx)
+        )
         if replacement.UNAVAILABLE:
             status, note = "unavailable", replacement.UNAVAILABLE
         elif trouble:
             status, note = "problem", trouble
+        elif endpoint_disabled:
+            status, note = "disabled", "Adjacent clip is disabled."
         elif waiting or region is None:
             status, note = "waiting", f"render {' and '.join(f'box {n}' for n in waiting or (index, index + 1))} first"
         elif bridge.get("review") != region:
@@ -110,7 +116,8 @@ def states(folder, timeline, manifest, done, known, context, *, current_takes=No
         else:
             status, note = "pending", ""
         found.append(State(bridge, index, status, note, shape, region, recipe, saved, selected))
-    if len(done) == len(timeline.boxes):
+    required = rules.required_box_indices(timeline, manifest=manifest)
+    if required and required.issubset(done):
         upcoming = next((state for state in found if state.status == "pending"), None)
         if upcoming:
             upcoming.status = "next"
@@ -122,7 +129,7 @@ def active(found):
     a region that is still the reviewed one."""
     result = {}
     for state in found:
-        if state.selected == "current" and state.status not in ("unavailable", "problem", "waiting", "review"):
+        if state.selected == "current" and state.status not in ("unavailable", "problem", "disabled", "waiting", "review"):
             result[state.bridge["before"]] = next(item["entry"] for item in state.candidates
                                                   if item["entry"].get("candidate") == state.bridge["selected"])
     return result
