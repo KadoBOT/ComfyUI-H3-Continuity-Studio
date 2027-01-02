@@ -186,15 +186,7 @@ def _get_submodule(root: nn.Module, path: str) -> nn.Module | None:
 
 def _linear_dims(mod: nn.Module) -> tuple[int, int] | None:
     """Return `(in_features, out_features)` for standard or quantized (FP8/INT8/GGUF) linear layers."""
-    in_f = getattr(mod, "in_features", None)
-    out_f = getattr(mod, "out_features", None)
-    if isinstance(in_f, int) and isinstance(out_f, int) and in_f > 0 and out_f > 0:
-        return in_f, out_f
-    weight = getattr(mod, "weight", None)
-    shape = getattr(weight, "shape", None)
-    if shape is not None and len(shape) == 2 and int(shape[0]) > 0 and int(shape[1]) > 0:
-        return int(shape[1]), int(shape[0])
-    return None
+    return lora_keys.linear_dims(mod)
 
 
 def resolve_target_modules(

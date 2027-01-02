@@ -1394,6 +1394,39 @@ class SceneMemoryLoRATests(unittest.TestCase):
         with self.assertRaises(ValueError):
             scene_lora.SceneLoRAAdapter.from_comfy_state_dict(hetero_sd)
 
+    def test_from_comfy_state_dict_alpha_precedence_chain(self):
+        torch.manual_seed(93)
+        base_sd = {
+            "diffusion_model.blocks.24.attn.qkv_proj.lora_down.weight": torch.randn(4, 16),
+            "diffusion_model.blocks.24.attn.qkv_proj.lora_up.weight": torch.randn(48, 4),
+        }
+        sd_with_alpha = {
+            **base_sd,
+            "diffusion_model.blocks.24.attn.qkv_proj.alpha": torch.tensor(8.0),
+        }
+
+        # 1. metadata["alpha"] wins over explicit .alpha, default_alpha, and rank
+        a_meta = scene_lora.SceneLoRAAdapter.from_comfy_state_dict(
+            sd_with_alpha, metadata={"alpha": 12.0}, default_alpha=6.0
+        )
+        self.assertAlmostEqual(a_meta.alpha, 12.0, places=6)
+
+        # 2. explicit .alpha wins over default_alpha and rank (even if metadata["alpha"] is None)
+        a_explicit = scene_lora.SceneLoRAAdapter.from_comfy_state_dict(
+            sd_with_alpha, metadata={"alpha": None}, default_alpha=6.0
+        )
+        self.assertAlmostEqual(a_explicit.alpha, 8.0, places=6)
+
+        # 3. default_alpha wins over rank when no metadata["alpha"] or explicit .alpha
+        a_default = scene_lora.SceneLoRAAdapter.from_comfy_state_dict(
+            base_sd, metadata={}, default_alpha=6.0
+        )
+        self.assertAlmostEqual(a_default.alpha, 6.0, places=6)
+
+        # 4. fallback to float(rank) when no metadata["alpha"], explicit .alpha, or default_alpha
+        a_rank = scene_lora.SceneLoRAAdapter.from_comfy_state_dict(base_sd)
+        self.assertAlmostEqual(a_rank.alpha, 4.0, places=6)
+
     def test_switching_base_models_isolates_anchor_files_and_validates_cached_metadata(self):
         patcher_a = make_mock_patcher(num_layers=50, seed=11)
         patcher_b = make_mock_patcher(num_layers=50, seed=77)

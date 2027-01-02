@@ -8,6 +8,7 @@ bind identically across attention and MLP submodules.
 
 from __future__ import annotations
 
+import math
 from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, Mapping
@@ -61,7 +62,7 @@ def get_submodule(root: nn.Module, path: str) -> nn.Module | None:
         return None
     cur: object = root
     for part in path.split("."):
-        if part.isdigit():
+        if part.isascii() and part.isdigit():
             try:
                 cur = cur[int(part)]  # type: ignore[index]
             except (IndexError, KeyError, TypeError):
@@ -71,6 +72,26 @@ def get_submodule(root: nn.Module, path: str) -> nn.Module | None:
             if cur is None:
                 return None
     return cur if isinstance(cur, nn.Module) else None
+
+
+def linear_dims(mod: nn.Module) -> tuple[int, int] | None:
+    """Return ``(in_features, out_features)`` for standard or quantized (FP8/INT8/GGUF) linear layers."""
+    in_f = getattr(mod, "in_features", None)
+    out_f = getattr(mod, "out_features", None)
+    if (
+        isinstance(in_f, int)
+        and not isinstance(in_f, bool)
+        and isinstance(out_f, int)
+        and not isinstance(out_f, bool)
+        and in_f > 0
+        and out_f > 0
+    ):
+        return in_f, out_f
+    weight = getattr(mod, "weight", None)
+    shape = getattr(weight, "shape", None)
+    if shape is not None and len(shape) == 2 and int(shape[0]) > 0 and int(shape[1]) > 0:
+        return int(shape[1]), int(shape[0])
+    return None
 
 
 @dataclass(frozen=True)
@@ -127,7 +148,10 @@ def parse_lora_state_dict(
         if raw_key.endswith(".alpha"):
             if tensor.numel() == 1:
                 base = normalize_lora_layer_key(raw_key[: -len(".alpha")])
-                alphas[base] = float(tensor.detach().float().cpu().item())
+                alpha_scalar = float(tensor.detach().float().cpu().item())
+                if not math.isfinite(alpha_scalar):
+                    raise ValueError(f"Invalid non-finite LoRA alpha for {base!r}: {alpha_scalar!r}.")
+                alphas[base] = alpha_scalar
                 alpha_raw_keys[base] = raw_key
             else:
                 unrecognized_keys.append(raw_key)
@@ -159,7 +183,14 @@ def parse_lora_state_dict(
     for key in shared_keys:
         d_t = downs[key]
         u_t = ups[key]
-        if d_t.ndim != 2 or u_t.ndim != 2 or int(d_t.shape[0]) < 1 or int(d_t.shape[0]) != int(u_t.shape[1]):
+        if (
+            d_t.ndim != 2
+            or u_t.ndim != 2
+            or int(d_t.shape[0]) < 1
+            or int(d_t.shape[1]) < 1
+            or int(u_t.shape[0]) < 1
+            or int(d_t.shape[0]) != int(u_t.shape[1])
+        ):
             raise ValueError(
                 f"Invalid LoRA factor shapes for {key!r}: down={tuple(d_t.shape)}, up={tuple(u_t.shape)}."
             )
@@ -171,6 +202,8 @@ def parse_lora_state_dict(
             alpha_val = float(default_alpha)
         else:
             alpha_val = float(rank)
+        if not math.isfinite(alpha_val):
+            raise ValueError(f"Invalid non-finite LoRA alpha for {key!r}: {alpha_val!r}.")
         if to_cpu_fp32:
             d_t = d_t.detach().to(device="cpu", dtype=torch.float32)
             u_t = u_t.detach().to(device="cpu", dtype=torch.float32)

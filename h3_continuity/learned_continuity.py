@@ -422,6 +422,7 @@ class _SidecarLoRARunner:
         seam_scoped: bool,
         seam_window_tokens: int,
         extra_skipped: Sequence[str] = (),
+        lora_label: str = "",
     ) -> None:
         self._seam_scoped = bool(seam_scoped)
         self._seam_window_tokens = int(seam_window_tokens)
@@ -432,13 +433,25 @@ class _SidecarLoRARunner:
         targets: list[tuple[nn.Module, str, torch.Tensor, torch.Tensor, float]] = []
         matched_keys: list[str] = []
         unmatched_keys: list[str] = list(extra_skipped)
+        label_prefix = f"LoRA '{lora_label}': " if lora_label else ""
         for layer_key, (d_w, u_w, sc) in parsed_pairs.items():
             sub_mod = lora_keys.get_submodule(dm, layer_key)
-            if sub_mod is not None:
-                targets.append((sub_mod, layer_key, d_w, u_w, sc))
-                matched_keys.append(layer_key)
-            else:
+            if sub_mod is None:
                 unmatched_keys.append(layer_key)
+                continue
+            dims = lora_keys.linear_dims(sub_mod)
+            if dims is None:
+                unmatched_keys.append(layer_key)
+                continue
+            expected_dims = (int(d_w.shape[1]), int(u_w.shape[0]))
+            if dims != expected_dims:
+                raise ValueError(
+                    f"{LEARNED_CONTINUITY_WHO}: {label_prefix}incompatible LoRA dimensions for {layer_key!r}: "
+                    f"down={tuple(d_w.shape)}, up={tuple(u_w.shape)} (expected in/out={expected_dims}), "
+                    f"target dims={dims}."
+                )
+            targets.append((sub_mod, layer_key, d_w, u_w, sc))
+            matched_keys.append(layer_key)
         self._targets: tuple[tuple[nn.Module, str, torch.Tensor, torch.Tensor, float], ...] = tuple(targets)
         self.matched_keys: tuple[str, ...] = tuple(matched_keys)
         self.skipped_keys: tuple[str, ...] = tuple(unmatched_keys)
@@ -1455,7 +1468,12 @@ def apply_seam_continuity_lora(
     """
     eff_strength = float(strength)
     if abs(eff_strength) <= 1e-8:
-        return model.clone() if hasattr(model, "clone") else model
+        if hasattr(model, "clone"):
+            cloned = model.clone()
+            if isinstance(getattr(cloned, "model_options", None), dict):
+                cloned.model_options.pop("h3c_seam_lora_stats", None)
+            return cloned
+        return model
 
     lora_label = Path(path).name if path is not None else SEAM_LORA_FILENAME
     lora_sd = load_seam_continuity_lora_tensors(path=path)
@@ -1464,6 +1482,8 @@ def apply_seam_continuity_lora(
         import comfy.sd
 
         patched, _ = comfy.sd.load_lora_for_models(model, None, lora_sd, eff_strength, 0.0)
+        if isinstance(getattr(patched, "model_options", None), dict):
+            patched.model_options.pop("h3c_seam_lora_stats", None)
         return patched
 
     # Sidecar hook mode: works on ModelPatcher.clone() (via WrappersMP.DIFFUSION_MODEL) or direct MiniMaxH3Model
@@ -1494,6 +1514,7 @@ def apply_seam_continuity_lora(
             seam_scoped=seam_scoped,
             seam_window_tokens=seam_window_tokens,
             extra_skipped=parsed.skipped_keys,
+            lora_label=lora_label,
         )
         _validate_and_log_sidecar_binding(runner, lora_label, len(parsed_pairs))
 
@@ -1556,6 +1577,7 @@ def apply_seam_continuity_lora(
             seam_scoped=seam_scoped,
             seam_window_tokens=seam_window_tokens,
             extra_skipped=parsed.skipped_keys,
+            lora_label=lora_label,
         )
         _validate_and_log_sidecar_binding(runner, lora_label, len(parsed_pairs))
 
