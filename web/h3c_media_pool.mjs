@@ -1,10 +1,10 @@
 // Dockable project Media Pool drawer with SQLite bins, unified asset indexing,
 // staging uploads, live timeline usage counts, and drag-to-timeline / Insert at Playhead.
-import * as model from './h3c_timeline_model.mjs?v=464af6da0b19';
+import * as model from './h3c_timeline_model.mjs?v=0da58d32e495';
 import * as tracks from './h3c_tracks.mjs?v=9ff01949afc2';
-import { VIDEO_ACCEPT, VIDEO_EXTENSIONS, aspectMismatch, isVideoFile, recommendedSize } from './h3c_video_import.mjs?v=3a348aab6aa3';
-import { freeAudioSlot } from './h3c_voices.mjs?v=801c14657821';
-import { addPictures } from './h3c_pictures.mjs?v=cc566883c318';
+import { VIDEO_ACCEPT, VIDEO_EXTENSIONS, aspectMismatch, isVideoFile, recommendedSize } from './h3c_video_import.mjs?v=3e57735c06f3';
+import { freeAudioSlot } from './h3c_voices.mjs?v=14e96c940c8b';
+import { addPictures } from './h3c_pictures.mjs?v=1c45f1f5014d';
 import { icon, decorateIcon } from './h3c_icons.mjs?v=16b364896c84';
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { bindTablist, createLiveAnnouncer } from './h3c_a11y.mjs?v=07682f0adb7b';

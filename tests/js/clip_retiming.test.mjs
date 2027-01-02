@@ -165,16 +165,21 @@ test('item 6: timelineOffsetToSourceFrame, locateClipAtFrame, splitClipAt, trimC
   assert.equal(trimState.boxes[0].trim_in, 10);
   assert.equal(trimState.boxes[0].start, 20);
 
-  // 5. slideSeam cleanly refuses retimed clips
+  // 5. slideSeam supports retimed clips (speed != 1 and reverse) while preserving total visible duration
   const slideState = model.parseState(JSON.stringify({
     version: 1,
     requires: ['clip-edits-1'],
     boxes: [
-      { id: 'b1', frames: 48, exact: true, speed: 0.5, prompt: 'Slow' },
-      { id: 'b2', frames: 48, exact: true, cut: true, prompt: 'Next' },
+      { id: 'b1', frames: 48, exact: true, speed: 0.5, trim_out: 44, prompt: 'Slow' },
+      { id: 'b2', frames: 48, exact: true, cut: true, trim_in: 10, prompt: 'Next' },
     ],
   }));
-  assert.throws(() => model.slideSeam(slideState, 0, 1, 4), /retimed/i);
+  const totalBefore = model.visibleFrames(slideState, 0) + model.visibleFrames(slideState, 1);
+  const res = model.slideSeam(slideState, 0, 1, 4);
+  assert.equal(res.delta, 4);
+  assert.equal(slideState.boxes[0].trim_out, 46); // +2 source frames at 0.5x = +4 timeline frames
+  assert.equal(slideState.boxes[1].trim_in, 14); // +4 source frames at 1x = -4 timeline frames
+  assert.equal(model.visibleFrames(slideState, 0) + model.visibleFrames(slideState, 1), totalBefore);
 
   // 6. branchFromFrame and insertFreezeFrame on reversed clip keep correct source halves and tracks positions
   const brState = model.parseState(JSON.stringify({
