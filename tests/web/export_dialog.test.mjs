@@ -2388,12 +2388,28 @@ test('Shell export toast shows delivery progress on modal close, suppresses whil
   assert.equal(activeVideoTab.getAttribute('aria-selected'), 'true');
   assert.equal(studio.exportStatus.hidden, true, 'shell delivery toast hides when modal reopens');
 
-  // Closing modal again restores completion toast until dismissed
+  // Closing modal after viewing the completed result in the dialog keeps the toast hidden
   studio.closeExportDialog();
+  assert.equal(studio.exportStatus.hidden, true, 'seen completion result must not replay toast on close');
+  studio.refreshPlayer(watch);
+  assert.equal(studio.exportStatus.hidden, true, 'subsequent poll with same seen signature stays hidden');
+
+  // A subsequent background build + completion surfaces a fresh toast, and Dismiss suppresses it across polls
+  editor.status = {ok: true, delivery_video: {building: true}};
+  studio.refreshPlayer(watch);
+  assert.equal(studio.exportStatus.hidden, false);
+  assert.equal(studio.exportMessage.textContent, 'Encoding delivery video…');
+  editor.status = {
+    ok: true,
+    delivery_video: {
+      building: false,
+      file: {filename: 'final_delivery_v2.mov', subfolder: 'h3_sequences/demo', type: 'output'},
+    },
+  };
+  studio.refreshPlayer(watch);
   assert.equal(studio.exportStatus.hidden, false);
   assert.equal(studio.exportMessage.textContent, 'Delivery export ready.');
 
-  // Dismiss stores signature so subsequent 15s polls do not re-open the toast
   clickEl(studio.exportDismissBtn);
   assert.equal(studio.exportStatus.hidden, true);
   studio.refreshPlayer(watch);
@@ -2456,7 +2472,18 @@ test('Detaching via Cancel in export dialog and closing still shows shell delive
   const statusLine = findAll(studio.exportDialog, n => n.classList?.contains('h3cx-export-status-line'))[0];
   assert.match(statusLine.textContent, /ffmpeg exited with code 1/i);
   studio.closeExportDialog();
+  assert.equal(studio.exportStatus.hidden, true, 'seen error inside dialog must not replay toast on close');
+  studio.refreshPlayer(watch);
+  assert.equal(studio.exportStatus.hidden, true);
+
+  // A new delivery error with a different signature still appears when dialog is closed
+  editor.status = {
+    ok: true,
+    delivery_video: {building: false, error: 'ffmpeg exited with code 2'},
+  };
+  studio.refreshPlayer(watch);
   assert.equal(studio.exportStatus.hidden, false);
+  assert.match(studio.exportMessage.textContent, /ffmpeg exited with code 2/i);
 
   // Dismissing error keeps it suppressed across polls, and a new build clears dismissal
   clickEl(studio.exportDismissBtn);
@@ -3529,5 +3556,275 @@ test('Failing mutations, applyDetail, and start during in-flight refresh never l
   studio.closeExportDialog();
   ctrl.stop();
 });
+
+test('Delivery completion and error seen while Export dialog is open stay hidden on close, while background builds still show toast', async () => {
+  // 1. Completion while dialog is open (with refreshPlayer poll while open)
+  let resolveBuild;
+  const {studio, editor} = makeRealExportToastStudio(
+    {ok: true, delivery_video: {building: false}},
+    {buildVideo: () => new Promise(r => { resolveBuild = r; })},
+  );
+  const watch = idleWatch();
+  studio.refreshPlayer(watch);
+
+  const dialog = studio.openExportDialog();
+  const exportVideoBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export video')[0];
+  clickEl(exportVideoBtn);
+  resolveBuild({ok: true, delivery_video: {building: true}});
+  await new Promise(r => setTimeout(r, 0));
+
+  editor.status = {ok: true, delivery_video: {building: true}};
+  studio.refreshPlayer(watch);
+  assert.equal(studio.exportStatus.hidden, true);
+
+  // Delivery completes while Export dialog is still open
+  editor.status = {
+    ok: true,
+    delivery_video: {
+      building: false,
+      file: {filename: 'seen_in_dialog.mp4', subfolder: 'h3_sequences/demo', type: 'output'},
+    },
+  };
+  studio.syncExportDialog(editor.status);
+  studio.refreshPlayer(watch);
+  assert.equal(studio.exportStatus.hidden, true);
+
+  studio.closeExportDialog();
+  assert.equal(studio.exportStatus.hidden, true, 'completed delivery seen in dialog must not replay toast on close');
+  studio.refreshPlayer(watch);
+  assert.equal(studio.exportStatus.hidden, true, 'subsequent poll must keep seen completion hidden');
+
+  // 2. Completion delivered via syncFromStatus only (no refreshPlayer before closeExportDialog)
+  studio.openExportDialog();
+  editor.status = {ok: true, delivery_video: {building: true}};
+  studio.refreshPlayer(watch);
+  editor.status = {
+    ok: true,
+    delivery_video: {
+      building: false,
+      file: {filename: 'seen_sync_only.mp4', subfolder: 'h3_sequences/demo', type: 'output'},
+    },
+  };
+  studio.syncExportDialog(editor.status);
+  studio.closeExportDialog();
+  assert.equal(studio.exportStatus.hidden, true, 'syncFromStatus-only completion must be acknowledged in closeExportDialog');
+  studio.refreshPlayer(watch);
+  assert.equal(studio.exportStatus.hidden, true);
+
+  // 3. Error while dialog is open stays hidden after close, but a new error signature still surfaces when closed
+  studio.openExportDialog();
+  editor.status = {ok: true, delivery_video: {building: true}};
+  studio.refreshPlayer(watch);
+  editor.status = {
+    ok: true,
+    delivery_video: {building: false, error: 'ffmpeg exited with code 1'},
+  };
+  studio.syncExportDialog(editor.status);
+  studio.closeExportDialog();
+  assert.equal(studio.exportStatus.hidden, true, 'error seen in dialog must not replay toast on close');
+  studio.refreshPlayer(watch);
+  assert.equal(studio.exportStatus.hidden, true);
+
+  editor.status = {
+    ok: true,
+    delivery_video: {building: false, error: 'disk full during mux'},
+  };
+  studio.refreshPlayer(watch);
+  assert.equal(studio.exportStatus.hidden, false, 'new error signature while dialog is closed must surface');
+  assert.match(studio.exportMessage.textContent, /disk full during mux/i);
+
+  // 4. Starting a new build and closing while still building shows the encoding progress toast
+  studio.openExportDialog();
+  editor.status = {ok: true, delivery_video: {building: true}};
+  studio.refreshPlayer(watch);
+  assert.equal(studio.exportStatus.hidden, true);
+  studio.closeExportDialog();
+  assert.equal(studio.exportStatus.hidden, false, 'background encoding must still show progress toast on close');
+  assert.equal(studio.exportProgress.hidden, false);
+  assert.equal(studio.exportMessage.textContent, 'Encoding delivery video…');
+  assert.equal(studio.exportReopenBtn.hidden, false);
+});
+
+test('Reopening Export dialog from a terminal toast and closing does not restore focus to hidden exportReopenBtn', () => {
+  const {studio} = makeRealExportToastStudio({
+    ok: true,
+    delivery_video: {building: false, error: 'ffmpeg exited with code 1'},
+  });
+  const watch = idleWatch();
+  studio.refreshPlayer(watch);
+  assert.equal(studio.exportStatus.hidden, false);
+  assert.equal(studio.exportReopenBtn.hidden, false);
+
+  const prevCreateElement = document.createElement;
+  document.createElement = tag => {
+    const node = prevCreateElement(tag);
+    if (tag === 'dialog') {
+      node.showModal = () => {
+        node.open = true;
+        const firstInside = node.querySelector('button') ?? node;
+        document.activeElement = firstInside;
+      };
+      node.close = () => {
+        node.open = false;
+      };
+    }
+    return node;
+  };
+  try {
+    studio.exportReopenBtn.focus();
+    assert.equal(document.activeElement, studio.exportReopenBtn);
+    clickEl(studio.exportReopenBtn);
+    assert.ok(studio.exportDialog);
+    assert.equal(studio.exportStatus.hidden, true);
+
+    studio.closeExportDialog();
+    assert.equal(studio.exportStatus.hidden, true, 'terminal error toast stays hidden after viewing in dialog');
+    assert.equal(studio.exportReopenBtn.hidden, true);
+    assert.notEqual(
+      document.activeElement,
+      studio.exportReopenBtn,
+      'focus must not be restored to hidden exportReopenBtn',
+    );
+    const expectedFallback = studio.exportMenuButton ?? studio.exportDialogButton ?? studio.root;
+    assert.equal(
+      document.activeElement,
+      expectedFallback,
+      'focus should land on the expected fallback Export control rather than staying detached',
+    );
+  } finally {
+    document.createElement = prevCreateElement;
+  }
+});
+
+test('Delivery completion and error while Export dialog is open on a non-Video tab surface on close unless user switches to Video tab', () => {
+  // 1. Background delivery finishes while user is viewing NLE Interchange tab -> closing surfaces completion toast
+  const {studio, editor} = makeRealExportToastStudio({
+    ok: true,
+    delivery_video: {building: true},
+  });
+  const watch = idleWatch();
+  studio.refreshPlayer(watch);
+  assert.equal(studio.exportStatus.hidden, false);
+
+  studio.openExportDialog({focusSection: 'interchange'});
+  assert.equal(studio.exportStatus.hidden, true, 'shell toast stays hidden while modal is open');
+
+  editor.status = {
+    ok: true,
+    delivery_video: {
+      building: false,
+      file: {filename: 'finished_while_on_interchange.mp4', subfolder: 'h3_sequences/demo', type: 'output'},
+    },
+  };
+  studio.syncExportDialog(editor.status);
+  studio.refreshPlayer(watch);
+  assert.equal(studio.exportStatus.hidden, true, 'shell toast remains hidden behind open dialog');
+
+  studio.closeExportDialog();
+  assert.equal(studio.exportStatus.hidden, false, 'unseen completion must surface as shell toast when closing from a non-Video tab');
+  assert.equal(studio.exportMessage.textContent, 'Delivery export ready.');
+  assert.equal(studio.exportDownloadLink.hidden, false);
+  assert.equal(studio.exportReopenBtn.hidden, false);
+
+  // 2. Background delivery fails while user is viewing Subtitles tab -> closing surfaces error toast
+  editor.status = {ok: true, delivery_video: {building: true}};
+  studio.refreshPlayer(watch);
+  studio.openExportDialog({focusSection: 'subtitles'});
+
+  editor.status = {
+    ok: true,
+    delivery_video: {building: false, error: 'mux failed while viewing subtitles'},
+  };
+  studio.syncExportDialog(editor.status);
+  studio.refreshPlayer(watch);
+  assert.equal(studio.exportStatus.hidden, true);
+
+  studio.closeExportDialog();
+  assert.equal(studio.exportStatus.hidden, false, 'unseen error must surface as shell toast when closing from Subtitles tab');
+  assert.match(studio.exportMessage.textContent, /mux failed while viewing subtitles/i);
+
+  // 3. Switching to Video Delivery tab while dialog is open acknowledges the unseen terminal result
+  editor.status = {ok: true, delivery_video: {building: true}};
+  studio.refreshPlayer(watch);
+  const dialog = studio.openExportDialog({focusSection: 'subtitles'});
+
+  editor.status = {
+    ok: true,
+    delivery_video: {
+      building: false,
+      file: {filename: 'viewed_after_tab_switch.mp4', subfolder: 'h3_sequences/demo', type: 'output'},
+    },
+  };
+  studio.syncExportDialog(editor.status);
+  studio.refreshPlayer(watch);
+
+  const videoTabBtn = findAll(dialog, n => n.getAttribute?.('role') === 'tab' && /video/i.test(n.textContent || ''))[0];
+  assert.ok(videoTabBtn, 'expected Video Delivery tab button');
+  clickEl(videoTabBtn);
+
+  studio.closeExportDialog();
+  assert.equal(studio.exportStatus.hidden, true, 'completion viewed after switching to Video tab must stay hidden on close');
+  studio.refreshPlayer(watch);
+  assert.equal(studio.exportStatus.hidden, true);
+});
+
+test('Synchronous delivery_video.error from buildVideo is acknowledged on Video tab so subsequent poll does not replay it', async () => {
+  const {studio, editor} = makeRealExportToastStudio(
+    {ok: true, delivery_video: {building: false}},
+    {
+      buildVideo: async () => ({
+        ok: true,
+        delivery_video: {building: false, error: 'sync encoder error'},
+      }),
+    },
+  );
+  const watch = idleWatch();
+  studio.refreshPlayer(watch);
+
+  const dialog = studio.openExportDialog({focusSection: 'video'});
+  const exportVideoBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export video')[0];
+  clickEl(exportVideoBtn);
+  await new Promise(r => setTimeout(r, 0));
+
+  // Close before editor.status is updated with the error
+  studio.closeExportDialog();
+  assert.equal(studio.exportStatus.hidden, true);
+
+  // Subsequent poll arrives with the same delivery_video.error
+  editor.status = {
+    ok: true,
+    delivery_video: {building: false, error: 'sync encoder error'},
+  };
+  studio.refreshPlayer(watch);
+  assert.equal(studio.exportStatus.hidden, true, 'synchronous dv.error already shown on Video tab must not replay on next poll');
+});
+
+test('Export status toast CSS enables flex-wrap, flexible exportMessage sizing, and aligned mobile/coarse-pointer action targets', async () => {
+  const fs = await import('node:fs/promises');
+  const src = await fs.readFile(new URL('../../web/h3c_studio.mjs', import.meta.url), 'utf8');
+  const rules = [...src.matchAll(/^\.h3cx-export-status\s*\{([^}]+)\}/gm)];
+  assert.ok(rules.length >= 2, 'expected base and overlay .h3cx-export-status CSS rules');
+  for (const match of rules) {
+    assert.match(match[1], /flex-wrap:\s*wrap\b/, `.h3cx-export-status rule must set flex-wrap: wrap: ${match[0]}`);
+  }
+  assert.match(
+    src,
+    /\.h3cx-export-status-message\s*\{[^}]*flex:\s*1\s+1\s+auto[^}]*min-width:\s*0\b/,
+    '.h3cx-export-status-message must use flexible sizing with min-width: 0',
+  );
+  assert.match(
+    src,
+    /\.h3cx-studio\s+\.h3cx-toasts\s+\.h3cx-export-toast-action\s*\{[^}]*min-height:\s*30px/,
+    'mobile media query must align .h3cx-export-toast-action height with .h3ct-button',
+  );
+  assert.match(
+    src,
+    /@media\s*\(pointer:\s*coarse\)\s*\{\s*\.h3cx-studio\s+\.h3cx-export-status\s+\.h3cx-export-toast-action\s*\{[^}]*min-height:\s*var\(--h3c-target-coarse,\s*44px\)/,
+    'coarse-pointer media query must restore 44px touch target height for .h3cx-export-toast-action',
+  );
+  const {studio} = makeRealExportToastStudio({ok: true});
+  assert.equal(studio.exportMessage.classList.contains('h3cx-export-status-message'), true);
+});
+
 
 

@@ -158,6 +158,23 @@ test('Studio.key stops Ctrl+Z / Ctrl+Y from bubbling to ComfyUI canvas even when
   assert.equal(evSelect.defaultPrevented, true);
   assert.equal(evSelect.stopped, true);
   assert.deepEqual(calls, ['undo']);
+
+  // While PatchInspector mask editor is open: Studio.key must never invoke host.undo() or host.redo().
+  calls.length = 0;
+  stubStudio.patchInspector = {_maskOpen: true};
+  const evMaskUndo = keyEvent(select, {key: 'z'});
+  stubStudio.key(evMaskUndo);
+  assert.equal(evMaskUndo.defaultPrevented, true);
+  assert.equal(evMaskUndo.stopped, true);
+  const evMaskRedo = keyEvent(select, {key: 'z', shiftKey: true});
+  stubStudio.key(evMaskRedo);
+  assert.equal(evMaskRedo.defaultPrevented, true);
+  assert.equal(evMaskRedo.stopped, true);
+  const evMaskRedoY = keyEvent(select, {key: 'y'});
+  stubStudio.key(evMaskRedoY);
+  assert.equal(evMaskRedoY.defaultPrevented, true);
+  assert.equal(evMaskRedoY.stopped, true);
+  assert.deepEqual(calls, []);
 });
 
 test('applyLoadedProject with resetHistory does not leave stale workflow JSON in Studio undo history', () => {
