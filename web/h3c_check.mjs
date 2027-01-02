@@ -1,7 +1,7 @@
 // The Box page's continuity check: Check, what the last check of the box's render found, Retake, and 1-Click Join Repair.
 // Plain DOM without ComfyUI imports; the editor's host starts a check through the linked Story.
 import {replaceChanged, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {JoinRepairAssistant} from './h3c_join_repair.mjs?v=2e944c597648';
+import {JoinRepairAssistant} from './h3c_join_repair.mjs?v=25f484ee565b';
 
 const STYLE_ID = 'h3ck-style';
 const CSS = `
@@ -308,10 +308,15 @@ export class CheckPanel {
         : 'h3ck-line';
       return el('div', cls, text);
     }));
-    const why = this.blocked();
+    const hasVideo = Boolean(status?.video);
+    const why = hasVideo ? this.blocked() : 'Render this clip to run continuity checks.';
     // While the status catches up the button stays as the last one left it, and a press says to wait: switching it
     // off and on for every edit restyles the whole ComfyUI page twice.
-    if (why !== STALE) this.checkButton.disabled = !!why;
+    if (!hasVideo) {
+      this.checkButton.disabled = true;
+    } else if (why !== STALE) {
+      this.checkButton.disabled = !!why;
+    }
     this.checkButton.title = why || IDLE;
     if (this.note?.text === STALE && !editor.stale) this.note = null;
     this.retakeButton.hidden = !retake;

@@ -101,19 +101,31 @@ function setupDom() {
     getPropertyValue: (prop) => String(node?.style?.[prop] ?? ''),
   });
   const docListeners = new Map();
-  document.addEventListener = (type, fn) => {
-    const list = docListeners.get(type) ?? [];
+  const docCaptureListeners = new Map();
+  document.addEventListener = (type, fn, opts) => {
+    const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+    const map = capture ? docCaptureListeners : docListeners;
+    const list = map.get(type) ?? [];
     list.push(fn);
-    docListeners.set(type, list);
+    map.set(type, list);
   };
-  document.removeEventListener = (type, fn) => {
-    const list = docListeners.get(type);
+  document.removeEventListener = (type, fn, opts) => {
+    const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+    const map = capture ? docCaptureListeners : docListeners;
+    const list = map.get(type);
     if (!list) return;
     const idx = list.indexOf(fn);
     if (idx >= 0) list.splice(idx, 1);
   };
   document.dispatchEvent = (event) => {
+    for (const fn of [...(docCaptureListeners.get(event?.type) ?? [])]) fn(event);
     for (const fn of [...(docListeners.get(event?.type) ?? [])]) fn(event);
+  };
+  document._captureListenerCount = (type = null) => {
+    if (type) return (docCaptureListeners.get(type) ?? []).length;
+    let total = 0;
+    for (const list of docCaptureListeners.values()) total += list.length;
+    return total;
   };
   globalThis.window ??= globalThis;
   globalThis.window.innerWidth = 1280;
@@ -154,8 +166,8 @@ async function createStudioHarness({
   checkpoints = [{ id: 'cp1', name: 'Draft 1', boxes: 2 }],
 } = {}) {
   setupDom();
-  const { Studio } = await import('../../web/h3c_studio.mjs?v=904a18dcf9ed');
-  const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs?v=2a849ebd8d48');
+  const { Studio } = await import('../../web/h3c_studio.mjs?v=a6f5e5283b3a');
+  const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs?v=1d3fba64b74f');
   const shortcutsMod = await import('../../web/h3c_shortcuts_modal.mjs?v=ea00c553040d');
 
   let rawText = typeof timelineJson === 'string'
@@ -523,7 +535,15 @@ test('Assistants menu stays shared across Compact and Expanded Timeline, support
     studio.setTimelineExpanded(true);
     assert.equal(studio.openJoinRepair(), true);
     assert.equal(studio.isTimelineExpanded(), false);
+    assert.equal(editor.activeTab, 'takes');
+    assert.equal(editor.tabPanels.takes.hidden, false);
+    assert.equal(editor.clipTakesEl.hidden, false);
+    assert.equal(editor.continuityDetails.open, true);
+    assert.equal(editor.checks.root.hidden, false);
     assert.equal(editor.checks.repairAssistant.open, true);
+    assert.equal(editor.checks.repairAssistant.forceOpen, true);
+    assert.equal(editor.checks.repairAssistant.root.hidden, false);
+    assert.equal(editor.checks.checkButton.disabled, true);
 
     studio.setTimelineExpanded(true);
     assert.equal(studio.openTranscriptPanel(), true);
@@ -534,6 +554,224 @@ test('Assistants menu stays shared across Compact and Expanded Timeline, support
     assert.equal(studio.openBeatEditControls(), true);
     assert.equal(studio.isTimelineExpanded(), false);
     assert.equal(studio.inspectorTarget.kind, 'audio');
+  } finally {
+    studio.close();
+  }
+});
+
+test('openJoinRepair switches to takes tab, resets secondary video layer, and preserves forceOpen across clip switches', async () => {
+  const { studio, editor } = await createStudioHarness({
+    timelineJson: {
+      version: 2,
+      boxes: [
+        { id: 'b1', frames: 73, prompt: 'Clip one', seed: 1 },
+        {
+          id: 'b2',
+          frames: 73,
+          prompt: 'Clip two',
+          seed: 2,
+          layers: [{ id: 'b2_layer', label: 'B', prompt: 'Cutaway B', seed: 22 }],
+        },
+        { id: 'b3', frames: 73, prompt: 'Clip three', seed: 3 },
+      ],
+    },
+  });
+
+  try {
+    // Select clip 2, pick secondary video layer (which hides clipTakesEl), and stay on prompt tab
+    editor.select(1);
+    editor.pick('b2_layer');
+    editor.setTab('prompt');
+    assert.equal(editor.activeTab, 'prompt');
+    assert.equal(editor.tabPanels.takes.hidden, true);
+    assert.equal(editor.clipTakesEl.hidden, true);
+
+    assert.equal(studio.openJoinRepair(), true);
+    assert.equal(editor.picked, null, 'openJoinRepair resets secondary video layer selection');
+    assert.equal(editor.activeTab, 'takes', 'openJoinRepair switches to takes tab');
+    assert.equal(editor.tabPanels.takes.hidden, false, 'takes tab panel is visible');
+    assert.equal(editor.clipTakesEl.hidden, false, 'clipTakesEl is visible');
+    assert.equal(editor.continuityDetails.open, true, 'continuityDetails disclosure is open');
+    assert.equal(editor.checks.root.hidden, false, 'CheckPanel root is visible');
+    assert.equal(editor.checks.repairAssistant.open, true, 'JoinRepairAssistant is open');
+    assert.equal(editor.checks.repairAssistant.forceOpen, true, 'JoinRepairAssistant keeps forceOpen');
+    assert.equal(editor.checks.repairAssistant.root.hidden, false, 'JoinRepairAssistant root is visible');
+    assert.equal(editor.checks.checkButton.disabled, true, 'Check button stays disabled when clip has no rendered video');
+
+    // Switch to clip 3 (boxId changes) and re-launch openJoinRepair -> must stay visible
+    editor.select(2);
+    editor.setTab('prompt');
+    assert.equal(studio.openJoinRepair(), true);
+    assert.equal(editor.box().id, 'b3');
+    assert.equal(editor.activeTab, 'takes');
+    assert.equal(editor.tabPanels.takes.hidden, false);
+    assert.equal(editor.continuityDetails.open, true);
+    assert.equal(editor.checks.root.hidden, false);
+    assert.equal(editor.checks.repairAssistant.forceOpen, true);
+    assert.equal(editor.checks.repairAssistant.root.hidden, false);
+  } finally {
+    studio.close();
+  }
+});
+
+test('Real openRoughCutAdvisor launches from Compact and Expanded timelines and Escape restores focus with zero leaked capture listeners', async () => {
+  const { studio } = await createStudioHarness({
+    timelineJson: {
+      version: 2,
+      boxes: [
+        { id: 'b1', frames: 73, prompt: 'Opening rain alley', seed: 1 },
+        { id: 'b2', frames: 73, prompt: 'Runner under archway', seed: 2 },
+      ],
+    },
+  });
+
+  try {
+    for (const expanded of [false, true]) {
+      studio.setTimelineExpanded(expanded);
+      const beforeCapture = document._captureListenerCount();
+
+      studio.openAssistantsMenu();
+      studio.assistantsMenuItems['rough-cut'].click();
+      assert.equal(studio.assistantsMenu.hidden, true);
+
+      const dialog = findAll(document.body, (n) => n.tagName === 'DIALOG' && n.classList?.contains('h3crc-dialog'))[0];
+      assert.ok(dialog && dialog.open, `Rough-Cut Advisor dialog opens in ${expanded ? 'Expanded' : 'Compact'} timeline`);
+
+      // Press Escape to close modal
+      document.dispatchEvent(makeKeyEvent('Escape', dialog));
+      assert.equal(dialog.open, false, `Rough-Cut Advisor dialog closes on Escape (${expanded ? 'Expanded' : 'Compact'})`);
+      assert.equal(
+        document.activeElement,
+        studio.assistantsMenuButton,
+        `Escape restores focus to Assistants trigger (${expanded ? 'Expanded' : 'Compact'})`,
+      );
+      assert.equal(
+        document._captureListenerCount(),
+        beforeCapture,
+        `Zero leaked capture listeners after closing Rough-Cut Advisor (${expanded ? 'Expanded' : 'Compact'})`,
+      );
+    }
+  } finally {
+    studio.close();
+  }
+});
+
+test('openCheckpointDiff invalidates cache across project switches, guards stale hosts, passes snapshotKind, and surfaces errors', async () => {
+  const { studio, host } = await createStudioHarness();
+  try {
+    const checkpointsByProject = {
+      'proj-1': [{ id: 'cp-1', name: 'Project 1 Draft', kind: 'auto', boxes: 2 }],
+      'proj-2': [{ id: 'cp-2', name: 'Project 2 Milestone', kind: 'manual', boxes: 2 }],
+    };
+    const loadedIds = [];
+    let pendingResolve = null;
+
+    host.projectStore = {
+      projectId: 'proj-1',
+      loadProject: async (pid) => ({ checkpoints: checkpointsByProject[pid] ?? [] }),
+      loadCheckpoint: async (id) => {
+        loadedIds.push(id);
+        if (id === 'cp-stale') {
+          return new Promise((resolve) => { pendingResolve = resolve; });
+        }
+        if (id === 'cp-error') {
+          throw new Error('Disk read failed');
+        }
+        return {
+          id,
+          name: id === 'cp-1' ? 'Project 1 Draft' : 'Project 2 Milestone',
+          kind: id === 'cp-1' ? 'auto' : 'manual',
+          timeline: { version: 2, boxes: [{ id: 'b1', frames: 73, prompt: 'Old prompt', seed: 1 }] },
+        };
+      },
+    };
+
+    // 1. Open Checkpoint Diff on proj-1
+    await studio.openCheckpointDiff();
+    assert.deepEqual(loadedIds, ['cp-1']);
+    let diffDialogs = findAll(document.body, (n) => n.tagName === 'DIALOG' && n.open);
+    assert.ok(diffDialogs.length >= 1, 'Checkpoint Diff modal opened for proj-1');
+    for (const d of diffDialogs) d.close();
+
+    // 2. Switch to proj-2 -> must NOT reuse proj-1's cached checkpoint list
+    host.projectStore.projectId = 'proj-2';
+    studio.onProjectSwitched();
+    await studio.openCheckpointDiff();
+    assert.deepEqual(loadedIds, ['cp-1', 'cp-2'], 'openCheckpointDiff fetches fresh checkpoints for proj-2');
+    diffDialogs = findAll(document.body, (n) => n.tagName === 'DIALOG' && n.open);
+    assert.ok(diffDialogs.length >= 1, 'Checkpoint Diff modal opened for proj-2');
+    for (const d of diffDialogs) d.close();
+
+    // 3. Stale-host / project-switch guard during pending loadCheckpoint
+    const stalePromise = studio.openCheckpointDiff({ checkpointId: 'cp-stale' });
+    // Yield so import + loadCheckpoint start
+    await new Promise((r) => setTimeout(r, 0));
+    host.projectStore.projectId = 'proj-3';
+    pendingResolve?.({
+      id: 'cp-stale',
+      name: 'Stale CP',
+      kind: 'manual',
+      timeline: { version: 2, boxes: [] },
+    });
+    const staleResult = await stalePromise;
+    assert.equal(staleResult, null, 'Stale openCheckpointDiff aborts when project changes mid-flight');
+
+    // 4. Error surfacing via both projectActionNote and showErrorNotice
+    const surfacedErrors = [];
+    const origShowError = studio.showErrorNotice.bind(studio);
+    studio.showErrorNotice = (msg) => {
+      surfacedErrors.push(msg);
+      return origShowError(msg);
+    };
+    const errResult = await studio.openCheckpointDiff({ checkpointId: 'cp-error' });
+    assert.equal(errResult, null);
+    assert.match(studio.projectActionNote.textContent, /Disk read failed/i);
+    assert.ok(surfacedErrors.some((m) => /Disk read failed/i.test(m)), 'showErrorNotice surfaces checkpoint diff error');
+  } finally {
+    studio.close();
+  }
+});
+
+test('Assistants menu closes on openToolsMenu, setTimelineMinimized, setStoryboardActive, and restores trigger focus before running modal items', async () => {
+  const { studio } = await createStudioHarness();
+  try {
+    // 1. openToolsMenu closes Assistants menu
+    studio.toolsMenuWrap.hidden = false;
+    studio.openAssistantsMenu();
+    assert.equal(studio.assistantsMenu.hidden, false);
+    studio.openToolsMenu();
+    assert.equal(studio.assistantsMenu.hidden, true, 'openToolsMenu closes Assistants menu');
+    studio.closeToolsMenu();
+
+    // 2. setTimelineMinimized(true) closes Assistants menu
+    studio.openAssistantsMenu();
+    assert.equal(studio.assistantsMenu.hidden, false);
+    studio.setTimelineMinimized(true);
+    assert.equal(studio.assistantsMenu.hidden, true, 'setTimelineMinimized(true) closes Assistants menu');
+    studio.setTimelineMinimized(false);
+
+    // 3. setStoryboardActive(true) closes Assistants menu
+    studio.openAssistantsMenu();
+    assert.equal(studio.assistantsMenu.hidden, false);
+    studio.setStoryboardActive(true);
+    assert.equal(studio.assistantsMenu.hidden, true, 'setStoryboardActive(true) closes Assistants menu');
+    studio.setStoryboardActive(false);
+
+    // 4. Clicking an Assistants menu item restores focus to assistantsMenuButton BEFORE def.run() executes
+    let activeBeforeModal = null;
+    const origCutaway = studio.openCutawayAssistant;
+    studio.openCutawayAssistant = () => {
+      activeBeforeModal = document.activeElement;
+      return null;
+    };
+    try {
+      studio.openAssistantsMenu();
+      assert.notEqual(document.activeElement, studio.assistantsMenuButton);
+      studio.assistantsMenuItems.cutaway.click();
+      assert.equal(activeBeforeModal, studio.assistantsMenuButton, 'Focus restored to Assistants trigger before modal opener captures activeElement');
+    } finally {
+      studio.openCutawayAssistant = origCutaway;
+    }
   } finally {
     studio.close();
   }

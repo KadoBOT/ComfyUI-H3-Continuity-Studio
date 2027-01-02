@@ -69,7 +69,7 @@ import {
   createPixelTrackAdapter,
   bindPointerDrag,
 } from './h3c_timeline_interactions.mjs?v=6417426bb14a';
-import { placeClip } from './h3c_track_editor.mjs?v=ecd0478f7508';
+import { placeClip } from './h3c_track_editor.mjs?v=e497c2f4992c';
 import { formatLabelWithShortcut, normalizeShortcutMode } from './h3c_shortcuts.mjs?v=62b097868bb8';
 import {
   applyClipRetimeEdit,
@@ -4380,7 +4380,6 @@ export class ExpandedTimeline {
     }
 
     this._ctxAddClipBtn.disabled = readOnly;
-    if (this.roughCutBtn) this.roughCutBtn.disabled = !(state?.boxes?.length > 0);
     const badgeDisabled = readOnly || Boolean(editor.promptForm?.hasDrafts?.());
     for (const badge of this.root?.querySelectorAll?.('button.h3cet-thumb-badge.is-disabled') ?? []) {
       badge.disabled = badgeDisabled;

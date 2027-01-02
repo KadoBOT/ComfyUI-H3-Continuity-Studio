@@ -1,6 +1,6 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=614983894ecd';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
-import {TrackEditor} from './h3c_track_editor.mjs?v=ecd0478f7508';
+import {TrackEditor} from './h3c_track_editor.mjs?v=e497c2f4992c';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=6d1047eaf8d1';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
@@ -23,7 +23,7 @@ import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=1e5061
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=71e417e74265';
 import { CastPage } from './h3c_cast.mjs?v=a8b68285b495';
 import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=62ec91db3677';
-import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=529bdbc0a818';
+import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=4d0d3af6d462';
 import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=0adf0d42ef91';
 import { canInspectSeam } from './h3c_seam_inspector.mjs?v=c2b8a76eaaa6';
 import { DialoguePanel } from './h3c_dialogue.mjs?v=5a108eb83191';
@@ -38,10 +38,10 @@ import { formatCastChanges } from './h3c_story_client.mjs?v=db42e5830af3';
 import { createContinuityBadge, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=7cdb79cebb32';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=2bba31bcee72';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=0a220fd6149e';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=6128724ae118';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=269288f3c191';
 import { applyCutawayRecipe, cutawayBlockedReason, openCutawayAssistantDialog } from './h3c_cutaway_assistant.mjs?v=81176a644c16';
 import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=2224c9ab0e0f';
-import { TimelineIndex } from './h3c_timeline_index.mjs?v=bb900b6ff57f';
+import { TimelineIndex } from './h3c_timeline_index.mjs?v=d4a2b376c557';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=6417426bb14a';
 import { normalizeVisualBoxes } from './h3c_stage_annotations.mjs?v=d4d528502571';
 import { applyExtendClipToTimeline } from './h3c_generative_extend.mjs?v=b25e54dd8982';
@@ -9468,7 +9468,12 @@ export class TimelineEditor {
       this.select(targetIdx);
     }
     const targetBox = boxes[targetIdx] ?? this.box();
+    if (this.picked != null) {
+      this.picked = null;
+      this.renderPanel();
+    }
     this.inspect({ kind: 'clip', box: targetBox?.id ?? null, reveal: true });
+    this.setTab('takes');
     if (this.continuityDetails) this.continuityDetails.open = true;
     if (this.checks?.repairAssistant) {
       this.checks.repairAssistant.setOpen(true, { force: true });
@@ -9530,8 +9535,10 @@ export class TimelineEditor {
       this.audioLanes.selectAudio(activeSlot, null, { reveal: true });
     }
     this.audioLanes.renderBeatControls();
-    const focusEl = this.audioLanes.beatEdit?.stampButton
-      ?? this.audioLanes.beatButton
+    const stampBtn = this.audioLanes.beatEdit?.stampButton;
+    const beatBtn = this.audioLanes.beatButton;
+    const focusEl = (stampBtn && !stampBtn.disabled ? stampBtn : null)
+      ?? (beatBtn && !beatBtn.disabled ? beatBtn : null)
       ?? this.audioLanes.beatEdit?.root;
     focusEl?.focus?.({ preventScroll: true });
     return true;

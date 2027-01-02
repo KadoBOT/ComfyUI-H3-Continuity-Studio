@@ -1761,6 +1761,11 @@ export class JoinRepairAssistant {
   }
 
   setOpen(nextOpen, {force = false} = {}) {
+    const currentBoxId = this.editor?.box?.()?.id ?? null;
+    if (currentBoxId !== this.boxId) {
+      this.boxId = currentBoxId;
+      if (this.feedback && this.feedback.boxId !== this.boxId) this.feedback = null;
+    }
     this.open = Boolean(nextOpen);
     this.forceOpen = this.open ? Boolean(force) : false;
     this.render();

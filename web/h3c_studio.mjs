@@ -843,7 +843,14 @@ const CSS = `
  .h3cx-toasts { left:12px; right:auto; transform:none; max-width:min(460px, calc(100vw - 396px)); align-items:flex-start; }
 }
 @media(max-width:1240px) { .h3cx-bar .h3cx-slot { display:none; } }
-@media(max-width:1150px) { .h3cx-main { --h3cx-lib-min:220px; --h3cx-insp-min:310px; } .h3cx-bar .h3cx-slot { font-size:12px; } }
+@media(max-width:1150px) {
+ .h3cx-main { --h3cx-lib-min:220px; --h3cx-insp-min:310px; }
+ .h3cx-bar .h3cx-slot { font-size:12px; }
+ .h3cx-track-toolbar { gap:6px; }
+ .h3cx-track-toolbar .h3cx-slot { gap:4px; }
+ .h3cx-track-toolbar .h3cx-search-slot { flex:0 1 auto; }
+ .h3cx-track-toolbar .h3cti-bar.is-compact .h3cti-search-wrap { min-width:108px; width:116px; flex:1 1 116px; }
+}
 @media(max-width:899px) {
  .h3cx-main, .h3cx-references-hidden .h3cx-main, .h3cx-inspector-hidden .h3cx-main, .h3cx-references-hidden.h3cx-inspector-hidden .h3cx-main { grid-template-columns:minmax(0,1fr); }
  .h3cx-split-v { display:none; }
@@ -2903,6 +2910,7 @@ export class Studio {
     const next = Boolean(on);
     if (next) {
       this.closeToolsMenu?.();
+      this.closeAssistantsMenu?.();
       this.transport?.closeTimecodeInput?.();
       this.closeStageOverlays?.({ restoreFocus: false });
       this._stopReverseShuttle?.();
@@ -2985,6 +2993,7 @@ export class Studio {
 
   setTimelineMinimized(on) {
     const next = Boolean(on);
+    if (next) this.closeAssistantsMenu?.();
     if (next && this.layout.expanded) {
       this.layout.expanded = false;
       this.applyTimelineExpanded();
@@ -4599,6 +4608,7 @@ export class Studio {
     this.pinMenu.hidden = true;
     this.pinButton?.setAttribute?.('aria-expanded', 'false');
     this.closeGrabFrameMenu?.({ restoreFocus: false });
+    this._lastCheckpoints = [];
     this._grabFrameToken = (this._grabFrameToken ?? 0) + 1;
     this._grabFrameBusy = false;
     this._userToggledBackend = null;
@@ -5236,7 +5246,6 @@ export class Studio {
         ? prefetched
         : ((await host.projectStore.loadProject(expectedPid, {bind: false}))?.checkpoints ?? []);
       if (host !== this.host || host.projectStore?.projectId !== expectedPid) return;
-      this._savedCheckpoints = list;
       this._lastCheckpoints = list;
       this._renderCheckpointsLists(list);
     } catch (err) {
@@ -5353,6 +5362,8 @@ export class Studio {
       this.pinMenu.hidden = true;
       this.pinButton?.setAttribute?.('aria-expanded', 'false');
       this.closeToolsMenu?.();
+      this.closeAssistantsMenu?.();
+      this._lastCheckpoints = [];
       this._referencesUserToggled = false;
       if (host?.editor) host.editor._stillTabOptIn = false;
       this.pinNote.textContent = '';
@@ -6456,6 +6467,7 @@ export class Studio {
 
   openToolsMenu({ initialFocus = 0 } = {}) {
     if (!this.toolsMenu || !this.toolsMenuButton || this.toolsMenuWrap?.hidden) return;
+    this.closeAssistantsMenu?.();
     this._toolsMenuBinding?.destroy?.({ restoreFocus: false });
     this._toolsMenuBinding = null;
     this.toolsMenu.hidden = false;
@@ -6667,7 +6679,7 @@ export class Studio {
         item.addEventListener('click', (event) => {
           event.stopPropagation?.();
           if (item.disabled) return;
-          this.closeAssistantsMenu({ restoreFocus: false });
+          this.closeAssistantsMenu({ restoreFocus: true });
           def.run();
         });
         item.addEventListener('keydown', (event) => {
@@ -6758,15 +6770,23 @@ export class Studio {
   async openCheckpointDiff({ checkpointId = null } = {}) {
     const host = this.host;
     if (!host) return null;
+    const expectedPid = host.projectStore?.projectId ?? null;
+    const surfaceError = (err) => {
+      const msg = formatUserError(err, 'Could not compare checkpoint. Try again.');
+      if (this.projectActionNote) this.projectActionNote.textContent = msg;
+      this.showErrorNotice?.(msg);
+    };
     try {
       const { openCheckpointDiffModal, pickAndCompareSnapshotFile } = await import('./h3c_checkpoint_diff.mjs?v=80ac8aa5815e');
+      if (host !== this.host || (host.projectStore?.projectId ?? null) !== expectedPid) return null;
       let targetId = checkpointId;
       let targetCp = null;
-      if (!targetId && host.projectStore?.projectId) {
-        let list = Array.isArray(this._savedCheckpoints) ? this._savedCheckpoints : null;
-        if (!list && typeof host.projectStore.loadProject === 'function') {
-          list = (await host.projectStore.loadProject(host.projectStore.projectId, { bind: false }))?.checkpoints ?? [];
-          this._savedCheckpoints = list;
+      if (!targetId && expectedPid) {
+        let list = Array.isArray(this._lastCheckpoints) ? this._lastCheckpoints : [];
+        if (typeof host.projectStore?.loadProject === 'function') {
+          list = (await host.projectStore.loadProject(expectedPid, { bind: false }))?.checkpoints ?? [];
+          if (host !== this.host || (host.projectStore?.projectId ?? null) !== expectedPid) return null;
+          this._lastCheckpoints = list;
         }
         if (list?.length) {
           targetCp = list[0];
@@ -6775,6 +6795,7 @@ export class Studio {
       }
       if (targetId && typeof host.projectStore?.loadCheckpoint === 'function') {
         const loaded = await host.projectStore.loadCheckpoint(targetId);
+        if (host !== this.host || (host.projectStore?.projectId ?? null) !== expectedPid) return null;
         if (!loaded) throw new Error('Checkpoint not found.');
         return openCheckpointDiffModal({
           studio: this,
@@ -6782,11 +6803,13 @@ export class Studio {
           snapshotLabel: loaded.name || targetCp?.name || 'Checkpoint',
           snapshotTimeline: loaded.timeline || {},
           snapshotActiveTakes: loaded.active_takes ?? targetCp?.active_takes ?? null,
+          snapshotKind: loaded.kind || targetCp?.kind || 'manual',
           checkpointId: targetId,
         });
       }
       pickAndCompareSnapshotFile({
         onLoaded: ({ label, timeline, activeTakes }) => {
+          if (host !== this.host || (host.projectStore?.projectId ?? null) !== expectedPid) return;
           openCheckpointDiffModal({
             studio: this,
             host,
@@ -6796,13 +6819,12 @@ export class Studio {
             checkpointId: null,
           });
         },
-        onError: (err) => {
-          if (this.projectActionNote) this.projectActionNote.textContent = err?.message ?? String(err);
-        },
+        onError: (err) => surfaceError(err),
       });
       return true;
     } catch (err) {
-      if (this.projectActionNote) this.projectActionNote.textContent = err?.message ?? String(err);
+      if (host !== this.host || (host.projectStore?.projectId ?? null) !== expectedPid) return null;
+      surfaceError(err);
       return null;
     }
   }
@@ -6900,6 +6922,10 @@ export class Studio {
     if (!this._onAssistantsMenuReposition) {
       this._onAssistantsMenuReposition = () => {
         if (!this.assistantsMenu || this.assistantsMenu.hidden) return;
+        if (this.isTimelineMinimized?.()) {
+          this.closeAssistantsMenu();
+          return;
+        }
         this._positionAssistantsMenu();
       };
       this.trackToolbar?.addEventListener?.('scroll', this._onAssistantsMenuReposition, { passive: true });
@@ -6921,7 +6947,7 @@ export class Studio {
     this._assistantsMenuBinding = null;
     if (this.assistantsMenu) this.assistantsMenu.hidden = true;
     this.assistantsMenuButton?.setAttribute?.('aria-expanded', 'false');
-    if (restoreFocus) this.assistantsMenuButton?.focus?.();
+    if (restoreFocus && this.assistantsMenuButton?.isConnected !== false) this.assistantsMenuButton?.focus?.();
   }
 
   toggleAssistantsMenu() {
