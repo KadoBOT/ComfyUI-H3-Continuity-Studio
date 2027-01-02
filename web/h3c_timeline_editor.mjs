@@ -1,53 +1,53 @@
-import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=614983894ecd';
+import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=16b364896c84';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
-import {TrackEditor} from './h3c_track_editor.mjs?v=1c0c829e27e7';
+import {TrackEditor} from './h3c_track_editor.mjs?v=0a620694aa52';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=06b9d94d362e';
 import * as tracks from './h3c_tracks.mjs?v=f03e4eec6bae';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
-import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=43ffb92dc26e';
+import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=df4485a5a71d';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=00f0a87950fe';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=5fdce543513b';
 import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=cc5c5d8c1570';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
-import * as model from './h3c_timeline_model.mjs?v=85801a9337f0';
-import * as videoLayers from './h3c_layers.mjs?v=85801a9337f0';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=b576513ed8cc';
-import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=85801a9337f0';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=8460a42d83d1';
-import {StillBatchControl} from './h3c_still_batch.mjs?v=8666129f6906';
-import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=af198668c561';
-import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=570f01a87c05';
-import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=cbe417184e15';
-import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=71e417e74265';
-import { CastPage } from './h3c_cast.mjs?v=030c18680058';
-import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=4399eefa4170';
-import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=b0351abed849';
-import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=7980c66b98ef';
-import { canInspectSeam } from './h3c_seam_inspector.mjs?v=c497ebad2d37';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=956eaca5f8bd';
+import * as model from './h3c_timeline_model.mjs?v=796ef0204613';
+import * as videoLayers from './h3c_layers.mjs?v=796ef0204613';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=0dd16b2139a1';
+import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=796ef0204613';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=0c77af623d23';
+import {StillBatchControl} from './h3c_still_batch.mjs?v=3c4f21eeca9b';
+import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=45f157c8fdf9';
+import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=6f5ae66a7697';
+import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=109fc324d392';
+import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=58ce7a10ba9e';
+import { CastPage } from './h3c_cast.mjs?v=fa332cf014a0';
+import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=c28d6184c9bd';
+import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=cc48d27ee394';
+import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=78c022d4a07c';
+import { canInspectSeam } from './h3c_seam_inspector.mjs?v=591ecd40e157';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=93e5a34764db';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=dc1c9c280aac';
-import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=77797c47e3b5';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=d50f0eb5ad68';
+import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=8a87ff4cab02';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=5cd83556590e';
 import { drawsSame, replaceChanged, setAccessibleLabel, setText, showImages, syncChildren } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { bindLabeledControl, bindSelectableGroup } from './h3c_a11y.mjs?v=07682f0adb7b';
 import { focusSurface } from './h3c_focus.mjs?v=6ff91d818c20';
 import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandleFocus, syncAccessibleSlider } from './h3c_accessible_handle.mjs?v=623d7a13445c';
 import { formatCastChanges } from './h3c_story_client.mjs?v=db42e5830af3';
-import { createContinuityBadge, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=6acd1f250c7e';
-import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=f1b3220a189f';
-import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=e1c57fb7407c';
-import { openContinuityPreflightDialog, runContinuityPreflight } from './h3c_continuity_preflight.mjs?v=891872e5cf88';
+import { createContinuityBadge, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=1f55ba9e30e8';
+import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=84a1477bf77b';
+import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=7e6c4c9dfabd';
+import { openContinuityPreflightDialog, runContinuityPreflight } from './h3c_continuity_preflight.mjs?v=ab4a575cdbbc';
 import { loadRenderStepTiming } from './h3c_render_watch.mjs?v=c033ae1dc0b3';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=1cf57914454f';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=6b06b1612a51';
 import { applyCutawayRecipe, cutawayBlockedReason, openCutawayAssistantDialog } from './h3c_cutaway_assistant.mjs?v=82394d7a2c76';
-import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=fe0125b356d6';
-import { TimelineIndex } from './h3c_timeline_index.mjs?v=5895045c7547';
-import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=3c745db65a22';
-import { normalizeVisualBoxes } from './h3c_stage_annotations.mjs?v=d4d528502571';
-import { applyExtendClipToTimeline, canGenerativeExtend } from './h3c_generative_extend.mjs?v=1951032d92ef';
-import { closeExtendDialog, formatExtendButtonTooltip, formatPendingExtendBadge, openExtendDialog } from './h3c_extend_dialog.mjs?v=aa9fd659cbbc';
+import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=36ce8d562d9d';
+import { TimelineIndex } from './h3c_timeline_index.mjs?v=06955c289ab8';
+import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=42115f00dcc6';
+import { normalizeVisualBoxes } from './h3c_stage_annotations.mjs?v=d3da7e713b25';
+import { applyExtendClipToTimeline, canGenerativeExtend } from './h3c_generative_extend.mjs?v=646d2f58e74f';
+import { closeExtendDialog, formatExtendButtonTooltip, formatPendingExtendBadge, openExtendDialog } from './h3c_extend_dialog.mjs?v=13ded7ee119b';
 import { formatTriggerWordsNotice, hasActiveStillJob, hasStillData, hasStillImageCapability, unwiredReferenceGroups } from './h3c_timeline_sockets.mjs?v=ee9372d4ee7a';
 import { describeContinuityLoraBadge, findContinuityWeight } from './h3c_continuity_weights.mjs?v=b02ef5521e06';
 import {
@@ -103,7 +103,7 @@ function clipRenderStamp(entry) {
   if (!active || (!active.filename && !active.download_url)) return '';
   return `${stackFile ? 'stack' : 'base'}:${active.download_url ?? active.filename ?? ''}:${active.subfolder ?? ''}:${active.v ?? ''}:${entry?.created ?? ''}:${entry?.take ?? ''}`;
 }
-import { commitWithUndoToast, markCommittedNumberInput } from './h3c_history.mjs?v=a95ce4ce3274';
+import { commitWithUndoToast, markCommittedNumberInput } from './h3c_history.mjs?v=1a2630e754ae';
 import {
   BRIDGE_COPY,
   CACHED_REF_COPY,
@@ -124,12 +124,12 @@ import {
   extractClipAttributes,
   openPasteAttributesDialog,
   selectedBoxIndices,
-} from './h3c_bulk_inspector.mjs?v=6082030956fb';
+} from './h3c_bulk_inspector.mjs?v=4b6efd2827b4';
 import {
   applyClipRetimeEdit,
   commitCustomSpeedInput,
   syncCommittedSpeedInput,
-} from './h3c_retime_controls.mjs?v=e85ac5b20e7b';
+} from './h3c_retime_controls.mjs?v=4cd1e99ede89';
 
 export { MAX_TAKES, H3_MODE_LABELS, describeH3Mode };
 
@@ -6761,7 +6761,8 @@ export class TimelineEditor {
     const perPixel = span / (this.trackEl.getBoundingClientRect().width || 1);
     const geom = this._compactGeometryController(span);
     const baseLengths = this.state.boxes.map((_, i) => model.visibleFrames(this.state, i));
-    const initEdge = edge === 'left' ? initStart : initStart + (initOut - initIn);
+    const initVis = model.visibleFrames(this.state, index);
+    const initEdge = edge === 'left' ? initStart : initStart + initVis;
     let playheadCleared = !Number.isFinite(this.playheadFrame) || Math.round(this.playheadFrame) !== Math.round(initEdge);
     let pendingTrim = null;
     let mutatedStyle = false;
@@ -6783,15 +6784,18 @@ export class TimelineEditor {
         if (snap.guide !== null) delta += Math.round(snap.frame - edgeGlobal);
       }
       const trial = structuredClone(this.state);
-      const res = model.trimClip(trial, index, edge === 'left' ? { trim_in: initIn + delta } : { trim_out: initOut + delta });
-      pendingTrim = edge === 'left' ? { trim_in: res.trim_in } : { trim_out: res.trim_out };
+      const res = model.trimClipByTimelineDelta(trial, index, edge, delta);
+      pendingTrim = res.trimArgs;
       const nextLengths = [...baseLengths];
       nextLengths[index] = res.visible;
       geom.apply(nextLengths);
       mutatedStyle = true;
     }, () => {
       this.span = null;
-      const changed = pendingTrim && (edge === 'left' ? pendingTrim.trim_in !== initIn : pendingTrim.trim_out !== initOut);
+      const changed = pendingTrim && (
+        (pendingTrim.trim_in !== undefined && pendingTrim.trim_in !== initIn)
+        || (pendingTrim.trim_out !== undefined && pendingTrim.trim_out !== initOut)
+      );
       if (changed) {
         this.host.undoStep?.();
         model.trimClip(this.state, index, pendingTrim);
@@ -6827,8 +6831,10 @@ export class TimelineEditor {
     const boxEl = boxEls[index] ?? null;
     let pendingDelta = 0;
     this.capture(event, (move) => {
-      const delta = Math.round((move.clientX - startX) * perPixel);
-      pendingDelta = Math.max(-initIn, Math.min(rendered - initOut, delta));
+      const timelineDelta = Math.round((move.clientX - startX) * perPixel);
+      const trial = structuredClone(this.state);
+      const res = model.slipClipByTimelineDelta(trial, index, timelineDelta);
+      pendingDelta = res.delta;
       boxEl?.classList?.add('is-slipping');
     }, () => {
       this.span = null;
@@ -7095,12 +7101,14 @@ export class TimelineEditor {
     if (this.readOnly.length || this.promptDraftsReady?.() === false) return;
     const idx = this.state.boxes.findIndex((b) => b.id === boxId);
     if (idx < 0 || !this.isClipRendered(idx)) return;
+    const mapped = model.visualEdgeValueToTrimArgs(this.state, idx, edge, nextVal);
+    if (!mapped.changed) return;
     const box = this.state.boxes[idx];
     const rendered = model.renderedFrames(this.state, idx);
     const prevIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
     const prevOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
     this.host.undoStep?.();
-    const res = model.trimClip(this.state, idx, edge === 'left' ? { trim_in: nextVal } : { trim_out: nextVal });
+    const res = model.trimClip(this.state, idx, mapped.trimArgs);
     if (res.trim_in !== prevIn || res.trim_out !== prevOut) {
       this.commit();
       this.host.undoStep?.();
@@ -7964,18 +7972,17 @@ export class TimelineEditor {
           },
           hintKind: 'trim',
           isDisabled: () => this.readOnly.length > 0,
-          getMin: () => 0,
+          getMin: () => {
+            const curIdx = this.state.boxes.findIndex((b) => b.id === boxId);
+            return curIdx >= 0 ? model.visualEdgeTrimBounds(this.state, curIdx).left.min : 0;
+          },
           getMax: () => {
             const curIdx = this.state.boxes.findIndex((b) => b.id === boxId);
-            if (curIdx < 0) return 0;
-            const curBox = this.state.boxes[curIdx];
-            const total = model.renderedFrames(this.state, curIdx);
-            const curOut = Number.isInteger(curBox.trim_out) ? Math.min(total, curBox.trim_out) : total;
-            return Math.max(0, curOut - 1);
+            return curIdx >= 0 ? model.visualEdgeTrimBounds(this.state, curIdx).left.max : 0;
           },
           getValue: () => {
-            const curBox = this.state.boxes.find((b) => b.id === boxId);
-            return Number.isInteger(curBox?.trim_in) && curBox.trim_in > 0 ? curBox.trim_in : 0;
+            const curIdx = this.state.boxes.findIndex((b) => b.id === boxId);
+            return curIdx >= 0 ? model.visualEdgeTrimBounds(this.state, curIdx).left.value : 0;
           },
           step: 1,
           coarseStep: 10,
@@ -7985,10 +7992,9 @@ export class TimelineEditor {
             const curIdx = this.state.boxes.findIndex((b) => b.id === boxId);
             if (curIdx > 0 && this.isClipRendered(curIdx - 1)) {
               this.nudgeSeamSlide(this.state.boxes[curIdx - 1].id, boxId, delta);
-            } else {
-              const curBox = this.state.boxes[curIdx];
-              const curIn = Number.isInteger(curBox?.trim_in) && curBox.trim_in > 0 ? curBox.trim_in : 0;
-              this.nudgeClipTrim(boxId, 'left', curIn + delta * 10);
+            } else if (curIdx >= 0) {
+              const cur = model.visualEdgeTrimBounds(this.state, curIdx).left.value;
+              this.nudgeClipTrim(boxId, 'left', cur + delta * 10);
             }
           },
         });
@@ -8005,20 +8011,16 @@ export class TimelineEditor {
           hintKind: 'trim',
           isDisabled: () => this.readOnly.length > 0,
           getMin: () => {
-            const curBox = this.state.boxes.find((b) => b.id === boxId);
-            const curIn = Number.isInteger(curBox?.trim_in) && curBox.trim_in > 0 ? curBox.trim_in : 0;
-            return curIn + 1;
+            const curIdx = this.state.boxes.findIndex((b) => b.id === boxId);
+            return curIdx >= 0 ? model.visualEdgeTrimBounds(this.state, curIdx).right.min : 1;
           },
           getMax: () => {
             const curIdx = this.state.boxes.findIndex((b) => b.id === boxId);
-            return curIdx >= 0 ? model.renderedFrames(this.state, curIdx) : 1;
+            return curIdx >= 0 ? model.visualEdgeTrimBounds(this.state, curIdx).right.max : 1;
           },
           getValue: () => {
             const curIdx = this.state.boxes.findIndex((b) => b.id === boxId);
-            if (curIdx < 0) return 0;
-            const curBox = this.state.boxes[curIdx];
-            const total = model.renderedFrames(this.state, curIdx);
-            return Number.isInteger(curBox.trim_out) ? Math.min(total, curBox.trim_out) : total;
+            return curIdx >= 0 ? model.visualEdgeTrimBounds(this.state, curIdx).right.value : 0;
           },
           step: 1,
           coarseStep: 10,
@@ -8028,11 +8030,9 @@ export class TimelineEditor {
             const curIdx = this.state.boxes.findIndex((b) => b.id === boxId);
             if (curIdx >= 0 && curIdx + 1 < this.state.boxes.length && this.isClipRendered(curIdx + 1)) {
               this.nudgeSeamSlide(boxId, this.state.boxes[curIdx + 1].id, delta);
-            } else {
-              const curBox = this.state.boxes[curIdx];
-              const total = model.renderedFrames(this.state, curIdx);
-              const curOut = Number.isInteger(curBox?.trim_out) ? Math.min(total, curBox.trim_out) : total;
-              this.nudgeClipTrim(boxId, 'right', curOut + delta * 10);
+            } else if (curIdx >= 0) {
+              const cur = model.visualEdgeTrimBounds(this.state, curIdx).right.value;
+              this.nudgeClipTrim(boxId, 'right', cur + delta * 10);
             }
           },
         });
@@ -8141,21 +8141,15 @@ export class TimelineEditor {
         isDisabled: () => this.readOnly.length > 0,
         getMin: () => {
           const lIdx = this.state.boxes.findIndex((b) => b.id === leftBoxId);
-          if (lIdx < 0) return 0;
-          const curBox = this.state.boxes[lIdx];
-          const curIn = Number.isInteger(curBox.trim_in) && curBox.trim_in > 0 ? curBox.trim_in : 0;
-          return curIn + 1;
+          return lIdx >= 0 ? model.visualEdgeTrimBounds(this.state, lIdx).right.min : 0;
         },
         getMax: () => {
           const lIdx = this.state.boxes.findIndex((b) => b.id === leftBoxId);
-          return lIdx >= 0 ? model.renderedFrames(this.state, lIdx) : 1;
+          return lIdx >= 0 ? model.visualEdgeTrimBounds(this.state, lIdx).right.max : 1;
         },
         getValue: () => {
           const lIdx = this.state.boxes.findIndex((b) => b.id === leftBoxId);
-          if (lIdx < 0) return 0;
-          const curBox = this.state.boxes[lIdx];
-          const total = model.renderedFrames(this.state, lIdx);
-          return Number.isInteger(curBox.trim_out) ? Math.min(total, curBox.trim_out) : total;
+          return lIdx >= 0 ? model.visualEdgeTrimBounds(this.state, lIdx).right.value : 0;
         },
         step: 1,
         coarseStep: 10,
