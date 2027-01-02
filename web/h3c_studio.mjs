@@ -35,7 +35,7 @@ import {createConfirmDialog, createPromptDialog, openConfirmDialog} from './h3c_
 import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=0bfe6bac6bbe';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
 import {StageTransport} from './h3c_transport.mjs?v=1027280ab8eb';
-import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=bf29e62fcb80';
+import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=ad0b125a4025';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=d4d528502571';
 import {StoryboardView} from './h3c_storyboard_view.mjs?v=f277e3b09179';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=f47d5c069896';
@@ -6863,8 +6863,17 @@ export class Studio {
         this.closeStageBoxOverlay();
       }
     }
+    if (this.patchInspector?._maskOpen && this.patchInspector?._maskDirty) {
+      const samePatch = target.kind === 'patch'
+        && this.patchInspector.target?.boxId === target.boxId
+        && this.patchInspector.target?.patchId === target.patchId;
+      if (!samePatch) {
+        this.patchInspector._requestMaskExit?.({type: 'inspect', target});
+        return;
+      }
+    }
     if (target.kind !== 'patch' && this.patchInspector?._maskOpen) {
-      this.patchInspector.closeMaskEditor({restoreFocus: false});
+      this.patchInspector.closeMaskEditor({restoreFocus: false, force: true});
     }
     this.inspectorTarget = target;
     if (this.host?.editor) {
@@ -12490,6 +12499,11 @@ export class Studio {
       }
     }
     if (action) {
+      if (this.patchInspector?._maskOpen) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
       event.preventDefault();
       event.stopPropagation();
       this.host?.[action]();
@@ -14440,7 +14454,7 @@ export class Studio {
     if (!this.stage) return false;
     this._resetActiveViewerZoom?.({ emit: false });
     if (this.patchInspector?._maskOpen) {
-      this.patchInspector.closeMaskEditor({ restoreFocus: false, keepBaseTake: Boolean(config.forceBaseTake) });
+      this.patchInspector.closeMaskEditor({ restoreFocus: false, keepBaseTake: Boolean(config.forceBaseTake), force: true });
     }
     if (this._stageAnnotations?.isOpen?.()) {
       this._stageAnnotations.close();
@@ -14510,7 +14524,7 @@ export class Studio {
       closed = true;
     }
     if (this.patchInspector?._maskOpen) {
-      this.patchInspector.closeMaskEditor({ restoreFocus });
+      this.patchInspector.closeMaskEditor({ restoreFocus, force: true });
       closed = true;
     }
     if (this._forceBaseTake) {
