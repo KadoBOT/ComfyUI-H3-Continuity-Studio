@@ -8,8 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { findAll, installDom } from './fake_dom.mjs';
 import * as model from '../../web/h3c_timeline_model.mjs?v=a8d94bf08c82';
 import { EditHistory } from '../../web/h3c_history.mjs?v=74751a8609f1';
-import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs?v=326b35693a27';
-import { Studio } from '../../web/h3c_studio.mjs?v=5c355c8117b7';
+import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs?v=63836cb34831';
+import { Studio } from '../../web/h3c_studio.mjs?v=966f9966605f';
 import {
   STYLE_ID,
   analyzeSequencePacing,
@@ -432,12 +432,25 @@ test('Interactive Rough-Cut Advisor modal: KPIs, SVG rhythm chart, audition h3c-
   editor.statusById = new Map(editor.status.boxes.map((b) => [b.id, b]));
   editor.stale = false;
 
-  // Verify ExpandedTimeline top bar has our minimal 1-button mount!
+  // Verify ExpandedTimeline top bar no longer mounts the standalone Rough-Cut button (moved to shared Assistants menu)
   const et = editor.expandedTimeline;
   body.append(et.root);
   et.setActive(true);
   const toolbarBtn = findAll(et.controlBar, (n) => n.dataset?.action === 'open-rough-cut-advisor')[0];
-  assert.ok(toolbarBtn, 'ExpandedTimeline top controlBar mounts Rough-Cut toolbar button');
+  assert.equal(toolbarBtn, undefined, 'ExpandedTimeline controlBar omits standalone Rough-Cut button');
+
+  // Verify Compact Timeline direct launch via editor.openRoughCutAdvisor({ opener }) + focus restoration
+  const compactOpener = document.createElement('button');
+  body.append(compactOpener);
+  const compactPromise = editor.openRoughCutAdvisor({ opener: compactOpener });
+  const compactDialog = findAll(body, (n) => n.tagName === 'DIALOG' && n.classList.contains('h3crc-dialog'))[0];
+  assert.ok(compactDialog && compactDialog.open, 'Rough-Cut Advisor opens directly from Compact Timeline');
+  const closeBtn = findAll(compactDialog, (n) => n.classList?.contains('h3crc-close') || n.dataset?.action === 'cancel-rough-cut')[0];
+  assert.ok(closeBtn, 'Rough-Cut Advisor has close button');
+  closeBtn.click();
+  const compactRes = await compactPromise;
+  assert.equal(compactRes?.action, 'cancel', 'Cancel dismisses Rough-Cut Advisor without applying');
+  assert.equal(document.activeElement, compactOpener, 'Close restores focus to Compact Timeline opener');
 
   const playEvents = [];
   body.addEventListener('h3c-play-region', (ev) => playEvents.push(ev.detail));
@@ -581,6 +594,23 @@ test('W3C window -> document capture-phase Escape & document.body shortcut isola
   assert.equal(editor.expandedTimeline.active, true, 'ExpandedTimeline remained active underneath');
   assert.equal(winStore.count('keydown'), winCapBefore, 'Zero leaked window keydown listeners after close');
   assert.equal(docStore.count('keydown'), docCapBefore, 'Zero leaked document keydown listeners after close');
+
+  // Also verify launching via studio.openRoughCutAdvisor() in BOTH Expanded and Compact timelines restores focus to Assistants button with 0 leaked capture listeners
+  for (const expanded of [true, false]) {
+    studio.setTimelineExpanded(expanded);
+    const wBefore = winStore.count('keydown');
+    const dBefore = docStore.count('keydown');
+    const studioModalPromise = studio.openRoughCutAdvisor();
+    const studioDialog = findAll(studio.root, (n) => n.tagName === 'DIALOG' && n.classList.contains('h3crc-dialog'))[0];
+    assert.ok(studioDialog && studioDialog.open, `studio.openRoughCutAdvisor opens in ${expanded ? 'Expanded' : 'Compact'} mode`);
+    const studioEsc = dispatchW3CKey(document.body, { key: 'Escape' });
+    assert.equal(studioEsc.defaultPrevented, true);
+    const studioOutcome = await studioModalPromise;
+    assert.equal(studioOutcome.action, 'cancel');
+    assert.equal(document.activeElement, studio.assistantsMenuButton, `Escape restores focus to Assistants button in ${expanded ? 'Expanded' : 'Compact'} mode`);
+    assert.equal(winStore.count('keydown'), wBefore, `Zero leaked window keydown listeners (${expanded ? 'Expanded' : 'Compact'})`);
+    assert.equal(docStore.count('keydown'), dBefore, `Zero leaked document keydown listeners (${expanded ? 'Expanded' : 'Compact'})`);
+  }
 });
 
 test('Modal live Speech Pad input recalculation, Clear/Select all, protected outliers, inline video preview & destroy cleanup', async () => {

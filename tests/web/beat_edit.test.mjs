@@ -6,8 +6,8 @@ import * as tracks from '../../web/h3c_tracks.mjs?v=b260649e5924';
 import {analyse, beatTimes} from '../../web/h3c_waveform.mjs?v=162256e10b5b';
 import {captureWindows, sourceOrigin} from '../../web/h3c_audio_windows.mjs?v=79c2a7cb0963';
 import {TimelineHistory} from '../../web/h3c_history.mjs?v=74751a8609f1';
-import {AudioLanes} from '../../web/h3c_audio_lanes.mjs?v=3cd12c1b8629';
-import {TrackEditor} from '../../web/h3c_track_editor.mjs?v=0dac4b827d31';
+import {AudioLanes} from '../../web/h3c_audio_lanes.mjs?v=a10d04ea4f6e';
+import {TrackEditor} from '../../web/h3c_track_editor.mjs?v=e497c2f4992c';
 import {OverlapInspector} from '../../web/h3c_overlap_inspector.mjs?v=5c13ea8d3974';
 import {
   STYLE_ID,
