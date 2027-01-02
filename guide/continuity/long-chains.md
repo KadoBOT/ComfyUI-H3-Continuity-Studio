@@ -175,7 +175,7 @@ Changing **Context noise**, **Guide from the last frame**, **Audio continuation*
 
 ### Continuity weight status badges in Studio
 
-When Studio loads the LoRA library via `GET /h3c/loras`, the server attaches a `continuity_weights` array from `h3_continuity/weights/manifest.json` reporting on-disk availability, SHA-256 verification (`sha256_verified`), `compatible_nodes`, and `external_status` (including `"local_installed"` when an external LoRA without a manifest SHA-256 is detected locally in `ComfyUI/models/loras/`). Studio displays these status indicators in three places:
+When Studio loads the LoRA library via `GET /h3c/loras`, the server attaches a `continuity_weights` array from `h3_continuity/weights/manifest.json` reporting on-disk availability, SHA-256 verification (`sha256_verified`), `compatible_nodes`, `recipe`, `download_url`, `storage_note`, and `external_status` (including `"local_installed"` when an external LoRA without a manifest SHA-256 is detected locally in `ComfyUI/models/loras/`). Studio displays these status indicators in three places:
 
 - **Project settings → Long continuing chains:** Shows a status badge beside **VAE round-trip calibrator** for `h3_vae_roundtrip_calibrator_v1.safetensors`: **`Verified`** (installed in `h3_continuity/weights/` and SHA-256 matched), **`Unverified`** (present on disk, SHA-256 mismatch), or **`Missing`**.
 - **Clip Continuity → LoRA overrides:** Each matching continuity LoRA row displays an inline badge, and a shared interactive **`Continuity weights:`** chip strip below the list shows clickable chips for `Seam LoRA`, `Anti-burn LoRA`, and `Seam adapter` (`h3_seam_transition_adapter_v1.safetensors`).
@@ -183,8 +183,8 @@ When Studio loads the LoRA library via `GET /h3c/loras`, the server attaches a `
 
 Clicking or activating any chip toggles an inline detail popover (dismissible with `Escape` or an outside click) displaying:
 
-- **Metadata and setup status:** Storage (`Bundled` or `External`), file size, SHA-256 / `local_sha256` prefix, filename, a tone-styled setup notice (explaining whether a bundled LoRA is only in `h3_continuity/weights/` or installed in `ComfyUI/models/loras/`), and `Compatible nodes`.
-- **Copy actions:** **Copy source path** / **Copy path** and **Copy recipe** (when a training recipe is configured) with polite clipboard feedback.
+- **Metadata and setup status:** Storage (`Bundled` or `External`), file size, SHA-256 / `local_sha256` prefix, filename, a tone-styled setup notice (explaining whether a bundled LoRA is only in `h3_continuity/weights/` or installed in `ComfyUI/models/loras/`, and surfacing published `download_url` and `storage_note` guidance for uninstalled external weights), and `Compatible nodes`.
+- **Copy actions:** **Copy source path** / **Copy path**, **Copy download URL** (when an HTTP(S) `download_url` is published), and **Copy recipe** (when a training recipe is configured) with polite clipboard feedback.
 - **Quick-add (`Add to clip` / `Add to selected clips`):** Shown only for `dit_lora` entries (hidden for `seam_adapter`, which is loaded by `H3C_ContinuityProtection` / `H3C_SeamLatentPolish` rather than `lora_overrides`) and enabled only when the LoRA is installed in `ComfyUI/models/loras/` and the current selection is editable and includes at least one eligible clip (not read-only, imported, or freeze-frame). Quick-add preserves each eligible clip's existing `lora_overrides` stack (including custom strengths on mixed multi-clip selections) and skips clips that already contain that LoRA instead of adding duplicates; in Bulk Inspector, **Add shared LoRA** on mixed selections remains a separate explicit replace action.
 
 | Badge | Meaning |

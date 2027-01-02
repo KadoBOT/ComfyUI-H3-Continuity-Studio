@@ -32,16 +32,22 @@ class ContinuityWeightsDiscoveryTest(unittest.TestCase):
             self.assertEqual(item["version"], spec["version"])
             self.assertEqual(item["storage"], spec["storage"])
             self.assertEqual(item["compatible_nodes"], spec["compatible_nodes"])
+            self.assertEqual(item["recipe"], spec["recipe"])
             if spec["storage"] == "bundled":
                 self.assertTrue(item["available"], f"Bundled weight {filename} should exist on disk")
                 self.assertEqual(item["size_bytes"], spec["size_bytes"])
                 self.assertEqual(item["sha256"], spec["sha256"])
                 self.assertTrue(item["sha256_verified"], f"Bundled weight {filename} digest should verify")
                 self.assertNotIn("external_status", item)
+                self.assertNotIn("download_url", item)
+                self.assertNotIn("storage_note", item)
             else:
                 self.assertFalse(item["available"])
                 self.assertFalse(item["sha256_verified"])
                 self.assertEqual(item["external_status"], spec["external_status"])
+                self.assertIn("download_url", item)
+                self.assertEqual(item["download_url"], spec["download_url"])
+                self.assertEqual(item["storage_note"], spec["storage_note"])
 
     def test_temp_manifest_handles_missing_corrupted_and_external_installed(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -603,6 +609,97 @@ class ContinuityWeightsDiscoveryTest(unittest.TestCase):
                 self.assertEqual(len(listed), 1)
                 self.assertEqual(listed[0]["filename"], fname)
                 self.assertTrue(listed[0]["available"])
+
+    def test_serializes_recipe_download_url_storage_note_and_normalizes_malformed_values(self):
+        weights_manifest.clear_caches()
+        self.addCleanup(weights_manifest.clear_caches)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            custom_bytes = b"custom-bundled-lora"
+            (root / "h3_custom_bundled_v1.safetensors").write_bytes(custom_bytes)
+
+            manifest = {
+                "manifest_version": 1,
+                "artifacts": {
+                    "h3_custom_bundled_v1.safetensors": {
+                        "filename": "h3_custom_bundled_v1.safetensors",
+                        "kind": "dit_lora",
+                        "version": "v1",
+                        "storage": "bundled",
+                        "recipe": "  configs/training/custom_bundled.yaml  ",
+                        "storage_note": "  Custom bundled note  ",
+                        "compatible_nodes": ["H3C_ClipLoraRouter"],
+                        "size_bytes": len(custom_bytes),
+                        "sha256": hashlib.sha256(custom_bytes).hexdigest(),
+                    },
+                    "h3_published_external_v1.safetensors": {
+                        "filename": "h3_published_external_v1.safetensors",
+                        "kind": "dit_lora",
+                        "version": "v1",
+                        "storage": "external",
+                        "external_status": "published",
+                        "recipe": " configs/training/custom_external.yaml ",
+                        "download_url": "  https://huggingface.co/example/h3_published_external_v1.safetensors  ",
+                        "storage_note": "  Sync from release bucket into models/loras/.  ",
+                        "compatible_nodes": ["H3C_ContinuationModel", "H3C_ClipLoraRouter"],
+                        "size_bytes": 12345678,
+                        "sha256": "a" * 64,
+                    },
+                    "h3_malformed_external_v1.safetensors": {
+                        "filename": "h3_malformed_external_v1.safetensors",
+                        "kind": "dit_lora",
+                        "version": "v1",
+                        "storage": "external",
+                        "external_status": "unpublished",
+                        "recipe": ["not", "a", "string"],
+                        "download_url": 12345,
+                        "storage_note": "   ",
+                        "compatible_nodes": ["H3C_ClipLoraRouter"],
+                    },
+                    "h3_malformed_bundled_v1.safetensors": {
+                        "filename": "h3_malformed_bundled_v1.safetensors",
+                        "kind": "dit_lora",
+                        "version": "v1",
+                        "storage": "bundled",
+                        "recipe": "   ",
+                        "download_url": "   ",
+                        "storage_note": {"bad": True},
+                        "compatible_nodes": ["H3C_ClipLoraRouter"],
+                    },
+                },
+            }
+            (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+            by_name = {
+                item["filename"]: item
+                for item in weights_manifest.list_continuity_weights(weights_dir=root)
+            }
+
+            bundled = by_name["h3_custom_bundled_v1.safetensors"]
+            self.assertEqual(bundled["recipe"], "configs/training/custom_bundled.yaml")
+            self.assertEqual(bundled["storage_note"], "Custom bundled note")
+            self.assertNotIn("download_url", bundled)
+
+            published = by_name["h3_published_external_v1.safetensors"]
+            self.assertEqual(published["recipe"], "configs/training/custom_external.yaml")
+            self.assertEqual(
+                published["download_url"],
+                "https://huggingface.co/example/h3_published_external_v1.safetensors",
+            )
+            self.assertEqual(published["storage_note"], "Sync from release bucket into models/loras/.")
+
+            malformed_ext = by_name["h3_malformed_external_v1.safetensors"]
+            self.assertNotIn("recipe", malformed_ext)
+            self.assertNotIn("storage_note", malformed_ext)
+            self.assertIn("download_url", malformed_ext)
+            self.assertIsNone(malformed_ext["download_url"])
+
+            malformed_bundled = by_name["h3_malformed_bundled_v1.safetensors"]
+            self.assertNotIn("recipe", malformed_bundled)
+            self.assertNotIn("storage_note", malformed_bundled)
+            self.assertIn("download_url", malformed_bundled)
+            self.assertIsNone(malformed_bundled["download_url"])
 
 
 if __name__ == "__main__":

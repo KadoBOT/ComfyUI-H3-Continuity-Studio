@@ -230,6 +230,22 @@ function findInstalledLoraName(installedLoras, filename) {
   return null;
 }
 
+function normalizeOptionalText(raw) {
+  return typeof raw === 'string' ? raw.trim() : '';
+}
+
+function normalizeHttpUrl(raw) {
+  const trimmed = normalizeOptionalText(raw);
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    return trimmed;
+  } catch {
+    return '';
+  }
+}
+
 function resolveWeightRecipe(weight) {
   if (typeof weight?.recipe === 'string' && weight.recipe.trim()) {
     return weight.recipe.trim();
@@ -238,7 +254,12 @@ function resolveWeightRecipe(weight) {
   return DEFAULT_RECIPES[base] ?? '';
 }
 
-function describeSetupNotice(item, { isMissingFromLoras = false, recipe = '' } = {}) {
+function describeSetupNotice(item, {
+  isMissingFromLoras = false,
+  recipe = '',
+  downloadUrl = '',
+  storageNote = '',
+} = {}) {
   const storage = item?.storage || 'bundled';
   if (item?.kind === 'seam_adapter') {
     if (item.available && item.sha256_verified) {
@@ -266,9 +287,17 @@ function describeSetupNotice(item, { isMissingFromLoras = false, recipe = '' } =
   }
   if (storage === 'external') {
     const status = item.external_status || 'unpublished';
-    return recipe
-      ? `External weight (${status}) not installed in models/loras/. Train locally with ${recipe} or copy into models/loras/.`
-      : `External weight (${status}) not installed in models/loras/. Copy into models/loras/ to use as a per-clip override.`;
+    let base;
+    if (downloadUrl && recipe) {
+      base = `External weight (${status}) not installed in models/loras/. Download from ${downloadUrl}, train locally with ${recipe}, or copy into models/loras/.`;
+    } else if (downloadUrl) {
+      base = `External weight (${status}) not installed in models/loras/. Download from ${downloadUrl} or copy into models/loras/.`;
+    } else if (recipe) {
+      base = `External weight (${status}) not installed in models/loras/. Train locally with ${recipe} or copy into models/loras/.`;
+    } else {
+      base = `External weight (${status}) not installed in models/loras/. Copy into models/loras/ to use as a per-clip override.`;
+    }
+    return storageNote ? `${base} ${storageNote}` : base;
   }
   return 'Bundled weight is missing from h3_continuity/weights/.';
 }
@@ -294,6 +323,8 @@ export function listContinuityLoraSummaries(weights, {
     const storage = item.storage || 'bundled';
     const recipe = resolveWeightRecipe(item);
     const recipeCommand = recipe ? `python -m tools.training train --config ${recipe}` : '';
+    const downloadUrl = normalizeHttpUrl(item.download_url);
+    const storageNote = normalizeOptionalText(item.storage_note);
     const sourcePath = storage === 'bundled'
       ? `h3_continuity/weights/${item.filename}`
       : `models/loras/${installedName || item.filename}`;
@@ -324,8 +355,10 @@ export function listContinuityLoraSummaries(weights, {
       compatibleNodes,
       recipe,
       recipeCommand,
+      downloadUrl,
+      storageNote,
       sourcePath,
-      setupNotice: describeSetupNotice(item, { isMissingFromLoras, recipe }),
+      setupNotice: describeSetupNotice(item, { isMissingFromLoras, recipe, downloadUrl, storageNote }),
       canQuickAdd: Boolean(!isAdapter && inModelsLoras),
       tone: badge?.tone ?? 'warn',
       statusLabel,

@@ -535,6 +535,20 @@ def list_continuity_weights(
         storage = str(entry.get("storage") or "bundled")
         raw_sha256 = entry.get("sha256")
         expected_sha256 = raw_sha256.strip() if isinstance(raw_sha256, str) and raw_sha256.strip() else None
+        raw_recipe = entry.get("recipe")
+        recipe = raw_recipe.strip() if isinstance(raw_recipe, str) and raw_recipe.strip() else None
+        raw_download_url = entry.get("download_url")
+        download_url = (
+            raw_download_url.strip()
+            if isinstance(raw_download_url, str) and raw_download_url.strip()
+            else None
+        )
+        raw_storage_note = entry.get("storage_note")
+        storage_note = (
+            raw_storage_note.strip()
+            if isinstance(raw_storage_note, str) and raw_storage_note.strip()
+            else None
+        )
         raw_compatible = entry.get("compatible_nodes")
         compatible_nodes = (
             [item for item in raw_compatible if isinstance(item, str)]
@@ -586,11 +600,17 @@ def list_continuity_weights(
             "sha256": expected_sha256,
             "sha256_verified": sha256_verified,
         }
+        if recipe is not None:
+            record["recipe"] = recipe
         if storage == "external" or "external_status" in entry:
             external_status = entry.get("external_status")
             if storage == "external" and available and not expected_sha256:
                 external_status = "local_installed"
             record["external_status"] = external_status
+        if storage == "external" or "download_url" in entry:
+            record["download_url"] = download_url
+        if storage_note is not None:
+            record["storage_note"] = storage_note
         if local_sha256 is not None:
             record["local_sha256"] = local_sha256
         results.append(record)

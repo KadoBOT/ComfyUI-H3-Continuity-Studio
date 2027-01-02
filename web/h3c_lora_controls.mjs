@@ -2,7 +2,7 @@
 // H3C_ClipLoraRouter status banner for single-clip and bulk inspectors.
 // Zero ComfyUI imports so Node DOM tests run directly with tests/web/fake_dom.mjs.
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
-import { listContinuityLoraSummaries } from './h3c_continuity_weights.mjs?v=83d56831e039';
+import { listContinuityLoraSummaries } from './h3c_continuity_weights.mjs?v=62a41253e0c3';
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -235,11 +235,13 @@ export function createContinuityWeightCatalog({
   const popActions = el('div', 'h3ct-lora-weight-popover-actions');
   const copyPathBtn = el('button', 'h3ct-button h3ct-lora-weight-action', 'Copy source path');
   copyPathBtn.type = 'button';
+  const copyDownloadBtn = el('button', 'h3ct-button h3ct-lora-weight-action', 'Copy download URL');
+  copyDownloadBtn.type = 'button';
   const copyRecipeBtn = el('button', 'h3ct-button h3ct-lora-weight-action', 'Copy recipe');
   copyRecipeBtn.type = 'button';
   const quickAddBtn = el('button', 'h3ct-button h3ct-lora-weight-action h3ct-lora-weight-add', addButtonLabel);
   quickAddBtn.type = 'button';
-  popActions.append(copyPathBtn, copyRecipeBtn, quickAddBtn);
+  popActions.append(copyPathBtn, copyDownloadBtn, copyRecipeBtn, quickAddBtn);
 
   const copyFeedbackEl = el('div', 'h3ct-lora-weight-popover-feedback');
   copyFeedbackEl.setAttribute('aria-live', 'polite');
@@ -373,6 +375,11 @@ export function createContinuityWeightCatalog({
     setText(copyPathBtn, pathLabel);
     copyPathBtn.title = `Copy ${active.sourcePath}`;
 
+    copyDownloadBtn.hidden = !active.downloadUrl;
+    if (active.downloadUrl) {
+      copyDownloadBtn.title = `Copy ${active.downloadUrl}`;
+    }
+
     copyRecipeBtn.hidden = !active.recipeCommand;
     if (active.recipeCommand) {
       copyRecipeBtn.title = `Copy ${active.recipeCommand}`;
@@ -400,6 +407,14 @@ export function createContinuityWeightCatalog({
     if (!active) return;
     const ok = await copyTextToClipboard(active.sourcePath, onCopy);
     showFeedback(ok ? `Copied ${active.sourcePath}` : `Path: ${active.sourcePath}`);
+  });
+
+  copyDownloadBtn.addEventListener('click', async (event) => {
+    event?.stopPropagation?.();
+    const active = summaries.find((s) => s.filename === openFilename);
+    if (!active?.downloadUrl) return;
+    const ok = await copyTextToClipboard(active.downloadUrl, onCopy);
+    showFeedback(ok ? `Copied download URL for ${active.shortName}` : active.downloadUrl);
   });
 
   copyRecipeBtn.addEventListener('click', async (event) => {
@@ -492,6 +507,7 @@ export function createContinuityWeightCatalog({
     itemsWrap,
     popoverEl,
     copyPathBtn,
+    copyDownloadBtn,
     copyRecipeBtn,
     quickAddBtn,
     copyFeedbackEl,

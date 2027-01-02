@@ -1437,5 +1437,125 @@ test('createContinuityWeightCatalog copy buttons invoke clipboard callback and e
   catalog.copyRecipeBtn.click();
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(copied[1], 'python -m tools.training train --config configs/training/seam_continuity_lora.yaml');
+  assert.equal(catalog.copyDownloadBtn.hidden, true);
+  catalog.destroy();
+});
+
+test('listContinuityLoraSummaries and popover surface custom recipes, HTTP(S) download URLs, and storage_note while rejecting malformed values', async () => {
+  const { listContinuityLoraSummaries } = await import('../../web/h3c_continuity_weights.mjs');
+  const { createContinuityWeightCatalog } = await import('../../web/h3c_lora_controls.mjs');
+
+  const weights = [
+    {
+      filename: 'h3_custom_published_v1.safetensors',
+      kind: 'dit_lora',
+      storage: 'external',
+      external_status: 'published',
+      available: false,
+      sha256_verified: false,
+      recipe: '  configs/training/custom_published.yaml  ',
+      download_url: '  https://example.com/weights/h3_custom_published_v1.safetensors  ',
+      storage_note: '  Exceeds bundled budget; copy into models/loras/.  ',
+      compatible_nodes: ['H3C_ContinuationModel', 'H3C_ClipLoraRouter'],
+    },
+    {
+      filename: 'h3_http_download_only_v1.safetensors',
+      kind: 'dit_lora',
+      storage: 'external',
+      external_status: 'published',
+      available: false,
+      sha256_verified: false,
+      download_url: 'http://mirror.local/weights/h3_http_download_only_v1.safetensors',
+      compatible_nodes: ['H3C_ClipLoraRouter'],
+    },
+    {
+      filename: 'h3_unsafe_scheme_v1.safetensors',
+      kind: 'dit_lora',
+      storage: 'external',
+      external_status: 'published',
+      available: false,
+      sha256_verified: false,
+      recipe: 42,
+      download_url: 'javascript:alert(1)',
+      storage_note: ['bad'],
+      compatible_nodes: ['H3C_ClipLoraRouter'],
+    },
+    {
+      filename: 'h3_file_scheme_v1.safetensors',
+      kind: 'dit_lora',
+      storage: 'external',
+      external_status: 'unpublished',
+      available: false,
+      sha256_verified: false,
+      download_url: 'file:///etc/passwd',
+      storage_note: '   ',
+      compatible_nodes: ['H3C_ClipLoraRouter'],
+    },
+  ];
+
+  const summaries = listContinuityLoraSummaries(weights, {
+    installedLoras: new Set(),
+    choicesLoaded: true,
+  });
+  const byName = Object.fromEntries(summaries.map((s) => [s.filename, s]));
+
+  // Custom packaged recipe, HTTPS download URL, and storage note are surfaced cleanly.
+  const published = byName['h3_custom_published_v1.safetensors'];
+  assert.equal(published.recipe, 'configs/training/custom_published.yaml');
+  assert.equal(published.recipeCommand, 'python -m tools.training train --config configs/training/custom_published.yaml');
+  assert.equal(published.downloadUrl, 'https://example.com/weights/h3_custom_published_v1.safetensors');
+  assert.equal(published.storageNote, 'Exceeds bundled budget; copy into models/loras/.');
+  assert.match(published.setupNotice, /https:\/\/example\.com\/weights\/h3_custom_published_v1\.safetensors/);
+  assert.match(published.setupNotice, /configs\/training\/custom_published\.yaml/);
+  assert.match(published.setupNotice, /Exceeds bundled budget; copy into models\/loras\/\./);
+
+  // HTTP download URL without recipe is accepted and mentioned in setupNotice.
+  const httpOnly = byName['h3_http_download_only_v1.safetensors'];
+  assert.equal(httpOnly.downloadUrl, 'http://mirror.local/weights/h3_http_download_only_v1.safetensors');
+  assert.equal(httpOnly.recipe, '');
+  assert.equal(httpOnly.recipeCommand, '');
+  assert.match(httpOnly.setupNotice, /http:\/\/mirror\.local\/weights\/h3_http_download_only_v1\.safetensors/);
+
+  // Non-HTTP(S) schemes and non-string metadata are safely rejected/omitted.
+  const unsafe = byName['h3_unsafe_scheme_v1.safetensors'];
+  assert.equal(unsafe.recipe, '');
+  assert.equal(unsafe.recipeCommand, '');
+  assert.equal(unsafe.downloadUrl, '');
+  assert.equal(unsafe.storageNote, '');
+  assert.doesNotMatch(unsafe.setupNotice, /javascript:/);
+
+  const fileScheme = byName['h3_file_scheme_v1.safetensors'];
+  assert.equal(fileScheme.downloadUrl, '');
+  assert.equal(fileScheme.storageNote, '');
+  assert.doesNotMatch(fileScheme.setupNotice, /file:\/\//);
+
+  // Popover renders Copy download URL and Copy recipe for custom published weight, and hides both for unsafe/missing weight.
+  const copied = [];
+  const catalog = createContinuityWeightCatalog({
+    onCopy: async (text) => { copied.push(text); },
+  });
+  catalog.update({ weights, installedLoras: new Set(), choicesLoaded: true });
+
+  const chips = findAll(catalog.root, (n) => n.tagName === 'BUTTON' && n.classList?.contains?.('h3ct-lora-weight-chip'));
+  chips[0].click();
+  assert.equal(catalog.copyDownloadBtn.hidden, false);
+  assert.equal(catalog.copyDownloadBtn.textContent, 'Copy download URL');
+  assert.equal(catalog.copyDownloadBtn.title, 'Copy https://example.com/weights/h3_custom_published_v1.safetensors');
+  assert.equal(catalog.copyRecipeBtn.hidden, false);
+
+  catalog.copyDownloadBtn.click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(copied[0], 'https://example.com/weights/h3_custom_published_v1.safetensors');
+  assert.equal(catalog.copyFeedbackEl.hidden, false);
+  assert.match(catalog.copyFeedbackEl.textContent, /Copied download URL/);
+
+  catalog.copyRecipeBtn.click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(copied[1], 'python -m tools.training train --config configs/training/custom_published.yaml');
+
+  // Switching to unsafe scheme entry hides Copy download URL and Copy recipe.
+  chips[2].click();
+  assert.equal(catalog.copyDownloadBtn.hidden, true);
+  assert.equal(catalog.copyRecipeBtn.hidden, true);
   catalog.destroy();
 });
