@@ -1,6 +1,6 @@
 // Pro NLE Match-Frame & 1-Click Playhead Continuity Frame Capture ("Grab to Pictures / Cast / Next Clip Guide / Fix Frame").
 // Zero ComfyUI imports: pure DOM + timeline/tracks/shot-preview helpers so it runs cleanly in both browsers and Node tests.
-import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
+import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {
   formatShortcutHint,
@@ -8,14 +8,14 @@ import {
   loadShortcutPrefs,
   matchesCharacterShortcut,
   normalizeShortcutMode,
-} from './h3c_shortcuts.mjs?v=170573f7fdcc';
-import * as model from './h3c_timeline_model.mjs?v=177f694f0ed8';
-import * as tracks from './h3c_tracks.mjs?v=1d1ca8649681';
-import { addPictures, removePicture } from './h3c_pictures.mjs?v=607a5e22e446';
-import { picturesAt, withLook, withLookPicture, withPin } from './h3c_cast.mjs?v=18a58eb7954e';
-import { applyFrameGuide, frameTargets } from './h3c_shot_preview.mjs?v=177f694f0ed8';
+} from './h3c_shortcuts.mjs?v=62b097868bb8';
+import * as model from './h3c_timeline_model.mjs?v=a8d94bf08c82';
+import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
+import { addPictures, removePicture } from './h3c_pictures.mjs?v=62ec91db3677';
+import { picturesAt, withLook, withLookPicture, withPin } from './h3c_cast.mjs?v=a8b68285b495';
+import { applyFrameGuide, frameTargets } from './h3c_shot_preview.mjs?v=a8d94bf08c82';
 import { acceptSceneAnchor } from './h3c_still_scene.mjs?v=0906bb5de9d7';
-import { decorateIcon, icon } from './h3c_icons.mjs?v=f6b3f1bd27c2';
+import { decorateIcon, icon } from './h3c_icons.mjs?v=614983894ecd';
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 
 export const STYLE_ID = 'h3c-frame-capture-style';
@@ -664,29 +664,28 @@ export function resolveSequenceMatchFrame(state, {
         : seamFrame;
       const prevIdx = tracks.previousIndex(state, boxIndex, bMode === 'edit', trackIndex);
       let underlyingBoxIndex = boxIndex;
-      let underlyingClipFrame = Number.isInteger(boxes[boxIndex].trim_in) && boxes[boxIndex].trim_in > 0
-        ? boxes[boxIndex].trim_in : 0;
+      let underlyingVisibleOffset = 0;
       if (bMode === 'edit' && prevIdx != null) {
         const left = Math.max(0, Math.round(Number(bridge.left) || 0));
         if (bridgeFrame < left) {
           underlyingBoxIndex = prevIdx;
           const prevBox = boxes[prevIdx];
           const prevPlacement = trackIndex.placementById.get(prevBox.id);
-          const prevTrimIn = Number.isInteger(prevBox.trim_in) && prevBox.trim_in > 0 ? prevBox.trim_in : 0;
           const prevVis = prevPlacement ? prevPlacement.end - prevPlacement.start : model.visibleFrames(state, prevIdx);
-          underlyingClipFrame = Math.max(0, prevTrimIn + prevVis - left + bridgeFrame);
+          underlyingVisibleOffset = Math.max(0, prevVis - left + bridgeFrame);
         } else {
           underlyingBoxIndex = boxIndex;
-          const afterTrimIn = Number.isInteger(boxes[boxIndex].trim_in) && boxes[boxIndex].trim_in > 0 ? boxes[boxIndex].trim_in : 0;
-          underlyingClipFrame = afterTrimIn + (bridgeFrame - left);
+          underlyingVisibleOffset = Math.max(0, bridgeFrame - left);
         }
       } else if (prevIdx != null && bridgeFrame < Math.floor(totalBridgeFrames / 2)) {
         underlyingBoxIndex = prevIdx;
-        const prevBox = boxes[prevIdx];
-        const prevTrimIn = Number.isInteger(prevBox.trim_in) && prevBox.trim_in > 0 ? prevBox.trim_in : 0;
         const prevVis = model.visibleFrames(state, prevIdx);
-        underlyingClipFrame = Math.max(0, prevTrimIn + prevVis - 1);
+        underlyingVisibleOffset = Math.max(0, prevVis - 1);
       }
+      const underlyingClipFrame = model.projectClipFrame(state, underlyingBoxIndex, {
+        visibleOffset: underlyingVisibleOffset,
+        stacked: true,
+      }).sourceFrame;
       return {
         kind: 'bridge',
         bridgeBeforeId: beforeId,
@@ -711,30 +710,21 @@ export function resolveSequenceMatchFrame(state, {
   // 2. Single-clip take preview (`view === 'take'` or `'chosen'`)
   if ((view === 'take' || view === 'chosen') && activeBoxId && trackIndex.indexById.has(activeBoxId)) {
     const boxIndex = trackIndex.indexById.get(activeBoxId);
-    const box = boxes[boxIndex];
     const placement = trackIndex.placementById.get(activeBoxId);
-    const trimIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
-    const visible = Math.max(1, model.visibleFrames(state, boxIndex));
-    const rendered = Math.max(visible + trimIn, model.renderedFrames(state, boxIndex));
-
-    let sourceFrame;
-    let visibleFrame;
-    if (Number.isFinite(outputFrame) || Number.isFinite(outputTimeSec)) {
-      const mediaFrame = Number.isFinite(outputFrame)
-        ? Math.max(0, Math.round(outputFrame))
-        : Math.max(0, Math.floor(Math.max(0, outputTimeSec) * rate + 1e-6));
-      if (stacked) {
-        visibleFrame = clamp(mediaFrame, 0, visible - 1);
-        sourceFrame = trimIn + visibleFrame;
-      } else {
-        sourceFrame = clamp(mediaFrame, 0, Math.max(0, rendered - 1));
-        visibleFrame = clamp(sourceFrame - trimIn, 0, visible - 1);
-      }
-    } else {
-      const tf = Number.isFinite(timelineFrame) ? Math.round(timelineFrame) : placement.start;
-      visibleFrame = clamp(tf - placement.start, 0, visible - 1);
-      sourceFrame = trimIn + visibleFrame;
-    }
+    const hasMediaPos = Number.isFinite(outputFrame) || Number.isFinite(outputTimeSec);
+    const mediaFrame = Number.isFinite(outputFrame)
+      ? Math.max(0, Math.round(outputFrame))
+      : (Number.isFinite(outputTimeSec)
+        ? Math.max(0, Math.floor(Math.max(0, outputTimeSec) * rate + 1e-6))
+        : null);
+    const projected = model.projectClipFrame(state, boxIndex, {
+      mediaFrame: hasMediaPos ? mediaFrame : null,
+      visibleOffset: hasMediaPos
+        ? null
+        : ((Number.isFinite(timelineFrame) ? Math.round(timelineFrame) : placement.start) - placement.start),
+      stacked,
+    });
+    const { sourceFrame, visibleFrame } = projected;
     const tf = placement.start + visibleFrame;
     return buildClipOrPatchMatch({
       state,
@@ -743,7 +733,7 @@ export function resolveSequenceMatchFrame(state, {
       sourceFrame,
       visibleFrame,
       timelineFrame: tf,
-      outputFrame: stacked ? visibleFrame : sourceFrame,
+      outputFrame: projected.outputFrame,
       view,
     });
   }
@@ -788,17 +778,17 @@ export function resolveSequenceMatchFrame(state, {
 
   if (chosenPiece.kind === 'insert_bridge') {
     const ib = chosenPiece.ib;
-    const afterBox = boxes[ib.boxIndex];
-    const afterTrimIn = Number.isInteger(afterBox?.trim_in) && afterBox.trim_in > 0 ? afterBox.trim_in : 0;
     let underlyingBoxIndex = ib.boxIndex;
-    let underlyingClipFrame = afterTrimIn;
+    let underlyingVisibleOffset = 0;
     if (ib.prevIndex != null && pieceOffset < Math.floor(ib.frames / 2)) {
       underlyingBoxIndex = ib.prevIndex;
-      const prevBox = boxes[ib.prevIndex];
-      const prevTrimIn = Number.isInteger(prevBox?.trim_in) && prevBox.trim_in > 0 ? prevBox.trim_in : 0;
       const prevVis = model.visibleFrames(state, ib.prevIndex);
-      underlyingClipFrame = Math.max(0, prevTrimIn + prevVis - 1);
+      underlyingVisibleOffset = Math.max(0, prevVis - 1);
     }
+    const underlyingClipFrame = model.projectClipFrame(state, underlyingBoxIndex, {
+      visibleOffset: underlyingVisibleOffset,
+      stacked: true,
+    }).sourceFrame;
     return {
       kind: 'bridge',
       bridgeBeforeId: ib.boxId,
@@ -824,20 +814,20 @@ export function resolveSequenceMatchFrame(state, {
     const bridgeFrame = chosenPiece.sourceStartFrames + pieceOffset;
     const tf = chosenPiece.timelineStart + pieceOffset;
     let underlyingBoxIndex;
-    let underlyingClipFrame;
+    let underlyingVisibleOffset;
     if (tf < eb.seamFrame) {
       underlyingBoxIndex = eb.beforeIndex;
-      const prevBox = boxes[eb.beforeIndex];
       const prevPlacement = seq.trackIndex.placementById.get(eb.beforeId);
-      const prevTrimIn = Number.isInteger(prevBox?.trim_in) && prevBox.trim_in > 0 ? prevBox.trim_in : 0;
-      underlyingClipFrame = prevTrimIn + (tf - prevPlacement.start);
+      underlyingVisibleOffset = Math.max(0, tf - (prevPlacement?.start ?? 0));
     } else {
       underlyingBoxIndex = eb.afterIndex;
-      const afterBox = boxes[eb.afterIndex];
       const afterPlacement = seq.trackIndex.placementById.get(eb.afterId);
-      const afterTrimIn = Number.isInteger(afterBox?.trim_in) && afterBox.trim_in > 0 ? afterBox.trim_in : 0;
-      underlyingClipFrame = afterTrimIn + (tf - afterPlacement.start);
+      underlyingVisibleOffset = Math.max(0, tf - (afterPlacement?.start ?? 0));
     }
+    const underlyingClipFrame = model.projectClipFrame(state, underlyingBoxIndex, {
+      visibleOffset: underlyingVisibleOffset,
+      stacked: true,
+    }).sourceFrame;
     return {
       kind: 'bridge',
       bridgeBeforeId: eb.afterId,
@@ -876,12 +866,12 @@ export function resolveSequenceMatchFrame(state, {
 
   // `chosenPiece.kind === 'box'`
   const boxIndex = seq.trackIndex.indexById.get(chosenPiece.boxId);
-  const box = boxes[boxIndex];
   const placement = seq.trackIndex.placementById.get(chosenPiece.boxId);
   const tf = chosenPiece.timelineStart + pieceOffset;
-  const visibleFrame = tf - placement.start;
-  const trimIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
-  const sourceFrame = trimIn + visibleFrame;
+  const { visibleFrame, sourceFrame } = model.projectClipFrame(state, boxIndex, {
+    visibleOffset: tf - placement.start,
+    stacked: true,
+  });
 
   return buildClipOrPatchMatch({
     state,

@@ -1,19 +1,19 @@
 // Batch still generation: chronological target planning, sequential ImageJobClient runner, and toolbar/dialog UI.
-import * as model from './h3c_timeline_model.mjs?v=177f694f0ed8';
-import * as tracks from './h3c_tracks.mjs?v=1d1ca8649681';
-import {frameTargets, endpointGuide, endpointReference, applyFrameGuide} from './h3c_shot_preview.mjs?v=177f694f0ed8';
-import {preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=122c7ed509a9';
+import * as model from './h3c_timeline_model.mjs?v=a8d94bf08c82';
+import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
+import {frameTargets, endpointGuide, endpointReference, applyFrameGuide} from './h3c_shot_preview.mjs?v=a8d94bf08c82';
+import {preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=72f62dc2d3d7';
 import {acceptSceneAnchor} from './h3c_still_scene.mjs?v=0906bb5de9d7';
-import {preparationOf, requiredAssets} from './h3c_reference_preparation.mjs?v=0a20522b780a';
-import {decorateIcon, setIconLabel} from './h3c_icons.mjs?v=f6b3f1bd27c2';
+import {preparationOf, requiredAssets} from './h3c_reference_preparation.mjs?v=8aa9766feca9';
+import {decorateIcon, setIconLabel} from './h3c_icons.mjs?v=614983894ecd';
 import {hasActiveStillJob, hasStillData, hasStillImageCapability} from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
 import {createLiveAnnouncer} from './h3c_a11y.mjs?v=07682f0adb7b';
 import {openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {stageLabel, formatDuration, estimateRemainingMs, watchStatus} from './h3c_render_watch.mjs?v=778a7265822b';
-import {OPTIONAL_SOCKET_COPY, formatUserError, missingSocketFromError, unwiredSocketError} from './h3c_copy.mjs?v=9dd0303fc119';
-import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=7bc0fb5e60f4';
+import {OPTIONAL_SOCKET_COPY, formatUserError, missingSocketFromError, unwiredSocketError} from './h3c_copy.mjs?v=9c6375399648';
+import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=436057b1a295';
 
 const TERMINAL_STATES = new Set(['complete', 'failed', 'cancelled']);
 const STYLE_ID = 'h3c-still-batch-style';

@@ -1,13 +1,14 @@
 // Shared timeline search bar and collapsible Edit Index drawer for Compact & Expanded Timelines.
 // Zero ComfyUI imports so Node DOM tests run offline via `node --test tests/js/*.test.mjs tests/web/*.test.mjs`.
-import * as model from './h3c_timeline_model.mjs?v=177f694f0ed8';
-import { hasCheckIssue } from './h3c_check.mjs?v=232ac920f22d';
+import * as model from './h3c_timeline_model.mjs?v=a8d94bf08c82';
+import { hasCheckIssue } from './h3c_check.mjs?v=426472aa2349';
 import { compilePromptSpec } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
-import { icon } from './h3c_icons.mjs?v=f6b3f1bd27c2';
+import { icon } from './h3c_icons.mjs?v=614983894ecd';
 import { setText, ensureFocusStyle } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { formatTimecode } from './h3c_accessible_handle.mjs?v=623d7a13445c';
-import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
+import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 import { bindTablist } from './h3c_a11y.mjs?v=07682f0adb7b';
+import { formatPromptPreview } from './h3c_copy.mjs?v=9c6375399648';
 
 const STYLE_ID = 'h3cti-style';
 const GENERIC_MENTION_RE = /(?<![\w@])@([a-zA-Z][a-zA-Z0-9_-]*)/g;
@@ -749,7 +750,7 @@ export function buildClipIndexEntries(state, {
     const impLabel = importedLabelForBox(box);
     const color = model.clipColor(box);
     const colorName = model.clipColorName(color);
-    const promptText = rawPrompt.replace(/\s+/g, ' ').trim();
+    const promptText = formatPromptPreview(rawPrompt || box?.prompt_spec);
     const promptPreview = promptText
       || impLabel
       || (isImported ? 'Imported clip' : (box.freeze ? 'Freeze frame' : 'Empty prompt'));
