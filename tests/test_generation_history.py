@@ -52,9 +52,11 @@ class GenerationHistoryTest(unittest.TestCase):
         os.makedirs(self.seq_root, exist_ok=True)
 
     def tearDown(self) -> None:
+        canon = self.studio_db._canonical_path(self.db_path)
         for cache_name in ("_SCHEMA_READY", "_MIGRATED_PATHS", "_WAL_PATHS"):
             cache = getattr(self.studio_db, cache_name, None)
             if isinstance(cache, set):
+                cache.discard(canon)
                 cache.discard(self.db_path)
         self._tmp.cleanup()
 
@@ -247,6 +249,125 @@ class GenerationHistoryTest(unittest.TestCase):
         ids1 = {item["id"] for item in page1["items"]}
         ids2 = {item["id"] for item in page2["items"]}
         self.assertTrue(ids1.isdisjoint(ids2))
+
+    def test_sync_sequence_updates_moved_takes_and_remove_entries_deletes_ghosts(self) -> None:
+        seq_dir = os.path.join(self.seq_root, "swap_seq")
+        old_take_dir = os.path.join(seq_dir, "takes", "001_old")
+        os.makedirs(old_take_dir, exist_ok=True)
+        with open(os.path.join(seq_dir, "001_last.png"), "wb") as fh:
+            fh.write(b"\x89PNG\r\n\x1a\n")
+        with open(os.path.join(old_take_dir, "001_last.png"), "wb") as fh:
+            fh.write(b"\x89PNG\r\n\x1a\n")
+        active_entry = {
+            "index": 1,
+            "stem": "001",
+            "created": "2026-06-02T10:00:00",
+            "description": "Active take v2",
+            "timeline": {"box": "box_1", "seed": 222},
+            "video": {"file": "001.mp4", "width": 1280, "height": 720, "frames": 49, "fps": 24.0},
+        }
+        archived_entry = {
+            "index": 1,
+            "stem": "001",
+            "created": "2026-06-01T09:00:00",
+            "description": "Archived take v1",
+            "timeline": {"box": "box_1", "seed": 111},
+            "video": {"file": "001.mp4", "width": 1280, "height": 720, "frames": 49, "fps": 24.0},
+        }
+        with open(os.path.join(seq_dir, "manifest.json"), "w", encoding="utf-8") as fh:
+            json.dump({"name": "swap_seq", "segments": [active_entry], "takes": [{"folder": "takes/001_old"}]}, fh)
+        _write_fake_safetensors(os.path.join(old_take_dir, "001.safetensors"), archived_entry)
+
+        self.gh.sync_sequence("swap_seq", seq_dir, path=self.db_path)
+        before = {
+            item["created"]: item
+            for item in self.studio_db.generation_history_query(sequence="swap_seq", path=self.db_path)["items"]
+        }
+        self.assertEqual(before["2026-06-02T10:00:00"]["take_folder"], "")
+        self.assertEqual(before["2026-06-01T09:00:00"]["take_folder"], "takes/001_old")
+
+        # Simulate take swap: v1 becomes active in root, v2 moves to takes/001_new
+        import shutil
+
+        shutil.rmtree(old_take_dir)
+        new_take_dir = os.path.join(seq_dir, "takes", "001_new")
+        os.makedirs(new_take_dir, exist_ok=True)
+        with open(os.path.join(seq_dir, "manifest.json"), "w", encoding="utf-8") as fh:
+            json.dump({"name": "swap_seq", "segments": [archived_entry], "takes": [{"folder": "takes/001_new"}]}, fh)
+        _write_fake_safetensors(os.path.join(new_take_dir, "001.safetensors"), active_entry)
+
+        self.gh.sync_sequence("swap_seq", seq_dir, path=self.db_path)
+        after = {
+            item["created"]: item
+            for item in self.studio_db.generation_history_query(sequence="swap_seq", path=self.db_path)["items"]
+        }
+        self.assertEqual(after["2026-06-01T09:00:00"]["take_folder"], "")
+        self.assertEqual(after["2026-06-01T09:00:00"]["video_path"], "h3_sequences/swap_seq/001.mp4")
+        self.assertEqual(after["2026-06-02T10:00:00"]["take_folder"], "takes/001_new")
+        self.assertEqual(after["2026-06-02T10:00:00"]["video_path"], "h3_sequences/swap_seq/takes/001_new/001.mp4")
+        # Moved without _last.png in new_take_dir -> stale root thumb_path is cleared
+        self.assertEqual(after["2026-06-02T10:00:00"]["thumb_path"], "")
+
+        # Permanently deleting archived take removes both row and FTS5 hit
+        self.gh.remove_entries("swap_seq", take_folders=["takes/001_new"], path=self.db_path)
+        remaining = self.studio_db.generation_history_query(sequence="swap_seq", path=self.db_path)
+        self.assertEqual(remaining["total"], 1)
+        self.assertEqual(remaining["items"][0]["created"], "2026-06-01T09:00:00")
+        fts_gone = self.studio_db.generation_history_query(q="Active take v2", path=self.db_path)
+        self.assertEqual(fts_gone["total"], 0)
+
+    def test_cursor_rejects_bool_and_non_finite_and_like_escapes_wildcards(self) -> None:
+        import base64
+
+        for payload in ([True, "a::b"], [False, "a::b"]):
+            raw = base64.urlsafe_b64encode(json.dumps(payload).encode("utf-8")).decode("ascii").rstrip("=")
+            with self.assertRaises(ValueError):
+                self.studio_db._decode_history_cursor(raw)
+        for bad_json in ('[NaN,"a::b"]', '[Infinity,"a::b"]', '[-Infinity,"a::b"]'):
+            raw = base64.urlsafe_b64encode(bad_json.encode("utf-8")).decode("ascii").rstrip("=")
+            with self.assertRaises(ValueError):
+                self.studio_db._decode_history_cursor(raw)
+
+        self.studio_db.generation_history_upsert_many(
+            [
+                {
+                    "sequence": "esc_seq",
+                    "created": "2026-06-01T01:00:00",
+                    "description": "100% pure rain",
+                    "models": ["h3_100%_model.safetensors"],
+                },
+                {
+                    "sequence": "esc_seq",
+                    "created": "2026-06-01T02:00:00",
+                    "description": "1000 pure rain",
+                    "models": ["h3X1000Xmodel.safetensors"],
+                },
+            ],
+            path=self.db_path,
+        )
+        by_model = self.studio_db.generation_history_query(model="100%_", path=self.db_path)
+        self.assertEqual(by_model["total"], 1)
+        self.assertEqual(by_model["items"][0]["created"], "2026-06-01T01:00:00")
+
+        by_like = self.studio_db.generation_history_query(q="%", path=self.db_path)
+        self.assertEqual(by_like["total"], 1)
+        self.assertEqual(by_like["items"][0]["created"], "2026-06-01T01:00:00")
+
+    def test_build_history_record_rejects_traversal_in_stem_and_video_file(self) -> None:
+        seq_dir = os.path.join(self.seq_root, "safe_seq")
+        os.makedirs(seq_dir, exist_ok=True)
+        rec = self.gh.build_history_record(
+            "safe_seq",
+            seq_dir,
+            {
+                "stem": "../evil",
+                "created": "2026-06-03T10:00:00",
+                "video": {"file": "../../secret.mp4"},
+            },
+        )
+        self.assertIsNotNone(rec)
+        self.assertEqual(rec["thumb_path"], "")
+        self.assertEqual(rec["video_path"], "")
 
 
 if __name__ == "__main__":

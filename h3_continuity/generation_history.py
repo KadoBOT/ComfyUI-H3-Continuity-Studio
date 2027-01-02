@@ -119,6 +119,14 @@ def _project_for_sequence(sequence_name: str, *, path: str | None = None) -> tup
     return "", ""
 
 
+def _is_safe_filename_component(name: str) -> bool:
+    if not name or name in (".", ".."):
+        return False
+    if "/" in name or "\\" in name or "\x00" in name or ".." in name:
+        return False
+    return True
+
+
 def _infer_kind_and_box(entry: dict[str, Any], default_kind: str = "box") -> tuple[str, str]:
     timeline = entry.get("timeline") if isinstance(entry.get("timeline"), dict) else {}
     if entry.get("patch") or timeline.get("patch"):
@@ -162,14 +170,14 @@ def build_history_record(
 
     stem = str(entry.get("stem") or "").strip()
     thumb_path = ""
-    if stem:
+    if _is_safe_filename_component(stem):
         thumb_file = f"{stem}_last.png"
         if os.path.isfile(os.path.join(media_dir, thumb_file)):
             thumb_path = f"{subfolder}/{thumb_file}"
 
     video = entry.get("video") if isinstance(entry.get("video"), dict) else {}
     video_file = str(video.get("file") or "").strip()
-    video_path = f"{subfolder}/{video_file}" if video_file else ""
+    video_path = f"{subfolder}/{video_file}" if _is_safe_filename_component(video_file) else ""
 
     run = entry.get("generation") if isinstance(entry.get("generation"), dict) else {}
     models = run.get("models") if isinstance(run.get("models"), list) else []
@@ -409,6 +417,47 @@ def record_take_rating(
                 )
     except Exception:
         logger.debug("generation_history.record_take_rating failed", exc_info=True)
+
+
+def sync_sequence(
+    sequence_name: str,
+    folder: str,
+    *,
+    path: str | None = None,
+) -> None:
+    """Best-effort refresh of all active and archived takes for a sequence (e.g. after use/reconcile/clear)."""
+    try:
+        seq = str(sequence_name or "").strip()
+        if not seq or not folder or not os.path.isdir(folder):
+            return
+        proj_info = _project_for_sequence(seq, path=path)
+        records = collect_sequence_records(seq, folder, project_info=proj_info)
+        if records:
+            studio_db.generation_history_upsert_many(records, path=path)
+    except Exception:
+        logger.debug("generation_history.sync_sequence failed", exc_info=True)
+
+
+def remove_entries(
+    sequence_name: str,
+    *,
+    created_ids: list[str] | tuple[str, ...] = (),
+    take_folders: list[str] | tuple[str, ...] = (),
+    path: str | None = None,
+) -> None:
+    """Best-effort removal of permanently deleted takes from generation_history."""
+    try:
+        seq = str(sequence_name or "").strip()
+        if not seq:
+            return
+        studio_db.generation_history_delete_entries(
+            seq,
+            created_ids=created_ids,
+            take_folders=take_folders,
+            path=path,
+        )
+    except Exception:
+        logger.debug("generation_history.remove_entries failed", exc_info=True)
 
 
 def _parse_int_param(raw: Any, name: str, default: int, *, minimum: int, maximum: int) -> int:

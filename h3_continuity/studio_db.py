@@ -12,6 +12,7 @@ import base64
 import datetime
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -2580,8 +2581,8 @@ def _upsert_generation_history_in_tx(db: sqlite3.Connection, record: dict[str, A
             created_ts = excluded.created_ts,
             description = CASE WHEN excluded.description != '' THEN excluded.description ELSE generation_history.description END,
             seed = CASE WHEN excluded.seed != '' THEN excluded.seed ELSE generation_history.seed END,
-            thumb_path = CASE WHEN excluded.thumb_path != '' THEN excluded.thumb_path ELSE generation_history.thumb_path END,
-            video_path = CASE WHEN excluded.video_path != '' THEN excluded.video_path ELSE generation_history.video_path END,
+            thumb_path = CASE WHEN excluded.thumb_path != '' OR excluded.take_folder != generation_history.take_folder THEN excluded.thumb_path ELSE generation_history.thumb_path END,
+            video_path = CASE WHEN excluded.video_path != '' OR excluded.take_folder != generation_history.take_folder THEN excluded.video_path ELSE generation_history.video_path END,
             take_folder = excluded.take_folder,
             models_json = CASE WHEN excluded.models_json != '[]' THEN excluded.models_json ELSE generation_history.models_json END,
             loras_json = CASE WHEN excluded.loras_json != '[]' THEN excluded.loras_json ELSE generation_history.loras_json END,
@@ -2696,6 +2697,71 @@ def generation_history_update_mark(
         return True
 
 
+def _delete_generation_history_ids_in_tx(db: sqlite3.Connection, history_ids: list[str]) -> int:
+    deleted = 0
+    for hid in history_ids:
+        existing = db.execute(
+            "SELECT fts_rowid FROM generation_history_fts_map WHERE history_id = ?",
+            (hid,),
+        ).fetchone()
+        if existing is not None:
+            db.execute(
+                "DELETE FROM generation_history_fts WHERE rowid = ?",
+                (int(existing["fts_rowid"]),),
+            )
+            db.execute(
+                "DELETE FROM generation_history_fts_map WHERE history_id = ?",
+                (hid,),
+            )
+        cur = db.execute("DELETE FROM generation_history WHERE id = ?", (hid,))
+        deleted += max(0, cur.rowcount)
+    return deleted
+
+
+def generation_history_delete_entries(
+    sequence: str,
+    *,
+    created_ids: list[str] | tuple[str, ...] = (),
+    take_folders: list[str] | tuple[str, ...] = (),
+    path: str | None = None,
+) -> int:
+    seq = str(sequence or "").strip()
+    if not seq:
+        return 0
+    ids_to_delete: set[str] = set()
+    for created in created_ids or ():
+        c = str(created or "").strip()
+        if c:
+            ids_to_delete.add(generation_history_id(seq, c))
+    norm_folders = [
+        str(folder or "").replace("\\", "/").strip("/")
+        for folder in (take_folders or ())
+        if str(folder or "").strip()
+    ]
+    if not ids_to_delete and not norm_folders:
+        return 0
+    with transaction(path) as db:
+        if norm_folders:
+            placeholders = ",".join("?" for _ in norm_folders)
+            rows = db.execute(
+                f"""
+                SELECT id FROM generation_history
+                WHERE LOWER(TRIM(sequence)) = LOWER(TRIM(?))
+                  AND take_folder IN ({placeholders})
+                """,
+                [seq, *norm_folders],
+            ).fetchall()
+            for row in rows:
+                ids_to_delete.add(str(row["id"]))
+        if not ids_to_delete:
+            return 0
+        return _delete_generation_history_ids_in_tx(db, sorted(ids_to_delete))
+
+
+def _escape_like(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def _encode_history_cursor(created_ts: float, history_id: str) -> str:
     raw = json.dumps([float(created_ts), str(history_id)], separators=(",", ":")).encode("utf-8")
     return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
@@ -2713,7 +2779,9 @@ def _decode_history_cursor(cursor: str) -> tuple[float, str]:
     if (
         not isinstance(decoded, list)
         or len(decoded) != 2
+        or isinstance(decoded[0], bool)
         or not isinstance(decoded[0], (int, float))
+        or not math.isfinite(decoded[0])
         or not isinstance(decoded[1], str)
     ):
         raise ValueError("Invalid generation history cursor.")
@@ -2806,9 +2874,9 @@ def generation_history_query(
                 where_parts.append("generation_history_fts MATCH ?")
                 params.append(match_expr)
             else:
-                like_q = f"%{q_text.lower()}%"
+                like_q = f"%{_escape_like(q_text.lower())}%"
                 where_parts.append(
-                    "(LOWER(gh.description) LIKE ? OR LOWER(gh.seed) LIKE ? OR LOWER(gh.tag) LIKE ?)"
+                    "(LOWER(gh.description) LIKE ? ESCAPE '\\' OR LOWER(gh.seed) LIKE ? ESCAPE '\\' OR LOWER(gh.tag) LIKE ? ESCAPE '\\')"
                 )
                 params.extend([like_q, like_q, like_q])
 
@@ -2838,8 +2906,8 @@ def generation_history_query(
             params.append(clamped_rating)
 
         if model_filter:
-            like_model = f"%{model_filter}%"
-            where_parts.append("(LOWER(gh.models_json) LIKE ? OR LOWER(gh.loras_json) LIKE ?)")
+            like_model = f"%{_escape_like(model_filter)}%"
+            where_parts.append("(LOWER(gh.models_json) LIKE ? ESCAPE '\\' OR LOWER(gh.loras_json) LIKE ? ESCAPE '\\')")
             params.extend([like_model, like_model])
 
         base_where = (" WHERE " + " AND ".join(where_parts)) if where_parts else ""

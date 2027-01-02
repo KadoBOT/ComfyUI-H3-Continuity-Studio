@@ -660,6 +660,7 @@ export class GenerationHistoryDrawer {
     this.root.hidden = true;
     this.studio?.genHistoryToggle?.setAttribute?.('aria-expanded', 'false');
     this.studio?.genHistoryToggle?.setAttribute?.('aria-pressed', 'false');
+    this.studio?.clearHistoryPreview?.();
     if (restoreFocus && this._returnFocusEl && typeof this._returnFocusEl.focus === 'function') {
       this._returnFocusEl.focus({preventScroll: true});
     }
@@ -674,7 +675,13 @@ export class GenerationHistoryDrawer {
   }
 
   onSelectionChanged() {
-    if (this.isOpen && this.scope === 'clip') {
+    if (!this.isOpen) return;
+    const ctx = this._currentContext();
+    const prev = this._lastContext;
+    const clipChanged = !prev || prev.boxId !== ctx.boxId;
+    const projectChanged = !prev || prev.projectId !== ctx.projectId || prev.sequence !== ctx.sequence;
+    if ((this.scope === 'clip' && (clipChanged || projectChanged))
+      || (this.scope === 'project' && projectChanged)) {
       this.fetchHistory({reset: true});
     }
   }
@@ -703,6 +710,7 @@ export class GenerationHistoryDrawer {
     }
     this._renderStatus();
     const ctx = this._currentContext();
+    this._lastContext = {...ctx};
     const url = buildHistoryQueryUrl({
       q: this.query,
       scope: this.scope,
@@ -816,6 +824,14 @@ export class GenerationHistoryDrawer {
       return {ok: false, mode: 'preview', reason};
     }
 
+    const selectedBox = editor?.box?.();
+    if (selectedBox && typeof editor.guardTrackLock === 'function' && !editor.guardTrackLock(selectedBox)) {
+      const reason = 'Track is locked; previewing in player instead.';
+      if (item?.video?.filename) this.previewInPlayer(item);
+      this._setCardNote(item.id, reason, {warn: true});
+      return {ok: false, mode: 'preview', reason};
+    }
+
     if (typeof host?.takes !== 'function') {
       const reason = 'Take switching is unavailable in this host; previewing in player instead.';
       if (item?.video?.filename) this.previewInPlayer(item);
@@ -849,14 +865,43 @@ export class GenerationHistoryDrawer {
     delete postedBox.source_box;
     delete postedBox.freeze;
 
-    host.undoStep?.();
-    const res = await host.takes('use', {
+    const takeEventDetail = {
+      action: 'use',
+      scope: null,
+      boxId,
       box: boxId,
       bridge: false,
-      take: takeFolder,
-      created: item.created,
-      timeline: stringifyJSON(timeline),
-    });
+      patchId: null,
+      take: takeFolder ?? null,
+      created: item.created ?? null,
+    };
+    host.undoStep?.();
+    this.root.dispatchEvent(new CustomEvent('h3c-takes-changing', {bubbles: true, detail: takeEventDetail}));
+    let res = null;
+    try {
+      res = await host.takes('use', {
+        box: boxId,
+        bridge: false,
+        take: takeFolder,
+        created: item.created,
+        timeline: stringifyJSON(timeline),
+      });
+      if (res?.ok) {
+        host.setActiveTake?.(boxId, item.created ?? res.created ?? null);
+        const live = editor.state.boxes.find((b) => b.id === boxId);
+        if (live) {
+          if (takeSeed !== undefined) live.seed = takeSeed;
+          delete live.source_take;
+          delete live.source_box;
+          delete live.freeze;
+          if (res.box_patch) applyTakeBoxPatch(live, res.box_patch, editor.state);
+        }
+        editor.commit?.();
+        host.undoStep?.();
+      }
+    } finally {
+      this.root.dispatchEvent(new CustomEvent('h3c-takes-changed', {bubbles: true, detail: takeEventDetail}));
+    }
     if (!res?.ok) {
       const errText = res?.error || 'Take could not be activated.';
       const reason = `${errText} Previewing in player — use Reuse Prompt & Seed instead.`;
@@ -865,22 +910,10 @@ export class GenerationHistoryDrawer {
       return {ok: false, mode: 'preview', reason};
     }
 
-    host.setActiveTake?.(boxId, item.created ?? res.created ?? null);
-    const live = editor.state.boxes.find((b) => b.id === boxId);
-    if (live) {
-      if (takeSeed !== undefined) live.seed = takeSeed;
-      delete live.source_take;
-      delete live.source_box;
-      delete live.freeze;
-      if (res.box_patch) applyTakeBoxPatch(live, res.box_patch, editor.state);
-    }
-    editor.commit?.();
-    host.undoStep?.();
     const clipNum = editor.state.boxes.findIndex((b) => b.id === boxId) + 1;
     const msg = `Loaded take into Clip ${clipNum}.`;
     host.showUndoToast?.(msg);
     this._setCardNote(item.id, msg, {warn: false});
-    this.root.dispatchEvent(new CustomEvent('h3c-takes-changed', {bubbles: true, detail: {action: 'use', box: boxId}}));
     return {ok: true, mode: 'swap', message: msg};
   }
 

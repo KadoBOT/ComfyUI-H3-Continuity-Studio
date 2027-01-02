@@ -1,7 +1,7 @@
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=614983894ecd';
 import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=f5e913307a62';
 import {LibraryManager} from './h3c_library_manager.mjs?v=c1bd5fcb0cf0';
-import {GenerationHistoryDrawer} from './h3c_generation_history.mjs?v=60ab7790bb27';
+import {GenerationHistoryDrawer} from './h3c_generation_history.mjs?v=09bb60989547';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
@@ -6584,6 +6584,18 @@ export class Studio {
     return this.genHistoryDrawer.toggle({returnFocusTo: this.genHistoryToggle});
   }
 
+  clearHistoryPreview() {
+    if (!this.chosen?.historyPreview) return;
+    this.chosen = this.resumeAt = null;
+    if (this.view === 'chosen' || this.view === 'compare') {
+      this.view = 'take';
+      this.setScreen();
+    }
+    if (!this.root?.hidden && this.host) {
+      this.refreshPlayer?.(this.host.watch?.() ?? { running: false, preview: null });
+    }
+  }
+
   close() {
     this.genHistoryDrawer?.close({ restoreFocus: false });
     if (this.root.hidden) return;
@@ -10183,6 +10195,33 @@ export class Studio {
     this.refreshHistory();
     if (this.inspectorTarget.kind === 'clip')
       this.inspectorTarget = {kind: 'clip', box: host.editor.box()?.id ?? null};
+    const historyCtx = {
+      boxId: host.editor.box()?.id ?? null,
+      projectId: (typeof host.projectId === 'function' ? host.projectId() : host.projectId)
+        ?? (typeof host.editor?.projectId === 'function' ? host.editor.projectId() : host.editor?.projectId)
+        ?? null,
+      sequence: (typeof host.sequenceName === 'function' ? host.sequenceName() : host.sequenceName)
+        ?? (typeof host.name === 'function' ? host.name() : host.name)
+        ?? (typeof host.editor?.name === 'function' ? host.editor.name() : host.editor?.name)
+        ?? null,
+    };
+    const prevHistoryCtx = this._lastHistoryContext;
+    const historyCtxChanged = prevHistoryCtx != null && (
+      prevHistoryCtx.boxId !== historyCtx.boxId
+      || prevHistoryCtx.projectId !== historyCtx.projectId
+      || prevHistoryCtx.sequence !== historyCtx.sequence
+    );
+    this._lastHistoryContext = historyCtx;
+    if (historyCtxChanged) {
+      if (this.chosen?.historyPreview) {
+        this.chosen = this.resumeAt = null;
+        if (this.view === 'chosen' || this.view === 'compare') {
+          this.view = 'take';
+          this.setScreen();
+        }
+      }
+      this.genHistoryDrawer?.onSelectionChanged?.();
+    }
     const watch = host.watch();
     const batch = host.batchState?.() ?? null;
     const batchActive = isBatchActive(batch);

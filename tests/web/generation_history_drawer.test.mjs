@@ -276,3 +276,100 @@ test('loadIntoSelectedClip swaps compatible same-clip take via host.takes and pr
   assert.equal(crossDecision.mode, 'preview');
   assert.match(crossDecision.reason, /another project\/sequence/);
 });
+
+test('loadIntoSelectedClip checks guardTrackLock and dispatches h3c-takes-changing + h3c-takes-changed with boxId', async () => {
+  const order = [];
+  let locked = true;
+  const h = makeStudioHarness({
+    takesHandler: async (action, body) => {
+      order.push(`takes:${action}`);
+      if (action === 'list') {
+        return {
+          ok: true,
+          box: {
+            takes: [{folder: 'takes/ok_take', created: '2026-06-01T10:00:00', seed: 9001, usable: true, why: ''}],
+          },
+        };
+      }
+      if (action === 'use') return {ok: true, created: body.created};
+      return {ok: false};
+    },
+  });
+  h.editor.guardTrackLock = () => !locked;
+  h.drawer.root.addEventListener('h3c-takes-changing', (e) => order.push(`event:changing:${e.detail.boxId}`));
+  h.drawer.root.addEventListener('h3c-takes-changed', (e) => order.push(`event:changed:${e.detail.boxId}`));
+
+  const item = {
+    id: 'seq_alpha::2026-06-01T10:00:00',
+    sequence: 'seq_alpha',
+    box_id: 'box_a',
+    kind: 'box',
+    created: '2026-06-01T10:00:00',
+    seed: 9001,
+    take_folder: 'takes/ok_take',
+    video: {filename: '001.mp4', subfolder: 'h3_sequences/seq_alpha/takes/ok_take', type: 'output'},
+  };
+
+  // Locked track prevents swap and falls back to preview
+  const lockedRes = await h.drawer.loadIntoSelectedClip(item);
+  assert.equal(lockedRes.ok, false);
+  assert.equal(lockedRes.mode, 'preview');
+  assert.match(lockedRes.reason, /locked/i);
+  assert.equal(order.length, 0);
+
+  // Unlocked track dispatches h3c-takes-changing before takes('use') and h3c-takes-changed after with boxId
+  locked = false;
+  const okRes = await h.drawer.loadIntoSelectedClip(item);
+  assert.equal(okRes.ok, true);
+  assert.deepEqual(order, [
+    'takes:list',
+    'event:changing:box_a',
+    'takes:use',
+    'event:changed:box_a',
+  ]);
+});
+
+test('onSelectionChanged refreshes clip/project scopes and close clears history preview', async () => {
+  const requestedUrls = [];
+  let previewCleared = 0;
+  let activeBoxId = 'box_a';
+  let activeProjectId = 'proj_1';
+  let activeSequence = 'seq_alpha';
+  const h = makeStudioHarness({
+    fetchHandler: async (url) => {
+      requestedUrls.push(url);
+      return {
+        ok: true,
+        status: 200,
+        async text() {
+          return JSON.stringify({ok: true, items: [], total: 0, next_cursor: null});
+        },
+      };
+    },
+  });
+  h.editor.box = () => h.state.boxes.find((b) => b.id === activeBoxId) ?? h.state.boxes[0];
+  h.host.projectId = () => activeProjectId;
+  h.host.sequenceName = () => activeSequence;
+  h.drawer.studio.clearHistoryPreview = () => { previewCleared += 1; };
+
+  await h.drawer.open();
+  await h.drawer.setScope('project');
+  const countBefore = requestedUrls.length;
+  // Clip change alone does not refetch project scope
+  activeBoxId = 'box_b';
+  h.drawer.onSelectionChanged();
+  assert.equal(requestedUrls.length, countBefore);
+
+  // Project switch DOES refetch project scope
+  activeProjectId = 'proj_2';
+  activeSequence = 'seq_beta';
+  h.drawer.onSelectionChanged();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(requestedUrls.length, countBefore + 1);
+  assert.match(requestedUrls.at(-1), /project_id=proj_2/);
+
+  // Close clears history preview
+  h.drawer.close();
+  assert.equal(previewCleared, 1);
+});
+
