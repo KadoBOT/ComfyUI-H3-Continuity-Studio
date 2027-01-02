@@ -258,13 +258,13 @@ def request(body, *, cancelled=None):
         return dict(ok=False, error=str(error))
 
 
-def commit(folder, entry, recovery, now):
+def commit(folder, entry, recovery, now, *, on_committed=None):
     from . import project_store
     with project_store.LOCK:
-        return _commit(folder, entry, recovery, now)
+        return _commit(folder, entry, recovery, now, on_committed=on_committed)
 
 
-def _commit(folder, entry, recovery, now):
+def _commit(folder, entry, recovery, now, *, on_committed=None):
     """Install already-written replacement media; roll back archived files if commit fails.
 
     Caller holds sequence_lock(folder). Existing media stays active until all replacement files exist.
@@ -293,15 +293,25 @@ def _commit(folder, entry, recovery, now):
         manifest["segments"].sort(key=lambda item: item["index"])
         for key in ("full_video", "preview_video", "partial_video"):
             manifest.pop(key, None)
-        store.write_manifest(folder, manifest)
-    except Exception:
+        store.write_manifest(folder, manifest, release_held_files=False)
+    except BaseException:
         store.undo_moves(folder, moves, None)
         for relative in reversed(folders):
             # What is left in a folder is the copy of a file that was in use; its original never moved.
             shutil.rmtree(os.path.join(folder, relative), ignore_errors=True)
+        takes_root = os.path.join(folder, "takes")
+        if os.path.isdir(takes_root):
+            try:
+                if not os.listdir(takes_root):
+                    os.rmdir(takes_root)
+            except OSError:
+                pass
         raise
+    if on_committed is not None:
+        on_committed()
     try:
         store.hold_files(folder, left)
     except OSError:
         pass  # unlisted, the originals just stay beside the new take
+    store.flush_held(folder, manifest)
     return manifest
