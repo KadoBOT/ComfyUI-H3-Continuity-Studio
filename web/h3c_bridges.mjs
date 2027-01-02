@@ -1,11 +1,11 @@
 // The Box page's Join Bridge panel into the selected cut clip: unified support for In-Place Replace (0s) (`edit`),
 // FLF2VA Insert (`flf2va`), and Latent Insert (`insert`), plus read-only migration for legacy `replace` records.
 // Plain DOM without ComfyUI imports; the editor's host queues the run, and Play asks the Studio to show a take or join.
-import * as model from './h3c_timeline_model.mjs?v=0daa5676a46c';
-import * as tracks from './h3c_tracks.mjs?v=f03e4eec6bae';
+import * as model from './h3c_timeline_model.mjs?v=2a336ef29e77';
+import * as tracks from './h3c_tracks.mjs?v=9ff01949afc2';
 import {decorateIcon} from './h3c_icons.mjs?v=16b364896c84';
 import {CameraPickerModal} from './h3c_camera_picker.mjs?v=171c1ed2ab49';
-import {SeamInspectorModal, canInspectSeam} from './h3c_seam_inspector.mjs?v=a30f92388481';
+import {SeamInspectorModal, canInspectSeam} from './h3c_seam_inspector.mjs?v=1fae1fa51271';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {markCommittedNumberInput} from './h3c_history.mjs?v=1a2630e754ae';
 import {BRIDGE_COPY, BRIDGE_MODE_LABELS} from './h3c_copy.mjs?v=57ebc74834cd';
@@ -325,7 +325,7 @@ export class BridgePanel {
       this.modeSelect.append(option);
     }
     this.modeSelect.addEventListener('change', () => {
-      if (editor.guardTrackLock?.(editor.box?.()) === false) return;
+      if (!this._guardTrackLock()) return;
       this._customLengthOpen = false;
       model.setBridgeMode(editor.state, editor.selected, this.modeSelect.value);
       editor.commit();
@@ -345,7 +345,7 @@ export class BridgePanel {
     this.inspectSeamButton = button('Inspect A/B seam', BRIDGE_COPY.inspectSeamTooltip,
       () => this.openSeamInspector());
     this.removeButton = button('Remove bridge', 'Take the bridge out, so the join plays as a cut', () => {
-      if (editor.guardTrackLock?.(editor.box?.()) === false) return;
+      if (!this._guardTrackLock()) return;
       model.removeBridge(editor.state, editor.selected);
       editor.commit();
     });
@@ -359,7 +359,7 @@ export class BridgePanel {
       `Switch to ${BRIDGE_MODE_LABELS.edit}`,
       BRIDGE_COPY.migrateTooltip,
       () => {
-        if (editor.guardTrackLock?.(editor.box?.()) === false) return;
+        if (!this._guardTrackLock()) return;
         model.setBridgeMode(editor.state, editor.selected, 'edit');
         editor.commit();
       },
@@ -540,7 +540,7 @@ export class BridgePanel {
     this.promptEl.placeholder = 'How the shot moves from the clip before into this one (optional if camera move or seam cue is picked)';
     this.promptEl.title = 'Compiled with any selected camera movement and seam cue; mentions are stripped';
     this.promptEl.addEventListener('input', () => {
-      if (this.editor.guardTrackLock?.(this.editor.box?.()) === false) return;
+      if (!this._guardTrackLock()) return;
       const bridge = model.bridgeOf(this.editor.state, this.editor.selected);
       if (!bridge) return;
       bridge.prompt = this.promptEl.value;
@@ -614,7 +614,7 @@ export class BridgePanel {
 
   openCameraPicker() {
     if (this.editor.readOnly?.length) return;
-    if (this.editor.guardTrackLock?.(this.editor.box?.()) === false) return;
+    if (!this._guardTrackLock()) return;
     const bridge = model.bridgeOf(this.editor.state, this.editor.selected);
     if (!bridge || model.isReplacement(bridge)) return;
     this.cameraPicker ??= new CameraPickerModal({
@@ -626,6 +626,9 @@ export class BridgePanel {
       applyLabel: 'Apply movement',
       quickMovementIds: BRIDGE_QUICK_MOVEMENT_IDS,
       onApply: (patch, selection) => {
+        if (!this._guardTrackLock()) {
+          return {ok: false, error: tracks.trackLockedMessage(this.editor.state, this.editor.box?.()?.track)};
+        }
         const live = model.bridgeOf(this.editor.state, this.editor.selected);
         if (!live) return {ok: false, error: 'Bridge no longer exists.'};
         const movement = String(patch.camera_movement || selection?.variant?.cues?.camera_movement || selection?.movement?.label || '').trim();
@@ -653,6 +656,9 @@ export class BridgePanel {
         return {ok: true};
       },
       onClear: () => {
+        if (!this._guardTrackLock()) {
+          return {ok: false, error: tracks.trackLockedMessage(this.editor.state, this.editor.box?.()?.track)};
+        }
         const live = model.bridgeOf(this.editor.state, this.editor.selected);
         if (!live) return {ok: true};
         this.editor.host?.undoStep?.();
@@ -695,14 +701,27 @@ export class BridgePanel {
     return this.editor.stale ? undefined : this.editor.bridgeStatusOf(this.editor.box()?.id);
   }
 
+  _guardTrackLock(box = this.editor.box?.()) {
+    if (typeof this.editor.guardTrackLock === 'function') {
+      return this.editor.guardTrackLock(box) !== false;
+    }
+    if (box && tracks.isBoxOnLockedTrack(this.editor.state, box)) {
+      const msg = tracks.trackLockedMessage(this.editor.state, box.track);
+      if (typeof this.editor.notifyTrackLocked === 'function') this.editor.notifyTrackLocked(msg);
+      else this.editor.host?.showStatusToast?.(msg, {error: true});
+      return false;
+    }
+    return true;
+  }
+
   add(mode) {
-    if (this.editor.guardTrackLock?.(this.editor.box?.()) === false) return;
+    if (!this._guardTrackLock()) return;
     model.insertBridge(this.editor.state, this.editor.selected, mode);
     this.editor.commit();
   }
 
   edit(change, renderPanel = true) {
-    if (this.editor.guardTrackLock?.(this.editor.box?.()) === false) return;
+    if (!this._guardTrackLock()) return;
     const bridge = model.bridgeOf(this.editor.state, this.editor.selected);
     if (!bridge) return;
     change(bridge);
@@ -710,7 +729,7 @@ export class BridgePanel {
   }
 
   protect() {
-    if (this.editor.guardTrackLock?.(this.editor.box?.()) === false) return;
+    if (!this._guardTrackLock()) return;
     const editor = this.editor, item = this.item();
     const index = editor.state.boxes.findIndex((box) => box.id === this.protectBox.value);
     const take = item?.takes?.[this.protectBox.value];
@@ -735,7 +754,7 @@ export class BridgePanel {
   }
 
   unprotect(id) {
-    if (this.editor.guardTrackLock?.(this.editor.box?.()) === false) return;
+    if (!this._guardTrackLock()) return;
     const value = this.editor.state.dialogue;
     if (!value?.observed) return;
     value.observed = value.observed.filter((mark) => mark.id !== id);
@@ -791,7 +810,7 @@ export class BridgePanel {
     const editor = this.editor;
     const index = editor.selected;
     const box = editor.box();
-    if (editor.guardTrackLock?.(box) === false) return null;
+    if (!this._guardTrackLock(box)) return null;
     const bridge = box ? model.bridgeOf(editor.state, index) : undefined;
     if (!bridge || model.isReplacement(bridge) || this.drafting) return null;
     const beforeIdx = tracks.enabled(editor.state) ? tracks.previousIndex(editor.state, index) : index > 0 ? index - 1 : null;
@@ -833,7 +852,9 @@ export class BridgePanel {
       } else {
         throw new Error('AI Draft Bridge is unavailable on this host.');
       }
-      if (this.editor.box()?.id !== targetBoxId) return result;
+      const liveBox = this.editor.box?.();
+      if (liveBox?.id !== targetBoxId) return result;
+      if (!this._guardTrackLock(liveBox)) return result;
       const liveBridge = model.bridgeOf(this.editor.state, this.editor.selected);
       if (!liveBridge) return result;
       const drafted = String(result?.prompt ?? '').trim();
@@ -1199,7 +1220,7 @@ export class CutTransitionPanel {
     this.badgeEl = el('span', 'h3cb-badge');
     this.badgeEl.hidden = true;
     this.bypassButton = button('Bypass', 'Toggle transition bypass without losing settings', () => {
-      if (editor.guardTrackLock?.(editor.box?.()) === false) return;
+      if (!this._guardTrackLock()) return;
       const existing = model.cutTransitionOf(editor.state, editor.selected);
       if (!existing) return;
       model.setCutTransition(editor.state, editor.selected, { bypass: existing.bypass !== true });
@@ -1207,7 +1228,7 @@ export class CutTransitionPanel {
     }, 'h3cb-bypass');
     this.bypassButton.setAttribute('aria-pressed', 'false');
     this.removeButton = button('Clear', 'Remove cut transition and J/L split settings', () => {
-      if (editor.guardTrackLock?.(editor.box?.()) === false) return;
+      if (!this._guardTrackLock()) return;
       model.removeCutTransition(editor.state, editor.selected);
       editor.commit();
     });
@@ -1223,7 +1244,7 @@ export class CutTransitionPanel {
       this.typeSelect.append(o);
     }
     this.typeSelect.addEventListener('change', () => {
-      if (editor.guardTrackLock?.(editor.box?.()) === false) return;
+      if (!this._guardTrackLock()) return;
       const nextType = this.typeSelect.value;
       const existing = model.cutTransitionOf(editor.state, editor.selected);
       const nextFrames = nextType === 'none' ? 0 : (existing?.frames > 0 ? existing.frames : 12);
@@ -1239,7 +1260,7 @@ export class CutTransitionPanel {
     this.framesInput.setAttribute('aria-label', 'Transition frames');
     markCommittedNumberInput(this.framesInput);
     this.framesInput.addEventListener('change', () => {
-      if (editor.guardTrackLock?.(editor.box?.()) === false) return;
+      if (!this._guardTrackLock()) return;
       const val = Math.max(0, Math.min(model.CUT_TRANSITION_MAX_FRAMES, Math.round(Number(this.framesInput.value) || 0)));
       model.setCutTransition(editor.state, editor.selected, { frames: val });
       editor.commit();
@@ -1256,7 +1277,7 @@ export class CutTransitionPanel {
       btn.setAttribute('aria-pressed', 'false');
       btn.addEventListener('click', (e) => {
         e.preventDefault();
-        if (editor.guardTrackLock?.(editor.box?.()) === false) return;
+        if (!this._guardTrackLock()) return;
         const existing = model.cutTransitionOf(editor.state, editor.selected);
         const trType = existing?.type && existing.type !== 'none' ? existing.type : 'cross_dissolve';
         model.setCutTransition(editor.state, editor.selected, { type: trType, frames: n });
@@ -1274,7 +1295,7 @@ export class CutTransitionPanel {
       this.directionSelect.append(o);
     }
     this.directionSelect.addEventListener('change', () => {
-      if (editor.guardTrackLock?.(editor.box?.()) === false) return;
+      if (!this._guardTrackLock()) return;
       model.setCutTransition(editor.state, editor.selected, { direction: this.directionSelect.value });
       editor.commit();
     });
@@ -1294,7 +1315,7 @@ export class CutTransitionPanel {
     this.audioOffsetInput.title = 'Negative = J-cut (incoming audio starts early), Positive = L-cut (outgoing audio trails past cut)';
     markCommittedNumberInput(this.audioOffsetInput);
     this.audioOffsetInput.addEventListener('change', () => {
-      if (editor.guardTrackLock?.(editor.box?.()) === false) return;
+      if (!this._guardTrackLock()) return;
       const val = Math.max(-model.CUT_TRANSITION_MAX_FRAMES, Math.min(model.CUT_TRANSITION_MAX_FRAMES, Math.round(Number(this.audioOffsetInput.value) || 0)));
       model.setCutTransition(editor.state, editor.selected, { audio_offset: val });
       editor.commit();
@@ -1311,7 +1332,7 @@ export class CutTransitionPanel {
     this.audioCrossfadeInput.title = 'Raised-cosine audio crossfade duration across the audio cut (0 = 3 ms de-click)';
     markCommittedNumberInput(this.audioCrossfadeInput);
     this.audioCrossfadeInput.addEventListener('change', () => {
-      if (editor.guardTrackLock?.(editor.box?.()) === false) return;
+      if (!this._guardTrackLock()) return;
       const val = Math.max(0, Math.min(model.CUT_TRANSITION_MAX_FRAMES, Math.round(Number(this.audioCrossfadeInput.value) || 0)));
       model.setCutTransition(editor.state, editor.selected, { audio_crossfade: val });
       editor.commit();
@@ -1331,7 +1352,7 @@ export class CutTransitionPanel {
     // Conflict / status line
     this.stateEl = el('div', 'h3cb-state');
     this.bypassBridgeBtn = button('Bypass AI bridge', 'Bypass the active AI bridge on this cut so the deterministic transition can run', () => {
-      if (editor.guardTrackLock?.(editor.box?.()) === false) return;
+      if (!this._guardTrackLock()) return;
       const br = model.bridgeOf(editor.state, editor.selected);
       if (br) {
         br.bypass = true;
@@ -1343,6 +1364,19 @@ export class CutTransitionPanel {
     footRow.append(this.stateEl, this.bypassBridgeBtn);
 
     this.panel.append(head, visualRow, audioRow, footRow);
+  }
+
+  _guardTrackLock(box = this.editor.box?.()) {
+    if (typeof this.editor.guardTrackLock === 'function') {
+      return this.editor.guardTrackLock(box) !== false;
+    }
+    if (box && tracks.isBoxOnLockedTrack(this.editor.state, box)) {
+      const msg = tracks.trackLockedMessage(this.editor.state, box.track);
+      if (typeof this.editor.notifyTrackLocked === 'function') this.editor.notifyTrackLocked(msg);
+      else this.editor.host?.showStatusToast?.(msg, {error: true});
+      return false;
+    }
+    return true;
   }
 
   render() {
