@@ -80,6 +80,14 @@ ComfyUI's `VAEDecodeAudio` node applies a global loudness limiter (`std * 5`) ac
 
 **Fix with AI** extracts the guide frame as `<Picture 1>` and runs a connected **pixel** still generator (`H3C_MiniMaxH3ImageStill` on `still_recipe`, or a custom `still_image` workflow). Connect one to `H3C_Timeline` to enable in-Studio AI still repair, or use **Download frame**, retouch the PNG externally, and attach it with **Upload still**. See [Keyframe-first surgical still fix](../build/video-editing.md#keyframe-first-surgical-still-fix).
 
+## Weight or Scene Memory LoRA path fails with `ValueError`
+
+`H3C_SceneMemoryLoRA`, `H3C_LearnedContinuity`, and `H3C_SeamLatentPolish` confine `.safetensors` paths to approved directories, reject `..` traversal and symlinks/NTFS junctions, enforce manifest `kind` matching, and verify SHA-256 digests for manifested weights. Move the file into an allowed directory and check the exact rules in [File paths, security, and limits](security-and-limits.md#scene-memory-lora-paths).
+
+## Still or spatial mask upload fails with HTTP `413`
+
+`POST /h3c/stills/import` (**Upload still**) and `POST /h3c/patches/mask-upload` (**Upload mask**) cap uploads at **32 MiB** (`32 * 1024 * 1024` bytes) and return HTTP `413` on oversized files. Resize or compress the image below 32 MiB and retry; see [Still and spatial mask upload limits](security-and-limits.md#still-and-spatial-mask-upload-limits).
+
 ## Boxes appear as *clips*
 
 The Studio says **clip**; older notes, saved JSON and some messages say **box**. They are the same thing.
@@ -95,3 +103,4 @@ The Studio says **clip**; older notes, saved JSON and some messages say **box**.
 - **Voice clips** never play in the full video.
 - **One Timeline per sequence.** Two tabs on the same sequence can fight over which take is in use.
 - **Models and providers are separate.** H3 Continuity downloads no model weights and provides no credentials; the optional MiniMax prompt guides are not bundled and are subject to MiniMax's terms, including territorial restrictions.
+- **Path confinement and 32 MiB upload cap.** LoRA/weight selectors, dataset manifests, and still/mask uploads enforce strict directory containment and a 32 MiB upload cap. See [File paths, security, and limits](security-and-limits.md).
