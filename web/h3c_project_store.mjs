@@ -827,6 +827,21 @@ export class ProjectStoreClient {
           allowConflict: true,
         });
         if (this._isCurrentSave(pid, gen, saveEpoch)) {
+          if (result?.error_code === 'track_locked' || result?.code === 'track_locked') {
+            this._onStatus('Track locked');
+            const queuedWaiters = this._queuedResolvers;
+            this._queuedPayload = null;
+            this._queuedResolvers = [];
+            this._inFlightSave = false;
+            const lockedResult = {
+              ...result,
+              conflict: true,
+              trackLocked: true,
+            };
+            extraWaiters.forEach(w => w.resolve(lockedResult));
+            queuedWaiters.forEach(w => w.resolve(lockedResult));
+            return lockedResult;
+          }
           if (result?.conflict && result.project && this._matchesProject(body, result.project)) {
             if (typeof result.project.revision === 'number') this.revision = result.project.revision;
             else if (typeof result.revision === 'number') this.revision = result.revision;
