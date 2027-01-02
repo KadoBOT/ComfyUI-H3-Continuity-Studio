@@ -2435,6 +2435,138 @@ class ContinuitySchemaDriftAstTest(unittest.TestCase):
                 with self.assertRaises(disk_cache.Uncacheable):
                     hasher.node("target")
 
+    def test_preflight_active_weight_kinds_matches_node_weight_specs_and_fingerprint(self):
+        # H3C_LearnedContinuity: independent calibrator + seam_lora gating
+        self.assertEqual(
+            continuity_resolution.preflight_active_weight_kinds(
+                "H3C_LearnedContinuity",
+                {
+                    "enable_vae_calibrator": False,
+                    "calibrator_blend": 1.0,
+                    "enable_seam_lora": False,
+                    "seam_lora_strength": 0.65,
+                },
+            ),
+            frozenset(),
+        )
+        self.assertEqual(
+            continuity_resolution.preflight_active_weight_kinds(
+                "H3C_LearnedContinuity",
+                {
+                    "enable_vae_calibrator": True,
+                    "calibrator_blend": 0.0,
+                    "enable_seam_lora": True,
+                    "seam_lora_strength": 0.65,
+                },
+            ),
+            frozenset({"seam_lora"}),
+        )
+        self.assertEqual(
+            continuity_resolution.preflight_active_weight_kinds(
+                "H3C_LearnedContinuity",
+                {
+                    "enable_vae_calibrator": None,
+                    "calibrator_blend": None,
+                    "enable_seam_lora": None,
+                    "seam_lora_strength": None,
+                },
+            ),
+            frozenset({"vae_calibrator", "seam_lora"}),
+        )
+
+        # H3C_SeamLatentPolish
+        self.assertEqual(
+            continuity_resolution.preflight_active_weight_kinds(
+                "H3C_SeamLatentPolish",
+                {"enable_seam_adapter": False, "seam_adapter_strength": 0.6},
+            ),
+            frozenset(),
+        )
+        self.assertEqual(
+            continuity_resolution.preflight_active_weight_kinds(
+                "H3C_SeamLatentPolish",
+                {"enable_seam_adapter": True, "seam_adapter_strength": 0.0},
+            ),
+            frozenset(),
+        )
+        self.assertEqual(
+            continuity_resolution.preflight_active_weight_kinds(
+                "H3C_SeamLatentPolish",
+                {"enable_seam_adapter": None, "seam_adapter_strength": None},
+            ),
+            frozenset({"seam_adapter"}),
+        )
+
+        # H3C_SceneMemoryLoRA
+        self.assertEqual(
+            continuity_resolution.preflight_active_weight_kinds(
+                "H3C_SceneMemoryLoRA",
+                {"enabled": False, "strength": 0.85},
+            ),
+            frozenset(),
+        )
+        self.assertEqual(
+            continuity_resolution.preflight_active_weight_kinds(
+                "H3C_SceneMemoryLoRA",
+                {"enabled": True, "strength": 0.0},
+            ),
+            frozenset(),
+        )
+        self.assertEqual(
+            continuity_resolution.preflight_active_weight_kinds(
+                "H3C_SceneMemoryLoRA",
+                {"enabled": None, "strength": None},
+            ),
+            frozenset({"scene_lora"}),
+        )
+        # Malformed enable/strength returns inactive so preflight reports the scalar error first.
+        self.assertEqual(
+            continuity_resolution.preflight_active_weight_kinds(
+                "H3C_SceneMemoryLoRA",
+                {"enabled": "yes", "strength": 0.85},
+            ),
+            frozenset(),
+        )
+        self.assertEqual(
+            continuity_resolution.preflight_active_weight_kinds(
+                "H3C_UnknownNode",
+                {},
+            ),
+            frozenset(),
+        )
+
+        # Agreement with node_weights_fingerprint on disabled/zero-strength branches
+        lc_off_inputs = {
+            "enable_vae_calibrator": False,
+            "calibrator_blend": 1.0,
+            "calibrator_weights": "missing.safetensors",
+            "enable_seam_lora": True,
+            "seam_lora_strength": 0.0,
+            "lora_weights": "missing.safetensors",
+        }
+        self.assertEqual(
+            continuity_resolution.preflight_active_weight_kinds("H3C_LearnedContinuity", lc_off_inputs),
+            frozenset(),
+        )
+        self.assertEqual(
+            continuity_resolution.node_weights_fingerprint("H3C_LearnedContinuity", lc_off_inputs),
+            (("vae_calibrator", "off"), ("seam_lora", "off")),
+        )
+        self.assertEqual(
+            continuity_resolution.node_weights_fingerprint(
+                "H3C_SeamLatentPolish",
+                {"enable_seam_adapter": False, "seam_adapter_strength": 0.6, "adapter_weights": "missing.safetensors"},
+            ),
+            ("seam_adapter", "off"),
+        )
+        self.assertEqual(
+            continuity_resolution.node_weights_fingerprint(
+                "H3C_SceneMemoryLoRA",
+                {"enabled": True, "strength": 0.0, "lora_path": "../../escape.safetensors"},
+            ),
+            ("scene_lora", "off"),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
