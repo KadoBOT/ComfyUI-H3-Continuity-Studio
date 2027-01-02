@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import sys
 import unittest
 from unittest import mock
 
@@ -612,6 +613,65 @@ class FieldAssistRouteTest(unittest.TestCase):
         resp2 = asyncio.run(test_lock_held())
         self.assertEqual(resp2.status, 409)
         self.assertEqual(json.loads(resp2.text), {"ok": False, "error": expected_msg})
+
+    def test_writer_jobs_busy_and_story_routes_respect_field_assist_lock(self):
+        jobs = story_writer.WriterJobs()
+        module_key = f"{story_writer.__package__}.field_assist"
+
+        # When field_assist is not yet loaded in sys.modules, busy() returns None without importing it.
+        saved_mod = sys.modules.pop(module_key, None)
+        try:
+            self.assertIsNone(jobs.busy())
+            self.assertNotIn(module_key, sys.modules)
+        finally:
+            if saved_mod is not None:
+                sys.modules[module_key] = saved_mod
+
+        async def run_check():
+            expected_refused = {"ok": False, "error": field_assist.BUSY_MESSAGE}
+            self.assertIsNone(jobs.busy())
+
+            # Hold FIELD_ASSIST_LOCK and verify WRITER_JOBS.busy() and Story Writer routes refuse to start.
+            async with field_assist.FIELD_ASSIST_LOCK:
+                self.assertEqual(jobs.busy(), expected_refused)
+                self.assertEqual(story_writer.WRITER_JOBS.busy(), expected_refused)
+
+                with mock.patch.object(story_writer, "_resolve_timeline_from_body") as resolve_tl:
+                    ripple_resp = await routes.story_ripple(_FakeRequest({"from_box_id": "b1"}))
+                self.assertEqual(ripple_resp.status, 200)
+                self.assertEqual(json.loads(ripple_resp.text), expected_refused)
+                resolve_tl.assert_not_called()
+
+                with mock.patch.object(story_writer.story_check, "read") as check_read:
+                    check_resp = await routes.story_check_start(_FakeRequest({"timeline_id": "tl1"}))
+                self.assertEqual(check_resp.status, 200)
+                self.assertEqual(json.loads(check_resp.text), expected_refused)
+                check_read.assert_not_called()
+
+            # Once FIELD_ASSIST_LOCK is released, WRITER_JOBS.busy() clears and routes resume past the busy gate.
+            self.assertIsNone(jobs.busy())
+            self.assertIsNone(story_writer.WRITER_JOBS.busy())
+
+            with mock.patch.object(
+                story_writer,
+                "_resolve_timeline_from_body",
+                side_effect=ValueError("timeline missing"),
+            ) as resolve_tl:
+                ripple_after = await routes.story_ripple(_FakeRequest({"from_box_id": "b1"}))
+            self.assertEqual(json.loads(ripple_after.text), {"ok": False, "error": "timeline missing"})
+            resolve_tl.assert_called_once()
+
+            with mock.patch.object(story_writer.WRITER_JOBS.comfy, "busy", return_value=False), \
+                 mock.patch.object(
+                     story_writer.story_check,
+                     "read",
+                     side_effect=ValueError("story missing"),
+                 ) as check_read:
+                check_after = await routes.story_check_start(_FakeRequest({"timeline_id": "tl1"}))
+            self.assertEqual(json.loads(check_after.text), {"ok": False, "error": "story missing"})
+            check_read.assert_called_once()
+
+        asyncio.run(run_check())
 
     def test_route_chat_error_returns_500_scrubbed(self):
         async def fail_chat(*_args, **_kwargs):
