@@ -4,7 +4,13 @@ All **29 registered nodes** appear under the **H3 Continuity** category.
 
 ## H3 Timeline
 
-The heart of the pack (`H3C_Timeline`). Draw and edit clips in the Studio; each queued run renders the next clip, bridge, surgical chunk patch, or GPU flatten pass that needs it.
+The heart of the pack (`H3C_Timeline`). Draw and edit clips in the Studio; each queued run renders the next clip, bidirectional Generative Extend, bridge, surgical chunk patch, or GPU flatten pass that needs it.
+
+**Generative Extend execution:** When a clip carries a pending `box.generative_extend` spec whose `spec_fingerprint` does not match `generative_extend_done` on the saved take, `H3C_Timeline` builds an extension latent instead of re-rendering the entire clip:
+
+- **Head (`head_precursor`):** Calls `build_head_precursor_latent` with trailing `anchor_context_frames` and builds a prefixless `SegmentPlan` (`context_frames = 0`) with frozen suffix `ending_video` / `ending_audio` anchors from the prior take so H3 synthesizes lead-in frames landing into frame `0`.
+- **Tail (`tail_continuation`):** Calls `build_tail_extension_latent` carrying trailing `anchor_context_frames` and 40 Hz audio (`audio_continuation`, `audio_feather`, `halo_ticks`) from the prior take.
+- **Full-clip fallback:** If no compatible prior latent exists on disk (missing `.safetensors` latents, mismatched `latent_width` / `latent_height`, missing audio latent, fewer prior frames than `anchor_context_frames`, or mismatched `played_frames`), `H3C_Timeline` falls back to rendering the full clip while preserving any shifted clip coordinates and logs a fallback note. See [Bidirectional Generative Extend](../build/video-editing.md#bidirectional-generative-extend).
 
 | Input | Type | Notes |
 | --- | --- | --- |
@@ -37,12 +43,18 @@ The heart of the pack (`H3C_Timeline`). Draw and edit clips in the Studio; each 
 
 ## H3 Save Segment
 
-Saves the run (`H3C_SaveSegment`) as a clip segment, insertion bridge, surgical chunk/audio patch, or GPU-flattened take (keeping latents for downstream continuity) and rebuilds the full video.
+Saves the run (`H3C_SaveSegment`) as a clip segment, stitched Generative Extend take, insertion bridge, surgical chunk/audio patch, or GPU-flattened take (keeping latents for downstream continuity) and rebuilds the full video.
 
 `images`, `audio`, and `guide_frames` are **lazy** (`check_lazy_status()`):
 
 - On **Arm D audio-only range patches**, `H3C_SaveSegment` omits `images` and `guide_frames` so ComfyUI skips `VAEDecode`, upscaling, frame interpolation, and colour grading completely and stream-copies the original clip's video packets.
 - When `H3C_Timeline.audio_vae` is wired on an Arm D audio-only run, `H3C_SaveSegment` also omits the workflow's `audio` input and decodes the patched audio latent directly before applying the 20 ms cosine splice.
+
+**Generative Extend stitching & guards:** When `segment.timeline["generative_extend_stitch"]` is set, `H3C_SaveSegment` stitches the new extension video and 40 Hz audio latents with the prior take's latents losslessly (`carryErr = 0.0`), stitches decoded PCM waveforms, stitches prior take MP4 frames with the decoded extension `images`, preserves the prior `_overlap.mp4` sidecar, and updates `_guide.png`, `_first_guide.png`, `exit_motion`, and `_mem.zip` across the full stitched frame range. It raises `ValueError` if any of three guards fail:
+
+1. Prior take video metadata (`base_video_file`) is missing or the prior take `.mp4` file is missing on disk.
+2. The decoded prior take frame count at `fps` differs by more than `1` frame from the expected `base_frames - context` count.
+3. Connected `guide_frames` length disagrees with `ext_run_frames` (the extension run's decoded latent frame count before any interpolation).
 
 | Input | Notes |
 | --- | --- |
@@ -69,7 +81,7 @@ Saves the first-pass sampler's result on disk (`H3C_DiskCache`) and loads it, wi
 
 ## H3 Continuation Model
 
-Picks the model the sampler uses for this run (`H3C_ContinuationModel`): `continuation_model` when the Timeline's `segment` carries frames from the clip before (a continuing clip or a bridge), `model` otherwise. Put it between your model chain and `H3C_ContinuityProtection` / the guider, for example with a LoRA meant only for continuations on `continuation_model`. Optionally applies Veda-compatible Context-Contrastive Spatio-Temporal Guidance (STG) on CFG=1 distilled H3 when `stg_scale > 0`. See [Long continuing chains](../continuity/long-chains.md).
+Picks the model the sampler uses for this run (`H3C_ContinuationModel`): `continuation_model` when the Timeline's `segment` carries frames from the clip before (a continuing clip or a bridge), `model` otherwise. Put it between your model chain and `H3C_ContinuityProtection` / the guider, for example with a LoRA meant only for continuations on `continuation_model`. Also applies FreeNoise rescheduling when `segment.freenoise_window > 0` and optional Veda-compatible Context-Contrastive Spatio-Temporal Guidance (STG) on CFG=1 distilled H3 when `stg_scale > 0`. See [Long continuing chains](../continuity/long-chains.md).
 
 | Input | Notes |
 | --- | --- |
@@ -104,9 +116,9 @@ Outputs: `model` (`MODEL`), `clip` (`CLIP`).
 
 ## H3 Continuity Protection
 
-Optional sampling protection (`H3C_ContinuityProtection`) against progressive darkening, warm/green color burn, contrast/saturation creep, shadow crush, and edge halos across continuing chains, same-scene visual-memory cuts, and visual chunk patches (`Veda Sparse Attention` and native dense attention). Feed the chosen sampling `model`, Timeline `latent` and Timeline `segment`; outputs, in order, are `model` (0), `latent` (1), `segment` (2), and explanatory `info` (3). Send the model to the guider, latent to the sampler and **returned segment to Save Segment**. `enabled` defaults on; disabling it returns the original inputs. Existing workflows keep their current behavior until this node is added.
+Optional sampling protection (`H3C_ContinuityProtection`) against progressive darkening, warm/green color burn, contrast/saturation creep, shadow crush, and edge halos across continuing chains, same-scene visual-memory cuts, visual chunk patches, and bidirectional Generative Extend runs (`Veda Sparse Attention` and native dense attention). Feed the chosen sampling `model`, Timeline `latent` and Timeline `segment`; outputs, in order, are `model` (0), `latent` (1), `segment` (2), and explanatory `info` (3). Send the model to the guider, latent to the sampler and **returned segment to Save Segment**. `enabled` defaults on; disabling it returns the original inputs. Existing workflows keep their current behavior until this node is added.
 
-Protection resolves each clip back to its clean scene root—matching continuing clips via a zero-VAE 8×8 RGB framing window and anchoring visual chunk patches (`ai_chunk` and `keyframe_chunk`) directly to the host clip's base segment—stabilizing generated `x0` latents plus carried `video` / `video_audio` references (leaving keyframes and still `@image*` plates unchanged) separately on H3's 1-frame and 4-frame latent phases using upper-clamped channel std and gradient-masked (`flat_mask`) dual-scale 3×3 + 5×5 soft-knee high-frequency damping. `strength` (default `0.70`, `0` disables latent stabilization) scales the correction tapering cleanly over the final quarter of sampling; `mode` selects `"full"` (default: 24-channel mean + std + dual-scale HF), `"photometric"` (3D linear RGB `p95`/`y_p15` subspace only, auto-gating on scene shifts and leaving 21 orthogonal geometry/motion channels untouched), `"contrast_only"` (free exposure for dark-into-bright pans), or `"wavelet_ot"` (2-level orthonormal Haar `LL2` trimmed `[p10..p85]` 3D RGB Sliced-Wasserstein OT + radial corner vignette equalizer + anisotropic `HH1` crackle damping). `feature_guard` (default `0.55`, `0` disables) adds Veda-compatible mid-late DiT `double_block` spatial HF damping strictly on carried prefix hidden tokens (`~0%` latency overhead); opt-in `tail_noise_aug` (default `0.0`, `0.0–0.30`) injects tapered in-loop Flow-Matching prefix noise with an honest timestep mask when long chains need extra motion vitality; opt-in `seam_adapter_strength` (default `0.0`, `0.0–1.0`) applies the bundled `H3SeamTransitionAdapter` post-sampling seam transition smoother across post-carry seam tokens while keeping carried tokens frozen (`carryErr = 0.0`). Both normal and denoised outputs restore original carried video and held audio/ending regions bit-identically (`carryErr = 0.0`). Turn off old **Context noise**. `on_context_windows` defaults to `"auto"`, coordinating with **H3 Context Windows** (or ComfyUI's native `MiniMaxH3ContextWindows`) in either node wiring order: single-window clips strip the unused window handler on a local copy so full protection runs, while multi-window continuing, spatially masked, and `cut_memory` (`strength > 0`) clips switch to **windowed protection** (keeping full-tensor `post_cfg` `x0` stabilization, `h3c_memory` reference stabilization, window-aware `feature_guard`, `tail_noise_aug`, `seam_adapter`, and exact carried-prefix/spatial-mask restoration active while skipping only `attention_balance`). Set `on_context_windows = "error"` to fail fast with `ValueError` in either wiring order. Protected continuations, visual chunk patches, and `cut_memory` clips cache and lazy-load through **H3 Disk Cache** (keyed on active protection parameters and the clean scene-root anchor stamp/digest, with verified cached receipt validation on Save); **Arm D audio-only patches** (`audio_patch`), **GPU Flatten** passes, fresh `new_scene` + `memory='off'` clips, appearance changes, `strength = 0` multi-window `cut_memory` pass-throughs, bridges, replacements, and layers pass through cleanly (ignoring `strength`, `mode`, `attention_balance`, `attention_blocks`, `feature_guard`, `tail_noise_aug`, and `seam_adapter_strength` for disk-cache keys). See [wiring, verified results, and limits](../continuity/long-chains.md#h3-continuity-protection).
+Protection resolves each clip back to its clean scene root—matching continuing clips via a zero-VAE 8×8 RGB framing window, anchoring visual chunk patches (`ai_chunk` and `keyframe_chunk`) directly to the host clip's base segment, and resolving Generative Extend runs via `generative_extend_source_info` (reusing a ready upstream scene root when available or falling back to `prior_entry` as a `same_shot=True` anchor, running head extends in `mode="generative_extend_head"` with `has_prefix_pin=False`, `context_noise=False`, and late capstone suppression, normalizing `cut_memory` to `continuation` on tail extends, and skipping imported clips or takes without native H3 latents)—stabilizing generated `x0` latents plus carried `video` / `video_audio` references (leaving keyframes and still `@image*` plates unchanged) separately on H3's 1-frame and 4-frame latent phases using upper-clamped channel std and gradient-masked (`flat_mask`) dual-scale 3×3 + 5×5 soft-knee high-frequency damping. `strength` (default `0.70`, `0` disables latent stabilization) scales the correction tapering cleanly over the final quarter of sampling; `mode` selects `"full"` (default: 24-channel mean + std + dual-scale HF), `"photometric"` (3D linear RGB `p95`/`y_p15` subspace only, auto-gating on scene shifts and leaving 21 orthogonal geometry/motion channels untouched), `"contrast_only"` (free exposure for dark-into-bright pans), or `"wavelet_ot"` (2-level orthonormal Haar `LL2` trimmed `[p10..p85]` 3D RGB Sliced-Wasserstein OT with per-token ending-anchor SWD barycenter interpolation on ending-pinned runs when `segment.ending_video` is present + radial corner vignette equalizer + anisotropic `HH1` crackle damping). `feature_guard` (default `0.55`, `0` disables) adds Veda-compatible mid-late DiT `double_block` spatial HF damping strictly on carried prefix hidden tokens (`~0%` latency overhead); opt-in `tail_noise_aug` (default `0.0`, `0.0–0.30`) injects tapered in-loop Flow-Matching prefix noise with an honest timestep mask when long chains need extra motion vitality; opt-in `seam_adapter_strength` (default `0.0`, `0.0–1.0`) applies the bundled `H3SeamTransitionAdapter` post-sampling seam transition smoother across post-carry seam tokens while keeping carried tokens frozen (`carryErr = 0.0`). Both normal and denoised outputs restore original carried video and held audio/ending regions bit-identically (`carryErr = 0.0`). Turn off old **Context noise**. `on_context_windows` defaults to `"auto"`, coordinating with **H3 Context Windows** (or ComfyUI's native `MiniMaxH3ContextWindows`) in either node wiring order: single-window clips strip the unused window handler on a local copy so full protection runs, while multi-window continuing, spatially masked, and `cut_memory` (`strength > 0`) clips switch to **windowed protection** (keeping full-tensor `post_cfg` `x0` stabilization, `h3c_memory` reference stabilization, window-aware `feature_guard`, `tail_noise_aug`, `seam_adapter`, and exact carried-prefix/spatial-mask restoration active while skipping only `attention_balance`). Set `on_context_windows = "error"` to fail fast with `ValueError` in either wiring order. Protected continuations, visual chunk patches, Generative Extend runs, `cut_memory` clips, and bridges (`insert`, `flf2va`, `edit`) or video layers with a resolved clean native anchor (cross-scene bridges auto-switch `full` → `photometric`, while explicit `wavelet_ot` stays `wavelet_ot`) cache and lazy-load through **H3 Disk Cache** (keyed on active protection parameters and the clean scene-root anchor stamp/digest, with verified cached receipt validation on Save); **Arm D audio-only patches** (`audio_patch`), **GPU Flatten** passes, fresh `new_scene` + `memory='off'` clips, imported clips without native H3 latents, appearance changes, `strength = 0` multi-window `cut_memory` pass-throughs, replacements, and unanchored or imported bridges and layers pass through cleanly (ignoring `strength`, `mode`, `attention_balance`, `attention_blocks`, `feature_guard`, `tail_noise_aug`, and `seam_adapter_strength` for disk-cache keys). See [wiring, verified results, and limits](../continuity/long-chains.md#h3-continuity-protection).
 
 Optional `attention_balance` (default 1 = unchanged) and `attention_blocks` (default `31-33, 36-44, 47`) remain available only as an experimental native-attention path (incompatible with Veda sparse attention). See [attention balance](../continuity/long-chains.md#attention-balance).
 
@@ -145,7 +157,7 @@ Adapters are cached atomically under `<seq_folder>/scene_anchors/scene_<root_id>
 | `blocks` | string, optional | Mid-deep DiT block indices/ranges to adapt (default `"24-44"`). |
 | `targets` | combo, optional | `"attn"` (`qkv_proj` + `out_proj`, default), `"attn_mlp"` (`+ mlp.fc1/fc2`), or `"qkv_only"`. |
 | `spatial_crop` | int, optional | Latent spatial crop window (in latent cells, multiple of `2`, default `24`; `0` = full frame). |
-| `lora_path` | string, optional | Optional path to load a saved ComfyUI `.safetensors` Scene LoRA directly (skips online TTT). |
+| `lora_path` | string, optional | Optional `.safetensors` path inside ComfyUI's `loras` folder or a sequence `scene_anchors/` directory to load a saved Scene LoRA directly (skips online TTT). See [Scene Memory LoRA paths](security-and-limits.md#scene-memory-lora-paths). |
 
 Outputs: `model` (`MODEL`), `lora_file` (`STRING`, saved `.safetensors` path or `""` on passthrough), `info` (`STRING`).
 
@@ -171,7 +183,7 @@ Applies Colab-trained MiniMax H3 `.safetensors` continuity weights (`H3C_Learned
 
 Outputs: `model` (`MODEL`), `vae` (`VAE`), `info` (`STRING`).
 
-To train custom weights, verify `h3_continuity/weights/manifest.json`, or install external LoRAs, see [Training and continuity weights](../continuity/training-and-weights.md) and [`tools/training/README.md`](https://github.com/KadoBOT/ComfyUI-H3-Continuity-Studio/blob/main/tools/training/README.md).
+To train custom weights, verify `h3_continuity/weights/manifest.json`, or install external LoRAs, see [Training and continuity weights](../continuity/training-and-weights.md) and [`tools/training/README.md`](https://github.com/KadoBOT/ComfyUI-H3-Continuity-Studio/blob/main/tools/training/README.md). Weight selections are confined to allowed model directories, reject symlinks/junctions and mismatched manifest kinds, and verify SHA-256 digests for bundled and external manifested weights — see [Learned continuity weight paths](security-and-limits.md#learned-continuity-weight-paths).
 
 ## H3 Seam Latent Polish
 
@@ -193,7 +205,7 @@ Post-sampler latent continuity polisher (`H3C_SeamLatentPolish`) placed between 
 | `enable_audio_stabilizer` | boolean | Default `true`. |
 | `audio_stabilizer_strength` | float | `0.0`–`1.0`, default `0.50`. |
 
-Outputs: `latent` (`LATENT`), `info` (`STRING`). See [Training and continuity weights](../continuity/training-and-weights.md) and [`tools/training/README.md`](https://github.com/KadoBOT/ComfyUI-H3-Continuity-Studio/blob/main/tools/training/README.md) for adapter training and manifest verification.
+Outputs: `latent` (`LATENT`), `info` (`STRING`). See [Training and continuity weights](../continuity/training-and-weights.md), [`tools/training/README.md`](https://github.com/KadoBOT/ComfyUI-H3-Continuity-Studio/blob/main/tools/training/README.md), and [Learned continuity weight paths](security-and-limits.md#learned-continuity-weight-paths) for adapter training, allowed weight roots, and manifest verification.
 
 ## H3 Sigmas Tail
 
@@ -212,7 +224,7 @@ Outputs: `sigmas` (`SIGMAS`).
 
 For [long clips](../build/long-clips.md).
 
-**H3 Context Windows** (`H3C_ContextWindows`) wraps ComfyUI's MiniMax H3 Context Windows (`model` → `model`, `info`), snapping length and overlap to H3's `17k+5` grid and skipping windowing automatically when `segment` is connected and fits inside one window.
+**H3 Context Windows** (`H3C_ContextWindows`) wraps ComfyUI's MiniMax H3 Context Windows (`model` → `model`, `info`), snapping length and overlap to H3's `17k+5` grid and skipping windowing automatically when `segment` is connected and fits inside one window or `<= min_frames` (while still applying `riflex_extrapolation` when enabled and `segment.frames > 362`, even when windowing is skipped).
 
 | Input | Type | Notes |
 | --- | --- | --- |
@@ -220,9 +232,9 @@ For [long clips](../build/long-clips.md).
 | `context_length`, `context_overlap` | int | Window length (default `124`) and overlap (default `39`), snapped to `17k+5`. |
 | `fuse_method` | combo, advanced | `pyramid` (default), `relative`, `flat`, or `overlap-linear`. |
 | `freenoise`, `split_conds_to_windows` | bool, advanced | Per-window phase-stratified FreeNoise shuffling (default `true`) and per-window conditioning split (`false`). |
-| `segment` | H3C_SEGMENT, optional | Skips context windows on clips that fit inside one window or `<= min_frames`. |
-| `min_frames` | int, advanced | Minimum frames to enable windowing when `segment` is connected (`0` = auto). |
-| `riflex_extrapolation` | combo, advanced | Opt-in RIFLEx temporal RoPE intrinsic-frequency extrapolation (`off` default, `auto`, `on`) for windows exceeding H3's 362-frame native training horizon. |
+| `segment` | H3C_SEGMENT, optional | Skips context windows on clips that fit inside one window or `<= min_frames`; `riflex_extrapolation` (`"auto"` or `"on"`) still patches the model when `segment.frames > 362`, even when windowing is skipped. |
+| `min_frames` | int, advanced | Minimum frames to enable windowing when `segment` is connected (`0` = auto); `riflex_extrapolation` still runs if enabled and `segment.frames > 362`. |
+| `riflex_extrapolation` | combo, advanced | Opt-in RIFLEx temporal RoPE intrinsic-frequency extrapolation (`off` default, `auto`, `on`) for clips or windows exceeding H3's 362-frame native training horizon; still patches the model when `segment.frames > 362`, even when windowing is skipped. |
 
 **H3 Join Chain** (`H3C_JoinChain`) joins saved continuing segments into one latent for refinement (applying an adaptive 4-tick raised-cosine audio crossfade automatically whenever overlaps diverge, and bit-exact slicing otherwise).
 

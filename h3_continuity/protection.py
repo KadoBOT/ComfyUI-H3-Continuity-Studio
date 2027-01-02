@@ -38,6 +38,7 @@ CARRIED_TAIL_TOKENS = 5
 SEAM_FEATHER_TOKENS = 8
 SEAM_RAMP_TOKENS = 2
 ROOT_PULL_MAX_STD = 0.25
+CROSS_CUT_ROOT_DAMP = 0.55
 MEAN_TAIL_FLOOR = 0.85
 PHASE1_STD_HEADROOM = 1.15
 HF3_OVERSHOOT_RATIO = 1.00
@@ -1676,20 +1677,24 @@ def _stabilize_video(video, stats, *, abs_offset=0, strength=1.0, match_mean=Tru
                         mean_ramp = end_fade
             elif end_stats is not None and end_feather > 0:
                 end_mean = end_stats[phase][0]
-                eff_end_feather = min(int(end_feather), max(1, t - 1))
-                if t <= 1:
-                    alpha_end = torch.full_like(idx_t, 0.5)
+                if same_shot:
+                    eff_end_feather = min(int(end_feather), max(1, t - 1))
+                    if t <= 1:
+                        alpha_end = torch.full_like(idx_t, 0.5)
+                    else:
+                        frac_end = (dist_end / float(eff_end_feather)).clamp(0.0, 1.0)
+                        alpha_end = 0.5 * (1.0 - torch.cos(math.pi * frac_end))
+                    target_mean = end_mean + alpha_end * (anc_mean - end_mean)
                 else:
-                    frac_end = (dist_end / float(eff_end_feather)).clamp(0.0, 1.0)
-                    alpha_end = 0.5 * (1.0 - torch.cos(math.pi * frac_end))
-                target_mean = end_mean + alpha_end * (anc_mean - end_mean)
+                    # Post-cut suffix-pinned run: anchor mean strictly to pinned ending; root owns std/HF only.
+                    target_mean = end_mean
                 mean_ramp = open_ramp
             elif base_mean is not None:
                 target_mean = base_mean
                 mean_ramp = torch.ones_like(idx_t)
             else:
                 target_mean = anc_mean
-                mean_ramp = detail_ramp
+                mean_ramp = detail_ramp if same_shot else (detail_ramp * CROSS_CUT_ROOT_DAMP)
             mean_out = cur_mean + (mean_w * mean_ramp) * (target_mean - cur_mean)
         else:
             mean_out = cur_mean
@@ -1766,22 +1771,27 @@ def _stabilize_video(video, stats, *, abs_offset=0, strength=1.0, match_mean=Tru
                         photo_ramp = torch.ones_like(idx_t)
                     else:
                         photo_ramp = end_fade
-            elif end_mid is not None and root_mid is not None and end_feather > 0:
-                if t <= 1:
-                    alpha_end = torch.full((idx_t.numel(),), 0.5, device=z.device, dtype=torch.float32)
+            elif end_mid is not None and end_feather > 0:
+                if same_shot and root_mid is not None:
+                    if t <= 1:
+                        alpha_end = torch.full((idx_t.numel(),), 0.5, device=z.device, dtype=torch.float32)
+                    else:
+                        eff_end_feather = min(int(end_feather), max(1, t - 1))
+                        frac_end = (dist_end.flatten() / float(eff_end_feather)).clamp(0.0, 1.0)
+                        alpha_end = 0.5 * (1.0 - torch.cos(math.pi * frac_end))
+                    root_m = root_mid.to(device=z.device, dtype=torch.float32).flatten()[:3].unsqueeze(0)
+                    end_m = end_mid.to(device=z.device, dtype=torch.float32).flatten()[:3].unsqueeze(0)
+                    t_mid = end_m + alpha_end.unsqueeze(-1) * (root_m - end_m)
+                    if root_y15 is not None and end_y15 is not None:
+                        r_y0 = root_y15.to(device=z.device, dtype=torch.float32).flatten()[0]
+                        e_y0 = end_y15.to(device=z.device, dtype=torch.float32).flatten()[0]
+                        t_y15 = e_y0 + alpha_end * (r_y0 - e_y0)
+                    else:
+                        t_y15 = end_y15 if end_y15 is not None else root_y15
                 else:
-                    eff_end_feather = min(int(end_feather), max(1, t - 1))
-                    frac_end = (dist_end.flatten() / float(eff_end_feather)).clamp(0.0, 1.0)
-                    alpha_end = 0.5 * (1.0 - torch.cos(math.pi * frac_end))
-                root_m = root_mid.to(device=z.device, dtype=torch.float32).flatten()[:3].unsqueeze(0)
-                end_m = end_mid.to(device=z.device, dtype=torch.float32).flatten()[:3].unsqueeze(0)
-                t_mid = end_m + alpha_end.unsqueeze(-1) * (root_m - end_m)
-                if root_y15 is not None and end_y15 is not None:
-                    r_y0 = root_y15.to(device=z.device, dtype=torch.float32).flatten()[0]
-                    e_y0 = end_y15.to(device=z.device, dtype=torch.float32).flatten()[0]
-                    t_y15 = e_y0 + alpha_end * (r_y0 - e_y0)
-                else:
-                    t_y15 = end_y15 if end_y15 is not None else root_y15
+                    # Post-cut suffix-pinned run (or absent root photometric stats): anchor strictly to pinned ending.
+                    t_mid = end_mid
+                    t_y15 = end_y15
                 photo_ramp = open_ramp
             elif base_cur is not None and cur_active is not None:
                 if spatial_photo_targets is not None and phase in spatial_photo_targets:
@@ -1792,7 +1802,7 @@ def _stabilize_video(video, stats, *, abs_offset=0, strength=1.0, match_mean=Tru
             else:
                 t_mid = root_mid
                 t_y15 = root_y15
-                photo_ramp = detail_ramp
+                photo_ramp = detail_ramp if same_shot else (detail_ramp * CROSS_CUT_ROOT_DAMP)
             phase_out = _apply_rgb_photometric_anchor(
                 phase_out, t_mid, t_y15, alpha=mean_w, ramp_sub=photo_ramp,
                 shadow_alpha=PHOTO_SHADOW_ALPHA * min(1.0, mean_w), spatial_mask=cur_active,
@@ -2449,6 +2459,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                 prefix_tokens=int(originals.shape[2]),
                 clean_prefix_tokens=clean_tok,
                 ending_tokens=end_tok_sp,
+                total_tokens=int(prepared['samples'].tensors[0].shape[2]),
             )
 
     expected_samples, expected_shapes = comfy.utils.pack_latents(prepared['samples'].tensors)
@@ -2724,7 +2735,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                     for idx in video_indices:
                         ref_t = new_cond_lats[idx]
                         if isinstance(ref_t, torch.Tensor) and ref_t.ndim == 5 and ref_t.shape[1] == 24:
-                            ref_key = (id(ref_t), tuple(ref_t.shape), str(ref_t.device), ref_t.dtype)
+                            ref_key = (id(ref_t), tuple(ref_t.shape), str(ref_t.device), ref_t.dtype, same_shot)
                             cached_entry = ref_cache.get(ref_key)
                             if cached_entry is not None and cached_entry[0]() is ref_t:
                                 stab_out = cached_entry[1]
@@ -2737,12 +2748,14 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                                     ref_stab = wavelet_ot.stabilize_wavelet_ot(
                                         ref_in, dev_st, abs_offset=0,
                                         strength=eff_ref_w, color_strength=ref_mean_w,
+                                        same_shot=same_shot,
                                     )
                                 else:
                                     dev_st = _stats_on_device(anc_stats, ref_t.device, dev_stats_cache)
                                     ref_stab = _stabilize_video(
                                         ref_in, dev_st, abs_offset=0,
                                         strength=eff_ref_w, mean_strength=ref_mean_w, match_mean=match_mean,
+                                        same_shot=same_shot,
                                         phase1_std_headroom=PHASE1_STD_HEADROOM,
                                         photometric=photometric,
                                     )
