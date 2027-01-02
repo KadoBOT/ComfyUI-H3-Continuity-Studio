@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 ROUTES_PATH = ROOT / "h3_continuity" / "routes.py"
-LEARNED_CONTINUITY_PATH = ROOT / "h3_continuity" / "learned_continuity.py"
+CONTINUITY_RESOLUTION_PATH = ROOT / "h3_continuity" / "continuity_resolution.py"
 MKDOCS_PATH = ROOT / "mkdocs.yml"
 
 SECURITY_DOC = ROOT / "guide" / "reference" / "security-and-limits.md"
@@ -185,7 +185,7 @@ class SecurityDocsGuardrailTest(unittest.TestCase):
             self.assertIn(token, text, f"guide/reference/security-and-limits.md missing upload limit detail: {token!r}")
 
     def test_security_doc_matches_allowed_weight_roots_and_lora_roots(self):
-        folder_names = _extract_comfy_weight_folder_names(LEARNED_CONTINUITY_PATH)
+        folder_names = _extract_comfy_weight_folder_names(CONTINUITY_RESOLUTION_PATH)
         self.assertTrue(folder_names, "_COMFY_WEIGHT_FOLDER_NAMES must not be empty")
 
         text = SECURITY_DOC.read_text(encoding="utf-8")
@@ -198,7 +198,7 @@ class SecurityDocsGuardrailTest(unittest.TestCase):
             missing_folders,
             [],
             f"guide/reference/security-and-limits.md is missing allowed weight folder(s) from "
-            f"h3_continuity/learned_continuity.py: {missing_folders}",
+            f"h3_continuity/continuity_resolution.py: {missing_folders}",
         )
         for token in (
             "h3_continuity/weights/",
