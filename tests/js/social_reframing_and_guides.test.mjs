@@ -176,7 +176,7 @@ test('StageViewportController getCropGuideRect tracks dynamic getActiveCropX', (
 });
 
 test('SequencePlayer._activeCropX prioritizes _cropXOverride, then active playing segment cropX, then _getActiveCropX fallback', async () => {
-  const {SequencePlayer} = await import('../../web/h3c_sequence_player.mjs?v=97870f92cfc3');
+  const {SequencePlayer} = await import('../../web/h3c_sequence_player.mjs?v=443ff69e8c20');
   const fakePlayer = {
     _cropXOverride: null,
     _getActiveCropX: () => -0.8,

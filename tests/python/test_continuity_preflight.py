@@ -900,6 +900,129 @@ class ContinuityPreflightTest(unittest.TestCase):
         self.assertNotIn("framepack_memory", src)
         self.assertNotIn("import comfy", src)
 
+    def test_framepack_bucketed_selector_matches_plan_sources_and_edge_cases(self):
+        bible = _make_bible()
+        bible["entities"].append({
+            "id": "e5",
+            "kind": "character",
+            "name": "Carol",
+            "description": "Journalist",
+            "pictures": ["image5"],
+        })
+        bible["entities"][0]["looks"] = [{"from": "b9", "description": "Alice coat", "pictures": ["image6"]}]
+        bible["entities"][0]["pins"] = [{"box": "b2", "frame": 10}, {"box": "b10", "frame": 14}]
+
+        # 1) Multi-scene + returning places + exact mid_frame pin override + duplicate-box pins + plate_changes
+        boxes = []
+        for i in range(16):
+            is_new_scene = i in (0, 6, 10, 13)
+            place = "e4" if 6 <= i < 10 else "e3"
+            ents = [["e1"], ["e2"], ["e1", "e5"], ["e2", "e5"]][i % 4]
+            b = {
+                "id": f"b{i + 1}",
+                "frames": 39 if i % 5 == 0 else 56,
+                "prompt": f"Shot {i + 1}{' with @image6' if i == 14 else ''}.",
+                "seed": i + 1,
+                "cut": i % 3 != 2,
+                "new_scene": is_new_scene,
+                "memory": "off" if i == 0 else "framepack",
+                "plate_changes": ["lighting"] if i == 4 else [],
+                "schedule": {"entities": ents, "place": place},
+            }
+            if i == 15:
+                b["memories"] = [
+                    {"box": "b12", "frame": 30},
+                    {"box": "b12", "frame": 12},
+                    {"box": "b14", "frame": 28},
+                    {"box": "b14", "frame": 4},
+                    {"box": "b3", "frame": 20},
+                ]
+            boxes.append(b)
+        doc_multi = {"version": 1, "bible": bible, "boxes": boxes}
+        parsed = rules.parse(json.dumps(doc_multi))
+        norm = continuity_preflight.normalize_preflight_timeline(doc_multi)
+        layout = continuity_preflight._build_layout(norm)
+        scan_index = continuity_preflight._build_scan_index(norm, layout)
+        for idx in range(len(boxes)):
+            expected: list[int] = []
+            if boxes[idx]["memory"] == "framepack":
+                for src, _, _ in framepack_memory.plan_sources(parsed, idx):
+                    if src not in expected:
+                        expected.append(src)
+            got_cached = [src for src, _ in continuity_preflight._memory_source_dependencies(norm, layout, idx, None, scan_index)]
+            got_standalone = [src for src, _ in continuity_preflight._memory_source_dependencies(norm, layout, idx)]
+            self.assertEqual(got_cached, got_standalone)
+            if boxes[idx]["memory"] == "framepack":
+                self.assertEqual(got_cached, expected, f"Mismatch at idx={idx}")
+
+        # 2) Tracks mode with non-monotonic box array indices (higher array index at earlier track start)
+        non_mono_starts = [504, 168, 0, 392, 56, 448, 224, 112, 336, 280]
+        non_mono_boxes = [
+            {
+                "id": f"t{i + 1}",
+                "track": "v1",
+                "start": start,
+                "frames": 56,
+                "prompt": f"Track shot {i + 1}.",
+                "seed": i + 1,
+                "cut": True,
+                "new_scene": start in (0, 336),
+                "memory": "off" if start == 0 else "framepack",
+                "schedule": {"entities": [["e1"], ["e2"], ["e1", "e5"]][i % 3], "place": "e4" if start >= 336 else "e3"},
+                "memories": [{"box": "t3", "frame": 28}, {"box": "t5", "frame": 10}, {"box": "t5", "frame": 22}] if start == 504 else [],
+            }
+            for i, start in enumerate(non_mono_starts)
+        ]
+        doc_tracks = {"version": 1, "bible": bible, "tracks": [{"id": "v1", "type": "video"}], "boxes": non_mono_boxes}
+        parsed_t = rules.parse(json.dumps(doc_tracks))
+        norm_t = continuity_preflight.normalize_preflight_timeline(doc_tracks)
+        layout_t = continuity_preflight._build_layout(norm_t)
+        scan_index_t = continuity_preflight._build_scan_index(norm_t, layout_t)
+        for idx in range(len(non_mono_boxes)):
+            got_cached = [src for src, _ in continuity_preflight._memory_source_dependencies(norm_t, layout_t, idx, None, scan_index_t)]
+            got_standalone = [src for src, _ in continuity_preflight._memory_source_dependencies(norm_t, layout_t, idx)]
+            self.assertEqual(got_cached, got_standalone)
+            if non_mono_boxes[idx]["memory"] == "framepack":
+                expected_t: list[int] = []
+                for src, _, _ in framepack_memory.plan_sources(parsed_t, idx):
+                    if src not in expected_t:
+                        expected_t.append(src)
+                self.assertEqual(got_cached, expected_t, f"Tracks mismatch at idx={idx}")
+
+    def test_framepack_500_clip_linear_performance(self):
+        bible = {
+            "next": 6,
+            "entities": [
+                {"id": "e1", "kind": "character", "name": "Alice", "description": "Detective", "pictures": ["image1"]},
+                {"id": "e2", "kind": "character", "name": "Bob", "description": "Barista", "pictures": ["image2"]},
+                {"id": "e3", "kind": "character", "name": "Carol", "description": "Journalist", "pictures": ["image3"]},
+                {"id": "e4", "kind": "place", "name": "Cafe", "description": "Coffee shop", "pictures": ["image4"]},
+                {"id": "e5", "kind": "place", "name": "Rooftop", "description": "Roof", "pictures": ["image5"]},
+            ],
+        }
+        n = 500
+        boxes = [
+            {
+                "id": f"b{i + 1}",
+                "frames": 56,
+                "prompt": f"Shot {i + 1} at the cafe.",
+                "seed": i + 1,
+                "cut": True,
+                "new_scene": i == 0,
+                "memory": "off" if i == 0 else "framepack",
+                "schedule": {"entities": [["e1"], ["e2"], ["e1", "e3"]][i % 3], "place": "e4"},
+            }
+            for i in range(n)
+        ]
+        doc = {"version": 1, "bible": bible, "boxes": boxes}
+        rep_all = continuity_preflight.run_continuity_preflight(doc)
+        self.assertLess(rep_all["elapsed_ms"], 150.0)
+
+        steps = [{"kind": "box", "id": f"b{i + 1}", "number": i + 1} for i in range(n) if i % 2 == 1]
+        statuses = {f"b{i + 1}": "pending" for i in range(n)}
+        rep_partial = continuity_preflight.run_continuity_preflight(doc, steps=steps, box_statuses=statuses)
+        self.assertLess(rep_partial["elapsed_ms"], 250.0)
+
 
 if __name__ == "__main__":
     unittest.main()

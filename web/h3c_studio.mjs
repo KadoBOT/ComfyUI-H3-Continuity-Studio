@@ -17,7 +17,7 @@ import { addPictures } from './h3c_pictures.mjs?v=5040eecb042d';
 import * as tracks from './h3c_tracks.mjs?v=f03e4eec6bae';
 
 import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame as partialTimelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=a97611be2eed';
-import { buildSequencePlaylist, hasPlayableSequence, normalizePlaybackResolution, SequencePlayer } from './h3c_sequence_player.mjs?v=97870f92cfc3';
+import { buildSequencePlaylist, hasPlayableSequence, normalizePlaybackResolution, SequencePlayer } from './h3c_sequence_player.mjs?v=443ff69e8c20';
 import { normalizeViewerGuide, normalizeViewerZoom, SingleClipStage } from './h3c_stage_viewport.mjs?v=19b6361a6830';
 import {
   ComparePlayer,
@@ -25,7 +25,7 @@ import {
   pickDefaultPair,
   resolvePrecedingLeadIn,
   resolveSectionCandidates,
-} from './h3c_compare_player.mjs?v=6436d631e323';
+} from './h3c_compare_player.mjs?v=1e379e8ffb74';
 import {historyShortcut} from './h3c_history.mjs?v=1a2630e754ae';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
@@ -35,14 +35,14 @@ import {createModalFocusManager, getActiveModalLayers, openAccessibleModalDialog
 import {createConfirmDialog, createPromptDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=5497b187c813';
 import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=0bfe6bac6bbe';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
-import {StageTransport} from './h3c_transport.mjs?v=63e0f84c1f48';
-import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=6cd9077fba83';
+import {StageTransport} from './h3c_transport.mjs?v=01699f01ec91';
+import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=b919f3443a83';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=d3da7e713b25';
 import {StoryboardView} from './h3c_storyboard_view.mjs?v=74eaa3d55664';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=3466bce79630';
-import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=f03910a57940';
+import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=1d64bccd438a';
 import {NLE_EXPORT_URL, buildNleExportPayload} from './h3c_nle_export.mjs?v=58c242db4b9f';
-import {executeMatchFrame, resolveLivePlayheadMatch} from './h3c_frame_capture.mjs?v=fd09b74a2da4';
+import {executeMatchFrame, resolveLivePlayheadMatch} from './h3c_frame_capture.mjs?v=b5603ae80426';
 import {CACHED_REF_COPY, CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=57ebc74834cd';
 import {computeStudioCapabilities} from './h3c_timeline_sockets.mjs?v=ee9372d4ee7a';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=344fd0974f7d';
@@ -70,7 +70,7 @@ import {
   shortcutsButtonLabel,
   shortcutsDialogNote,
   shouldNativeSpacePassThrough,
-} from './h3c_shortcuts.mjs?v=6b69e91a8cf8';
+} from './h3c_shortcuts.mjs?v=6344eb6fa4ac';
 
 export { STUDIO_SHORTCUTS, isEditableTarget, isPlaybackScrubber, shouldNativeSpacePassThrough };
 
@@ -156,6 +156,7 @@ function estimateStoryHint(totalSeconds, pacing, clipCount) {
 }
 const STYLE_ID = 'h3cx-style';
 const LAYOUT_KEY = 'h3cx-layout';
+const AUDIO_SCRUB_KEY = 'h3cx-audio-scrub';
 const TRACK_MIN = 168;
 const ZOOM_MAX = 16;
 const MOBILE_QUERY = '(max-width:600px), (max-width:1100px) and (max-height:500px)';
@@ -2035,6 +2036,7 @@ export class Studio {
       this.syncTransport();
     });
     root.addEventListener('h3c-toggle-loop', (event) => this.toggleLoop(event.detail?.loop));
+    root.addEventListener('h3c-toggle-audio-scrub', (event) => this.toggleAudioScrubbing(event.detail?.audioScrubbing));
     root.addEventListener('h3c-split', (event) => this.splitAtPlayhead(event.detail?.frame));
     root.addEventListener('h3c-branch', (event) => this.branchAtPlayhead(event.detail?.frame));
     root.addEventListener('h3c-freeze', (event) => this.insertFreezeAtPlayhead(event.detail?.frame));
@@ -8925,7 +8927,10 @@ export class Studio {
       if (selectedClipIdx < 0 || !editor?.state || editor.readOnly?.length) return false;
       const box = editor.state.boxes?.[selectedClipIdx];
       if (!box) return false;
-      if (tracks.isBoxOnLockedTrack?.(editor.state, box) || editor.guardTrackLock?.(selectedClipIdx)) {
+      const locked = typeof editor.guardTrackLock === 'function'
+        ? !editor.guardTrackLock(selectedClipIdx)
+        : Boolean(tracks.isBoxOnLockedTrack?.(editor.state, box));
+      if (locked) {
         const currentCrop = clipCropX(box);
         cropPanInput.value = String(currentCrop);
         setText(cropPanValue, `${Math.round(currentCrop * 100)}%`);
@@ -12905,6 +12910,12 @@ export class Studio {
         this.shuttle(1);
         return;
       }
+      if (matchesActionShortcut(event, 'toggleAudioScrub', shortcutPrefs, 'studio')) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.toggleAudioScrubbing(undefined, { announce: true });
+        return;
+      }
     }
 
     if (!editable && !inModal && !event.defaultPrevented && !event.isComposing) {
@@ -13481,7 +13492,8 @@ export class Studio {
       } else {
         nextTime = Math.max(0, Math.min(durMax, (Number(media.currentTime) || 0) + deltaFrames / FPS));
       }
-      if (active.kind === 'sequence' || active.kind === 'compare') media.seek(nextTime);
+      if (active.kind === 'sequence') media.seek(nextTime, { audition: true });
+      else if (active.kind === 'compare') media.seek(nextTime);
       else media.currentTime = nextTime;
       this.syncPlayhead(media);
     } else if (this.host?.editor) {
@@ -13831,6 +13843,42 @@ export class Studio {
     }
     this.syncVideoLoop();
     this.syncTransport?.();
+  }
+
+  getAudioScrubbing() {
+    if (typeof this._audioScrubbing === 'boolean') return this._audioScrubbing;
+    let enabled = false;
+    try {
+      const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(AUDIO_SCRUB_KEY) : null;
+      enabled = raw === '1' || raw === 'true';
+    } catch {
+      enabled = false;
+    }
+    this._audioScrubbing = enabled;
+    return enabled;
+  }
+
+  setAudioScrubbing(enabled, { announce = false } = {}) {
+    const next = Boolean(enabled);
+    this._audioScrubbing = next;
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(AUDIO_SCRUB_KEY, next ? '1' : '0');
+      }
+    } catch { /* storage may be unavailable */ }
+    if (this.sequencePlayer) {
+      this.sequencePlayer.audioScrubbing = next;
+    }
+    this.syncTransport?.();
+    if (announce) {
+      this.announcer?.announce(next ? 'Audio scrubbing turned on.' : 'Audio scrubbing turned off.');
+    }
+    return next;
+  }
+
+  toggleAudioScrubbing(nextEnabled, options = {}) {
+    const next = typeof nextEnabled === 'boolean' ? nextEnabled : !this.getAudioScrubbing();
+    return this.setAudioScrubbing(next, options);
   }
 
   splitAtPlayhead(frame) {
@@ -14719,6 +14767,7 @@ export class Studio {
       rangeIn: editor?.rangeIn ?? null,
       rangeOut: editor?.rangeOut ?? null,
       loop: this.effectiveLoopPlayback(),
+      audioScrubbing: this.getAudioScrubbing(),
       hasVideo,
       hasClip: Boolean(editor?.state?.boxes?.length),
       readOnly: Boolean(editor?.readOnly?.length),
@@ -16746,7 +16795,7 @@ export class Studio {
     if (!alreadyFull) this.setView('full');
     const current = this.activePlayer();
     if (current?.kind === 'sequence') {
-      current.player.seek(seconds, {scrubbing});
+      current.player.seek(seconds, {scrubbing, audition: true});
       this.syncPlayhead(current.player);
     } else if (current?.kind === 'video' && current.video.dataset.view === 'full') {
       current.video.currentTime = seconds;
@@ -16783,6 +16832,7 @@ export class Studio {
     const mountedFresh = !player;
     if (player) {
       player.playbackResolution = this.getPlaybackResolution();
+      player.audioScrubbing = this.getAudioScrubbing();
       player.updatePlaylist(playlist);
       if (this._hasActiveStageOverlay()) player.resetViewerZoom?.({emit: false});
     } else {
@@ -16794,6 +16844,7 @@ export class Studio {
         width,
         height,
         loop: this.effectiveLoopPlayback('full'),
+        audioScrubbing: this.getAudioScrubbing(),
         playbackRate: this._effectivePlaybackRate(),
         playbackResolution: this.getPlaybackResolution(),
         onPlaybackResolutionChange: (resolution) => {

@@ -9,7 +9,7 @@ import {
   matchesActionShortcut,
   normalizeShortcutMode,
   resolvePrefsInput,
-} from './h3c_shortcuts.mjs?v=6b69e91a8cf8';
+} from './h3c_shortcuts.mjs?v=6344eb6fa4ac';
 import * as model from './h3c_timeline_model.mjs?v=fd59ea4524fd';
 import * as tracks from './h3c_tracks.mjs?v=f03e4eec6bae';
 import { addPictures, removePicture } from './h3c_pictures.mjs?v=5040eecb042d';

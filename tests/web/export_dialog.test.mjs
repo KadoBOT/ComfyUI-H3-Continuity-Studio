@@ -3921,5 +3921,53 @@ test('Studio Export dialog cropPanInput enforces read-only and locked-track guar
   assert.equal(cropOverrideCalls[cropOverrideCalls.length - 1], null, 'closeExportDialog must reset _cropXOverride via setActiveCropX(null)');
 });
 
+test('Studio Export dialog cropPanInput honors editor.guardTrackLock return semantics (true=unlocked, false=locked)', () => {
+  const {studio, editor} = makeExportStudio({ok: true});
+  const commitCalls = [];
+  const guardCalls = [];
+  let allowEdit = true;
+  editor.commit = (renderPanel) => { commitCalls.push(renderPanel); };
+  editor.guardTrackLock = (target) => {
+    guardCalls.push(target);
+    return allowEdit;
+  };
+  editor.state = {
+    version: 1,
+    boxes: [{id: 'b1', frames: 30, prompt: 'a', crop_x: 0.1}],
+  };
+  editor.selected = 0;
+
+  const dialog = studio.openExportDialog();
+  const aspectSel = findAll(dialog, n => n.getAttribute?.('data-export-field') === 'aspect_preset')[0];
+  const cropPan = findAll(dialog, n => n.getAttribute?.('data-export-field') === 'clip_crop_x')[0];
+  aspectSel.value = 'vertical_9_16';
+  aspectSel.dispatchEvent({type: 'change'});
+  assert.equal(cropPan.disabled, false);
+
+  // When guardTrackLock returns true (unlocked), editing succeeds and commits
+  allowEdit = true;
+  cropPan.value = '0.45';
+  cropPan.dispatchEvent({type: 'input'});
+  cropPan.dispatchEvent({type: 'change'});
+  assert.deepEqual(guardCalls, [0, 0], 'guardTrackLock must be called with selected clip index on input and change');
+  assert.equal(editor.state.boxes[0].crop_x, 0.45, 'cropPanInput must update crop_x when guardTrackLock returns true');
+  assert.equal(cropPan.value, '0.45');
+  assert.deepEqual(commitCalls, [true]);
+
+  // When guardTrackLock returns false (locked), editing is blocked and slider reverts to current crop_x
+  allowEdit = false;
+  guardCalls.length = 0;
+  commitCalls.length = 0;
+  cropPan.value = '-0.8';
+  cropPan.dispatchEvent({type: 'input'});
+  cropPan.dispatchEvent({type: 'change'});
+  assert.deepEqual(guardCalls, [0, 0]);
+  assert.equal(editor.state.boxes[0].crop_x, 0.45, 'cropPanInput must not mutate crop_x when guardTrackLock returns false');
+  assert.equal(cropPan.value, '0.45', 'cropPanInput must revert slider value when guardTrackLock returns false');
+  assert.equal(commitCalls.length, 0);
+
+  studio.closeExportDialog();
+});
+
 
 
