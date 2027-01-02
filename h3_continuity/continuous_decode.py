@@ -24,7 +24,7 @@ import comfy.model_management
 from comfy_api.latest import io, ui
 from comfy_api.latest._input_impl.video_types import set_video_color_properties
 
-from . import audio_halo, continuity_resolution, cut_transitions, delivery, disk_cache, latents, media, store, subtitles, timeline as rules, timing, vae_streaming_fusion, validation, vram_fit
+from . import audio_halo, continuity_resolution, cut_transitions, delivery, disk_cache, latents, media, scene_join, store, subtitles, timeline as rules, timing, vae_streaming_fusion, validation, vram_fit
 from .interrupt import check_interrupted
 from .nodes import CATEGORY, SegmentType, sequence_read_lock, sequences_root
 
@@ -626,27 +626,11 @@ def _entry_join_mode(
     box_by_id: dict[str, Any] | None = None,
 ) -> str:
     """Resolve `"new_scene"` vs `"cut"` / `"continue"` for a manifest segment entry."""
-    tl_meta = entry.get("timeline") if isinstance(entry, dict) else None
-    if parsed_timeline is not None and getattr(parsed_timeline, "boxes", None):
-        box = None
-        box_id = tl_meta.get("box") if isinstance(tl_meta, dict) else None
-        if isinstance(box_id, str) and box_by_id is not None and box_id in box_by_id:
-            box = box_by_id[box_id]
-        elif "index" in entry:
-            raw_idx = int(entry["index"]) - 1
-            if 0 <= raw_idx < len(parsed_timeline.boxes):
-                box = parsed_timeline.boxes[raw_idx]
-        if box is not None:
-            if bool(getattr(box, "new_scene", False)):
-                return "new_scene"
-            return "cut" if bool(getattr(box, "cut", False)) else "continue"
-    if isinstance(entry, dict):
-        if entry.get("new_scene") or (isinstance(tl_meta, dict) and tl_meta.get("new_scene")):
-            return "new_scene"
-        raw_join = entry.get("join") or (tl_meta.get("join") if isinstance(tl_meta, dict) else None)
-        if isinstance(raw_join, str) and raw_join.strip().lower() == "new_scene":
-            return "new_scene"
-    return "cut"
+    return scene_join.resolve_entry_join(
+        entry,
+        timeline=parsed_timeline,
+        box_by_id=box_by_id,
+    )
 
 
 def _assemble_fallback_audio(
@@ -986,6 +970,18 @@ def _collect_transparency_notes(
         notes.append(
             f"Note: exported raw saved segment latents directly (ignoring {', '.join(non_latent_constructs)}; "
             "flatten clips first or use Studio's standard export to include pixel layers/bridges/patches/tracks)."
+        )
+    if (
+        parsed_timeline is None
+        and scenes is not None
+        and len(scenes) > 1
+        and entries
+        and not any(scene_join.has_explicit_join_metadata(entry) for entry in entries)
+    ):
+        notes.append(
+            "Note: exported multiple latent scene runs without a timeline and none of the manifest entries "
+            "carry explicit scene-boundary metadata (cut/new_scene/join); cut boundaries default to "
+            "same-scene room-tone matching ('cut'). Re-save segments or pass a timeline to isolate new scenes."
         )
     return notes
 

@@ -11,7 +11,7 @@ import numpy as np
 import torch
 from PIL import Image, ImageDraw
 
-from . import tracks, timeline as rules, media, store, stacks, audio_tracks, bridges, color, cut_transitions, sequence_mastering
+from . import tracks, timeline as rules, media, store, stacks, audio_tracks, bridges, color, cut_transitions, scene_join, sequence_mastering
 from .timing import FPS
 
 _LOCK = threading.RLock()
@@ -692,17 +692,11 @@ def _assemble_rows_audio(folder, parsed, manifest, entries, rows, *, loop_trim=F
         sound_items.append((None if is_source else entry, first, count, played, wave, rate, break_seam, continues_prev))
         sound_cut_audio.append(ca)
         if sound_id in box_index:
-            box_obj = parsed.boxes[box_index[sound_id]]
-            if bool(getattr(box_obj, 'new_scene', False)):
-                row_join = 'new_scene'
-            else:
-                row_join = 'cut' if bool(getattr(box_obj, 'cut', False)) else 'continue'
+            row_join = scene_join.resolve_entry_join(entry, box=parsed.boxes[box_index[sound_id]])
         elif is_source or entry is None:
             row_join = 'new_scene'
-        elif isinstance(entry, dict) and (entry.get('new_scene') or (entry.get('timeline') or {}).get('new_scene')):
-            row_join = 'new_scene'
         else:
-            row_join = 'cut'
+            row_join = scene_join.resolve_entry_join(entry)
         sound_joins.append(row_join)
         prev_sound_id = None if (is_bridge_sound or is_source) else sound_id
         prev_was_bridge = is_bridge_row

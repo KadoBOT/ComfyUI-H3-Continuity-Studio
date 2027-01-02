@@ -15,7 +15,7 @@ import tempfile
 
 import torch
 
-from . import latents, layers, media, nodes, patches, stacks, store, takes, timing
+from . import latents, layers, media, nodes, patches, scene_join, stacks, store, takes, timing
 from . import timeline as rules
 from .timing import FPS, GRID_STEP
 
@@ -914,6 +914,7 @@ def flatten_instant_cpu(
                     "settings": flat_settings,
                     "seed": box.seed,
                     "flattened": True,
+                    **scene_join.box_boundary_metadata(parsed_after.boxes[index]),
                 },
             }
             if dst_overlap_record is not None:

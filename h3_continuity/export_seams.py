@@ -10,7 +10,7 @@ import os
 import av
 import numpy as np
 
-from . import box_checks, check_frames, cut_transitions, seam_checks, timing
+from . import box_checks, check_frames, cut_transitions, scene_join, seam_checks, timing
 from . import timeline as rules
 
 VIDEO_WINDOW_BEFORE = 8
@@ -425,16 +425,16 @@ def boundaries_from_ordered_parts(ordered, *, timeline=None, transitions=None):
         box_id = tl_meta.get("box") or (f"segment_{entry['index']}" if "index" in entry else None)
         is_bridge = bool(entry.get("bridge"))
         if idx > 0 and box_id and prev_box_id and box_id != prev_box_id and not is_bridge:
-            same_scene = True
-            continuous = bool(entry.get("context_frames"))
             curr_idx = None
+            box_obj = None
             if box_id in box_by_id:
                 curr_idx, box_obj = box_by_id[box_id]
-                same_scene = not (bool(getattr(box_obj, "cut", False)) and bool(getattr(box_obj, "new_scene", False)))
+            join = scene_join.resolve_entry_join(entry, box=box_obj)
+            same_scene = join != "new_scene"
+            if box_obj is not None:
                 continuous = not rules.is_fresh(timeline, curr_idx)
-            elif tl_meta.get("cut") and tl_meta.get("new_scene"):
-                same_scene = False
-                continuous = False
+            else:
+                continuous = False if join == "new_scene" else bool(entry.get("context_frames"))
             tr = transitions[idx] if transitions and idx < len(transitions) else None
             tr_type = (tr.get("type") or None) if cut_transitions.is_visual_active(tr) else None
             boundaries.append({
@@ -472,7 +472,7 @@ def boundaries_from_track_rows(rows, row_out_counts, parsed, *, out_fps=None, tr
             cidx = box_index[curr_id]
             pidx = box_index[prev_id]
             box_obj = parsed.boxes[cidx]
-            same_scene = not (bool(getattr(box_obj, "cut", False)) and bool(getattr(box_obj, "new_scene", False)))
+            same_scene = scene_join.resolve_box_join(box_obj) != "new_scene"
             continuous = (rules.previous_index(parsed, cidx) == pidx) and not rules.is_fresh(parsed, cidx)
             tr = (tr_by_box or {}).get(curr_id)
             tr_type = (tr.get("type") or None) if cut_transitions.is_visual_active(tr) else None
@@ -508,8 +508,9 @@ def boundaries_from_continuous_entries(entries, *, scene_start_indices=None):
         box_id = tl_meta.get("box") or f"segment_{seg_idx}"
         if idx > 0 and prev_id:
             is_scene_cut = int(seg_idx) in scene_starts
-            same_scene = not (bool(tl_meta.get("cut")) and bool(tl_meta.get("new_scene"))) and not is_scene_cut
-            continuous = bool(entry.get("context_frames")) and not is_scene_cut
+            join = scene_join.resolve_entry_join(entry)
+            same_scene = (join != "new_scene") and not is_scene_cut
+            continuous = bool(entry.get("context_frames")) and not is_scene_cut and join != "new_scene"
             boundaries.append({
                 "box_id": box_id,
                 "box_index": seg_idx,

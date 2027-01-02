@@ -19,7 +19,7 @@ import torch
 import folder_paths
 from comfy_api.latest import io, ui
 
-from . import atomic_io, audio_tracks, bridges, continuity_resolution, disk_cache, latents, media, run_record, store, timing, validation
+from . import atomic_io, audio_tracks, bridges, continuity_resolution, disk_cache, latents, media, run_record, scene_join, store, timing, validation
 from .interrupt import check_interrupted
 
 CATEGORY = "H3 Continuity"
@@ -3196,18 +3196,8 @@ def _generated_audio(
     part_cursor = 0
 
     def _entry_join(entry, box_id_val):
-        if timeline is not None and box_id_val in box_indices:
-            b = timeline.boxes[box_indices[box_id_val]]
-            if bool(getattr(b, "new_scene", False)):
-                return "new_scene"
-            return "cut" if bool(getattr(b, "cut", False)) else "continue"
-        if isinstance(entry, dict):
-            if entry.get("new_scene") or (entry.get("timeline") or {}).get("new_scene"):
-                return "new_scene"
-            raw_j = entry.get("join") or (entry.get("timeline") or {}).get("join")
-            if isinstance(raw_j, str) and raw_j.strip().lower() == "new_scene":
-                return "new_scene"
-        return "cut"
+        box_obj = timeline.boxes[box_indices[box_id_val]] if (timeline is not None and box_id_val in box_indices) else None
+        return scene_join.resolve_entry_join(entry, box=box_obj)
 
     def _load_wave(entry, allow_missing_file):
         sr_val = entry.get("audio_sample_rate") if entry is not None else None

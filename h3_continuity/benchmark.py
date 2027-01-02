@@ -19,7 +19,7 @@ from typing import Any, Callable
 
 import numpy as np
 
-from . import check_frames, media, timing
+from . import check_frames, media, scene_join, timing
 from .benchmark_gates import (
     _CLI_GATE_FLAGS,
     _finite_float,
@@ -517,10 +517,7 @@ def _evaluate_latent_seams(
 # ---------------------------------------------------------------------------
 
 def _is_new_scene(entry: dict[str, Any]) -> bool:
-    tl = entry.get("timeline")
-    if isinstance(tl, dict) and tl.get("new_scene"):
-        return True
-    return bool(entry.get("new_scene"))
+    return scene_join.resolve_entry_join(entry) == "new_scene"
 
 
 def _frame_indices(entry: dict[str, Any]) -> list[int]:
