@@ -281,7 +281,8 @@ def clear_device_caches() -> None:
 
 
 def install_comfy_unload_hook(model_management_mod: Any | None = None) -> bool:
-    """Idempotently wrap ``comfy.model_management.unload_all_models`` to flush learned-continuity device caches.
+    """Idempotently wrap ``comfy.model_management.unload_all_models`` (and ``free_memory`` when present)
+    to flush learned-continuity device caches.
 
     Returns ``True`` when the unload hook is installed (or already installed), ``False`` if
     ``comfy.model_management.unload_all_models`` is unavailable.
@@ -297,19 +298,32 @@ def install_comfy_unload_hook(model_management_mod: Any | None = None) -> bool:
         orig = getattr(mm, "unload_all_models", None)
         if not callable(orig):
             return False
-        if getattr(orig, _UNLOAD_HOOK_MARKER, False):
-            return True
 
-        @functools.wraps(orig)
-        def _h3c_unload_all_models(*args: Any, **kwargs: Any) -> Any:
-            try:
-                return orig(*args, **kwargs)
-            finally:
-                clear_device_caches()
+        if not getattr(orig, _UNLOAD_HOOK_MARKER, False):
+            @functools.wraps(orig)
+            def _h3c_unload_all_models(*args: Any, **kwargs: Any) -> Any:
+                try:
+                    return orig(*args, **kwargs)
+                finally:
+                    clear_device_caches()
 
-        setattr(_h3c_unload_all_models, _UNLOAD_HOOK_MARKER, True)
-        setattr(_h3c_unload_all_models, "_h3c_wrapped_unload_all_models", orig)
-        mm.unload_all_models = _h3c_unload_all_models
+            setattr(_h3c_unload_all_models, _UNLOAD_HOOK_MARKER, True)
+            setattr(_h3c_unload_all_models, "_h3c_wrapped_unload_all_models", orig)
+            mm.unload_all_models = _h3c_unload_all_models
+
+        orig_free = getattr(mm, "free_memory", None)
+        if callable(orig_free) and not getattr(orig_free, _UNLOAD_HOOK_MARKER, False):
+            @functools.wraps(orig_free)
+            def _h3c_free_memory(*args: Any, **kwargs: Any) -> Any:
+                try:
+                    return orig_free(*args, **kwargs)
+                finally:
+                    clear_device_caches()
+
+            setattr(_h3c_free_memory, _UNLOAD_HOOK_MARKER, True)
+            setattr(_h3c_free_memory, "_h3c_wrapped_free_memory", orig_free)
+            mm.free_memory = _h3c_free_memory
+
         return True
 
 
@@ -1474,6 +1488,46 @@ def _validate_and_log_sidecar_binding(runner: _SidecarLoRARunner, lora_label: st
         )
 
 
+_SEAM_LORA_WRAPPER_KEY = "h3c_seam_continuity_lora_v1"
+
+
+def _clear_seam_lora_wrappers(model_options: Any) -> None:
+    """Remove any existing seam-continuity LoRA wrappers from ``model_options``."""
+    if not isinstance(model_options, dict):
+        return
+    t_opts = model_options.get("transformer_options")
+    if not isinstance(t_opts, dict):
+        return
+    wrappers_map = t_opts.get("wrappers")
+    if not isinstance(wrappers_map, dict):
+        return
+    try:
+        import comfy.patcher_extension as pe  # type: ignore[import-not-found]
+        wrapper_types: tuple[Any, ...] = (pe.WrappersMP.DIFFUSION_MODEL, pe.WrappersMP.OUTER_SAMPLE)
+    except Exception:
+        wrapper_types = ("diffusion_model", "outer_sample")
+    for w_type in wrapper_types:
+        bucket = wrappers_map.get(w_type)
+        if isinstance(bucket, dict):
+            bucket.pop(_SEAM_LORA_WRAPPER_KEY, None)
+
+
+class _HookedDiffusionModule(nn.Module):
+    def __init__(self, inner: nn.Module, sidecar: _SidecarLoRARunner):
+        super().__init__()
+        self.inner = inner
+        self._sidecar = sidecar
+
+    def forward(self, x: Any, timestep: Any, context: Any, transformer_options: dict[str, Any] | None = None, **kwargs: Any) -> Any:
+        t_opts = transformer_options if transformer_options is not None else {}
+        dmask = kwargs.get("denoise_mask")
+        return self._sidecar.run(
+            lambda: self.inner(x, timestep, context, transformer_options=t_opts, **kwargs),
+            dmask,
+            t_opts,
+        )
+
+
 def apply_seam_continuity_lora(
     model: Any,
     *,
@@ -1495,7 +1549,13 @@ def apply_seam_continuity_lora(
             cloned = model.clone()
             if isinstance(getattr(cloned, "model_options", None), dict):
                 cloned.model_options.pop("h3c_seam_lora_stats", None)
+                _clear_seam_lora_wrappers(cloned.model_options)
             return cloned
+        if isinstance(model, _HookedDiffusionModule):
+            base = model.inner
+            while isinstance(base, _HookedDiffusionModule):
+                base = base.inner
+            return base
         return model
 
     lora_label = Path(path).name if path is not None else SEAM_LORA_FILENAME
@@ -1507,6 +1567,7 @@ def apply_seam_continuity_lora(
         patched, _ = comfy.sd.load_lora_for_models(model, None, lora_sd, eff_strength, 0.0)
         if isinstance(getattr(patched, "model_options", None), dict):
             patched.model_options.pop("h3c_seam_lora_stats", None)
+            _clear_seam_lora_wrappers(patched.model_options)
         return patched
 
     # Sidecar hook mode: works on ModelPatcher.clone() (via WrappersMP.DIFFUSION_MODEL) or direct MiniMaxH3Model
@@ -1541,6 +1602,8 @@ def apply_seam_continuity_lora(
         )
         _validate_and_log_sidecar_binding(runner, lora_label, len(parsed_pairs))
 
+        tls = threading.local()
+
         def _wrapper(
             executor: Any,
             x: Any,
@@ -1552,30 +1615,40 @@ def apply_seam_continuity_lora(
             audio_denoise_mask: Any = None,
             **kwargs: Any,
         ) -> Any:
-            return runner.run(
-                lambda: executor(
-                    x,
-                    timestep,
-                    context,
+            in_sample = getattr(tls, "sample_depth", 0) > 0
+            try:
+                return runner.run(
+                    lambda: executor(
+                        x,
+                        timestep,
+                        context,
+                        transformer_options,
+                        minimax_payload=minimax_payload,
+                        denoise_mask=denoise_mask,
+                        audio_denoise_mask=audio_denoise_mask,
+                        **kwargs,
+                    ),
+                    denoise_mask,
                     transformer_options,
-                    minimax_payload=minimax_payload,
-                    denoise_mask=denoise_mask,
-                    audio_denoise_mask=audio_denoise_mask,
-                    **kwargs,
-                ),
-                denoise_mask,
-                transformer_options,
-            )
+                )
+            finally:
+                if not in_sample:
+                    runner.clear_device_cache()
 
         def _outer_sample_wrapper(executor: Any, *args: Any, **kwargs: Any) -> Any:
+            prev_depth = getattr(tls, "sample_depth", 0)
+            tls.sample_depth = prev_depth + 1
             try:
                 return executor(*args, **kwargs)
             finally:
-                runner.clear_device_cache()
+                tls.sample_depth = prev_depth
+                if prev_depth == 0:
+                    runner.clear_device_cache()
 
+        _clear_seam_lora_wrappers(cloned.model_options)
         pe.add_wrapper_with_key(
             pe.WrappersMP.DIFFUSION_MODEL,
-            "h3c_seam_continuity_lora_v1",
+            _SEAM_LORA_WRAPPER_KEY,
             _wrapper,
             cloned.model_options,
             is_model_options=True,
@@ -1586,7 +1659,7 @@ def apply_seam_continuity_lora(
         }
         pe.add_wrapper_with_key(
             pe.WrappersMP.OUTER_SAMPLE,
-            "h3c_seam_continuity_lora_v1",
+            _SEAM_LORA_WRAPPER_KEY,
             _outer_sample_wrapper,
             cloned.model_options,
             is_model_options=True,
@@ -1594,8 +1667,11 @@ def apply_seam_continuity_lora(
         return cloned
 
     if isinstance(model, nn.Module):
+        base_model = model
+        while isinstance(base_model, _HookedDiffusionModule):
+            base_model = base_model.inner
         runner = _SidecarLoRARunner(
-            model,
+            base_model,
             parsed_pairs,
             seam_scoped=seam_scoped,
             seam_window_tokens=seam_window_tokens,
@@ -1603,23 +1679,7 @@ def apply_seam_continuity_lora(
             lora_label=lora_label,
         )
         _validate_and_log_sidecar_binding(runner, lora_label, len(parsed_pairs))
-
-        class _HookedDiffusionModule(nn.Module):
-            def __init__(self, inner: nn.Module, sidecar: _SidecarLoRARunner):
-                super().__init__()
-                self.inner = inner
-                self._sidecar = sidecar
-
-            def forward(self, x: Any, timestep: Any, context: Any, transformer_options: dict[str, Any] | None = None, **kwargs: Any) -> Any:
-                t_opts = transformer_options if transformer_options is not None else {}
-                dmask = kwargs.get("denoise_mask")
-                return self._sidecar.run(
-                    lambda: self.inner(x, timestep, context, transformer_options=t_opts, **kwargs),
-                    dmask,
-                    t_opts,
-                )
-
-        return _HookedDiffusionModule(model, runner)
+        return _HookedDiffusionModule(base_model, runner)
 
     raise TypeError(f"Unsupported model type for apply_seam_continuity_lora: {type(model)!r}")
 
@@ -2018,8 +2078,20 @@ if _comfy_io is not None:
             seam_scoped=None,
             **kwargs,
         ):
-            from . import validation
+            from . import continuity_resolution, validation
             checks = [
+                validation.validate_bool(
+                    enable_vae_calibrator, label="enable_vae_calibrator",
+                    node=LEARNED_CONTINUITY_WHO,
+                ),
+                validation.validate_bool(
+                    enable_seam_lora, label="enable_seam_lora",
+                    node=LEARNED_CONTINUITY_WHO,
+                ),
+                validation.validate_bool(
+                    seam_scoped, label="seam_scoped",
+                    node=LEARNED_CONTINUITY_WHO,
+                ),
                 validation.validate_float_range(
                     calibrator_blend, label="calibrator_blend", min_value=0.0, max_value=1.0,
                     node=LEARNED_CONTINUITY_WHO,
@@ -2029,10 +2101,20 @@ if _comfy_io is not None:
                     node=LEARNED_CONTINUITY_WHO,
                 ),
             ]
+            active_kinds = continuity_resolution.preflight_active_weight_kinds(
+                "H3C_LearnedContinuity",
+                {
+                    "enable_vae_calibrator": enable_vae_calibrator,
+                    "calibrator_blend": calibrator_blend,
+                    "enable_seam_lora": enable_seam_lora,
+                    "seam_lora_strength": seam_lora_strength,
+                    "seam_scoped": seam_scoped,
+                },
+            )
             if calibrator_weights is not None:
                 if not isinstance(calibrator_weights, str):
                     checks.append(f"{LEARNED_CONTINUITY_WHO}: calibrator_weights must be a string.")
-                elif calibrator_weights.strip():
+                elif "vae_calibrator" in active_kinds and calibrator_weights.strip():
                     checks.append(
                         validation.validate_callable(
                             _resolve_weight_file,
@@ -2044,7 +2126,7 @@ if _comfy_io is not None:
             if lora_weights is not None:
                 if not isinstance(lora_weights, str):
                     checks.append(f"{LEARNED_CONTINUITY_WHO}: lora_weights must be a string.")
-                elif lora_weights.strip():
+                elif "seam_lora" in active_kinds and lora_weights.strip():
                     checks.append(
                         validation.validate_callable(
                             _resolve_weight_file,
@@ -2239,8 +2321,20 @@ if _comfy_io is not None:
             audio_stabilizer_strength=None,
             **kwargs,
         ):
-            from . import validation
+            from . import continuity_resolution, validation
             checks = [
+                validation.validate_bool(
+                    enable_seam_adapter, label="enable_seam_adapter",
+                    node=SEAM_POLISH_WHO,
+                ),
+                validation.validate_bool(
+                    enable_phase_deflicker, label="enable_phase_deflicker",
+                    node=SEAM_POLISH_WHO,
+                ),
+                validation.validate_bool(
+                    enable_audio_stabilizer, label="enable_audio_stabilizer",
+                    node=SEAM_POLISH_WHO,
+                ),
                 validation.validate_float_range(
                     seam_adapter_strength, label="seam_adapter_strength", min_value=0.0, max_value=1.0,
                     node=SEAM_POLISH_WHO,
@@ -2254,10 +2348,17 @@ if _comfy_io is not None:
                     node=SEAM_POLISH_WHO,
                 ),
             ]
+            active_kinds = continuity_resolution.preflight_active_weight_kinds(
+                "H3C_SeamLatentPolish",
+                {
+                    "enable_seam_adapter": enable_seam_adapter,
+                    "seam_adapter_strength": seam_adapter_strength,
+                },
+            )
             if adapter_weights is not None:
                 if not isinstance(adapter_weights, str):
                     checks.append(f"{SEAM_POLISH_WHO}: adapter_weights must be a string.")
-                elif adapter_weights.strip():
+                elif "seam_adapter" in active_kinds and adapter_weights.strip():
                     checks.append(
                         validation.validate_callable(
                             _resolve_weight_file,
