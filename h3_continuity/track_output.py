@@ -1039,7 +1039,7 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
         out_out = round(out_frame * out_fps / float(FPS))
         video_trim_range = (max(0, in_out - pad_out_origin), max(0, out_out - pad_out_origin))
         unpadded_row_out_counts = [
-            media.window_at_fps(row['outputStart'], row['outputEnd'] - row['outputStart'], out_fps)[1]
+            media.window_at_fps(in_frame + row['outputStart'], row['outputEnd'] - row['outputStart'], out_fps)[1]
             for row in rows
         ]
     else:

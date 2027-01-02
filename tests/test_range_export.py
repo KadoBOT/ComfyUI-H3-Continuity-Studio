@@ -2639,10 +2639,15 @@ class PaddedRangeVisualExportTests(unittest.TestCase):
             self.assertEqual(seen_caption_times, [round(i / 24.0, 6) for i in range(12)])
 
             # 2) Mixed FPS (24fps odd 39f clip A + 60fps 39 timeline frames = 98f clip B)
-            img_24 = torch.full((39, 32, 32, 3), 0.75, dtype=torch.float32)
-            img_24[:, :, :, 1:] = 0.0
-            img_60 = torch.full((98, 32, 32, 3), 0.75, dtype=torch.float32)
-            img_60[:, :, :, :2] = 0.0
+            # Use per-frame varying colors so any pulldown phase shift is immediately caught.
+            img_24 = torch.zeros((39, 32, 32, 3), dtype=torch.float32)
+            for i in range(39):
+                img_24[i, :, :, 0] = 0.15 + 0.75 * (i / 38.0)
+                img_24[i, :, :, 1] = 0.1 + 0.4 * ((i % 7) / 6.0)
+            img_60 = torch.zeros((98, 32, 32, 3), dtype=torch.float32)
+            for i in range(98):
+                img_60[i, :, :, 2] = 0.15 + 0.75 * (i / 97.0)
+                img_60[i, :, :, 1] = 0.1 + 0.4 * ((i % 11) / 10.0)
             media_mod.write_segment_video(os.path.join(tmp, "m24.mp4"), img_24, fps=24, crf=0)
             media_mod.write_segment_video(os.path.join(tmp, "m60.mp4"), img_60, fps=60, crf=0)
             doc_mix = {
@@ -2689,8 +2694,105 @@ class PaddedRangeVisualExportTests(unittest.TestCase):
                 lo_out = round(in_f * 60 / 24)
                 hi_out = round(out_f * 60 / 24)
                 self.assertEqual(len(mix_rng_frames), hi_out - lo_out)
-                for rf, ff in zip(mix_rng_frames, mix_full_frames[lo_out:hi_out]):
-                    self.assertLessEqual(float(np.abs(rf - ff).max()), 1e-4)
+                for idx_f, (rf, ff) in enumerate(zip(mix_rng_frames, mix_full_frames[lo_out:hi_out])):
+                    self.assertLessEqual(
+                        float(np.abs(rf - ff).max()),
+                        1.0 / 255.0 + 1e-5,
+                        f"24->60 [{in_f},{out_f}) frame {idx_f} drifted",
+                    )
+
+            # 2b) Mixed FPS where manifest omits video.fps on the 60fps clip:
+            # build_full_video must compute trim bounds from its actual PyAV stream rate (60fps), not manifest float fps.
+            manifest_no_fps = {
+                "segments": [
+                    {"index": 1, "stem": "m24", "frames": 39, "context_frames": 0, "timeline": {"box": "box_1"}, "video": {"file": "m24.mp4", "frames": 39}},
+                    {"index": 2, "stem": "m60", "frames": 39, "context_frames": 0, "timeline": {"box": "box_2"}, "video": {"file": "m60.mp4", "frames": 98}},
+                ],
+            }
+            no_fps_plan, err = self._run_single_track_plan(tmp, parsed_mix, manifest_no_fps, in_frame=36, out_frame=46)
+            self.assertEqual(err, "")
+            # Replace window 2 count with None (full 98-frame clip) so PyAV reads the full 60fps clip
+            no_fps_windows = [no_fps_plan["windows"][0], (no_fps_plan["windows"][1][0], 0, None)]
+            no_fps_path = os.path.join(tmp, "mix_no_fps.mp4")
+            media_mod.build_full_video(
+                no_fps_path,
+                no_fps_windows,
+                None,
+                0,
+                transitions=no_fps_plan["transitions"],
+                output_trim=no_fps_plan["output_trim"],
+                clock_origin=no_fps_plan["clock_origin"],
+            )
+            no_fps_frames = self._decode_rgb_frames(no_fps_path)
+            lo_out = round(36 * 60 / 24)
+            hi_out = round(46 * 60 / 24)
+            self.assertEqual(len(no_fps_frames), hi_out - lo_out)
+            for idx_f, (rf, ff) in enumerate(zip(no_fps_frames, mix_full_frames[lo_out:hi_out])):
+                self.assertLessEqual(
+                    float(np.abs(rf - ff).max()),
+                    1.0 / 255.0 + 1e-5,
+                    f"no-fps manifest frame {idx_f} drifted",
+                )
+
+            # 3) Mixed FPS 60fps -> 24fps (25f @ 60fps = 62 src frames + 23f @ 24fps, 12f transition, [16, 48))
+            # eff_pad_in=3 quantizes to start=8 at 60fps (8/60s, not 3/24=7.5/60s); must emit 80 frames matching full.
+            img_60_a = torch.zeros((62, 32, 32, 3), dtype=torch.float32)
+            for i in range(62):
+                img_60_a[i, :, :, 0] = 0.15 + 0.75 * (i / 61.0)
+                img_60_a[i, :, :, 1] = 0.1 + 0.4 * ((i % 9) / 8.0)
+            img_24_b = torch.zeros((23, 32, 32, 3), dtype=torch.float32)
+            for i in range(23):
+                img_24_b[i, :, :, 2] = 0.15 + 0.75 * (i / 22.0)
+                img_24_b[i, :, :, 1] = 0.1 + 0.4 * ((i % 5) / 4.0)
+            media_mod.write_segment_video(os.path.join(tmp, "m60a.mp4"), img_60_a, fps=60, crf=0)
+            media_mod.write_segment_video(os.path.join(tmp, "m24b.mp4"), img_24_b, fps=24, crf=0)
+            doc_60_24 = {
+                "version": 1,
+                "requires": ["cut-transitions-1"],
+                "boxes": [
+                    {"id": "box_1", "frames": 25, "cut": True, "exact": True, "prompt": "60fps"},
+                    {"id": "box_2", "frames": 23, "cut": True, "exact": True, "prompt": "24fps"},
+                ],
+                "cut_transitions": [{"before": "box_2", "type": "cross_dissolve", "frames": 12}],
+            }
+            parsed_60_24 = timeline.parse(json.dumps(doc_60_24))
+            manifest_60_24 = {
+                "segments": [
+                    {"index": 1, "stem": "m60a", "frames": 25, "context_frames": 0, "timeline": {"box": "box_1"}, "video": {"file": "m60a.mp4", "fps": 60, "frames": 62}},
+                    {"index": 2, "stem": "m24b", "frames": 23, "context_frames": 0, "timeline": {"box": "box_2"}, "video": {"file": "m24b.mp4", "fps": 24, "frames": 23}},
+                ],
+            }
+            full_60_24_plan, err = self._run_single_track_plan(tmp, parsed_60_24, manifest_60_24)
+            self.assertEqual(err, "")
+            full_60_24_path = os.path.join(tmp, "full_60_24.mp4")
+            media_mod.build_full_video(
+                full_60_24_path, full_60_24_plan["windows"], None, 0, transitions=full_60_24_plan["transitions"]
+            )
+            full_60_24_frames = self._decode_rgb_frames(full_60_24_path)
+            self.assertEqual(len(full_60_24_frames), 120)
+
+            rng_60_24_plan, err = self._run_single_track_plan(
+                tmp, parsed_60_24, manifest_60_24, in_frame=16, out_frame=48
+            )
+            self.assertEqual(err, "")
+            rng_60_24_path = os.path.join(tmp, "rng_60_24.mp4")
+            media_mod.build_full_video(
+                rng_60_24_path,
+                rng_60_24_plan["windows"],
+                None,
+                0,
+                transitions=rng_60_24_plan["transitions"],
+                output_trim=rng_60_24_plan["output_trim"],
+                clock_origin=rng_60_24_plan["clock_origin"],
+            )
+            rng_60_24_frames = self._decode_rgb_frames(rng_60_24_path)
+            self.assertEqual(len(rng_60_24_frames), 80)
+            for idx_f, (rf, ff) in enumerate(zip(rng_60_24_frames, full_60_24_frames[40:120])):
+                self.assertLessEqual(
+                    float(np.abs(rf - ff).max()),
+                    1.0 / 255.0 + 1e-5,
+                    f"60->24 [16,48) frame {idx_f} drifted",
+                )
 
     def test_single_track_missing_margin_clip_zero_pad_and_range_inputs(self):
         try:
@@ -2873,10 +2975,15 @@ class PaddedRangeVisualExportTests(unittest.TestCase):
                         )
 
             # 2) Mixed FPS (24fps odd 39f + 60fps 39 timeline frames = 98f)
-            img_24 = torch.full((39, 32, 32, 3), 0.75, dtype=torch.float32)
-            img_24[:, :, :, 1:] = 0.0
-            img_60 = torch.full((98, 32, 32, 3), 0.75, dtype=torch.float32)
-            img_60[:, :, :, :2] = 0.0
+            # Use per-frame varying colors so any pulldown phase shift is immediately caught.
+            img_24 = torch.zeros((39, 32, 32, 3), dtype=torch.float32)
+            for i in range(39):
+                img_24[i, :, :, 0] = 0.15 + 0.75 * (i / 38.0)
+                img_24[i, :, :, 1] = 0.1 + 0.4 * ((i % 7) / 6.0)
+            img_60 = torch.zeros((98, 32, 32, 3), dtype=torch.float32)
+            for i in range(98):
+                img_60[i, :, :, 2] = 0.15 + 0.75 * (i / 97.0)
+                img_60[i, :, :, 1] = 0.1 + 0.4 * ((i % 11) / 10.0)
             media_mod.write_segment_video(os.path.join(tmp, "mt24.mp4"), img_24, fps=24, crf=0)
             media_mod.write_segment_video(os.path.join(tmp, "mt60.mp4"), img_60, fps=60, crf=0)
             doc_mix = {
@@ -2899,15 +3006,30 @@ class PaddedRangeVisualExportTests(unittest.TestCase):
             rec_mix_full, note = _build_mt(parsed_mix, manifest_mix)
             self.assertIsNotNone(rec_mix_full, note)
             mix_full_frames = self._decode_rgb_frames(os.path.join(tmp, rec_mix_full["file"]))
-            for in_f, out_f in ((36, 46), (38, 48)):
-                rec_mix_rng, note = _build_mt(parsed_mix, manifest_mix, in_f, out_f)
+            export_seams_mod = _load_module("h3_continuity.export_seams", "h3_continuity/export_seams.py")
+            orig_bft = export_seams_mod.boundaries_from_track_rows
+            seen_row_counts = {}
+            for in_f, out_f in ((36, 46), (37, 47), (38, 48)):
+                def _spy_bft(rows_arg, row_out_counts_arg, *a, _key=(in_f, out_f), **kw):
+                    seen_row_counts[_key] = list(row_out_counts_arg)
+                    return orig_bft(rows_arg, row_out_counts_arg, *a, **kw)
+
+                with mock.patch.object(export_seams_mod, "boundaries_from_track_rows", side_effect=_spy_bft):
+                    rec_mix_rng, note = _build_mt(parsed_mix, manifest_mix, in_f, out_f)
                 self.assertIsNotNone(rec_mix_rng, note)
                 mix_rng_frames = self._decode_rgb_frames(os.path.join(tmp, rec_mix_rng["file"]))
                 lo_out = round(in_f * 60 / 24)
                 hi_out = round(out_f * 60 / 24)
                 self.assertEqual(len(mix_rng_frames), hi_out - lo_out)
-                for rf, ff in zip(mix_rng_frames, mix_full_frames[lo_out:hi_out]):
-                    self.assertLessEqual(float(np.abs(rf - ff).max()), 1e-4)
+                for idx_f, (rf, ff) in enumerate(zip(mix_rng_frames, mix_full_frames[lo_out:hi_out])):
+                    self.assertLessEqual(
+                        float(np.abs(rf - ff).max()),
+                        1.0 / 255.0 + 1e-5,
+                        f"mt 24->60 [{in_f},{out_f}) frame {idx_f} drifted",
+                    )
+            # Odd in_frame=37..47 with cut at 39 at 60fps: round(37*60/24)=92, round(39*60/24)=98, round(47*60/24)=118
+            # -> unpadded_row_out_counts must be [6, 20] (not [5, 20] from 0-based rounding).
+            self.assertEqual(seen_row_counts[(37, 47)], [6, 20])
 
             # 3) Missing margin clip outside [in_frame, out_frame) succeeds; missing inside fails
             doc_3 = {

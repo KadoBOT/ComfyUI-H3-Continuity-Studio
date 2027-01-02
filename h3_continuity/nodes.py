@@ -3687,16 +3687,21 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
                     ):
                         from fractions import Fraction
                         video_ordered = cand_vparts
-                        out_fps = max(
-                            (float((e.get("video") or {}).get("fps") or timing.FPS)
-                             for e, *_ in video_ordered if isinstance(e, dict) and e.get("video")),
-                            default=float(timing.FPS),
+                        first_clip_tl_start = eff_pad_in
+                        first_clip_full_first = 0
+                        vcur = 0
+                        for vpart in virtual_parts:
+                            vcount = vpart[2]
+                            if vcur <= eff_pad_in < vcur + vcount:
+                                first_clip_tl_start = vcur
+                                first_clip_full_first = vpart[1]
+                                break
+                            vcur += vcount
+                        video_output_trim = (eff_pad_in, in_frame, out_frame)
+                        clip0_clock = Fraction(first_clip_tl_start, timing.FPS)
+                        video_clock_origin = (
+                            (clip0_clock, first_clip_full_first) if first_clip_full_first else clip0_clock
                         )
-                        pad_start_out = round(eff_pad_in * out_fps / float(timing.FPS))
-                        in_out = round(in_frame * out_fps / float(timing.FPS))
-                        out_out = round(out_frame * out_fps / float(timing.FPS))
-                        video_output_trim = (max(0, in_out - pad_start_out), max(1, out_out - in_out))
-                        video_clock_origin = Fraction(eff_pad_in, timing.FPS)
             movie_offset = _leading_movie_frames(virtual_parts, in_frame)
             soundtrack_parts = audio_parts(manifest, ordered, timeline=timeline) if soundtrack else None
             full_soundtrack_parts = _virtual_audio_parts(manifest, virtual_parts, timeline=timeline) if soundtrack else None

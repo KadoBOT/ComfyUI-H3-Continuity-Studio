@@ -1418,13 +1418,32 @@ def _source_frames(path, start, frames):
     return max(0, count - start)
 
 
-def _picks(start, count, source_rate, rate, begin):
+def _picks(start, count, source_rate, rate, begin, *, clip_origin=None, clip_start=None):
     """(source frame numbers a window plays at the join's `rate`, the running clock after it). The window holds `count`
     frames from `start` at `source_rate` and begins at `begin` seconds; frames are rounded on the running clock, so
-    no window drifts, and a slower video repeats frames."""
-    end = begin + Fraction(count) / Fraction(source_rate)
-    wanted = round(end * Fraction(rate)) - round(begin * Fraction(rate))
-    return [start + min(count - 1, int((number + Fraction(1, 2)) * Fraction(source_rate) / Fraction(rate)))
+    no window drifts, and a slower video repeats frames.
+
+    When `clip_origin` is provided (the unpadded clip's start time on the full timeline in seconds, with
+    `clip_start` as its unpadded source frame index), picks are computed from the absolute output-frame index
+    relative to `clip_origin` so sliced padded-range windows keep identical pulldown phase to full-timeline renders."""
+    src_rate = Fraction(source_rate)
+    out_rate = Fraction(rate)
+    end = begin + Fraction(count) / src_rate
+    out_begin = round(begin * out_rate)
+    out_end = round(end * out_rate)
+    wanted = out_end - out_begin
+    if clip_origin is not None:
+        origin_out = round(Fraction(clip_origin) * out_rate)
+        base_start = start if clip_start is None else clip_start
+        max_idx = start + count - 1
+        return [
+            min(
+                max_idx,
+                max(0, base_start + int((out_begin - origin_out + number + Fraction(1, 2)) * src_rate / out_rate)),
+            )
+            for number in range(wanted)
+        ], end
+    return [start + min(count - 1, int((number + Fraction(1, 2)) * src_rate / out_rate))
             for number in range(wanted)], end
 
 
@@ -1788,10 +1807,36 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
         or (audio_bitrate is not None and int(audio_bitrate) != AUDIO_BIT_RATE)
         or has_burn_in
     )
+    if clock_origin is None:
+        clip0_clock = None
+        clip0_src_start = 0
+        win0_clock = Fraction(0)
+    else:
+        if isinstance(clock_origin, tuple):
+            clip0_clock = Fraction(clock_origin[0])
+            clip0_full_first = int(clock_origin[1])
+        else:
+            clip0_clock = Fraction(clock_origin)
+            clip0_full_first = 0
+        src0_rate = Fraction(signatures[0][4])
+        clip0_src_start = round(Fraction(clip0_full_first, 24) * src0_rate) if clip0_full_first else 0
+        win0_clock = clip0_clock + Fraction(windows[0][1] - clip0_src_start, src0_rate)
     has_output_trim = output_trim is not None
     if has_output_trim:
-        trim_start = max(0, int(output_trim[0]))
-        trim_count = max(0, int(output_trim[1]))
+        if len(output_trim) == 3:
+            eff_pad_in, trim_in_frame, trim_out_frame = output_trim
+            pad_start_out = (
+                round(Fraction(int(eff_pad_in), 24) * Fraction(rate))
+                if clock_origin is None
+                else round(win0_clock * Fraction(rate))
+            )
+            in_out = round(Fraction(int(trim_in_frame), 24) * Fraction(rate))
+            out_out = round(Fraction(int(trim_out_frame), 24) * Fraction(rate))
+            trim_start = max(0, in_out - pad_start_out)
+            trim_count = max(1, out_out - in_out)
+        else:
+            trim_start = max(0, int(output_trim[0]))
+            trim_count = max(0, int(output_trim[1]))
         trim_end = trim_start + trim_count
     else:
         trim_start, trim_end = 0, None
@@ -1822,11 +1867,17 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
     if not copy and has_transitions:
         pre_picks = []
         pre_src_counts = []
-        pre_clock = Fraction(0) if clock_origin is None else Fraction(clock_origin)
-        for (video, start, frames), signature in zip(windows, signatures):
+        pre_clock = win0_clock
+        for idx, ((video, start, frames), signature) in enumerate(zip(windows, signatures)):
             src_count = _source_frames(video, start, frames)
             pre_src_counts.append(src_count)
-            p, pre_clock = _picks(start, src_count, signature[4], rate, pre_clock)
+            if idx == 0 and clip0_clock is not None:
+                p, pre_clock = _picks(
+                    start, src_count, signature[4], rate, pre_clock,
+                    clip_origin=clip0_clock, clip_start=clip0_src_start,
+                )
+            else:
+                p, pre_clock = _picks(start, src_count, signature[4], rate, pre_clock)
             pre_picks.append(p)
         for idx in range(1, len(windows)):
             tr = active_trs[idx]
@@ -1848,7 +1899,7 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                                               audio_bitrate=audio_bitrate)
                             if audio is not None else None)
             offset, rendered, encoded = Fraction(0), 0, 0
-            clock = Fraction(0) if clock_origin is None else Fraction(clock_origin)
+            clock = win0_clock
             rate_float = float(rate)
 
             def _encode_rgb_frame(rgb_arr):
@@ -1881,7 +1932,13 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                             src_count = pre_src_counts[idx]
                         else:
                             src_count = _source_frames(video, start, frames)
-                            picks, clock = _picks(start, src_count, source_rate, rate, clock)
+                            if idx == 0 and clip0_clock is not None:
+                                picks, clock = _picks(
+                                    start, src_count, source_rate, rate, clock,
+                                    clip_origin=clip0_clock, clip_start=clip0_src_start,
+                                )
+                            else:
+                                picks, clock = _picks(start, src_count, source_rate, rate, clock)
                         convert = source_space != space
                         if convert:
                             converted.add(os.path.basename(video))
