@@ -11,7 +11,7 @@ import {
   coalescePendingExtend,
   planGenerativeExtend,
   specFingerprint,
-} from './h3c_generative_extend.mjs?v=769ab86bfa7f';
+} from './h3c_generative_extend.mjs?v=17cbceb7be9c';
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { icon } from './h3c_icons.mjs?v=614983894ecd';
 import { openAccessibleModalDialog } from './h3c_focus_trap.mjs?v=b350e23a78be';
@@ -324,7 +324,7 @@ export function populateExtendDialog({
     const st = editor.statusOf?.(curClip);
     if (st?.status === 'done') return null;
     const fp = specFingerprint(ge);
-    if (fp !== null && st?.generative_extend_done === fp) return null;
+    if (fp === null || st?.generative_extend_done === fp) return null;
     return ge;
   };
 

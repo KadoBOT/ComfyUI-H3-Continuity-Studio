@@ -10,6 +10,7 @@ export const GRID_STEP = model.GRID;
 export const GRID_BASE = model.GRID_BASE;
 export const MAX_FRAMES = model.MAX_FRAMES;
 export const LONG_MAX_FRAMES = 991;
+export const MAX_SEED = 0xFFFFFFFFFFFFFFFFn;
 export const DEFAULT_CONTEXT_FRAMES = 39;
 export const DEFAULT_HALO_TICKS = 40;
 export const MAX_HALO_TICKS = 128;
@@ -410,6 +411,26 @@ function rawBoxFrames(box) {
   throw new Error(`Clip ${box.id ?? ''} requires frames or seconds.`);
 }
 
+function boxPlayedAndVisible(state, idx) {
+  const box = state?.boxes?.[idx];
+  const fresh = model.isFresh(state, idx);
+  const hasFreeze = Boolean(box?.freeze && typeof box.freeze === 'object');
+  const imported = box?.imported === true;
+  let rendered;
+  if (hasFreeze && isInt(box.freeze.frames) && box.freeze.frames > 0) {
+    rendered = box.freeze.frames;
+  } else {
+    const rawF = rawBoxFrames(box);
+    rendered = (box.exact === true || imported) ? rawF : snapBoxFrames(rawF, fresh);
+  }
+  const trimIn = isInt(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+  const rawTrimOut = isInt(box.trim_out) ? Math.min(rendered, box.trim_out) : null;
+  const effTrimOut = rawTrimOut === null ? rendered : rawTrimOut;
+  const trimmed = Math.max(0, effTrimOut - trimIn);
+  const visible = (hasFreeze || trimmed <= 0) ? trimmed : model.retimedFrames(trimmed, model.clipSpeed(box));
+  return { rendered, trimIn, rawTrimOut, visible, fresh, hasFreeze, imported };
+}
+
 export function canGenerativeExtend(state, idx, direction, { contextFrames = DEFAULT_CONTEXT_FRAMES } = {}) {
   const box = state?.boxes?.[idx];
   if (!box) {
@@ -431,7 +452,14 @@ export function canGenerativeExtend(state, idx, direction, { contextFrames = DEF
   const fresh = model.isFresh(state, idx);
   const imported = box.imported === true;
   const hasFreeze = Boolean(box.freeze && typeof box.freeze === 'object');
-  const rendered = model.renderedFrames(state, idx);
+  let rendered = model.renderedFrames(state, idx);
+  if (rendered === 0 && !hasFreeze && box.frames == null && box.seconds != null) {
+    try {
+      rendered = boxPlayedAndVisible(state, idx).rendered;
+    } catch {
+      rendered = 0;
+    }
+  }
   const trimIn = isInt(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
   const rawTrimOut = isInt(box.trim_out) ? Math.min(rendered, box.trim_out) : null;
   const effTrimOut = rawTrimOut === null ? rendered : rawTrimOut;
@@ -985,8 +1013,8 @@ export function applyExtendClipToTimeline(state, {
     throw new Error('Target timeline clip must have a non-empty id.');
   }
   if (typeof ripple !== 'boolean') throw new Error('ripple must be a boolean.');
-  if (seed !== null && seed !== undefined && (!isInt(seed) || seed < 0)) {
-    throw new Error('seed must be a nonnegative integer.');
+  if (seed !== null && seed !== undefined && (!isInt(seed) || seed < 0 || BigInt(seed) > MAX_SEED)) {
+    throw new Error(`seed must be an integer between 0 and ${MAX_SEED}.`);
   }
 
   const tlCtx = resolveTimelineContext(timelineContextFrames);
@@ -1000,13 +1028,15 @@ export function applyExtendClipToTimeline(state, {
     : audioFeather;
   const maxFrames = model.maxFrames(state);
 
-  const fresh = model.isFresh(state, idx);
-  const hasFreeze = Boolean(box.freeze && typeof box.freeze === 'object');
-  const imported = box.imported === true;
-  const rendered = model.renderedFrames(state, idx);
-  const trimIn = isInt(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
-  const rawTrimOut = isInt(box.trim_out) ? Math.min(rendered, box.trim_out) : null;
-  const visibleBefore = model.visibleFrames(state, idx);
+  const {
+    rendered,
+    trimIn,
+    rawTrimOut,
+    visible: visibleBefore,
+    fresh,
+    hasFreeze,
+    imported,
+  } = boxPlayedAndVisible(state, idx);
   const rawF = hasFreeze ? rendered : rawBoxFrames(box);
 
   const trackMode = tracks.enabled(state);
@@ -1015,7 +1045,7 @@ export function applyExtendClipToTimeline(state, {
     clipStartBefore = Math.trunc(box.start ?? 0);
   } else {
     for (let i = 0; i < idx; i += 1) {
-      clipStartBefore += model.visibleFrames(state, i);
+      clipStartBefore += boxPlayedAndVisible(state, i).visible;
     }
   }
   const clipEndBefore = clipStartBefore + visibleBefore;
@@ -1106,7 +1136,7 @@ export function applyExtendClipToTimeline(state, {
         if (i === idx || !other || other.track !== trackId) continue;
         const st = Math.trunc(other.start ?? 0);
         if (st < clipStartBefore) {
-          prevEnds.push(st + model.visibleFrames(state, i));
+          prevEnds.push(st + boxPlayedAndVisible(state, i).visible);
         }
       }
       if (prevEnds.length && newStart < Math.max(...prevEnds)) {

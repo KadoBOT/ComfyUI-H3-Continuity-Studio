@@ -1467,3 +1467,52 @@ test('TimelineEditor.extendClip passes generative_extend_done and h3c_extend_dia
   assert.equal(readDoc().boxes[0].generative_extend.direction, 'head');
   assert.equal(readDoc().boxes[0].generative_extend.previous_rendered_frames, 56);
 });
+
+test('Malformed generative_extend does not lock extend dialog into Render pending (+0f)', () => {
+  const doc = {
+    version: 1,
+    boxes: [
+      {
+        id: 'c1',
+        frames: 39,
+        cut: true,
+        prompt: 'Shot with malformed spec',
+        generative_extend: { direction: 'tail' }, // missing generated_new_frames -> specFingerprint === null
+      },
+    ],
+  };
+  const { editor, et, host } = makeStudioFixture(doc, {
+    statusById: { c1: 'outdated' },
+  });
+  host.editor = editor;
+  et.setActive(false);
+  document.body.append(editor.root);
+
+  assert.ok(editor.openExtendDialog(0, { direction: 'tail' }));
+  const dlg = document.body.querySelector('dialog[data-extend-dialog="1"]');
+  const extendBtn = dlg.querySelector('[data-extend-confirm="c1"]');
+  const renderBtn = dlg.querySelector('[data-extend-and-render="c1"]');
+  assert.equal(extendBtn.hidden, false, 'Extend button must stay visible when generative_extend is malformed/inactive');
+  assert.notEqual(renderBtn.textContent, 'Render pending (+0f)');
+  assert.equal(dlg.querySelector('[data-extend-frames="c1"]').disabled, false);
+  dlg.close('cancel');
+});
+
+test('applyExtendClipToTimeline supports seconds-only boxes and enforces seed <= MAX_SEED', () => {
+  const tl = {
+    version: 1,
+    boxes: [
+      { id: 's1', seconds: 2, cut: true, prompt: 'Seconds-only clip' },
+    ],
+  };
+  assert.throws(
+    () => applyExtendClipToTimeline(tl, { boxId: 's1', direction: 'tail', deltaFrames: 17, seed: 2 ** 64 }),
+    /seed must be an integer between 0 and 18446744073709551615/,
+  );
+  const res = applyExtendClipToTimeline(tl, { boxId: 's1', direction: 'tail', deltaFrames: 17, seed: 9007199254740991 });
+  assert.equal(res.plan.previous_rendered_frames, 56);
+  assert.equal(res.plan.new_box_frames, 73);
+  assert.equal(tl.boxes[0].frames, 73);
+  assert.equal(tl.boxes[0].seconds, undefined);
+});
+

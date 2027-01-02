@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import {
@@ -76,12 +76,32 @@ sys.stdout.write(json.dumps(out))
 `;
 
 function runPythonFixtures(payload) {
-  const raw = execFileSync('python3', ['-c', PYTHON_RUNNER], {
-    cwd: REPO_ROOT,
-    input: JSON.stringify(payload),
-    encoding: 'utf-8',
-  });
-  return JSON.parse(raw);
+  const candidates = [process.env.H3_PYTHON, 'python3', 'python'].filter(Boolean);
+  let lastRes = null;
+  for (const bin of candidates) {
+    const res = spawnSync(bin, ['-B', '-c', PYTHON_RUNNER], {
+      cwd: REPO_ROOT,
+      input: JSON.stringify(payload),
+      encoding: 'utf-8',
+    });
+    if (res.error && res.error.code === 'ENOENT') {
+      lastRes = res;
+      continue;
+    }
+    if (process.platform === 'win32' && res.status === 9009) {
+      lastRes = res;
+      continue;
+    }
+    assert.equal(
+      res.status,
+      0,
+      `Python parity runner (${bin}) failed: ${res.stderr || res.stdout || res.error}`,
+    );
+    return JSON.parse(res.stdout);
+  }
+  assert.fail(
+    `No working Python interpreter found (tried ${candidates.join(', ')}): ${lastRes?.stderr || lastRes?.error || 'unknown error'}`,
+  );
 }
 
 function runJsCase(caseDef) {
@@ -325,6 +345,23 @@ test('Cross-language parity: Python apply_extend_clip & spec_fingerprint match J
         { box_id: 'b1', direction: 'tail', delta_frames: 17, seed: 22 },
         // With matching rendered_extend_done -> opposite direction succeeds
         { box_id: 'b1', direction: 'head', delta_frames: 17, use_current_done_fingerprint: true },
+      ],
+    },
+    {
+      name: 'seconds_only_boxes_and_seed_max_bound',
+      timeline: {
+        version: 1,
+        boxes: [
+          { id: 's1', seconds: 2, cut: true, prompt: 'Two-second opening shot' },
+          { id: 's2', seconds: 1.5, cut: true, prompt: 'Follow-up shot' },
+        ],
+        markers: [{ id: 'm1', frame: 60, label: 'After s1' }],
+      },
+      steps: [
+        // Seed above MAX_SEED (2**64 - 1) must be rejected in both Python and JS
+        { box_id: 's1', direction: 'tail', delta_frames: 17, seed: 18446744073709551616 },
+        // Direct seconds-only box tail extend (2s = 48f -> snapped fresh 56f -> +17f = 73f)
+        { box_id: 's1', direction: 'tail', delta_frames: 17, ripple: true, seed: 42 },
       ],
     },
   ];
