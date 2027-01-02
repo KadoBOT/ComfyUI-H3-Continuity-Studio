@@ -895,4 +895,207 @@ test('PromptPresetsBar cancels async media apply if target track becomes locked 
   editor.destroy();
 });
 
+test('tracks.findLockedTrackViolation guards bridges, cut_transitions, overlap_switches, and reference_replacements', () => {
+  const before = makeMultitrackState();
+  before.tracks[0].locked = true; // v1
+  before.tracks[2].locked = true; // a1
+  before.bridges = [{ before: 'b2', mode: 'replace', frames: 17, prompt: 'join' }];
+  before.cut_transitions = [{ before: 'b2', type: 'crossfade', frames: 12 }];
+  before.overlap_switches = [{ id: 'sw1', from: 'b1', to: 'b3', at: 24, fade: 4, sound: 'screen' }];
+  before.reference_replacements = { audio4: { file: 'alt.wav' } };
+
+  // 1. Bridge mutation on locked video track v1 -> blocked
+  const afterBridge = structuredClone(before);
+  afterBridge.bridges[0].bypass = true;
+  const vBridge = tracks.findLockedTrackViolation(before, afterBridge);
+  assert.ok(vBridge);
+  assert.equal(vBridge.code, 'track_locked');
+  assert.equal(vBridge.path, '/timeline/bridges');
+
+  // 2. Cut transition mutation on locked video track v1 -> blocked
+  const afterTr = structuredClone(before);
+  afterTr.cut_transitions[0].frames = 18;
+  const vTr = tracks.findLockedTrackViolation(before, afterTr);
+  assert.ok(vTr);
+  assert.equal(vTr.path, '/timeline/cut_transitions');
+
+  // 3. Overlap switch touching locked clip b1 -> blocked
+  const afterSw = structuredClone(before);
+  afterSw.overlap_switches[0].at = 30;
+  const vSw = tracks.findLockedTrackViolation(before, afterSw);
+  assert.ok(vSw);
+  assert.equal(vSw.path, '/timeline/overlap_switches');
+
+  // 4. Audio auditioning (muted/solo) allowed, reference_replacements blocked
+  const afterAudition = structuredClone(before);
+  afterAudition.audio_clips[0].muted = true;
+  afterAudition.audio_clips[0].solo = true;
+  assert.equal(tracks.findLockedTrackViolation(before, afterAudition), null);
+
+  const afterRepl = structuredClone(before);
+  afterRepl.reference_replacements.audio4 = { file: 'other.wav' };
+  const vRepl = tracks.findLockedTrackViolation(before, afterRepl);
+  assert.ok(vRepl);
+  assert.equal(vRepl.path, '/timeline/reference_replacements');
+
+  // 5. Unlocking v1 in same state allows bridge edit
+  const afterUnlock = structuredClone(before);
+  delete afterUnlock.tracks[0].locked;
+  afterUnlock.bridges[0].bypass = true;
+  assert.equal(tracks.findLockedTrackViolation(before, afterUnlock), null);
+});
+
+test('TimelineEditor.writeState rejects direct locked-track mutations, rolls back state, and surfaces lock notice', async () => {
+  const state = makeMultitrackState();
+  tracks.setTrackLocked(state, 'v1', true);
+  const { editor, toasts } = await createEditorHarness(state);
+
+  // Bypass panel guards by mutating locked clip directly in memory and calling writeState()
+  editor.state.boxes[0].prompt = 'corrupted locked prompt';
+  const ok = editor.writeState();
+  assert.equal(ok, false, 'writeState must reject direct locked-track mutation');
+  assert.equal(editor.state.boxes[0].prompt, 'clip 1', 'writeState restores locked clip from saved state');
+  assert.match(toasts.at(-1) ?? '', /Video 1 is locked/i);
+
+  // Direct edit on unlocked track v2 still succeeds
+  editor.state.boxes[2].prompt = 'updated unlocked clip';
+  assert.equal(editor.writeState(), true);
+  assert.equal(editor.state.boxes[2].prompt, 'updated unlocked clip');
+
+  editor.destroy();
+});
+
+test('applyClipRetimeEdit safely blocks locked tracks even without editor.guardTrackLock', async () => {
+  const { applyClipRetimeEdit } = await import('../../web/h3c_retime_controls.mjs');
+  const state = makeMultitrackState();
+  tracks.setTrackLocked(state, 'v1', true);
+  const toasts = [];
+  const minimalEditor = {
+    state,
+    selected: 0,
+    readOnly: [],
+    host: { showStatusToast: (msg) => toasts.push(msg) },
+    commit: () => { throw new Error('commit should not be called'); },
+  };
+
+  let res;
+  assert.doesNotThrow(() => {
+    res = applyClipRetimeEdit({ editor: minimalEditor, index: 0, patch: { speed: 2.0 } });
+  });
+  assert.equal(res, null);
+  assert.equal(state.boxes[0].speed, undefined);
+  assert.match(toasts.at(-1) ?? '', /Video 1 is locked/i);
+});
+
+test('applyContinuityAutoFixes skips locked-track clips and fixes unlocked clips', async () => {
+  const { applyContinuityAutoFixes } = await import('../../web/h3c_continuity_preflight.mjs');
+  const state = {
+    version: 1,
+    requires: ['video-tracks-1'],
+    tracks: [
+      { id: 'v1', type: 'video', name: 'Locked Video', locked: true },
+      { id: 'v2', type: 'video', name: 'Draft Video' },
+    ],
+    bible: {
+      entities: [{ id: 'p1', kind: 'place', name: 'Studio Room' }],
+    },
+    boxes: [
+      { id: 'b1', track: 'v1', start: 0, frames: 48, cut: true, prompt: 'a', memory: 'scene', schedule: { entities: [], place: 'p1' } },
+      { id: 'b2', track: 'v1', start: 48, frames: 48, cut: true, prompt: 'b', memory: 'off', schedule: { entities: [] } },
+      { id: 'b3', track: 'v2', start: 0, frames: 48, cut: true, prompt: 'c', memory: 'scene', schedule: { entities: [], place: 'p1' } },
+      { id: 'b4', track: 'v2', start: 48, frames: 48, cut: true, prompt: 'd', memory: 'off', schedule: { entities: [] } },
+    ],
+  };
+
+  const toasts = [];
+  const fakeEditor = {
+    state,
+    host: { context: () => 22, showStatusToast: (msg) => toasts.push(msg) },
+    commit: () => true,
+  };
+  const res = applyContinuityAutoFixes(state, { editor: fakeEditor, contextFrames: 22 });
+
+  // Locked clip b2 must remain untouched
+  assert.equal(state.boxes[1].memory, 'off');
+  assert.equal(state.boxes[1].schedule?.place, undefined);
+  assert.equal(res.skipped_locked_count, 1);
+  assert.equal(res.skipped_locked[0].box_id, 'b2');
+
+  // Unlocked clip b4 was auto-fixed
+  assert.equal(state.boxes[3].schedule?.place, 'p1');
+  assert.notEqual(state.boxes[3].memory, 'off');
+  assert.match(toasts.at(-1) ?? '', /Skipped 1 clip on locked track/i);
+});
+
+test('PatchInspector treats patches on locked tracks as read-only and blocks updates', async () => {
+  const { PatchInspector } = await import('../../web/h3c_patch_inspector.mjs');
+  const state = makeMultitrackState();
+  const patchId = model.addPatch(state, 0, { kind: 'ai_chunk', in_frame: 0, out_frame: 24, prompt: 'orig patch' });
+  tracks.setTrackLocked(state, 'v1', true);
+  const { editor } = await createEditorHarness(state);
+  const inspector = new PatchInspector(editor);
+  inspector.show('b1', patchId);
+
+  const resolved = inspector._resolve();
+  assert.ok(resolved);
+  assert.equal(resolved.trackLocked, true);
+  assert.equal(resolved.readOnly, true);
+  assert.match(resolved.lockMessage, /Video 1 is locked/i);
+
+  const updated = inspector._updateSpecific('b1', patchId, { prompt: 'hacked' });
+  assert.equal(updated, null);
+  assert.equal(editor.state.boxes[0].patches[0].prompt, 'orig patch');
+
+  editor.destroy();
+});
+
+test('applyRoughCutTrims skips locked-track clips and trims unlocked clips', async () => {
+  const { applyRoughCutTrims } = await import('../../web/h3c_rough_cut_advisor.mjs');
+  const state = makeMultitrackState();
+  tracks.setTrackLocked(state, 'v1', true);
+
+  const res = applyRoughCutTrims(state, [
+    { box_id: 'b1', trim_in: 6 },
+    { box_id: 'b3', trim_in: 6 },
+  ]);
+
+  assert.equal(res.skipped_locked_count, 1);
+  assert.equal(res.skipped_locked[0].box_id, 'b1');
+  assert.equal(res.applied_count, 1);
+  assert.equal(res.applied[0].box_id, 'b3');
+  assert.equal(res.timeline.boxes[0].trim_in, undefined);
+  assert.equal(res.timeline.boxes[2].trim_in, 6);
+});
+
+test('beat edit helpers skip locked video tracks and reject split-edits on locked clips', async () => {
+  const {
+    conformClipsToBeats,
+    clearSplitEditPatches,
+    applyOverlapSplitEdit,
+    applyAdjacentSplitEdit,
+  } = await import('../../web/h3c_beat_edit.mjs');
+
+  const state = makeMultitrackState();
+  state.boxes[0].patches = [{ id: 'p_split_1', kind: 'audio_patch', audio_mode: 'duck', in_frame: 0, out_frame: 6 }];
+  state.boxes[2].patches = [{ id: 'p_split_2', kind: 'audio_patch', audio_mode: 'duck', in_frame: 0, out_frame: 6 }];
+  tracks.setTrackLocked(state, 'v1', true);
+
+  // clearSplitEditPatches skips locked clip b1, clears unlocked clip b3
+  const removed = clearSplitEditPatches(state);
+  assert.equal(removed, 1);
+  assert.equal(state.boxes[0].patches?.length, 1);
+  assert.equal(state.boxes[2].patches, undefined);
+
+  // conformClipsToBeats leaves locked track v1 untouched
+  const beats = [0, 12, 24, 36, 48, 60, 72, 84, 96].map((frame, index) => ({ frame, index }));
+  conformClipsToBeats(state, beats, { action: 'conform', beatsPerCut: 2, timing: 'exact' });
+  assert.equal(state.boxes[0].frames, 48);
+  assert.equal(state.boxes[1].frames, 48);
+
+  // applyOverlapSplitEdit & applyAdjacentSplitEdit reject locked clips with lock message
+  assert.throws(() => applyOverlapSplitEdit(state, 'b1', 'b3', { kind: 'j', frames: 6 }), /Video 1 is locked/i);
+  assert.throws(() => applyAdjacentSplitEdit(state, 0, 1, { kind: 'j', frames: 6 }), /Video 1 is locked/i);
+});
+
+
 

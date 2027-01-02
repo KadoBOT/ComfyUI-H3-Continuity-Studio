@@ -112,6 +112,69 @@ class TrackLockMcpTests(unittest.TestCase):
         )
         self.assertEqual(doc['timeline']['boxes'][0]['prompt'], 'edited v1')
 
+    def test_nested_bridge_and_cut_transition_before_targets_are_guarded(self):
+        doc = _sample_doc()
+        doc['timeline']['boxes'][0]['frames'] = 56
+        doc['timeline']['boxes'][1]['frames'] = 56
+        doc['timeline']['boxes'].append(
+            {'id': 'b1b', 'track': 'v1', 'start': 56, 'frames': 56, 'cut': True, 'prompt': 'second on v1', 'seed': 3}
+        )
+        doc['timeline']['boxes'].append(
+            {'id': 'b2b', 'track': 'v2', 'start': 56, 'frames': 56, 'cut': True, 'prompt': 'second on v2', 'seed': 4}
+        )
+        apply_timeline_operations(
+            doc,
+            [TimelineOperation(op='set_track_lock', track_id='v1', locked=True)],
+        )
+
+        # Nested bridge.before on locked track v1 must fail with track_locked
+        with self.assertRaises(StudioError) as ctx:
+            apply_timeline_operations(
+                copy.deepcopy(doc),
+                [TimelineOperation(op='upsert_bridge', bridge={'before': 'b1b', 'mode': 'edit', 'left': 12, 'right': 12})],
+            )
+        self.assertEqual(ctx.exception.code, 'track_locked')
+        self.assertEqual(ctx.exception.status, 409)
+
+        # Nested cut_transition.before on locked track v1 must fail with track_locked
+        with self.assertRaises(StudioError) as ctx:
+            apply_timeline_operations(
+                copy.deepcopy(doc),
+                [TimelineOperation(op='upsert_cut_transition', cut_transition={'before': 'b1b', 'type': 'cross_dissolve', 'frames': 12})],
+            )
+        self.assertEqual(ctx.exception.code, 'track_locked')
+        self.assertEqual(ctx.exception.status, 409)
+
+        # Nested bridge.before and cut_transition.before on unlocked track v2 succeed
+        unlocked_doc = copy.deepcopy(doc)
+        apply_timeline_operations(
+            unlocked_doc,
+            [TimelineOperation(op='upsert_bridge', bridge={'before': 'b2b', 'mode': 'edit', 'left': 12, 'right': 12, 'bypass': True})],
+        )
+        self.assertEqual(unlocked_doc['timeline']['bridges'][0]['before'], 'b2b')
+
+        apply_timeline_operations(
+            unlocked_doc,
+            [TimelineOperation(op='upsert_cut_transition', cut_transition={'before': 'b2b', 'type': 'cross_dissolve', 'frames': 12})],
+        )
+        self.assertEqual(unlocked_doc['timeline']['cut_transitions'][0]['before'], 'b2b')
+
+    def test_remove_cast_entity_blocked_when_referenced_by_locked_track_clip(self):
+        doc = _sample_doc()
+        doc['timeline']['bible'] = {'entities': [{'id': 'e1', 'kind': 'character', 'name': 'Hero'}]}
+        doc['timeline']['boxes'][0]['cast'] = {'hero': 'e1'}
+        apply_timeline_operations(
+            doc,
+            [TimelineOperation(op='set_track_lock', track_id='v1', locked=True)],
+        )
+        with self.assertRaises(StudioError) as ctx:
+            apply_timeline_operations(
+                copy.deepcopy(doc),
+                [TimelineOperation(op='remove_cast_entity', entity_id='e1')],
+            )
+        self.assertEqual(ctx.exception.code, 'track_locked')
+        self.assertEqual(ctx.exception.status, 409)
+
 
 if __name__ == '__main__':
     unittest.main()

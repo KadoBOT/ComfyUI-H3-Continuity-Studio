@@ -3,9 +3,9 @@
 // Exposes clean extension registries (`registerAudioMode`, `registerKindSection`) so Milestone 2 cleanly plugs in
 // audio-only modes (`mute`, `duck`, `ai_audio_only`) and `keyframe_chunk` without rewriting the inspector shell.
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=614983894ecd';
-import * as model from './h3c_timeline_model.mjs?v=8c63eb7e0297';
-import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
-import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=76fd80252a3a';
+import * as model from './h3c_timeline_model.mjs?v=7a078ca25338';
+import * as tracks from './h3c_tracks.mjs?v=379e53bb6cfc';
+import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=647e28d7bd1c';
 import {parseJSON} from './h3c_project.mjs?v=13b1a5354f5a';
 import {ensureFocusStyle, setAccessibleLabel, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {captureFocusOrigin, restoreFocus} from './h3c_focus.mjs?v=6ff91d818c20';
@@ -779,8 +779,10 @@ export class PatchInspector {
     if (!patch) return null;
     const patchStatus = editor.patchStatusOf?.(box, patch.id) ?? null;
     const isStale = Boolean(editor.isPatchStale?.(box, patch));
-    const readOnly = (editor.readOnly?.length ?? 0) > 0;
-    return {editor, box, boxIndex, patch, patchStatus, isStale, readOnly};
+    const trackLocked = tracks.isBoxOnLockedTrack(editor.state, box);
+    const lockMessage = trackLocked ? tracks.trackLockedMessage(editor.state, box.track) : '';
+    const readOnly = (editor.readOnly?.length ?? 0) > 0 || trackLocked;
+    return {editor, box, boxIndex, patch, patchStatus, isStale, readOnly, trackLocked, lockMessage};
   }
 
   _resolve() {
@@ -919,7 +921,7 @@ export class PatchInspector {
     const emptyPromptHint = this.activeTab === 'edit'
       ? 'Write what should change above (or ask AI Assist) to enable rendering'
       : 'Write what should change on the Edit tab (or ask AI Assist) to enable rendering';
-    const blockedReason = readOnly ? 'Read-only timeline'
+    const blockedReason = readOnly ? (ctx.trackLocked ? ctx.lockMessage : 'Read-only timeline')
       : editor.queuing ? 'Render already queueing…'
       : editor.host?.hasVideo?.() === false ? 'Connect video output to render'
       : kindBlockedMsg ? kindBlockedMsg

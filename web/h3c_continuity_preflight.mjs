@@ -5,6 +5,7 @@ import {createLiveAnnouncer} from './h3c_a11y.mjs?v=07682f0adb7b';
 import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
+import * as tracks from './h3c_tracks.mjs?v=379e53bb6cfc';
 
 export const STYLE_ID = 'h3c-continuity-preflight-style';
 let preflightDialogSeq = 0;
@@ -2046,6 +2047,17 @@ export function applyContinuityAutoFixes(
   // Plan all safe timeline mutations first so they execute inside a single undoable history transaction.
   const plannedMutations = [];
   const carriedPlacesById = new Map();
+  const skippedLockedById = new Map();
+  const recordSkippedLocked = (rawBox, target) => {
+    if (!target?.box_id || skippedLockedById.has(target.box_id)) return;
+    const track = tracks.trackForBox(targetTimeline, rawBox);
+    skippedLockedById.set(target.box_id, {
+      box_id: target.box_id,
+      box_number: target.box_number,
+      track_id: track?.id ?? rawBox?.track ?? null,
+      track_name: track?.name || rawBox?.track || 'Locked track',
+    });
+  };
 
   if (mutateTimeline) {
     for (const w of initial.warnings) {
@@ -2054,6 +2066,10 @@ export function applyContinuityAutoFixes(
       const idx = indexById.get(target.box_id);
       if (idx == null || !isRecord(targetTimeline.boxes[idx])) continue;
       const rawBox = targetTimeline.boxes[idx];
+      if (tracks.isBoxOnLockedTrack(targetTimeline, rawBox)) {
+        recordSkippedLocked(rawBox, target);
+        continue;
+      }
       const hadSchedule = isRecord(rawBox.schedule);
       const prevPlace = hadSchedule && typeof rawBox.schedule.place === 'string' ? rawBox.schedule.place : null;
       const newPlace = target.to;
@@ -2076,6 +2092,10 @@ export function applyContinuityAutoFixes(
       const idx = indexById.get(target.box_id);
       if (idx == null || !isRecord(targetTimeline.boxes[idx])) continue;
       const rawBox = targetTimeline.boxes[idx];
+      if (tracks.isBoxOnLockedTrack(targetTimeline, rawBox)) {
+        recordSkippedLocked(rawBox, target);
+        continue;
+      }
       const boxNorm = norm.boxes[idx];
       const hadMemProp = Object.hasOwn(rawBox, 'memory');
       const prevMem = boxNorm.memory;
@@ -2287,6 +2307,18 @@ export function applyContinuityAutoFixes(
     return true;
   };
 
+  const skippedLocked = [...skippedLockedById.values()];
+  if (skippedLocked.length > 0 && editor) {
+    const trackNames = [...new Set(skippedLocked.map((item) => item.track_name))];
+    const skippedMsg = `Skipped ${skippedLocked.length} clip${skippedLocked.length === 1 ? '' : 's'} on ${trackNames.length === 1 ? `locked track (${trackNames[0]})` : `locked tracks (${trackNames.join(', ')})`}.`;
+    if (!timelineMutated) {
+      if (typeof editor.notifyTrackLocked === 'function') editor.notifyTrackLocked(skippedMsg);
+      else editor.host?.showStatusToast?.(skippedMsg, {error: true});
+    } else {
+      editor.host?.showStatusToast?.(skippedMsg, {error: true});
+    }
+  }
+
   return {
     applied,
     timeline_mutated: timelineMutated,
@@ -2294,6 +2326,8 @@ export function applyContinuityAutoFixes(
     added_keys: addedKeys,
     selected_keys: selectedKeys instanceof Set ? selectedKeys : [...nextSelectedSet],
     steps: simSteps ? simSteps.map((s) => ({...s})) : null,
+    skipped_locked: skippedLocked,
+    skipped_locked_count: skippedLocked.length,
     preflight: post,
     undo,
   };

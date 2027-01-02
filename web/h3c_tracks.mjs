@@ -817,6 +817,163 @@ export function trackLockedMessage(state, id, fallback = 'This track') {
   const name = findTrack(state, id)?.name || fallback;
   return `${name} is locked. Unlock it to edit.`;
 }
+export function stripAudioAuditionFields(clip) {
+  if (!clip || typeof clip !== 'object') return clip;
+  const out = {};
+  for (const [k, v] of Object.entries(clip)) {
+    if (k !== 'muted' && k !== 'solo') out[k] = v;
+  }
+  return out;
+}
+function lockedDeepEqual(a, b) {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a)) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!lockedDeepEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  const keysA = Object.keys(a).filter((k) => a[k] !== undefined);
+  const keysB = Object.keys(b).filter((k) => b[k] !== undefined);
+  if (keysA.length !== keysB.length) return false;
+  for (const k of keysA) {
+    if (!Object.hasOwn(b, k) || !lockedDeepEqual(a[k], b[k])) return false;
+  }
+  return true;
+}
+export function findLockedTrackViolation(beforeState, afterState) {
+  if (!beforeState || typeof beforeState !== 'object' || !afterState || typeof afterState !== 'object') return null;
+  if (!Array.isArray(beforeState.tracks) || !beforeState.tracks.length) return null;
+  const curLocked = beforeState.tracks.filter((t) => t && typeof t === 'object' && t.locked === true && typeof t.id === 'string');
+  if (!curLocked.length) return null;
+  const afterTracks = new Map(
+    (Array.isArray(afterState.tracks) ? afterState.tracks : [])
+      .filter((t) => t && typeof t === 'object' && typeof t.id === 'string')
+      .map((t) => [t.id, t]),
+  );
+  for (const curTrack of curLocked) {
+    const tid = curTrack.id;
+    const trackName = curTrack.name || tid;
+    const incTrack = afterTracks.get(tid);
+    if (!incTrack) {
+      return {
+        code: 'track_locked',
+        trackId: tid,
+        trackName,
+        path: '/timeline/tracks',
+        message: trackLockedMessage(beforeState, tid),
+      };
+    }
+    // Preserves canonical unlock semantics: omitting `locked` or setting `locked: false` unlocks the track.
+    if (incTrack.locked !== true) continue;
+
+    if (curTrack.type === 'video') {
+      const curBoxes = (beforeState.boxes ?? []).filter((b) => b && typeof b === 'object' && b.track === tid);
+      const incBoxes = (afterState.boxes ?? []).filter((b) => b && typeof b === 'object' && b.track === tid);
+      if (!lockedDeepEqual(curBoxes, incBoxes)) {
+        return {
+          code: 'track_locked',
+          trackId: tid,
+          trackName,
+          path: '/timeline/boxes',
+          message: trackLockedMessage(beforeState, tid),
+        };
+      }
+      const lockedIds = new Set(curBoxes.map((b) => b.id).filter((id) => typeof id === 'string' && id));
+      if (lockedIds.size) {
+        const curBridges = (beforeState.bridges ?? []).filter((br) => br && typeof br === 'object' && lockedIds.has(br.before));
+        const incBridges = (afterState.bridges ?? []).filter((br) => br && typeof br === 'object' && lockedIds.has(br.before));
+        if (!lockedDeepEqual(curBridges, incBridges)) {
+          return {
+            code: 'track_locked',
+            trackId: tid,
+            trackName,
+            path: '/timeline/bridges',
+            message: trackLockedMessage(beforeState, tid),
+          };
+        }
+        const curTransitions = (beforeState.cut_transitions ?? []).filter((ct) => ct && typeof ct === 'object' && lockedIds.has(ct.before));
+        const incTransitions = (afterState.cut_transitions ?? []).filter((ct) => ct && typeof ct === 'object' && lockedIds.has(ct.before));
+        if (!lockedDeepEqual(curTransitions, incTransitions)) {
+          return {
+            code: 'track_locked',
+            trackId: tid,
+            trackName,
+            path: '/timeline/cut_transitions',
+            message: trackLockedMessage(beforeState, tid),
+          };
+        }
+        const curSwitches = (beforeState.overlap_switches ?? []).filter((sw) => sw && typeof sw === 'object' && (lockedIds.has(sw.from) || lockedIds.has(sw.to)));
+        const incSwitches = (afterState.overlap_switches ?? []).filter((sw) => sw && typeof sw === 'object' && (lockedIds.has(sw.from) || lockedIds.has(sw.to)));
+        if (!lockedDeepEqual(curSwitches, incSwitches)) {
+          return {
+            code: 'track_locked',
+            trackId: tid,
+            trackName,
+            path: '/timeline/overlap_switches',
+            message: trackLockedMessage(beforeState, tid),
+          };
+        }
+      }
+    } else if (curTrack.type === 'audio') {
+      const curAudio = (beforeState.audio_clips ?? [])
+        .filter((c) => c && typeof c === 'object' && c.track === tid)
+        .map(stripAudioAuditionFields);
+      const incAudio = (afterState.audio_clips ?? [])
+        .filter((c) => c && typeof c === 'object' && c.track === tid)
+        .map(stripAudioAuditionFields);
+      if (!lockedDeepEqual(curAudio, incAudio)) {
+        return {
+          code: 'track_locked',
+          trackId: tid,
+          trackName,
+          path: '/timeline/audio_clips',
+          message: trackLockedMessage(beforeState, tid),
+        };
+      }
+      const lockedSlots = [...new Set(curAudio.map((c) => c.slot).filter((s) => typeof s === 'string' && s))];
+      if (lockedSlots.length) {
+        const curRepls = beforeState.reference_replacements && typeof beforeState.reference_replacements === 'object'
+          ? beforeState.reference_replacements
+          : {};
+        const incRepls = afterState.reference_replacements && typeof afterState.reference_replacements === 'object'
+          ? afterState.reference_replacements
+          : {};
+        const curSlotRepls = {};
+        const incSlotRepls = {};
+        for (const slot of lockedSlots) {
+          if (Object.hasOwn(curRepls, slot)) curSlotRepls[slot] = curRepls[slot];
+          if (Object.hasOwn(incRepls, slot)) incSlotRepls[slot] = incRepls[slot];
+        }
+        if (!lockedDeepEqual(curSlotRepls, incSlotRepls)) {
+          return {
+            code: 'track_locked',
+            trackId: tid,
+            trackName,
+            path: '/timeline/reference_replacements',
+            message: trackLockedMessage(beforeState, tid),
+          };
+        }
+      }
+    } else if (curTrack.type === 'text') {
+      const curText = (beforeState.text_lanes ?? []).filter((t) => t && typeof t === 'object' && t.track === tid);
+      const incText = (afterState.text_lanes ?? []).filter((t) => t && typeof t === 'object' && t.track === tid);
+      if (!lockedDeepEqual(curText, incText)) {
+        return {
+          code: 'track_locked',
+          trackId: tid,
+          trackName,
+          path: '/timeline/text_lanes',
+          message: trackLockedMessage(beforeState, tid),
+        };
+      }
+    }
+  }
+  return null;
+}
 export function removeTrack(state, id) {
   if (isTrackLocked(state, id)) fail(trackLockedMessage(state, id));
   const gone=new Set(state.boxes.filter(b=>b.track===id).map(b=>b.id));

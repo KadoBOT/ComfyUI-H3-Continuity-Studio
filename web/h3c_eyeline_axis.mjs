@@ -2,8 +2,8 @@
 // Zero-dependency ES module mirroring `h3_continuity/cinematography_continuity.py` 1:1, plus the XSS-safe
 // `CinematographyDirectorBar` UI mounted in `SceneMapSection` and `SceneMapPage`.
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
-import * as maps from './h3c_scene_maps.mjs?v=1264025414f1';
-import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
+import * as maps from './h3c_scene_maps.mjs?v=66bbff97367e';
+import * as tracks from './h3c_tracks.mjs?v=379e53bb6cfc';
 import {compilePromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {CONTINUITY_PROMPT_COPY} from './h3c_copy.mjs?v=57ebc74834cd';
 

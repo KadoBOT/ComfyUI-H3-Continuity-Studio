@@ -3,8 +3,8 @@
 // 2. Auto-conform or subdivide unrendered/selected clips to detected beat/bar intervals (H3 17k+5/17k grid or exact: true).
 // 3. 1-click J-Cut & L-Cut split-edit presets (±0.25s / 6f, ±0.5s / 12f, ±1.0s / 24f) across multi-track overlaps & adjacent cuts.
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
-import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
-import * as model from './h3c_timeline_model.mjs?v=8c63eb7e0297';
+import * as tracks from './h3c_tracks.mjs?v=379e53bb6cfc';
+import * as model from './h3c_timeline_model.mjs?v=7a078ca25338';
 import {pruneWindows, resolveWindows} from './h3c_audio_windows.mjs?v=33fd225a7b54';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {commitWithUndoToast, isEditorReadOnly} from './h3c_history.mjs?v=a95ce4ce3274';
@@ -288,6 +288,7 @@ function splitLongSpan(totalFramesCount, maxLimit) {
 function boxIsProtected(state, index, isRendered = null) {
   const box = state?.boxes?.[index];
   if (!box) return true;
+  if (tracks.isBoxOnLockedTrack(state, box)) return true;
   if (box.imported === true || Boolean(box.freeze)) return true;
   if (typeof box.source_take === 'string' && box.source_take.trim()) return true;
   if (typeof isRendered === 'function' && isRendered(index, box)) return true;
@@ -388,6 +389,13 @@ export function conformClipsToBeats(
       const vTrack = state.tracks.find((t) => t.id === targetTrack && t.type === 'video')
         ?? state.tracks.find((t) => t.type === 'video');
       targetTrack = vTrack ? vTrack.id : tracks.addTrack(state, 'video');
+      if (tracks.isTrackLocked(state, targetTrack)) {
+        throw new Error(tracks.trackLockedMessage(state, targetTrack));
+      }
+      const lockedBox = (state.boxes ?? []).find((b) => tracks.isBoxOnLockedTrack(state, b));
+      if (lockedBox) {
+        throw new Error(tracks.trackLockedMessage(state, lockedBox.track));
+      }
     }
 
     const template = state.boxes[0] ?? null;
@@ -577,7 +585,7 @@ export function conformClipsToBeats(
   // Group clips in chronological order per track (or single linear sequence).
   const groups = isTracks
     ? (state.tracks ?? [])
-      .filter((t) => t.type === 'video')
+      .filter((t) => t.type === 'video' && t.locked !== true)
       .map((t) => state.boxes
         .map((b, idx) => ({box: b, idx}))
         .filter((item) => item.box.track === t.id)
@@ -751,6 +759,7 @@ export function clearSplitEditPatches(state, boxIds = null) {
   let removed = 0;
   for (const box of state?.boxes ?? []) {
     if (!box || (filterSet && !filterSet.has(box.id)) || !Array.isArray(box.patches)) continue;
+    if (tracks.isBoxOnLockedTrack(state, box)) continue;
     const kept = [];
     for (const p of box.patches) {
       if (isSplitEditPatch(p)) removed += 1;
@@ -798,6 +807,14 @@ export function applyOverlapSplitEdit(
 ) {
   if (!['j', 'l', 'straight'].includes(kind)) {
     throw new Error(`Unsupported split-edit kind '${kind}' (expected 'j', 'l', or 'straight').`);
+  }
+  const fromBoxOrig = state?.boxes?.find((b) => b?.id === fromId);
+  if (fromBoxOrig && tracks.isBoxOnLockedTrack(state, fromBoxOrig)) {
+    throw new Error(tracks.trackLockedMessage(state, fromBoxOrig.track));
+  }
+  const toBoxOrig = state?.boxes?.find((b) => b?.id === toId);
+  if (toBoxOrig && tracks.isBoxOnLockedTrack(state, toBoxOrig)) {
+    throw new Error(tracks.trackLockedMessage(state, toBoxOrig.track));
   }
   const trial = structuredClone(state);
   const info = computeOverlapWindow(trial, fromId, toId);
@@ -936,6 +953,12 @@ export function applyAdjacentSplitEdit(
   const rightOrig = state?.boxes?.[rightIndex];
   if (!leftOrig || !rightOrig || leftIndex === rightIndex) {
     throw new Error('Split-edit requires two distinct clips across a cut.');
+  }
+  if (tracks.isBoxOnLockedTrack(state, leftOrig)) {
+    throw new Error(tracks.trackLockedMessage(state, leftOrig.track));
+  }
+  if (tracks.isBoxOnLockedTrack(state, rightOrig)) {
+    throw new Error(tracks.trackLockedMessage(state, rightOrig.track));
   }
 
   const trial = structuredClone(state);

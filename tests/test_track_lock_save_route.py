@@ -109,6 +109,80 @@ class SharedTrackLockValidationTests(unittest.TestCase):
         self.assertEqual(v_del["path"], "/timeline/tracks")
         self.assertEqual(v_del["track_id"], "v1")
 
+    def test_locked_video_track_blocks_bridge_cut_transition_and_overlap_switch_mutations(self):
+        cur = _base_timeline()
+        cur["boxes"].append({"id": "b1b", "track": "v1", "start": 48, "frames": 48, "cut": True, "prompt": "locked shot 2"})
+        cur["boxes"].append({"id": "b2b", "track": "v2", "start": 48, "frames": 48, "cut": True, "prompt": "draft shot 2"})
+        cur["bridges"] = [
+            {"before": "b1b", "mode": "replace", "frames": 17, "prompt": "locked replace bridge"},
+            {"before": "b2b", "mode": "edit", "frames": 17, "prompt": "unlocked bridge"},
+        ]
+        cur["cut_transitions"] = [
+            {"before": "b1b", "type": "crossfade", "frames": 12},
+            {"before": "b2b", "type": "crossfade", "frames": 12},
+        ]
+        cur["overlap_switches"] = [
+            {"id": "sw1", "from": "b1", "to": "b2", "at": 24, "fade": 4, "sound": "screen"},
+        ]
+
+        # 1. Modifying or adding/removing a bridge on locked video track v1 (including mode: "replace") fails
+        inc_bridge = copy.deepcopy(cur)
+        inc_bridge["bridges"][0]["bypass"] = True
+        v_bridge = tracks.find_locked_track_violation(cur, inc_bridge)
+        self.assertIsNotNone(v_bridge)
+        self.assertEqual(v_bridge["code"], "track_locked")
+        self.assertEqual(v_bridge["path"], "/timeline/bridges")
+        self.assertEqual(v_bridge["track_id"], "v1")
+
+        # 2. Modifying a cut_transition on locked video track v1 fails
+        inc_tr = copy.deepcopy(cur)
+        inc_tr["cut_transitions"][0]["frames"] = 18
+        v_tr = tracks.find_locked_track_violation(cur, inc_tr)
+        self.assertIsNotNone(v_tr)
+        self.assertEqual(v_tr["code"], "track_locked")
+        self.assertEqual(v_tr["path"], "/timeline/cut_transitions")
+        self.assertEqual(v_tr["track_id"], "v1")
+
+        # 3. Modifying an overlap_switch referencing a clip on locked video track v1 fails
+        inc_sw = copy.deepcopy(cur)
+        inc_sw["overlap_switches"][0]["at"] = 30
+        v_sw = tracks.find_locked_track_violation(cur, inc_sw)
+        self.assertIsNotNone(v_sw)
+        self.assertEqual(v_sw["code"], "track_locked")
+        self.assertEqual(v_sw["path"], "/timeline/overlap_switches")
+        self.assertEqual(v_sw["track_id"], "v1")
+
+        # 4. Modifying bridges/cut_transitions on unlocked track v2 is allowed
+        inc_unlocked = copy.deepcopy(cur)
+        inc_unlocked["bridges"][1]["prompt"] = "updated unlocked bridge"
+        inc_unlocked["cut_transitions"][1]["frames"] = 8
+        self.assertIsNone(tracks.find_locked_track_violation(cur, inc_unlocked))
+
+    def test_locked_audio_track_blocks_reference_replacements_mutation(self):
+        cur = _base_timeline()
+        cur["tracks"].append({"id": "a2", "type": "audio", "name": "Draft Audio"})
+        cur["audio_clips"].append(
+            {"track": "a2", "slot": "audio2", "file": "music.wav", "start": 0, "duration": 2.0}
+        )
+        cur["reference_replacements"] = {
+            "audio1": {"file": "alt_voice.wav"},
+            "audio2": {"file": "alt_music.wav"},
+        }
+
+        # Mutating reference_replacements for locked audio track slot fails
+        inc_locked = copy.deepcopy(cur)
+        inc_locked["reference_replacements"]["audio1"] = {"file": "new_voice.wav"}
+        v = tracks.find_locked_track_violation(cur, inc_locked)
+        self.assertIsNotNone(v)
+        self.assertEqual(v["code"], "track_locked")
+        self.assertEqual(v["path"], "/timeline/reference_replacements")
+        self.assertEqual(v["track_id"], "a1")
+
+        # Mutating reference_replacements for unlocked audio track slot succeeds
+        inc_unlocked = copy.deepcopy(cur)
+        inc_unlocked["reference_replacements"]["audio2"] = {"file": "new_music.wav"}
+        self.assertIsNone(tracks.find_locked_track_violation(cur, inc_unlocked))
+
 
 _MISSING = object()
 

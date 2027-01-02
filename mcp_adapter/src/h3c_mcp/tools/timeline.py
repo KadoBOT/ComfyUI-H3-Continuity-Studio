@@ -3319,6 +3319,43 @@ def _guard_locked_tracks_for_op(tl: dict[str, Any], item: TimelineOperation) -> 
         if isinstance(payload.get('track'), str):
             _assert_track_unlocked(tl, payload.get('track'))
         return
+    if op == 'upsert_bridge':
+        raw_bridge = item.bridge if isinstance(item.bridge, dict) else {}
+        _, target_box = _resolve_bridge_target(tl, item, raw_bridge.get('before'))
+        _assert_track_unlocked(tl, target_box.get('track'))
+        return
+    if op == 'upsert_cut_transition':
+        raw_tr = item.cut_transition if isinstance(item.cut_transition, dict) else {}
+        _, target_box = _resolve_bridge_target(tl, item, raw_tr.get('before'))
+        _assert_track_unlocked(tl, target_box.get('track'))
+        return
+    if op == 'remove_cast_entity':
+        bible = tl.get('bible')
+        entities = bible.get('entities') if isinstance(bible, dict) and isinstance(bible.get('entities'), list) else []
+        target_entity = None
+        if item.entity_id:
+            target_entity = next((e for e in entities if isinstance(e, dict) and e.get('id') == item.entity_id), None)
+        elif isinstance(item.name, str) and item.name.strip():
+            target_name = item.name.strip().lower()
+            target_entity = next(
+                (e for e in entities if isinstance(e, dict) and isinstance(e.get('name'), str) and e['name'].strip().lower() == target_name),
+                None,
+            )
+        removed_id = target_entity.get('id') if isinstance(target_entity, dict) else None
+        if isinstance(removed_id, str) and removed_id:
+            for box in (tl.get('boxes') or []):
+                if not isinstance(box, dict):
+                    continue
+                box_cast = box.get('cast')
+                cast_hit = isinstance(box_cast, dict) and any(target == removed_id for target in box_cast.values())
+                box_sched = box.get('schedule')
+                sched_hit = isinstance(box_sched, dict) and (
+                    (isinstance(box_sched.get('entities'), list) and removed_id in box_sched['entities'])
+                    or box_sched.get('place') == removed_id
+                )
+                if cast_hit or sched_hit:
+                    _assert_track_unlocked(tl, box.get('track'))
+        return
     if op in _BOX_TRACK_LOCK_OPS:
         boxes = tl.get('boxes') or []
         target_box = None

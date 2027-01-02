@@ -1,15 +1,15 @@
-import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=7f589efd639a';
-import {hasCheckIssue} from './h3c_check.mjs?v=0da4f23a0238';
-import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
-import * as model from './h3c_timeline_model.mjs?v=8c63eb7e0297';
-import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=8c63eb7e0297';
+import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=ea9881925d75';
+import {hasCheckIssue} from './h3c_check.mjs?v=e9b5e37dc6a7';
+import * as tracks from './h3c_tracks.mjs?v=379e53bb6cfc';
+import * as model from './h3c_timeline_model.mjs?v=7a078ca25338';
+import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=7a078ca25338';
 import {icon,iconButton} from './h3c_icons.mjs?v=614983894ecd';
 import {replaceChanged} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {attachAccessibleSlider,formatFrameTime,preserveHandleFocus} from './h3c_accessible_handle.mjs?v=623d7a13445c';
-import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=f47d5c069896';
-import {resolveSnap,resolveSnapFrame,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=dbe364edd9cb';
-import {canGenerativeExtend} from './h3c_generative_extend.mjs?v=d5e69b8d461f';
-import {formatExtendButtonTooltip,formatPendingExtendBadge} from './h3c_extend_dialog.mjs?v=748f2daad644';
+import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=527ef51e1fb9';
+import {resolveSnap,resolveSnapFrame,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=e7ceb5c0a1e0';
+import {canGenerativeExtend} from './h3c_generative_extend.mjs?v=75c306bb297e';
+import {formatExtendButtonTooltip,formatPendingExtendBadge} from './h3c_extend_dialog.mjs?v=2db15681cd99';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
 // A lane's type as an icon and its number, with the full name for screen readers and as a tooltip.
 function laneLabel(track) {

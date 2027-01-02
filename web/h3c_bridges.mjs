@@ -1,11 +1,11 @@
 // The Box page's Join Bridge panel into the selected cut clip: unified support for In-Place Replace (0s) (`edit`),
 // FLF2VA Insert (`flf2va`), and Latent Insert (`insert`), plus read-only migration for legacy `replace` records.
 // Plain DOM without ComfyUI imports; the editor's host queues the run, and Play asks the Studio to show a take or join.
-import * as model from './h3c_timeline_model.mjs?v=8c63eb7e0297';
-import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
+import * as model from './h3c_timeline_model.mjs?v=7a078ca25338';
+import * as tracks from './h3c_tracks.mjs?v=379e53bb6cfc';
 import {decorateIcon} from './h3c_icons.mjs?v=614983894ecd';
 import {CameraPickerModal} from './h3c_camera_picker.mjs?v=b6358c9752fb';
-import {SeamInspectorModal, canInspectSeam} from './h3c_seam_inspector.mjs?v=9e4d406cebe1';
+import {SeamInspectorModal, canInspectSeam} from './h3c_seam_inspector.mjs?v=5e077d0b56b5';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {markCommittedNumberInput} from './h3c_history.mjs?v=a95ce4ce3274';
 import {BRIDGE_COPY, BRIDGE_MODE_LABELS} from './h3c_copy.mjs?v=57ebc74834cd';
@@ -325,7 +325,7 @@ export class BridgePanel {
       this.modeSelect.append(option);
     }
     this.modeSelect.addEventListener('change', () => {
-      if (editor.guardTrackLock?.(editor.box?.()) === false) return;
+      if (!this._guardTrackLock()) return;
       this._customLengthOpen = false;
       model.setBridgeMode(editor.state, editor.selected, this.modeSelect.value);
       editor.commit();
@@ -345,7 +345,7 @@ export class BridgePanel {
     this.inspectSeamButton = button('Inspect A/B seam', BRIDGE_COPY.inspectSeamTooltip,
       () => this.openSeamInspector());
     this.removeButton = button('Remove bridge', 'Take the bridge out, so the join plays as a cut', () => {
-      if (editor.guardTrackLock?.(editor.box?.()) === false) return;
+      if (!this._guardTrackLock()) return;
       model.removeBridge(editor.state, editor.selected);
       editor.commit();
     });
@@ -359,7 +359,7 @@ export class BridgePanel {
       `Switch to ${BRIDGE_MODE_LABELS.edit}`,
       BRIDGE_COPY.migrateTooltip,
       () => {
-        if (editor.guardTrackLock?.(editor.box?.()) === false) return;
+        if (!this._guardTrackLock()) return;
         model.setBridgeMode(editor.state, editor.selected, 'edit');
         editor.commit();
       },
@@ -695,14 +695,27 @@ export class BridgePanel {
     return this.editor.stale ? undefined : this.editor.bridgeStatusOf(this.editor.box()?.id);
   }
 
+  _guardTrackLock(box = this.editor.box?.()) {
+    if (typeof this.editor.guardTrackLock === 'function') {
+      return this.editor.guardTrackLock(box) !== false;
+    }
+    if (box && tracks.isBoxOnLockedTrack(this.editor.state, box)) {
+      const msg = tracks.trackLockedMessage(this.editor.state, box.track);
+      if (typeof this.editor.notifyTrackLocked === 'function') this.editor.notifyTrackLocked(msg);
+      else this.editor.host?.showStatusToast?.(msg, {error: true});
+      return false;
+    }
+    return true;
+  }
+
   add(mode) {
-    if (this.editor.guardTrackLock?.(this.editor.box?.()) === false) return;
+    if (!this._guardTrackLock()) return;
     model.insertBridge(this.editor.state, this.editor.selected, mode);
     this.editor.commit();
   }
 
   edit(change, renderPanel = true) {
-    if (this.editor.guardTrackLock?.(this.editor.box?.()) === false) return;
+    if (!this._guardTrackLock()) return;
     const bridge = model.bridgeOf(this.editor.state, this.editor.selected);
     if (!bridge) return;
     change(bridge);
