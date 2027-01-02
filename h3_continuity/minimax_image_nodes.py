@@ -69,6 +69,13 @@ def choose(component, name):
     return name
 
 
+def choose_enhancer(name):
+    if not isinstance(name, str) or name not in enhancers():
+        raise ValueError(f'MiniMax H3 Image prompt enhancer {name!r} is not installed. Put {OFFICIAL_ENHANCER} '
+                         f'from {UPSTREAM} in ComfyUI/models/text_encoders, or choose auto or off.')
+    return name
+
+
 def size_at(width, height, megapixels):
     """Keep width:height and scale the area to megapixels, rounding each side to a multiple of 32."""
     if not 0 < megapixels <= MAX_MEGAPIXELS:
@@ -140,11 +147,7 @@ class H3C_MiniMaxH3ImageStill(io.ComfyNode):
     def validate_inputs(cls, diffusion_model=None, text_encoder=None, vae=None, prompt=None, instruction=None,
                         seed=None, width=None, height=None, images=None, lora_stack=None, megapixels=None,
                         prompt_enhancer=None, **kwargs):
-        import nodes
-        checks = []
-        if 'MiniMaxH3ImageConditioning' not in nodes.NODE_CLASS_MAPPINGS:
-            checks.append(_MISSING_CONDITIONING_ERROR)
-        checks.extend([
+        checks = [
             validation.validate_model_file(diffusion_model, choose, 'diffusion_model', allow_placeholders=(MISSING,)),
             validation.validate_model_file(text_encoder, choose, 'text_encoder', allow_placeholders=(MISSING,)),
             validation.validate_model_file(vae, choose, 'vae', allow_placeholders=(MISSING,)),
@@ -152,7 +155,7 @@ class H3C_MiniMaxH3ImageStill(io.ComfyNode):
                                           node='MiniMax H3 Image'),
             validation.validate_float_range(megapixels, label='megapixels', min_value=0.0, max_value=MAX_MEGAPIXELS,
                                             node='MiniMax H3 Image'),
-        ])
+        ]
         if prompt is not None and not isinstance(prompt, str):
             checks.append('MiniMax H3 Image: prompt must be a string.')
         if instruction is not None and not isinstance(instruction, str):
@@ -168,25 +171,12 @@ class H3C_MiniMaxH3ImageStill(io.ComfyNode):
                                                         multiple=32, node='MiniMax H3 Image'))
             checks.append(validation.validate_dimension(height, label='height', min_value=256, max_value=MAX_SIDE,
                                                         multiple=32, node='MiniMax H3 Image'))
-        ref_count = 0
         if isinstance(images, dict):
             ref_count = sum(1 for value in images.values() if value is not None)
             if ref_count > MAX_REFERENCES:
                 checks.append(f'MiniMax H3 Image Still supports at most {MAX_REFERENCES} references.')
-        needs_text_generate = False
-        if prompt_enhancer == 'auto':
-            if ref_count > 0 and enhancers():
-                needs_text_generate = True
-        elif prompt_enhancer is not None and prompt_enhancer != 'off':
-            if prompt_enhancer not in enhancers():
-                checks.append(
-                    f'MiniMax H3 Image prompt enhancer {prompt_enhancer!r} is not installed. Put {OFFICIAL_ENHANCER} '
-                    f'from {UPSTREAM} in ComfyUI/models/text_encoders, or choose auto or off.'
-                )
-            else:
-                needs_text_generate = True
-        if needs_text_generate and 'TextGenerateV2' not in nodes.NODE_CLASS_MAPPINGS:
-            checks.append(_MISSING_TEXT_GENERATE_ERROR)
+        if prompt_enhancer is not None and prompt_enhancer not in ('off', 'auto'):
+            checks.append(validation.validate_callable(choose_enhancer, prompt_enhancer))
         return validation.first_error(*checks)
 
     @classmethod
@@ -213,11 +203,8 @@ class H3C_MiniMaxH3ImageStill(io.ComfyNode):
             enhancer = None
         elif prompt_enhancer == 'auto':
             enhancer = next(iter(enhancers()), None) if references else None
-        elif prompt_enhancer in enhancers():
-            enhancer = prompt_enhancer
         else:
-            raise ValueError(f'MiniMax H3 Image prompt enhancer {prompt_enhancer!r} is not installed. Put {OFFICIAL_ENHANCER} '
-                             f'from {UPSTREAM} in ComfyUI/models/text_encoders, or choose auto or off.')
+            enhancer = choose_enhancer(prompt_enhancer)
         if enhancer and 'TextGenerateV2' not in nodes.NODE_CLASS_MAPPINGS:
             raise ValueError(_MISSING_TEXT_GENERATE_ERROR)
         g = GraphBuilder()
