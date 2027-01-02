@@ -814,23 +814,26 @@ def resolve_selectable_weight_location(kind: str, selected: str | os.PathLike[st
     """Resolve a selectable bundled/custom weight filename (e.g. ``calibrator_weights``, ``lora_weights``, ``adapter_weights``).
 
     Empty or ``None`` selections fall back to the default bundled weight for ``kind``.
-    All non-empty selections are confined via :func:`confine_selectable_weight_path` (with ``require_exists=False``),
-    raising ``ValueError`` on any confinement, extension, symlink/junction, or manifest-kind violation.
+    All selections (including the default bundled weight) are confined via :func:`confine_selectable_weight_path`
+    (with ``require_exists=False``), raising ``ValueError`` on any confinement, extension, symlink/junction, or
+    manifest-kind violation.
     """
     default_name = bundled_weight_filename(kind)
-    default_path = bundled_weight_path(kind)
     if selected is None:
-        return default_name, default_path
+        resolved = confine_selectable_weight_path(
+            default_name,
+            expected_kind=kind,
+            require_exists=False,
+        )
+        return resolved.name, resolved
     raw_str = os.fspath(selected) if isinstance(selected, os.PathLike) else selected
     if not isinstance(raw_str, str):
         raise ValueError(f"H3 continuity weight selection must be a string, got {type(selected).__name__}.")
     if "\x00" in raw_str:
         raise ValueError("H3 continuity weight path must not contain null bytes.")
     raw = raw_str.strip()
-    if not raw:
-        return default_name, default_path
     spec = BUNDLED_WEIGHT_SPECS.get(kind)
-    if raw == default_name or (spec is not None and raw == spec.default_filename):
+    if not raw or raw == default_name or (spec is not None and raw == spec.default_filename):
         resolved = confine_selectable_weight_path(
             default_name,
             expected_kind=kind,

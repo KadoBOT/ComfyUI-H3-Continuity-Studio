@@ -1030,7 +1030,12 @@ class SelectableWeightConfinementSecurityTest(unittest.TestCase):
 
             outside_txt = outside_dir / "outside.txt"
             outside_txt.write_bytes(b"A" * 510)
-            outside_norm = os.path.normcase(os.path.realpath(str(outside_txt)))
+            outside_sf = outside_dir / "outside.safetensors"
+            outside_sf.write_bytes(b"B" * 510)
+            forbidden_norms = {
+                os.path.normcase(os.path.realpath(str(outside_txt))),
+                os.path.normcase(os.path.realpath(str(outside_sf))),
+            }
 
             real_stat = os.stat
             real_getsize = os.path.getsize
@@ -1044,7 +1049,9 @@ class SelectableWeightConfinementSecurityTest(unittest.TestCase):
                     except TypeError:
                         return fn(path, *args, **kwargs)
                     if isinstance(raw, str) and (
-                        "outside.txt" in raw or os.path.normcase(real_realpath(raw)) == outside_norm
+                        "outside.txt" in raw
+                        or "outside.safetensors" in raw
+                        or os.path.normcase(real_realpath(raw)) in forbidden_norms
                     ):
                         raise AssertionError(f"Unconfined selectable weight reached {name}({path!r})")
                     return fn(path, *args, **kwargs)
@@ -1057,53 +1064,54 @@ class SelectableWeightConfinementSecurityTest(unittest.TestCase):
                 mock.patch("os.path.getsize", side_effect=_guard(real_getsize, "os.path.getsize")),
                 mock.patch("builtins.open", side_effect=_guard(real_open, "open")),
             ):
-                # 1. resolve_selectable_weight_location raises ValueError
-                with self.assertRaises(ValueError):
-                    continuity_resolution.resolve_selectable_weight_location("seam_lora", str(outside_txt))
+                for outside_target in (outside_txt, outside_sf):
+                    # 1. resolve_selectable_weight_location raises ValueError
+                    with self.assertRaises(ValueError):
+                        continuity_resolution.resolve_selectable_weight_location("seam_lora", str(outside_target))
 
-                # 2. node_weights_fingerprint returns NaN on H3C_LearnedContinuity & H3C_SeamLatentPolish
-                lc_inputs = {
-                    "enable_vae_calibrator": False,
-                    "enable_seam_lora": True,
-                    "lora_weights": str(outside_txt),
-                    "seam_lora_strength": 0.65,
-                }
-                fp_lc = continuity_resolution.node_weights_fingerprint("H3C_LearnedContinuity", lc_inputs)
-                self.assertTrue(isinstance(fp_lc, float) and math.isnan(fp_lc), f"Expected NaN, got {fp_lc!r}")
+                    # 2. node_weights_fingerprint returns NaN on H3C_LearnedContinuity & H3C_SeamLatentPolish
+                    lc_inputs = {
+                        "enable_vae_calibrator": False,
+                        "enable_seam_lora": True,
+                        "lora_weights": str(outside_target),
+                        "seam_lora_strength": 0.65,
+                    }
+                    fp_lc = continuity_resolution.node_weights_fingerprint("H3C_LearnedContinuity", lc_inputs)
+                    self.assertTrue(isinstance(fp_lc, float) and math.isnan(fp_lc), f"Expected NaN, got {fp_lc!r}")
 
-                polish_inputs = {
-                    "enable_seam_adapter": True,
-                    "adapter_weights": str(outside_txt),
-                    "seam_adapter_strength": 0.60,
-                }
-                fp_pol = continuity_resolution.node_weights_fingerprint("H3C_SeamLatentPolish", polish_inputs)
-                self.assertTrue(isinstance(fp_pol, float) and math.isnan(fp_pol), f"Expected NaN, got {fp_pol!r}")
+                    polish_inputs = {
+                        "enable_seam_adapter": True,
+                        "adapter_weights": str(outside_target),
+                        "seam_adapter_strength": 0.60,
+                    }
+                    fp_pol = continuity_resolution.node_weights_fingerprint("H3C_SeamLatentPolish", polish_inputs)
+                    self.assertTrue(isinstance(fp_pol, float) and math.isnan(fp_pol), f"Expected NaN, got {fp_pol!r}")
 
-                # 3. vram_fit._resolve_registered_node_weights_vram returns (0, 0, 0, "invalid ...")
-                lora_b, vae_b, other_b, err = vram_fit._resolve_registered_node_weights_vram(
-                    lc_inputs, "H3C_LearnedContinuity"
-                )
-                self.assertEqual((lora_b, vae_b, other_b), (0, 0, 0))
-                self.assertIsInstance(err, str)
-                self.assertTrue(err.startswith("invalid "), f"Expected 'invalid ...' error, got {err!r}")
+                    # 3. vram_fit._resolve_registered_node_weights_vram returns (0, 0, 0, "invalid ...")
+                    lora_b, vae_b, other_b, err = vram_fit._resolve_registered_node_weights_vram(
+                        lc_inputs, "H3C_LearnedContinuity"
+                    )
+                    self.assertEqual((lora_b, vae_b, other_b), (0, 0, 0))
+                    self.assertIsInstance(err, str)
+                    self.assertTrue(err.startswith("invalid "), f"Expected 'invalid ...' error, got {err!r}")
 
-                lora_p, vae_p, other_p, err_p = vram_fit._resolve_registered_node_weights_vram(
-                    polish_inputs, "H3C_SeamLatentPolish"
-                )
-                self.assertEqual((lora_p, vae_p, other_p), (0, 0, 0))
-                self.assertIsInstance(err_p, str)
-                self.assertTrue(err_p.startswith("invalid "), f"Expected 'invalid ...' error, got {err_p!r}")
+                    lora_p, vae_p, other_p, err_p = vram_fit._resolve_registered_node_weights_vram(
+                        polish_inputs, "H3C_SeamLatentPolish"
+                    )
+                    self.assertEqual((lora_p, vae_p, other_p), (0, 0, 0))
+                    self.assertIsInstance(err_p, str)
+                    self.assertTrue(err_p.startswith("invalid "), f"Expected 'invalid ...' error, got {err_p!r}")
 
-                # 4. run_record.generation omits the invalid weight and its digest
-                graph = {
-                    "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "base_h3.safetensors"}},
-                    "2": {"class_type": "H3C_LearnedContinuity", "inputs": {"model": ["1", 0], **lc_inputs}},
-                    "3": {"class_type": "H3C_SeamLatentPolish", "inputs": {"latent": ["2", 0], **polish_inputs}},
-                }
-                gen = run_record.generation(graph, "3", continues=True)
-                self.assertEqual(gen["loras"], [])
-                self.assertNotIn("bundled_weights", gen)
-                self.assertNotIn("fingerprints", gen)
+                    # 4. run_record.generation omits the invalid weight and its digest
+                    graph = {
+                        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "base_h3.safetensors"}},
+                        "2": {"class_type": "H3C_LearnedContinuity", "inputs": {"model": ["1", 0], **lc_inputs}},
+                        "3": {"class_type": "H3C_SeamLatentPolish", "inputs": {"latent": ["2", 0], **polish_inputs}},
+                    }
+                    gen = run_record.generation(graph, "3", continues=True)
+                    self.assertEqual(gen["loras"], [])
+                    self.assertNotIn("bundled_weights", gen)
+                    self.assertNotIn("fingerprints", gen)
 
     def test_selectable_weight_confinement_rules_symlinks_junctions_and_manifest_kind(self):
         from h3_continuity import weights_manifest
@@ -1257,6 +1265,69 @@ class SelectableWeightConfinementSecurityTest(unittest.TestCase):
                     )
                     self.assertEqual(p_name, "patched_seam_lora.safetensors")
                     self.assertEqual(p_path, Path(os.path.realpath(patched_file)))
+
+    def test_empty_and_none_selection_confines_default_bundled_weight(self):
+        from h3_continuity import weights_manifest
+
+        weights_manifest.clear_caches()
+        self.addCleanup(weights_manifest.clear_caches)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wdir = root / "weights"
+            outside_dir = root / "outside"
+            wdir.mkdir()
+            outside_dir.mkdir()
+
+            outside_sf = outside_dir / "escape.safetensors"
+            outside_sf.write_bytes(b"escape-default")
+            default_name = continuity_resolution.SEAM_LORA_FILENAME
+            default_file = wdir / default_name
+
+            # 1. Valid default weight returns canonical realpath consistently for None, "", "   ", and default_name
+            default_file.write_bytes(b"valid-default")
+            expected_path = Path(os.path.realpath(default_file))
+            with (
+                mock.patch.object(continuity_resolution, "WEIGHTS_DIR", wdir),
+                mock.patch.dict(sys.modules, {"folder_paths": None}),
+            ):
+                for sel in (None, "", "   ", default_name):
+                    name, path = continuity_resolution.resolve_selectable_weight_location("seam_lora", sel)
+                    self.assertEqual(name, default_name)
+                    self.assertEqual(path, expected_path)
+
+            # 2. Symlinked default weight is rejected for None, "", "   ", and explicit default_name
+            default_file.unlink()
+            try:
+                os.symlink(outside_sf, default_file)
+                has_symlink = True
+            except OSError:
+                has_symlink = False
+
+            if has_symlink:
+                with (
+                    mock.patch.object(continuity_resolution, "WEIGHTS_DIR", wdir),
+                    mock.patch.dict(sys.modules, {"folder_paths": None}),
+                ):
+                    for sel in (None, "", "   ", default_name):
+                        with self.assertRaises(ValueError, msg=f"Expected ValueError for symlinked default with sel={sel!r}"):
+                            continuity_resolution.resolve_selectable_weight_location("seam_lora", sel)
+
+                    # Downstream fingerprint, vram_fit, and run_record also fail closed for blank/default selection
+                    for sel in ("", "   ", default_name):
+                        lc_inputs = {
+                            "enable_vae_calibrator": False,
+                            "enable_seam_lora": True,
+                            "lora_weights": sel,
+                            "seam_lora_strength": 0.65,
+                        }
+                        fp = continuity_resolution.node_weights_fingerprint("H3C_LearnedContinuity", lc_inputs)
+                        self.assertTrue(isinstance(fp, float) and math.isnan(fp), f"Expected NaN for sel={sel!r}")
+                        _lb, _vb, _ob, err = vram_fit._resolve_registered_node_weights_vram(
+                            lc_inputs, "H3C_LearnedContinuity"
+                        )
+                        self.assertIsInstance(err, str)
+                        self.assertTrue(err.startswith("invalid "), f"Expected invalid error for sel={sel!r}, got {err!r}")
 
 
 if __name__ == "__main__":

@@ -1541,6 +1541,12 @@ def _resolve_weight_file(
     """Resolve a combo/path weight selection to `(optional_custom_path_or_None_for_default_cache, display_name)`."""
     default_path = Path(os.path.realpath(WEIGHTS_DIR / default_filename))
     if selected is None or (isinstance(selected, str) and "\x00" not in selected and selected.strip() == ""):
+        continuity_resolution.confine_selectable_weight_path(
+            default_filename,
+            expected_kind=expected_kind,
+            require_exists=False,
+            weights_dir=Path(WEIGHTS_DIR),
+        )
         return None, default_filename
     resolved = continuity_resolution.confine_selectable_weight_path(
         selected,

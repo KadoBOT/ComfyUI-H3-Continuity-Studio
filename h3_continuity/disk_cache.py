@@ -935,9 +935,9 @@ class GraphHasher:
                 class_type, inputs, continues=continues, include_invalid=True
             )
             for bw in bundled_weights:
-                if bw.invalid_input is not None:
+                if bw.invalid_input is not None or getattr(bw, "path_is_link", False):
                     raise Uncacheable(
-                        f"{self.label(node_id)} has invalid weight input {bw.invalid_input!r}"
+                        f"{self.label(node_id)} has invalid or linked weight input {bw.invalid_input or bw.name!r}"
                     )
             resolved = continuity_resolution.ResolvedContinuityNode(
                 inputs=inputs,
@@ -972,9 +972,9 @@ class GraphHasher:
             if not bundled and resolved.seam_lora is not None:
                 bundled = (resolved.seam_lora,)
             for bw in bundled:
-                if getattr(bw, "invalid_input", None) is not None:
+                if getattr(bw, "invalid_input", None) is not None or getattr(bw, "path_is_link", False):
                     raise Uncacheable(
-                        f"{self.label(node_id)} has invalid weight input {bw.invalid_input!r}"
+                        f"{self.label(node_id)} has invalid or linked weight input {getattr(bw, 'invalid_input', None) or bw.name!r}"
                     )
                 fp = weight_fingerprint_for_path(bw.path)
                 kind = getattr(bw, "kind", "seam_lora")
