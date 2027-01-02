@@ -2977,7 +2977,7 @@
           "advanced": true,
           "lazy": false,
           "default": "",
-          "note": "Optional Timeline JSON for subtitle sidecars and burned-in captions (connect H3C_Timeline or paste Timeline JSON)."
+          "note": "Optional Timeline JSON for subtitle sidecars and burned-in captions (paste Timeline JSON or connect a STRING node supplying Timeline JSON)."
         }
       ],
       "outputs": [

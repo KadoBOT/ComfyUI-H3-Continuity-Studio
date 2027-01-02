@@ -569,6 +569,9 @@ class ContinuousExportDeliveryAndRetimingTest(unittest.TestCase):
                 fp_tl_linked = H3C_ExportContinuousLatent.fingerprint_inputs("fp_seq", timeline=None)
                 self.assertTrue(math.isnan(fp_tl_linked))
 
+                fp_tl_surrogate = H3C_ExportContinuousLatent.fingerprint_inputs("fp_seq", timeline="\ud800")
+                self.assertTrue(math.isnan(fp_tl_surrogate))
+
                 fp_bad = H3C_ExportContinuousLatent.fingerprint_inputs("fp_seq", in_frame=40, out_frame=10)
                 self.assertTrue(math.isnan(fp_bad))
 

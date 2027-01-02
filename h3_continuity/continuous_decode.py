@@ -2307,7 +2307,7 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
                              tooltip="Exclusive end frame for range export (-1 = full sequence)."),
                 io.String.Input("timeline", default="", multiline=True, optional=True, advanced=True,
                                 tooltip="Optional Timeline JSON for subtitle sidecars and burned-in captions "
-                                        "(connect H3C_Timeline or paste Timeline JSON)."),
+                                        "(paste Timeline JSON or connect a STRING node supplying Timeline JSON)."),
             ],
             outputs=[
                 io.String.Output(display_name="video_path"),
@@ -2414,6 +2414,8 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
                 if entry is None:
                     return float("nan")
                 stamps.append((idx, *store.latent_stamp(folder, entry)))
+            trimmed_timeline = timeline.strip()
+            timeline_fp = hashlib.sha256(trimmed_timeline.encode("utf-8")).hexdigest() if trimmed_timeline else ""
         except (AttributeError, KeyError, OSError, TypeError, ValueError):
             return float("nan")
         cal_fp = disk_cache.bundled_weight_fingerprint(
@@ -2424,8 +2426,6 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
         )
         if disk_cache._is_nan(cal_fp):
             return float("nan")
-        trimmed_timeline = timeline.strip()
-        timeline_fp = hashlib.sha256(trimmed_timeline.encode("utf-8")).hexdigest() if trimmed_timeline else ""
         return (manifest_fp, first, last, tuple(stamps), safe_suffix, cal_strength, cal_fp, dkey_fp, timeline_fp)
 
     @classmethod
