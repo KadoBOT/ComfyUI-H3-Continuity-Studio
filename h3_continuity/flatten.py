@@ -804,17 +804,24 @@ def flatten_instant_cpu(
                     if (out_wave is not None and out_sr)
                     else None
                 )
-                media.build_full_video(
+                start_f, count_f = media.window_at_fps(
+                    head_h, out_played, stack_entry["video"].get("fps") or FPS
+                )
+                written, note = media.build_full_video(
                     staged_mp4,
-                    [(src_mp4, head_h, out_played)],
+                    [(src_mp4, start_f, count_f)],
                     vis_audio,
                     crf,
                     codec=stack_entry["video"].get("codec") or "H.264",
                     temporary=staged_mp4 + ".part.mp4",
                 )
+                if written is None:
+                    raise ValueError(
+                        note or f"H3 Timeline: failed to slice stacked video for clip {index + 1}"
+                    )
                 video_frames = (
                     media._source_frames(staged_mp4, 0, None)
-                    or media.window_at_fps(head_h, out_played, stack_entry["video"].get("fps") or FPS)[1]
+                    or count_f
                 )
             else:
                 shutil.copy2(src_mp4, staged_mp4)

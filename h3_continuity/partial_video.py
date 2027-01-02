@@ -12,7 +12,7 @@ import threading
 from safetensors import safe_open
 from safetensors.torch import save_file
 
-from . import atomic_io, audio_tracks, delivery, media, sequence_mastering, store, timing
+from . import atomic_io, audio_tracks, delivery, media, sequence_mastering, stacks, store, timing
 from . import timeline as rules
 from .nodes import _kept_manifest_videos, _notify, _prune_video_files, sequence_lock
 
@@ -98,7 +98,7 @@ def parts(parsed, manifest, done):
         count = rules.visible_frames(parsed, index)
         entry = by_index.get(index + 1)
         if index in done and entry is not None and entry.get("video"):
-            found.append((entry, 0, store.played_frames(entry)))
+            found.append((entry, stacks.head_handle_frames(entry), store.played_frames(entry)))
         else:
             found.append((None, position, count))
         position += count
@@ -262,7 +262,7 @@ def _encode_partial(folder, name, parsed, source, found, rendered_count, fingerp
                 continue
             if not media.continuation_seam_eligible(prev_entry, entry):
                 continue
-            if prev_first + prev_count != store.played_frames(prev_entry):
+            if prev_first + prev_count != stacks.head_handle_frames(prev_entry) + store.played_frames(prev_entry):
                 continue
             if not store.has_overlap_video(folder, entry):
                 continue

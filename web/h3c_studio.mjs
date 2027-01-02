@@ -12342,6 +12342,11 @@ export class Studio {
       media.loop = false;
       return;
     }
+    const retime = (media !== this.sequencePlayer && !media?.playlist) ? this._videoRetimeFor(media) : null;
+    if (retime?.box && retime.trimmed && (retime.headHandle > 0 || retime.tailHandle > 0)) {
+      media.loop = false;
+      return;
+    }
     const view = (media === this.sequencePlayer || media?.playlist) ? 'full' : (media.dataset?.view || this.view || 'take');
     media.loop = this.effectiveLoopPlayback(view);
   }
@@ -15435,10 +15440,11 @@ export class Studio {
       const minSec = r.headHandle / FPS;
       const maxSec = (r.headHandle + r.visible) / FPS;
       const cur = Number(video.currentTime) || 0;
-      if (forceStart && cur < minSec - 1e-3) {
+      if ((!video.paused || forceStart) && cur < minSec - 1e-3) {
         try { video.currentTime = minSec; } catch { /* ignore */ }
       } else if (!video.paused && cur >= maxSec - 0.01) {
-        if (video.loop) {
+        const shouldLoop = this.effectiveLoopPlayback(video.dataset?.view || this.view || 'take');
+        if (shouldLoop) {
           try { video.currentTime = minSec; } catch { /* ignore */ }
           video.play?.()?.catch?.(() => {});
         } else {
@@ -15470,6 +15476,19 @@ export class Studio {
       this.syncTransport?.();
     });
     video.addEventListener('ended', () => {
+      if (!this._clearRegionPlayback) {
+        const r = this._videoRetimeFor(video);
+        if (r.box && r.trimmed && (r.headHandle > 0 || r.tailHandle > 0)) {
+          const shouldLoop = this.effectiveLoopPlayback(video.dataset?.view || this.view || 'take');
+          if (shouldLoop) {
+            const minSec = r.headHandle / FPS;
+            try { video.currentTime = minSec; } catch { /* ignore */ }
+            video.play?.()?.catch?.(() => {});
+            this.syncPlayhead(video);
+            return;
+          }
+        }
+      }
       video._h3cReverseStepper?.stop?.();
       this._stopReverseShuttle?.();
       this.shuttleSpeed = 0;
@@ -15504,6 +15523,7 @@ export class Studio {
     });
     this.setScreen(video);
     applyResume(video, resume);
+    if (!resume && (video.readyState ?? 0) >= 1) clampStackedHandleBounds(true);
     sync();
   }
 

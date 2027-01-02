@@ -19,6 +19,7 @@ from h3_continuity import (  # noqa: E402
     flatten,
     media,
     nle_interchange,
+    partial_video,
     stacks,
     still_continuity,
     stills,
@@ -494,6 +495,379 @@ class StackTrimHandleConsumersTests(unittest.TestCase):
             w = pinned["waveform"][0, 0]
             self.assertAlmostEqual(float(w[: len(w) // 4].mean()), 0.55, places=3)
             self.assertAlmostEqual(float(w[3 * len(w) // 4 :].mean()), 0.55, places=3)
+
+    def test_flatten_instant_cpu_48fps_interpolated_stack_scales_handles_and_checks_errors(self):
+        with tempfile.TemporaryDirectory() as folder:
+            head_h, vis, tail_h = 17, 22, 17  # on-grid 24 fps timeline frames
+            fps = 48
+            # At 48 fps (2x), head=34 red, visible=22 green + 22 blue = 44, tail=34 yellow => 112 frames
+            colors = (
+                [(0.95, 0.05, 0.05)] * (head_h * 2)
+                + [(0.05, 0.90, 0.05)] * vis
+                + [(0.05, 0.10, 0.95)] * vis
+                + [(0.95, 0.90, 0.05)] * (tail_h * 2)
+            )
+            images = _color_frames(colors)
+            s_head = timing.sample_at_frame(head_h, RATE)
+            s_vis = timing.sample_at_frame(vis, RATE)
+            s_tail = timing.sample_at_frame(tail_h, RATE)
+            wave = torch.cat(
+                [
+                    torch.full((2, s_head), 0.15, dtype=torch.float32),
+                    torch.full((2, s_vis), 0.55, dtype=torch.float32),
+                    torch.full((2, s_tail), 0.90, dtype=torch.float32),
+                ],
+                dim=1,
+            )
+            stem = stacks.stem("a")
+            mp4_file = stem + ".mp4"
+            media.write_segment_video(os.path.join(folder, mp4_file), images, fps, 16, audio=(wave, RATE))
+            stack_entry = {
+                "stack": "a",
+                "stem": stem,
+                "frames": vis,
+                "played": vis,
+                "context_frames": 0,
+                "trim_in": head_h,
+                "trim_head_handle": head_h,
+                "trim_tail_handle": tail_h,
+                "audio_sample_rate": RATE,
+                "latent_width": SIZE,
+                "latent_height": SIZE,
+                "video": {
+                    "file": mp4_file,
+                    "fps": fps,
+                    "width": SIZE,
+                    "height": SIZE,
+                    "frames": len(colors),
+                    "color_space": "sRGB",
+                    "codec": "H.264",
+                },
+            }
+            v_lat, a_lat = _make_latents(vis)
+            store.save_segment(folder, stack_entry, v_lat, a_lat, wave)
+
+            base_frames = head_h + vis + tail_h
+            base_images = _color_frames([(0.2, 0.2, 0.2)] * base_frames)
+            base_wave = torch.full((2, timing.sample_at_frame(base_frames, RATE)), 0.3, dtype=torch.float32)
+            base_entry = {
+                "index": 1,
+                "stem": "001_a",
+                "frames": base_frames,
+                "context_frames": 0,
+                "carried_audio": False,
+                "audio_sample_rate": RATE,
+                "created": "2027-01-01T00:00:00Z",
+                "latent_width": SIZE,
+                "latent_height": SIZE,
+                "video": {
+                    "file": "001_a.mp4",
+                    "fps": 24,
+                    "width": SIZE,
+                    "height": SIZE,
+                    "frames": base_frames,
+                    "color_space": "sRGB",
+                    "codec": "H.264",
+                },
+                "timeline": {"box": "a"},
+            }
+            media.write_segment_video(os.path.join(folder, "001_a.mp4"), base_images, 24, 16, audio=(base_wave, RATE))
+            bv_lat, ba_lat = _make_latents(base_frames)
+            store.save_segment(folder, base_entry, bv_lat, ba_lat, base_wave)
+            manifest = {"segments": [base_entry], "stacks": [stack_entry], "takes": []}
+            store.write_manifest(folder, manifest)
+
+            raw_doc = document([box("a", frames=base_frames, trim_in=head_h, trim_out=head_h + vis)])
+            parsed = rules.parse(json.dumps(raw_doc))
+
+            # Verify build_full_video failure raises ValueError instead of silently continuing.
+            with (
+                mock.patch.object(flatten.stacks, "ensure_clip_stack", return_value=stack_entry),
+                mock.patch.object(flatten.media, "build_full_video", return_value=(None, "simulated mux error")),
+            ):
+                with self.assertRaisesRegex(ValueError, "simulated mux error"):
+                    flatten.flatten_instant_cpu(folder, copy.deepcopy(parsed), copy.deepcopy(manifest), 0, crf=16)
+
+            # Verify 48 fps scaling slices [12, 12+54) native frames cleanly.
+            with mock.patch.object(flatten.stacks, "ensure_clip_stack", return_value=stack_entry):
+                result = flatten.flatten_instant_cpu(folder, parsed, manifest, 0, crf=16)
+
+            flat_entry = result["entry"]
+            flat_mp4 = os.path.join(folder, flat_entry["video"]["file"])
+            self.assertEqual(flat_entry["video"]["fps"], fps)
+            self.assertEqual(flat_entry["video"]["frames"], vis * 2)
+            self.assertEqual(media._source_frames(flat_mp4, 0, None), vis * 2)
+
+            edges = media.read_frames(flat_mp4, [0, vis * 2 - 1])
+            first_rgb = edges[0].mean(axis=(0, 1))
+            last_rgb = edges[vis * 2 - 1].mean(axis=(0, 1))
+            self.assertGreater(first_rgb[1], first_rgb[0] + 100)  # green (visible start), not red
+            self.assertGreater(last_rgb[2], last_rgb[0] + 100)  # blue (visible end), not yellow
+
+    def test_partial_video_parts_and_encode_partial_honor_stack_head_handle(self):
+        with tempfile.TemporaryDirectory() as folder:
+            head_h, vis = 6, 33
+            # Clip A is a head-trimmed stack (tail intact); Clip B continues from A with overlap; Clip C unrendered.
+            stack_a, _, _ = _write_padded_stack_fixture(folder, head_h=head_h, vis=vis, tail_h=0, ctx=0, clip_id="a")
+            stack_a["index"] = 1
+            stack_a["created"] = "2027-01-01T00:00:01Z"
+            stack_a["base_created"] = "2027-01-01T00:00:01Z"
+            stack_a["timeline"] = {"box": "a"}
+
+            b_vis = 17
+            b_mp4 = os.path.join(folder, "002_b.mp4")
+            b_ov = os.path.join(folder, "002_b" + store.OVERLAP_SUFFIX)
+            media.write_segment_video(b_mp4, _color_frames([(0.4, 0.4, 0.4)] * b_vis), 24, 16)
+            media.write_segment_video(b_ov, _color_frames([(0.4, 0.4, 0.4)] * 5), 24, 16)
+            entry_b = {
+                "index": 2,
+                "stem": "002_b",
+                "frames": b_vis + 5,
+                "context_frames": 5,
+                "carried_audio": False,
+                "carried_from": stack_a["base_created"],
+                "created": "2027-01-01T00:00:02Z",
+                "latent_width": SIZE,
+                "latent_height": SIZE,
+                "video": {
+                    "file": "002_b.mp4",
+                    "fps": 24,
+                    "width": SIZE,
+                    "height": SIZE,
+                    "frames": b_vis,
+                    "color_space": "sRGB",
+                    "codec": "H.264",
+                    "overlap": {"file": "002_b" + store.OVERLAP_SUFFIX, "fps": 24},
+                },
+                "timeline": {"box": "b"},
+            }
+
+            c_vis = 22
+            total_src = vis + b_vis + c_vis
+            src_mp4 = "seq_source.mp4"
+            media.write_segment_video(
+                os.path.join(folder, src_mp4),
+                _color_frames([(0.8, 0.2, 0.8)] * total_src),
+                24,
+                16,
+            )
+            source = {"slot": "video_1", "file": src_mp4, "frames": total_src}
+            manifest = {"segments": [stack_a, entry_b], "stacks": [stack_a], "source": source}
+            raw_doc = document(
+                [
+                    box("a", frames=head_h + vis, trim_in=head_h),
+                    box("b", frames=b_vis, cut=False),
+                    box("c", frames=c_vis, cut=True),
+                ],
+                requires=["clip-edits-1"],
+            )
+            parsed = rules.parse(json.dumps(raw_doc))
+
+            found = partial_video.parts(parsed, manifest, done={0, 1})
+            self.assertEqual(found[0], (stack_a, head_h, vis))
+            self.assertEqual(found[1], (entry_b, 0, b_vis))
+            self.assertEqual(found[2], (None, vis + b_vis, c_vis))
+
+            captured = {}
+            orig_build = media.build_full_video
+
+            def _spy_build(path, windows, audio, crf, **kwargs):
+                captured["windows"] = windows
+                captured["seams"] = kwargs.get("seams")
+                return orig_build(path, windows, audio, crf, **kwargs)
+
+            with mock.patch.object(partial_video.media, "build_full_video", side_effect=_spy_build):
+                record, _ = partial_video._encode_partial(
+                    folder,
+                    "seq",
+                    parsed,
+                    source,
+                    found,
+                    2,
+                    "fp-test",
+                    None,
+                    16,
+                    blend_seams=True,
+                    stage_only=True,
+                )
+            self.assertIsNotNone(record)
+            self.assertEqual(captured["windows"][0][1:], (head_h, vis))
+            self.assertIsNotNone(captured["seams"][1])
+            # Frame 0 of the partial video should be green (visible start of A), not red (baked head handle).
+            out_path = os.path.join(folder, record["file"])
+            edges = media.read_frames(out_path, [0])
+            rgb0 = edges[0].mean(axis=(0, 1))
+            self.assertGreater(rgb0[1], rgb0[0] + 100)
+
+    def test_story_check_audio_seam_overlap_lag_uses_before_played_not_tail_handle(self):
+        with tempfile.TemporaryDirectory() as folder:
+            head_h, vis, tail_h, curr_ctx = 6, 27, 12, 5
+            s_head = timing.sample_at_frame(head_h, RATE)
+            s_vis = timing.sample_at_frame(vis, RATE)
+            s_tail = timing.sample_at_frame(tail_h, RATE)
+            s_ov = timing.sample_at_frame(curr_ctx, RATE)
+
+            # Visible region carries a deterministic non-periodic broadband signal; baked tail handle is silence.
+            gen = torch.Generator().manual_seed(42)
+            vis_sig = (0.3 * torch.randn((1, s_vis), generator=gen, dtype=torch.float32)).repeat(2, 1)
+            prev_wave = torch.cat(
+                [
+                    torch.zeros((2, s_head), dtype=torch.float32),
+                    vis_sig,
+                    torch.zeros((2, s_tail), dtype=torch.float32),
+                ],
+                dim=1,
+            )
+            # Next clip carries exact overlap from the end of before's visible region.
+            curr_wave = torch.cat(
+                [
+                    vis_sig[:, -s_ov:],
+                    vis_sig[:, :s_vis],
+                ],
+                dim=1,
+            )
+
+            before = {
+                "stack": "a",
+                "stem": stacks.stem("a"),
+                "frames": vis,
+                "played": vis,
+                "context_frames": 0,
+                "trim_in": head_h,
+                "trim_head_handle": head_h,
+                "trim_tail_handle": tail_h,
+                "audio_sample_rate": RATE,
+            }
+            entry = {
+                "index": 2,
+                "stem": "002_b",
+                "frames": curr_ctx + vis,
+                "played": vis,
+                "context_frames": curr_ctx,
+                "carried_audio": True,
+                "audio_sample_rate": RATE,
+            }
+            v_lat_a, a_lat_a = _make_latents(vis)
+            v_lat_b, a_lat_b = _make_latents(curr_ctx + vis)
+            store.save_segment(folder, before, v_lat_a, a_lat_a, prev_wave)
+            store.save_segment(folder, entry, v_lat_b, a_lat_b, curr_wave)
+
+            raw_doc = document(
+                [
+                    box("a", frames=head_h + vis + tail_h, trim_in=head_h, trim_out=head_h + vis),
+                    box("b", frames=vis, cut=False),
+                ]
+            )
+            parsed = rules.parse(json.dumps(raw_doc))
+            ctx = types.SimpleNamespace(folder=folder, timeline=parsed, raw=raw_doc["boxes"])
+
+            _, ol = story_check._evaluate_audio_seams(ctx, 0, before, 1, entry, continuous=True)
+            self.assertEqual(ol["status"], "ok")
+            self.assertAlmostEqual(float(ol["delay_ms"]), 0.0, delta=2.0)
+            self.assertGreater(float(ol["correlation"]), 0.95)
+
+    def test_timeline_node_loop_target_tail_carry_and_bridge_edge_offset_by_head_handle(self):
+        with tempfile.TemporaryDirectory() as folder:
+            head_h, vis, tail_h = 6, 22, 6
+            stack_entry, _, _ = _write_padded_stack_fixture(folder, head_h=head_h, vis=vis, tail_h=tail_h, ctx=0)
+            stack_entry["index"] = 1
+            stack_entry["timeline"] = {"box": "a"}
+            raw_doc = document([box("a", frames=head_h + vis + tail_h, trim_in=head_h, trim_out=head_h + vis)])
+            parsed = rules.parse(json.dumps(raw_doc))
+            manifest = {"segments": [stack_entry], "stacks": [stack_entry]}
+            store.write_manifest(folder, manifest)
+
+            # 1. _load_loop_target_image: stack fallback reads head_h (green), not 0 (red head handle).
+            loop_info = {
+                "source_kind": "segment",
+                "source_box_index": 0,
+                "base_dir": folder,
+                "base_entry": stack_entry,
+                "trim_in": head_h,
+                "freeze": None,
+                "patches_at_start": True,
+                "has_layers": False,
+            }
+            with mock.patch.object(timeline_node.stacks, "ensure_clip_stack", return_value=stack_entry):
+                loop_img = timeline_node._load_loop_target_image(
+                    folder, parsed, manifest, loop_info, {}, {}, SIZE, SIZE
+                )
+            self.assertEqual(loop_img.shape[0], 1)
+            self.assertGreater(float(loop_img[0, ..., 1].mean()), float(loop_img[0, ..., 0].mean()) + 0.4)
+
+            # 2. _resolve_tail_carry: stack fallback encodes visible tail (blue, not yellow tail handle)
+            # and visible audio (0.55, not 0.90 tail handle).
+            ctx_frames = 5
+            captured_tail = {}
+
+            class _FakeVae:
+                def encode(self, frames_t):
+                    captured_tail["frames"] = frames_t.clone()
+                    return torch.zeros((1, 24, timing.tokens_for_frames(frames_t.shape[0]), 2, 2))
+
+            class _FakeAudioVae:
+                audio_sample_rate = RATE
+
+            def _fake_audio_chunked(audio_vae, wave, sr, frames, align="end"):
+                captured_tail["wave"] = wave.clone()
+                return torch.zeros((1, 32, 2, timing.ticks_for_frames(frames)))
+
+            fake_patch = {
+                "id": "p1",
+                "kind": "ai_chunk",
+                "in_frame": 0,
+                "out_frame": head_h + vis,
+                "audio_mode": "regenerate",
+                "fade_in": 2,
+                "fade_out": 2,
+            }
+            with (
+                mock.patch.object(timeline_node.stacks, "_active_patches", return_value=[(fake_patch, folder, None)]),
+                mock.patch.object(timeline_node.stacks, "ensure_clip_stack", return_value=stack_entry),
+                mock.patch("h3_continuity.chunked_encode.encode_audio_chunked", side_effect=_fake_audio_chunked),
+            ):
+                tail_v, tail_a, guide = timeline_node._resolve_tail_carry(
+                    folder, parsed, 0, stack_entry, ctx_frames, True, _FakeVae(), _FakeAudioVae(), width=SIZE, height=SIZE
+                )
+            self.assertEqual(tail_v.shape[2], timing.tokens_for_frames(ctx_frames))
+            self.assertEqual(tail_a.shape[-1], timing.ticks_for_frames(ctx_frames))
+            # Last frame of visible tail is blue (not yellow tail handle); audio mean is ~0.55 (not 0.90).
+            self.assertGreater(float(guide[0, ..., 2].mean()), float(guide[0, ..., 0].mean()) + 0.4)
+            self.assertAlmostEqual(float(captured_tail["wave"].mean()), 0.55, places=3)
+
+            # 3. _resolve_bridge_edge: "after" reads visible head (green), "before" reads visible tail (blue).
+            edge_frames = 5
+            bridge_frames = {}
+
+            class _BridgeVae:
+                def __init__(self, key):
+                    self.key = key
+
+                def encode(self, frames_t):
+                    bridge_frames[self.key] = frames_t.clone()
+                    return torch.zeros((1, 24, timing.tokens_for_frames(frames_t.shape[0]), 2, 2))
+
+            with (
+                mock.patch.object(timeline_node.stacks, "_resolve_base_entry", return_value=(folder, stack_entry)),
+                mock.patch.object(timeline_node.stacks, "_active_patches", return_value=[(fake_patch, folder, None)]),
+                mock.patch.object(timeline_node.stacks, "ensure_clip_stack", return_value=stack_entry),
+            ):
+                timeline_node._resolve_bridge_edge(
+                    folder, parsed, manifest, 0, edge_frames, "after", SIZE, SIZE, False, _BridgeVae("after"), None
+                )
+                timeline_node._resolve_bridge_edge(
+                    folder, parsed, manifest, 0, edge_frames, "before", SIZE, SIZE, False, _BridgeVae("before"), None
+                )
+            # "after" starts at visible head (green, not red head handle).
+            self.assertGreater(
+                float(bridge_frames["after"][0, ..., 1].mean()),
+                float(bridge_frames["after"][0, ..., 0].mean()) + 0.4,
+            )
+            # "before" ends at visible tail (blue, not yellow tail handle).
+            self.assertGreater(
+                float(bridge_frames["before"][-1, ..., 2].mean()),
+                float(bridge_frames["before"][-1, ..., 0].mean()) + 0.4,
+            )
 
 
 if __name__ == "__main__":

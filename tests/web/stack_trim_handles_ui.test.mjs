@@ -16,6 +16,8 @@ import { resolvePrecedingLeadIn } from '../../web/h3c_compare_player.mjs';
 import { resolveSeamSources } from '../../web/h3c_seam_inspector.mjs';
 import { resolveCardVideoFile, StoryboardView } from '../../web/h3c_storyboard_view.mjs';
 import { resolveSequenceMatchFrame, executeMatchFrame } from '../../web/h3c_frame_capture.mjs';
+import { Studio } from '../../web/h3c_studio.mjs';
+import { ExpandedTimeline } from '../../web/h3c_expanded_timeline.mjs';
 
 test('partial_video mapping helpers honor baked stack headHandle and fall back to 0', () => {
   // Forward mapping: timeline offset -> source frame
@@ -259,4 +261,165 @@ test('Frame Capture resolveSequenceMatchFrame and performMatchFrame honor stack 
   };
   executeMatchFrame(editor, match, { dispatchNode: studioRoot, fps: 24 });
   assert.ok(Math.abs(video.currentTime - 1.0) < 1e-6, `expected seek 1.0s, got ${video.currentTime}`);
+});
+
+test('Studio single-clip viewer disables native loop on padded stacks, clamps head handle, wraps on ended, and handles readyState >= 1', () => {
+  const box = { id: 'a', frames: 60, exact: true, trim_in: 12 }; // head-trimmed-only: headHandle=12, tailHandle=0, visible=48
+  const statusEntry = {
+    id: 'a',
+    status: 'ready',
+    stack: {
+      file: { filename: 'stack@a.mp4', subfolder: 'seq', type: 'output' },
+      fps: 24,
+      frames: 60,
+      head_handle_frames: 12,
+      tail_handle_frames: 0,
+    },
+  };
+  const editor = {
+    state: { boxes: [box] },
+    statusOf: () => statusEntry,
+    loopRange: false,
+  };
+  const studio = Object.create(Studio.prototype);
+  studio.host = { editor };
+  studio.screen = document.createElement('div');
+  studio.view = 'take';
+  studio.chosen = null;
+  studio.sequencePlayer = null;
+  studio._clearRegionPlayback = null;
+  studio._lastLoopHost = studio.host;
+  studio._lastProjectLoopEnabled = false;
+  studio._loopPlaybackOverride = true;
+  studio.playbackRate = 1;
+  studio.shuttleSpeed = 0;
+  studio.syncPlayhead = () => {};
+  studio.syncTransport = () => {};
+  studio.isTimelineExpanded = () => false;
+  studio.setScreen = (node) => {
+    studio.screen.replaceChildren(node);
+  };
+
+  // 1. Mount a padded stack video; native loop must be false even though logical loop is enabled.
+  studio.showVideo('/view?filename=stack@a.mp4', { view: 'take', box: 'a', stacked: '1' });
+  const video = studio.screen.firstElementChild;
+  assert.ok(video);
+  assert.equal(video.loop, false, 'native video.loop must be false for padded stacks');
+
+  // 2. While playing, if currentTime drifts to 0.0s (inside head handle), timeupdate clamps it to 0.5s (12/24).
+  video.paused = false;
+  video.currentTime = 0;
+  video.dispatchEvent(new Event('timeupdate'));
+  assert.ok(Math.abs(video.currentTime - 0.5) < 1e-6, `expected head clamp to 0.5s, got ${video.currentTime}`);
+
+  // 3. When ended fires with logical loop enabled, it wraps to 0.5s and calls play().
+  let playCalls = 0;
+  video.play = () => { playCalls += 1; return Promise.resolve(); };
+  video.currentTime = 2.5;
+  video.dispatchEvent(new Event('ended'));
+  assert.ok(Math.abs(video.currentTime - 0.5) < 1e-6, `expected ended loop wrap to 0.5s, got ${video.currentTime}`);
+  assert.equal(playCalls, 1);
+
+  // 4. When timeupdate hits maxSec (2.5s) with loop enabled, it wraps to 0.5s; with loop disabled, it pauses at 2.5s.
+  video.paused = false;
+  video.currentTime = 2.5;
+  video.dispatchEvent(new Event('timeupdate'));
+  assert.ok(Math.abs(video.currentTime - 0.5) < 1e-6, `expected timeupdate wrap to 0.5s, got ${video.currentTime}`);
+
+  studio._loopPlaybackOverride = false;
+  let pauseCalls = 0;
+  video.pause = () => { video.paused = true; pauseCalls += 1; };
+  video.paused = false;
+  video.currentTime = 2.5;
+  video.dispatchEvent(new Event('timeupdate'));
+  assert.equal(pauseCalls, 1);
+  assert.ok(Math.abs(video.currentTime - 2.5) < 1e-6, `expected pause at 2.5s, got ${video.currentTime}`);
+
+  // 5. Cached video (readyState >= 1) clamps immediately on showVideo without waiting for loadedmetadata.
+  const origCreateElement = document.createElement.bind(document);
+  document.createElement = (tag) => {
+    const node = origCreateElement(tag);
+    if (tag === 'video') node.readyState = 1;
+    return node;
+  };
+  try {
+    studio.screen.replaceChildren();
+    studio.showVideo('/view?filename=stack@a.mp4&cached=1', { view: 'take', box: 'a', stacked: '1' });
+    const cachedVideo = studio.screen.firstElementChild;
+    assert.ok(Math.abs(cachedVideo.currentTime - 0.5) < 1e-6, `expected immediate readyState>=1 clamp to 0.5s, got ${cachedVideo.currentTime}`);
+  } finally {
+    document.createElement = origCreateElement;
+  }
+});
+
+test('ExpandedTimeline _playClip bounds padded stacked clip and wraps on timeupdate and ended', () => {
+  const box = { id: 'a', frames: 72, trim_in: 12, trim_out: 60 };
+  const statusEntry = {
+    id: 'a',
+    status: 'ready',
+    stack: {
+      file: { filename: 'stack@a.mp4', subfolder: 'seq', type: 'output' },
+      fps: 24,
+      frames: 72,
+      head_handle_frames: 12,
+      tail_handle_frames: 12,
+    },
+  };
+  const playheads = [];
+  const editor = {
+    state: { boxes: [box] },
+    selected: 0,
+    select: () => {},
+    statusOf: () => statusEntry,
+    setPlayhead: (f) => playheads.push(f),
+    onPlayheadChange: () => {},
+    host: { viewUrl: (f) => `/view?filename=${f.filename}` },
+  };
+  const et = Object.create(ExpandedTimeline.prototype);
+  et.editor = editor;
+  et.root = document.createElement('div');
+  et._videoNodes = new Map();
+  et._playheadFrame = 0;
+  et._playingKey = null;
+  et._playingLayerId = null;
+  et._inlineVideoEl = null;
+  et._previewTake = null;
+  et._stopInlineVideo = () => {};
+  et._pauseComposerPreviewVideo = () => false;
+  et._applyVideoPlaybackRate = () => {};
+  et._setPlayIcon = () => {};
+
+  const card = document.createElement('div');
+  const thumb = document.createElement('div');
+  const spanItem = {
+    index: 0,
+    box,
+    baseStartFrame: 100,
+    baseEndFrame: 148,
+    startFrame: 100,
+    endFrame: 148,
+  };
+  et._playClip(spanItem, card, thumb, null);
+  const vid = et._inlineVideoEl;
+  assert.ok(vid);
+  assert.equal(vid.loop, false, 'ExpandedTimeline must disable native loop on padded stacks');
+
+  // loadedmetadata seeks to headHandle / 24 = 0.5s.
+  vid.dispatchEvent(new Event('loadedmetadata'));
+  assert.ok(Math.abs(vid.currentTime - 0.5) < 1e-6, `expected initial seek 0.5s, got ${vid.currentTime}`);
+
+  // timeupdate at visible end (12 + 48) / 24 = 2.5s wraps to 0.5s and resets playhead to baseStartFrame.
+  let playCalls = 0;
+  vid.play = () => { playCalls += 1; return Promise.resolve(); };
+  vid.currentTime = 2.5;
+  vid.dispatchEvent(new Event('timeupdate'));
+  assert.ok(Math.abs(vid.currentTime - 0.5) < 1e-6, `expected timeupdate wrap to 0.5s, got ${vid.currentTime}`);
+  assert.equal(playheads[playheads.length - 1], 100);
+  assert.equal(playCalls, 1);
+
+  // ended also wraps to 0.5s and calls play().
+  vid.currentTime = 3.0;
+  vid.dispatchEvent(new Event('ended'));
+  assert.ok(Math.abs(vid.currentTime - 0.5) < 1e-6, `expected ended wrap to 0.5s, got ${vid.currentTime}`);
+  assert.equal(playCalls, 2);
 });

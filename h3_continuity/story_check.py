@@ -627,7 +627,7 @@ def _evaluate_audio_seams(ctx, prev_index, before, index, entry, *, continuous):
         ol = seam_checks.unavailable_overlap_lag("Segment does not carry audio overlap from the previous segment.")
     else:
         overlap_samples = timing.sample_at_frame(curr_ctx, sr)
-        ref = prev_np[:, max(0, prev_np.shape[-1] - overlap_samples):]
+        ref = before_played[:, max(0, before_played.shape[-1] - overlap_samples):]
         rep = curr_np[:, :overlap_samples]
         ol = seam_checks.overlap_lag(ref, rep, sr)
     return aj, ol
