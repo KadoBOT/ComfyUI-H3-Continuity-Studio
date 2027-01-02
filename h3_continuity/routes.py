@@ -198,6 +198,7 @@ async def _single_flight(kind, body, executor, fn):
         entry.waiters -= 1
 
 STATUS_ROUTE = "/h3c/timeline/status"
+TIMELINE_PROXY_ROUTE = "/h3c/timeline/proxy"
 IMPORT_VIDEO_ROUTE = "/h3c/timeline/import-video"
 VIDEO_BUILD_ROUTE = "/h3c/timeline/video/build"
 DELIVERY_QUEUE_JOBS_ROUTE = "/h3c/timeline/delivery-queue/jobs"
@@ -424,6 +425,15 @@ def _open_import_upload_temp(stage_dir):
     return out_f, tmp_path
 
 
+_IMPORT_VIDEO_TEXT_FIELD_MAX_BYTES = 4096
+
+
+def _format_upload_limit(max_bytes: int) -> str:
+    if max_bytes >= 1024 * 1024 and max_bytes % (1024 * 1024) == 0:
+        return f"{max_bytes // (1024 * 1024)} MB"
+    return f"{max_bytes} bytes"
+
+
 async def timeline_import_video(request):
     """Stream a multipart video upload to disk and ingest it CPU-only as an imported Timeline clip."""
     tmp_path = None
@@ -437,20 +447,52 @@ async def timeline_import_video(request):
         seed = 0
         saw_video = False
         total_bytes = 0
+        total_upload_bytes = 0
         max_bytes = int(imported_videos.IMPORT_MAX_BYTES)
+
+        async def _read_text_field(part) -> str:
+            nonlocal total_upload_bytes
+            remaining = max_bytes - total_upload_bytes
+            if remaining <= 0:
+                probe = await part.read_chunk(1024)
+                if probe:
+                    total_upload_bytes += len(probe)
+                    raise _MultipartFieldTooLargeError(
+                        f"H3 Timeline: imported video exceeds maximum size of {_format_upload_limit(max_bytes)}."
+                    )
+                return ""
+            field_limit = min(_IMPORT_VIDEO_TEXT_FIELD_MAX_BYTES, remaining)
+            try:
+                raw = await _read_multipart_field_bounded(
+                    part,
+                    field_limit,
+                    chunk_size=min(1024, field_limit),
+                    label=f"{part.name} field",
+                )
+            except _MultipartFieldTooLargeError:
+                if remaining < _IMPORT_VIDEO_TEXT_FIELD_MAX_BYTES:
+                    raise _MultipartFieldTooLargeError(
+                        f"H3 Timeline: imported video exceeds maximum size of {_format_upload_limit(max_bytes)}."
+                    ) from None
+                raise
+            total_upload_bytes += len(raw)
+            try:
+                return raw.decode("utf-8").strip()
+            except UnicodeDecodeError as exc:
+                raise ValueError(f"H3 Timeline: {part.name} field must be valid UTF-8 text") from exc
 
         while True:
             field = await reader.next()
             if field is None:
                 break
             if field.name == "sequence":
-                sequence = (await field.text()).strip()
+                sequence = await _read_text_field(field)
             elif field.name == "box_id":
-                box_id = (await field.text()).strip()
+                box_id = await _read_text_field(field)
             elif field.name == "filename":
-                filename = os.path.basename((await field.text()).strip())
+                filename = os.path.basename(await _read_text_field(field))
             elif field.name == "seed":
-                raw_seed = (await field.text()).strip()
+                raw_seed = await _read_text_field(field)
                 if raw_seed:
                     try:
                         seed = int(raw_seed)
@@ -471,9 +513,10 @@ async def timeline_import_video(request):
                         if not chunk:
                             break
                         total_bytes += len(chunk)
-                        if total_bytes > max_bytes:
-                            raise ValueError(
-                                f"H3 Timeline: imported video exceeds maximum size of {max_bytes // (1024 * 1024)} MB."
+                        total_upload_bytes += len(chunk)
+                        if total_bytes > max_bytes or total_upload_bytes > max_bytes:
+                            raise _MultipartFieldTooLargeError(
+                                f"H3 Timeline: imported video exceeds maximum size of {_format_upload_limit(max_bytes)}."
                             )
                         pending_write = _run(_SEQUENCE_EXECUTOR, out_f.write, chunk)
                         await asyncio.shield(pending_write)
@@ -488,9 +531,15 @@ async def timeline_import_video(request):
             else:
                 # Drain any unknown fields cleanly without buffering unbounded data in RAM.
                 while True:
-                    chunk = await field.read_chunk(65536)
+                    read_size = min(65536, max(1, max_bytes - total_upload_bytes + 1))
+                    chunk = await field.read_chunk(read_size)
                     if not chunk:
                         break
+                    total_upload_bytes += len(chunk)
+                    if total_upload_bytes > max_bytes:
+                        raise _MultipartFieldTooLargeError(
+                            f"H3 Timeline: imported video exceeds maximum size of {_format_upload_limit(max_bytes)}."
+                        )
 
         if not sequence:
             raise ValueError("H3 Timeline: video import requires a sequence name")
@@ -524,6 +573,8 @@ async def timeline_import_video(request):
             else None
         )
         return web.json_response(result)
+    except _MultipartFieldTooLargeError as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=413)
     except (ValueError, TypeError, OSError) as error:
         return web.json_response({"ok": False, "error": str(error)}, status=400)
     finally:
@@ -548,6 +599,124 @@ async def timeline_video_build(request):
         )
     result = await _single_flight("video_build", body, _SEQUENCE_EXECUTOR, timeline_node.request_video_build)
     return web.json_response(result, status=200 if result.get("ok") else 400)
+
+
+_PROXY_VIDEO_EXTS = frozenset({".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi"})
+_PROXY_VALID_SCALES = frozenset({"half", "quarter"})
+_PROXY_SAFE_STEM_RE = re.compile(r"[^A-Za-z0-9_.\-]+")
+
+
+def _resolve_proxy_request(query):
+    """Validate proxy query params and return (folder_real, source_path, cache_path, scale, version)."""
+    scale = str(query.get("scale", "")).strip().lower()
+    if scale not in _PROXY_VALID_SCALES:
+        raise ValueError(f"H3 Timeline proxy: invalid scale {scale!r}; expected 'half' or 'quarter'")
+
+    subfolder = str(query.get("subfolder", "")).strip().replace("\\", "/").strip("/")
+    sequence = str(query.get("sequence", "")).strip()
+    if subfolder:
+        parts = [p for p in subfolder.split("/") if p]
+        if len(parts) != 2 or parts[0] != "h3_sequences" or ".." in parts:
+            raise ValueError(f"H3 Timeline proxy: invalid sequence subfolder {subfolder!r}")
+        seq_name = store.validate_name(parts[1])
+    elif sequence:
+        seq_name = store.validate_name(sequence)
+    else:
+        raise ValueError("H3 Timeline proxy: missing 'subfolder' or 'sequence' parameter")
+
+    filename = str(query.get("filename", "")).strip()
+    if (
+        not filename
+        or "/" in filename
+        or "\\" in filename
+        or "\x00" in filename
+        or filename in (".", "..")
+        or filename.startswith(".")
+        or os.path.basename(filename) != filename
+    ):
+        raise ValueError(f"H3 Timeline proxy: invalid filename {filename!r}")
+    ext = os.path.splitext(filename)[1].lower()
+    if ext not in _PROXY_VIDEO_EXTS:
+        raise ValueError(f"H3 Timeline proxy: unsupported video extension for {filename!r}")
+
+    root_real = os.path.realpath(continuity.sequences_root())
+    folder = store.sequence_dir(root_real, seq_name)
+    folder_real = os.path.realpath(folder)
+    if os.path.commonpath([root_real, folder_real]) != root_real or folder_real == root_real:
+        raise ValueError("H3 Timeline proxy: sequence path escapes sequences root")
+
+    source_path = os.path.realpath(os.path.join(folder_real, filename))
+    if os.path.commonpath([folder_real, source_path]) != folder_real or source_path == folder_real:
+        raise ValueError("H3 Timeline proxy: filename escapes sequence folder")
+    if not os.path.isfile(source_path):
+        raise FileNotFoundError(f"H3 Timeline proxy: segment {filename!r} not found")
+
+    version = str(query.get("v", "")).strip()
+    st = os.stat(source_path)
+    key_material = f"{filename}|{scale}|{st.st_mtime_ns}|{st.st_size}".encode("utf-8")
+    digest = hashlib.sha256(key_material).hexdigest()[:16]
+    safe_stem = (_PROXY_SAFE_STEM_RE.sub("_", os.path.splitext(filename)[0]).strip("._") or "segment")[:64].rstrip("._") or "segment"
+    cache_path = os.path.join(folder_real, ".proxies", scale, f"{safe_stem}_{digest}.mp4")
+    return folder_real, source_path, cache_path, scale, version
+
+
+def _ensure_timeline_proxy(body, cancelled=None):
+    from . import media
+
+    cache_path = body["cache_path"]
+    if os.path.isfile(cache_path):
+        return cache_path
+
+    def _check_cancel():
+        if cancelled is not None and cancelled.is_set():
+            raise takes.RequestCancelled()
+
+    media.transcode_proxy_video(
+        body["source_path"],
+        cache_path,
+        body["scale"],
+        check_cancel=_check_cancel,
+    )
+    return cache_path
+
+
+async def timeline_proxy(request):
+    try:
+        folder_real, source_path, cache_path, scale, version = await _run(
+            _FAST_EXECUTOR,
+            _resolve_proxy_request,
+            request.query,
+        )
+    except FileNotFoundError as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=404)
+    except (ValueError, TypeError, OSError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+    try:
+        exists = await _run(_FAST_EXECUTOR, os.path.isfile, cache_path)
+        if not exists:
+            body = {
+                "folder": folder_real,
+                "source_path": source_path,
+                "cache_path": cache_path,
+                "scale": scale,
+            }
+            cache_path = await _single_flight("timeline_proxy", body, _SEQUENCE_EXECUTOR, _ensure_timeline_proxy)
+    except FileNotFoundError as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=404)
+    except (ValueError, av.error.FFmpegError, OSError) as error:
+        logger.warning("Timeline proxy transcode failed for %s (%s): %s", source_path, scale, error)
+        return web.json_response({"ok": False, "error": str(error)}, status=500)
+
+    cache_control = "public, max-age=31536000, immutable" if version else "private, max-age=3600"
+    return web.FileResponse(
+        cache_path,
+        headers={
+            "Content-Type": "video/mp4",
+            "Cache-Control": cache_control,
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 def _delivery_queue_error_response(error):
@@ -1251,10 +1420,7 @@ async def _read_multipart_field_bounded(
             break
         chunk_len = len(chunk)
         if total + chunk_len > max_bytes:
-            if max_bytes >= 1024 * 1024 and max_bytes % (1024 * 1024) == 0:
-                limit_desc = f"{max_bytes // (1024 * 1024)} MB"
-            else:
-                limit_desc = f"{max_bytes} bytes"
+            limit_desc = _format_upload_limit(max_bytes)
             raise _MultipartFieldTooLargeError(
                 f"H3 Timeline: {label} exceeds maximum size of {limit_desc}."
             )
@@ -2325,6 +2491,7 @@ async def project_save(request):
             expected_revision=body.get("expected_revision"),
             client_id=str(body.get("client_id") or ""),
             folder=body.get("folder"),
+            enforce_track_locks=True,
         )
         return web.json_response(result, status=409 if result.get("conflict") else 200)
     except (studio_db.StudioStorageError, sqlite3.Error) as error:
@@ -3483,6 +3650,7 @@ def register():
     routes.post(RATE_TAKE_ROUTE)(timeline_rate_take)
     routes.post(PREPARE_ROUTE)(timeline_prepare)
     routes.get(INSTRUCTIONS_ROUTE)(timeline_instructions)
+    routes.get(TIMELINE_PROXY_ROUTE)(timeline_proxy)
     routes.post(BIBLE_ROUTE)(timeline_bible)
     routes.post("/h3c/audio/info")(audio_info)
     routes.post("/h3c/images/description")(image_description)

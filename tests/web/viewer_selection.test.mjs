@@ -51,15 +51,15 @@ for (const source of ['kj', 'core']) {
 
     editor.selected = 1;
     studio.refreshPlayer(watch);
-    assert.equal(studio.screen.firstElementChild.tagName, 'VIDEO');
-    assert.equal(studio.screen.firstElementChild.src, '/view/b.mp4');
+    assert.equal(studio.activeVideo().tagName, 'VIDEO');
+    assert.equal(studio.activeVideo().src, '/view/b.mp4');
     assert.equal(studio.badge.hidden, true);
     assert.equal(studio.hint.hidden, true);
     assert.equal(studio.pinButton.hidden, false);
     assert.equal(studio.blobSrc, null);
     // Further preview updates must not replace the selected box's video.
     studio.refreshPlayer({...watch, preview: {...watch.preview, step: 3}});
-    assert.equal(studio.screen.firstElementChild.src, '/view/b.mp4');
+    assert.equal(studio.activeVideo().src, '/view/b.mp4');
 
     editor.selected = 2;
     studio.refreshPlayer(watch);
@@ -81,7 +81,7 @@ test('an unassociated render cannot take over the selected clip viewer', () => {
   studio.host.editor.selected = 1;
   studio.host.runningBox = () => null;
   studio.refreshPlayer({...idleWatch(), running: true, preview: {source: 'kj', mime: 'video/mp4', data: 'frame'}});
-  assert.equal(studio.screen.firstElementChild.src, '/view/b.mp4');
+  assert.equal(studio.activeVideo().src, '/view/b.mp4');
 });
 
 // A player on clip "a" with `first` in use; render(file) puts another take in use, as a finished run's status does.
@@ -93,7 +93,7 @@ function takesPlayer() {
   editor.takes = {list: null};
   const older = {box: 'a', bridge: false, label: 'Box 1 · take rendered 12-19 09:00 · seed 7',
     video: {filename: 'older.mp4', subfolder: 'h3_sequences/s/takes/seg_0001_20261219-100000', type: 'output'}};
-  const shown = () => studio.screen.firstElementChild.src;
+  const shown = () => studio.activeVideo().src;
   return {studio, editor, older, shown, render: (filename) => { inUse = filename ? file(filename, '2026-12-19T11:00:00') : null; }};
 }
 
@@ -168,7 +168,7 @@ for (const view of ['chosen', 'full']) {
     studio.refresh();
     const before = view === 'full' ? '/view/full.mp4' : '/view/older.mp4';
     assert.equal(shown(), before);
-    studio.screen.firstElementChild.currentTime = 3;
+    studio.activeVideo().currentTime = 3;
 
     // Reopening with nothing rendered meanwhile shows what was playing, at the same moment.
     const snapshot = studio.snapshot();
@@ -176,7 +176,7 @@ for (const view of ['chosen', 'full']) {
     studio.restoreSnapshot(snapshot, {refreshCast: false});
     assert.equal(studio.view, view);
     assert.equal(shown(), before);
-    assert.equal(studio.screen.firstElementChild.currentTime, 3);
+    assert.equal(studio.activeVideo().currentTime, 3);
 
     const closed = studio.snapshot();
     studio.setScreen();
@@ -184,7 +184,7 @@ for (const view of ['chosen', 'full']) {
     studio.restoreSnapshot(closed, {refreshCast: false});
     assert.equal(studio.view, 'take');
     assert.equal(shown(), '/view/second.mp4');
-    assert.equal(studio.screen.firstElementChild.currentTime, undefined, 'the new take plays from its start');
+    assert.equal(studio.activeVideo().currentTime, undefined, 'the new take plays from its start');
   });
 }
 
@@ -198,7 +198,7 @@ test('preview build is visible while watching a clip and clears when the preview
   assert.match(studio.exportMessage.textContent, /Building the video so far/);
   assert.match(studio.fullButton.textContent, /Video so far/);
   assert.equal(studio.fullButton.getAttribute('aria-busy'), 'true');
-  assert.equal(studio.screen.firstElementChild.src, '/view/b.mp4');
+  assert.equal(studio.activeVideo().src, '/view/b.mp4');
 
   editor.status = {ok: true};
   editor.fullLink.hidden = false;
@@ -231,7 +231,7 @@ test('an older preview stays playable while the next one builds', () => {
   studio.view = 'full';
   studio.refreshPlayer(idleWatch());
   assert.equal(studio.fullButton.disabled, false);
-  assert.equal(studio.screen.firstElementChild.src, '/view/preview.mp4');
+  assert.equal(studio.activeVideo().src, '/view/preview.mp4');
   assert.equal(studio.exportStatus.hidden, false);
   assert.match(studio.exportMessage.textContent, /Updating the video so far/);
 });
@@ -247,7 +247,7 @@ test('partial video build stays non-blocking while clip take plays and clears wh
   assert.match(studio.fullButton.textContent, /Partial video · building/);
   assert.equal(studio.fullButton.disabled, true);
   assert.equal(studio.fullButton.getAttribute('aria-busy'), 'true');
-  assert.equal(studio.screen.firstElementChild.src, '/view/b.mp4');
+  assert.equal(studio.activeVideo().src, '/view/b.mp4');
 
   editor.status = {ok: true};
   editor.fullLink.hidden = false;

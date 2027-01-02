@@ -23,6 +23,7 @@ except ImportError:
     def video_stream_color_space(*_args, **_kwargs):
         return None
 
+from . import store
 from .timing import AUDIO_TICKS_PER_SECOND, audio_tail_start, sample_at_frame, ticks_for_frames
 from .delivery import (
     AUDIO_FORMATS,
@@ -341,27 +342,12 @@ def carried_local_sample(prev_entry, prev_end_sample, entry, first, sample_rate)
     context = int(entry.get("context_frames") or 0)
     if context <= 0:
         return None
-    if prev_entry.get("stack"):
-        if prev_entry.get("audio_base_created") and prev_entry.get("audio_base_frames"):
-            prev_created = prev_entry["audio_base_created"]
-            source_frames = int(prev_entry["audio_base_frames"])
-            prev_offset_frames = prev_entry.get("audio_base_offset_frames")
-        elif prev_entry.get("audio_tail_intact") is False:
-            return None
-        elif prev_entry.get("base_created") and prev_entry.get("base_frames"):
-            prev_created = prev_entry["base_created"]
-            source_frames = int(prev_entry["base_frames"])
-            prev_offset_frames = prev_entry.get("base_offset_frames")
-        else:
-            return None
-    else:
-        prev_created = prev_entry.get("created")
-        source_frames = int(prev_entry.get("frames") or 0)
-        prev_offset_frames = None
-    if source_frames < context:
-        return None
     entry_carried_from = entry.get("audio_carried_from") or entry.get("carried_from")
-    if entry_carried_from and prev_created and entry_carried_from != prev_created:
+    resolved_audio = store.resolve_audio_lineage(prev_entry, entry_carried_from)
+    if resolved_audio is None:
+        return None
+    source_frames, prev_offset_frames = resolved_audio
+    if source_frames < context:
         return None
     audio_pin = entry.get("audio_pin") or {}
     target_start = int(audio_pin.get("start_tick") or 0)
@@ -378,7 +364,7 @@ def carried_local_sample(prev_entry, prev_end_sample, entry, first, sample_rate)
     else:
         source_start = expected_source_start
     effective_end_sample = int(prev_end_sample)
-    if prev_entry.get("stack") and prev_offset_frames:
+    if prev_offset_frames:
         effective_end_sample += sample_at_frame(int(prev_offset_frames), sample_rate)
     return max(0, effective_end_sample - round(source_start * sample_rate / AUDIO_TICKS_PER_SECOND)
                + round(target_start * sample_rate / AUDIO_TICKS_PER_SECOND))
@@ -388,9 +374,10 @@ def continuation_seam_eligible(prev_entry, entry):
     """True when `entry`'s incoming overlap sidecar is lineage-valid and untrimmed for blending after `prev_entry`.
 
     Enforces the same predecessor lineage rule as `carried_local_sample`: a stack predecessor must have
-    `base_created` (tail intact), otherwise `created` is used, and any recorded `carried_from` on `entry` must match.
-    Legacy entries without `carried_from` remain eligible when structural checks pass. Rejects positive
-    `trim_start_frames`, since dropped opening frames break temporal adjacency with the predecessor tail.
+    `base_created` (tail intact), otherwise `created` (or recorded video `lineage_aliases`) is used, and any
+    recorded `carried_from` on `entry` must match. Legacy entries without `carried_from` remain eligible when
+    structural checks pass. Rejects positive `trim_start_frames`, since dropped opening frames break temporal
+    adjacency with the predecessor tail.
     """
     if not prev_entry or not entry:
         return False
@@ -398,14 +385,10 @@ def continuation_seam_eligible(prev_entry, entry):
         return False
     if int(entry.get("trim_start_frames") or 0) > 0:
         return False
-    if prev_entry.get("stack"):
-        prev_created = prev_entry.get("base_created")
-        if not prev_created:
-            return False
-    else:
-        prev_created = prev_entry.get("created")
+    if prev_entry.get("stack") and not prev_entry.get("base_created"):
+        return False
     carried_from = entry.get("carried_from")
-    if carried_from and carried_from != prev_created:
+    if carried_from and not store.matches_lineage(prev_entry, carried_from):
         return False
     return True
 
@@ -1418,13 +1401,32 @@ def _source_frames(path, start, frames):
     return max(0, count - start)
 
 
-def _picks(start, count, source_rate, rate, begin):
+def _picks(start, count, source_rate, rate, begin, *, clip_origin=None, clip_start=None):
     """(source frame numbers a window plays at the join's `rate`, the running clock after it). The window holds `count`
     frames from `start` at `source_rate` and begins at `begin` seconds; frames are rounded on the running clock, so
-    no window drifts, and a slower video repeats frames."""
-    end = begin + Fraction(count) / Fraction(source_rate)
-    wanted = round(end * Fraction(rate)) - round(begin * Fraction(rate))
-    return [start + min(count - 1, int((number + Fraction(1, 2)) * Fraction(source_rate) / Fraction(rate)))
+    no window drifts, and a slower video repeats frames.
+
+    When `clip_origin` is provided (the unpadded clip's start time on the full timeline in seconds, with
+    `clip_start` as its unpadded source frame index), picks are computed from the absolute output-frame index
+    relative to `clip_origin` so sliced padded-range windows keep identical pulldown phase to full-timeline renders."""
+    src_rate = Fraction(source_rate)
+    out_rate = Fraction(rate)
+    end = begin + Fraction(count) / src_rate
+    out_begin = round(begin * out_rate)
+    out_end = round(end * out_rate)
+    wanted = out_end - out_begin
+    if clip_origin is not None:
+        origin_out = round(Fraction(clip_origin) * out_rate)
+        base_start = start if clip_start is None else clip_start
+        max_idx = start + count - 1
+        return [
+            min(
+                max_idx,
+                max(0, base_start + int((out_begin - origin_out + number + Fraction(1, 2)) * src_rate / out_rate)),
+            )
+            for number in range(wanted)
+        ], end
+    return [start + min(count - 1, int((number + Fraction(1, 2)) * src_rate / out_rate))
             for number in range(wanted)], end
 
 
@@ -1727,7 +1729,7 @@ def _active_transitions(windows, transitions):
 def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, seams=None, transitions=None,
                      preset="medium", report=None, color_match="off", window_scenes=None, codec=None,
                      container_format=None, video_bitrate=None, audio_format="aac", audio_bitrate=None,
-                     caption_burn_in=None, check_cancel=None, stage_only=False):
+                     caption_burn_in=None, check_cancel=None, output_trim=None, clock_origin=None, stage_only=False):
     """Concatenate segment videos into `path` with `audio` = (waveform, sample_rate) or None. Each video is a path, or
     (path, first frame, frames) for a window of it.
     Videos may differ in frame rate, size, aspect ratio, colour space and codec: the join takes
@@ -1788,10 +1790,44 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
         or (audio_bitrate is not None and int(audio_bitrate) != AUDIO_BIT_RATE)
         or has_burn_in
     )
+    if clock_origin is None:
+        clip0_clock = None
+        clip0_src_start = 0
+        win0_clock = Fraction(0)
+    else:
+        if isinstance(clock_origin, tuple):
+            clip0_clock = Fraction(clock_origin[0])
+            clip0_full_first = int(clock_origin[1])
+        else:
+            clip0_clock = Fraction(clock_origin)
+            clip0_full_first = 0
+        src0_rate = Fraction(signatures[0][4])
+        clip0_src_start = round(Fraction(clip0_full_first, 24) * src0_rate) if clip0_full_first else 0
+        win0_clock = clip0_clock + Fraction(windows[0][1] - clip0_src_start, src0_rate)
+    has_output_trim = output_trim is not None
+    if has_output_trim:
+        if len(output_trim) == 3:
+            eff_pad_in, trim_in_frame, trim_out_frame = output_trim
+            pad_start_out = (
+                round(Fraction(int(eff_pad_in), 24) * Fraction(rate))
+                if clock_origin is None
+                else round(win0_clock * Fraction(rate))
+            )
+            in_out = round(Fraction(int(trim_in_frame), 24) * Fraction(rate))
+            out_out = round(Fraction(int(trim_out_frame), 24) * Fraction(rate))
+            trim_start = max(0, in_out - pad_start_out)
+            trim_count = max(1, out_out - in_out)
+        else:
+            trim_start = max(0, int(output_trim[0]))
+            trim_count = max(0, int(output_trim[1]))
+        trim_end = trim_start + trim_count
+    else:
+        trim_start, trim_end = 0, None
     formats_match = (all(signature[:2] == first[:2] and signature[2:4] == (width, height) and signature[4:] == first[4:]
                          for signature in signatures)
                      and all(start == 0 for _, start, _ in windows))
-    copy = formats_match and not has_seams and not has_transitions and not has_color_grade and not custom_encode
+    copy = (formats_match and not has_seams and not has_transitions and not has_color_grade
+            and not custom_encode and not has_output_trim)
     k_mult = _fps_multiplier(float(rate))
     decay_len = max(1, round(OVERLAP_EXPOSURE_DECAY_SECONDS * float(rate)))
     if temporary is None:
@@ -1814,11 +1850,17 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
     if not copy and has_transitions:
         pre_picks = []
         pre_src_counts = []
-        pre_clock = Fraction(0)
-        for (video, start, frames), signature in zip(windows, signatures):
+        pre_clock = win0_clock
+        for idx, ((video, start, frames), signature) in enumerate(zip(windows, signatures)):
             src_count = _source_frames(video, start, frames)
             pre_src_counts.append(src_count)
-            p, pre_clock = _picks(start, src_count, signature[4], rate, pre_clock)
+            if idx == 0 and clip0_clock is not None:
+                p, pre_clock = _picks(
+                    start, src_count, signature[4], rate, pre_clock,
+                    clip_origin=clip0_clock, clip_start=clip0_src_start,
+                )
+            else:
+                p, pre_clock = _picks(start, src_count, signature[4], rate, pre_clock)
             pre_picks.append(p)
         for idx in range(1, len(windows)):
             tr = active_trs[idx]
@@ -1839,11 +1881,16 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
             audio_stream = (_add_audio_stream(container, *audio, audio_format=target_audio_fmt,
                                               audio_bitrate=audio_bitrate)
                             if audio is not None else None)
-            offset, encoded, clock = Fraction(0), 0, Fraction(0)
+            offset, rendered, encoded = Fraction(0), 0, 0
+            clock = win0_clock
             rate_float = float(rate)
 
             def _encode_rgb_frame(rgb_arr):
-                nonlocal encoded
+                nonlocal rendered, encoded
+                frame_idx = rendered
+                rendered += 1
+                if has_output_trim and not (trim_start <= frame_idx < trim_end):
+                    return
                 if has_burn_in:
                     rgb_arr = caption_burn_in.apply(rgb_arr, encoded / rate_float, target_space=space)
                 out_frame = _rgb_to_frame(rgb_arr, video_stream, space, hdr)
@@ -1854,6 +1901,8 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
             incoming_gain = 1.0
             pending_tr = None  # {"tr", "left", "right", "a_tail": [rgb], "a_handles": [rgb], "a_last": rgb}
             for idx, ((video, start, frames), signature) in enumerate(zip(windows, signatures)):
+                if not copy and has_output_trim and rendered >= trim_end and pending_tr is None:
+                    break
                 if check_cancel is not None:
                     check_cancel()
                 with av.open(video) as source_container:
@@ -1866,7 +1915,13 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                             src_count = pre_src_counts[idx]
                         else:
                             src_count = _source_frames(video, start, frames)
-                            picks, clock = _picks(start, src_count, source_rate, rate, clock)
+                            if idx == 0 and clip0_clock is not None:
+                                picks, clock = _picks(
+                                    start, src_count, source_rate, rate, clock,
+                                    clip_origin=clip0_clock, clip_start=clip0_src_start,
+                                )
+                            else:
+                                picks, clock = _picks(start, src_count, source_rate, rate, clock)
                         convert = source_space != space
                         if convert:
                             converted.add(os.path.basename(video))
@@ -1961,7 +2016,12 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                                 in_tail = tail_keep > 0 and position >= tail_start
                                 in_tr_tail = tr_tail_keep > 0 and position >= tr_tail_start
                                 need_last_rgb = (next_tr is not None and next_left == 0 and next_right > 0 and position == len(picks) - 1)
-                                needs_caption = has_burn_in and caption_burn_in.has_caption_at(encoded / rate_float)
+                                emit_now = (not has_output_trim) or (trim_start <= rendered < trim_end)
+                                if not emit_now and not in_tr_tail and not in_tail and not need_last_rgb:
+                                    rendered += 1
+                                    position += 1
+                                    continue
+                                needs_caption = emit_now and has_burn_in and caption_burn_in.has_caption_at(encoded / rate_float)
                                 if needs_grade or in_b_blend or needs_gain or in_tail or in_tr_tail or need_last_rgb or needs_caption:
                                     if rgb_cached is None:
                                         rgb_cached = _frame_to_rgb(frame, source_space, space, width, height, color)
@@ -1991,6 +2051,10 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                                         tail_buf.append(rgb.copy())
                                         position += 1
                                         continue
+                                    if not emit_now:
+                                        rendered += 1
+                                        position += 1
+                                        continue
                                     if needs_caption:
                                         rgb = caption_burn_in.apply(rgb, encoded / rate_float, target_space=space)
                                     out = _rgb_to_frame(rgb, video_stream, space, hdr)
@@ -2016,6 +2080,7 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                                     out = base_frame if position + 1 >= len(picks) or picks[position + 1] != number \
                                         else base_frame.reformat(format=base_frame.format.name)
                                 out.pts, out.time_base = encoded, 1 / rate
+                                rendered += 1
                                 encoded += 1
                                 position += 1
                                 container.mux(video_stream.encode(out))
@@ -2496,4 +2561,163 @@ def stitch_extended_video_frames(
         stitched_np = np.concatenate([ext_precursor, np.stack(prior_frames, axis=0)], axis=0)
 
     return torch.from_numpy(stitched_np), len(prior_frames)
+
+
+PROXY_SCALES = {"half": 2, "quarter": 4}
+PROXY_MIN_DIMENSION = 64
+_AAC_SUPPORTED_SAMPLE_RATES = frozenset({
+    8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000, 64000, 88200, 96000,
+})
+
+
+def proxy_dimensions(width: int, height: int, scale: str) -> tuple[int, int]:
+    """Compute downscaled even H.264-safe (width, height) >= 64px for `scale` ('half' or 'quarter')."""
+    key = str(scale or "").strip().lower()
+    divisor = PROXY_SCALES.get(key)
+    if divisor is None:
+        raise ValueError(f"Unknown proxy scale {scale!r}; choose one of {', '.join(PROXY_SCALES)}.")
+    w = int(width)
+    h = int(height)
+    if w <= 0 or h <= 0:
+        raise ValueError(f"Invalid source video dimensions: {w}x{h}")
+    scaled_w = w / divisor
+    scaled_h = h / divisor
+    min_side = min(scaled_w, scaled_h)
+    if min_side < PROXY_MIN_DIMENSION:
+        boost = PROXY_MIN_DIMENSION / min_side
+        scaled_w *= boost
+        scaled_h *= boost
+    out_w = max(PROXY_MIN_DIMENSION, int(scaled_w) & ~1)
+    out_h = max(PROXY_MIN_DIMENSION, int(scaled_h) & ~1)
+    return out_w, out_h
+
+
+def transcode_proxy_video(
+    source_path: str,
+    output_path: str,
+    scale: str,
+    *,
+    check_cancel=None,
+    crf: int = 26,
+    preset: str = "veryfast",
+) -> dict:
+    """Transcode `source_path` into an even-dimension H.264 proxy MP4 (`max_b_frames=0`) at `output_path` atomically.
+
+    Preserves the first audio stream (re-encoded to AAC via PyAV) when present and writes via a sibling temp file
+    before committing with `os.replace`.
+    """
+    key = str(scale or "").strip().lower()
+    if key not in PROXY_SCALES:
+        raise ValueError(f"Unknown proxy scale {scale!r}; choose one of {', '.join(PROXY_SCALES)}.")
+    if not source_path or not os.path.isfile(source_path):
+        raise FileNotFoundError(f"Proxy source video not found: {source_path}")
+    if check_cancel is not None:
+        check_cancel()
+
+    out_dir = os.path.dirname(os.path.abspath(output_path))
+    os.makedirs(out_dir, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(dir=out_dir, prefix=".proxy_", suffix=".mp4")
+    os.close(fd)
+    committed = False
+    try:
+        with av.open(source_path) as src:
+            if not src.streams.video:
+                raise ValueError(f"{os.path.basename(source_path)} has no video stream")
+            src_video = src.streams.video[0]
+            out_w, out_h = proxy_dimensions(src_video.width, src_video.height, key)
+            fps = src_video.average_rate or src_video.guessed_rate or Fraction(24, 1)
+            if fps <= 0:
+                fps = Fraction(24, 1)
+            src_audio = src.streams.audio[0] if src.streams.audio else None
+            source_space = video_stream_color_space(src_video) or "sRGB"
+            is_hdr_source = source_space in ("HDR", "HDR PQ")
+            color_mod = None
+            if is_hdr_source:
+                from . import color as color_mod
+
+            with av.open(tmp_path, mode="w", options={"movflags": "faststart"}) as dst:
+                dst_video = _add_video_stream(
+                    dst,
+                    fps,
+                    out_w,
+                    out_h,
+                    crf,
+                    color_space="sRGB",
+                    codec="H.264",
+                    preset=preset,
+                    threads=_export_encoder_threads(),
+                )
+                dst_video.codec_context.gop_size = max(1, int(round(float(fps))))
+
+                dst_audio = None
+                resampler = None
+                if src_audio is not None:
+                    raw_audio_rate = int(src_audio.rate or 48000)
+                    audio_rate = raw_audio_rate if raw_audio_rate in _AAC_SUPPORTED_SAMPLE_RATES else 48000
+                    audio_channels = int(getattr(src_audio, "channels", 0) or (src_audio.layout.nb_channels if src_audio.layout else 2) or 2)
+                    audio_layout = _layout(audio_channels)
+                    dst_audio = dst.add_stream("aac", rate=audio_rate, layout=audio_layout)
+                    dst_audio.bit_rate = min(AUDIO_BIT_RATE, 128000)
+                    resampler = av.AudioResampler(format="fltp", layout=audio_layout, rate=audio_rate)
+
+                demux_streams = [src_video, src_audio] if src_audio is not None else [src_video]
+                video_frames = 0
+                for packet in src.demux(demux_streams):
+                    if packet.stream.type == "video":
+                        for frame in packet.decode():
+                            if check_cancel is not None and (video_frames % _CANCEL_CHECK_INTERVAL == 0):
+                                check_cancel()
+                            if is_hdr_source:
+                                rgb = _frame_to_rgb(frame, source_space, "sRGB", out_w, out_h, color_mod)
+                                reformatted = _rgb_to_frame(rgb, dst_video, "sRGB", False)
+                            else:
+                                reformatted = frame.reformat(
+                                    width=out_w,
+                                    height=out_h,
+                                    format=dst_video.pix_fmt,
+                                    dst_colorspace=dst_video.codec_context.colorspace,
+                                )
+                                set_video_color_properties(reformatted, "sRGB")
+                            reformatted.pts = None
+                            for out_pkt in dst_video.encode(reformatted):
+                                dst.mux(out_pkt)
+                            video_frames += 1
+                    elif packet.stream.type == "audio" and dst_audio is not None and resampler is not None:
+                        for aframe in packet.decode():
+                            for resampled in resampler.resample(aframe):
+                                resampled.pts = None
+                                for out_pkt in dst_audio.encode(resampled):
+                                    dst.mux(out_pkt)
+
+                if check_cancel is not None:
+                    check_cancel()
+                if video_frames == 0:
+                    raise ValueError(f"{os.path.basename(source_path)} has no decodable video frames")
+                for out_pkt in dst_video.encode(None):
+                    dst.mux(out_pkt)
+                if dst_audio is not None and resampler is not None:
+                    for resampled in resampler.resample(None):
+                        resampled.pts = None
+                        for out_pkt in dst_audio.encode(resampled):
+                            dst.mux(out_pkt)
+                    for out_pkt in dst_audio.encode(None):
+                        dst.mux(out_pkt)
+
+        os.replace(tmp_path, output_path)
+        committed = True
+        return {
+            "path": output_path,
+            "width": out_w,
+            "height": out_h,
+            "scale": key,
+            "frames": video_frames,
+            "has_audio": src_audio is not None,
+        }
+    finally:
+        if not committed and tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+
 

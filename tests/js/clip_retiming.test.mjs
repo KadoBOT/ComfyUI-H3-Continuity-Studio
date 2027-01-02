@@ -822,7 +822,7 @@ test('conformTimedText aligns with retimed visible spans and inverts cues/words 
   assert.equal(byId.c_rev_early.outputStartSec, 6.5);
   assert.equal(byId.c_rev_early.outputEndSec, 7.5);
 
-  // sync_audio: false on slowed clip (vis=8s, rendered=4s) must keep cues in [4.0, 8.0).
+  // sync_audio: false on slowed clip (vis=8s, rendered=4s) scales source [3.0, 3.5) to output [6.0, 7.0).
   const freeState = model.parseState(JSON.stringify({
     version: 1,
     requires: ['clip-edits-1'],
@@ -838,7 +838,7 @@ test('conformTimedText aligns with retimed visible spans and inverts cues/words 
       start: 0,
       source_start: 0,
       duration: 8,
-      cues: [{ id: 'c_tail', start: 6.0, end: 7.0, text: 'Slowed tail' }],
+      cues: [{ id: 'c_tail', start: 3.0, end: 3.5, text: 'Slowed tail' }],
     },
   }));
   const freeConformed = conformTimedText(freeState);

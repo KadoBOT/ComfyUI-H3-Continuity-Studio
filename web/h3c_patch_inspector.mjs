@@ -3,16 +3,16 @@
 // Exposes clean extension registries (`registerAudioMode`, `registerKindSection`) so Milestone 2 cleanly plugs in
 // audio-only modes (`mute`, `duck`, `ai_audio_only`) and `keyframe_chunk` without rewriting the inspector shell.
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=614983894ecd';
-import * as model from './h3c_timeline_model.mjs?v=a8d94bf08c82';
+import * as model from './h3c_timeline_model.mjs?v=8d1c68c06a4e';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
-import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=177a0749e76e';
+import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=5da963ea1cfe';
 import {parseJSON} from './h3c_project.mjs?v=13b1a5354f5a';
 import {ensureFocusStyle, setAccessibleLabel, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {captureFocusOrigin, restoreFocus} from './h3c_focus.mjs?v=6ff91d818c20';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
 import {createModalFocusManager, getActiveModalLayers} from './h3c_focus_trap.mjs?v=b350e23a78be';
-import {markCommittedNumberInput} from './h3c_history.mjs?v=74751a8609f1';
-import {OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError, missingSocketFromError} from './h3c_copy.mjs?v=9c6375399648';
+import {markCommittedNumberInput} from './h3c_history.mjs?v=a95ce4ce3274';
+import {OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError, missingSocketFromError} from './h3c_copy.mjs?v=57ebc74834cd';
 import {normalizeVisualBoxes} from './h3c_stage_annotations.mjs?v=d4d528502571';
 import {bindLabeledControl} from './h3c_a11y.mjs?v=07682f0adb7b';
 
@@ -600,8 +600,13 @@ export class PatchInspector {
     this._onMaskVideoMeta = null;
     this._maskNotes = new Map();
     this._maskOverlayEl = null;
+    this._maskCanvasWrapEl = null;
     this._maskCanvasEl = null;
     this._maskReticleCanvasEl = null;
+    this._maskResizeObserver = null;
+    this._maskObservedStageEl = null;
+    this._maskObservedRefEl = null;
+    this._onMaskWindowResize = null;
     this._maskLiveEl = null;
     this._maskDescEl = null;
     this._maskRectInputs = null;
@@ -1694,13 +1699,124 @@ export class PatchInspector {
     return true;
   }
 
+  _resolveMaskStageRefEl() {
+    const stageVideo = this._stageVideo();
+    if (this.studio?._isSequenceMounted?.()) {
+      return this.studio.sequencePlayer?._stage
+        ?? this.studio.sequencePlayer?.root?.querySelector?.('.h3csp-stage')
+        ?? stageVideo
+        ?? null;
+    }
+    if (this.studio?._isVideoStageMounted?.()) {
+      return this.studio.videoStage?._stage
+        ?? this.studio.videoStage?.root?.querySelector?.('.h3csv-stage')
+        ?? stageVideo
+        ?? null;
+    }
+    return this.studio?.videoStage?._stage
+      ?? this.studio?.sequencePlayer?._stage
+      ?? stageVideo
+      ?? null;
+  }
+
+  _clearMaskCanvasWrapRect() {
+    const wrap = this._maskCanvasWrapEl;
+    if (!wrap?.style) return;
+    wrap.style.position = '';
+    wrap.style.left = '';
+    wrap.style.top = '';
+    wrap.style.right = '';
+    wrap.style.bottom = '';
+    wrap.style.width = '';
+    wrap.style.height = '';
+  }
+
+  _detachMaskLayoutListeners() {
+    if (this._maskResizeObserver) {
+      try { this._maskResizeObserver.disconnect?.(); } catch { /* ignore */ }
+      this._maskResizeObserver = null;
+    }
+    this._maskObservedStageEl = null;
+    this._maskObservedRefEl = null;
+    if (this._onMaskWindowResize && typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      try { window.removeEventListener('resize', this._onMaskWindowResize); } catch { /* ignore */ }
+    }
+    this._onMaskWindowResize = null;
+  }
+
+  _syncMaskLayoutObservers(stageEl, refEl) {
+    if (typeof globalThis.ResizeObserver === 'function') {
+      if (!this._maskResizeObserver) {
+        this._maskResizeObserver = new globalThis.ResizeObserver(() => {
+          if (this._maskOpen) this._alignMaskCanvasWrap();
+        });
+      }
+      if (this._maskObservedStageEl !== stageEl) {
+        if (this._maskObservedStageEl) this._maskResizeObserver.unobserve?.(this._maskObservedStageEl);
+        if (stageEl) this._maskResizeObserver.observe?.(stageEl);
+        this._maskObservedStageEl = stageEl ?? null;
+      }
+      if (this._maskObservedRefEl !== refEl) {
+        if (this._maskObservedRefEl && this._maskObservedRefEl !== this._maskObservedStageEl) {
+          this._maskResizeObserver.unobserve?.(this._maskObservedRefEl);
+        }
+        if (refEl && refEl !== stageEl) this._maskResizeObserver.observe?.(refEl);
+        this._maskObservedRefEl = refEl ?? null;
+      }
+    }
+    if (!this._onMaskWindowResize && typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      this._onMaskWindowResize = () => {
+        if (this._maskOpen) this._alignMaskCanvasWrap();
+      };
+      window.addEventListener('resize', this._onMaskWindowResize);
+    }
+  }
+
+  _alignMaskCanvasWrap() {
+    const wrap = this._maskCanvasWrapEl;
+    if (!wrap?.style) return;
+    const stageEl = this.studio?.stage ?? null;
+    const mountedOnStage = Boolean(
+      this._maskOpen
+      && stageEl
+      && this._maskOverlayEl?.parentNode === stageEl,
+    );
+    if (!mountedOnStage) {
+      this._detachMaskLayoutListeners();
+      this._clearMaskCanvasWrapRect();
+      return;
+    }
+    const refEl = this._resolveMaskStageRefEl();
+    this._syncMaskLayoutObservers(stageEl, refEl);
+    const stageRect = typeof stageEl.getBoundingClientRect === 'function'
+      ? stageEl.getBoundingClientRect()
+      : null;
+    const refRect = refEl && typeof refEl.getBoundingClientRect === 'function'
+      ? refEl.getBoundingClientRect()
+      : null;
+    if (
+      stageRect && refRect
+      && stageRect.width > 0 && stageRect.height > 0
+      && refRect.width > 0 && refRect.height > 0
+    ) {
+      const borderLeft = Number(stageEl.clientLeft) || 0;
+      const borderTop = Number(stageEl.clientTop) || 0;
+      wrap.style.position = 'absolute';
+      wrap.style.left = `${refRect.left - stageRect.left - borderLeft}px`;
+      wrap.style.top = `${refRect.top - stageRect.top - borderTop}px`;
+      wrap.style.right = 'auto';
+      wrap.style.bottom = 'auto';
+      wrap.style.width = `${refRect.width}px`;
+      wrap.style.height = `${refRect.height}px`;
+    } else {
+      this._clearMaskCanvasWrapRect();
+    }
+  }
+
   _attachMaskVideoMetadataListener() {
     this._detachMaskVideoMetadataListener();
     const stageVideo = this._stageVideo();
     if (!stageVideo || typeof stageVideo.addEventListener !== 'function') return;
-    const vw = Number(stageVideo.videoWidth) || 0;
-    const vh = Number(stageVideo.videoHeight) || 0;
-    if (vw >= 16 && vh >= 16) return;
     const onMeta = () => {
       if (!this._maskOpen) {
         this._detachMaskVideoMetadataListener();
@@ -1712,6 +1828,7 @@ export class PatchInspector {
         this._detachMaskVideoMetadataListener();
         this._resizeMaskCanvas(nextW, nextH);
       }
+      this._alignMaskCanvasWrap();
     };
     this._maskVideoMetaTarget = stageVideo;
     this._onMaskVideoMeta = onMeta;
@@ -2167,6 +2284,7 @@ export class PatchInspector {
     canvasWrap.append(canvas, reticle);
     overlay.append(bar, canvasWrap, descEl, liveEl);
     this._maskOverlayEl = overlay;
+    this._maskCanvasWrapEl = canvasWrap;
     this._maskCanvasEl = canvas;
     this._maskReticleCanvasEl = reticle;
     this._maskDescEl = descEl;
@@ -2596,6 +2714,7 @@ export class PatchInspector {
     if (this.maskInlineHostEl) {
       this.maskInlineHostEl.hidden = mountTarget !== this.maskInlineHostEl;
     }
+    this._alignMaskCanvasWrap();
     this._attachMaskVideoMetadataListener();
     this._ensureMaskCursor();
     this._loadExistingMaskBase(ctx, existing, {keyframeFrame: this._maskSaveTargetFrame});
@@ -2614,6 +2733,8 @@ export class PatchInspector {
     this._maskLoadTicket += 1;
     this._detachMaskEscapeListener();
     this._detachMaskVideoMetadataListener();
+    this._detachMaskLayoutListeners();
+    this._clearMaskCanvasWrapRect();
     this._maskSaveTargetFrame = null;
     this._syncMaskSaveOverlayBtn();
     if (!this._maskDirty) {

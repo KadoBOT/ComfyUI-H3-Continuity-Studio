@@ -1,69 +1,75 @@
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=614983894ecd';
-import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=a2643f8628f2';
-import {LibraryManager} from './h3c_library_manager.mjs?v=b2c14796a241';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=f5e913307a62';
+import {LibraryManager} from './h3c_library_manager.mjs?v=c1bd5fcb0cf0';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { classifyRenderFailure, estimateRemainingMs, formatDuration, formatRenderFailureForCopy, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=778a7265822b';
-import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=9c57b8fd1a7e';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=0ab78ea6e400';
+import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=133a9cd803f0';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=0cc912e74876';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=4e8100ebabc3';
 import { formatCastChanges } from './h3c_story_client.mjs?v=db42e5830af3';
-import { addBox, clampMarkers, clipAudioPitchPreserve, clipReverse, clipSpeed, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, reconcileMarkers, removeBridge, renderedFrames, resolveSpatialMaskAtFrame, serialize, setAudioClipMix, snapFrames, snapshotClipPlacements, soundtrackLine, soundtrackSlots, sourceFrameToTimelineOffset, timelineOffsetToSourceFrame, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=a8d94bf08c82';
-import { addPictures } from './h3c_pictures.mjs?v=62ec91db3677';
+import { addBox, clampMarkers, clipAudioPitchPreserve, clipReverse, clipSpeed, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, reconcileMarkers, removeBridge, renderedFrames, resolveSpatialMaskAtFrame, serialize, setAudioClipMix, snapFrames, snapshotClipPlacements, soundtrackLine, soundtrackSlots, sourceFrameToTimelineOffset, timelineOffsetToSourceFrame, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=8d1c68c06a4e';
+import { addPictures } from './h3c_pictures.mjs?v=6787640e3b9b';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
 
-import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame as partialTimelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=5811a77080bc';
-import { buildSequencePlaylist, hasPlayableSequence, normalizeViewerGuide, normalizeViewerZoom, SequencePlayer } from './h3c_sequence_player.mjs?v=7c1257b00ba1';
+import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame as partialTimelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=8c0be844114d';
+import { buildSequencePlaylist, hasPlayableSequence, normalizePlaybackResolution, SequencePlayer } from './h3c_sequence_player.mjs?v=153d3e1c5b35';
+import { normalizeViewerGuide, normalizeViewerZoom, SingleClipStage } from './h3c_stage_viewport.mjs?v=91c4a50e9bc7';
 import {
   ComparePlayer,
   describeCandidate,
   pickDefaultPair,
   resolvePrecedingLeadIn,
   resolveSectionCandidates,
-} from './h3c_compare_player.mjs?v=2b0eef216412';
-import {historyShortcut} from './h3c_history.mjs?v=74751a8609f1';
+} from './h3c_compare_player.mjs?v=bb86074dd228';
+import {historyShortcut} from './h3c_history.mjs?v=a95ce4ce3274';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
 import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=6ff91d818c20';
 import {bindActionButton, bindLabeledControl, bindMenuPopover, bindSplitter, bindTablist, createLiveAnnouncer, wireRadioGroup} from './h3c_a11y.mjs?v=07682f0adb7b';
 import {createModalFocusManager, getActiveModalLayers, openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {createConfirmDialog, createPromptDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=5497b187c813';
-import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=436057b1a295';
+import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=0bfe6bac6bbe';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
-import {StageTransport} from './h3c_transport.mjs?v=56aed558dfa3';
-import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=f32c4a25871c';
+import {StageTransport} from './h3c_transport.mjs?v=749fa4e9c52d';
+import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=7b226e31f0a8';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=d4d528502571';
-import {StoryboardView} from './h3c_storyboard_view.mjs?v=09caaadf7c1e';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=2bba31bcee72';
-import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=b6261f7cf66e';
-import {NLE_EXPORT_URL, buildNleExportPayload} from './h3c_nle_export.mjs?v=148a77f3f442';
-import {executeMatchFrame, resolveLivePlayheadMatch} from './h3c_frame_capture.mjs?v=bb52c04723a5';
-import {CACHED_REF_COPY, CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=9c6375399648';
-import {computeStudioCapabilities} from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
-import {scopesMatch} from './h3c_continuous_export_client.mjs?v=47a24a90c256';
-import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=d3d191b31e44';
+import {StoryboardView} from './h3c_storyboard_view.mjs?v=4dcffaaa147f';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=c9c2da1786e2';
+import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=af1e6da47f89';
+import {NLE_EXPORT_URL, buildNleExportPayload} from './h3c_nle_export.mjs?v=0bd27a5c9890';
+import {executeMatchFrame, resolveLivePlayheadMatch} from './h3c_frame_capture.mjs?v=431cf443e4cd';
+import {CACHED_REF_COPY, CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=57ebc74834cd';
+import {computeStudioCapabilities} from './h3c_timeline_sockets.mjs?v=ee9372d4ee7a';
+import {scopesMatch} from './h3c_continuous_export_client.mjs?v=344fd0974f7d';
+import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=da872637ec92';
 import {
+  KEYMAP_PRESETS,
   SHORTCUT_MODE_OPTIONS,
   STUDIO_SHORTCUTS,
+  findBindingConflicts,
   formatLabelWithShortcut,
   formatShortcutHint,
   formatShortcutItemKeys,
   isEditableTarget,
   isPlaybackScrubber,
   loadShortcutPrefs,
+  matchesActionShortcut,
   matchesAltShortcut,
   matchesCharacterShortcut,
-  matchesTrackLockShortcut,
+  normalizePresetId,
   normalizeShortcutMode,
+  normalizeShortcutPrefs,
+  resolvePrefsInput,
   saveShortcutPrefs,
   shortcutModeAnnouncement,
   shortcutsButtonLabel,
   shortcutsDialogNote,
   shouldNativeSpacePassThrough,
-} from './h3c_shortcuts.mjs?v=62b097868bb8';
+} from './h3c_shortcuts.mjs?v=6b69e91a8cf8';
 
 export { STUDIO_SHORTCUTS, isEditableTarget, isPlaybackScrubber, shouldNativeSpacePassThrough };
 
@@ -416,6 +422,43 @@ const CSS = `
 .h3cx-tools-item-hint { font-size:11px; color:#8b949e; line-height:1.2; }
 .h3cx-tools-item-badge { flex:none; font-size:10px; color:var(--h3c-text-muted, #9ca5b5); padding:1px 6px; border-radius:4px;
   background:#0d1117; border:1px solid var(--h3c-border-control, #6b768c); }
+.h3cx-assistants-wrap { position:relative; display:inline-flex; align-items:center; flex:0 0 auto; }
+.h3cx-studio .h3ct-button.h3cx-assistants-btn { min-height:28px; padding:3px 9px; font-size:12px; font-weight:500; white-space:nowrap;
+  display:inline-flex; align-items:center; gap:5px;
+  background:#1c212a; border:1px solid var(--h3c-border-control, #6b768c); border-radius:6px; color:#e6eaf2; }
+.h3cx-studio .h3ct-button.h3cx-assistants-btn svg { width:14px; height:14px; flex:0 0 14px; }
+.h3cx-studio .h3ct-button.h3cx-assistants-btn:hover:not(:disabled) { background:#272d3a; border-color:var(--h3c-text-subtle, #8e98ab); }
+.h3cx-studio .h3ct-button.h3cx-assistants-btn[aria-expanded="true"] { background:var(--h3b-pressed, #2a3a55);
+  border-color:var(--h3c-state-active-border, #5b84c9); color:#e3edff; }
+.h3cx-assistants-menu { position:absolute; top:0; left:0; z-index:56;
+  min-width:300px; max-width:min(360px, calc(100vw - 16px)); max-height:min(78vh, 620px); overflow-y:auto;
+  display:flex; flex-direction:column; gap:2px; padding:6px; border-radius:8px;
+  background:#161b22; border:1px solid #303848; box-shadow:0 16px 36px rgba(0,0,0,.62); }
+.h3cx-assistants-menu[hidden] { display:none !important; }
+.h3cx-assistants-group-label { flex:0 0 auto; font-size:11px; font-weight:600; letter-spacing:.05em; text-transform:uppercase;
+  color:var(--h3c-text-muted, #9ca5b5); padding:6px 10px 3px; user-select:none; }
+.h3cx-assistants-sep { height:1px; background:#2a3140; margin:4px 8px; flex:0 0 auto; }
+.h3cx-studio .h3cx-assistants-menu .h3cx-assistants-item { flex:0 0 auto; width:100%; display:flex; align-items:flex-start; justify-content:flex-start; gap:10px;
+  text-align:left; min-height:40px; padding:6px 10px; border:1px solid transparent; border-radius:6px;
+  background:transparent; color:#e6eaf2; box-shadow:none; }
+.h3cx-studio .h3cx-assistants-menu .h3cx-assistants-item:hover:not(:disabled) { background:#21262d; border-color:#303848; }
+.h3cx-studio .h3cx-assistants-menu .h3cx-assistants-item:focus-visible { outline:2px solid #8fbcff; outline-offset:-2px; }
+.h3cx-studio .h3cx-assistants-menu .h3cx-assistants-item:disabled { opacity:.62; cursor:not-allowed; }
+.h3cx-assistants-item-icon { flex:0 0 18px; width:18px; height:18px; margin-top:1px; color:#8fbcff;
+  display:inline-flex; align-items:center; justify-content:center; }
+.h3cx-assistants-item-icon svg { width:16px; height:16px; }
+.h3cx-assistants-item:disabled .h3cx-assistants-item-icon { color:var(--h3c-text-muted, #9ca5b5); }
+.h3cx-assistants-item-meta { flex:1 1 auto; display:flex; flex-direction:column; align-items:flex-start; text-align:left; gap:2px; min-width:0; }
+.h3cx-assistants-item-title { font-size:12px; font-weight:500; color:#e6edf3; line-height:1.25; }
+.h3cx-assistants-item-desc { font-size:11px; color:var(--h3c-text-muted, #9ca5b5); line-height:1.25; }
+.h3cx-assistants-item-reason { font-size:11px; color:var(--h3c-warning-text, #f5cf82); line-height:1.25; }
+.h3cx-assistants-footer { flex:0 0 auto; margin-top:4px; padding:6px 10px 4px; border-top:1px solid #2a3140;
+  font-size:11px; color:var(--h3c-text-muted, #9ca5b5); line-height:1.3; }
+@media (pointer:coarse) { .h3cx-studio .h3cx-assistants-menu .h3cx-assistants-item { min-height:44px; } }
+@media (forced-colors: active) {
+  .h3cx-assistants-menu { border:1px solid CanvasText; }
+  .h3cx-studio .h3cx-assistants-menu .h3cx-assistants-item:focus-visible { outline:2px solid Highlight; }
+}
 .h3cx-export-dialog { background:var(--h3c-surface,#1d2027); color:var(--h3c-text,#dfe3ea); border:1px solid var(--h3c-border-strong,#414754); border-radius:var(--h3c-dialog-radius,12px);
   padding:0; max-width:640px; width:min(640px, 92vw); box-shadow:var(--h3c-dialog-shadow,0 20px 60px rgba(0,0,0,.6)); overflow:hidden; }
 .h3cx-export-dialog.h3cx-export-modal { max-width:660px; width:min(660px, 92vw); }
@@ -473,12 +516,15 @@ const CSS = `
 .h3cx-studio .h3cx-export-dialog .h3ct-button.h3cx-export-close:hover:not(:disabled),
 .h3cx-studio .h3cx-export-close:hover { background:var(--h3b-hover,#2e343f); border-color:transparent; color:var(--h3c-text-strong,#f0f3f8); }
 .h3cx-export-grid { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:12px; margin:0; }
-.h3cx-export-field { display:flex; flex-direction:column; gap:5px; font-size:12px; font-weight:500; color:#c2c6d6; }
+.h3cx-export-field { display:flex; flex-direction:column; gap:5px; min-width:0; font-size:12px; font-weight:500; color:#c2c6d6; }
 .h3cx-export-field-wide { grid-column:1 / -1; }
 .h3cx-export-field.is-disabled { opacity:.55; }
-.h3cx-export-field select, .h3cx-export-field input { height:34px; background:var(--h3c-surface-recessed,#12151b); color:var(--h3c-text,#dfe3ea);
+.h3cx-export-field select, .h3cx-export-field input { width:100%; min-width:0; box-sizing:border-box; height:34px; background:var(--h3c-surface-recessed,#12151b); color:var(--h3c-text,#dfe3ea);
   border:1px solid var(--h3c-border-control,#6b768c); border-radius:var(--h3c-control-radius,6px); padding:0 10px; font-size:13px; color-scheme:dark; }
 .h3cx-export-field select:disabled, .h3cx-export-field input:disabled { cursor:not-allowed; color:#8c909f; }
+@media (max-width: 520px) {
+  .h3cx-export-grid { grid-template-columns:minmax(0, 1fr); }
+}
 .h3cx-export-section { border-top:1px solid var(--h3c-border-strong,#414754); padding-top:12px; margin-top:2px; display:flex; flex-direction:column; gap:10px; }
 .h3cx-export-foot { flex:0 0 auto; display:flex; flex-direction:column; gap:8px; padding:12px 20px;
   border-top:1px solid var(--h3c-border-strong,#414754); background:var(--h3c-surface-low,#151820); }
@@ -505,6 +551,16 @@ const CSS = `
 .h3cx-export-queue-list { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:6px; max-height:190px; overflow-y:auto; }
 .h3cx-export-queue-empty { margin:0; font-size:12px; color:var(--h3b-muted,#aab1bd); padding:8px 10px;
   border-radius:6px; border:1px dashed var(--h3c-border,#2c313c); background:var(--h3c-surface-recessed,#12151b); }
+.h3cx-export-queue-empty[hidden] { display:none !important; }
+.h3cx-export-queue-loading { margin:0; font-size:12px; color:var(--h3b-muted,#aab1bd); padding:8px 10px;
+  border-radius:6px; border:1px solid var(--h3c-border,#2c313c); background:var(--h3c-surface-recessed,#12151b); }
+.h3cx-export-queue-loading[hidden] { display:none !important; }
+.h3cx-export-queue-error-banner { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;
+  padding:8px 10px; border-radius:6px; border:1px solid var(--h3c-warning-border); background:var(--h3c-warning-surface);
+  color:var(--h3c-warning-text); font-size:12px; line-height:1.4; }
+.h3cx-export-queue-error-banner[hidden] { display:none !important; }
+.h3cx-export-queue-error-banner-text { flex:1 1 180px; min-width:0; overflow-wrap:anywhere; }
+.h3cx-export-queue-error-banner .h3ct-button { flex:0 0 auto; min-height:var(--h3c-target-min,24px); padding:2px 9px; font-size:11px; }
 .h3cx-export-queue-item { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;
   padding:8px 10px; border-radius:8px; border:1px solid var(--h3c-border,#2c313c); background:var(--h3c-surface-recessed,#12151b); }
 .h3cx-export-queue-meta { display:flex; flex-direction:column; gap:3px; min-width:0; flex:1 1 200px; }
@@ -523,7 +579,8 @@ const CSS = `
 .h3cx-export-queue-item-actions a.h3cx-export-link:hover { text-decoration:underline; }
 @media (pointer: coarse) {
   .h3cx-export-queue-controls .h3ct-button,
-  .h3cx-export-queue-item-actions .h3ct-button { min-height:var(--h3c-target-coarse,44px); }
+  .h3cx-export-queue-item-actions .h3ct-button,
+  .h3cx-export-queue-error-banner .h3ct-button { min-height:var(--h3c-target-coarse,44px); }
 }
 .h3cx-links { display: inline-flex; flex-wrap:wrap; align-items:center; min-width:0; max-width:100%; gap: 2px; margin-left: auto; }
 .h3cx-links.h3cx-pin-menu { margin-left: 4px; gap: var(--h3c-target-gap, 4px); padding: 2px 4px; border-radius: 6px; background: #1a1c22; border: 1px solid #2c313c; }
@@ -630,6 +687,50 @@ const CSS = `
 .h3cx-toasts > * { pointer-events:auto; max-width:100%; border-radius:8px; box-shadow:0 10px 28px rgba(0,0,0,.48); }
 .h3cx-activity { flex:0 0 auto; display:flex; align-items:center; flex-wrap:wrap; gap:8px; min-height:32px; padding:6px 10px; background:var(--h3c-surface-overlay); border:1px solid var(--h3c-border-strong); font-size:12px; color:var(--h3c-text); }
 .h3cx-activity.is-error { background:var(--h3c-danger-toast-surface); border-color:var(--h3c-danger-toast-border); color:var(--h3c-danger-toast-text); }
+.h3cx-delivery-queue-pill { display:inline-flex; align-items:center; flex-wrap:wrap; gap:6px; min-width:0; max-width:100%;
+  padding:0 0 0 8px; border-left:2px solid var(--h3c-state-active-border);
+  background:transparent; color:var(--h3c-text); font-size:11px; line-height:1.3; font-variant-numeric:tabular-nums; }
+.h3cx-delivery-queue-pill[hidden] { display:none !important; }
+.h3cx-delivery-queue-pill.is-ready { border-left-color:var(--h3c-success-border); }
+.h3cx-delivery-queue-pill.is-warning { border-left-color:var(--h3c-warning-border); }
+.h3cx-delivery-queue-pill.is-error { border-left-color:var(--h3c-danger-text); color:var(--h3c-danger-toast-text); }
+.h3cx-delivery-queue-pill-dot { width:6px; height:6px; flex:0 0 6px; border-radius:50%; background:var(--h3c-accent-muted); }
+.h3cx-delivery-queue-pill.is-running .h3cx-delivery-queue-pill-dot { animation:h3cx-dq-pulse 1.5s ease-in-out infinite; }
+.h3cx-delivery-queue-pill.is-ready .h3cx-delivery-queue-pill-dot { background:var(--h3c-success-text); }
+.h3cx-delivery-queue-pill.is-warning .h3cx-delivery-queue-pill-dot { background:var(--h3c-warning-accent); }
+.h3cx-delivery-queue-pill.is-error .h3cx-delivery-queue-pill-dot { background:var(--h3c-danger-text); }
+@keyframes h3cx-dq-pulse {
+  0%, 100% { opacity:1; }
+  50% { opacity:.35; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .h3cx-delivery-queue-pill.is-running .h3cx-delivery-queue-pill-dot { animation:none; }
+}
+.h3cx-delivery-queue-pill-status { display:inline-flex; align-items:center; gap:6px; min-width:0; max-width:100%; }
+.h3cx-delivery-queue-pill-summary { font-weight:600; color:var(--h3c-text-strong); white-space:nowrap; }
+.h3cx-delivery-queue-pill.is-error .h3cx-delivery-queue-pill-summary { color:inherit; }
+.h3cx-delivery-queue-pill-progress { position:relative; width:44px; flex:0 0 44px; height:4px; border-radius:999px;
+  background:var(--h3c-surface); border:1px solid var(--h3c-border); overflow:hidden; }
+.h3cx-delivery-queue-pill-progress[hidden] { display:none !important; }
+.h3cx-delivery-queue-pill-progress-fill { position:absolute; top:0; left:0; height:100%; width:40%; border-radius:999px;
+  background:var(--h3b-accent-line); animation:h3cx-progress-slide 1.4s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .h3cx-delivery-queue-pill-progress-fill { animation:none; left:30%; }
+}
+.h3cx-delivery-queue-pill-detail { max-width:150px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--h3c-text-muted); }
+.h3cx-delivery-queue-pill-detail[hidden] { display:none !important; }
+.h3cx-delivery-queue-pill-download { color:var(--h3c-accent-muted); font-weight:600; text-decoration:none; white-space:nowrap; }
+.h3cx-delivery-queue-pill-download:hover { text-decoration:underline; }
+.h3cx-delivery-queue-pill-download[hidden] { display:none !important; }
+.h3cx-studio .h3cx-delivery-queue-pill-open { min-height:var(--h3c-target-min,24px); padding:2px 8px; font-size:11px; line-height:1.2; white-space:nowrap; }
+@media (pointer: coarse) {
+  .h3cx-studio .h3cx-delivery-queue-pill-open { min-height:var(--h3c-target-coarse,44px); }
+}
+.h3cx-delivery-queue-pill-dismiss { margin-left:0; }
+@media (max-width: 520px) {
+  .h3cx-delivery-queue-pill { width:100%; gap:6px; }
+  .h3cx-delivery-queue-pill-detail { max-width:100%; }
+}
 .h3cx-export-status { display:flex; align-items:center; gap:8px; margin:0; padding:6px 10px; background:var(--h3c-surface-overlay); border:1px solid var(--h3c-border-strong); font-size:12px; color:var(--h3c-text); overflow-wrap:anywhere; }
 .h3cx-export-status[hidden] { display:none !important; }
 .h3cx-export-status.is-error { background:var(--h3c-danger-toast-surface); border-color:var(--h3c-danger-toast-border); color:var(--h3c-danger-toast-text); }
@@ -806,7 +907,14 @@ const CSS = `
  .h3cx-toasts { left:12px; right:auto; transform:none; max-width:min(460px, calc(100vw - 396px)); align-items:flex-start; }
 }
 @media(max-width:1240px) { .h3cx-bar .h3cx-slot { display:none; } }
-@media(max-width:1150px) { .h3cx-main { --h3cx-lib-min:220px; --h3cx-insp-min:310px; } .h3cx-bar .h3cx-slot { font-size:12px; } }
+@media(max-width:1150px) {
+ .h3cx-main { --h3cx-lib-min:220px; --h3cx-insp-min:310px; }
+ .h3cx-bar .h3cx-slot { font-size:12px; }
+ .h3cx-track-toolbar { gap:6px; }
+ .h3cx-track-toolbar .h3cx-slot { gap:4px; }
+ .h3cx-track-toolbar .h3cx-search-slot { flex:0 1 auto; }
+ .h3cx-track-toolbar .h3cti-bar.is-compact .h3cti-search-wrap { min-width:108px; width:116px; flex:1 1 116px; }
+}
 @media(max-width:899px) {
  .h3cx-main, .h3cx-references-hidden .h3cx-main, .h3cx-inspector-hidden .h3cx-main, .h3cx-references-hidden.h3cx-inspector-hidden .h3cx-main { grid-template-columns:minmax(0,1fr); }
  .h3cx-split-v { display:none; }
@@ -837,7 +945,7 @@ const CSS = `
  .h3cx-conn-pill { padding:1px 6px; font-size:11px; }
  .h3cx-main { display:flex; overflow:hidden; overflow:clip; }
  .h3cx-main > .h3cx-center, .h3cx-main > .h3cx-library, .h3cx-main > .h3cx-inspector { display:none; }
- .h3cx-studio[data-mobile-page="viewer"] .h3cx-center, .h3cx-studio[data-mobile-page="focus"] .h3cx-center { display:flex; width:100%; }
+ .h3cx-studio[data-mobile-page="viewer"] .h3cx-center, .h3cx-studio[data-mobile-page="focus"] .h3cx-center, .h3cx-studio[data-mobile-page="storyboard"] .h3cx-center { display:flex; width:100%; }
  .h3cx-studio[data-mobile-page="references"] .h3cx-library { display:block; }
  .h3cx-studio[data-mobile-page="clip"] .h3cx-inspector { display:flex; }
  .h3cx-main > .h3cx-library, .h3cx-main > .h3cx-inspector { position:static; width:100%; flex:1; box-shadow:none; border:0; }
@@ -962,25 +1070,26 @@ const CSS = `
 .h3cx-size-match-banner { margin-bottom:0; background:rgba(28,44,68,.96); }
 .h3cx-sync-notice-text { flex:1 1 auto; min-width:0; }
 .h3cx-sync-notice-dismiss { margin-left:auto; min-width:var(--h3c-target-min, 24px); min-height:var(--h3c-target-min, 24px); padding:2px 6px; }
-.h3cx-autosave-row, .h3cx-ai-check { display:inline-flex; align-items:center; gap:6px; font-size:12px; color:#c9d1dd; cursor:pointer; }
+.h3cx-autosave-row, .h3cx-ai-check { display:inline-flex; align-items:center; gap:6px; font-size:12px; color:var(--h3c-text); cursor:pointer; }
 .h3cx-backup-settings { display:flex; align-items:center; gap:8px 12px; flex-wrap:wrap; padding:6px 8px;
-  border:1px solid #2b3240; border-radius:6px; background:#141821; font-size:12px; color:#c9d1dd; }
-.h3cx-backup-field { display:inline-flex; align-items:center; gap:4px; font-size:12px; color:#c9d1dd; }
-.h3cx-backup-num { width:52px; min-height:24px; padding:2px 6px; border:1px solid #394254; border-radius:4px;
-  background:#0f131b; color:#edf1f7; font-size:12px; }
+  border:1px solid var(--h3c-border); border-radius:6px; background:var(--h3c-surface-low); font-size:12px; color:var(--h3c-text); }
+.h3cx-backup-field { display:inline-flex; align-items:center; gap:4px; font-size:12px; color:var(--h3c-text); }
+.h3cx-backup-num { width:52px; min-height:24px; padding:2px 6px; border:1px solid var(--h3c-border-control); border-radius:4px;
+  background:var(--h3c-surface-recessed); color:var(--h3c-text-strong); font-size:12px; }
 .h3cx-backup-num:disabled { opacity:.5; cursor:not-allowed; }
 .h3cx-cp-filters { display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:6px; }
-.h3cx-cp-filter { min-height:24px; padding:2px 8px; border:1px solid #333c4d; border-radius:999px;
-  background:#171c26; color:#c9d1dd; font-size:11px; font-weight:600; cursor:pointer; }
-.h3cx-cp-filter[aria-pressed="true"] { background:#274472; border-color:#5a8be0; color:#f3f7ff; }
+.h3cx-cp-filter { min-height:24px; padding:2px 8px; border:1px solid var(--h3c-border-control); border-radius:999px;
+  background:var(--h3c-surface-low); color:var(--h3c-text); font-size:11px; font-weight:600; cursor:pointer; }
+.h3cx-cp-filter[aria-pressed="true"] { background:var(--h3b-pressed); border-color:var(--h3b-pressed-line); color:var(--h3c-accent-text); }
 .h3cx-cp-row { align-items:center; flex-wrap:wrap; gap:6px; }
 .h3cx-cp-meta { display:inline-flex; align-items:center; gap:6px; min-width:0; flex:1 1 auto; }
 .h3cx-cp-badge { display:inline-flex; align-items:center; padding:1px 7px; border-radius:999px;
   font-size:11px; font-weight:600; letter-spacing:.02em; border:1px solid transparent; flex:0 0 auto; }
-.h3cx-cp-badge--manual { background:#1f2b3d; color:#b7d3ff; border-color:#35507a; }
-.h3cx-cp-badge--auto { background:#163029; color:#8ee6c8; border-color:#276351; }
-.h3cx-cp-badge--safety { background:#3a2614; color:#ffd18c; border-color:#7c4d1f; }
-.h3cx-cp-time { font-size:11px; color:#9ba6ba; flex:0 0 auto; }
+.h3cx-cp-badge--manual { background:var(--h3c-accent-surface); color:var(--h3c-accent-text); border-color:var(--h3b-pressed-line); }
+.h3cx-cp-badge--auto { background:var(--h3c-success-surface); color:var(--h3c-success-text); border-color:var(--h3c-success-border); }
+.h3cx-cp-badge--safety { background:var(--h3c-warning-surface); color:var(--h3c-warning-text); border-color:var(--h3c-warning-border); }
+.h3cx-cp-time { font-size:11px; color:var(--h3c-text-muted); flex:0 0 auto; }
+.h3cx-checkpoint-empty { display:flex; flex-direction:column; gap:8px; align-items:flex-start; padding:8px 0; }
 .h3cx-key-meta { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
 .h3cx-ai-options { display:flex; align-items:flex-end; gap:10px 16px; flex-wrap:wrap; }
 .h3cx-ai-options > .h3cx-ai-check { min-height:30px; }
@@ -1208,6 +1317,460 @@ function syncProgressControls(studio, host, watch, {batch, batchActive, batchPau
   studio._syncActivityVisibility?.();
 }
 
+const DELIVERY_QUEUE_BASE_POLL_MS = 2000;
+const DELIVERY_QUEUE_MAX_POLL_MS = 15000;
+
+function deliveryQueueBackoffMs(consecutiveErrors, {baseMs = DELIVERY_QUEUE_BASE_POLL_MS, maxMs = DELIVERY_QUEUE_MAX_POLL_MS} = {}) {
+  const count = Math.max(1, Number(consecutiveErrors) || 1);
+  return Math.min(maxMs, baseMs * Math.pow(2, count - 1));
+}
+
+function deliveryQueueSequenceName(host) {
+  if (!host) return '';
+  if (typeof host.sequenceName === 'function') {
+    const s = host.sequenceName();
+    if (s) return s;
+  }
+  return host.editor?.status?.name || host.node?.widgets?.find?.((w) => w.name === 'name')?.value || '';
+}
+
+function createDeliveryQueueController(studio, options = {}) {
+  const basePollMs = Number(options.basePollMs) > 0 ? Number(options.basePollMs) : DELIVERY_QUEUE_BASE_POLL_MS;
+  const maxPollMs = Number(options.maxPollMs) >= basePollMs ? Number(options.maxPollMs) : DELIVERY_QUEUE_MAX_POLL_MS;
+
+  let sequence = null;
+  let jobs = [];
+  let running = false;
+  let loading = false;
+  let loaded = false;
+  let pollError = '';
+  let consecutiveErrors = 0;
+  let globalActionBusy = false;
+  let manualRetrying = false;
+  let requestSeq = 0;
+  let activeRefreshToken = 0;
+  let manualRetryToken = 0;
+  let sessionGen = 0;
+  let pollTimer = null;
+  let dismissedSignature = '';
+  let active = true;
+  const pendingJobActions = new Map();
+  const listeners = new Set();
+
+  const clearPollTimer = () => {
+    if (pollTimer != null) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+  };
+
+  const isQueueRunning = () => running || jobs.some((j) => j?.state === 'running');
+  const hasPendingJobs = () => isQueueRunning() || jobs.some((j) => j?.state === 'queued');
+
+  const terminalSignature = () => jobs
+    .map((j) => `${j?.id ?? ''}:${j?.state ?? ''}:${j?.output?.file?.filename ?? ''}:${j?.error ?? ''}`)
+    .join('|');
+
+  const snapshot = () => ({
+    sequence: sequence ?? '',
+    jobs,
+    running,
+    loading,
+    loaded,
+    pollError,
+    consecutiveErrors,
+    globalActionBusy,
+    manualRetrying,
+    pendingJobActions: new Map(pendingJobActions),
+    dismissed: Boolean(dismissedSignature) && dismissedSignature === terminalSignature(),
+  });
+
+  const notify = () => {
+    const state = snapshot();
+    for (const fn of [...listeners]) {
+      try { fn(state); } catch {}
+    }
+    try { studio._syncDeliveryQueueUi?.(state); } catch {}
+  };
+
+  const ensureSequence = () => {
+    const nextSeq = deliveryQueueSequenceName(studio.host);
+    if (sequence !== null && sequence !== nextSeq) {
+      clearPollTimer();
+      sessionGen += 1;
+      requestSeq += 1;
+      activeRefreshToken = 0;
+      manualRetryToken = 0;
+      jobs = [];
+      running = false;
+      loading = false;
+      loaded = false;
+      pollError = '';
+      consecutiveErrors = 0;
+      globalActionBusy = false;
+      manualRetrying = false;
+      pendingJobActions.clear();
+      dismissedSignature = '';
+    }
+    sequence = nextSeq;
+    return nextSeq;
+  };
+
+  const schedulePoll = (delayMs = null) => {
+    clearPollTimer();
+    if (!active) return;
+    const host = studio.host;
+    if (!host || typeof host.listDeliveryQueue !== 'function') return;
+    if (studio.root?.hidden) return;
+    const shouldPoll = isQueueRunning() || (Boolean(pollError) && Boolean(studio.exportDialog));
+    if (!shouldPoll) return;
+    const ms = delayMs != null
+      ? delayMs
+      : (pollError ? deliveryQueueBackoffMs(consecutiveErrors, {baseMs: basePollMs, maxMs: maxPollMs}) : basePollMs);
+    const timer = setTimeout(() => {
+      pollTimer = null;
+      if (!active || studio.root?.hidden) return;
+      void refresh();
+    }, ms);
+    timer?.unref?.();
+    pollTimer = timer;
+  };
+
+  const refresh = async ({manual = false} = {}) => {
+    active = true;
+    const seq = ensureSequence();
+    const opGen = sessionGen;
+    const host = studio.host;
+    if (!host || typeof host.listDeliveryQueue !== 'function') {
+      activeRefreshToken = 0;
+      manualRetryToken = 0;
+      loading = false;
+      loaded = true;
+      pollError = '';
+      consecutiveErrors = 0;
+      manualRetrying = false;
+      notify();
+      return {ok: true, jobs, running};
+    }
+    clearPollTimer();
+    const token = ++requestSeq;
+    activeRefreshToken = token;
+    if (manual) {
+      consecutiveErrors = 0;
+      manualRetrying = true;
+      manualRetryToken = token;
+    }
+    if (!loaded) {
+      loading = true;
+      notify();
+    } else if (manual) {
+      notify();
+    }
+    try {
+      const res = await host.listDeliveryQueue(seq);
+      if (!active || opGen !== sessionGen || token !== requestSeq) return null;
+      if (res && res.ok !== false && Array.isArray(res.jobs)) {
+        jobs = res.jobs;
+        running = Boolean(res.running) || jobs.some((j) => j?.state === 'running');
+        loading = false;
+        loaded = true;
+        pollError = '';
+        consecutiveErrors = 0;
+        manualRetrying = false;
+        if (hasPendingJobs()) dismissedSignature = '';
+        notify();
+        schedulePoll();
+        return {ok: true, jobs, running};
+      }
+      consecutiveErrors += 1;
+      loading = false;
+      manualRetrying = false;
+      pollError = formatUserError(res?.error, 'Could not refresh Render Queue status.');
+      notify();
+      schedulePoll(deliveryQueueBackoffMs(consecutiveErrors, {baseMs: basePollMs, maxMs: maxPollMs}));
+      return {ok: false, error: pollError};
+    } catch (error) {
+      if (!active || opGen !== sessionGen || token !== requestSeq) return null;
+      consecutiveErrors += 1;
+      loading = false;
+      manualRetrying = false;
+      pollError = formatUserError(error, 'Could not refresh Render Queue status.');
+      notify();
+      schedulePoll(deliveryQueueBackoffMs(consecutiveErrors, {baseMs: basePollMs, maxMs: maxPollMs}));
+      return {ok: false, error: pollError};
+    } finally {
+      if (opGen === sessionGen) {
+        let changed = false;
+        if (activeRefreshToken === token) {
+          activeRefreshToken = 0;
+          if (loading) {
+            loading = false;
+            changed = true;
+          }
+        }
+        if (manualRetryToken === token) {
+          manualRetryToken = 0;
+          if (manualRetrying) {
+            manualRetrying = false;
+            changed = true;
+          }
+        }
+        if (changed) notify();
+      }
+    }
+  };
+
+  const enqueue = async (opts) => {
+    active = true;
+    ensureSequence();
+    const host = studio.host;
+    if (globalActionBusy || !host || typeof host.enqueueDeliveryJob !== 'function') return null;
+    const opGen = sessionGen;
+    globalActionBusy = true;
+    notify();
+    try {
+      const res = await host.enqueueDeliveryJob(opts);
+      if (!active || opGen !== sessionGen) return null;
+      if (!res || res.ok === false) {
+        return {ok: false, error: formatUserError(res?.error, 'Could not add delivery job to queue.')};
+      }
+      requestSeq += 1;
+      const added = Array.isArray(res.jobs) ? res.jobs : (res.job ? [res.job] : []);
+      if (added.length) {
+        const existingIds = new Set(jobs.map((j) => j.id));
+        for (const item of added) {
+          if (!existingIds.has(item.id)) jobs = [...jobs, item];
+        }
+      }
+      running = Boolean(res.running) || running;
+      loaded = true;
+      loading = false;
+      dismissedSignature = '';
+      notify();
+      await refresh();
+      if (!active || opGen !== sessionGen) return null;
+      return {ok: true, added, res};
+    } catch (error) {
+      if (!active || opGen !== sessionGen) return null;
+      return {ok: false, error: formatUserError(error, 'Could not add delivery job to queue.')};
+    } finally {
+      if (opGen === sessionGen) {
+        globalActionBusy = false;
+        notify();
+      }
+    }
+  };
+
+  const start = async () => {
+    active = true;
+    const seq = ensureSequence();
+    const host = studio.host;
+    if (globalActionBusy || !host || typeof host.startDeliveryQueue !== 'function') return null;
+    const opGen = sessionGen;
+    globalActionBusy = true;
+    notify();
+    try {
+      const res = await host.startDeliveryQueue({sequence: seq});
+      if (!active || opGen !== sessionGen) return null;
+      if (!res || res.ok === false) {
+        return {ok: false, error: formatUserError(res?.error, 'Could not start Render Queue.')};
+      }
+      requestSeq += 1;
+      activeRefreshToken = 0;
+      manualRetryToken = 0;
+      if (Array.isArray(res.jobs)) {
+        jobs = res.jobs;
+      }
+      running = Boolean(res.running) || jobs.some((j) => j?.state === 'running');
+      loaded = true;
+      loading = false;
+      pollError = '';
+      consecutiveErrors = 0;
+      manualRetrying = false;
+      dismissedSignature = '';
+      notify();
+      schedulePoll();
+      return {ok: true, res};
+    } catch (error) {
+      if (!active || opGen !== sessionGen) return null;
+      return {ok: false, error: formatUserError(error, 'Could not start Render Queue.')};
+    } finally {
+      if (opGen === sessionGen) {
+        globalActionBusy = false;
+        notify();
+      }
+    }
+  };
+
+  const cancelJob = async (jobId) => {
+    active = true;
+    ensureSequence();
+    const host = studio.host;
+    const id = String(jobId ?? '');
+    if (!id || pendingJobActions.has(id) || !host || typeof host.cancelDeliveryJob !== 'function') return null;
+    const opGen = sessionGen;
+    pendingJobActions.set(id, 'cancel');
+    notify();
+    try {
+      const res = await host.cancelDeliveryJob(jobId);
+      if (!active || opGen !== sessionGen) return null;
+      if (!res || res.ok === false) {
+        return {ok: false, error: formatUserError(res?.error, 'Could not cancel delivery job.')};
+      }
+      requestSeq += 1;
+      if (res.job && typeof res.job === 'object') {
+        const idx = jobs.findIndex((j) => j.id === res.job.id);
+        if (idx >= 0) jobs = jobs.map((j, i) => (i === idx ? res.job : j));
+      }
+      if (typeof res.running === 'boolean') {
+        running = res.running || jobs.some((j) => j?.state === 'running');
+      }
+      notify();
+      await refresh();
+      if (!active || opGen !== sessionGen) return null;
+      return {ok: true, res};
+    } catch (error) {
+      if (!active || opGen !== sessionGen) return null;
+      return {ok: false, error: formatUserError(error, 'Could not cancel delivery job.')};
+    } finally {
+      if (opGen === sessionGen) {
+        pendingJobActions.delete(id);
+        notify();
+      }
+    }
+  };
+
+  const retryJob = async (jobId) => {
+    active = true;
+    ensureSequence();
+    const host = studio.host;
+    const id = String(jobId ?? '');
+    if (!id || pendingJobActions.has(id) || !host || typeof host.retryDeliveryJob !== 'function') return null;
+    const opGen = sessionGen;
+    pendingJobActions.set(id, 'retry');
+    notify();
+    try {
+      const res = await host.retryDeliveryJob(jobId, {start: true});
+      if (!active || opGen !== sessionGen) return null;
+      if (!res || res.ok === false) {
+        return {ok: false, error: formatUserError(res?.error, 'Could not retry delivery job.')};
+      }
+      requestSeq += 1;
+      if (res.job && typeof res.job === 'object') {
+        const idx = jobs.findIndex((j) => j.id === res.job.id);
+        if (idx >= 0) jobs = jobs.map((j, i) => (i === idx ? res.job : j));
+      }
+      if (typeof res.running === 'boolean') {
+        running = res.running || jobs.some((j) => j?.state === 'running');
+      }
+      dismissedSignature = '';
+      notify();
+      await refresh();
+      if (!active || opGen !== sessionGen) return null;
+      return {ok: true, res};
+    } catch (error) {
+      if (!active || opGen !== sessionGen) return null;
+      return {ok: false, error: formatUserError(error, 'Could not retry delivery job.')};
+    } finally {
+      if (opGen === sessionGen) {
+        pendingJobActions.delete(id);
+        notify();
+      }
+    }
+  };
+
+  const applyDetail = (detail) => {
+    if (!studio.host || studio.root?.hidden) return;
+    active = true;
+    const seq = ensureSequence();
+    if (detail && typeof detail === 'object') {
+      const detailSeq = detail.job && typeof detail.job === 'object' ? detail.job.sequence : detail.sequence;
+      if (detailSeq && seq && detailSeq !== seq) return;
+      if (typeof detail.running === 'boolean') {
+        running = detail.running;
+      }
+      if (detail.job && typeof detail.job === 'object') {
+        requestSeq += 1;
+        activeRefreshToken = 0;
+        manualRetryToken = 0;
+        const idx = jobs.findIndex((j) => j.id === detail.job.id);
+        if (idx >= 0) {
+          jobs = jobs.map((j, i) => (i === idx ? detail.job : j));
+        } else {
+          jobs = [...jobs, detail.job];
+        }
+        running = running || jobs.some((j) => j?.state === 'running');
+        loaded = true;
+        loading = false;
+        pollError = '';
+        consecutiveErrors = 0;
+        manualRetrying = false;
+        if (hasPendingJobs()) dismissedSignature = '';
+        notify();
+        schedulePoll();
+        return;
+      }
+    }
+    void refresh();
+  };
+
+  const dismissPill = () => {
+    dismissedSignature = terminalSignature();
+    notify();
+  };
+
+  const stop = () => {
+    active = false;
+    clearPollTimer();
+    sessionGen += 1;
+    requestSeq += 1;
+    activeRefreshToken = 0;
+    manualRetryToken = 0;
+  };
+
+  const reset = () => {
+    stop();
+    sequence = null;
+    jobs = [];
+    running = false;
+    loading = false;
+    loaded = false;
+    pollError = '';
+    consecutiveErrors = 0;
+    globalActionBusy = false;
+    manualRetrying = false;
+    pendingJobActions.clear();
+    dismissedSignature = '';
+    notify();
+  };
+
+  const subscribe = (fn) => {
+    if (typeof fn !== 'function') return () => {};
+    listeners.add(fn);
+    return () => { listeners.delete(fn); };
+  };
+
+  return {
+    getState: snapshot,
+    subscribe,
+    refresh,
+    enqueue,
+    start,
+    cancelJob,
+    retryJob,
+    applyDetail,
+    dismissPill,
+    stop,
+    reset,
+    isJobPending: (jobId) => pendingJobActions.has(String(jobId ?? '')),
+    getJobPendingAction: (jobId) => pendingJobActions.get(String(jobId ?? '')) || '',
+    isQueueRunning,
+    hasPendingJobs,
+    hasActiveJobs: hasPendingJobs,
+    _hasPollTimer: () => pollTimer != null,
+  };
+}
+
 export class Studio {
   constructor() {
     ensureStyle();
@@ -1295,7 +1858,9 @@ export class Studio {
 
   build() {
     const root = this.root = el('div', 'h3cx-studio');
+    root._shortcutPrefs = this.getShortcutPrefs();
     root.dataset.shortcutMode = this.shortcutMode();
+    root.dataset.shortcutPreset = this.shortcutPrefs.presetId;
     root.tabIndex = -1;
     root.hidden = true;
     root.setAttribute('role', 'dialog');
@@ -1657,7 +2222,7 @@ export class Studio {
       const download = this.host?.editor.regions().download;
       if (!this.downloadVideo.disabled) download?.click();
     }, 'h3cx-download-video');
-    const shortcutsLabel = shortcutsButtonLabel(this.shortcutMode());
+    const shortcutsLabel = shortcutsButtonLabel(this.shortcutPrefs ?? this.shortcutMode());
     this.shortcutsButton = button('Keyboard shortcuts', shortcutsLabel, () => this.toggleShortcutsDialog(), 'h3cx-shortcuts-button');
     this.shortcutsButton.setAttribute('aria-haspopup', 'dialog');
     this.referencesVisible = false;
@@ -2061,7 +2626,47 @@ export class Studio {
     }, 'h3cx-toast-dismiss h3cx-activity-dismiss');
     this.activityDismissBtn.setAttribute('aria-label', 'Dismiss status notice');
     this.activityDismissBtn.hidden = true;
-    activity.append(this.connectionPill, this.progressEl, this.progressBar, this.stopButton, this.livePipButton, this.pauseButton, this.resumeButton, this.skipStepButton, this.cancelBatchButton, this.retryBatchButton, this.continueBatchButton, this.dismissBatchButton, this.retryClipButton, this.editFailedClipButton, this.checkFailedModelsButton, this.jumpFailedNodeButton, this.copyFailureButton, this.failureDiagnosticsButton, this.dismissClipButton, this.writerCancel, this.writerMessage, this.activityStopBtn, this.stillBatchRetryBtn, this.stillBatchSkipBtn, this.stillBatchCancelBtn, this.activityActionBtn, this.activityDismissBtn);
+    this.deliveryQueuePill = el('div', 'h3cx-delivery-queue-pill');
+    this.deliveryQueuePill.setAttribute('data-delivery-queue-pill', 'true');
+    this.deliveryQueuePill.hidden = true;
+    this.deliveryQueuePillDot = el('span', 'h3cx-delivery-queue-pill-dot');
+    this.deliveryQueuePillDot.setAttribute('aria-hidden', 'true');
+    this.deliveryQueuePillStatus = el('span', 'h3cx-delivery-queue-pill-status');
+    this.deliveryQueuePillStatus.setAttribute('role', 'status');
+    this.deliveryQueuePillSummary = el('span', 'h3cx-delivery-queue-pill-summary', '');
+    this.deliveryQueuePillProgress = el('div', 'h3cx-delivery-queue-pill-progress');
+    this.deliveryQueuePillProgress.setAttribute('aria-hidden', 'true');
+    this.deliveryQueuePillProgress.hidden = true;
+    this.deliveryQueuePillProgress.append(el('div', 'h3cx-delivery-queue-pill-progress-fill'));
+    this.deliveryQueuePillDetail = el('span', 'h3cx-delivery-queue-pill-detail', '');
+    this.deliveryQueuePillDetail.hidden = true;
+    this.deliveryQueuePillStatus.append(this.deliveryQueuePillSummary, this.deliveryQueuePillDetail);
+    this.deliveryQueuePillDownload = Object.assign(el('a', 'h3cx-delivery-queue-pill-download', ''), {
+      target: '_blank',
+      rel: 'noopener',
+    });
+    this.deliveryQueuePillDownload.setAttribute('data-delivery-queue-pill-download', 'true');
+    this.deliveryQueuePillDownload.hidden = true;
+    this.deliveryQueuePillOpenBtn = button('Open Queue', 'Open the Delivery Render Queue in the Export dialog', () => {
+      this.openExportDialog({tab: 'video'});
+    }, 'h3cx-delivery-queue-pill-open');
+    this.deliveryQueuePillOpenBtn.setAttribute('data-delivery-queue-open', 'true');
+    this.deliveryQueuePillDismissBtn = button('×', 'Dismiss Render Queue status', () => {
+      this._getDeliveryQueueController().dismissPill();
+    }, 'h3cx-toast-dismiss h3cx-delivery-queue-pill-dismiss');
+    this.deliveryQueuePillDismissBtn.setAttribute('aria-label', 'Dismiss Render Queue status');
+    this.deliveryQueuePillDismissBtn.setAttribute('data-delivery-queue-dismiss', 'true');
+    this.deliveryQueuePillDismissBtn.hidden = true;
+    this.deliveryQueuePill.append(
+      this.deliveryQueuePillDot,
+      this.deliveryQueuePillStatus,
+      this.deliveryQueuePillProgress,
+      this.deliveryQueuePillDownload,
+      this.deliveryQueuePillOpenBtn,
+      this.deliveryQueuePillDismissBtn,
+    );
+    this._deliveryQueueController = null;
+    activity.append(this.connectionPill, this.progressEl, this.progressBar, this.stopButton, this.livePipButton, this.pauseButton, this.resumeButton, this.skipStepButton, this.cancelBatchButton, this.retryBatchButton, this.continueBatchButton, this.dismissBatchButton, this.retryClipButton, this.editFailedClipButton, this.checkFailedModelsButton, this.jumpFailedNodeButton, this.copyFailureButton, this.failureDiagnosticsButton, this.dismissClipButton, this.writerCancel, this.writerMessage, this.activityStopBtn, this.stillBatchRetryBtn, this.stillBatchSkipBtn, this.stillBatchCancelBtn, this.activityActionBtn, this.activityDismissBtn, this.deliveryQueuePill);
     this._activityHover = false;
     this._activityFocus = false;
     activity.addEventListener('pointerenter', () => {
@@ -2276,7 +2881,7 @@ export class Studio {
     this.stagePipButton.hidden = true;
     this.stagePipButton.setAttribute('aria-pressed', 'false');
     stage.append(this.screen, this.stageMaskPreview, this.badge, this.stagePipButton);
-    this.transport = new StageTransport({ fps: FPS, shortcutMode: this.shortcutMode() });
+    this.transport = new StageTransport({ fps: FPS, shortcutMode: this.shortcutMode(), shortcutPrefs: this.shortcutPrefs });
     this.transport.registerAction({
       id: 'audio-patch',
       label: 'Audio',
@@ -2301,12 +2906,12 @@ export class Studio {
       id: 'audition-seam',
       label: 'Seam loop',
       icon: 'loop',
-      title: formatLabelWithShortcut('Audition incoming seam loop (±1.5s around cut without changing In/Out)', 'auditionSeam', this.shortcutMode()),
+      title: formatLabelWithShortcut('Audition incoming seam loop (±1.5s around cut without changing In/Out)', 'auditionSeam', this.shortcutPrefs ?? this.shortcutMode()),
       className: 'h3c-tr-audition-seam',
       event: 'h3c-audition-seam',
       onClick: () => auditionIncomingSeam(this),
       isEnabled: () => canAuditionIncomingSeam(this),
-      getTitle: () => formatLabelWithShortcut('Audition incoming seam loop (±1.5s around cut without changing In/Out)', 'auditionSeam', this.shortcutMode()),
+      getTitle: () => formatLabelWithShortcut('Audition incoming seam loop (±1.5s around cut without changing In/Out)', 'auditionSeam', this.shortcutPrefs ?? this.shortcutMode()),
     });
     this._grabFrameBusy = false;
     this._grabFrameToken = 0;
@@ -2608,9 +3213,10 @@ export class Studio {
     this.backupMaxInput.setAttribute('aria-label', 'Maximum automatic backups');
     this.backupPreDestructiveInput = Object.assign(el('input'), {type: 'checkbox', checked: true});
     this.backupPreDestructiveInput.setAttribute('aria-label', 'Pre-destructive safety snapshots');
+    this._backupPrefsSaving = false;
+    this._pendingBackupPrefs = null;
     const saveBackupPrefs = async () => {
-      const store = this.host?.projectStore;
-      if (!store) return;
+      if (!this.host?.projectStore) return;
       const enabled = Boolean(this.backupEnabledInput.checked);
       const interval = Math.max(1, Math.min(120, Math.round(Number(this.backupIntervalInput.value) || 5)));
       const maxAuto = Math.max(1, Math.min(100, Math.round(Number(this.backupMaxInput.value) || 10)));
@@ -2619,23 +3225,42 @@ export class Studio {
       this.backupMaxInput.value = String(maxAuto);
       this.backupIntervalInput.disabled = !enabled;
       this.backupMaxInput.disabled = !enabled;
-      const payload = {
+      this._pendingBackupPrefs = {
         enabled,
         interval_minutes: interval,
         max_auto_backups: maxAuto,
         pre_destructive_enabled: preDestructive,
       };
+      if (this._backupPrefsSaving) return;
+      this._backupPrefsSaving = true;
       try {
-        if (typeof store.updateBackupSettings === 'function') {
-          const updated = await store.updateBackupSettings(payload);
-          this.syncBackupSettingsUI(updated);
-        } else if (typeof store.configureAutoBackup === 'function') {
-          store.configureAutoBackup({settings: payload});
+        while (this._pendingBackupPrefs) {
+          const payload = this._pendingBackupPrefs;
+          this._pendingBackupPrefs = null;
+          const store = this.host?.projectStore;
+          if (!store) break;
+          try {
+            if (typeof store.updateBackupSettings === 'function') {
+              const updated = await store.updateBackupSettings(payload);
+              if (this.host?.projectStore === store && !this._pendingBackupPrefs) {
+                this.syncBackupSettingsUI(updated);
+              }
+            } else if (typeof store.configureAutoBackup === 'function') {
+              store.configureAutoBackup({settings: payload});
+            }
+          } catch (err) {
+            if (this.host?.projectStore === store) {
+              if (this.projectActionNote) {
+                this.projectActionNote.textContent = formatUserError(err, 'Could not update backup settings.');
+              }
+              if (!this._pendingBackupPrefs && typeof store.getCachedBackupSettings === 'function') {
+                this.syncBackupSettingsUI(store.getCachedBackupSettings());
+              }
+            }
+          }
         }
-      } catch (err) {
-        if (this.projectActionNote) {
-          this.projectActionNote.textContent = formatUserError(err, 'Could not update backup settings.');
-        }
+      } finally {
+        this._backupPrefsSaving = false;
       }
     };
     this.backupEnabledInput.addEventListener('change', saveBackupPrefs);
@@ -2689,8 +3314,10 @@ export class Studio {
     this.mobileMore.setAttribute('aria-label', 'More Studio tools');
     this.mobileMore.append(el('h2', 'h3cx-title', 'Studio tools'));
     const moreWorkspace = el('div', 'h3cx-mobile-more-section');
-    for (const [page, iconName, label] of [['story', 'story', 'Story'], ['cast', 'cast', 'Cast'], ['assets', 'refs', 'References']]) {
-      const btn = button(label, `Open ${label}`, () => this.openFocus(page));
+    for (const [page, iconName, label] of [['story', 'story', 'Story'], ['cast', 'cast', 'Cast'], ['assets', 'refs', 'References'], ['storyboard', 'storyboard', 'Storyboard']]) {
+      const btn = button(label, `Open ${label}`, () => (
+        page === 'storyboard' ? this.setStoryboardActive(true, { moveFocus: true }) : this.openFocus(page)
+      ));
       decorateIcon(btn, iconName, label, {text: true});
       btn.title = `Open ${label}`;
       moreWorkspace.append(btn);
@@ -2724,7 +3351,7 @@ export class Studio {
     zoom.append(this.zoomOut, this.zoomText, this.zoomIn, this.zoomFit);
     this.markerButton = el('button', 'h3ct-button h3cx-marker-btn');
     this.markerButton.type = 'button';
-    const markerLabel = formatLabelWithShortcut('Add marker', 'marker', this.shortcutMode());
+    const markerLabel = formatLabelWithShortcut('Add marker', 'marker', this.shortcutPrefs ?? this.shortcutMode());
     this.markerButton.title = markerLabel;
     bindActionButton(this.markerButton, () => {
       this.addOrEditMarkerAtPlayhead();
@@ -2740,11 +3367,18 @@ export class Studio {
     );
     const toolbarActions = el('span', 'h3cx-slot');
     toolbarActions.append(this.storyQuickButton, this.actionsSlot);
+    this._buildAssistantsMenu();
     this.mobileEditClipBtn = button('Edit clip', 'Open the Clip inspector for the selected clip',
       () => this.setPage('box'), 'h3cx-mobile-edit-clip');
     this.minimizeTrackBtn = button('', 'Hide timeline', () => this.setTimelineMinimized(true), 'h3cx-minimize-track');
     decorateIcon(this.minimizeTrackBtn, 'expand', 'Hide timeline');
-    this.storyboardTrackBtn = button('', 'Storyboard view', () => this.setStoryboardActive(!this.isStoryboardActive()), 'h3cx-storyboard-track');
+    this.storyboardTrackBtn = button('', 'Storyboard view', () => {
+      if (this.mobileMedia?.matches && this.mobilePage !== 'storyboard') {
+        this.setStoryboardActive(true, { moveFocus: true });
+        return;
+      }
+      this.setStoryboardActive(!this.isStoryboardActive());
+    }, 'h3cx-storyboard-track');
     decorateIcon(this.storyboardTrackBtn, 'storyboard', 'Storyboard view');
     this.storyboardTrackBtn.setAttribute('aria-pressed', 'false');
     this.expandTrackBtn = button('', 'Expand timeline', () => this.setTimelineExpanded(this.focusPage || this.isStoryboardActive() ? true : !this.layout.expanded), 'h3cx-expand-track');
@@ -2753,7 +3387,7 @@ export class Studio {
     this.expandTrackBtn.setAttribute('aria-pressed', 'false');
     this.trackToolbar = toolbar;
     this.searchSlot = el('span', 'h3cx-slot h3cx-search-slot');
-    toolbar.append(el('h2', 'h3cx-title', 'Timeline'), toolbarActions, this.searchSlot, this.mobileEditClipBtn, zoom, this.minimizeTrackBtn, this.storyboardTrackBtn, this.expandTrackBtn);
+    toolbar.append(el('h2', 'h3cx-title', 'Timeline'), toolbarActions, this.assistantsMenuWrap, this.searchSlot, this.mobileEditClipBtn, zoom, this.minimizeTrackBtn, this.storyboardTrackBtn, this.expandTrackBtn);
     this.track.append(toolbar, this.transport.root);
     this._splitters = [];
     main.append(this.splitter('lib', 'v', 'Slots width'), this.splitter('insp', 'v', 'Inspector width'));
@@ -2763,7 +3397,7 @@ export class Studio {
     this.toasts.setAttribute('role', 'region');
     this.toasts.setAttribute('aria-label', 'Studio notifications');
     this.toasts.append(this.undoToast, this.statusToast, this.syncNoticeBanner, this.sizeMatchBanner, this.errorToast, activity, this.exportStatus);
-    root.append(bar, this.persistenceErrorBanner, this.conflictBanner, this.preflightBanner, this.notice, main, this.splitTrack, this.track, this.mobileNav, this.toasts, this.livePip, this.toolsMenu);
+    root.append(bar, this.persistenceErrorBanner, this.conflictBanner, this.preflightBanner, this.notice, main, this.splitTrack, this.track, this.mobileNav, this.toasts, this.livePip, this.toolsMenu, this.assistantsMenu);
     this.announcer = createLiveAnnouncer({container: root});
     this._lastExportAnnouncement = '';
     this.applyLayout();
@@ -2832,6 +3466,7 @@ export class Studio {
       expandedZoom: number(saved.expandedZoom, 1, ZOOM_MAX),
       expanded,
       minimized,
+      playbackResolution: normalizePlaybackResolution(saved.playbackResolution),
       viewerZoom: normalizeViewerZoom(saved.viewerZoom),
       viewerGuide: normalizeViewerGuide(saved.viewerGuide),
     };
@@ -2865,6 +3500,7 @@ export class Studio {
     const next = Boolean(on);
     if (next) {
       this.closeToolsMenu?.();
+      this.closeAssistantsMenu?.();
       this.transport?.closeTimecodeInput?.();
       this.closeStageOverlays?.({ restoreFocus: false });
       this._stopReverseShuttle?.();
@@ -2884,7 +3520,7 @@ export class Studio {
       this.storyboardActive = true;
       this.root?.classList?.add?.('h3cx-storyboard-active');
       this.storyboardView?.setActive?.(true, { render: true });
-      if (this.mobileMedia?.matches) this.setMobilePage('viewer');
+      if (this.mobileMedia?.matches) this.setMobilePage('storyboard');
       this.renderNavigation();
       if (moveFocus) focusSurface(this.storyboardHost, { preferred: this.storyboardView?.titleEl });
       return;
@@ -2894,6 +3530,7 @@ export class Studio {
     this.root?.classList?.remove?.('h3cx-storyboard-active');
     this.storyboardView?.setActive?.(false);
     if (wasActive) {
+      if (this.mobileMedia?.matches && this.mobilePage === 'storyboard') this.setMobilePage('viewer');
       this.renderNavigation();
       this.refresh();
     }
@@ -2947,6 +3584,7 @@ export class Studio {
 
   setTimelineMinimized(on) {
     const next = Boolean(on);
+    if (next) this.closeAssistantsMenu?.();
     if (next && this.layout.expanded) {
       this.layout.expanded = false;
       this.applyTimelineExpanded();
@@ -2984,6 +3622,7 @@ export class Studio {
   }
 
   setTimelineExpanded(on) {
+    this.closeAssistantsMenu?.();
     const next = Boolean(on);
     this._stageMaskLayoutDirty = true;
     if (next) {
@@ -4286,8 +4925,133 @@ export class Studio {
       && (this.failureDiagnosticsButton?.hidden ?? true)
       && (this.dismissClipButton?.hidden ?? true)
       && (this.activityActionBtn?.hidden ?? true)
+      && (this.deliveryQueuePill?.hidden ?? true)
       && !this.writerCancel?.textContent;
     this.activity.classList.toggle('h3cx-empty', empty);
+  }
+
+  _getDeliveryQueueController() {
+    if (!this._deliveryQueueController) {
+      this._deliveryQueueController = createDeliveryQueueController(this);
+    }
+    return this._deliveryQueueController;
+  }
+
+  _syncDeliveryQueueUi(state = null) {
+    const queueState = state || this._deliveryQueueController?.getState?.() || null;
+    const jobs = Array.isArray(queueState?.jobs) ? queueState.jobs : [];
+    const runningJobs = jobs.filter((j) => j?.state === 'running');
+    const queuedJobs = jobs.filter((j) => j?.state === 'queued');
+    const succeededJobs = jobs.filter((j) => j?.state === 'succeeded');
+    const failedJobs = jobs.filter((j) => j?.state === 'failed');
+    const runningCount = runningJobs.length || (queueState?.running ? 1 : 0);
+    const queuedCount = queuedJobs.length;
+    const succeededCount = succeededJobs.length;
+    const failedCount = failedJobs.length;
+    const hasActive = Boolean(queueState?.running) || runningCount > 0 || queuedCount > 0;
+    const hasTerminalAlert = !hasActive && (succeededCount > 0 || failedCount > 0);
+    const hasPollWarning = Boolean(queueState?.pollError) && hasActive;
+
+    if (this.deliveryQueuePill) {
+      const showPill = Boolean(hasActive || (hasTerminalAlert && !queueState?.dismissed));
+      this.deliveryQueuePill.hidden = !showPill;
+      if (showPill) {
+        this.deliveryQueuePill.classList?.toggle?.('is-running', hasActive && !hasPollWarning);
+        this.deliveryQueuePill.classList?.toggle?.('is-warning', hasPollWarning);
+        this.deliveryQueuePill.classList?.toggle?.('is-error', !hasActive && failedCount > 0);
+        this.deliveryQueuePill.classList?.toggle?.('is-ready', !hasActive && failedCount === 0 && succeededCount > 0);
+
+        const parts = [];
+        if (runningCount > 0) parts.push(`${runningCount} running`);
+        if (queuedCount > 0) parts.push(`${queuedCount} queued`);
+        if (succeededCount > 0) parts.push(`${succeededCount} ready`);
+        if (failedCount > 0) parts.push(`${failedCount} failed`);
+        setText(this.deliveryQueuePillSummary, `Render Queue: ${parts.join(' · ') || 'Active'}`);
+
+        if (this.deliveryQueuePillProgress) {
+          this.deliveryQueuePillProgress.hidden = runningCount === 0;
+        }
+
+        if (this.deliveryQueuePillDetail) {
+          let detailText = '';
+          if (hasPollWarning) {
+            detailText = 'Sync retrying…';
+          } else if (runningJobs[0]) {
+            const spec = runningJobs[0].delivery_spec || {};
+            const label = spec.video_codec || spec.profile || 'Delivery video';
+            const range = (spec.in_frame != null && spec.out_frame != null)
+              ? `Range f${spec.in_frame}–f${spec.out_frame}`
+              : 'Full timeline';
+            detailText = `Encoding ${label} (${range})`;
+          } else if (!hasActive && failedCount > 0 && failedJobs[0]?.error) {
+            detailText = formatUserError(failedJobs[0].error, 'Delivery encode failed.');
+          }
+          setText(this.deliveryQueuePillDetail, detailText);
+          this.deliveryQueuePillDetail.hidden = !detailText;
+        }
+
+        if (this.deliveryQueuePillDownload) {
+          const downloadableJobs = succeededJobs.filter((j) => j?.output?.file);
+          let downloadable = downloadableJobs[0] ?? null;
+          if (downloadableJobs.length > 1) {
+            let bestTs = Number(downloadable?.finished || downloadable?.updated || downloadable?.created || 0);
+            for (let i = 1; i < downloadableJobs.length; i += 1) {
+              const candidate = downloadableJobs[i];
+              const ts = Number(candidate?.finished || candidate?.updated || candidate?.created || 0);
+              if (ts > bestTs) {
+                bestTs = ts;
+                downloadable = candidate;
+              }
+            }
+          }
+          const fileObj = downloadable?.output?.file ?? null;
+          const href = fileObj && typeof this.host?.viewUrl === 'function' ? this.host.viewUrl(fileObj) : '';
+          if (href) {
+            const filename = fileObj.filename || 'delivery_output';
+            this.deliveryQueuePillDownload.href = href;
+            this.deliveryQueuePillDownload.download = filename;
+            this.deliveryQueuePillDownload.title = `Download ${filename}`;
+            this.deliveryQueuePillDownload.setAttribute?.('aria-label', `Download ${filename}`);
+            setText(
+              this.deliveryQueuePillDownload,
+              succeededCount > 1 ? `Download latest (${succeededCount} ready)` : 'Download finished (1)',
+            );
+            this.deliveryQueuePillDownload.hidden = false;
+          } else {
+            this.deliveryQueuePillDownload.removeAttribute?.('href');
+            this.deliveryQueuePillDownload.removeAttribute?.('download');
+            this.deliveryQueuePillDownload.removeAttribute?.('title');
+            this.deliveryQueuePillDownload.removeAttribute?.('aria-label');
+            this.deliveryQueuePillDownload.hidden = true;
+          }
+        }
+
+        if (this.deliveryQueuePillDismissBtn) {
+          this.deliveryQueuePillDismissBtn.hidden = hasActive;
+        }
+      }
+    }
+
+    if (this.exportMenuButton && !this.exportMenuButton.hidden) {
+      const editor = this.host?.editor;
+      const exportState = editor?.status?.video_export ?? null;
+      const masterBusy = Boolean(exportState?.building);
+      const contBusy = Boolean(this.host?.continuousExportState?.()?.active || this._continuousExportChecking);
+      const deliveryBuilding = Boolean(editor?.status?.delivery_video?.building);
+      const otherBusy = masterBusy || contBusy || deliveryBuilding;
+      const anyBusy = otherBusy || Boolean(queueState?.running);
+      this.exportMenuButton.setAttribute?.('aria-busy', String(anyBusy));
+      this.exportMenuButton.classList?.toggle?.('is-busy', anyBusy);
+      if (otherBusy) {
+        setText(this.exportMenuButton, 'Exporting… ▾');
+      } else if (queueState?.running) {
+        setText(this.exportMenuButton, `Export · ${Math.max(1, runningCount)} running ▾`);
+      } else {
+        setText(this.exportMenuButton, 'Export ▾');
+      }
+    }
+
+    this._syncActivityVisibility?.();
   }
 
   _clearProgressTick() {
@@ -4487,6 +5251,15 @@ export class Studio {
     this.closeExportMenu?.();
     this.closeExportDialog?.({restoreFocus: false, resyncToast: false});
     this.closeExportConfirmDialog?.(false);
+    this._deliveryQueueController?.reset?.();
+    if (this.deliveryQueuePill) this.deliveryQueuePill.hidden = true;
+    if (this.deliveryQueuePillDownload) {
+      this.deliveryQueuePillDownload.removeAttribute?.('href');
+      this.deliveryQueuePillDownload.removeAttribute?.('download');
+      this.deliveryQueuePillDownload.removeAttribute?.('title');
+      this.deliveryQueuePillDownload.removeAttribute?.('aria-label');
+      this.deliveryQueuePillDownload.hidden = true;
+    }
     this._continuousExportNotice = null;
     this._continuousExportChecking = false;
     this._dismissedExportError = '';
@@ -4519,12 +5292,14 @@ export class Studio {
     this.closeStageOverlays?.({restoreFocus: false});
     this.transport?.frameCapture?.close?.({restoreFocus: false});
     this.closeToolsMenu?.();
+    this.closeAssistantsMenu?.();
     this._stopReverseShuttle?.();
     this._clearRegionPlayback?.();
     this.datasetExportDialog?.close?.();
     this._savePromptDialog?.close?.(null);
     this._savePromptDialog = null;
     this.host?.editor?.closeMarkerPopover?.({restoreFocus: false});
+    this.host?.editor?.closeExtendDialog?.({restoreFocus: false});
     this.closeHistory?.({restoreFocus: false});
     this.hideConflictBanner?.();
     this.hidePersistenceErrorBanner?.();
@@ -4559,6 +5334,7 @@ export class Studio {
     this.pinMenu.hidden = true;
     this.pinButton?.setAttribute?.('aria-expanded', 'false');
     this.closeGrabFrameMenu?.({ restoreFocus: false });
+    this._lastCheckpoints = [];
     this._grabFrameToken = (this._grabFrameToken ?? 0) + 1;
     this._grabFrameBusy = false;
     this._userToggledBackend = null;
@@ -5086,7 +5862,7 @@ export class Studio {
             try {
               const [loaded, {openCheckpointDiffModal}] = await Promise.all([
                 host.projectStore.loadCheckpoint(cp.id),
-                import('./h3c_checkpoint_diff.mjs?v=80ac8aa5815e'),
+                import('./h3c_checkpoint_diff.mjs?v=91dae10e0260'),
               ]);
               if (!loaded) throw new Error('Checkpoint not found.');
               return {loaded, openCheckpointDiffModal};
@@ -5110,15 +5886,54 @@ export class Studio {
             checkpointId: cp.id,
           });
         });
-        const restoreBtn = button('Restore', 'Restore this checkpoint (auto-saves a safety checkpoint first)', () => {
+        const restoreBtn = button('Restore', 'Restore this checkpoint (auto-saves a safety checkpoint first)', async () => {
+          if (projectLock.busy || this._restoreConfirmOpen) return;
+          const hasUnsavedEdits = Boolean(
+            host.saved?.isDirty
+            || host.saved?.hasPending?.()
+            || host.editor?.hasPendingTyping
+            || host.editor?.typingTimer != null
+            || host.projectStore?._pendingPayload
+            || host.projectStore?._queuedPayload
+            || host.projectStore?._inFlightSave
+            || host.projectStore?._timer != null
+          );
+          const warnings = hasUnsavedEdits
+            ? ['You have unsaved timeline edits or pending saves that will be replaced by this checkpoint.']
+            : [];
+          this._restoreConfirmOpen = true;
+          let confirmed = false;
+          try {
+            confirmed = await openConfirmDialog({
+              title: 'Restore checkpoint?',
+              message: `Restore checkpoint "${cp.name}"? This replaces your current timeline with the saved checkpoint.`,
+              warnings,
+              hint: 'A safety checkpoint of the last saved project state is created automatically before restoring.',
+              confirmLabel: 'Restore checkpoint',
+              cancelLabel: 'Cancel',
+              danger: true,
+              container: this.root,
+              fallbackFocus: () => restoreBtn,
+            });
+          } finally {
+            this._restoreConfirmOpen = false;
+          }
+          if (!confirmed || projectLock.busy) return;
+          if (host !== this.host || host.projectStore?.projectId !== expectedPid) return;
           return runAsyncAction({button: restoreBtn, busyLabel: 'Restoring…', lock: projectLock}, async () => {
             try {
-              host.saved?.cancelPending?.();
               const res = await host.projectStore.restoreCheckpoint(cp.id);
-              if (res?.project) host.applyLoadedProject(res.project);
+              if (host !== this.host || host.projectStore?.projectId !== expectedPid) return;
+              if (res?.project) {
+                host.saved?.cancelPending?.();
+                host.applyLoadedProject(res.project);
+              }
               this.projectActionNote.textContent = `Restored “${cp.name}” (safety checkpoint saved).`;
               await this.refreshCheckpoints();
-            } catch (err) { this.projectActionNote.textContent = formatUserError(err, 'Could not restore checkpoint. Try again.'); }
+            } catch (err) {
+              if (host !== this.host || host.projectStore?.projectId !== expectedPid) return;
+              this.projectActionNote.textContent = formatUserError(err, 'Could not restore checkpoint. Try again.');
+            }
           });
         });
         const deleteBtn = button('Delete', 'Delete this checkpoint', () => {
@@ -5146,7 +5961,7 @@ export class Studio {
           const loaded = await runAsyncAction({button: compareFileBtn, busyLabel: 'Loading…', lock: projectLock}, async () => {
             try {
               const [{openCheckpointDiffModal, extractTimelinePayload}, rawText] = await Promise.all([
-                import('./h3c_checkpoint_diff.mjs?v=80ac8aa5815e'),
+                import('./h3c_checkpoint_diff.mjs?v=91dae10e0260'),
                 file.text(),
               ]);
               const extracted = extractTimelinePayload(rawText);
@@ -5189,8 +6004,74 @@ export class Studio {
 
   async refreshCheckpoints(prefetched = null) {
     const host = this.host;
+    if (!host) return;
     const expectedPid = host?.projectStore?.projectId;
-    if (!expectedPid) return;
+    if (!expectedPid) {
+      this._lastCheckpoints = [];
+      if (this.checkpointFilterBar) {
+        this.checkpointFilterBar.replaceChildren();
+        this.checkpointFilterBar.hidden = true;
+      }
+      const attached = Boolean(host.project || host.editor?.host?.projectAttached === true);
+      const projectLock = this._projectBusyLock();
+      const cpButtons = [];
+      const renderUnboundInto = (container) => {
+        if (!container) return;
+        container.replaceChildren();
+        const box = el('div', 'h3cx-checkpoint-empty');
+        if (attached) {
+          const msg = el(
+            'p',
+            'h3cx-note',
+            'Story Checkpoints apply to library-managed projects. This timeline is attached to an .h3c project file.',
+          );
+          box.append(msg);
+          container.append(box);
+          return;
+        }
+        const msg = el(
+          'p',
+          'h3cx-note',
+          'Checkpoints require a saved project. Open the project library or save this story to create and restore checkpoints.',
+        );
+        const actions = el('div', 'h3ct-row');
+        const openLibraryBtn = button(
+          'Open library…',
+          'Open the project library to bind or create a saved project',
+          () => this.openLibrary?.(),
+          'h3ct-primary',
+        );
+        actions.append(openLibraryBtn);
+        if (typeof host?.saved?.flush === 'function') {
+          const saveProjectBtn = button(
+            'Save project',
+            'Save this story as a project so checkpoints can be created',
+            () => runAsyncAction({button: saveProjectBtn, busyLabel: 'Saving…', lock: projectLock}, async () => {
+              try {
+                await host.saved.flush();
+                if (host !== this.host) return;
+                this.refreshProjectTrigger?.();
+                await this.refreshCheckpoints();
+              } catch (err) {
+                if (host !== this.host) return;
+                if (this.projectActionNote) {
+                  this.projectActionNote.textContent = formatUserError(err, 'Could not save project. Try again.');
+                }
+              }
+            }),
+          );
+          saveProjectBtn.disabled = projectLock.busy;
+          cpButtons.push(saveProjectBtn);
+          actions.append(saveProjectBtn);
+        }
+        box.append(msg, actions);
+        container.append(box);
+      };
+      renderUnboundInto(this.checkpointList);
+      if (this.storySavedList) renderUnboundInto(this.storySavedList);
+      this._checkpointMutationButtons = cpButtons;
+      return;
+    }
     try {
       const list = Array.isArray(prefetched)
         ? prefetched
@@ -5293,6 +6174,7 @@ export class Studio {
       this.cover?.(true);
     }
     if (this.host !== host) {
+      this._deliveryQueueController?.reset?.();
       this.giveBack();
       this.invalidateSequencePlaylist();
       this.host = host;
@@ -5312,6 +6194,8 @@ export class Studio {
       this.pinMenu.hidden = true;
       this.pinButton?.setAttribute?.('aria-expanded', 'false');
       this.closeToolsMenu?.();
+      this.closeAssistantsMenu?.();
+      this._lastCheckpoints = [];
       this._referencesUserToggled = false;
       if (host?.editor) host.editor._stillTabOptIn = false;
       this.pinNote.textContent = '';
@@ -5414,7 +6298,7 @@ export class Studio {
     this.setReferencesVisible(snapshot.referencesVisible ?? false, { user: referencesUserToggled });
     this._referencesUserToggled = referencesUserToggled;
     this.setInspectorVisible(snapshot.inspectorVisible ?? innerWidth >= 900);
-    this.setMobilePage(snapshot.mobilePage ?? (focus ? 'focus' : 'viewer'));
+    this.setMobilePage(snapshot.mobilePage ?? (focus ? 'focus' : snapshot.storyboardActive ? 'storyboard' : 'viewer'));
     const bridge = snapshot.bridgeBox;
     this.bridgeBox = box?.id === bridge && editor.state.bridges?.some(item => item.before === bridge)
       && (editor.status == null || editor.bridgeStatusOf(bridge)?.video) ? bridge : null;
@@ -5466,33 +6350,125 @@ export class Studio {
     this.root.append(dialog);
   }
 
+  get _shortcutMode() {
+    return this.shortcutMode();
+  }
+
+  set _shortcutMode(mode) {
+    this.shortcutPrefs = normalizeShortcutPrefs({
+      ...this.getShortcutPrefs(),
+      mode: normalizeShortcutMode(mode),
+    });
+  }
+
   shortcutMode() {
     return normalizeShortcutMode(this.shortcutPrefs?.mode);
+  }
+
+  getShortcutPrefs() {
+    if (!this._normalizedShortcutPrefs || this._normalizedShortcutPrefs !== this.shortcutPrefs) {
+      this.shortcutPrefs = normalizeShortcutPrefs(this.shortcutPrefs);
+      this._normalizedShortcutPrefs = this.shortcutPrefs;
+    }
+    return this.shortcutPrefs;
+  }
+
+  _syncShortcutConsumers() {
+    const prefs = this.getShortcutPrefs();
+    if (this.root) {
+      this.root._shortcutPrefs = prefs;
+      if (this.root.dataset) {
+        this.root.dataset.shortcutMode = prefs.mode;
+        this.root.dataset.shortcutPreset = prefs.presetId;
+      }
+    }
+    this.shortcutsModal?.syncShortcutPrefs?.(prefs);
+    if (this.shortcutsButton) {
+      setIconLabel(this.shortcutsButton, shortcutsButtonLabel(prefs));
+    }
+    if (this.markerButton) {
+      setIconLabel(this.markerButton, formatLabelWithShortcut('Add marker', 'marker', prefs));
+    }
+    this.transport?.setShortcutPrefs?.(prefs);
+    if (typeof this.host?.editor?.setShortcutPrefs === 'function') {
+      this.host.editor.setShortcutPrefs(prefs);
+    } else {
+      this.host?.editor?.setShortcutMode?.(prefs.mode);
+    }
+    this.comparePlayer?.setShortcutPrefs?.(prefs);
+    this._syncGrabFrameMenuItems?.();
+    this.syncTransport?.();
+    return prefs;
+  }
+
+  setShortcutPrefs(nextPrefs, { announce = false, announcement = '' } = {}) {
+    const merged = normalizeShortcutPrefs(nextPrefs);
+    this.shortcutPrefs = saveShortcutPrefs(merged);
+    this._syncShortcutConsumers();
+    if (announce && announcement) {
+      this.announcer?.announce?.(announcement);
+    }
+    return this.shortcutPrefs;
   }
 
   setShortcutMode(mode, { announce = true } = {}) {
     const prev = this.shortcutMode();
     const next = normalizeShortcutMode(mode);
-    this.shortcutPrefs = saveShortcutPrefs({ mode: next });
-    if (this.root?.dataset) this.root.dataset.shortcutMode = next;
-    this.shortcutsModal?.syncShortcutMode?.(next);
-    if (this.shortcutsButton) {
-      setIconLabel(this.shortcutsButton, shortcutsButtonLabel(next));
-    }
-    if (this.markerButton) {
-      setIconLabel(this.markerButton, formatLabelWithShortcut('Add marker', 'marker', next));
-    }
-    this.transport?.setShortcutMode?.(next);
-    this.host?.editor?.setShortcutMode?.(next);
-    this.syncTransport?.();
+    const current = this.getShortcutPrefs();
+    this.shortcutPrefs = saveShortcutPrefs({ ...current, mode: next });
+    this._syncShortcutConsumers();
     if (announce && next !== prev) {
       this.announcer?.announce?.(shortcutModeAnnouncement(next));
     }
     return next;
   }
 
+  setShortcutPreset(presetId, { announce = true, clearOverrides = true } = {}) {
+    const nextPreset = normalizePresetId(presetId);
+    const current = this.getShortcutPrefs();
+    const nextOverrides = clearOverrides ? {} : { ...current.overrides };
+    this.shortcutPrefs = saveShortcutPrefs({
+      ...current,
+      presetId: nextPreset,
+      overrides: nextOverrides,
+    });
+    this._syncShortcutConsumers();
+    if (announce) {
+      const label = KEYMAP_PRESETS[nextPreset]?.label ?? nextPreset;
+      this.announcer?.announce?.(`Keymap preset set to ${label}.`);
+    }
+    return this.shortcutPrefs;
+  }
+
+  setShortcutOverride(actionId, binding, { announce = false, announcement = '' } = {}) {
+    const current = this.getShortcutPrefs();
+    const nextOverrides = { ...current.overrides };
+    if (binding === undefined) delete nextOverrides[actionId];
+    else nextOverrides[actionId] = binding;
+    return this.setShortcutPrefs({ ...current, overrides: nextOverrides }, { announce, announcement });
+  }
+
+  resetShortcutOverride(actionId, { announce = true } = {}) {
+    const current = this.getShortcutPrefs();
+    const nextOverrides = { ...current.overrides };
+    delete nextOverrides[actionId];
+    return this.setShortcutPrefs(
+      { ...current, overrides: nextOverrides },
+      { announce, announcement: 'Shortcut restored to active preset.' },
+    );
+  }
+
+  resetShortcutsToPreset({ announce = true } = {}) {
+    const current = this.getShortcutPrefs();
+    const label = KEYMAP_PRESETS[current.presetId]?.label ?? current.presetId;
+    return this.setShortcutPrefs(
+      { ...current, overrides: {} },
+      { announce, announcement: `All shortcuts reset to ${label} preset.` },
+    );
+  }
+
   _renderShortcutsDialogContent() {
-    this.shortcutsModal?.syncShortcutMode?.(this.shortcutMode());
+    this.shortcutsModal?.syncShortcutPrefs?.(this.getShortcutPrefs());
   }
 
   buildShortcutsDialog() {
@@ -5595,6 +6571,7 @@ export class Studio {
     this.libraryManager?.close();
     this._newProjectController?.close({ restoreFocus: false });
     this.host?.history.endGroup();
+    this._deliveryQueueController?.stop?.();
     this._teardownTransientUi();
     if (this._activeStillBatchLock && this._activeStillBatchLock !== this._stillBatchLock) {
       this._unsubStillBatchLock?.();
@@ -5654,7 +6631,7 @@ export class Studio {
     }
     if (visible && (innerWidth < 900 || this.mobileMedia.matches) && this.inspectorVisible) this.setInspectorVisible(false);
     if (this.mobileMedia.matches && visible) this.setMobilePage('references');
-    else if (this.mobilePage === 'references' && !visible) this.setMobilePage(this.focusPage ? 'focus' : 'viewer');
+    else if (this.mobilePage === 'references' && !visible) this.setMobilePage(this.focusPage ? 'focus' : this.isStoryboardActive() ? 'storyboard' : 'viewer');
   }
 
   setInspectorVisible(visible) {
@@ -5671,7 +6648,7 @@ export class Studio {
     this.inspectorToggle.setAttribute('aria-pressed', String(this.inspectorVisible));
     if (visible && (innerWidth < 900 || this.mobileMedia.matches) && this.referencesVisible) this.setReferencesVisible(false);
     if (this.mobileMedia.matches && visible) this.setMobilePage('clip');
-    else if (this.mobilePage === 'clip' && !visible) this.setMobilePage('viewer');
+    else if (this.mobilePage === 'clip' && !visible) this.setMobilePage(this.isStoryboardActive() ? 'storyboard' : 'viewer');
     else if (!next && wasVisible && this.mobileMedia?.matches) {
       const origin = this._mobileDrawerReturnEl;
       this._mobileDrawerReturnEl = null;
@@ -5680,7 +6657,7 @@ export class Studio {
   }
 
   setMobilePage(page) {
-    if (!['viewer','clip','references','timeline','more','focus'].includes(page)) return;
+    if (!['viewer','clip','references','timeline','more','focus','storyboard'].includes(page)) return;
     const prevPage = this.mobilePage;
     if (page !== this.mobilePage) {
       this.focusedField = null;
@@ -5689,6 +6666,9 @@ export class Studio {
       }
       if (page !== 'timeline') {
         this.transport?.closeTimecodeInput?.();
+      }
+      if (prevPage === 'storyboard' && page !== 'storyboard') {
+        this.storyboardView?.stopInlineVideo?.();
       }
     }
     if (this.mobileMedia?.matches && page === 'clip' && prevPage !== 'clip' && !this.inspector?.contains?.(document.activeElement)) {
@@ -5721,7 +6701,10 @@ export class Studio {
     if (enteringMobile) {
       const editing = field?.matches('input, textarea, select');
       this.mobilePage = editing && this.inspector.contains(field) ? 'clip'
-        : editing && this.library.contains(field) ? 'references' : this.focusPage ? 'focus' : 'viewer';
+        : editing && this.library.contains(field) ? 'references'
+        : this.focusPage ? 'focus'
+        : this.isStoryboardActive() ? 'storyboard'
+        : 'viewer';
     }
     this.syncPaneVisibility();
     this.renderMobile();
@@ -5753,7 +6736,8 @@ export class Studio {
       }
     }
     for (const [page, control] of Object.entries(this.mobileButtons))
-      control.setAttribute('aria-pressed', String(page === (this.mobilePage === 'focus' ? 'more' : this.mobilePage)));
+      control.setAttribute('aria-pressed', String(page === ((this.mobilePage === 'focus' || this.mobilePage === 'storyboard') ? 'more' : this.mobilePage)));
+    this.storyboardView?.syncMobileHeader?.();
     if (this.referencesSlotsBtn) {
       const slotsOpen = mobile ? this.mobilePage === 'references' : this.referencesVisible;
       this.referencesSlotsBtn.setAttribute('aria-expanded', String(slotsOpen));
@@ -5794,6 +6778,7 @@ export class Studio {
     if (referenceSection) page = 'assets';
     if (!FOCUS.includes(page)) return;
     this.closeToolsMenu?.();
+    this.closeAssistantsMenu?.();
     this.transport?.closeTimecodeInput?.();
     this.closeStageOverlays({restoreFocus: false});
     const active = typeof document !== 'undefined' ? document.activeElement : null;
@@ -5829,7 +6814,9 @@ export class Studio {
 
   backToViewer({keepExpanded = false, restoreFocus: shouldRestoreFocus = true} = {}) {
     const wasFocus = this.focusPage;
+    const wasStoryboard = Boolean(this.storyboardActive);
     this.closeToolsMenu?.();
+    this.closeAssistantsMenu?.();
     this.focusPage = null;
     if (this.storyboardActive) {
       this.storyboardActive = false;
@@ -5844,6 +6831,7 @@ export class Studio {
     }
     if (this.mobileMedia.matches) this.setMobilePage('viewer');
     this.renderNavigation();
+    if (wasStoryboard || this._playerDirty) this.refresh();
     if (wasFocus) {
       const origin = this._focusReturnEl;
       this._focusReturnEl = null;
@@ -5892,8 +6880,8 @@ export class Studio {
         return;
       }
     }
-    // On mobile Timeline page, tapping a clip selects it on the timeline without ejecting to the Clip tab.
-    if (this.mobileMedia?.matches && this.mobilePage === 'timeline' && target.kind === 'clip' && target.reveal !== true) {
+    // On mobile Timeline or Storyboard page, tapping a clip selects it without ejecting to the Clip tab.
+    if (this.mobileMedia?.matches && (this.mobilePage === 'timeline' || this.mobilePage === 'storyboard') && target.kind === 'clip' && target.reveal !== true) {
       this.refresh();
       return;
     }
@@ -6092,6 +7080,45 @@ export class Studio {
     this._sequencePlaylistCache = null;
   }
 
+  getPlaybackResolution() {
+    return normalizePlaybackResolution(this.layout?.playbackResolution);
+  }
+
+  setPlaybackResolution(resolution) {
+    const next = normalizePlaybackResolution(resolution);
+    const current = this.getPlaybackResolution();
+    if (this.layout) {
+      this.layout.playbackResolution = next;
+    } else {
+      this.layout = { playbackResolution: next };
+    }
+    if (next === current) {
+      if (this.sequencePlayer) this.sequencePlayer.playbackResolution = next;
+      return next;
+    }
+    this.saveLayout();
+    this.invalidateSequencePlaylist();
+    if (this.sequencePlayer) {
+      this.sequencePlayer.playbackResolution = next;
+    }
+    if (this._isSequenceMounted() && this.sequencePlayer) {
+      const playlist = this.currentSequencePlaylist();
+      if (playlist && playlist.segments.length > 0) {
+        this.showSequence(playlist);
+      }
+    }
+    return next;
+  }
+
+  _sequenceViewUrl(file, resolution = this.getPlaybackResolution()) {
+    const mode = normalizePlaybackResolution(resolution);
+    if (mode !== 'full') {
+      const proxyUrl = this._proxyViewUrl(file, mode);
+      if (proxyUrl) return proxyUrl;
+    }
+    return this.host?.viewUrl?.(file) ?? this._defaultViewUrl(file);
+  }
+
   currentSequencePlaylist() {
     const host = this.host ?? null;
     const editor = host?.editor ?? null;
@@ -6100,6 +7127,7 @@ export class Studio {
     const canCache = state == null || typeof editor?.editRevision === 'number';
     const stateVersion = typeof editor?.editRevision === 'number' ? editor.editRevision : null;
     const viewUrl = host?.viewUrl ?? null;
+    const playbackResolution = this.getPlaybackResolution();
     if (canCache) {
       const cache = this._sequencePlaylistCache;
       if (
@@ -6110,13 +7138,29 @@ export class Studio {
         && cache.stateVersion === stateVersion
         && cache.status === status
         && cache.viewUrl === viewUrl
+        && cache.playbackResolution === playbackResolution
       ) {
         return cache.playlist;
       }
     }
-    const playlist = buildSequencePlaylist(state, status, (file) => this.host?.viewUrl?.(file) ?? '');
+    const toFullUrl = (file) => this.host?.viewUrl?.(file) ?? this._defaultViewUrl(file);
+    const playlist = buildSequencePlaylist(
+      state,
+      status,
+      (file) => this._sequenceViewUrl(file, playbackResolution),
+      { fullViewUrl: toFullUrl },
+    );
     if (canCache) {
-      this._sequencePlaylistCache = {host, editor, state, stateVersion, status, viewUrl, playlist};
+      this._sequencePlaylistCache = {
+        host,
+        editor,
+        state,
+        stateVersion,
+        status,
+        viewUrl,
+        playbackResolution,
+        playlist,
+      };
     } else {
       this._sequencePlaylistCache = null;
     }
@@ -6413,6 +7457,7 @@ export class Studio {
 
   openToolsMenu({ initialFocus = 0 } = {}) {
     if (!this.toolsMenu || !this.toolsMenuButton || this.toolsMenuWrap?.hidden) return;
+    this.closeAssistantsMenu?.();
     this._toolsMenuBinding?.destroy?.({ restoreFocus: false });
     this._toolsMenuBinding = null;
     this.toolsMenu.hidden = false;
@@ -6473,6 +7518,431 @@ export class Studio {
   toggleToolsMenu() {
     if (this.toolsMenu?.hidden) this.openToolsMenu();
     else this.closeToolsMenu({ restoreFocus: true });
+  }
+
+  _buildAssistantsMenu() {
+    const ASSISTANT_GROUPS = [
+      {
+        label: 'Timeline & Cuts',
+        items: [
+          {
+            id: 'rough-cut',
+            icon: 'scissors',
+            title: 'Rough-Cut Advisor',
+            description: 'Analyze pacing, frozen seams & dead air',
+            run: () => this.openRoughCutAdvisor({ opener: this.assistantsMenuButton }),
+          },
+          {
+            id: 'cutaway',
+            icon: 'layers',
+            title: 'Cutaway / B-Roll Assistant',
+            description: 'Insert motivated reaction or prop layer',
+            run: () => this.openCutawayAssistant(),
+          },
+        ],
+      },
+      {
+        label: 'Continuity & Seams',
+        items: [
+          {
+            id: 'continuity-sheet',
+            icon: 'sections',
+            title: 'Continuity Sheet',
+            description: 'Contact sheet & storyboard report',
+            run: () => this.openContinuitySheet(this.assistantsMenuButton),
+          },
+          {
+            id: 'join-repair',
+            icon: 'wand',
+            title: 'AI Continuity Doctor',
+            description: 'Diagnose & repair clip join',
+            run: () => this.openJoinRepair(),
+          },
+          {
+            id: 'seam-inspector',
+            icon: 'eye',
+            title: 'Seam A/B Frame Inspector',
+            description: 'Compare outgoing & incoming seam frames',
+            run: () => this.openSeamInspector(),
+          },
+        ],
+      },
+      {
+        label: 'Audio & Text',
+        items: [
+          {
+            id: 'transcript-panel',
+            icon: 'text',
+            title: 'Transcript Panel',
+            description: 'Timed text & dialogue search',
+            run: () => this.openTranscriptPanel(),
+          },
+          {
+            id: 'beat-edit',
+            icon: 'audio',
+            title: 'Beat-Edit Controls',
+            description: 'Snap cuts to detected audio beats',
+            run: () => this.openBeatEditControls(),
+          },
+        ],
+      },
+      {
+        label: 'Snapshots',
+        items: [
+          {
+            id: 'checkpoint-diff',
+            icon: 'history',
+            title: 'Checkpoint Diff',
+            description: 'Compare & cherry-pick saved checkpoints',
+            run: () => this.openCheckpointDiff(),
+          },
+        ],
+      },
+    ];
+
+    this.assistantsMenuWrap = el('div', 'h3cx-assistants-wrap');
+    this.assistantsMenuButton = el('button', 'h3ct-button h3cx-assistants-btn');
+    this.assistantsMenuButton.type = 'button';
+    this.assistantsMenuButton.title = 'Open workflow assistants menu';
+    this.assistantsMenuButton.setAttribute('aria-haspopup', 'menu');
+    this.assistantsMenuButton.setAttribute('aria-expanded', 'false');
+    this.assistantsMenuButton.setAttribute('aria-controls', 'h3cx-assistants-menu');
+    this.assistantsMenuButton.append(icon('sparkles'), el('span', null, 'Assistants'), icon('chevron'));
+    this.assistantsMenuButton.addEventListener('click', (event) => {
+      event.stopPropagation?.();
+      this.toggleAssistantsMenu();
+    });
+    this.assistantsMenuButton.addEventListener('keydown', (event) => {
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        event.stopPropagation();
+        this.openAssistantsMenu({ initialFocus: 0 });
+      } else if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        event.stopPropagation();
+        this.openAssistantsMenu({ initialFocus: -1 });
+      } else if (event.key === 'Escape' && this.assistantsMenu && !this.assistantsMenu.hidden) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.closeAssistantsMenu({ restoreFocus: true });
+      }
+    });
+    this.assistantsMenuWrap.append(this.assistantsMenuButton);
+
+    this.assistantsMenu = el('div', 'h3cx-assistants-menu');
+    this.assistantsMenu.id = 'h3cx-assistants-menu';
+    this.assistantsMenu.setAttribute('role', 'menu');
+    this.assistantsMenu.setAttribute('aria-label', 'Workflow assistants');
+    this.assistantsMenu.hidden = true;
+    this.assistantsMenuItems = {};
+    this._assistantsMenuDefs = [];
+
+    ASSISTANT_GROUPS.forEach((group, groupIdx) => {
+      if (groupIdx > 0) {
+        const sep = el('div', 'h3cx-assistants-sep');
+        sep.setAttribute('role', 'presentation');
+        sep.setAttribute('aria-hidden', 'true');
+        this.assistantsMenu.append(sep);
+      }
+      const heading = el('div', 'h3cx-assistants-group-label', group.label);
+      heading.setAttribute('role', 'presentation');
+      this.assistantsMenu.append(heading);
+
+      for (const def of group.items) {
+        const item = el('button', 'h3ct-button h3cx-assistants-item');
+        item.type = 'button';
+        item.setAttribute('role', 'menuitem');
+        item.dataset.assistant = def.id;
+        const iconWrap = el('span', 'h3cx-assistants-item-icon');
+        iconWrap.setAttribute('aria-hidden', 'true');
+        iconWrap.append(icon(def.icon));
+        const meta = el('span', 'h3cx-assistants-item-meta');
+        const titleEl = el('span', 'h3cx-assistants-item-title', def.title);
+        const descEl = el('span', 'h3cx-assistants-item-desc', def.description);
+        const reasonEl = el('span', 'h3cx-assistants-item-reason', '');
+        reasonEl.hidden = true;
+        meta.append(titleEl, descEl, reasonEl);
+        item.append(iconWrap, meta);
+        item._descEl = descEl;
+        item._reasonEl = reasonEl;
+        item._def = def;
+        item.addEventListener('click', (event) => {
+          event.stopPropagation?.();
+          if (item.disabled) return;
+          this.closeAssistantsMenu({ restoreFocus: true });
+          def.run();
+        });
+        item.addEventListener('keydown', (event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault?.();
+            event.stopPropagation?.();
+            if (!item.disabled) item.click();
+          }
+        });
+        this.assistantsMenuItems[def.id] = item;
+        this._assistantsMenuDefs.push(def);
+        this.assistantsMenu.append(item);
+      }
+    });
+
+    const footer = el('div', 'h3cx-assistants-footer', 'Also searchable in Command Palette (Ctrl+/)');
+    footer.setAttribute('role', 'presentation');
+    this.assistantsMenu.append(footer);
+  }
+
+  assistantAvailability(id) {
+    const editor = this.host?.editor ?? null;
+    if (id === 'checkpoint-diff') {
+      if (!this.host) return { enabled: false, reason: 'Open a project to compare checkpoints.' };
+      return { enabled: true, reason: '' };
+    }
+    if (!editor) return { enabled: false, reason: 'Open a timeline to use this assistant.' };
+    let reason = '';
+    if (id === 'rough-cut') reason = editor.roughCutAdvisorDisabledReason?.() ?? (!(editor.state?.boxes?.length > 0) ? 'Add at least one clip to analyze rough-cut pacing.' : '');
+    else if (id === 'cutaway') reason = editor.cutawayAssistantDisabledReason?.() ?? '';
+    else if (id === 'continuity-sheet') reason = editor.continuitySheetDisabledReason?.() ?? (!(editor.state?.boxes?.length > 0) ? 'Add at least one clip to open the continuity sheet.' : '');
+    else if (id === 'join-repair') reason = editor.joinRepairDisabledReason?.() ?? '';
+    else if (id === 'seam-inspector') reason = editor.seamInspectorDisabledReason?.() ?? '';
+    else if (id === 'transcript-panel') reason = editor.transcriptPanelDisabledReason?.() ?? '';
+    else if (id === 'beat-edit') reason = editor.beatEditDisabledReason?.() ?? '';
+    return { enabled: !reason, reason };
+  }
+
+  openRoughCutAdvisor({ opener = null } = {}) {
+    const editor = this.host?.editor;
+    if (!editor) return null;
+    if (this.focusPage) this.backToViewer({ keepExpanded: Boolean(this.layout?.expanded), restoreFocus: false });
+    return editor.openRoughCutAdvisor?.({ opener: opener ?? this.assistantsMenuButton }) ?? null;
+  }
+
+  openCutawayAssistant(index) {
+    const editor = this.host?.editor;
+    if (!editor) return null;
+    if (this.focusPage) this.backToViewer({ keepExpanded: Boolean(this.layout?.expanded), restoreFocus: false });
+    return editor.openCutawayAssistant?.(index ?? editor.selected) ?? null;
+  }
+
+  openContinuitySheet(opener = null) {
+    const editor = this.host?.editor;
+    if (!editor) return null;
+    if (this.focusPage) this.backToViewer({ keepExpanded: Boolean(this.layout?.expanded), restoreFocus: false });
+    return editor.openContinuitySheet?.(opener ?? this.assistantsMenuButton) ?? null;
+  }
+
+  openJoinRepair() {
+    const editor = this.host?.editor;
+    if (!editor) return false;
+    if (this.focusPage) this.backToViewer({ keepExpanded: false, restoreFocus: false });
+    return editor.openJoinRepair?.() ?? false;
+  }
+
+  openSeamInspector(opts = {}) {
+    const editor = this.host?.editor;
+    if (!editor) return null;
+    if (this.focusPage) this.backToViewer({ keepExpanded: Boolean(this.layout?.expanded), restoreFocus: false });
+    return editor.openSeamInspector?.(opts) ?? null;
+  }
+
+  openTranscriptPanel() {
+    const editor = this.host?.editor;
+    if (!editor) return false;
+    if (this.focusPage) this.backToViewer({ keepExpanded: false, restoreFocus: false });
+    return editor.openTranscriptPanel?.() ?? false;
+  }
+
+  openBeatEditControls() {
+    const editor = this.host?.editor;
+    if (!editor) return false;
+    if (this.focusPage) this.backToViewer({ keepExpanded: false, restoreFocus: false });
+    return editor.openBeatEditControls?.() ?? false;
+  }
+
+  async openCheckpointDiff({ checkpointId = null } = {}) {
+    const host = this.host;
+    if (!host) return null;
+    const expectedPid = host.projectStore?.projectId ?? null;
+    const surfaceError = (err) => {
+      const msg = formatUserError(err, 'Could not compare checkpoint. Try again.');
+      if (this.projectActionNote) this.projectActionNote.textContent = msg;
+      this.showErrorNotice?.(msg);
+    };
+    try {
+      const { openCheckpointDiffModal, pickAndCompareSnapshotFile } = await import('./h3c_checkpoint_diff.mjs?v=91dae10e0260');
+      if (host !== this.host || (host.projectStore?.projectId ?? null) !== expectedPid) return null;
+      let targetId = checkpointId;
+      let targetCp = null;
+      if (!targetId && expectedPid) {
+        let list = Array.isArray(this._lastCheckpoints) ? this._lastCheckpoints : [];
+        if (typeof host.projectStore?.loadProject === 'function') {
+          list = (await host.projectStore.loadProject(expectedPid, { bind: false }))?.checkpoints ?? [];
+          if (host !== this.host || (host.projectStore?.projectId ?? null) !== expectedPid) return null;
+          this._lastCheckpoints = list;
+        }
+        if (list?.length) {
+          targetCp = list[0];
+          targetId = targetCp.id;
+        }
+      }
+      if (targetId && typeof host.projectStore?.loadCheckpoint === 'function') {
+        const loaded = await host.projectStore.loadCheckpoint(targetId);
+        if (host !== this.host || (host.projectStore?.projectId ?? null) !== expectedPid) return null;
+        if (!loaded) throw new Error('Checkpoint not found.');
+        return openCheckpointDiffModal({
+          studio: this,
+          host,
+          snapshotLabel: loaded.name || targetCp?.name || 'Checkpoint',
+          snapshotTimeline: loaded.timeline || {},
+          snapshotActiveTakes: loaded.active_takes ?? targetCp?.active_takes ?? null,
+          snapshotKind: loaded.kind || targetCp?.kind || 'manual',
+          checkpointId: targetId,
+        });
+      }
+      pickAndCompareSnapshotFile({
+        onLoaded: ({ label, timeline, activeTakes }) => {
+          if (host !== this.host || (host.projectStore?.projectId ?? null) !== expectedPid) return;
+          openCheckpointDiffModal({
+            studio: this,
+            host,
+            snapshotLabel: label,
+            snapshotTimeline: timeline,
+            snapshotActiveTakes: activeTakes,
+            checkpointId: null,
+          });
+        },
+        onError: (err) => surfaceError(err),
+      });
+      return true;
+    } catch (err) {
+      if (host !== this.host || (host.projectStore?.projectId ?? null) !== expectedPid) return null;
+      surfaceError(err);
+      return null;
+    }
+  }
+
+  _syncAssistantsMenuItems() {
+    for (const def of this._assistantsMenuDefs ?? []) {
+      const item = this.assistantsMenuItems?.[def.id];
+      if (!item) continue;
+      const { enabled, reason } = this.assistantAvailability(def.id);
+      item.disabled = !enabled;
+      item.setAttribute('aria-disabled', String(!enabled));
+      item.title = enabled ? def.description : reason;
+      if (item._reasonEl) {
+        setText(item._reasonEl, enabled ? '' : reason);
+        item._reasonEl.hidden = enabled || !reason;
+      }
+    }
+  }
+
+  _positionAssistantsMenu() {
+    const menu = this.assistantsMenu;
+    const trigger = this.assistantsMenuButton;
+    if (!menu || !trigger || menu.hidden) return;
+    const triggerRect = trigger.getBoundingClientRect?.();
+    if (!triggerRect) return;
+    menu.style.maxHeight = '';
+    const rootRect = this.root?.getBoundingClientRect?.() ?? { left: 0, top: 0, width: 0, height: 0 };
+    const menuRect = menu.getBoundingClientRect?.();
+    const rootW = Number(rootRect.width) || Number(globalThis.window?.innerWidth) || 0;
+    const rootH = Number(rootRect.height) || Number(globalThis.window?.innerHeight) || 0;
+    const menuW = Math.max(menuRect?.width || 0, menu.offsetWidth || 0, 300);
+    const menuH = Math.max(menuRect?.height || 0, menu.offsetHeight || 0, 0);
+    const gap = 6;
+    const pad = 8;
+    let left = triggerRect.left - rootRect.left;
+    if (rootW > 0) {
+      left = Math.max(pad, Math.min(left, rootW - menuW - pad));
+    } else {
+      left = Math.max(0, left);
+    }
+    const belowTop = triggerRect.bottom - rootRect.top + gap;
+    const spaceBelow = rootH > 0 ? Math.max(0, rootH - belowTop - pad) : menuH;
+    const spaceAbove = Math.max(0, triggerRect.top - rootRect.top - gap - pad);
+    let top = belowTop;
+    if (rootH > 0 && menuH > 0 && belowTop + menuH > rootH - pad) {
+      if (spaceAbove >= spaceBelow && spaceAbove >= 160) {
+        const clampedH = Math.min(menuH, Math.floor(spaceAbove));
+        if (clampedH < menuH) menu.style.maxHeight = `${clampedH}px`;
+        top = Math.max(pad, triggerRect.top - rootRect.top - clampedH - gap);
+      } else if (spaceBelow >= 160) {
+        menu.style.maxHeight = `${Math.floor(spaceBelow)}px`;
+        top = belowTop;
+      } else {
+        top = Math.max(pad, rootH - menuH - pad);
+      }
+    } else {
+      top = Math.max(0, belowTop);
+    }
+    menu.style.left = `${Math.round(left)}px`;
+    menu.style.top = `${Math.round(top)}px`;
+    menu.style.right = 'auto';
+  }
+
+  openAssistantsMenu({ initialFocus = 0 } = {}) {
+    if (!this.assistantsMenu || !this.assistantsMenuButton) return;
+    this.closeToolsMenu?.();
+    this._assistantsMenuBinding?.destroy?.({ restoreFocus: false });
+    this._assistantsMenuBinding = null;
+    this._syncAssistantsMenuItems();
+    this.assistantsMenu.hidden = false;
+    this._positionAssistantsMenu();
+    const items = (this._assistantsMenuDefs ?? [])
+      .map((def) => this.assistantsMenuItems?.[def.id])
+      .filter((item) => item && !item.hidden);
+    const enabledItems = items.filter((item) => !item.disabled);
+    const resolvedInitial = initialFocus < 0 ? Math.max(0, enabledItems.length + initialFocus) : initialFocus;
+    this._assistantsMenuBinding = bindMenuPopover({
+      menu: this.assistantsMenu,
+      trigger: this.assistantsMenuButton,
+      items,
+      itemRole: 'menuitem',
+      label: 'Workflow assistants',
+      initialFocus: resolvedInitial,
+      onClose: ({ restoreFocus } = {}) => this.closeAssistantsMenu({ restoreFocus }),
+    });
+    if (!this._onAssistantsMenuOutside) {
+      this._onAssistantsMenuOutside = (event) => {
+        const target = event?.target;
+        if (target === this.assistantsMenuButton || this.assistantsMenuWrap?.contains?.(target)
+          || target === this.assistantsMenu || this.assistantsMenu?.contains?.(target)) return;
+        this.closeAssistantsMenu();
+      };
+      document.addEventListener?.('pointerdown', this._onAssistantsMenuOutside, true);
+    }
+    if (!this._onAssistantsMenuReposition) {
+      this._onAssistantsMenuReposition = () => {
+        if (!this.assistantsMenu || this.assistantsMenu.hidden) return;
+        if (this.isTimelineMinimized?.()) {
+          this.closeAssistantsMenu();
+          return;
+        }
+        this._positionAssistantsMenu();
+      };
+      this.trackToolbar?.addEventListener?.('scroll', this._onAssistantsMenuReposition, { passive: true });
+      globalThis.window?.addEventListener?.('resize', this._onAssistantsMenuReposition);
+    }
+  }
+
+  closeAssistantsMenu({ restoreFocus = false } = {}) {
+    if (this._onAssistantsMenuOutside) {
+      document.removeEventListener?.('pointerdown', this._onAssistantsMenuOutside, true);
+      this._onAssistantsMenuOutside = null;
+    }
+    if (this._onAssistantsMenuReposition) {
+      this.trackToolbar?.removeEventListener?.('scroll', this._onAssistantsMenuReposition);
+      globalThis.window?.removeEventListener?.('resize', this._onAssistantsMenuReposition);
+      this._onAssistantsMenuReposition = null;
+    }
+    this._assistantsMenuBinding?.destroy?.({ restoreFocus: false });
+    this._assistantsMenuBinding = null;
+    if (this.assistantsMenu) this.assistantsMenu.hidden = true;
+    this.assistantsMenuButton?.setAttribute?.('aria-expanded', 'false');
+    if (restoreFocus && this.assistantsMenuButton?.isConnected !== false) this.assistantsMenuButton?.focus?.();
+  }
+
+  toggleAssistantsMenu() {
+    if (this.assistantsMenu?.hidden) this.openAssistantsMenu();
+    else this.closeAssistantsMenu({ restoreFocus: true });
   }
 
   capabilities() {
@@ -7280,7 +8750,7 @@ export class Studio {
     const deliveryQueueHead = el('div', 'h3cx-export-queue-head');
     const deliveryQueueTitleWrap = el('div', 'h3cx-export-queue-title-wrap');
     const deliveryQueueTitle = el('h3', 'h3cx-export-queue-title', 'Render Queue');
-    const deliveryQueueCount = el('span', 'h3cx-export-queue-count', '0');
+    const deliveryQueueCount = el('span', 'h3cx-export-queue-count', 'Loading…');
     deliveryQueueTitleWrap.append(deliveryQueueTitle, deliveryQueueCount);
     const deliveryQueueControls = el('div', 'h3cx-export-queue-controls');
     const addToQueueBtn = button('Add to Queue', 'Add the current delivery settings to the server render queue', () => {});
@@ -7289,10 +8759,22 @@ export class Studio {
     renderAllBtn.setAttribute('data-delivery-queue-start', 'true');
     deliveryQueueControls.append(addToQueueBtn, renderAllBtn);
     deliveryQueueHead.append(deliveryQueueTitleWrap, deliveryQueueControls);
+    const deliveryQueueErrorBanner = el('div', 'h3cx-export-queue-error-banner');
+    deliveryQueueErrorBanner.setAttribute('role', 'alert');
+    deliveryQueueErrorBanner.setAttribute('data-delivery-queue-error', 'true');
+    deliveryQueueErrorBanner.hidden = true;
+    const deliveryQueueErrorText = el('span', 'h3cx-export-queue-error-banner-text', '');
+    const deliveryQueueRetryPollBtn = button('Retry now', 'Retry refreshing the Render Queue status immediately', () => {});
+    deliveryQueueRetryPollBtn.setAttribute('data-delivery-queue-retry-poll', 'true');
+    deliveryQueueErrorBanner.append(deliveryQueueErrorText, deliveryQueueRetryPollBtn);
+    const deliveryQueueLoading = el('p', 'h3cx-export-queue-loading', 'Loading render queue…');
+    deliveryQueueLoading.setAttribute('data-delivery-queue-loading', 'true');
+    deliveryQueueLoading.hidden = true;
     const deliveryQueueEmpty = el('p', 'h3cx-export-queue-empty', 'Queue multiple formats, loudness targets, or ranges to encode sequentially.');
+    deliveryQueueEmpty.hidden = true;
     const deliveryQueueList = el('ul', 'h3cx-export-queue-list');
     deliveryQueueList.setAttribute('aria-label', 'Delivery render queue');
-    deliveryQueueSection.append(deliveryQueueHead, deliveryQueueEmpty, deliveryQueueList);
+    deliveryQueueSection.append(deliveryQueueHead, deliveryQueueErrorBanner, deliveryQueueLoading, deliveryQueueEmpty, deliveryQueueList);
 
     videoPanel.append(scopeField, videoGrid, stemsRow, deliveryQueueSection);
 
@@ -7598,6 +9080,9 @@ export class Studio {
         } else if (isExportBlocked()) {
           displayText = buildReadinessMessages().hint;
           displayError = false;
+        } else if (activeTab === 'video' && queueRunning) {
+          displayText = 'Render Queue is encoding. Export video will re-enable when active queue jobs finish.';
+          displayError = false;
         }
       }
       if (!displayText) {
@@ -7723,18 +9208,15 @@ export class Studio {
     let cancelExportBtn;
     let closeBtn;
 
+    const queueController = this._getDeliveryQueueController();
     let queueJobs = [];
     let queueRunning = false;
+    let queueLoading = false;
+    let queueLoaded = false;
+    let queuePollError = '';
     let queueActionBusy = false;
-    let queuePollTimer = null;
-
-    const currentSequenceName = () => {
-      if (typeof host.sequenceName === 'function') {
-        const s = host.sequenceName();
-        if (s) return s;
-      }
-      return editor?.status?.name || host.node?.widgets?.find?.((w) => w.name === 'name')?.value || '';
-    };
+    let queueManualRetrying = false;
+    let queuePendingJobActions = new Map();
 
     const formatQueueProfileLabel = (spec) => {
       if (!spec || typeof spec !== 'object') return 'Video delivery';
@@ -7772,203 +9254,177 @@ export class Studio {
       const queuedCount = queueJobs.filter((j) => j?.state === 'queued').length;
       const runningCount = queueJobs.filter((j) => j?.state === 'running').length;
       const totalCount = queueJobs.length;
-      setText(
-        deliveryQueueCount,
-        runningCount > 0
-          ? `${runningCount} running · ${queuedCount} queued`
-          : (queuedCount > 0 ? `${queuedCount} queued` : String(totalCount)),
-      );
+      if (queueLoading && !queueLoaded) {
+        setText(deliveryQueueCount, 'Loading…');
+      } else if (!queueLoaded && Boolean(queuePollError)) {
+        setText(deliveryQueueCount, '—');
+      } else {
+        setText(
+          deliveryQueueCount,
+          runningCount > 0
+            ? `${runningCount} running · ${queuedCount} queued`
+            : (queuedCount > 0 ? `${queuedCount} queued` : String(totalCount)),
+        );
+      }
+      deliveryQueueRetryPollBtn.disabled = queueManualRetrying;
+      deliveryQueueRetryPollBtn.setAttribute?.('aria-busy', String(queueManualRetrying));
+      setText(deliveryQueueRetryPollBtn, queueManualRetrying ? 'Retrying…' : 'Retry now');
       const exportBlocked = isExportBlocked();
       addToQueueBtn.disabled = queueActionBusy || exportBlocked || typeof host.enqueueDeliveryJob !== 'function';
-      renderAllBtn.disabled = queueActionBusy || queueRunning || queuedCount === 0 || typeof host.startDeliveryQueue !== 'function';
-    };
-
-    const scheduleQueuePoll = () => {
-      if (queuePollTimer != null) {
-        clearTimeout(queuePollTimer);
-        queuePollTimer = null;
+      renderAllBtn.disabled = (queueLoading && !queueLoaded) || queueActionBusy || queueRunning || queuedCount === 0 || typeof host.startDeliveryQueue !== 'function';
+      const cancelButtons = deliveryQueueList.querySelectorAll?.('[data-delivery-queue-cancel]') ?? [];
+      for (const btn of cancelButtons) {
+        const jid = btn.getAttribute?.('data-delivery-queue-cancel') || '';
+        const job = queueJobs.find((j) => String(j?.id ?? '') === jid);
+        const pending = queuePendingJobActions.get(jid) === 'cancel';
+        btn.disabled = Boolean(job?.cancel_requested || pending);
+        btn.setAttribute?.('aria-busy', String(Boolean(pending)));
+        setText(btn, (job?.cancel_requested || pending) ? 'Cancelling…' : 'Cancel');
       }
-      if (dialogClosed) return;
-      const hasActive = queueRunning || queueJobs.some((j) => j?.state === 'running');
-      if (!hasActive || typeof host.listDeliveryQueue !== 'function') return;
-      queuePollTimer = setTimeout(() => {
-        queuePollTimer = null;
-        if (!dialogClosed) refreshDeliveryQueue();
-      }, 2000);
+      const retryButtons = deliveryQueueList.querySelectorAll?.('[data-delivery-queue-retry]') ?? [];
+      for (const btn of retryButtons) {
+        const jid = btn.getAttribute?.('data-delivery-queue-retry') || '';
+        const pending = queuePendingJobActions.get(jid) === 'retry';
+        btn.disabled = Boolean(pending);
+        btn.setAttribute?.('aria-busy', String(Boolean(pending)));
+        setText(btn, pending ? 'Retrying…' : 'Retry');
+      }
     };
 
     const renderDeliveryQueue = () => {
+      const showInitialLoading = queueLoading && !queueLoaded;
+      const showInitialError = !queueLoaded && Boolean(queuePollError);
+      deliveryQueueErrorBanner.hidden = !queuePollError;
+      setText(deliveryQueueErrorText, queuePollError || '');
+      deliveryQueueLoading.hidden = !showInitialLoading;
       deliveryQueueList.textContent = '';
-      deliveryQueueEmpty.hidden = queueJobs.length > 0;
-      for (const job of queueJobs) {
-        const li = el('li', 'h3cx-export-queue-item');
-        li.setAttribute('data-job-id', String(job.id || ''));
-        li.setAttribute('data-job-state', String(job.state || ''));
-        const meta = el('div', 'h3cx-export-queue-meta');
-        const primary = el('div', 'h3cx-export-queue-primary');
-        const titleSpan = el('span', null, formatQueueProfileLabel(job.delivery_spec));
-        const badge = el('span', 'h3cx-export-queue-badge', formatQueueStateLabel(job.state));
-        badge.setAttribute('data-state', String(job.state || 'queued'));
-        primary.append(titleSpan, badge);
-        const detailParts = [
-          formatQueueLoudnessLabel(job.delivery_spec),
-          formatQueueRangeLabel(job.delivery_spec),
-        ];
-        if (job.delivery_spec?.export_stems) detailParts.push('Stems');
-        if (job.delivery_spec?.export_subtitles) detailParts.push('Subtitles');
-        const details = el('span', 'h3cx-export-queue-details', detailParts.join(' · '));
-        meta.append(primary, details);
-        if (job.error) {
-          meta.append(el('span', 'h3cx-export-queue-error', formatUserError(job.error, 'Delivery encode failed.')));
-        }
-        const itemActions = el('div', 'h3cx-export-queue-item-actions');
-        if (job.state === 'succeeded' && job.output) {
-          const outLinks = deliveryLinksFrom(job.output);
-          for (const item of outLinks) {
-            const a = renderLink(item.label, item.fileObj, item.fallbackName);
-            if (a) {
-              a.setAttribute('data-delivery-queue-download', String(job.id || ''));
-              itemActions.append(a);
+      deliveryQueueEmpty.hidden = showInitialLoading || showInitialError || queueJobs.length > 0;
+      if (!showInitialLoading) {
+        for (const job of queueJobs) {
+          const jobId = String(job.id || '');
+          const pendingAction = queuePendingJobActions.get(jobId) || '';
+          const li = el('li', 'h3cx-export-queue-item');
+          li.setAttribute('data-job-id', jobId);
+          li.setAttribute('data-job-state', String(job.state || ''));
+          const meta = el('div', 'h3cx-export-queue-meta');
+          const primary = el('div', 'h3cx-export-queue-primary');
+          const titleSpan = el('span', null, formatQueueProfileLabel(job.delivery_spec));
+          const badge = el('span', 'h3cx-export-queue-badge', formatQueueStateLabel(job.state));
+          badge.setAttribute('data-state', String(job.state || 'queued'));
+          primary.append(titleSpan, badge);
+          const detailParts = [
+            formatQueueLoudnessLabel(job.delivery_spec),
+            formatQueueRangeLabel(job.delivery_spec),
+          ];
+          if (job.delivery_spec?.export_stems) detailParts.push('Stems');
+          if (job.delivery_spec?.export_subtitles) detailParts.push('Subtitles');
+          const details = el('span', 'h3cx-export-queue-details', detailParts.join(' · '));
+          meta.append(primary, details);
+          if (job.error) {
+            meta.append(el('span', 'h3cx-export-queue-error', formatUserError(job.error, 'Delivery encode failed.')));
+          }
+          const itemActions = el('div', 'h3cx-export-queue-item-actions');
+          if (job.state === 'succeeded' && job.output) {
+            const outLinks = deliveryLinksFrom(job.output);
+            for (const item of outLinks) {
+              const a = renderLink(item.label, item.fileObj, item.fallbackName);
+              if (a) {
+                a.setAttribute('data-delivery-queue-download', jobId);
+                itemActions.append(a);
+              }
             }
           }
-        }
-        if (job.state === 'queued' || job.state === 'running') {
-          const cancelJobBtn = button(
-            job.cancel_requested ? 'Cancelling…' : 'Cancel',
-            job.state === 'running' ? 'Cancel active delivery encode' : 'Remove job from render queue',
-            async () => {
-              if (typeof host.cancelDeliveryJob !== 'function') return;
-              queueActionBusy = true;
-              updateQueueControlsState();
-              try {
-                const res = await host.cancelDeliveryJob(job.id);
-                if (dialogClosed) return;
-                if (!res || res.ok === false) {
-                  setTabStatus('video', formatUserError(res?.error, 'Could not cancel delivery job.'), {error: true});
+          if (job.state === 'queued' || job.state === 'running') {
+            const isCancelling = Boolean(job.cancel_requested) || pendingAction === 'cancel';
+            const cancelJobBtn = button(
+              isCancelling ? 'Cancelling…' : 'Cancel',
+              job.state === 'running' ? 'Cancel active delivery encode' : 'Remove job from render queue',
+              async () => {
+                if (cancelJobBtn.disabled || queueController.isJobPending(jobId)) return;
+                const res = await queueController.cancelJob(job.id);
+                if (dialogClosed || !res) return;
+                if (res.ok === false) {
+                  setTabStatus('video', res.error, {error: true});
+                }
+              },
+            );
+            cancelJobBtn.setAttribute('data-delivery-queue-cancel', jobId);
+            cancelJobBtn.setAttribute('aria-busy', String(pendingAction === 'cancel'));
+            cancelJobBtn.disabled = isCancelling;
+            itemActions.append(cancelJobBtn);
+          }
+          if (job.state === 'failed' || job.state === 'cancelled') {
+            const isRetrying = pendingAction === 'retry';
+            const retryJobBtn = button(
+              isRetrying ? 'Retrying…' : 'Retry',
+              'Re-enqueue and encode this delivery job',
+              async () => {
+                if (retryJobBtn.disabled || queueController.isJobPending(jobId)) return;
+                const res = await queueController.retryJob(job.id);
+                if (dialogClosed || !res) return;
+                if (res.ok === false) {
+                  setTabStatus('video', res.error, {error: true});
                 } else {
-                  await refreshDeliveryQueue();
+                  setTabStatus('video', 'Re-queued delivery job.', {error: false});
                 }
-              } finally {
-                if (!dialogClosed) {
-                  queueActionBusy = false;
-                  updateQueueControlsState();
-                  updateBusyState();
-                }
-              }
-            },
-          );
-          cancelJobBtn.setAttribute('data-delivery-queue-cancel', String(job.id || ''));
-          cancelJobBtn.disabled = Boolean(job.cancel_requested);
-          itemActions.append(cancelJobBtn);
+              },
+            );
+            retryJobBtn.setAttribute('data-delivery-queue-retry', jobId);
+            retryJobBtn.setAttribute('aria-busy', String(isRetrying));
+            retryJobBtn.disabled = isRetrying;
+            itemActions.append(retryJobBtn);
+          }
+          li.append(meta, itemActions);
+          deliveryQueueList.append(li);
         }
-        if (job.state === 'failed' || job.state === 'cancelled') {
-          const retryJobBtn = button('Retry', 'Re-enqueue and encode this delivery job', async () => {
-            if (typeof host.retryDeliveryJob !== 'function') return;
-            queueActionBusy = true;
-            updateQueueControlsState();
-            try {
-              const res = await host.retryDeliveryJob(job.id, {start: true});
-              if (dialogClosed) return;
-              if (!res || res.ok === false) {
-                setTabStatus('video', formatUserError(res?.error, 'Could not retry delivery job.'), {error: true});
-              } else {
-                setTabStatus('video', 'Re-queued delivery job.', {error: false});
-                await refreshDeliveryQueue();
-              }
-            } finally {
-              if (!dialogClosed) {
-                queueActionBusy = false;
-                updateQueueControlsState();
-                updateBusyState();
-              }
-            }
-          });
-          retryJobBtn.setAttribute('data-delivery-queue-retry', String(job.id || ''));
-          itemActions.append(retryJobBtn);
-        }
-        li.append(meta, itemActions);
-        deliveryQueueList.append(li);
       }
       updateQueueControlsState();
-      scheduleQueuePoll();
     };
 
-    const refreshDeliveryQueue = async () => {
-      if (dialogClosed || typeof host.listDeliveryQueue !== 'function') {
-        renderDeliveryQueue();
-        return;
+    const applyQueueControllerState = (state) => {
+      if (dialogClosed || !state) return;
+      const wasRunning = queueRunning;
+      queueJobs = Array.isArray(state.jobs) ? state.jobs : [];
+      queueRunning = Boolean(state.running);
+      queueLoading = Boolean(state.loading);
+      queueLoaded = Boolean(state.loaded);
+      queuePollError = state.pollError || '';
+      queueActionBusy = Boolean(state.globalActionBusy);
+      queueManualRetrying = Boolean(state.manualRetrying);
+      queuePendingJobActions = state.pendingJobActions instanceof Map ? state.pendingJobActions : new Map();
+      if (wasRunning && !queueRunning && tabState.video.text === 'Render Queue started. Encoding queued jobs sequentially…') {
+        tabState.video.text = '';
       }
-      try {
-        const res = await host.listDeliveryQueue(currentSequenceName());
-        if (dialogClosed) return;
-        if (res && res.ok !== false && Array.isArray(res.jobs)) {
-          queueJobs = res.jobs;
-          queueRunning = Boolean(res.running) || queueJobs.some((j) => j?.state === 'running');
-          renderDeliveryQueue();
-          updateBusyState();
-        }
-      } catch {
-        // Ignore transient network errors during background refresh
-      }
+      renderDeliveryQueue();
+      if (typeof updateBusyState === 'function') updateBusyState();
     };
+
+    deliveryQueueRetryPollBtn.addEventListener('click', () => {
+      if (deliveryQueueRetryPollBtn.disabled) return;
+      void queueController.refresh({manual: true});
+    });
 
     addToQueueBtn.addEventListener('click', async () => {
       if (addToQueueBtn.disabled || typeof host.enqueueDeliveryJob !== 'function') return;
       const opts = collectOptions();
-      queueActionBusy = true;
-      updateQueueControlsState();
-      try {
-        const res = await host.enqueueDeliveryJob(opts);
-        if (dialogClosed) return;
-        if (!res || res.ok === false) {
-          setTabStatus('video', formatUserError(res?.error, 'Could not add delivery job to queue.'), {error: true});
-          return;
-        }
-        const added = Array.isArray(res.jobs) ? res.jobs : (res.job ? [res.job] : []);
-        if (added.length) {
-          const existingIds = new Set(queueJobs.map((j) => j.id));
-          for (const item of added) {
-            if (!existingIds.has(item.id)) queueJobs = [...queueJobs, item];
-          }
-        }
-        queueRunning = Boolean(res.running) || queueRunning;
-        setTabStatus('video', `Added ${formatQueueProfileLabel(added[0]?.delivery_spec || opts)} to Render Queue.`, {error: false});
-        renderDeliveryQueue();
-        await refreshDeliveryQueue();
-      } finally {
-        if (!dialogClosed) {
-          queueActionBusy = false;
-          updateQueueControlsState();
-          updateBusyState();
-        }
+      const res = await queueController.enqueue(opts);
+      if (dialogClosed || !res) return;
+      if (res.ok === false) {
+        setTabStatus('video', res.error, {error: true});
+        return;
       }
+      setTabStatus('video', `Added ${formatQueueProfileLabel(res.added?.[0]?.delivery_spec || opts)} to Render Queue.`, {error: false});
     });
 
     renderAllBtn.addEventListener('click', async () => {
       if (renderAllBtn.disabled || typeof host.startDeliveryQueue !== 'function') return;
-      queueActionBusy = true;
-      updateQueueControlsState();
-      try {
-        const res = await host.startDeliveryQueue({sequence: currentSequenceName()});
-        if (dialogClosed) return;
-        if (!res || res.ok === false) {
-          setTabStatus('video', formatUserError(res?.error, 'Could not start Render Queue.'), {error: true});
-          return;
-        }
-        if (Array.isArray(res.jobs)) {
-          queueJobs = res.jobs;
-        }
-        queueRunning = Boolean(res.running) || queueJobs.some((j) => j?.state === 'running');
-        setTabStatus('video', 'Render Queue started. Encoding queued jobs sequentially…', {error: false});
-        renderDeliveryQueue();
-        updateBusyState();
-      } finally {
-        if (!dialogClosed) {
-          queueActionBusy = false;
-          updateQueueControlsState();
-          updateBusyState();
-        }
+      const res = await queueController.start();
+      if (dialogClosed || !res) return;
+      if (res.ok === false) {
+        setTabStatus('video', res.error, {error: true});
+        return;
       }
+      setTabStatus('video', 'Render Queue started. Encoding queued jobs sequentially…', {error: false});
     });
 
     const activePrimaryButton = () => ({
@@ -8616,38 +10072,12 @@ export class Studio {
       else dialog.remove?.();
     });
 
+    const unsubscribeQueue = queueController.subscribe(applyQueueControllerState);
     this.exportDialog = dialog;
     this._exportDialogSync = (status) => syncFromStatus(status);
-    this._exportDialogQueueSync = (detail) => {
-      if (dialogClosed) return;
-      if (detail && typeof detail === 'object') {
-        if (typeof detail.running === 'boolean') {
-          queueRunning = detail.running;
-        }
-        if (detail.job && typeof detail.job === 'object') {
-          const seq = currentSequenceName();
-          if (!seq || !detail.job.sequence || detail.job.sequence === seq) {
-            const idx = queueJobs.findIndex((j) => j.id === detail.job.id);
-            if (idx >= 0) {
-              queueJobs = queueJobs.map((j, i) => (i === idx ? detail.job : j));
-            } else {
-              queueJobs = [...queueJobs, detail.job];
-            }
-            renderDeliveryQueue();
-            updateBusyState();
-            return;
-          }
-        }
-      }
-      refreshDeliveryQueue();
-    };
     this._exportDialogCleanup = () => {
       dialogClosed = true;
-      if (queuePollTimer != null) {
-        clearTimeout(queuePollTimer);
-        queuePollTimer = null;
-      }
-      this._exportDialogQueueSync = null;
+      unsubscribeQueue();
       for (const state of Object.values(tabState)) {
         const ctrl = state.controller;
         state.controller = null;
@@ -8656,8 +10086,8 @@ export class Studio {
       }
       tablistController?.destroy();
     };
-    renderDeliveryQueue();
-    refreshDeliveryQueue();
+    applyQueueControllerState(queueController.getState());
+    void queueController.refresh();
     const initialFocusTarget = initialTab === 'interchange'
       ? interchangeFormatSelect
       : initialTab === 'stems'
@@ -8686,7 +10116,8 @@ export class Studio {
   }
 
   notifyDeliveryQueueUpdated(detail) {
-    this._exportDialogQueueSync?.(detail);
+    if (!this.host || this.root?.hidden) return;
+    this._getDeliveryQueueController().applyDetail(detail);
   }
 
   refresh() {
@@ -9096,7 +10527,7 @@ export class Studio {
     const target = this._resolveActiveLive(this.host?.watch?.() ?? null) ?? this._livePipLastTarget;
     const editor = this.host?.editor;
     if (this.isTimelineExpanded?.()) this.setTimelineExpanded(false);
-    if (this.focusPage) this.backToViewer();
+    if (this.focusPage || this.isStoryboardActive?.()) this.backToViewer();
     else if (this.mobileMedia?.matches && this.mobilePage !== 'viewer') this.setMobilePage('viewer');
     if (target && editor) {
       const idx = editor.state?.boxes?.findIndex?.((b) => b.id === target.id) ?? -1;
@@ -9325,7 +10756,11 @@ export class Studio {
     this.applyTimelineExpanded();
     this.applyTimelineMinimized();
     this.applyLaneView();
-    this.host.editor.setShortcutMode?.(this.shortcutMode());
+    if (typeof this.host.editor.setShortcutPrefs === 'function') {
+      this.host.editor.setShortcutPrefs(this.getShortcutPrefs());
+    } else {
+      this.host.editor.setShortcutMode?.(this.shortcutMode());
+    }
     if (this.host.editor.expandedTimeline) {
       this.host.editor.expandedTimeline.onAutoZoomCheck = () => {
         if (!this.isTimelineExpanded() || this.layout.expandedZoom != null || !this.host?.editor) return;
@@ -9363,6 +10798,7 @@ export class Studio {
     this._stopReverseShuttle?.();
     this._clearRegionPlayback?.();
     this.closeToolsMenu?.();
+    this.closeAssistantsMenu?.();
     this.transport?.closeTimecodeInput?.();
     this._resetLivePip?.();
     this._hideStageMaskPreview?.();
@@ -10634,6 +12070,7 @@ export class Studio {
   }
 
   destroy() {
+    this._deliveryQueueController?.stop?.();
     this.close?.();
     this._clearStageMaskImageCache?.();
     this._stageMaskResizeObserver?.disconnect?.();
@@ -10717,12 +12154,14 @@ export class Studio {
   }
 
   key(event) {
-    const shortcutMode = typeof this.shortcutMode === 'function'
-      ? this.shortcutMode()
-      : normalizeShortcutMode(this.shortcutPrefs?.mode);
+    const shortcutPrefs = typeof this.getShortcutPrefs === 'function'
+      ? this.getShortcutPrefs()
+      : resolvePrefsInput(this.shortcutPrefs);
+    const shortcutMode = shortcutPrefs.mode;
     if (this.shortcutsDialog?.open || this.shortcutsModal?.isOpen) {
       event.stopPropagation();
-      if (event.key === 'Escape' || (event.target !== this.shortcutsModal?.searchInput && matchesCharacterShortcut(event, 'help', shortcutMode))) {
+      if (this.shortcutsModal?.isCapturing?.()) return;
+      if (event.key === 'Escape' || (event.target !== this.shortcutsModal?.searchInput && matchesActionShortcut(event, 'help', shortcutPrefs, 'studio'))) {
         event.preventDefault();
         this.closeShortcutsDialog();
       }
@@ -10795,24 +12234,6 @@ export class Studio {
       || hasOpenOverlayModal(this, event),
     );
     const lower = String(event.key ?? '').toLowerCase();
-    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && lower === 'f') {
-      const onHiddenMobileTab = Boolean(this.mobileMedia?.matches && this.mobilePage !== 'timeline');
-      if (!inModal && !this.focusPage && !onHiddenMobileTab && this.host?.editor?.timelineIndex) {
-        event.preventDefault();
-        event.stopPropagation();
-        if (this.layout?.minimized) this.setTimelineMinimized(false);
-        this.host.editor.timelineIndex.focusSearch({ openDrawer: true });
-        return;
-      }
-    }
-    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && lower === 'k') {
-      if (!editable && !inModal && this.host && !this.host.project && this.host.editor?.host?.projectAttached !== true) {
-        event.preventDefault();
-        event.stopPropagation();
-        this.openLibrary();
-        return;
-      }
-    }
     if (event.key === 'Escape') {
       const inExternalModal = Boolean(
         this.historyDialog?.open
@@ -10837,6 +12258,8 @@ export class Studio {
         return;
       } else if (this.host?.editor?.cast?.activePopover) {
         this.host.editor.cast.closePopover?.({restoreFocus: true});
+      } else if (this.assistantsMenu && !this.assistantsMenu.hidden) {
+        this.closeAssistantsMenu({ restoreFocus: true });
       } else if (!this.toolsMenu?.hidden) {
         this.closeToolsMenu({ restoreFocus: true });
       } else if (!this.exportMenu?.hidden) {
@@ -10888,50 +12311,226 @@ export class Studio {
       else this.close();
       return;
     }
-    const action = historyShortcut(event);
+    // Keep Ctrl/Cmd+Z and Ctrl/Cmd+Y inside text-undo fields so native text undo never leaks to ComfyUI canvas undo.
+    if (editable && (event.ctrlKey || event.metaKey) && !event.altKey && (lower === 'z' || lower === 'y') && !historyShortcut(event)) {
+      event.stopPropagation();
+      return;
+    }
+    // Gate native Space pass-through on an unmodified Space event before dispatching any Space-bound action.
+    const isUnmodifiedSpace = !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey
+      && (event.key === ' ' || event.code === 'Space');
+    if (isUnmodifiedSpace && (shouldNativeSpacePassThrough(event.target) || shouldNativeSpacePassThrough(activeEl))) {
+      return;
+    }
+
+    if (!editable && !inModal && !event.defaultPrevented && !event.isComposing) {
+      if (matchesActionShortcut(event, 'help', shortcutPrefs, 'studio')) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.toggleShortcutsDialog();
+        return;
+      }
+      if (!event.repeat && matchesActionShortcut(event, 'commandPalette', shortcutPrefs, 'studio')) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.openShortcuts?.();
+        return;
+      }
+    }
+
+    // When Take Compare is active, dispatch all 16 takeCompare actions before Studio playback/editing/workspace actions.
+    if (this.view === 'compare' && this.comparePlayer && !this.focusPage && !inModal && !event.defaultPrevented && !event.isComposing) {
+      const cmp = this.comparePlayer;
+      if ((!editable || onPlaybackScrubber) && matchesActionShortcut(event, 'tcTogglePlay', shortcutPrefs, 'takeCompare')) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.togglePlayback();
+        return;
+      }
+      if (!editable) {
+        if (matchesActionShortcut(event, 'tcStepPrevGrid', shortcutPrefs, 'takeCompare')) {
+          event.preventDefault();
+          event.stopPropagation();
+          this.stepFrames(-17);
+          return;
+        }
+        if (matchesActionShortcut(event, 'tcStepNextGrid', shortcutPrefs, 'takeCompare')) {
+          event.preventDefault();
+          event.stopPropagation();
+          this.stepFrames(17);
+          return;
+        }
+        if (matchesActionShortcut(event, 'tcStepPrevFrame', shortcutPrefs, 'takeCompare')) {
+          event.preventDefault();
+          event.stopPropagation();
+          this.stepFrames(-1);
+          return;
+        }
+        if (matchesActionShortcut(event, 'tcStepNextFrame', shortcutPrefs, 'takeCompare')) {
+          event.preventDefault();
+          event.stopPropagation();
+          this.stepFrames(1);
+          return;
+        }
+        if (matchesActionShortcut(event, 'tcToggleLoop', shortcutPrefs, 'takeCompare')) {
+          event.preventDefault();
+          event.stopPropagation();
+          if (this.host?.editor) this.toggleLoop();
+          else cmp.loop = !cmp.loop;
+          return;
+        }
+        if (matchesActionShortcut(event, 'tcModeSide', shortcutPrefs, 'takeCompare')) {
+          event.preventDefault();
+          event.stopPropagation();
+          cmp.setLayout?.('side-by-side');
+          return;
+        }
+        if (matchesActionShortcut(event, 'tcModeWipe', shortcutPrefs, 'takeCompare')) {
+          event.preventDefault();
+          event.stopPropagation();
+          cmp.setLayout?.('wipe');
+          return;
+        }
+        if (matchesActionShortcut(event, 'tcModeFlip', shortcutPrefs, 'takeCompare')) {
+          event.preventDefault();
+          event.stopPropagation();
+          cmp.setLayout?.('flip');
+          return;
+        }
+        if (matchesActionShortcut(event, 'tcFlipAB', shortcutPrefs, 'takeCompare')) {
+          event.preventDefault();
+          event.stopPropagation();
+          cmp.flipAB?.();
+          return;
+        }
+        if (matchesActionShortcut(event, 'tcSwapAB', shortcutPrefs, 'takeCompare')) {
+          event.preventDefault();
+          event.stopPropagation();
+          cmp.toggleSwap?.();
+          return;
+        }
+        if (matchesActionShortcut(event, 'tcToggleLeadIn', shortcutPrefs, 'takeCompare')) {
+          event.preventDefault();
+          event.stopPropagation();
+          cmp.toggleLeadIn?.();
+          return;
+        }
+        if (matchesActionShortcut(event, 'tcToggleMute', shortcutPrefs, 'takeCompare')) {
+          event.preventDefault();
+          event.stopPropagation();
+          cmp.setAudioSource?.(cmp.audioSource === 'mute' ? 'a' : 'mute');
+          return;
+        }
+        if (matchesActionShortcut(event, 'tcClearRange', shortcutPrefs, 'takeCompare')) {
+          event.preventDefault();
+          event.stopPropagation();
+          this.host?.editor?.clearRange?.();
+          this.syncRangeLoopPlayback?.();
+          cmp.setRange?.(this._compareRangeFor?.(this.chosen));
+          this.syncTransport?.();
+          return;
+        }
+        if (matchesActionShortcut(event, 'tcMarkIn', shortcutPrefs, 'takeCompare')) {
+          event.preventDefault();
+          event.stopPropagation();
+          this.host?.editor?.setRangeIn?.(this.currentPlayheadFrame());
+          this.syncRangeLoopPlayback?.();
+          cmp.setRange?.(this._compareRangeFor?.(this.chosen));
+          this.syncTransport?.();
+          return;
+        }
+        if (matchesActionShortcut(event, 'tcMarkOut', shortcutPrefs, 'takeCompare')) {
+          event.preventDefault();
+          event.stopPropagation();
+          this.host?.editor?.setRangeOut?.(this.currentPlayheadFrame());
+          this.syncRangeLoopPlayback?.();
+          cmp.setRange?.(this._compareRangeFor?.(this.chosen));
+          this.syncTransport?.();
+          return;
+        }
+      }
+    }
+
+    if ((!editable || event.ctrlKey || event.metaKey) && matchesActionShortcut(event, 'searchTimeline', shortcutPrefs, 'studio')) {
+      const onHiddenMobileTab = Boolean(this.mobileMedia?.matches && this.mobilePage !== 'timeline');
+      if (!inModal && !this.focusPage && !onHiddenMobileTab && this.host?.editor?.timelineIndex) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (this.layout?.minimized) this.setTimelineMinimized(false);
+        this.host.editor.timelineIndex.focusSearch({ openDrawer: true });
+        return;
+      }
+    }
+    if (matchesActionShortcut(event, 'openProjectLibrary', shortcutPrefs, 'studio')) {
+      if (!editable && !inModal && this.host && !this.host.project && this.host.editor?.host?.projectAttached !== true) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.openLibrary();
+        return;
+      }
+    }
+    const hasCustomUndo = Object.prototype.hasOwnProperty.call(shortcutPrefs.overrides, 'undo');
+    const hasCustomRedo = Object.prototype.hasOwnProperty.call(shortcutPrefs.overrides, 'redo');
+    let action = null;
+    if (!editable && !inModal && !event.defaultPrevented && !event.isComposing) {
+      if (hasCustomUndo && matchesActionShortcut(event, 'undo', shortcutPrefs, 'studio')) action = 'undo';
+      else if (hasCustomRedo && matchesActionShortcut(event, 'redo', shortcutPrefs, 'studio')) action = 'redo';
+    }
+    if (!action) {
+      const hist = historyShortcut(event);
+      if (hist === 'undo' && !hasCustomUndo) {
+        const undoClaimed = findBindingConflicts('undo', { key: 'z', code: 'KeyZ', mod: true }, shortcutPrefs, 'studio').length > 0;
+        if (!undoClaimed) action = 'undo';
+      } else if (hist === 'redo' && !hasCustomRedo) {
+        const redoBinding = lower === 'y'
+          ? { key: 'y', code: 'KeyY', mod: true }
+          : { key: 'z', code: 'KeyZ', mod: true, shift: true };
+        const redoClaimed = findBindingConflicts('redo', redoBinding, shortcutPrefs, 'studio').length > 0;
+        if (!redoClaimed) action = 'redo';
+      }
+    }
     if (action) {
       event.preventDefault();
       event.stopPropagation();
       this.host?.[action]();
       return;
     }
-    // Keep Ctrl/Cmd+Z and Ctrl/Cmd+Y inside the Studio modal so native text undo never leaks to ComfyUI canvas undo.
-    if ((event.ctrlKey || event.metaKey) && !event.altKey && (lower === 'z' || lower === 'y')) {
-      event.stopPropagation();
-      return;
-    }
-    if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && (lower === 'c' || lower === 'v')) {
-      if (!editable && !inModal && this.host?.editor) {
+
+    if (!editable && !inModal && this.host?.editor) {
+      if (matchesActionShortcut(event, 'copyAttributes', shortcutPrefs, 'studio')) {
         event.preventDefault();
         event.stopPropagation();
-        if (lower === 'c') this.host.editor.copyAttributes?.();
-        else this.host.editor.pasteAttributes?.();
+        this.host.editor.copyAttributes?.();
+        return;
+      }
+      if (matchesActionShortcut(event, 'pasteAttributes', shortcutPrefs, 'studio')) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.host.editor.pasteAttributes?.();
         return;
       }
     }
 
     if ((!editable || onPlaybackScrubber) && !inModal && !event.defaultPrevented && !event.isComposing && !this.focusPage) {
-      if (!event.ctrlKey && !event.metaKey && !event.altKey
-        && (event.key === ' ' || event.code === 'Space') && !event.shiftKey && !event.repeat
-        && !shouldNativeSpacePassThrough(event.target) && !shouldNativeSpacePassThrough(activeEl)) {
+      if (matchesActionShortcut(event, 'togglePlayback', shortcutPrefs, 'studio')) {
         event.preventDefault();
         event.stopPropagation();
         this.togglePlayback();
         return;
       }
-      if (matchesCharacterShortcut(event, 'shuttleBack', shortcutMode)) {
+      if (matchesActionShortcut(event, 'shuttleBack', shortcutPrefs, 'studio')) {
         event.preventDefault();
         event.stopPropagation();
         this.shuttle(-1);
         return;
       }
-      if (matchesCharacterShortcut(event, 'shuttleStop', shortcutMode)) {
+      if (matchesActionShortcut(event, 'shuttleStop', shortcutPrefs, 'studio')) {
         event.preventDefault();
         event.stopPropagation();
         this.shuttle(0);
         return;
       }
-      if (matchesCharacterShortcut(event, 'shuttleForward', shortcutMode)) {
+      if (matchesActionShortcut(event, 'shuttleForward', shortcutPrefs, 'studio')) {
         event.preventDefault();
         event.stopPropagation();
         this.shuttle(1);
@@ -10940,65 +12539,9 @@ export class Studio {
     }
 
     if (!editable && !inModal && !event.defaultPrevented && !event.isComposing) {
-      if (matchesCharacterShortcut(event, 'help', shortcutMode)) {
-        event.preventDefault();
-        event.stopPropagation();
-        this.toggleShortcutsDialog();
-        return;
-      }
-      if (this.view === 'compare' && this.comparePlayer && !this.focusPage && !event.repeat) {
-        const cmp = this.comparePlayer;
-        const digitLayout = (() => {
-          if (shortcutMode === 'off') return null;
-          if (shortcutMode === 'single') {
-            if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return null;
-            if (event.key === '1' || event.code === 'Digit1') return 'side-by-side';
-            if (event.key === '2' || event.code === 'Digit2') return 'wipe';
-            if (event.key === '3' || event.code === 'Digit3') return 'flip';
-            return null;
-          }
-          if (shortcutMode === 'modifier' && event.altKey && event.shiftKey && !event.ctrlKey && !event.metaKey) {
-            if (event.code === 'Digit1') return 'side-by-side';
-            if (event.code === 'Digit2') return 'wipe';
-            if (event.code === 'Digit3') return 'flip';
-          }
-          return null;
-        })();
-        if (digitLayout) {
-          event.preventDefault();
-          event.stopPropagation();
-          cmp.setLayout?.(digitLayout);
-          return;
-        }
-        if (matchesCharacterShortcut(event, 'frameCapture', shortcutMode)) {
-          event.preventDefault();
-          event.stopPropagation();
-          cmp.flipAB?.();
-          return;
-        }
-        if (matchesCharacterShortcut(event, 'split', shortcutMode)) {
-          event.preventDefault();
-          event.stopPropagation();
-          cmp.toggleSwap?.();
-          return;
-        }
-        if (matchesCharacterShortcut(event, 'auditionSeam', shortcutMode)) {
-          event.preventDefault();
-          event.stopPropagation();
-          cmp.toggleLeadIn?.();
-          return;
-        }
-        if (matchesCharacterShortcut(event, 'marker', shortcutMode)) {
-          event.preventDefault();
-          event.stopPropagation();
-          cmp.setAudioSource?.(cmp.audioSource === 'mute' ? 'a' : 'mute');
-          return;
-        }
-      }
       if (handleExtraStudioKey(this, event, {editable, inModal})) return;
       if (!this.focusPage) {
-        // Alt+X (or macOS Option+X / KeyX) clears active [In, Out] range
-        if (matchesAltShortcut(event, 'x', 'KeyX')) {
+        if (matchesActionShortcut(event, 'clearRange', shortcutPrefs, 'studio')) {
           event.preventDefault();
           event.stopPropagation();
           this.host?.editor?.clearRange?.();
@@ -11009,7 +12552,7 @@ export class Studio {
           this.syncTransport?.();
           return;
         }
-        if (matchesCharacterShortcut(event, 'markIn', shortcutMode)) {
+        if (matchesActionShortcut(event, 'markIn', shortcutPrefs, 'studio')) {
           event.preventDefault();
           event.stopPropagation();
           this.host?.editor?.setRangeIn?.(this.currentPlayheadFrame());
@@ -11020,7 +12563,7 @@ export class Studio {
           this.syncTransport?.();
           return;
         }
-        if (matchesCharacterShortcut(event, 'markOut', shortcutMode)) {
+        if (matchesActionShortcut(event, 'markOut', shortcutPrefs, 'studio')) {
           event.preventDefault();
           event.stopPropagation();
           this.host?.editor?.setRangeOut?.(this.currentPlayheadFrame());
@@ -11031,44 +12574,44 @@ export class Studio {
           this.syncTransport?.();
           return;
         }
-        if (matchesCharacterShortcut(event, 'split', shortcutMode)) {
+        if (matchesActionShortcut(event, 'split', shortcutPrefs, 'studio')) {
           event.preventDefault();
           event.stopPropagation();
           this.splitAtPlayhead();
           return;
         }
-        if (matchesCharacterShortcut(event, 'toggleDisable', shortcutMode) && !event.repeat) {
+        if (matchesActionShortcut(event, 'toggleDisable', shortcutPrefs, 'studio')) {
           event.preventDefault();
           event.stopPropagation();
           this.toggleSelectedDisabled();
           return;
         }
-        if (matchesCharacterShortcut(event, 'marker', shortcutMode)) {
+        if (matchesActionShortcut(event, 'marker', shortcutPrefs, 'studio')) {
           event.preventDefault();
           event.stopPropagation();
           this.addOrEditMarkerAtPlayhead();
           return;
         }
-        if (matchesCharacterShortcut(event, 'prevMarker', shortcutMode)) {
+        if (matchesActionShortcut(event, 'prevMarker', shortcutPrefs, 'studio')) {
           event.preventDefault();
           event.stopPropagation();
           this.jumpToMarker(-1);
           return;
         }
-        if (matchesCharacterShortcut(event, 'grabFrame', shortcutMode)) {
+        if (matchesActionShortcut(event, 'grabFrame', shortcutPrefs, 'studio')) {
           event.preventDefault();
           event.stopPropagation();
           this.grabCurrentFrame({ mode: 'download' });
           return;
         }
-        if (matchesCharacterShortcut(event, 'matchFrame', shortcutMode)) {
+        if (matchesActionShortcut(event, 'matchFrame', shortcutPrefs, 'studio')) {
           if (this.runMatchFrame()) {
             event.preventDefault();
             event.stopPropagation();
             return;
           }
         }
-        if (matchesCharacterShortcut(event, 'frameCapture', shortcutMode)) {
+        if (matchesActionShortcut(event, 'frameCapture', shortcutPrefs, 'studio')) {
           const btn = this.transport?.frameCaptureButton;
           if (btn && !btn.disabled) {
             event.preventDefault();
@@ -11077,8 +12620,7 @@ export class Studio {
             return;
           }
         }
-        if (matchesCharacterShortcut(event, 'jumpTimecode', shortcutMode)
-          || (shortcutMode === 'single' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.repeat && event.key === '=')) {
+        if (matchesActionShortcut(event, 'jumpTimecode', shortcutPrefs, 'studio')) {
           const onHiddenMobileTab = Boolean(this.mobileMedia?.matches && this.mobilePage !== 'timeline');
           if (!onHiddenMobileTab && this.transport) {
             event.preventDefault();
@@ -11088,59 +12630,54 @@ export class Studio {
             return;
           }
         }
-        // Alt+M (or macOS Option+M / KeyM) jumps to next marker
-        if (matchesAltShortcut(event, 'm', 'KeyM')) {
+        if (matchesActionShortcut(event, 'nextMarker', shortcutPrefs, 'studio')) {
           event.preventDefault();
           event.stopPropagation();
           this.jumpToMarker(1);
           return;
         }
         // Alt+L (all modes) or Alt+Shift+L (single/off modes, matching DaVinci Resolve) toggles selected track lock
-        if (matchesTrackLockShortcut(event, shortcutMode)) {
+        if (matchesActionShortcut(event, 'toggleTrackLock', shortcutPrefs, 'studio')) {
           event.preventDefault();
           event.stopPropagation();
           this.toggleSelectedTrackLock();
           return;
         }
-        if (!event.ctrlKey && !event.metaKey && !event.altKey) {
-          if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-            event.preventDefault();
-            event.stopPropagation();
-            const dir = event.key === 'ArrowRight' ? 1 : -1;
-            this.stepFrames(dir * (event.shiftKey ? 17 : 1));
-            return;
-          }
-          if ((event.key === 'Delete' || event.key === 'Backspace') && !event.repeat) {
-            event.preventDefault();
-            event.stopPropagation();
-            const editor = this.host?.editor;
-            if (this.isTimelineExpanded?.()) {
-              const et = editor?.expandedTimeline;
-              if (et?.isCalmDeselected?.()) return;
-              const bridgeBefore = et?.selectedBridgeBefore?.();
-              if (bridgeBefore && editor && !editor.readOnly?.length && editor.promptDraftsReady?.() !== false) {
-                const idx = editor.state.boxes.findIndex((b) => b.id === bridgeBefore);
-                if (idx >= 0 && removeBridge(editor.state, idx)) {
-                  this.host?.undoStep?.();
-                  editor.commit();
-                  this.host?.undoStep?.();
-                }
-                return;
+        const isLiftDelete = matchesActionShortcut(event, 'liftDeleteSelected', shortcutPrefs, 'studio');
+        const isRippleDelete = !isLiftDelete && matchesActionShortcut(event, 'deleteSelected', shortcutPrefs, 'studio');
+        if (isLiftDelete || isRippleDelete) {
+          event.preventDefault();
+          event.stopPropagation();
+          const editor = this.host?.editor;
+          if (this.isTimelineExpanded?.()) {
+            const et = editor?.expandedTimeline;
+            if (et?.isCalmDeselected?.()) return;
+            const bridgeBefore = et?.selectedBridgeBefore?.();
+            if (bridgeBefore && editor && !editor.readOnly?.length && editor.promptDraftsReady?.() !== false) {
+              const idx = editor.state.boxes.findIndex((b) => b.id === bridgeBefore);
+              if (idx >= 0 && removeBridge(editor.state, idx)) {
+                this.host?.undoStep?.();
+                editor.commit();
+                this.host?.undoStep?.();
               }
-              editor?.deleteSelected?.({ lift: Boolean(event.shiftKey) });
               return;
             }
-            if (this.inspectorTarget?.kind === 'patch' && this.inspectorTarget.boxId && this.inspectorTarget.patchId) {
-              editor?.removePatch?.(this.inspectorTarget.boxId, this.inspectorTarget.patchId);
-            } else if (this.inspectorTarget?.kind === 'clip' || !this.inspectorTarget?.kind) {
-              editor?.deleteSelected?.({ lift: Boolean(event.shiftKey) });
-            }
+            editor?.deleteSelected?.({ lift: isLiftDelete });
             return;
           }
+          if (!isLiftDelete && this.inspectorTarget?.kind === 'patch' && this.inspectorTarget.boxId && this.inspectorTarget.patchId) {
+            editor?.removePatch?.(this.inspectorTarget.boxId, this.inspectorTarget.patchId);
+          } else if (this.inspectorTarget?.kind === 'clip' || !this.inspectorTarget?.kind) {
+            editor?.deleteSelected?.({ lift: isLiftDelete });
+          }
+          return;
         }
       }
     }
     if (!event.ctrlKey && !event.metaKey && !event.altKey) event.stopPropagation();
+    else if ((event.ctrlKey || event.metaKey) && !event.altKey && (lower === 'z' || lower === 'y')) {
+      event.stopPropagation();
+    }
   }
 
   toggleSelectedTrackLock() {
@@ -11268,6 +12805,57 @@ export class Studio {
     return Boolean(root.isConnected);
   }
 
+  _isVideoStageMounted() {
+    const root = this.videoStage?.root;
+    if (!root || !this.screen) return false;
+    if (this.screen.firstElementChild === root) return true;
+    if (typeof this.screen.contains === 'function') return this.screen.contains(root);
+    return Boolean(root.isConnected);
+  }
+
+  _isVideoMounted(video) {
+    if (!video || !this.screen) return false;
+    if (this.screen.firstElementChild === video) return true;
+    if (this.videoStage?.video === video && this._isVideoStageMounted()) return true;
+    return typeof this.screen.contains === 'function' ? this.screen.contains(video) : false;
+  }
+
+  _activeViewportOwner() {
+    if (this._isSequenceMounted?.() && this.sequencePlayer) return this.sequencePlayer;
+    if (this._isCompareMounted?.() && this.comparePlayer) return this.comparePlayer;
+    if (this._isVideoStageMounted?.() && this.videoStage) return this.videoStage;
+    return null;
+  }
+
+  _resetActiveViewerZoom({ emit = false } = {}) {
+    const owner = this._activeViewportOwner?.();
+    if (owner) {
+      owner.resetViewerZoom?.({ emit });
+    } else {
+      this.sequencePlayer?.resetViewerZoom?.({ emit });
+      this.comparePlayer?.resetViewerZoom?.({ emit });
+      this.videoStage?.resetViewerZoom?.({ emit });
+    }
+  }
+
+  _viewerViewportOptions() {
+    return {
+      viewerZoom: this._hasActiveStageOverlay?.() ? 'fit' : (this.layout?.viewerZoom ?? 'fit'),
+      viewerGuide: this.layout?.viewerGuide ?? 'off',
+      isViewerInteractionBlocked: () => Boolean(this._hasActiveStageOverlay?.()),
+      onViewerTransformChange: () => {
+        this.syncStageMaskPreview?.();
+      },
+      onViewerPrefsChange: ({ viewerZoom, viewerGuide }) => {
+        if (this.layout) {
+          this.layout.viewerZoom = normalizeViewerZoom(viewerZoom);
+          this.layout.viewerGuide = normalizeViewerGuide(viewerGuide);
+          this._scheduleSaveLayout?.();
+        }
+      },
+    };
+  }
+
   _mediaOf(active) {
     if (!active) return null;
     return active.kind === 'video' ? active.video : active.player;
@@ -11275,6 +12863,7 @@ export class Studio {
 
   activeVideo() {
     if (this._isSequenceMounted() || this._isCompareMounted()) return null;
+    if (this._isVideoStageMounted?.() && this.videoStage?.video) return this.videoStage.video;
     const direct = this.screen?.firstElementChild;
     if (direct?.matches?.('video:not(.h3cx-live)')) return direct;
     const found = this.screen?.querySelector?.('video:not(.h3cx-live)') ?? null;
@@ -12000,12 +13589,12 @@ export class Studio {
   }
 
   _grabFrameShortcutLabel() {
-    return formatShortcutHint('grabFrame', this.shortcutMode?.() ?? 'single');
+    return formatShortcutHint('grabFrame', this.shortcutPrefs ?? (this.shortcutMode?.() ?? 'single'));
   }
 
   _syncGrabFrameMenuItems() {
     const shortcut = this._grabFrameShortcutLabel();
-    const captureShortcut = formatShortcutHint('frameCapture', this.shortcutMode?.() ?? 'single');
+    const captureShortcut = formatShortcutHint('frameCapture', this.shortcutPrefs ?? (this.shortcutMode?.() ?? 'single'));
     if (this.grabFrameDownloadItem) {
       this.grabFrameDownloadItem.title = shortcut
         ? `Download the current frame as a PNG file (${shortcut})`
@@ -12402,14 +13991,136 @@ export class Studio {
     anchor.remove?.();
   }
 
-  _defaultViewUrl(file) {
+  _proxyViewUrl(file, scale) {
+    const mode = normalizePlaybackResolution(scale);
+    if (mode === 'full' || !file?.filename) return '';
+    const fileType = file.type || 'output';
+    if (fileType !== 'output') return '';
+    const subfolder = String(file.subfolder || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    const parts = subfolder.split('/').filter(Boolean);
+    if (parts.length !== 2 || parts[0] !== 'h3_sequences' || parts[1] === '.' || parts[1] === '..') return '';
+    const filename = String(file.filename).trim();
+    if (!filename || filename.includes('/') || filename.includes('\\') || filename.includes('\0') || filename.startsWith('.')) {
+      return '';
+    }
+    if (!/\.(?:mp4|mov|mkv|webm|m4v|avi)$/i.test(filename)) return '';
+    const q = new URLSearchParams({
+      subfolder: `${parts[0]}/${parts[1]}`,
+      filename,
+      scale: mode,
+    });
+    if (file.v != null && file.v !== '') q.set('v', String(file.v));
+    return `/h3c/timeline/proxy?${q.toString()}`;
+  }
+
+  _defaultViewUrl(file, { resolution = 'full' } = {}) {
     if (!file?.filename) return '';
+    const mode = normalizePlaybackResolution(resolution);
+    if (mode !== 'full') {
+      const proxyUrl = this._proxyViewUrl(file, mode);
+      if (proxyUrl) return proxyUrl;
+    }
     const q = new URLSearchParams({
       filename: file.filename,
       type: file.type || 'output',
       subfolder: file.subfolder || '',
     });
+    if (file.v != null && file.v !== '') q.set('v', String(file.v));
     return `/view?${q.toString()}`;
+  }
+
+  _proxyScaleOfVideo(video) {
+    const src = String(video?.getAttribute?.('src') || video?.src || '');
+    if (!src.includes('/h3c/timeline/proxy')) return null;
+    try {
+      const parsed = new URL(src, 'http://localhost');
+      if (parsed.pathname !== '/h3c/timeline/proxy') return null;
+      const scale = normalizePlaybackResolution(parsed.searchParams.get('scale'));
+      return scale === 'full' ? null : scale;
+    } catch {
+      return null;
+    }
+  }
+
+  _fullSourceUrlForVideo(video) {
+    const seg = this._isSequenceMounted()
+      ? this.sequencePlayer?.playlist?.segments?.[this.sequencePlayer._activeIndex]
+      : null;
+    if (seg?.fullUrl && seg.fullUrl !== seg.url) return seg.fullUrl;
+    const src = String(video?.getAttribute?.('src') || video?.src || '');
+    if (!src.includes('/h3c/timeline/proxy')) return null;
+    try {
+      const parsed = new URL(src, 'http://localhost');
+      if (parsed.pathname !== '/h3c/timeline/proxy') return null;
+      const filename = parsed.searchParams.get('filename') || '';
+      const subfolder = parsed.searchParams.get('subfolder') || '';
+      const v = parsed.searchParams.get('v') || '';
+      if (!filename) return null;
+      const file = { filename, subfolder, type: 'output', ...(v ? { v } : {}) };
+      return this.host?.viewUrl?.(file) ?? this._defaultViewUrl(file);
+    } catch {
+      return null;
+    }
+  }
+
+  async _captureFullSourceFramePng(fullUrl, seekTimeSec, timeoutMs = 4000) {
+    if (!fullUrl || typeof document?.createElement !== 'function') return null;
+    const probe = document.createElement('video');
+    if (!probe || typeof probe.addEventListener !== 'function') return null;
+    probe.muted = true;
+    probe.playsInline = true;
+    probe.preload = 'auto';
+    probe.crossOrigin = 'anonymous';
+    const targetTime = Number.isFinite(Number(seekTimeSec)) && Number(seekTimeSec) > 0 ? Number(seekTimeSec) : 0;
+    try {
+      await new Promise((resolve, reject) => {
+        let settled = false;
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          reject(new Error('Full-resolution source timed out.'));
+        }, timeoutMs);
+        timer?.unref?.();
+        const finish = (err) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          probe.removeEventListener?.('loadeddata', onLoaded);
+          probe.removeEventListener?.('seeked', onSeeked);
+          probe.removeEventListener?.('error', onError);
+          if (err) reject(err);
+          else resolve();
+        };
+        const onError = () => finish(new Error('Could not load full-resolution source.'));
+        const onSeeked = () => finish(null);
+        const onLoaded = () => {
+          if (targetTime > 0 && Math.abs((Number(probe.currentTime) || 0) - targetTime) > 1e-3) {
+            try {
+              probe.currentTime = targetTime;
+              return;
+            } catch {
+              /* fall through */
+            }
+          }
+          finish(null);
+        };
+        probe.addEventListener('loadeddata', onLoaded);
+        probe.addEventListener('seeked', onSeeked);
+        probe.addEventListener('error', onError);
+        probe.src = fullUrl;
+        probe.load?.();
+      });
+      if (!(Number(probe.videoWidth) > 0 && Number(probe.videoHeight) > 0)) return null;
+      return await this._captureVideoFramePng(probe);
+    } catch {
+      return null;
+    } finally {
+      try {
+        probe.pause?.();
+        probe.removeAttribute?.('src');
+        probe.load?.();
+      } catch { /* ignore */ }
+    }
   }
 
   async _captureVideoFramePng(video) {
@@ -12485,7 +14196,28 @@ export class Studio {
 
       const frameNum = Math.max(0, this.currentPlayheadFrame());
       const filename = `frame_f${frameNum}.png`;
-      const { blob, dataUrl } = await this._captureVideoFramePng(videoEl);
+      const proxyScale = this._proxyScaleOfVideo(videoEl);
+      let capturedFromProxy = false;
+      let captureResult = null;
+      if (proxyScale) {
+        const fullUrl = this._fullSourceUrlForVideo(videoEl);
+        if (fullUrl) {
+          captureResult = await this._captureFullSourceFramePng(fullUrl, videoEl.currentTime);
+          if (isStale()) return null;
+        }
+        if (!captureResult) {
+          const scaleLabel = proxyScale === 'quarter' ? 'Quarter' : 'Half';
+          if (isSlotsMode) {
+            this._announceGrabStatus(
+              `Switch playback resolution to Full before saving a frame to Slots (currently playing ${scaleLabel} proxy).`,
+              { error: true },
+            );
+            return null;
+          }
+          capturedFromProxy = true;
+        }
+      }
+      const { blob, dataUrl } = captureResult ?? await this._captureVideoFramePng(videoEl);
       if (isStale()) return null;
       if (isSlotsMode) {
         if (editor?.readOnly?.length) {
@@ -12537,6 +14269,13 @@ export class Studio {
         this._downloadFileUrl(dataUrl, filename);
       } else {
         throw new Error('Could not create PNG download URL.');
+      }
+      if (capturedFromProxy) {
+        const scaleLabel = proxyScale === 'quarter' ? 'Quarter' : 'Half';
+        this._announceGrabStatus(
+          `Downloaded frame f${frameNum} as PNG (${scaleLabel} proxy — switch to Full resolution for full-res capture).`,
+        );
+        return { filename, source: 'canvas', proxy: proxyScale };
       }
       this._announceGrabStatus(`Downloaded frame f${frameNum} as PNG.`);
       return { filename, source: 'canvas' };
@@ -12590,6 +14329,7 @@ export class Studio {
       hasClip: Boolean(editor?.state?.boxes?.length),
       readOnly: Boolean(editor?.readOnly?.length),
       shortcutMode: this.shortcutMode(),
+      shortcutPrefs: this.getShortcutPrefs(),
     });
     this._syncGrabFrameMenuItems();
     if (this.grabFrameButton?.disabled) {
@@ -12653,7 +14393,7 @@ export class Studio {
   setForceBaseTake(enabled) {
     const next = Boolean(enabled);
     if (next) {
-      this.sequencePlayer?.resetViewerZoom?.({ emit: false });
+      this._resetActiveViewerZoom?.({ emit: false });
     }
     if (next === this._forceBaseTake) return;
     if (next) {
@@ -12680,7 +14420,7 @@ export class Studio {
 
   openStageBoxOverlay(config = {}) {
     if (!this.stage) return false;
-    this.sequencePlayer?.resetViewerZoom?.({ emit: false });
+    this._resetActiveViewerZoom?.({ emit: false });
     if (this.patchInspector?._maskOpen) {
       this.patchInspector.closeMaskEditor({ restoreFocus: false, keepBaseTake: Boolean(config.forceBaseTake) });
     }
@@ -12885,7 +14625,7 @@ export class Studio {
           this._clearRegionPlayback = null;
           this._activeRangeLoopKey = null;
         }
-        if (this.screen.firstElementChild === video) this.syncVideoLoop(video);
+        if (this._isVideoMounted(video)) this.syncVideoLoop(video);
         this.syncTransport?.();
       };
       const begin = () => {
@@ -12920,7 +14660,7 @@ export class Studio {
         this._clearRegionPlayback = null;
         this._activeRangeLoopKey = null;
       }
-      if (this.screen.firstElementChild === video) this.syncVideoLoop(video);
+      if (this._isVideoMounted(video)) this.syncVideoLoop(video);
     };
     const onTime = () => {
       if (video.currentTime < end) return;
@@ -13164,14 +14904,23 @@ export class Studio {
       || (this.exportSubtitlesButton && !this.exportSubtitlesButton.hidden),
     );
     const deliveryBuilding = Boolean(editor.status?.delivery_video?.building);
-    const anyExportBusy = Boolean(masterExportBusy || contBusy || deliveryBuilding);
+    const queueState = this._deliveryQueueController?.getState?.() ?? null;
+    const queueRunning = Boolean(queueState?.running);
+    const queueRunningCount = (queueState?.jobs || []).filter((j) => j?.state === 'running').length || (queueRunning ? 1 : 0);
+    const otherExportBusy = Boolean(masterExportBusy || contBusy || deliveryBuilding);
+    const anyExportBusy = Boolean(otherExportBusy || queueRunning);
     if (this.exportMenuWrap) this.exportMenuWrap.hidden = !anyExportVisible;
     if (this.exportMenuButton) {
       this.exportMenuButton.hidden = !anyExportVisible;
       this.exportMenuButton.disabled = !anyExportVisible;
       this.exportMenuButton.setAttribute('aria-busy', String(anyExportBusy));
       this.exportMenuButton.classList?.toggle?.('is-busy', anyExportBusy);
-      setText(this.exportMenuButton, anyExportBusy ? 'Exporting… ▾' : 'Export ▾');
+      setText(
+        this.exportMenuButton,
+        otherExportBusy
+          ? 'Exporting… ▾'
+          : (queueRunning ? `Export · ${queueRunningCount} running ▾` : 'Export ▾'),
+      );
     }
     if (!anyExportVisible && this.exportMenu && !this.exportMenu.hidden) {
       this.closeExportMenu?.();
@@ -13977,8 +15726,16 @@ export class Studio {
       if (typeof prevCompare.destroy === 'function') prevCompare.destroy();
       else prevCompare.release?.();
     }
+    const prevVideoStage = this.videoStage;
+    const keepVideoStage = Boolean(prevVideoStage?.root && nodes.length === 1 && nodes[0] === prevVideoStage.root);
+    if (prevVideoStage && !keepVideoStage) {
+      this.videoStage = null;
+      if (typeof prevVideoStage.destroy === 'function') prevVideoStage.destroy();
+      else prevVideoStage.release?.();
+    }
     const keptExisting = (keepSequence && this.screen.firstElementChild === prevPlayer.root)
-      || (keepCompare && this.screen.firstElementChild === prevCompare.root);
+      || (keepCompare && this.screen.firstElementChild === prevCompare.root)
+      || (keepVideoStage && this.screen.firstElementChild === prevVideoStage.root);
     if (!keptExisting) {
       this._stageMaskLayoutDirty = true;
       for (const video of this.screen.querySelectorAll('video:not(.h3cx-live)')) {
@@ -14039,7 +15796,9 @@ export class Studio {
   syncPlayhead(target) {
     const media = (target?.kind === 'sequence' || target?.kind === 'compare') ? target.player
       : target?.kind === 'video' ? target.video : target;
-    const node = (media === this.sequencePlayer || media === this.comparePlayer || media?.root) ? media.root : media;
+    const node = (media === this.sequencePlayer || media === this.comparePlayer || media?.root)
+      ? media.root
+      : (this.videoStage?.video === media ? this.videoStage.root : media);
     if (!node || this.screen.firstElementChild !== node) return;
     this.host?.editor.setPlayhead?.(this.timelineFrameOf(media));
     if (!this.host?.editor?.onPlayheadChange) this.syncTransport?.();
@@ -14118,10 +15877,14 @@ export class Studio {
     if (this.view === 'chosen' && (this.chosen?.bridge || this.chosen?.patch)) {
       return false;
     }
-    if (this._isSequenceMounted?.() && this.sequencePlayer) {
-      const z = this.sequencePlayer.viewerZoom;
-      const px = Number(this.sequencePlayer.panX) || 0;
-      const py = Number(this.sequencePlayer.panY) || 0;
+    const viewportOwner = (this._isSequenceMounted?.() && this.sequencePlayer)
+      || (this._isCompareMounted?.() && this.comparePlayer)
+      || (this._isVideoStageMounted?.() && this.videoStage)
+      || null;
+    if (viewportOwner) {
+      const z = viewportOwner.viewerZoom;
+      const px = Number(viewportOwner.panX) || 0;
+      const py = Number(viewportOwner.panY) || 0;
       if ((z != null && z !== 'fit') || px !== 0 || py !== 0) {
         return false;
       }
@@ -14153,7 +15916,9 @@ export class Studio {
   _alignStageMaskPreview(stageVideo = null) {
     const canvas = this.stageMaskPreview;
     if (!canvas?.style) return;
-    if (!this._isSequenceMounted?.()) {
+    const seqMounted = Boolean(this._isSequenceMounted?.());
+    const videoStageMounted = !seqMounted && Boolean(this._isVideoStageMounted?.());
+    if (!seqMounted && !videoStageMounted) {
       this._observeStageMaskRefEl(null);
       if (
         !this._stageMaskLayoutDirty
@@ -14168,15 +15933,15 @@ export class Studio {
       this._stageMaskLayoutDirty = false;
       return;
     }
-    const refEl = this.sequencePlayer?._stage
-      ?? this.sequencePlayer?.root?.querySelector?.('.h3csp-stage')
-      ?? stageVideo
-      ?? null;
+    const modeKey = seqMounted ? 'sequence' : 'videoStage';
+    const refEl = seqMounted
+      ? (this.sequencePlayer?._stage ?? this.sequencePlayer?.root?.querySelector?.('.h3csp-stage') ?? stageVideo ?? null)
+      : (this.videoStage?._stage ?? this.videoStage?.root?.querySelector?.('.h3csv-stage') ?? stageVideo ?? null);
     this._observeStageMaskRefEl(refEl);
     if (
       this._stageMaskResizeObserver
       && !this._stageMaskLayoutDirty
-      && this._stageMaskLayoutMode === 'sequence'
+      && this._stageMaskLayoutMode === modeKey
       && this._stageMaskLayoutRefEl === refEl
     ) {
       return;
@@ -14196,7 +15961,7 @@ export class Studio {
       canvas.style.bottom = 'auto';
       canvas.style.width = `${refRect.width}px`;
       canvas.style.height = `${refRect.height}px`;
-      this._stageMaskLayoutMode = 'sequence';
+      this._stageMaskLayoutMode = modeKey;
       this._stageMaskLayoutRefEl = refEl;
       this._stageMaskLayoutDirty = false;
     } else {
@@ -14328,7 +16093,10 @@ export class Studio {
 
   syncStageMaskPreview() {
     if (this._hasActiveStageOverlay()) {
-      this.sequencePlayer?.resetViewerZoom?.({ emit: false });
+      this._resetActiveViewerZoom?.({ emit: false });
+    }
+    if (this.patchInspector?._maskOpen) {
+      this.patchInspector._alignMaskCanvasWrap?.();
     }
     const canvas = this.stageMaskPreview;
     if (!canvas) return;
@@ -14616,6 +16384,7 @@ export class Studio {
     let player = this._isSequenceMounted() ? this.sequencePlayer : null;
     const mountedFresh = !player;
     if (player) {
+      player.playbackResolution = this.getPlaybackResolution();
       player.updatePlaylist(playlist);
       if (this._hasActiveStageOverlay()) player.resetViewerZoom?.({emit: false});
     } else {
@@ -14628,19 +16397,11 @@ export class Studio {
         height,
         loop: this.effectiveLoopPlayback('full'),
         playbackRate: this._effectivePlaybackRate(),
-        viewerZoom: this._hasActiveStageOverlay() ? 'fit' : (this.layout?.viewerZoom ?? 'fit'),
-        viewerGuide: this.layout?.viewerGuide ?? 'off',
-        isViewerInteractionBlocked: () => this._hasActiveStageOverlay(),
-        onViewerTransformChange: () => {
-          this.syncStageMaskPreview?.();
+        playbackResolution: this.getPlaybackResolution(),
+        onPlaybackResolutionChange: (resolution) => {
+          this.setPlaybackResolution(resolution);
         },
-        onViewerPrefsChange: ({viewerZoom, viewerGuide}) => {
-          if (this.layout) {
-            this.layout.viewerZoom = normalizeViewerZoom(viewerZoom);
-            this.layout.viewerGuide = normalizeViewerGuide(viewerGuide);
-            this._scheduleSaveLayout();
-          }
-        },
+        ...this._viewerViewportOptions(),
         onTimeUpdate: () => {
           if (!player._region && this._clearRegionPlayback) this._clearRegionPlayback();
           this.syncPlayhead(player);
@@ -14746,6 +16507,8 @@ export class Studio {
         canUseB,
         useBTitle,
         dataset,
+        ...this._viewerViewportOptions(),
+        shortcutPrefs: this.getShortcutPrefs(),
         onTimeChange: () => this.syncPlayhead(player),
         onStateChange: () => {
           if (!player.paused && (this.shuttleSpeed ?? 0) < 0) {
@@ -14781,6 +16544,7 @@ export class Studio {
       this.setScreen(player.root);
       mountedFresh = true;
     } else {
+      player.setShortcutPrefs?.(this.getShortcutPrefs());
       sameClip = (player.dataset?.box ?? '') === (dataset.box ?? '')
         && (player.dataset?.bridge ?? '') === (dataset.bridge ?? '')
         && (player.dataset?.patch ?? '') === (dataset.patch ?? '');
@@ -14799,6 +16563,11 @@ export class Studio {
         dataset,
         preserveTime: sameClip,
       });
+      if (this._hasActiveStageOverlay?.()) player.resetViewerZoom?.({ emit: false });
+    }
+    if (this.badge) {
+      setText(this.badge, '');
+      this.badge.hidden = true;
     }
     this.syncVideoLoop(player);
     const preservingForwardShuttle = !mountedFresh && !player.paused && (this.shuttleSpeed ?? 0) >= 1;
@@ -14820,14 +16589,13 @@ export class Studio {
 
   // `shown` is {view, box}: what the video is, for the playhead.
   showVideo(src, shown = {}) {
-    const current = this.screen.firstElementChild;
     const resume = this.resumeAt;
     this.resumeAt = null;
     const applyResume = (target, targetResume) => {
       if (!targetResume) return;
       const rawTime = Number.isFinite(targetResume.time) ? Math.max(0, targetResume.time) : 0;
       const seekAndPlay = () => {
-        if (this.screen.firstElementChild !== target) return;
+        if (!this._isVideoMounted(target)) return;
         const duration = Number.isFinite(target.duration) && target.duration >= 0 ? target.duration : null;
         target.currentTime = duration != null ? Math.min(rawTime, duration) : rawTime;
         this.syncPlayhead(target);
@@ -14866,7 +16634,7 @@ export class Studio {
           },
           fps: FPS,
           loop: () => Boolean(target.loop),
-          isActive: () => this.screen.firstElementChild === target
+          isActive: () => this._isVideoMounted(target)
             && target.isConnected !== false
             && !this.isTimelineExpanded?.(),
           onFrame: () => this.syncPlayhead(target),
@@ -14882,21 +16650,25 @@ export class Studio {
         target._h3cReverseStepper = null;
       }
     };
-    if (current?.matches('video:not(.h3cx-live)') && current.getAttribute('src') === src) {
-      if (current.dataset.view !== (shown.view ?? '') || current.dataset.box !== (shown.box ?? '')
-        || (current.dataset.stacked ?? '') !== (shown.stacked ?? '')) {
-        Object.assign(current.dataset, {view: shown.view ?? '', box: shown.box ?? '', stacked: shown.stacked ?? ''});
-        this.syncPlayhead(current);
+    const existingStage = this._isVideoStageMounted() ? this.videoStage : null;
+    const currentVideo = existingStage?.video ?? null;
+    if (currentVideo && currentVideo.getAttribute('src') === src) {
+      if (currentVideo.dataset.view !== (shown.view ?? '') || currentVideo.dataset.box !== (shown.box ?? '')
+        || (currentVideo.dataset.stacked ?? '') !== (shown.stacked ?? '')) {
+        Object.assign(currentVideo.dataset, {view: shown.view ?? '', box: shown.box ?? '', stacked: shown.stacked ?? ''});
+        Object.assign(existingStage.root.dataset, {view: shown.view ?? '', box: shown.box ?? '', stacked: shown.stacked ?? ''});
+        this.syncPlayhead(currentVideo);
       }
-      const hadReverseStepper = Boolean(current._h3cReverseStepper);
-      const wasPlayingForward = !current.paused && !hadReverseStepper;
-      applyVideoRetime(current);
-      this.syncVideoLoop(current);
-      if (!resume && wasPlayingForward && current._h3cReverseStepper) {
-        this._startReverseStepper(current, current.currentTime);
+      if (this._hasActiveStageOverlay?.()) existingStage.resetViewerZoom?.({emit: false});
+      const hadReverseStepper = Boolean(currentVideo._h3cReverseStepper);
+      const wasPlayingForward = !currentVideo.paused && !hadReverseStepper;
+      applyVideoRetime(currentVideo);
+      this.syncVideoLoop(currentVideo);
+      if (!resume && wasPlayingForward && currentVideo._h3cReverseStepper) {
+        this._startReverseStepper(currentVideo, currentVideo.currentTime);
         this.syncTransport?.();
       }
-      applyResume(current, resume);
+      applyResume(currentVideo, resume);
       return;
     }
     const video = el('video');
@@ -14944,7 +16716,23 @@ export class Studio {
       };
       requestAnimationFrame(tick);
     });
-    this.setScreen(video);
+    const editor = this.host?.editor;
+    const tlSize = this.host?.timelineSize?.() ?? editor?.host?.timelineSize?.() ?? null;
+    const width = Array.isArray(tlSize) ? tlSize[0] : tlSize?.width;
+    const height = Array.isArray(tlSize) ? tlSize[1] : tlSize?.height;
+    const stage = new SingleClipStage(video, {
+      width,
+      height,
+      ...this._viewerViewportOptions(),
+    });
+    Object.assign(stage.root.dataset, {view: shown.view ?? '', box: shown.box ?? '', stacked: shown.stacked ?? ''});
+    if (this.videoStage && this.videoStage !== stage) {
+      const prev = this.videoStage;
+      this.videoStage = null;
+      prev.destroy?.();
+    }
+    this.videoStage = stage;
+    this.setScreen(stage.root);
     applyResume(video, resume);
     sync();
   }

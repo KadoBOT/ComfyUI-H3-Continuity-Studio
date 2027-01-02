@@ -102,10 +102,13 @@ class ProjectArchiveTest(unittest.TestCase):
         (archived_dir / "seg_0001.mp4").write_bytes(b"archived-old-take-mp4")
         (archived_dir / "seg_0001.safetensors").write_bytes(b"archived-old-take-latent")
 
-        # Ephemeral .latent_cache (must be excluded)
+        # Ephemeral .latent_cache and .proxies (must be excluded)
         cache_dir = seq_dir / ".latent_cache"
         cache_dir.mkdir(parents=True, exist_ok=True)
         (cache_dir / "temp_cache.safetensors").write_bytes(b"ephemeral-cache-bytes")
+        proxy_dir = seq_dir / ".proxies" / "half"
+        proxy_dir.mkdir(parents=True, exist_ok=True)
+        (proxy_dir / "seg_0001_deadbeef.mp4").write_bytes(b"ephemeral-proxy-bytes")
 
         seq_manifest = {
             "version": 1,
@@ -233,6 +236,7 @@ class ProjectArchiveTest(unittest.TestCase):
             self.assertIn("sequence/seg_0001.mp4", names)
             self.assertIn("sequence/seg_0002.mp4", names)
             self.assertFalse(any(".latent_cache" in n for n in names))
+            self.assertFalse(any(".proxies" in n for n in names))
             self.assertFalse(any(n.startswith("sequence/takes/") for n in names))
             # Active manifest in archive without takes has takes pruned
             seq_m = json.loads(zf.read("sequence/manifest.json").decode("utf-8"))
@@ -250,6 +254,7 @@ class ProjectArchiveTest(unittest.TestCase):
             self.assertIn("sequence/takes/seg_0001_20261229-120000/seg_0001.mp4", names)
             self.assertIn("sequence/takes/seg_0001_20261229-120000/seg_0001.safetensors", names)
             self.assertFalse(any(".latent_cache" in n for n in names))
+            self.assertFalse(any(".proxies" in n for n in names))
             self.assertEqual(len(manifest_yes["assets"]), 4)
 
     def test_round_trip_restore_alongside_original_rewrites_paths_and_avoids_collisions(self):

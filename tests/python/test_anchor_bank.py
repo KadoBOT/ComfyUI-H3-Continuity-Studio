@@ -1057,6 +1057,141 @@ class BridgeAndLayerProtectionTest(unittest.TestCase):
         self.assertEqual(info["status"], "ready")
         self.assertEqual(info["source"]["timeline"]["box"], "a1")
 
+    def test_multitrack_cross_track_look_and_pin_isolation_and_out_of_order_return(self):
+        tracks = [
+            {"id": "v1", "type": "video", "name": "V1"},
+            {"id": "v2", "type": "video", "name": "V2"},
+        ]
+        bible = {
+            "next": 3,
+            "entities": [
+                {
+                    "id": "e1",
+                    "kind": "place",
+                    "name": "Kitchen",
+                    "pictures": [],
+                    "description": "Warm daytime kitchen",
+                    "looks": [
+                        {"from": "v2_late", "description": "V2 dark kitchen", "pictures": ["image2"]},
+                        {"from": "v1_future_look", "description": "V1 night kitchen", "pictures": []},
+                    ],
+                    "pins": [{"box": "v2_late", "frame": 10}],
+                },
+                {
+                    "id": "e2",
+                    "kind": "place",
+                    "name": "Street",
+                    "pictures": [],
+                    "description": "City street",
+                    "looks": [],
+                },
+            ],
+        }
+        boxes = [
+            # boxes[0] sits on V2 at start=500 with a V2-only look and pin on e1.
+            {
+                "id": "v2_late",
+                "track": "v2",
+                "start": 500,
+                "frames": 90,
+                "exact": True,
+                "prompt": "V2 kitchen",
+                "seed": 1,
+                "cut": True,
+                "new_scene": True,
+                "schedule": {"entities": [], "place": "e1"},
+            },
+            # boxes[1] sits on V1 at start=360 (future relative to v1_return) and introduces a V1 look change.
+            {
+                "id": "v1_future_look",
+                "track": "v1",
+                "start": 360,
+                "frames": 90,
+                "exact": True,
+                "prompt": "V1 night kitchen",
+                "seed": 2,
+                "cut": True,
+                "new_scene": True,
+                "schedule": {"entities": [], "place": "e1"},
+            },
+            # boxes[2] returns to Kitchen on V1 at start=180 -> must match v1_origin (boxes[4], start=0).
+            {
+                "id": "v1_return",
+                "track": "v1",
+                "start": 180,
+                "frames": 90,
+                "exact": True,
+                "prompt": "V1 return kitchen",
+                "seed": 3,
+                "cut": True,
+                "new_scene": True,
+                "schedule": {"entities": [], "place": "e1"},
+            },
+            {
+                "id": "v1_street",
+                "track": "v1",
+                "start": 90,
+                "frames": 90,
+                "exact": True,
+                "prompt": "V1 street",
+                "seed": 4,
+                "cut": True,
+                "new_scene": True,
+                "schedule": {"entities": [], "place": "e2"},
+            },
+            {
+                "id": "v1_origin",
+                "track": "v1",
+                "start": 0,
+                "frames": 90,
+                "exact": True,
+                "prompt": "V1 origin kitchen",
+                "seed": 5,
+                "cut": True,
+                "new_scene": True,
+                "schedule": {"entities": [], "place": "e1"},
+            },
+        ]
+        doc = _parse_timeline(
+            boxes,
+            requires=["timeline-tracks-1"],
+            tracks=tracks,
+            bible=bible,
+        )
+
+        # v1_origin (idx 4, start=0) is canonical root on V1; v2_late at boxes[0] must not affect it.
+        self.assertIsNone(anchor_bank.resolve_location_root(doc, 4))
+        # v1_return (idx 2, start=180) anchors to v1_origin (idx 4, start=0) despite out-of-order boxes[] and V2/future looks.
+        self.assertEqual(anchor_bank.resolve_location_root(doc, 2), 4)
+        # v1_future_look (idx 1, start=360) has a new V1 look on e1 so it does not anchor to base-look v1_origin.
+        self.assertIsNone(anchor_bank.resolve_location_root(doc, 1))
+        # v2_late (idx 0) on V2 never anchors to V1 clips.
+        self.assertIsNone(anchor_bank.resolve_location_root(doc, 0))
+
+        # Look compatibility token on V1 is invariant to adding/removing V2 looks.
+        bible_no_v2_look = {
+            "next": 3,
+            "entities": [
+                {**bible["entities"][0], "looks": [bible["entities"][0]["looks"][1]]},
+                bible["entities"][1],
+            ],
+        }
+        doc_no_v2_look = _parse_timeline(
+            boxes,
+            requires=["timeline-tracks-1"],
+            tracks=tracks,
+            bible=bible_no_v2_look,
+        )
+        ids = [b.id for b in doc.boxes]
+        pos = {bid: i for i, bid in enumerate(ids)}
+        from h3_continuity import story_bible as sb
+        scope_with = sb.track_scope(doc)
+        scope_without = sb.track_scope(doc_no_v2_look)
+        self.assertEqual(
+            anchor_bank._look_compatibility_token(bible["entities"][0], ids, 2, pos, scope=scope_with),
+            anchor_bank._look_compatibility_token(bible_no_v2_look["entities"][0], ids, 2, pos, scope=scope_without),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

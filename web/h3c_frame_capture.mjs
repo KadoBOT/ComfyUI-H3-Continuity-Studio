@@ -6,17 +6,19 @@ import {
   formatShortcutHint,
   isEditableTarget,
   loadShortcutPrefs,
-  matchesCharacterShortcut,
+  matchesActionShortcut,
   normalizeShortcutMode,
-} from './h3c_shortcuts.mjs?v=62b097868bb8';
-import * as model from './h3c_timeline_model.mjs?v=a8d94bf08c82';
+  resolvePrefsInput,
+} from './h3c_shortcuts.mjs?v=6b69e91a8cf8';
+import * as model from './h3c_timeline_model.mjs?v=8d1c68c06a4e';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
-import { addPictures, removePicture } from './h3c_pictures.mjs?v=62ec91db3677';
-import { picturesAt, withLook, withLookPicture, withPin } from './h3c_cast.mjs?v=a8b68285b495';
-import { applyFrameGuide, frameTargets } from './h3c_shot_preview.mjs?v=a8d94bf08c82';
+import { addPictures, removePicture } from './h3c_pictures.mjs?v=6787640e3b9b';
+import { picturesAt, withLook, withLookPicture, withPin } from './h3c_cast.mjs?v=c3b7294dc514';
+import { applyFrameGuide, frameTargets } from './h3c_shot_preview.mjs?v=8d1c68c06a4e';
 import { acceptSceneAnchor } from './h3c_still_scene.mjs?v=0906bb5de9d7';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=614983894ecd';
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
+import { commitWithUndoToast, isEditorReadOnly } from './h3c_history.mjs?v=a95ce4ce3274';
 
 export const STYLE_ID = 'h3c-frame-capture-style';
 const FPS = model.FPS || 24;
@@ -1158,18 +1160,28 @@ export async function grabFrameToPictures(editor, match, {
   title = '',
   fetchImpl = globalThis.fetch,
 } = {}) {
-  if (!editor || editor.readOnly?.length) throw new Error('Timeline is currently read-only.');
+  if (!editor || isEditorReadOnly(editor)) throw new Error('Timeline is currently read-only.');
   const captured = await extractAndPinPlayheadFrame(editor, match, { pin: true, fetchImpl });
   const autoTitle = String(title || '').trim() || `Clip ${captured.clipNumber} · f${captured.frame}`;
 
-  editor.host?.undoStep?.();
-  const [slot] = addPictures(editor.state, [{ file: captured.file }]);
-  const added = (editor.state.pictures ?? []).find((item) => item.slot === slot);
-  if (added && autoTitle) added.title = autoTitle;
-  editor.commit();
-  editor.renderRefmods?.();
-  editor.pictures?.render?.();
-  editor.host?.undoStep?.();
+  const outcome = commitWithUndoToast(editor, () => {
+    const [addedSlot] = addPictures(editor.state, [{ file: captured.file }]);
+    const added = (editor.state.pictures ?? []).find((item) => item.slot === addedSlot);
+    if (added && autoTitle) added.title = autoTitle;
+    return addedSlot;
+  }, {
+    afterCommit: () => {
+      editor.renderRefmods?.();
+      editor.pictures?.render?.();
+    },
+    toast: (addedSlot) => `Grabbed Clip ${captured.clipNumber} f${captured.frame} to @${addedSlot}`,
+  });
+  if (!outcome.committed) {
+    throw new Error(outcome.readOnly
+      ? 'Timeline is currently read-only.'
+      : (editor.followNote || 'Could not commit timeline changes.'));
+  }
+  const slot = outcome.result;
 
   return {
     ok: true,
@@ -1233,7 +1245,7 @@ export async function pinFrameToCastEntity(editor, match, {
   description = '',
   fetchImpl = globalThis.fetch,
 } = {}) {
-  if (!editor || editor.readOnly?.length) throw new Error('Timeline is currently read-only.');
+  if (!editor || isEditorReadOnly(editor)) throw new Error('Timeline is currently read-only.');
   const entities = editor.state?.bible?.entities;
   if (!Array.isArray(entities) || !entities.length) {
     throw new Error('Add a Cast character, place, or prop first before pinning a Cast frame.');
@@ -1296,16 +1308,26 @@ export async function pinFrameToCastEntity(editor, match, {
     }
     editor.pictures?.render?.();
   } else {
-    editor.host?.undoStep?.();
-    editor.state.bible = {
-      ...structuredClone(editor.state.bible),
-      entities: editor.state.bible.entities.map((item) => (item.id === updated.id ? updated : structuredClone(item))),
-    };
-    editor.commit();
-    editor.renderRefmods?.();
-    editor.pictures?.render?.();
-    editor.cast?.render?.();
-    editor.host?.undoStep?.();
+    const outcome = commitWithUndoToast(editor, () => {
+      editor.state.bible = {
+        ...structuredClone(editor.state.bible),
+        entities: editor.state.bible.entities.map((item) => (item.id === updated.id ? updated : structuredClone(item))),
+      };
+      return updated;
+    }, {
+      afterCommit: () => {
+        editor.renderRefmods?.();
+        editor.pictures?.render?.();
+        editor.cast?.render?.();
+      },
+      toast: () => noteText,
+    });
+    if (!outcome.committed) {
+      removePicture(editor.state, slot);
+      throw new Error(outcome.readOnly
+        ? 'Timeline is currently read-only.'
+        : (editor.followNote || 'Could not commit timeline changes.'));
+    }
   }
 
   return {
@@ -1424,7 +1446,7 @@ export async function setFrameAsClipGuide(editor, match, {
   destination = 'next_first',
   fetchImpl = globalThis.fetch,
 } = {}) {
-  if (!editor || editor.readOnly?.length) throw new Error('Timeline is currently read-only.');
+  if (!editor || isEditorReadOnly(editor)) throw new Error('Timeline is currently read-only.');
   const delegatesToFrameImages = typeof editor.frameImages?.accept === 'function'
     && typeof editor.host?.readBoundary === 'function'
     && typeof editor.host?.pinGuide === 'function';
@@ -1450,10 +1472,17 @@ export async function setFrameAsClipGuide(editor, match, {
     if (typeof captured.sha256 === 'string' && /^[a-f0-9]{64}$/.test(captured.sha256)) {
       acceptSceneAnchor(nextState, chosen.boxId, chosen.target, { file: captured.file, sha256: captured.sha256 });
     }
-    editor.host?.undoStep?.();
-    editor.state = nextState;
-    editor.commit();
-    editor.host?.undoStep?.();
+    const outcome = commitWithUndoToast(editor, () => {
+      editor.state = nextState;
+      return chosen;
+    }, {
+      toast: () => `Pinned Clip ${captured.clipNumber} f${captured.frame} as ${chosen.label}`,
+    });
+    if (!outcome.committed) {
+      throw new Error(outcome.readOnly
+        ? 'Timeline is currently read-only.'
+        : (editor.followNote || 'Could not commit timeline changes.'));
+    }
   }
   editor.openStillTarget?.(chosen.boxId, structuredClone(chosen.target));
 
@@ -1479,7 +1508,7 @@ export function openKeyframeFixPatchAtFrame(editor, match, {
   windowFrames = 17,
   eventTarget = null,
 } = {}) {
-  if (!editor || editor.readOnly?.length || editor.promptDraftsReady?.() === false) {
+  if (!editor || isEditorReadOnly(editor)) {
     throw new Error('Timeline is currently read-only.');
   }
   const target = resolveCaptureClipTarget(editor.state, match);
@@ -1585,20 +1614,28 @@ export function openKeyframeFixPatchAtFrame(editor, match, {
     snapped = model.computeSnappedPatchWindow(rendered, context, localIn, localOut, 'keep_ending', carryBudget, model.maxFrames(editor.state));
   } catch { /* optional snapped readout */ }
 
-  editor.host?.undoStep?.();
-  const patchId = model.addPatch(editor.state, boxIndex, {
-    kind: 'keyframe_chunk',
-    in_frame: localIn,
-    out_frame: localOut,
-    guide_frame: k,
-    snapped_start: snapped?.snapped_start ?? null,
-    snapped_end: snapped?.snapped_end ?? null,
-    exit_mode: 'keep_ending',
-    audio_mode: 'keep_original',
-  }, { bypassOverlapping: true });
-  selectClipOnEditor(editor, boxIndex);
-  editor.commit();
-  editor.host?.undoStep?.();
+  const outcome = commitWithUndoToast(editor, () => {
+    const id = model.addPatch(editor.state, boxIndex, {
+      kind: 'keyframe_chunk',
+      in_frame: localIn,
+      out_frame: localOut,
+      guide_frame: k,
+      snapped_start: snapped?.snapped_start ?? null,
+      snapped_end: snapped?.snapped_end ?? null,
+      exit_mode: 'keep_ending',
+      audio_mode: 'keep_original',
+    }, { bypassOverlapping: true });
+    selectClipOnEditor(editor, boxIndex);
+    return id;
+  }, {
+    toast: () => `Prepared Keyframe Fix patch on Clip ${boxIndex + 1} (f${localIn}–f${localOut})`,
+  });
+  if (!outcome.committed) {
+    throw new Error(outcome.readOnly
+      ? 'Timeline is currently read-only.'
+      : (editor.followNote || 'Could not commit timeline changes.'));
+  }
+  const patchId = outcome.result;
   editor.inspect?.({ kind: 'patch', boxId: box.id, patchId });
   dispatchNode?.dispatchEvent?.(new CustomEvent('h3c-inspect', {
     bubbles: true,
@@ -1675,6 +1712,19 @@ export class FrameCaptureController {
     return loadShortcutPrefs().mode;
   }
 
+  _shortcutPrefs(studioRoot = null) {
+    const root = studioRoot ?? findAncestorByClass(this.contextNode(), 'h3cx-studio');
+    if (root?._shortcutPrefs) {
+      return resolvePrefsInput(root._shortcutPrefs);
+    }
+    if (this.transport?.shortcutPrefs) {
+      return resolvePrefsInput(this.transport.shortcutPrefs);
+    }
+    const saved = loadShortcutPrefs();
+    const mode = this._shortcutMode(root);
+    return resolvePrefsInput({ ...saved, mode });
+  }
+
   get isOpen() {
     return Boolean(this.popover && !this.popover.hidden && this.popover.parentNode && !hasHiddenAncestor(this.popover));
   }
@@ -1708,9 +1758,9 @@ export class FrameCaptureController {
 
     studioRoot.addEventListener('keydown', (event) => {
       if (event.defaultPrevented || event.isComposing || event.repeat) return;
-      const mode = this._shortcutMode(studioRoot);
-      const isMatch = matchesCharacterShortcut(event, 'matchFrame', mode);
-      const isCapture = !isMatch && matchesCharacterShortcut(event, 'frameCapture', mode);
+      const prefs = this._shortcutPrefs(studioRoot);
+      const isMatch = matchesActionShortcut(event, 'matchFrame', prefs, 'studio');
+      const isCapture = !isMatch && matchesActionShortcut(event, 'frameCapture', prefs, 'studio');
       if (!isMatch && !isCapture) return;
       const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
       if (isEditableTarget(event.target) || isEditableTarget(activeEl)) return;
@@ -2044,9 +2094,9 @@ export class FrameCaptureController {
     };
 
     // Group 1: NLE Match Frame
-    const shortcutMode = this._shortcutMode();
-    const matchKbd = formatShortcutHint('matchFrame', shortcutMode);
-    const grabKbd = formatShortcutHint('grabFrame', shortcutMode);
+    const shortcutPrefs = this._shortcutPrefs();
+    const matchKbd = formatShortcutHint('matchFrame', shortcutPrefs);
+    const grabKbd = formatShortcutHint('grabFrame', shortcutPrefs);
     const matchGroup = el('div', 'h3cfc-group');
     const matchLabel = match?.kind === 'bridge'
       ? `Match Frame → Bridge before Clip ${match.clipNumber} (f${match.sourceFrame})`
