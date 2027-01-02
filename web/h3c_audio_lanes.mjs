@@ -605,14 +605,21 @@ export class AudioLanes {
     this.lanesKey = null;
     this.settingsKey = null;
     try {
+      this.renderLanes();
+      this.renderSettings();
+      if (this.editor?.expandedTimeline?.active) this.editor.expandedTimeline.render?.();
       const source = await this.editor.host.uploadAudio(file);
       if (this.editor.state !== originalState) {
-        this.message.textContent = 'The project changed while relinking audio; try again.';
+        const message = 'The project changed while relinking audio; try again.';
+        this.message.textContent = message;
+        this.editor.host?.showToast?.(message);
         return false;
       }
       const liveClip = this.clips.find(c => c === originalClip && c.slot === slot);
       if (!liveClip || !liveClip.file) {
-        this.message.textContent = 'The audio clip was removed while relinking.';
+        const message = 'The audio clip was removed while relinking.';
+        this.message.textContent = message;
+        this.editor.host?.showToast?.(message);
         return false;
       }
       if (this.isReadOnly()) return false;
@@ -716,6 +723,7 @@ export class AudioLanes {
       const message = formatUserError(error, 'Could not relink audio. Try again.');
       this.message.textContent = message;
       if (this.editor.trackEditor) this.editor.trackEditor.message.textContent = message;
+      this.editor.host?.showToast?.(message);
       return false;
     } finally {
       this.busy = false;
@@ -727,6 +735,7 @@ export class AudioLanes {
         this.renderLanes();
         this.renderSettings();
       }
+      if (this.editor?.expandedTimeline?.active) this.editor.expandedTimeline.render?.();
     }
   }
 
