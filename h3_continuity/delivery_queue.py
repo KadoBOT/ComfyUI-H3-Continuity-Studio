@@ -577,6 +577,19 @@ def _extract_output_from_status(
     return None, "Master video build finished without producing an output file."
 
 
+def _is_job_cancel_requested(job_id: str, *, db_path: str | None = None) -> bool:
+    if not isinstance(job_id, str) or not job_id.strip():
+        return False
+    with studio_db.connect(db_path) as db:
+        row = db.execute(
+            "SELECT cancel_requested, state FROM delivery_queue_jobs WHERE id = ?",
+            (job_id.strip(),),
+        ).fetchone()
+    if row is None:
+        return False
+    return bool(row["cancel_requested"]) or row["state"] == "cancelled"
+
+
 def _extract_output_filenames(output: Any) -> set[str]:
     """Extract video, stem, and subtitle basenames from a persisted delivery queue output dict."""
     names: set[str] = set()
@@ -669,17 +682,184 @@ def is_cancel_requested(job_id: str, *, db_path: str | None = None) -> bool:
     return bool(row["cancel_requested"]) or row["state"] == "cancelled"
 
 
-def _make_check_cancel(cancelled: threading.Event | None) -> Callable[[], None] | None:
-    if cancelled is None:
+def _default_sequences_root() -> str | None:
+    try:
+        from . import nodes as continuity
+
+        return continuity.sequences_root()
+    except Exception:
+        pass
+    try:
+        import folder_paths
+
+        return os.path.join(folder_paths.get_output_directory(), "h3_sequences")
+    except Exception:
         return None
 
-    def _check_cancel() -> None:
-        if cancelled.is_set():
-            from .takes import RequestCancelled
 
-            raise RequestCancelled()
+def _resolve_sequence_dir(seq_root: str | None, seq: str) -> str | None:
+    if not seq_root or not isinstance(seq, str) or not seq.strip():
+        return None
+    try:
+        from . import store
 
-    return _check_cancel
+        return store.sequence_dir(seq_root, seq)
+    except ValueError:
+        return None
+    except Exception:
+        cleaned = seq.strip()
+        if os.sep in cleaned or (os.altsep and os.altsep in cleaned) or cleaned in (".", ".."):
+            return None
+        return os.path.join(seq_root, cleaned)
+
+
+def _matches_sequence_target(
+    seq: str,
+    *,
+    is_path: bool,
+    target_norm: str,
+    target_real: str | None,
+    seq_root: str | None,
+) -> bool:
+    if not isinstance(seq, str) or not seq.strip():
+        return False
+    if not is_path:
+        return os.path.normcase(seq.strip()) == target_norm
+    seq_dir = _resolve_sequence_dir(seq_root, seq)
+    if not seq_dir:
+        return False
+    if os.path.normcase(os.path.normpath(seq_dir)) == target_norm:
+        return True
+    if target_real is not None:
+        try:
+            if os.path.normcase(os.path.realpath(seq_dir)) == target_real:
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def has_active_job(
+    sequence_or_folder: str,
+    *,
+    db_path: str | None = None,
+    runner: "DeliveryQueueRunner | None" = None,
+) -> bool:
+    """Return True iff a running delivery job, active runner job, or queued job actively scheduled to drain targets `sequence_or_folder`."""
+    if not isinstance(sequence_or_folder, str) or not sequence_or_folder.strip():
+        return False
+
+    candidate_seqs: set[str] = set()
+    active_runner = runner
+    if active_runner is None:
+        with _RUNNER_LOCK:
+            active_runner = _RUNNER
+    runner_draining = False
+    run_all = False
+    requested_seqs: frozenset[str] = frozenset()
+    if active_runner is not None:
+        active_seq, runner_running, run_all, requested_seqs, runner_closing = active_runner.active_drain_state()
+        if active_seq:
+            candidate_seqs.add(active_seq)
+        runner_draining = bool(runner_running and not runner_closing and (run_all or requested_seqs))
+
+    with studio_db.connect(db_path) as db:
+        if runner_draining:
+            rows = db.execute(
+                "SELECT DISTINCT sequence, state FROM delivery_queue_jobs WHERE state IN ('queued', 'running')"
+            ).fetchall()
+        else:
+            rows = db.execute(
+                "SELECT DISTINCT sequence, state FROM delivery_queue_jobs WHERE state = 'running'"
+            ).fetchall()
+    for row in rows:
+        seq = row["sequence"]
+        if not isinstance(seq, str) or not seq.strip():
+            continue
+        cleaned = seq.strip()
+        if row["state"] == "running":
+            candidate_seqs.add(cleaned)
+        elif runner_draining and (run_all or cleaned in requested_seqs):
+            candidate_seqs.add(cleaned)
+
+    if not candidate_seqs:
+        return False
+
+    is_path = os.sep in sequence_or_folder or (bool(os.altsep) and os.altsep in sequence_or_folder)
+    target_norm = (
+        os.path.normcase(os.path.normpath(sequence_or_folder))
+        if is_path
+        else os.path.normcase(sequence_or_folder.strip())
+    )
+    target_real = None
+    seq_root = None
+    if is_path:
+        seq_root = _default_sequences_root()
+        try:
+            target_real = os.path.normcase(os.path.realpath(sequence_or_folder))
+        except OSError:
+            target_real = None
+
+    for seq in candidate_seqs:
+        if _matches_sequence_target(
+            seq,
+            is_path=is_path,
+            target_norm=target_norm,
+            target_real=target_real,
+            seq_root=seq_root,
+        ):
+            return True
+    return False
+
+
+def cancel_queued_for_sequence_in_tx(db, sequence: str) -> tuple[list[str], list[dict[str, Any]]]:
+    """Cancel any `queued` delivery jobs for `sequence` inside an existing `studio_db` transaction.
+
+    Returns `(cancelled_ids, summaries)` so the caller can emit WebSocket updates after commit.
+    """
+    if not isinstance(sequence, str) or not sequence.strip():
+        return [], []
+    seq = sequence.strip()
+    now = time.time()
+    rows = db.execute(
+        "SELECT id FROM delivery_queue_jobs WHERE sequence = ? AND state = 'queued'",
+        (seq,),
+    ).fetchall()
+    if not rows:
+        return [], []
+    ids = [row["id"] for row in rows]
+    placeholders = ",".join("?" for _ in ids)
+    db.execute(
+        f"""
+        UPDATE delivery_queue_jobs
+        SET state = 'cancelled',
+            cancel_requested = 0,
+            error = 'Cancelled because the project was deleted.',
+            updated = ?,
+            finished = ?
+        WHERE id IN ({placeholders})
+        """,
+        [now, now, *ids],
+    )
+    updated_rows = db.execute(
+        f"SELECT * FROM delivery_queue_jobs WHERE id IN ({placeholders}) ORDER BY created ASC, rowid ASC",
+        ids,
+    ).fetchall()
+    summaries = [public_summary(dict(row)) for row in updated_rows]
+    _prune_terminal_rows_in_tx(db, seq)
+    return ids, summaries
+
+
+def emit_job_updates(summaries: list[dict[str, Any]]) -> None:
+    """Best-effort broadcast of `h3c-delivery-queue-updated` WebSocket events via the active runner."""
+    if not summaries:
+        return
+    with _RUNNER_LOCK:
+        runner = _RUNNER
+    if runner is None:
+        return
+    for summary in summaries:
+        runner._emit_updated(summary)
 
 
 def _default_build_fn(body: dict[str, Any], *, cancelled: threading.Event | None = None) -> dict[str, Any]:
@@ -688,7 +868,7 @@ def _default_build_fn(body: dict[str, Any], *, cancelled: threading.Event | None
     return timeline_node.request_video_build(
         body,
         cancelled=cancelled,
-        background_check_cancel=_make_check_cancel(cancelled),
+        build_cancel=cancelled,
         unique_filename=True,
     )
 
@@ -753,6 +933,7 @@ class DeliveryQueueRunner:
         folder_fn: Callable[[str], str | None] | None = None,
         clear_errors_fn: Callable[[str], None] | None = None,
         check_available: bool = True,
+        cancel_exit_timeout: float = 1.0,
     ) -> None:
         self._server = server
         self._db_path = db_path
@@ -764,10 +945,12 @@ class DeliveryQueueRunner:
         self._folder_fn = folder_fn or _default_folder_for_sequence
         self._clear_errors_fn = clear_errors_fn or _default_clear_errors_fn
         self._check_available = check_available
+        self._cancel_exit_timeout = max(0.05, float(cancel_exit_timeout))
 
         self._state_lock = threading.Lock()
         self._worker_task: asyncio.Task | None = None
         self._active_job_id: str | None = None
+        self._active_job_sequence: str | None = None
         self._active_cancel_event: threading.Event | None = None
         self._run_all_sequences = False
         self._requested_sequences: set[str] = set()
@@ -789,6 +972,23 @@ class DeliveryQueueRunner:
     def active_job_id(self) -> str | None:
         with self._state_lock:
             return self._active_job_id
+
+    def active_job_sequence(self) -> str | None:
+        with self._state_lock:
+            return self._active_job_sequence
+
+    def active_drain_state(self) -> tuple[str | None, bool, bool, frozenset[str], bool]:
+        """Return `(active_sequence, is_running, run_all_sequences, requested_sequences, closing)` atomically."""
+        with self._state_lock:
+            task = self._worker_task
+            running = (task is not None and not task.done()) or self._active_job_id is not None
+            return (
+                self._active_job_sequence,
+                running,
+                bool(self._run_all_sequences),
+                frozenset(self._requested_sequences),
+                bool(self._closing),
+            )
 
     def _emit_updated(self, job: dict[str, Any] | None = None) -> None:
         server = self._server
@@ -823,11 +1023,17 @@ class DeliveryQueueRunner:
         if cancel_ev is not None:
             cancel_ev.set()
         if task is not None and not task.done():
-            task.cancel()
             try:
-                await asyncio.wait_for(task, timeout=2.0)
+                await asyncio.wait_for(asyncio.shield(task), timeout=1.5)
             except (asyncio.CancelledError, asyncio.TimeoutError):
-                pass
+                if not task.done():
+                    task.cancel()
+                    try:
+                        await asyncio.wait_for(task, timeout=0.5)
+                    except (asyncio.CancelledError, asyncio.TimeoutError):
+                        pass
+                    except Exception:
+                        logger.debug("delivery_queue: worker shutdown error", exc_info=True)
             except Exception:
                 logger.debug("delivery_queue: worker shutdown error", exc_info=True)
 
@@ -879,9 +1085,10 @@ class DeliveryQueueRunner:
         loop = asyncio.get_running_loop()
         started = False
         intent_updated = False
-        with self._state_lock:
-            queued = list_jobs(sequence=target_seq, state="queued", db_path=self._db_path)
-            if queued:
+        jobs = await self._run_db(list_jobs, sequence=target_seq, db_path=self._db_path)
+        has_queued = any(j.get("state") == "queued" for j in jobs)
+        if has_queued and not self._closing:
+            with self._state_lock:
                 if target_seq is None:
                     self._run_all_sequences = True
                 else:
@@ -891,7 +1098,6 @@ class DeliveryQueueRunner:
                 if self._worker_task is None or self._worker_task.done():
                     self._worker_task = loop.create_task(self._worker_loop())
                     started = True
-        jobs = await self._run_db(list_jobs, sequence=target_seq, db_path=self._db_path)
         if started or intent_updated:
             self._emit_updated()
         return started, jobs
@@ -941,6 +1147,15 @@ class DeliveryQueueRunner:
                     raise asyncio.TimeoutError()
                 await asyncio.wait_for(asyncio.shield(task), timeout=remaining)
 
+    def _wait_for_cancelled_build_exit(self, folder: str) -> None:
+        """Wait briefly for a cooperatively cancelled background encode thread to exit and clean up."""
+        deadline = time.monotonic() + self._cancel_exit_timeout
+        while self._is_building_folder_fn(folder):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            self._wait_fn(folder, min(0.05, remaining))
+
     def _execute_one_job_sync(
         self,
         job: dict[str, Any],
@@ -958,7 +1173,7 @@ class DeliveryQueueRunner:
             while self._is_building_folder_fn(folder):
                 if cancel_event.is_set() or self._closing:
                     return "cancelled", None, ""
-                self._wait_fn(folder, 0.25)
+                self._wait_fn(folder, 0.1)
 
         job_id = str(job.get("id") or "")
         if cancel_event.is_set() or self._closing or (job_id and is_cancel_requested(job_id, db_path=self._db_path)):
@@ -985,9 +1200,13 @@ class DeliveryQueueRunner:
             if folder:
                 while self._is_building_folder_fn(folder):
                     if cancel_event.is_set() or self._closing:
+                        cancel_event.set()
+                        self._wait_for_cancelled_build_exit(folder)
                         return "cancelled", None, ""
-                    self._wait_fn(folder, 0.25)
+                    self._wait_fn(folder, 0.1)
             else:
+                if cancel_event.is_set() or self._closing:
+                    return "cancelled", None, ""
                 time.sleep(0.05)
 
             if cancel_event.is_set() or self._closing:
@@ -1033,6 +1252,7 @@ class DeliveryQueueRunner:
                         if self._intent_generation != intent_gen and not self._closing:
                             continue
                         self._active_job_id = None
+                        self._active_job_sequence = None
                         self._active_cancel_event = None
                         if self._worker_task is current_task:
                             self._worker_task = None
@@ -1040,49 +1260,78 @@ class DeliveryQueueRunner:
                             self._requested_sequences.clear()
                     break
                 job_id = job["id"]
+                job_seq = str(job.get("sequence") or "").strip() or None
                 cancel_event = threading.Event()
                 with self._state_lock:
                     self._active_job_id = job_id
+                    self._active_job_sequence = job_seq
                     self._active_cancel_event = cancel_event
-                if cancel_event.is_set() or await self._run_db(is_cancel_requested, job_id, db_path=self._db_path):
-                    cancel_event.set()
-                    with self._state_lock:
-                        if self._active_job_id == job_id:
-                            self._active_job_id = None
-                            self._active_cancel_event = None
-                    final_state, output, error = "cancelled", None, ""
-                else:
-                    public_running = {k: v for k, v in job.items() if k != "request"}
-                    self._emit_updated(public_running)
+                    if self._closing:
+                        cancel_event.set()
 
-                    try:
+                try:
+                    if not cancel_event.is_set():
+                        if await self._run_db(_is_job_cancel_requested, job_id, db_path=self._db_path):
+                            cancel_event.set()
+                    if cancel_event.is_set():
+                        final_state, output, error = "cancelled", None, ""
+                    else:
+                        public_running = {k: v for k, v in job.items() if k != "request"}
+                        self._emit_updated(public_running)
                         final_state, output, error = await loop.run_in_executor(
                             self._executor,
                             functools.partial(self._execute_one_job_sync, job, cancel_event),
                         )
-                    except asyncio.CancelledError:
-                        cancel_event.set()
-                        if not self._closing:
-                            try:
-                                completed = await self._run_db(
-                                    complete_job,
-                                    job_id,
-                                    state="cancelled",
-                                    output=None,
-                                    error="",
-                                    db_path=self._db_path,
-                                )
-                                self._emit_updated(completed)
-                            except Exception:
-                                logger.debug("delivery_queue: failed to mark cancelled job", exc_info=True)
-                        raise
-                    except Exception as exc:
-                        final_state, output, error = "failed", None, str(exc)
-                    finally:
-                        with self._state_lock:
-                            if self._active_job_id == job_id:
-                                self._active_job_id = None
-                                self._active_cancel_event = None
+                except asyncio.CancelledError:
+                    cancel_event.set()
+                    if not self._closing:
+                        try:
+                            completed = await self._run_db(
+                                complete_job,
+                                job_id,
+                                state="cancelled",
+                                output=None,
+                                error="",
+                                db_path=self._db_path,
+                            )
+                            self._emit_updated(completed)
+                        except Exception:
+                            logger.debug("delivery_queue: failed to mark cancelled job", exc_info=True)
+                    raise
+                except Exception as exc:
+                    final_state, output, error = "failed", None, str(exc)
+                finally:
+                    with self._state_lock:
+                        if self._active_job_id == job_id:
+                            self._active_job_id = None
+                            self._active_job_sequence = None
+                            self._active_cancel_event = None
+
+                if self._closing:
+                    # Preserve server-restart recovery semantics: unless the user explicitly
+                    # requested cancellation, leave the interrupted row in 'running' so the next
+                    # server startup's recover_interrupted_jobs() marks it failed with
+                    # INTERRUPTED_ON_RESTART_MESSAGE consistently regardless of shutdown timing.
+                    user_cancelled = False
+                    try:
+                        user_cancelled = await self._run_db(
+                            _is_job_cancel_requested,
+                            job_id,
+                            db_path=self._db_path,
+                        )
+                    except Exception:
+                        logger.debug("delivery_queue: failed to inspect cancel_requested on shutdown", exc_info=True)
+                    if user_cancelled:
+                        completed = await self._run_db(
+                            complete_job,
+                            job_id,
+                            state="cancelled",
+                            output=None,
+                            error="",
+                            db_path=self._db_path,
+                        )
+                        self._emit_updated(completed)
+                    break
 
                 if cancel_event.is_set() and final_state != "cancelled":
                     final_state = "cancelled"
@@ -1101,6 +1350,7 @@ class DeliveryQueueRunner:
         finally:
             with self._state_lock:
                 self._active_job_id = None
+                self._active_job_sequence = None
                 self._active_cancel_event = None
                 if self._worker_task is current_task:
                     self._worker_task = None
