@@ -275,10 +275,10 @@ const {
   formatSequenceTimecode,
   renderStoryboardReportHtml,
   sanitizeReportImageSrc,
-} = await import('../../web/h3c_continuity_sheet.mjs?v=da50fb40fac7');
-const { CheckPanel } = await import('../../web/h3c_check.mjs?v=f9db923cb35c');
-const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs?v=e7c3913f2fe4');
-const { Studio } = await import('../../web/h3c_studio.mjs?v=9a930f272996');
+} = await import('../../web/h3c_continuity_sheet.mjs?v=d957a5109c9f');
+const { CheckPanel } = await import('../../web/h3c_check.mjs?v=096f9d31246f');
+const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs?v=83b5c42fdc4b');
+const { Studio } = await import('../../web/h3c_studio.mjs?v=4b437800b364');
 
 const thumbFile = (filename, v = '2026-12-26T05:00:00') => ({
   filename,
@@ -966,14 +966,20 @@ test('ContinuitySheetModal Identity Consistency Matrix displays cast/location dr
       { id: 'c3', status: 'next' },
     ],
   };
+  const toasts = [];
   const editor = {
     state,
     status,
     selected: 0,
     readOnly: [],
     statusOf: (box) => status.boxes.find((b) => b.id === box.id) ?? null,
-    host: { project: { name: 'demo' }, context: () => 39, connected: () => ({ images: [] }) },
-    undoStep: () => { undoCount += 1; },
+    host: {
+      project: { name: 'demo' },
+      context: () => 39,
+      connected: () => ({ images: [] }),
+      undoStep: () => { undoCount += 1; },
+      showUndoToast: (msg) => { toasts.push(msg); },
+    },
     commit: () => { commitCount += 1; },
   };
 
@@ -1040,8 +1046,10 @@ test('ContinuitySheetModal Identity Consistency Matrix displays cast/location dr
   const pinBtn = findAll(modalOk.bodyEl, (n) => n.dataset?.action === 'apply-identity-anchors')[0];
   assert.ok(pinBtn, 'Renders 1-click Pin Anchors button');
   pinBtn.click();
-  assert.equal(undoCount, 1);
+  assert.equal(undoCount, 2);
   assert.equal(commitCount, 1);
+  assert.equal(toasts.length, 1);
+  assert.match(toasts[0], /1 visual memory anchor.*Clip 3/);
   assert.equal(state.boxes[2].memory, 'selected');
   assert.deepEqual(state.boxes[2].memories, [{ box: 'c1', frame: 24, label: 'Mara root look' }]);
   assert.equal(pinBtn.textContent, 'Pinned');

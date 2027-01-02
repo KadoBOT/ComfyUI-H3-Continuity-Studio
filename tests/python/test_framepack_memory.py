@@ -1269,5 +1269,148 @@ class TestFramePackEditLoadingParity(unittest.TestCase):
             self.assertEqual(prob_rev[0], "sources")
 
 
+class TestFramePackMultiTrackLookScope(unittest.TestCase):
+    """Multi-track chronological ordering, look-window isolation, and track-scoped picture checks."""
+
+    _TRACKS = [
+        {"id": "v1", "type": "video", "name": "V1"},
+        {"id": "v2", "type": "video", "name": "V2"},
+    ]
+
+    def test_plan_sources_sorts_tier1_landmarks_chronologically_on_out_of_order_multitrack(self):
+        # boxes[] is intentionally out of chronological order on V1:
+        #   idx 3 (start=0)   -> root (Tier 0)
+        #   idx 2 (start=56)  -> mid1 (Tier 1, earlier)
+        #   idx 1 (start=168) -> mid2 (Tier 1, later)
+        #   idx 4 (start=224) -> prev (Tier 2)
+        #   idx 0 (start=280) -> target
+        #   idx 5 (v2, start=112) -> unrelated V2 clip
+        tl = parse(
+            [
+                box("v1_target", 56, track="v1", start=280, exact=True, prompt="Target.", cut=True, new_scene=False, memory="framepack"),
+                box("v1_mid2", 56, track="v1", start=168, exact=True, prompt="Mid 2.", cut=True, new_scene=False, memory="framepack"),
+                box("v1_mid1", 56, track="v1", start=56, exact=True, prompt="Mid 1.", cut=True, new_scene=False, memory="framepack"),
+                box("v1_root", 56, track="v1", start=0, exact=True, prompt="Root.", cut=True, new_scene=True, memory="off"),
+                box("v1_prev", 56, track="v1", start=224, exact=True, prompt="Prev.", cut=True, new_scene=False, memory="framepack"),
+                box("v2_other", 56, track="v2", start=112, exact=True, prompt="V2 cutaway.", cut=True, new_scene=True, memory="off"),
+            ],
+            requires=["timeline-tracks-1"],
+            tracks=self._TRACKS,
+        )
+
+        plan = fp.plan_sources(tl, 0)
+        source_indices = [src for src, _frame, _label in plan]
+        # Tier-0 (3), Tier-1 chronologically (2 before 1, NOT raw clip_index 1 before 2), Tier-2 (4).
+        self.assertEqual(source_indices, [3, 2, 1, 4])
+        self.assertNotIn(5, source_indices)
+
+    def test_plan_sources_late_v2_at_box0_preserves_v1_returned_place_and_character_lookup(self):
+        bible = {
+            "next": 5,
+            "entities": [
+                {
+                    "id": "e1",
+                    "kind": "character",
+                    "name": "Alice",
+                    "pictures": [],
+                    "description": "Alice in red jacket",
+                    "looks": [{"from": "v2_late", "description": "V2 coat", "pictures": ["image9"]}],
+                    "pins": [{"box": "v2_late", "frame": 5}],
+                },
+                {
+                    "id": "e2",
+                    "kind": "character",
+                    "name": "Bob",
+                    "pictures": [],
+                    "description": "Bob in blue shirt",
+                    "looks": [],
+                    "pins": [{"box": "v2_late", "frame": 5}, {"box": "v1_bob_pin", "frame": 10}],
+                },
+                {
+                    "id": "e3",
+                    "kind": "place",
+                    "name": "Cafe",
+                    "pictures": [],
+                    "description": "Warm cafe",
+                    "looks": [{"from": "v2_late", "description": "V2 night cafe", "pictures": []}],
+                    "pins": [],
+                },
+                {
+                    "id": "e4",
+                    "kind": "place",
+                    "name": "Street",
+                    "pictures": [],
+                    "description": "City street",
+                    "looks": [],
+                    "pins": [],
+                },
+            ],
+        }
+        tl = parse(
+            [
+                # boxes[0] sits on V2 at start=500 with V2-only looks and pins.
+                box(
+                    "v2_late", 56, track="v2", start=500, exact=True, prompt="V2 alternate.", cut=True, new_scene=True,
+                    schedule={"entities": ["e1", "e2"], "place": "e3"},
+                ),
+                box(
+                    "v1_cafe", 56, track="v1", start=0, exact=True, prompt="Alice at Cafe.", cut=True, new_scene=True,
+                    schedule={"entities": ["e1"], "place": "e3"},
+                ),
+                box(
+                    "v1_bob_pin", 56, track="v1", start=56, exact=True, prompt="Bob on Street.", cut=True, new_scene=True,
+                    schedule={"entities": ["e2"], "place": "e4"},
+                ),
+                box(
+                    "v1_return", 56, track="v1", start=112, exact=True, prompt="Alice and Bob return to Cafe.",
+                    cut=True, new_scene=True, memory="framepack",
+                    schedule={"entities": ["e1", "e2"], "place": "e3"},
+                ),
+            ],
+            requires=["timeline-tracks-1"],
+            tracks=self._TRACKS,
+            bible=bible,
+        )
+
+        plan = fp.plan_sources(tl, 3)
+        # Returned-place Tier-0 root is v1_cafe (idx 1, frame 0); Bob's V1 pin is v1_bob_pin (idx 2, frame 10).
+        self.assertEqual([(src, frame) for src, frame, _lbl in plan], [(1, 0), (2, 10)])
+        self.assertNotIn(0, [src for src, _frame, _lbl in plan])
+
+    def test_shown_by_picture_is_track_scoped(self):
+        bible = {
+            "next": 2,
+            "entities": [
+                {
+                    "id": "e1",
+                    "kind": "character",
+                    "name": "Alice",
+                    "pictures": [],
+                    "description": "Alice",
+                    "looks": [
+                        {"from": "v2_look", "description": "V2 look", "pictures": ["image1"]},
+                        {"from": "v1_look", "description": "V1 look", "pictures": ["image2"]},
+                    ],
+                },
+            ],
+        }
+        tl = parse(
+            [
+                box("v2_look", 56, track="v2", start=0, exact=True, prompt="Alice @image1.", cut=True, new_scene=True),
+                box("v1_before", 56, track="v1", start=0, exact=True, prompt="Alice @image1 @image2.", cut=True, new_scene=True),
+                box("v1_look", 56, track="v1", start=56, exact=True, prompt="Alice @image2.", cut=True, new_scene=False),
+            ],
+            requires=["timeline-tracks-1"],
+            tracks=self._TRACKS,
+            bible=bible,
+        )
+        ent = bible["entities"][0]
+        box_ids = [b.id for b in tl.boxes]
+        # At v1_before (idx 1, start=0): V2's image1 look does not apply to V1, and V1's image2 look starts later.
+        self.assertFalse(fp._shown_by_picture(tl, 1, ent, box_ids))
+        # At v1_look (idx 2, start=56): V1's image2 look is active and referenced in the prompt.
+        self.assertTrue(fp._shown_by_picture(tl, 2, ent, box_ids))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -5,20 +5,20 @@
 // Add/Duplicate/Delete actions, inline <video> preview, and Studio Inspector sync.
 // Zero-dependency ES module safe in browsers and Node fake_dom tests.
 
-import * as model from './h3c_timeline_model.mjs?v=d4c876c52d79';
+import * as model from './h3c_timeline_model.mjs?v=8d1c68c06a4e';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
-import * as videoLayers from './h3c_layers.mjs?v=d4c876c52d79';
+import * as videoLayers from './h3c_layers.mjs?v=8d1c68c06a4e';
 import {
   buildContinuitySheetModel,
   sanitizeReportImageSrc,
-} from './h3c_continuity_sheet.mjs?v=da50fb40fac7';
+} from './h3c_continuity_sheet.mjs?v=d957a5109c9f';
 import {
   applyVideoPitchPreserve,
   clampPlaybackRate,
   createReverseVideoStepper,
-} from './h3c_partial_video.mjs?v=74de68971f0f';
+} from './h3c_partial_video.mjs?v=8c0be844114d';
 import { openConfirmDialog } from './h3c_confirm_dialog.mjs?v=5497b187c813';
-import { PROMPT_MODE_LABELS } from './h3c_copy.mjs?v=9c6375399648';
+import { PROMPT_MODE_LABELS } from './h3c_copy.mjs?v=57ebc74834cd';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=614983894ecd';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 
@@ -28,7 +28,10 @@ const FILTER_OPTIONS = [
   ['all', 'All'],
   ['flagged', 'Flagged'],
   ['unrendered', 'Unrendered'],
+  ['disabled', 'Disabled'],
 ];
+
+const MOBILE_QUERY = '(max-width:600px), (max-width:1100px) and (max-height:500px)';
 
 const JOIN_OPTIONS = [
   ['continue', 'Continue'],
@@ -60,10 +63,44 @@ const CSS = `
 }
 .h3csb-header-left {
   display: flex;
-  align-items: baseline;
-  gap: 10px;
+  align-items: center;
+  gap: 8px 10px;
   flex-wrap: wrap;
   min-width: 0;
+}
+.h3csb-back-btn {
+  display: none;
+  align-items: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid #3a465c;
+  background: #222938;
+  color: #e2ecff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.h3csb-back-btn:hover {
+  background: #2c374c;
+  border-color: #6b8fd0;
+  color: #ffffff;
+}
+.h3csb-back-btn:focus-visible {
+  outline: 2px solid #8fbcff;
+  outline-offset: 1px;
+}
+.h3csb-back-btn svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+@media (max-width:600px), (max-width:1100px) and (max-height:500px) {
+  .h3csb-back-btn:not([hidden]) {
+    display: inline-flex;
+  }
 }
 .h3csb-title {
   margin: 0;
@@ -109,6 +146,52 @@ const CSS = `
 .h3csb-filter-btn[aria-pressed="true"] {
   background: var(--h3b-pressed, #2a3a55);
   color: #e3edff;
+}
+.h3csb-color-filters {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.h3csb-color-filters[hidden] {
+  display: none;
+}
+.h3csb-color-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 26px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--h3c-clip-color, #4EA1F3) 45%, #2c313c);
+  background: color-mix(in srgb, var(--h3c-clip-color, #4EA1F3) 14%, #151923);
+  color: #dfe6f2;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.h3csb-color-chip:hover {
+  background: color-mix(in srgb, var(--h3c-clip-color, #4EA1F3) 24%, #181d28);
+  border-color: var(--h3c-clip-color, #4EA1F3);
+  color: #ffffff;
+}
+.h3csb-color-chip[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--h3c-clip-color, #4EA1F3) 32%, #1d2535);
+  border-color: var(--h3c-clip-color, #4EA1F3);
+  color: #ffffff;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--h3c-clip-color, #4EA1F3) 55%, transparent);
+}
+.h3csb-color-chip:focus-visible {
+  outline: 2px solid #8fbcff;
+  outline-offset: 1px;
+}
+.h3csb-color-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--h3c-clip-color, #4EA1F3);
+  flex-shrink: 0;
 }
 .h3csb-lock-banner {
   padding: 8px 16px;
@@ -181,7 +264,7 @@ const CSS = `
 }
 .h3csb-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
   gap: 14px;
   align-items: stretch;
 }
@@ -196,6 +279,20 @@ const CSS = `
   transition: border-color 0.14s ease, box-shadow 0.14s ease, opacity 0.14s ease;
   min-width: 0;
   position: relative;
+  overflow: hidden;
+}
+.h3csb-card[data-clip-color] {
+  padding-top: 12px;
+}
+.h3csb-card[data-clip-color]::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: var(--h3c-clip-color);
+  pointer-events: none;
 }
 .h3csb-card:hover {
   border-color: #4b566c;
@@ -208,6 +305,20 @@ const CSS = `
 .h3csb-card.is-flagged:not(.is-selected) {
   border-color: rgba(232, 134, 88, 0.6);
 }
+.h3csb-card.is-disabled {
+  opacity: 0.62;
+  border-style: dashed;
+}
+.h3csb-card.is-disabled:not(.is-selected) {
+  background: var(--h3c-surface-low, #171b24);
+  border-color: var(--h3c-border-control, #6b768c);
+}
+.h3csb-card.is-disabled:hover {
+  opacity: 0.82;
+}
+.h3csb-card.is-disabled .h3csb-thumb img {
+  filter: grayscale(0.78) brightness(0.58);
+}
 .h3csb-card.is-dragging {
   opacity: 0.45;
 }
@@ -215,20 +326,39 @@ const CSS = `
   outline: 2px dashed #8fbcff;
   outline-offset: 2px;
 }
+.h3csb-card-header {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
 .h3csb-card-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 4px;
-  flex-wrap: nowrap;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 .h3csb-card-id {
   display: flex;
   align-items: center;
   gap: 5px;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   min-width: 0;
-  overflow: hidden;
+}
+.h3csb-card-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+.h3csb-card-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
 }
 .h3csb-clip-num {
   font-size: 12.5px;
@@ -238,12 +368,12 @@ const CSS = `
   white-space: nowrap;
 }
 .h3csb-timecode {
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--h3b-muted, #aab1bd);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow: visible;
+  text-overflow: clip;
 }
 .h3csb-badge {
   display: inline-flex;
@@ -271,6 +401,17 @@ const CSS = `
   color: #ffb4b4;
   border: 1px solid rgba(214, 82, 82, 0.45);
 }
+.h3csb-badge-disabled {
+  background: rgba(122, 134, 156, 0.22);
+  color: #d7dee9;
+  border: 1px dashed var(--h3c-border-control, #6b768c);
+}
+.h3csb-badge-track {
+  background: rgba(111, 163, 239, 0.16);
+  color: #9bc0f7;
+  border: 1px solid rgba(111, 163, 239, 0.4);
+  font-variant-numeric: tabular-nums;
+}
 .h3csb-badge-join {
   background: rgba(74, 118, 196, 0.2);
   color: #bfd7ff;
@@ -287,6 +428,13 @@ const CSS = `
   justify-content: space-between;
   gap: 6px;
   flex-wrap: wrap;
+}
+.h3csb-controls-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  min-width: 0;
 }
 .h3csb-join-select {
   background: #141821;
@@ -388,32 +536,39 @@ const CSS = `
   line-height: 1.3;
 }
 .h3csb-play-btn {
-  position: absolute;
-  right: 6px;
-  top: 6px;
-  z-index: 3;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 4px;
-  min-width: 28px;
-  min-height: 28px;
-  padding: 3px 8px;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  background: rgba(14, 18, 28, 0.84);
-  color: #f0f4fa;
-  font-size: 11px;
+  min-height: 26px;
+  padding: 3px 9px;
+  border-radius: 5px;
+  border: 1px solid #3c4658;
+  background: #232a38;
+  color: #eef3fb;
+  font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
+  white-space: nowrap;
+}
+.h3csb-play-btn svg {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
 }
 .h3csb-play-btn:hover {
   background: rgba(45, 86, 156, 0.92);
   border-color: #8fbcff;
+  color: #ffffff;
+}
+.h3csb-play-btn:focus-visible {
+  outline: 2px solid #8fbcff;
+  outline-offset: 1px;
 }
 .h3csb-card.is-playing .h3csb-play-btn {
   background: rgba(61, 107, 184, 0.95);
   border-color: #a9caff;
+  color: #ffffff;
 }
 .h3csb-inline-video {
   position: absolute;
@@ -423,6 +578,27 @@ const CSS = `
   object-fit: cover;
   background: #000;
   z-index: 2;
+}
+.h3csb-video-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  background: rgba(168, 42, 42, 0.24);
+  border-top: 1px solid rgba(232, 102, 102, 0.45);
+  color: #ffd0d0;
+  font-size: 11px;
+  line-height: 1.35;
+}
+.h3csb-video-error-text {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.h3csb-video-retry {
+  flex: 0 0 auto;
+  min-height: 24px;
+  padding: 2px 8px;
 }
 .h3csb-cast-row {
   display: flex;
@@ -626,6 +802,8 @@ export class StoryboardView {
     this._confirmFlatten = confirmFlatten;
     this.active = false;
     this.filter = 'all';
+    this.colorFilter = '';
+    this.colorFilterButtons = {};
     this._dragFromIndex = null;
     this._inlineVideoEl = null;
     this._inlineReverseStepper = null;
@@ -635,6 +813,7 @@ export class StoryboardView {
     this._playingByHover = false;
     this._hoverTimer = null;
     this._editingPromptBoxId = null;
+    this._selectingClip = false;
 
     injectStoryboardStyle();
     this.root = el('div', 'h3csb-root');
@@ -642,10 +821,20 @@ export class StoryboardView {
 
     this.headerEl = el('div', 'h3csb-header');
     const headLeft = el('div', 'h3csb-header-left');
+    this.backToViewerBtn = el('button', 'h3csb-back-btn');
+    this.backToViewerBtn.type = 'button';
+    this.backToViewerBtn.setAttribute('aria-label', 'Back to Viewer');
+    this.backToViewerBtn.title = 'Back to Viewer';
+    this.backToViewerBtn.append(icon('left'), el('span', '', 'Back to Viewer'));
+    this.backToViewerBtn.hidden = !Boolean(this.studio?.mobileMedia?.matches);
+    this.backToViewerBtn.addEventListener('click', () => {
+      if (typeof this.studio?.backToViewer === 'function') this.studio.backToViewer();
+      else this.setActive(false);
+    });
     this.titleEl = el('h2', 'h3csb-title', 'Storyboard');
     this.titleEl.tabIndex = -1;
     this.summaryEl = el('span', 'h3csb-summary', '0 clips');
-    headLeft.append(this.titleEl, this.summaryEl);
+    headLeft.append(this.backToViewerBtn, this.titleEl, this.summaryEl);
 
     const headRight = el('div', 'h3csb-header-right');
     this.filterGroup = el('div', 'h3csb-filters');
@@ -657,17 +846,28 @@ export class StoryboardView {
       btn.type = 'button';
       btn.dataset.filter = key;
       btn.setAttribute('aria-pressed', String(key === this.filter));
-      btn.addEventListener('click', () => this.setFilter(key));
+      btn.addEventListener('click', () => {
+        if (key === 'all' && this.filter === 'all' && this.colorFilter) {
+          this.setColorFilter('');
+          return;
+        }
+        this.setFilter(key);
+      });
       this.filterButtons[key] = btn;
       this.filterGroup.append(btn);
     }
+
+    this.colorFilterGroup = el('div', 'h3csb-color-filters');
+    this.colorFilterGroup.setAttribute('role', 'group');
+    this.colorFilterGroup.setAttribute('aria-label', 'Filter by clip color');
+    this.colorFilterGroup.hidden = true;
 
     this.addClipBtn = el('button', 'h3ct-button h3ct-primary h3csb-add-clip-btn', '+ Add Clip');
     this.addClipBtn.type = 'button';
     this.addClipBtn.title = 'Add a new clip to the end of the sequence';
     this.addClipBtn.addEventListener('click', () => this.addClipAtEnd());
 
-    headRight.append(this.filterGroup, this.addClipBtn);
+    headRight.append(this.filterGroup, this.colorFilterGroup, this.addClipBtn);
     this.headerEl.append(headLeft, headRight);
 
     this.lockBannerEl = el('div', 'h3csb-lock-banner');
@@ -696,6 +896,15 @@ export class StoryboardView {
     }
   }
 
+  syncMobileHeader() {
+    if (!this.backToViewerBtn) return;
+    const isMobile = Boolean(
+      this.studio?.mobileMedia?.matches
+      ?? (typeof matchMedia === 'function' ? matchMedia(MOBILE_QUERY)?.matches : false),
+    );
+    this.backToViewerBtn.hidden = !isMobile;
+  }
+
   setFilter(filter) {
     const next = FILTER_OPTIONS.some(([k]) => k === filter) ? filter : 'all';
     if (this.filter === next) return;
@@ -704,6 +913,30 @@ export class StoryboardView {
       btn.setAttribute('aria-pressed', String(key === next));
     }
     this.render();
+  }
+
+  setColorFilter(color) {
+    const norm = color ? model.normalizeClipColor(color) : '';
+    const next = this.colorFilter === norm ? '' : norm;
+    if (this.colorFilter === next) return;
+    this.colorFilter = next;
+    for (const [hex, btn] of Object.entries(this.colorFilterButtons)) {
+      btn.setAttribute('aria-pressed', String(hex === next));
+    }
+    this.render();
+  }
+
+  clearFilters() {
+    const changed = this.filter !== 'all' || this.colorFilter !== '';
+    this.filter = 'all';
+    this.colorFilter = '';
+    for (const [key, btn] of Object.entries(this.filterButtons)) {
+      btn.setAttribute('aria-pressed', String(key === 'all'));
+    }
+    for (const btn of Object.values(this.colorFilterButtons)) {
+      btn.setAttribute('aria-pressed', 'false');
+    }
+    if (changed) this.render();
   }
 
   stopInlineVideo() {
@@ -716,11 +949,12 @@ export class StoryboardView {
       this._inlineReverseStepper = null;
     }
     if (this._inlineVideoEl) {
-      try { this._inlineVideoEl.pause?.(); } catch { /* ignore */ }
-      try { this._inlineVideoEl.removeAttribute?.('src'); } catch { /* ignore */ }
-      try { this._inlineVideoEl.load?.(); } catch { /* ignore */ }
-      try { this._inlineVideoEl.remove?.(); } catch { /* ignore */ }
+      const vid = this._inlineVideoEl;
       this._inlineVideoEl = null;
+      try { vid.pause?.(); } catch { /* ignore */ }
+      try { vid.removeAttribute?.('src'); } catch { /* ignore */ }
+      try { vid.load?.(); } catch { /* ignore */ }
+      try { vid.remove?.(); } catch { /* ignore */ }
     }
     if (this._playingCardEl) {
       this._playingCardEl.classList.remove('is-playing');
@@ -757,6 +991,7 @@ export class StoryboardView {
     }
 
     this.stopInlineVideo();
+    this._clearVideoError(stageEl);
     const { file: videoFile, isStacked } = resolveCardVideoFile(editor, box);
     if (!videoFile || typeof editor.host?.viewUrl !== 'function') return false;
 
@@ -787,6 +1022,20 @@ export class StoryboardView {
     } catch { /* ignore */ }
     applyVideoPitchPreserve(vid, pitchPreserve);
 
+    vid.addEventListener('error', () => {
+      if (this._inlineVideoEl !== vid) return;
+      this.stopInlineVideo();
+      this._showVideoError(clip, cardEl, stageEl, playBtn);
+    });
+
+    this._inlineVideoEl = vid;
+    this._playingBoxId = box.id;
+    this._playingCardEl = cardEl;
+    this._playingPlayBtn = playBtn;
+    this._playingByHover = viaHover;
+    cardEl?.classList?.add('is-playing');
+    this._updatePlayBtnLabel(playBtn, true);
+
     if (isReversed) {
       const startReverse = () => {
         if (this._inlineVideoEl !== vid) return;
@@ -801,7 +1050,6 @@ export class StoryboardView {
         isActive: () => this._inlineVideoEl === vid && vid.isConnected !== false,
       });
       stageEl.append(vid);
-      this._inlineVideoEl = vid;
       if ((vid.readyState ?? 0) >= 1 || vid.readyState === undefined) startReverse();
       else vid.addEventListener('loadedmetadata', startReverse, { once: true });
     } else {
@@ -829,16 +1077,35 @@ export class StoryboardView {
       }
       stageEl.append(vid);
       vid.play?.()?.catch?.(() => {});
-      this._inlineVideoEl = vid;
     }
 
-    this._playingBoxId = box.id;
-    this._playingCardEl = cardEl;
-    this._playingPlayBtn = playBtn;
-    this._playingByHover = viaHover;
-    cardEl?.classList?.add('is-playing');
-    this._updatePlayBtnLabel(playBtn, true);
-    return true;
+    return this._inlineVideoEl === vid;
+  }
+
+  _clearVideoError(stageEl) {
+    if (!stageEl) return;
+    for (const node of stageEl.querySelectorAll?.('.h3csb-video-error') ?? []) {
+      node.remove?.();
+    }
+  }
+
+  _showVideoError(clip, cardEl, stageEl, playBtn) {
+    if (!stageEl) return;
+    this._clearVideoError(stageEl);
+    const banner = el('div', 'h3csb-video-error');
+    banner.setAttribute('role', 'alert');
+    const msg = el('span', 'h3csb-video-error-text', `Clip ${clip.clipNumber} preview failed to load.`);
+    const retryBtn = el('button', 'h3csb-icon-btn h3csb-video-retry', 'Retry');
+    retryBtn.type = 'button';
+    retryBtn.setAttribute('aria-label', `Retry Clip ${clip.clipNumber} preview`);
+    retryBtn.addEventListener('click', (event) => {
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      banner.remove?.();
+      this.playCardVideo(clip, cardEl, stageEl, playBtn, { viaHover: false });
+    });
+    banner.append(msg, retryBtn);
+    stageEl.append(banner);
   }
 
   selectClip(index, { revealInspector = false } = {}) {
@@ -847,13 +1114,18 @@ export class StoryboardView {
     const boxes = editor.state?.boxes ?? [];
     if (index < 0 || index >= boxes.length) return;
     const box = boxes[index];
-    if (editor.selected !== index || editor.selectedIds?.size !== 1 || !editor.selectedIds.has(box.id)) {
-      editor.select(index);
-    }
-    const startFrame = tracks.startFrame(editor.state, box.id, (_, i) => model.visibleFrames(editor.state, i));
-    editor.setPlayhead?.(startFrame);
-    if (this.studio) {
-      this.studio.inspect({ kind: 'clip', box: box.id, reveal: revealInspector });
+    this._selectingClip = true;
+    try {
+      if (editor.selected !== index || editor.selectedIds?.size !== 1 || !editor.selectedIds.has(box.id)) {
+        editor.select(index);
+      }
+      const startFrame = tracks.startFrame(editor.state, box.id, (_, i) => model.visibleFrames(editor.state, i));
+      editor.setPlayhead?.(startFrame);
+      if (this.studio) {
+        this.studio.inspect({ kind: 'clip', box: box.id, reveal: revealInspector });
+      }
+    } finally {
+      this._selectingClip = false;
     }
     this._syncSelectionHighlight();
   }
@@ -966,13 +1238,81 @@ export class StoryboardView {
     return ok;
   }
 
+  _syncColorFilterChips(boxes) {
+    const usedSet = new Set();
+    for (const box of boxes ?? []) {
+      const hex = model.clipColor(box);
+      if (hex) usedSet.add(hex);
+    }
+    const orderedColors = [];
+    for (const preset of model.CLIP_COLORS) {
+      const hex = preset.color.toUpperCase();
+      if (usedSet.has(hex)) {
+        orderedColors.push(hex);
+        usedSet.delete(hex);
+      }
+    }
+    for (const customHex of usedSet) orderedColors.push(customHex);
+
+    if (this.colorFilter && !orderedColors.includes(this.colorFilter)) {
+      this.colorFilter = '';
+    }
+    this.colorFilterButtons = {};
+    this.colorFilterGroup.replaceChildren();
+    if (!orderedColors.length) {
+      this.colorFilterGroup.hidden = true;
+      return;
+    }
+    this.colorFilterGroup.hidden = false;
+    for (const hex of orderedColors) {
+      const name = model.clipColorName(hex);
+      const chip = el('button', 'h3csb-color-chip');
+      chip.type = 'button';
+      chip.dataset.clipColor = hex;
+      chip.setAttribute('aria-pressed', String(this.colorFilter === hex));
+      chip.setAttribute('aria-label', `Filter by ${name} clips`);
+      chip.title = `Filter by ${name} clips`;
+      if (typeof chip.style?.setProperty === 'function') chip.style.setProperty('--h3c-clip-color', hex);
+      else chip.style['--h3c-clip-color'] = hex;
+      const dot = el('span', 'h3csb-color-dot');
+      dot.setAttribute('aria-hidden', 'true');
+      chip.append(dot, el('span', '', name));
+      chip.addEventListener('click', () => this.setColorFilter(hex));
+      this.colorFilterButtons[hex] = chip;
+      this.colorFilterGroup.append(chip);
+    }
+  }
+
+  _sequenceShowsTrackBadges(state) {
+    const boxes = state?.boxes ?? [];
+    if (boxes.some((b) => Array.isArray(b?.layers) && b.layers.length > 0)) return true;
+    if (!tracks.enabled(state)) return false;
+    const videoTracks = (state.tracks ?? []).filter((t) => t?.type === 'video');
+    if (videoTracks.length > 1) return true;
+    return boxes.some((b) => b?.track && String(b.track).toLowerCase() !== 'v1');
+  }
+
+  _clipTrackLabel(state, box, showTrackBadge) {
+    if (!showTrackBadge || !box) return '';
+    const base = box.track ? String(box.track).toUpperCase() : 'V1';
+    const layerCount = Array.isArray(box.layers) ? box.layers.length : 0;
+    return layerCount > 0 ? `${base}+${layerCount}` : base;
+  }
+
   render() {
+    this.syncMobileHeader();
     const editor = this.editor;
     if (!editor) {
       this.summaryEl.textContent = '0 clips';
       this.addClipBtn.disabled = true;
       this.lockBannerEl.hidden = true;
+      this._syncColorFilterChips([]);
       this.bodyEl.replaceChildren();
+      return;
+    }
+
+    if (this._selectingClip) {
+      this._syncSelectionHighlight();
       return;
     }
 
@@ -1002,6 +1342,10 @@ export class StoryboardView {
       this.lockBannerEl.hidden = true;
     }
 
+    const boxes = editor.state?.boxes ?? [];
+    this._syncColorFilterChips(boxes);
+    const showTrackBadge = this._sequenceShowsTrackBadges(editor.state);
+
     const sheet = buildContinuitySheetModel(editor);
     const totalClips = sheet.totalClips;
     const totalScenes = sheet.totalScenes;
@@ -1021,8 +1365,11 @@ export class StoryboardView {
     const filteredScenes = [];
     for (const scene of sheet.scenes) {
       const matching = scene.clips.filter((clip) => {
-        if (this.filter === 'flagged') return clip.isFlagged;
-        if (this.filter === 'unrendered') return !clip.isRendered;
+        const box = boxes[clip.index];
+        if (this.filter === 'flagged' && !clip.isFlagged) return false;
+        if (this.filter === 'unrendered' && clip.isRendered) return false;
+        if (this.filter === 'disabled' && !model.clipDisabled(box)) return false;
+        if (this.colorFilter && model.clipColor(box) !== this.colorFilter) return false;
         return true;
       });
       if (matching.length) {
@@ -1055,7 +1402,7 @@ export class StoryboardView {
       );
       const resetBtn = el('button', 'h3ct-button', 'Show all shots');
       resetBtn.type = 'button';
-      resetBtn.addEventListener('click', () => this.setFilter('all'));
+      resetBtn.addEventListener('click', () => this.clearFilters());
       empty.append(resetBtn);
       this.bodyEl.append(empty);
       return;
@@ -1071,23 +1418,42 @@ export class StoryboardView {
       );
       const grid = el('div', 'h3csb-grid');
       for (const clip of scene.clips) {
-        grid.append(this._renderCard(clip, totalClips, locked));
+        grid.append(this._renderCard(clip, totalClips, locked, { showTrackBadge }));
       }
       section.append(head, grid);
       this.bodyEl.append(section);
     }
   }
 
-  _renderCard(clip, totalClips, locked) {
+  _renderCard(clip, totalClips, locked, { showTrackBadge = false } = {}) {
     const editor = this.editor;
     const box = editor.state.boxes[clip.index];
+    const isDisabled = model.clipDisabled(box);
+    const clipColor = model.clipColor(box);
+    const colorName = clipColor ? model.clipColorName(clipColor) : '';
+    const trackLabel = this._clipTrackLabel(editor.state, box, showTrackBadge);
+
     const card = el(
       'article',
-      `h3csb-card${clip.isSelected ? ' is-selected' : ''}${clip.isFlagged ? ' is-flagged' : ''}`,
+      `h3csb-card${clip.isSelected ? ' is-selected' : ''}${clip.isFlagged ? ' is-flagged' : ''}${isDisabled ? ' is-disabled' : ''}`,
     );
     card.dataset.boxId = clip.id;
     card.dataset.clipIndex = String(clip.index);
     card.dataset.clipNumber = String(clip.clipNumber);
+    card.dataset.disabled = isDisabled ? '1' : '0';
+    if (clipColor) {
+      card.dataset.clipColor = clipColor;
+      card.dataset.clipColorName = colorName;
+      if (typeof card.style?.setProperty === 'function') card.style.setProperty('--h3c-clip-color', clipColor);
+      else card.style['--h3c-clip-color'] = clipColor;
+    }
+    if (trackLabel) {
+      card.dataset.track = trackLabel;
+    }
+    const labelParts = [`Clip ${clip.clipNumber}`];
+    if (trackLabel) labelParts.push(trackLabel);
+    if (colorName) labelParts.push(colorName);
+    card.setAttribute('aria-label', `${labelParts.join(', ')}${isDisabled ? ' (disabled)' : ''}`);
     if (clip.isSelected) card.setAttribute('aria-current', 'true');
     card.draggable = !locked;
 
@@ -1146,14 +1512,22 @@ export class StoryboardView {
       }
     });
 
-    // Top row: Clip number, timecode/duration, join badge, health badge
+    // Two-row card header:
+    // Row 1: Clip number, optional track badge, join badge, and status badges (Disabled + health)
+    // Row 2: Full unclipped start timecode and duration
+    const cardHeader = el('div', 'h3csb-card-header');
     const top = el('div', 'h3csb-card-top');
     const idGroup = el('div', 'h3csb-card-id');
-    idGroup.append(
-      el('span', 'h3csb-clip-num', `Clip ${clip.clipNumber}`),
-      el('span', 'h3csb-timecode', `${clip.startTimecode} · ${clip.durationSeconds}s`),
-      el('span', 'h3csb-badge h3csb-badge-join', clip.join.label),
-    );
+    idGroup.append(el('span', 'h3csb-clip-num', `Clip ${clip.clipNumber}`));
+    if (trackLabel) {
+      idGroup.append(el('span', 'h3csb-badge h3csb-badge-track', trackLabel));
+    }
+    idGroup.append(el('span', 'h3csb-badge h3csb-badge-join', clip.join.label));
+
+    const badgeGroup = el('div', 'h3csb-card-badges');
+    if (isDisabled) {
+      badgeGroup.append(el('span', 'h3csb-badge h3csb-badge-disabled', 'Disabled'));
+    }
     const healthClass = clip.renderStatus === 'missing' || clip.isFlagged
       ? 'h3csb-badge-danger'
       : (clip.isRendered ? 'h3csb-badge-ok' : 'h3csb-badge-warn');
@@ -1164,9 +1538,14 @@ export class StoryboardView {
         : clip.isFlagged
           ? 'Flagged'
           : (clip.isRendered ? 'Rendered' : 'Unrendered');
-    top.append(idGroup, el('span', `h3csb-badge ${healthClass}`, healthLabel));
+    badgeGroup.append(el('span', `h3csb-badge ${healthClass}`, healthLabel));
+    top.append(idGroup, badgeGroup);
 
-    // Thumbnail & Inline Video Stage
+    const metaRow = el('div', 'h3csb-card-meta');
+    metaRow.append(el('span', 'h3csb-timecode', `${clip.startTimecode} · ${clip.durationSeconds}s`));
+    cardHeader.append(top, metaRow);
+
+    // Thumbnail & Inline Video Stage (no floating Play overlay)
     const stage = el('div', 'h3csb-stage');
     const frames = el('div', 'h3csb-frames');
     frames.append(
@@ -1175,9 +1554,10 @@ export class StoryboardView {
     );
     stage.append(frames);
 
+    let playBtn = null;
     const { file: videoFile } = resolveCardVideoFile(editor, box);
     if (videoFile && typeof editor.host?.viewUrl === 'function') {
-      const playBtn = el('button', 'h3csb-play-btn');
+      playBtn = el('button', 'h3csb-play-btn');
       playBtn.type = 'button';
       playBtn.dataset.clipNumber = String(clip.clipNumber);
       this._updatePlayBtnLabel(playBtn, false);
@@ -1185,16 +1565,22 @@ export class StoryboardView {
         event.preventDefault?.();
         event.stopPropagation?.();
         this.selectClip(clip.index, { revealInspector: false });
-        this.playCardVideo(clip, card, stage, playBtn, { viaHover: false });
+        const liveCard = card.isConnected
+          ? card
+          : ([...(this.bodyEl.querySelectorAll?.('.h3csb-card') ?? [])].find((n) => n.dataset?.boxId === clip.id) ?? card);
+        const liveStage = liveCard === card ? stage : (liveCard.querySelector?.('.h3csb-stage') ?? stage);
+        const livePlayBtn = liveCard === card ? playBtn : (liveCard.querySelector?.('.h3csb-play-btn') ?? playBtn);
+        this.playCardVideo(clip, liveCard, liveStage, livePlayBtn, { viaHover: false });
       });
-      stage.append(playBtn);
 
       stage.addEventListener('mouseenter', () => {
         if (this._playingBoxId === box.id) return;
+        if (stage.querySelector?.('.h3csb-video-error')) return;
         if (this._hoverTimer) clearTimeout(this._hoverTimer);
         this._hoverTimer = setTimeout(() => {
           this._hoverTimer = null;
           if (!this.active || !stage.isConnected) return;
+          if (stage.querySelector?.('.h3csb-video-error')) return;
           if (this._playingBoxId && !this._playingByHover) return;
           this.playCardVideo(clip, card, stage, playBtn, { viaHover: true });
         }, 220);
@@ -1211,8 +1597,11 @@ export class StoryboardView {
       });
     }
 
-    // Controls row: Join selector + Reorder (← / →) + Add After / Duplicate / Delete
+    // Controls row: Play/Stop + Join selector + Reorder (← / →) + Add After / Duplicate / Delete
     const controls = el('div', 'h3csb-card-controls');
+    const controlsLeft = el('div', 'h3csb-controls-left');
+    if (playBtn) controlsLeft.append(playBtn);
+
     const joinSelect = el('select', 'h3csb-join-select');
     joinSelect.setAttribute('aria-label', `Clip ${clip.clipNumber} join mode`);
     joinSelect.dataset.clipIndex = String(clip.index);
@@ -1238,6 +1627,7 @@ export class StoryboardView {
         joinSelect.value = model.joinKind(editor.state.boxes[clip.index] ?? box);
       }
     });
+    controlsLeft.append(joinSelect);
 
     const actions = el('div', 'h3csb-action-group');
     const moveEarlierBtn = el('button', 'h3csb-icon-btn h3csb-move-earlier');
@@ -1290,7 +1680,7 @@ export class StoryboardView {
     });
 
     actions.append(moveEarlierBtn, moveLaterBtn, addAfterBtn, dupBtn, delBtn);
-    controls.append(joinSelect, actions);
+    controls.append(controlsLeft, actions);
 
     // Cast pills
     const castRow = el('div', 'h3csb-cast-row');
@@ -1369,7 +1759,7 @@ export class StoryboardView {
       promptWrap.append(textarea);
     }
 
-    card.append(top, stage, controls);
+    card.append(cardHeader, stage, controls);
     if (clip.castPills.length) card.append(castRow);
     card.append(promptWrap);
 

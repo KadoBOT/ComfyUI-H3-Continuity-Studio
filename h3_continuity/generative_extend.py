@@ -21,9 +21,10 @@ from __future__ import annotations
 
 import copy
 import math
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import Any
 
+from . import clip_edits
 from .timing import (
     AUDIO_TICKS_PER_SECOND,
     FPS,
@@ -442,7 +443,8 @@ def _box_played_and_visible(tl: dict[str, Any], index: int) -> tuple[int, int, i
     box = boxes[index]
     fresh = _is_fresh_dict(tl, index)
     freeze = box.get("freeze")
-    if isinstance(freeze, dict) and _is_int(freeze.get("frames")):
+    is_freeze = isinstance(freeze, dict)
+    if is_freeze and _is_int(freeze.get("frames")):
         rendered = freeze["frames"]
     else:
         raw_f = _raw_box_frames(box)
@@ -461,7 +463,9 @@ def _box_played_and_visible(tl: dict[str, Any], index: int) -> tuple[int, int, i
     if raw_to is not None and (not _is_int(raw_to) or raw_to <= ti):
         raise ValueError(f"Box {box.get('id')!r} trim_out must be an integer greater than trim_in.")
     eff_to = rendered if raw_to is None else min(rendered, raw_to)
-    return rendered, ti, raw_to, max(0, eff_to - ti), fresh
+    trimmed = max(0, eff_to - ti)
+    visible = trimmed if (is_freeze or trimmed <= 0) else clip_edits.box_retimed_frames(trimmed, box)
+    return rendered, ti, raw_to, visible, fresh
 
 
 def _previous_index_dict(tl: dict[str, Any], index: int, *, adjacent: bool = True) -> int | None:
@@ -566,39 +570,191 @@ def _cleanup_loop_flags_dict(tl: dict[str, Any]) -> None:
 
 def _shift_head_coordinates(tl: dict[str, Any], box: dict[str, Any], shift: int) -> None:
     """Shift clip-local frame indices on `box` (and cross-box `memories` targeting `box`) by `+shift` (`17 * j`)."""
-    if shift <= 0:
-        return
-    for patch in box.get("patches") or ():
-        if not isinstance(patch, dict):
-            continue
-        if _is_int(patch.get("in_frame")):
-            patch["in_frame"] += shift
-        if _is_int(patch.get("out_frame")):
-            patch["out_frame"] += shift
-        if _is_int(patch.get("snapped_start")):
-            patch["snapped_start"] += shift
-        if _is_int(patch.get("snapped_end")):
-            patch["snapped_end"] += shift
-        if _is_int(patch.get("guide_frame")):
-            patch["guide_frame"] += shift
-    for change in box.get("plate_changes") or ():
-        if isinstance(change, dict) and _is_int(change.get("frame")):
-            change["frame"] += shift
-    for preview in box.get("previews") or ():
-        if not isinstance(preview, dict) or not _is_int(preview.get("frame")):
-            continue
-        target = preview.get("target") if isinstance(preview.get("target"), dict) else None
-        is_first = (target is not None and target.get("kind") == "first") or (target is None and preview.get("shot") == 1)
-        if not is_first:
-            preview["frame"] += shift
-    box_id = box.get("id")
-    if isinstance(box_id, str) and box_id:
-        for other in tl.get("boxes") or ():
-            if not isinstance(other, dict):
-                continue
-            for mem in other.get("memories") or ():
-                if isinstance(mem, dict) and mem.get("box") == box_id and _is_int(mem.get("frame")):
-                    mem["frame"] += shift
+    clip_edits.shift_head_coordinates(tl, box, shift)
+
+
+def _coalesce_pending_extend(
+    existing: dict[str, Any],
+    *,
+    box_id: str,
+    rendered: int,
+    trim_in: int,
+    raw_trim_out: int | None,
+    fresh: bool,
+    direction: str,
+    delta_frames: int,
+    snap_mode: str,
+    eff_ctx: int,
+    tl_ctx: int,
+    max_frames: int,
+    eff_carry_audio: bool,
+    eff_audio_cont: str,
+    eff_audio_feather: int,
+    halo_ticks: int,
+    extend_prompt: str,
+    seed: int | None,
+) -> tuple[GenerativeExtendPlan, int, int | None]:
+    """Coalesce a same-direction generative extend onto an unrendered pending spec, returning (plan, coord_shift, merged_seed)."""
+    existing_dir = existing.get("direction")
+    if direction != existing_dir:
+        raise ValueError(
+            f"Cannot generatively extend box {box_id!r} on {direction!r} while a pending "
+            f"{existing_dir!r} generative_extend is unrendered; render the pending {existing_dir} extend first."
+        )
+    existing_prompt = str(existing.get("prompt") or "")
+    if existing_prompt and extend_prompt and extend_prompt != existing_prompt:
+        raise ValueError(
+            f"Conflicting extend_prompt for pending {direction!r} extend on box {box_id!r}; "
+            "render the pending extend first or omit the conflicting prompt override."
+        )
+    merged_prompt = extend_prompt or existing_prompt
+
+    existing_seed = existing.get("seed")
+    if existing_seed is not None and seed is not None and seed != existing_seed:
+        raise ValueError(
+            f"Conflicting seed ({seed} != {existing_seed}) for pending {direction!r} extend on box {box_id!r}; "
+            "render the pending extend first or omit the conflicting seed override."
+        )
+    merged_seed = existing_seed if seed is None else seed
+
+    prev_rendered = existing.get("previous_rendered_frames")
+    if not _is_int(prev_rendered) or prev_rendered < 1:
+        raise ValueError(
+            f"Pending generative_extend on box {box_id!r} is missing valid previous_rendered_frames; "
+            "render or clear the pending extend first."
+        )
+    prev_head_shift = int(existing.get("head_frame_shift") or 0)
+    eff_trim_out = rendered if raw_trim_out is None else raw_trim_out
+    trimmed_before = max(0, eff_trim_out - trim_in)
+    validate_anchor_context_frames(eff_ctx)
+    validate_anchor_context_frames(tl_ctx)
+
+    if direction == "tail":
+        avail_tail = max(0, rendered - eff_trim_out)
+        revealed = min(delta_frames, avail_tail)
+        rem = delta_frames - revealed
+        target_raw = rendered + rem
+        cur_grid = ceiling_grid_frames(rendered, fresh)
+        grid_target = max(ceiling_grid_frames(target_raw, fresh), cur_grid + GRID_STEP)
+        max_box_frames = max_frames if fresh else (max_frames - tl_ctx)
+        if grid_target > max_box_frames:
+            raise ValueError(
+                f"Tail-extended clip length ({grid_target} frames) exceeds H3 box limit ({max_box_frames} frames)."
+            )
+        anchor_base_grid = ceiling_grid_frames(prev_rendered, fresh)
+        generated_new_frames = grid_target - anchor_base_grid
+        if generated_new_frames < GRID_STEP or generated_new_frames % GRID_STEP != 0:
+            raise ValueError(
+                f"Pending tail extend on box {box_id!r} cannot coalesce from previous_rendered_frames={prev_rendered} "
+                f"to {grid_target}; render the pending extend first."
+            )
+        generated_new_tokens = (generated_new_frames // GRID_STEP) * 5
+        avail_latent_frames = anchor_base_grid if fresh else (tl_ctx + anchor_base_grid)
+        anchor_ctx = _resolve_anchor_context(eff_ctx, avail_latent_frames, generated_new_frames, max_frames)
+        anchor_toks = tokens_for_frames(anchor_ctx)
+        run_total = anchor_ctx + generated_new_frames
+        run_toks = tokens_for_frames(run_total)
+        run_ticks = ticks_for_frames(run_total)
+        new_trim_out = target_raw if (snap_mode == "exact" and target_raw < grid_target) else None
+        eff_end_after = grid_target if new_trim_out is None else new_trim_out
+        trimmed_after = max(0, eff_end_after - trim_in)
+        plan = GenerativeExtendPlan(
+            direction="tail",
+            mode="tail_continuation",
+            snap_mode=snap_mode,
+            requested_delta_frames=delta_frames,
+            effective_added_frames=trimmed_after - trimmed_before,
+            revealed_handle_frames=revealed,
+            generative_requested_frames=rem,
+            generated_new_frames=generated_new_frames,
+            generated_new_tokens=generated_new_tokens,
+            needs_generation=True,
+            anchor_context_frames=anchor_ctx,
+            anchor_tokens=anchor_toks,
+            run_total_frames=run_total,
+            run_total_tokens=run_toks,
+            run_audio_ticks=run_ticks,
+            previous_rendered_frames=prev_rendered,
+            new_box_frames=grid_target,
+            new_trim_in=trim_in,
+            new_trim_out=new_trim_out,
+            visible_frames_before=trimmed_before,
+            visible_frames_after=trimmed_after,
+            head_frame_shift=0,
+            carry_audio=eff_carry_audio,
+            audio_continuation=eff_audio_cont,
+            audio_feather=eff_audio_feather,
+            halo_ticks=halo_ticks,
+            prompt=merged_prompt,
+        )
+        return plan, 0, merged_seed
+
+    # direction == "head"
+    if not fresh:
+        raise ValueError(
+            "Generative head pre-extend before frame 0 requires a fresh clip (first clip or cut=True); "
+            "reveal within trim_in or extend the preceding clip's tail instead."
+        )
+    avail_head = max(0, trim_in)
+    revealed = min(delta_frames, avail_head)
+    rem = delta_frames - revealed
+    additional_gen = GRID_STEP * max(1, math.ceil(rem / GRID_STEP))
+    cur_grid = ceiling_grid_frames(rendered, True)
+    new_box_frames = additional_gen + cur_grid
+    if new_box_frames > max_frames:
+        raise ValueError(
+            f"Head-extended clip length ({new_box_frames} frames) exceeds H3 box limit ({max_frames} frames)."
+        )
+    anchor_base_grid = ceiling_grid_frames(prev_rendered, True)
+    generated_new_frames = new_box_frames - anchor_base_grid
+    if generated_new_frames < GRID_STEP or generated_new_frames % GRID_STEP != 0:
+        raise ValueError(
+            f"Pending head extend on box {box_id!r} cannot coalesce from previous_rendered_frames={prev_rendered} "
+            f"to {new_box_frames}; render the pending extend first."
+        )
+    generated_new_tokens = (generated_new_frames // GRID_STEP) * 5
+    anchor_ctx = _resolve_anchor_context(eff_ctx, anchor_base_grid, generated_new_frames, max_frames)
+    anchor_toks = tokens_for_frames(anchor_ctx)
+    run_total = anchor_ctx + generated_new_frames
+    run_toks = tokens_for_frames(run_total)
+    run_ticks = ticks_for_frames(run_total)
+    net_head_shift = additional_gen
+    total_head_shift = prev_head_shift + net_head_shift
+    shifted_end = eff_trim_out + net_head_shift
+    new_trim_out = None if shifted_end >= new_box_frames else shifted_end
+    new_trim_in = (additional_gen - rem) if snap_mode == "exact" else 0
+    eff_end_after = new_box_frames if new_trim_out is None else new_trim_out
+    trimmed_after = max(0, eff_end_after - new_trim_in)
+    plan = GenerativeExtendPlan(
+        direction="head",
+        mode="head_precursor",
+        snap_mode=snap_mode,
+        requested_delta_frames=delta_frames,
+        effective_added_frames=trimmed_after - trimmed_before,
+        revealed_handle_frames=revealed,
+        generative_requested_frames=rem,
+        generated_new_frames=generated_new_frames,
+        generated_new_tokens=generated_new_tokens,
+        needs_generation=True,
+        anchor_context_frames=anchor_ctx,
+        anchor_tokens=anchor_toks,
+        run_total_frames=run_total,
+        run_total_tokens=run_toks,
+        run_audio_ticks=run_ticks,
+        previous_rendered_frames=prev_rendered,
+        new_box_frames=new_box_frames,
+        new_trim_in=new_trim_in,
+        new_trim_out=new_trim_out,
+        visible_frames_before=trimmed_before,
+        visible_frames_after=trimmed_after,
+        head_frame_shift=total_head_shift,
+        carry_audio=eff_carry_audio,
+        audio_continuation=eff_audio_cont,
+        audio_feather=eff_audio_feather,
+        halo_ticks=halo_ticks,
+        prompt=merged_prompt,
+    )
+    return plan, net_head_shift, merged_seed
 
 
 def apply_extend_clip(
@@ -617,6 +773,7 @@ def apply_extend_clip(
     halo_ticks: int = DEFAULT_HALO_TICKS,
     extend_prompt: str = "",
     seed: int | None = None,
+    rendered_extend_done: str | None = None,
 ) -> GenerativeExtendPlan:
     """Apply a bidirectional NLE `extend_clip` edit to an authored project document in-place."""
     if not isinstance(document, dict):
@@ -669,6 +826,10 @@ def apply_extend_clip(
         clip_start_before = sum(_box_played_and_visible(tl, i)[3] for i in range(idx))
     clip_end_before = clip_start_before + visible_before
 
+    existing_spec = box.get("generative_extend")
+    existing_fp = spec_fingerprint(existing_spec)
+    has_pending = existing_fp is not None and existing_fp != rendered_extend_done
+
     plan = plan_generative_extend(
         rendered,
         direction,
@@ -690,7 +851,34 @@ def apply_extend_clip(
         prompt=extend_prompt,
     )
 
-    added = plan.effective_added_frames
+    coord_shift = plan.head_frame_shift
+    effective_seed = seed
+    coalescing = False
+    if plan.needs_generation and has_pending:
+        plan, coord_shift, effective_seed = _coalesce_pending_extend(
+            existing_spec,
+            box_id=box["id"],
+            rendered=rendered,
+            trim_in=trim_in,
+            raw_trim_out=raw_trim_out,
+            fresh=fresh,
+            direction=direction,
+            delta_frames=delta_frames,
+            snap_mode=snap_mode,
+            eff_ctx=eff_ctx,
+            tl_ctx=tl_ctx,
+            max_frames=max_frames,
+            eff_carry_audio=eff_carry_audio,
+            eff_audio_cont=eff_audio_cont,
+            eff_audio_feather=eff_audio_feather,
+            halo_ticks=halo_ticks,
+            extend_prompt=extend_prompt,
+            seed=seed,
+        )
+        coalescing = True
+
+    visible_after = plan.visible_frames_after if has_freeze else clip_edits.box_retimed_frames(plan.visible_frames_after, box)
+    added = visible_after - visible_before
     if _tracks_enabled(tl):
         track_id = box.get("track")
         if direction == "tail":
@@ -740,11 +928,21 @@ def apply_extend_clip(
     else:
         box.pop("trim_out", None)
 
-    if plan.head_frame_shift > 0:
-        _shift_head_coordinates(tl, box, plan.head_frame_shift)
+    if coord_shift > 0:
+        _shift_head_coordinates(tl, box, coord_shift)
 
-    spec = plan.to_box_spec(seed=seed)
+    spec = plan.to_box_spec(seed=effective_seed)
     if spec is not None:
+        if coalescing and isinstance(existing_spec, dict):
+            prev_req = existing_spec.get("requested_delta_frames")
+            prev_eff = existing_spec.get("effective_added_frames")
+            prev_rev = existing_spec.get("revealed_handle_frames")
+            if _is_int(prev_req) and prev_req > 0:
+                spec["requested_delta_frames"] = prev_req + delta_frames
+            if _is_int(prev_eff) and prev_eff > 0:
+                spec["effective_added_frames"] = prev_eff + plan.effective_added_frames
+            if _is_int(prev_rev) and prev_rev >= 0:
+                spec["revealed_handle_frames"] = prev_rev + plan.revealed_handle_frames
         box["generative_extend"] = spec
 
     # Apply track & marker ripple updates.
@@ -772,7 +970,7 @@ def apply_extend_clip(
     if "clip-edits-1" not in reqs:
         reqs.append("clip-edits-1")
     _cleanup_loop_flags_dict(tl)
-    return plan
+    return replace(plan, visible_frames_before=visible_before, visible_frames_after=visible_after)
 
 
 # ---------------------------------------------------------------------------
@@ -1271,6 +1469,27 @@ def spec_fingerprint(spec: dict[str, Any] | None) -> str | None:
     }
     raw = json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(raw).hexdigest()[:16]
+
+
+def verify_stitched_extend_length(
+    stitched_frames: int,
+    base_context_frames: int,
+    target_box_frames: int | None,
+    direction: str = "tail",
+) -> None:
+    """Verify stitched played frames match target_box_frames before saving or stamping generative_extend_done."""
+    if not _is_int(target_box_frames) or target_box_frames < 1:
+        raise ValueError(
+            f"H3 Save Segment: stitched generative {direction} extend is missing valid target_box_frames "
+            f"({target_box_frames!r}); refusing to stamp generative_extend_done."
+        )
+    actual_played = int(stitched_frames) - int(base_context_frames)
+    if actual_played != int(target_box_frames):
+        raise ValueError(
+            f"H3 Save Segment: stitched generative {direction} extend produced {actual_played} played frames "
+            f"({int(stitched_frames)} total - {int(base_context_frames)} context), "
+            f"expected target_box_frames={int(target_box_frames)}."
+        )
 
 
 build_head_precursor_latent = build_head_pre_extend_latent

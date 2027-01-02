@@ -109,9 +109,9 @@ You can tag clips with optional `#RRGGBB` color labels (`Blue`, `Cyan`, `Green`,
 
 | Button | Renders |
 | --- | --- |
-| **Render next** | The next unrendered clip, or once every clip has a take, the next unrendered [bridge](../continuity/joins-and-bridges.md#bridges). Stays disabled when only [outdated](#outdated-clips) clips remain. |
-| **Render N remaining** / **Render N remaining (+M outdated)** / **Re-render M outdated** | Renders unrendered clips, video layers, and active bridges in canonical Timeline order. When [outdated](#outdated-clips) clips or video layers exist on a native timeline, opens a review dialog (all outdated items checked by default) so you can choose which outdated items to include, inspect locked prerequisites and auto-included rebuilds, preview the exact render order, or click **Skip outdated**. |
-| **Render clip N** | Only that clip, using its saved neighbours as anchors. |
+| **Render next** | The next unrendered clip, or once every clip has a take, the next unrendered [bridge](../continuity/joins-and-bridges.md#bridges). Stays disabled when only [outdated](#outdated-clips) clips remain. Runs zero-GPU [Continuity preflight](../continuity/preflight.md) before queueing (clean clips queue immediately; issues open the standalone preflight modal). |
+| **Render N remaining** / **Render N remaining (+M outdated)** / **Re-render M outdated** | Renders unrendered clips, video layers, and active bridges in canonical Timeline order. Fresh-sequence runs check all unrendered clips with zero-GPU [Continuity preflight](../continuity/preflight.md) (opening the standalone modal only when warnings exist). When the Batch Render review dialog opens—for [outdated](#outdated-clips) clips or video layers on a native timeline (all outdated items checked by default), **Re-render all**, or **Render Selected**—Continuity preflight runs inside it to surface timing, upstream, and continuity warnings and offer one-click safe auto-fixes alongside choosing which outdated items to include, previewing the exact render order, or clicking **Skip outdated**. |
+| **Render clip N** | Only that clip, using its saved neighbours as anchors. Runs zero-GPU [Continuity preflight](../continuity/preflight.md) before queueing (clean clips queue immediately; patch-only and read-only renders skip the gate) and opens the standalone preflight modal only when timing, upstream, or continuity issues are found. |
 
 ComfyUI's **Run** button also works: each queued run renders the next clip that needs it.
 

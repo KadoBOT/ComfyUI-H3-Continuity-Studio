@@ -613,11 +613,170 @@ class NativeJobs:
         else:
             if kind == 'boxes' and selection.get('unfreeze_ending'):
                 use_unfreeze = True
+            disabled_ids = {
+                b.get('id')
+                for b in boxes
+                if isinstance(b, dict) and b.get('disabled') is True and isinstance(b.get('id'), str)
+            }
+            box_by_id = {b['id']: b for b in boxes if isinstance(b, dict) and isinstance(b.get('id'), str)}
+
+            def _box_visible_frames(b: dict) -> int:
+                freeze_spec = b.get('freeze')
+                if isinstance(freeze_spec, dict) and isinstance(freeze_spec.get('frames'), int):
+                    return max(0, int(freeze_spec['frames']))
+                raw_frames = int(b.get('frames') or 0)
+                trim_in = int(b.get('trim_in') or 0)
+                trim_out = b.get('trim_out')
+                end_f = int(trim_out) if isinstance(trim_out, int) else raw_frames
+                trimmed = max(0, end_f - trim_in)
+                speed = b.get('speed')
+                if isinstance(speed, (int, float)) and not isinstance(speed, bool) and float(speed) > 0 and float(speed) != 1.0:
+                    return max(1, int(math.floor(trimmed / float(speed) + 0.5))) if trimmed > 0 else 0
+                return trimmed
+
+            pred_by_id: dict[str, str | None] = {}
+            track_pred_by_id: dict[str, str | None] = {}
+            first_clip_id: str | None = None
+            last_clip_id: str | None = None
+            if isinstance(line.get('tracks'), list) and line.get('tracks'):
+                tracks_list = [t for t in line['tracks'] if isinstance(t, dict) and isinstance(t.get('id'), str)]
+                track_priority = {t['id']: idx for idx, t in enumerate(tracks_list)}
+                default_track = tracks_list[0]['id'] if tracks_list else ''
+                by_track: dict[str, list[tuple[int, int, int, dict]]] = {}
+                placed_items: list[tuple[str, str, int, int, int]] = []
+                for i, b in enumerate(boxes):
+                    if isinstance(b, dict) and isinstance(b.get('id'), str):
+                        t_id = b.get('track') if isinstance(b.get('track'), str) and b.get('track') else default_track
+                        start_f = int(b.get('start') or 0)
+                        end_f = start_f + _box_visible_frames(b)
+                        by_track.setdefault(t_id, []).append((start_f, end_f, i, b))
+                        placed_items.append((b['id'], t_id, start_f, end_f, i))
+                has_continuing_follower: set[str] = set()
+                for items in by_track.values():
+                    items.sort(key=lambda item: (item[0], item[2]))
+                    for pos, (cur_start, _cur_end, _idx, b) in enumerate(items):
+                        if pos > 0:
+                            _prev_start, prev_end, _prev_idx, prev_box = items[pos - 1]
+                            prev_id = prev_box['id']
+                            track_pred_by_id[b['id']] = prev_id
+                            if prev_end == cur_start:
+                                pred_by_id[b['id']] = prev_id
+                                if b.get('cut') is not True:
+                                    has_continuing_follower.add(prev_id)
+                            else:
+                                pred_by_id[b['id']] = None
+                        else:
+                            track_pred_by_id[b['id']] = None
+                            pred_by_id[b['id']] = None
+                if placed_items:
+                    covering = [item for item in placed_items if item[2] <= 0 < item[3]]
+                    if covering:
+                        first_clip_id = max(covering, key=lambda item: (track_priority.get(item[1], -1), item[4]))[0]
+                    else:
+                        min_start = min(item[2] for item in placed_items)
+                        earliest = [item for item in placed_items if item[2] == min_start]
+                        first_clip_id = max(earliest, key=lambda item: (track_priority.get(item[1], -1), item[4]))[0]
+                    max_end = max(item[3] for item in placed_items)
+                    last_candidates = [
+                        item for item in placed_items
+                        if item[3] == max_end and item[0] not in has_continuing_follower
+                    ]
+                    if last_candidates:
+                        last_clip_id = max(last_candidates, key=lambda item: (track_priority.get(item[1], -1), item[4]))[0]
+            else:
+                for i, b in enumerate(boxes):
+                    if isinstance(b, dict) and isinstance(b.get('id'), str):
+                        prev_id = boxes[i - 1].get('id') if i > 0 and isinstance(boxes[i - 1], dict) else None
+                        pred_by_id[b['id']] = prev_id
+                        track_pred_by_id[b['id']] = prev_id
+                if boxes and isinstance(boxes[0], dict) and isinstance(boxes[0].get('id'), str):
+                    first_clip_id = boxes[0]['id']
+                if boxes and isinstance(boxes[-1], dict) and isinstance(boxes[-1].get('id'), str):
+                    last_clip_id = boxes[-1]['id']
+
+            required_disabled_ids: set[str] = set()
+            if disabled_ids:
+                enabled_queue = [
+                    b['id'] for b in boxes
+                    if isinstance(b, dict) and isinstance(b.get('id'), str) and b['id'] not in disabled_ids
+                ]
+                seen_ids = set(enabled_queue)
+                while enabled_queue:
+                    cur_id = enabled_queue.pop(0)
+                    cur_box = box_by_id.get(cur_id) or {}
+                    deps: list[str] = []
+                    if cur_box.get('cut') is not True:
+                        p_id = pred_by_id.get(cur_id)
+                        if isinstance(p_id, str):
+                            deps.append(p_id)
+                    mem_mode = cur_box.get('memory') or 'scene'
+                    if mem_mode != 'off':
+                        memories = cur_box.get('memories')
+                        if isinstance(memories, list):
+                            for mem_item in memories:
+                                if isinstance(mem_item, dict) and isinstance(mem_item.get('box'), str):
+                                    deps.append(mem_item['box'])
+                        if cur_box.get('cut') is True and cur_box.get('new_scene') is not True:
+                            prev_same_track = track_pred_by_id.get(cur_id)
+                            if isinstance(prev_same_track, str):
+                                deps.append(prev_same_track)
+                    if cur_id not in disabled_ids:
+                        for layer_item in (cur_box.get('layers') or []):
+                            if isinstance(layer_item, dict) and (layer_item.get('memory') or 'off') != 'off':
+                                layer_mems = layer_item.get('memories')
+                                if isinstance(layer_mems, list):
+                                    for mem_item in layer_mems:
+                                        if isinstance(mem_item, dict) and isinstance(mem_item.get('box'), str):
+                                            deps.append(mem_item['box'])
+                                if cur_box.get('cut') is True and cur_box.get('new_scene') is not True:
+                                    prev_same_track = track_pred_by_id.get(cur_id)
+                                    if isinstance(prev_same_track, str):
+                                        deps.append(prev_same_track)
+                    if (
+                        cur_box.get('loop_to_start') is True
+                        and cur_id == last_clip_id
+                        and isinstance(first_clip_id, str)
+                        and first_clip_id != cur_id
+                    ):
+                        deps.append(first_clip_id)
+                    for ref_key in ('source_take', 'audio_source_take'):
+                        ref_val = cur_box.get(ref_key)
+                        if isinstance(ref_val, str) and ref_val in box_by_id:
+                            deps.append(ref_val)
+                    freeze_spec = cur_box.get('freeze')
+                    if isinstance(freeze_spec, dict):
+                        f_ref = freeze_spec.get('source_take')
+                        if isinstance(f_ref, str) and f_ref in box_by_id:
+                            deps.append(f_ref)
+                    for dep_id in deps:
+                        if dep_id == cur_id or dep_id not in box_by_id:
+                            continue
+                        if dep_id in disabled_ids:
+                            required_disabled_ids.add(dep_id)
+                        if dep_id not in seen_ids:
+                            seen_ids.add(dep_id)
+                            enabled_queue.append(dep_id)
+
             if kind in ('all', 'boxes'):
                 for index, box in enumerate(boxes):
-                    if (kind == 'boxes' and box['id'] in ids) or (kind == 'all' and by_id.get(box['id'], {}).get('status') not in ('done', 'outdated')):
-                        unit = dict(kind='box', id=box['id'], index=index + 1)
+                    box_id = box['id']
+                    if kind == 'boxes' and box_id in ids:
+                        unit = dict(kind='box', id=box_id, index=index + 1)
                         break
+                    if kind == 'all':
+                        row = by_id.get(box_id, {})
+                        row_status = row.get('status')
+                        is_disabled_skip = (
+                            (row_status == 'disabled' and box_id not in required_disabled_ids)
+                            or (
+                                box_id in disabled_ids
+                                and not row.get('disabled_prerequisite')
+                                and box_id not in required_disabled_ids
+                            )
+                        )
+                        if not is_disabled_skip and row_status not in ('done', 'outdated'):
+                            unit = dict(kind='box', id=box_id, index=index + 1)
+                            break
             if unit is None and kind in ('all', 'bridges'):
                 bridge_by_before = {
                     b.get('before'): b
@@ -635,10 +794,15 @@ class NativeJobs:
                         or (row.get('bypass') is None and bridge_def.get('bypass') is True)
                         or row.get('status') == 'bypassed'
                     )
+                    is_disabled_bridge = (
+                        row.get('status') == 'disabled'
+                        or identity in disabled_ids
+                        or pred_by_id.get(identity) in disabled_ids
+                    )
                     if kind == 'bridges' and identity in ids:
                         unit = dict(kind='bridge', id=identity)
                         break
-                    if kind == 'all' and not is_bypassed and row.get('status') != 'done':
+                    if kind == 'all' and not is_bypassed and not is_disabled_bridge and row.get('status') != 'done':
                         unit = dict(kind='bridge', id=identity)
                         break
             if unit is None and kind == 'layers':

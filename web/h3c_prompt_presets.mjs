@@ -5,7 +5,7 @@
 
 import {readPromptFields, writePromptField} from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import {compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
-import {buildHttpError, readJsonResponseSafe} from './h3c_copy.mjs?v=9c6375399648';
+import {buildHttpError, readJsonResponseSafe} from './h3c_copy.mjs?v=57ebc74834cd';
 import {buildLoraChoiceSet, normalizeLoraName} from './h3c_lora_controls.mjs?v=a14c7870aa13';
 
 export const PROMPT_PRESETS_URL = '/h3c/prompt-presets';
@@ -562,8 +562,12 @@ export async function savePromptPreset(fetchImpl, payload) {
     title: payload.title,
     category: payload.category || 'look',
     description: payload.description || '',
-    fields: payload.fields ?? {},
   };
+  if (payload?.fields !== undefined) {
+    body.fields = payload.fields;
+  } else if (!hasId) {
+    body.fields = {};
+  }
   if (Array.isArray(payload?.style_images)) body.style_images = payload.style_images;
   if (Array.isArray(payload?.clip_loras)) body.clip_loras = payload.clip_loras;
   const response = await fetchImpl(url, {
