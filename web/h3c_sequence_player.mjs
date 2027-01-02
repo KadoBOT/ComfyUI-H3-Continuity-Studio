@@ -9,14 +9,37 @@ import {
   AUDIO_VOLUME_KEYFRAMES_MAX,
   keptCutTransitions,
   isCutTransitionAudioActive,
-} from './h3c_timeline_model.mjs?v=8d1c68c06a4e';
-import {applyVideoPitchPreserve} from './h3c_partial_video.mjs?v=8c0be844114d';
+} from './h3c_timeline_model.mjs?v=8c63eb7e0297';
+import {applyVideoPitchPreserve} from './h3c_partial_video.mjs?v=5443fe82f2be';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
 import {timelineAudioParts, resolveWindows, indexAudioParts, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=33fd225a7b54';
 import {icon} from './h3c_icons.mjs?v=614983894ecd';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindActionButton, syncToggleButton} from './h3c_a11y.mjs?v=07682f0adb7b';
-import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=1197b323c5ac';
+import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=d7627579d6ab';
+import {
+  VIEWER_ZOOM_MIN,
+  VIEWER_ZOOM_MAX,
+  VIEWER_ZOOM_PRESETS,
+  VIEWER_GUIDE_MODES,
+  normalizeViewerZoom,
+  normalizeViewerGuide,
+  computeViewerContentRect,
+  clampViewerPan,
+  createGuideSvgElement,
+  StageViewportController,
+} from './h3c_stage_viewport.mjs?v=91c4a50e9bc7';
+
+export {
+  VIEWER_ZOOM_MIN,
+  VIEWER_ZOOM_MAX,
+  VIEWER_ZOOM_PRESETS,
+  VIEWER_GUIDE_MODES,
+  normalizeViewerZoom,
+  normalizeViewerGuide,
+  computeViewerContentRect,
+  clampViewerPan,
+};
 
 const STYLE_ID = 'h3csp-style';
 const PRELOAD_REMAINING_SEC = 2.5;
@@ -102,83 +125,6 @@ export function normalizePlaybackResolution(value) {
   return PLAYBACK_RESOLUTIONS.includes(key) ? key : 'full';
 }
 
-export const VIEWER_ZOOM_MIN = 0.5;
-export const VIEWER_ZOOM_MAX = 4;
-export const VIEWER_ZOOM_PRESETS = Object.freeze(['fit', 0.5, 1.5, 2, 4]);
-export const VIEWER_GUIDE_MODES = Object.freeze(['off', 'thirds', 'safe', 'crosshair']);
-const PAN_DRAG_THRESHOLD_PX = 4;
-const SVG_NS = 'http://www.w3.org/2000/svg';
-
-export function normalizeViewerZoom(value) {
-  if (value === 'fit' || value == null || value === '') return 'fit';
-  const num = Number(value);
-  if (!Number.isFinite(num) || num <= 0) return 'fit';
-  const clamped = clamp(num, VIEWER_ZOOM_MIN, VIEWER_ZOOM_MAX);
-  const rounded = Math.round(clamped * 1000) / 1000;
-  return rounded === 1 ? 'fit' : rounded;
-}
-
-export function normalizeViewerGuide(value) {
-  const mode = typeof value === 'string' ? value.trim().toLowerCase() : '';
-  return VIEWER_GUIDE_MODES.includes(mode) ? mode : 'off';
-}
-
-/**
- * Compute the rendered `<video>` content rectangle inside `stage` for `object-fit: contain`.
- * Mirrors `computeVideoContentRect` in `web/h3c_stage_annotations.mjs`.
- * Falls back to full stage bounds when `videoWidth` or `videoHeight` is 0 or invalid.
- */
-export function computeViewerContentRect(stageWidth, stageHeight, videoWidth, videoHeight) {
-  const sw = Number.isFinite(Number(stageWidth)) && Number(stageWidth) > 0 ? Number(stageWidth) : 0;
-  const sh = Number.isFinite(Number(stageHeight)) && Number(stageHeight) > 0 ? Number(stageHeight) : 0;
-  const vw = Number(videoWidth);
-  const vh = Number(videoHeight);
-  if (!Number.isFinite(vw) || !Number.isFinite(vh) || vw <= 0 || vh <= 0 || sw <= 0 || sh <= 0) {
-    return {left: 0, top: 0, width: sw, height: sh};
-  }
-  const containerAspect = sw / sh;
-  const videoAspect = vw / vh;
-  let width;
-  let height;
-  if (videoAspect > containerAspect) {
-    width = sw;
-    height = sw / videoAspect;
-  } else {
-    height = sh;
-    width = sh * videoAspect;
-  }
-  const left = (sw - width) / 2;
-  const top = (sh - height) / 2;
-  return {left, top, width, height};
-}
-
-/**
- * Clamp viewer pan offsets so zoomed video content never drifts off-screen.
- * Returns `{x: 0, y: 0}` when `scale <= 1` or stage bounds are empty.
- */
-export function clampViewerPan(panX, panY, scale, stageWidth, stageHeight, contentRect = null) {
-  const s = Number(scale);
-  const sw = Number(stageWidth);
-  const sh = Number(stageHeight);
-  if (!Number.isFinite(s) || s <= 1 || !Number.isFinite(sw) || !Number.isFinite(sh) || sw <= 0 || sh <= 0) {
-    return {x: 0, y: 0};
-  }
-  const cw = Number.isFinite(contentRect?.width) && contentRect.width > 0 ? contentRect.width : sw;
-  const ch = Number.isFinite(contentRect?.height) && contentRect.height > 0 ? contentRect.height : sh;
-  const maxX = Math.max(0, (cw * s - sw) / 2);
-  const maxY = Math.max(0, (ch * s - sh) / 2);
-  const x = Number.isFinite(Number(panX)) ? clamp(Number(panX), -maxX, maxX) : 0;
-  const y = Number.isFinite(Number(panY)) ? clamp(Number(panY), -maxY, maxY) : 0;
-  return {x, y};
-}
-
-function createSvgElement(tag) {
-  if (typeof document !== 'undefined' && typeof document.createElementNS === 'function') {
-    return document.createElementNS(SVG_NS, tag);
-  }
-  return document.createElement(tag);
-}
-
 const CSS = `
 .h3csp-root {
   position: relative; display: flex; flex-direction: column;
@@ -208,26 +154,6 @@ const CSS = `
 .h3csp-gap-overlay {
   position: absolute; inset: 0; z-index: 3; background: #000; pointer-events: none;
 }
-.h3csp-guides {
-  position: absolute; inset: 0; width: 100%; height: 100%;
-  z-index: 4; pointer-events: none; overflow: visible;
-}
-.h3csp-guide-line {
-  stroke: rgba(255, 255, 255, 0.55); stroke-width: 1;
-  vector-effect: non-scaling-stroke; fill: none;
-}
-.h3csp-guide-rect {
-  stroke: rgba(255, 255, 255, 0.62); stroke-width: 1;
-  vector-effect: non-scaling-stroke; fill: none;
-}
-.h3csp-guide-rect-inner {
-  stroke: rgba(143, 188, 255, 0.72); stroke-width: 1;
-  stroke-dasharray: 5 4; vector-effect: non-scaling-stroke; fill: none;
-}
-.h3csp-guide-center {
-  stroke: rgba(255, 255, 255, 0.75); stroke-width: 1;
-  vector-effect: non-scaling-stroke; fill: none;
-}
 .h3csp-controls {
   flex: 0 0 auto; display: flex; align-items: center; gap: 6px;
   padding: 5px 8px; background: rgba(20, 22, 28, 0.94);
@@ -244,18 +170,6 @@ const CSS = `
 .h3csp-btn:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
 .h3csp-btn svg { width: 16px; height: 16px; }
 .h3csp-btn.is-muted { color: #e28b8b; }
-.h3csp-select {
-  flex: 0 0 auto; min-height: var(--h3c-target-min, 24px); height: 28px;
-  padding: 0 6px; border: 1px solid var(--h3c-border-control, #6b768c);
-  border-radius: 5px; background: #14161c; color: #dfe3ea;
-  font: inherit; font-size: 11px; font-variant-numeric: tabular-nums;
-  cursor: pointer;
-}
-.h3csp-select option { background: #14161c; color: #dfe3ea; }
-.h3csp-select:hover:not(:disabled) { background: #222632; }
-.h3csp-select:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
-.h3csp-zoom-select { min-width: 58px; }
-.h3csp-guide-select { min-width: 82px; }
 .h3csp-scrubber-wrap {
   position: relative; flex: 1 1 auto; min-width: 60px;
   display: flex; align-items: center; height: 24px;
@@ -319,14 +233,6 @@ const CSS = `
   }
   .h3csp-root .h3csp-mute {
     margin-left: auto;
-  }
-}
-@media (forced-colors: active) {
-  .h3csp-select {
-    border-color: ButtonBorder; background: Canvas; color: CanvasText;
-  }
-  .h3csp-guide-line, .h3csp-guide-rect, .h3csp-guide-rect-inner, .h3csp-guide-center {
-    stroke: CanvasText;
   }
 }
 `;
@@ -694,22 +600,84 @@ export function evaluateVolumeKeyframesGain(kfs, localTimeSec, {side = 'right'} 
   return p0.gain + (p1.gain - p0.gain) * ((t - p0.tSec) / dt);
 }
 
+function _windowLocalKeyframeTime(win, fallbackClipSourceStart, t, side) {
+  const baseSrc = Number.isFinite(Number(win.clipSourceStartSec))
+    ? Number(win.clipSourceStartSec)
+    : fallbackClipSourceStart;
+  const winSrc = Number.isFinite(Number(win.sourceStartSec)) ? Number(win.sourceStartSec) : baseSrc;
+  const winStart = Number(win.outputStartSec) || 0;
+  const winEnd = Number(win.outputEndSec) || winStart;
+  const winDur = Math.max(0, winEnd - winStart);
+  const elapsed = t - winStart;
+  if (win.reverse) {
+    const localTimeSec = (winSrc - baseSrc) + winDur - elapsed;
+    return {localTimeSec, effectiveSide: side === 'left' ? 'right' : 'left'};
+  }
+  return {localTimeSec: (winSrc - baseSrc) + elapsed, effectiveSide: side};
+}
+
+function resolveTrackKeyframeTime(windows, spanStart, clipSourceStartSec, outputTimeSec, {side = 'right'} = {}) {
+  const len = Array.isArray(windows) ? windows.length : 0;
+  if (!len) {
+    return {localTimeSec: outputTimeSec - spanStart, effectiveSide: side};
+  }
+  const fallbackBase = Number.isFinite(Number(clipSourceStartSec))
+    ? Number(clipSourceStartSec)
+    : (Number.isFinite(Number(windows[0]?.clipSourceStartSec))
+      ? Number(windows[0].clipSourceStartSec)
+      : (Number.isFinite(Number(windows[0]?.sourceStartSec)) ? Number(windows[0].sourceStartSec) : 0));
+  let win = null;
+  if (side === 'left') {
+    for (let i = 0; i < len; i++) {
+      const w = windows[i];
+      if (outputTimeSec > w.outputStartSec - 1e-6 && outputTimeSec <= w.outputEndSec + 1e-6) {
+        win = w;
+        if (outputTimeSec <= w.outputEndSec + 1e-9 && outputTimeSec > w.outputStartSec + 1e-9) break;
+      }
+    }
+  } else {
+    win = findAudioWindow(windows, outputTimeSec, 1e-6, -1e-9) || findAudioWindow(windows, outputTimeSec, 1e-6, 1e-6);
+  }
+  if (!win) {
+    let fallback = null;
+    for (let i = 0; i < len; i++) {
+      if (windows[i].outputStartSec <= outputTimeSec) fallback = windows[i];
+      else break;
+    }
+    if (!fallback) fallback = windows[0];
+    const clampedT = clamp(outputTimeSec, fallback.outputStartSec, fallback.outputEndSec);
+    return _windowLocalKeyframeTime(fallback, fallbackBase, clampedT, side);
+  }
+  return _windowLocalKeyframeTime(win, fallbackBase, outputTimeSec, side);
+}
+
 export function computeTrackMixGain(track, tracksList, outputTimeSec, options = {}) {
   if (!isAudioTrackAudible(track, tracksList)) return 0;
+  const windows = Array.isArray(track.windows) ? track.windows : [];
   const spanStart = Number.isFinite(Number(track.spanStartSec))
     ? Number(track.spanStartSec)
-    : (track.windows?.[0]?.outputStartSec ?? 0);
+    : (windows[0]?.outputStartSec ?? 0);
   const spanEnd = Number.isFinite(Number(track.spanEndSec))
     ? Number(track.spanEndSec)
-    : (track.windows?.[track.windows.length - 1]?.outputEndSec ?? spanStart);
+    : (windows[windows.length - 1]?.outputEndSec ?? spanStart);
   const dur = Math.max(0, spanEnd - spanStart);
   const t = Number.isFinite(Number(outputTimeSec)) ? Number(outputTimeSec) : spanStart;
   const kfs = Array.isArray(track.volumeKeyframes) && track.volumeKeyframes.length > 0
     ? track.volumeKeyframes
     : null;
-  const baseGain = kfs
-    ? evaluateVolumeKeyframesGain(kfs, t - spanStart, options)
-    : dbToLinear(track.gainDb ?? 0);
+  let baseGain;
+  if (kfs) {
+    const {localTimeSec, effectiveSide} = resolveTrackKeyframeTime(
+      windows,
+      spanStart,
+      track.clipSourceStartSec,
+      t,
+      options,
+    );
+    baseGain = evaluateVolumeKeyframesGain(kfs, localTimeSec, {side: effectiveSide});
+  } else {
+    baseGain = dbToLinear(track.gainDb ?? 0);
+  }
   const {fadeInSec, fadeOutSec} = clampFadeDurations(track.fadeInSec ?? 0, track.fadeOutSec ?? 0, dur);
   if (fadeInSec <= 1e-9 && fadeOutSec <= 1e-9) return baseGain;
   let env = 1;
@@ -868,6 +836,12 @@ function buildAudioTracks(state, status, viewUrl, trackIndex, parts, totalDurati
       useFull ? fullProjected : projected,
       useFull,
     );
+    const clipSourceStartSec = Number.isFinite(Number(clip.source_start)) ? Number(clip.source_start) : 0;
+    const clipDurationSec = Number.isFinite(Number(clip.duration)) && Number(clip.duration) > 0
+      ? Number(clip.duration)
+      : Math.max(0, spanEndSec - spanStartSec);
+    const volumeKeyframes = normalizeTrackVolumeKeyframes(clip.volume_keyframes, clipDurationSec);
+    const hasKeyframes = volumeKeyframes.length > 0;
     const windows = [];
     for (const w of projected) {
       const rawStart = Number(w.start) || 0;
@@ -876,19 +850,27 @@ function buildAudioTracks(state, status, viewUrl, trackIndex, parts, totalDurati
       const outputStartSec = clamp(rawStart, 0, totalDuration);
       const outputEndSec = clamp(rawEnd, 0, totalDuration);
       if (outputEndSec <= outputStartSec + 1e-6) continue;
-      const sourceStartSec = (Number(w.source_start) || 0) + (outputStartSec - rawStart);
-      windows.push({outputStartSec, outputEndSec, sourceStartSec});
+      const reverse = Boolean(w.reverse);
+      const sourceStartSec = reverse
+        ? (Number(w.source_start) || 0) + (rawEnd - outputEndSec)
+        : (Number(w.source_start) || 0) + (outputStartSec - rawStart);
+      const winObj = {outputStartSec, outputEndSec, sourceStartSec};
+      if (reverse || hasKeyframes) {
+        winObj.reverse = reverse;
+        winObj.clipSourceStartSec = clipSourceStartSec;
+      }
+      windows.push(winObj);
     }
     const gainDb = Number.isFinite(Number(clip.gain_db)) ? clamp(Number(clip.gain_db), -60, 24) : 0;
     const fadeInSec = Number.isFinite(Number(clip.fade_in_sec)) && Number(clip.fade_in_sec) > 0 ? Number(clip.fade_in_sec) : 0;
     const fadeOutSec = Number.isFinite(Number(clip.fade_out_sec)) && Number(clip.fade_out_sec) > 0 ? Number(clip.fade_out_sec) : 0;
-    const volumeKeyframes = normalizeTrackVolumeKeyframes(clip.volume_keyframes, Math.max(0, spanEndSec - spanStartSec));
     audioTracks.push({
       slot: clip.slot,
       url,
       windows,
       spanStartSec,
       spanEndSec,
+      clipSourceStartSec,
       gainDb,
       fadeInSec,
       fadeOutSec,
@@ -1281,11 +1263,18 @@ export function buildSequencePlaylist(state, status, viewUrl, options = {}) {
       const rev = !box.freeze && box.reverse === true;
       const pitchPreserve = (!stacked && !box.freeze) ? clipAudioPitchPreserve(box) : true;
       const spanOffset = piece.start - placement.start;
+      const hasStackTailHandle = stacked && statusEntry?.stack?.tail_handle_frames != null;
+      const stackHeadHandle = stacked
+        ? Math.max(0, Math.trunc(Number(statusEntry?.stack?.head_handle_frames) || 0))
+        : 0;
+      const stackTailHandle = hasStackTailHandle
+        ? Math.max(0, Math.trunc(Number(statusEntry.stack.tail_handle_frames) || 0))
+        : 0;
       let srcStart;
       let srcEnd;
       if (stacked) {
-        srcStart = spanOffset;
-        srcEnd = spanOffset + frames;
+        srcStart = stackHeadHandle + spanOffset;
+        srcEnd = srcStart + frames;
       } else if (spd !== 1.0 || rev) {
         const scaledOffset = spd === 1.0 ? spanOffset : Math.floor(spanOffset * spd + 0.5);
         const scaledDur = spd === 1.0 ? frames : Math.max(1, Math.floor(frames * spd + 0.5));
@@ -1303,8 +1292,11 @@ export function buildSequencePlaylist(state, status, viewUrl, options = {}) {
       const statusFrames = stacked
         ? (Number(statusEntry?.stack?.frames) || 0)
         : (Number(statusEntry?.video?.frames) || 0);
+      const clipVisible = Math.max(frames, (placement.end ?? (piece.start + frames)) - (placement.start ?? piece.start));
       const totalSourceFrames = stacked
-        ? Math.max(srcEnd, statusFrames)
+        ? (hasStackTailHandle
+          ? Math.max(srcEnd, stackHeadHandle + clipVisible + stackTailHandle)
+          : Math.max(srcEnd, statusFrames))
         : Math.max(rendered, srcEnd, statusFrames);
       const effRate = !stacked ? spd : 1.0;
       const headHandleFrames = rev ? 0 : Math.max(0, Math.round(srcStart / effRate));
@@ -1695,24 +1687,7 @@ export class SequencePlayer {
     const height = Number.isInteger(options.height) && options.height > 0 ? options.height : DEFAULT_VIDEO_HEIGHT;
     this._defaultWidth = width;
     this._defaultHeight = height;
-
-    this._viewerZoom = this._isPanInteractionBlocked() ? 'fit' : normalizeViewerZoom(options.viewerZoom);
-    this._viewerGuide = normalizeViewerGuide(options.viewerGuide);
-    this._panX = 0;
-    this._panY = 0;
-    this._panDragging = false;
-    this._panPointerId = null;
-    this._panStartX = 0;
-    this._panStartY = 0;
-    this._panOriginX = 0;
-    this._panOriginY = 0;
-    this._panMoved = false;
-    this._suppressNextStageClick = false;
-    this._suppressStageClickTimer = null;
-    this._lastAppliedTransform = '';
-    this._guideRect = {left: 0, top: 0, width, height};
-    this._stageResizeObserver = null;
-    this._windowListeners = [];
+    this._viewportController = null;
 
     this._playing = false;
     this._destroyed = false;
@@ -1774,51 +1749,13 @@ export class SequencePlayer {
     this._stage = document.createElement('div');
     this._stage.className = 'h3csp-stage';
     const onStageClick = () => {
-      if (this._suppressNextStageClick) {
-        this._clearStageClickSuppression();
-        return;
-      }
+      if (this._viewportController?.consumeSuppressedStageClick()) return;
       if (this._isPanInteractionBlocked()) return;
       if (this._playing) this.pause();
       else this.play();
     };
-    const onStageDblClick = (event) => this._onStageDblClick(event);
-    const onStageWheel = (event) => this._onStageWheel(event);
-    const onStagePointerDown = (event) => this._onStagePointerDown(event);
-    const onStagePointerMove = (event) => this._onStagePointerMove(event);
-    const onStagePointerUp = (event) => this._onStagePointerUp(event);
     this._stage.addEventListener('click', onStageClick);
-    this._stage.addEventListener('dblclick', onStageDblClick);
-    this._stage.addEventListener('wheel', onStageWheel, {passive: false});
-    this._stage.addEventListener('pointerdown', onStagePointerDown);
-    this._stage.addEventListener('pointermove', onStagePointerMove);
-    this._stage.addEventListener('pointerup', onStagePointerUp);
-    this._stage.addEventListener('pointercancel', onStagePointerUp);
-    this._slotListeners.push(
-      [this._stage, 'click', onStageClick],
-      [this._stage, 'dblclick', onStageDblClick],
-      [this._stage, 'wheel', onStageWheel],
-      [this._stage, 'pointerdown', onStagePointerDown],
-      [this._stage, 'pointermove', onStagePointerMove],
-      [this._stage, 'pointerup', onStagePointerUp],
-      [this._stage, 'pointercancel', onStagePointerUp],
-    );
-    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-      const onWinPointerMove = (event) => {
-        if (this._panDragging && event?.target !== this._stage) this._onStagePointerMove(event);
-      };
-      const onWinPointerUp = (event) => {
-        if (this._panDragging && event?.target !== this._stage) this._onStagePointerUp(event);
-      };
-      window.addEventListener('pointermove', onWinPointerMove);
-      window.addEventListener('pointerup', onWinPointerUp);
-      window.addEventListener('pointercancel', onWinPointerUp);
-      this._windowListeners.push(
-        ['pointermove', onWinPointerMove],
-        ['pointerup', onWinPointerUp],
-        ['pointercancel', onWinPointerUp],
-      );
-    }
+    this._slotListeners.push([this._stage, 'click', onStageClick]);
 
     // Transform viewport layer wrapping video slots, gap overlay, and framing guides SVG.
     this._viewport = document.createElement('div');
@@ -1830,22 +1767,34 @@ export class SequencePlayer {
     this._gapOverlay.className = 'h3csp-gap-overlay';
     this._gapOverlay.hidden = true;
 
-    this._guidesSvg = createSvgElement('svg');
-    this._guidesSvg.setAttribute('class', 'h3csp-guides');
-    this._guidesSvg.setAttribute('aria-hidden', 'true');
-    this._guidesSvg.setAttribute('focusable', 'false');
-    if (this._viewerGuide === 'off') this._guidesSvg.setAttribute('hidden', '');
-    else this._guidesSvg.removeAttribute('hidden');
+    this._guidesSvg = createGuideSvgElement('h3csp-guides');
 
     this._viewport.append(this._slots[0], this._slots[1], this._gapOverlay, this._guidesSvg);
     this._stage.append(this._viewport);
 
-    if (typeof ResizeObserver === 'function') {
-      this._stageResizeObserver = new ResizeObserver(() => {
-        if (!this._destroyed) this.syncViewerLayout();
-      });
-      this._stageResizeObserver.observe(this._stage);
-    }
+    this._viewportController = new StageViewportController({
+      root: this.root,
+      stage: this._stage,
+      getTransformTargets: () => [this._viewport],
+      getGuideTargets: () => {
+        const dims = this._activeVideoDims();
+        return [{
+          svg: this._guidesSvg,
+          container: this._stage,
+          videoWidth: dims.width,
+          videoHeight: dims.height,
+        }];
+      },
+      getActiveVideoDims: () => this._activeVideoDims(),
+      defaultWidth: width,
+      defaultHeight: height,
+      viewerZoom: options.viewerZoom,
+      viewerGuide: options.viewerGuide,
+      isInteractionBlocked: () => this._isPanInteractionBlocked(),
+      onTransformChange: (info) => this.onViewerTransformChange?.(info),
+      onPrefsChange: (prefs) => this.onViewerPrefsChange?.(prefs),
+      observeFullscreen: false,
+    });
 
     // Compact unified control bar
     this._controls = document.createElement('div');
@@ -1943,53 +1892,9 @@ export class SequencePlayer {
     this._resolutionSelect.addEventListener('change', onResolutionChange);
     this._slotListeners.push([this._resolutionSelect, 'change', onResolutionChange]);
 
-    this._zoomSelect = document.createElement('select');
-    this._zoomSelect.className = 'h3csp-select h3csp-zoom-select';
-    this._zoomSelect.setAttribute('aria-label', 'Viewer zoom');
-    this._zoomSelect.title = 'Viewer zoom (scroll to zoom, drag to pan, double-click to reset)';
-    for (const [val, label] of [['fit', 'Fit (100%)'], ['0.5', '50%'], ['1.5', '150%'], ['2', '200%'], ['4', '400%']]) {
-      const opt = document.createElement('option');
-      opt.value = val;
-      opt.textContent = label;
-      this._zoomSelect.append(opt);
-    }
-    this._zoomCustomOption = document.createElement('option');
-    this._zoomCustomOption.value = 'custom';
-    this._zoomCustomOption.hidden = true;
-    this._zoomSelect.append(this._zoomCustomOption);
-    const onZoomChange = () => {
-      const val = this._zoomSelect.value;
-      if (val === 'custom') return;
-      const next = val === 'fit' ? 'fit' : Number(val);
-      if (next !== 'fit' && this._isPanInteractionBlocked()) {
-        this._syncViewerControls();
-        return;
-      }
-      this.setViewerZoom(next);
-    };
-    this._zoomSelect.addEventListener('change', onZoomChange);
-    this._slotListeners.push([this._zoomSelect, 'change', onZoomChange]);
-
-    this._guideSelect = document.createElement('select');
-    this._guideSelect.className = 'h3csp-select h3csp-guide-select';
-    this._guideSelect.setAttribute('aria-label', 'Framing guides');
-    this._guideSelect.title = 'Framing guides overlay';
-    for (const [val, label] of [
-      ['off', 'Guides: Off'],
-      ['thirds', 'Rule of Thirds'],
-      ['safe', 'Safe 90/80'],
-      ['crosshair', 'Crosshair'],
-    ]) {
-      const opt = document.createElement('option');
-      opt.value = val;
-      opt.textContent = label;
-      this._guideSelect.append(opt);
-    }
-    const onGuideChange = () => {
-      this.setViewerGuide(this._guideSelect.value);
-    };
-    this._guideSelect.addEventListener('change', onGuideChange);
-    this._slotListeners.push([this._guideSelect, 'change', onGuideChange]);
+    this._zoomSelect = this._viewportController.zoomSelect;
+    this._zoomCustomOption = this._viewportController.zoomCustomOption;
+    this._guideSelect = this._viewportController.guideSelect;
 
     this._captureBtn = document.createElement('button');
     this._captureBtn.type = 'button';
@@ -2066,7 +1971,7 @@ export class SequencePlayer {
     } else {
       this._syncControls();
     }
-    this._syncViewerControls();
+    this._viewportController?.syncControls();
     this.syncViewerLayout();
   }
 
@@ -2460,8 +2365,36 @@ export class SequencePlayer {
       pushTime(spanEnd - fadeOutSec);
       pushTime(spanEnd);
     }
-    for (const kf of kfs) {
-      pushTime(spanStart + kf.tSec);
+    const windows = Array.isArray(track.windows) ? track.windows : [];
+    if (windows.length > 0 && kfs.length > 0) {
+      const fallbackBase = Number.isFinite(Number(track.clipSourceStartSec))
+        ? Number(track.clipSourceStartSec)
+        : (Number.isFinite(Number(windows[0]?.clipSourceStartSec))
+          ? Number(windows[0].clipSourceStartSec)
+          : (Number.isFinite(Number(windows[0]?.sourceStartSec)) ? Number(windows[0].sourceStartSec) : 0));
+      for (const w of windows) {
+        const wStart = Number(w.outputStartSec) || 0;
+        const wEnd = Number(w.outputEndSec) || wStart;
+        const wDur = Math.max(0, wEnd - wStart);
+        if (wDur <= 1e-9) continue;
+        pushTime(wStart);
+        pushTime(wEnd);
+        const baseSrc = Number.isFinite(Number(w.clipSourceStartSec)) ? Number(w.clipSourceStartSec) : fallbackBase;
+        const winSrc = Number.isFinite(Number(w.sourceStartSec)) ? Number(w.sourceStartSec) : baseSrc;
+        const localStart = winSrc - baseSrc;
+        const localEnd = localStart + wDur;
+        for (const kf of kfs) {
+          if (kf.tSec < localStart - 1e-6 || kf.tSec > localEnd + 1e-6) continue;
+          const outT = w.reverse
+            ? wStart + (localEnd - kf.tSec)
+            : wStart + (kf.tSec - localStart);
+          pushTime(clamp(outT, wStart, wEnd));
+        }
+      }
+    } else {
+      for (const kf of kfs) {
+        pushTime(spanStart + kf.tSec);
+      }
     }
     pushTime(horizon);
     eventTimes.sort((a, b) => a - b);
@@ -2831,6 +2764,8 @@ export class SequencePlayer {
       if (hasFade || (audible && volumeKeyframes !== null)) hasActiveFades = true;
       bySlot.set(track.slot, {
         track,
+        windows,
+        clipSourceStartSec: track.clipSourceStartSec,
         audible,
         baseGain,
         volumeKeyframes,
@@ -2857,9 +2792,19 @@ export class SequencePlayer {
     if (!meta.audible) return 0;
     if (!meta.hasFade && !meta.volumeKeyframes) return meta.baseGain;
     const t = Number.isFinite(Number(outputTimeSec)) ? Number(outputTimeSec) : meta.spanStart;
-    const baseGain = meta.volumeKeyframes
-      ? evaluateVolumeKeyframesGain(meta.volumeKeyframes, t - meta.spanStart, options)
-      : meta.baseGain;
+    let baseGain;
+    if (meta.volumeKeyframes) {
+      const {localTimeSec, effectiveSide} = resolveTrackKeyframeTime(
+        meta.windows,
+        meta.spanStart,
+        meta.clipSourceStartSec,
+        t,
+        options,
+      );
+      baseGain = evaluateVolumeKeyframesGain(meta.volumeKeyframes, localTimeSec, {side: effectiveSide});
+    } else {
+      baseGain = meta.baseGain;
+    }
     if (!meta.hasFade) return baseGain;
     let env = 1;
     if (meta.fadeInSec > 1e-9 && t < meta.fadeInEnd) {
@@ -3910,17 +3855,14 @@ export class SequencePlayer {
     if (wasPlaying) this.onPlayStateChange?.(false);
   }
 
-  get viewerZoom() { return this._viewerZoom; }
-  get viewerGuide() { return this._viewerGuide; }
-  get panX() { return this._panX; }
-  get panY() { return this._panY; }
+  get viewerZoom() { return this._viewportController?.viewerZoom ?? 'fit'; }
+  get viewerGuide() { return this._viewportController?.viewerGuide ?? 'off'; }
+  get panX() { return this._viewportController?.panX ?? 0; }
+  get panY() { return this._viewportController?.panY ?? 0; }
+  get _panDragging() { return this._viewportController?.isPanDragging ?? false; }
 
   getGuideRect() {
-    return {...this._guideRect};
-  }
-
-  _effectiveScale() {
-    return this._viewerZoom === 'fit' ? 1 : this._viewerZoom;
+    return this._viewportController?.getGuideRect() ?? {left: 0, top: 0, width: this._defaultWidth, height: this._defaultHeight};
   }
 
   _isPanInteractionBlocked() {
@@ -3931,15 +3873,6 @@ export class SequencePlayer {
     }
   }
 
-  _measureStageBounds() {
-    const rect = typeof this._stage?.getBoundingClientRect === 'function'
-      ? this._stage.getBoundingClientRect()
-      : null;
-    const w = Number.isFinite(rect?.width) && rect.width > 0 ? rect.width : this._defaultWidth;
-    const h = Number.isFinite(rect?.height) && rect.height > 0 ? rect.height : this._defaultHeight;
-    return {width: w, height: h};
-  }
-
   _activeVideoDims() {
     const active = this._activeSlot?.();
     const vw = Number(active?.videoWidth) || 0;
@@ -3948,294 +3881,35 @@ export class SequencePlayer {
     return {width: 0, height: 0};
   }
 
-  setViewerZoom(zoom, {emit = true} = {}) {
-    const next = normalizeViewerZoom(zoom);
-    if (next !== 'fit' && this._isPanInteractionBlocked()) {
-      this._syncViewerControls();
-      return;
-    }
-    const changed = next !== this._viewerZoom;
-    this._viewerZoom = next;
-    if (next === 'fit' || this._effectiveScale() <= 1) {
-      this._panX = 0;
-      this._panY = 0;
-    }
-    this._syncViewerControls();
-    this.syncViewerLayout();
-    if (emit && changed) {
-      this.onViewerPrefsChange?.({viewerZoom: this._viewerZoom, viewerGuide: this._viewerGuide});
-    }
+  setViewerZoom(zoom, opts) {
+    this._viewportController?.setViewerZoom(zoom, opts);
   }
 
   _cancelPanDrag() {
-    const pointerId = this._panPointerId;
-    this._panDragging = false;
-    this._panMoved = false;
-    this._panPointerId = null;
-    this._stage?.classList?.remove?.('is-panning');
-    if (pointerId != null) {
-      try { this._stage?.releasePointerCapture?.(pointerId); } catch { /* ignore */ }
-    }
+    this._viewportController?.cancelPanDrag();
   }
 
   _clearStageClickSuppression() {
-    this._suppressNextStageClick = false;
-    if (this._suppressStageClickTimer != null) {
-      clearTimeout(this._suppressStageClickTimer);
-      this._suppressStageClickTimer = null;
-    }
+    this._viewportController?.clearStageClickSuppression();
   }
 
-  _armStageClickSuppression() {
-    this._clearStageClickSuppression();
-    this._suppressNextStageClick = true;
-    this._suppressStageClickTimer = setTimeout(() => {
-      this._suppressStageClickTimer = null;
-      this._suppressNextStageClick = false;
-    }, 0);
+  resetViewerZoom(opts) {
+    return this._viewportController?.resetViewerZoom(opts) ?? false;
   }
 
-  resetViewerZoom({emit = true} = {}) {
-    const hadZoomOrPan = this._viewerZoom !== 'fit' || this._panX !== 0 || this._panY !== 0;
-    const zoomChanged = this._viewerZoom !== 'fit';
-    this._viewerZoom = 'fit';
-    this._panX = 0;
-    this._panY = 0;
-    this._cancelPanDrag();
-    this._clearStageClickSuppression();
-    this._syncViewerControls();
-    this.syncViewerLayout();
-    if (emit && zoomChanged) {
-      this.onViewerPrefsChange?.({viewerZoom: this._viewerZoom, viewerGuide: this._viewerGuide});
-    }
-    return hadZoomOrPan;
-  }
-
-  setViewerGuide(guide, {emit = true} = {}) {
-    const next = normalizeViewerGuide(guide);
-    const changed = next !== this._viewerGuide;
-    this._viewerGuide = next;
-    this._syncViewerControls();
-    this.syncViewerLayout();
-    if (emit && changed) {
-      this.onViewerPrefsChange?.({viewerZoom: this._viewerZoom, viewerGuide: this._viewerGuide});
-    }
-  }
-
-  _syncViewerControls() {
-    if (this._zoomSelect) {
-      const preset = VIEWER_ZOOM_PRESETS.find((p) => p === this._viewerZoom);
-      if (preset !== undefined) {
-        if (this._zoomCustomOption) this._zoomCustomOption.hidden = true;
-        this._zoomSelect.value = String(preset);
-      } else {
-        const pct = `${Math.round(this._effectiveScale() * 100)}%`;
-        if (this._zoomCustomOption) {
-          this._zoomCustomOption.hidden = false;
-          this._zoomCustomOption.textContent = pct;
-        }
-        this._zoomSelect.value = 'custom';
-      }
-    }
-    if (this._guideSelect) {
-      this._guideSelect.value = this._viewerGuide;
-    }
+  setViewerGuide(guide, opts) {
+    this._viewportController?.setViewerGuide(guide, opts);
   }
 
   syncViewerLayout() {
-    const {width: sw, height: sh} = this._measureStageBounds();
-    const {width: vw, height: vh} = this._activeVideoDims();
-    const contentRect = computeViewerContentRect(sw, sh, vw, vh);
-    this._guideRect = contentRect;
-    const scale = this._effectiveScale();
-    const clamped = clampViewerPan(this._panX, this._panY, scale, sw, sh, contentRect);
-    this._panX = clamped.x;
-    this._panY = clamped.y;
-    this._applyViewerTransform(scale);
-    this._renderGuides(sw, sh, contentRect);
-  }
-
-  _applyViewerTransform(scale = this._effectiveScale()) {
-    const nextTransform = (this._viewerZoom === 'fit' && this._panX === 0 && this._panY === 0)
-      ? ''
-      : `translate(${this._panX}px, ${this._panY}px) scale(${scale})`;
-    const transformChanged = nextTransform !== this._lastAppliedTransform;
-    this._lastAppliedTransform = nextTransform;
-    if (this._viewport?.style) {
-      this._viewport.style.transform = nextTransform;
-    }
-    if (this._stage?.classList) {
-      const pannable = scale > 1 && !this._isPanInteractionBlocked();
-      this._stage.classList.toggle('is-pannable', pannable);
-      if (!pannable) this._stage.classList.remove('is-panning');
-    }
-    if (this.root?.dataset) {
-      this.root.dataset.viewerZoom = String(this._viewerZoom);
-      this.root.dataset.viewerGuide = this._viewerGuide;
-    }
-    if (transformChanged) {
-      this.onViewerTransformChange?.({
-        viewerZoom: this._viewerZoom,
-        scale,
-        panX: this._panX,
-        panY: this._panY,
-        isZoomedOrPanned: this._viewerZoom !== 'fit' || this._panX !== 0 || this._panY !== 0,
-      });
-    }
-  }
-
-  _renderGuides(stageW, stageH, rect) {
-    const svg = this._guidesSvg;
-    if (!svg) return;
-    if (this._viewerGuide === 'off' || stageW <= 0 || stageH <= 0 || rect.width <= 0 || rect.height <= 0) {
-      svg.setAttribute('hidden', '');
-      svg.replaceChildren();
-      return;
-    }
-    svg.removeAttribute('hidden');
-    svg.setAttribute('viewBox', `0 0 ${stageW} ${stageH}`);
-    svg.setAttribute('preserveAspectRatio', 'none');
-    const {left, top, width, height} = rect;
-    const nodes = [];
-    const makeLine = (x1, y1, x2, y2, cls = 'h3csp-guide-line') => {
-      const el = createSvgElement('line');
-      el.setAttribute('class', cls);
-      el.setAttribute('x1', String(x1));
-      el.setAttribute('y1', String(y1));
-      el.setAttribute('x2', String(x2));
-      el.setAttribute('y2', String(y2));
-      return el;
-    };
-    const makeRect = (x, y, w, h, cls = 'h3csp-guide-rect') => {
-      const el = createSvgElement('rect');
-      el.setAttribute('class', cls);
-      el.setAttribute('x', String(x));
-      el.setAttribute('y', String(y));
-      el.setAttribute('width', String(w));
-      el.setAttribute('height', String(h));
-      return el;
-    };
-
-    if (this._viewerGuide === 'thirds') {
-      const x1 = left + width / 3;
-      const x2 = left + (width * 2) / 3;
-      const y1 = top + height / 3;
-      const y2 = top + (height * 2) / 3;
-      nodes.push(
-        makeLine(x1, top, x1, top + height),
-        makeLine(x2, top, x2, top + height),
-        makeLine(left, y1, left + width, y1),
-        makeLine(left, y2, left + width, y2),
-      );
-    } else if (this._viewerGuide === 'safe') {
-      // 90% Action Safe (5% inset per side) + 80% Title Safe (10% inset per side)
-      nodes.push(
-        makeRect(left + width * 0.05, top + height * 0.05, width * 0.9, height * 0.9, 'h3csp-guide-rect'),
-        makeRect(left + width * 0.1, top + height * 0.1, width * 0.8, height * 0.8, 'h3csp-guide-rect-inner'),
-      );
-    } else if (this._viewerGuide === 'crosshair') {
-      const cx = left + width / 2;
-      const cy = top + height / 2;
-      const r = Math.max(4, Math.min(width, height) * 0.02);
-      const circle = createSvgElement('circle');
-      circle.setAttribute('class', 'h3csp-guide-center');
-      circle.setAttribute('cx', String(cx));
-      circle.setAttribute('cy', String(cy));
-      circle.setAttribute('r', String(r));
-      nodes.push(
-        makeLine(cx, top, cx, top + height, 'h3csp-guide-center'),
-        makeLine(left, cy, left + width, cy, 'h3csp-guide-center'),
-        circle,
-      );
-    }
-    svg.replaceChildren(...nodes);
-  }
-
-  _onStageWheel(event) {
-    if (this._destroyed || this._isPanInteractionBlocked()) return;
-    let dy = Number(event?.deltaY);
-    if (!Number.isFinite(dy) || dy === 0) return;
-    if (event?.deltaMode === 1) dy *= 16;
-    else if (event?.deltaMode === 2) dy *= (this._measureStageBounds().height || 400);
-    event.preventDefault?.();
-    const base = this._effectiveScale();
-    const factor = Math.exp(-clamp(dy, -300, 300) * 0.0018);
-    const next = clamp(base * factor, VIEWER_ZOOM_MIN, VIEWER_ZOOM_MAX);
-    this.setViewerZoom(next);
-  }
-
-  _onStagePointerDown(event) {
-    if (this._destroyed || this._panDragging || this._isPanInteractionBlocked()) return;
-    if (event?.button != null && event.button !== 0) return;
-    if (this._effectiveScale() <= 1) return;
-    this._clearStageClickSuppression();
-    this._panDragging = true;
-    this._panMoved = false;
-    this._panPointerId = event?.pointerId ?? null;
-    this._panStartX = Number(event?.clientX) || 0;
-    this._panStartY = Number(event?.clientY) || 0;
-    this._panOriginX = this._panX;
-    this._panOriginY = this._panY;
-    if (this._panPointerId != null) {
-      try { this._stage.setPointerCapture?.(this._panPointerId); } catch { /* ignore */ }
-    }
-    this._stage?.classList?.add?.('is-panning');
-  }
-
-  _onStagePointerMove(event) {
-    if (!this._panDragging || this._destroyed) return;
-    if (this._isPanInteractionBlocked()) {
-      this._onStagePointerUp(event);
-      return;
-    }
-    if (this._panPointerId != null && event?.pointerId != null && event.pointerId !== this._panPointerId) return;
-    const dx = (Number(event?.clientX) || 0) - this._panStartX;
-    const dy = (Number(event?.clientY) || 0) - this._panStartY;
-    if (!this._panMoved && Math.hypot(dx, dy) >= PAN_DRAG_THRESHOLD_PX) {
-      this._panMoved = true;
-    }
-    if (!this._panMoved) return;
-    event.preventDefault?.();
-    const {width: sw, height: sh} = this._measureStageBounds();
-    const {width: vw, height: vh} = this._activeVideoDims();
-    const contentRect = computeViewerContentRect(sw, sh, vw, vh);
-    const clamped = clampViewerPan(this._panOriginX + dx, this._panOriginY + dy, this._effectiveScale(), sw, sh, contentRect);
-    this._panX = clamped.x;
-    this._panY = clamped.y;
-    this._applyViewerTransform();
-  }
-
-  _onStagePointerUp(event) {
-    if (!this._panDragging) return;
-    if (this._panPointerId != null && event?.pointerId != null && event.pointerId !== this._panPointerId) return;
-    const moved = this._panMoved;
-    this._cancelPanDrag();
-    if (moved && event?.type === 'pointerup') {
-      this._armStageClickSuppression();
-    }
-  }
-
-  _onStageDblClick(event) {
-    if (this._destroyed || this._isPanInteractionBlocked()) return;
-    if (this._viewerZoom !== 'fit' || this._panX !== 0 || this._panY !== 0) {
-      event?.preventDefault?.();
-      this.resetViewerZoom();
-    }
+    this._viewportController?.syncLayout();
   }
 
   destroy() {
     this._destroyed = true;
-    this._cancelPanDrag();
-    this._clearStageClickSuppression();
     this.release();
-    if (this._stageResizeObserver) {
-      try { this._stageResizeObserver.disconnect?.(); } catch { /* ignore */ }
-      this._stageResizeObserver = null;
-    }
-    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
-      for (const [type, fn] of this._windowListeners) window.removeEventListener(type, fn);
-    }
-    this._windowListeners.length = 0;
+    this._viewportController?.destroy();
+    this._viewportController = null;
     for (const chain of this._videoNodes.values()) {
       try { chain.source?.disconnect?.(); } catch { /* ignore */ }
       try { chain.gainNode?.disconnect?.(); } catch { /* ignore */ }

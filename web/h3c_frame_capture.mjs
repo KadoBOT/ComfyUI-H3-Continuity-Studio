@@ -6,14 +6,15 @@ import {
   formatShortcutHint,
   isEditableTarget,
   loadShortcutPrefs,
-  matchesCharacterShortcut,
+  matchesActionShortcut,
   normalizeShortcutMode,
-} from './h3c_shortcuts.mjs?v=62b097868bb8';
-import * as model from './h3c_timeline_model.mjs?v=8d1c68c06a4e';
+  resolvePrefsInput,
+} from './h3c_shortcuts.mjs?v=6b69e91a8cf8';
+import * as model from './h3c_timeline_model.mjs?v=8c63eb7e0297';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
-import { addPictures, removePicture } from './h3c_pictures.mjs?v=6787640e3b9b';
-import { picturesAt, withLook, withLookPicture, withPin } from './h3c_cast.mjs?v=c3b7294dc514';
-import { applyFrameGuide, frameTargets } from './h3c_shot_preview.mjs?v=8d1c68c06a4e';
+import { addPictures, removePicture } from './h3c_pictures.mjs?v=130d46306e48';
+import { picturesAt, withLook, withLookPicture, withPin } from './h3c_cast.mjs?v=d5adc2a3119b';
+import { applyFrameGuide, frameTargets } from './h3c_shot_preview.mjs?v=8c63eb7e0297';
 import { acceptSceneAnchor } from './h3c_still_scene.mjs?v=0906bb5de9d7';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=614983894ecd';
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -712,6 +713,10 @@ export function resolveSequenceMatchFrame(state, {
   if ((view === 'take' || view === 'chosen') && activeBoxId && trackIndex.indexById.has(activeBoxId)) {
     const boxIndex = trackIndex.indexById.get(activeBoxId);
     const placement = trackIndex.placementById.get(activeBoxId);
+    const boxStatus = extractStatusBox(status, boxes[boxIndex], boxIndex);
+    const stackHeadHandle = stacked
+      ? Math.max(0, Math.trunc(Number(boxStatus?.stack?.head_handle_frames) || 0))
+      : 0;
     const hasMediaPos = Number.isFinite(outputFrame) || Number.isFinite(outputTimeSec);
     const mediaFrame = Number.isFinite(outputFrame)
       ? Math.max(0, Math.round(outputFrame))
@@ -724,6 +729,7 @@ export function resolveSequenceMatchFrame(state, {
         ? null
         : ((Number.isFinite(timelineFrame) ? Math.round(timelineFrame) : placement.start) - placement.start),
       stacked,
+      headHandle: stackHeadHandle,
     });
     const { sourceFrame, visibleFrame } = projected;
     const tf = placement.start + visibleFrame;
@@ -1137,7 +1143,13 @@ export function executeMatchFrame(editor, match, {
   const afterViewer = detectActiveViewerContext(editor, dispatchNode);
   if (afterViewer.video && ['take', 'chosen'].includes(afterViewer.video.dataset?.view)) {
     afterViewer.video.pause?.();
-    const targetFrame = afterViewer.stacked ? match.visibleFrame : match.sourceFrame;
+    const boxStatus = afterViewer.stacked
+      ? extractStatusBox(editor.status, editor.state?.boxes?.[match.boxIndex], match.boxIndex)
+      : null;
+    const headHandle = afterViewer.stacked
+      ? Math.max(0, Math.trunc(Number(boxStatus?.stack?.head_handle_frames) || 0))
+      : 0;
+    const targetFrame = afterViewer.stacked ? (headHandle + match.visibleFrame) : match.sourceFrame;
     try { afterViewer.video.currentTime = Math.max(0, targetFrame) / rate; } catch {}
   } else {
     emit('h3c-seek', { frame: match.timelineFrame });
@@ -1711,6 +1723,19 @@ export class FrameCaptureController {
     return loadShortcutPrefs().mode;
   }
 
+  _shortcutPrefs(studioRoot = null) {
+    const root = studioRoot ?? findAncestorByClass(this.contextNode(), 'h3cx-studio');
+    if (root?._shortcutPrefs) {
+      return resolvePrefsInput(root._shortcutPrefs);
+    }
+    if (this.transport?.shortcutPrefs) {
+      return resolvePrefsInput(this.transport.shortcutPrefs);
+    }
+    const saved = loadShortcutPrefs();
+    const mode = this._shortcutMode(root);
+    return resolvePrefsInput({ ...saved, mode });
+  }
+
   get isOpen() {
     return Boolean(this.popover && !this.popover.hidden && this.popover.parentNode && !hasHiddenAncestor(this.popover));
   }
@@ -1744,9 +1769,9 @@ export class FrameCaptureController {
 
     studioRoot.addEventListener('keydown', (event) => {
       if (event.defaultPrevented || event.isComposing || event.repeat) return;
-      const mode = this._shortcutMode(studioRoot);
-      const isMatch = matchesCharacterShortcut(event, 'matchFrame', mode);
-      const isCapture = !isMatch && matchesCharacterShortcut(event, 'frameCapture', mode);
+      const prefs = this._shortcutPrefs(studioRoot);
+      const isMatch = matchesActionShortcut(event, 'matchFrame', prefs, 'studio');
+      const isCapture = !isMatch && matchesActionShortcut(event, 'frameCapture', prefs, 'studio');
       if (!isMatch && !isCapture) return;
       const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
       if (isEditableTarget(event.target) || isEditableTarget(activeEl)) return;
@@ -2080,9 +2105,9 @@ export class FrameCaptureController {
     };
 
     // Group 1: NLE Match Frame
-    const shortcutMode = this._shortcutMode();
-    const matchKbd = formatShortcutHint('matchFrame', shortcutMode);
-    const grabKbd = formatShortcutHint('grabFrame', shortcutMode);
+    const shortcutPrefs = this._shortcutPrefs();
+    const matchKbd = formatShortcutHint('matchFrame', shortcutPrefs);
+    const grabKbd = formatShortcutHint('grabFrame', shortcutPrefs);
     const matchGroup = el('div', 'h3cfc-group');
     const matchLabel = match?.kind === 'bridge'
       ? `Match Frame → Bridge before Clip ${match.clipNumber} (f${match.sourceFrame})`

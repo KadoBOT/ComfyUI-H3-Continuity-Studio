@@ -2265,6 +2265,74 @@ class BridgeProjectionMixAndStacksTests(unittest.TestCase):
             self.assertEqual(clips[2].attrib["duration"], "2400/2400s")
             self.assertEqual(stats["duration_frames"], 96)
 
+    def test_baked_stack_trim_handles_pure_python_without_stacks_import(self):
+        """Padded stack trim handles must export without importing h3_continuity.stacks (pure-Python invariant)."""
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            f1 = _touch_media(tmp, "stack_b1_padded.mp4")
+            f2 = _touch_media(tmp, "stack_b2_legacy.mp4")
+            parsed = SimpleNamespace(
+                boxes=[
+                    SimpleNamespace(id="b1", frames=60, cut=True),
+                    SimpleNamespace(id="b2", frames=48, cut=True),
+                ],
+                tracks=None,
+                placements={},
+                all_bridges=[],
+                bridges=[],
+                overlap_switches=[],
+                cut_transitions=[],
+                trim_in=[12, 6],
+                trim_out=[48, 42],
+                audio_clips=[],
+            )
+            manifest = {
+                "segments": [
+                    {
+                        "stack": "b1",
+                        "timeline": {"box": "b1"},
+                        "frames": 36,
+                        "played": 36,
+                        "context_frames": 0,
+                        "trim_in": 12,
+                        "trim_head_handle": 12,
+                        "trim_tail_handle": 6,
+                        "video": {"file": f1, "frames": 54, "fps": 24, "width": 1280, "height": 720},
+                        "audio_sample_rate": 48000,
+                    },
+                    {
+                        "stack": "b2",
+                        "timeline": {"box": "b2"},
+                        "frames": 36,
+                        "played": 36,
+                        "context_frames": 0,
+                        "trim_in": 6,
+                        "video": {"file": f2, "fps": 24, "width": 1280, "height": 720},
+                        "audio_sample_rate": 48000,
+                    },
+                ],
+                "bridges": [],
+            }
+            # Block h3_continuity.stacks import even when running inside a full ComfyUI venv
+            from unittest import mock
+            with mock.patch.dict(sys.modules, {"h3_continuity.stacks": None}):
+                xml_text, stats = nle_interchange.build_fcpxml(str(tmp), "stack_handles_pure_py", parsed, manifest)
+
+            root = ET.fromstring(xml_text.split("<!DOCTYPE fcpxml>\n", 1)[1])
+            assets_by_name = {a.attrib["name"]: a for a in root.findall("./resources/asset")}
+            clips = list(root.find(".//spine"))
+
+            # b1 (padded stack): asset duration = 12 + 36 + 6 = 54f, start = 12f, duration = 36f
+            self.assertEqual(assets_by_name["Clip 1 (b1)"].attrib["duration"], "5400/2400s")
+            self.assertEqual(clips[0].attrib["start"], "1200/2400s")
+            self.assertEqual(clips[0].attrib["duration"], "3600/2400s")
+
+            # b2 (legacy stack without handle fields): asset duration = 36f, start = 0s, duration = 36f
+            self.assertEqual(assets_by_name["Clip 2 (b2)"].attrib["duration"], "3600/2400s")
+            self.assertEqual(clips[1].attrib["start"], "0s")
+            self.assertEqual(clips[1].attrib["duration"], "3600/2400s")
+            self.assertEqual(stats["duration_frames"], 72)
+
     def test_request_export_interchange_stack_resolution_and_mix_forwarding(self):
         """Verify request_export_interchange resolves stacks outside sequence_read_lock and forwards mix fields."""
         import ast

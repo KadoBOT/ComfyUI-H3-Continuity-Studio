@@ -562,7 +562,7 @@ test('Studio scopes h3c-takes-changing teardown to active/chosen takes and falls
   // 1) Active take playing: deleting a non-active saved take does NOT tear down the player.
   studio.view = 'take';
   studio.showVideo('/view?filename=b1_cur.mp4', {view: 'take', box: 'b1'});
-  const activeVideo = studio.screen.firstElementChild;
+  const activeVideo = studio.activeVideo();
   assert.equal(activeVideo.tagName, 'VIDEO');
 
   studio.root.dispatchEvent(new CustomEvent('h3c-takes-changing', {
@@ -571,13 +571,13 @@ test('Studio scopes h3c-takes-changing teardown to active/chosen takes and falls
   }));
   assert.equal(letGoCalls, 0, 'deleting a non-active saved take must not call letGo()');
   assert.equal(studio.moving, false);
-  assert.equal(studio.screen.firstElementChild, activeVideo, 'active video must remain mounted');
+  assert.equal(studio.activeVideo(), activeVideo, 'active video must remain mounted');
 
   studio.root.dispatchEvent(new CustomEvent('h3c-takes-changed', {
     bubbles: true,
     detail: {action: 'delete', scope: 'take', boxId: 'b1', bridge: false, patchId: null, take: 'takes/seg_0001_old', created: null},
   }));
-  assert.equal(studio.screen.firstElementChild, activeVideo);
+  assert.equal(studio.activeVideo(), activeVideo);
 
   // 2) Active take playing: clearing current take DOES call letGo() to release Windows file locks.
   studio.root.dispatchEvent(new CustomEvent('h3c-takes-changing', {
@@ -602,7 +602,7 @@ test('Studio scopes h3c-takes-changing teardown to active/chosen takes and falls
     label: 'Clip 1 · take 1',
   };
   studio.showVideo('/view?filename=take_a.mp4', {view: 'chosen', box: 'b1'});
-  const chosenVideo = studio.screen.firstElementChild;
+  const chosenVideo = studio.activeVideo();
   letGoCalls = 0;
 
   studio.root.dispatchEvent(new CustomEvent('h3c-takes-changing', {
@@ -610,7 +610,7 @@ test('Studio scopes h3c-takes-changing teardown to active/chosen takes and falls
     detail: {action: 'delete', scope: 'take', boxId: 'b1', bridge: false, patchId: null, take: 'takes/seg_0001_b', created: null},
   }));
   assert.equal(letGoCalls, 0, 'deleting a different saved take must not tear down chosen player');
-  assert.equal(studio.screen.firstElementChild, chosenVideo);
+  assert.equal(studio.activeVideo(), chosenVideo);
   studio.root.dispatchEvent(new CustomEvent('h3c-takes-changed', {
     bubbles: true,
     detail: {action: 'delete', scope: 'take', boxId: 'b1', bridge: false, patchId: null, take: 'takes/seg_0001_b', created: null},

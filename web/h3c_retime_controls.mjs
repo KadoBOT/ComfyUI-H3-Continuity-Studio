@@ -2,7 +2,7 @@
 // for Compact view (h3c_timeline_editor.mjs), Expanded Timeline (h3c_expanded_timeline.mjs),
 // and Bulk Inspector (h3c_bulk_inspector.mjs).
 // Zero ComfyUI imports so Node DOM tests run directly with tests/web/fake_dom.mjs.
-import * as model from './h3c_timeline_model.mjs?v=8d1c68c06a4e';
+import * as model from './h3c_timeline_model.mjs?v=8c63eb7e0297';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=a95ce4ce3274';
 
 export function parseCustomSpeedInput(rawValue) {
@@ -41,6 +41,9 @@ export function applyClipRetimeEdit({ editor, state, index, patch, onApplied } =
   const curBox = curState?.boxes?.[curIdx];
   const curReadOnly = (editor?.readOnly?.length ?? 0) > 0;
   if (!editor || !curState || !curBox || curReadOnly || curBox.freeze || editor.promptDraftsReady?.() === false) {
+    return null;
+  }
+  if (typeof editor.guardTrackLock === 'function' && !editor.guardTrackLock(curBox)) {
     return null;
   }
   editor.flushTyping?.();

@@ -323,11 +323,17 @@ class NativeProjectsTest(unittest.TestCase):
             def __exit__(self, *args):
                 return self.lock.__exit__(*args)
 
-        operations = [
-            lambda: projects.save(self.target, projects.read(self.target)['revision'], json.loads(projects.read(self.target)['document_json'])),
-            lambda: projects.register(self.target, self.ui, self.api, projects.read(self.target)['revision']),
-        ]
-        for operation in operations:
+        def make_operations():
+            current = projects.read(self.target)
+            rev = current['revision']
+            doc = json.loads(current['document_json'])
+            return [
+                lambda rev=rev, doc=doc: projects.save(self.target, rev, doc),
+                lambda rev=rev: projects.register(self.target, self.ui, self.api, rev),
+            ]
+
+        for idx in range(2):
+            operation = make_operations()[idx]
             errors = []
             def run():
                 try:

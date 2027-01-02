@@ -1090,7 +1090,7 @@ def extract_frame_image(source, folder=None):
                         return None
                     video_path = os.path.join(use_folder, s_name)
                     fps = float(s_video.get("fps") or rules.FPS)
-                    frame_24 = max(0, int(stack_frame))
+                    frame_24 = stacks.head_handle_frames(stack_entry) + max(0, int(stack_frame))
                 else:
                     video_path = source.get("video_path")
                     fps = float(source.get("fps") or rules.FPS)

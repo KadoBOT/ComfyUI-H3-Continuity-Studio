@@ -3,9 +3,9 @@
 // across clips, bridges, and multi-track overlap switches, and quick seam loop / bridge actions.
 import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 import { openAccessibleModalDialog } from './h3c_focus_trap.mjs?v=b350e23a78be';
-import * as model from './h3c_timeline_model.mjs?v=8d1c68c06a4e';
+import * as model from './h3c_timeline_model.mjs?v=8c63eb7e0297';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
-import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=8c0be844114d';
+import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=5443fe82f2be';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=614983894ecd';
 import { SEAM_METRIC_COPY } from './h3c_copy.mjs?v=57ebc74834cd';
 
@@ -636,6 +636,8 @@ function resolveClipBoundaryDescriptor(state, status, boxIndex, side, {
   const stackFile = st.stack?.file ?? (st.stack?.filename ? st.stack : null);
   const videoFile = st.video?.file ?? (st.video?.filename ? st.video : null);
   const stackFps = Number(st.stack?.fps) || model.FPS;
+  const stackHeadHandle = Math.max(0, Math.trunc(Number(st.stack?.head_handle_frames) || 0));
+  const stackMaxSec = Math.max(0, ((Number(st.stack?.frames) || 1) - 0.5) / stackFps);
   const videoFps = Number(st.video?.fps) || model.FPS;
   const stackUrl = resolveMediaUrl(stackFile, viewUrl);
   const videoUrl = resolveMediaUrl(videoFile, viewUrl);
@@ -654,7 +656,7 @@ function resolveClipBoundaryDescriptor(state, status, boxIndex, side, {
     );
     const activeVideoUrl = stackUrl || videoUrl;
     const activeSeek = stackUrl
-      ? Math.max(0, Math.min((Number(st.stack?.frames) || 1) - 0.5, targetRawFrame - trimIn + 0.05)) / stackFps
+      ? Math.max(0, Math.min(stackMaxSec, (stackHeadHandle + targetRawFrame - trimIn + 0.05) / model.FPS))
       : Math.max(0, targetRawFrame + 0.05) / videoFps;
     return {
       ready: Boolean(lastThumbUrl || activeVideoUrl || firstThumbUrl),
@@ -679,7 +681,7 @@ function resolveClipBoundaryDescriptor(state, status, boxIndex, side, {
   );
   const activeVideoUrl = stackUrl || videoUrl;
   const activeSeek = stackUrl
-    ? Math.max(0, targetRawFrame - trimIn + 0.02) / stackFps
+    ? Math.max(0, Math.min(stackMaxSec, (stackHeadHandle + targetRawFrame - trimIn + 0.02) / model.FPS))
     : Math.max(0, targetRawFrame + 0.02) / videoFps;
   return {
     ready: Boolean(firstThumbUrl || activeVideoUrl || lastThumbUrl),

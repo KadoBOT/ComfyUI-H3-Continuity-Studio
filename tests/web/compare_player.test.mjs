@@ -2941,14 +2941,26 @@ test('ComparePlayer destroy() disconnects ResizeObserver and cancels pending ove
   const prevRaf = globalThis.requestAnimationFrame;
   const prevCancelRaf = globalThis.cancelAnimationFrame;
   const observed = [];
+  const instances = [];
   let disconnected = 0;
   let nextRafId = 41;
   const cancelledRafIds = [];
 
   globalThis.ResizeObserver = class MockResizeObserver {
-    constructor(cb) { this.cb = cb; }
-    observe(target) { observed.push(target); }
-    disconnect() { disconnected += 1; }
+    constructor(cb) {
+      this.cb = cb;
+      this.targets = [];
+      this.disconnected = false;
+      instances.push(this);
+    }
+    observe(target) {
+      this.targets.push(target);
+      observed.push(target);
+    }
+    disconnect() {
+      this.disconnected = true;
+      disconnected += 1;
+    }
   };
   globalThis.requestAnimationFrame = () => {
     const id = nextRafId;
@@ -2961,14 +2973,15 @@ test('ComparePlayer destroy() disconnects ResizeObserver and cancels pending ove
 
   try {
     const player = new ComparePlayer({ srcA: '/view/a.mp4', srcB: '/view/b.mp4' });
-    assert.equal(observed.length, 1);
-    assert.equal(observed[0], player.controlsSecondaryTrack);
+    assert.ok(observed.includes(player.controlsSecondaryTrack), 'observes controlsSecondaryTrack');
+    assert.ok(observed.includes(player.stage), 'observes stage via StageViewportController');
     const pendingRafId = player._overflowRafId;
     assert.equal(typeof pendingRafId, 'number', 'initial mount schedules overflow rAF');
     assert.equal(cancelledRafIds.includes(pendingRafId), false, 'pending rAF not yet cancelled before destroy()');
 
     player.destroy();
-    assert.equal(disconnected, 1, 'destroy() calls ResizeObserver.disconnect()');
+    assert.equal(disconnected, instances.length, 'destroy() calls ResizeObserver.disconnect() on all observers');
+    assert.ok(instances.every((obs) => obs.disconnected), 'every ResizeObserver instance is disconnected');
     assert.equal(player._overflowObserver, null);
     assert.equal(cancelledRafIds.at(-1), pendingRafId, 'destroy() calls cancelAnimationFrame() for pending overflow rAF');
     assert.equal(player._overflowRafId, null);

@@ -1,13 +1,13 @@
 import {readPromptFields,writePromptField,SECTION_TITLES,RETENTION_VISUAL,RETENTION_AUDIO,SUMMARY_TASKS,SHOT_FIELDS} from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import {promptSections,promptShots,replacePromptRanges} from './h3c_prompt_sections.mjs?v=1f35473e5668';
 import {SwitchSection} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
-import {MentionLayer} from './h3c_mentions.mjs?v=b38afa926a0b';
-import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=abe0757f0ca0';
+import {MentionLayer} from './h3c_mentions.mjs?v=6838ca5288b2';
+import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=b609c59b843e';
 import {decorateIcon,icon,iconButton} from './h3c_icons.mjs?v=614983894ecd';
-import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=3d89c867bc09';
+import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=8f0f5292b38e';
 import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=b6358c9752fb';
 import {compilePromptSpec,createEmptyPromptSpec,lintPromptSpec,normalizePromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
-import {renderContinuityPresenceBar} from './h3c_continuity_presence.mjs?v=b9db0f8776d3';
+import {renderContinuityPresenceBar} from './h3c_continuity_presence.mjs?v=48c5b7fbbb3c';
 import {setAccessibleLabel,setText,syncChildren} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindTablist} from './h3c_a11y.mjs?v=07682f0adb7b';
 import {formatTriggerWordsNotice} from './h3c_timeline_sockets.mjs?v=ee9372d4ee7a';
@@ -158,9 +158,13 @@ export class PromptFormPanel {
     if(!parts.length&&result.notes?.length)parts.push(result.notes[0]);
     this._conversionNotice=parts.length?{videoId:video.id,text:parts.join(' ')}:null;
   }
+  _isLocked() {
+    return Boolean(this.editor.readOnly?.length || this.editor.isSelectedClipOnLockedTrack?.());
+  }
   _commitSpec(nextSpec,{structural=false}={}) {
     const video=this.editor.video?.();
     if(!video||this.editor.readOnly?.length)return false;
+    if(this.editor.isSelectedClipOnLockedTrack?.()){this.editor.notifyTrackLocked?.(this.editor.selectedClipLockMessage?.());return false;}
     const prevSpec=video.prompt_spec;
     this._invalidateSpecCache(prevSpec);
     this._invalidateSpecCache(nextSpec);
@@ -181,6 +185,7 @@ export class PromptFormPanel {
   _mutateSpec(mutator,{structural=false,rerender=false}={}) {
     const video=this.editor.video?.();
     if(!video||this.editor.readOnly?.length)return false;
+    if(this.editor.isSelectedClipOnLockedTrack?.()){this.editor.notifyTrackLocked?.(this.editor.selectedClipLockMessage?.());return false;}
     const draft=this._currentSpec(video,{mutable:true});
     mutator(draft);
     if(this._commitSpec(draft,{structural})===false)return false;
@@ -296,7 +301,7 @@ export class PromptFormPanel {
   // them from the prompt, kept until it comes back on. A read-only Timeline only shows or hides them.
   toggleAdvanced(on,cues) {
     const video=this.editor.video(),id=video.id;
-    if(this.editor.readOnly?.length){this.advancedPins.set(id,on);this.render();return;}
+    if(this._isLocked()){this.advancedPins.set(id,on);this.render();return;}
     if(this._usesSpecMode(video)) {
       if(!on&&!this.canLeave())return;
       if(this._isStructured(video)) {
@@ -506,7 +511,7 @@ export class PromptFormPanel {
       aiBtn.disabled=true;
       this.editor.convertPromptToStructured({useAi:true})
         .catch(err=>this.draftMessage(formatUserError(err,'Could not decompose prompt with AI.')))
-        .finally(()=>{aiBtn.disabled=Boolean(this.editor.readOnly?.length);});
+        .finally(()=>{aiBtn.disabled=this._isLocked();});
     });
     legacyBanner.append(legacySpan,convertBtn,aiBtn);
 
@@ -766,7 +771,7 @@ export class PromptFormPanel {
   }
   applyShot(change,key='shot:new') {
     const editor=this.editor,video=editor.video(),source=video.prompt;
-    if(editor.readOnly?.length)return;
+    if(this._isLocked())return;
     if(this._usesSpecMode(video)) {
       try {
         const layerId=editor.pickedLayer?.()?.id??null;
@@ -824,7 +829,7 @@ export class PromptFormPanel {
   }
   applyBlockFields(descriptors, proposalsMap, {pinAdvanced = false} = {}) {
     const editor = this.editor, video = editor.video();
-    if (!video || editor.readOnly?.length) return {ok: false, error: 'This prompt is read-only or changed.'};
+    if (!video || this._isLocked()) return {ok: false, error: 'This prompt is read-only or changed.'};
     const source = video.prompt;
     if (source !== this.source) return {ok: false, error: 'The prompt changed. Discard this draft before editing.'};
     const tags = this.tags();
@@ -966,16 +971,19 @@ export class PromptFormPanel {
       const showDlg=editor.video().dialogue!=='manual'&&this._hasRecordingCues();
       if(showDlg) {
         this._acquire(parent,'dlg-hint',()=>({node:el('p','h3ct-hint','Dialogue comes from recording cues. Choose Typed in the prompt to add or edit manual dialogue.')}));
-        this._acquire(parent,'dlg-btn',()=>{
-          const b=button('Use typed dialogue',()=>{if(!this.canLeave()||this.editor.readOnly?.length)return;this.editor.host.undoStep?.();this.editor.video().dialogue='manual';this.editor.commit();this.editor.host.undoStep?.();this.render();});
+        const dlgBtnSlot=this._acquire(parent,'dlg-btn',()=>{
+          const b=button('Use typed dialogue',()=>{if(!this.canLeave()||this.editor.readOnly?.length)return;if(this.editor.isSelectedClipOnLockedTrack?.()){this.editor.notifyTrackLocked?.(this.editor.selectedClipLockMessage?.());return;}this.editor.host.undoStep?.();this.editor.video().dialogue='manual';this.editor.commit();this.editor.host.undoStep?.();this.render();});
           return {node:b};
         });
+        dlgBtnSlot.node.disabled=this._isLocked();
       }
     } else {
       if(timing.carry)parent.append(el('p','h3ct-hint',`Times are in this clip’s playback. H3’s prompt also includes ${(timing.carry/24).toFixed(3)} s of replay.`));
       if(editor.video().dialogue!=='manual'&&this._hasRecordingCues()) {
         parent.append(el('p','h3ct-hint','Dialogue comes from recording cues. Choose Typed in the prompt to add or edit manual dialogue.'));
-        parent.append(button('Use typed dialogue',()=>{if(!this.canLeave()||editor.readOnly?.length)return;editor.host.undoStep?.();editor.video().dialogue='manual';editor.commit();editor.host.undoStep?.();this.render();}));
+        const dlgBtn=button('Use typed dialogue',()=>{if(!this.canLeave()||editor.readOnly?.length)return;if(editor.isSelectedClipOnLockedTrack?.()){editor.notifyTrackLocked?.(editor.selectedClipLockMessage?.());return;}editor.host.undoStep?.();editor.video().dialogue='manual';editor.commit();editor.host.undoStep?.();this.render();});
+        dlgBtn.disabled=this._isLocked();
+        parent.append(dlgBtn);
       }
     }
     for(const entry of entries.filter(e=>e.shot===null))this.row(parent,this.section,entry,entries.indexOf(entry),this.section+':'+entries.indexOf(entry));
@@ -994,7 +1002,7 @@ export class PromptFormPanel {
         row.setAttribute('aria-label',`Shot ${shot.number}`);
         setText(shotSlot.title,`Shot ${shot.number}`);
         delBtn._h3pfAction=()=>this.applyShot({kind:'remove',shot:shot.number},'shot-remove:'+shot.number);
-        delBtn.disabled=Boolean(this.editor.readOnly?.length);
+        delBtn.disabled=this._isLocked();
         this._beginPool(row);
       } else {
         row=el('section','h3pf-row');row.setAttribute('aria-label',`Shot ${shot.number}`);
@@ -1246,7 +1254,7 @@ export class PromptFormPanel {
       initialSelection,
       allowCombine:specMode,
       initialMoveSlot,
-      readOnly:Boolean(this.editor.readOnly?.length),
+      readOnly:this._isLocked(),
     });
   }
   _iconAction(iconName,label,action,disabled=false) {
@@ -1256,13 +1264,13 @@ export class PromptFormPanel {
     b.disabled=Boolean(disabled);
     return b;
   }
-  _trashAction(label,action,disabled=Boolean(this.editor.readOnly?.length)) {
+  _trashAction(label,action,disabled=this._isLocked()) {
     const b=this._iconAction('trash',label,action,disabled);
     b.classList.add('h3pf-icon-danger');
     return b;
   }
   _buildCameraBar(section,shot,{framing='',movement='',angle='',lens='',count=0}={}) {
-    const ro=Boolean(this.editor.readOnly?.length);
+    const ro=this._isLocked();
     const camBar=el('div','h3pf-cam-bar');
     const camTop=el('div','h3pf-cam-top');
     camTop.append(
@@ -1374,7 +1382,7 @@ export class PromptFormPanel {
       cfg.onPick(next);
     };
     const renderMenu=()=>{
-      if(this.editor.readOnly?.length){close();return;}
+      if(this._isLocked()){close();return;}
       const {options=[],note=''}=cfg.getState();
       const raw=String(inp.value??'');
       const trimmed=raw.trim();
@@ -1448,7 +1456,7 @@ export class PromptFormPanel {
         mode==='framing'?'camera':'motion',
         mode==='framing'?`Browse framing for Shot ${shot}`:`Browse camera movement for Shot ${shot}`,
         ()=>this.openCameraPicker(section,shot,mode),
-        Boolean(this.editor.readOnly?.length),
+        this._isLocked(),
       )];
     }
     const isAutocomplete=field.key==='camera_speed'||field.key==='camera_amplitude'||field.key==='camera_subject';
@@ -1515,7 +1523,7 @@ export class PromptFormPanel {
       count:summary.count,
     };
     if(this._pooling&&parent._h3pfPool) {
-      const camSig=JSON.stringify([this.section,shot,camOpts,Boolean(this.editor.readOnly?.length)]);
+      const camSig=JSON.stringify([this.section,shot,camOpts,this._isLocked()]);
       const camSlot=this._acquire(parent,`cam:${shot}`,()=>({node:this._buildCameraBar(this.section,shot,camOpts),sig:camSig}));
       if(camSlot.sig!==camSig) {
         const nextBar=this._buildCameraBar(this.section,shot,camOpts);
@@ -1540,7 +1548,7 @@ export class PromptFormPanel {
     if(canAddDlg) {
       const addLegacyDlg=()=>{
         const curVideo=this.editor.video();
-        if(!curVideo||this.editor.readOnly?.length)return;
+        if(!curVideo||this._isLocked())return;
         if(curVideo.dialogue!=='manual') {
           if(!this.canLeave())return;
           this.editor.host?.undoStep?.();
@@ -1586,7 +1594,7 @@ export class PromptFormPanel {
       const row=el('section','h3pf-row');row.setAttribute('aria-label',`${tab.title} in Shot ${shot}`);
       const head=el('div','h3pf-row-head');head.append(el('strong',null,`Shot ${shot}`));
       if(tab.key==='detail_camera') {
-        head.append(this._iconAction('camera',`Visual picker for Shot ${shot}`,()=>this.openCameraPicker(section,shot,'framing'),Boolean(this.editor.readOnly?.length)));
+        head.append(this._iconAction('camera',`Visual picker for Shot ${shot}`,()=>this.openCameraPicker(section,shot,'framing'),this._isLocked()));
       }
       row.append(head);parent.append(row);
       const shotFields=[];
@@ -1635,7 +1643,7 @@ export class PromptFormPanel {
     row.append(el('legend','h3ci-sr',title));
     const edit=patch=>this.edit(this.section,index,key,'dialogue',patch);
     const head=el('div','h3pf-row-head');
-    head.append(el('strong',null,title),this._trashAction('Remove dialogue',()=>edit(null),!manual||Boolean(this.editor.readOnly?.length)));
+    head.append(el('strong',null,title),this._trashAction('Remove dialogue',()=>edit(null),!manual||this._isLocked()));
     row.append(head);parent.append(row);
     const dialogueMeta=()=>{const cur=this.drafts.get(key)?.value??entry.value;return {speakers:cur.speakers??[],identity:cur.identity??'',language:cur.language??'',voiceover:Boolean(cur.voiceover),singing:Boolean(cur.singing)};};
     const deliverySug=['Quietly','Whispering','Shouting','Breathless','Measured'];
@@ -1881,7 +1889,7 @@ export class PromptFormPanel {
       return ok;
     };
     const remove=()=>{
-      if(!manual||this.editor.readOnly?.length)return;
+      if(!manual||this._isLocked())return;
       if(isDraft) {
         this.newRows=this.newRows.filter(r=>r.key!==draftKey);
         this.drafts.delete(draftKey);
@@ -1909,14 +1917,14 @@ export class PromptFormPanel {
       if(row.getAttribute('aria-label')!==title)row.setAttribute('aria-label',title);
       setText(dlgSlot.legend,title);
       setText(dlgSlot.title,title);
-      dlgSlot.del.disabled=!manual||Boolean(this.editor.readOnly?.length);
+      dlgSlot.del.disabled=!manual||this._isLocked();
       dlgSlot.del._h3pfAction=remove;
       this._beginPool(row);
     } else {
       row=el('fieldset','h3pf-row h3pf-dlg-row');row.disabled=!manual;row.setAttribute('aria-label',title);
       row.append(el('legend','h3ci-sr',title));
       const head=el('div','h3pf-row-head');
-      head.append(el('strong',null,title),this._trashAction('Remove dialogue',remove,!manual||Boolean(this.editor.readOnly?.length)));
+      head.append(el('strong',null,title),this._trashAction('Remove dialogue',remove,!manual||this._isLocked()));
       row.append(head);parent.append(row);
     }
     const update=(patch,{structural=false}={})=>{
@@ -1998,7 +2006,7 @@ export class PromptFormPanel {
     if(pooled)this._endPool(row);
   }
   _specShotsTab(parent,spec) {
-    const editor=this.editor,video=editor.video(),ro=Boolean(editor.readOnly?.length);
+    const editor=this.editor,video=editor.video(),ro=this._isLocked();
     const timing=shotTiming(editor.state,editor.selected,editor.host.context(),editor.pickedLayer?.()?.id??null);
     const styleSug=SHOT_FIELDS.find(f=>f.key==='style')?.suggestions??null;
     const allFields=[];
@@ -2010,16 +2018,19 @@ export class PromptFormPanel {
       const showDlg=video.dialogue!=='manual'&&this._hasRecordingCues();
       if(showDlg) {
         this._acquire(parent,'spec-dlg-hint',()=>({node:el('p','h3ct-hint','Dialogue comes from recording cues. Choose Typed in the prompt to add or edit manual dialogue.')}));
-        this._acquire(parent,'spec-dlg-btn',()=>{
-          const b=button('Use typed dialogue',()=>{if(!this.canLeave()||this.editor.readOnly?.length)return;this.editor.host.undoStep?.();this.editor.video().dialogue='manual';this.editor.commit();this.editor.host.undoStep?.();this.render();});
+        const specDlgBtnSlot=this._acquire(parent,'spec-dlg-btn',()=>{
+          const b=button('Use typed dialogue',()=>{if(!this.canLeave()||this.editor.readOnly?.length)return;if(this.editor.isSelectedClipOnLockedTrack?.()){this.editor.notifyTrackLocked?.(this.editor.selectedClipLockMessage?.());return;}this.editor.host.undoStep?.();this.editor.video().dialogue='manual';this.editor.commit();this.editor.host.undoStep?.();this.render();});
           return {node:b};
         });
+        specDlgBtnSlot.node.disabled=ro;
       }
     } else {
       if(timing.carry)parent.append(el('p','h3ct-hint',`Times are in this clip’s playback. H3’s prompt also includes ${(timing.carry/24).toFixed(3)} s of replay.`));
       if(video.dialogue!=='manual'&&this._hasRecordingCues()) {
         parent.append(el('p','h3ct-hint','Dialogue comes from recording cues. Choose Typed in the prompt to add or edit manual dialogue.'));
-        parent.append(button('Use typed dialogue',()=>{if(!this.canLeave()||ro)return;editor.host.undoStep?.();video.dialogue='manual';editor.commit();editor.host.undoStep?.();this.render();}));
+        const specDlgBtn=button('Use typed dialogue',()=>{if(!this.canLeave()||editor.readOnly?.length)return;if(editor.isSelectedClipOnLockedTrack?.()){editor.notifyTrackLocked?.(editor.selectedClipLockMessage?.());return;}editor.host.undoStep?.();video.dialogue='manual';editor.commit();editor.host.undoStep?.();this.render();});
+        specDlgBtn.disabled=ro;
+        parent.append(specDlgBtn);
       }
     }
     let clipStyleRow;
@@ -2262,7 +2273,7 @@ export class PromptFormPanel {
     }
   }
   _specDetailTab(parent,tab,spec) {
-    const video=this.editor.video(),videoId=video.id,ro=Boolean(this.editor.readOnly?.length);
+    const video=this.editor.video(),videoId=video.id,ro=this._isLocked();
     const sugOf=k=>SHOT_FIELDS.find(f=>f.key===k)?.suggestions??null;
     const allFields=[];
     const pooled=this._pooling&&Boolean(parent._h3pfPool);
@@ -2972,7 +2983,8 @@ export class PromptFormPanel {
   render() {
     const video=this.editor.video?.();
     if(!video){this.destroy();this.cameraPicker?.close?.();this.assist.reset();return;}
-    if(this.cameraPicker?.isOpen?.()&&(video.id!==this._pickerCtx?.videoId||this.editor.readOnly?.length)){this.cameraPicker.close();}
+    const locked=this._isLocked();
+    if(this.cameraPicker?.isOpen?.()&&(video.id!==this._pickerCtx?.videoId||locked)){this.cameraPicker.close();}
     if(!this._aiStatusRequested&&this.editor.host?.refreshTextAiStatus&&!this.editor.host?.aiSettingsChecked?.()){
       this._aiStatusRequested=true;this.editor.host.refreshTextAiStatus();
     }
@@ -2980,7 +2992,7 @@ export class PromptFormPanel {
     this._renderLiveSig=null;
     const active=document.activeElement,key=this.root.contains(active)?active.dataset?.key:null;
     const selection=key&&typeof active.selectionStart==='number'?[active.selectionStart,active.selectionEnd]:null;
-    this.source=video.prompt;this.root.disabled=!!this.editor.readOnly?.length;this.controls.clear();this.controlsByPath.clear();
+    this.source=video.prompt;this.root.disabled=locked;this.controls.clear();this.controlsByPath.clear();
     const specMode=this._usesSpecMode(video);
     const spec=specMode?this._currentSpec(video):null;
     const parsed=specMode?null:readPromptFields(this.source,{tags:this.tags()});
@@ -2988,11 +3000,11 @@ export class PromptFormPanel {
       .filter(({entry})=>entry.kind==='cue'&&SHOT_FIELDS.find(f=>f.key===entry.value.key)?.advanced&&entry.value.text.trim());
     this._lastCues=cues;
     const pin=this.advancedPins.get(video.id);
-    const isAdvancedPeek=specMode&&this._isStructured(video)&&!spec.advanced&&pin===true&&!this.editor.readOnly?.length;
+    const isAdvancedPeek=specMode&&this._isStructured(video)&&!spec.advanced&&pin===true&&!locked;
     if(specMode) {
-      this.advanced=this.editor.readOnly?.length&&pin!==undefined?pin:(this._isStructured(video)?Boolean(spec.advanced)||pin===true:pin===true);
+      this.advanced=locked&&pin!==undefined?pin:(this._isStructured(video)?Boolean(spec.advanced)||pin===true:pin===true);
     } else {
-      this.advanced=this.editor.readOnly?.length&&pin!==undefined?pin:cues.length>0||pin===true;
+      this.advanced=locked&&pin!==undefined?pin:cues.length>0||pin===true;
     }
     const visual=specMode?'shots':(parsed.sections.some(s=>s.key==='detailed_description')
       ||(parsed.sections.some(s=>['subject_definitions','summary','retention_analysis'].includes(s.key))
@@ -3067,10 +3079,10 @@ export class PromptFormPanel {
     const showLegacy=!specMode&&typeof this.editor.convertPromptToStructured==='function';
     legacyBanner.hidden=!showLegacy;
     if(showLegacy) {
-      convertBtn.disabled=Boolean(this.editor.readOnly?.length);
+      convertBtn.disabled=locked;
       const showAi=Boolean(this.editor.host?.hasTextAi?.()&&this.editor.host?.convertPrompt);
       aiBtn.hidden=!showAi;
-      aiBtn.disabled=Boolean(this.editor.readOnly?.length);
+      aiBtn.disabled=locked;
     }
     const showNotice=this._conversionNotice?.videoId===video.id;
     noticeEl.hidden=!showNotice;
@@ -3119,7 +3131,7 @@ export class PromptFormPanel {
         ? true
         : (!this.assist.canAssist()&&!detail&&this.section!=='overall_soundscape'&&video.dialogue!=='manual'&&!shotEntries.some(e=>e.kind==='dialogue'||e.kind==='existing')&&!(this.section==='subject_definitions'&&this.editor.state.bible&&this.editor.cast))
     );
-    const nextPanelKey=canPool?`${specMode?'spec':'legacy'}:${this.section}:${this.editor.readOnly?.length?1:0}`:null;
+    const nextPanelKey=canPool?`${specMode?'spec':'legacy'}:${this.section}:${locked?1:0}`:null;
     const willResetPanel=!canPool||this._panelKey!==nextPanelKey;
     const savedScroll=[];
     if(willResetPanel) {
@@ -3171,7 +3183,7 @@ export class PromptFormPanel {
         const blockSlot=this._acquire(panel,'include-block',()=>{
           const b=new SwitchSection('Include in prompt',{onToggle:on=>{
             const curVideo=this.editor.video?.();
-            if(!curVideo||this.editor.readOnly?.length)return;
+            if(!curVideo||this._isLocked())return;
             const current=promptSections(curVideo.prompt)?.find(s=>s.key===this.section);
             if(!current)return;
             const stashKey=curVideo.id+':'+this.section;
@@ -3190,7 +3202,7 @@ export class PromptFormPanel {
         const stashKey=video.id+':'+this.section;
         block=new SwitchSection('Include in prompt',{onToggle:on=>{
           const current=promptSections(video.prompt)?.find(s=>s.key===this.section);
-          if(!current||this.editor.readOnly?.length)return;
+          if(!current||this._isLocked())return;
           const before=video.prompt.slice(current.bodyStart,current.end);
           if(!on)this.sectionStash.set(stashKey,before);
           const text=on?this.sectionStash.get(stashKey)??before:'\n\n';

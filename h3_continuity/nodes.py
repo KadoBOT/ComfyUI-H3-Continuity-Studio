@@ -2812,18 +2812,23 @@ def ordered_parts(manifest, spliced=(), replaced=(), *, timeline=None, loop_trim
             parts.append((candidates[box_id], 0, store.played_frames(candidates[box_id]), False))
         start, end = cuts.get(entry["index"], (0, 0))
         total_played = store.played_frames(entry)
-        trim_in = 0
-        trim_end = total_played
-        if timeline is not None and "stack" not in entry and box_id in box_indices:
-            b_idx = box_indices[box_id]
-            ti_list = getattr(timeline, "trim_in", None) or []
-            to_list = getattr(timeline, "trim_out", None) or []
-            if b_idx < len(ti_list) and ti_list[b_idx]:
-                trim_in = int(ti_list[b_idx])
-            if b_idx < len(to_list) and to_list[b_idx] is not None:
-                trim_end = min(total_played, int(to_list[b_idx]))
-        first = trim_in + start
-        count = (trim_end - trim_in) - start - end
+        if "stack" in entry:
+            head_handle = max(0, int(entry.get("trim_head_handle") or 0))
+            first = head_handle + start
+            count = total_played - start - end
+        else:
+            trim_in = 0
+            trim_end = total_played
+            if timeline is not None and box_id in box_indices:
+                b_idx = box_indices[box_id]
+                ti_list = getattr(timeline, "trim_in", None) or []
+                to_list = getattr(timeline, "trim_out", None) or []
+                if b_idx < len(ti_list) and ti_list[b_idx]:
+                    trim_in = int(ti_list[b_idx])
+                if b_idx < len(to_list) and to_list[b_idx] is not None:
+                    trim_end = min(total_played, int(to_list[b_idx]))
+            first = trim_in + start
+            count = (trim_end - trim_in) - start - end
         if count < 1:
             raise ValueError(f"H3 Timeline: replacements leave no frame of segment {entry['index']}")
         parts.append((entry, first, count, False))
@@ -2926,15 +2931,19 @@ def _virtual_parts_for_range(manifest, spliced, replaced, *, timeline=None, layo
         start, end = cuts.get(b_idx, (0, 0))
         if entry is not None:
             total_played = store.played_frames(entry)
-            trim_in = 0
-            trim_end = total_played
-            if "stack" not in entry:
+            if "stack" in entry:
+                head_handle = max(0, int(entry.get("trim_head_handle") or 0))
+                first = head_handle + start
+                count = total_played - start - end
+            else:
+                trim_in = 0
+                trim_end = total_played
                 if b_idx < len(ti_list) and ti_list[b_idx]:
                     trim_in = int(ti_list[b_idx])
                 if b_idx < len(to_list) and to_list[b_idx] is not None:
                     trim_end = min(total_played, int(to_list[b_idx]))
-            first = trim_in + start
-            count = (trim_end - trim_in) - start - end
+                first = trim_in + start
+                count = (trim_end - trim_in) - start - end
             if count < 1:
                 raise ValueError(f"H3 Timeline: replacements leave no frame of segment {entry['index']}")
             virtual_parts.append((entry, first, count, False, f"clip {b_idx + 1} ({box_id})"))
@@ -3041,9 +3050,14 @@ def audio_parts(manifest, ordered, *, timeline=None):
                     is_retimed = rules.clip_speed(timeline, b_idx) != 1.0 or rules.clip_reverse(timeline, b_idx)
                 base_offset = 0 if is_retimed else (int(entry.get("trim_in") or 0) if "stack" in entry else 0)
                 original = [dict(box=box_id, first=base_offset, frames=store.played_frames(entry))]
+            part_first = (
+                max(0, first - max(0, int(entry.get("trim_head_handle") or 0)))
+                if (not is_edit and "stack" in entry)
+                else first
+            )
             cursor = 0
             for span in original:
-                left, right = max(first, cursor), min(first + count, cursor + span["frames"])
+                left, right = max(part_first, cursor), min(part_first + count, cursor + span["frames"])
                 if right > left:
                     coverage.append(_cover_for_box(span["box"], span["first"] + left - cursor, right - left, timeline, box_indices))
                 cursor += span["frames"]
@@ -3237,11 +3251,13 @@ def _generated_audio(
                 if before_entry is None and before_seg is not None:
                     before_entry = before_seg
                     b_base, b_vis = _entry_trim_bounds(before_seg, (before_seg.get("timeline") or {}).get("box"), timeline, box_indices)
-                    before_cut_first = (b_vis - left_n) if "stack" in before_seg else (b_base + b_vis - left_n)
+                    b_head = max(0, int(before_seg.get("trim_head_handle") or 0)) if "stack" in before_seg else 0
+                    before_cut_first = (b_head + b_vis - left_n) if "stack" in before_seg else (b_base + b_vis - left_n)
                 if after_entry is None and after_seg is not None:
                     after_entry = after_seg
                     a_base, _ = _entry_trim_bounds(after_seg, (after_seg.get("timeline") or {}).get("box"), timeline, box_indices)
-                    after_base_first = 0 if "stack" in after_seg else a_base
+                    a_head = max(0, int(after_seg.get("trim_head_handle") or 0)) if "stack" in after_seg else 0
+                    after_base_first = a_head if "stack" in after_seg else a_base
             if before_entry is not None and after_entry is not None:
                 sub_spans = [(before_entry, before_cut_first, left_n), (after_entry, after_base_first, right_n)]
                 cursor = 0
@@ -3329,7 +3345,8 @@ def _video_seams(folder, parts):
             continue
         if not media.continuation_seam_eligible(prev_entry, entry):
             continue
-        if prev_first + prev_count != store.played_frames(prev_entry):
+        prev_head = max(0, int(prev_entry.get("trim_head_handle") or 0)) if "stack" in prev_entry else 0
+        if prev_first + prev_count != prev_head + store.played_frames(prev_entry):
             continue
         if not store.has_overlap_video(folder, entry):
             continue

@@ -2491,6 +2491,7 @@ async def project_save(request):
             expected_revision=body.get("expected_revision"),
             client_id=str(body.get("client_id") or ""),
             folder=body.get("folder"),
+            enforce_track_locks=True,
         )
         return web.json_response(result, status=409 if result.get("conflict") else 200)
     except (studio_db.StudioStorageError, sqlite3.Error) as error:

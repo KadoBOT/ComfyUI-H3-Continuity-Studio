@@ -1,7 +1,7 @@
 // Multi-clip bulk inspector, attribute clipboard, and Paste Attributes modal.
 // Zero ComfyUI imports so Node DOM tests run directly with tests/web/fake_dom.mjs.
-import * as model from './h3c_timeline_model.mjs?v=8d1c68c06a4e';
-import * as videoLayers from './h3c_layers.mjs?v=8d1c68c06a4e';
+import * as model from './h3c_timeline_model.mjs?v=8c63eb7e0297';
+import * as videoLayers from './h3c_layers.mjs?v=8c63eb7e0297';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
 import { setText, syncChildren, ensureFocusStyle } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
@@ -20,9 +20,9 @@ import {
   resolveLoraOptions,
   syncLoraSelectOptions,
 } from './h3c_lora_controls.mjs?v=a14c7870aa13';
-import { PromptPresetsBar } from './h3c_prompt_presets_bar.mjs?v=b429021255a7';
+import { PromptPresetsBar } from './h3c_prompt_presets_bar.mjs?v=d2bc62d20de9';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=a95ce4ce3274';
-import { formatClipSpeedInputValue, parseCustomSpeedInput } from './h3c_retime_controls.mjs?v=cfbf53630943';
+import { formatClipSpeedInputValue, parseCustomSpeedInput } from './h3c_retime_controls.mjs?v=339eba1907f5';
 
 const STYLE_ID = 'h3ct-bulk-style';
 const MIXED_SENTINEL = '__h3c_mixed__';
@@ -97,6 +97,12 @@ const CSS = `
 .h3ct-bulk-notice.warn {
   border-color: rgba(240, 196, 122, 0.4); background: rgba(240, 196, 122, 0.1); color: #f6ddb0;
 }
+.h3ct-bulk-lock-banner {
+  margin: 0; padding: 6px 8px; border-radius: 5px;
+  border: 1px solid rgba(246, 196, 83, 0.45); background: rgba(246, 196, 83, 0.12);
+  color: #f6ddb0; font-size: 12px; line-height: 1.35;
+}
+.h3ct-bulk-lock-banner[hidden] { display: none !important; }
 .h3ct-bulk-grid {
   display: flex; flex-direction: column; gap: 8px;
 }
@@ -1143,6 +1149,11 @@ export class BulkInspector {
     actions.append(this.copyBtn, this.pasteBtn, this.duplicateBtn, this.renderBtn, this.clearBtn);
     head.append(titleRow, actions);
 
+    this.lockBannerEl = el('p', 'h3ct-bulk-lock-banner');
+    this.lockBannerEl.dataset.trackLockBanner = '1';
+    this.lockBannerEl.setAttribute('role', 'status');
+    this.lockBannerEl.hidden = true;
+
     this.noticeEl = el('p', 'h3ct-bulk-notice');
     this.noticeEl.setAttribute('role', 'status');
     this.noticeEl.hidden = true;
@@ -1557,7 +1568,7 @@ export class BulkInspector {
     this.excludedNote = el('p', 'h3ct-bulk-hint',
       'Prompt text, story beats, and First/Last frame uploads are edited per clip to prevent accidental overwrites.');
 
-    this.root.append(head, this.noticeEl, grid, this.excludedNote);
+    this.root.append(head, this.lockBannerEl, this.noticeEl, grid, this.excludedNote);
   }
 
   destroy() {
@@ -1591,10 +1602,58 @@ export class BulkInspector {
     }
   }
 
-  _isBlocked() {
-    return Boolean(this.editor._destroyed)
+  _selectionLockInfo(indices = null) {
+    const resolved = indices ?? selectedBoxIndices(this.editor?.state, this.editor?.selectedIds);
+    if (typeof this.editor?.inspectTrackLocks === 'function') {
+      return this.editor.inspectTrackLocks(resolved);
+    }
+    const boxes = this.editor?.state?.boxes ?? [];
+    const lockedIndices = [];
+    const unlockedIndices = [];
+    const trackNames = new Set();
+    const trackIds = new Set();
+    for (const idx of resolved) {
+      const box = boxes[idx];
+      if (box && tracks.isBoxOnLockedTrack(this.editor?.state, box)) {
+        lockedIndices.push(idx);
+        const track = tracks.trackForBox(this.editor?.state, box);
+        if (track?.id) trackIds.add(track.id);
+        trackNames.add(track?.name || box.track || 'Locked track');
+      } else {
+        unlockedIndices.push(idx);
+      }
+    }
+    const lockedTrackNames = [...trackNames];
+    const lockedTrackIds = [...trackIds];
+    const allLocked = lockedIndices.length > 0 && unlockedIndices.length === 0;
+    const message = lockedTrackIds.length === 1
+      ? tracks.trackLockedMessage(this.editor?.state, lockedTrackIds[0])
+      : (lockedIndices.length > 0 ? `Tracks (${lockedTrackNames.join(', ')}) are locked. Unlock them to edit.` : '');
+    const skippedMessage = lockedIndices.length > 0 && unlockedIndices.length > 0
+      ? `Skipped ${lockedIndices.length} clip${lockedIndices.length === 1 ? '' : 's'} on ${lockedTrackNames.length === 1 ? `locked track (${lockedTrackNames[0]})` : `locked tracks (${lockedTrackNames.join(', ')})`}.`
+      : '';
+    return {
+      locked: lockedIndices.length > 0,
+      allLocked,
+      lockedIndices,
+      unlockedIndices,
+      lockedTrackIds,
+      lockedTrackNames,
+      message,
+      skippedMessage,
+    };
+  }
+
+  _isBlocked(lockInfo = null) {
+    if (
+      Boolean(this.editor._destroyed)
       || (this.editor.readOnly?.length ?? 0) > 0
-      || this.editor.promptDraftsReady?.() === false;
+      || this.editor.promptDraftsReady?.() === false
+    ) {
+      return true;
+    }
+    const info = lockInfo ?? this._selectionLockInfo();
+    return Boolean(info?.allLocked);
   }
 
   setNotice(text, warn = false) {
@@ -1853,9 +1912,32 @@ export class BulkInspector {
     const editor = this.editor;
     const indices = selectedBoxIndices(editor.state, editor.selectedIds);
     const summary = summarizeBulkSelection(editor.state, indices);
-    const blocked = this._isBlocked();
+    const lockInfo = this._selectionLockInfo(indices);
+    const blocked = this._isBlocked(lockInfo);
     const hasClipboard = Boolean(editor.attributeClipboard);
-    const renderDisabled = blocked
+    if (this.lockBannerEl) {
+      if (lockInfo.allLocked) {
+        this.lockBannerEl.hidden = false;
+        this.lockBannerEl.classList.toggle('is-all-locked', true);
+        setText(this.lockBannerEl, `Locked: ${lockInfo.message}`);
+      } else if (lockInfo.lockedIndices.length > 0) {
+        this.lockBannerEl.hidden = false;
+        this.lockBannerEl.classList.toggle('is-all-locked', false);
+        const countWord = `${lockInfo.lockedIndices.length} of ${indices.length} selected clip${indices.length === 1 ? '' : 's'}`;
+        const verb = lockInfo.lockedIndices.length === 1 ? 'is' : 'are';
+        setText(
+          this.lockBannerEl,
+          `${countWord} ${verb} on a locked track (${lockInfo.lockedTrackNames.join(', ')}) and will be skipped.`,
+        );
+      } else {
+        this.lockBannerEl.hidden = true;
+        setText(this.lockBannerEl, '');
+      }
+    }
+    const readOnlyBlocked = Boolean(editor._destroyed)
+      || (editor.readOnly?.length ?? 0) > 0
+      || editor.promptDraftsReady?.() === false;
+    const renderDisabled = readOnlyBlocked
       || Boolean(editor.batchBusy)
       || Boolean(editor.queuing)
       || Boolean(editor.host?.feeding?.())
