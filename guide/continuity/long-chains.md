@@ -205,7 +205,7 @@ For multi-scene timelines (`Scene A → Scene B → Scene A`) that return to ear
 
 - Runs fast online Rectified-Flow test-time low-rank adaptation (`rank = 4`, `steps = 6`, `blocks = "24-44"`, `targets = "attn"`, `spatial_crop = 24`) on each newly rendered scene root with all base DiT weights frozen (`O(1)` VRAM, FP8/INT8/BF16-safe FP32 hooks).
 - Caches adapters atomically under `<sequence>/scene_anchors/*.safetensors` and hot-swaps matching scene anchors on continuations, same-scene cuts, and Story Bible `schedule.place` returns.
-- Passes Clip 1 and fresh unrendered roots through untouched. Set `lora_path` to load an exported Scene LoRA across projects. See [Nodes](../reference/nodes.md#h3-scene-memory-lora).
+- Passes Clip 1 and fresh unrendered roots through untouched. Set `lora_path` to load an exported `.safetensors` Scene LoRA from ComfyUI's `loras` folder or a sequence `scene_anchors/` directory (paths outside those roots, `..` traversal, and escaping symlinks raise `ValueError`). See [Nodes](../reference/nodes.md#h3-scene-memory-lora) and [Scene Memory LoRA paths](../reference/security-and-limits.md#scene-memory-lora-paths).
 
 ## H3 Learned Continuity and Seam Latent Polish
 
@@ -214,7 +214,7 @@ Two first-class ComfyUI V3 nodes expose the bundled Colab-trained `.safetensors`
 - **H3 Learned Continuity (`H3C_LearnedContinuity`):** Wraps the Video `VAE` in `CalibratedVAEWrapper` (`h3_vae_roundtrip_calibrator_v1.safetensors`, `calibrator_blend = 1.0`, bypassing `T < 2` still encodes) to compensate cumulative multi-hop 24-channel encode blur and CIELAB drift, and patches `model` with the Rank-4 H3 DiT seam-continuity LoRA (`h3_seam_continuity_lora_v1.safetensors`, `seam_lora_strength = 0.65`, `seam_scoped = true` keeping Clip 1 bit-identical).
 - **H3 Seam Latent Polish (`H3C_SeamLatentPolish`):** Placed post-sampler ahead of `H3C_DiskCache` / `H3C_SaveSegment`, runs three carry-safe polishers while keeping frozen carried video tokens (`:ctx_tok`), ending pins, spatial-lock pixels, and carried 40 Hz audio ticks bit-identical (`carryErr = 0.0`): the bundled `H3SeamTransitionAdapter` (`seam_adapter_strength = 0.60`), the 5-token Phase-0 pulse notch & zero-phase RTS photometric deflicker (`deflicker_strength = 0.35`, 3D linear-RGB subspace), and the 40 Hz BigVGAN audio latent drift stabilizer (`audio_stabilizer_strength = 0.50`).
 
-See [Nodes](../reference/nodes.md#h3-learned-continuity-colab-weights), [H3 Seam Latent Polish](../reference/nodes.md#h3-seam-latent-polish), and [Training and continuity weights](training-and-weights.md).
+Weight selectors are confined to `h3_continuity/weights/` and allowed ComfyUI model directories, reject symlinks/NTFS junctions and mismatched manifest kinds, and verify SHA-256 digests for bundled and external manifested weights. See [Nodes](../reference/nodes.md#h3-learned-continuity-colab-weights), [H3 Seam Latent Polish](../reference/nodes.md#h3-seam-latent-polish), [Training and continuity weights](training-and-weights.md), and [Learned continuity weight paths](../reference/security-and-limits.md#learned-continuity-weight-paths).
 
 ## Long-horizon sampling controls (RIFLEx, FreeNoise, and Soft-Prefix)
 
