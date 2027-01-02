@@ -584,11 +584,11 @@ export class BridgePanel {
     this.seamInspector = null;
   }
 
-  openSeamInspector() {
+  openSeamInspector({ index = this.editor.selected, overlap = null } = {}) {
     const target = this.editor?.clipActions?.isConnected ? this.editor.clipActions : (this.editor?.root ?? this.root);
     this.seamInspector ??= new SeamInspectorModal(this.editor, {eventTarget: target});
     this.seamInspector.eventTarget = target;
-    return this.seamInspector.open({index: this.editor.selected});
+    return this.seamInspector.open({ index, overlap });
   }
 
   buildProtectForm() {
