@@ -9,7 +9,7 @@ Studio provides non-destructive trimming, splitting, branching, freezing, retimi
 
 ## Timeline transport, scrubber, and shortcuts
 
-A persistent SVG transport and editing bar sits inside the Timeline dock at the bottom of the Studio. Playback, range marking, and editing tools stay visible even when you switch the centre pane between **Viewer**, **Story**, **Cast**, and **References**.
+A persistent SVG transport and editing bar sits inside the Timeline dock at the bottom of the Studio. Playback, range marking, and editing tools stay visible even when you switch the centre pane between **Viewer**, **Storyboard**, **Story**, **Cast**, and **References**.
 
 [![Timeline dock showing the SVG transport bar, 24 fps ruler, video clips, and the collapsible Edits on Clip 2 tray](../assets/screens/video-editing-transport-tray.png)](../assets/screens/video-editing-transport-tray.png)
 
@@ -56,11 +56,13 @@ The table below lists the **H3 Default** keymap:
 | ++i++ / ++o++ | Set the **In** or **Out** point at the current playhead. |
 | ++alt+x++ | Clear the marked `[In, Out]` range. |
 | ++s++ | Non-destructive Razor Split at the playhead. |
+| ++d++ | Enable or disable the selected clip, audio clip, bridge, or patch non-destructively (scoped to the active selection in [Expanded Timeline](expanded-timeline.md#disabling-and-re-enabling-clips)). |
 | ++m++ | Add or edit a Timeline Marker at the playhead (snapping target on the ruler). |
 | ++alt+l++ | Lock or unlock the selected video, audio, or text lane (see [Locking video, audio, and text lanes](timeline.md#locking-video-audio-and-text-lanes)). |
 | ++delete++ / ++backspace++ | Delete the selected patch (when inspecting a patch) or ripple-delete the selected clip(s). |
 | ++shift+delete++ | Lift-delete selected clip(s) in expanded track mode, leaving the gap in place. |
-| ++shift++ + click, ++ctrl++ / ++cmd++ + click, or marquee drag | Select multiple clips for grouped move or grouped delete. |
+| ++shift++ + click, ++ctrl++ / ++cmd++ + click, or marquee drag | Select multiple clips to open the **Bulk Inspector** (or the **Bulk Edit** drawer in [Expanded Timeline](expanded-timeline.md#multi-select-bulk-inspector-drawer-and-per-track-moves)), paste attributes, or run grouped move, delete, or disable. |
+| ++ctrl+shift+c++ / ++ctrl+shift+v++ (++cmd+shift+c++ / ++cmd+shift+v++) | **Copy Attributes** from the selected clip and **Paste Attributes** selectively onto selected clip(s) (including **Speed & reverse**, **Color label**, **Visual memory**, and **Clip LoRAs**). |
 | Drag clip left or right edge | Non-destructive source trim (`trim_in` / `trim_out`) on rendered clips; resizes `frames` on unrendered clips. In Expanded Timeline, dragging a rendered clip's edge outward past its rendered bounds enters a dashed [Generative Extend](#bidirectional-generative-extend) preview zone and opens the extend popover on release. |
 | ++shift++ + drag | Bypass snap; on a trimmed clip's body, **Slip** its source window; on a shared trimmed cut seam, **Slide** the cut point. |
 | ++ctrl+z++ / ++ctrl+y++ (++cmd+z++ / ++cmd+shift+z++) | Undo / Redo (covers trims, splits, patches, bypass, comping, promote, flatten, and markers). |
@@ -93,7 +95,7 @@ All structural edits below run without copying MP4 or `.safetensors` files and w
 | **Razor Split** | Press ++s++ at the playhead | Left half trims `trim_out`; right half becomes an independent clip referencing the original immutable take via `source_take` (`cut: true`) with zero file duplication. Straddling patches crop cleanly across both halves. |
 | **Branch clip** | Click **Branch clip** while parked inside a rendered clip | Trims `trim_out` to the playhead (snapping to a zero-VAE carry boundary when needed) and inserts a fresh **Continue** clip anchored directly to the kept prefix—no re-render or flattening required. |
 | **Freeze frame** | Click **Freeze frame** at the playhead | Splits (if mid-clip) and inserts a lightweight 1-second (`24f`, trimmable) CPU hold clip repeating that exact frame, with zero GPU render. |
-| **Speed & reverse** | Open **Speed & reverse** in the clip inspector | Slows (`0.25×`–`0.75×`), speeds up (`1.25×`–`4×`), or reverses a clip on CPU without re-rendering H3 latents. Toggle **Preserve pitch** for `atempo` time-stretching vs tape varispeed. Exports natively as FCPXML `<timeMap>` and EDL `M2`. |
+| **Speed & reverse** | Open **Speed & reverse** in the clip inspector or **Bulk Inspector** / **Bulk Edit** drawer, or paste the **Speed & reverse** group via **Paste Attributes** | Slows (`0.25×`–`0.75×`), speeds up (`1.25×`–`4×`), accepts custom speed multipliers (`0.25×`–`4×`), or reverses clips on CPU without re-rendering H3 latents. Toggle **Preserve pitch** for `atempo` time-stretching vs tape varispeed; to return to `1×` normal, toggle **Speed & reverse** off in the Clip Inspector or click **Reset retime** in the **Bulk Inspector** / Expanded Timeline **Bulk Edit** drawer. In bulk retiming and **Paste Attributes**, freeze-frame clips are automatically skipped with a notice. Exports natively as FCPXML `<timeMap>` and EDL `M2`. |
 | **Generative Extend** (`+Head` / `+Tail`) | Click **`+Head`** / **`+Tail`** in the Clip Inspector card, **Extend** on a Storyboard card, right-click a rendered clip in Classic or Expanded Timeline, drag a rendered clip edge past its bounds in Expanded Timeline, or run **Extend Clip Head...** / **Extend Clip Tail...** from the Command Palette | Reveals trimmed `trim_in`/`trim_out` handles first with zero GPU work, or schedules bidirectional H3 generation before frame 0 or after the clip end in the shared **Generative Extend** dialog—see [Bidirectional Generative Extend](#bidirectional-generative-extend). |
 
 ### Reversible soft seam warnings
