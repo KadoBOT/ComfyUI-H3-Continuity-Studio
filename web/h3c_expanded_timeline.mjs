@@ -1,18 +1,18 @@
 // Pure model, routing helpers, and high-performance Full-Screen Expanded Timeline + Floating Composer.
 // Zero DOM dependencies in exported pure helpers; projects strictly existing Timeline schema fields.
-import * as model from './h3c_timeline_model.mjs?v=33d89464bb8e';
+import * as model from './h3c_timeline_model.mjs?v=d4c876c52d79';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
 import {
   applyVideoPitchPreserve,
   clampPlaybackRate,
   createReverseVideoStepper,
   sourceSecondsToTimelineFrame,
-} from './h3c_partial_video.mjs?v=afeaecff54ab';
-import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=33d89464bb8e';
-import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=12afd60c0c04';
+} from './h3c_partial_video.mjs?v=74de68971f0f';
+import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=d4c876c52d79';
+import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=28bd9d699600';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=25b970b1d0b7';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=e869f46d49d4';
-import { isSubtitleFile } from './h3c_timed_text.mjs?v=1126f50a3f5b';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=3aac1d049d55';
+import { isSubtitleFile } from './h3c_timed_text.mjs?v=ddf592a8099f';
 import {
   addAudioClipKeyframeAtPlayhead,
   applyAudioLaneMixClasses,
@@ -26,29 +26,29 @@ import {
   toggleAudioClipMute,
   toggleAudioClipSolo,
   toggleAudioTrackLock,
-} from './h3c_audio_mix_overlay.mjs?v=2c6e48c1b81f';
+} from './h3c_audio_mix_overlay.mjs?v=8be87ad99b65';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
-import { shotTiming } from './h3c_prompt_shots.mjs?v=337a891a08e0';
+import { shotTiming } from './h3c_prompt_shots.mjs?v=d5f80cab0055';
 import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=fadc83b0b4fc';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=e54777ea6ed7';
+import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=d016c39b3168';
 import { ensureFocusStyle, ensureSrOnlyStyle, replaceChanged, setAccessibleLabel, setText, showImages } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=623d7a13445c';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { icon } from './h3c_icons.mjs?v=614983894ecd';
 import { bindLabeledControl, bindMenuPopover, bindSelectableGroup } from './h3c_a11y.mjs?v=07682f0adb7b';
-import { createContinuityBadge, decorateJoinPillContinuity, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=fec129dda642';
-import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=33d89464bb8e';
+import { createContinuityBadge, decorateJoinPillContinuity, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=217275a8a997';
+import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=d4c876c52d79';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
-import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=5bac1a71633b';
+import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=cdba5bac8e0c';
 import {
   EXTEND_PRESETS,
   GRID_STEP as EXTEND_GRID_STEP,
   canGenerativeExtend,
   planGenerativeExtend,
-} from './h3c_generative_extend.mjs?v=27679e236fc6';
+} from './h3c_generative_extend.mjs?v=9a81c626372e';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=74751a8609f1';
 import { BRIDGE_COPY, CLIP_RETIME_COPY, FLATTEN_COPY, FLF_REFMODS_COPY, PROMPT_MODE_LABELS, RANGE_EDIT_COPY, describeBridgeBadge, describeBridgeMode } from './h3c_copy.mjs?v=9c6375399648';
 import {
@@ -60,22 +60,22 @@ import {
   fitSvgPillLabel,
   measureSvgPillWidth,
 } from './h3c_visual_memory_diagrams.mjs?v=739ecd04e576';
-import { renderContinuityPresenceBar } from './h3c_continuity_presence.mjs?v=9d4ca1e777a6';
-import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=3118b94272ee';
+import { renderContinuityPresenceBar } from './h3c_continuity_presence.mjs?v=b5889c8c384e';
+import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=9d9d1ca02c4e';
 import {
   resolveSnap,
   resolveSnapFrame,
   isSnapBypass,
   createPixelTrackAdapter,
   bindPointerDrag,
-} from './h3c_timeline_interactions.mjs?v=0b9d1f6f3638';
-import { placeClip } from './h3c_track_editor.mjs?v=8b13d29cb0cb';
+} from './h3c_timeline_interactions.mjs?v=ebe0441688ee';
+import { placeClip } from './h3c_track_editor.mjs?v=eea47d270b85';
 import { formatLabelWithShortcut, normalizeShortcutMode } from './h3c_shortcuts.mjs?v=62b097868bb8';
 import {
   applyClipRetimeEdit,
   commitCustomSpeedInput,
   syncCommittedSpeedInput,
-} from './h3c_retime_controls.mjs?v=121561822d5d';
+} from './h3c_retime_controls.mjs?v=3723d07ef908';
 
 function scheduleScrubRaf(cb) {
   if (typeof globalThis.requestAnimationFrame === 'function') {
@@ -139,8 +139,8 @@ export function computeExpandedSpans(state, trackIndex = null) {
   const bridgeByBefore = new Map(kept.map((b) => [b.before, b]));
   const trackOrder = new Map((state.tracks ?? []).map((t, i) => [t.id, i]));
 
-  const inserting = kept
-    .filter((b) => !model.isZeroTimeBridge(b) && !model.isBypassedBridge(b) && (Number(b.frames) || 0) > 0)
+  const inserting = model.activeInsertedAudioBridges(state, ti)
+    .filter((b) => (Number(b.frames) || 0) > 0)
     .map((b) => {
       const boxIndex = ti.indexById.get(b.before) ?? boxes.findIndex((box) => box.id === b.before);
       const at = boxIndex >= 0 ? (ti.placements[boxIndex]?.start ?? 0) : 0;

@@ -1,7 +1,7 @@
 // Batch still generation: chronological target planning, sequential ImageJobClient runner, and toolbar/dialog UI.
-import * as model from './h3c_timeline_model.mjs?v=33d89464bb8e';
+import * as model from './h3c_timeline_model.mjs?v=d4c876c52d79';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
-import {frameTargets, endpointGuide, endpointReference, applyFrameGuide} from './h3c_shot_preview.mjs?v=33d89464bb8e';
+import {frameTargets, endpointGuide, endpointReference, applyFrameGuide} from './h3c_shot_preview.mjs?v=d4c876c52d79';
 import {preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=72f62dc2d3d7';
 import {acceptSceneAnchor} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 import {preparationOf, requiredAssets} from './h3c_reference_preparation.mjs?v=8aa9766feca9';

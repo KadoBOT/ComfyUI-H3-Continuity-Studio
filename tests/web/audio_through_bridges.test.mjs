@@ -7,6 +7,7 @@ import {captureWindows, resolveWindows, boxWindows, outputWindows, coalesceWindo
   THROUGH_BRIDGES_FEATURE} from '../../web/h3c_audio_windows.mjs';
 import * as model from '../../web/h3c_timeline_model.mjs';
 import {buildSequencePlaylist} from '../../web/h3c_sequence_player.mjs';
+import {computeExpandedSpans, heardAudioSlices} from '../../web/h3c_expanded_timeline.mjs';
 import {projectTimedText, setTextSync, textClock} from '../../web/h3c_timed_text.mjs';
 import {AudioLanes} from '../../web/h3c_audio_lanes.mjs';
 
@@ -296,6 +297,19 @@ test('disabled-adjacent bridges are excluded from audioBoxSpans, baseAudioBoxSpa
   assert.equal(timelineAudioParts(state).some((p) => !p.coverage.length), false);
   assert.deepEqual(lockEligibility(state, state.audio_clips[0]), {ok: true, conflicts: []});
 
+  // Expanded Timeline spans & clip audio slices stay in the same coordinate frame as timelineAudioParts.
+  const expanded = computeExpandedSpans(state);
+  assert.equal(expanded.insertedFrames, 0);
+  assert.deepEqual(Object.keys(expanded.bridgeSpans), []);
+  assert.equal(expanded.boxSpans.b3.startFrame, 144);
+  assert.equal(expanded.boxSpans.b3.endFrame, 216);
+  const b3Slices = heardAudioSlices(state, 2);
+  assert.equal(b3Slices.length, 1);
+  assert.deepEqual(
+    [b3Slices[0].start, b3Slices[0].end, b3Slices[0].sourceStart, b3Slices[0].sourceEnd],
+    [6, 9, 6, 9],
+  );
+
   // Sequence player buildAudioBoxSpans excludes the disabled-adjacent bridge so b3 resumes at sourceStartSec 6.0s.
   const status = {
     boxes: [
@@ -304,10 +318,12 @@ test('disabled-adjacent bridges are excluded from audioBoxSpans, baseAudioBoxSpa
       {id: 'b3', status: 'done', video: {file: 'b3.mp4', frames: 72}},
     ],
     bridges: [
-      {before: 'b2', status: 'done', video: {file: 'br.mp4', frames: 48}},
+      {box: 'b2', status: 'done', video: {file: 'br.mp4', frames: 48}},
     ],
   };
   const playlist = buildSequencePlaylist(state, status, (f) => `/view/${f.file ?? f}`);
+  assert.equal(playlist.mode, 'full');
+  assert.equal(playlist.segments.some((s) => s.kind === 'bridge'), false);
   assert.equal(playlist.audioTracks.length, 1);
   // Unlocked through_bridges with no active bridges resolves as one unshifted [0, 9s) window (source 6.0s at t=6.0s).
   assert.deepEqual(
@@ -318,6 +334,8 @@ test('disabled-adjacent bridges are excluded from audioBoxSpans, baseAudioBoxSpa
   const lockedState = structuredClone(state);
   lockedState.audio_clips[0].box_windows = captureWindows(lockedState.audio_clips[0], spans, {file: FILE});
   const lockedPlaylist = buildSequencePlaylist(lockedState, status, (f) => `/view/${f.file ?? f}`);
+  assert.equal(lockedPlaylist.mode, 'full');
+  assert.equal(lockedPlaylist.segments.some((s) => s.kind === 'bridge'), false);
   assert.deepEqual(
     lockedPlaylist.audioTracks[0].windows.map((w) => [w.outputStartSec, w.outputEndSec, w.sourceStartSec]),
     [[0, 3, 0], [6, 9, 6]],
@@ -388,5 +406,80 @@ test('multi-track timeline keeps active bridge shift while excluding disabled-ad
   assert.deepEqual(
     out.map((w) => [w.start, w.source_start, w.duration]),
     [[0, 0, 6.5], [9.5, 9.5, 3]],
+  );
+});
+
+test('consecutive disabled clips and bypassed bridges are excluded across spans, expanded timeline, and sequence player', () => {
+  const consecutiveState = model.parseState(JSON.stringify({
+    version: 1,
+    requires: ['clip-edits-1', 'audio-through-bridges-1', 'join-bridges-1'],
+    prompt: 'Test',
+    boxes: [
+      {id: 'b1', frames: 72, exact: true, prompt: 'One', seed: 1},
+      {id: 'b2', frames: 72, exact: true, cut: true, disabled: true, prompt: 'Two', seed: 2},
+      {id: 'b3', frames: 72, exact: true, cut: true, disabled: true, prompt: 'Three', seed: 3},
+      {id: 'b4', frames: 72, exact: true, cut: true, prompt: 'Four', seed: 4},
+    ],
+    bridges: [
+      {before: 'b2', mode: 'flf2va', frames: 48, seed: 1, prompt: ''},
+      {before: 'b3', mode: 'flf2va', frames: 48, seed: 2, prompt: ''},
+      {before: 'b4', mode: 'flf2va', frames: 48, seed: 3, prompt: ''},
+    ],
+    audio_clips: [
+      {slot: 'audio1', file: FILE, start: 0, source_start: 0, duration: 12, through_bridges: true, in_full_video: true},
+    ],
+  }));
+  assert.deepEqual(model.activeInsertedAudioBridges(consecutiveState), []);
+  assert.deepEqual(model.audioBoxSpans(consecutiveState).map((s) => s.inserted), [undefined, undefined, undefined, undefined]);
+  assert.deepEqual(model.baseAudioBoxSpans(consecutiveState).map((s) => s.inserted), [undefined, undefined, undefined, undefined]);
+  assert.equal(timelineAudioParts(consecutiveState).some((p) => !p.coverage.length), false);
+  assert.deepEqual(lockEligibility(consecutiveState, consecutiveState.audio_clips[0]), {ok: true, conflicts: []});
+  const consecutiveExpanded = computeExpandedSpans(consecutiveState);
+  assert.equal(consecutiveExpanded.insertedFrames, 0);
+  assert.equal(consecutiveExpanded.boxSpans.b4.startFrame, 216);
+  const b4Slices = heardAudioSlices(consecutiveState, 3);
+  assert.equal(b4Slices.length, 1);
+  assert.deepEqual([b4Slices[0].start, b4Slices[0].end, b4Slices[0].sourceStart, b4Slices[0].sourceEnd], [9, 12, 9, 12]);
+
+  const bypassedState = model.parseState(JSON.stringify({
+    version: 1,
+    requires: ['audio-through-bridges-1', 'join-bridges-1'],
+    prompt: 'Test',
+    boxes: [
+      {id: 'b1', frames: 72, exact: true, prompt: 'One', seed: 1},
+      {id: 'b2', frames: 72, exact: true, cut: true, prompt: 'Two', seed: 2},
+      {id: 'b3', frames: 72, exact: true, cut: true, prompt: 'Three', seed: 3},
+    ],
+    bridges: [
+      {before: 'b2', mode: 'flf2va', frames: 48, bypass: true, seed: 1, prompt: ''},
+    ],
+    audio_clips: [
+      {slot: 'audio1', file: FILE, start: 0, source_start: 0, duration: 9, through_bridges: true, in_full_video: true},
+    ],
+  }));
+  assert.deepEqual(model.activeInsertedAudioBridges(bypassedState), []);
+  assert.deepEqual(model.audioBoxSpans(bypassedState).map((s) => s.inserted), [undefined, undefined, undefined]);
+  assert.deepEqual(model.baseAudioBoxSpans(bypassedState).map((s) => s.inserted), [undefined, undefined, undefined]);
+  assert.equal(timelineAudioParts(bypassedState).some((p) => !p.coverage.length), false);
+  assert.deepEqual(lockEligibility(bypassedState, bypassedState.audio_clips[0]), {ok: true, conflicts: []});
+  const bypassedExpanded = computeExpandedSpans(bypassedState);
+  assert.equal(bypassedExpanded.insertedFrames, 0);
+  assert.equal(bypassedExpanded.boxSpans.b3.startFrame, 144);
+  const bypassedStatus = {
+    boxes: [
+      {id: 'b1', status: 'done', video: {file: 'b1.mp4', frames: 72}},
+      {id: 'b2', status: 'done', video: {file: 'b2.mp4', frames: 72}},
+      {id: 'b3', status: 'done', video: {file: 'b3.mp4', frames: 72}},
+    ],
+    bridges: [
+      {box: 'b2', status: 'done', video: {file: 'br.mp4', frames: 48}},
+    ],
+  };
+  const bypassedPlaylist = buildSequencePlaylist(bypassedState, bypassedStatus, (f) => `/view/${f.file ?? f}`);
+  assert.equal(bypassedPlaylist.mode, 'full');
+  assert.equal(bypassedPlaylist.segments.some((s) => s.kind === 'bridge'), false);
+  assert.deepEqual(
+    bypassedPlaylist.audioTracks[0].windows.map((w) => [w.outputStartSec, w.outputEndSec, w.sourceStartSec]),
+    [[0, 9, 0]],
   );
 });

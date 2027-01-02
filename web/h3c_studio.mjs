@@ -7,23 +7,23 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { classifyRenderFailure, estimateRemainingMs, formatDuration, formatRenderFailureForCopy, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=778a7265822b';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=9c57b8fd1a7e';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=9758c088cb41';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=5d1ef4e2dbf8';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=4e8100ebabc3';
 import { formatCastChanges } from './h3c_story_client.mjs?v=db42e5830af3';
-import { addBox, clampMarkers, clipAudioPitchPreserve, clipReverse, clipSpeed, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, reconcileMarkers, removeBridge, renderedFrames, resolveSpatialMaskAtFrame, serialize, setAudioClipMix, snapFrames, snapshotClipPlacements, soundtrackLine, soundtrackSlots, sourceFrameToTimelineOffset, timelineOffsetToSourceFrame, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=33d89464bb8e';
-import { addPictures } from './h3c_pictures.mjs?v=39d8293bb212';
+import { addBox, clampMarkers, clipAudioPitchPreserve, clipReverse, clipSpeed, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, reconcileMarkers, removeBridge, renderedFrames, resolveSpatialMaskAtFrame, serialize, setAudioClipMix, snapFrames, snapshotClipPlacements, soundtrackLine, soundtrackSlots, sourceFrameToTimelineOffset, timelineOffsetToSourceFrame, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=d4c876c52d79';
+import { addPictures } from './h3c_pictures.mjs?v=96367aa2183e';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
 
-import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame as partialTimelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=afeaecff54ab';
-import { buildSequencePlaylist, hasPlayableSequence, normalizeViewerGuide, normalizeViewerZoom, SequencePlayer } from './h3c_sequence_player.mjs?v=30c594da4cc5';
+import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame as partialTimelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=74de68971f0f';
+import { buildSequencePlaylist, hasPlayableSequence, normalizeViewerGuide, normalizeViewerZoom, SequencePlayer } from './h3c_sequence_player.mjs?v=46414a933a3e';
 import {
   ComparePlayer,
   describeCandidate,
   pickDefaultPair,
   resolvePrecedingLeadIn,
   resolveSectionCandidates,
-} from './h3c_compare_player.mjs?v=19b84b457962';
+} from './h3c_compare_player.mjs?v=959d8130bcad';
 import {historyShortcut} from './h3c_history.mjs?v=74751a8609f1';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
@@ -33,18 +33,18 @@ import {createModalFocusManager, getActiveModalLayers, openAccessibleModalDialog
 import {createConfirmDialog, createPromptDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=5497b187c813';
 import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=436057b1a295';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
-import {StageTransport} from './h3c_transport.mjs?v=badbdbc759ea';
-import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=d6440551e374';
+import {StageTransport} from './h3c_transport.mjs?v=4663f490b83b';
+import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=423e89c50113';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=d4d528502571';
-import {StoryboardView} from './h3c_storyboard_view.mjs?v=f1d5b674e8fc';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=5bac1a71633b';
-import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=a79008d4a777';
-import {NLE_EXPORT_URL, buildNleExportPayload} from './h3c_nle_export.mjs?v=9e8961da85ec';
-import {executeMatchFrame, resolveLivePlayheadMatch} from './h3c_frame_capture.mjs?v=1016e384459b';
+import {StoryboardView} from './h3c_storyboard_view.mjs?v=dbbb2d3e97f9';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=cdba5bac8e0c';
+import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=99cff19d3fda';
+import {NLE_EXPORT_URL, buildNleExportPayload} from './h3c_nle_export.mjs?v=d37c9608213d';
+import {executeMatchFrame, resolveLivePlayheadMatch} from './h3c_frame_capture.mjs?v=c40469907c4f';
 import {CACHED_REF_COPY, CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=9c6375399648';
 import {computeStudioCapabilities} from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=47a24a90c256';
-import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=26ca3ff1cc4f';
+import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=d6fb6a4c63de';
 import {
   SHORTCUT_MODE_OPTIONS,
   STUDIO_SHORTCUTS,
@@ -5086,7 +5086,7 @@ export class Studio {
             try {
               const [loaded, {openCheckpointDiffModal}] = await Promise.all([
                 host.projectStore.loadCheckpoint(cp.id),
-                import('./h3c_checkpoint_diff.mjs?v=f0d094e54ef5'),
+                import('./h3c_checkpoint_diff.mjs?v=23937a5f30e1'),
               ]);
               if (!loaded) throw new Error('Checkpoint not found.');
               return {loaded, openCheckpointDiffModal};
@@ -5146,7 +5146,7 @@ export class Studio {
           const loaded = await runAsyncAction({button: compareFileBtn, busyLabel: 'Loading…', lock: projectLock}, async () => {
             try {
               const [{openCheckpointDiffModal, extractTimelinePayload}, rawText] = await Promise.all([
-                import('./h3c_checkpoint_diff.mjs?v=f0d094e54ef5'),
+                import('./h3c_checkpoint_diff.mjs?v=23937a5f30e1'),
                 file.text(),
               ]);
               const extracted = extractTimelinePayload(rawText);

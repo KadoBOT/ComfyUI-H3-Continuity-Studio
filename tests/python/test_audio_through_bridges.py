@@ -232,6 +232,40 @@ class FullVideoTest(unittest.TestCase):
                           lane(through_bridges=True, in_full_video=True, locked=True)):
             self.assertEqual(dialogue.lock_conflicts(film(recording)), [])
 
+    def test_lock_conflicts_ignores_disabled_adjacent_consecutive_disabled_and_bypassed_bridges(self):
+        disabled_tl = parse(
+            [
+                box('b1', 72, exact=True),
+                box('b2', 72, cut=True, exact=True, disabled=True),
+                box('b3', 72, cut=True, exact=True, disabled=True),
+                box('b4', 72, cut=True, exact=True),
+            ],
+            audio_clips=[clip(start=0, source_start=0, duration=12, locked=True, in_full_video=True)],
+            requires=['clip-edits-1', 'join-bridges-1'],
+            bridges=[
+                dict(before='b2', mode='flf2va', frames=48),
+                dict(before='b3', mode='flf2va', frames=48),
+                dict(before='b4', mode='flf2va', frames=48),
+            ],
+        )
+        self.assertEqual(timeline.active_inserted_bridges(disabled_tl), [])
+        self.assertEqual(dialogue.lock_conflicts(disabled_tl), [])
+        self.assertFalse(any('inserted' in s for s in timeline.audio_box_spans(disabled_tl)))
+
+        bypassed_tl = parse(
+            [
+                box('b1', 72, exact=True),
+                box('b2', 72, cut=True, exact=True),
+                box('b3', 72, cut=True, exact=True),
+            ],
+            audio_clips=[clip(start=0, source_start=0, duration=9, locked=True, in_full_video=True)],
+            requires=['join-bridges-1'],
+            bridges=[dict(before='b2', mode='flf2va', frames=48, bypass=True)],
+        )
+        self.assertEqual(timeline.active_inserted_bridges(bypassed_tl), [])
+        self.assertEqual(dialogue.lock_conflicts(bypassed_tl), [])
+        self.assertFalse(any('inserted' in s for s in timeline.audio_box_spans(bypassed_tl)))
+
 
 if __name__ == '__main__':
     unittest.main()

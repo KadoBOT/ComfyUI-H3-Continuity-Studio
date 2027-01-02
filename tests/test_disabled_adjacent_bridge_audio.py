@@ -13,6 +13,7 @@ _SAVED_SYS_MODULES = None
 _SAVED_PKG_ATTRS = None
 timeline = None
 audio_windows = None
+dialogue = None
 
 _SUBMODULES = (
     ("h3_continuity.atomic_io", "h3_continuity/atomic_io.py"),
@@ -34,7 +35,7 @@ _SUBMODULES = (
 
 
 def setUpModule():
-    global timeline, audio_windows, _SAVED_SYS_MODULES, _SAVED_PKG_ATTRS
+    global timeline, audio_windows, dialogue, _SAVED_SYS_MODULES, _SAVED_PKG_ATTRS
     _SAVED_SYS_MODULES = dict(sys.modules)
     existing_pkg = sys.modules.get("h3_continuity")
     _SAVED_PKG_ATTRS = dict(existing_pkg.__dict__) if existing_pkg is not None else None
@@ -65,6 +66,7 @@ def setUpModule():
 
     timeline = sys.modules["h3_continuity.timeline"]
     audio_windows = sys.modules["h3_continuity.audio_windows"]
+    dialogue = sys.modules["h3_continuity.dialogue"]
 
 
 def tearDownModule():
@@ -222,6 +224,89 @@ class DisabledAdjacentBridgeAudioTests(unittest.TestCase):
             [(w["start"], w["source_start"], w["duration"]) for w in out],
             [(0.0, 0.0, 6.5), (9.5, 9.5, 3.0)],
         )
+
+    def test_dialogue_lock_conflicts_ignores_disabled_adjacent_and_bypassed_bridges(self):
+        doc = {
+            "version": 1,
+            "requires": ["clip-edits-1", "join-bridges-1"],
+            "prompt": "Test",
+            "boxes": [
+                {"id": "b1", "frames": 72, "exact": True, "prompt": "One", "seed": 1},
+                {"id": "b2", "frames": 72, "exact": True, "cut": True, "disabled": True, "prompt": "Two", "seed": 2},
+                {"id": "b3", "frames": 72, "exact": True, "cut": True, "prompt": "Three", "seed": 3},
+            ],
+            "bridges": [{"before": "b2", "mode": "flf2va", "frames": 48, "seed": 1, "prompt": ""}],
+            "audio_clips": [
+                {
+                    "slot": "audio1",
+                    "file": FILE,
+                    "start": 0.0,
+                    "source_start": 0.0,
+                    "duration": 9.0,
+                    "locked": True,
+                    "in_full_video": True,
+                }
+            ],
+        }
+        tl = timeline.parse(json.dumps(doc))
+        self.assertEqual(timeline.active_inserted_bridges(tl), [])
+        self.assertEqual(dialogue.lock_conflicts(tl), [])
+
+        # Enabling b2 makes the bridge active, so lock_conflicts now flags it.
+        doc["boxes"][1].pop("disabled")
+        active_tl = timeline.parse(json.dumps(doc))
+        self.assertEqual(len(timeline.active_inserted_bridges(active_tl)), 1)
+        self.assertEqual(len(dialogue.lock_conflicts(active_tl)), 1)
+
+        # Bypassing the bridge on enabled clips clears lock_conflicts and audio span shifts.
+        doc["bridges"][0]["bypass"] = True
+        bypassed_tl = timeline.parse(json.dumps(doc))
+        self.assertEqual(timeline.active_inserted_bridges(bypassed_tl), [])
+        self.assertEqual(dialogue.lock_conflicts(bypassed_tl), [])
+        self.assertFalse(any("inserted" in s for s in timeline.audio_box_spans(bypassed_tl)))
+        self.assertFalse(any("inserted" in s for s in timeline.base_audio_box_spans(bypassed_tl)))
+
+    def test_consecutive_disabled_clips_exclude_all_adjacent_bridges(self):
+        doc = {
+            "version": 1,
+            "requires": ["clip-edits-1", "audio-through-bridges-1", "join-bridges-1"],
+            "prompt": "Test",
+            "boxes": [
+                {"id": "b1", "frames": 72, "exact": True, "prompt": "One", "seed": 1},
+                {"id": "b2", "frames": 72, "exact": True, "cut": True, "disabled": True, "prompt": "Two", "seed": 2},
+                {"id": "b3", "frames": 72, "exact": True, "cut": True, "disabled": True, "prompt": "Three", "seed": 3},
+                {"id": "b4", "frames": 72, "exact": True, "cut": True, "prompt": "Four", "seed": 4},
+            ],
+            "bridges": [
+                {"before": "b2", "mode": "flf2va", "frames": 48, "seed": 1, "prompt": ""},
+                {"before": "b3", "mode": "flf2va", "frames": 48, "seed": 2, "prompt": ""},
+                {"before": "b4", "mode": "flf2va", "frames": 48, "seed": 3, "prompt": ""},
+            ],
+            "audio_clips": [
+                {
+                    "slot": "audio1",
+                    "file": FILE,
+                    "start": 0.0,
+                    "source_start": 0.0,
+                    "duration": 12.0,
+                    "locked": True,
+                    "in_full_video": True,
+                }
+            ],
+        }
+        tl = timeline.parse(json.dumps(doc))
+        spans = timeline.audio_box_spans(tl)
+        self.assertEqual(timeline.active_inserted_bridges(tl), [])
+        self.assertFalse(any("inserted" in s for s in spans))
+        self.assertFalse(any("inserted" in s for s in timeline.base_audio_box_spans(tl)))
+        self.assertEqual(dialogue.lock_conflicts(tl), [])
+        locked_clip = dict(
+            tl.audio_clips[0],
+            box_windows=audio_windows.capture(tl.audio_clips[0], spans, {"file": FILE}),
+        )
+        resolved = audio_windows.resolve(locked_clip, spans)
+        b4_win = next(w for w in resolved if w["box"] == "b4")
+        self.assertEqual(b4_win["source_start"], 9.0)
 
 
 if __name__ == "__main__":
