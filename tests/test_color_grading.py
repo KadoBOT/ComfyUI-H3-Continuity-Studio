@@ -722,5 +722,111 @@ class TestTimelineApiColorEndpoints(unittest.TestCase):
         self.assertTrue(source_graders["c2"].has_user_grade)
 
 
+class TestLutUpload(unittest.TestCase):
+    def test_save_lut_to_dir_atomic_and_validations(self):
+        from h3_continuity import lut
+
+        valid_bytes = _make_identity_cube_3d(2, "Harbor Nocturne").encode("utf-8")
+        with tempfile.TemporaryDirectory() as tmp:
+            lut_dir = Path(tmp) / "luts"
+            parsed, resolved, size_bytes = lut.save_lut_to_dir(lut_dir, "harbor.cube", valid_bytes)
+            self.assertEqual(parsed.name, "harbor.cube")
+            self.assertEqual(parsed.title, "Harbor Nocturne")
+            self.assertEqual(size_bytes, len(valid_bytes))
+            self.assertTrue(resolved.is_file())
+            # No leftover temp files in directory
+            self.assertEqual([p.name for p in lut_dir.iterdir()], ["harbor.cube"])
+
+            # Path traversal and non-.cube rejected
+            with self.assertRaises(ValueError):
+                lut.save_lut_to_dir(lut_dir, "../escape.cube", valid_bytes)
+            with self.assertRaises(ValueError):
+                lut.save_lut_to_dir(lut_dir, "sub/nested.cube", valid_bytes)
+            with self.assertRaises(ValueError):
+                lut.save_lut_to_dir(lut_dir, "notes.txt", valid_bytes)
+            # Empty and oversized rejected
+            with self.assertRaises(ValueError):
+                lut.save_lut_to_dir(lut_dir, "empty.cube", b"")
+            with self.assertRaises(ValueError):
+                lut.save_lut_to_dir(lut_dir, "huge.cube", b"a" * (lut.MAX_LUT_FILE_BYTES + 1))
+            # Malformed syntax rejected without leaving partial files
+            with self.assertRaises(ValueError):
+                lut.save_lut_to_dir(lut_dir, "bad.cube", b"NOT A VALID CUBE FILE\n")
+            self.assertFalse((lut_dir / "bad.cube").exists())
+            self.assertEqual([p.name for p in lut_dir.iterdir()], ["harbor.cube"])
+
+    def test_timeline_api_post_luts_route(self):
+        import asyncio
+        from aiohttp import FormData, web
+        from aiohttp.test_utils import TestClient, TestServer
+        from h3_continuity import lut
+        from h3_continuity.timeline_api import routes as api_routes
+        from h3_continuity.timeline_api.service import TimelineAPI
+
+        valid_bytes = _make_identity_cube_3d(2, "Uploaded Look").encode("utf-8")
+
+        class _StubProfiles:
+            def snapshot(self, *_args, **_kwargs):
+                return {}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            lut_dir = Path(tmp) / "luts"
+            svc = TimelineAPI(records=None, profiles=_StubProfiles(), assets=None)
+            svc.lut_dir = lut_dir
+
+            app = web.Application()
+            route_table = web.RouteTableDef()
+            instance = type("_Inst", (), {"routes": route_table})()
+            api_routes.register(instance, svc)
+            app.add_routes(route_table)
+
+            async def _exercise():
+                async with TestClient(TestServer(app)) as client:
+                    # Valid upload returns 201 and is listed by GET /luts
+                    form = FormData()
+                    form.add_field("file", valid_bytes, filename="uploaded_look.cube", content_type="text/plain")
+                    resp = await client.post("/h3c/api/v1/luts", data=form)
+                    self.assertEqual(resp.status, 201)
+                    payload = await resp.json()
+                    self.assertEqual(payload["lut"]["name"], "uploaded_look.cube")
+                    self.assertEqual(payload["lut"]["title"], "Uploaded Look")
+
+                    list_resp = await client.get("/h3c/api/v1/luts")
+                    self.assertEqual(list_resp.status, 200)
+                    listed = await list_resp.json()
+                    self.assertEqual([item["name"] for item in listed["luts"]], ["uploaded_look.cube"])
+
+                    # Path traversal rejected with 400
+                    bad_path_form = FormData()
+                    bad_path_form.add_field("file", valid_bytes, filename="../evil.cube", content_type="text/plain")
+                    resp_trav = await client.post("/h3c/api/v1/luts", data=bad_path_form)
+                    self.assertEqual(resp_trav.status, 400)
+
+                    # Non-.cube extension rejected with 400
+                    bad_ext_form = FormData()
+                    bad_ext_form.add_field("file", valid_bytes, filename="evil.txt", content_type="text/plain")
+                    resp_ext = await client.post("/h3c/api/v1/luts", data=bad_ext_form)
+                    self.assertEqual(resp_ext.status, 400)
+
+                    # Invalid .cube syntax rejected with 422
+                    bad_cube_form = FormData()
+                    bad_cube_form.add_field("file", b"TITLE Broken\n", filename="broken.cube", content_type="text/plain")
+                    resp_bad = await client.post("/h3c/api/v1/luts", data=bad_cube_form)
+                    self.assertEqual(resp_bad.status, 422)
+                    bad_body = await resp_bad.json()
+                    self.assertEqual(bad_body["error"]["code"], "invalid_lut")
+
+                    # Oversized upload rejected with 413
+                    with mock.patch.object(lut, "MAX_LUT_FILE_BYTES", 64):
+                        big_form = FormData()
+                        big_form.add_field("file", valid_bytes, filename="too_big.cube", content_type="text/plain")
+                        resp_big = await client.post("/h3c/api/v1/luts", data=big_form)
+                        self.assertEqual(resp_big.status, 413)
+                        big_body = await resp_big.json()
+                        self.assertEqual(big_body["error"]["code"], "payload_too_large")
+
+            asyncio.run(_exercise())
+
+
 if __name__ == "__main__":
     unittest.main()

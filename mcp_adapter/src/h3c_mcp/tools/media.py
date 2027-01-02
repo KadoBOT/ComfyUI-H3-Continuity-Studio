@@ -37,17 +37,19 @@ class MediaTools(ToolGroup):
         destructive=False,
         idempotent=False,
         open_world=False,
-        routes=('POST /h3c/api/v1/assets', 'POST /h3c/stills/import', 'POST /h3c/patches/mask-upload', 'POST /upload/image'),
+        routes=('POST /h3c/api/v1/assets', 'POST /h3c/api/v1/luts', 'POST /h3c/stills/import', 'POST /h3c/patches/mask-upload', 'POST /upload/image'),
     )
     def h3_upload_media(
         self,
         path: str,
-        kind: Literal['picture', 'guide', 'audio', 'video', 'whisper', 'still', 'mask'],
+        kind: Literal['picture', 'guide', 'audio', 'video', 'whisper', 'still', 'mask', 'lut'],
         scope: Literal['managed', 'native'] = 'native',
         subfolder: str = '',
         overwrite: bool = True,
     ) -> dict[str, Any]:
-        """Upload local media bytes to managed Timeline API assets, native still/mask importers, or ComfyUI /upload/image."""
+        """Upload local media bytes to managed Timeline API assets, Studio `.cube` LUT library, native still/mask importers, or ComfyUI /upload/image."""
+        if kind == 'lut':
+            return self.client.upload_lut(path)
         if scope == 'managed':
             if kind in ('still', 'mask'):
                 raise StudioError("Use kind='picture' or kind='guide' when uploading to managed scope.", code='invalid_arguments')

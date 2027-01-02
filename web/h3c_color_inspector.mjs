@@ -8,13 +8,13 @@ import {
   normalizeColorGrade,
   isColorGradeActive,
   normalizeLookLut,
-  isLookLutActive,
 } from './h3c_color_grade.mjs?v=97d2bdafdae5';
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { icon } from './h3c_icons.mjs?v=9c4c93a4ede6';
 
 const STYLE_ID = 'h3c-color-inspector-style';
 const LUT_LIST_ENDPOINT = '/h3c/api/v1/luts';
+const MAX_LUT_UPLOAD_BYTES = 16 * 1024 * 1024;
 
 const PRIMARY_CONTROLS = [
   { key: 'exposure', label: 'Exposure', min: COLOR_GRADE_SCALAR_RANGES.exposure[0], max: COLOR_GRADE_SCALAR_RANGES.exposure[1], step: 0.05, def: DEFAULT_COLOR_GRADE.exposure, format: (v) => `${v >= 0 ? '+' : ''}${v.toFixed(2)} EV` },
@@ -51,7 +51,12 @@ function ensureStyle() {
 .h3cc-btn[aria-pressed="true"] { border-color: var(--h3c-accent, currentColor); background: var(--h3c-accent-soft, transparent); font-weight: 600; }
 .h3cc-section { display: flex; flex-direction: column; gap: 6px; padding: 8px 0; border-top: 1px solid var(--h3c-border-subtle, var(--h3c-border, currentColor)); }
 .h3cc-section:first-of-type { border-top: 0; padding-top: 0; }
-.h3cc-section-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; opacity: 0.85; }
+.h3cc-section-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 6px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; opacity: 0.85; min-width: 0; }
+.h3cc-section-head > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.h3cc-section-actions { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; margin-left: auto; }
+.h3cc-section-head .h3cc-btn { text-transform: none; letter-spacing: normal; min-height: var(--h3c-target-min, 24px); padding: 2px 6px; gap: 4px; font-size: 11px; white-space: nowrap; }
+.h3cc-section-head .h3cc-btn svg { width: 13px; height: 13px; flex-shrink: 0; }
+.h3cc-file-input { display: none; }
 .h3cc-slider-row { display: grid; grid-template-columns: 88px minmax(0, 1fr) 58px; align-items: center; gap: 8px; font-size: 12px; }
 .h3cc-slider-row label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .h3cc-slider-row input[type="range"] { width: 100%; min-width: 0; margin: 0; accent-color: var(--h3c-accent, currentColor); }
@@ -68,6 +73,7 @@ function ensureStyle() {
 .h3cc-lut-select { flex: 1 1 auto; min-width: 0; min-height: 30px; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--h3c-border, currentColor); background: var(--h3c-surface-alt, transparent); color: inherit; font: inherit; font-size: 12px; }
 .h3cc-lut-select:focus-visible { outline: 2px solid var(--h3c-focus-ring, currentColor); outline-offset: 2px; }
 .h3cc-note { font-size: 11px; opacity: 0.76; margin: 0; }
+.h3cc-note.is-error { color: var(--h3c-danger, currentColor); opacity: 1; }
 .h3cc-bypass-banner { font-size: 12px; padding: 6px 8px; border-radius: 6px; border: 1px dashed var(--h3c-border, currentColor); opacity: 0.85; }
 `;
   document.head.append(style);
@@ -93,6 +99,8 @@ export class ColorInspector {
     this._availableLuts = [];
     this._lutsLoaded = false;
     this._lutsLoading = false;
+    this._lutUploading = false;
+    this._lutStatus = '';
     this._lutError = '';
     this._primaryInputs = {};
     this._primaryOutputs = {};
@@ -274,14 +282,36 @@ export class ColorInspector {
     lutSection.setAttribute('aria-label', 'Clip 3D LUT');
     const lutHead = el('div', 'h3cc-section-head');
     lutHead.append(el('span', null, 'Clip 3D LUT (.cube)'));
-    this.refreshLutsButton = el('button', 'h3cc-btn h3cc-rgb-reset', 'Refresh');
+
+    const lutActions = el('div', 'h3cc-section-actions');
+    this.uploadLutInput = document.createElement('input');
+    this.uploadLutInput.type = 'file';
+    this.uploadLutInput.accept = '.cube';
+    this.uploadLutInput.className = 'h3cc-file-input';
+    this.uploadLutInput.setAttribute('aria-label', 'Upload .cube LUT file');
+    this.uploadLutInput.addEventListener('change', () => {
+      const file = this.uploadLutInput.files?.[0] ?? null;
+      this.uploadLutInput.value = '';
+      if (file) void this.uploadLutFile(file);
+    });
+
+    this.uploadLutButton = el('button', 'h3cc-btn');
+    this.uploadLutButton.type = 'button';
+    this.uploadLutButton.title = 'Upload a .cube LUT file into the Studio LUT library';
+    this.uploadLutButton.append(icon('upload'), el('span', null, 'Upload .cube'));
+    this.uploadLutButton.addEventListener('click', () => {
+      if (this.uploadLutButton.disabled) return;
+      this.uploadLutInput.click();
+    });
+
+    this.refreshLutsButton = el('button', 'h3cc-btn', 'Refresh');
     this.refreshLutsButton.type = 'button';
     this.refreshLutsButton.title = 'Rescan the LUT directory for .cube files';
     this.refreshLutsButton.addEventListener('click', () => {
-      void this.loadLuts({ force: true });
-      this._notifyLutsRefreshed();
+      void this.loadLuts({ force: true }).then(() => this._notifyLutsRefreshed());
     });
-    lutHead.append(this.refreshLutsButton);
+    lutActions.append(this.uploadLutButton, this.refreshLutsButton);
+    lutHead.append(lutActions, this.uploadLutInput);
     lutSection.append(lutHead);
 
     const clipLutRow = el('div', 'h3cc-lut-row');
@@ -321,17 +351,41 @@ export class ColorInspector {
       setText(this.clipLutIntensityOutput, `${Math.round(val * 100)}%`);
       this._applyClipPatch({ lut_intensity: val }, { commit: true });
     });
+    this.clipLutIntensityInput.addEventListener('dblclick', () => {
+      if (this.clipLutIntensityInput.disabled) return;
+      this.clipLutIntensityInput.value = '1';
+      setText(this.clipLutIntensityOutput, '100%');
+      this._applyClipPatch({ lut_intensity: 1 }, { commit: true });
+    });
     clipLutIntRow.append(clipLutIntLabel, this.clipLutIntensityInput, this.clipLutIntensityOutput);
     lutSection.append(clipLutIntRow);
 
+    this.lutHintEl = el('p', 'h3cc-note', 'Double-click any LUT slider to reset to 100%.');
+    lutSection.append(this.lutHintEl);
+
     this.lutNoteEl = el('p', 'h3cc-note', '');
+    this.lutNoteEl.setAttribute('role', 'status');
+    this.lutNoteEl.setAttribute('aria-live', 'polite');
     this.lutNoteEl.hidden = true;
     lutSection.append(this.lutNoteEl);
 
     // Sequence Look LUT section.
     const lookSection = el('section', 'h3cc-section');
     lookSection.setAttribute('aria-label', 'Sequence Look LUT');
-    lookSection.append(el('div', 'h3cc-section-head', 'Sequence Look LUT'));
+    const lookHead = el('div', 'h3cc-section-head');
+    lookHead.append(el('span', null, 'Sequence Look LUT'));
+    this.lookBypassButton = el('button', 'h3cc-btn');
+    this.lookBypassButton.type = 'button';
+    this.lookBypassButton.setAttribute('aria-pressed', 'false');
+    this.lookBypassButton.title = 'Temporarily bypass the Sequence Look LUT in preview and export';
+    this.lookBypassButton.append(icon('eye'), el('span', null, 'Bypass'));
+    this.lookBypassButton.addEventListener('click', () => this._toggleLookBypass());
+    lookHead.append(this.lookBypassButton);
+    lookSection.append(lookHead);
+
+    this.lookBypassBanner = el('div', 'h3cc-bypass-banner', 'Sequence Look LUT is bypassed.');
+    this.lookBypassBanner.hidden = true;
+    lookSection.append(this.lookBypassBanner);
 
     const lookRow = el('div', 'h3cc-lut-row');
     const lookId = `h3cc-look-lut-${this.instanceId}`;
@@ -343,7 +397,7 @@ export class ColorInspector {
     this.lookLutSelect.addEventListener('change', () => {
       const name = this.lookLutSelect.value || null;
       const intensity = Number(this.lookLutIntensityInput.value);
-      this._applyLookLut({ lut_name: name, lut_intensity: intensity, enabled: true }, { commit: true });
+      this._applyLookLut({ lut_name: name, lut_intensity: intensity, enabled: this._currentLookEnabled() }, { commit: true });
     });
     lookRow.append(lookLabel, this.lookLutSelect);
     lookSection.append(lookRow);
@@ -365,13 +419,20 @@ export class ColorInspector {
       const val = Number(this.lookLutIntensityInput.value);
       setText(this.lookLutIntensityOutput, `${Math.round(val * 100)}%`);
       const name = this.lookLutSelect.value || null;
-      this._applyLookLut({ lut_name: name, lut_intensity: val, enabled: true }, { commit: false });
+      this._applyLookLut({ lut_name: name, lut_intensity: val, enabled: this._currentLookEnabled() }, { commit: false });
     });
     this.lookLutIntensityInput.addEventListener('change', () => {
       const val = Number(this.lookLutIntensityInput.value);
       setText(this.lookLutIntensityOutput, `${Math.round(val * 100)}%`);
       const name = this.lookLutSelect.value || null;
-      this._applyLookLut({ lut_name: name, lut_intensity: val, enabled: true }, { commit: true });
+      this._applyLookLut({ lut_name: name, lut_intensity: val, enabled: this._currentLookEnabled() }, { commit: true });
+    });
+    this.lookLutIntensityInput.addEventListener('dblclick', () => {
+      if (this.lookLutIntensityInput.disabled) return;
+      this.lookLutIntensityInput.value = '1';
+      setText(this.lookLutIntensityOutput, '100%');
+      const name = this.lookLutSelect.value || null;
+      this._applyLookLut({ lut_name: name, lut_intensity: 1, enabled: this._currentLookEnabled() }, { commit: true });
     });
     lookIntRow.append(lookIntLabel, this.lookLutIntensityInput, this.lookLutIntensityOutput);
     lookSection.append(lookIntRow);
@@ -387,6 +448,23 @@ export class ColorInspector {
     return clip ? { clip, index: idx } : null;
   }
 
+  _syncLutButtons() {
+    this.refreshLutsButton.disabled = this._lutsLoading || this._lutUploading;
+    if (this._lutsLoading) {
+      this.refreshLutsButton.setAttribute('aria-busy', 'true');
+    } else {
+      this.refreshLutsButton.removeAttribute('aria-busy');
+    }
+    setText(this.refreshLutsButton, this._lutsLoading ? 'Refreshing…' : 'Refresh');
+
+    this.uploadLutButton.disabled = this._locked || this._lutUploading;
+    if (this._lutUploading) {
+      this.uploadLutButton.setAttribute('aria-busy', 'true');
+    } else {
+      this.uploadLutButton.removeAttribute('aria-busy');
+    }
+  }
+
   async loadLuts({ force = false } = {}) {
     if (this._lutsLoading) return this._availableLuts;
     if (this._lutsLoaded && !force) return this._availableLuts;
@@ -398,6 +476,7 @@ export class ColorInspector {
     }
     this._lutsLoading = true;
     this._lutError = '';
+    this._syncLutButtons();
     try {
       const resp = await fetchFn(LUT_LIST_ENDPOINT, { headers: { Accept: 'application/json' } });
       if (!resp.ok) {
@@ -420,9 +499,71 @@ export class ColorInspector {
       this._lutsLoaded = true;
     } finally {
       this._lutsLoading = false;
+      this._syncLutButtons();
       this._syncLutOptions();
     }
     return this._availableLuts;
+  }
+
+  async uploadLutFile(file) {
+    if (this._locked || this._lutUploading || !file) return null;
+    const name = String(file.name || '').trim();
+    if (!name || !name.toLowerCase().endsWith('.cube')) {
+      this._lutError = 'Only .cube LUT files can be uploaded.';
+      this._syncLutOptions();
+      return null;
+    }
+    if (Number.isFinite(file.size) && file.size === 0) {
+      this._lutError = 'Selected .cube file is empty.';
+      this._syncLutOptions();
+      return null;
+    }
+    if (Number.isFinite(file.size) && file.size > MAX_LUT_UPLOAD_BYTES) {
+      this._lutError = 'LUT file exceeds the 16 MiB upload limit.';
+      this._syncLutOptions();
+      return null;
+    }
+    const fetchFn = this.fetchImpl ?? (typeof fetch === 'function' ? fetch.bind(globalThis) : null);
+    if (!fetchFn) {
+      this._lutError = 'LUT upload is unavailable in this environment.';
+      this._syncLutOptions();
+      return null;
+    }
+    this._lutUploading = true;
+    this._lutError = '';
+    this._lutStatus = `Uploading ${name}…`;
+    this._syncLutButtons();
+    this._syncLutOptions();
+    let uploaded = null;
+    let shouldRefresh = false;
+    try {
+      const form = new FormData();
+      form.append('file', file, name);
+      const resp = await fetchFn(LUT_LIST_ENDPOINT, {
+        method: 'POST',
+        body: form,
+        headers: { Accept: 'application/json' },
+      });
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok) {
+        this._lutError = data?.error?.message || `Could not upload LUT (${resp.status}).`;
+      } else {
+        uploaded = data?.lut ?? data;
+        shouldRefresh = true;
+      }
+    } catch {
+      this._lutError = 'Could not upload LUT file.';
+    } finally {
+      this._lutUploading = false;
+      this._lutStatus = '';
+      this._syncLutButtons();
+      this._syncLutOptions();
+    }
+    if (shouldRefresh) {
+      await this.loadLuts({ force: true });
+      this._notifyLutsRefreshed();
+    }
+    return uploaded;
   }
 
   setAvailableLuts(luts) {
@@ -469,14 +610,33 @@ export class ColorInspector {
 
     if (this._lutError) {
       setText(this.lutNoteEl, this._lutError);
+      this.lutNoteEl.classList.add('is-error');
+      this.lutNoteEl.hidden = false;
+    } else if (this._lutStatus) {
+      setText(this.lutNoteEl, this._lutStatus);
+      this.lutNoteEl.classList.remove('is-error');
       this.lutNoteEl.hidden = false;
     } else if (this._lutsLoaded && this._availableLuts.length === 0) {
-      setText(this.lutNoteEl, 'Place .cube LUT files in the Studio luts directory and click Refresh.');
+      setText(this.lutNoteEl, 'No .cube LUTs found yet. Click Upload .cube or add files to the Studio luts directory.');
+      this.lutNoteEl.classList.remove('is-error');
       this.lutNoteEl.hidden = false;
     } else {
       setText(this.lutNoteEl, '');
+      this.lutNoteEl.classList.remove('is-error');
       this.lutNoteEl.hidden = true;
     }
+  }
+
+  _currentLookEnabled() {
+    const look = normalizeLookLut(this.editor?.state?.look_lut);
+    return look ? look.enabled !== false : true;
+  }
+
+  _toggleLookBypass() {
+    if (this._locked) return;
+    const look = normalizeLookLut(this.editor?.state?.look_lut);
+    if (!look) return;
+    this._applyLookLut({ ...look, enabled: !look.enabled }, { commit: true });
   }
 
   _toggleBypass() {
@@ -653,12 +813,17 @@ export class ColorInspector {
     this.clipLutIntensityInput.disabled = disabled || !grade.lut_name;
 
     this.lookLutSelect.disabled = this._locked;
-    const lookActive = isLookLutActive(look);
+    const hasLookLut = Boolean(look?.lut_name);
+    const lookBypassed = hasLookLut && look.enabled === false;
     const lookInt = look ? Number(look.lut_intensity ?? 1) : 1;
+    this.lookBypassButton.disabled = this._locked || !hasLookLut;
+    this.lookBypassButton.setAttribute('aria-pressed', String(lookBypassed));
+    this.lookBypassBanner.hidden = !lookBypassed;
     this.lookLutIntensityInput.value = String(lookInt);
     setText(this.lookLutIntensityOutput, `${Math.round(lookInt * 100)}%`);
-    this.lookLutIntensityInput.disabled = this._locked || !lookActive;
+    this.lookLutIntensityInput.disabled = this._locked || !hasLookLut;
 
+    this._syncLutButtons();
     this._syncBypassAndButtons(grade);
   }
 }

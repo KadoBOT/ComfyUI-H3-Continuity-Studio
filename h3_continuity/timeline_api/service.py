@@ -419,6 +419,40 @@ class TimelineAPI:
         except ValueError as err:
             raise APIError("invalid_request", str(err), status=400, path="/lut_name") from None
 
+    def upload_lut(self, raw_bytes, filename):
+        from .. import lut as lut_mod
+
+        if not isinstance(raw_bytes, (bytes, bytearray)) or len(raw_bytes) == 0:
+            raise APIError("invalid_request", "Upload requires non-empty .cube file bytes.", status=400, path="/file")
+        if len(raw_bytes) > lut_mod.MAX_LUT_FILE_BYTES:
+            limit_mib = lut_mod.MAX_LUT_FILE_BYTES // (1024 * 1024)
+            raise APIError(
+                "payload_too_large",
+                f"LUT file exceeds the {limit_mib} MiB upload limit.",
+                status=413,
+                path="/file",
+            )
+        if not isinstance(filename, str) or not filename.strip():
+            raise APIError("invalid_request", "LUT filename is required.", status=400, path="/filename")
+
+        lut_dir = lut_mod.resolve_lut_directory(getattr(self, "lut_dir", None))
+        try:
+            lut_mod.validate_lut_path(lut_dir, filename)
+        except ValueError as err:
+            raise APIError("invalid_request", str(err), status=400, path="/filename") from None
+
+        try:
+            parsed, _, size_bytes = lut_mod.save_lut_to_dir(lut_dir, filename, bytes(raw_bytes))
+        except UnicodeDecodeError:
+            raise APIError("invalid_lut", "LUT file must be valid UTF-8 text.", status=422, path="/file") from None
+        except ValueError as err:
+            raise APIError("invalid_lut", str(err), status=422, path="/file") from None
+
+        return {
+            "api_version": 1,
+            "lut": parsed.metadata(size_bytes=size_bytes),
+        }
+
     def set_clip_color_grade(self, project_id, clip_id, body):
         from .. import clip_edits
 

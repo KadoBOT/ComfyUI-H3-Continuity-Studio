@@ -94,7 +94,9 @@ mismatch returns 400); success advances the revision and returns the updated
 project alongside `extend_plan`.
 
 GET `/h3c/api/v1/luts` lists validated `.cube` 1D/3D LUTs in the configured
-Studio LUT directory, and GET `/h3c/api/v1/luts/{lut_name}` streams a validated
+Studio LUT directory, POST `/h3c/api/v1/luts` accepts multipart `.cube` uploads
+(validating path confinement, `.cube` syntax, and the 16 MiB cap before writing
+atomically), and GET `/h3c/api/v1/luts/{lut_name}` streams a validated
 `.cube` file's UTF-8 text (rejecting path traversal, symlink escapes, and grid
 sizes above 65x65x65). PUT `/h3c/api/v1/projects/{project_id}/clips/{clip_id}/color-grade`
 updates or resets a clip's non-destructive `clip-edits-1` primary `color_grade`

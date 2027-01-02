@@ -221,6 +221,20 @@ class StudioClient:
         except (ValueError, UnicodeError) as error:
             raise StudioError('Patch mask upload returned invalid JSON.', code='invalid_response') from error
 
+    def upload_lut(self, path):
+        path = self.local_path(path)
+        with path.open('rb') as stream:
+            raw = self._request('/h3c/api/v1/luts', method='POST',
+                                files={'file': (path.name, stream, 'text/plain')},
+                                timeout=self.long_timeout)
+        try:
+            result = parse(raw)
+            if not isinstance(result, dict):
+                raise ValueError('JSON object required')
+            return result
+        except (ValueError, UnicodeError) as error:
+            raise StudioError('LUT upload returned invalid JSON.', code='invalid_response') from error
+
     def upload_comfy_image(self, path, *, subfolder='', overwrite=True):
         path = self.local_path(path)
         mime = mimetypes.guess_type(path.name)[0] or 'application/octet-stream'

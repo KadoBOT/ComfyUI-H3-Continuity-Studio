@@ -181,6 +181,53 @@ def register(instance, api):
     async def luts_list(request, api):
         return web.json_response(await asyncio.to_thread(api.list_luts))
 
+    @route("post", "/luts")
+    async def luts_upload(request, api):
+        from .. import lut as lut_mod
+
+        try:
+            multipart = await request.multipart()
+        except (ValueError, AssertionError):
+            raise APIError("invalid_request", "LUT upload must be multipart/form-data.") from None
+        if multipart is None:
+            raise APIError("invalid_request", "LUT upload must be multipart/form-data.")
+
+        file_bytes = bytearray()
+        part_filename = ""
+        override_filename = None
+        got_file = False
+        limit_mib = lut_mod.MAX_LUT_FILE_BYTES // (1024 * 1024)
+
+        while part := await multipart.next():
+            if part.name == "file":
+                if got_file:
+                    raise APIError("invalid_request", "LUT upload must contain exactly one file.", path="/file")
+                got_file = True
+                part_filename = part.filename or ""
+                while chunk := await part.read_chunk(64 * 1024):
+                    if len(file_bytes) + len(chunk) > lut_mod.MAX_LUT_FILE_BYTES:
+                        raise APIError(
+                            "payload_too_large",
+                            f"LUT file exceeds the {limit_mib} MiB upload limit.",
+                            status=413,
+                            path="/file",
+                        )
+                    file_bytes.extend(chunk)
+            elif part.name == "filename" and override_filename is None:
+                content = await part.read_chunk(1024)
+                if len(content) > 255 or not part.at_eof():
+                    raise APIError("invalid_request", "LUT filename is too long.", path="/filename")
+                override_filename = content.decode("utf-8").strip()
+            else:
+                raise APIError("invalid_request", "LUT upload contains an unknown or duplicate field.")
+
+        if not got_file or not file_bytes:
+            raise APIError("invalid_request", "Upload requires non-empty .cube file bytes.", path="/file")
+
+        filename = override_filename if override_filename is not None else part_filename
+        result = await asyncio.to_thread(api.upload_lut, bytes(file_bytes), filename)
+        return web.json_response(result, status=201)
+
     @route("get", "/luts/{lut_name}")
     async def lut_download(request, api):
         text = await asyncio.to_thread(api.get_lut_text, request.match_info["lut_name"])
