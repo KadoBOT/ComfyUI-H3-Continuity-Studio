@@ -53,6 +53,8 @@ Live `extract` flags (`tools/training/dataset.py`):
 
 > **Studio dataset export:** To curate and export an `h3c-dataset-v1` bundle directly from Studio (**Project settings → Advanced & maintenance → Export dataset**), including **Continuation clips only** and the checked-by-default **Include parent clips for continuation pairs (even if filtered out)** (`include_lineage_parents`) toggle, see [Exporting a dataset from Studio](../../guide/continuity/training-and-weights.md#exporting-a-dataset-from-studio) and [Export dataset](../../guide/output/full-video-and-projects.md#export-dataset).
 
+> **`h3c-dataset-v1` manifest containment:** When loading an `h3c-dataset-v1` bundle, `manifest_file` in `dataset.json` (default `manifest.jsonl`) must be a relative path resolving strictly inside the bundle root directory. Absolute paths, drive or anchor prefixes, `..` traversal, and escaping symlinks are rejected with `ValueError`. See [File paths, security, and limits](../../guide/reference/security-and-limits.md#dataset-bundle-manifest-containment).
+
 ### 2. Inspect Resolved Runtime Plan & Train (Local CUDA or Colab)
 
 ```bash

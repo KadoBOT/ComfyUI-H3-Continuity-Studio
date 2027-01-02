@@ -22,20 +22,23 @@ from __future__ import annotations
 from contextlib import nullcontext
 import copy
 import functools
+import logging
 import math
 import os
 import sys
 import threading
 import weakref
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping, Sequence
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from safetensors.torch import load_file, save_file
 
-from . import continuity_resolution, weights_manifest
+from . import continuity_resolution, lora_keys, weights_manifest
+
+_LOGGER = logging.getLogger(__name__)
 
 WEIGHTS_DIR = weights_manifest.DEFAULT_WEIGHTS_DIR
 MANIFEST_FILENAME = weights_manifest.MANIFEST_FILENAME
@@ -414,30 +417,54 @@ class _SidecarLoRARunner:
     def __init__(
         self,
         dm: nn.Module,
-        parsed_pairs: dict[tuple[int, str], tuple[torch.Tensor, torch.Tensor, float]],
+        parsed_pairs: Mapping[str, tuple[torch.Tensor, torch.Tensor, float]],
         *,
         seam_scoped: bool,
         seam_window_tokens: int,
+        extra_skipped: Sequence[str] = (),
+        lora_label: str = "",
     ) -> None:
         self._seam_scoped = bool(seam_scoped)
         self._seam_window_tokens = int(seam_window_tokens)
         self._lock = threading.Lock()
-        self._dev_cache: dict[str, dict[tuple[int, str], tuple[torch.Tensor, torch.Tensor]]] = {}
+        self._dev_cache: dict[str, dict[str, tuple[torch.Tensor, torch.Tensor]]] = {}
         self._active_calls = 0
 
-        blocks = getattr(dm, "blocks", None)
-        targets: list[tuple[nn.Module, int, str, torch.Tensor, torch.Tensor, float]] = []
-        if blocks is not None:
-            num_blocks = len(blocks)
-            for (b_idx, proj_name), (d_w, u_w, sc) in parsed_pairs.items():
-                if 0 <= b_idx < num_blocks:
-                    attn = getattr(blocks[b_idx], "attn", None)
-                    proj_mod = getattr(attn, proj_name, None) if attn is not None else None
-                    if proj_mod is not None:
-                        targets.append((proj_mod, b_idx, proj_name, d_w, u_w, sc))
-        self._targets: tuple[tuple[nn.Module, int, str, torch.Tensor, torch.Tensor, float], ...] = tuple(targets)
+        targets: list[tuple[nn.Module, str, torch.Tensor, torch.Tensor, float]] = []
+        matched_keys: list[str] = []
+        unmatched_keys: list[str] = list(extra_skipped)
+        label_prefix = f"LoRA '{lora_label}': " if lora_label else ""
+        for layer_key, (d_w, u_w, sc) in parsed_pairs.items():
+            sub_mod = lora_keys.get_submodule(dm, layer_key)
+            if sub_mod is None:
+                unmatched_keys.append(layer_key)
+                continue
+            dims = lora_keys.linear_dims(sub_mod)
+            if dims is None:
+                unmatched_keys.append(layer_key)
+                continue
+            expected_dims = (int(d_w.shape[1]), int(u_w.shape[0]))
+            if dims != expected_dims:
+                raise ValueError(
+                    f"{LEARNED_CONTINUITY_WHO}: {label_prefix}incompatible LoRA dimensions for {layer_key!r}: "
+                    f"down={tuple(d_w.shape)}, up={tuple(u_w.shape)} (expected in/out={expected_dims}), "
+                    f"target dims={dims}."
+                )
+            targets.append((sub_mod, layer_key, d_w, u_w, sc))
+            matched_keys.append(layer_key)
+        self._targets: tuple[tuple[nn.Module, str, torch.Tensor, torch.Tensor, float], ...] = tuple(targets)
+        self.matched_keys: tuple[str, ...] = tuple(matched_keys)
+        self.skipped_keys: tuple[str, ...] = tuple(unmatched_keys)
         with _SIDECAR_RUNNERS_LOCK:
             _SIDECAR_RUNNERS.add(self)
+
+    @property
+    def matched_count(self) -> int:
+        return len(self._targets)
+
+    @property
+    def skipped_count(self) -> int:
+        return len(self.skipped_keys)
 
     def clear_device_cache(self) -> None:
         """Release all cached device-resident LoRA weight tensors while keeping CPU source weights intact."""
@@ -446,25 +473,23 @@ class _SidecarLoRARunner:
 
     def _get_device_weights(
         self,
-        b_idx: int,
-        proj_name: str,
+        layer_key: str,
         down_cpu: torch.Tensor,
         up_cpu: torch.Tensor,
         device: torch.device,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         dev_key = str(device)
-        key = (b_idx, proj_name)
         created = False
         with self._lock:
             per_dev = self._dev_cache.get(dev_key)
             if per_dev is None:
                 per_dev = {}
                 self._dev_cache[dev_key] = per_dev
-            pair = per_dev.get(key)
+            pair = per_dev.get(layer_key)
             if pair is None:
                 with _pause_malloc_graph():
                     pair = (down_cpu.to(device=device), up_cpu.to(device=device))
-                per_dev[key] = pair
+                per_dev[layer_key] = pair
                 created = True
         if created and "comfy.model_management" in sys.modules:
             install_comfy_unload_hook()
@@ -508,7 +533,7 @@ class _SidecarLoRARunner:
                 return run_fn()
 
         step_weights: dict[str, tuple[torch.Tensor | None, int]] = {}
-        row_cursors: dict[tuple[int, str], int] = {}
+        row_cursors: dict[str, int] = {}
         step_devices: set[str] = set()
         owner_tid = threading.get_ident()
 
@@ -546,9 +571,7 @@ class _SidecarLoRARunner:
             step_weights[wk] = (w, seq_len)
             return w, seq_len
 
-        def _make_hook(b_idx: int, proj_name: str, down_cpu: torch.Tensor, up_cpu: torch.Tensor, sc: float):
-            cursor_key = (b_idx, proj_name)
-
+        def _make_hook(layer_key: str, down_cpu: torch.Tensor, up_cpu: torch.Tensor, sc: float):
             def _hook(_mod: nn.Module, inputs: tuple[torch.Tensor, ...], output: torch.Tensor) -> torch.Tensor:
                 if (
                     threading.get_ident() != owner_tid
@@ -569,24 +592,24 @@ class _SidecarLoRARunner:
                     rows_n = int(x_in.shape[0])
                     if rows_n == seq_len:
                         weights = full_w
-                        row_cursors[cursor_key] = 0
+                        row_cursors[layer_key] = 0
                     elif 0 < rows_n < seq_len:
                         # BlockSparseAttention projects qkv_proj in PRODUCER_CHUNK (4096-row) slices whose target-video
                         # rows [va:vb] preserve exact global row indices across both unpermuted and sink_plan orderings.
-                        cur = row_cursors.get(cursor_key, 0)
+                        cur = row_cursors.get(layer_key, 0)
                         if cur >= seq_len:
                             cur = 0
                         if cur + rows_n > seq_len:
-                            row_cursors[cursor_key] = 0
+                            row_cursors[layer_key] = 0
                             return output
                         weights = full_w[cur : cur + rows_n]
                         next_cur = cur + rows_n
-                        row_cursors[cursor_key] = 0 if next_cur >= seq_len else next_cur
+                        row_cursors[layer_key] = 0 if next_cur >= seq_len else next_cur
                     else:
                         return output
 
                 step_devices.add(str(x_in.device))
-                d_w, u_w = self._get_device_weights(b_idx, proj_name, down_cpu, up_cpu, x_in.device)
+                d_w, u_w = self._get_device_weights(layer_key, down_cpu, up_cpu, x_in.device)
                 delta = ((x_in.float() @ d_w.T) @ u_w.T) * sc
                 if weights is not None:
                     delta = delta * weights
@@ -598,8 +621,8 @@ class _SidecarLoRARunner:
         with self._lock:
             self._active_calls += 1
         try:
-            for proj_mod, b_idx, proj_name, d_w, u_w, sc in self._targets:
-                handles.append(proj_mod.register_forward_hook(_make_hook(b_idx, proj_name, d_w, u_w, sc)))
+            for sub_mod, layer_key, d_w, u_w, sc in self._targets:
+                handles.append(sub_mod.register_forward_hook(_make_hook(layer_key, d_w, u_w, sc)))
             return run_fn()
         finally:
             for h in handles:
@@ -903,11 +926,23 @@ class CalibratedVAEWrapper:
         *,
         strength: float = 1.0,
         abs_offset: int = 0,
+        weight_path: str | Path | None = None,
+        weight_name: str | None = None,
     ):
         self._vae = vae
         self._calibrator = calibrator if calibrator is not None else load_vae_roundtrip_calibrator()[1]
         self.strength = float(strength)
         self.abs_offset = int(abs_offset)
+        resolved_path = Path(weight_path) if weight_path is not None else None
+        if resolved_path is None and calibrator is None:
+            resolved_path, _ = _resolve_manifest_weight_entry("vae_calibrator", VAE_CALIBRATOR_FILENAME)
+        self.weight_path: Path | None = resolved_path
+        if weight_name is not None:
+            self.weight_name: str | None = str(weight_name)
+        elif resolved_path is not None:
+            self.weight_name = resolved_path.name
+        else:
+            self.weight_name = None
 
     def calibrate(
         self,
@@ -1272,7 +1307,18 @@ def wrap_vae_with_calibrator(
     else:
         base_vae = vae
     _, calibrator = load_vae_roundtrip_calibrator(path=path)
-    return CalibratedVAEWrapper(base_vae, calibrator, strength=req_strength, abs_offset=req_offset)
+    if path is None:
+        resolved_path, _ = _resolve_manifest_weight_entry("vae_calibrator", VAE_CALIBRATOR_FILENAME)
+    else:
+        resolved_path = Path(path)
+    return CalibratedVAEWrapper(
+        base_vae,
+        calibrator,
+        strength=req_strength,
+        abs_offset=req_offset,
+        weight_path=resolved_path,
+        weight_name=resolved_path.name,
+    )
 
 
 def save_seam_transition_adapter(
@@ -1395,6 +1441,39 @@ def load_seam_continuity_lora_tensors(
     return sd
 
 
+def _get_seam_lora_stats(patched_model: Any) -> dict[str, int] | None:
+    """Return ``{"matched": int, "skipped": int}`` recorded by sidecar ``apply_seam_continuity_lora``, if any."""
+    sidecar = getattr(patched_model, "_sidecar", None)
+    if sidecar is not None and hasattr(sidecar, "matched_count") and hasattr(sidecar, "skipped_count"):
+        return {"matched": int(sidecar.matched_count), "skipped": int(sidecar.skipped_count)}
+    model_options = getattr(patched_model, "model_options", None)
+    if isinstance(model_options, dict):
+        stats = model_options.get("h3c_seam_lora_stats")
+        if isinstance(stats, dict) and "matched" in stats and "skipped" in stats:
+            return {"matched": int(stats["matched"]), "skipped": int(stats["skipped"])}
+    return None
+
+
+def _validate_and_log_sidecar_binding(runner: _SidecarLoRARunner, lora_label: str, parsed_count: int) -> None:
+    if runner.matched_count == 0:
+        raise ValueError(
+            f"{LEARNED_CONTINUITY_WHO}: LoRA '{lora_label}' matched zero target layers on diffusion_model "
+            f"(parsed {parsed_count} LoRA pairs, 0 bound)."
+        )
+    if runner.skipped_count > 0:
+        preview = ", ".join(runner.skipped_keys[:5])
+        suffix = "..." if runner.skipped_count > 5 else ""
+        _LOGGER.warning(
+            "%s: LoRA '%s' bound %d target layer(s) and skipped %d unmatched key(s) (%s%s).",
+            LEARNED_CONTINUITY_WHO,
+            lora_label,
+            runner.matched_count,
+            runner.skipped_count,
+            preview,
+            suffix,
+        )
+
+
 def apply_seam_continuity_lora(
     model: Any,
     *,
@@ -1412,37 +1491,40 @@ def apply_seam_continuity_lora(
     """
     eff_strength = float(strength)
     if abs(eff_strength) <= 1e-8:
-        return model.clone() if hasattr(model, "clone") else model
+        if hasattr(model, "clone"):
+            cloned = model.clone()
+            if isinstance(getattr(cloned, "model_options", None), dict):
+                cloned.model_options.pop("h3c_seam_lora_stats", None)
+            return cloned
+        return model
 
+    lora_label = Path(path).name if path is not None else SEAM_LORA_FILENAME
     lora_sd = load_seam_continuity_lora_tensors(path=path)
 
     if not seam_scoped and hasattr(model, "clone") and hasattr(model, "add_patches"):
         import comfy.sd
 
         patched, _ = comfy.sd.load_lora_for_models(model, None, lora_sd, eff_strength, 0.0)
+        if isinstance(getattr(patched, "model_options", None), dict):
+            patched.model_options.pop("h3c_seam_lora_stats", None)
         return patched
 
     # Sidecar hook mode: works on ModelPatcher.clone() (via WrappersMP.DIFFUSION_MODEL) or direct MiniMaxH3Model
-    parsed_pairs: dict[tuple[int, str], tuple[torch.Tensor, torch.Tensor, float]] = {}
-    for key, tensor in lora_sd.items():
-        if not key.endswith(".lora_down.weight"):
-            continue
-        base = key[: -len(".lora_down.weight")]
-        up_key = f"{base}.lora_up.weight"
-        alpha_key = f"{base}.alpha"
-        if up_key not in lora_sd:
-            continue
-        parts = base.split(".")
-        # diffusion_model.blocks.<idx>.attn.<proj>
-        if len(parts) == 5 and parts[0] == "diffusion_model" and parts[1] == "blocks" and parts[3] == "attn":
-            b_idx = int(parts[2])
-            proj_name = parts[4]
-            down_w = tensor.detach().to(device="cpu", dtype=torch.float32)
-            up_w = lora_sd[up_key].detach().to(device="cpu", dtype=torch.float32)
-            rank = int(down_w.shape[0])
-            alpha_val = float(lora_sd[alpha_key].item()) if alpha_key in lora_sd else float(rank)
-            scale = eff_strength * (alpha_val / max(1, rank))
-            parsed_pairs[(b_idx, proj_name)] = (down_w, up_w, scale)
+    try:
+        parsed = lora_keys.parse_lora_state_dict(lora_sd, to_cpu_fp32=True)
+    except ValueError as exc:
+        raise ValueError(f"{LEARNED_CONTINUITY_WHO}: LoRA '{lora_label}': {exc}") from exc
+
+    if not parsed.layers:
+        raise ValueError(
+            f"{LEARNED_CONTINUITY_WHO}: LoRA '{lora_label}' contains zero valid LoRA down/up weight pairs "
+            f"(0 target layers matched the model)."
+        )
+
+    parsed_pairs: dict[str, tuple[torch.Tensor, torch.Tensor, float]] = {
+        layer_key: (layer.down, layer.up, eff_strength * layer.scale)
+        for layer_key, layer in parsed.layers.items()
+    }
 
     if hasattr(model, "clone") and hasattr(model, "model_options"):
         import comfy.patcher_extension as pe
@@ -1454,7 +1536,10 @@ def apply_seam_continuity_lora(
             parsed_pairs,
             seam_scoped=seam_scoped,
             seam_window_tokens=seam_window_tokens,
+            extra_skipped=parsed.skipped_keys,
+            lora_label=lora_label,
         )
+        _validate_and_log_sidecar_binding(runner, lora_label, len(parsed_pairs))
 
         def _wrapper(
             executor: Any,
@@ -1495,6 +1580,10 @@ def apply_seam_continuity_lora(
             cloned.model_options,
             is_model_options=True,
         )
+        cloned.model_options["h3c_seam_lora_stats"] = {
+            "matched": runner.matched_count,
+            "skipped": runner.skipped_count,
+        }
         pe.add_wrapper_with_key(
             pe.WrappersMP.OUTER_SAMPLE,
             "h3c_seam_continuity_lora_v1",
@@ -1505,17 +1594,21 @@ def apply_seam_continuity_lora(
         return cloned
 
     if isinstance(model, nn.Module):
+        runner = _SidecarLoRARunner(
+            model,
+            parsed_pairs,
+            seam_scoped=seam_scoped,
+            seam_window_tokens=seam_window_tokens,
+            extra_skipped=parsed.skipped_keys,
+            lora_label=lora_label,
+        )
+        _validate_and_log_sidecar_binding(runner, lora_label, len(parsed_pairs))
 
         class _HookedDiffusionModule(nn.Module):
-            def __init__(self, inner: nn.Module):
+            def __init__(self, inner: nn.Module, sidecar: _SidecarLoRARunner):
                 super().__init__()
                 self.inner = inner
-                self._sidecar = _SidecarLoRARunner(
-                    inner,
-                    parsed_pairs,
-                    seam_scoped=seam_scoped,
-                    seam_window_tokens=seam_window_tokens,
-                )
+                self._sidecar = sidecar
 
             def forward(self, x: Any, timestep: Any, context: Any, transformer_options: dict[str, Any] | None = None, **kwargs: Any) -> Any:
                 t_opts = transformer_options if transformer_options is not None else {}
@@ -1526,7 +1619,7 @@ def apply_seam_continuity_lora(
                     t_opts,
                 )
 
-        return _HookedDiffusionModule(model)
+        return _HookedDiffusionModule(model, runner)
 
     raise TypeError(f"Unsupported model type for apply_seam_continuity_lora: {type(model)!r}")
 
@@ -2034,7 +2127,14 @@ if _comfy_io is not None:
                     seam_scoped=bool(seam_scoped),
                 )
                 scope_str = "seam_scoped" if seam_scoped else "global_lora"
-                model_msg = f"model=patched({lora_name}, strength={lora_str:.2f}, mode={scope_str})"
+                stats = _get_seam_lora_stats(out_model)
+                if stats is not None:
+                    model_msg = (
+                        f"model=patched({lora_name}, strength={lora_str:.2f}, mode={scope_str}, "
+                        f"matched={stats['matched']}, skipped={stats['skipped']})"
+                    )
+                else:
+                    model_msg = f"model=patched({lora_name}, strength={lora_str:.2f}, mode={scope_str})"
             else:
                 out_model = model.clone() if hasattr(model, "clone") else model
                 model_msg = "model=passthrough"
