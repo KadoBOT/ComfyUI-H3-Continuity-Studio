@@ -2024,7 +2024,8 @@ def _active_transitions(windows, transitions):
 
 
 def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, seams=None, transitions=None,
-                     preset="medium", report=None, color_match="off", window_scenes=None, codec=None,
+                     preset="medium", report=None, color_match="off", window_scenes=None, window_grades=None,
+                     look_lut=None, lut_dir=None, codec=None,
                      container_format=None, video_bitrate=None, audio_format="aac", audio_bitrate=None,
                      caption_burn_in=None, check_cancel=None, output_trim=None, clock_origin=None, stage_only=False):
     """Concatenate segment videos into `path` with `audio` = (waveform, sample_rate) or None. Each video is a path, or
@@ -2059,18 +2060,32 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
     active_trs = _active_transitions(windows, transitions)
     has_seams = any(item is not None for item in active_seams)
     has_transitions = any(item is not None for item in active_trs)
+    from . import clip_edits
+    has_user_grades = (
+        clip_edits.is_look_lut_active(clip_edits.normalize_look_lut(look_lut) if look_lut is not None else None)
+        or any(clip_edits.is_color_grade_active(g) for g in (window_grades or ()))
+        or any(
+            isinstance(meta, dict) and clip_edits.is_color_grade_active(meta.get("color_grade"))
+            for meta in (window_scenes or ())
+        )
+    )
     window_graders = None
     graded_clips = 0
-    if color_match != "off":
+    if color_match != "off" or has_user_grades:
         from . import sequence_mastering
         if color_match not in sequence_mastering.COLOR_MATCH_MODES:
             raise ValueError(
                 f"H3 Timeline: color_match must be one of {', '.join(repr(m) for m in sequence_mastering.COLOR_MATCH_MODES)}"
             )
         window_graders = sequence_mastering.prepare_window_graders(
-            windows, signatures, width, height, color, color_match=color_match, window_scenes=window_scenes
+            windows, signatures, width, height, color,
+            color_match=color_match,
+            window_scenes=window_scenes,
+            window_grades=window_grades,
+            look_lut=look_lut,
+            lut_dir=lut_dir,
         )
-        graded_clips = sum(1 for g in window_graders if not g.is_identity or g.boundary_ramp_frames > 0)
+        graded_clips = sum(1 for g in window_graders if g.has_any_grade)
     has_color_grade = graded_clips > 0
     source_codec = CODEC_OF_STREAM.get(first[0], "H.264")
     target_codec = codec or source_codec
@@ -2271,13 +2286,27 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                                 check_cancel()
                             # Collect incoming B pre-roll trim handles before picks[0]
                             if in_tr is not None and not in_a_flushed and number in b_pre_needed:
-                                b_pre_handles[number] = _frame_to_rgb(frame, source_space, space, width, height, color)
+                                b_handle_rgb = _frame_to_rgb(frame, source_space, space, width, height, color)
+                                if grader is not None and (not grader.is_identity or grader.has_user_grade):
+                                    b_handle_rgb = grader.grade_in_space(
+                                        b_handle_rgb, space, color, frame_idx=0, total_frames=len(picks)
+                                    )
+                                b_pre_handles[number] = b_handle_rgb
                                 continue
                             if position >= len(picks):
                                 # Collect outgoing A post-roll trim handles after picks[-1]
                                 if a_post_needed and number <= a_post_max:
                                     if number in a_post_needed:
-                                        a_post_decoded[number] = _frame_to_rgb(frame, source_space, space, width, height, color)
+                                        a_handle_rgb = _frame_to_rgb(frame, source_space, space, width, height, color)
+                                        if grader is not None and (not grader.is_identity or grader.has_user_grade):
+                                            a_handle_rgb = grader.grade_in_space(
+                                                a_handle_rgb,
+                                                space,
+                                                color,
+                                                frame_idx=max(0, len(picks) - 1),
+                                                total_frames=len(picks),
+                                            )
+                                        a_post_decoded[number] = a_handle_rgb
                                     if number >= a_post_max:
                                         break
                                     continue
@@ -2292,6 +2321,10 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                                     if rgb_cached is None:
                                         rgb_cached = _frame_to_rgb(frame, source_space, space, width, height, color)
                                     b0_rgb = rgb_cached
+                                    if grader is not None and (not grader.is_identity or grader.has_user_grade):
+                                        b0_rgb = grader.grade_in_space(
+                                            b0_rgb, space, color, frame_idx=0, total_frames=len(picks)
+                                        )
                                     tr_info = in_tr["tr"]
                                     for k, a_rgb in enumerate(in_tr["a_tail"]):
                                         progress = (k + 0.5) / max(1, in_total)
@@ -2306,6 +2339,7 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
 
                                 needs_grade = grader is not None and (
                                     not grader.is_identity
+                                    or grader.has_user_grade
                                     or (grader.boundary_ramp_frames > 0 and position < grader.boundary_ramp_frames)
                                 )
                                 in_b_blend = in_tr is not None and position < in_right

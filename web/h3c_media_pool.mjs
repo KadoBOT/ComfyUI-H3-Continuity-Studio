@@ -1,11 +1,11 @@
 // Dockable project Media Pool drawer with SQLite bins, unified asset indexing,
 // staging uploads, live timeline usage counts, and drag-to-timeline / Insert at Playhead.
-import * as model from './h3c_timeline_model.mjs?v=0da58d32e495';
+import * as model from './h3c_timeline_model.mjs?v=487508172fba';
 import * as tracks from './h3c_tracks.mjs?v=9ff01949afc2';
-import { VIDEO_ACCEPT, VIDEO_EXTENSIONS, aspectMismatch, isVideoFile, recommendedSize } from './h3c_video_import.mjs?v=3e57735c06f3';
-import { freeAudioSlot } from './h3c_voices.mjs?v=14e96c940c8b';
-import { addPictures } from './h3c_pictures.mjs?v=1c45f1f5014d';
-import { icon, decorateIcon } from './h3c_icons.mjs?v=16b364896c84';
+import { VIDEO_ACCEPT, VIDEO_EXTENSIONS, aspectMismatch, isVideoFile, recommendedSize } from './h3c_video_import.mjs?v=ce3d29d9b44f';
+import { freeAudioSlot } from './h3c_voices.mjs?v=b187175d3d95';
+import { addPictures } from './h3c_pictures.mjs?v=70037d38cb1c';
+import { icon, decorateIcon } from './h3c_icons.mjs?v=9c4c93a4ede6';
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { bindTablist, createLiveAnnouncer } from './h3c_a11y.mjs?v=07682f0adb7b';
 import { formatUserError, readJsonResponseSafe } from './h3c_copy.mjs?v=57ebc74834cd';

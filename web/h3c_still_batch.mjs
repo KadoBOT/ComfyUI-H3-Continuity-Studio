@@ -1,11 +1,11 @@
 // Batch still generation: chronological target planning, sequential ImageJobClient runner, and toolbar/dialog UI.
-import * as model from './h3c_timeline_model.mjs?v=0da58d32e495';
+import * as model from './h3c_timeline_model.mjs?v=487508172fba';
 import * as tracks from './h3c_tracks.mjs?v=9ff01949afc2';
-import {frameTargets, endpointGuide, endpointReference, applyFrameGuide} from './h3c_shot_preview.mjs?v=0da58d32e495';
-import {preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=64e47611fb54';
+import {frameTargets, endpointGuide, endpointReference, applyFrameGuide} from './h3c_shot_preview.mjs?v=487508172fba';
+import {preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=70fff7ee1045';
 import {acceptSceneAnchor} from './h3c_still_scene.mjs?v=0906bb5de9d7';
-import {preparationOf, requiredAssets} from './h3c_reference_preparation.mjs?v=dc6d86f468d6';
-import {decorateIcon, setIconLabel} from './h3c_icons.mjs?v=16b364896c84';
+import {preparationOf, requiredAssets} from './h3c_reference_preparation.mjs?v=854ef7e39255';
+import {decorateIcon, setIconLabel} from './h3c_icons.mjs?v=9c4c93a4ede6';
 import {hasActiveStillJob, hasStillData, hasStillImageCapability} from './h3c_timeline_sockets.mjs?v=ee9372d4ee7a';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';

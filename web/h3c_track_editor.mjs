@@ -1,15 +1,15 @@
-import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=32f059f3e9bc';
-import {hasCheckIssue} from './h3c_check.mjs?v=49c994e37fdb';
+import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=4aa5f0e7c6dc';
+import {hasCheckIssue} from './h3c_check.mjs?v=1b24146cde45';
 import * as tracks from './h3c_tracks.mjs?v=9ff01949afc2';
-import * as model from './h3c_timeline_model.mjs?v=0da58d32e495';
-import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=0da58d32e495';
-import {icon,iconButton} from './h3c_icons.mjs?v=16b364896c84';
+import * as model from './h3c_timeline_model.mjs?v=487508172fba';
+import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=487508172fba';
+import {icon,iconButton} from './h3c_icons.mjs?v=9c4c93a4ede6';
 import {replaceChanged} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {attachAccessibleSlider,formatFrameTime,preserveHandleFocus} from './h3c_accessible_handle.mjs?v=623d7a13445c';
-import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=3e57735c06f3';
-import {resolveSnap,resolveSnapFrame,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=0d625253685a';
-import {canGenerativeExtend} from './h3c_generative_extend.mjs?v=998186f37325';
-import {formatExtendButtonTooltip,formatPendingExtendBadge} from './h3c_extend_dialog.mjs?v=7104d83036e9';
+import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=ce3d29d9b44f';
+import {resolveSnap,resolveSnapFrame,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=fda36597ed01';
+import {canGenerativeExtend} from './h3c_generative_extend.mjs?v=d8514a8ec5fe';
+import {formatExtendButtonTooltip,formatPendingExtendBadge} from './h3c_extend_dialog.mjs?v=aead0da4de16';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
 // A lane's type as an icon and its number, with the full name for screen readers and as a tooltip.
 function laneLabel(track) {

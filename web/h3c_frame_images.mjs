@@ -1,11 +1,11 @@
 // Marker images own editable still prompts, candidates and the acceptance transaction. Queue recovery belongs to the host.
-import {frameTargets, applyFrameGuide, endpointGuide, endpointReference, resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=0da58d32e495';
-import {parseState, serialize, newSeed, isFresh, continuingFollower, isLoopClosing, isLoopEnabled, firstClipIndex, lastClipIndex} from './h3c_timeline_model.mjs?v=0da58d32e495';
-import {StillPromptPreparation,preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=64e47611fb54';
+import {frameTargets, applyFrameGuide, endpointGuide, endpointReference, resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=487508172fba';
+import {parseState, serialize, newSeed, isFresh, continuingFollower, isLoopClosing, isLoopEnabled, firstClipIndex, lastClipIndex} from './h3c_timeline_model.mjs?v=487508172fba';
+import {StillPromptPreparation,preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=70fff7ee1045';
 
 import {seedValue} from './h3c_project.mjs?v=13b1a5354f5a';
-import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=16b364896c84';
-import {openImageLightbox} from './h3c_reference_pictures.mjs?v=58ce7a10ba9e';
+import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=9c4c93a4ede6';
+import {openImageLightbox} from './h3c_reference_pictures.mjs?v=93fc0b97992c';
 import {setText,syncChildren} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {SwitchSection} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 import {promptSections} from './h3c_prompt_sections.mjs?v=1f35473e5668';
@@ -16,7 +16,7 @@ const key = target => target?.kind === 'shot' ? `shot:${target.shot}` : (target?
 export const targetLabel = target => target?.kind === 'shot' ? `Shot ${target.shot}` : target?.kind === 'last' ? 'Last' : target?.kind === 'patch_frame' ? `Patch f${target.frame ?? 0}` : 'First';
 const itemTarget = item => item.target ?? (item.shot === 1 ? {kind:'first'} : {kind:'shot',shot:item.shot});
 import {acceptSceneAnchor,selectSceneAnchor,sceneAnchor} from './h3c_still_scene.mjs?v=0906bb5de9d7';
-import {registerEditorForCapture} from './h3c_frame_capture.mjs?v=3454d8295c9d';
+import {registerEditorForCapture} from './h3c_frame_capture.mjs?v=bb222c0da7a4';
 
 const guideLabel = (state, guide) => {
   const index=state.boxes.findIndex(box=>box.id===guide.box);
