@@ -1,6 +1,6 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=614983894ecd';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
-import {TrackEditor} from './h3c_track_editor.mjs?v=e497c2f4992c';
+import {TrackEditor} from './h3c_track_editor.mjs?v=66d3d40d2633';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=6d1047eaf8d1';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
@@ -13,9 +13,9 @@ import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=ee715c36aec2';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import * as model from './h3c_timeline_model.mjs?v=a8d94bf08c82';
 import * as videoLayers from './h3c_layers.mjs?v=a8d94bf08c82';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=d413857691b9';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=d8c082d1090b';
 import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=a8d94bf08c82';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=6758bb222736';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=bb5b0ea70112';
 import {StillBatchControl} from './h3c_still_batch.mjs?v=0ab78ea6e400';
 import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=d3f735d5caa1';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=5675108ac2ef';
@@ -23,13 +23,13 @@ import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=1e5061
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=71e417e74265';
 import { CastPage } from './h3c_cast.mjs?v=a8b68285b495';
 import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=62ec91db3677';
-import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=4d0d3af6d462';
-import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=0adf0d42ef91';
+import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=7cce8a174389';
+import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=5eeb476ab983';
 import { canInspectSeam } from './h3c_seam_inspector.mjs?v=c2b8a76eaaa6';
 import { DialoguePanel } from './h3c_dialogue.mjs?v=5a108eb83191';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=d7876427c753';
 import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=5811a77080bc';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=0d5543721995';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=6ba2bef416b1';
 import { drawsSame, replaceChanged, setAccessibleLabel, setText, showImages, syncChildren } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { bindLabeledControl, bindSelectableGroup } from './h3c_a11y.mjs?v=07682f0adb7b';
 import { focusSurface } from './h3c_focus.mjs?v=6ff91d818c20';
@@ -39,10 +39,10 @@ import { createContinuityBadge, evaluateTimelineContinuity, openClipContinuityPa
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=2bba31bcee72';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=35992358efd9';
 import { openContinuityPreflightDialog, runContinuityPreflight } from './h3c_continuity_preflight.mjs?v=a2f6a7536505';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=269288f3c191';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=fc5ab74e19fa';
 import { applyCutawayRecipe, cutawayBlockedReason, openCutawayAssistantDialog } from './h3c_cutaway_assistant.mjs?v=81176a644c16';
-import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=2224c9ab0e0f';
-import { TimelineIndex } from './h3c_timeline_index.mjs?v=d4a2b376c557';
+import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=bd3b30e65979';
+import { TimelineIndex } from './h3c_timeline_index.mjs?v=646e3b4aeb82';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=6417426bb14a';
 import { normalizeVisualBoxes } from './h3c_stage_annotations.mjs?v=d4d528502571';
 import { applyExtendClipToTimeline } from './h3c_generative_extend.mjs?v=b25e54dd8982';
@@ -100,7 +100,7 @@ function clipRenderStamp(entry) {
   if (!active || (!active.filename && !active.download_url)) return '';
   return `${stackFile ? 'stack' : 'base'}:${active.download_url ?? active.filename ?? ''}:${active.subfolder ?? ''}:${active.v ?? ''}:${entry?.created ?? ''}:${entry?.take ?? ''}`;
 }
-import { markCommittedNumberInput } from './h3c_history.mjs?v=74751a8609f1';
+import { commitWithUndoToast, markCommittedNumberInput } from './h3c_history.mjs?v=07305d3671d3';
 import {
   BRIDGE_COPY,
   CACHED_REF_COPY,
@@ -120,12 +120,12 @@ import {
   extractClipAttributes,
   openPasteAttributesDialog,
   selectedBoxIndices,
-} from './h3c_bulk_inspector.mjs?v=e6c74410c5d6';
+} from './h3c_bulk_inspector.mjs?v=32b232111faf';
 import {
   applyClipRetimeEdit,
   commitCustomSpeedInput,
   syncCommittedSpeedInput,
-} from './h3c_retime_controls.mjs?v=0a6cf643124e';
+} from './h3c_retime_controls.mjs?v=f1c17d8bfc62';
 
 export { MAX_TAKES, H3_MODE_LABELS, describeH3Mode };
 
@@ -2913,6 +2913,10 @@ export class TimelineEditor {
     if (this.expandedTimeline?.active) this._castChangedDirty = true;
     else this.cast.changed();
     return true;
+  }
+
+  runUndoableMutation(mutateFn, options = {}) {
+    return commitWithUndoToast(this, mutateFn, options);
   }
 
   promptCarryMs() {
@@ -9613,12 +9617,14 @@ export class TimelineEditor {
       contextFrames: ctxFrames,
       container: mount,
       onCommit: (choice) => {
-        this.host.undoStep?.();
-        const applied = applyCutawayRecipe(this.state, index, {...choice, context_frames: ctxFrames, mutate: true});
-        this.picked = choice.select_layer !== false ? applied.layer_id : null;
-        this.commit();
-        this.host.undoStep?.();
-        return applied;
+        const outcome = this.runUndoableMutation((state) => {
+          const applied = applyCutawayRecipe(state, index, {...choice, context_frames: ctxFrames, mutate: true});
+          this.picked = choice.select_layer !== false ? applied.layer_id : null;
+          return applied;
+        }, {
+          toast: (applied) => `Added cutaway layer${applied?.layer_label ? ` (${applied.layer_label})` : ''} to Clip ${index + 1}`,
+        });
+        return outcome.committed ? outcome.result : null;
       },
     });
   }
