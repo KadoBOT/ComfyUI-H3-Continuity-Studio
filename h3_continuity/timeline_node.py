@@ -6397,18 +6397,36 @@ class H3C_Timeline(io.ComfyNode):
         if out_ctx <= 0:
             return None
 
-        if base_video is not None and vae is not None and callable(getattr(vae, "decode", None)):
+        raw_vae = _unwrap_vae(vae)
+        if base_video is not None and raw_vae is not None and callable(getattr(raw_vae, "decode", None)):
             ctx_tokens = timing.tokens_for_frames(out_ctx)
             if base_video.ndim == 5 and base_video.shape[2] >= ctx_tokens:
-                with torch.no_grad():
-                    decoded_px = vae.decode(base_video[:1, :, :ctx_tokens])
-                ctx_t = decoded_px.reshape(-1, *decoded_px.shape[-3:])[..., :3].float().cpu()
-                if ctx_t.shape[0] > 0:
-                    if ctx_t.shape[1] != height or ctx_t.shape[2] != width:
-                        ctx_t = torch.nn.functional.interpolate(
-                            ctx_t.movedim(-1, 1), size=(height, width), mode="bilinear", align_corners=False
-                        ).movedim(1, -1)
-                    return media_mod.fit_frame_count(ctx_t, out_ctx)
+                try:
+                    from comfy import model_management
+                    interrupt_exc = getattr(model_management, "InterruptProcessingException", None)
+                    if not (isinstance(interrupt_exc, type) and issubclass(interrupt_exc, BaseException)):
+                        interrupt_exc = ()
+                except ImportError:
+                    interrupt_exc = ()
+                decoded_px = None
+                try:
+                    with torch.no_grad():
+                        decoded_px = raw_vae.decode(base_video[:1, :, :ctx_tokens])
+                except interrupt_exc:
+                    raise
+                except Exception as exc:
+                    _LOGGER.warning(
+                        "H3 Timeline: GPU Flatten context vae.decode failed (%s); falling back to predecessor MP4.",
+                        exc,
+                    )
+                if decoded_px is not None:
+                    ctx_t = decoded_px.reshape(-1, *decoded_px.shape[-3:])[..., :3].detach().float().cpu().clamp(0.0, 1.0)
+                    if ctx_t.shape[0] > 0:
+                        if ctx_t.shape[1] != height or ctx_t.shape[2] != width:
+                            ctx_t = torch.nn.functional.interpolate(
+                                ctx_t.movedim(-1, 1), size=(height, width), mode="bilinear", align_corners=False
+                            ).movedim(1, -1)
+                        return media_mod.fit_frame_count(ctx_t, out_ctx)
 
         carried_from = base_entry.get("carried_from") if isinstance(base_entry, dict) else None
         pred_dir, pred = None, None

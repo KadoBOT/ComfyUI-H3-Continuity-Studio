@@ -2037,6 +2037,148 @@ class ChunkedEncodeTests(unittest.TestCase):
             self.assertEqual(segment.timeline["flatten_meta"]["context_frames"], 0)
             self.assertFalse(segment.timeline["flatten_meta"]["carried_audio"])
 
+    def test_timeline_node_flatten_failing_vae_decode_falls_back_to_clean_pred_and_resets_post_processed(self):
+        from h3_continuity import stacks, timeline_node
+
+        class _FailingDecodeCausalVideoVAE(_FiniteRFCausalVideoVAE):
+            def __init__(self, mode: str = "oom"):
+                super().__init__()
+                self.mode = mode
+                self.decode_calls = 0
+
+            def decode(self, latents: torch.Tensor):
+                self.decode_calls += 1
+                if self.mode == "oom":
+                    raise RuntimeError("CUDA out of memory")
+                return None
+
+        out_ctx = 39
+        visible = 60
+        grid_frames_orig = flatten._grid_frames_for(out_ctx + visible)
+        ctx_tokens = timing.tokens_for_frames(out_ctx)
+
+        pred_mp4 = os.path.join(self.root, "seg_0001_fb.mp4")
+        _write_test_mp4(pred_mp4, 64, 48, frames=45, fps=24)
+
+        base_entry = {
+            "index": 2,
+            "stem": "seg_0002_fb",
+            "frames": grid_frames_orig,
+            "played": visible,
+            "context_frames": out_ctx,
+            "carried_audio": True,
+            "carried_from": "2026-01-01T00:00:00",
+            "audio_sample_rate": 32000,
+            "created": "2026-01-01T00:01:00",
+            "video": {
+                "file": "seg_0002_fb.mp4",
+                "frames": visible,
+                "fps": 24,
+                "width": 64,
+                "height": 48,
+                "overlap": {"file": "seg_0002_fb_overlap.mp4", "fps": 24},
+            },
+            "timeline": {"box": "clip2"},
+        }
+        _write_test_mp4(os.path.join(self.root, "seg_0002_fb.mp4"), 64, 48, frames=visible, fps=24)
+        _write_test_mp4(os.path.join(self.root, "seg_0002_fb_overlap.mp4"), 64, 48, frames=out_ctx, fps=24)
+        base_video_sentinel = torch.full((1, 24, timing.tokens_for_frames(grid_frames_orig), 3, 4), 2.5, dtype=torch.float32)
+        base_audio_sentinel = torch.full((1, 32, 2, timing.ticks_for_frames(grid_frames_orig)), -1.5, dtype=torch.float32)
+        base_wave = torch.full((2, timing.sample_at_frame(out_ctx + visible, 32000)), 0.4, dtype=torch.float32)
+        store.save_segment(self.root, base_entry, base_video_sentinel, base_audio_sentinel, base_wave)
+
+        stack_mp4 = os.path.join(self.root, "stack@clip2_fb.mp4")
+        _write_test_mp4(stack_mp4, 64, 48, frames=visible, fps=24)
+        stack_entry = {
+            "index": 2,
+            "stem": "stack@clip2_fb",
+            "frames": visible,
+            "played": visible,
+            "context_frames": 0,
+            "audio_sample_rate": 32000,
+            "video": {"file": "stack@clip2_fb.mp4", "frames": visible, "fps": 24, "width": 64, "height": 48},
+        }
+        from safetensors.torch import save_file as st_save_file
+
+        stack_wave = torch.full((2, timing.sample_at_frame(visible, 32000)), 0.15, dtype=torch.float32)
+        st_save_file({"waveform": stack_wave}, os.path.join(self.root, f"{stack_entry['stem']}.safetensors"))
+
+        parsed = rules.parse(json.dumps({
+            "version": 1,
+            "boxes": [
+                {"id": "clip1", "frames": 45, "prompt": "Pred", "cut": True, "exact": True, "seed": 1},
+                {"id": "clip2", "frames": visible, "prompt": "Cont", "cut": False, "exact": True, "seed": 2},
+            ],
+        }))
+        parsed.layers = {"clip2": [{"id": "layer1"}]}
+
+        clean_pred = {
+            "index": 1,
+            "stem": "seg_0001_fb",
+            "frames": 45,
+            "played": 45,
+            "context_frames": 0,
+            "created": "2026-01-01T00:00:00",
+            "video": {"file": "seg_0001_fb.mp4", "frames": 45, "fps": 24, "width": 64, "height": 48},
+            "timeline": {"box": "clip1"},
+        }
+        for mode in ("oom", "none"):
+            manifest_clean = {
+                "version": 1,
+                "name": "seq_ctx_fb_clean",
+                "segments": [clean_pred, base_entry],
+                "patches": [],
+                "takes": [],
+            }
+            vae = _FailingDecodeCausalVideoVAE(mode=mode)
+            audio_vae = _FiniteRFAudioVAE()
+            with mock.patch.object(stacks, "ensure_clip_stack", return_value=stack_entry), \
+                 mock.patch.object(chunked_encode, "encode_video_file", wraps=chunked_encode.encode_video_file) as spy_v:
+                out = timeline_node.H3C_Timeline.flatten(
+                    1, parsed, "seq_ctx_fb_clean", self.root, manifest_clean,
+                    64, 48, out_ctx, True, 768, 0, None, vae, audio_vae, None,
+                )
+            self.assertEqual(vae.decode_calls, 1)
+            prefix_arg = spy_v.call_args.kwargs["prefix_frames"]
+            self.assertIsNotNone(prefix_arg)
+            self.assertEqual(tuple(prefix_arg.shape), (out_ctx, 48, 64, 3))
+            v_lat, _ = out[2]["samples"].tensors
+            self.assertTrue(torch.allclose(v_lat[:, :, :ctx_tokens], base_video_sentinel[:, :, :ctx_tokens], atol=1e-6))
+            self.assertEqual(out[3].context_frames, out_ctx)
+            self.assertEqual(out[3].timeline["flatten_meta"]["context_frames"], out_ctx)
+
+        post_processed_pred = {
+            "index": 1,
+            "stem": "seg_0001_fb",
+            "frames": 45,
+            "played": 45,
+            "context_frames": 0,
+            "created": "2026-01-01T00:00:00",
+            "video": {"file": "seg_0001_fb.mp4", "frames": 90, "fps": 48, "width": 64, "height": 48},
+            "timeline": {"box": "clip1"},
+        }
+        manifest_pp = {
+            "version": 1,
+            "name": "seq_ctx_fb_pp",
+            "segments": [post_processed_pred, base_entry],
+            "patches": [],
+            "takes": [],
+        }
+        vae_pp = _FailingDecodeCausalVideoVAE(mode="oom")
+        audio_vae_pp = _FiniteRFAudioVAE()
+        with mock.patch.object(stacks, "ensure_clip_stack", return_value=stack_entry), \
+             mock.patch.object(chunked_encode, "encode_video_file", wraps=chunked_encode.encode_video_file) as spy_v:
+            out_pp = timeline_node.H3C_Timeline.flatten(
+                1, parsed, "seq_ctx_fb_pp", self.root, manifest_pp,
+                64, 48, out_ctx, True, 768, 0, None, vae_pp, audio_vae_pp, None,
+            )
+        self.assertEqual(vae_pp.decode_calls, 1)
+        self.assertIsNone(spy_v.call_args.kwargs["prefix_frames"])
+        self.assertEqual(spy_v.call_args.kwargs["grid_frames"], flatten._grid_frames_for(visible))
+        self.assertEqual(out_pp[3].context_frames, 0)
+        self.assertEqual(out_pp[3].timeline["flatten_meta"]["context_frames"], 0)
+        self.assertFalse(out_pp[3].timeline["flatten_meta"]["carried_audio"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1900,6 +1900,74 @@ class GpuFlattenContinuityAndAudioOffsetTests(unittest.TestCase):
                 )
             )
 
+        # 5. CalibratedVAEWrapper wrapping an encode-only VAE must unwrap defensively and fall back cleanly.
+        class CalibratedVAEWrapper:
+            def __init__(self, inner):
+                self._vae = inner
+
+            def decode(self, latents):
+                return self._vae.decode(latents)
+
+        wrapped_encode_only = CalibratedVAEWrapper(encode_only_vae)
+        ctx_wrapped_fb = timeline_node.H3C_Timeline._load_gpu_flatten_context_frames(
+            self.folder, tl_single, manifest, 1, seg2, v2, 22, SIZE, SIZE, wrapped_encode_only
+        )
+        self.assertIsNotNone(ctx_wrapped_fb)
+        self.assertEqual(tuple(ctx_wrapped_fb.shape), (22, SIZE, SIZE, 3))
+        self.assertGreater(float(ctx_wrapped_fb[..., 0].mean()), 0.7)
+        self.assertLess(float(ctx_wrapped_fb[..., 2].mean()), 0.3)
+
+        # 6. Failing vae.decode (exception or None) falls back to clean pred MP4, and returns None for post-processed pred.
+        class _FailingDecodeVAE:
+            def decode(self, latents):
+                raise RuntimeError("CUDA out of memory")
+
+        class _NoneDecodeVAE:
+            def decode(self, latents):
+                return None
+
+        for bad_vae in (_FailingDecodeVAE(), _NoneDecodeVAE()):
+            ctx_bad_clean = timeline_node.H3C_Timeline._load_gpu_flatten_context_frames(
+                self.folder, tl_single, manifest, 1, seg2, v2, 22, SIZE, SIZE, bad_vae
+            )
+            self.assertIsNotNone(ctx_bad_clean)
+            self.assertEqual(tuple(ctx_bad_clean.shape), (22, SIZE, SIZE, 3))
+            self.assertGreater(float(ctx_bad_clean[..., 0].mean()), 0.7)
+            self.assertLess(float(ctx_bad_clean[..., 2].mean()), 0.3)
+
+            with mock.patch("av.open", side_effect=AssertionError("post-processed MP4 must not be opened")):
+                self.assertIsNone(
+                    timeline_node.H3C_Timeline._load_gpu_flatten_context_frames(
+                        self.folder, tl_mt, mt_interp, 2, seg_b, v2, 22, SIZE, SIZE, bad_vae
+                    )
+                )
+
+        # 7. InterruptProcessingException from vae.decode must be re-raised, not swallowed.
+        import sys
+        import types
+        class _FakeInterrupt(Exception):
+            pass
+
+        class _InterruptDecodeVAE:
+            def decode(self, latents):
+                raise _FakeInterrupt("cancelled")
+
+        fake_mm = types.SimpleNamespace(InterruptProcessingException=_FakeInterrupt)
+        fake_comfy = types.SimpleNamespace(model_management=fake_mm)
+        with mock.patch.dict(sys.modules, {"comfy": fake_comfy, "comfy.model_management": fake_mm}):
+            with self.assertRaises(_FakeInterrupt):
+                timeline_node.H3C_Timeline._load_gpu_flatten_context_frames(
+                    self.folder, tl_single, manifest, 1, seg2, v2, 22, SIZE, SIZE, _InterruptDecodeVAE()
+                )
+
+        # 8. Decoded pixels outside [0.0, 1.0] are detached and clamped to sRGB bounds.
+        fake_vae_oob = _FakeVideoVAE(fill=0.77, decode_fill=1.75)
+        ctx_clamped = timeline_node.H3C_Timeline._load_gpu_flatten_context_frames(
+            self.folder, tl_single, manifest, 1, seg2, v2, 22, SIZE, SIZE, fake_vae_oob
+        )
+        self.assertFalse(ctx_clamped.requires_grad)
+        self.assertTrue(torch.allclose(ctx_clamped, torch.ones_like(ctx_clamped)))
+
     def test_gpu_flatten_on_grid_trim_out_ctx_zero_fallback_zero_pads_audio_tail(self):
         # On-grid trim_out=34 on clip2_played=51 (ctx=22 -> clip_end_l=56 on 17k+5 grid) with visual-only spatial_mask
         # yields needs_audio_vae=False. Missing overlap forces out_ctx=0 -> visible=34, grid_frames=39.
