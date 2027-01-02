@@ -528,6 +528,41 @@ def node_weights_fingerprint(class_type: str, inputs: dict[str, Any]):
     return validation.safe_fingerprint(_compute)
 
 
+def preflight_active_weight_kinds(
+    class_type: str,
+    inputs: dict[str, Any],
+) -> frozenset[str]:
+    """Return active ``NodeWeightSpec.kind`` values for preflight ``validate_inputs`` gating.
+
+    Reads ``NODE_WEIGHT_SPECS`` using ``continues=True``, ``include_invalid=True``, and
+    ``treat_none_as_link=True`` so disabled (``False``) or zero-strength (``<= 0.0``)
+    branches skip weight resolution while active branches and linked ``None`` inputs
+    remain active. Path/filename inputs are treated as linked here so preflight callers
+    avoid redundant filesystem checks and keep their own ``require_exists=True`` /
+    explicit-path confinement validators.
+    """
+    specs = NODE_WEIGHT_SPECS.get(class_type, ())
+    if not specs:
+        return frozenset()
+    active: list[str] = []
+    for spec in specs:
+        spec_inputs = dict(inputs)
+        if spec.path_input is not None:
+            spec_inputs[spec.path_input] = None
+        if spec.filename_input is not None:
+            spec_inputs[spec.filename_input] = None
+        bw = resolve_node_weight(
+            spec,
+            spec_inputs,
+            continues=True,
+            include_invalid=True,
+            treat_none_as_link=True,
+        )
+        if bw is not None and bw.invalid_input is None:
+            active.append(spec.kind)
+    return frozenset(active)
+
+
 def is_link(value: Any) -> bool:
     """Return True if `value` is a ComfyUI prompt link `[node_id, slot]`."""
     return (

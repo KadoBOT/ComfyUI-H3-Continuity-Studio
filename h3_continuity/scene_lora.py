@@ -2640,8 +2640,9 @@ class H3C_SceneMemoryLoRA(io.ComfyNode):
         lora_path=None,
         **kwargs,
     ):
-        from . import validation
+        from . import continuity_resolution, validation
         checks = [
+            validation.validate_bool(enabled, label="enabled", node=WHO),
             validation.validate_float_range(strength, label="strength", min_value=0.0, max_value=MAX_STRENGTH, node=WHO),
             validation.validate_int_range(rank, label="rank", min_value=MIN_RANK, max_value=MAX_RANK, node=WHO),
             validation.validate_int_range(steps, label="steps", min_value=MIN_STEPS, max_value=MAX_STEPS, node=WHO),
@@ -2649,14 +2650,21 @@ class H3C_SceneMemoryLoRA(io.ComfyNode):
             validation.validate_choice(targets, tuple(TARGET_PRESETS.keys()), label="targets", node=WHO),
             validation.validate_int_range(spatial_crop, label="spatial_crop", min_value=0, max_value=256, node=WHO),
         ]
-        if blocks is not None:
+        active_kinds = continuity_resolution.preflight_active_weight_kinds(
+            "H3C_SceneMemoryLoRA",
+            {
+                "enabled": enabled,
+                "strength": strength,
+            },
+        )
+        if blocks is not None and "scene_lora" in active_kinds:
             checks.append(validation.validate_callable(parse_blocks, blocks))
         if spatial_crop is not None and not isinstance(spatial_crop, bool) and isinstance(spatial_crop, int) and spatial_crop > 0 and spatial_crop % 2 != 0:
             checks.append(f"{WHO}: spatial_crop must be 0 or an even integer, got {spatial_crop}.")
         if lora_path is not None:
             if not isinstance(lora_path, str):
                 checks.append(f"{WHO}: lora_path must be a string.")
-            elif "\x00" in lora_path or lora_path.strip():
+            elif "scene_lora" in active_kinds and ("\x00" in lora_path or lora_path.strip()):
                 checks.append(validation.validate_callable(_resolve_explicit_lora_path, lora_path))
         return validation.first_error(*checks)
 

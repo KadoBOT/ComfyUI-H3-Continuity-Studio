@@ -2078,8 +2078,20 @@ if _comfy_io is not None:
             seam_scoped=None,
             **kwargs,
         ):
-            from . import validation
+            from . import continuity_resolution, validation
             checks = [
+                validation.validate_bool(
+                    enable_vae_calibrator, label="enable_vae_calibrator",
+                    node=LEARNED_CONTINUITY_WHO,
+                ),
+                validation.validate_bool(
+                    enable_seam_lora, label="enable_seam_lora",
+                    node=LEARNED_CONTINUITY_WHO,
+                ),
+                validation.validate_bool(
+                    seam_scoped, label="seam_scoped",
+                    node=LEARNED_CONTINUITY_WHO,
+                ),
                 validation.validate_float_range(
                     calibrator_blend, label="calibrator_blend", min_value=0.0, max_value=1.0,
                     node=LEARNED_CONTINUITY_WHO,
@@ -2089,10 +2101,20 @@ if _comfy_io is not None:
                     node=LEARNED_CONTINUITY_WHO,
                 ),
             ]
+            active_kinds = continuity_resolution.preflight_active_weight_kinds(
+                "H3C_LearnedContinuity",
+                {
+                    "enable_vae_calibrator": enable_vae_calibrator,
+                    "calibrator_blend": calibrator_blend,
+                    "enable_seam_lora": enable_seam_lora,
+                    "seam_lora_strength": seam_lora_strength,
+                    "seam_scoped": seam_scoped,
+                },
+            )
             if calibrator_weights is not None:
                 if not isinstance(calibrator_weights, str):
                     checks.append(f"{LEARNED_CONTINUITY_WHO}: calibrator_weights must be a string.")
-                elif calibrator_weights.strip():
+                elif "vae_calibrator" in active_kinds and calibrator_weights.strip():
                     checks.append(
                         validation.validate_callable(
                             _resolve_weight_file,
@@ -2104,7 +2126,7 @@ if _comfy_io is not None:
             if lora_weights is not None:
                 if not isinstance(lora_weights, str):
                     checks.append(f"{LEARNED_CONTINUITY_WHO}: lora_weights must be a string.")
-                elif lora_weights.strip():
+                elif "seam_lora" in active_kinds and lora_weights.strip():
                     checks.append(
                         validation.validate_callable(
                             _resolve_weight_file,
@@ -2299,8 +2321,20 @@ if _comfy_io is not None:
             audio_stabilizer_strength=None,
             **kwargs,
         ):
-            from . import validation
+            from . import continuity_resolution, validation
             checks = [
+                validation.validate_bool(
+                    enable_seam_adapter, label="enable_seam_adapter",
+                    node=SEAM_POLISH_WHO,
+                ),
+                validation.validate_bool(
+                    enable_phase_deflicker, label="enable_phase_deflicker",
+                    node=SEAM_POLISH_WHO,
+                ),
+                validation.validate_bool(
+                    enable_audio_stabilizer, label="enable_audio_stabilizer",
+                    node=SEAM_POLISH_WHO,
+                ),
                 validation.validate_float_range(
                     seam_adapter_strength, label="seam_adapter_strength", min_value=0.0, max_value=1.0,
                     node=SEAM_POLISH_WHO,
@@ -2314,10 +2348,17 @@ if _comfy_io is not None:
                     node=SEAM_POLISH_WHO,
                 ),
             ]
+            active_kinds = continuity_resolution.preflight_active_weight_kinds(
+                "H3C_SeamLatentPolish",
+                {
+                    "enable_seam_adapter": enable_seam_adapter,
+                    "seam_adapter_strength": seam_adapter_strength,
+                },
+            )
             if adapter_weights is not None:
                 if not isinstance(adapter_weights, str):
                     checks.append(f"{SEAM_POLISH_WHO}: adapter_weights must be a string.")
-                elif adapter_weights.strip():
+                elif "seam_adapter" in active_kinds and adapter_weights.strip():
                     checks.append(
                         validation.validate_callable(
                             _resolve_weight_file,

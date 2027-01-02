@@ -39,6 +39,15 @@ def validate_callable(fn, *args, **kwargs) -> str | None:
     return None
 
 
+def validate_bool(value, *, label: str, node: str = "") -> str | None:
+    """Validate that ``value`` is a boolean (or ``None`` for a linked/omitted input)."""
+    if value is None:
+        return None
+    if not isinstance(value, bool):
+        return f"{_prefix(node)}{label} must be a boolean; got {value!r}."
+    return None
+
+
 def validate_choice(value, options, *, label: str, node: str = "") -> str | None:
     """Validate that ``value`` is one of ``options``."""
     if value is None:
