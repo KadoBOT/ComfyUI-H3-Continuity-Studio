@@ -1157,4 +1157,399 @@ test('Compact view custom speed input rejects empty, zero, negative, and NaN wit
   }
 });
 
+test('centralized timeline-space trim & slip helpers handle retimed, reversed, tracks-mode, and frozen clips', () => {
+  const state = model.parseState(JSON.stringify({
+    version: 1,
+    requires: ['clip-edits-1'],
+    boxes: [
+      { id: 'fwd1', frames: 60, exact: true, trim_in: 10, trim_out: 40, prompt: 'Forward 1x' },
+      { id: 'fwd2', frames: 60, exact: true, cut: true, trim_in: 10, trim_out: 40, speed: 2.0, prompt: 'Forward 2x' },
+      { id: 'slow', frames: 60, exact: true, cut: true, trim_in: 10, trim_out: 40, speed: 0.5, prompt: 'Slow 0.5x' },
+      { id: 'rev2', frames: 60, exact: true, cut: true, trim_in: 20, trim_out: 50, speed: 2.0, reverse: true, prompt: 'Reversed 2x' },
+      {
+        id: 'frz',
+        frames: 60,
+        exact: true,
+        cut: true,
+        trim_in: 20,
+        trim_out: 50,
+        speed: 2.0,
+        reverse: true,
+        freeze: { source_take: 'T1', source_frame: 0, frames: 60 },
+        prompt: 'Frozen with stale retime',
+      },
+    ],
+  }));
+
+  // 1. visualEdgeTrimBounds
+  const bFwd = model.visualEdgeTrimBounds(state, 0);
+  assert.deepEqual(bFwd.left, { field: 'trim_in', min: 0, max: 39, value: 10 });
+  assert.deepEqual(bFwd.right, { field: 'trim_out', min: 11, max: 60, value: 40 });
+
+  const bRev = model.visualEdgeTrimBounds(state, 3);
+  assert.equal(bRev.speed, 2.0);
+  assert.equal(bRev.reverse, true);
+  assert.equal(bRev.visible, 15);
+  assert.deepEqual(bRev.left, { field: 'trim_out', min: 0, max: 39, value: 10 });
+  assert.deepEqual(bRev.right, { field: 'trim_in', min: 11, max: 60, value: 40 });
+
+  const bFrz = model.visualEdgeTrimBounds(state, 4);
+  assert.equal(bFrz.speed, 1);
+  assert.equal(bFrz.reverse, false);
+  assert.deepEqual(bFrz.left, { field: 'trim_in', min: 0, max: 49, value: 20 });
+  assert.deepEqual(bFrz.right, { field: 'trim_out', min: 21, max: 60, value: 50 });
+
+  // 2. visualEdgeValueToTrimArgs & trimClipVisualEdgeValue on reversed clip
+  const leftMapped = model.visualEdgeValueToTrimArgs(state, 3, 'left', 15); // +5 visual inward -> trim_out = 45
+  assert.equal(leftMapped.field, 'trim_out');
+  assert.equal(leftMapped.value, 45);
+  assert.equal(leftMapped.changed, true);
+  assert.deepEqual(leftMapped.trimArgs, { trim_out: 45 });
+  assert.equal(model.visualEdgeValueToTrimArgs(state, 3, 'left', Number.NaN).changed, false);
+
+  const rightMapped = model.visualEdgeValueToTrimArgs(state, 3, 'right', 35); // -5 visual inward -> trim_in = 25
+  assert.equal(rightMapped.field, 'trim_in');
+  assert.equal(rightMapped.value, 25);
+  assert.deepEqual(rightMapped.trimArgs, { trim_in: 25 });
+
+  // 3. visualEdgeDeltaToTrimArgs & trimClipByTimelineDelta
+  const revLeftDelta = model.visualEdgeDeltaToTrimArgs(state, 3, 'left', 5); // +5 vis * 2x = +10 src -> trim_out 50 -> 40
+  assert.equal(revLeftDelta.field, 'trim_out');
+  assert.equal(revLeftDelta.sourceDelta, 10);
+  assert.equal(revLeftDelta.value, 40);
+  assert.equal(revLeftDelta.visible, 10);
+  assert.deepEqual(revLeftDelta.trimArgs, { trim_out: 40 });
+
+  const revRightDelta = model.visualEdgeDeltaToTrimArgs(state, 3, 'right', -5); // -5 vis * 2x = -10 src -> trim_in 20 -> 30
+  assert.equal(revRightDelta.field, 'trim_in');
+  assert.equal(revRightDelta.sourceDelta, -10);
+  assert.equal(revRightDelta.value, 30);
+  assert.equal(revRightDelta.visible, 10);
+  assert.deepEqual(revRightDelta.trimArgs, { trim_in: 30 });
+
+  // Boundary overflow detection for generative extend
+  const revLeftOverflow = model.visualEdgeDeltaToTrimArgs(state, 3, 'left', -10); // -20 src -> trim_out 70 -> overflow +10
+  assert.equal(revLeftOverflow.rawOverflow, 10);
+  assert.equal(revLeftOverflow.value, 60);
+
+  // Frozen clip trims at 1x forward speed without reverse inversion
+  const frzLeftDelta = model.visualEdgeDeltaToTrimArgs(state, 4, 'left', 5);
+  assert.equal(frzLeftDelta.field, 'trim_in');
+  assert.equal(frzLeftDelta.value, 25);
+  assert.equal(frzLeftDelta.visible, 25);
+
+  // 4. timelineDeltaToSlipSourceDelta & slipClipByTimelineDelta
+  assert.equal(model.timelineDeltaToSlipSourceDelta(state, 0, 5), 5);
+  assert.equal(model.timelineDeltaToSlipSourceDelta(state, 1, 5), 10);
+  assert.equal(model.timelineDeltaToSlipSourceDelta(state, 2, 6), 3);
+  assert.equal(model.timelineDeltaToSlipSourceDelta(state, 3, 5), -10);
+  assert.equal(Object.is(model.timelineDeltaToSlipSourceDelta(state, 3, 0), 0), true);
+  assert.equal(model.timelineDeltaToSlipSourceDelta(state, 4, 5), 5);
+
+  const slipRev = model.slipClipByTimelineDelta(state, 3, 5);
+  assert.deepEqual(slipRev, { trim_in: 10, trim_out: 40, delta: -10 });
+  assert.equal(model.visibleFrames(state, 3), 15);
+  assert.equal(state.boxes[3].frames, 60);
+
+  // Clamps within [0, rendered)
+  const slipRevClamp = model.slipClipByTimelineDelta(state, 3, 20);
+  assert.deepEqual(slipRevClamp, { trim_in: 0, trim_out: 30, delta: -10 });
+
+  // Frozen clip slips at 1x forward speed
+  const slipFrz = model.slipClipByTimelineDelta(state, 4, 5);
+  assert.deepEqual(slipFrz, { trim_in: 25, trim_out: 55, delta: 5 });
+
+  // 5. Tracks-mode neighbor headroom clamps visual bounds on reversed clip
+  const tState = model.parseState(JSON.stringify({
+    version: 1,
+    requires: ['clip-edits-1', 'timeline-tracks-1'],
+    tracks: [{ id: 't1', name: 'V1', type: 'video' }],
+    boxes: [
+      { id: 'a', track: 't1', start: 0, frames: 20, exact: true, prompt: 'Left neighbor' },
+      { id: 'b', track: 't1', start: 25, frames: 60, exact: true, cut: true, trim_in: 20, trim_out: 50, speed: 2.0, reverse: true, prompt: 'Middle rev2x' },
+      { id: 'c', track: 't1', start: 44, frames: 20, exact: true, cut: true, prompt: 'Right neighbor' },
+    ],
+  }));
+  // b occupies [25, 40): left headroom = 5 vis -> 10 src -> maxOut = min(60, 50+10) = 60; right headroom = 4 vis -> 8 src -> minIn = max(0, 20-8) = 12
+  const tb = model.visualEdgeTrimBounds(tState, 1);
+  assert.equal(tb.maxOut, 60);
+  assert.equal(tb.minIn, 12);
+  assert.deepEqual(tb.left, { field: 'trim_out', min: 0, max: 39, value: 10 });
+  assert.deepEqual(tb.right, { field: 'trim_in', min: 11, max: 48, value: 40 });
+});
+
+function makePointerEvent(type, props = {}) {
+  return {
+    type,
+    button: 0,
+    pointerId: 1,
+    clientX: 0,
+    clientY: 0,
+    shiftKey: false,
+    altKey: false,
+    ctrlKey: false,
+    metaKey: false,
+    preventDefault() {},
+    stopPropagation() {},
+    ...props,
+  };
+}
+
+function makeKeyEvent(key, props = {}) {
+  return {
+    type: 'keydown',
+    key,
+    shiftKey: false,
+    altKey: false,
+    ctrlKey: false,
+    metaKey: false,
+    preventDefault() {},
+    stopPropagation() {},
+    ...props,
+  };
+}
+
+function findNodes(root, pred, out = []) {
+  if (!root) return out;
+  if (pred(root)) out.push(root);
+  for (const child of root.children ?? []) findNodes(child, pred, out);
+  return out;
+}
+
+test('Compact Timeline pointer trim + right-edge snap, keyboard trim, and slip drag on 2x reversed and frozen clips', () => {
+  const { editor, history, events } = setupCompactEditor({
+    version: 1,
+    requires: ['clip-edits-1'],
+    boxes: [
+      { id: 'rev2', frames: 60, exact: true, speed: 2.0, reverse: true, prompt: 'Reversed 2x' },
+      {
+        id: 'frz',
+        frames: 60,
+        exact: true,
+        cut: true,
+        trim_in: 20,
+        trim_out: 50,
+        speed: 2.0,
+        reverse: true,
+        freeze: { source_take: 'T1', source_frame: 0, frames: 60 },
+        prompt: 'Frozen',
+      },
+    ],
+  });
+  editor.setStatus({
+    ok: true,
+    boxes: [
+      { id: 'rev2', status: 'done', has_video: true, frames: 60 },
+      { id: 'frz', status: 'done', has_video: true, frames: 60 },
+    ],
+  });
+  const span = editor.defaultSpan();
+  editor.trackEl.getBoundingClientRect = () => ({ left: 0, top: 0, right: span, bottom: 54, width: span, height: 54 });
+  editor.trackEl.setPointerCapture ??= () => {};
+  editor.trackEl.releasePointerCapture ??= () => {};
+
+  // 1. Right-edge pointer trim on 2x reversed clip snaps to playhead at frame 25 (zero drift from visibleFrames = 30)
+  editor.playheadFrame = 25;
+  events.length = 0;
+  let rightHandles = findNodes(editor.trackEl, (n) => n.dataset?.trimEdge === 'right');
+  rightHandles[0].dispatchEvent(makePointerEvent('pointerdown', { clientX: 30, pointerId: 1 }));
+  // Dragging -3 px (to frame 27) is within 10-frame snap tolerance of playhead 25 -> snaps to 25 (delta = -5 vis -> trim_in = +10)
+  editor.trackEl.dispatchEvent(makePointerEvent('pointermove', { clientX: 27, pointerId: 1 }));
+  editor.trackEl.dispatchEvent(makePointerEvent('pointerup', { clientX: 27, pointerId: 1 }));
+  assert.equal(editor.state.boxes[0].trim_in, 10, 'Right-edge snap at 25 must set trim_in=10 on 2x reversed clip');
+  assert.equal(editor.state.boxes[0].trim_out, undefined);
+  assert.equal(model.visibleFrames(editor.state, 0), 25);
+  assert.equal(editor.state.boxes[0].frames, 60);
+  assert.deepEqual(events.filter((e) => e === 'undoStep' || e === 'commit'), ['undoStep', 'commit', 'undoStep']);
+
+  // 2. Left-edge pointer trim right by +5 visible frames -> trims trim_out from 60 to 50 (not inverted!)
+  let leftHandles = findNodes(editor.trackEl, (n) => n.dataset?.trimEdge === 'left');
+  leftHandles[0].dispatchEvent(makePointerEvent('pointerdown', { clientX: 0, pointerId: 2 }));
+  editor.trackEl.dispatchEvent(makePointerEvent('pointermove', { clientX: 5, pointerId: 2, altKey: true }));
+  editor.trackEl.dispatchEvent(makePointerEvent('pointerup', { clientX: 5, pointerId: 2, altKey: true }));
+  assert.equal(editor.state.boxes[0].trim_in, 10);
+  assert.equal(editor.state.boxes[0].trim_out, 50);
+  assert.equal(model.visibleFrames(editor.state, 0), 20);
+
+  // 3. Accessible slider bounds & keyboard Arrow / Shift+Arrow on reversed clip
+  leftHandles = findNodes(editor.trackEl, (n) => n.dataset?.trimEdge === 'left');
+  rightHandles = findNodes(editor.trackEl, (n) => n.dataset?.trimEdge === 'right');
+  // Clip 0 is [10, 50) of 60 reversed -> visual left = 60 - 50 = 10 in [0, 49]; visual right = 60 - 10 = 50 in [11, 60]
+  assert.equal(leftHandles[0].getAttribute('aria-valuemin'), '0');
+  assert.equal(leftHandles[0].getAttribute('aria-valuemax'), '49');
+  assert.equal(leftHandles[0].getAttribute('aria-valuenow'), '10');
+  assert.equal(rightHandles[0].getAttribute('aria-valuemin'), '11');
+  assert.equal(rightHandles[0].getAttribute('aria-valuemax'), '60');
+  assert.equal(rightHandles[0].getAttribute('aria-valuenow'), '50');
+
+  // ArrowRight on left handle trims visual left edge inward (trim_out 50 -> 49)
+  leftHandles[0].dispatchEvent(makeKeyEvent('ArrowRight'));
+  assert.equal(editor.state.boxes[0].trim_out, 49);
+  // Shift+ArrowRight on left handle (no left neighbor) coarse-trims visual left edge inward (trim_out 49 -> 39)
+  leftHandles = findNodes(editor.trackEl, (n) => n.dataset?.trimEdge === 'left');
+  leftHandles[0].dispatchEvent(makeKeyEvent('ArrowRight', { shiftKey: true }));
+  assert.equal(editor.state.boxes[0].trim_out, 39);
+
+  // ArrowLeft on right handle trims visual right edge inward (trim_in 10 -> 11)
+  rightHandles = findNodes(editor.trackEl, (n) => n.dataset?.trimEdge === 'right');
+  rightHandles[0].dispatchEvent(makeKeyEvent('ArrowLeft'));
+  assert.equal(editor.state.boxes[0].trim_in, 11);
+
+  // 4. Slip drag on 2x reversed clip: [20, 50) + 5 visible frames -> [10, 40) (-10 source frames)
+  editor.state.boxes[0].trim_in = 20;
+  editor.state.boxes[0].trim_out = 50;
+  editor.commit();
+  const slipSpan = editor.defaultSpan();
+  editor.trackEl.getBoundingClientRect = () => ({ left: 0, top: 0, right: slipSpan, bottom: 54, width: slipSpan, height: 54 });
+  const boxEls = findNodes(editor.trackEl, (n) => n.classList?.contains?.('h3ct-box'));
+  boxEls[0].dispatchEvent(makePointerEvent('pointerdown', { clientX: 10, shiftKey: true, pointerId: 3, target: boxEls[0] }));
+  editor.trackEl.dispatchEvent(makePointerEvent('pointermove', { clientX: 15, shiftKey: true, pointerId: 3 }));
+  editor.trackEl.dispatchEvent(makePointerEvent('pointerup', { clientX: 15, shiftKey: true, pointerId: 3 }));
+  assert.equal(editor.state.boxes[0].trim_in, 10);
+  assert.equal(editor.state.boxes[0].trim_out, 40);
+  assert.equal(model.visibleFrames(editor.state, 0), 15);
+
+  // Undo restores pre-slip bounds
+  assert.equal(history.undo(), true);
+  assert.equal(editor.state.boxes[0].trim_in, 20);
+  assert.equal(editor.state.boxes[0].trim_out, 50);
+
+  // 5. Frozen clip slips at 1x forward speed (+5 visible frames -> [25, 55))
+  const frzSpan = editor.defaultSpan();
+  editor.trackEl.getBoundingClientRect = () => ({ left: 0, top: 0, right: frzSpan, bottom: 54, width: frzSpan, height: 54 });
+  const frzBoxEls = findNodes(editor.trackEl, (n) => n.classList?.contains?.('h3ct-box'));
+  frzBoxEls[1].dispatchEvent(makePointerEvent('pointerdown', { clientX: 40, shiftKey: true, pointerId: 4, target: frzBoxEls[1] }));
+  editor.trackEl.dispatchEvent(makePointerEvent('pointermove', { clientX: 45, shiftKey: true, pointerId: 4 }));
+  editor.trackEl.dispatchEvent(makePointerEvent('pointerup', { clientX: 45, shiftKey: true, pointerId: 4 }));
+  assert.equal(editor.state.boxes[1].trim_in, 25);
+  assert.equal(editor.state.boxes[1].trim_out, 55);
+});
+
+test('TrackEditor pointer trim, keyboard trim, accessible slider bounds, and slip drag on 2x reversed and frozen clips', () => {
+  const { editor } = setupCompactEditor({
+    version: 1,
+    requires: ['clip-edits-1', 'timeline-tracks-1'],
+    tracks: [{ id: 't1', name: 'V1', type: 'video' }],
+    boxes: [
+      { id: 'rev2', track: 't1', start: 10, frames: 60, exact: true, speed: 2.0, reverse: true, prompt: 'Reversed 2x' },
+      {
+        id: 'frz',
+        track: 't1',
+        start: 80,
+        frames: 60,
+        exact: true,
+        cut: true,
+        trim_in: 20,
+        trim_out: 50,
+        speed: 2.0,
+        reverse: true,
+        freeze: { source_take: 'T1', source_frame: 0, frames: 60 },
+        prompt: 'Frozen',
+      },
+    ],
+  });
+  editor.setStatus({
+    ok: true,
+    boxes: [
+      { id: 'rev2', status: 'done', has_video: true, frames: 60 },
+      { id: 'frz', status: 'done', has_video: true, frames: 60 },
+    ],
+  });
+  editor.trackEditor.expanded = true;
+  const span = 140;
+  editor.trackEditor.render(span);
+
+  const wireLaneRects = () => {
+    const bodies = findNodes(editor.trackEditor.root, (n) => n.classList?.contains?.('h3ct-track-body'));
+    for (const b of bodies) {
+      b.getBoundingClientRect = () => ({ left: 0, top: 0, right: editor.trackEditor.span, bottom: 48, width: editor.trackEditor.span, height: 48 });
+    }
+    const items = findNodes(
+      editor.trackEditor.root,
+      (n) => Boolean(n.dataset?.boxId) && !n.classList?.contains?.('is-combined-preview'),
+    );
+    for (const it of items) {
+      it.setPointerCapture ??= () => {};
+      it.releasePointerCapture ??= () => {};
+    }
+    return items;
+  };
+
+  // 1. Pointer trim left handle right by +5 visible frames on 2x reversed clip (start 10 -> 15, trim_out 60 -> 50)
+  let items = wireLaneRects();
+  let leftH = findNodes(items[0], (n) => n.dataset?.trimEdge === 'left')[0];
+  leftH.dispatchEvent(makePointerEvent('pointerdown', { clientX: 10, pointerId: 11 }));
+  items[0].dispatchEvent(makePointerEvent('pointermove', { clientX: 15, pointerId: 11, altKey: true }));
+  items[0].dispatchEvent(makePointerEvent('pointerup', { clientX: 15, pointerId: 11, altKey: true }));
+  assert.equal(editor.state.boxes[0].trim_out, 50);
+  assert.equal(editor.state.boxes[0].start, 15);
+  assert.equal(model.visibleFrames(editor.state, 0), 25);
+
+  // 2. Pointer trim right handle left by -5 visible frames (trim_in 0 -> 10, start stays 15)
+  items = wireLaneRects();
+  let rightH = findNodes(items[0], (n) => n.dataset?.trimEdge === 'right')[0];
+  rightH.dispatchEvent(makePointerEvent('pointerdown', { clientX: 40, pointerId: 12 }));
+  items[0].dispatchEvent(makePointerEvent('pointermove', { clientX: 35, pointerId: 12, altKey: true }));
+  items[0].dispatchEvent(makePointerEvent('pointerup', { clientX: 35, pointerId: 12, altKey: true }));
+  assert.equal(editor.state.boxes[0].trim_in, 10);
+  assert.equal(editor.state.boxes[0].trim_out, 50);
+  assert.equal(editor.state.boxes[0].start, 15);
+  assert.equal(model.visibleFrames(editor.state, 0), 20);
+
+  // 3. Accessible slider bounds & keyboard Arrow / Shift+Arrow on reversed clip
+  items = wireLaneRects();
+  leftH = findNodes(items[0], (n) => n.dataset?.trimEdge === 'left')[0];
+  rightH = findNodes(items[0], (n) => n.dataset?.trimEdge === 'right')[0];
+  assert.equal(leftH.getAttribute('aria-valuemin'), '0');
+  assert.equal(leftH.getAttribute('aria-valuemax'), '49');
+  assert.equal(leftH.getAttribute('aria-valuenow'), '10');
+  assert.equal(rightH.getAttribute('aria-valuemin'), '11');
+  assert.equal(rightH.getAttribute('aria-valuemax'), '60');
+  assert.equal(rightH.getAttribute('aria-valuenow'), '50');
+
+  leftH.dispatchEvent(makeKeyEvent('ArrowRight'));
+  assert.equal(editor.state.boxes[0].trim_out, 49);
+  items = wireLaneRects();
+  leftH = findNodes(items[0], (n) => n.dataset?.trimEdge === 'left')[0];
+  leftH.dispatchEvent(makeKeyEvent('ArrowRight', { shiftKey: true }));
+  assert.equal(editor.state.boxes[0].trim_out, 39);
+
+  items = wireLaneRects();
+  rightH = findNodes(items[0], (n) => n.dataset?.trimEdge === 'right')[0];
+  rightH.dispatchEvent(makeKeyEvent('ArrowLeft'));
+  assert.equal(editor.state.boxes[0].trim_in, 11);
+  items = wireLaneRects();
+  rightH = findNodes(items[0], (n) => n.dataset?.trimEdge === 'right')[0];
+  rightH.dispatchEvent(makeKeyEvent('ArrowLeft', { shiftKey: true }));
+  assert.equal(editor.state.boxes[0].trim_in, 21);
+
+  // 4. Slip drag on 2x reversed clip: [20, 50) + 5 visible frames -> [10, 40) with live slip badge
+  editor.state.boxes[0].trim_in = 20;
+  editor.state.boxes[0].trim_out = 50;
+  editor.state.boxes[0].start = 10;
+  editor.commit();
+  editor.trackEditor.render(span);
+  items = wireLaneRects();
+  items[0].dispatchEvent(makePointerEvent('pointerdown', { clientX: 20, shiftKey: true, pointerId: 13 }));
+  items[0].dispatchEvent(makePointerEvent('pointermove', { clientX: 25, shiftKey: true, pointerId: 13 }));
+  const slipBadge = findNodes(items[0], (n) => n.classList?.contains?.('h3ct-slip-preview'))[0];
+  assert.ok(slipBadge, 'TrackEditor slipDrag displays live slip preview badge');
+  assert.equal(slipBadge.dataset.slipDelta, '-10');
+  assert.equal(slipBadge.textContent, 'Slip -10f (f10–f40)');
+  items[0].dispatchEvent(makePointerEvent('pointerup', { clientX: 25, shiftKey: true, pointerId: 13 }));
+  assert.equal(editor.state.boxes[0].trim_in, 10);
+  assert.equal(editor.state.boxes[0].trim_out, 40);
+  assert.equal(editor.state.boxes[0].start, 10);
+  assert.equal(model.visibleFrames(editor.state, 0), 15);
+
+  // 5. Slip drag on frozen clip with stale speed/reverse slips at 1x forward (+5 vis -> +5 src)
+  items = wireLaneRects();
+  items[1].dispatchEvent(makePointerEvent('pointerdown', { clientX: 90, shiftKey: true, pointerId: 14 }));
+  items[1].dispatchEvent(makePointerEvent('pointermove', { clientX: 95, shiftKey: true, pointerId: 14 }));
+  items[1].dispatchEvent(makePointerEvent('pointerup', { clientX: 95, shiftKey: true, pointerId: 14 }));
+  assert.equal(editor.state.boxes[1].trim_in, 25);
+  assert.equal(editor.state.boxes[1].trim_out, 55);
+  assert.equal(editor.state.boxes[1].start, 80);
+});
+
 
