@@ -2995,6 +2995,62 @@ class LearnedContinuityTests(unittest.TestCase):
             self.assertIsNone(runner_ref())
             lc.clear_device_caches()
 
+    def test_custom_path_lru_caches_preserve_cpu_identity_device_replicas_and_wrapper_reuse(self) -> None:
+        lc.clear_weight_caches()
+        self.addCleanup(lc.clear_weight_caches)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            cal_path = lc.save_vae_calibrator_bundle(
+                lc.PhasePhotometricProjector(hidden_dim=16),
+                lc.H3LatentRoundtripCalibrator(hidden_channels=16),
+                path=tmp_dir / "custom_cal.safetensors",
+            )
+            adapter_path = lc.save_seam_transition_adapter(
+                lc.H3SeamTransitionAdapter(window_tokens=6, rank_channels=16),
+                path=tmp_dir / "custom_adapter.safetensors",
+            )
+            _, lora_path = self._make_mock_16proj_model_and_lora(tmp_dir, seed=409)
+
+            p1, c1 = lc.load_vae_roundtrip_calibrator(path=cal_path)
+            a1 = lc.load_seam_transition_adapter(path=adapter_path)
+            l1 = lc.load_seam_continuity_lora_tensors(path=lora_path)
+
+            with mock.patch.object(lc, "load_file", side_effect=AssertionError("unexpected disk read")):
+                p2, c2 = lc.load_vae_roundtrip_calibrator(path=cal_path)
+                a2 = lc.load_seam_transition_adapter(path=adapter_path)
+                l2 = lc.load_seam_continuity_lora_tensors(path=lora_path)
+            self.assertIs(p2, p1)
+            self.assertIs(c2, c1)
+            self.assertIs(a2, a1)
+            self.assertIs(l2, l1)
+
+            z_meta = torch.empty(1, 24, 12, 8, 8, device="meta")
+            _ = c1(z_meta, preserve_prefix_tokens=3)
+            _ = a1(z_meta, ctx_tok=5)
+            self.assertIn(c1, lc._DEVICE_REPLICAS)
+            self.assertIn(a1, lc._DEVICE_REPLICAS)
+
+            with mock.patch.object(lc.copy, "deepcopy", side_effect=AssertionError("unexpected deepcopy")):
+                _ = lc.load_vae_roundtrip_calibrator(path=cal_path)[1](z_meta, preserve_prefix_tokens=3)
+                _ = lc.load_seam_transition_adapter(path=adapter_path)(z_meta, ctx_tok=5)
+
+            raw_vae = SimpleNamespace(encode=lambda x: x, decode=lambda x: x)
+            w1 = lc.wrap_vae_with_calibrator(raw_vae, strength=0.8, abs_offset=0, path=cal_path)
+            with mock.patch.object(lc, "load_file", side_effect=AssertionError("unexpected disk read")):
+                w2 = lc.wrap_vae_with_calibrator(w1, strength=0.8, abs_offset=0, path=cal_path)
+            self.assertIs(w2, w1)
+
+            lc.save_vae_calibrator_bundle(
+                lc.PhasePhotometricProjector(hidden_dim=16),
+                lc.H3LatentRoundtripCalibrator(hidden_channels=16),
+                path=cal_path,
+            )
+            w3 = lc.wrap_vae_with_calibrator(w1, strength=0.8, abs_offset=0, path=cal_path)
+            self.assertIsNot(w3, w1)
+            self.assertIs(w3._vae, raw_vae)
+            self.assertIsNot(w3._calibrator, w1._calibrator)
+
     def test_apply_seam_continuity_lora_outer_sample_clears_cache_on_completion_and_error(self) -> None:
         import copy
         import types

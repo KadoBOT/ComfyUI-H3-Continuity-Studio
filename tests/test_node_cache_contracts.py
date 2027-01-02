@@ -1927,14 +1927,23 @@ class NodeFingerprintAndNotIdempotentBehaviorTest(unittest.TestCase):
             self.assertEqual(pair_2[1].sd["w"].payload, b"cal-v2-retrained")
             self.assertEqual(len(load_calls), 2)
 
-            # Explicit path override stays uncached
+            # Explicit path matching default file hits the stat-keyed cache
             pair_explicit = lc.load_vae_roundtrip_calibrator(path=cal_file)
-            self.assertIsNot(pair_explicit[1], pair_2[1])
+            self.assertIs(pair_explicit[0], pair_2[0])
+            self.assertIs(pair_explicit[1], pair_2[1])
+            self.assertEqual(len(load_calls), 2)
+
+            # use_cache=False bypasses cache reads and writes without replacing the cached entry
+            pair_uncached = lc.load_vae_roundtrip_calibrator(path=cal_file, use_cache=False)
+            self.assertIsNot(pair_uncached[1], pair_2[1])
+            self.assertEqual(len(load_calls), 3)
+            self.assertIs(lc.load_vae_roundtrip_calibrator(path=cal_file)[1], pair_2[1])
             self.assertEqual(len(load_calls), 3)
 
             # save_vae_calibrator_bundle invalidates cached calibrator slot
             lc.save_vae_calibrator_bundle(_FakeProjector(), _FakeCalibrator())
             self.assertIsNone(lc._CACHED_CALIBRATOR_PAIR)
+            self.assertEqual(len(lc._CALIBRATOR_CACHE), 0)
             pair_3 = lc.load_vae_roundtrip_calibrator()
             self.assertIsNot(pair_3[1], pair_2[1])
             self.assertEqual(len(load_calls), 4)
@@ -1953,6 +1962,7 @@ class NodeFingerprintAndNotIdempotentBehaviorTest(unittest.TestCase):
 
             lc.save_seam_transition_adapter(_FakeAdapter())
             self.assertIsNone(lc._CACHED_SEAM_ADAPTER)
+            self.assertEqual(len(lc._SEAM_ADAPTER_CACHE), 0)
             adapter_3 = lc.load_seam_transition_adapter()
             self.assertIsNot(adapter_3, adapter_2)
             self.assertEqual(len(load_calls), 7)
@@ -1985,6 +1995,279 @@ class NodeFingerprintAndNotIdempotentBehaviorTest(unittest.TestCase):
             lora_3 = lc.load_seam_continuity_lora_tensors()
             self.assertIsNot(lora_3, lora_2b)
             self.assertEqual(len(load_calls), 11)
+
+    def test_learned_continuity_custom_path_lru_cache_replicas_and_wrapper_reuse(self):
+        lc = self.learned_continuity
+        lc.clear_weight_caches()
+        self.addCleanup(lc.clear_weight_caches)
+
+        weights_dir = Path(self.tmp) / "custom_weights"
+        weights_dir.mkdir(parents=True, exist_ok=True)
+        cal_a = weights_dir / "custom_cal_a.safetensors"
+        cal_b = weights_dir / "custom_cal_b.safetensors"
+        adapter_a = weights_dir / "custom_adapter_a.safetensors"
+        lora_a = weights_dir / "custom_lora_a.safetensors"
+        cal_a.write_bytes(b"cal-a-v1")
+        cal_b.write_bytes(b"cal-b-v1")
+        adapter_a.write_bytes(b"adapter-a-v1")
+        lora_a.write_bytes(b"lora-a-v1")
+
+        class _FakeParam:
+            def __init__(self, device):
+                self.device = device
+
+        class _FakeTensor:
+            def __init__(self, payload: bytes):
+                self.payload = payload
+                self.shape = (4,)
+
+            def detach(self):
+                return self
+
+            def float(self):
+                return self
+
+            def cpu(self):
+                return self
+
+            def contiguous(self):
+                return self
+
+        class _FakeModule:
+            def __init__(self):
+                self.sd = None
+                self._device = "cpu"
+
+            def load_state_dict(self, sd, strict=True):
+                self.sd = sd
+
+            def state_dict(self):
+                return {"w": _FakeTensor(b"saved")}
+
+            def parameters(self):
+                return [_FakeParam(self._device)]
+
+            def buffers(self):
+                return []
+
+            def to(self, device):
+                self._device = device
+                return self
+
+            def eval(self):
+                return self
+
+        class _FakeProjector(_FakeModule):
+            def __init__(self, hidden_dim=48):
+                super().__init__()
+                self.hidden_dim = hidden_dim
+
+            def refresh_pinv(self):
+                pass
+
+        class _FakeCalibrator(_FakeModule):
+            def __init__(self, hidden_channels=64):
+                super().__init__()
+                self.hidden_channels = hidden_channels
+
+        class _FakeAdapter(_FakeModule):
+            def __init__(self, window_tokens=6, rank_channels=32):
+                super().__init__()
+                self.window_tokens = window_tokens
+                self.rank_channels = rank_channels
+
+        load_calls: list[str] = []
+
+        def _fake_load_file(path_str: str, device="cpu"):
+            load_calls.append(path_str)
+            raw = Path(path_str).read_bytes()
+            name = Path(path_str).name
+            if "cal" in name:
+                return {"photometric.w": _FakeTensor(raw), "calibrator.w": _FakeTensor(raw)}
+            if "adapter" in name:
+                return {"seam_adapter.w": _FakeTensor(raw)}
+            return {"lora.w": _FakeTensor(raw)}
+
+        def _fake_save_file(tensors, path_str: str, metadata=None):
+            _touch_with_delta(path_str, b"saved-custom-" + str(len(tensors)).encode())
+
+        def _resolve(kind: str, fallback: str):
+            return weights_dir / fallback, None
+
+        with (
+            mock.patch.object(lc, "WEIGHTS_DIR", weights_dir),
+            mock.patch.object(lc, "_resolve_manifest_weight_entry", side_effect=_resolve),
+            mock.patch.object(lc, "load_file", side_effect=_fake_load_file),
+            mock.patch.object(lc, "save_file", side_effect=_fake_save_file),
+            mock.patch.object(lc, "PhasePhotometricProjector", _FakeProjector),
+            mock.patch.object(lc, "H3LatentRoundtripCalibrator", _FakeCalibrator),
+            mock.patch.object(lc, "H3SeamTransitionAdapter", _FakeAdapter),
+        ):
+            # 1. Repeated custom-path calls hit LRU cache with 1 disk read each
+            p1, c1 = lc.load_vae_roundtrip_calibrator(path=cal_a)
+            p1_again, c1_again = lc.load_vae_roundtrip_calibrator(path=cal_a)
+            self.assertIs(p1, p1_again)
+            self.assertIs(c1, c1_again)
+            self.assertEqual(len(load_calls), 1)
+
+            a1 = lc.load_seam_transition_adapter(path=adapter_a)
+            self.assertIs(a1, lc.load_seam_transition_adapter(path=adapter_a))
+            self.assertEqual(len(load_calls), 2)
+
+            l1 = lc.load_seam_continuity_lora_tensors(path=lora_a)
+            self.assertIs(l1, lc.load_seam_continuity_lora_tensors(path=lora_a))
+            self.assertEqual(len(load_calls), 3)
+
+            # 2. use_cache=False always reloads and never overwrites cached entries
+            _, c1_uncached = lc.load_vae_roundtrip_calibrator(path=cal_a, use_cache=False)
+            self.assertIsNot(c1_uncached, c1)
+            self.assertIs(lc.load_vae_roundtrip_calibrator(path=cal_a)[1], c1)
+
+            a1_uncached = lc.load_seam_transition_adapter(path=adapter_a, use_cache=False)
+            self.assertIsNot(a1_uncached, a1)
+            self.assertIs(lc.load_seam_transition_adapter(path=adapter_a), a1)
+
+            l1_uncached = lc.load_seam_continuity_lora_tensors(path=lora_a, use_cache=False)
+            self.assertIsNot(l1_uncached, l1)
+            self.assertIs(lc.load_seam_continuity_lora_tensors(path=lora_a), l1)
+            self.assertEqual(len(load_calls), 6)
+
+            # 3. _module_for_device reuses _DEVICE_REPLICAS without repeated copy.deepcopy
+            deepcopy_count = 0
+            orig_deepcopy = lc.copy.deepcopy
+
+            def _counting_deepcopy(obj, *args, **kwargs):
+                nonlocal deepcopy_count
+                deepcopy_count += 1
+                return orig_deepcopy(obj, *args, **kwargs)
+
+            with mock.patch.object(lc.copy, "deepcopy", side_effect=_counting_deepcopy):
+                cal_rep_1 = lc._module_for_device(c1, "cuda:0")
+                cal_rep_2 = lc._module_for_device(lc.load_vae_roundtrip_calibrator(path=cal_a)[1], "cuda:0")
+                self.assertIs(cal_rep_1, cal_rep_2)
+                self.assertEqual(deepcopy_count, 1)
+
+                adp_rep_1 = lc._module_for_device(a1, "cuda:0")
+                adp_rep_2 = lc._module_for_device(lc.load_seam_transition_adapter(path=adapter_a), "cuda:0")
+                self.assertIs(adp_rep_1, adp_rep_2)
+                self.assertEqual(deepcopy_count, 2)
+
+            # clear_device_caches() flushes GPU replicas but preserves cached custom CPU entries
+            lc.clear_device_caches()
+            self.assertEqual(len(lc._DEVICE_REPLICAS), 0)
+            self.assertIs(lc.load_vae_roundtrip_calibrator(path=cal_a)[1], c1)
+            self.assertIs(lc.load_seam_transition_adapter(path=adapter_a), a1)
+            self.assertIs(lc.load_seam_continuity_lora_tensors(path=lora_a), l1)
+            self.assertEqual(len(load_calls), 6)
+
+            # 4. Atomic same-size mtime-preserving replacement drops stale custom entry and reloads
+            orig_st = os.stat(cal_a)
+            tmp_replace = weights_dir / "cal_a_replace.tmp"
+            tmp_replace.write_bytes(b"cal-a-v2")
+            self.assertEqual(os.path.getsize(tmp_replace), orig_st.st_size)
+            os.utime(tmp_replace, ns=(orig_st.st_atime_ns, orig_st.st_mtime_ns))
+            os.replace(tmp_replace, cal_a)
+
+            _, c1_v2 = lc.load_vae_roundtrip_calibrator(path=cal_a)
+            self.assertIsNot(c1_v2, c1)
+            self.assertEqual(c1_v2.sd["w"].payload, b"cal-a-v2")
+            self.assertEqual(len(lc._CALIBRATOR_CACHE), 1)
+            self.assertEqual(len(load_calls), 7)
+
+            # 5. save_vae_calibrator_bundle and save_seam_transition_adapter evict custom paths
+            lc.save_vae_calibrator_bundle(_FakeProjector(), _FakeCalibrator(), path=cal_a)
+            self.assertEqual(len(lc._CALIBRATOR_CACHE), 0)
+            lc.save_seam_transition_adapter(_FakeAdapter(), path=adapter_a)
+            self.assertEqual(len(lc._SEAM_ADAPTER_CACHE), 0)
+
+            # 6. wrap_vae_with_calibrator reuses existing wrapper for matching custom path, strength, offset
+            raw_vae = object()
+            w1 = lc.wrap_vae_with_calibrator(raw_vae, strength=0.75, abs_offset=0, path=cal_a)
+            loads_after_w1 = len(load_calls)
+            w1_reused = lc.wrap_vae_with_calibrator(w1, strength=0.75, abs_offset=0, path=cal_a)
+            self.assertIs(w1_reused, w1)
+            self.assertEqual(len(load_calls), loads_after_w1)
+
+            # Different strength or offset unwraps and re-wraps without double-wrapping
+            w1_diff_s = lc.wrap_vae_with_calibrator(w1, strength=0.5, abs_offset=0, path=cal_a)
+            self.assertIsNot(w1_diff_s, w1)
+            self.assertIs(w1_diff_s._vae, raw_vae)
+            self.assertEqual(len(load_calls), loads_after_w1)  # calibrator itself is still cached!
+
+            # Different path unwraps and loads cal_b
+            w_b = lc.wrap_vae_with_calibrator(w1, strength=0.75, abs_offset=0, path=cal_b)
+            self.assertIsNot(w_b, w1)
+            self.assertIs(w_b._vae, raw_vae)
+            self.assertEqual(w_b.weight_path, cal_b)
+            self.assertEqual(len(load_calls), loads_after_w1 + 1)
+
+            # Overwriting cal_b on disk invalidates wrapper reuse and reloads cal_b
+            _touch_with_delta(str(cal_b), b"cal-b-v2-updated")
+            w_b_v2 = lc.wrap_vae_with_calibrator(w_b, strength=0.75, abs_offset=0, path=cal_b)
+            self.assertIsNot(w_b_v2, w_b)
+            self.assertIs(w_b_v2._vae, raw_vae)
+            self.assertIsNot(w_b_v2._calibrator, w_b._calibrator)
+            self.assertEqual(len(load_calls), loads_after_w1 + 2)
+
+            # 7. H3C_LearnedContinuity.execute passes vae directly and reuses matching CalibratedVAEWrapper
+            class _DummyModel:
+                def clone(self):
+                    return self
+
+            with mock.patch.object(lc, "_resolve_weight_file", return_value=(cal_b, cal_b.name)):
+                out_exec_1 = lc.H3C_LearnedContinuity.execute(
+                    _DummyModel(),
+                    vae=w_b_v2,
+                    enable_vae_calibrator=True,
+                    calibrator_weights=cal_b.name,
+                    calibrator_blend=0.75,
+                    enable_seam_lora=False,
+                )
+                out_exec_vae = (getattr(out_exec_1, "result", None) or out_exec_1.args)[1]
+                self.assertIs(out_exec_vae, w_b_v2)
+
+            # 8. Bounded LRU eviction caps cache at _WEIGHT_CACHE_MAX and preserves MRU entry
+            lc.clear_weight_caches()
+            with mock.patch.object(lc, "_WEIGHT_CACHE_MAX", 2):
+                f1 = weights_dir / "lora_lru_1.safetensors"
+                f2 = weights_dir / "lora_lru_2.safetensors"
+                f3 = weights_dir / "lora_lru_3.safetensors"
+                f1.write_bytes(b"lru-1")
+                f2.write_bytes(b"lru-2")
+                f3.write_bytes(b"lru-3")
+
+                s1 = lc.load_seam_continuity_lora_tensors(path=f1)
+                s2 = lc.load_seam_continuity_lora_tensors(path=f2)
+                # Touch f1 so f2 becomes LRU
+                self.assertIs(lc.load_seam_continuity_lora_tensors(path=f1), s1)
+                # Loading f3 evicts f2, keeps f1 and f3
+                s3 = lc.load_seam_continuity_lora_tensors(path=f3)
+                self.assertEqual(len(lc._SEAM_LORA_CACHE), 2)
+                self.assertIs(lc.load_seam_continuity_lora_tensors(path=f1), s1)
+                self.assertIs(lc.load_seam_continuity_lora_tensors(path=f3), s3)
+                self.assertIsNot(lc.load_seam_continuity_lora_tensors(path=f2), s2)
+
+            # 9. SHA-256 verification still runs before cache reads when _should_verify_weight_hash returns True
+            verify_calls: list[Path] = []
+            with (
+                mock.patch.object(lc, "_should_verify_weight_hash", return_value=True),
+                mock.patch.object(lc, "_verify_weight_sha256", side_effect=lambda src, entry=None: verify_calls.append(src)),
+            ):
+                lc.load_seam_continuity_lora_tensors(path=f1)
+                lc.load_seam_continuity_lora_tensors(path=f1)
+            self.assertEqual(len(verify_calls), 2)
+
+            # 10. clear_weight_caches() clears all LRU caches, default slots, and _DEVICE_REPLICAS
+            lc._module_for_device(w_b_v2._calibrator, "cuda:0")
+            self.assertGreater(len(lc._DEVICE_REPLICAS), 0)
+            lc.clear_weight_caches()
+            self.assertEqual(len(lc._CALIBRATOR_CACHE), 0)
+            self.assertEqual(len(lc._SEAM_ADAPTER_CACHE), 0)
+            self.assertEqual(len(lc._SEAM_LORA_CACHE), 0)
+            self.assertIsNone(lc._CACHED_CALIBRATOR_PAIR)
+            self.assertIsNone(lc._CACHED_SEAM_ADAPTER)
+            self.assertIsNone(lc._CACHED_SEAM_LORA)
+            self.assertEqual(len(lc._DEVICE_REPLICAS), 0)
 
     def test_disk_cache_learned_continuity_vae_and_segment_and_scene_lora_guards(self):
         """Regression tests for H3C_LearnedContinuity VAE/segment hashing and H3C_SceneMemoryLoRA cache guards."""
