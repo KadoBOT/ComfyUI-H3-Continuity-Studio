@@ -510,12 +510,15 @@ const CSS = `
 .h3cx-studio .h3cx-export-dialog .h3ct-button.h3cx-export-close:hover:not(:disabled),
 .h3cx-studio .h3cx-export-close:hover { background:var(--h3b-hover,#2e343f); border-color:transparent; color:var(--h3c-text-strong,#f0f3f8); }
 .h3cx-export-grid { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:12px; margin:0; }
-.h3cx-export-field { display:flex; flex-direction:column; gap:5px; font-size:12px; font-weight:500; color:#c2c6d6; }
+.h3cx-export-field { display:flex; flex-direction:column; gap:5px; min-width:0; font-size:12px; font-weight:500; color:#c2c6d6; }
 .h3cx-export-field-wide { grid-column:1 / -1; }
 .h3cx-export-field.is-disabled { opacity:.55; }
-.h3cx-export-field select, .h3cx-export-field input { height:34px; background:var(--h3c-surface-recessed,#12151b); color:var(--h3c-text,#dfe3ea);
+.h3cx-export-field select, .h3cx-export-field input { width:100%; min-width:0; box-sizing:border-box; height:34px; background:var(--h3c-surface-recessed,#12151b); color:var(--h3c-text,#dfe3ea);
   border:1px solid var(--h3c-border-control,#6b768c); border-radius:var(--h3c-control-radius,6px); padding:0 10px; font-size:13px; color-scheme:dark; }
 .h3cx-export-field select:disabled, .h3cx-export-field input:disabled { cursor:not-allowed; color:#8c909f; }
+@media (max-width: 520px) {
+  .h3cx-export-grid { grid-template-columns:minmax(0, 1fr); }
+}
 .h3cx-export-section { border-top:1px solid var(--h3c-border-strong,#414754); padding-top:12px; margin-top:2px; display:flex; flex-direction:column; gap:10px; }
 .h3cx-export-foot { flex:0 0 auto; display:flex; flex-direction:column; gap:8px; padding:12px 20px;
   border-top:1px solid var(--h3c-border-strong,#414754); background:var(--h3c-surface-low,#151820); }
@@ -542,6 +545,16 @@ const CSS = `
 .h3cx-export-queue-list { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:6px; max-height:190px; overflow-y:auto; }
 .h3cx-export-queue-empty { margin:0; font-size:12px; color:var(--h3b-muted,#aab1bd); padding:8px 10px;
   border-radius:6px; border:1px dashed var(--h3c-border,#2c313c); background:var(--h3c-surface-recessed,#12151b); }
+.h3cx-export-queue-empty[hidden] { display:none !important; }
+.h3cx-export-queue-loading { margin:0; font-size:12px; color:var(--h3b-muted,#aab1bd); padding:8px 10px;
+  border-radius:6px; border:1px solid var(--h3c-border,#2c313c); background:var(--h3c-surface-recessed,#12151b); }
+.h3cx-export-queue-loading[hidden] { display:none !important; }
+.h3cx-export-queue-error-banner { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;
+  padding:8px 10px; border-radius:6px; border:1px solid var(--h3c-warning-border); background:var(--h3c-warning-surface);
+  color:var(--h3c-warning-text); font-size:12px; line-height:1.4; }
+.h3cx-export-queue-error-banner[hidden] { display:none !important; }
+.h3cx-export-queue-error-banner-text { flex:1 1 180px; min-width:0; overflow-wrap:anywhere; }
+.h3cx-export-queue-error-banner .h3ct-button { flex:0 0 auto; min-height:var(--h3c-target-min,24px); padding:2px 9px; font-size:11px; }
 .h3cx-export-queue-item { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;
   padding:8px 10px; border-radius:8px; border:1px solid var(--h3c-border,#2c313c); background:var(--h3c-surface-recessed,#12151b); }
 .h3cx-export-queue-meta { display:flex; flex-direction:column; gap:3px; min-width:0; flex:1 1 200px; }
@@ -560,7 +573,8 @@ const CSS = `
 .h3cx-export-queue-item-actions a.h3cx-export-link:hover { text-decoration:underline; }
 @media (pointer: coarse) {
   .h3cx-export-queue-controls .h3ct-button,
-  .h3cx-export-queue-item-actions .h3ct-button { min-height:var(--h3c-target-coarse,44px); }
+  .h3cx-export-queue-item-actions .h3ct-button,
+  .h3cx-export-queue-error-banner .h3ct-button { min-height:var(--h3c-target-coarse,44px); }
 }
 .h3cx-links { display: inline-flex; flex-wrap:wrap; align-items:center; min-width:0; max-width:100%; gap: 2px; margin-left: auto; }
 .h3cx-links.h3cx-pin-menu { margin-left: 4px; gap: var(--h3c-target-gap, 4px); padding: 2px 4px; border-radius: 6px; background: #1a1c22; border: 1px solid #2c313c; }
@@ -667,6 +681,50 @@ const CSS = `
 .h3cx-toasts > * { pointer-events:auto; max-width:100%; border-radius:8px; box-shadow:0 10px 28px rgba(0,0,0,.48); }
 .h3cx-activity { flex:0 0 auto; display:flex; align-items:center; flex-wrap:wrap; gap:8px; min-height:32px; padding:6px 10px; background:var(--h3c-surface-overlay); border:1px solid var(--h3c-border-strong); font-size:12px; color:var(--h3c-text); }
 .h3cx-activity.is-error { background:var(--h3c-danger-toast-surface); border-color:var(--h3c-danger-toast-border); color:var(--h3c-danger-toast-text); }
+.h3cx-delivery-queue-pill { display:inline-flex; align-items:center; flex-wrap:wrap; gap:6px; min-width:0; max-width:100%;
+  padding:0 0 0 8px; border-left:2px solid var(--h3c-state-active-border);
+  background:transparent; color:var(--h3c-text); font-size:11px; line-height:1.3; font-variant-numeric:tabular-nums; }
+.h3cx-delivery-queue-pill[hidden] { display:none !important; }
+.h3cx-delivery-queue-pill.is-ready { border-left-color:var(--h3c-success-border); }
+.h3cx-delivery-queue-pill.is-warning { border-left-color:var(--h3c-warning-border); }
+.h3cx-delivery-queue-pill.is-error { border-left-color:var(--h3c-danger-text); color:var(--h3c-danger-toast-text); }
+.h3cx-delivery-queue-pill-dot { width:6px; height:6px; flex:0 0 6px; border-radius:50%; background:var(--h3c-accent-muted); }
+.h3cx-delivery-queue-pill.is-running .h3cx-delivery-queue-pill-dot { animation:h3cx-dq-pulse 1.5s ease-in-out infinite; }
+.h3cx-delivery-queue-pill.is-ready .h3cx-delivery-queue-pill-dot { background:var(--h3c-success-text); }
+.h3cx-delivery-queue-pill.is-warning .h3cx-delivery-queue-pill-dot { background:var(--h3c-warning-accent); }
+.h3cx-delivery-queue-pill.is-error .h3cx-delivery-queue-pill-dot { background:var(--h3c-danger-text); }
+@keyframes h3cx-dq-pulse {
+  0%, 100% { opacity:1; }
+  50% { opacity:.35; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .h3cx-delivery-queue-pill.is-running .h3cx-delivery-queue-pill-dot { animation:none; }
+}
+.h3cx-delivery-queue-pill-status { display:inline-flex; align-items:center; gap:6px; min-width:0; max-width:100%; }
+.h3cx-delivery-queue-pill-summary { font-weight:600; color:var(--h3c-text-strong); white-space:nowrap; }
+.h3cx-delivery-queue-pill.is-error .h3cx-delivery-queue-pill-summary { color:inherit; }
+.h3cx-delivery-queue-pill-progress { position:relative; width:44px; flex:0 0 44px; height:4px; border-radius:999px;
+  background:var(--h3c-surface); border:1px solid var(--h3c-border); overflow:hidden; }
+.h3cx-delivery-queue-pill-progress[hidden] { display:none !important; }
+.h3cx-delivery-queue-pill-progress-fill { position:absolute; top:0; left:0; height:100%; width:40%; border-radius:999px;
+  background:var(--h3b-accent-line); animation:h3cx-progress-slide 1.4s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .h3cx-delivery-queue-pill-progress-fill { animation:none; left:30%; }
+}
+.h3cx-delivery-queue-pill-detail { max-width:150px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--h3c-text-muted); }
+.h3cx-delivery-queue-pill-detail[hidden] { display:none !important; }
+.h3cx-delivery-queue-pill-download { color:var(--h3c-accent-muted); font-weight:600; text-decoration:none; white-space:nowrap; }
+.h3cx-delivery-queue-pill-download:hover { text-decoration:underline; }
+.h3cx-delivery-queue-pill-download[hidden] { display:none !important; }
+.h3cx-studio .h3cx-delivery-queue-pill-open { min-height:var(--h3c-target-min,24px); padding:2px 8px; font-size:11px; line-height:1.2; white-space:nowrap; }
+@media (pointer: coarse) {
+  .h3cx-studio .h3cx-delivery-queue-pill-open { min-height:var(--h3c-target-coarse,44px); }
+}
+.h3cx-delivery-queue-pill-dismiss { margin-left:0; }
+@media (max-width: 520px) {
+  .h3cx-delivery-queue-pill { width:100%; gap:6px; }
+  .h3cx-delivery-queue-pill-detail { max-width:100%; }
+}
 .h3cx-export-status { display:flex; align-items:center; gap:8px; margin:0; padding:6px 10px; background:var(--h3c-surface-overlay); border:1px solid var(--h3c-border-strong); font-size:12px; color:var(--h3c-text); overflow-wrap:anywhere; }
 .h3cx-export-status[hidden] { display:none !important; }
 .h3cx-export-status.is-error { background:var(--h3c-danger-toast-surface); border-color:var(--h3c-danger-toast-border); color:var(--h3c-danger-toast-text); }
@@ -1006,25 +1064,26 @@ const CSS = `
 .h3cx-size-match-banner { margin-bottom:0; background:rgba(28,44,68,.96); }
 .h3cx-sync-notice-text { flex:1 1 auto; min-width:0; }
 .h3cx-sync-notice-dismiss { margin-left:auto; min-width:var(--h3c-target-min, 24px); min-height:var(--h3c-target-min, 24px); padding:2px 6px; }
-.h3cx-autosave-row, .h3cx-ai-check { display:inline-flex; align-items:center; gap:6px; font-size:12px; color:#c9d1dd; cursor:pointer; }
+.h3cx-autosave-row, .h3cx-ai-check { display:inline-flex; align-items:center; gap:6px; font-size:12px; color:var(--h3c-text); cursor:pointer; }
 .h3cx-backup-settings { display:flex; align-items:center; gap:8px 12px; flex-wrap:wrap; padding:6px 8px;
-  border:1px solid #2b3240; border-radius:6px; background:#141821; font-size:12px; color:#c9d1dd; }
-.h3cx-backup-field { display:inline-flex; align-items:center; gap:4px; font-size:12px; color:#c9d1dd; }
-.h3cx-backup-num { width:52px; min-height:24px; padding:2px 6px; border:1px solid #394254; border-radius:4px;
-  background:#0f131b; color:#edf1f7; font-size:12px; }
+  border:1px solid var(--h3c-border); border-radius:6px; background:var(--h3c-surface-low); font-size:12px; color:var(--h3c-text); }
+.h3cx-backup-field { display:inline-flex; align-items:center; gap:4px; font-size:12px; color:var(--h3c-text); }
+.h3cx-backup-num { width:52px; min-height:24px; padding:2px 6px; border:1px solid var(--h3c-border-control); border-radius:4px;
+  background:var(--h3c-surface-recessed); color:var(--h3c-text-strong); font-size:12px; }
 .h3cx-backup-num:disabled { opacity:.5; cursor:not-allowed; }
 .h3cx-cp-filters { display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:6px; }
-.h3cx-cp-filter { min-height:24px; padding:2px 8px; border:1px solid #333c4d; border-radius:999px;
-  background:#171c26; color:#c9d1dd; font-size:11px; font-weight:600; cursor:pointer; }
-.h3cx-cp-filter[aria-pressed="true"] { background:#274472; border-color:#5a8be0; color:#f3f7ff; }
+.h3cx-cp-filter { min-height:24px; padding:2px 8px; border:1px solid var(--h3c-border-control); border-radius:999px;
+  background:var(--h3c-surface-low); color:var(--h3c-text); font-size:11px; font-weight:600; cursor:pointer; }
+.h3cx-cp-filter[aria-pressed="true"] { background:var(--h3b-pressed); border-color:var(--h3b-pressed-line); color:var(--h3c-accent-text); }
 .h3cx-cp-row { align-items:center; flex-wrap:wrap; gap:6px; }
 .h3cx-cp-meta { display:inline-flex; align-items:center; gap:6px; min-width:0; flex:1 1 auto; }
 .h3cx-cp-badge { display:inline-flex; align-items:center; padding:1px 7px; border-radius:999px;
   font-size:11px; font-weight:600; letter-spacing:.02em; border:1px solid transparent; flex:0 0 auto; }
-.h3cx-cp-badge--manual { background:#1f2b3d; color:#b7d3ff; border-color:#35507a; }
-.h3cx-cp-badge--auto { background:#163029; color:#8ee6c8; border-color:#276351; }
-.h3cx-cp-badge--safety { background:#3a2614; color:#ffd18c; border-color:#7c4d1f; }
-.h3cx-cp-time { font-size:11px; color:#9ba6ba; flex:0 0 auto; }
+.h3cx-cp-badge--manual { background:var(--h3c-accent-surface); color:var(--h3c-accent-text); border-color:var(--h3b-pressed-line); }
+.h3cx-cp-badge--auto { background:var(--h3c-success-surface); color:var(--h3c-success-text); border-color:var(--h3c-success-border); }
+.h3cx-cp-badge--safety { background:var(--h3c-warning-surface); color:var(--h3c-warning-text); border-color:var(--h3c-warning-border); }
+.h3cx-cp-time { font-size:11px; color:var(--h3c-text-muted); flex:0 0 auto; }
+.h3cx-checkpoint-empty { display:flex; flex-direction:column; gap:8px; align-items:flex-start; padding:8px 0; }
 .h3cx-key-meta { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
 .h3cx-ai-options { display:flex; align-items:flex-end; gap:10px 16px; flex-wrap:wrap; }
 .h3cx-ai-options > .h3cx-ai-check { min-height:30px; }
@@ -1250,6 +1309,460 @@ function syncProgressControls(studio, host, watch, {batch, batchActive, batchPau
   studio.activity?.classList?.toggle?.('is-error', Boolean(batchPausedError || singleClipFailed || studio._activityOverride?.error));
   studio._syncStillBatchActivity?.(host, watch);
   studio._syncActivityVisibility?.();
+}
+
+const DELIVERY_QUEUE_BASE_POLL_MS = 2000;
+const DELIVERY_QUEUE_MAX_POLL_MS = 15000;
+
+function deliveryQueueBackoffMs(consecutiveErrors, {baseMs = DELIVERY_QUEUE_BASE_POLL_MS, maxMs = DELIVERY_QUEUE_MAX_POLL_MS} = {}) {
+  const count = Math.max(1, Number(consecutiveErrors) || 1);
+  return Math.min(maxMs, baseMs * Math.pow(2, count - 1));
+}
+
+function deliveryQueueSequenceName(host) {
+  if (!host) return '';
+  if (typeof host.sequenceName === 'function') {
+    const s = host.sequenceName();
+    if (s) return s;
+  }
+  return host.editor?.status?.name || host.node?.widgets?.find?.((w) => w.name === 'name')?.value || '';
+}
+
+function createDeliveryQueueController(studio, options = {}) {
+  const basePollMs = Number(options.basePollMs) > 0 ? Number(options.basePollMs) : DELIVERY_QUEUE_BASE_POLL_MS;
+  const maxPollMs = Number(options.maxPollMs) >= basePollMs ? Number(options.maxPollMs) : DELIVERY_QUEUE_MAX_POLL_MS;
+
+  let sequence = null;
+  let jobs = [];
+  let running = false;
+  let loading = false;
+  let loaded = false;
+  let pollError = '';
+  let consecutiveErrors = 0;
+  let globalActionBusy = false;
+  let manualRetrying = false;
+  let requestSeq = 0;
+  let activeRefreshToken = 0;
+  let manualRetryToken = 0;
+  let sessionGen = 0;
+  let pollTimer = null;
+  let dismissedSignature = '';
+  let active = true;
+  const pendingJobActions = new Map();
+  const listeners = new Set();
+
+  const clearPollTimer = () => {
+    if (pollTimer != null) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+  };
+
+  const isQueueRunning = () => running || jobs.some((j) => j?.state === 'running');
+  const hasPendingJobs = () => isQueueRunning() || jobs.some((j) => j?.state === 'queued');
+
+  const terminalSignature = () => jobs
+    .map((j) => `${j?.id ?? ''}:${j?.state ?? ''}:${j?.output?.file?.filename ?? ''}:${j?.error ?? ''}`)
+    .join('|');
+
+  const snapshot = () => ({
+    sequence: sequence ?? '',
+    jobs,
+    running,
+    loading,
+    loaded,
+    pollError,
+    consecutiveErrors,
+    globalActionBusy,
+    manualRetrying,
+    pendingJobActions: new Map(pendingJobActions),
+    dismissed: Boolean(dismissedSignature) && dismissedSignature === terminalSignature(),
+  });
+
+  const notify = () => {
+    const state = snapshot();
+    for (const fn of [...listeners]) {
+      try { fn(state); } catch {}
+    }
+    try { studio._syncDeliveryQueueUi?.(state); } catch {}
+  };
+
+  const ensureSequence = () => {
+    const nextSeq = deliveryQueueSequenceName(studio.host);
+    if (sequence !== null && sequence !== nextSeq) {
+      clearPollTimer();
+      sessionGen += 1;
+      requestSeq += 1;
+      activeRefreshToken = 0;
+      manualRetryToken = 0;
+      jobs = [];
+      running = false;
+      loading = false;
+      loaded = false;
+      pollError = '';
+      consecutiveErrors = 0;
+      globalActionBusy = false;
+      manualRetrying = false;
+      pendingJobActions.clear();
+      dismissedSignature = '';
+    }
+    sequence = nextSeq;
+    return nextSeq;
+  };
+
+  const schedulePoll = (delayMs = null) => {
+    clearPollTimer();
+    if (!active) return;
+    const host = studio.host;
+    if (!host || typeof host.listDeliveryQueue !== 'function') return;
+    if (studio.root?.hidden) return;
+    const shouldPoll = isQueueRunning() || (Boolean(pollError) && Boolean(studio.exportDialog));
+    if (!shouldPoll) return;
+    const ms = delayMs != null
+      ? delayMs
+      : (pollError ? deliveryQueueBackoffMs(consecutiveErrors, {baseMs: basePollMs, maxMs: maxPollMs}) : basePollMs);
+    const timer = setTimeout(() => {
+      pollTimer = null;
+      if (!active || studio.root?.hidden) return;
+      void refresh();
+    }, ms);
+    timer?.unref?.();
+    pollTimer = timer;
+  };
+
+  const refresh = async ({manual = false} = {}) => {
+    active = true;
+    const seq = ensureSequence();
+    const opGen = sessionGen;
+    const host = studio.host;
+    if (!host || typeof host.listDeliveryQueue !== 'function') {
+      activeRefreshToken = 0;
+      manualRetryToken = 0;
+      loading = false;
+      loaded = true;
+      pollError = '';
+      consecutiveErrors = 0;
+      manualRetrying = false;
+      notify();
+      return {ok: true, jobs, running};
+    }
+    clearPollTimer();
+    const token = ++requestSeq;
+    activeRefreshToken = token;
+    if (manual) {
+      consecutiveErrors = 0;
+      manualRetrying = true;
+      manualRetryToken = token;
+    }
+    if (!loaded) {
+      loading = true;
+      notify();
+    } else if (manual) {
+      notify();
+    }
+    try {
+      const res = await host.listDeliveryQueue(seq);
+      if (!active || opGen !== sessionGen || token !== requestSeq) return null;
+      if (res && res.ok !== false && Array.isArray(res.jobs)) {
+        jobs = res.jobs;
+        running = Boolean(res.running) || jobs.some((j) => j?.state === 'running');
+        loading = false;
+        loaded = true;
+        pollError = '';
+        consecutiveErrors = 0;
+        manualRetrying = false;
+        if (hasPendingJobs()) dismissedSignature = '';
+        notify();
+        schedulePoll();
+        return {ok: true, jobs, running};
+      }
+      consecutiveErrors += 1;
+      loading = false;
+      manualRetrying = false;
+      pollError = formatUserError(res?.error, 'Could not refresh Render Queue status.');
+      notify();
+      schedulePoll(deliveryQueueBackoffMs(consecutiveErrors, {baseMs: basePollMs, maxMs: maxPollMs}));
+      return {ok: false, error: pollError};
+    } catch (error) {
+      if (!active || opGen !== sessionGen || token !== requestSeq) return null;
+      consecutiveErrors += 1;
+      loading = false;
+      manualRetrying = false;
+      pollError = formatUserError(error, 'Could not refresh Render Queue status.');
+      notify();
+      schedulePoll(deliveryQueueBackoffMs(consecutiveErrors, {baseMs: basePollMs, maxMs: maxPollMs}));
+      return {ok: false, error: pollError};
+    } finally {
+      if (opGen === sessionGen) {
+        let changed = false;
+        if (activeRefreshToken === token) {
+          activeRefreshToken = 0;
+          if (loading) {
+            loading = false;
+            changed = true;
+          }
+        }
+        if (manualRetryToken === token) {
+          manualRetryToken = 0;
+          if (manualRetrying) {
+            manualRetrying = false;
+            changed = true;
+          }
+        }
+        if (changed) notify();
+      }
+    }
+  };
+
+  const enqueue = async (opts) => {
+    active = true;
+    ensureSequence();
+    const host = studio.host;
+    if (globalActionBusy || !host || typeof host.enqueueDeliveryJob !== 'function') return null;
+    const opGen = sessionGen;
+    globalActionBusy = true;
+    notify();
+    try {
+      const res = await host.enqueueDeliveryJob(opts);
+      if (!active || opGen !== sessionGen) return null;
+      if (!res || res.ok === false) {
+        return {ok: false, error: formatUserError(res?.error, 'Could not add delivery job to queue.')};
+      }
+      requestSeq += 1;
+      const added = Array.isArray(res.jobs) ? res.jobs : (res.job ? [res.job] : []);
+      if (added.length) {
+        const existingIds = new Set(jobs.map((j) => j.id));
+        for (const item of added) {
+          if (!existingIds.has(item.id)) jobs = [...jobs, item];
+        }
+      }
+      running = Boolean(res.running) || running;
+      loaded = true;
+      loading = false;
+      dismissedSignature = '';
+      notify();
+      await refresh();
+      if (!active || opGen !== sessionGen) return null;
+      return {ok: true, added, res};
+    } catch (error) {
+      if (!active || opGen !== sessionGen) return null;
+      return {ok: false, error: formatUserError(error, 'Could not add delivery job to queue.')};
+    } finally {
+      if (opGen === sessionGen) {
+        globalActionBusy = false;
+        notify();
+      }
+    }
+  };
+
+  const start = async () => {
+    active = true;
+    const seq = ensureSequence();
+    const host = studio.host;
+    if (globalActionBusy || !host || typeof host.startDeliveryQueue !== 'function') return null;
+    const opGen = sessionGen;
+    globalActionBusy = true;
+    notify();
+    try {
+      const res = await host.startDeliveryQueue({sequence: seq});
+      if (!active || opGen !== sessionGen) return null;
+      if (!res || res.ok === false) {
+        return {ok: false, error: formatUserError(res?.error, 'Could not start Render Queue.')};
+      }
+      requestSeq += 1;
+      activeRefreshToken = 0;
+      manualRetryToken = 0;
+      if (Array.isArray(res.jobs)) {
+        jobs = res.jobs;
+      }
+      running = Boolean(res.running) || jobs.some((j) => j?.state === 'running');
+      loaded = true;
+      loading = false;
+      pollError = '';
+      consecutiveErrors = 0;
+      manualRetrying = false;
+      dismissedSignature = '';
+      notify();
+      schedulePoll();
+      return {ok: true, res};
+    } catch (error) {
+      if (!active || opGen !== sessionGen) return null;
+      return {ok: false, error: formatUserError(error, 'Could not start Render Queue.')};
+    } finally {
+      if (opGen === sessionGen) {
+        globalActionBusy = false;
+        notify();
+      }
+    }
+  };
+
+  const cancelJob = async (jobId) => {
+    active = true;
+    ensureSequence();
+    const host = studio.host;
+    const id = String(jobId ?? '');
+    if (!id || pendingJobActions.has(id) || !host || typeof host.cancelDeliveryJob !== 'function') return null;
+    const opGen = sessionGen;
+    pendingJobActions.set(id, 'cancel');
+    notify();
+    try {
+      const res = await host.cancelDeliveryJob(jobId);
+      if (!active || opGen !== sessionGen) return null;
+      if (!res || res.ok === false) {
+        return {ok: false, error: formatUserError(res?.error, 'Could not cancel delivery job.')};
+      }
+      requestSeq += 1;
+      if (res.job && typeof res.job === 'object') {
+        const idx = jobs.findIndex((j) => j.id === res.job.id);
+        if (idx >= 0) jobs = jobs.map((j, i) => (i === idx ? res.job : j));
+      }
+      if (typeof res.running === 'boolean') {
+        running = res.running || jobs.some((j) => j?.state === 'running');
+      }
+      notify();
+      await refresh();
+      if (!active || opGen !== sessionGen) return null;
+      return {ok: true, res};
+    } catch (error) {
+      if (!active || opGen !== sessionGen) return null;
+      return {ok: false, error: formatUserError(error, 'Could not cancel delivery job.')};
+    } finally {
+      if (opGen === sessionGen) {
+        pendingJobActions.delete(id);
+        notify();
+      }
+    }
+  };
+
+  const retryJob = async (jobId) => {
+    active = true;
+    ensureSequence();
+    const host = studio.host;
+    const id = String(jobId ?? '');
+    if (!id || pendingJobActions.has(id) || !host || typeof host.retryDeliveryJob !== 'function') return null;
+    const opGen = sessionGen;
+    pendingJobActions.set(id, 'retry');
+    notify();
+    try {
+      const res = await host.retryDeliveryJob(jobId, {start: true});
+      if (!active || opGen !== sessionGen) return null;
+      if (!res || res.ok === false) {
+        return {ok: false, error: formatUserError(res?.error, 'Could not retry delivery job.')};
+      }
+      requestSeq += 1;
+      if (res.job && typeof res.job === 'object') {
+        const idx = jobs.findIndex((j) => j.id === res.job.id);
+        if (idx >= 0) jobs = jobs.map((j, i) => (i === idx ? res.job : j));
+      }
+      if (typeof res.running === 'boolean') {
+        running = res.running || jobs.some((j) => j?.state === 'running');
+      }
+      dismissedSignature = '';
+      notify();
+      await refresh();
+      if (!active || opGen !== sessionGen) return null;
+      return {ok: true, res};
+    } catch (error) {
+      if (!active || opGen !== sessionGen) return null;
+      return {ok: false, error: formatUserError(error, 'Could not retry delivery job.')};
+    } finally {
+      if (opGen === sessionGen) {
+        pendingJobActions.delete(id);
+        notify();
+      }
+    }
+  };
+
+  const applyDetail = (detail) => {
+    if (!studio.host || studio.root?.hidden) return;
+    active = true;
+    const seq = ensureSequence();
+    if (detail && typeof detail === 'object') {
+      const detailSeq = detail.job && typeof detail.job === 'object' ? detail.job.sequence : detail.sequence;
+      if (detailSeq && seq && detailSeq !== seq) return;
+      if (typeof detail.running === 'boolean') {
+        running = detail.running;
+      }
+      if (detail.job && typeof detail.job === 'object') {
+        requestSeq += 1;
+        activeRefreshToken = 0;
+        manualRetryToken = 0;
+        const idx = jobs.findIndex((j) => j.id === detail.job.id);
+        if (idx >= 0) {
+          jobs = jobs.map((j, i) => (i === idx ? detail.job : j));
+        } else {
+          jobs = [...jobs, detail.job];
+        }
+        running = running || jobs.some((j) => j?.state === 'running');
+        loaded = true;
+        loading = false;
+        pollError = '';
+        consecutiveErrors = 0;
+        manualRetrying = false;
+        if (hasPendingJobs()) dismissedSignature = '';
+        notify();
+        schedulePoll();
+        return;
+      }
+    }
+    void refresh();
+  };
+
+  const dismissPill = () => {
+    dismissedSignature = terminalSignature();
+    notify();
+  };
+
+  const stop = () => {
+    active = false;
+    clearPollTimer();
+    sessionGen += 1;
+    requestSeq += 1;
+    activeRefreshToken = 0;
+    manualRetryToken = 0;
+  };
+
+  const reset = () => {
+    stop();
+    sequence = null;
+    jobs = [];
+    running = false;
+    loading = false;
+    loaded = false;
+    pollError = '';
+    consecutiveErrors = 0;
+    globalActionBusy = false;
+    manualRetrying = false;
+    pendingJobActions.clear();
+    dismissedSignature = '';
+    notify();
+  };
+
+  const subscribe = (fn) => {
+    if (typeof fn !== 'function') return () => {};
+    listeners.add(fn);
+    return () => { listeners.delete(fn); };
+  };
+
+  return {
+    getState: snapshot,
+    subscribe,
+    refresh,
+    enqueue,
+    start,
+    cancelJob,
+    retryJob,
+    applyDetail,
+    dismissPill,
+    stop,
+    reset,
+    isJobPending: (jobId) => pendingJobActions.has(String(jobId ?? '')),
+    getJobPendingAction: (jobId) => pendingJobActions.get(String(jobId ?? '')) || '',
+    isQueueRunning,
+    hasPendingJobs,
+    hasActiveJobs: hasPendingJobs,
+    _hasPollTimer: () => pollTimer != null,
+  };
 }
 
 export class Studio {
@@ -2105,7 +2618,47 @@ export class Studio {
     }, 'h3cx-toast-dismiss h3cx-activity-dismiss');
     this.activityDismissBtn.setAttribute('aria-label', 'Dismiss status notice');
     this.activityDismissBtn.hidden = true;
-    activity.append(this.connectionPill, this.progressEl, this.progressBar, this.stopButton, this.livePipButton, this.pauseButton, this.resumeButton, this.skipStepButton, this.cancelBatchButton, this.retryBatchButton, this.continueBatchButton, this.dismissBatchButton, this.retryClipButton, this.editFailedClipButton, this.checkFailedModelsButton, this.jumpFailedNodeButton, this.copyFailureButton, this.failureDiagnosticsButton, this.dismissClipButton, this.writerCancel, this.writerMessage, this.activityStopBtn, this.stillBatchRetryBtn, this.stillBatchSkipBtn, this.stillBatchCancelBtn, this.activityActionBtn, this.activityDismissBtn);
+    this.deliveryQueuePill = el('div', 'h3cx-delivery-queue-pill');
+    this.deliveryQueuePill.setAttribute('data-delivery-queue-pill', 'true');
+    this.deliveryQueuePill.hidden = true;
+    this.deliveryQueuePillDot = el('span', 'h3cx-delivery-queue-pill-dot');
+    this.deliveryQueuePillDot.setAttribute('aria-hidden', 'true');
+    this.deliveryQueuePillStatus = el('span', 'h3cx-delivery-queue-pill-status');
+    this.deliveryQueuePillStatus.setAttribute('role', 'status');
+    this.deliveryQueuePillSummary = el('span', 'h3cx-delivery-queue-pill-summary', '');
+    this.deliveryQueuePillProgress = el('div', 'h3cx-delivery-queue-pill-progress');
+    this.deliveryQueuePillProgress.setAttribute('aria-hidden', 'true');
+    this.deliveryQueuePillProgress.hidden = true;
+    this.deliveryQueuePillProgress.append(el('div', 'h3cx-delivery-queue-pill-progress-fill'));
+    this.deliveryQueuePillDetail = el('span', 'h3cx-delivery-queue-pill-detail', '');
+    this.deliveryQueuePillDetail.hidden = true;
+    this.deliveryQueuePillStatus.append(this.deliveryQueuePillSummary, this.deliveryQueuePillDetail);
+    this.deliveryQueuePillDownload = Object.assign(el('a', 'h3cx-delivery-queue-pill-download', ''), {
+      target: '_blank',
+      rel: 'noopener',
+    });
+    this.deliveryQueuePillDownload.setAttribute('data-delivery-queue-pill-download', 'true');
+    this.deliveryQueuePillDownload.hidden = true;
+    this.deliveryQueuePillOpenBtn = button('Open Queue', 'Open the Delivery Render Queue in the Export dialog', () => {
+      this.openExportDialog({tab: 'video'});
+    }, 'h3cx-delivery-queue-pill-open');
+    this.deliveryQueuePillOpenBtn.setAttribute('data-delivery-queue-open', 'true');
+    this.deliveryQueuePillDismissBtn = button('×', 'Dismiss Render Queue status', () => {
+      this._getDeliveryQueueController().dismissPill();
+    }, 'h3cx-toast-dismiss h3cx-delivery-queue-pill-dismiss');
+    this.deliveryQueuePillDismissBtn.setAttribute('aria-label', 'Dismiss Render Queue status');
+    this.deliveryQueuePillDismissBtn.setAttribute('data-delivery-queue-dismiss', 'true');
+    this.deliveryQueuePillDismissBtn.hidden = true;
+    this.deliveryQueuePill.append(
+      this.deliveryQueuePillDot,
+      this.deliveryQueuePillStatus,
+      this.deliveryQueuePillProgress,
+      this.deliveryQueuePillDownload,
+      this.deliveryQueuePillOpenBtn,
+      this.deliveryQueuePillDismissBtn,
+    );
+    this._deliveryQueueController = null;
+    activity.append(this.connectionPill, this.progressEl, this.progressBar, this.stopButton, this.livePipButton, this.pauseButton, this.resumeButton, this.skipStepButton, this.cancelBatchButton, this.retryBatchButton, this.continueBatchButton, this.dismissBatchButton, this.retryClipButton, this.editFailedClipButton, this.checkFailedModelsButton, this.jumpFailedNodeButton, this.copyFailureButton, this.failureDiagnosticsButton, this.dismissClipButton, this.writerCancel, this.writerMessage, this.activityStopBtn, this.stillBatchRetryBtn, this.stillBatchSkipBtn, this.stillBatchCancelBtn, this.activityActionBtn, this.activityDismissBtn, this.deliveryQueuePill);
     this._activityHover = false;
     this._activityFocus = false;
     activity.addEventListener('pointerenter', () => {
@@ -2652,9 +3205,10 @@ export class Studio {
     this.backupMaxInput.setAttribute('aria-label', 'Maximum automatic backups');
     this.backupPreDestructiveInput = Object.assign(el('input'), {type: 'checkbox', checked: true});
     this.backupPreDestructiveInput.setAttribute('aria-label', 'Pre-destructive safety snapshots');
+    this._backupPrefsSaving = false;
+    this._pendingBackupPrefs = null;
     const saveBackupPrefs = async () => {
-      const store = this.host?.projectStore;
-      if (!store) return;
+      if (!this.host?.projectStore) return;
       const enabled = Boolean(this.backupEnabledInput.checked);
       const interval = Math.max(1, Math.min(120, Math.round(Number(this.backupIntervalInput.value) || 5)));
       const maxAuto = Math.max(1, Math.min(100, Math.round(Number(this.backupMaxInput.value) || 10)));
@@ -2663,23 +3217,42 @@ export class Studio {
       this.backupMaxInput.value = String(maxAuto);
       this.backupIntervalInput.disabled = !enabled;
       this.backupMaxInput.disabled = !enabled;
-      const payload = {
+      this._pendingBackupPrefs = {
         enabled,
         interval_minutes: interval,
         max_auto_backups: maxAuto,
         pre_destructive_enabled: preDestructive,
       };
+      if (this._backupPrefsSaving) return;
+      this._backupPrefsSaving = true;
       try {
-        if (typeof store.updateBackupSettings === 'function') {
-          const updated = await store.updateBackupSettings(payload);
-          this.syncBackupSettingsUI(updated);
-        } else if (typeof store.configureAutoBackup === 'function') {
-          store.configureAutoBackup({settings: payload});
+        while (this._pendingBackupPrefs) {
+          const payload = this._pendingBackupPrefs;
+          this._pendingBackupPrefs = null;
+          const store = this.host?.projectStore;
+          if (!store) break;
+          try {
+            if (typeof store.updateBackupSettings === 'function') {
+              const updated = await store.updateBackupSettings(payload);
+              if (this.host?.projectStore === store && !this._pendingBackupPrefs) {
+                this.syncBackupSettingsUI(updated);
+              }
+            } else if (typeof store.configureAutoBackup === 'function') {
+              store.configureAutoBackup({settings: payload});
+            }
+          } catch (err) {
+            if (this.host?.projectStore === store) {
+              if (this.projectActionNote) {
+                this.projectActionNote.textContent = formatUserError(err, 'Could not update backup settings.');
+              }
+              if (!this._pendingBackupPrefs && typeof store.getCachedBackupSettings === 'function') {
+                this.syncBackupSettingsUI(store.getCachedBackupSettings());
+              }
+            }
+          }
         }
-      } catch (err) {
-        if (this.projectActionNote) {
-          this.projectActionNote.textContent = formatUserError(err, 'Could not update backup settings.');
-        }
+      } finally {
+        this._backupPrefsSaving = false;
       }
     };
     this.backupEnabledInput.addEventListener('change', saveBackupPrefs);
@@ -4344,8 +4917,133 @@ export class Studio {
       && (this.failureDiagnosticsButton?.hidden ?? true)
       && (this.dismissClipButton?.hidden ?? true)
       && (this.activityActionBtn?.hidden ?? true)
+      && (this.deliveryQueuePill?.hidden ?? true)
       && !this.writerCancel?.textContent;
     this.activity.classList.toggle('h3cx-empty', empty);
+  }
+
+  _getDeliveryQueueController() {
+    if (!this._deliveryQueueController) {
+      this._deliveryQueueController = createDeliveryQueueController(this);
+    }
+    return this._deliveryQueueController;
+  }
+
+  _syncDeliveryQueueUi(state = null) {
+    const queueState = state || this._deliveryQueueController?.getState?.() || null;
+    const jobs = Array.isArray(queueState?.jobs) ? queueState.jobs : [];
+    const runningJobs = jobs.filter((j) => j?.state === 'running');
+    const queuedJobs = jobs.filter((j) => j?.state === 'queued');
+    const succeededJobs = jobs.filter((j) => j?.state === 'succeeded');
+    const failedJobs = jobs.filter((j) => j?.state === 'failed');
+    const runningCount = runningJobs.length || (queueState?.running ? 1 : 0);
+    const queuedCount = queuedJobs.length;
+    const succeededCount = succeededJobs.length;
+    const failedCount = failedJobs.length;
+    const hasActive = Boolean(queueState?.running) || runningCount > 0 || queuedCount > 0;
+    const hasTerminalAlert = !hasActive && (succeededCount > 0 || failedCount > 0);
+    const hasPollWarning = Boolean(queueState?.pollError) && hasActive;
+
+    if (this.deliveryQueuePill) {
+      const showPill = Boolean(hasActive || (hasTerminalAlert && !queueState?.dismissed));
+      this.deliveryQueuePill.hidden = !showPill;
+      if (showPill) {
+        this.deliveryQueuePill.classList?.toggle?.('is-running', hasActive && !hasPollWarning);
+        this.deliveryQueuePill.classList?.toggle?.('is-warning', hasPollWarning);
+        this.deliveryQueuePill.classList?.toggle?.('is-error', !hasActive && failedCount > 0);
+        this.deliveryQueuePill.classList?.toggle?.('is-ready', !hasActive && failedCount === 0 && succeededCount > 0);
+
+        const parts = [];
+        if (runningCount > 0) parts.push(`${runningCount} running`);
+        if (queuedCount > 0) parts.push(`${queuedCount} queued`);
+        if (succeededCount > 0) parts.push(`${succeededCount} ready`);
+        if (failedCount > 0) parts.push(`${failedCount} failed`);
+        setText(this.deliveryQueuePillSummary, `Render Queue: ${parts.join(' · ') || 'Active'}`);
+
+        if (this.deliveryQueuePillProgress) {
+          this.deliveryQueuePillProgress.hidden = runningCount === 0;
+        }
+
+        if (this.deliveryQueuePillDetail) {
+          let detailText = '';
+          if (hasPollWarning) {
+            detailText = 'Sync retrying…';
+          } else if (runningJobs[0]) {
+            const spec = runningJobs[0].delivery_spec || {};
+            const label = spec.video_codec || spec.profile || 'Delivery video';
+            const range = (spec.in_frame != null && spec.out_frame != null)
+              ? `Range f${spec.in_frame}–f${spec.out_frame}`
+              : 'Full timeline';
+            detailText = `Encoding ${label} (${range})`;
+          } else if (!hasActive && failedCount > 0 && failedJobs[0]?.error) {
+            detailText = formatUserError(failedJobs[0].error, 'Delivery encode failed.');
+          }
+          setText(this.deliveryQueuePillDetail, detailText);
+          this.deliveryQueuePillDetail.hidden = !detailText;
+        }
+
+        if (this.deliveryQueuePillDownload) {
+          const downloadableJobs = succeededJobs.filter((j) => j?.output?.file);
+          let downloadable = downloadableJobs[0] ?? null;
+          if (downloadableJobs.length > 1) {
+            let bestTs = Number(downloadable?.finished || downloadable?.updated || downloadable?.created || 0);
+            for (let i = 1; i < downloadableJobs.length; i += 1) {
+              const candidate = downloadableJobs[i];
+              const ts = Number(candidate?.finished || candidate?.updated || candidate?.created || 0);
+              if (ts > bestTs) {
+                bestTs = ts;
+                downloadable = candidate;
+              }
+            }
+          }
+          const fileObj = downloadable?.output?.file ?? null;
+          const href = fileObj && typeof this.host?.viewUrl === 'function' ? this.host.viewUrl(fileObj) : '';
+          if (href) {
+            const filename = fileObj.filename || 'delivery_output';
+            this.deliveryQueuePillDownload.href = href;
+            this.deliveryQueuePillDownload.download = filename;
+            this.deliveryQueuePillDownload.title = `Download ${filename}`;
+            this.deliveryQueuePillDownload.setAttribute?.('aria-label', `Download ${filename}`);
+            setText(
+              this.deliveryQueuePillDownload,
+              succeededCount > 1 ? `Download latest (${succeededCount} ready)` : 'Download finished (1)',
+            );
+            this.deliveryQueuePillDownload.hidden = false;
+          } else {
+            this.deliveryQueuePillDownload.removeAttribute?.('href');
+            this.deliveryQueuePillDownload.removeAttribute?.('download');
+            this.deliveryQueuePillDownload.removeAttribute?.('title');
+            this.deliveryQueuePillDownload.removeAttribute?.('aria-label');
+            this.deliveryQueuePillDownload.hidden = true;
+          }
+        }
+
+        if (this.deliveryQueuePillDismissBtn) {
+          this.deliveryQueuePillDismissBtn.hidden = hasActive;
+        }
+      }
+    }
+
+    if (this.exportMenuButton && !this.exportMenuButton.hidden) {
+      const editor = this.host?.editor;
+      const exportState = editor?.status?.video_export ?? null;
+      const masterBusy = Boolean(exportState?.building);
+      const contBusy = Boolean(this.host?.continuousExportState?.()?.active || this._continuousExportChecking);
+      const deliveryBuilding = Boolean(editor?.status?.delivery_video?.building);
+      const otherBusy = masterBusy || contBusy || deliveryBuilding;
+      const anyBusy = otherBusy || Boolean(queueState?.running);
+      this.exportMenuButton.setAttribute?.('aria-busy', String(anyBusy));
+      this.exportMenuButton.classList?.toggle?.('is-busy', anyBusy);
+      if (otherBusy) {
+        setText(this.exportMenuButton, 'Exporting… ▾');
+      } else if (queueState?.running) {
+        setText(this.exportMenuButton, `Export · ${Math.max(1, runningCount)} running ▾`);
+      } else {
+        setText(this.exportMenuButton, 'Export ▾');
+      }
+    }
+
+    this._syncActivityVisibility?.();
   }
 
   _clearProgressTick() {
@@ -4545,6 +5243,15 @@ export class Studio {
     this.closeExportMenu?.();
     this.closeExportDialog?.({restoreFocus: false, resyncToast: false});
     this.closeExportConfirmDialog?.(false);
+    this._deliveryQueueController?.reset?.();
+    if (this.deliveryQueuePill) this.deliveryQueuePill.hidden = true;
+    if (this.deliveryQueuePillDownload) {
+      this.deliveryQueuePillDownload.removeAttribute?.('href');
+      this.deliveryQueuePillDownload.removeAttribute?.('download');
+      this.deliveryQueuePillDownload.removeAttribute?.('title');
+      this.deliveryQueuePillDownload.removeAttribute?.('aria-label');
+      this.deliveryQueuePillDownload.hidden = true;
+    }
     this._continuousExportNotice = null;
     this._continuousExportChecking = false;
     this._dismissedExportError = '';
@@ -5170,15 +5877,54 @@ export class Studio {
             checkpointId: cp.id,
           });
         });
-        const restoreBtn = button('Restore', 'Restore this checkpoint (auto-saves a safety checkpoint first)', () => {
+        const restoreBtn = button('Restore', 'Restore this checkpoint (auto-saves a safety checkpoint first)', async () => {
+          if (projectLock.busy || this._restoreConfirmOpen) return;
+          const hasUnsavedEdits = Boolean(
+            host.saved?.isDirty
+            || host.saved?.hasPending?.()
+            || host.editor?.hasPendingTyping
+            || host.editor?.typingTimer != null
+            || host.projectStore?._pendingPayload
+            || host.projectStore?._queuedPayload
+            || host.projectStore?._inFlightSave
+            || host.projectStore?._timer != null
+          );
+          const warnings = hasUnsavedEdits
+            ? ['You have unsaved timeline edits or pending saves that will be replaced by this checkpoint.']
+            : [];
+          this._restoreConfirmOpen = true;
+          let confirmed = false;
+          try {
+            confirmed = await openConfirmDialog({
+              title: 'Restore checkpoint?',
+              message: `Restore checkpoint "${cp.name}"? This replaces your current timeline with the saved checkpoint.`,
+              warnings,
+              hint: 'A safety checkpoint of the last saved project state is created automatically before restoring.',
+              confirmLabel: 'Restore checkpoint',
+              cancelLabel: 'Cancel',
+              danger: true,
+              container: this.root,
+              fallbackFocus: () => restoreBtn,
+            });
+          } finally {
+            this._restoreConfirmOpen = false;
+          }
+          if (!confirmed || projectLock.busy) return;
+          if (host !== this.host || host.projectStore?.projectId !== expectedPid) return;
           return runAsyncAction({button: restoreBtn, busyLabel: 'Restoring…', lock: projectLock}, async () => {
             try {
-              host.saved?.cancelPending?.();
               const res = await host.projectStore.restoreCheckpoint(cp.id);
-              if (res?.project) host.applyLoadedProject(res.project);
+              if (host !== this.host || host.projectStore?.projectId !== expectedPid) return;
+              if (res?.project) {
+                host.saved?.cancelPending?.();
+                host.applyLoadedProject(res.project);
+              }
               this.projectActionNote.textContent = `Restored “${cp.name}” (safety checkpoint saved).`;
               await this.refreshCheckpoints();
-            } catch (err) { this.projectActionNote.textContent = formatUserError(err, 'Could not restore checkpoint. Try again.'); }
+            } catch (err) {
+              if (host !== this.host || host.projectStore?.projectId !== expectedPid) return;
+              this.projectActionNote.textContent = formatUserError(err, 'Could not restore checkpoint. Try again.');
+            }
           });
         });
         const deleteBtn = button('Delete', 'Delete this checkpoint', () => {
@@ -5249,8 +5995,74 @@ export class Studio {
 
   async refreshCheckpoints(prefetched = null) {
     const host = this.host;
+    if (!host) return;
     const expectedPid = host?.projectStore?.projectId;
-    if (!expectedPid) return;
+    if (!expectedPid) {
+      this._lastCheckpoints = [];
+      if (this.checkpointFilterBar) {
+        this.checkpointFilterBar.replaceChildren();
+        this.checkpointFilterBar.hidden = true;
+      }
+      const attached = Boolean(host.project || host.editor?.host?.projectAttached === true);
+      const projectLock = this._projectBusyLock();
+      const cpButtons = [];
+      const renderUnboundInto = (container) => {
+        if (!container) return;
+        container.replaceChildren();
+        const box = el('div', 'h3cx-checkpoint-empty');
+        if (attached) {
+          const msg = el(
+            'p',
+            'h3cx-note',
+            'Story Checkpoints apply to library-managed projects. This timeline is attached to an .h3c project file.',
+          );
+          box.append(msg);
+          container.append(box);
+          return;
+        }
+        const msg = el(
+          'p',
+          'h3cx-note',
+          'Checkpoints require a saved project. Open the project library or save this story to create and restore checkpoints.',
+        );
+        const actions = el('div', 'h3ct-row');
+        const openLibraryBtn = button(
+          'Open library…',
+          'Open the project library to bind or create a saved project',
+          () => this.openLibrary?.(),
+          'h3ct-primary',
+        );
+        actions.append(openLibraryBtn);
+        if (typeof host?.saved?.flush === 'function') {
+          const saveProjectBtn = button(
+            'Save project',
+            'Save this story as a project so checkpoints can be created',
+            () => runAsyncAction({button: saveProjectBtn, busyLabel: 'Saving…', lock: projectLock}, async () => {
+              try {
+                await host.saved.flush();
+                if (host !== this.host) return;
+                this.refreshProjectTrigger?.();
+                await this.refreshCheckpoints();
+              } catch (err) {
+                if (host !== this.host) return;
+                if (this.projectActionNote) {
+                  this.projectActionNote.textContent = formatUserError(err, 'Could not save project. Try again.');
+                }
+              }
+            }),
+          );
+          saveProjectBtn.disabled = projectLock.busy;
+          cpButtons.push(saveProjectBtn);
+          actions.append(saveProjectBtn);
+        }
+        box.append(msg, actions);
+        container.append(box);
+      };
+      renderUnboundInto(this.checkpointList);
+      if (this.storySavedList) renderUnboundInto(this.storySavedList);
+      this._checkpointMutationButtons = cpButtons;
+      return;
+    }
     try {
       const list = Array.isArray(prefetched)
         ? prefetched
@@ -5353,6 +6165,7 @@ export class Studio {
       this.cover?.(true);
     }
     if (this.host !== host) {
+      this._deliveryQueueController?.reset?.();
       this.giveBack();
       this.invalidateSequencePlaylist();
       this.host = host;
@@ -5657,6 +6470,7 @@ export class Studio {
     this.libraryManager?.close();
     this._newProjectController?.close({ restoreFocus: false });
     this.host?.history.endGroup();
+    this._deliveryQueueController?.stop?.();
     this._teardownTransientUi();
     if (this._activeStillBatchLock && this._activeStillBatchLock !== this._stillBatchLock) {
       this._unsubStillBatchLock?.();
@@ -7835,7 +8649,7 @@ export class Studio {
     const deliveryQueueHead = el('div', 'h3cx-export-queue-head');
     const deliveryQueueTitleWrap = el('div', 'h3cx-export-queue-title-wrap');
     const deliveryQueueTitle = el('h3', 'h3cx-export-queue-title', 'Render Queue');
-    const deliveryQueueCount = el('span', 'h3cx-export-queue-count', '0');
+    const deliveryQueueCount = el('span', 'h3cx-export-queue-count', 'Loading…');
     deliveryQueueTitleWrap.append(deliveryQueueTitle, deliveryQueueCount);
     const deliveryQueueControls = el('div', 'h3cx-export-queue-controls');
     const addToQueueBtn = button('Add to Queue', 'Add the current delivery settings to the server render queue', () => {});
@@ -7844,10 +8658,22 @@ export class Studio {
     renderAllBtn.setAttribute('data-delivery-queue-start', 'true');
     deliveryQueueControls.append(addToQueueBtn, renderAllBtn);
     deliveryQueueHead.append(deliveryQueueTitleWrap, deliveryQueueControls);
+    const deliveryQueueErrorBanner = el('div', 'h3cx-export-queue-error-banner');
+    deliveryQueueErrorBanner.setAttribute('role', 'alert');
+    deliveryQueueErrorBanner.setAttribute('data-delivery-queue-error', 'true');
+    deliveryQueueErrorBanner.hidden = true;
+    const deliveryQueueErrorText = el('span', 'h3cx-export-queue-error-banner-text', '');
+    const deliveryQueueRetryPollBtn = button('Retry now', 'Retry refreshing the Render Queue status immediately', () => {});
+    deliveryQueueRetryPollBtn.setAttribute('data-delivery-queue-retry-poll', 'true');
+    deliveryQueueErrorBanner.append(deliveryQueueErrorText, deliveryQueueRetryPollBtn);
+    const deliveryQueueLoading = el('p', 'h3cx-export-queue-loading', 'Loading render queue…');
+    deliveryQueueLoading.setAttribute('data-delivery-queue-loading', 'true');
+    deliveryQueueLoading.hidden = true;
     const deliveryQueueEmpty = el('p', 'h3cx-export-queue-empty', 'Queue multiple formats, loudness targets, or ranges to encode sequentially.');
+    deliveryQueueEmpty.hidden = true;
     const deliveryQueueList = el('ul', 'h3cx-export-queue-list');
     deliveryQueueList.setAttribute('aria-label', 'Delivery render queue');
-    deliveryQueueSection.append(deliveryQueueHead, deliveryQueueEmpty, deliveryQueueList);
+    deliveryQueueSection.append(deliveryQueueHead, deliveryQueueErrorBanner, deliveryQueueLoading, deliveryQueueEmpty, deliveryQueueList);
 
     videoPanel.append(scopeField, videoGrid, stemsRow, deliveryQueueSection);
 
@@ -8153,6 +8979,9 @@ export class Studio {
         } else if (isExportBlocked()) {
           displayText = buildReadinessMessages().hint;
           displayError = false;
+        } else if (activeTab === 'video' && queueRunning) {
+          displayText = 'Render Queue is encoding. Export video will re-enable when active queue jobs finish.';
+          displayError = false;
         }
       }
       if (!displayText) {
@@ -8278,18 +9107,15 @@ export class Studio {
     let cancelExportBtn;
     let closeBtn;
 
+    const queueController = this._getDeliveryQueueController();
     let queueJobs = [];
     let queueRunning = false;
+    let queueLoading = false;
+    let queueLoaded = false;
+    let queuePollError = '';
     let queueActionBusy = false;
-    let queuePollTimer = null;
-
-    const currentSequenceName = () => {
-      if (typeof host.sequenceName === 'function') {
-        const s = host.sequenceName();
-        if (s) return s;
-      }
-      return editor?.status?.name || host.node?.widgets?.find?.((w) => w.name === 'name')?.value || '';
-    };
+    let queueManualRetrying = false;
+    let queuePendingJobActions = new Map();
 
     const formatQueueProfileLabel = (spec) => {
       if (!spec || typeof spec !== 'object') return 'Video delivery';
@@ -8327,203 +9153,177 @@ export class Studio {
       const queuedCount = queueJobs.filter((j) => j?.state === 'queued').length;
       const runningCount = queueJobs.filter((j) => j?.state === 'running').length;
       const totalCount = queueJobs.length;
-      setText(
-        deliveryQueueCount,
-        runningCount > 0
-          ? `${runningCount} running · ${queuedCount} queued`
-          : (queuedCount > 0 ? `${queuedCount} queued` : String(totalCount)),
-      );
+      if (queueLoading && !queueLoaded) {
+        setText(deliveryQueueCount, 'Loading…');
+      } else if (!queueLoaded && Boolean(queuePollError)) {
+        setText(deliveryQueueCount, '—');
+      } else {
+        setText(
+          deliveryQueueCount,
+          runningCount > 0
+            ? `${runningCount} running · ${queuedCount} queued`
+            : (queuedCount > 0 ? `${queuedCount} queued` : String(totalCount)),
+        );
+      }
+      deliveryQueueRetryPollBtn.disabled = queueManualRetrying;
+      deliveryQueueRetryPollBtn.setAttribute?.('aria-busy', String(queueManualRetrying));
+      setText(deliveryQueueRetryPollBtn, queueManualRetrying ? 'Retrying…' : 'Retry now');
       const exportBlocked = isExportBlocked();
       addToQueueBtn.disabled = queueActionBusy || exportBlocked || typeof host.enqueueDeliveryJob !== 'function';
-      renderAllBtn.disabled = queueActionBusy || queueRunning || queuedCount === 0 || typeof host.startDeliveryQueue !== 'function';
-    };
-
-    const scheduleQueuePoll = () => {
-      if (queuePollTimer != null) {
-        clearTimeout(queuePollTimer);
-        queuePollTimer = null;
+      renderAllBtn.disabled = (queueLoading && !queueLoaded) || queueActionBusy || queueRunning || queuedCount === 0 || typeof host.startDeliveryQueue !== 'function';
+      const cancelButtons = deliveryQueueList.querySelectorAll?.('[data-delivery-queue-cancel]') ?? [];
+      for (const btn of cancelButtons) {
+        const jid = btn.getAttribute?.('data-delivery-queue-cancel') || '';
+        const job = queueJobs.find((j) => String(j?.id ?? '') === jid);
+        const pending = queuePendingJobActions.get(jid) === 'cancel';
+        btn.disabled = Boolean(job?.cancel_requested || pending);
+        btn.setAttribute?.('aria-busy', String(Boolean(pending)));
+        setText(btn, (job?.cancel_requested || pending) ? 'Cancelling…' : 'Cancel');
       }
-      if (dialogClosed) return;
-      const hasActive = queueRunning || queueJobs.some((j) => j?.state === 'running');
-      if (!hasActive || typeof host.listDeliveryQueue !== 'function') return;
-      queuePollTimer = setTimeout(() => {
-        queuePollTimer = null;
-        if (!dialogClosed) refreshDeliveryQueue();
-      }, 2000);
+      const retryButtons = deliveryQueueList.querySelectorAll?.('[data-delivery-queue-retry]') ?? [];
+      for (const btn of retryButtons) {
+        const jid = btn.getAttribute?.('data-delivery-queue-retry') || '';
+        const pending = queuePendingJobActions.get(jid) === 'retry';
+        btn.disabled = Boolean(pending);
+        btn.setAttribute?.('aria-busy', String(Boolean(pending)));
+        setText(btn, pending ? 'Retrying…' : 'Retry');
+      }
     };
 
     const renderDeliveryQueue = () => {
+      const showInitialLoading = queueLoading && !queueLoaded;
+      const showInitialError = !queueLoaded && Boolean(queuePollError);
+      deliveryQueueErrorBanner.hidden = !queuePollError;
+      setText(deliveryQueueErrorText, queuePollError || '');
+      deliveryQueueLoading.hidden = !showInitialLoading;
       deliveryQueueList.textContent = '';
-      deliveryQueueEmpty.hidden = queueJobs.length > 0;
-      for (const job of queueJobs) {
-        const li = el('li', 'h3cx-export-queue-item');
-        li.setAttribute('data-job-id', String(job.id || ''));
-        li.setAttribute('data-job-state', String(job.state || ''));
-        const meta = el('div', 'h3cx-export-queue-meta');
-        const primary = el('div', 'h3cx-export-queue-primary');
-        const titleSpan = el('span', null, formatQueueProfileLabel(job.delivery_spec));
-        const badge = el('span', 'h3cx-export-queue-badge', formatQueueStateLabel(job.state));
-        badge.setAttribute('data-state', String(job.state || 'queued'));
-        primary.append(titleSpan, badge);
-        const detailParts = [
-          formatQueueLoudnessLabel(job.delivery_spec),
-          formatQueueRangeLabel(job.delivery_spec),
-        ];
-        if (job.delivery_spec?.export_stems) detailParts.push('Stems');
-        if (job.delivery_spec?.export_subtitles) detailParts.push('Subtitles');
-        const details = el('span', 'h3cx-export-queue-details', detailParts.join(' · '));
-        meta.append(primary, details);
-        if (job.error) {
-          meta.append(el('span', 'h3cx-export-queue-error', formatUserError(job.error, 'Delivery encode failed.')));
-        }
-        const itemActions = el('div', 'h3cx-export-queue-item-actions');
-        if (job.state === 'succeeded' && job.output) {
-          const outLinks = deliveryLinksFrom(job.output);
-          for (const item of outLinks) {
-            const a = renderLink(item.label, item.fileObj, item.fallbackName);
-            if (a) {
-              a.setAttribute('data-delivery-queue-download', String(job.id || ''));
-              itemActions.append(a);
+      deliveryQueueEmpty.hidden = showInitialLoading || showInitialError || queueJobs.length > 0;
+      if (!showInitialLoading) {
+        for (const job of queueJobs) {
+          const jobId = String(job.id || '');
+          const pendingAction = queuePendingJobActions.get(jobId) || '';
+          const li = el('li', 'h3cx-export-queue-item');
+          li.setAttribute('data-job-id', jobId);
+          li.setAttribute('data-job-state', String(job.state || ''));
+          const meta = el('div', 'h3cx-export-queue-meta');
+          const primary = el('div', 'h3cx-export-queue-primary');
+          const titleSpan = el('span', null, formatQueueProfileLabel(job.delivery_spec));
+          const badge = el('span', 'h3cx-export-queue-badge', formatQueueStateLabel(job.state));
+          badge.setAttribute('data-state', String(job.state || 'queued'));
+          primary.append(titleSpan, badge);
+          const detailParts = [
+            formatQueueLoudnessLabel(job.delivery_spec),
+            formatQueueRangeLabel(job.delivery_spec),
+          ];
+          if (job.delivery_spec?.export_stems) detailParts.push('Stems');
+          if (job.delivery_spec?.export_subtitles) detailParts.push('Subtitles');
+          const details = el('span', 'h3cx-export-queue-details', detailParts.join(' · '));
+          meta.append(primary, details);
+          if (job.error) {
+            meta.append(el('span', 'h3cx-export-queue-error', formatUserError(job.error, 'Delivery encode failed.')));
+          }
+          const itemActions = el('div', 'h3cx-export-queue-item-actions');
+          if (job.state === 'succeeded' && job.output) {
+            const outLinks = deliveryLinksFrom(job.output);
+            for (const item of outLinks) {
+              const a = renderLink(item.label, item.fileObj, item.fallbackName);
+              if (a) {
+                a.setAttribute('data-delivery-queue-download', jobId);
+                itemActions.append(a);
+              }
             }
           }
-        }
-        if (job.state === 'queued' || job.state === 'running') {
-          const cancelJobBtn = button(
-            job.cancel_requested ? 'Cancelling…' : 'Cancel',
-            job.state === 'running' ? 'Cancel active delivery encode' : 'Remove job from render queue',
-            async () => {
-              if (typeof host.cancelDeliveryJob !== 'function') return;
-              queueActionBusy = true;
-              updateQueueControlsState();
-              try {
-                const res = await host.cancelDeliveryJob(job.id);
-                if (dialogClosed) return;
-                if (!res || res.ok === false) {
-                  setTabStatus('video', formatUserError(res?.error, 'Could not cancel delivery job.'), {error: true});
+          if (job.state === 'queued' || job.state === 'running') {
+            const isCancelling = Boolean(job.cancel_requested) || pendingAction === 'cancel';
+            const cancelJobBtn = button(
+              isCancelling ? 'Cancelling…' : 'Cancel',
+              job.state === 'running' ? 'Cancel active delivery encode' : 'Remove job from render queue',
+              async () => {
+                if (cancelJobBtn.disabled || queueController.isJobPending(jobId)) return;
+                const res = await queueController.cancelJob(job.id);
+                if (dialogClosed || !res) return;
+                if (res.ok === false) {
+                  setTabStatus('video', res.error, {error: true});
+                }
+              },
+            );
+            cancelJobBtn.setAttribute('data-delivery-queue-cancel', jobId);
+            cancelJobBtn.setAttribute('aria-busy', String(pendingAction === 'cancel'));
+            cancelJobBtn.disabled = isCancelling;
+            itemActions.append(cancelJobBtn);
+          }
+          if (job.state === 'failed' || job.state === 'cancelled') {
+            const isRetrying = pendingAction === 'retry';
+            const retryJobBtn = button(
+              isRetrying ? 'Retrying…' : 'Retry',
+              'Re-enqueue and encode this delivery job',
+              async () => {
+                if (retryJobBtn.disabled || queueController.isJobPending(jobId)) return;
+                const res = await queueController.retryJob(job.id);
+                if (dialogClosed || !res) return;
+                if (res.ok === false) {
+                  setTabStatus('video', res.error, {error: true});
                 } else {
-                  await refreshDeliveryQueue();
+                  setTabStatus('video', 'Re-queued delivery job.', {error: false});
                 }
-              } finally {
-                if (!dialogClosed) {
-                  queueActionBusy = false;
-                  updateQueueControlsState();
-                  updateBusyState();
-                }
-              }
-            },
-          );
-          cancelJobBtn.setAttribute('data-delivery-queue-cancel', String(job.id || ''));
-          cancelJobBtn.disabled = Boolean(job.cancel_requested);
-          itemActions.append(cancelJobBtn);
+              },
+            );
+            retryJobBtn.setAttribute('data-delivery-queue-retry', jobId);
+            retryJobBtn.setAttribute('aria-busy', String(isRetrying));
+            retryJobBtn.disabled = isRetrying;
+            itemActions.append(retryJobBtn);
+          }
+          li.append(meta, itemActions);
+          deliveryQueueList.append(li);
         }
-        if (job.state === 'failed' || job.state === 'cancelled') {
-          const retryJobBtn = button('Retry', 'Re-enqueue and encode this delivery job', async () => {
-            if (typeof host.retryDeliveryJob !== 'function') return;
-            queueActionBusy = true;
-            updateQueueControlsState();
-            try {
-              const res = await host.retryDeliveryJob(job.id, {start: true});
-              if (dialogClosed) return;
-              if (!res || res.ok === false) {
-                setTabStatus('video', formatUserError(res?.error, 'Could not retry delivery job.'), {error: true});
-              } else {
-                setTabStatus('video', 'Re-queued delivery job.', {error: false});
-                await refreshDeliveryQueue();
-              }
-            } finally {
-              if (!dialogClosed) {
-                queueActionBusy = false;
-                updateQueueControlsState();
-                updateBusyState();
-              }
-            }
-          });
-          retryJobBtn.setAttribute('data-delivery-queue-retry', String(job.id || ''));
-          itemActions.append(retryJobBtn);
-        }
-        li.append(meta, itemActions);
-        deliveryQueueList.append(li);
       }
       updateQueueControlsState();
-      scheduleQueuePoll();
     };
 
-    const refreshDeliveryQueue = async () => {
-      if (dialogClosed || typeof host.listDeliveryQueue !== 'function') {
-        renderDeliveryQueue();
-        return;
+    const applyQueueControllerState = (state) => {
+      if (dialogClosed || !state) return;
+      const wasRunning = queueRunning;
+      queueJobs = Array.isArray(state.jobs) ? state.jobs : [];
+      queueRunning = Boolean(state.running);
+      queueLoading = Boolean(state.loading);
+      queueLoaded = Boolean(state.loaded);
+      queuePollError = state.pollError || '';
+      queueActionBusy = Boolean(state.globalActionBusy);
+      queueManualRetrying = Boolean(state.manualRetrying);
+      queuePendingJobActions = state.pendingJobActions instanceof Map ? state.pendingJobActions : new Map();
+      if (wasRunning && !queueRunning && tabState.video.text === 'Render Queue started. Encoding queued jobs sequentially…') {
+        tabState.video.text = '';
       }
-      try {
-        const res = await host.listDeliveryQueue(currentSequenceName());
-        if (dialogClosed) return;
-        if (res && res.ok !== false && Array.isArray(res.jobs)) {
-          queueJobs = res.jobs;
-          queueRunning = Boolean(res.running) || queueJobs.some((j) => j?.state === 'running');
-          renderDeliveryQueue();
-          updateBusyState();
-        }
-      } catch {
-        // Ignore transient network errors during background refresh
-      }
+      renderDeliveryQueue();
+      if (typeof updateBusyState === 'function') updateBusyState();
     };
+
+    deliveryQueueRetryPollBtn.addEventListener('click', () => {
+      if (deliveryQueueRetryPollBtn.disabled) return;
+      void queueController.refresh({manual: true});
+    });
 
     addToQueueBtn.addEventListener('click', async () => {
       if (addToQueueBtn.disabled || typeof host.enqueueDeliveryJob !== 'function') return;
       const opts = collectOptions();
-      queueActionBusy = true;
-      updateQueueControlsState();
-      try {
-        const res = await host.enqueueDeliveryJob(opts);
-        if (dialogClosed) return;
-        if (!res || res.ok === false) {
-          setTabStatus('video', formatUserError(res?.error, 'Could not add delivery job to queue.'), {error: true});
-          return;
-        }
-        const added = Array.isArray(res.jobs) ? res.jobs : (res.job ? [res.job] : []);
-        if (added.length) {
-          const existingIds = new Set(queueJobs.map((j) => j.id));
-          for (const item of added) {
-            if (!existingIds.has(item.id)) queueJobs = [...queueJobs, item];
-          }
-        }
-        queueRunning = Boolean(res.running) || queueRunning;
-        setTabStatus('video', `Added ${formatQueueProfileLabel(added[0]?.delivery_spec || opts)} to Render Queue.`, {error: false});
-        renderDeliveryQueue();
-        await refreshDeliveryQueue();
-      } finally {
-        if (!dialogClosed) {
-          queueActionBusy = false;
-          updateQueueControlsState();
-          updateBusyState();
-        }
+      const res = await queueController.enqueue(opts);
+      if (dialogClosed || !res) return;
+      if (res.ok === false) {
+        setTabStatus('video', res.error, {error: true});
+        return;
       }
+      setTabStatus('video', `Added ${formatQueueProfileLabel(res.added?.[0]?.delivery_spec || opts)} to Render Queue.`, {error: false});
     });
 
     renderAllBtn.addEventListener('click', async () => {
       if (renderAllBtn.disabled || typeof host.startDeliveryQueue !== 'function') return;
-      queueActionBusy = true;
-      updateQueueControlsState();
-      try {
-        const res = await host.startDeliveryQueue({sequence: currentSequenceName()});
-        if (dialogClosed) return;
-        if (!res || res.ok === false) {
-          setTabStatus('video', formatUserError(res?.error, 'Could not start Render Queue.'), {error: true});
-          return;
-        }
-        if (Array.isArray(res.jobs)) {
-          queueJobs = res.jobs;
-        }
-        queueRunning = Boolean(res.running) || queueJobs.some((j) => j?.state === 'running');
-        setTabStatus('video', 'Render Queue started. Encoding queued jobs sequentially…', {error: false});
-        renderDeliveryQueue();
-        updateBusyState();
-      } finally {
-        if (!dialogClosed) {
-          queueActionBusy = false;
-          updateQueueControlsState();
-          updateBusyState();
-        }
+      const res = await queueController.start();
+      if (dialogClosed || !res) return;
+      if (res.ok === false) {
+        setTabStatus('video', res.error, {error: true});
+        return;
       }
+      setTabStatus('video', 'Render Queue started. Encoding queued jobs sequentially…', {error: false});
     });
 
     const activePrimaryButton = () => ({
@@ -9171,38 +9971,12 @@ export class Studio {
       else dialog.remove?.();
     });
 
+    const unsubscribeQueue = queueController.subscribe(applyQueueControllerState);
     this.exportDialog = dialog;
     this._exportDialogSync = (status) => syncFromStatus(status);
-    this._exportDialogQueueSync = (detail) => {
-      if (dialogClosed) return;
-      if (detail && typeof detail === 'object') {
-        if (typeof detail.running === 'boolean') {
-          queueRunning = detail.running;
-        }
-        if (detail.job && typeof detail.job === 'object') {
-          const seq = currentSequenceName();
-          if (!seq || !detail.job.sequence || detail.job.sequence === seq) {
-            const idx = queueJobs.findIndex((j) => j.id === detail.job.id);
-            if (idx >= 0) {
-              queueJobs = queueJobs.map((j, i) => (i === idx ? detail.job : j));
-            } else {
-              queueJobs = [...queueJobs, detail.job];
-            }
-            renderDeliveryQueue();
-            updateBusyState();
-            return;
-          }
-        }
-      }
-      refreshDeliveryQueue();
-    };
     this._exportDialogCleanup = () => {
       dialogClosed = true;
-      if (queuePollTimer != null) {
-        clearTimeout(queuePollTimer);
-        queuePollTimer = null;
-      }
-      this._exportDialogQueueSync = null;
+      unsubscribeQueue();
       for (const state of Object.values(tabState)) {
         const ctrl = state.controller;
         state.controller = null;
@@ -9211,8 +9985,8 @@ export class Studio {
       }
       tablistController?.destroy();
     };
-    renderDeliveryQueue();
-    refreshDeliveryQueue();
+    applyQueueControllerState(queueController.getState());
+    void queueController.refresh();
     const initialFocusTarget = initialTab === 'interchange'
       ? interchangeFormatSelect
       : initialTab === 'stems'
@@ -9241,7 +10015,8 @@ export class Studio {
   }
 
   notifyDeliveryQueueUpdated(detail) {
-    this._exportDialogQueueSync?.(detail);
+    if (!this.host || this.root?.hidden) return;
+    this._getDeliveryQueueController().applyDetail(detail);
   }
 
   refresh() {
@@ -11190,6 +11965,7 @@ export class Studio {
   }
 
   destroy() {
+    this._deliveryQueueController?.stop?.();
     this.close?.();
     this._clearStageMaskImageCache?.();
     this._stageMaskResizeObserver?.disconnect?.();
@@ -13872,14 +14648,23 @@ export class Studio {
       || (this.exportSubtitlesButton && !this.exportSubtitlesButton.hidden),
     );
     const deliveryBuilding = Boolean(editor.status?.delivery_video?.building);
-    const anyExportBusy = Boolean(masterExportBusy || contBusy || deliveryBuilding);
+    const queueState = this._deliveryQueueController?.getState?.() ?? null;
+    const queueRunning = Boolean(queueState?.running);
+    const queueRunningCount = (queueState?.jobs || []).filter((j) => j?.state === 'running').length || (queueRunning ? 1 : 0);
+    const otherExportBusy = Boolean(masterExportBusy || contBusy || deliveryBuilding);
+    const anyExportBusy = Boolean(otherExportBusy || queueRunning);
     if (this.exportMenuWrap) this.exportMenuWrap.hidden = !anyExportVisible;
     if (this.exportMenuButton) {
       this.exportMenuButton.hidden = !anyExportVisible;
       this.exportMenuButton.disabled = !anyExportVisible;
       this.exportMenuButton.setAttribute('aria-busy', String(anyExportBusy));
       this.exportMenuButton.classList?.toggle?.('is-busy', anyExportBusy);
-      setText(this.exportMenuButton, anyExportBusy ? 'Exporting… ▾' : 'Export ▾');
+      setText(
+        this.exportMenuButton,
+        otherExportBusy
+          ? 'Exporting… ▾'
+          : (queueRunning ? `Export · ${queueRunningCount} running ▾` : 'Export ▾'),
+      );
     }
     if (!anyExportVisible && this.exportMenu && !this.exportMenu.hidden) {
       this.closeExportMenu?.();
