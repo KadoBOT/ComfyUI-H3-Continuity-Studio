@@ -703,7 +703,7 @@ class BenchmarkEvaluatorTest(unittest.TestCase):
         )
 
     def test_audio_seam_bounds_grid_padded_predecessor_to_played_frames(self):
-        """A grid-padded predecessor (frames=107, played=90) must be measured at frame 90, not the unplayed tail."""
+        """A grid-padded predecessor (frames=107, played=90) must be measured at frame 90 for both audio_join and overlap_lag."""
         folder = self.tmp / "audio_seam_grid_padded"
         sr = 8000
         prev_frames = 107
@@ -712,21 +712,24 @@ class BenchmarkEvaluatorTest(unittest.TestCase):
         curr_played = 24
         curr_frames = curr_ctx + curr_played
 
-        # Predecessor: loud (amp 0.8) throughout played frames [0, 90), quiet (amp 0.1) in unplayed tail [90, 107).
+        # Predecessor: loud (amp 0.8) swept chirp across played frames [0, 90),
+        # quiet (amp 0.1) unrelated tone in unplayed tail [90, 107).
         prev_total = timing.sample_at_frame(prev_frames, sr)
         prev_played_end = timing.sample_at_frame(prev_played, sr)
         t_prev = np.arange(prev_total, dtype=np.float64) / sr
-        prev_wave = np.where(
-            np.arange(prev_total) < prev_played_end,
-            0.8 * np.sin(2.0 * np.pi * 220.0 * t_prev),
-            0.1 * np.sin(2.0 * np.pi * 220.0 * t_prev),
-        )[None, :]
+        chirp = 0.8 * np.sin(2.0 * np.pi * (180.0 * t_prev + 240.0 * t_prev * t_prev))
+        unplayed_tail = 0.1 * np.sin(2.0 * np.pi * 220.0 * t_prev)
+        prev_wave = np.where(np.arange(prev_total) < prev_played_end, chirp, unplayed_tail)[None, :]
 
-        # Successor: quiet (amp 0.1) across its played region, so the true seam step is ~ -18.06 dB (0.1 / 0.8).
-        # Without played-frame capping, audio_join would read the quiet unplayed tail and report ~0 dB.
+        # Successor carries frames [68, 90) from predecessor's played tail, followed by quiet (amp 0.1) audio.
+        # Without played-frame capping, audio_join would read the quiet unplayed tail (~0 dB) and
+        # overlap_lag would compare against [85, 107) instead of [68, 90) and fail correlation.
+        overlap_samples = timing.sample_at_frame(curr_ctx, sr)
         curr_total = timing.sample_at_frame(curr_frames, sr)
-        t_curr = np.arange(curr_total, dtype=np.float64) / sr
-        curr_wave = (0.1 * np.sin(2.0 * np.pi * 220.0 * t_curr))[None, :]
+        t_after = np.arange(curr_total - overlap_samples, dtype=np.float64) / sr
+        carried = prev_wave[:, prev_played_end - overlap_samples : prev_played_end]
+        after = (0.1 * np.sin(2.0 * np.pi * 220.0 * t_after))[None, :]
+        curr_wave = np.concatenate([carried, after], axis=-1)
 
         prev_entry = {
             "index": 1,
@@ -754,9 +757,139 @@ class BenchmarkEvaluatorTest(unittest.TestCase):
             curr_wave=curr_wave,
         )
 
-        aj, _ol = benchmark._evaluate_audio_seams(str(folder), prev_entry, curr_entry)
+        aj, ol = benchmark._evaluate_audio_seams(str(folder), prev_entry, curr_entry)
         self.assertEqual(aj["status"], "ok")
         self.assertAlmostEqual(aj["rms_step_db"], 20.0 * math.log10(0.1 / 0.8), delta=0.25)
+        self.assertEqual(ol["status"], "ok")
+        self.assertEqual(ol["delay_samples"], 0)
+        self.assertEqual(ol["delay_ms"], 0.0)
+        self.assertGreater(ol["correlation"], 0.99)
+
+    def test_audio_seam_overlap_lag_preserves_full_overlap_when_prev_played_shorter_than_ctx(self):
+        """When prev_played < curr_ctx, overlap_lag still slices full overlap_samples ending at prev_play_end."""
+        folder = self.tmp / "audio_seam_short_prev_played"
+        sr = 8000
+        prev_ctx = 22
+        prev_played = 10  # shorter than curr_ctx=22; played window is [22, 32), overlap is [10, 32)
+        prev_frames = 46
+        curr_ctx = 22
+        curr_played = 24
+        curr_frames = curr_ctx + curr_played
+
+        prev_total = timing.sample_at_frame(prev_frames, sr)
+        prev_play_end = timing.sample_at_frame(prev_ctx + prev_played, sr)
+        t_prev = np.arange(prev_total, dtype=np.float64) / sr
+        prev_wave = (0.5 * np.sin(2.0 * np.pi * (160.0 * t_prev + 300.0 * t_prev * t_prev)))[None, :]
+
+        overlap_samples = timing.sample_at_frame(curr_ctx, sr)
+        curr_total = timing.sample_at_frame(curr_frames, sr)
+        t_after = np.arange(curr_total - overlap_samples, dtype=np.float64) / sr
+        carried = prev_wave[:, prev_play_end - overlap_samples : prev_play_end]
+        after = (0.5 * np.sin(2.0 * np.pi * 220.0 * t_after))[None, :]
+        curr_wave = np.concatenate([carried, after], axis=-1)
+
+        prev_entry = {
+            "index": 1,
+            "stem": store.stem(1),
+            "frames": prev_frames,
+            "played": prev_played,
+            "context_frames": prev_ctx,
+            "carried_audio": True,
+            "audio_sample_rate": sr,
+        }
+        curr_entry = {
+            "index": 2,
+            "stem": store.stem(2),
+            "frames": curr_frames,
+            "played": curr_played,
+            "context_frames": curr_ctx,
+            "carried_audio": True,
+            "audio_sample_rate": sr,
+        }
+        self._save_audio_seam_pair(
+            folder,
+            prev_entry=prev_entry,
+            curr_entry=curr_entry,
+            prev_wave=prev_wave,
+            curr_wave=curr_wave,
+        )
+
+        aj, ol = benchmark._evaluate_audio_seams(str(folder), prev_entry, curr_entry)
+        self.assertEqual(aj["status"], "partial")
+        self.assertEqual(ol["status"], "ok")
+        self.assertEqual(ol["delay_samples"], 0)
+        self.assertGreater(ol["correlation"], 0.99)
+
+    def test_audio_seam_stereo_waveform_bounds_played_and_overlap(self):
+        """Stereo (2, S) waveforms are sliced consistently across both audio_join and overlap_lag."""
+        folder = self.tmp / "audio_seam_stereo"
+        sr = 8000
+        prev_frames = 107
+        prev_played = 90
+        curr_ctx = 22
+        curr_played = 24
+        curr_frames = curr_ctx + curr_played
+
+        prev_total = timing.sample_at_frame(prev_frames, sr)
+        prev_played_end = timing.sample_at_frame(prev_played, sr)
+        t_prev = np.arange(prev_total, dtype=np.float64) / sr
+        left = np.where(
+            np.arange(prev_total) < prev_played_end,
+            0.8 * np.sin(2.0 * np.pi * (180.0 * t_prev + 220.0 * t_prev * t_prev)),
+            0.1 * np.sin(2.0 * np.pi * 220.0 * t_prev),
+        )
+        right = np.where(
+            np.arange(prev_total) < prev_played_end,
+            0.8 * np.sin(2.0 * np.pi * (240.0 * t_prev + 190.0 * t_prev * t_prev)),
+            0.1 * np.sin(2.0 * np.pi * 330.0 * t_prev),
+        )
+        prev_wave = np.stack([left, right], axis=0)
+
+        overlap_samples = timing.sample_at_frame(curr_ctx, sr)
+        curr_total = timing.sample_at_frame(curr_frames, sr)
+        t_after = np.arange(curr_total - overlap_samples, dtype=np.float64) / sr
+        carried = prev_wave[:, prev_played_end - overlap_samples : prev_played_end]
+        after = np.stack(
+            [
+                0.2 * np.sin(2.0 * np.pi * 220.0 * t_after),
+                0.2 * np.sin(2.0 * np.pi * 330.0 * t_after),
+            ],
+            axis=0,
+        )
+        curr_wave = np.concatenate([carried, after], axis=-1)
+
+        prev_entry = {
+            "index": 1,
+            "stem": store.stem(1),
+            "frames": prev_frames,
+            "played": prev_played,
+            "context_frames": 0,
+            "carried_audio": False,
+            "audio_sample_rate": sr,
+        }
+        curr_entry = {
+            "index": 2,
+            "stem": store.stem(2),
+            "frames": curr_frames,
+            "played": curr_played,
+            "context_frames": curr_ctx,
+            "carried_audio": True,
+            "audio_sample_rate": sr,
+        }
+        self._save_audio_seam_pair(
+            folder,
+            prev_entry=prev_entry,
+            curr_entry=curr_entry,
+            prev_wave=prev_wave,
+            curr_wave=curr_wave,
+        )
+
+        aj, ol = benchmark._evaluate_audio_seams(str(folder), prev_entry, curr_entry)
+        self.assertEqual(aj["status"], "ok")
+        self.assertAlmostEqual(aj["rms_step_db"], 20.0 * math.log10(0.2 / 0.8), delta=0.25)
+        self.assertEqual(ol["status"], "ok")
+        self.assertEqual(ol["delay_samples"], 0)
+        self.assertGreater(ol["correlation"], 0.99)
 
     def test_audio_seam_short_trimmed_successor_returns_partial(self):
         """A trimmed successor with fewer than 12 played frames (<500 ms at 24 fps) must report status='partial'."""
@@ -805,52 +938,103 @@ class BenchmarkEvaluatorTest(unittest.TestCase):
         self.assertLess(aj["after_samples"], round(sr * 0.5))
 
     def test_audio_seam_empty_played_slice_returns_unavailable(self):
-        """Out-of-bounds context_frames, played=0, or negative played must return status='unavailable'."""
+        """Out-of-bounds context_frames, played<=0, frames<=context_frames, or empty waveforms return unavailable."""
         sr = 8000
         t = np.arange(timing.sample_at_frame(46, sr), dtype=np.float64) / sr
-        wave = (0.3 * np.sin(2.0 * np.pi * 220.0 * t))[None, :]
+        wave = (0.3 * np.sin(2.0 * np.pi * (180.0 * t + 260.0 * t * t)))[None, :]
+        empty_wave = np.zeros((1, 0), dtype=np.float32)
 
         cases = [
             (
                 "oob_prev_ctx",
                 {"index": 1, "stem": store.stem(1), "frames": 46, "played": 24, "context_frames": 60, "audio_sample_rate": sr},
                 {"index": 2, "stem": store.stem(2), "frames": 46, "played": 24, "context_frames": 22, "audio_sample_rate": sr},
+                wave,
+                wave,
+                True,
             ),
             (
                 "oob_curr_ctx",
                 {"index": 1, "stem": store.stem(1), "frames": 46, "played": 46, "context_frames": 0, "audio_sample_rate": sr},
                 {"index": 2, "stem": store.stem(2), "frames": 46, "played": 24, "context_frames": 60, "audio_sample_rate": sr},
+                wave,
+                wave,
+                False,
             ),
             (
                 "prev_played_zero",
                 {"index": 1, "stem": store.stem(1), "frames": 46, "played": 0, "context_frames": 0, "audio_sample_rate": sr},
                 {"index": 2, "stem": store.stem(2), "frames": 46, "played": 24, "context_frames": 22, "audio_sample_rate": sr},
+                wave,
+                wave,
+                True,
             ),
             (
                 "curr_played_zero",
                 {"index": 1, "stem": store.stem(1), "frames": 46, "played": 46, "context_frames": 0, "audio_sample_rate": sr},
                 {"index": 2, "stem": store.stem(2), "frames": 46, "played": 0, "context_frames": 22, "audio_sample_rate": sr},
+                wave,
+                wave,
+                False,
             ),
             (
                 "curr_played_negative",
                 {"index": 1, "stem": store.stem(1), "frames": 46, "played": 46, "context_frames": 0, "audio_sample_rate": sr},
                 {"index": 2, "stem": store.stem(2), "frames": 46, "played": -4, "context_frames": 22, "audio_sample_rate": sr},
+                wave,
+                wave,
+                False,
+            ),
+            (
+                "prev_frames_le_ctx_played_omitted",
+                {"index": 1, "stem": store.stem(1), "frames": 22, "context_frames": 22, "audio_sample_rate": sr},
+                {"index": 2, "stem": store.stem(2), "frames": 46, "played": 24, "context_frames": 22, "audio_sample_rate": sr},
+                wave,
+                wave,
+                True,
+            ),
+            (
+                "curr_frames_le_ctx_played_omitted",
+                {"index": 1, "stem": store.stem(1), "frames": 46, "played": 46, "context_frames": 0, "audio_sample_rate": sr},
+                {"index": 2, "stem": store.stem(2), "frames": 20, "context_frames": 22, "audio_sample_rate": sr},
+                wave,
+                wave,
+                False,
+            ),
+            (
+                "empty_prev_waveform",
+                {"index": 1, "stem": store.stem(1), "frames": 46, "played": 46, "context_frames": 0, "audio_sample_rate": sr},
+                {"index": 2, "stem": store.stem(2), "frames": 46, "played": 24, "context_frames": 22, "audio_sample_rate": sr},
+                empty_wave,
+                wave,
+                True,
+            ),
+            (
+                "empty_curr_waveform",
+                {"index": 1, "stem": store.stem(1), "frames": 46, "played": 46, "context_frames": 0, "audio_sample_rate": sr},
+                {"index": 2, "stem": store.stem(2), "frames": 46, "played": 24, "context_frames": 22, "audio_sample_rate": sr},
+                wave,
+                empty_wave,
+                True,
             ),
         ]
 
-        for label, prev_entry, curr_entry in cases:
+        for label, prev_entry, curr_entry, prev_wave, curr_wave, expect_ol_unavailable in cases:
             with self.subTest(case=label):
                 folder = self.tmp / f"audio_seam_{label}"
                 self._save_audio_seam_pair(
                     folder,
                     prev_entry=prev_entry,
                     curr_entry=curr_entry,
-                    prev_wave=wave,
-                    curr_wave=wave,
+                    prev_wave=prev_wave,
+                    curr_wave=curr_wave,
                 )
-                aj, _ol = benchmark._evaluate_audio_seams(str(folder), prev_entry, curr_entry)
+                aj, ol = benchmark._evaluate_audio_seams(str(folder), prev_entry, curr_entry)
                 self.assertEqual(aj["status"], "unavailable")
                 self.assertIsNone(aj["rms_step_db"])
+                if expect_ol_unavailable:
+                    self.assertEqual(ol["status"], "unavailable")
+                    self.assertIsNone(ol["delay_samples"])
 
     def test_audio_seam_played_fallback_and_clamping(self):
         """When played is omitted, fall back to frames - context_frames; when both omitted, use waveform length."""
