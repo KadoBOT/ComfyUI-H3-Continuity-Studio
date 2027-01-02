@@ -9,8 +9,8 @@ import {createModalFocusManager} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {formatUserError} from './h3c_copy.mjs?v=57ebc74834cd';
 import {createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=0bfe6bac6bbe';
 import {compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
-import {formatMissingLorasMessage} from './h3c_lora_controls.mjs?v=a14c7870aa13';
-import * as tracks from './h3c_tracks.mjs?v=379e53bb6cfc';
+import {formatMissingLorasMessage} from './h3c_lora_controls.mjs?v=3ee955f08755';
+import * as tracks from './h3c_tracks.mjs?v=ee76541e92d4';
 import {
   BUILTIN_PROMPT_PRESETS,
   PRESET_CATEGORIES,
@@ -30,7 +30,7 @@ import {
   promptPresetMediaUrl,
   remapPresetFieldsSlots,
   savePromptPreset,
-} from './h3c_prompt_presets.mjs?v=797faaed4138';
+} from './h3c_prompt_presets.mjs?v=ccfe0c0d8522';
 
 const STYLE_ID = 'h3pf-presets-style';
 let nextBarId = 0;
