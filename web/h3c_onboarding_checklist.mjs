@@ -163,6 +163,48 @@ export function isSampleDemoTimeline(timelineState) {
   return boxes.length > 0 && boxes.every(isSampleDemoBox);
 }
 
+export function hasPopulatedTimelineContent(timelineState, statusOf = null) {
+  if (isSampleDemoTimeline(timelineState)) return false;
+  const boxes = Array.isArray(timelineState?.boxes) ? timelineState.boxes : [];
+  if (boxes.length === 0) return false;
+  if (boxes.length > 1) return true;
+  const box = boxes[0];
+  if (!box || typeof box !== 'object') return false;
+  if (box.imported === true) return true;
+  if (String(box.prompt || '').trim() || String(box.beat || '').trim()) return true;
+  if (typeof statusOf === 'function') {
+    const st = statusOf(box);
+    if (st?.status === 'done' || st?.status === 'outdated' || st?.video) return true;
+  }
+  return false;
+}
+
+export function isCompactChecklistViewport(viewportWidth = null, viewportHeight = null) {
+  const w = Number(viewportWidth);
+  const h = Number(viewportHeight);
+  if (Number.isFinite(w) && w > 0 && w < 900) return true;
+  if (Number.isFinite(h) && h > 0 && h < 800) return true;
+  return false;
+}
+
+export function shouldShowChecklistHeaderBadge(state) {
+  const normalized = normalizeChecklistState(state);
+  if (normalized.dismissed) return false;
+  const { done, total } = countCompletedSteps(normalized);
+  return done < total;
+}
+
+export function shouldAutoOpenChecklist(
+  state,
+  timelineState,
+  { statusOf = null, viewportWidth = null, viewportHeight = null } = {},
+) {
+  if (!shouldShowChecklistHeaderBadge(state)) return false;
+  if (isCompactChecklistViewport(viewportWidth, viewportHeight)) return false;
+  if (hasPopulatedTimelineContent(timelineState, statusOf)) return false;
+  return true;
+}
+
 export function createDefaultChecklistState() {
   return {
     version: 1,

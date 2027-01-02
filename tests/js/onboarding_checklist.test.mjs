@@ -14,6 +14,8 @@ import {
   countCompletedSteps,
   createDefaultChecklistState,
   hasContinuingSecondClip,
+  hasPopulatedTimelineContent,
+  isCompactChecklistViewport,
   isSampleDemoBox,
   isSampleDemoTimeline,
   loadChecklistState,
@@ -21,6 +23,8 @@ import {
   saveChecklistState,
   setChecklistCollapsed,
   setChecklistDismissed,
+  shouldAutoOpenChecklist,
+  shouldShowChecklistHeaderBadge,
 } from '../../web/h3c_onboarding_checklist.mjs';
 
 function makeMemoryStorage() {
@@ -154,4 +158,47 @@ test('resetClipStepsForNewSequence preserves checkModels and UI prefs while rese
   assert.equal(reset.steps.clip1, false);
   assert.equal(reset.steps.clip2, false);
   assert.equal(reset.steps.exportVideo, false);
+});
+
+test('project-aware and viewport-aware checklist visibility and auto-retiring badge helpers', () => {
+  const fresh = createDefaultChecklistState();
+  const sampleTimeline = { boxes: buildSampleSequenceClipSpecs() };
+  const blankTimeline = { boxes: [{ id: 'b1', prompt: '', frames: 56 }] };
+  const emptyTimeline = { boxes: [] };
+  const populatedPromptTimeline = { boxes: [{ id: 'b1', prompt: 'A real shot', frames: 56 }] };
+  const populatedMultiTimeline = { boxes: [{ id: 'b1', prompt: '' }, { id: 'b2', prompt: '' }] };
+  const populatedRenderTimeline = { boxes: [{ id: 'b1', prompt: '' }] };
+
+  assert.equal(hasPopulatedTimelineContent(emptyTimeline), false);
+  assert.equal(hasPopulatedTimelineContent(blankTimeline), false);
+  assert.equal(hasPopulatedTimelineContent(sampleTimeline), false);
+  assert.equal(hasPopulatedTimelineContent(populatedPromptTimeline), true);
+  assert.equal(hasPopulatedTimelineContent(populatedMultiTimeline), true);
+  assert.equal(
+    hasPopulatedTimelineContent(populatedRenderTimeline, () => ({ status: 'done', video: { file: { filename: 'a.mp4' } } })),
+    true,
+  );
+
+  // Viewport compactness: width < 900 or height < 800
+  assert.equal(isCompactChecklistViewport(1440, 900), false);
+  assert.equal(isCompactChecklistViewport(900, 800), false);
+  assert.equal(isCompactChecklistViewport(899, 900), true);
+  assert.equal(isCompactChecklistViewport(1280, 720), true);
+  assert.equal(isCompactChecklistViewport(1024, 768), true);
+  assert.equal(isCompactChecklistViewport(390, 844), true);
+
+  // Auto-open only on empty/blank/sample timelines with spacious viewports
+  assert.equal(shouldAutoOpenChecklist(fresh, blankTimeline, { viewportWidth: 1440, viewportHeight: 900 }), true);
+  assert.equal(shouldAutoOpenChecklist(fresh, sampleTimeline, { viewportWidth: 1440, viewportHeight: 900 }), true);
+  assert.equal(shouldAutoOpenChecklist(fresh, populatedPromptTimeline, { viewportWidth: 1440, viewportHeight: 900 }), false);
+  assert.equal(shouldAutoOpenChecklist(fresh, blankTimeline, { viewportWidth: 1280, viewportHeight: 720 }), false);
+  assert.equal(shouldAutoOpenChecklist(fresh, blankTimeline, { viewportWidth: 390, viewportHeight: 844 }), false);
+
+  // Header badge hides on dismiss or 4/4 completion
+  assert.equal(shouldShowChecklistHeaderBadge(fresh), true);
+  assert.equal(shouldShowChecklistHeaderBadge(setChecklistDismissed(fresh, true)), false);
+  let completed = fresh;
+  for (const id of CHECKLIST_STEP_IDS) completed = completeChecklistStep(completed, id);
+  assert.equal(shouldShowChecklistHeaderBadge(completed), false);
+  assert.equal(shouldAutoOpenChecklist(completed, blankTimeline, { viewportWidth: 1440, viewportHeight: 900 }), false);
 });
