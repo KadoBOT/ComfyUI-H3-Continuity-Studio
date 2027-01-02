@@ -27,10 +27,50 @@ def _settings(known):
     return result
 
 
-def _reason(folder, parsed, known, index, following):
+_UNSET = object()
+
+
+def _tail_extend_reason(index, after):
+    return (
+        f"Extending Clip {index + 1}'s tail changes its ending. "
+        f"Clip {after + 1} will need a new render to continue it."
+    )
+
+
+def _pending_tail_extend(parsed, index, current):
+    ge_spec = rules.box_generative_extend(parsed, index)
+    if ge_spec is None or str(ge_spec.get("direction") or "") != "tail":
+        return None
+    from . import generative_extend
+    ge_fp = generative_extend.spec_fingerprint(ge_spec)
+    if not ge_fp:
+        return None
+    if current is not None and (current.get("timeline") or {}).get("generative_extend_done") == ge_fp:
+        return None
+    return ge_spec
+
+
+def _ignored_disabled_follower(parsed, after, manifest):
+    return (
+        after is not None
+        and rules.clip_disabled(parsed, after)
+        and after not in rules.required_box_indices(parsed, manifest=manifest)
+    )
+
+
+def _reason(folder, parsed, known, index, following, *, current=_UNSET):
     after=rules.following_index(parsed,index)
     if after is None or rules.is_fresh(parsed,after) or following is None:
         return ""
+    ge_spec = rules.box_generative_extend(parsed, index)
+    if ge_spec is not None and str(ge_spec.get("direction") or "") == "tail":
+        if current is _UNSET:
+            manifest = store.load_manifest(folder)
+            store.align(manifest, [box.id for box in parsed.boxes])
+            box_id = parsed.boxes[index].id
+            current = next((entry for entry in manifest["segments"] if store.box_of(entry) == box_id), None)
+        if _pending_tail_extend(parsed, index, current) is not None:
+            return _tail_extend_reason(index, after)
     number = after + 1
     if not store.has_segment_latents(folder, following):
         return f"Clip {number}'s saved starting frames are missing."
@@ -104,18 +144,22 @@ def inspect(folder, parsed, known, box_id, *, rebuild=False):
     following = entries.get(parsed.boxes[after].id) if after is not None else None
     result = dict(ok=True, box=box_id, number=index + 1, needs_rebuild=False, reason="",
                   affected=[], bridges=[], replacements=[], receipt=None)
-    if following is None or rules.is_fresh(parsed,after):
+    if following is None or rules.is_fresh(parsed, after) or _ignored_disabled_follower(parsed, after, manifest):
         return result
     if rebuild:
         # An explicit rebuild never consumes the saved ending overlap.
         known = {}
         reason = f"Clip {index + 1} will generate a new ending. Clip {after + 1} will need a new render to continue it."
+    elif _pending_tail_extend(parsed, index, entries.get(box_id)) is not None:
+        # A pending tail extend always replaces the ending regardless of unresolved workflow settings.
+        known = {}
+        reason = _tail_extend_reason(index, after)
     elif any(known.get(key) is None for key in ("width", "height", "context_frames", "carry_audio", "ref_image_size")):
         # Producers without static scalar outputs resolve at execution; the renderer still checks the actual join.
         return {**result, "deferred": True}
     else:
         known = _settings(known)
-        reason = _reason(folder, parsed, known, index, following)
+        reason = _reason(folder, parsed, known, index, following, current=entries.get(box_id))
     result.update(needs_rebuild=bool(reason), reason=reason)
     if not reason:
         return result
@@ -214,13 +258,13 @@ def request(body, *, cancelled=None):
         return dict(ok=False, error=str(error))
 
 
-def commit(folder, entry, recovery, now):
+def commit(folder, entry, recovery, now, *, on_committed=None):
     from . import project_store
     with project_store.LOCK:
-        return _commit(folder, entry, recovery, now)
+        return _commit(folder, entry, recovery, now, on_committed=on_committed)
 
 
-def _commit(folder, entry, recovery, now):
+def _commit(folder, entry, recovery, now, *, on_committed=None):
     """Install already-written replacement media; roll back archived files if commit fails.
 
     Caller holds sequence_lock(folder). Existing media stays active until all replacement files exist.
@@ -249,15 +293,25 @@ def _commit(folder, entry, recovery, now):
         manifest["segments"].sort(key=lambda item: item["index"])
         for key in ("full_video", "preview_video", "partial_video"):
             manifest.pop(key, None)
-        store.write_manifest(folder, manifest)
-    except Exception:
+        store.write_manifest(folder, manifest, release_held_files=False)
+    except BaseException:
         store.undo_moves(folder, moves, None)
         for relative in reversed(folders):
             # What is left in a folder is the copy of a file that was in use; its original never moved.
             shutil.rmtree(os.path.join(folder, relative), ignore_errors=True)
+        takes_root = os.path.join(folder, "takes")
+        if os.path.isdir(takes_root):
+            try:
+                if not os.listdir(takes_root):
+                    os.rmdir(takes_root)
+            except OSError:
+                pass
         raise
+    if on_committed is not None:
+        on_committed()
     try:
         store.hold_files(folder, left)
     except OSError:
         pass  # unlisted, the originals just stay beside the new take
+    store.flush_held(folder, manifest)
     return manifest
