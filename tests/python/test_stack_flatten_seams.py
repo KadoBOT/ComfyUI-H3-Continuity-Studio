@@ -1515,6 +1515,8 @@ class StackAndFlattenSeamTests(unittest.TestCase):
 
         self.assertEqual(st_ti["context_frames"], 0)
         self.assertEqual(st_ti["played"], f2 - 6)
+        self.assertEqual(st_ti["trim_head_handle"], 6)
+        self.assertEqual(st_ti["trim_tail_handle"], 0)
         self.assertNotIn("carried_from", st_ti)
         self.assertNotIn("carried_audio", st_ti)
         self.assertNotIn("overlap", st_ti["video"])
@@ -1523,10 +1525,10 @@ class StackAndFlattenSeamTests(unittest.TestCase):
 
         self.assertEqual(st_ti.get("base_created"), seg2_ti["created"])
         self.assertEqual(st_ti.get("base_frames"), seg2_ti["frames"])
-        self.assertEqual(st_ti.get("base_offset_frames"), ctx + 6)
+        self.assertEqual(st_ti.get("base_offset_frames"), ctx)
         self.assertTrue(media.continuation_seam_eligible(st_ti, seg3_ti))
         self.assertAlmostEqual(
-            media.carried_local_sample(st_ti, timing.sample_at_frame(f2 - 6, RATE), seg3_ti, 0, RATE),
+            media.carried_local_sample(st_ti, timing.sample_at_frame(6 + (f2 - 6), RATE), seg3_ti, 0, RATE),
             media.carried_local_sample(seg2_ti, native_end2, seg3_ti, 0, RATE),
             delta=1,
         )
