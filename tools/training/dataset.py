@@ -17,6 +17,7 @@ import json
 import logging
 import os
 import pickle
+import re
 from pathlib import Path, PureWindowsPath
 from typing import Any, Iterable
 
@@ -26,6 +27,18 @@ H3C_DATASET_FORMAT = "h3c-dataset-v1"
 H3C_METADATA_FILENAME = "dataset.json"
 H3C_MANIFEST_FILENAME = "manifest.jsonl"
 H3C_SAMPLES_DIRNAME = "samples"
+_BASE10_INT_RE = re.compile(r"^[+-]?[0-9]+$")
+
+
+def _parse_optional_int(value: Any, *, default: int | None = None) -> int | None:
+    """Parse an exact int (excluding bool) or valid base-10 integer string, else return default."""
+    if type(value) is int:
+        return value
+    if isinstance(value, str):
+        stripped = value.strip()
+        if _BASE10_INT_RE.fullmatch(stripped):
+            return int(stripped, 10)
+    return default
 
 
 def tokens_for_frames(frames: int) -> int:
@@ -426,8 +439,8 @@ def _build_continuation_pair(
     return {
         "seq": seq_name,
         "split": split_label,
-        "prev_index": int(prev_sample["index"]),
-        "curr_index": int(curr_sample["index"]),
+        "prev_index": _parse_optional_int(prev_sample.get("index"), default=0),
+        "curr_index": _parse_optional_int(curr_sample.get("index"), default=0),
         "prev_sample_id": prev_sample.get("sample_id"),
         "curr_sample_id": curr_sample.get("sample_id"),
         "prev_created": prev_sample.get("created"),
@@ -474,7 +487,7 @@ def _normalize_split_label(value: Any, *, seq_name: str) -> str | None:
 
 def _record_sort_key(rec: dict[str, Any]) -> tuple[bool, int, str, str]:
     source = str(rec.get("source") or "active")
-    idx_val = int(rec["index"]) if rec.get("index") is not None else 0
+    idx_val = _parse_optional_int(rec.get("index"), default=0)
     created = rec.get("created") if isinstance(rec.get("created"), str) else ""
     sample_id = str(rec.get("sample_id") or rec.get("stem") or f"seg_{idx_val:04d}")
     return (source != "active", idx_val, created, sample_id)
@@ -722,7 +735,7 @@ def _load_h3c_bundles(
             v_crop, full_shape, t_tok, lh, lw, y0, x0, ch, cw = loaded
             split_label = splits.get(seq_name, "train")
             ctx_frames = int(rec.get("context_frames") or 0)
-            idx_val = int(rec["index"]) if rec.get("index") is not None else 0
+            idx_val = _parse_optional_int(rec.get("index"), default=0)
             sample_id = str(rec.get("sample_id") or rec.get("stem") or f"seg_{idx_val:04d}")
             carried_from = (
                 _clean_label(rec.get("carried_from")) if isinstance(rec.get("carried_from"), str) else None
@@ -808,7 +821,7 @@ def _load_h3c_bundles(
                     continue
                 full_shape, _t_tok, _lh, _lw, y0, x0, ch, cw = parent_meta
                 ctx_frames = int(rec.get("context_frames") or 0)
-                idx_val = int(rec["index"]) if rec.get("index") is not None else 0
+                idx_val = _parse_optional_int(rec.get("index"), default=0)
                 sample_id = str(rec.get("sample_id") or rec.get("stem") or f"seg_{idx_val:04d}")
                 carried_from = (
                     _clean_label(rec.get("carried_from")) if isinstance(rec.get("carried_from"), str) else None
@@ -974,7 +987,7 @@ def _load_raw_sequences(
             raw_segs = []
         segs = sorted(
             (s for s in raw_segs if isinstance(s, dict)),
-            key=lambda s: int(s.get("index", 0)),
+            key=lambda s: _parse_optional_int(s.get("index"), default=0),
         )[:limit]
 
         has_lineage_fields = any("carried_from" in s for s in segs if isinstance(s, dict))
@@ -1006,7 +1019,17 @@ def _load_raw_sequences(
                 continue
             v_crop, full_shape, t_tok, lh, lw, y0, x0, ch, cw = loaded
             ctx_frames = int(s.get("context_frames") or 0)
-            idx_val = int(s["index"])
+            raw_index = s.get("index")
+            parsed_index = _parse_optional_int(raw_index)
+            if parsed_index is None:
+                logger.warning(
+                    "Raw sequence segment %r in sequence %r has missing or malformed index %r; "
+                    "defaulting clip index to 0 and disabling index-based fallback pairing.",
+                    stem,
+                    seq_name,
+                    raw_index,
+                )
+            idx_val = parsed_index if parsed_index is not None else 0
             created = s.get("created") if isinstance(s.get("created"), str) and s.get("created") else None
             carried_from = (
                 s.get("carried_from") if isinstance(s.get("carried_from"), str) and s.get("carried_from") else None
@@ -1036,6 +1059,7 @@ def _load_raw_sequences(
             sample_entry = {
                 "sample_id": str(stem),
                 "index": idx_val,
+                "parsed_index": parsed_index,
                 "context_frames": ctx_frames,
                 "created": created,
                 "carried_from": carried_from,
@@ -1048,7 +1072,8 @@ def _load_raw_sequences(
                 "video_crop": v_crop,
             }
             seq_samples.append(sample_entry)
-            loaded_by_idx[idx_val] = sample_entry
+            if parsed_index is not None:
+                loaded_by_idx[parsed_index] = sample_entry
             if created:
                 loaded_by_created[created] = sample_entry
 
@@ -1075,7 +1100,10 @@ def _load_raw_sequences(
                     lineage_verified=True,
                 )
             else:
-                parent = loaded_by_idx.get(curr["index"] - 1)
+                curr_parsed_index = curr.get("parsed_index")
+                if curr_parsed_index is None:
+                    continue
+                parent = loaded_by_idx.get(curr_parsed_index - 1)
                 if parent is None:
                     continue
                 if is_partial_patch_clip(parent) or is_partial_patch_clip(curr):
