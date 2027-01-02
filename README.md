@@ -2,7 +2,7 @@
 
 H3 Continuity is a ComfyUI custom node pack for authoring, editing and rendering sequences with MiniMax H3. Its Timeline organizes clips and carries context across continuing clips; the Studio adds non-destructive video editing, story, reference and timeline tools. It also includes nodes for saved segments, stills, scene maps, chunk media routing and H3 context windows.
 
-Inside Studio you can mark any `[In, Out]` range on a rendered clip to run surgical visual AI patches, instant CPU `Mute`/`Duck` or Arm D AI audio patches, and keyframe-first `Fix frame` still fixes — alongside instant non-destructive trim, slip/slide, razor split, branch-from-frame, freeze frame, DAW-style take comping, multi-take batching and two-tier Flatten (instant CPU lossless stitch or GPU latent encode). See [Editing clips, patches, and audio](guide/build/video-editing.md).
+Inside Studio you can mark any `[In, Out]` range on a rendered clip to run surgical visual AI patches, instant CPU `Mute`/`Duck` or Arm D AI audio patches, and keyframe-first `Fix frame` still fixes — alongside instant non-destructive trim, slip/slide, razor split, branch-from-frame, freeze frame, bidirectional Generative Extend (`+Head`/`+Tail`), DAW-style take comping, multi-take batching and two-tier Flatten (instant CPU lossless stitch or GPU latent encode). See [Editing clips, patches, and audio](guide/build/video-editing.md).
 
 Visual memory can bring selected moments from earlier clips into a later shot, including after an exterior scene or a camera-angle change. A per-clip scene map places the camera and characters on a top-down plan of the place. Studio's built-in Story writer, Prompt Field AI Assist, chunk AI Assist and AI Draft Bridge run either through a standalone native ComfyUI **Generate Text** node (`TextGenerateV2` wired directly to `H3C_Timeline.text_generator`, zero `H3C_Story` node required — see `examples/h3c_timeline_generate_text_editing.json`) or through any OpenAI-compatible HTTP endpoint, local or cloud. Projects persist in local SQLite (`user/__system/h3c_projects/studio.sqlite3`) with the Projects Library Manager (`Ctrl/Cmd+K`), lightweight checkpoints, on-demand draft/master video joining, and live external update sync.
 
@@ -54,6 +54,8 @@ See [installation and Codex/Claude Code setup](guide/automation/mcp.md) for uv/v
 ## Documentation
 
 The full user guide, with screenshots of every feature and the **[Interactive Feature Wizard](https://kadobot.github.io/ComfyUI-H3-Continuity-Studio/wizard/)**, is at **https://kadobot.github.io/ComfyUI-H3-Continuity-Studio/**. Its source is in [`guide/`](guide/).
+
+For custom continuity LoRA/calibrator training, weight verification, and external LoRA setup, see the [Training and continuity weights guide](guide/continuity/training-and-weights.md) and the [native PyTorch training CLI reference](tools/training/README.md).
 
 Deeper reference notes: [Story Studio](docs/QWEN-STORY-STUDIO.md), [external Timeline](docs/EXTERNAL-TIMELINE.md), and [continuity checks](docs/CONTINUITY-CHECK.md). Generation quality and continuity vary with the model, inputs and settings; inspect the resulting joins.
 

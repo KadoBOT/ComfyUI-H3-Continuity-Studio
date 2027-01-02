@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import functools
 import gc
 import json
 import math
@@ -21,7 +22,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from tools.training.config import (
@@ -150,9 +151,15 @@ def _load_dataset_splits(
     *,
     recipe: TrainingRecipe | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
-    from tools.training.dataset import build_dataset_bundle
+    from tools.training.dataset import (
+        _collect_partial_clip_keys,
+        build_dataset_bundle,
+        is_partial_patch_clip,
+        is_partial_patch_pair,
+    )
 
     ds_cfg = recipe.dataset if recipe is not None else {}
+    allow_partial_patches = bool(ds_cfg.get("allow_partial_patches", False))
     bundle = build_dataset_bundle(
         dataset_path,
         crop_h=int(ds_cfg.get("crop_h", 16)),
@@ -161,9 +168,20 @@ def _load_dataset_splits(
         held_out_sequences=ds_cfg.get("held_out_sequences"),
         test_fraction=float(ds_cfg.get("test_fraction", 0.25)),
         split_seed=int(ds_cfg.get("split_seed", 42)),
+        allow_partial_patches=allow_partial_patches,
     )
-    clips = bundle["clips"]
-    cont_pairs = bundle.get("continuation_pairs", [])
+    raw_clips = bundle["clips"]
+    raw_cont_pairs = bundle.get("continuation_pairs", [])
+    partial_clip_keys = _collect_partial_clip_keys(raw_clips)
+    if allow_partial_patches:
+        clips = list(raw_clips)
+        extra_skipped_clips = 0
+    else:
+        clips = [c for c in raw_clips if not is_partial_patch_clip(c)]
+        extra_skipped_clips = len(raw_clips) - len(clips)
+    cont_pairs = [
+        p for p in raw_cont_pairs if not is_partial_patch_pair(p, partial_clip_keys=partial_clip_keys)
+    ]
     meta = dict(bundle.get("meta") or {})
 
     train_clips: list[dict[str, Any]] = []
@@ -219,6 +237,7 @@ def _load_dataset_splits(
         "num_clips": len(clips),
         "num_train_clips": len(train_clips),
         "num_test_clips": len(test_clips),
+        "num_skipped_partial_patches": int(meta.get("num_skipped_partial_patches") or 0) + extra_skipped_clips,
         "num_continuation_pairs": len(cont_pairs),
         "num_verified_continuation_pairs": sum(1 for p in cont_pairs if p.get("lineage_verified", True)),
         "num_train_pairs": len(train_pairs),
@@ -253,6 +272,8 @@ def train_vae_calibrator(
         LATENT_CHANNELS,
         NUM_PHASES,
         PHOTO_RIDGE_LAMBDA,
+        STATIC_H3_RGB_BIAS,
+        STATIC_H3_RGB_FACTORS,
         H3LatentRoundtripCalibrator,
         PhasePhotometricProjector,
         save_vae_calibrator_bundle,
@@ -299,6 +320,16 @@ def train_vae_calibrator(
         ridge_lambda=ridge_lambda,
     ).to(device)
     with torch.no_grad():
+        def _solve_phase_rgb(x_all: torch.Tensor, y_all: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+            x_aug = torch.cat([x_all, torch.ones((x_all.shape[0], 1), device=device, dtype=x_all.dtype)], dim=1)
+            reg = 1e-2 * torch.eye(LATENT_CHANNELS + 1, device=device, dtype=x_all.dtype)
+            reg[-1, -1] = 0.0
+            sol = torch.linalg.solve(x_aug.T @ x_aug + reg * (x_all.shape[0] / 1000.0), x_aug.T @ y_all)
+            return sol[:LATENT_CHANNELS], sol[LATENT_CHANNELS]
+
+        pooled_fallback: tuple[torch.Tensor, torch.Tensor] | None = None
+        pooled_computed = False
+
         for p in range(NUM_PHASES):
             xs_list, ys_list = [], []
             for z_t, gt_t in train_pairs:
@@ -308,14 +339,34 @@ def train_vae_calibrator(
                     continue
                 xs_list.append(z_t[:, :, idx].permute(0, 2, 3, 4, 1).reshape(-1, LATENT_CHANNELS))
                 ys_list.append((gt_t[:, :, idx] * 2.0 - 1.0).permute(0, 2, 3, 4, 1).reshape(-1, 3))
-            x_all = torch.cat(xs_list, dim=0)
-            y_all = torch.cat(ys_list, dim=0)
-            x_aug = torch.cat([x_all, torch.ones((x_all.shape[0], 1), device=device)], dim=1)
-            reg = 1e-2 * torch.eye(LATENT_CHANNELS + 1, device=device)
-            reg[-1, -1] = 0.0
-            sol = torch.linalg.solve(x_aug.T @ x_aug + reg * (x_all.shape[0] / 1000.0), x_aug.T @ y_all)
-            projector.rgb_factors.data[p].copy_(sol[:LATENT_CHANNELS])
-            projector.rgb_bias.data[p].copy_(sol[LATENT_CHANNELS])
+            if xs_list:
+                x_all = torch.cat(xs_list, dim=0)
+                y_all = torch.cat(ys_list, dim=0)
+                factors_p, bias_p = _solve_phase_rgb(x_all, y_all)
+            else:
+                if not pooled_computed:
+                    all_xs = [
+                        z_t.permute(0, 2, 3, 4, 1).reshape(-1, LATENT_CHANNELS)
+                        for z_t, _ in train_pairs
+                        if int(z_t.shape[2]) > 0
+                    ]
+                    all_ys = [
+                        (gt_t * 2.0 - 1.0).permute(0, 2, 3, 4, 1).reshape(-1, 3)
+                        for _, gt_t in train_pairs
+                        if int(gt_t.shape[2]) > 0
+                    ]
+                    if all_xs:
+                        pooled_fallback = _solve_phase_rgb(torch.cat(all_xs, dim=0), torch.cat(all_ys, dim=0))
+                    else:
+                        pooled_fallback = (
+                            STATIC_H3_RGB_FACTORS.to(device=device, dtype=projector.rgb_factors.dtype),
+                            STATIC_H3_RGB_BIAS.to(device=device, dtype=projector.rgb_bias.dtype),
+                        )
+                    pooled_computed = True
+                assert pooled_fallback is not None
+                factors_p, bias_p = pooled_fallback
+            projector.rgb_factors.data[p].copy_(factors_p)
+            projector.rgb_bias.data[p].copy_(bias_p)
         projector.refresh_pinv(ridge_lambda=ridge_lambda)
 
     a1_steps = int(tr.get("stage_a1_steps", 400))
@@ -340,7 +391,7 @@ def train_vae_calibrator(
         sched.step()
     projector.refresh_pinv(ridge_lambda=ridge_lambda)
     projector.eval()
-    a1_eval = evaluate_photometric_pairs(projector, test_pairs, device)
+    a1_eval = evaluate_photometric_pairs(projector, test_pairs, device) if test_pairs else None
 
     # Stage A2: H3LatentRoundtripCalibrator
     rollouts_train = []
@@ -662,12 +713,14 @@ def train_seam_adapter(
     if rank_channels < 1:
         raise ValueError(f"train_seam_adapter requires model.rank_channels >= 1, got {rank_channels}")
 
+    from tools.training.dataset import is_partial_patch_clip, is_partial_patch_pair
+
     device = torch.device(plan.device)
     train_clips, test_clips, train_pairs, test_pairs, dataset_summary = _load_dataset_splits(dataset_path, recipe=recipe)
     train_long = [
         {"video": c["video"].to(device=device, dtype=torch.float32), "rating": int(c.get("rating") or 0)}
         for c in train_clips
-        if int(c["video"].shape[2]) >= 14
+        if not is_partial_patch_clip(c) and int(c["video"].shape[2]) >= 14
     ]
     verified_train_pairs = [
         {
@@ -677,6 +730,7 @@ def train_seam_adapter(
         }
         for p in train_pairs
         if p.get("lineage_verified", True)
+        and not is_partial_patch_pair(p)
         and int(p.get("ctx_tok", 0)) >= 2
         and int(p["curr_window"].shape[2]) >= int(p["ctx_tok"]) + 2
     ]
@@ -684,6 +738,7 @@ def train_seam_adapter(
         p
         for p in test_pairs
         if p.get("lineage_verified", True)
+        and not is_partial_patch_pair(p)
         and int(p.get("ctx_tok", 0)) >= 2
         and int(p["curr_window"].shape[2]) >= int(p["ctx_tok"]) + 2
     ]
@@ -772,7 +827,7 @@ def train_seam_adapter(
         sched.step()
     adapter.eval()
 
-    test_latents = [c["video"] for c in test_clips]
+    test_latents = [c["video"] for c in test_clips if not is_partial_patch_clip(c)]
     vae_dtype = _precision_to_torch_dtype(plan.precision)
     vae_ckpt = _download_checkpoint(recipe.base_checkpoints["vae"], plan.hf_cache_dir)
     vae = StandaloneMiniMaxH3VideoVAE.from_safetensors(vae_ckpt, device=device, dtype=vae_dtype)
@@ -991,6 +1046,55 @@ def _sanitize_json_value(obj: Any) -> Any:
     return obj
 
 
+def _dit_lora_checkpoints_dir(out_dir: Path, recipe_name: str) -> Path:
+    """Return the recipe-scoped DiT LoRA checkpoints directory ``<out_dir>/checkpoints/<recipe_name>``."""
+    if not isinstance(recipe_name, str):
+        raise ValueError(
+            f"Invalid recipe name for checkpoints directory: {recipe_name!r} "
+            "(must be a single non-empty path segment without leading/trailing whitespace, separators, colons, or '..')."
+        )
+    raw_name = recipe_name
+    if (
+        not raw_name
+        or raw_name != raw_name.strip()
+        or raw_name in (".", "..")
+        or "/" in raw_name
+        or "\\" in raw_name
+        or ":" in raw_name
+        or "\x00" in raw_name
+        or PureWindowsPath(raw_name).drive != ""
+        or Path(raw_name).parts != (raw_name,)
+        or Path(raw_name).name != raw_name
+    ):
+        raise ValueError(
+            f"Invalid recipe name for checkpoints directory: {recipe_name!r} "
+            "(must be a single non-empty path segment without leading/trailing whitespace, separators, colons, or '..')."
+        )
+    try:
+        checkpoints_root = (out_dir / "checkpoints").resolve()
+    except (OSError, RuntimeError) as exc:
+        raise ValueError(
+            f"Invalid recipe name for checkpoints directory: {recipe_name!r} "
+            f"(failed to resolve checkpoints root: {exc})."
+        ) from exc
+    scoped_dir = out_dir / "checkpoints" / raw_name
+    try:
+        is_symlink = scoped_dir.is_symlink()
+        resolved_scoped = scoped_dir.resolve()
+    except (OSError, RuntimeError) as exc:
+        raise ValueError(
+            f"Invalid recipe name for checkpoints directory: {recipe_name!r} "
+            f"(failed to resolve checkpoints path: {exc})."
+        ) from exc
+    expected_resolved = checkpoints_root / raw_name
+    if is_symlink or os.path.normcase(str(resolved_scoped)) != os.path.normcase(str(expected_resolved)):
+        raise ValueError(
+            f"Invalid recipe name for checkpoints directory: {recipe_name!r} "
+            "(resolved path escapes or redirects within checkpoints root)."
+        )
+    return scoped_dir
+
+
 def _clear_stale_checkpoints_dir(checkpoints_dir: Path) -> None:
     """Remove stale step checkpoints, ``latest.json``, ``best.safetensors``, and ``best_step_*.safetensors`` on a fresh run."""
     if not checkpoints_dir.is_dir():
@@ -1164,7 +1268,12 @@ def _save_dit_lora_checkpoint(
     return weights_path, state_path, kept_steps
 
 
-def _resolve_resume_checkpoint(resume_arg: str, checkpoints_dir: Path) -> tuple[Path, Path]:
+def _resolve_resume_checkpoint(
+    resume_arg: str,
+    checkpoints_dir: Path,
+    *,
+    legacy_checkpoints_dir: Path | None = None,
+) -> tuple[Path, Path]:
     """Resolve ``--resume`` ('latest', directory, .state.pt, or .safetensors) to ``(weights_path, state_path)``."""
     raw = str(resume_arg).strip()
     if not raw:
@@ -1198,7 +1307,18 @@ def _resolve_resume_checkpoint(resume_arg: str, checkpoints_dir: Path) -> tuple[
         return w_path, s_path
 
     if raw == "latest":
-        return _latest_in_dir(checkpoints_dir)
+        try:
+            return _latest_in_dir(checkpoints_dir)
+        except FileNotFoundError as scoped_exc:
+            if (
+                legacy_checkpoints_dir is not None
+                and legacy_checkpoints_dir.resolve() != checkpoints_dir.resolve()
+            ):
+                try:
+                    return _latest_in_dir(legacy_checkpoints_dir)
+                except FileNotFoundError:
+                    pass
+            raise scoped_exc
 
     p = Path(raw)
     if p.is_dir():
@@ -1286,28 +1406,12 @@ def _load_dit_lora_checkpoint(
     return lora_sd, state
 
 
-def train_dit_lora(
-    recipe: TrainingRecipe,
-    plan: RuntimePlan,
-    dataset_path: str | Path,
-    out_dir: Path,
-    *,
-    calibrator_path: str | Path | None = None,
-    checkpoint_every: int | None = None,
-    eval_every: int | None = None,
-    resume: str | None = None,
-) -> tuple[Path, dict[str, Any]]:
+@functools.lru_cache(maxsize=1)
+def _get_lora_linear_sidecar_cls() -> type:
     import torch
     import torch.nn as nn
-    import torch.nn.functional as F
 
-    from tools.training.evaluate import (
-        DIT_LORA_EULER_METRIC_KEYS,
-        evaluate_dit_lora_windows,
-        prepare_dit_eval_items,
-    )
-    from tools.training.h3_standalone_models import load_dit_from_runtime_plan
-    from tools.training.package import format_comfyui_lora_state_dict
+    from tools.training.h3_standalone_models import _call_linear_safe
 
     class _LoRALinearSidecar(nn.Module):
         def __init__(self, base: nn.Linear, rank: int, alpha: float):
@@ -1323,16 +1427,42 @@ def train_dit_lora(
             self.enabled = True
 
         def forward(self, x: torch.Tensor) -> torch.Tensor:
-            w = self.base.weight
-            if w.dtype in (torch.float8_e4m3fn, torch.float8_e5m2):
-                b = self.base.bias.to(x.dtype) if self.base.bias is not None else None
-                base_out = F.linear(x, w.to(x.dtype), b)
-            else:
-                b = self.base.bias.to(w.dtype) if self.base.bias is not None else None
-                base_out = F.linear(x.to(w.dtype), w, b).to(x.dtype)
+            base_out = _call_linear_safe(self.base, x)
             if not self.enabled:
                 return base_out
             return base_out + (self.lora_up(self.lora_down(x.float())) * self.scale).to(base_out.dtype)
+
+    return _LoRALinearSidecar
+
+
+def train_dit_lora(
+    recipe: TrainingRecipe,
+    plan: RuntimePlan,
+    dataset_path: str | Path,
+    out_dir: Path,
+    *,
+    calibrator_path: str | Path | None = None,
+    checkpoint_every: int | None = None,
+    eval_every: int | None = None,
+    resume: str | None = None,
+) -> tuple[Path, dict[str, Any]]:
+    legacy_checkpoints_dir = out_dir / "checkpoints"
+    checkpoints_dir = _dit_lora_checkpoints_dir(out_dir, recipe.name)
+    best_ckpt_path = checkpoints_dir / "best.safetensors"
+
+    import torch
+    import torch.nn as nn
+    import torch.nn.functional as F
+
+    from tools.training.evaluate import (
+        DIT_LORA_EULER_METRIC_KEYS,
+        evaluate_dit_lora_windows,
+        prepare_dit_eval_items,
+    )
+    from tools.training.h3_standalone_models import load_dit_from_runtime_plan
+    from tools.training.package import format_comfyui_lora_state_dict
+
+    _LoRALinearSidecar = _get_lora_linear_sidecar_cls()
 
     device = torch.device(plan.device)
     t0 = time.time()
@@ -1372,9 +1502,13 @@ def train_dit_lora(
     seam_span_cfg = int(tr.get("seam_span_tokens", 4))
     max_tokens = int(recipe.dataset.get("max_tokens", 22))
 
+    from tools.training.dataset import is_partial_patch_clip, is_partial_patch_pair
+
     def _prep_windows(src_clips: list[dict[str, Any]]) -> list[dict[str, Any]]:
         wins = []
         for c in src_clips:
+            if is_partial_patch_clip(c):
+                continue
             prepped = _prep_dit_windows(
                 [c["video"]],
                 spatial_tile_cap=plan.spatial_tile_cap,
@@ -1387,7 +1521,7 @@ def train_dit_lora(
     def _prep_pairs(src_pairs: list[dict[str, Any]]) -> list[dict[str, Any]]:
         out_pairs = []
         for p in src_pairs:
-            if not p.get("lineage_verified", True):
+            if not p.get("lineage_verified", True) or is_partial_patch_pair(p):
                 continue
             z = p["curr_window"]
             c_tok = int(p.get("ctx_tok", 0))
@@ -1422,7 +1556,7 @@ def train_dit_lora(
     max_eval = int(ev.get("max_eval_windows_16gb", 6) if use_16gb_cap else ev.get("max_eval_windows", 8))
 
     eval_items = prepare_dit_eval_items(
-        [c["video"] for c in test_clips],
+        [c["video"] for c in test_clips if not is_partial_patch_clip(c)],
         test_pairs,
         spatial_tile_cap=plan.spatial_tile_cap,
         max_tokens=max_tokens,
@@ -1491,9 +1625,6 @@ def train_dit_lora(
     if resolved_eval_every < 0:
         raise ValueError(f"eval_every must be >= 0, got {resolved_eval_every}")
 
-    checkpoints_dir = out_dir / "checkpoints"
-    best_ckpt_path = checkpoints_dir / "best.safetensors"
-
     lora_export_metadata = {
         "architecture": str(mdl.get("architecture", "MiniMaxH3Model")),
         "recipe": recipe.name,
@@ -1518,7 +1649,11 @@ def train_dit_lora(
     if resume is None:
         _clear_stale_checkpoints_dir(checkpoints_dir)
     else:
-        w_path, s_path = _resolve_resume_checkpoint(resume, checkpoints_dir)
+        w_path, s_path = _resolve_resume_checkpoint(
+            resume,
+            checkpoints_dir,
+            legacy_checkpoints_dir=legacy_checkpoints_dir,
+        )
         loaded_lora_sd, ckpt_state = _load_dit_lora_checkpoint(
             w_path,
             s_path,
@@ -1944,7 +2079,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--resume",
         default=None,
-        help="Resume DiT LoRA training from 'latest' or an explicit checkpoint path under <output_dir>/checkpoints/",
+        help="Resume DiT LoRA training from 'latest' or an explicit checkpoint path under <output_dir>/checkpoints/<recipe_name>/",
     )
     parser.add_argument(
         "--allow-regression",
@@ -2024,6 +2159,7 @@ def main(argv: list[str] | None = None) -> int:
     allow_regression = bool(args.allow_regression or recipe.evaluation.get("allow_regression", False))
     regression_gate = evaluate_regression_gate(
         metrics,
+        kind=recipe.kind,
         allow_regression=allow_regression,
         packaging_requested=bool(args.package),
     )
@@ -2051,7 +2187,7 @@ def main(argv: list[str] | None = None) -> int:
         reason_text = "; ".join(regression_gate["reasons"])
         if args.package and not regression_gate["overridden"]:
             override_hint = (
-                " Non-finite metrics cannot be overridden with --allow-regression."
+                " Non-finite metrics or hard invariant failures cannot be overridden with --allow-regression."
                 if allow_regression
                 else " Pass --allow-regression to override."
             )

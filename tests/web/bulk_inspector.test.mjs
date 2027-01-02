@@ -12,8 +12,11 @@ import {
   summarizeBulkSelection,
   applyBulkFrames,
   applyBulkExact,
+  applyBulkRetime,
   applyBulkJoin,
+  applyBulkColor,
   applyPasteAttributes,
+  describeAttributePreview,
   openPasteAttributesDialog,
 } from '../../web/h3c_bulk_inspector.mjs';
 import { getActiveModalLayers } from '../../web/h3c_focus_trap.mjs';
@@ -516,11 +519,12 @@ test('expanded timeline _renderControlBar() collapses secondary actions into Mor
   const pop = et._activePopover?.el;
   assert.ok(pop);
   const items = findAll(pop, (n) => n.tagName === 'BUTTON' && n.getAttribute('role') === 'menuitem');
-  assert.deepEqual(items.map((b) => b.dataset.action), ['copy-attributes', 'paste-attributes', 'render-selected', 'duplicate', 'delete']);
+  assert.deepEqual(items.map((b) => b.dataset.action), ['copy-attributes', 'paste-attributes', 'render-selected', 'toggle-disable', 'duplicate', 'delete']);
   assert.equal(items[1].disabled, true);
   assert.equal(items[1].title, et._ctxPasteAttrsBtn.title);
-  assert.equal(items[3].textContent, 'Duplicate (2)');
-  assert.equal(items[4].textContent, 'Delete (2)');
+  assert.equal(items[3].textContent, 'Disable (2)');
+  assert.equal(items[4].textContent, 'Duplicate (2)');
+  assert.equal(items[5].textContent, 'Delete (2)');
 
   // State change while menu is open stays synchronized
   editor.copyAttributes();
@@ -2182,5 +2186,608 @@ test('Bulk Inspector cold-load + Add LoRA aborts cleanly if editor is destroyed 
   assert.match(emptyEd.bulkInspector.noticeEl.textContent, /No installed LoRAs found in models\/loras/);
 });
 
+test('Bulk Inspector renders interactive continuity weight catalog strip for uniform and mixed selections and supports Add to selected clips', async () => {
+  const weights = [
+    {
+      filename: 'h3_seam_continuity_lora_v1.safetensors',
+      kind: 'dit_lora',
+      storage: 'bundled',
+      available: true,
+      sha256_verified: true,
+      size_bytes: 2528872,
+      sha256: 'b354ea6c5ead0e6a4d1b160fd0e88bb1ddc728729d3c47a2a52bb51468f5c976',
+      compatible_nodes: ['H3C_ContinuationModel', 'H3C_ClipLoraRouter'],
+    },
+    {
+      filename: 'h3_seam_transition_adapter_v1.safetensors',
+      kind: 'seam_adapter',
+      storage: 'bundled',
+      available: true,
+      sha256_verified: true,
+      size_bytes: 23760,
+      sha256: '973cda21f75b10d2b5a017357a3dece8b91f76aa0f7e72b280ab199b727813f6',
+      compatible_nodes: ['H3C_ContinuityProtection', 'H3C_SeamLatentPolish'],
+    },
+  ];
+  const doc = {
+    version: 1,
+    prompt: '',
+    boxes: [
+      { id: 'b1', frames: 73, cut: true, prompt: 'Clip 1', seed: 1, lora_overrides: [{ name: 'style_a.safetensors', strength_model: 0.5, enabled: true }] },
+      { id: 'b2', frames: 68, cut: false, prompt: 'Clip 2', seed: 2 },
+      { id: 'b3', frames: 68, cut: false, prompt: 'Clip 3', seed: 3 },
+      { id: 'imp', frames: 72, cut: true, imported: true, imported_frames: 72, prompt: 'Imported', seed: 4 },
+    ],
+  };
 
+  let installedLoras = [];
+  const { editor } = makeHistoryEditor(doc, {
+    continuityWeights: () => weights,
+    listLoras: async () => installedLoras,
+  });
 
+  // 1. Mixed selection (b1 has LoRA, b2 does not) with empty models/loras/
+  editor.loraChoices = [];
+  editor.setSelectedIds(['b1', 'b2']);
+  const bulk = editor.bulkInspector;
+  assert.equal(bulk.loraMixedRow.hidden, false);
+  assert.equal(bulk.loraCatalogEl.hidden, false);
+
+  const mixedChips = findAll(bulk.loraCatalogEl, (n) => n.tagName === 'BUTTON' && n.classList?.contains?.('h3ct-lora-weight-chip'));
+  assert.equal(mixedChips.length, 2);
+  assert.equal(mixedChips[0].textContent, 'Seam LoRA: Bundled · Not in models/loras');
+  assert.match(mixedChips[0].className, /is-warn/);
+  assert.equal(mixedChips[1].textContent, 'Seam adapter: Verified');
+  assert.match(mixedChips[1].className, /is-verified/);
+
+  mixedChips[0].click();
+  assert.equal(bulk._loraCatalog.popoverEl.hidden, false);
+  assert.equal(bulk._loraCatalog.quickAddBtn.textContent, 'Add to selected clips');
+  assert.equal(bulk._loraCatalog.quickAddBtn.disabled, true);
+
+  // 2. Uniform selection (b2, b3, imp) with Seam LoRA installed in models/loras/ -> quick-add attaches to eligible clips only.
+  installedLoras = ['h3_seam_continuity_lora_v1.safetensors'];
+  editor.loraChoices = null;
+  await editor.ensureLorasLoaded({ force: true });
+  editor.setSelectedIds(['b2', 'b3', 'imp']);
+  assert.equal(bulk.loraMixedRow.hidden, true);
+  assert.equal(bulk.loraCatalogEl.hidden, false);
+
+  const uniformChips = findAll(bulk.loraCatalogEl, (n) => n.tagName === 'BUTTON' && n.classList?.contains?.('h3ct-lora-weight-chip'));
+  assert.equal(uniformChips[0].textContent, 'Seam LoRA: Verified · Router');
+  assert.match(uniformChips[0].className, /is-verified/);
+
+  if (bulk._loraCatalog.popoverEl.hidden) uniformChips[0].click();
+  assert.equal(bulk._loraCatalog.quickAddBtn.disabled, false);
+  bulk._loraCatalog.quickAddBtn.click();
+  await flush();
+
+  assert.equal(editor.state.boxes[1].lora_overrides?.[0]?.name, 'h3_seam_continuity_lora_v1.safetensors');
+  assert.equal(editor.state.boxes[2].lora_overrides?.[0]?.name, 'h3_seam_continuity_lora_v1.safetensors');
+  assert.equal(editor.state.boxes[3].lora_overrides, undefined, 'Imported clip must be skipped');
+  editor.destroy();
+});
+
+test('Bulk Inspector quick-add preserves distinct stacks on mixed selection, skips clips already containing target, ignores repeated clicks, and keeps explicit Replace separate', async () => {
+  const weights = [
+    {
+      filename: 'h3_seam_continuity_lora_v1.safetensors',
+      kind: 'dit_lora',
+      storage: 'bundled',
+      available: true,
+      sha256_verified: true,
+      size_bytes: 2528872,
+      sha256: 'b354ea6c5ead0e6a4d1b160fd0e88bb1ddc728729d3c47a2a52bb51468f5c976',
+      compatible_nodes: ['H3C_ContinuationModel', 'H3C_ClipLoraRouter'],
+    },
+  ];
+  const doc = {
+    version: 1,
+    prompt: '',
+    boxes: [
+      {
+        id: 'b1',
+        frames: 73,
+        cut: true,
+        prompt: 'Clip 1',
+        seed: 1,
+        lora_overrides: [{ name: 'style_a.safetensors', strength_model: 0.5, strength_clip: 0.3, enabled: true }],
+      },
+      {
+        id: 'b2',
+        frames: 68,
+        cut: false,
+        prompt: 'Clip 2',
+        seed: 2,
+        lora_overrides: [{ name: 'h3_seam_continuity_lora_v1.safetensors', strength_model: 0.65, enabled: true }],
+      },
+      {
+        id: 'b3',
+        frames: 68,
+        cut: false,
+        prompt: 'Clip 3',
+        seed: 3,
+        lora_overrides: [{ name: 'style_b.safetensors', strength_model: 0.8, enabled: false }],
+      },
+      { id: 'imp', frames: 72, cut: true, imported: true, imported_frames: 72, prompt: 'Imported', seed: 4 },
+    ],
+  };
+
+  const installedLoras = [
+    'style_a.safetensors',
+    'style_b.safetensors',
+    'h3_seam_continuity_lora_v1.safetensors',
+  ];
+  const { editor } = makeHistoryEditor(doc, {
+    continuityWeights: () => weights,
+    listLoras: async () => installedLoras,
+  });
+  editor.loraChoices = null;
+  await editor.ensureLorasLoaded({ force: true });
+  editor.setSelectedIds(['b1', 'b2', 'b3', 'imp']);
+
+  const bulk = editor.bulkInspector;
+  assert.equal(bulk.loraMixedRow.hidden, false);
+  const seamChip = findAll(bulk.loraCatalogEl, (n) => n.tagName === 'BUTTON' && n.classList?.contains?.('h3ct-lora-weight-chip'))[0];
+  assert.equal(seamChip.textContent, 'Seam LoRA: Verified · Router');
+
+  // 1. Quick-add on mixed selection: preserves each eligible clip's existing stack and skips b2 (already has target) + imp.
+  seamChip.click();
+  assert.equal(bulk._loraCatalog.quickAddBtn.disabled, false);
+  bulk._loraCatalog.quickAddBtn.click();
+  await flush();
+
+  assert.deepEqual(editor.state.boxes[0].lora_overrides, [
+    { name: 'style_a.safetensors', strength_model: 0.5, strength_clip: 0.3, enabled: true },
+    { name: 'h3_seam_continuity_lora_v1.safetensors', strength_model: 1.0, enabled: true },
+  ]);
+  assert.deepEqual(editor.state.boxes[1].lora_overrides, [
+    { name: 'h3_seam_continuity_lora_v1.safetensors', strength_model: 0.65, enabled: true },
+  ]);
+  assert.deepEqual(editor.state.boxes[2].lora_overrides, [
+    { name: 'style_b.safetensors', strength_model: 0.8, enabled: false },
+    { name: 'h3_seam_continuity_lora_v1.safetensors', strength_model: 1.0, enabled: true },
+  ]);
+  assert.equal(editor.state.boxes[3].lora_overrides, undefined);
+
+  // 2. Repeated click on Add to selected clips does not duplicate Seam LoRA on any clip.
+  const beforeRepeat = JSON.stringify(editor.state.boxes.map((b) => b.lora_overrides ?? null));
+  seamChip.click();
+  bulk._loraCatalog.quickAddBtn.click();
+  await flush();
+  assert.equal(JSON.stringify(editor.state.boxes.map((b) => b.lora_overrides ?? null)), beforeRepeat);
+  assert.match(bulk.noticeEl.textContent, /already on all eligible selected clips/i);
+
+  // 3. Explicit Replace action (Add shared LoRA) remains separate and replaces every eligible clip's stack.
+  assert.equal(bulk.loraMixedRow.hidden, false);
+  bulk.loraReplaceBtn.click();
+  await flush();
+  assert.deepEqual(editor.state.boxes[0].lora_overrides, [{ name: 'style_a.safetensors', strength_model: 1.0, enabled: true }]);
+  assert.deepEqual(editor.state.boxes[1].lora_overrides, [{ name: 'style_a.safetensors', strength_model: 1.0, enabled: true }]);
+  assert.deepEqual(editor.state.boxes[2].lora_overrides, [{ name: 'style_a.safetensors', strength_model: 1.0, enabled: true }]);
+  assert.equal(editor.state.boxes[3].lora_overrides, undefined);
+  editor.destroy();
+});
+
+test('BulkInspector color label section supports bulk assign, mixed-state feedback, clear, Paste Attributes, and read-only locking', () => {
+  setupDom();
+  const doc = makeFiveClipDoc();
+  doc.boxes[0].color = '#4EA1F3';
+  doc.boxes[1].color = '#E0605A';
+
+  assert.ok(ATTRIBUTE_GROUPS.some((g) => g.id === 'color'), 'ATTRIBUTE_GROUPS must include color');
+  const attrs = extractClipAttributes(doc, 0);
+  assert.equal(attrs.color, '#4EA1F3');
+
+  // Paste Attributes applies color when 'color' group is selected
+  const pasteRes = applyPasteAttributes(doc, [2, 3], attrs, ['color'], 39);
+  assert.equal(pasteRes.changed, true);
+  assert.equal(doc.boxes[2].color, '#4EA1F3');
+  assert.equal(doc.boxes[3].color, '#4EA1F3');
+
+  // applyBulkColor sets and clears cleanly
+  const clearRes = applyBulkColor(doc, [2, 3], '');
+  assert.equal(clearRes.changed, true);
+  assert.equal(doc.boxes[2].color, undefined);
+  assert.equal(doc.boxes[3].color, undefined);
+
+  const { editor } = makeHistoryEditor(doc);
+  try {
+    // Mixed selection: b1 (#4EA1F3) + b2 (#E0605A)
+    editor.setSelectedIds(['b1', 'b2']);
+    const bi = editor.bulkInspector;
+    assert.equal(bi.colorStatusEl.textContent, 'Mixed colors');
+    assert.equal(bi.colorStatusEl.classList.contains('is-mixed'), true);
+    assert.equal(bi.colorSwatches.every((s) => s.getAttribute('aria-pressed') === 'false'), true);
+    assert.equal(bi.colorClearBtn.disabled, false);
+
+    // Click Green swatch -> both clips become Green, mixed state clears
+    const greenSwatch = bi.colorSwatches.find((s) => s.dataset.bulkColor === '#52C48A');
+    assert.ok(greenSwatch);
+    greenSwatch.click();
+    assert.equal(editor.state.boxes[0].color, '#52C48A');
+    assert.equal(editor.state.boxes[1].color, '#52C48A');
+    assert.equal(greenSwatch.getAttribute('aria-pressed'), 'true');
+    assert.equal(bi.colorStatusEl.textContent, 'Green');
+    assert.equal(bi.colorStatusEl.classList.contains('is-mixed'), false);
+
+    // Click Clear -> both clips clear color and Clear button disables
+    bi.colorClearBtn.click();
+    assert.equal(editor.state.boxes[0].color, undefined);
+    assert.equal(editor.state.boxes[1].color, undefined);
+    assert.equal(bi.colorStatusEl.textContent, 'None');
+    assert.equal(bi.colorClearBtn.disabled, true);
+
+    // Read-only mode disables all bulk color controls
+    editor.state.requires = ['future-feature-1'];
+    editor.render();
+    assert.equal(bi.colorSwatches.every((s) => s.disabled === true), true);
+    assert.equal(bi.colorClearBtn.disabled, true);
+    greenSwatch.click();
+    assert.equal(editor.state.boxes[0].color, undefined);
+  } finally {
+    editor.destroy();
+  }
+});
+
+test('Studio.renderNavigation() syncs inspectorTitle and focusContext for multi-clip selection and restores single-clip or non-clip target labels', () => {
+  const { editor } = makeHistoryEditor(makeFiveClipDoc());
+  editor.state.boxes[1].patches = [{ id: 'p1', kind: 'chunk' }];
+
+  const savedGlobals = {
+    docAdd: document.addEventListener,
+    docRemove: document.removeEventListener,
+    window: globalThis.window,
+    innerWidth: globalThis.innerWidth,
+    innerHeight: globalThis.innerHeight,
+    addEventListener: globalThis.addEventListener,
+    removeEventListener: globalThis.removeEventListener,
+    matchMedia: globalThis.matchMedia,
+    MutationObserver: globalThis.MutationObserver,
+    localStorage: globalThis.localStorage,
+  };
+  document.addEventListener ??= () => {};
+  document.removeEventListener ??= () => {};
+  globalThis.window ??= globalThis;
+  globalThis.innerWidth ??= 1440;
+  globalThis.innerHeight ??= 900;
+  globalThis.addEventListener ??= () => {};
+  globalThis.removeEventListener ??= () => {};
+  globalThis.matchMedia ??= () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  globalThis.MutationObserver ??= class { observe() {} disconnect() {} };
+  globalThis.localStorage ??= { getItem: () => null, setItem() {} };
+
+  const studio = new Studio();
+  studio.host = {
+    editor,
+    watch: () => null,
+    capabilities: () => ({}),
+    timelineSize: () => null,
+  };
+  studio.syncCapabilities = () => {};
+  studio.syncStarterCta = () => {};
+  studio.syncSizeMatchNotice = () => {};
+  studio.renderMobile = () => {};
+  studio.syncStageMaskPreview = () => {};
+  studio._syncLivePip = () => {};
+  studio.patchInspector = { show() {} };
+
+  try {
+    // 1. Single clip selected -> Clip 2 / Selected clip 2
+    editor.select(1);
+    studio.inspectorTarget = { kind: 'clip', box: 'b2' };
+    studio.renderNavigation();
+    assert.equal(studio.inspectorTitle.textContent, 'Clip 2');
+    assert.equal(studio.focusContext.textContent, 'Selected clip 2');
+
+    // 2. Multi-clip selection (2 clips) -> "2 clips selected"
+    editor.setSelectedIds(['b2', 'b3']);
+    studio.renderNavigation();
+    assert.equal(studio.inspectorTitle.textContent, '2 clips selected');
+    assert.equal(studio.focusContext.textContent, '2 clips selected');
+
+    // 3. Expanding selection to 3 clips -> "3 clips selected"
+    editor.setSelectedIds(['b2', 'b3', 'b4']);
+    studio.renderNavigation();
+    assert.equal(studio.inspectorTitle.textContent, '3 clips selected');
+    assert.equal(studio.focusContext.textContent, '3 clips selected');
+
+    // 4. Switching to non-clip targets while multi-clip selection exists preserves non-clip target labels
+    studio.inspectorTarget = { kind: 'audio', slot: 'audio1' };
+    studio.renderNavigation();
+    assert.equal(studio.inspectorTitle.textContent, 'Audio @audio1');
+    assert.equal(studio.focusContext.textContent, 'Selected clip 2');
+
+    studio.inspectorTarget = { kind: 'overlap' };
+    studio.renderNavigation();
+    assert.equal(studio.inspectorTitle.textContent, 'Overlap');
+    assert.equal(studio.focusContext.textContent, 'Selected clip 2');
+
+    studio.inspectorTarget = { kind: 'text' };
+    studio.renderNavigation();
+    assert.equal(studio.inspectorTitle.textContent, 'Timed text');
+    assert.equal(studio.focusContext.textContent, 'Selected clip 2');
+
+    studio.inspectorTarget = { kind: 'patch', boxId: 'b2', patchId: 'p1' };
+    studio.renderNavigation();
+    assert.equal(studio.inspectorTitle.textContent, 'Clip 2 · Chunk patch');
+    assert.equal(studio.focusContext.textContent, 'Selected clip 2');
+
+    // 5. Returning to clip target shows bulk label again, and clearing multi-clip selection restores single clip label
+    studio.inspectorTarget = { kind: 'clip', box: 'b2' };
+    studio.renderNavigation();
+    assert.equal(studio.inspectorTitle.textContent, '3 clips selected');
+    assert.equal(studio.focusContext.textContent, '3 clips selected');
+
+    editor.bulkInspector.clearBtn.click();
+    studio.renderNavigation();
+    assert.equal(editor.selectedIds.size, 1);
+    assert.equal(studio.inspectorTitle.textContent, 'Clip 2');
+    assert.equal(studio.focusContext.textContent, 'Selected clip 2');
+  } finally {
+    document.addEventListener = savedGlobals.docAdd;
+    document.removeEventListener = savedGlobals.docRemove;
+    globalThis.window = savedGlobals.window;
+    globalThis.innerWidth = savedGlobals.innerWidth;
+    globalThis.innerHeight = savedGlobals.innerHeight;
+    globalThis.addEventListener = savedGlobals.addEventListener;
+    globalThis.removeEventListener = savedGlobals.removeEventListener;
+    globalThis.matchMedia = savedGlobals.matchMedia;
+    globalThis.MutationObserver = savedGlobals.MutationObserver;
+    globalThis.localStorage = savedGlobals.localStorage;
+  }
+});
+
+test('BulkInspector displays Speed & reverse common/Mixed states, applies edits in one undo step, rejects invalid custom speed, and skips freeze clips', () => {
+  const doc = {
+    version: 1,
+    requires: ['clip-edits-1'],
+    boxes: [
+      { id: 'b1', frames: 73, exact: true, prompt: 'Clip 1' },
+      { id: 'b2', frames: 73, exact: true, cut: true, speed: 2, reverse: true, audio_pitch_preserve: false, prompt: 'Clip 2' },
+      { id: 'b3', frames: 73, exact: true, cut: true, prompt: 'Clip 3' },
+      { id: 'b4', frames: 73, exact: true, cut: true, freeze: { source_take: 'T1', source_frame: 0, frames: 24 }, prompt: 'Freeze clip' },
+    ],
+  };
+  const { editor, history } = makeHistoryEditor(doc);
+
+  // 1. Mixed selection (b1 normal + b2 2x rev varispeed)
+  editor.setSelectedIds(['b1', 'b2']);
+  assert.equal(editor.bulkInspector.retimeSpeedSelect.value, '__h3c_mixed__');
+  assert.equal(editor.bulkInspector.retimeSpeedInput.value, '');
+  assert.equal(editor.bulkInspector.retimeSpeedInput.placeholder, 'Mixed');
+  assert.equal(editor.bulkInspector.retimeReverseInput.indeterminate, true);
+  assert.equal(editor.bulkInspector.retimePitchInput.disabled, false);
+  assert.equal(editor.bulkInspector.retimePitchInput.indeterminate, true);
+  assert.equal(editor.bulkInspector.retimeResetBtn.disabled, false);
+
+  // Invalid custom speed reverts to Mixed without mutating state or adding undo entries
+  const entriesBeforeInvalid = history.entries.length;
+  for (const invalid of ['', '0', '-1', 'NaN']) {
+    editor.bulkInspector.retimeSpeedInput.value = invalid;
+    editor.bulkInspector.retimeSpeedInput.fire('change');
+    assert.equal(editor.state.boxes[0].speed, undefined);
+    assert.equal(editor.state.boxes[1].speed, 2);
+    assert.equal(editor.bulkInspector.retimeSpeedInput.value, '');
+    assert.equal(editor.bulkInspector.retimeSpeedInput.placeholder, 'Mixed');
+  }
+  assert.equal(history.entries.length, entriesBeforeInvalid);
+
+  // 2. Select non-freeze + freeze clips (b1, b3, b4) and apply 1.5x speed in one undo step
+  editor.setSelectedIds(['b1', 'b3', 'b4']);
+  assert.equal(editor.bulkInspector.retimeSpeedSelect.value, '1');
+  assert.equal(editor.bulkInspector.retimeSpeedInput.value, '1');
+  assert.equal(editor.bulkInspector.retimePitchInput.disabled, true, 'Preserve pitch disabled when all eligible clips are 1x');
+  assert.equal(editor.bulkInspector.retimeHint.hidden, false);
+  assert.match(editor.bulkInspector.retimeHint.textContent, /1 freeze-frame clip will be skipped/);
+
+  editor.bulkInspector.retimeSpeedSelect.value = '1.5';
+  editor.bulkInspector.retimeSpeedSelect.fire('change');
+  assert.equal(editor.state.boxes[0].speed, 1.5);
+  assert.equal(editor.state.boxes[2].speed, 1.5);
+  assert.equal(editor.state.boxes[3].speed, undefined, 'Freeze clip must not be retimed');
+  assert.match(editor.bulkInspector.noticeEl.textContent, /Skipped 1 freeze-frame clip for speed & reverse/);
+  assert.equal(editor.bulkInspector.retimePitchInput.disabled, false);
+  assert.equal(editor.bulkInspector.retimePitchInput.checked, true);
+
+  // Toggle Preserve pitch off & Reverse on
+  editor.bulkInspector.retimePitchInput.checked = false;
+  editor.bulkInspector.retimePitchInput.fire('change');
+  assert.equal(editor.state.boxes[0].audio_pitch_preserve, false);
+  assert.equal(editor.state.boxes[2].audio_pitch_preserve, false);
+  assert.equal(editor.state.boxes[3].audio_pitch_preserve, undefined);
+
+  editor.bulkInspector.retimeReverseInput.checked = true;
+  editor.bulkInspector.retimeReverseInput.fire('change');
+  assert.equal(editor.state.boxes[0].reverse, true);
+  assert.equal(editor.state.boxes[2].reverse, true);
+  assert.equal(editor.state.boxes[3].reverse, undefined);
+
+  // Returning speed to 1 via Enter clears audio_pitch_preserve automatically
+  editor.bulkInspector.retimeSpeedInput.value = '1';
+  editor.bulkInspector.retimeSpeedInput.dispatchEvent({
+    type: 'keydown',
+    key: 'Enter',
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  assert.equal(editor.state.boxes[0].speed, undefined);
+  assert.equal(editor.state.boxes[0].audio_pitch_preserve, undefined);
+  assert.equal(editor.state.boxes[2].speed, undefined);
+  assert.equal(editor.state.boxes[2].audio_pitch_preserve, undefined);
+  assert.equal(editor.state.boxes[0].reverse, true);
+
+  // Single undo restores 1.5x + varispeed on both b1 and b3 together
+  assert.equal(history.undo(), true);
+  assert.equal(editor.state.boxes[0].speed, 1.5);
+  assert.equal(editor.state.boxes[0].audio_pitch_preserve, false);
+  assert.equal(editor.state.boxes[2].speed, 1.5);
+  assert.equal(editor.state.boxes[2].audio_pitch_preserve, false);
+
+  // Reset retime button clears speed, reverse, and pitch_preserve on eligible clips in one undo step
+  editor.bulkInspector.retimeResetBtn.click();
+  assert.equal(editor.state.boxes[0].speed, undefined);
+  assert.equal(editor.state.boxes[0].reverse, undefined);
+  assert.equal(editor.state.boxes[0].audio_pitch_preserve, undefined);
+  assert.equal(editor.state.boxes[2].speed, undefined);
+  assert.equal(editor.state.boxes[2].reverse, undefined);
+  assert.equal(editor.state.boxes[2].audio_pitch_preserve, undefined);
+  assert.equal(history.undo(), true);
+  assert.equal(editor.state.boxes[0].speed, 1.5);
+  assert.equal(editor.state.boxes[2].speed, 1.5);
+});
+
+test('Copy Attributes and Paste Attributes include Speed & reverse preview, apply retiming, skip freeze clips, and reconcile markers once', async () => {
+  const retimeGroup = ATTRIBUTE_GROUPS.find((g) => g.id === 'retime');
+  assert.ok(retimeGroup, 'ATTRIBUTE_GROUPS includes retime');
+  assert.equal(retimeGroup.label, 'Speed & reverse');
+
+  const doc = {
+    version: 1,
+    requires: ['clip-edits-1'],
+    boxes: [
+      { id: 'b1', frames: 96, exact: true, speed: 2, reverse: true, audio_pitch_preserve: false, prompt: 'Source retimed' },
+      { id: 'b2', frames: 96, exact: true, cut: true, prompt: 'Target 1' },
+      { id: 'b3', frames: 96, exact: true, cut: true, prompt: 'Target 2' },
+      { id: 'b4', frames: 96, exact: true, cut: true, freeze: { source_take: 'T1', source_frame: 0, frames: 24 }, prompt: 'Freeze' },
+      { id: 'b5', frames: 96, exact: true, cut: true, prompt: 'After targets' },
+    ],
+    markers: [
+      // Marker sits at start of b5: b1(48) + b2(96) + b3(96) + b4(24) = 264
+      { id: 'm1', frame: 264, label: 'At b5', color: 'amber' },
+    ],
+  };
+  const { editor, history } = makeHistoryEditor(doc);
+
+  // Extract & preview strings
+  const attrs = extractClipAttributes(editor.state, 0);
+  assert.equal(attrs.speed, 2);
+  assert.equal(attrs.reverse, true);
+  assert.equal(attrs.audio_pitch_preserve, false);
+  assert.equal(describeAttributePreview('retime', attrs), '2× · Reverse · Varispeed');
+  assert.equal(describeAttributePreview('retime', { speed: 1, reverse: false, audio_pitch_preserve: true }), '1× (normal)');
+  assert.equal(describeAttributePreview('retime', { speed: 1.5, reverse: false, audio_pitch_preserve: true }), '1.5× · Preserve pitch');
+  assert.equal(describeAttributePreview('retime', { speed: 1, reverse: true, audio_pitch_preserve: true }), '1× · Reverse');
+
+  // Copy attributes from Clip 1
+  editor.select(0);
+  editor.copyAttributes();
+  assert.equal(editor.attributeClipboard.speed, 2);
+
+  // Open Paste Attributes dialog and verify Speed & reverse item + preview
+  const dialogPromise = openPasteAttributesDialog({
+    clipboard: editor.attributeClipboard,
+    targetCount: 3,
+    mount: document.body,
+  });
+  const dialog = document.body.children.find((n) => n.tagName === 'DIALOG');
+  assert.ok(dialog, 'Paste Attributes dialog rendered');
+  const retimeCb = findAll(dialog, (n) => n.tagName === 'INPUT' && n.dataset?.group === 'retime')[0];
+  assert.ok(retimeCb, 'Paste Attributes dialog has retime checkbox');
+  assert.equal(retimeCb.checked, true);
+  const retimeRowText = retimeCb.parentNode.textContent;
+  assert.match(retimeRowText, /Speed & reverse/);
+  assert.match(retimeRowText, /2× · Reverse · Varispeed/);
+
+  // Uncheck everything except retime and click Paste Attributes
+  for (const cb of findAll(dialog, (n) => n.tagName === 'INPUT' && n.dataset?.group)) {
+    if (cb.dataset.group !== 'retime') {
+      cb.checked = false;
+      cb.fire('change');
+    }
+  }
+  const pasteBtn = findAll(dialog, (n) => n.tagName === 'BUTTON' && n.textContent === 'Paste Attributes')[0];
+  pasteBtn.click();
+  const dialogRes = await dialogPromise;
+  assert.deepEqual(dialogRes, { action: 'paste', groups: ['retime'] });
+
+  // Paste onto b2, b3, and freeze b4
+  editor.setSelectedIds(['b2', 'b3', 'b4']);
+  const changed = await editor.pasteAttributes({ groups: ['retime'], skipDialog: true });
+  assert.equal(changed, true);
+  assert.equal(editor.state.boxes[1].speed, 2);
+  assert.equal(editor.state.boxes[1].reverse, true);
+  assert.equal(editor.state.boxes[1].audio_pitch_preserve, false);
+  assert.equal(editor.state.boxes[2].speed, 2);
+  assert.equal(editor.state.boxes[2].reverse, true);
+  assert.equal(editor.state.boxes[2].audio_pitch_preserve, false);
+  assert.equal(editor.state.boxes[3].speed, undefined, 'Freeze clip skipped on paste');
+  assert.equal(editor.state.boxes[3].reverse, undefined);
+  assert.match(editor.bulkInspector.noticeEl.textContent, /Skipped 1 freeze-frame clip for speed & reverse/);
+
+  // Marker at start of b5 reconciled accurately in one pass: b1(48) + b2(48) + b3(48) + b4(24) = 168
+  assert.equal(editor.state.markers[0].frame, 168);
+
+  // Single undo restores b2, b3, and marker frame
+  assert.equal(history.undo(), true);
+  assert.equal(editor.state.boxes[1].speed, undefined);
+  assert.equal(editor.state.boxes[2].speed, undefined);
+  assert.equal(editor.state.markers[0].frame, 264);
+
+  // applyBulkRetime direct check: invalid speed is rejected cleanly
+  const badRes = applyBulkRetime(editor.state, [1, 2], { speed: 0 });
+  assert.deepEqual(badRes, { changed: false, skippedFreeze: 0 });
+  assert.equal(editor.state.boxes[1].speed, undefined);
+});
+
+test('BulkInspector clears or rejects focused Custom speed draft when selection changes', () => {
+  const doc = {
+    version: 1,
+    requires: ['clip-edits-1'],
+    boxes: [
+      { id: 'b1', frames: 73, exact: true, prompt: 'Clip 1' },
+      { id: 'b2', frames: 73, exact: true, cut: true, prompt: 'Clip 2' },
+      { id: 'b3', frames: 73, exact: true, cut: true, speed: 2, prompt: 'Clip 3' },
+      { id: 'b4', frames: 73, exact: true, cut: true, speed: 2, prompt: 'Clip 4' },
+    ],
+  };
+  const { editor, history } = makeHistoryEditor(doc);
+  const input = editor.bulkInspector.retimeSpeedInput;
+
+  // 1. Focused dirty draft is preserved on same-selection rerender
+  editor.setSelectedIds(['b1', 'b2']);
+  input.focus();
+  assert.equal(document.activeElement, input);
+  input.value = '1.75';
+  editor.bulkInspector.render();
+  assert.equal(input.value, '1.75', 'Same-selection rerender preserves focused dirty draft');
+
+  // 2. Selection changes while input remains focused -> rerender clears stale draft
+  const entriesBeforeSwitch = history.entries.length;
+  editor.setSelectedIds(['b3', 'b4']);
+  assert.equal(document.activeElement, input, 'Input remained focused across selection change');
+  assert.equal(input.value, '2', 'Selection change clears stale 1.75 draft and syncs new selection speed');
+  assert.equal(input.dataset.h3cCommittedSelectionIds, JSON.stringify(['b3', 'b4']));
+  input.fire('change');
+  assert.equal(editor.state.boxes[2].speed, 2, 'b3 must not receive stale 1.75 draft');
+  assert.equal(editor.state.boxes[3].speed, 2, 'b4 must not receive stale 1.75 draft');
+  assert.equal(history.entries.length, entriesBeforeSwitch, 'No undo entry written for cleared stale draft');
+
+  // 3. Selection mutates before rerender while input has a dirty draft -> commit rejects stale draft
+  input.value = '0.5';
+  editor.selectedIds = new Set(['b1', 'b2']);
+  input.dispatchEvent({
+    type: 'keydown',
+    key: 'Enter',
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  assert.equal(editor.state.boxes[0].speed, undefined, 'b1 must not receive draft entered for b3/b4');
+  assert.equal(editor.state.boxes[1].speed, undefined, 'b2 must not receive draft entered for b3/b4');
+  assert.equal(input.value, '1', 'Rejected commit resets input to current selection committed speed');
+  assert.equal(input.dataset.h3cCommittedSelectionIds, JSON.stringify(['b1', 'b2']));
+  assert.equal(history.entries.length, entriesBeforeSwitch, 'Rejected cross-selection commit adds no undo entry');
+
+  // 4. Typing a fresh draft for the current selection commits normally
+  input.value = '1.25';
+  input.dispatchEvent({
+    type: 'keydown',
+    key: 'Enter',
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  assert.equal(editor.state.boxes[0].speed, 1.25);
+  assert.equal(editor.state.boxes[1].speed, 1.25);
+  assert.equal(editor.state.boxes[2].speed, 2);
+  assert.equal(editor.state.boxes[3].speed, 2);
+});

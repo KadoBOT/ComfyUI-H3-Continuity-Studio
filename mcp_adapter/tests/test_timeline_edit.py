@@ -307,6 +307,88 @@ class TimelineEditTest(unittest.TestCase):
             )
         self.assertEqual(err_dis_type.exception.code, 'invalid_arguments')
 
+    def test_upsert_box_color_round_trip_and_validation(self):
+        # Enrich b1 with authored fields that must survive setting and clearing box.color untouched.
+        self.doc['timeline']['boxes'][0].update({
+            'beat': 'Opening beat',
+            'memory': 'scene',
+            'cut': True,
+            'x_custom': {'keep': True},
+        })
+        before_box = dict(self.doc['timeline']['boxes'][0])
+
+        # 1. Set lowercase/padded #RRGGBB -> normalized to uppercase #RRGGBB; other fields & requires unchanged.
+        set_res = self.tools.h3_timeline_edit(
+            self.target, {'project': 1, 'snapshot': 1},
+            [TimelineOperation(op='upsert_box', box_id='b1', box={'color': ' #4ea1f3 '})],
+        )
+        saved_set = json.loads(set_res['document_json'])['timeline']
+        self.assertEqual(saved_set['boxes'][0]['color'], '#4EA1F3')
+        self.assertEqual({k: v for k, v in saved_set['boxes'][0].items() if k != 'color'}, before_box)
+        self.assertNotIn('clip-edits-1', saved_set.get('requires') or [])
+
+        # 2. Updating another field without mentioning color preserves existing box.color.
+        self.doc['timeline'] = saved_set
+        keep_res = self.tools.h3_timeline_edit(
+            self.target, {'project': 2, 'snapshot': 1},
+            [TimelineOperation(op='upsert_box', box_id='b1', box={'beat': 'Revised beat'})],
+        )
+        saved_keep = json.loads(keep_res['document_json'])['timeline']
+        self.assertEqual(saved_keep['boxes'][0]['color'], '#4EA1F3')
+        self.assertEqual(saved_keep['boxes'][0]['beat'], 'Revised beat')
+        before_box['beat'] = 'Revised beat'
+
+        # 3. Clear with empty string -> strips color key without disturbing other fields.
+        self.doc['timeline'] = saved_keep
+        clear_empty = self.tools.h3_timeline_edit(
+            self.target, {'project': 3, 'snapshot': 1},
+            [TimelineOperation(op='upsert_box', box_id='b1', box={'color': ''})],
+        )
+        saved_empty = json.loads(clear_empty['document_json'])['timeline']
+        self.assertNotIn('color', saved_empty['boxes'][0])
+        self.assertEqual(saved_empty['boxes'][0], before_box)
+
+        # 4. Set again and clear with null -> strips color key without disturbing other fields.
+        self.doc['timeline'] = saved_empty
+        set_again = self.tools.h3_timeline_edit(
+            self.target, {'project': 4, 'snapshot': 1},
+            [TimelineOperation(op='upsert_box', box_id='b1', box={'color': '#e0605a'})],
+        )
+        self.doc['timeline'] = json.loads(set_again['document_json'])['timeline']
+        self.assertEqual(self.doc['timeline']['boxes'][0]['color'], '#E0605A')
+
+        clear_null = self.tools.h3_timeline_edit(
+            self.target, {'project': 5, 'snapshot': 1},
+            [TimelineOperation(op='upsert_box', box_id='b1', box={'color': None})],
+        )
+        saved_null = json.loads(clear_null['document_json'])['timeline']
+        self.assertNotIn('color', saved_null['boxes'][0])
+        self.assertEqual(saved_null['boxes'][0], before_box)
+
+        # 5. Insert a new box with valid color and another with blank color.
+        self.doc['timeline'] = saved_null
+        ins_res = self.tools.h3_timeline_edit(
+            self.target, {'project': 6, 'snapshot': 1},
+            [
+                TimelineOperation(op='upsert_box', box_id='b2', box={'frames': 48, 'prompt': 'Second', 'color': '#52c48a'}),
+                TimelineOperation(op='upsert_box', box_id='b3', box={'frames': 48, 'prompt': 'Third', 'color': '   '}),
+            ],
+        )
+        saved_ins = json.loads(ins_res['document_json'])['timeline']
+        self.assertEqual(saved_ins['boxes'][1]['color'], '#52C48A')
+        self.assertNotIn('color', saved_ins['boxes'][2])
+
+        # 6. Invalid color values fail with invalid_arguments before saving.
+        self.doc['timeline'] = saved_ins
+        for bad in ('red', '#4ea', '#4EA1F3FF', '#GGGGGG', '4EA1F3', 123, True):
+            with self.subTest(bad=bad):
+                with self.assertRaises(StudioError) as err:
+                    self.tools.h3_timeline_edit(
+                        self.target, {'project': 7, 'snapshot': 1},
+                        [TimelineOperation(op='upsert_box', box_id='b1', box={'color': bad})],
+                    )
+                self.assertEqual(err.exception.code, 'invalid_arguments')
+
     def test_retime_box_manages_clip_edits_and_validates(self):
         # Set speed, reverse, and audio_pitch_preserve
         res = self.tools.h3_timeline_edit(
@@ -2997,3 +3079,468 @@ class TimelineEditTest(unittest.TestCase):
         self.assertEqual(right['start'], 45)
         switches = {sw['id']: sw for sw in saved['overlap_switches']}
         self.assertEqual(switches['sw_r'], {'id': 'sw_r', 'from': 'b1_r', 'to': 'b2', 'at': 70, 'fade': 4, 'sound': 'b1_r'})
+
+    def test_delete_box_prunes_locked_audio_windows_and_preserves_other_bindings(self):
+        self.doc['timeline'] = {
+            'version': 1,
+            'requires': ['box-audio-windows-1'],
+            'boxes': [
+                {'id': 'b1', 'frames': 48, 'exact': True, 'seed': 1, 'prompt': 'One'},
+                {'id': 'b2', 'frames': 48, 'exact': True, 'seed': 2, 'prompt': 'Two'},
+                {'id': 'b3', 'frames': 48, 'exact': True, 'seed': 3, 'prompt': 'Three'},
+            ],
+            'audio_clips': [
+                {
+                    'id': 'ac1',
+                    'slot': 'audio1',
+                    'start': 0.0,
+                    'source_start': 0.0,
+                    'duration': 6.0,
+                    'box_windows': {
+                        'version': 1,
+                        'source': {'source': 'audio1'},
+                        'placement': {'start': 0.0, 'source_start': 0.0, 'duration': 6.0},
+                        'by_box': {
+                            'b1': {'offset': 0.0, 'source_start': 0.0, 'duration': 2.0},
+                            'b2': {'offset': 0.0, 'source_start': 2.0, 'duration': 2.0},
+                            'b3': {'offset': 0.0, 'source_start': 4.0, 'duration': 2.0},
+                        },
+                    },
+                },
+                {
+                    'id': 'ac2',
+                    'slot': 'audio2',
+                    'start': 2.0,
+                    'source_start': 1.0,
+                    'duration': 2.0,
+                    'box_windows': {
+                        'version': 1,
+                        'source': {'source': 'audio2'},
+                        'placement': {'start': 2.0, 'source_start': 1.0, 'duration': 2.0},
+                        'by_box': {
+                            'b2': {'offset': 0.0, 'source_start': 1.0, 'duration': 2.0},
+                        },
+                    },
+                },
+            ],
+        }
+        res = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 1, 'snapshot': 1},
+            [TimelineOperation(op='delete_box', box_id='b2')],
+        )
+        saved = json.loads(res['document_json'])['timeline']
+        clips = {c['id']: c for c in saved['audio_clips']}
+        self.assertEqual(
+            clips['ac1']['box_windows']['by_box'],
+            {
+                'b1': {'offset': 0.0, 'source_start': 0.0, 'duration': 2.0},
+                'b3': {'offset': 0.0, 'source_start': 4.0, 'duration': 2.0},
+            },
+        )
+        self.assertEqual(clips['ac2']['box_windows']['by_box'], {})
+        self.assertIn('box-audio-windows-1', saved.get('requires', []))
+        self.assertEqual(res['reconciliation'], {'audio_windows': {'pruned_boxes': ['b2']}})
+
+    def test_delete_box_single_track_reconciles_cast_memory_pins_and_looks(self):
+        self.doc['timeline'] = {
+            'version': 1,
+            'boxes': [
+                {'id': 'b1', 'frames': 48, 'exact': True, 'seed': 1, 'prompt': 'One'},
+                {'id': 'b2', 'frames': 48, 'exact': True, 'seed': 2, 'prompt': 'Two'},
+                {'id': 'b3', 'frames': 48, 'exact': True, 'seed': 3, 'prompt': 'Three'},
+            ],
+            'bible': {
+                'next': 3,
+                'entities': [
+                    {
+                        'id': 'e1',
+                        'name': 'Ada',
+                        'kind': 'character',
+                        'pins': [{'box': 'b1', 'frame': 0}, {'box': 'b2', 'frame': 12}],
+                        'looks': [
+                            {'from': 'b1', 'description': 'red coat'},
+                            {'from': 'b3', 'description': 'blue scarf'},
+                        ],
+                    },
+                    {
+                        'id': 'e2',
+                        'name': 'Ben',
+                        'kind': 'character',
+                        'pins': [{'box': 'b1', 'frame': 4}],
+                        'looks': [
+                            {'from': 'b1', 'description': 'hat'},
+                            {'from': 'b2', 'description': 'no hat'},
+                        ],
+                    },
+                ],
+            },
+        }
+        # Delete b1: e1 look rebases b1 -> b2 (unoccupied), e2 look drops (b2 already has look), pins on b1 removed.
+        res1 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 1, 'snapshot': 1},
+            [TimelineOperation(op='delete_box', box_id='b1')],
+        )
+        saved1 = json.loads(res1['document_json'])['timeline']
+        entities1 = {e['id']: e for e in saved1['bible']['entities']}
+        self.assertEqual(entities1['e1']['pins'], [{'box': 'b2', 'frame': 12}])
+        self.assertEqual(
+            entities1['e1']['looks'],
+            [{'from': 'b2', 'description': 'red coat'}, {'from': 'b3', 'description': 'blue scarf'}],
+        )
+        self.assertEqual(entities1['e2']['pins'], [])
+        self.assertEqual(entities1['e2']['looks'], [{'from': 'b2', 'description': 'no hat'}])
+        self.assertEqual(
+            res1['reconciliation'],
+            {
+                'cast_memory': {
+                    'pins_removed': [
+                        {'entity': 'e1', 'box': 'b1'},
+                        {'entity': 'e2', 'box': 'b1'},
+                    ],
+                    'looks_rebased': [{'entity': 'e1', 'from': 'b1', 'to': 'b2'}],
+                    'looks_dropped': [{'entity': 'e2', 'from': 'b1'}],
+                },
+            },
+        )
+
+        # Delete b3 (last clip): e1 look from b3 has no next clip and is dropped.
+        res2 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 2, 'snapshot': 1},
+            [TimelineOperation(op='delete_box', box_id='b3')],
+        )
+        saved2 = json.loads(res2['document_json'])['timeline']
+        entities2 = {e['id']: e for e in saved2['bible']['entities']}
+        self.assertEqual(entities2['e1']['looks'], [{'from': 'b2', 'description': 'red coat'}])
+        self.assertEqual(
+            res2['reconciliation'],
+            {'cast_memory': {'looks_dropped': [{'entity': 'e1', 'from': 'b3'}]}},
+        )
+
+    def test_delete_box_multitrack_rebases_cast_memory_looks_on_same_track(self):
+        self.doc['timeline'] = {
+            'version': 1,
+            'requires': ['timeline-tracks-1'],
+            'tracks': [
+                {'id': 'v1', 'type': 'video', 'name': 'V1'},
+                {'id': 'v2', 'type': 'video', 'name': 'V2'},
+            ],
+            'boxes': [
+                {'id': 'b1', 'track': 'v1', 'start': 0, 'frames': 48, 'exact': True, 'seed': 1, 'prompt': 'V1 first'},
+                {'id': 'b2', 'track': 'v2', 'start': 24, 'frames': 48, 'exact': True, 'cut': True, 'seed': 2, 'prompt': 'V2 cutaway'},
+                {'id': 'b3', 'track': 'v1', 'start': 96, 'frames': 48, 'exact': True, 'cut': True, 'seed': 3, 'prompt': 'V1 second'},
+            ],
+            'bible': {
+                'next': 3,
+                'entities': [
+                    {
+                        'id': 'e1',
+                        'name': 'Ada',
+                        'kind': 'character',
+                        'pins': [{'box': 'b1', 'frame': 0}],
+                        'looks': [{'from': 'b1', 'description': 'jacket'}],
+                    },
+                    {
+                        'id': 'e2',
+                        'name': 'Ben',
+                        'kind': 'character',
+                        'looks': [{'from': 'b2', 'description': 'glasses'}],
+                    },
+                ],
+            },
+        }
+        # Deleting b1 on v1 rebases e1's look to b3 (next on v1, across a gap), NOT b2 on v2.
+        res1 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 1, 'snapshot': 1},
+            [TimelineOperation(op='delete_box', box_id='b1')],
+        )
+        saved1 = json.loads(res1['document_json'])['timeline']
+        entities1 = {e['id']: e for e in saved1['bible']['entities']}
+        self.assertEqual(entities1['e1']['pins'], [])
+        self.assertEqual(entities1['e1']['looks'], [{'from': 'b3', 'description': 'jacket'}])
+        self.assertEqual(
+            res1['reconciliation'],
+            {
+                'cast_memory': {
+                    'pins_removed': [{'entity': 'e1', 'box': 'b1'}],
+                    'looks_rebased': [{'entity': 'e1', 'from': 'b1', 'to': 'b3'}],
+                },
+            },
+        )
+
+        # Deleting b2 (only clip on v2) drops e2's look even though b3 starts later on v1.
+        res2 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 2, 'snapshot': 1},
+            [TimelineOperation(op='delete_box', box_id='b2')],
+        )
+        saved2 = json.loads(res2['document_json'])['timeline']
+        entities2 = {e['id']: e for e in saved2['bible']['entities']}
+        self.assertEqual(entities2['e2']['looks'], [])
+        self.assertEqual(
+            res2['reconciliation'],
+            {'cast_memory': {'looks_dropped': [{'entity': 'e2', 'from': 'b2'}]}},
+        )
+
+    def test_upsert_audio_clip_auto_unlocks_on_source_or_placement_change_and_syncs_requires(self):
+        base_file = {'filename': 'score_a.wav', 'subfolder': '', 'type': 'input'}
+        next_file = {'filename': 'score_b.wav', 'subfolder': '', 'type': 'input'}
+        cases = [
+            ('start', {'start': 0.5}),
+            ('source_start', {'source_start': 1.0}),
+            ('duration', {'duration': 3.0}),
+            ('file', {'file': next_file}),
+            ('slot', {'slot': 'audio5'}),
+        ]
+        for label, patch in cases:
+            with self.subTest(field=label):
+                self.rev = {'project': 1, 'snapshot': 1}
+                self.doc['timeline'] = {
+                    'version': 1,
+                    'requires': ['box-audio-windows-1'],
+                    'boxes': [
+                        {'id': 'b1', 'frames': 96, 'exact': True, 'seed': 1, 'prompt': 'Scene'},
+                    ],
+                    'audio_clips': [
+                        {
+                            'id': 'ac1',
+                            'slot': 'audio4',
+                            'file': copy.deepcopy(base_file),
+                            'start': 0.0,
+                            'source_start': 0.0,
+                            'duration': 4.0,
+                            'box_windows': {
+                                'version': 1,
+                                'source': {'file': copy.deepcopy(base_file)},
+                                'placement': {'start': 0.0, 'source_start': 0.0, 'duration': 4.0},
+                                'by_box': {'b1': {'offset': 0.0, 'source_start': 0.0, 'duration': 4.0}},
+                            },
+                        },
+                    ],
+                }
+                res = self.tools.h3_timeline_edit(
+                    self.target,
+                    {'project': 1, 'snapshot': 1},
+                    [TimelineOperation(op='upsert_audio_clip', audio_clip_id='ac1', audio_clip=patch)],
+                )
+                saved = json.loads(res['document_json'])['timeline']
+                clip = saved['audio_clips'][0]
+                self.assertNotIn('box_windows', clip)
+                self.assertNotIn('box-audio-windows-1', saved.get('requires', []))
+                self.assertEqual(res['reconciliation'], {'audio_windows': {'unlocked': ['ac1']}})
+
+    def test_upsert_audio_clip_preserves_box_windows_on_non_placement_edits(self):
+        bw = {
+            'version': 1,
+            'source': {'source': 'audio1'},
+            'placement': {'start': 0.0, 'source_start': 0.0, 'duration': 4.0},
+            'by_box': {'b1': {'offset': 0.0, 'source_start': 0.0, 'duration': 4.0}},
+        }
+        self.doc['timeline'] = {
+            'version': 1,
+            'requires': ['box-audio-windows-1'],
+            'boxes': [
+                {'id': 'b1', 'frames': 96, 'exact': True, 'seed': 1, 'prompt': 'Scene'},
+            ],
+            'audio_clips': [
+                {
+                    'id': 'ac1',
+                    'slot': 'audio1',
+                    'start': 0.0,
+                    'source_start': 0.0,
+                    'duration': 4.0,
+                    'box_windows': copy.deepcopy(bw),
+                },
+            ],
+        }
+        res = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 1, 'snapshot': 1},
+            [
+                TimelineOperation(
+                    op='upsert_audio_clip',
+                    audio_clip_id='ac1',
+                    audio_slot='audio1',
+                    audio_clip={
+                        'volume': 0.75,
+                        'mute': False,
+                        'solo': True,
+                        'through_bridges': True,
+                        'start': 0.0,
+                    },
+                ),
+            ],
+        )
+        saved = json.loads(res['document_json'])['timeline']
+        clip = saved['audio_clips'][0]
+        self.assertEqual(clip['box_windows'], bw)
+        self.assertIn('box-audio-windows-1', saved.get('requires', []))
+        self.assertIn('audio-through-bridges-1', saved.get('requires', []))
+        self.assertNotIn('reconciliation', res)
+
+    def test_upsert_audio_clip_validates_explicit_box_windows_and_rejects_invalid(self):
+        self.doc['timeline'] = {
+            'version': 1,
+            'requires': ['box-audio-windows-1'],
+            'boxes': [
+                {'id': 'b1', 'frames': 96, 'exact': True, 'seed': 1, 'prompt': 'Scene'},
+            ],
+            'audio_clips': [
+                {
+                    'id': 'ac1',
+                    'slot': 'audio1',
+                    'start': 0.0,
+                    'source_start': 0.0,
+                    'duration': 4.0,
+                    'box_windows': {
+                        'version': 1,
+                        'source': {'source': 'audio1'},
+                        'placement': {'start': 0.0, 'source_start': 0.0, 'duration': 4.0},
+                        'by_box': {'b1': {'offset': 0.0, 'source_start': 0.0, 'duration': 4.0}},
+                    },
+                },
+            ],
+        }
+        invalid_payloads = [
+            (
+                'unknown_box',
+                {
+                    'start': 1.0,
+                    'box_windows': {
+                        'version': 1,
+                        'source': {'source': 'audio1'},
+                        'placement': {'start': 1.0, 'source_start': 0.0, 'duration': 4.0},
+                        'by_box': {'missing_box': {'offset': 0.0, 'source_start': 0.0, 'duration': 2.0}},
+                    },
+                },
+            ),
+            (
+                'placement_mismatch',
+                {
+                    'start': 1.0,
+                    'box_windows': {
+                        'version': 1,
+                        'source': {'source': 'audio1'},
+                        'placement': {'start': 0.0, 'source_start': 0.0, 'duration': 4.0},
+                        'by_box': {'b1': {'offset': 0.0, 'source_start': 0.0, 'duration': 4.0}},
+                    },
+                },
+            ),
+            (
+                'source_mismatch',
+                {
+                    'box_windows': {
+                        'version': 1,
+                        'source': {'source': 'audio2'},
+                        'placement': {'start': 0.0, 'source_start': 0.0, 'duration': 4.0},
+                        'by_box': {'b1': {'offset': 0.0, 'source_start': 0.0, 'duration': 4.0}},
+                    },
+                },
+            ),
+            (
+                'outside_source_selection',
+                {
+                    'box_windows': {
+                        'version': 1,
+                        'source': {'source': 'audio1'},
+                        'placement': {'start': 0.0, 'source_start': 0.0, 'duration': 4.0},
+                        'by_box': {'b1': {'offset': 0.0, 'source_start': 3.0, 'duration': 2.0}},
+                    },
+                },
+            ),
+        ]
+        for label, payload in invalid_payloads:
+            with self.subTest(case=label):
+                with self.assertRaises(StudioError) as ctx:
+                    self.tools.h3_timeline_edit(
+                        self.target,
+                        {'project': 1, 'snapshot': 1},
+                        [TimelineOperation(op='upsert_audio_clip', audio_clip_id='ac1', audio_clip=payload)],
+                    )
+                self.assertEqual(ctx.exception.code, 'invalid_arguments')
+                # Saved timeline was not mutated.
+                self.assertEqual(self.doc['timeline']['audio_clips'][0]['start'], 0.0)
+
+        # Valid replacement box_windows alongside placement change succeeds and keeps lock.
+        valid_bw = {
+            'version': 1,
+            'source': {'source': 'audio1'},
+            'placement': {'start': 1.0, 'source_start': 2.0, 'duration': 3.0},
+            'by_box': {'b1': {'offset': 1.0, 'source_start': 2.0, 'duration': 3.0}},
+        }
+        res = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 1, 'snapshot': 1},
+            [
+                TimelineOperation(
+                    op='upsert_audio_clip',
+                    audio_clip_id='ac1',
+                    audio_clip={
+                        'start': 1.0,
+                        'source_start': 2.0,
+                        'duration': 3.0,
+                        'box_windows': valid_bw,
+                    },
+                ),
+            ],
+        )
+        saved = json.loads(res['document_json'])['timeline']
+        self.assertEqual(saved['audio_clips'][0]['box_windows'], valid_bw)
+        self.assertIn('box-audio-windows-1', saved.get('requires', []))
+        self.assertNotIn('reconciliation', res)
+
+    def test_remove_audio_clip_cleans_up_box_audio_windows_requires(self):
+        self.doc['timeline'] = {
+            'version': 1,
+            'requires': ['box-audio-windows-1'],
+            'boxes': [
+                {'id': 'b1', 'frames': 48, 'exact': True, 'seed': 1, 'prompt': 'One'},
+            ],
+            'audio_clips': [
+                {
+                    'id': 'ac1',
+                    'slot': 'audio1',
+                    'start': 0.0,
+                    'source_start': 0.0,
+                    'duration': 2.0,
+                    'box_windows': {
+                        'version': 1,
+                        'source': {'source': 'audio1'},
+                        'placement': {'start': 0.0, 'source_start': 0.0, 'duration': 2.0},
+                        'by_box': {'b1': {'offset': 0.0, 'source_start': 0.0, 'duration': 2.0}},
+                    },
+                },
+                {
+                    'id': 'ac2',
+                    'slot': 'audio2',
+                    'start': 0.0,
+                    'source_start': 0.0,
+                    'duration': 2.0,
+                    'box_windows': {
+                        'version': 1,
+                        'source': {'source': 'audio2'},
+                        'placement': {'start': 0.0, 'source_start': 0.0, 'duration': 2.0},
+                        'by_box': {'b1': {'offset': 0.0, 'source_start': 0.0, 'duration': 2.0}},
+                    },
+                },
+            ],
+        }
+        res1 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 1, 'snapshot': 1},
+            [TimelineOperation(op='remove_audio_clip', audio_clip_id='ac1')],
+        )
+        saved1 = json.loads(res1['document_json'])['timeline']
+        self.assertIn('box-audio-windows-1', saved1.get('requires', []))
+
+        res2 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 2, 'snapshot': 1},
+            [TimelineOperation(op='remove_audio_clip', audio_slot='audio2')],
+        )
+        saved2 = json.loads(res2['document_json'])['timeline']
+        self.assertNotIn('box-audio-windows-1', saved2.get('requires', []))
+

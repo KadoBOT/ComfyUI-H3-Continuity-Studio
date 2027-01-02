@@ -242,3 +242,90 @@ test('TimelineEditor.scrubStart caches ruler bounds, coalesces pointermove h3c-s
  }
 });
 
+test('Classic track clips render data-clip-color and --h3c-clip-color alongside cut/trim classes, and support Inspector & contextmenu color pickers', async () => {
+ const { findAll, installDom } = await import('./fake_dom.mjs');
+ installDom();
+ const proto = Object.getPrototypeOf(document.createElement('div'));
+ proto.getBoundingClientRect ??= () => ({ left: 10, top: 20, right: 210, bottom: 60, width: 200, height: 40 });
+ proto.querySelectorAll ??= () => [];
+ proto.querySelector ??= () => null;
+ proto.setCustomValidity ??= () => {};
+ proto.checkValidity ??= () => true;
+ if (!('validity' in proto)) Object.defineProperty(proto, 'validity', { get: () => ({ valid: true }) });
+ proto.focus ??= () => {};
+ proto.closest ??= () => null;
+ document.body ??= document.createElement('body');
+ document.addEventListener ??= () => {};
+ document.removeEventListener ??= () => {};
+ globalThis.ResizeObserver ??= class { observe() {} disconnect() {} };
+ globalThis.matchMedia ??= () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+
+ const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs');
+ const model = await import('../../web/h3c_timeline_model.mjs');
+ let saved = JSON.stringify({
+  version: 1,
+  tracks: [{ id: 'v1', type: 'video', name: 'V1' }],
+  prompt: '',
+  boxes: [
+   { id: 'c1', track: 'v1', start: 0, frames: 25, prompt: 'First', seed: 1, cut: false, color: '#4EA1F3' },
+   { id: 'c2', track: 'v1', start: 25, frames: 25, prompt: 'Second', seed: 2, cut: true, new_scene: true, trim_in: 4, color: '#E0605A' },
+  ],
+ });
+ const editor = new TimelineEditor({
+  read: () => saved,
+  write: (text) => { saved = text; },
+  changed: () => {},
+  connected: () => ({ images: [], audios: [], videos: [] }),
+  context: () => 39,
+  viewUrl: () => '',
+ });
+ try {
+  editor.render();
+  const trackClips = findAll(editor.root, (n) => n.classList?.contains('h3ct-track-clip'));
+  assert.equal(trackClips.length, 2);
+  assert.equal(trackClips[0].dataset.clipColor, '#4EA1F3');
+  assert.equal(trackClips[0].style['--h3c-clip-color'] || trackClips[0].style.getPropertyValue?.('--h3c-clip-color'), '#4EA1F3');
+  assert.equal(trackClips[1].dataset.clipColor, '#E0605A');
+  assert.equal(trackClips[1].classList.contains('cut'), true);
+  assert.equal(trackClips[1].classList.contains('new-scene'), true);
+  assert.equal(trackClips[1].classList.contains('trimmed-left'), true);
+
+  // Clip Inspector swatch picker updates clip color and Clear resets it
+  assert.equal(editor.clipColorSwatches.length, model.MARKER_COLORS.length);
+  const blueSwatch = editor.clipColorSwatches.find((s) => s.dataset.clipColor === '#4EA1F3');
+  const purpleSwatch = editor.clipColorSwatches.find((s) => s.dataset.clipColor === '#A78BFA');
+  assert.equal(blueSwatch.getAttribute('aria-pressed'), 'true');
+  purpleSwatch.click();
+  assert.equal(editor.state.boxes[0].color, '#A78BFA');
+  assert.equal(purpleSwatch.getAttribute('aria-pressed'), 'true');
+  editor.clipColorClearBtn.click();
+  assert.equal(editor.state.boxes[0].color, undefined);
+  assert.equal(editor.clipColorClearBtn.disabled, true);
+
+  // Track clip contextmenu opens color picker and assigns color
+  const refreshedClips = findAll(editor.root, (n) => n.classList?.contains('h3ct-track-clip'));
+  refreshedClips[0].dispatchEvent({ type: 'contextmenu', clientX: 50, clientY: 60, preventDefault() {}, stopPropagation() {} });
+  const ctxMenu = findAll(editor.root, (n) => n.dataset?.clipCtxMenu === '1')[0];
+  assert.ok(ctxMenu, 'contextmenu should open clip color menu');
+  const cyanSwatch = findAll(ctxMenu, (n) => n.dataset?.clipColor === '#4FD1C5')[0];
+  assert.ok(cyanSwatch);
+  cyanSwatch.click();
+  assert.equal(editor.state.boxes[0].color, '#4FD1C5');
+
+  // Read-only disables Clip Inspector & contextmenu swatches
+  editor.state.requires = ['future-feature-1'];
+  editor.render();
+  assert.equal(editor.clipColorSwatches.every((s) => s.disabled === true), true);
+  assert.equal(editor.clipColorClearBtn.disabled, true);
+  const roClips = findAll(editor.root, (n) => n.classList?.contains('h3ct-track-clip'));
+  roClips[0].dispatchEvent({ type: 'contextmenu', clientX: 50, clientY: 60, preventDefault() {}, stopPropagation() {} });
+  const roMenu = findAll(editor.root, (n) => n.dataset?.clipCtxMenu === '1')[0];
+  assert.ok(roMenu);
+  const roSwatches = findAll(roMenu, (n) => n.dataset?.clipColor);
+  assert.equal(roSwatches.every((s) => s.disabled === true), true);
+ } finally {
+  editor.trackEditor?._closeClipContextMenu?.();
+  editor.destroy();
+ }
+});
+
