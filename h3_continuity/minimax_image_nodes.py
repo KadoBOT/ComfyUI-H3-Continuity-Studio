@@ -30,6 +30,14 @@ COMPONENTS = {
 }
 ENHANCER_PREFIX = 'qwen3.5_'
 OFFICIAL_ENHANCER = 'qwen3.5_9b_w4a8_gptq.safetensors'
+_MISSING_CONDITIONING_ERROR = (
+    'Update ComfyUI to a version with MiniMaxH3ImageConditioning (native MiniMax H3 Image '
+    'support added 2026-11-10), then restart ComfyUI.'
+)
+_MISSING_TEXT_GENERATE_ERROR = (
+    "The MiniMax H3 Image prompt enhancer needs ComfyUI's Generate Text node (TextGenerateV2). "
+    'Update ComfyUI, or set prompt_enhancer to off.'
+)
 
 
 def _base(name):
@@ -112,10 +120,31 @@ class H3C_MiniMaxH3ImageStill(io.ComfyNode):
             ], outputs=[io.Image.Output('image'), StillRecipeType.Output('still_recipe')])
 
     @classmethod
+    def fingerprint_inputs(cls, prompt_enhancer='off', **kwargs):
+        if prompt_enhancer is None or not isinstance(prompt_enhancer, str):
+            return float('nan')
+        if prompt_enhancer == 'off':
+            return 'off'
+
+        def _compute():
+            installed_enhancers = enhancers()
+            if prompt_enhancer == 'auto':
+                return ('auto', next(iter(installed_enhancers), None))
+            if prompt_enhancer in installed_enhancers:
+                return ('explicit', prompt_enhancer)
+            return float('nan')
+
+        return validation.safe_fingerprint(_compute)
+
+    @classmethod
     def validate_inputs(cls, diffusion_model=None, text_encoder=None, vae=None, prompt=None, instruction=None,
                         seed=None, width=None, height=None, images=None, lora_stack=None, megapixels=None,
                         prompt_enhancer=None, **kwargs):
-        checks = [
+        import nodes
+        checks = []
+        if 'MiniMaxH3ImageConditioning' not in nodes.NODE_CLASS_MAPPINGS:
+            checks.append(_MISSING_CONDITIONING_ERROR)
+        checks.extend([
             validation.validate_model_file(diffusion_model, choose, 'diffusion_model', allow_placeholders=(MISSING,)),
             validation.validate_model_file(text_encoder, choose, 'text_encoder', allow_placeholders=(MISSING,)),
             validation.validate_model_file(vae, choose, 'vae', allow_placeholders=(MISSING,)),
@@ -123,9 +152,11 @@ class H3C_MiniMaxH3ImageStill(io.ComfyNode):
                                           node='MiniMax H3 Image'),
             validation.validate_float_range(megapixels, label='megapixels', min_value=0.0, max_value=MAX_MEGAPIXELS,
                                             node='MiniMax H3 Image'),
-        ]
+        ])
         if prompt is not None and not isinstance(prompt, str):
             checks.append('MiniMax H3 Image: prompt must be a string.')
+        if instruction is not None and not isinstance(instruction, str):
+            checks.append('MiniMax H3 Image: instruction must be a string.')
         if megapixels is not None and not isinstance(megapixels, bool) and isinstance(megapixels, (int, float)) and megapixels > 0:
             if width is not None and height is not None:
                 checks.append(validation.validate_callable(size_at, width, height, megapixels))
@@ -137,16 +168,25 @@ class H3C_MiniMaxH3ImageStill(io.ComfyNode):
                                                         multiple=32, node='MiniMax H3 Image'))
             checks.append(validation.validate_dimension(height, label='height', min_value=256, max_value=MAX_SIDE,
                                                         multiple=32, node='MiniMax H3 Image'))
+        ref_count = 0
         if isinstance(images, dict):
             ref_count = sum(1 for value in images.values() if value is not None)
             if ref_count > MAX_REFERENCES:
                 checks.append(f'MiniMax H3 Image Still supports at most {MAX_REFERENCES} references.')
-        if prompt_enhancer is not None and prompt_enhancer not in ('off', 'auto'):
+        needs_text_generate = False
+        if prompt_enhancer == 'auto':
+            if ref_count > 0 and enhancers():
+                needs_text_generate = True
+        elif prompt_enhancer is not None and prompt_enhancer != 'off':
             if prompt_enhancer not in enhancers():
                 checks.append(
                     f'MiniMax H3 Image prompt enhancer {prompt_enhancer!r} is not installed. Put {OFFICIAL_ENHANCER} '
                     f'from {UPSTREAM} in ComfyUI/models/text_encoders, or choose auto or off.'
                 )
+            else:
+                needs_text_generate = True
+        if needs_text_generate and 'TextGenerateV2' not in nodes.NODE_CLASS_MAPPINGS:
+            checks.append(_MISSING_TEXT_GENERATE_ERROR)
         return validation.first_error(*checks)
 
     @classmethod
@@ -154,8 +194,7 @@ class H3C_MiniMaxH3ImageStill(io.ComfyNode):
                 megapixels=0.0, prompt_enhancer='off'):
         import nodes
         if 'MiniMaxH3ImageConditioning' not in nodes.NODE_CLASS_MAPPINGS:
-            raise ValueError('Update ComfyUI to a version with MiniMaxH3ImageConditioning (native MiniMax H3 Image '
-                             'support added 2026-11-10), then restart ComfyUI.')
+            raise ValueError(_MISSING_CONDITIONING_ERROR)
         files = {component: choose(component, name) for component, name in
                  [('diffusion_model', diffusion_model), ('text_encoder', text_encoder), ('vae', vae)]}
         if megapixels:
@@ -180,8 +219,7 @@ class H3C_MiniMaxH3ImageStill(io.ComfyNode):
             raise ValueError(f'MiniMax H3 Image prompt enhancer {prompt_enhancer!r} is not installed. Put {OFFICIAL_ENHANCER} '
                              f'from {UPSTREAM} in ComfyUI/models/text_encoders, or choose auto or off.')
         if enhancer and 'TextGenerateV2' not in nodes.NODE_CLASS_MAPPINGS:
-            raise ValueError('The MiniMax H3 Image prompt enhancer needs ComfyUI\'s Generate Text node (TextGenerateV2). '
-                             'Update ComfyUI, or set prompt_enhancer to off.')
+            raise ValueError(_MISSING_TEXT_GENERATE_ERROR)
         g = GraphBuilder()
         model = g.node('UNETLoader', unet_name=files['diffusion_model'], weight_dtype='default')
         clip = g.node('CLIPLoader', clip_name=files['text_encoder'], type='minimax', device='default')

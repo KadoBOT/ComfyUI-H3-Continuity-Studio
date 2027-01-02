@@ -273,6 +273,70 @@ class MiniMaxImageTest(unittest.TestCase):
                 with self.subTest(overrides=overrides), self.assertRaisesRegex(ValueError, message):
                     image.H3C_MiniMaxH3ImageStill.execute(**{**ARGS, **overrides})
 
+    def test_validate_inputs_preflight_checks(self):
+        enhancer = 'qwen3.5_9b_int8_convrot.safetensors'
+        files_with_enhancer = {**FILES, 'text_encoders': [*FILES['text_encoders'], enhancer]}
+        pixels = torch.zeros(1, 8, 8, 3)
+
+        # Missing MiniMaxH3ImageConditioning fails preflight with actionable update message.
+        with mock.patch.dict('nodes.NODE_CLASS_MAPPINGS', {}, clear=True):
+            err = image.H3C_MiniMaxH3ImageStill.validate_inputs(**ARGS)
+            self.assertIsInstance(err, str)
+            self.assertRegex(err, 'Update ComfyUI.*MiniMaxH3ImageConditioning')
+
+        # Non-string instruction fails preflight; string and None pass.
+        with mock.patch.dict('nodes.NODE_CLASS_MAPPINGS', {'MiniMaxH3ImageConditioning': object}, clear=True):
+            err = image.H3C_MiniMaxH3ImageStill.validate_inputs(**{**ARGS, 'instruction': 123})
+            self.assertIsInstance(err, str)
+            self.assertIn('instruction', err)
+            self.assertIs(image.H3C_MiniMaxH3ImageStill.validate_inputs(**{**ARGS, 'instruction': 'Film still.'}), True)
+            self.assertIs(image.H3C_MiniMaxH3ImageStill.validate_inputs(**{**ARGS, 'instruction': None}), True)
+
+            # Conditional TextGenerateV2 checks when TextGenerateV2 is absent:
+            # 1) prompt_enhancer='off' passes with or without references.
+            self.assertIs(image.H3C_MiniMaxH3ImageStill.validate_inputs(**ARGS, prompt_enhancer='off'), True)
+            self.assertIs(
+                image.H3C_MiniMaxH3ImageStill.validate_inputs(**ARGS, images={'image_1': pixels}, prompt_enhancer='off'),
+                True,
+            )
+            # 2) prompt_enhancer='auto' with no installed enhancers passes even with references.
+            self.assertIs(
+                image.H3C_MiniMaxH3ImageStill.validate_inputs(**ARGS, images={'image_1': pixels}, prompt_enhancer='auto'),
+                True,
+            )
+
+        with mock.patch('folder_paths.get_filename_list', lambda folder: files_with_enhancer.get(folder, [])), \
+             mock.patch.dict('nodes.NODE_CLASS_MAPPINGS', {'MiniMaxH3ImageConditioning': object}, clear=True):
+            # 3) prompt_enhancer='auto' with no references passes even when an enhancer is installed.
+            for empty_images in (None, {}, {'image_1': None}):
+                with self.subTest(images=empty_images):
+                    self.assertIs(
+                        image.H3C_MiniMaxH3ImageStill.validate_inputs(**ARGS, images=empty_images, prompt_enhancer='auto'),
+                        True,
+                    )
+            # 4) prompt_enhancer='auto' with references and an installed enhancer requires TextGenerateV2.
+            err_auto = image.H3C_MiniMaxH3ImageStill.validate_inputs(
+                **ARGS, images={'image_1': pixels}, prompt_enhancer='auto'
+            )
+            self.assertIsInstance(err_auto, str)
+            self.assertIn('TextGenerateV2', err_auto)
+            # 5) Explicit installed enhancer requires TextGenerateV2 even without references.
+            err_explicit = image.H3C_MiniMaxH3ImageStill.validate_inputs(**ARGS, prompt_enhancer=enhancer)
+            self.assertIsInstance(err_explicit, str)
+            self.assertIn('TextGenerateV2', err_explicit)
+
+        # When TextGenerateV2 is available, both auto-with-references and explicit enhancer pass preflight.
+        with mock.patch('folder_paths.get_filename_list', lambda folder: files_with_enhancer.get(folder, [])), \
+             mock.patch.dict('nodes.NODE_CLASS_MAPPINGS', {'MiniMaxH3ImageConditioning': object, 'TextGenerateV2': object}, clear=True):
+            self.assertIs(
+                image.H3C_MiniMaxH3ImageStill.validate_inputs(**ARGS, images={'image_1': pixels}, prompt_enhancer='auto'),
+                True,
+            )
+            self.assertIs(
+                image.H3C_MiniMaxH3ImageStill.validate_inputs(**ARGS, prompt_enhancer=enhancer),
+                True,
+            )
+
     def test_scene_is_first_and_references_guide_a_new_image_at_the_requested_size(self):
         workflow = {'api': {'5': {'class_type': 'H3C_MiniMaxH3ImageStill', 'inputs': {**ARGS}}}}
         captured = {**recipe(), 'label': 'MiniMax H3 Image'}

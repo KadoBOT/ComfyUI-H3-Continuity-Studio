@@ -673,42 +673,44 @@ class NodeLifecycleContractTest(unittest.TestCase):
         self.assertGreaterEqual(len(lazy_nodes), 5)
 
     def test_all_input_accepting_nodes_implement_validate_inputs_and_skip_omitted_linked_inputs(self):
-        for node_cls in self.node_classes:
-            name = node_cls.__name__
-            if name in LINKED_ONLY_OR_SHIM:
-                continue
-            with self.subTest(node=name):
-                self.assertIn("validate_inputs", node_cls.__dict__, f"{name} must implement validate_inputs")
-                sig = inspect.signature(node_cls.validate_inputs)
-                has_var_kw = any(
-                    p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-                )
-                self.assertTrue(
-                    has_var_kw,
-                    f"{name}.validate_inputs must accept **kwargs",
-                )
-                self.assertIs(node_cls.validate_inputs(), True, f"{name}.validate_inputs() must accept omitted/linked inputs")
-                self.assertIs(
-                    node_cls.validate_inputs(_extra_kwarg="x"),
-                    True,
-                    f"{name}.validate_inputs(_extra_kwarg='x') must accept extra kwargs",
-                )
-                schema = node_cls.define_schema()
-                params = set(sig.parameters)
-                missing = [
-                    inp.id
-                    for inp in schema.inputs
-                    if _schema_input_kind(inp) in SCALAR_WIDGET_KINDS and inp.id not in params
-                ]
-                self.assertEqual(
-                    missing,
-                    [],
-                    f"{name}.validate_inputs is missing INT/FLOAT/COMBO schema parameters: {missing}",
-                )
+        with mock.patch.dict("nodes.NODE_CLASS_MAPPINGS", {"MiniMaxH3ImageConditioning": object}):
+            for node_cls in self.node_classes:
+                name = node_cls.__name__
+                if name in LINKED_ONLY_OR_SHIM:
+                    continue
+                with self.subTest(node=name):
+                    self.assertIn("validate_inputs", node_cls.__dict__, f"{name} must implement validate_inputs")
+                    sig = inspect.signature(node_cls.validate_inputs)
+                    has_var_kw = any(
+                        p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                    )
+                    self.assertTrue(
+                        has_var_kw,
+                        f"{name}.validate_inputs must accept **kwargs",
+                    )
+                    self.assertIs(node_cls.validate_inputs(), True, f"{name}.validate_inputs() must accept omitted/linked inputs")
+                    self.assertIs(
+                        node_cls.validate_inputs(_extra_kwarg="x"),
+                        True,
+                        f"{name}.validate_inputs(_extra_kwarg='x') must accept extra kwargs",
+                    )
+                    schema = node_cls.define_schema()
+                    params = set(sig.parameters)
+                    missing = [
+                        inp.id
+                        for inp in schema.inputs
+                        if _schema_input_kind(inp) in SCALAR_WIDGET_KINDS and inp.id not in params
+                    ]
+                    self.assertEqual(
+                        missing,
+                        [],
+                        f"{name}.validate_inputs is missing INT/FLOAT/COMBO schema parameters: {missing}",
+                    )
 
     def test_all_lazy_valid_nodes_pass_validate_inputs_with_schema_defaults(self):
         self.assertTrue(RUNTIME_ONLY_DEFAULTS.issubset(self.by_name))
-        with mock.patch("folder_paths.get_filename_list", lambda folder: []):
+        with mock.patch("folder_paths.get_filename_list", lambda folder: []), \
+             mock.patch.dict("nodes.NODE_CLASS_MAPPINGS", {"MiniMaxH3ImageConditioning": object}):
             for node_cls in self.node_classes:
                 name = node_cls.__name__
                 if name in LINKED_ONLY_OR_SHIM:
@@ -726,22 +728,23 @@ class NodeLifecycleContractTest(unittest.TestCase):
             (ph3_image_nodes.H3C_PH3ImageStill, ph3_image_nodes.MISSING, PH3_FILES),
             (minimax_image_nodes.H3C_MiniMaxH3ImageStill, minimax_image_nodes.MISSING, MINIMAX_FILES),
         )
-        for node_cls, missing_placeholder, installed_files in still_cases:
-            with self.subTest(node=node_cls.__name__, state="missing_models"):
-                with mock.patch("folder_paths.get_filename_list", lambda folder: []):
-                    defaults = _schema_defaults(node_cls.define_schema())
-                    self.assertEqual(defaults["prompt"], "")
-                    for key in ("diffusion_model", "text_encoder", "vae"):
-                        self.assertEqual(defaults[key], missing_placeholder)
-                    self._assert_valid(node_cls, **defaults)
+        with mock.patch.dict("nodes.NODE_CLASS_MAPPINGS", {"MiniMaxH3ImageConditioning": object}):
+            for node_cls, missing_placeholder, installed_files in still_cases:
+                with self.subTest(node=node_cls.__name__, state="missing_models"):
+                    with mock.patch("folder_paths.get_filename_list", lambda folder: []):
+                        defaults = _schema_defaults(node_cls.define_schema())
+                        self.assertEqual(defaults["prompt"], "")
+                        for key in ("diffusion_model", "text_encoder", "vae"):
+                            self.assertEqual(defaults[key], missing_placeholder)
+                        self._assert_valid(node_cls, **defaults)
 
-            with self.subTest(node=node_cls.__name__, state="installed_models"):
-                with mock.patch("folder_paths.get_filename_list", lambda folder, files=installed_files: files.get(folder, [])):
-                    defaults = _schema_defaults(node_cls.define_schema())
-                    self.assertEqual(defaults["prompt"], "")
-                    for key in ("diffusion_model", "text_encoder", "vae"):
-                        self.assertNotEqual(defaults[key], missing_placeholder)
-                    self._assert_valid(node_cls, **defaults)
+                with self.subTest(node=node_cls.__name__, state="installed_models"):
+                    with mock.patch("folder_paths.get_filename_list", lambda folder, files=installed_files: files.get(folder, [])):
+                        defaults = _schema_defaults(node_cls.define_schema())
+                        self.assertEqual(defaults["prompt"], "")
+                        for key in ("diffusion_model", "text_encoder", "vae"):
+                            self.assertNotEqual(defaults[key], missing_placeholder)
+                        self._assert_valid(node_cls, **defaults)
 
     def _assert_valid(self, node_cls, **kwargs):
         result = node_cls.validate_inputs(**kwargs)
@@ -753,7 +756,8 @@ class NodeLifecycleContractTest(unittest.TestCase):
         self.assertTrue(result.strip(), f"{node_cls.__name__}.validate_inputs({kwargs}) returned empty error str")
 
     def test_minimax_image_nodes_validate_inputs(self):
-        with mock.patch("folder_paths.get_filename_list", lambda folder: MINIMAX_FILES.get(folder, [])):
+        with mock.patch("folder_paths.get_filename_list", lambda folder: MINIMAX_FILES.get(folder, [])), \
+             mock.patch.dict("nodes.NODE_CLASS_MAPPINGS", {"MiniMaxH3ImageConditioning": object}):
             valid = dict(
                 diffusion_model=MINIMAX_FILES["diffusion_models"][0],
                 text_encoder=MINIMAX_FILES["text_encoders"][0],
