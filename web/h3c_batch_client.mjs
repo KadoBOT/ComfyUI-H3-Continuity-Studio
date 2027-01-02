@@ -1,5 +1,5 @@
 // Pure client and status-copy helpers for /h3c/timeline/batches*. Zero DOM and zero ComfyUI imports.
-import { classifyRenderFailure, estimateRemainingMs, formatDuration, normalizeRenderFailure, stageLabel } from './h3c_render_watch.mjs?v=4cd4eee159c2';
+import { classifyRenderFailure, estimateRemainingMs, formatDuration, normalizeRenderFailure, stageLabel } from './h3c_render_watch.mjs?v=c53d8b491e31';
 import { formatUserError } from './h3c_copy.mjs?v=57ebc74834cd';
 
 export const BATCHES_URL = '/h3c/timeline/batches';
@@ -259,6 +259,17 @@ const defaultNow = () => (typeof performance !== 'undefined' && typeof performan
   ? performance.now()
   : Date.now());
 
+function pausedBatchFailureHint(classified) {
+  if (!classified) return '';
+  if (classified.category === 'missing_model') {
+    return 'Install the missing model file to retry, or cancel the batch and re-queue after changing the loader node.';
+  }
+  if (classified.category === 'node_error') {
+    return 'Check the failing node or ComfyUI log; workflow node edits require cancelling the batch and re-queuing.';
+  }
+  return classified.hint || '';
+}
+
 export function batchProgressText(batch, watch = null, options = {}) {
   if (!batch) return null;
   const total = nonNegInt(batch.total_steps);
@@ -310,7 +321,8 @@ export function batchProgressText(batch, watch = null, options = {}) {
         const subject = [label, nodeName].filter(Boolean).join(' · ');
         const detail = [subject, message].filter(Boolean).join(': ');
         const context = detail ? ` (${detail})` : '';
-        const hint = classified.hint ? ` — ${classified.hint}` : '';
+        const hintText = pausedBatchFailureHint(classified);
+        const hint = hintText ? ` — ${hintText}` : '';
         return `Batch paused · ${classified.label}${context} (${completed}/${total} done)${hint}`;
       }
       if (batch.pause_reason === 'step_interrupted') {

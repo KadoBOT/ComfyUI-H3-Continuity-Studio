@@ -9,6 +9,7 @@ import {
   getBatch,
   isBatchActive,
   isBatchBlocking,
+  isBatchFailed,
   isBatchNotice,
   isBatchPaused,
   isBatchPausedOnError,
@@ -19,7 +20,7 @@ import {
   resumeBatch,
   stopScopedRuns,
 } from '../../web/h3c_batch_client.mjs';
-import {idleWatch, watchEvent, watchForPrompt} from '../../web/h3c_render_watch.mjs';
+import {idleWatch, normalizeRenderFailure, watchEvent, watchForPrompt} from '../../web/h3c_render_watch.mjs';
 
 function mockFetch(status, body, {asText = true} = {}) {
   const calls = [];
@@ -63,6 +64,15 @@ test('BATCHES_URL and batch state predicates match contract', () => {
   assert.equal(isBatchPausedOnError({state: 'paused', pause_reason: 'server_restarted'}), false);
   assert.equal(isBatchPausedOnError({state: 'running', pause_reason: 'step_failed'}), false);
   assert.equal(isBatchPausedOnError(null), false);
+
+  assert.equal(isBatchFailed({state: 'failed'}), true);
+  assert.equal(isBatchFailed({state: 'paused', pause_reason: 'step_failed'}), true);
+  assert.equal(isBatchFailed({state: 'paused', pause_reason: 'step_interrupted'}), false);
+  assert.equal(isBatchFailed({state: 'paused', pause_reason: 'user_paused'}), false);
+  assert.equal(isBatchFailed({state: 'paused', pause_reason: 'server_restarted'}), false);
+  assert.equal(isBatchFailed({state: 'running', pause_reason: 'step_failed'}), false);
+  assert.equal(isBatchFailed({state: 'cancelled'}), false);
+  assert.equal(isBatchFailed(null), false);
 
   assert.equal(isBatchNotice({state: 'paused'}), true);
   assert.equal(isBatchNotice({state: 'failed'}), true);
@@ -259,7 +269,23 @@ test('batchProgressText formats every batch state and isolates unrelated watch s
         message: "Value not in list: unet_name: 'missing.safetensors'",
       },
     }),
-    "Batch paused · Missing model file (Clip 3 · UNETLoader: Value not in list: unet_name: 'missing.safetensors') (2/5 done) — Select an installed model file in the loader node, then retry.",
+    "Batch paused · Missing model file (Clip 3 · UNETLoader: Value not in list: unet_name: 'missing.safetensors') (2/5 done) — Install the missing model file to retry, or cancel the batch and re-queue after changing the loader node.",
+  );
+  assert.equal(
+    batchProgressText({
+      state: 'paused',
+      total_steps: 5,
+      completed_steps: 2,
+      pause_reason: 'step_failed',
+      current_label: 'Clip 3',
+      error: {
+        code: 'execution_error',
+        node_id: '12',
+        node_type: 'CustomNode',
+        message: 'RuntimeError: shape mismatch',
+      },
+    }),
+    'Batch paused · Node error (Clip 3 · CustomNode: RuntimeError: shape mismatch) (2/5 done) — Check the failing node or ComfyUI log; workflow node edits require cancelling the batch and re-queuing.',
   );
   assert.equal(
     batchProgressText({
@@ -588,4 +614,58 @@ test('extractRetrySteps slices steps from current_index, preserves step flags, a
   assert.deepEqual(unrendered, {mode: 'unrendered', steps: [], remainingCount: 6});
 
   assert.deepEqual(extractRetrySteps(null), {mode: 'steps', steps: [], remainingCount: 0});
+});
+
+test('normalizeRenderFailure normalizes watch/batch payloads and treats empty strings as absent before fallback', () => {
+  assert.equal(normalizeRenderFailure(null), null);
+  assert.equal(normalizeRenderFailure(undefined), null);
+  assert.equal(normalizeRenderFailure({}), null);
+  assert.equal(normalizeRenderFailure({node: '  ', type: '', message: ''}), null);
+
+  assert.deepEqual(
+    normalizeRenderFailure({
+      node: '10',
+      type: 'KSampler',
+      message: 'CUDA out of memory',
+    }),
+    {node: '10', type: 'KSampler', message: 'CUDA out of memory'},
+  );
+
+  assert.deepEqual(
+    normalizeRenderFailure({
+      code: 'execution_error',
+      node_id: '42',
+      node_type: 'UNETLoader',
+      exception_message: 'Missing weights',
+      step_index: 2,
+    }),
+    {
+      node: '42',
+      type: 'UNETLoader',
+      message: 'Missing weights',
+      code: 'execution_error',
+      step_index: 2,
+      stepIndex: 2,
+    },
+  );
+
+  // Empty/whitespace primary fields fall back to node_id / node_type / exception_message.
+  assert.deepEqual(
+    normalizeRenderFailure({
+      node: '',
+      node_id: '14',
+      type: '   ',
+      node_type: 'VAELoader',
+      message: '',
+      exception_message: 'FileNotFoundError: vae.safetensors',
+      stepIndex: 0,
+    }),
+    {
+      node: '14',
+      type: 'VAELoader',
+      message: 'FileNotFoundError: vae.safetensors',
+      step_index: 0,
+      stepIndex: 0,
+    },
+  );
 });

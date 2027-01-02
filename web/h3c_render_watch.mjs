@@ -478,11 +478,20 @@ function renderFailureActions(category, node) {
   return actions;
 }
 
+function firstNonEmptyString(...values) {
+  for (const value of values) {
+    if (value == null) continue;
+    const text = String(value).trim();
+    if (text) return text;
+  }
+  return '';
+}
+
 export function normalizeRenderFailure(raw) {
   if (!raw || typeof raw !== 'object') return null;
-  const node = String(raw.node ?? raw.node_id ?? '').trim();
-  const type = String(raw.type ?? raw.node_type ?? '').trim();
-  const message = String(raw.message ?? raw.exception_message ?? '').trim();
+  const node = firstNonEmptyString(raw.node, raw.node_id);
+  const type = firstNonEmptyString(raw.type, raw.node_type);
+  const message = firstNonEmptyString(raw.message, raw.exception_message);
   const code = typeof raw.code === 'string' ? raw.code.trim() : '';
   const rawStepIndex = raw.step_index ?? raw.stepIndex;
   const stepIndex = Number.isInteger(rawStepIndex) && rawStepIndex >= 0 ? rawStepIndex : null;

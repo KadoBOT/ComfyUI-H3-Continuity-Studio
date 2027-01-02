@@ -5,9 +5,9 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
-import { classifyRenderFailure, estimateRemainingMs, formatDuration, formatRenderFailureForCopy, liveBadge, normalizeRenderFailure, progressText, watchStatus } from './h3c_render_watch.mjs?v=4cd4eee159c2';
-import { isBatchActive, isBatchFailed, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=94c1d8e11cfd';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=530852893291';
+import { classifyRenderFailure, estimateRemainingMs, formatDuration, formatRenderFailureForCopy, liveBadge, normalizeRenderFailure, progressText, watchStatus } from './h3c_render_watch.mjs?v=c53d8b491e31';
+import { isBatchActive, isBatchFailed, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=cc460a3635f8';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=c572bb013630';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=4e8100ebabc3';
 import { formatCastChanges } from './h3c_story_client.mjs?v=db42e5830af3';
@@ -1185,15 +1185,25 @@ function resolveBatchFailedStep(batch, failure) {
   if (batch.current_step && typeof batch.current_step === 'object') {
     return batch.current_step;
   }
-  const stepIndex = failure?.stepIndex;
-  if (
-    Number.isInteger(stepIndex) &&
-    stepIndex >= 0 &&
-    Array.isArray(batch.steps) &&
-    batch.steps[stepIndex] &&
-    typeof batch.steps[stepIndex] === 'object'
-  ) {
-    return batch.steps[stepIndex];
+  if (Array.isArray(batch.steps)) {
+    const stepIndex = failure?.stepIndex;
+    if (
+      Number.isInteger(stepIndex) &&
+      stepIndex >= 0 &&
+      batch.steps[stepIndex] &&
+      typeof batch.steps[stepIndex] === 'object'
+    ) {
+      return batch.steps[stepIndex];
+    }
+    const currentIndex = batch.current_index;
+    if (
+      Number.isInteger(currentIndex) &&
+      currentIndex >= 0 &&
+      batch.steps[currentIndex] &&
+      typeof batch.steps[currentIndex] === 'object'
+    ) {
+      return batch.steps[currentIndex];
+    }
   }
   return null;
 }
@@ -1218,7 +1228,13 @@ function resolveStudioFailureContext(host, overrides = null) {
     const failure = normalizeRenderFailure(batch?.error);
     if (failure) {
       const step = resolveBatchFailedStep(batch, failure);
-      let boxId = step?.box_id ?? ((step?.kind === 'box' || step?.kind === 'bridge' || !step?.kind) ? (step?.id ?? null) : null) ?? null;
+      const rawBoxId = typeof step?.box_id === 'string' ? step.box_id.trim() : step?.box_id;
+      const rawStepId = (step?.kind === 'box' || step?.kind === 'bridge' || !step?.kind)
+        ? (typeof step?.id === 'string' ? step.id.trim() : step?.id)
+        : null;
+      let boxId = (rawBoxId !== '' && rawBoxId != null)
+        ? rawBoxId
+        : ((rawStepId !== '' && rawStepId != null) ? rawStepId : null);
       let clipNumber = null;
       if (boxId != null) {
         const idx = boxes.findIndex((item) => item?.id === boxId);
@@ -1304,9 +1320,12 @@ function syncProgressControls(studio, host, watch, {batch, batchActive, batchPau
       } else if (batchDeterminateActive || batchDeterminatePaused) {
         const matchesBatchPrompt = Boolean(
           batchDeterminateActive &&
+          batch?.state === 'running' &&
           directRunning &&
           Number(watch.total) > 0 &&
-          (!batch.current_prompt_id || !watch.promptId || watch.promptId === batch.current_prompt_id),
+          batch.current_prompt_id &&
+          watch.promptId &&
+          watch.promptId === batch.current_prompt_id,
         );
         const stepFraction = matchesBatchPrompt
           ? Math.max(0, Math.min(1, Number(watch.step) / Number(watch.total)))
@@ -2792,6 +2811,8 @@ export class Studio {
     );
     this._deliveryQueueController = null;
     this.failureActionsRow = el('div', 'h3cx-failure-actions');
+    this.failureActionsRow.setAttribute('role', 'group');
+    this.failureActionsRow.setAttribute('aria-label', 'Failure recovery actions');
     this.failureActionsRow.hidden = true;
     this.failureActionsRow.append(
       this.editFailedClipButton,
@@ -4993,7 +5014,13 @@ export class Studio {
           const result = await host?.recheckModelPreflight?.({ retry: false });
           if (!this._isHostContextCurrent(host, projectId, switchToken)) return null;
           if (result?.ok === true) {
-            this.showStatusToast?.('All workflow models look installed. You can retry the render.');
+            const { source } = resolveStudioFailureContext(host);
+            const isPausedBatch = source === 'batch' && isBatchPaused(host?.batchState?.());
+            this.showStatusToast?.(
+              isPausedBatch
+                ? 'All workflow models look installed. Retry if you added the original model file, or cancel the batch and re-queue to apply loader edits.'
+                : 'All workflow models look installed. You can retry the render.',
+            );
           }
           return result;
         } catch (error) {

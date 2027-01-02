@@ -377,6 +377,39 @@ test('Studio.refresh renders determinate/indeterminate inline progress bar even 
   assert.equal(studio.progressBarFill.style.width, '60%');
   assert.equal(studio.progressBar.getAttribute('aria-valuenow'), '60');
 
+  // 7b) Between-step running batch (current_prompt_id: null) ignores unrelated active prompt progress
+  currentBatch = { ...currentBatch, current_prompt_id: null };
+  studio.refresh();
+  assert.equal(studio.progressBarFill.style.width, '60%');
+  assert.equal(studio.progressBar.getAttribute('aria-valuenow'), '60');
+
+  // 7c) Queued batch (current_prompt_id: null) ignores unrelated active prompt progress
+  currentBatch = {
+    ...currentBatch,
+    state: 'queued',
+    completed_steps: 0,
+    current_index: 0,
+    current_prompt_id: null,
+  };
+  studio.refresh();
+  assert.equal(studio.progressBar.hidden, false);
+  assert.equal(studio.progressBar.classList.contains('is-indeterminate'), false);
+  assert.equal(studio.progressBarFill.style.width, '0%');
+  assert.equal(studio.progressBar.getAttribute('aria-valuenow'), '0');
+
+  // 7d) Running batch with watch.promptId missing does not blend unattributed progress
+  currentBatch = {
+    ...currentBatch,
+    state: 'running',
+    completed_steps: 3,
+    current_index: 3,
+    current_prompt_id: 'p-batch-4',
+  };
+  currentWatch = { ...currentWatch, promptId: null };
+  studio.refresh();
+  assert.equal(studio.progressBarFill.style.width, '60%');
+  assert.equal(studio.progressBar.getAttribute('aria-valuenow'), '60');
+
   // 8) Paused failed batch with 2/5 completed renders 40% determinate warning bar
   currentWatch = idleWatch();
   currentBatch = {

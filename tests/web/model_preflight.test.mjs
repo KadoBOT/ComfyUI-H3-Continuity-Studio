@@ -18,7 +18,7 @@ import {
   watchEvent,
 } from '../../web/h3c_render_watch.mjs';
 import { isolateVideoPrompt, videoOutputs } from '../../web/h3c_stills.mjs';
-import { Studio } from '../../web/h3c_studio.mjs?v=144757cbc1f8';
+import { Studio } from '../../web/h3c_studio.mjs?v=e5a0e0ad0432';
 
 function setupStudioDom() {
   installDom();
@@ -1430,7 +1430,37 @@ test('Studio activity bar unifies server batch failure recovery for paused OOM, 
   assert.equal(selectedIndices.at(-1), 3);
   assert.deepEqual(inspected.at(-1), { kind: 'clip', box: 'clip-4', reveal: true });
 
-  // 3) Paused missing-model batch shows missing-model hint and exposes Check models.
+  // 2b) Fallback resolution from batch.steps[batch.current_index] when current_step and error.step_index are absent,
+  // and empty box_id: "" falls back to step.id.
+  currentBatch = {
+    id: 'batch-fail-cur-idx',
+    state: 'failed',
+    mode: 'steps',
+    total_steps: 5,
+    current_index: 1,
+    completed_steps: 1,
+    current_label: 'Clip 2',
+    current_step: null,
+    steps: [
+      { kind: 'box', id: 'clip-1', number: 1 },
+      { kind: 'box', id: 'clip-2', box_id: '', number: 2 },
+    ],
+    error: {
+      code: 'execution_error',
+      node_id: '42',
+      node_type: 'KSamplerAdvanced',
+      message: 'CUDA out of memory',
+    },
+  };
+  studio.refresh();
+  assert.equal(studio.failureActionsRow.getAttribute('role'), 'group');
+  assert.equal(studio.failureActionsRow.getAttribute('aria-label'), 'Failure recovery actions');
+  assert.equal(studio.editFailedClipButton.hidden, false);
+  studio.editFailedClipButton.click();
+  assert.equal(selectedIndices.at(-1), 1);
+  assert.deepEqual(inspected.at(-1), { kind: 'clip', box: 'clip-2', reveal: true });
+
+  // 3) Paused missing-model batch shows paused-batch missing-model guidance and exposes Check models.
   currentBatch = {
     id: 'batch-missing-1',
     state: 'paused',
@@ -1451,7 +1481,7 @@ test('Studio activity bar unifies server batch failure recovery for paused OOM, 
   };
   studio.refresh();
   assert.match(studio.progressEl.textContent, /Missing model file/);
-  assert.match(studio.progressEl.textContent, /Select an installed model file/i);
+  assert.match(studio.progressEl.textContent, /cancel the batch and re-queue/i);
   assert.equal(studio.editFailedClipButton.hidden, true);
   assert.equal(studio.checkFailedModelsButton.hidden, false);
   assert.equal(studio.jumpFailedNodeButton.hidden, false);
@@ -1460,7 +1490,7 @@ test('Studio activity bar unifies server batch failure recovery for paused OOM, 
   studio.checkFailedModelsButton.click();
   await flush();
   assert.deepEqual(recheckCalls, [{ retry: false }]);
-  assert.ok(toasts.some((t) => /models look installed/i.test(t)));
+  assert.ok(toasts.some((t) => /cancel the batch and re-queue to apply loader edits/i.test(t)));
 
   studio.close();
 });
