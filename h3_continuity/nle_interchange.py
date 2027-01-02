@@ -1345,9 +1345,8 @@ def _collect_interchange_model(
         entry = seg_map.get(box.id) or seg_map.get(f"__idx_{idx}")
         played = _entry_played_frames(entry) if entry else 0
         if entry and entry.get("stack"):
-            from . import stacks
-            head_h = stacks.head_handle_frames(entry)
-            tail_h = stacks.tail_handle_frames(entry)
+            head_h = max(0, int(entry.get("trim_head_handle") or 0))
+            tail_h = max(0, int(entry.get("trim_tail_handle") or 0))
             ti = head_h
             audio_trim_in = int(entry.get("trim_in") or 0)
             _, _, fallback_vis, _, _, _ = _trim_bounds(parsed, idx, int(getattr(box, "frames", 0) or 0))
