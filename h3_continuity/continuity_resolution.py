@@ -1141,19 +1141,77 @@ def confine_explicit_lora_path(
     )
 
 
-def resolve_explicit_lora_path(raw_path: str | os.PathLike[str] | None) -> tuple[str, Path | None]:
+def _validate_relative_explicit_lora_syntax(
+    raw_path: Any,
+    *,
+    who: str = "H3 Scene Memory LoRA",
+) -> str:
+    """Syntactically confine a relative explicit ``lora_path`` when no ComfyUI runtime roots exist."""
+    if not isinstance(raw_path, str):
+        raise ValueError(f"{who}: lora_path must be a string.")
+    if "\x00" in raw_path:
+        raise ValueError(f"{who}: lora_path must not contain null bytes.")
+    resolved = raw_path.strip()
+    if not resolved:
+        raise ValueError(f"{who}: lora_path must not be empty.")
+    if _has_win32_device_prefix(resolved):
+        raise ValueError(f"{who}: lora_path must not use a Windows device path prefix.")
+    if not _is_safetensors_path(resolved):
+        raise ValueError(f"{who}: lora_path must point to a .safetensors file.")
+    drive = ntpath.splitdrive(resolved)[0]
+    is_absolute = (
+        os.path.isabs(resolved)
+        or ntpath.isabs(resolved)
+        or bool(drive)
+        or resolved.startswith(("/", "\\"))
+    )
+    if is_absolute:
+        raise ValueError(
+            f"{who}: lora_path must be inside ComfyUI's loras folder or a sequence scene_anchors directory."
+        )
+    rel_parts = [part for part in re.split(r"[/\\]+", resolved) if part and part != "."]
+    if not rel_parts or any(part == ".." for part in rel_parts):
+        raise ValueError(
+            f"{who}: lora_path must not contain parent directory traversal ('..')."
+        )
+    return resolved
+
+
+def resolve_explicit_lora_path(
+    raw_path: str | os.PathLike[str] | None,
+    *,
+    allow_host_only_relative: bool = False,
+) -> tuple[str, Path | None]:
     """Resolve and confine an external ``lora_path`` to allowed ComfyUI directories.
 
     Returns ``("", None)`` when ``raw_path`` is ``None`` or blank whitespace.
     Raises ``ValueError`` for invalid, non-``.safetensors``, traversal, UNC/device,
     or out-of-bounds paths before performing any filesystem or network access.
+    When ``allow_host_only_relative=True`` and ComfyUI's ``folder_paths`` is unavailable
+    with no configured ``loras`` roots, syntactically valid relative ``.safetensors``
+    paths return ``(cleaned_path, None)`` while still failing closed on invalid inputs.
     """
     if raw_path is None:
         return "", None
     raw_str = os.fspath(raw_path) if isinstance(raw_path, os.PathLike) else raw_path
     if isinstance(raw_str, str) and "\x00" not in raw_str and not raw_str.strip():
         return "", None
-    confined = confine_explicit_lora_path(raw_str)
+    try:
+        confined = confine_explicit_lora_path(raw_str)
+    except ValueError:
+        if not allow_host_only_relative:
+            raise
+        folder_paths_mod = None
+        try:
+            import folder_paths as _folder_paths  # type: ignore[import-not-found]
+
+            folder_paths_mod = _folder_paths
+        except Exception:
+            folder_paths_mod = None
+        if folder_paths_mod is not None or _allowed_lora_roots(folder_paths_mod):
+            raise
+        cleaned = _validate_relative_explicit_lora_syntax(raw_str)
+        return cleaned, None
     cleaned = raw_str.strip()
     drive = ntpath.splitdrive(cleaned)[0]
     is_absolute = (
@@ -1292,6 +1350,7 @@ def resolve_node_weight(
     continues: bool = False,
     include_invalid: bool = False,
     treat_none_as_link: bool = False,
+    allow_host_only_relative: bool = False,
 ) -> ActiveBundledWeight | None:
     """Resolve a single ``NodeWeightSpec`` binding against ``inputs``."""
     if spec.requires_continues and not continues:
@@ -1417,7 +1476,9 @@ def resolve_node_weight(
                 vram_stage=spec.vram_stage,
             )
         try:
-            name, path = resolve_explicit_lora_path(raw_path)
+            name, path = resolve_explicit_lora_path(
+                raw_path, allow_host_only_relative=allow_host_only_relative
+            )
         except ValueError:
             if not include_invalid:
                 return None
@@ -1542,6 +1603,7 @@ def resolve_node_bundled_weights(
     continues: bool = False,
     include_invalid: bool = False,
     treat_none_as_link: bool = False,
+    allow_host_only_relative: bool = False,
 ) -> tuple[ActiveBundledWeight, ...]:
     """Resolve all active bundled, selectable, or external weights for a ComfyUI prompt node."""
     node_specs = NODE_WEIGHT_SPECS.get(class_type or "")
@@ -1554,6 +1616,7 @@ def resolve_node_bundled_weights(
                 continues=continues,
                 include_invalid=include_invalid,
                 treat_none_as_link=treat_none_as_link,
+                allow_host_only_relative=allow_host_only_relative,
             )
             if resolved is not None:
                 active.append(resolved)

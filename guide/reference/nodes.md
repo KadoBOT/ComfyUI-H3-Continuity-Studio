@@ -271,7 +271,7 @@ Outputs: `images` (`IMAGE`), `audio` (`AUDIO`), `info` (`STRING`).
 
 ## H3 Export Continuous Latent
 
-Streaming scene-aware continuous latent master exporter (`H3C_ExportContinuousLatent`, output node). Partitions saved native segments into contiguous same-scene runs at `cut` / lineage / resolution boundaries, stitches latents per scene, streams Video VAE chunks directly into PyAV in O(1) RAM (standard `ViT3DDecoder`, `Sol-H3-VAE` `NonCausalViT3DDecoder` with automatic VRAM-bounded super-window fallback, or generic `VAE.decode`), decodes scene audio via chunked BigVGAN Halo with bandlimited sinc A/V clock rate-matching, and joins scene cuts with 0-frame video cuts and zero-latency audio de-click. Writes `<name><output_suffix>.<ext>` without modifying `manifest.json` or saved takes.
+Streaming scene-aware continuous latent master exporter (`H3C_ExportContinuousLatent`, output node). Partitions saved native segments into contiguous same-scene runs at `cut` / lineage / resolution boundaries, stitches latents per scene, streams Video VAE chunks directly into PyAV in O(1) RAM (standard `ViT3DDecoder`, `Sol-H3-VAE` `NonCausalViT3DDecoder` with automatic VRAM-bounded super-window fallback, or generic `VAE.decode`), decodes scene audio via chunked BigVGAN Halo with bandlimited sinc A/V clock rate-matching, and joins scene cuts with 0-frame video cuts and default-on scene-scoped room-tone matching and equal-power boundary cross-bedding across same-scene cuts (isolating `new_scene` boundaries with micro-declick, and falling back to raw zero-latency audio de-click only when `room_tone_matching=False`). Writes `<name><output_suffix>.<ext>` without modifying `manifest.json` or saved takes.
 
 | Input | Type | Notes |
 | --- | --- | --- |
@@ -295,6 +295,8 @@ Streaming scene-aware continuous latent master exporter (`H3C_ExportContinuousLa
 | `export_stems`, `stem_format` | bool, combo, advanced | Export aligned lossless audio stems (`wav` or `flac`) alongside the continuous movie. |
 | `export_subtitles`, `subtitle_format`, `subtitle_source`, `subtitle_include_speakers`, `burn_in_captions` | bool, combo, advanced | Paired `.srt`/`.vtt` sidecar export and streaming per-frame Pillow caption burn-in when a timeline is supplied. |
 | `in_frame`, `out_frame` | int, advanced | Frame-accurate `[in_frame, out_frame)` range export (`-1` = full sequence). |
+
+`H3C_ExportContinuousLatent` exposes no ComfyUI node widget input for `room_tone_matching`—room-tone cross-bedding runs by default and falls back to raw de-click only when `room_tone_matching=False` is supplied through the delivery/API spec (see [Room-Tone Matching](../output/delivery-and-nle-export.md#room-tone-matching)).
 
 When triggered from Studio with a timeline containing clip `speed` or `reverse` edits, preflight warns that retiming is ignored by raw latent decoding and continuous export fails closed unless `allow_ignored_edits=True` is explicitly confirmed.
 
