@@ -329,6 +329,274 @@ class PartialVideoTest(unittest.TestCase):
 
         self.assertNotIn("partial_video", store.load_manifest(self.folder))
 
+    def test_cut_transitions_invalidate_partial_video_cache(self):
+        self.keep(frames=70)
+        boxes = [box("a", 22), box("b", 22, cut=True), box("c", 22, cut=True)]
+        self.parsed = parse(boxes, video_slices=["video1"])
+        base, note = self.build()
+        self.assertEqual(note, "")
+        self.assertIsNotNone(base)
+
+        # A bypassed transition must keep the exact same fingerprint and reuse the cached partial video.
+        self.parsed = parse(
+            boxes,
+            video_slices=["video1"],
+            requires=["cut-transitions-1"],
+            cut_transitions=[{"before": "b", "type": "cross_dissolve", "frames": 8, "bypass": True}],
+        )
+        with mock.patch.object(media, "build_full_video") as rebuilt:
+            reused, note = self.build()
+        self.assertEqual(note, "")
+        self.assertEqual(reused, base)
+        rebuilt.assert_not_called()
+
+        # Activating a transition invalidates `current` and triggers a rebuild with a new fingerprint.
+        self.parsed = parse(
+            boxes,
+            video_slices=["video1"],
+            requires=["cut-transitions-1"],
+            cut_transitions=[{"before": "b", "type": "cross_dissolve", "frames": 8}],
+        )
+        self.assertIsNone(partial_video.current(self.folder, self.parsed, self.manifest, {0, 2}, [], blend_seams=True))
+        active, note = self.build()
+        self.assertEqual(note, "")
+        self.assertNotEqual(active["sources"], base["sources"])
+        self.assertEqual(
+            partial_video.current(self.folder, self.parsed, self.manifest, {0, 2}, [], blend_seams=True),
+            active,
+        )
+
+        # Editing the transition parameters invalidates again.
+        self.parsed = parse(
+            boxes,
+            video_slices=["video1"],
+            requires=["cut-transitions-1"],
+            cut_transitions=[{"before": "b", "type": "cross_dissolve", "frames": 12, "audio_offset": -4}],
+        )
+        edited, note = self.build()
+        self.assertEqual(note, "")
+        self.assertNotEqual(edited["sources"], active["sources"])
+        self.assertNotEqual(edited["sources"], base["sources"])
+
+        # Bypassing the transition restores the baseline fingerprint.
+        self.parsed = parse(
+            boxes,
+            video_slices=["video1"],
+            requires=["cut-transitions-1"],
+            cut_transitions=[{"before": "b", "type": "cross_dissolve", "frames": 12, "audio_offset": -4, "bypass": True}],
+        )
+        _, _, _, bypassed_fp, _ = partial_video._prepare(self.folder, self.parsed, self.manifest, {0, 2}, [], blend_seams=True)
+        self.assertEqual(bypassed_fp, base["sources"])
+
+    def test_visual_cut_transitions_split_unrendered_windows_and_pass_transitions(self):
+        boxes = [
+            box("a", 22),
+            box("b", 22, cut=True),
+            box("c", 22, cut=True),
+            box("d", 22, cut=True),
+            box("e", 22, cut=True),
+        ]
+        self.parsed = parse(
+            boxes,
+            video_slices=["video1"],
+            requires=["cut-transitions-1"],
+            cut_transitions=[
+                {"before": "c", "type": "dip_to_black", "frames": 6},
+                {"before": "e", "type": "wipe", "frames": 6, "direction": "right"},
+            ],
+        )
+        self.keep(frames=112)
+        with mock.patch.object(media, "build_full_video", wraps=media.build_full_video) as encode:
+            record, note = self.build(done={0})
+        self.assertEqual(note, "")
+        self.assertIsNotNone(record)
+        encode.assert_called_once()
+        videos = encode.call_args.args[1]
+        kw = encode.call_args.kwargs
+        # b and c split at the dip_to_black; c and d coalesce; d and e split at the wipe.
+        self.assertEqual([(os.path.basename(p), s, n) for p, s, n in videos], [
+            ("seg_0001.mp4", 0, 22),
+            ("seq_source.mp4", 22, 22),
+            ("seq_source.mp4", 44, 44),
+            ("seq_source.mp4", 88, 22),
+        ])
+        self.assertEqual(kw["transitions"], [
+            None,
+            None,
+            {"type": "dip_to_black", "frames": 6, "direction": "left"},
+            {"type": "wipe", "frames": 6, "direction": "right"},
+        ])
+        out_path = os.path.join(self.folder, record["file"])
+        with av.open(out_path) as container:
+            total_out = sum(1 for _ in container.decode(container.streams.video[0]))
+        self.assertEqual(total_out, 22 * 5)
+        # Midpoint of dip_to_black between b (22..43) and c (44..65) is noticeably darker than unblended source frames.
+        frames = media.read_frames(out_path, [30, 43, 44])
+        self.assertLess(frames[43].mean(), frames[30].mean() * 0.6)
+        self.assertLess(frames[44].mean(), frames[30].mean() * 0.6)
+
+    def test_bypassed_cut_transitions_preserve_unrendered_coalescing(self):
+        boxes = [box("a", 22), box("b", 22, cut=True), box("c", 22, cut=True)]
+        self.parsed = parse(
+            boxes,
+            video_slices=["video1"],
+            requires=["cut-transitions-1"],
+            cut_transitions=[{
+                "before": "c",
+                "type": "cross_dissolve",
+                "frames": 8,
+                "audio_offset": -4,
+                "audio_crossfade": 4,
+                "bypass": True,
+            }],
+        )
+        self.keep(frames=70)
+        with mock.patch.object(media, "build_full_video", wraps=media.build_full_video) as encode, \
+                mock.patch.object(media, "assemble_entry_audio", wraps=media.assemble_entry_audio) as assemble:
+            record, note = self.build(done={0})
+        self.assertEqual(note, "")
+        self.assertIsNotNone(record)
+        encode.assert_called_once()
+        videos, kw = encode.call_args.args[1], encode.call_args.kwargs
+        self.assertEqual([(os.path.basename(p), s, n) for p, s, n in videos], [
+            ("seg_0001.mp4", 0, 22),
+            ("seq_source.mp4", 22, 44),
+        ])
+        self.assertNotIn("transitions", kw)
+        assemble.assert_called_once()
+        self.assertNotIn("cut_audio", assemble.call_args.kwargs)
+        self.assertEqual(len(assemble.call_args.args[0]), 2)
+
+    def test_audio_cut_transitions_preserve_source_handles_for_j_and_l_cuts(self):
+        boxes = [box("a", 22), box("b", 22, cut=True), box("c", 22, cut=True)]
+        self.parsed = parse(
+            boxes,
+            video_slices=["video1"],
+            requires=["cut-transitions-1"],
+            cut_transitions=[
+                {"before": "b", "type": "none", "frames": 0, "audio_offset": -6, "audio_crossfade": 0},
+                {"before": "c", "type": "none", "frames": 0, "audio_offset": 6, "audio_crossfade": 0},
+            ],
+        )
+        # Rendered segment c is 22 frames (context=0) to match box("c", 22, cut=True).
+        self.manifest["segments"][1] = self.segment(3, "c", 22, 0, 2, 0.3)
+        store.write_manifest(self.folder, self.manifest)
+        # Distinct source audio levels: head handle (0..22)=0.8, b (22..44)=0.2, tail handle (44..70)=0.7.
+        total_samples = 70 * RATE // 24
+        source_wave = torch.zeros(1, 1, total_samples)
+        s22 = 22 * RATE // 24
+        s44 = 44 * RATE // 24
+        source_wave[:, :, :s22] = 0.8
+        source_wave[:, :, s22:s44] = 0.2
+        source_wave[:, :, s44:] = 0.7
+        partial_video.keep_source(
+            self.folder, "seq", "video1", {"video1": coded(70, 1, SOURCE_SIZE)},
+            {"video_audio1": {"waveform": source_wave, "sample_rate": RATE}},
+            SOURCE_SIZE, SOURCE_SIZE, lambda n: n,
+        )
+        self.manifest["source"] = store.load_manifest(self.folder)["source"]
+
+        with mock.patch.object(media, "assemble_entry_audio", wraps=media.assemble_entry_audio) as assemble, \
+                mock.patch.object(media, "build_full_video", wraps=media.build_full_video) as encode:
+            record, note = self.build(done={0, 2})
+        self.assertEqual(note, "")
+        self.assertIsNotNone(record)
+        assemble.assert_called_once()
+        pieces = assemble.call_args.args[0]
+        self.assertEqual(assemble.call_args.kwargs.get("cut_audio"), [
+            None,
+            {"offset_frames": -6, "crossfade_frames": 0},
+            {"offset_frames": 6, "crossfade_frames": 0},
+        ])
+        # Unrendered piece b must carry unsliced source waveform with first=22, count=22.
+        self.assertIsNone(pieces[1][0])
+        self.assertEqual((pieces[1][1], pieces[1][2]), (22, 22))
+        self.assertEqual(pieces[1][4].shape[-1], total_samples)
+        # Visual transitions were not active, so `transitions` is omitted.
+        self.assertNotIn("transitions", encode.call_args.kwargs)
+
+        out_wave, out_rate = encode.call_args.args[2]
+        self.assertEqual(out_rate, RATE)
+        self.assertEqual(out_wave.shape[-1], round(66 * RATE / 24))
+        # Frame 10: a's own audio (0.1)
+        self.assertAlmostEqual(out_wave[0, 10 * RATE // 24].item(), 0.1, places=4)
+        # Frame 19: inside J-cut window (16..22), plays b's real head handle from source (0.8)
+        self.assertAlmostEqual(out_wave[0, 19 * RATE // 24].item(), 0.8, places=4)
+        # Frame 30: b's own audio (0.2)
+        self.assertAlmostEqual(out_wave[0, 30 * RATE // 24].item(), 0.2, places=4)
+        # Frame 47: inside L-cut window (44..50), plays b's real tail handle from source (0.7)
+        self.assertAlmostEqual(out_wave[0, 47 * RATE // 24].item(), 0.7, places=4)
+        # Frame 58: c's own audio (0.3)
+        self.assertAlmostEqual(out_wave[0, 58 * RATE // 24].item(), 0.3, places=4)
+
+    def test_audio_cut_transitions_split_unrendered_audio_runs_only_at_active_cuts(self):
+        boxes = [
+            box("a", 22),
+            box("b", 22, cut=True),
+            box("c", 22, cut=True),
+            box("d", 22, cut=True),
+        ]
+        self.parsed = parse(
+            boxes,
+            video_slices=["video1"],
+            requires=["cut-transitions-1"],
+            cut_transitions=[
+                {"before": "c", "type": "none", "frames": 0, "audio_offset": 0, "audio_crossfade": 4},
+            ],
+        )
+        self.keep(frames=90)
+        with mock.patch.object(media, "assemble_entry_audio", wraps=media.assemble_entry_audio) as assemble, \
+                mock.patch.object(media, "build_full_video", wraps=media.build_full_video) as encode:
+            record, note = self.build(done={0})
+        self.assertEqual(note, "")
+        self.assertIsNotNone(record)
+        assemble.assert_called_once()
+        pieces = assemble.call_args.args[0]
+        # Audio splits at b -> c, while c + d coalesce into a single 44-frame run.
+        self.assertEqual([(p[0] is not None, p[1], p[2]) for p in pieces], [
+            (True, 0, 22),
+            (False, 22, 22),
+            (False, 44, 44),
+        ])
+        self.assertEqual(assemble.call_args.kwargs.get("cut_audio"), [
+            None,
+            None,
+            {"offset_frames": 0, "crossfade_frames": 4},
+        ])
+        # Video has no active visual transitions, so b + c + d still coalesce into one window.
+        videos = encode.call_args.args[1]
+        self.assertEqual([(os.path.basename(p), s, n) for p, s, n in videos], [
+            ("seg_0001.mp4", 0, 22),
+            ("seq_source.mp4", 22, 66),
+        ])
+        self.assertNotIn("transitions", encode.call_args.kwargs)
+
+    def test_marked_soundtrack_keeps_visual_transitions_without_cut_audio(self):
+        boxes = [box("a", 22), box("b", 22, cut=True), box("c", 22, cut=True)]
+        self.parsed = parse(
+            boxes,
+            video_slices=["video1"],
+            requires=["cut-transitions-1"],
+            cut_transitions=[
+                {"before": "b", "type": "cross_dissolve", "frames": 6, "audio_offset": -4},
+            ],
+        )
+        self.keep(frames=70)
+        ramp = (torch.zeros(1, round(66 * RATE / 24)), RATE)
+        with mock.patch.object(audio_tracks, "soundtrack_sources", return_value=[["clip"]]), \
+                mock.patch.object(audio_tracks, "soundtrack_audio", return_value=ramp), \
+                mock.patch.object(media, "assemble_entry_audio") as assemble, \
+                mock.patch.object(media, "build_full_video", wraps=media.build_full_video) as encode:
+            record, note = self.build(soundtrack=[{"slot": "audio1"}])
+        self.assertEqual(note, "")
+        self.assertIsNotNone(record)
+        assemble.assert_not_called()
+        self.assertEqual(encode.call_args.kwargs["transitions"], [
+            None,
+            {"type": "cross_dissolve", "frames": 6, "direction": "left"},
+            None,
+        ])
+
 
 if __name__ == "__main__":
     unittest.main()
