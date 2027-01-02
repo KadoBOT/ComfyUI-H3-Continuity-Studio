@@ -701,3 +701,57 @@ test('Shared stage viewport CSS includes forced-colors rules and ComparePlayer F
   assert.ok(flipPanningIdx > flipCursorIdx, 'flip layout .is-panning cursor rule must come after base flip cursor rule');
   cmp.destroy();
 });
+
+test('ComparePlayer mounts viewportControls in secondaryTrack, keeps error overlays unzoomed, and ignores Retry overlay pointer/dblclick while zoomed', () => {
+  const player = new ComparePlayer({
+    srcA: '/view/a.mp4',
+    srcB: '/view/b.mp4',
+    layout: 'side-by-side',
+    viewerZoom: 3,
+    viewerGuide: 'thirds',
+  });
+  mockRect(player.stage, 800, 450);
+  mockRect(player.paneA, 398, 450, 0, 0);
+  mockRect(player.paneB, 398, 450, 402, 0);
+  player.videoA.videoWidth = 1280;
+  player.videoA.videoHeight = 720;
+  player.videoB.videoWidth = 1280;
+  player.videoB.videoHeight = 720;
+  player.syncViewerLayout();
+
+  // Two-row controls: viewportControls mounted in secondaryTrack alongside #742 controls
+  assert.equal(player.viewportControls.parentNode, player.controlsSecondaryTrack);
+  assert.equal(player.layoutGroup.parentNode, player.controlsPrimary);
+  assert.equal(player.useBButton.parentNode, player.primaryActions);
+  assert.equal(player.exitButton.parentNode, player.primaryActions);
+
+  // Error overlays are siblings after viewportA/viewportB (unzoomed) and before tagA/tagB
+  assert.deepEqual(player.paneA.children, [player.viewportA, player.errorOverlayA, player.tagA]);
+  assert.deepEqual(player.paneB.children, [player.viewportB, player.errorOverlayB, player.tagB]);
+
+  // Pan stage so we have non-zero panX/panY
+  player.stage.dispatchEvent({type: 'pointerdown', button: 0, pointerId: 10, clientX: 200, clientY: 200, target: player.stage});
+  player.stage.dispatchEvent({type: 'pointermove', pointerId: 10, clientX: 260, clientY: 240, preventDefault() {}});
+  player.stage.dispatchEvent({type: 'pointerup', pointerId: 10});
+  assert.equal(player.panX, 60);
+  assert.equal(player.panY, 40);
+
+  // Clicking/dragging/double-clicking Retry button or error overlay on either pane must NOT pan or reset zoom
+  for (const target of [player.errorRetryA, player.errorOverlayA, player.errorRetryB, player.errorOverlayB]) {
+    player.stage.capturedPointers.length = 0;
+    player.stage.dispatchEvent({type: 'pointerdown', button: 0, pointerId: 11, clientX: 100, clientY: 100, target});
+    assert.deepEqual(player.stage.capturedPointers, [], 'StageViewportController must ignore pointerdown on error overlay / Retry button');
+    player.stage.dispatchEvent({type: 'pointermove', pointerId: 11, clientX: 180, clientY: 160, preventDefault() {}});
+    player.stage.dispatchEvent({type: 'pointerup', pointerId: 11});
+    assert.equal(player.panX, 60, 'error overlay interaction must not pan horizontally');
+    assert.equal(player.panY, 40, 'error overlay interaction must not pan vertically');
+
+    player.stage.dispatchEvent({type: 'dblclick', target, preventDefault() {}});
+    assert.equal(player.viewerZoom, 3, 'double-clicking error overlay / Retry button must not reset zoom');
+    assert.equal(player.panX, 60);
+    assert.equal(player.panY, 40);
+  }
+
+  player.destroy();
+});
+
