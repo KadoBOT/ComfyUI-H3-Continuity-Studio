@@ -140,7 +140,8 @@ def clip_edits_preserve_audio_tail(
     Returns True when the clip has no freeze hold, no speed/reverse retiming, no `source_take` or
     `audio_source_take` override, `trim_in == 0`, `trim_end` matches the clip's unedited played duration
     (and `expected_played_frames` when supplied), and no active non-bypassed patch overlaps
-    `[tail_start_clip, trim_end)`.
+    `[tail_start_clip, trim_end)` (accounting for `snapped_start`/`snapped_end`, `continue_to_end`,
+    and `< patches.GRID_BASE` suffix snapping on `ai_chunk`/`keyframe_chunk` patches).
     """
     if not 0 <= index < len(timeline.boxes):
         return False
@@ -167,7 +168,18 @@ def clip_edits_preserve_audio_tail(
         p_out = patch.get("out_frame")
         if p_in is None or p_out is None:
             return False
-        if int(p_out) > tail_start_clip and int(p_in) < trim_end:
+        eff_in = int(p_in)
+        eff_out = int(p_out)
+        snapped_start = patch.get("snapped_start")
+        if snapped_start is not None:
+            eff_in = min(eff_in, int(snapped_start))
+        snapped_end = patch.get("snapped_end")
+        if snapped_end is not None:
+            eff_out = max(eff_out, int(snapped_end))
+        if patch.get("kind") in ("ai_chunk", "keyframe_chunk"):
+            if patch.get("exit_mode") == "continue_to_end" or (trim_end - eff_out) < patches.GRID_BASE:
+                eff_out = trim_end
+        if eff_out > tail_start_clip and eff_in < trim_end:
             return False
     return True
 

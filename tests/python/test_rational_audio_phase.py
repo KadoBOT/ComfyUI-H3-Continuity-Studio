@@ -697,7 +697,17 @@ class RationalAudioTickPhaseTest(unittest.TestCase):
             }
             return rules.parse(json.dumps(doc))
 
-        def _patch(in_f, out_f, *, kind="ai_chunk", bypass=False, audio_mode="keep_original"):
+        def _patch(
+            in_f,
+            out_f,
+            *,
+            kind="ai_chunk",
+            bypass=False,
+            audio_mode="keep_original",
+            exit_mode="keep_ending",
+            snapped_start=None,
+            snapped_end=None,
+        ):
             p = {
                 "id": f"p_{in_f}_{out_f}",
                 "kind": kind,
@@ -706,8 +716,14 @@ class RationalAudioTickPhaseTest(unittest.TestCase):
                 "bypass": bypass,
                 "audio_mode": audio_mode,
             }
-            if kind == "ai_chunk":
-                p["exit_mode"] = "keep_ending"
+            if kind in ("ai_chunk", "keyframe_chunk"):
+                p["exit_mode"] = exit_mode
+                if snapped_start is not None:
+                    p["snapped_start"] = snapped_start
+                if snapped_end is not None:
+                    p["snapped_end"] = snapped_end
+            if kind == "keyframe_chunk":
+                p["keyframe_image"] = {"filename": "kf.png", "subfolder": "", "type": "input"}
             return p
 
         # Unedited clip preserves tail
@@ -743,11 +759,30 @@ class RationalAudioTickPhaseTest(unittest.TestCase):
             ("tail_patch_1f_overlap", {"patches": [_patch(118, 120)]}),
             ("tail_patch_full", {"patches": [_patch(119, 141)]}),
             ("tail_audio_patch", {"patches": [_patch(120, 130, kind="audio_patch", audio_mode="duck")]}),
+            ("continue_to_end_ai_chunk", {"patches": [_patch(20, 60, exit_mode="continue_to_end")]}),
+            (
+                "continue_to_end_keyframe_chunk",
+                {"patches": [_patch(20, 60, kind="keyframe_chunk", exit_mode="continue_to_end")]},
+            ),
+            ("snapped_end_crosses_tail", {"patches": [_patch(20, 118, snapped_end=124)]}),
+            ("snapped_end_crosses_tail_boundary", {"patches": [_patch(20, 119, snapped_end=124)]}),
         ]
         for label, extra in reset_cases:
             with self.subTest(case=label):
                 tl = _parse_doc(extra)
                 self.assertFalse(stacks.clip_edits_preserve_audio_tail(tl, 0, 22, expected_played_frames=141))
+
+        # Suffix smaller than patches.GRID_BASE regenerates through tail even when raw out_frame == tail_start_clip
+        tl_short_suffix = _parse_doc({"patches": [_patch(20, 141 - (patches.GRID_BASE - 1))]})
+        self.assertFalse(
+            stacks.clip_edits_preserve_audio_tail(
+                tl_short_suffix, 0, patches.GRID_BASE - 1, expected_played_frames=141
+            )
+        )
+
+        # Bypassed continue_to_end patch still preserves tail
+        tl_bypass_cte = _parse_doc({"patches": [_patch(20, 60, exit_mode="continue_to_end", bypass=True)]})
+        self.assertTrue(stacks.clip_edits_preserve_audio_tail(tl_bypass_cte, 0, 22, expected_played_frames=141))
 
         # Expected played frames mismatch returns False
         self.assertFalse(stacks.clip_edits_preserve_audio_tail(tl_plain, 0, 22, expected_played_frames=124))
@@ -904,6 +939,29 @@ class RationalAudioTickPhaseTest(unittest.TestCase):
                         "in_frame": 118,
                         "out_frame": 135,
                         "audio_mode": "mute",
+                        "bypass": False,
+                    }],
+                }, (v1, a1, None)),
+                ("continue_to_end_patch", {
+                    "patches": [{
+                        "id": "p_cte",
+                        "kind": "ai_chunk",
+                        "in_frame": 20,
+                        "out_frame": 60,
+                        "exit_mode": "continue_to_end",
+                        "audio_mode": "keep_original",
+                        "bypass": False,
+                    }],
+                }, (v1, a1, None)),
+                ("snapped_end_tail_patch", {
+                    "patches": [{
+                        "id": "p_snap",
+                        "kind": "ai_chunk",
+                        "in_frame": 20,
+                        "out_frame": 118,
+                        "snapped_end": 124,
+                        "exit_mode": "keep_ending",
+                        "audio_mode": "keep_original",
                         "bypass": False,
                     }],
                 }, (v1, a1, None)),
