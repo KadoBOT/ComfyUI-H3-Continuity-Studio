@@ -91,11 +91,54 @@ const CSS = `
   color: var(--h3c-warning-text); white-space: nowrap; pointer-events: none;
 }
 .h3ccmp-tag {
-  position: absolute; top: 8px; z-index: 4; max-width: calc(50% - 16px);
+  position: absolute; top: 8px; z-index: 5; max-width: calc(50% - 16px);
   padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 600;
   letter-spacing: .01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   background: var(--h3c-overlay-scrim); border: 1px solid rgba(255, 255, 255, 0.14);
   color: var(--h3c-text-strong); pointer-events: none;
+}
+.h3ccmp-error {
+  position: absolute; inset: 0; z-index: 4;
+  display: flex; align-items: center; justify-content: center;
+  padding: 36px 12px 12px;
+  background: rgba(11, 14, 20, 0.84);
+}
+.h3ccmp-root[data-layout="wipe"] .h3ccmp-pane-left .h3ccmp-error {
+  right: auto; width: var(--h3ccmp-wipe);
+}
+.h3ccmp-root[data-layout="wipe"] .h3ccmp-pane-right .h3ccmp-error {
+  left: auto; width: calc(100% - var(--h3ccmp-wipe));
+}
+.h3ccmp-error-card {
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  max-width: min(260px, 100%); padding: 12px 14px; text-align: center;
+  border-radius: 8px; background: var(--h3c-surface-card);
+  border: 1px solid var(--h3c-danger-surface-border);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+.h3ccmp-error-title {
+  font-size: 12px; font-weight: 600; color: var(--h3c-danger-text);
+  overflow-wrap: anywhere;
+}
+.h3ccmp-error-detail {
+  font-size: 11px; line-height: 1.35; color: var(--h3c-text-muted);
+  overflow-wrap: anywhere;
+}
+.h3ccmp-error-retry,
+.h3cx-studio .h3ccmp-error-retry:not([role=tab]) {
+  margin-top: 2px; min-height: 28px; padding: 4px 12px;
+  font-size: 11px; font-weight: 600; border-radius: 5px;
+  background: var(--h3b-pressed); border: 1px solid var(--h3b-pressed-line);
+  color: var(--h3c-accent-text); cursor: pointer;
+}
+.h3ccmp-error-retry:hover:not(:disabled),
+.h3cx-studio .h3ccmp-error-retry:not([role=tab]):hover:not(:disabled) {
+  background: var(--h3b-accent); border-color: var(--h3b-accent-hover-line);
+  color: var(--h3c-text-on-accent);
+}
+.h3ccmp-error-retry:disabled,
+.h3cx-studio .h3ccmp-error-retry:not([role=tab]):disabled {
+  opacity: 0.6; cursor: default;
 }
 .h3ccmp-pane-left .h3ccmp-tag { left: 8px; }
 .h3ccmp-pane-right .h3ccmp-tag { right: 8px; }
@@ -235,6 +278,16 @@ const CSS = `
   padding: 5px 8px; background: var(--h3c-surface-low);
   border-top: 1px solid var(--h3c-border); z-index: 6;
 }
+.h3ccmp-controls-primary,
+.h3ccmp-primary-actions,
+.h3ccmp-controls-secondary,
+.h3ccmp-controls-secondary-track {
+  display: contents;
+}
+.h3ccmp-layout-group { order: 1; }
+.h3ccmp-controls-secondary-track > * { order: 2; }
+.h3ccmp-spacer { order: 3; }
+.h3ccmp-primary-actions > * { order: 4; }
 .h3ccmp-group {
   display: inline-flex; align-items: center; gap: 2px; padding: 2px;
   border-radius: var(--h3c-control-radius); background: var(--h3c-surface-recessed); border: 1px solid var(--h3c-border);
@@ -295,15 +348,55 @@ const CSS = `
   .h3ccmp-scrubber { height: 28px; }
   .h3ccmp-select { min-height: 36px; height: 36px; font-size: 12px; border-radius: 8px; }
   .h3ccmp-controls {
-    flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain;
-    scrollbar-width: none; gap: 6px; padding: 6px 8px;
+    flex-direction: column; align-items: stretch; flex-wrap: nowrap;
+    overflow: visible; gap: 6px; padding: 6px 8px;
   }
-  .h3ccmp-controls::-webkit-scrollbar { display: none; }
-  .h3ccmp-controls > * { flex: 0 0 auto; }
+  .h3ccmp-controls-primary {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 6px; width: 100%; min-width: 0;
+  }
+  .h3ccmp-layout-group { order: 0; flex: 0 1 auto; min-width: 0; }
   .h3ccmp-controls .h3ccmp-spacer { display: none; }
+  .h3ccmp-primary-actions {
+    display: inline-flex; align-items: center; gap: 4px;
+    flex: 0 0 auto; order: 0;
+  }
+  .h3ccmp-primary-actions > * { order: 0; }
+  .h3ccmp-controls-secondary {
+    position: relative; display: block; width: 100%; min-width: 0; overflow: hidden;
+  }
+  .h3ccmp-controls-secondary::before,
+  .h3ccmp-controls-secondary::after {
+    content: ''; position: absolute; top: 0; bottom: 0; width: 28px;
+    pointer-events: none; z-index: 2; opacity: 0; transition: opacity 0.14s ease;
+  }
+  .h3ccmp-controls-secondary::before {
+    left: 0;
+    background: linear-gradient(to right, var(--h3c-surface-low) 18%, transparent);
+  }
+  .h3ccmp-controls-secondary::after {
+    right: 0;
+    background: linear-gradient(to left, var(--h3c-surface-low) 18%, transparent);
+  }
+  .h3ccmp-controls-secondary[data-overflow-left="true"]::before { opacity: 1; }
+  .h3ccmp-controls-secondary[data-overflow-right="true"]::after { opacity: 1; }
+  .h3ccmp-controls-secondary-track {
+    display: flex; align-items: center; flex-wrap: nowrap; gap: 6px;
+    overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none;
+  }
+  .h3ccmp-controls-secondary-track::-webkit-scrollbar { display: none; }
+  .h3ccmp-controls-secondary-track > * { flex: 0 0 auto; order: 0; }
   .h3ccmp-controls .h3ct-button,
   .h3cx-studio .h3ccmp-controls .h3ct-button:not([role=tab]) {
     min-height: 36px; padding: 4px 10px; font-size: 12px; border-radius: 8px;
+  }
+  .h3ccmp-controls-primary .h3ct-button,
+  .h3cx-studio .h3ccmp-controls-primary .h3ct-button:not([role=tab]) {
+    min-height: 36px; padding: 4px 7px; font-size: 11.5px;
+  }
+  .h3ccmp-error-retry,
+  .h3cx-studio .h3ccmp-error-retry:not([role=tab]) {
+    min-height: 36px; padding: 6px 14px; font-size: 12px; border-radius: 8px;
   }
 }
 @media (pointer: coarse), (max-width: 600px), (max-width: 1100px) and (max-height: 500px) {
@@ -846,6 +939,12 @@ export class ComparePlayer {
     this._scrubPointerId = null;
     this._lastScrubSeekTime = null;
     this._suppressStageClickUntil = 0;
+    this._suppressMediaErrors = false;
+    this._mediaErrors = { videoA: null, videoB: null, leadVideoA: null, leadVideoB: null };
+    this._mediaUrls = { videoA: '', videoB: '', leadVideoA: '', leadVideoB: '' };
+    this._overflowRafId = null;
+    this._overflowObserver = null;
+    this._overflowListeners = [];
     this.dataset = { view: 'compare', ...dataset };
 
     const root = this.root = el('div', 'h3ccmp-root');
@@ -876,8 +975,20 @@ export class ComparePlayer {
     this.tagA = el('span', 'h3ccmp-tag h3ccmp-tag-a', this._labelA);
     this.tagB = el('span', 'h3ccmp-tag h3ccmp-tag-b', this._labelB);
 
-    this.paneA.append(this.videoA, this.leadWrapA, this.tagA);
-    this.paneB.append(this.videoB, this.leadWrapB, this.tagB);
+    const errA = this._createErrorOverlay('a');
+    this.errorOverlayA = errA.overlay;
+    this.errorTitleA = errA.titleEl;
+    this.errorDetailA = errA.detailEl;
+    this.errorRetryA = errA.retryBtn;
+
+    const errB = this._createErrorOverlay('b');
+    this.errorOverlayB = errB.overlay;
+    this.errorTitleB = errB.titleEl;
+    this.errorDetailB = errB.detailEl;
+    this.errorRetryB = errB.retryBtn;
+
+    this.paneA.append(this.videoA, this.leadWrapA, this.errorOverlayA, this.tagA);
+    this.paneB.append(this.videoB, this.leadWrapB, this.errorOverlayB, this.tagB);
 
     // Keyboard-accessible split-wipe divider (role="slider")
     this.divider = el('div', 'h3ccmp-divider');
@@ -949,7 +1060,13 @@ export class ComparePlayer {
     controls.setAttribute('role', 'toolbar');
     controls.setAttribute('aria-label', 'A/B comparison controls');
 
-    const layoutGroup = el('div', 'h3ccmp-group');
+    const controlsPrimary = this.controlsPrimary = el('div', 'h3ccmp-controls-primary');
+    const controlsSecondary = this.controlsSecondary = el('div', 'h3ccmp-controls-secondary');
+    controlsSecondary.dataset.overflowLeft = 'false';
+    controlsSecondary.dataset.overflowRight = 'false';
+    const controlsSecondaryTrack = this.controlsSecondaryTrack = el('div', 'h3ccmp-controls-secondary-track');
+
+    const layoutGroup = this.layoutGroup = el('div', 'h3ccmp-group h3ccmp-layout-group');
     layoutGroup.setAttribute('role', 'group');
     layoutGroup.setAttribute('aria-label', 'Comparison layout');
     this.wipeButton = makeBtn('Wipe', 'Split-wipe overlay with draggable divider (2)', () => this.setLayout('wipe'), 'h3ccmp-layout-wipe');
@@ -1017,10 +1134,16 @@ export class ComparePlayer {
 
     this.exitButton = makeBtn('Exit', 'Exit A/B comparison (Esc)', () => this._onExit?.(), 'h3ccmp-exit');
 
-    controls.append(layoutGroup, wipeGroup, pickersGroup, this.leadInButton, audioGroup, this.swapButton, spacer, this.useBButton, this.exitButton);
+    const primaryActions = this.primaryActions = el('div', 'h3ccmp-primary-actions');
+    primaryActions.append(this.useBButton, this.exitButton);
+    controlsPrimary.append(layoutGroup, spacer, primaryActions);
+    controlsSecondaryTrack.append(wipeGroup, pickersGroup, this.leadInButton, audioGroup, this.swapButton);
+    controlsSecondary.append(controlsSecondaryTrack);
+    controls.append(controlsPrimary, controlsSecondary);
     root.append(stage, scrubberBar, controls);
 
     this._bindVideoEvents();
+    this._bindControlsOverflow();
     this._applyPaneSides();
     this._applyWipe();
     this._applyLayout();
@@ -1034,6 +1157,8 @@ export class ComparePlayer {
     });
     this._syncPlayButton();
     this._syncScrubber(0);
+    this._syncErrorOverlays();
+    this._scheduleSecondaryOverflowSync();
   }
 
   _createVideo(slot) {
@@ -1055,6 +1180,171 @@ export class ComparePlayer {
     return video;
   }
 
+  _createErrorOverlay(paneSlot) {
+    const overlay = el('div', `h3ccmp-error h3ccmp-error-${paneSlot}`);
+    overlay.setAttribute('role', 'alert');
+    overlay.hidden = true;
+    const card = el('div', 'h3ccmp-error-card');
+    const titleEl = el('div', 'h3ccmp-error-title');
+    const detailEl = el('div', 'h3ccmp-error-detail');
+    const retryBtn = el('button', 'h3ct-button h3ccmp-error-retry', 'Retry');
+    retryBtn.type = 'button';
+    bindActionButton(retryBtn, (event) => {
+      event?.preventDefault?.();
+      event?.stopPropagation?.();
+      this._retryPaneMedia(paneSlot);
+    });
+    overlay.addEventListener('click', (event) => {
+      event?.stopPropagation?.();
+    });
+    card.append(titleEl, detailEl, retryBtn);
+    overlay.append(card);
+    return { overlay, titleEl, detailEl, retryBtn };
+  }
+
+  _mediaErrorDetail(video) {
+    const code = video?.error?.code;
+    if (code === 1) return 'Loading was interrupted before playback started.';
+    if (code === 2) return 'Network error while fetching the video stream.';
+    if (code === 3) return 'This video stream could not be decoded.';
+    if (code === 4) return 'This video format or source is not available.';
+    return 'The video stream failed to load or decode.';
+  }
+
+  _mediaLabelForKey(key) {
+    if (key === 'videoA') return this._labelA || 'A · Active';
+    if (key === 'videoB') return this._labelB || 'B · Saved';
+    const clipNum = this._leadIn?.clipNumber;
+    const base = clipNum != null ? `Lead-in (Clip ${clipNum})` : 'Lead-in';
+    return key === 'leadVideoB' ? `${base} · B` : `${base} · A`;
+  }
+
+  _activePaneErrorKey(paneSlot) {
+    const mainKey = paneSlot === 'b' ? 'videoB' : 'videoA';
+    const leadKey = paneSlot === 'b' ? 'leadVideoB' : 'leadVideoA';
+    if (this._leadInActive() && this._inLeadInPhase) {
+      if (this._mediaErrors[leadKey]) return leadKey;
+      if (this._mediaErrors[mainKey]) return mainKey;
+      return null;
+    }
+    return this._mediaErrors[mainKey] ? mainKey : null;
+  }
+
+  _syncErrorOverlays() {
+    const syncPane = (paneSlot, overlay, titleEl, detailEl, retryBtn) => {
+      if (!overlay) return;
+      const key = this._activePaneErrorKey(paneSlot);
+      const err = key ? this._mediaErrors[key] : null;
+      overlay.hidden = !err;
+      if (!err) {
+        delete overlay.dataset.errorMedia;
+        return;
+      }
+      overlay.dataset.errorMedia = key;
+      const label = this._mediaLabelForKey(key);
+      setText(titleEl, `Couldn't load ${label}`);
+      setText(detailEl, err.retrying ? 'Retrying video load…' : err.detail);
+      if (retryBtn) {
+        retryBtn.disabled = Boolean(err.retrying);
+        setText(retryBtn, err.retrying ? 'Retrying…' : 'Retry');
+        retryBtn.setAttribute('aria-label', `Retry loading ${label}`);
+      }
+    };
+    syncPane('a', this.errorOverlayA, this.errorTitleA, this.errorDetailA, this.errorRetryA);
+    syncPane('b', this.errorOverlayB, this.errorTitleB, this.errorDetailB, this.errorRetryB);
+  }
+
+  _setMediaError(key, video) {
+    if (this._destroyed || this._suppressMediaErrors) return;
+    const url = video?.getAttribute?.('src') || '';
+    if (!url) return;
+    this._mediaUrls[key] = url;
+    this._mediaErrors[key] = {
+      detail: this._mediaErrorDetail(video),
+      retrying: false,
+    };
+    this._syncErrorOverlays();
+  }
+
+  _clearMediaError(key) {
+    if (!this._mediaErrors?.[key]) return;
+    this._mediaErrors[key] = null;
+    this._syncErrorOverlays();
+  }
+
+  _clearAllMediaErrors() {
+    if (!this._mediaErrors) return;
+    this._mediaErrors.videoA = null;
+    this._mediaErrors.videoB = null;
+    this._mediaErrors.leadVideoA = null;
+    this._mediaErrors.leadVideoB = null;
+    this._syncErrorOverlays();
+  }
+
+  _retryPaneMedia(paneSlot) {
+    if (this._destroyed) return;
+    const key = this._activePaneErrorKey(paneSlot);
+    if (!key) return;
+    const video = this[key];
+    if (!video) return;
+    const url = video.getAttribute?.('src') || this._mediaUrls[key] || '';
+    if (!url) return;
+    if (this._mediaErrors[key]) {
+      this._mediaErrors[key] = { ...this._mediaErrors[key], retrying: true };
+      this._syncErrorOverlays();
+    }
+    this._mediaUrls[key] = url;
+    video.src = url;
+    try { video.load?.(); } catch {}
+  }
+
+  _bindControlsOverflow() {
+    const track = this.controlsSecondaryTrack;
+    if (!track) return;
+    const onScrollOrResize = () => {
+      if (this._destroyed) return;
+      this._syncSecondaryOverflow();
+    };
+    this._overflowListeners = [[track, 'scroll', onScrollOrResize, { passive: true }]];
+    const win = track.ownerDocument?.defaultView ?? (typeof window !== 'undefined' ? window : null);
+    if (win && typeof win.addEventListener === 'function') {
+      this._overflowListeners.push([win, 'resize', onScrollOrResize]);
+    }
+    for (const [node, type, fn, opts] of this._overflowListeners) {
+      node.addEventListener(type, fn, opts);
+    }
+    if (typeof ResizeObserver === 'function') {
+      this._overflowObserver = new ResizeObserver(onScrollOrResize);
+      try { this._overflowObserver.observe(track); } catch {}
+    }
+  }
+
+  _syncSecondaryOverflow() {
+    const wrap = this.controlsSecondary;
+    const track = this.controlsSecondaryTrack;
+    if (!wrap || !track) return;
+    const scrollLeft = Number(track.scrollLeft) || 0;
+    const scrollWidth = Number(track.scrollWidth) || 0;
+    const clientWidth = Number(track.clientWidth) || 0;
+    const maxScroll = Math.max(0, scrollWidth - clientWidth);
+    const hasLeft = scrollLeft > 1;
+    const hasRight = maxScroll > 1 && scrollLeft < maxScroll - 1;
+    wrap.dataset.overflowLeft = String(hasLeft);
+    wrap.dataset.overflowRight = String(hasRight);
+  }
+
+  _scheduleSecondaryOverflowSync() {
+    this._syncSecondaryOverflow();
+    if (this._destroyed || typeof requestAnimationFrame !== 'function') return;
+    if (this._overflowRafId != null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this._overflowRafId);
+    }
+    this._overflowRafId = requestAnimationFrame(() => {
+      this._overflowRafId = null;
+      if (!this._destroyed) this._syncSecondaryOverflow();
+    });
+  }
+
   _applyVideoRate(video, rate) {
     if (!video) return;
     try {
@@ -1073,6 +1363,7 @@ export class ComparePlayer {
     };
     const onMetaA = (event) => {
       if (this._destroyed) return;
+      if (event?.type === 'loadedmetadata') this._clearMediaError('videoA');
       this._applyVideoRate(this.videoA, this._playbackRate);
       if (this._pendingTimeA != null && isMetaReady(this.videoA, event)) {
         const t = clampToDuration(this._pendingTimeA, this.videoA.duration);
@@ -1086,6 +1377,7 @@ export class ComparePlayer {
     };
     const onMetaB = (event) => {
       if (this._destroyed) return;
+      if (event?.type === 'loadedmetadata') this._clearMediaError('videoB');
       this._applyVideoRate(this.videoB, this._playbackRate);
       if (isMetaReady(this.videoB, event)) {
         const target = this._pendingTimeB != null
@@ -1145,8 +1437,9 @@ export class ComparePlayer {
       this._applyLeadInPlaybackRate();
       this._onStateChange?.();
     };
-    const onLeadMeta = (video) => () => {
+    const onLeadMeta = (key, video) => () => {
       if (this._destroyed) return;
+      this._clearMediaError(key);
       this._applyLeadInPlaybackRate();
       if (this._leadInActive() && this._inLeadInPhase) {
         const leadTime = this._leadTimeForCursor(this._leadCursorSec);
@@ -1163,6 +1456,13 @@ export class ComparePlayer {
         }
       }
       this._syncScrubber(this.virtualTime);
+    };
+    const onCanPlay = (key) => () => {
+      if (this._destroyed) return;
+      this._clearMediaError(key);
+    };
+    const onMediaError = (key, video) => () => {
+      this._setMediaError(key, video);
     };
     const onLeadTimeA = () => {
       if (this._destroyed || !this._inLeadInPhase || !this._leadInActive()) return;
@@ -1189,6 +1489,8 @@ export class ComparePlayer {
 
     this._listeners = [
       [this.videoA, 'loadedmetadata', onMetaA],
+      [this.videoA, 'canplay', onCanPlay('videoA')],
+      [this.videoA, 'error', onMediaError('videoA', this.videoA)],
       [this.videoA, 'durationchange', onMetaA],
       [this.videoA, 'timeupdate', onTimeA],
       [this.videoA, 'seeking', onTimeA],
@@ -1199,9 +1501,15 @@ export class ComparePlayer {
       [this.videoA, 'emptied', onEmptiedA],
       [this.videoA, 'ratechange', onRateA],
       [this.videoB, 'loadedmetadata', onMetaB],
+      [this.videoB, 'canplay', onCanPlay('videoB')],
+      [this.videoB, 'error', onMediaError('videoB', this.videoB)],
       [this.videoB, 'durationchange', onMetaB],
-      [this.leadVideoA, 'loadedmetadata', onLeadMeta(this.leadVideoA)],
-      [this.leadVideoB, 'loadedmetadata', onLeadMeta(this.leadVideoB)],
+      [this.leadVideoA, 'loadedmetadata', onLeadMeta('leadVideoA', this.leadVideoA)],
+      [this.leadVideoA, 'canplay', onCanPlay('leadVideoA')],
+      [this.leadVideoA, 'error', onMediaError('leadVideoA', this.leadVideoA)],
+      [this.leadVideoB, 'loadedmetadata', onLeadMeta('leadVideoB', this.leadVideoB)],
+      [this.leadVideoB, 'canplay', onCanPlay('leadVideoB')],
+      [this.leadVideoB, 'error', onMediaError('leadVideoB', this.leadVideoB)],
       [this.leadVideoA, 'timeupdate', onLeadTimeA],
       [this.leadVideoA, 'ended', onLeadEndedA],
     ];
@@ -1441,6 +1749,10 @@ export class ComparePlayer {
         if (suppressed) return;
       }
       if (event.button != null && event.button !== 0) return;
+      if (event.target && (
+        event.target === this.errorOverlayA || this.errorOverlayA?.contains?.(event.target)
+        || event.target === this.errorOverlayB || this.errorOverlayB?.contains?.(event.target)
+      )) return;
       if (this._layout === 'flip') {
         this.flipAB();
         return;
@@ -1533,6 +1845,8 @@ export class ComparePlayer {
     }
     this._syncTags();
     this._syncLeadOverlay();
+    this._syncErrorOverlays();
+    this._scheduleSecondaryOverflowSync();
   }
 
   _syncTags() {
@@ -1567,18 +1881,29 @@ export class ComparePlayer {
   _syncLeadInSources() {
     const leadUrl = this._leadInActive() ? (this._leadIn.url || '') : '';
     const leadTime = this._leadInActive() ? this._leadTimeForCursor(this._leadCursorSec) : 0;
-    for (const lv of [this.leadVideoA, this.leadVideoB]) {
+    const entries = [['leadVideoA', this.leadVideoA], ['leadVideoB', this.leadVideoB]];
+    for (const [key, lv] of entries) {
       if (!lv) continue;
       const cur = lv.getAttribute('src') || '';
       if (leadUrl) {
         if (cur !== leadUrl) {
+          this._mediaUrls[key] = leadUrl;
+          this._clearMediaError(key);
           lv.src = leadUrl;
           try { lv.currentTime = leadTime; } catch {}
         }
       } else if (cur) {
-        try { lv.pause?.(); } catch {}
-        try { lv.removeAttribute?.('src'); } catch {}
-        try { lv.load?.(); } catch {}
+        this._mediaUrls[key] = '';
+        this._clearMediaError(key);
+        const prevSuppress = this._suppressMediaErrors;
+        this._suppressMediaErrors = true;
+        try {
+          try { lv.pause?.(); } catch {}
+          try { lv.removeAttribute?.('src'); } catch {}
+          try { lv.load?.(); } catch {}
+        } finally {
+          this._suppressMediaErrors = prevSuppress;
+        }
       }
     }
     if (leadUrl) this._applyLeadInPlaybackRate();
@@ -1889,6 +2214,8 @@ export class ComparePlayer {
     this._applyUseBButton();
 
     if (srcAChanged) {
+      this._mediaUrls.videoA = srcA;
+      this._clearMediaError('videoA');
       if (wasPlayingA) {
         this._stopSyncLoop();
         this._stopLeadInPlayback();
@@ -1914,6 +2241,8 @@ export class ComparePlayer {
     }
 
     if (srcBChanged) {
+      this._mediaUrls.videoB = srcB;
+      this._clearMediaError('videoB');
       if (shouldPreserve) {
         // When videoA is already loaded/playing without a pending seek, let onMetaB sync to live videoA.currentTime.
         this._pendingTimeB = this._pendingTimeA != null ? priorTime : null;
@@ -2363,11 +2692,24 @@ export class ComparePlayer {
     this._stopLeadInPlayback();
     this._pendingTimeA = null;
     this._pendingTimeB = null;
-    for (const video of [this.videoA, this.videoB, this.leadVideoA, this.leadVideoB]) {
-      if (!video) continue;
-      try { video.pause?.(); } catch {}
-      try { video.removeAttribute?.('src'); } catch {}
-      try { video.load?.(); } catch {}
+    if (this._mediaUrls) {
+      this._mediaUrls.videoA = '';
+      this._mediaUrls.videoB = '';
+      this._mediaUrls.leadVideoA = '';
+      this._mediaUrls.leadVideoB = '';
+    }
+    this._clearAllMediaErrors();
+    const prevSuppress = this._suppressMediaErrors;
+    this._suppressMediaErrors = true;
+    try {
+      for (const video of [this.videoA, this.videoB, this.leadVideoA, this.leadVideoB]) {
+        if (!video) continue;
+        try { video.pause?.(); } catch {}
+        try { video.removeAttribute?.('src'); } catch {}
+        try { video.load?.(); } catch {}
+      }
+    } finally {
+      this._suppressMediaErrors = prevSuppress;
     }
     this._syncPlayButton();
   }
@@ -2379,6 +2721,14 @@ export class ComparePlayer {
     this._scrubPointerId = null;
     this._lastScrubSeekTime = null;
     this._suppressStageClickUntil = 0;
+    if (this._overflowRafId != null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this._overflowRafId);
+    }
+    this._overflowRafId = null;
+    if (this._overflowObserver) {
+      try { this._overflowObserver.disconnect(); } catch {}
+      this._overflowObserver = null;
+    }
     this.release();
     if (this.selectA && this._onSelectAChange) this.selectA.removeEventListener('change', this._onSelectAChange);
     if (this.selectB && this._onSelectBChange) this.selectB.removeEventListener('change', this._onSelectBChange);
@@ -2391,8 +2741,12 @@ export class ComparePlayer {
     for (const [node, type, fn] of this._scrubberListeners ?? []) {
       node?.removeEventListener?.(type, fn);
     }
+    for (const [node, type, fn, opts] of this._overflowListeners ?? []) {
+      node?.removeEventListener?.(type, fn, opts);
+    }
     this._listeners = [];
     this._dividerListeners = [];
     this._scrubberListeners = [];
+    this._overflowListeners = [];
   }
 }
