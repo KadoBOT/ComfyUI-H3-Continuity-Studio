@@ -1136,19 +1136,21 @@ class TestFramePackEditLoadingParity(unittest.TestCase):
             self.assertNotIn("reverse", r0)
 
             # Tier 1 (sped-up 2.0x b2): speed/reverse/trim metadata present and _try_load_phase0_disk_token returns None.
+            # 56 source frames at 2.0x -> 28 visible frames -> effective midpoint is visible frame 14 (source frame 28).
             self.assertEqual(r1["box"], "b2")
             self.assertEqual(r1["speed"], 2.0)
             self.assertFalse(r1["reverse"])
             self.assertEqual(r1["trim_in"], 0)
             self.assertEqual(r1["trim_end"], 56)
             expected_b2_frame = visual_memory._map_retimed_moment(
-                28, 0, 56, 56, 2.0, False, r1["label"], is_selected=False
+                14, 0, 56, 56, 2.0, False, r1["label"], is_selected=False, is_tail=False
             )
             self.assertEqual(r1["frame"], expected_b2_frame)
             mb = [None]
             tb = [None]
             res_b2 = fp._resolve_source_entry(
-                tl, 3, 1, 28, r1["label"], folder, entries, lambda _i, _e: True, px_w, px_h, None, mb, tb
+                tl, 3, 1, 14, r1["label"], folder, entries, lambda _i, _e: True, px_w, px_h, None, mb, tb,
+                is_tail=False,
             )
             self.assertIsNone(fp._try_load_phase0_disk_token(folder, tl, res_b2, manifest_box=mb, take_index_box=tb))
 
@@ -1267,6 +1269,313 @@ class TestFramePackEditLoadingParity(unittest.TestCase):
             )
             self.assertIsNotNone(prob_rev)
             self.assertEqual(prob_rev[0], "sources")
+
+    def test_slow_motion_explicit_and_bible_entity_pins_in_visible_range_map_without_tail_hijack(self):
+        px_w, px_h = 64, 64
+        lat_h, lat_w = px_h // 16, px_w // 16
+        tok_41 = timing.tokens_for_frames(56)
+
+        # 0.5x on 41 source frames -> 82 visible frames.
+        # Explicit pin at visible frame 60 must be accepted and map to source frame 30 (60 * 0.5).
+        tl_explicit = parse(
+            [
+                box("b1", 41, exact=True, prompt="Slow hall.", cut=True, new_scene=True, memory="off", speed=0.5),
+                box(
+                    "b2", 22, prompt="Target.", cut=True, new_scene=True, memory="framepack",
+                    memories=[{"box": "b1", "frame": 60, "label": "late slow pin"}],
+                ),
+            ],
+            requires=["clip-edits-1"],
+        )
+        self.assertEqual(rules.visible_frames(tl_explicit, 0), 82)
+        plan_explicit = fp.plan_sources(tl_explicit, 1)
+        self.assertEqual(plan_explicit, [(0, 60, "late slow pin")])
+
+        # Visible frame 81 is valid; visible frame 82 is rejected.
+        tl_edge = parse(
+            [
+                box("b1", 41, exact=True, prompt="Slow hall.", cut=True, new_scene=True, memory="off", speed=0.5),
+                box(
+                    "b2", 22, prompt="Target.", cut=True, new_scene=True, memory="framepack",
+                    memories=[{"box": "b1", "frame": 81, "label": "edge slow pin"}],
+                ),
+            ],
+            requires=["clip-edits-1"],
+        )
+        self.assertEqual(fp.plan_sources(tl_edge, 1), [(0, 81, "edge slow pin")])
+        with self.assertRaisesRegex(ValueError, "plays 82 frames"):
+            parse(
+                [
+                    box("b1", 41, exact=True, prompt="Slow hall.", cut=True, new_scene=True, memory="off", speed=0.5),
+                    box(
+                        "b2", 22, prompt="Target.", cut=True, new_scene=True, memory="framepack",
+                        memories=[{"box": "b1", "frame": 82, "label": "past visible end"}],
+                    ),
+                ],
+                requires=["clip-edits-1"],
+            )
+
+        # Bible entity pin at visible frame 60 on slow-motion 0.5x 41f clip (82 visible frames):
+        # Must NOT be discarded by played_frames (41) and must NOT be hijacked as a tail moment (upper=38).
+        bible = {
+            "version": 1,
+            "entities": [
+                {
+                    "id": "e1",
+                    "kind": "character",
+                    "name": "Kira",
+                    "pictures": [],
+                    "description": "Coat.",
+                    "looks": [],
+                    "pins": [{"box": "b1", "frame": 60}],
+                },
+                {"id": "e2", "kind": "place", "name": "Hall", "pictures": [], "description": "Marble.", "looks": []},
+                {"id": "e3", "kind": "place", "name": "Street", "pictures": [], "description": "Rain.", "looks": []},
+            ],
+        }
+        tl_entity_pin = parse(
+            [
+                box(
+                    "b1", 41, exact=True, prompt="Kira in hall.", cut=True, new_scene=True, memory="off",
+                    speed=0.5, schedule={"entities": ["e1"], "place": "e2"},
+                ),
+                box(
+                    "b2", 22, prompt="Kira on street.", cut=True, new_scene=True, memory="framepack",
+                    schedule={"entities": ["e1"], "place": "e3"},
+                ),
+            ],
+            requires=["clip-edits-1"],
+            bible=bible,
+        )
+        self.assertEqual(fp.plan_sources(tl_entity_pin, 1), [(0, 60, "earlier landmark showing Kira")])
+
+        with tempfile.TemporaryDirectory() as folder:
+            base_lat = torch.full((1, 24, tok_41, lat_h, lat_w), 1.0, dtype=torch.float32)
+            entries = {
+                1: self._write_seg(folder, 1, "b1", 41, base_lat, write_video=False, write_mem_zip=False, px_w=px_w, px_h=px_h),
+            }
+            recs_explicit = visual_memory.records(tl_explicit, 1, folder, entries, lambda _i, _e: True, width=px_w, height=px_h)
+            self.assertEqual(len(recs_explicit), 1)
+            self.assertEqual(recs_explicit[0]["frame"], 30)  # 60 * 0.5 = 30 (NOT upper=38!)
+
+            recs_entity = visual_memory.records(tl_entity_pin, 1, folder, entries, lambda _i, _e: True, width=px_w, height=px_h)
+            self.assertEqual(len(recs_entity), 1)
+            self.assertEqual(recs_entity[0]["label"], "earlier landmark showing Kira")
+            self.assertEqual(recs_entity[0]["frame"], 30)  # Mapped as pin (60 * 0.5 = 30), NOT tail upper=38!
+
+    def test_sped_up_clip_rejects_out_of_range_pins_and_places_distinct_midpoints_and_pre_carry(self):
+        px_w, px_h = 64, 64
+        lat_h, lat_w = px_h // 16, px_w // 16
+        tok_121 = timing.tokens_for_frames(124)
+
+        # 2.0x on 121 source frames -> 61 visible frames. Out-of-range pin >= 61 must raise ValueError.
+        with self.assertRaisesRegex(ValueError, "plays 61 frames"):
+            parse(
+                [
+                    box("b1", 121, exact=True, prompt="Fast hall.", cut=True, new_scene=True, memory="off", speed=2.0),
+                    box(
+                        "b2", 22, prompt="Target.", cut=True, new_scene=True, memory="framepack",
+                        memories=[{"box": "b1", "frame": 61, "label": "too late"}],
+                    ),
+                ],
+                requires=["clip-edits-1"],
+            )
+
+        # Same-scene cut with sped-up Tier-1 midpoint (b2) and continuation pre-carry horizon (b1 -> b2_cont).
+        tl_cut = parse(
+            [
+                box("b1", 121, exact=True, prompt="Root.", cut=True, new_scene=True, memory="off", speed=2.0),
+                box("b2", 121, exact=True, prompt="Mid.", cut=True, new_scene=False, memory="framepack", speed=2.0),
+                box("b3", 121, exact=True, prompt="Prev.", cut=True, new_scene=False, memory="framepack", speed=2.0),
+                box("b4", 22, prompt="Target.", cut=True, new_scene=False, memory="framepack"),
+            ],
+            requires=["clip-edits-1"],
+        )
+        self.assertEqual(rules.visible_frames(tl_cut, 1), 61)
+        plan_cut = fp.plan_sources(tl_cut, 3)
+        # Tier 0: (0, 0), Tier 1 midpoint: (1, 30), Tier 2 cut tail: (2, 56).
+        self.assertEqual([(s, f) for s, f, _ in plan_cut], [(0, 0), (1, 30), (2, 56)])
+
+        tl_cont = parse(
+            [
+                box("b1", 121, exact=True, prompt="Fast root.", cut=True, new_scene=True, memory="off", speed=2.0),
+                box("b2", 22, prompt="Continue.", cut=False, memory="framepack"),
+            ],
+            requires=["clip-edits-1"],
+        )
+        plan_cont = fp.plan_sources(tl_cont, 1)
+        # 61 visible frames - 39 carry = 22 >= 17 -> pre-carry Tier-2 at visible frame 17!
+        self.assertEqual([(s, f) for s, f, _ in plan_cont], [(0, 0), (0, 17)])
+
+        with tempfile.TemporaryDirectory() as folder:
+            base_lat = torch.full((1, 24, tok_121, lat_h, lat_w), 1.0, dtype=torch.float32)
+            entries = {
+                1: self._write_seg(folder, 1, "b1", 121, base_lat.clone(), write_video=False, write_mem_zip=False, px_w=px_w, px_h=px_h),
+                2: self._write_seg(folder, 2, "b2", 121, base_lat.clone(), write_video=False, write_mem_zip=False, px_w=px_w, px_h=px_h),
+                3: self._write_seg(folder, 3, "b3", 121, base_lat.clone(), write_video=False, write_mem_zip=False, px_w=px_w, px_h=px_h),
+            }
+            recs_cut = visual_memory.records(tl_cut, 3, folder, entries, lambda _i, _e: True, width=px_w, height=px_h)
+            # Closing frame upper = 121 - _retimed_window_span(5, 2.0) = 121 - 9 = 112.
+            self.assertEqual(recs_cut[0]["frame"], 0)
+            self.assertEqual(recs_cut[1]["frame"], 60)   # Midpoint: 30 * 2.0 = 60 (interior, NOT 112!)
+            self.assertEqual(recs_cut[2]["frame"], 112)  # Cut tail: exact upper = 112
+
+            recs_cont = visual_memory.records(tl_cont, 1, folder, entries, lambda _i, _e: True, width=px_w, height=px_h)
+            self.assertEqual(len(recs_cont), 2)
+            self.assertEqual(recs_cont[0]["frame"], 0)
+            self.assertEqual(recs_cont[1]["frame"], 34)  # Pre-carry: 17 * 2.0 = 34 (interior, NOT 112!)
+
+    def test_recurring_cast_tail_resolves_to_exact_tail_on_reversed_and_forward_retimed_clips(self):
+        px_w, px_h = 64, 64
+        lat_h, lat_w = px_h // 16, px_w // 16
+        tok_90 = timing.tokens_for_frames(90)
+        bible = {
+            "version": 1,
+            "entities": [
+                {"id": "e1", "kind": "character", "name": "Kira", "pictures": [], "description": "Coat.", "looks": []},
+                {"id": "e2", "kind": "place", "name": "Hall", "pictures": [], "description": "Marble.", "looks": []},
+                {"id": "e3", "kind": "place", "name": "Street", "pictures": [], "description": "Rain.", "looks": []},
+            ],
+        }
+        tl_rev = parse(
+            [
+                box(
+                    "b1", 90, prompt="Kira in hall.", cut=True, new_scene=True, memory="off",
+                    reverse=True, trim_in=12, trim_out=82,
+                    schedule={"entities": ["e1"], "place": "e2"},
+                ),
+                box(
+                    "b2", 22, prompt="Kira on street.", cut=True, new_scene=True, memory="framepack",
+                    schedule={"entities": ["e1"], "place": "e3"},
+                ),
+            ],
+            requires=["clip-edits-1"],
+            bible=bible,
+        )
+        tl_fwd_fast = parse(
+            [
+                box(
+                    "b1", 90, prompt="Kira in hall.", cut=True, new_scene=True, memory="off",
+                    speed=2.0, trim_in=10, trim_out=80,
+                    schedule={"entities": ["e1"], "place": "e2"},
+                ),
+                box(
+                    "b2", 22, prompt="Kira on street.", cut=True, new_scene=True, memory="framepack",
+                    schedule={"entities": ["e1"], "place": "e3"},
+                ),
+            ],
+            requires=["clip-edits-1"],
+            bible=bible,
+        )
+        # Reversed trimmed [12, 82) -> 70 visible frames -> planned tail at visible frame 65.
+        self.assertEqual(fp.plan_sources(tl_rev, 1), [(0, 65, "earlier landmark showing Kira")])
+        # Forward 2.0x trimmed [10, 80) -> 35 visible frames -> planned tail at visible frame 30.
+        self.assertEqual(fp.plan_sources(tl_fwd_fast, 1), [(0, 30, "earlier landmark showing Kira")])
+
+        with tempfile.TemporaryDirectory() as folder:
+            base_lat = torch.full((1, 24, tok_90, lat_h, lat_w), 1.0, dtype=torch.float32)
+            entries = {
+                1: self._write_seg(folder, 1, "b1", 90, base_lat, write_video=False, write_mem_zip=False, px_w=px_w, px_h=px_h),
+            }
+            recs_rev = visual_memory.records(tl_rev, 1, folder, entries, lambda _i, _e: True, width=px_w, height=px_h)
+            self.assertEqual(len(recs_rev), 1)
+            self.assertEqual(recs_rev[0]["label"], "earlier landmark showing Kira")
+            self.assertEqual(recs_rev[0]["frame"], 12)  # trim_in on reversed clip
+
+            recs_fwd = visual_memory.records(tl_fwd_fast, 1, folder, entries, lambda _i, _e: True, width=px_w, height=px_h)
+            self.assertEqual(len(recs_fwd), 1)
+            self.assertEqual(recs_fwd[0]["label"], "earlier landmark showing Kira")
+            # upper = trim_end(80) - _retimed_window_span(5, 2.0) = 80 - 9 = 71
+            self.assertEqual(recs_fwd[0]["frame"], 71)
+
+    def test_plan_sources_proximity_deduplication_uses_effective_visible_coordinates(self):
+        # 0.5x on 41 frames -> 82 visible frames.
+        # Tier 0 is (0, 0), Tier 2 cut tail is (0, 77).
+        # Pin at visible frame 72 is within GRID_STEP (17) of Tier 2 (77) -> deduplicated.
+        # Pin at visible frame 50 is >= 17 away from both 0 and 77 -> kept.
+        tl = parse(
+            [
+                box("b1", 41, exact=True, prompt="Slow root.", cut=True, new_scene=True, memory="off", speed=0.5),
+                box(
+                    "b2", 22, prompt="Next cut.", cut=True, new_scene=False, memory="framepack",
+                    memories=[
+                        {"box": "b1", "frame": 50, "label": "distinct mid pin"},
+                        {"box": "b1", "frame": 72, "label": "near tail pin"},
+                    ],
+                ),
+            ],
+            requires=["clip-edits-1"],
+        )
+        plan = fp.plan_sources(tl, 1)
+        self.assertEqual(
+            plan,
+            [
+                (0, 0, "scene establishing environment and lighting anchor"),
+                (0, 50, "distinct mid pin"),
+                (0, 77, "the moment before this cut"),
+            ],
+        )
+
+    def test_freeze_clip_with_residual_speed_and_reverse_uses_played_frames(self):
+        # A freeze clip (freeze.frames=30, played=56) with residual speed=2.0 and reverse=True
+        # must NOT be treated as retimed: clip_speed -> 1.0 and clip_reverse -> False,
+        # so _effective_source_frames returns played_frames (56), not visible_frames (30).
+        tl = parse(
+            [
+                box(
+                    "b1", 56, exact=True, prompt="Frozen shot.", cut=True, new_scene=True, memory="off",
+                    freeze={"source_frame": 0, "frames": 30, "source_take": "2026-12-20T10:00:00"}, speed=2.0, reverse=True,
+                ),
+                box(
+                    "b2", 22, prompt="Next cut.", cut=True, new_scene=False, memory="framepack",
+                    memories=[{"box": "b1", "frame": 32, "label": "pin within played"}],
+                ),
+            ],
+            requires=["clip-edits-1"],
+        )
+        self.assertEqual(fp._effective_source_frames(tl, 0), 56)
+        plan = fp.plan_sources(tl, 1)
+        self.assertIn((0, 32, "pin within played"), plan)
+        self.assertIn((0, 51, "the moment before this cut"), plan)
+
+    def test_reversed_trimmed_continuation_pre_carry_horizon(self):
+        # Reversed + trimmed clip (121f, reverse=True, trim_in=10, trim_out=72 -> visible=62):
+        # pre_carry_end = 62 - 39 = 23 >= 17 -> Tier-2 pre-carry landmark at 23 - 5 = 18 (>= GRID from tier0=0).
+        tl_long = parse(
+            [
+                box(
+                    "b1", 121, exact=True, prompt="Reversed trimmed.", cut=True, new_scene=True, memory="off",
+                    reverse=True, trim_in=10, trim_out=72,
+                ),
+                box("b2", 34, prompt="Continue.", cut=False, new_scene=False, memory="framepack"),
+            ],
+            requires=["clip-edits-1"],
+        )
+        self.assertEqual(fp._effective_source_frames(tl_long, 0), 62)
+        plan_long = fp.plan_sources(tl_long, 1)
+        self.assertEqual(
+            [(src, frame) for src, frame, _lbl in plan_long],
+            [(0, 0), (0, 18)],
+        )
+
+        # Tighter trim (trim_in=10, trim_out=55 -> visible=45):
+        # pre_carry_end = 45 - 39 = 6 < 17 -> Tier-2 pre-carry landmark omitted.
+        tl_short = parse(
+            [
+                box(
+                    "b1", 121, exact=True, prompt="Reversed shorter.", cut=True, new_scene=True, memory="off",
+                    reverse=True, trim_in=10, trim_out=55,
+                ),
+                box("b2", 34, prompt="Continue.", cut=False, new_scene=False, memory="framepack"),
+            ],
+            requires=["clip-edits-1"],
+        )
+        self.assertEqual(fp._effective_source_frames(tl_short, 0), 45)
+        plan_short = fp.plan_sources(tl_short, 1)
+        self.assertEqual(
+            [(src, frame) for src, frame, _lbl in plan_short],
+            [(0, 0)],
+        )
 
 
 class TestFramePackMultiTrackLookScope(unittest.TestCase):
@@ -1410,6 +1719,89 @@ class TestFramePackMultiTrackLookScope(unittest.TestCase):
         self.assertFalse(fp._shown_by_picture(tl, 1, ent, box_ids))
         # At v1_look (idx 2, start=56): V1's image2 look is active and referenced in the prompt.
         self.assertTrue(fp._shown_by_picture(tl, 2, ent, box_ids))
+
+    def test_multitrack_retimed_explicit_and_bible_pins_use_effective_visible_bounds(self):
+        bible = {
+            "next": 3,
+            "entities": [
+                {
+                    "id": "e1",
+                    "kind": "character",
+                    "name": "Alice",
+                    "pictures": [],
+                    "description": "Alice",
+                    "looks": [],
+                    # v1_slow: 41f @ 0.5x -> visible=82 (frame 60 valid);
+                    # v1_fast: 121f @ 2.0x -> visible=61 (frame 80 out-of-range, must fall back to v1_slow@60).
+                    "pins": [
+                        {"box": "v1_slow", "frame": 60},
+                        {"box": "v1_fast", "frame": 80},
+                    ],
+                },
+                {
+                    "id": "e2",
+                    "kind": "place",
+                    "name": "Studio",
+                    "pictures": [],
+                    "description": "Studio",
+                    "looks": [],
+                    "pins": [],
+                },
+            ],
+        }
+        tl = parse(
+            [
+                box(
+                    "v1_slow", 41, track="v1", start=0, exact=True, speed=0.5,
+                    prompt="Alice slow-mo.", cut=True, new_scene=True,
+                    schedule={"entities": ["e1"], "place": "e2"},
+                ),
+                box(
+                    "v1_fast", 121, track="v1", start=82, exact=True, speed=2.0,
+                    prompt="Alice fast.", cut=True, new_scene=True,
+                    schedule={"entities": ["e1"], "place": "e2"},
+                ),
+                box(
+                    "v1_target", 56, track="v1", start=143, exact=True,
+                    prompt="Alice returns.", cut=True, new_scene=True, memory="framepack",
+                    memories=[
+                        {"box": "v1_slow", "frame": 70, "label": "slow explicit pin"},
+                    ],
+                    schedule={"entities": ["e1"], "place": "e2"},
+                ),
+            ],
+            requires=["timeline-tracks-1", "clip-edits-1"],
+            tracks=self._TRACKS,
+            bible=bible,
+        )
+        plan = fp.plan_sources(tl, 2)
+        # v1_slow@70 (explicit pin in [41, 82)) is valid; v1_fast@80 (bible pin >= 61) is rejected.
+        self.assertIn((0, 70, "slow explicit pin"), plan)
+        self.assertNotIn((1, 80), [(src, frame) for src, frame, _lbl in plan])
+
+        # Out-of-range explicit pin on sped-up multi-track clip (frame 75 >= visible 61) must raise.
+        with self.assertRaises(ValueError):
+            parse(
+                [
+                    box(
+                        "v1_slow", 41, track="v1", start=0, exact=True, speed=0.5,
+                        prompt="Alice slow-mo.", cut=True, new_scene=True,
+                    ),
+                    box(
+                        "v1_fast", 121, track="v1", start=82, exact=True, speed=2.0,
+                        prompt="Alice fast.", cut=True, new_scene=True,
+                    ),
+                    box(
+                        "v1_target", 56, track="v1", start=143, exact=True,
+                        prompt="Alice returns.", cut=True, new_scene=True, memory="framepack",
+                        memories=[
+                            {"box": "v1_fast", "frame": 75, "label": "fast out-of-range pin"},
+                        ],
+                    ),
+                ],
+                requires=["timeline-tracks-1", "clip-edits-1"],
+                tracks=self._TRACKS,
+            )
 
 
 if __name__ == "__main__":
