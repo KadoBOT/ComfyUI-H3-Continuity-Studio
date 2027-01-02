@@ -5149,6 +5149,7 @@ class H3C_Timeline(io.ComfyNode):
             memory_args["endpoint_images"] = {key: shot_preview.load_image(file) for key, file in endpoint_files.items()}
         loop_source_record = None
         loop_media_hash = None
+        loop_note = None
         if rules.is_loop_closing(parsed, next_index):
             loop_info = _resolve_loop_source(folder, name, parsed, manifest, context=context)
             if loop_info is None or not loop_info["ready"]:
@@ -5163,7 +5164,7 @@ class H3C_Timeline(io.ComfyNode):
             if loop_info["source_kind"] == "slot":
                 loop_media_hash = MediaHashes({loop_info["slot"]: loop_img}, {}).digest(loop_info["slot"])
             src_n = loop_info["source_box_index"] + 1
-            box.notes.append(
+            loop_note = (
                 f"Loop to start: closing frame guided to box {src_n}'s opening frame ({loop_info['source_kind']})."
             )
         pin_slot = None
@@ -5344,12 +5345,22 @@ class H3C_Timeline(io.ComfyNode):
                         ext_box.generated = run_total
                         ext_box.fresh = False
                         ext_box.slots.first = None
+                        tail_endpoints = {}
                         if "endpoint_images" in memory_args:
                             tail_endpoints = {
                                 k: v for k, v in memory_args["endpoint_images"].items() if k != "first"
                             }
                             if tail_endpoints:
                                 ext_memory_args["endpoint_images"] = tail_endpoints
+                        if (
+                            ext_box.slots.mode == "flf2va"
+                            and not ext_box.slots.last
+                            and not tail_endpoints
+                            and not ext_box.slots.references
+                            and not ext_box.slots.audios
+                            and not ext_box.slots.refmods
+                        ):
+                            ext_box.slots.mode = "t2va"
                         ext_carry_tok = (
                             timing.tokens_for_frames(eff_anchor_ctx)
                             if (eff_anchor_ctx >= 5 and eff_anchor_ctx % 17 == 5)
@@ -5491,6 +5502,8 @@ class H3C_Timeline(io.ComfyNode):
                        "(shifted clip coordinates preserved)."
                 )
 
+        if loop_note and not (ge_active and ge_dir == "head"):
+            box.notes.append(loop_note)
         if not ge_active:
             box.notes.extend(prev_continuation_notes)
             positive, latent = conditioning.encode(box, eff_clip, raw_vae, audio_vae, width, height, ref_image_size,

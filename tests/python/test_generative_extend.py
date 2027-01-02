@@ -3297,11 +3297,12 @@ class GenerativeExtendConditioningAndKeyframeGuardTest(unittest.TestCase):
         exit_motion: float | None = None,
         slots=None,
         images: dict | None = None,
+        audios: dict | None = None,
     ):
         from h3_continuity import store, timeline as rules, timeline_node
 
         eff_slots = slots or rules.Slots(mode, (), (), None, None, ())
-        media_hashes = timeline_node.MediaHashes(images or {}, {})
+        media_hashes = timeline_node.MediaHashes(images or {}, audios or {})
         entry = {
             "index": index,
             "stem": store.stem(index),
@@ -3377,6 +3378,8 @@ class GenerativeExtendConditioningAndKeyframeGuardTest(unittest.TestCase):
         )
 
     def test_builder_keyframe_sanitization_guard_tail_and_head(self):
+        import math
+
         _, base_v, base_a = _make_av_latent(73, h=4, w=4, seed=801)
         dummy_lat = torch.ones((1, 24, 1, 4, 4))
         dummy_audio_kf = torch.ones((1, 32, 2, 10))
@@ -3412,7 +3415,7 @@ class GenerativeExtendConditioningAndKeyframeGuardTest(unittest.TestCase):
         res_tail_empty = ge.build_tail_extend_latent(base_v, base_a, 17, context_frames=39, positive=tail_only_frozen)
         self.assertNotIn("minimax_keyframes", res_tail_empty["positive"][0][1])
 
-        # 2. Head builder: anchor=39, new=17, total=56 -> generated [0..16], frozen [17..55] and -1
+        # 2. Head builder: anchor=39, new=17, total=56 -> generated [0..16], frozen [17..55], out-of-range >=56, and -1
         head_pos = [[
             torch.zeros((1, 4, 8)),
             {
@@ -3422,8 +3425,9 @@ class GenerativeExtendConditioningAndKeyframeGuardTest(unittest.TestCase):
                     {"resolved_frame_index": 16, "latent": dummy_lat},
                     {"resolved_frame_index": 17, "latent": dummy_lat},
                     {"resolved_frame_index": 55, "latent": dummy_lat},
+                    {"resolved_frame_index": 72, "latent": dummy_lat},   # >= run_total_frames (56) must be stripped
                     {"resolved_frame_index": -1, "latent": dummy_lat},
-                    {"resolved_frame_index": -5, "latent": dummy_lat},  # 56 - 5 = 51 (frozen)
+                    {"resolved_frame_index": -5, "latent": dummy_lat},   # 56 - 5 = 51 (frozen)
                 ],
             },
         ]]
@@ -3440,16 +3444,59 @@ class GenerativeExtendConditioningAndKeyframeGuardTest(unittest.TestCase):
         kept_head_audio = [kf for kf in kept_head if kf.get("audio_latent") is not None]
         self.assertEqual(len(kept_head_audio), 1)
 
-        # When all head keyframes are in frozen suffix (including -1), minimax_keyframes key is removed cleanly
+        # When all head keyframes are in frozen suffix (including -1 and >= run_total_frames), minimax_keyframes is removed
         head_only_frozen = [[
             torch.zeros((1, 4, 8)),
             {"minimax_keyframes": [
                 {"resolved_frame_index": -1, "latent": dummy_lat},
                 {"resolved_frame_index": 17, "latent": dummy_lat},
+                {"resolved_frame_index": 72, "latent": dummy_lat},
             ]},
         ]]
         res_head_empty = ge.build_head_pre_extend_latent(base_v, base_a, 17, context_frames=39, positive=head_only_frozen)
         self.assertNotIn("minimax_keyframes", res_head_empty["positive"][0][1])
+
+        # 3. Direct edge cases for _sanitize_anchor_keyframes: empty [], meta non-aliasing, bool, and non-finite floats
+        orig_empty_meta = {"pooled_output": "keep", "minimax_keyframes": []}
+        sanitized_empty = ge._sanitize_anchor_keyframes(
+            [[torch.zeros((1, 4, 8)), orig_empty_meta]],
+            direction="head",
+            anchor_context_frames=39,
+            generated_new_frames=17,
+            run_total_frames=56,
+        )
+        self.assertNotIn("minimax_keyframes", sanitized_empty[0][1])
+        self.assertEqual(sanitized_empty[0][1]["pooled_output"], "keep")
+        self.assertIsNot(sanitized_empty[0][1], orig_empty_meta)
+        # Caller meta must remain untouched (no aliasing)
+        sanitized_empty[0][1]["pooled_output"] = "mutated"
+        self.assertEqual(orig_empty_meta["pooled_output"], "keep")
+        self.assertEqual(orig_empty_meta["minimax_keyframes"], [])
+
+        edge_kfs = [
+            {"resolved_frame_index": True, "latent": dummy_lat},
+            {"resolved_frame_index": False, "latent": dummy_lat},
+            {"resolved_frame_index": float("nan"), "latent": dummy_lat},
+            {"resolved_frame_index": float("inf"), "latent": dummy_lat},
+            {"resolved_frame_index": float("-inf"), "latent": dummy_lat},
+            {"resolved_frame_index": 56, "latent": dummy_lat},
+            {"resolved_frame_index": 100, "latent": dummy_lat},
+        ]
+        sanitized_edges = ge._sanitize_anchor_keyframes(
+            [[torch.zeros((1, 4, 8)), {"minimax_keyframes": edge_kfs}]],
+            direction="head",
+            anchor_context_frames=39,
+            generated_new_frames=17,
+            run_total_frames=56,
+        )
+        kept_edge_rfis = [kf["resolved_frame_index"] for kf in sanitized_edges[0][1]["minimax_keyframes"]]
+        # bool and non-finite floats are ignored/preserved; out-of-range 56 and 100 are stripped
+        self.assertEqual(len(kept_edge_rfis), 5)
+        self.assertIs(kept_edge_rfis[0], True)
+        self.assertIs(kept_edge_rfis[1], False)
+        self.assertTrue(math.isnan(kept_edge_rfis[2]))
+        self.assertEqual(kept_edge_rfis[3], float("inf"))
+        self.assertEqual(kept_edge_rfis[4], float("-inf"))
 
     def test_continuing_tail_extend_anchors_to_prior_entry_not_predecessor(self):
         import os
@@ -3613,10 +3660,18 @@ class GenerativeExtendConditioningAndKeyframeGuardTest(unittest.TestCase):
                     n = timing.frames_for_tokens(int(z.shape[2]))
                     return torch.full((n, h, w, 3), 0.5, dtype=torch.float32)
 
+            preview_first = torch.full((1, h, w, 3), 0.12, dtype=torch.float32)
+            preview_last = torch.full((1, h, w, 3), 0.88, dtype=torch.float32)
+
+            def _fake_load_preview(path):
+                return preview_first if path == "first_preview.png" else preview_last
+
             with (
                 mock.patch.object(nodes, "sequences_root", return_value=tmp),
                 mock.patch.object(conditioning, "_core", return_value=stub_core),
                 mock.patch.object(conditioning, "encode", side_effect=_spy_encode),
+                mock.patch.object(rules, "frame_guides", return_value=[(0, "first_preview.png"), (89, "last_preview.png")]),
+                mock.patch.object(timeline_node.shot_preview, "load_image", side_effect=_fake_load_preview),
             ):
                 out = timeline_node.H3C_Timeline.execute(
                     name=seq_name, width=w, height=h, context_frames="39", carry_audio=True,
@@ -3628,10 +3683,13 @@ class GenerativeExtendConditioningAndKeyframeGuardTest(unittest.TestCase):
             pos_out = out[0]
             self.assertEqual(len(encode_calls), 1)
             ext_box_arg, kw = encode_calls[0]
-            # slots.first must be cleared on ext_box, while slots.last and visual memories are preserved
+            # slots.first must be cleared on ext_box, while slots.last, endpoint_images["last"], and visual memories are preserved
             self.assertIsNone(ext_box_arg.slots.first)
             self.assertEqual(ext_box_arg.slots.last, "image2")
-            self.assertNotIn("first", kw.get("endpoint_images") or {})
+            self.assertIn("endpoint_images", kw)
+            self.assertNotIn("first", kw["endpoint_images"])
+            self.assertIn("last", kw["endpoint_images"])
+            self.assertTrue(torch.allclose(kw["endpoint_images"]["last"], preview_last))
             self.assertIn("memories", kw)
             self.assertTrue(torch.allclose(kw["carried_video"], v2[:1, :, -12:]))
             self.assertEqual(kw["exit_motion"], 0.1)
@@ -3690,7 +3748,6 @@ class GenerativeExtendConditioningAndKeyframeGuardTest(unittest.TestCase):
                 "settings": {"width": w, "height": h, "context_frames": 39, "carry_audio": True, "ref_image_size": "match"},
                 "timeline": {
                     "version": 1,
-                    "loop_to_start": True,
                     "boxes": [
                         {"id": "b1", "frames": 73, "prompt": "Opening scene", "seed": 1, "cut": True, "first": "image1"},
                         {
@@ -3702,6 +3759,7 @@ class GenerativeExtendConditioningAndKeyframeGuardTest(unittest.TestCase):
                             "first": "image1",
                             "last": "image2",
                             "memory": "scene",
+                            "loop_to_start": True,
                         },
                     ],
                 },
@@ -3768,6 +3826,357 @@ class GenerativeExtendConditioningAndKeyframeGuardTest(unittest.TestCase):
             # Final positive conditioning must have ZERO minimax_keyframes at frame 0 or in frozen suffix [17..55]
             kfs = pos_out[0][1].get("minimax_keyframes", [])
             self.assertEqual(kfs, [])
+            # Deferred loop-to-start note must NOT be emitted when head extend drops endpoint_images["last"]
+            notes_text = "\n".join(x for x in out if isinstance(x, str))
+            self.assertNotIn("Loop to start:", notes_text)
+
+    def test_head_extend_flf_refmods_preserves_non_endpoint_refs_refmods_and_audios(self):
+        import os
+        import tempfile
+        from unittest import mock
+
+        from h3_continuity import conditioning, frame_refmods, nodes, store, timeline as rules, timeline_node
+
+        w, h = 64, 64
+        lw, lh = w // 16, h // 16
+        _, v1, a1 = _make_av_latent(73, h=lh, w=lw, seed=841)
+        img_first = torch.full((1, h, w, 3), 0.2, dtype=torch.float32)
+        img_ref = torch.full((1, h, w, 3), 0.6, dtype=torch.float32)
+        audio_ref = {"waveform": torch.zeros((1, 2, 16000), dtype=torch.float32), "sample_rate": 16000}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            seq_name = "ge_head_flf_refmods"
+            folder = os.path.join(tmp, seq_name)
+            os.makedirs(folder, exist_ok=True)
+            doc = {
+                "settings": {"width": w, "height": h, "context_frames": 39, "carry_audio": True, "ref_image_size": "match"},
+                "timeline": {
+                    "version": 1,
+                    "refmods": [{"slot": "image3", "kind": "image", "name": "hero_mod", "strength": 1.0}],
+                    "boxes": [
+                        {
+                            "id": "b1",
+                            "frames": 73,
+                            "prompt": "Hero @image2 and @image3 with @audio1",
+                            "seed": 1,
+                            "cut": True,
+                            "first": "image1",
+                            "flf_refmods": True,
+                        },
+                    ],
+                },
+            }
+            parsed_base = rules.parse(json.dumps(doc["timeline"]))
+            slots_b1 = rules.box_slots(parsed_base, 0, 39)
+            self.assertEqual(slots_b1.mode, "flf2va")
+            self.assertEqual(slots_b1.first, "image1")
+            self.assertEqual(slots_b1.image_inputs, ["image2"])
+            self.assertEqual(len(slots_b1.refmods), 1)
+            self.assertEqual(slots_b1.audio_inputs, ["audio1"])
+
+            e1 = self._make_entry(
+                1, "b1", 73,
+                rules.layout_key(parsed_base, 0, 39),
+                rules.box_settings(True, slots_b1.mode, w, h, 39, True, "match"),
+                w=w, h=h, mode=slots_b1.mode, slots=slots_b1,
+                images={"image1": img_first, "image2": img_ref},
+                audios={"audio1": audio_ref},
+            )
+            store.save_segment(folder, e1, v1, a1, None)
+            store.write_manifest(folder, {"version": 1, "name": seq_name, "segments": [e1], "takes": []})
+
+            plan = ge.apply_extend_clip(doc, box_id="b1", direction="head", delta_frames=17, snap_mode="grid")
+            self.assertTrue(plan.needs_generation)
+
+            stub_core = self._make_stub_core(lh, lw)
+            prepare_calls = []
+
+            def _fake_prepare(clip, vae, references, refs, audios=(), audio_vae=None):
+                prepare_calls.append({
+                    "num_references": len(references),
+                    "refs": list(refs),
+                    "num_audios": len(audios),
+                })
+                return clip, [{"kind": "image", "marker": "flf_refmods_kept"}]
+
+            from h3_continuity import refmods as refmods_mod
+
+            with (
+                mock.patch.object(nodes, "sequences_root", return_value=tmp),
+                mock.patch.object(conditioning, "_core", return_value=stub_core),
+                mock.patch.object(frame_refmods, "prepare", side_effect=_fake_prepare),
+                mock.patch.object(refmods_mod, "resolve", return_value=None),
+            ):
+                out = timeline_node.H3C_Timeline.execute(
+                    name=seq_name, width=w, height=h, context_frames="39", carry_audio=True,
+                    ref_image_size="match", timeline=json.dumps(doc["timeline"]),
+                    clip=object(), vae=object(), audio_vae=object(),
+                    images={"image1": img_first, "image2": img_ref},
+                    audios={"audio1": audio_ref},
+                ).args
+
+            # frame_refmods.prepare MUST be invoked even though head extend cleared slots.first and set fresh=True
+            self.assertEqual(len(prepare_calls), 1)
+            self.assertEqual(prepare_calls[0]["num_references"], 1)  # image2 (non-endpoint), first was cleared
+            self.assertEqual(len(prepare_calls[0]["refs"]), 1)       # image3 RefMod
+            self.assertEqual(prepare_calls[0]["num_audios"], 1)      # audio1
+            pos_out = out[0]
+            self.assertEqual(pos_out[0][1].get("minimax_refs"), [{"kind": "image", "marker": "flf_refmods_kept"}])
+            self.assertNotIn("minimax_keyframes", pos_out[0][1])
+
+    def test_tail_extend_first_only_clip_normalizes_mode_to_t2va_for_auto_guide(self):
+        import os
+        import tempfile
+        from unittest import mock
+
+        from h3_continuity import conditioning, nodes, store, timeline as rules, timeline_node
+
+        w, h = 64, 64
+        lw, lh = w // 16, h // 16
+        _, v1, a1 = _make_av_latent(73, h=lh, w=lw, seed=851)
+        img_first = torch.full((1, h, w, 3), 0.25, dtype=torch.float32)
+        img_guide1 = torch.full((1, h, w, 3), 0.75, dtype=torch.float32)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            seq_name = "ge_tail_first_only_t2va"
+            folder = os.path.join(tmp, seq_name)
+            os.makedirs(folder, exist_ok=True)
+            doc = {
+                "settings": {"width": w, "height": h, "context_frames": 39, "carry_audio": True, "ref_image_size": "match"},
+                "timeline": {
+                    "version": 1,
+                    "continuation_guide": "auto",
+                    "boxes": [
+                        {"id": "b1", "frames": 73, "prompt": "First-only fresh shot", "seed": 1, "cut": True, "first": "image1"},
+                    ],
+                },
+            }
+            parsed_base = rules.parse(json.dumps(doc["timeline"]))
+            slots_b1 = rules.box_slots(parsed_base, 0, 39)
+            self.assertEqual(slots_b1.mode, "flf2va")
+            e1 = self._make_entry(
+                1, "b1", 73,
+                rules.layout_key(parsed_base, 0, 39),
+                rules.box_settings(True, slots_b1.mode, w, h, 39, True, "match"),
+                w=w, h=h, mode=slots_b1.mode, exit_motion=9.5, slots=slots_b1,
+                images={"image1": img_first},
+            )
+            store.save_segment(folder, e1, v1, a1, None)
+            store.save_guide_frame(folder, e1, img_guide1)
+            store.write_manifest(folder, {"version": 1, "name": seq_name, "segments": [e1], "takes": []})
+
+            plan = ge.apply_extend_clip(doc, box_id="b1", direction="tail", delta_frames=17, snap_mode="grid")
+            self.assertTrue(plan.needs_generation)
+
+            stub_core = self._make_stub_core(lh, lw)
+            encode_calls = []
+            orig_encode = conditioning.encode
+
+            def _spy_encode(box_plan, *args, **kwargs):
+                encode_calls.append((box_plan, dict(kwargs)))
+                return orig_encode(box_plan, *args, **kwargs)
+
+            with (
+                mock.patch.object(nodes, "sequences_root", return_value=tmp),
+                mock.patch.object(conditioning, "_core", return_value=stub_core),
+                mock.patch.object(conditioning, "encode", side_effect=_spy_encode),
+            ):
+                out = timeline_node.H3C_Timeline.execute(
+                    name=seq_name, width=w, height=h, context_frames="39", carry_audio=True,
+                    ref_image_size="match", timeline=json.dumps(doc["timeline"]),
+                    clip=object(), vae=object(), audio_vae=object(),
+                    images={"image1": img_first},
+                ).args
+
+            ext_box_arg, kw = encode_calls[0]
+            # Clearing slots.first on a first-only clip normalizes mode to t2va so auto-guide keeps the visual anchor
+            self.assertEqual(ext_box_arg.slots.mode, "t2va")
+            self.assertIsNotNone(kw.get("continuation_image"))
+            notes_text = "\n".join(x for x in out if isinstance(x, str))
+            self.assertIn("auto-enabled for t2va continuation", notes_text)
+
+    def test_continuing_head_extend_strips_predecessor_carry_and_notes(self):
+        import os
+        import tempfile
+        from unittest import mock
+
+        from comfy.nested_tensor import NestedTensor
+        from h3_continuity import conditioning, latent_handover, nodes, store, timeline as rules, timeline_node
+
+        w, h = 64, 64
+        lw, lh = w // 16, h // 16
+        _, v1, a1 = _make_av_latent(73, h=lh, w=lw, seed=861)
+        _, v2, a2 = _make_av_latent(56, h=lh, w=lw, seed=862)
+        img1 = torch.full((1, h, w, 3), 0.1, dtype=torch.float32)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            seq_name = "ge_cont_head_strip"
+            folder = os.path.join(tmp, seq_name)
+            os.makedirs(folder, exist_ok=True)
+            doc = {
+                "settings": {"width": w, "height": h, "context_frames": 39, "carry_audio": True, "ref_image_size": "match"},
+                "timeline": {
+                    "version": 1,
+                    "continuation_guide": "auto",
+                    "boxes": [
+                        {"id": "b1", "frames": 73, "prompt": "Box 1", "seed": 1, "cut": True},
+                        {"id": "b2", "frames": 56, "prompt": "Box 2", "seed": 2, "cut": False},
+                    ],
+                },
+            }
+            parsed_base = rules.parse(json.dumps(doc["timeline"]))
+            e1 = self._make_entry(
+                1, "b1", 73,
+                rules.layout_key(parsed_base, 0, 39),
+                rules.box_settings(True, "t2va", w, h, 39, True, "match"),
+                context_frames=0, w=w, h=h, exit_motion=9.5,
+            )
+            e2 = self._make_entry(
+                2, "b2", 56,
+                rules.layout_key(parsed_base, 1, 39),
+                rules.box_settings(True, "t2va", w, h, 39, True, "match"),
+                context_frames=0, w=w, h=h, exit_motion=0.2,
+            )
+            store.save_segment(folder, e1, v1, a1, None)
+            store.save_segment(folder, e2, v2, a2, None)
+            store.save_guide_frame(folder, e1, img1)
+            store.write_manifest(folder, {"version": 1, "name": seq_name, "segments": [e1, e2], "takes": []})
+
+            # Attach a head generative_extend spec directly on continuing b2 (cut=False, exact=True) to exercise predecessor carry stripping
+            doc["timeline"]["boxes"][1]["frames"] = 56 + 17
+            doc["timeline"]["boxes"][1]["exact"] = True
+            doc["timeline"]["boxes"][1]["generative_extend"] = {
+                "direction": "head",
+                "generated_new_frames": 17,
+                "previous_rendered_frames": 56,
+                "anchor_context_frames": 39,
+            }
+
+            captured = {}
+
+            def _capture_encode(box_plan, *args, **kwargs):
+                captured["box_plan"] = box_plan
+                captured["kwargs"] = dict(kwargs)
+                tok = timing.tokens_for_frames(box_plan.generated)
+                tks = timing.ticks_for_frames(box_plan.generated)
+                return ([["cond", {}]], {"samples": NestedTensor((
+                    torch.zeros(1, 24, tok, lh, lw), torch.zeros(1, 32, 2, tks)
+                ))})
+
+            class _StubVAE:
+                def decode(self, z):
+                    n = timing.frames_for_tokens(int(z.shape[2]))
+                    return torch.full((n, h, w, 3), 0.5, dtype=torch.float32)
+
+                def encode(self, px):
+                    return torch.zeros((1, 24, timing.tokens_for_frames(int(px.shape[0])), lh, lw))
+
+            def _fake_offgrid(src_v, start, grid_frames, *args, **kwargs):
+                return torch.zeros((1, 24, timing.tokens_for_frames(grid_frames), lh, lw))
+
+            with (
+                mock.patch.object(nodes, "sequences_root", return_value=tmp),
+                mock.patch.object(conditioning, "encode", side_effect=_capture_encode),
+                mock.patch.object(latent_handover, "offgrid_window_video", side_effect=_fake_offgrid),
+            ):
+                out = timeline_node.H3C_Timeline.execute(
+                    name=seq_name, width=w, height=h, context_frames="39", carry_audio=True,
+                    ref_image_size="match", timeline=json.dumps(doc["timeline"]),
+                    clip=object(), vae=_StubVAE(), audio_vae=object(),
+                ).args
+
+            kw = captured["kwargs"]
+            for forbidden in ("carried_video", "exit_motion", "continuation_image", "endpoint_images"):
+                self.assertNotIn(forbidden, kw)
+            notes_text = "\n".join(x for x in out if isinstance(x, str))
+            self.assertNotIn("Continuation guide:", notes_text)
+            self.assertNotIn("9.50", notes_text)
+
+    def test_ge_fallback_preserves_original_memory_args_slots_and_notes(self):
+        import os
+        import tempfile
+        from unittest import mock
+
+        from comfy.nested_tensor import NestedTensor
+        from h3_continuity import conditioning, nodes, store, timeline as rules, timeline_node
+
+        w, h = 64, 64
+        lw, lh = w // 16, h // 16
+        _, v1, a1 = _make_av_latent(73, h=lh, w=lw, seed=871)
+        v1 = torch.full_like(v1, 0.25)
+        img1 = torch.full((1, h, w, 3), 0.15, dtype=torch.float32)
+        img_last = torch.full((1, h, w, 3), 0.85, dtype=torch.float32)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            seq_name = "ge_fallback_preserve"
+            folder = os.path.join(tmp, seq_name)
+            os.makedirs(folder, exist_ok=True)
+            doc = {
+                "settings": {"width": w, "height": h, "context_frames": 39, "carry_audio": True, "ref_image_size": "match"},
+                "timeline": {
+                    "version": 1,
+                    "continuation_guide": "auto",
+                    "boxes": [
+                        {"id": "b1", "frames": 73, "prompt": "Box 1", "seed": 1, "cut": True, "first": "image1"},
+                        {"id": "b2", "frames": 68, "prompt": "Box 2", "seed": 2, "cut": False, "last": "image2", "loop_to_start": True},
+                    ],
+                },
+            }
+            parsed_base = rules.parse(json.dumps(doc["timeline"]))
+            slots_b1 = rules.box_slots(parsed_base, 0, 39)
+            e1 = self._make_entry(
+                1, "b1", 73,
+                rules.layout_key(parsed_base, 0, 39),
+                rules.box_settings(True, slots_b1.mode, w, h, 39, True, "match"),
+                context_frames=0, w=w, h=h, mode=slots_b1.mode, exit_motion=0.2, slots=slots_b1,
+                images={"image1": img1},
+            )
+            store.save_segment(folder, e1, v1, a1, None)
+            store.save_guide_frame(folder, e1, img1)
+            # Omit e2 from disk so ge_active is False and fallback path executes
+            store.write_manifest(folder, {"version": 1, "name": seq_name, "segments": [e1], "takes": []})
+
+            # Attach a generative_extend spec on b2 whose prior latent is missing -> triggers fallback
+            doc["timeline"]["boxes"][1]["frames"] = 68 + 17
+            doc["timeline"]["boxes"][1]["generative_extend"] = {
+                "direction": "head",
+                "generated_new_frames": 17,
+                "previous_rendered_frames": 68,
+                "anchor_context_frames": 39,
+            }
+
+            captured = {}
+
+            def _capture_encode(box_plan, *args, **kwargs):
+                captured["box_plan"] = box_plan
+                captured["kwargs"] = dict(kwargs)
+                tok = timing.tokens_for_frames(box_plan.generated)
+                tks = timing.ticks_for_frames(box_plan.generated)
+                return ([["cond", {}]], {"samples": NestedTensor((
+                    torch.zeros(1, 24, tok, lh, lw), torch.zeros(1, 32, 2, tks)
+                ))})
+
+            with (
+                mock.patch.object(nodes, "sequences_root", return_value=tmp),
+                mock.patch.object(conditioning, "encode", side_effect=_capture_encode),
+            ):
+                out = timeline_node.H3C_Timeline.execute(
+                    name=seq_name, width=w, height=h, context_frames="39", carry_audio=True,
+                    ref_image_size="match", timeline=json.dumps(doc["timeline"]),
+                    clip=object(), vae=object(), audio_vae=object(),
+                    images={"image1": img1, "image2": img_last},
+                ).args
+
+            kw = captured["kwargs"]
+            # Fallback path must preserve original predecessor carry, endpoint_images["last"], continuation notes, and loop note
+            self.assertIn("carried_video", kw)
+            self.assertEqual(kw["exit_motion"], 0.2)
+            self.assertIn("continuation_image", kw)
+            self.assertIn("last", kw.get("endpoint_images") or {})
+            notes_text = "\n".join(x for x in out if isinstance(x, str))
+            self.assertIn("Generative extend fallback:", notes_text)
+            self.assertIn("Continuation guide:", notes_text)
+            self.assertIn("Loop to start:", notes_text)
 
 
 if __name__ == "__main__":

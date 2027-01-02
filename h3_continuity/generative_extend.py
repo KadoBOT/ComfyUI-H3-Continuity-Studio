@@ -1072,8 +1072,10 @@ def _sanitize_anchor_keyframes(
     """Strip video `minimax_keyframes` landing inside frozen anchor ranges without mutating caller inputs.
 
     - Tail extension freezes `[0, anchor_context_frames - 1]`.
-    - Head pre-extend freezes `[generated_new_frames, run_total_frames - 1]` and negative suffix indices such as `-1`.
+    - Head pre-extend freezes `[generated_new_frames, run_total_frames - 1]`, positive out-of-range indices
+      `>= run_total_frames`, and negative suffix indices such as `-1`.
     - Preserves audio-only `cond_audio` keyframes (`latent is None and audio_latent is not None`).
+    - Strips empty `"minimax_keyframes"` (matching `latents.drop_guides_before`) and never aliases caller `meta`.
     """
     if positive is None:
         return None
@@ -1085,7 +1087,8 @@ def _sanitize_anchor_keyframes(
         embedding, meta = item[0], item[1]
         keyframes = meta.get("minimax_keyframes")
         if not keyframes:
-            out.append([embedding, meta])
+            new_meta = {k: v for k, v in meta.items() if k != "minimax_keyframes"}
+            out.append([embedding, new_meta])
             continue
         kept = []
         for kf in keyframes:
@@ -1096,14 +1099,14 @@ def _sanitize_anchor_keyframes(
                 kept.append(kf)
                 continue
             rfi = kf.get("resolved_frame_index")
-            if isinstance(rfi, bool) or not isinstance(rfi, (int, float)):
+            if isinstance(rfi, bool) or not isinstance(rfi, (int, float)) or not math.isfinite(rfi):
                 kept.append(kf)
                 continue
             eff_rfi = (run_total_frames + rfi) if rfi < 0 else rfi
             if direction == "tail":
                 in_frozen = 0 <= eff_rfi < anchor_context_frames
             else:
-                in_frozen = (generated_new_frames <= eff_rfi < run_total_frames) or rfi == -1
+                in_frozen = eff_rfi >= generated_new_frames or rfi == -1
             if not in_frozen:
                 kept.append(kf)
         new_meta = {k: v for k, v in meta.items() if k != "minimax_keyframes"}
