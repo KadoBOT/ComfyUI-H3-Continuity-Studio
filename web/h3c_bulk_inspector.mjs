@@ -1,14 +1,14 @@
 // Multi-clip bulk inspector, attribute clipboard, and Paste Attributes modal.
 // Zero ComfyUI imports so Node DOM tests run directly with tests/web/fake_dom.mjs.
-import * as model from './h3c_timeline_model.mjs?v=0a91e2b5eef3';
-import * as videoLayers from './h3c_layers.mjs?v=0a91e2b5eef3';
-import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
+import * as model from './h3c_timeline_model.mjs?v=178f41e55bf2';
+import * as videoLayers from './h3c_layers.mjs?v=178f41e55bf2';
+import * as tracks from './h3c_tracks.mjs?v=f03e4eec6bae';
 import { setText, syncChildren, ensureFocusStyle } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { bindLabeledControl } from './h3c_a11y.mjs?v=07682f0adb7b';
 import { CLIP_RETIME_COPY, FLF_REFMODS_COPY } from './h3c_copy.mjs?v=57ebc74834cd';
-import { describeContinuityLoraBadge, findContinuityWeight } from './h3c_continuity_weights.mjs?v=83d56831e039';
+import { describeContinuityLoraBadge, findContinuityWeight } from './h3c_continuity_weights.mjs?v=b02ef5521e06';
 import {
   buildLoraChoiceSet,
   createContinuityWeightCatalog,
@@ -19,10 +19,10 @@ import {
   pickNextLoraName,
   resolveLoraOptions,
   syncLoraSelectOptions,
-} from './h3c_lora_controls.mjs?v=a14c7870aa13';
-import { PromptPresetsBar } from './h3c_prompt_presets_bar.mjs?v=d2bc62d20de9';
+} from './h3c_lora_controls.mjs?v=3fd20867034e';
+import { PromptPresetsBar } from './h3c_prompt_presets_bar.mjs?v=8263588df198';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=aba8714b1428';
-import { formatClipSpeedInputValue, parseCustomSpeedInput } from './h3c_retime_controls.mjs?v=22d511d16045';
+import { formatClipSpeedInputValue, parseCustomSpeedInput } from './h3c_retime_controls.mjs?v=5af4d12d9ff2';
 
 const STYLE_ID = 'h3ct-bulk-style';
 const MIXED_SENTINEL = '__h3c_mixed__';
@@ -1571,10 +1571,6 @@ export class BulkInspector {
     this.root.append(head, this.lockBannerEl, this.noticeEl, grid, this.excludedNote);
   }
 
-  destroy() {
-    this._loraCatalog?.destroy?.();
-  }
-
   mountDrawer(hostEl, { open = false } = {}) {
     if (!hostEl) return;
     const isCompact = hostEl === this.compactHost;
@@ -2249,6 +2245,7 @@ export class BulkInspector {
   }
 
   destroy() {
+    this._loraCatalog?.destroy?.();
     this.moodboardBar?.destroy?.();
   }
 }

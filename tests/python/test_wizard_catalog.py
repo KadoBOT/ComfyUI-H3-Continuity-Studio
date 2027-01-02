@@ -171,6 +171,45 @@ class WizardCatalogTests(unittest.TestCase):
             "examples/h3c_reference_all_nodes_studio.json",
         )
 
+    def test_matrix_views_include_storyboard_and_live_mcp_tool_count(self) -> None:
+        views = self.catalog["matrix"]["views"]
+        by_id = {v["id"]: v for v in views}
+        self.assertIn(
+            "storyboard",
+            by_id,
+            "matrix.views in guide/assets/wizard/catalog.json must include the 'storyboard' view",
+        )
+        self.assertIn("mcp_api", by_id, "matrix.views must include 'mcp_api'")
+
+        expected_tools = len(self.mcp_tools)
+        mcp_layout = by_id["mcp_api"]["layout"]
+        match = re.search(r"(\d+)\s+typed\s+h3_\*", mcp_layout)
+        self.assertIsNotNone(
+            match,
+            f"matrix.views['mcp_api']['layout'] must state '<N> typed h3_*' tool count: {mcp_layout!r}",
+        )
+        assert match is not None
+        self.assertEqual(
+            int(match.group(1)),
+            expected_tools,
+            f"matrix.views['mcp_api']['layout'] cites {match.group(1)} tools, but live mcp_adapter defines {expected_tools}",
+        )
+
+        goals_by_id = {g["id"]: g for g in self.catalog["guided"]["goals"]}
+        self.assertIn("ai_automation", goals_by_id, "guided.goals must include 'ai_automation'")
+        ai_subtitle = goals_by_id["ai_automation"]["subtitle"]
+        ai_match = re.search(r"(\d+)\s+typed\s+tools", ai_subtitle)
+        self.assertIsNotNone(
+            ai_match,
+            f"guided.goals['ai_automation']['subtitle'] must state '<N> typed tools' count: {ai_subtitle!r}",
+        )
+        assert ai_match is not None
+        self.assertEqual(
+            int(ai_match.group(1)),
+            expected_tools,
+            f"guided.goals['ai_automation']['subtitle'] cites {ai_match.group(1)} tools, but live mcp_adapter defines {expected_tools}",
+        )
+
     def test_guided_cross_references_are_valid(self) -> None:
         node_ids = {n["id"] for n in self.catalog["nodes"]}
         tool_names = {t["name"] for t in self.catalog["tools"]}

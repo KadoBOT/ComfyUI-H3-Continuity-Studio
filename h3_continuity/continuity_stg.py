@@ -7,7 +7,7 @@ NeurIPS 2024 Autoguidance) via ComfyUI's ``patches_replace["dit"][("double_block
 
 from __future__ import annotations
 
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 import itertools
 import math
 import threading
@@ -17,6 +17,7 @@ import uuid
 import torch
 
 from . import timing
+from .vram_guards import pause_malloc_graph as _pause_malloc_graph
 
 WHO = "H3 Continuation Model"
 STG_MODES = ("context_contrast", "temporal_skip", "hybrid")
@@ -120,7 +121,7 @@ def get_stg_state(model) -> _StgRuntimeState | None:
     return state if isinstance(state, _StgRuntimeState) else None
 
 
-def parse_stg_blocks(text: str) -> tuple[int, ...]:
+def parse_stg_blocks(text: str, *, who: str = WHO) -> tuple[int, ...]:
     """Parse comma/semicolon-separated DiT block indices and inclusive ranges (e.g. ``'28'``, ``'27-29, 32'``)."""
     blocks: set[int] = set()
     for part in str(text if text is not None else "").replace(";", ",").split(","):
@@ -129,7 +130,7 @@ def parse_stg_blocks(text: str) -> tuple[int, ...]:
             continue
         if len(ends) > 2 or not all(end.isdigit() for end in ends):
             raise ValueError(
-                f"{WHO}: cannot read stg_blocks {part.strip()!r}; use block numbers or ranges such as '28' or '28, 32'."
+                f"{who}: cannot read stg_blocks {part.strip()!r}; use block numbers or ranges such as '28' or '28, 32'."
             )
         lo, hi = min(map(int, ends)), max(map(int, ends))
         blocks.update(range(lo, hi + 1))
@@ -268,18 +269,6 @@ def _resolve_video_token_span(
     if expected_total_tok > 0 and seq_len >= expected_total_tok and seq_len % expected_total_tok == 0:
         return 0, seq_len, expected_total_tok, seq_len // expected_total_tok
     return None
-
-
-def _pause_malloc_graph():
-    """Pause ComfyUI's aimdo allocation graph so STG temporary buffers never break or bloat block graphs."""
-    try:
-        import comfy.model_prefetch as cmp  # type: ignore[import-not-found]
-        pause_fn = getattr(cmp, "pause_malloc_graph", None)
-        if callable(pause_fn):
-            return pause_fn()
-    except Exception:
-        pass
-    return nullcontext()
 
 
 def _blend_span_inplace(dst_span: torch.Tensor, src_orig: torch.Tensor, keep: float, chunk_rows: int = 4096) -> None:

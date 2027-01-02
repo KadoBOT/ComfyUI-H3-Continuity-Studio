@@ -12,7 +12,7 @@ import threading
 from safetensors import safe_open
 from safetensors.torch import save_file
 
-from . import atomic_io, audio_tracks, delivery, media, sequence_mastering, stacks, store, timing
+from . import atomic_io, audio_tracks, cut_transitions, delivery, media, sequence_mastering, stacks, store, timing
 from . import timeline as rules
 from .nodes import _kept_manifest_videos, _notify, _prune_video_files, sequence_lock
 
@@ -138,6 +138,17 @@ def _prepare(folder, parsed, manifest, done, soundtrack, *, blend_seams=True):
         items.append([entry, stamps, first, count])
     if soundtrack:
         items.append(["soundtrack", audio_tracks.soundtrack_sources(soundtrack)])
+    ct_fp = cut_transitions.fingerprint_payload(getattr(parsed, "cut_transitions", None))
+    if ct_fp:
+        items.append(["cut_transitions", ct_fp])
+        ct_boxes = {tr["before"] for tr in ct_fp}
+        bridge_suppressed = sorted(
+            bridge["before"]
+            for bridge in getattr(parsed, "all_bridges", ()) or ()
+            if isinstance(bridge, dict) and bridge.get("bypass") is not True and bridge.get("before") in ct_boxes
+        )
+        if bridge_suppressed:
+            items.append(["cut_transition_bridges", bridge_suppressed])
     prefix = "smallest-clip-size-1" if blend_seams else "fast-draft-1"
     fingerprint = hashlib.sha1(json.dumps([prefix, items], sort_keys=True).encode("utf-8")).hexdigest()
     return found, source, len(rendered), fingerprint, ""
@@ -206,27 +217,61 @@ def _build_audio(folder, parsed, source, found, soundtrack, *, clip_protect=True
             parts.append(dict(frames=count, coverage=[cov]))
         wave, rate = audio_tracks.soundtrack_audio(soundtrack, parts)
         return delivery._scale_and_clip_protect(wave, 0.0, clip_protect=clip_protect), rate
-    heard, pieces = _source_audio(folder, source), []
+    tr_by_box = cut_transitions.by_before(getattr(parsed, "cut_transitions", None))
+    active_bridge_boxes = {
+        bridge["before"]
+        for bridge in getattr(parsed, "all_bridges", ()) or ()
+        if isinstance(bridge, dict) and bridge.get("bypass") is not True
+    }
+    part_cut_audio = [None] * len(found)
+    for part_idx in range(1, min(len(found), len(parsed.boxes))):
+        box_id = parsed.boxes[part_idx].id
+        if box_id in active_bridge_boxes:
+            continue
+        tr = tr_by_box.get(box_id)
+        if cut_transitions.is_audio_active(tr):
+            part_cut_audio[part_idx] = {
+                "offset_frames": int(tr.get("audio_offset") or 0),
+                "crossfade_frames": int(tr.get("audio_crossfade") or 0),
+            }
+    has_cut_audio = any(item is not None for item in part_cut_audio)
+    heard, pieces, cut_audio = _source_audio(folder, source), [], []
     idx = 0
     while idx < len(found):
         entry, first, count = found[idx]
+        ca = part_cut_audio[idx]
         if entry is not None:
             sr = entry.get("audio_sample_rate")
             wave = store.load_waveform(folder, entry) if sr else None
             pieces.append((entry, first, count, store.played_frames(entry), wave, sr, False))
+            cut_audio.append(ca)
             idx += 1
             continue
         run_start, run_count = first, count
+        can_extend = (ca is None) and (idx + 1 >= len(found) or part_cut_audio[idx + 1] is None)
         idx += 1
-        while idx < len(found) and found[idx][0] is None and found[idx][1] == run_start + run_count:
+        while (can_extend and idx < len(found) and found[idx][0] is None
+               and found[idx][1] == run_start + run_count
+               and part_cut_audio[idx] is None
+               and (idx + 1 >= len(found) or part_cut_audio[idx + 1] is None)):
             run_count += found[idx][2]
             idx += 1
         if heard is not None:
             waveform, rate = heard
-            wave = waveform[:, timing.sample_at_frame(run_start, rate):timing.sample_at_frame(run_start + run_count, rate)]
-            pieces.append((None, 0, run_count, None, wave, rate, True))
+            if has_cut_audio:
+                if ca is not None:
+                    pieces.append((None, run_start, run_count, None, waveform, rate, True))
+                else:
+                    wave = waveform[:, timing.sample_at_frame(run_start, rate):]
+                    pieces.append((None, 0, run_count, None, wave, rate, True))
+            else:
+                wave = waveform[:, timing.sample_at_frame(run_start, rate):timing.sample_at_frame(run_start + run_count, rate)]
+                pieces.append((None, 0, run_count, None, wave, rate, True))
         else:
             pieces.append((None, 0, run_count, None, None, None, True))
+        cut_audio.append(ca)
+    if has_cut_audio:
+        return media.assemble_entry_audio(pieces, cut_audio=cut_audio)
     return media.assemble_entry_audio(pieces)
 
 
@@ -272,12 +317,28 @@ def _encode_partial(folder, name, parsed, source, found, rendered_count, fingerp
                 "fps": overlap_meta.get("fps") or (entry.get("video") or {}).get("fps") or timing.FPS,
                 "color_space": overlap_meta.get("color_space") or (entry.get("video") or {}).get("color_space") or "sRGB",
             }
+    tr_by_box = cut_transitions.by_before(getattr(parsed, "cut_transitions", None))
+    part_visual_tr = [None] * len(found)
+    for part_idx in range(1, min(len(found), len(parsed.boxes))):
+        tr = tr_by_box.get(parsed.boxes[part_idx].id)
+        if cut_transitions.is_visual_active(tr):
+            part_visual_tr[part_idx] = {
+                "type": tr["type"],
+                "frames": int(tr["frames"]),
+                "direction": tr.get("direction", "left"),
+            }
     source_path = os.path.join(folder, source["file"])
-    windows, merged_seams, window_part_indices = [], [], []
+    windows, merged_seams, merged_transitions, window_part_indices = [], [], [], []
     for part_idx, ((entry, first, count), seam) in enumerate(zip(found, seams)):
+        visual_tr = part_visual_tr[part_idx]
         if entry is None:
             start, frames = media.window_at_fps(first, count, None)
-            if (windows and seam is None and windows[-1][0] == source_path
+            can_coalesce = (
+                visual_tr is None
+                and (part_idx == 0 or part_visual_tr[part_idx - 1] is None)
+                and (part_idx + 1 >= len(found) or part_visual_tr[part_idx + 1] is None)
+            )
+            if (windows and seam is None and can_coalesce and windows[-1][0] == source_path
                     and windows[-1][2] is not None and frames is not None
                     and windows[-1][1] + windows[-1][2] == start):
                 prev_path, prev_start, prev_frames = windows[-1]
@@ -285,11 +346,13 @@ def _encode_partial(folder, name, parsed, source, found, rendered_count, fingerp
                 continue
             windows.append((source_path, start, frames))
             merged_seams.append(seam)
+            merged_transitions.append(visual_tr)
             window_part_indices.append(part_idx)
         else:
             windows.append((os.path.join(folder, entry["video"]["file"]),
                             *media.window_at_fps(first, count, entry["video"].get("fps"))))
             merged_seams.append(seam)
+            merged_transitions.append(visual_tr)
             window_part_indices.append(part_idx)
     kwargs = {}
     if temporary is not None:
@@ -298,6 +361,8 @@ def _encode_partial(folder, name, parsed, source, found, rendered_count, fingerp
         kwargs["preset"] = preset
     if blend_seams and any(item is not None for item in merged_seams):
         kwargs["seams"] = merged_seams
+    if any(item is not None for item in merged_transitions):
+        kwargs["transitions"] = merged_transitions
     from . import timeline as _rules
     has_grades = parsed is not None and _rules.has_active_color_grades(parsed)
     if sequence_mastering.is_video_active(opts) or has_grades:

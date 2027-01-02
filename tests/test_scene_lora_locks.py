@@ -622,6 +622,9 @@ class SceneLoRAPerAnchorLockTests(unittest.TestCase):
             fill_value=1.0,
             created="2026-12-30T12:00:01",
         )
+        # Exercise dynamic manifest re-resolution (legacy H3C_Continue path); prepared Timeline
+        # segments with scene_lora_source fail closed on unarchived take replacement.
+        seg.scene_lora_source = None
         model = _make_dummy_model()
         model_key = scene_lora.base_model_identity_key(model, blocks="24")
         stamp_a = store.latent_stamp(seq_dir, entry_a)
@@ -775,6 +778,9 @@ class SceneLoRAPerAnchorLockTests(unittest.TestCase):
             fill_value=1.0,
             created="2026-12-30T12:00:01",
         )
+        # Exercise dynamic manifest re-resolution (legacy H3C_Continue path); prepared Timeline
+        # segments with scene_lora_source fail closed on unarchived take replacement.
+        seg.scene_lora_source = None
         model = _make_dummy_model()
         model_key = scene_lora.base_model_identity_key(model, blocks="24")
         stamp_a = store.latent_stamp(seq_dir, entry_a)
@@ -1277,6 +1283,414 @@ class SceneLoRAPerAnchorLockTests(unittest.TestCase):
             self.assertEqual(scene_lora._ANCHOR_LOCKS, {})
         with scene_lora._ANCHOR_ROOT_LOCKS_GUARD:
             self.assertEqual(scene_lora._ANCHOR_ROOT_LOCKS, {})
+
+    def test_load_models_gpu_interrupt_and_oom_propagate_call_soft_empty_cache_and_write_no_cache(self):
+        class _InterruptProcessingException(Exception):
+            pass
+
+        for label, exc_factory in (
+            ("interrupt", lambda: _InterruptProcessingException("user cancelled")),
+            ("oom", lambda: torch.cuda.OutOfMemoryError("simulated CUDA OOM")),
+        ):
+            with self.subTest(case=label):
+                seq_dir = os.path.join(self.tmpdir, f"seq_load_fail_{label}")
+                _, seg = _write_root_segment(seq_dir)
+                cuda_dev = types.SimpleNamespace(type="cuda")
+                model = _make_dummy_model(load_device=cuda_dev)
+
+                soft_empty_calls = 0
+
+                def fake_load_models_gpu(models, **kwargs):
+                    raise exc_factory()
+
+                def fake_soft_empty_cache():
+                    nonlocal soft_empty_calls
+                    soft_empty_calls += 1
+
+                fake_cmm = types.ModuleType("comfy.model_management")
+                fake_cmm.load_models_gpu = fake_load_models_gpu
+                fake_cmm.soft_empty_cache = fake_soft_empty_cache
+                fake_comfy = types.ModuleType("comfy")
+                fake_comfy.model_management = fake_cmm
+
+                expected_exc = type(exc_factory())
+                with (
+                    mock.patch.dict(sys.modules, {"comfy": fake_comfy, "comfy.model_management": fake_cmm}),
+                    mock.patch.object(scene_lora, "adapt_scene_lora") as mock_adapt,
+                ):
+                    with self.assertRaises(expected_exc):
+                        scene_lora.get_or_adapt_scene_lora(model, seg, rank=4, steps=2, blocks="24")
+
+                mock_adapt.assert_not_called()
+                self.assertEqual(soft_empty_calls, 1)
+                anchors_dir = os.path.join(seq_dir, scene_lora.ANCHORS_DIR)
+                self.assertFalse(os.path.exists(anchors_dir))
+                with scene_lora._ANCHOR_LOCKS_GUARD:
+                    self.assertEqual(scene_lora._ANCHOR_LOCKS, {})
+
+    def test_partial_comfy_model_management_stub_without_load_or_interrupt_succeeds(self):
+        seq_dir = os.path.join(self.tmpdir, "seq_partial_cmm")
+        _, seg = _write_root_segment(seq_dir)
+        cuda_dev = types.SimpleNamespace(type="cuda")
+        model = _make_dummy_model(load_device=cuda_dev)
+
+        soft_empty_calls = 0
+
+        def fake_soft_empty_cache():
+            nonlocal soft_empty_calls
+            soft_empty_calls += 1
+
+        fake_cmm = types.ModuleType("comfy.model_management")
+        fake_cmm.soft_empty_cache = fake_soft_empty_cache
+        fake_comfy = types.ModuleType("comfy")
+        fake_comfy.model_management = fake_cmm
+
+        def fake_adapt(*args, **kwargs):
+            return _make_dummy_adapter(rank=kwargs.get("rank", 4), metadata=kwargs.get("metadata"))
+
+        with (
+            mock.patch.dict(sys.modules, {"comfy": fake_comfy, "comfy.model_management": fake_cmm}),
+            mock.patch.object(scene_lora, "adapt_scene_lora", side_effect=fake_adapt),
+        ):
+            adapter, cache_path, was_cached = scene_lora.get_or_adapt_scene_lora(
+                model, seg, rank=4, steps=2, blocks="24"
+            )
+
+        self.assertFalse(was_cached)
+        self.assertTrue(os.path.isfile(cache_path))
+        self.assertEqual(adapter.rank, 4)
+        self.assertEqual(soft_empty_calls, 1)
+
+    def test_interrupt_before_gpu_load_aborts_before_load_models_gpu_and_adapt(self):
+        class _InterruptProcessingException(Exception):
+            pass
+
+        seq_dir = os.path.join(self.tmpdir, "seq_pre_load_interrupt")
+        _, seg = _write_root_segment(seq_dir)
+        cuda_dev = types.SimpleNamespace(type="cuda")
+        model = _make_dummy_model(load_device=cuda_dev)
+
+        load_calls = 0
+
+        def fake_load_models_gpu(models, **kwargs):
+            nonlocal load_calls
+            load_calls += 1
+
+        def fake_throw_if_interrupted():
+            raise _InterruptProcessingException("interrupted before load")
+
+        fake_cmm = types.ModuleType("comfy.model_management")
+        fake_cmm.load_models_gpu = fake_load_models_gpu
+        fake_cmm.soft_empty_cache = lambda: None
+        fake_cmm.throw_exception_if_processing_interrupted = fake_throw_if_interrupted
+        fake_comfy = types.ModuleType("comfy")
+        fake_comfy.model_management = fake_cmm
+
+        with (
+            mock.patch.dict(sys.modules, {"comfy": fake_comfy, "comfy.model_management": fake_cmm}),
+            mock.patch.object(scene_lora, "adapt_scene_lora") as mock_adapt,
+        ):
+            with self.assertRaises(_InterruptProcessingException):
+                scene_lora.get_or_adapt_scene_lora(model, seg, rank=4, steps=2, blocks="24")
+
+        self.assertEqual(load_calls, 0)
+        mock_adapt.assert_not_called()
+        self.assertFalse(os.path.exists(os.path.join(seq_dir, scene_lora.ANCHORS_DIR)))
+        with scene_lora._ANCHOR_LOCKS_GUARD:
+            self.assertEqual(scene_lora._ANCHOR_LOCKS, {})
+
+    def test_interrupt_stops_adapt_scene_lora_and_feature_ttt_early_and_cleans_up_hooks_and_grads(self):
+        class _InterruptProcessingException(Exception):
+            pass
+
+        class _RunnableTinyDiT(torch.nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.latents_dim = 24
+                self.patch_size = (1, 2, 2)
+                attn = torch.nn.Module()
+                attn.qkv_proj = torch.nn.Linear(24, 24, bias=False)
+                attn.out_proj = torch.nn.Linear(24, 24, bias=False)
+                block = torch.nn.Module()
+                block.attn = attn
+                self.blocks = torch.nn.ModuleList(
+                    [block if i == 24 else torch.nn.Module() for i in range(25)]
+                )
+                self.forward_calls = 0
+
+            def forward(self, x, ts, ctx, transformer_options=None):
+                self.forward_calls += 1
+                b, c, t, h, w = x.shape
+                flat = x.permute(0, 2, 3, 4, 1).reshape(-1, c)
+                attn = self.blocks[24].attn
+                out = attn.out_proj(attn.qkv_proj(flat))
+                return out.reshape(b, t, h, w, c).permute(0, 4, 1, 2, 3)
+
+        x_root = torch.randn((1, 24, 3, 4, 4), generator=torch.Generator("cpu").manual_seed(17))
+
+        # 1. Autograd path (`adapt_scene_lora`): interrupt after 1 forward pass, verify hooks removed & requires_grad restored.
+        dm_autograd = _RunnableTinyDiT()
+        orig_grad_flags = [p.requires_grad for p in dm_autograd.parameters()]
+        self.assertTrue(all(orig_grad_flags))
+
+        def interrupt_after_first_autograd_forward():
+            if dm_autograd.forward_calls >= 1:
+                raise _InterruptProcessingException("stop autograd TTT")
+
+        fake_cmm = types.ModuleType("comfy.model_management")
+        fake_cmm.throw_exception_if_processing_interrupted = interrupt_after_first_autograd_forward
+        fake_comfy = types.ModuleType("comfy")
+        fake_comfy.model_management = fake_cmm
+
+        with mock.patch.dict(sys.modules, {"comfy": fake_comfy, "comfy.model_management": fake_cmm}):
+            with self.assertRaises(_InterruptProcessingException):
+                scene_lora.adapt_scene_lora(
+                    dm_autograd,
+                    x_root,
+                    rank=2,
+                    steps=4,
+                    blocks="24",
+                    targets="attn",
+                    num_strata=2,
+                    max_tokens=2,
+                    spatial_crop=4,
+                    seed=17,
+                )
+
+        # Stopped after the first stratum forward pass instead of running all 4 steps * 2 strata (+ evals).
+        self.assertEqual(dm_autograd.forward_calls, 1)
+        self.assertEqual(len(dm_autograd.blocks[24].attn.qkv_proj._forward_hooks), 0)
+        self.assertEqual(len(dm_autograd.blocks[24].attn.out_proj._forward_hooks), 0)
+        self.assertEqual([p.requires_grad for p in dm_autograd.parameters()], orig_grad_flags)
+
+        # 2. Feature-TTT path (`_adapt_scene_lora_feature_ttt`): interrupt between clean and noisy probe passes.
+        dm_feat = _RunnableTinyDiT()
+        resolved = scene_lora.resolve_target_modules(dm_feat, "24", "attn")
+        probes = scene_lora._build_stratified_probes(
+            x_root,
+            patch_size=(1, 2, 2),
+            sigma_range=(0.25, 0.75),
+            num_strata=2,
+            max_tokens=2,
+            spatial_crop=4,
+            seed=17,
+            device=torch.device("cpu"),
+        )
+        ctx = scene_lora._build_default_context(dm_feat, torch.device("cpu"), torch.float32)
+
+        def interrupt_after_clean_probe():
+            if dm_feat.forward_calls >= 1:
+                raise _InterruptProcessingException("stop feature TTT")
+
+        fake_cmm.throw_exception_if_processing_interrupted = interrupt_after_clean_probe
+        with mock.patch.dict(sys.modules, {"comfy": fake_comfy, "comfy.model_management": fake_cmm}):
+            with self.assertRaises(_InterruptProcessingException):
+                scene_lora._adapt_scene_lora_feature_ttt(
+                    dm_feat,
+                    resolved,
+                    probes,
+                    rank=2,
+                    eff_alpha=2.0,
+                    steps=4,
+                    lr=2e-3,
+                    weight_decay=1e-3,
+                    seed=17,
+                    device=torch.device("cpu"),
+                    ctx_tensor=ctx,
+                    ttt_topts={},
+                )
+
+        # Stopped right after the first clean probe pass (before noisy probe or second stratum).
+        self.assertEqual(dm_feat.forward_calls, 1)
+        self.assertEqual(len(dm_feat.blocks[24].attn.qkv_proj._forward_hooks), 0)
+        self.assertEqual(len(dm_feat.blocks[24].attn.out_proj._forward_hooks), 0)
+
+    def test_prepared_segment_concurrent_archival_resolves_archived_take_while_unarchived_overwrite_fails_closed(self):
+        # 1. Concurrent archival: take A is archived into takes/ and replaced by take B while caller waits on lock.
+        #    Prepared Timeline segment (scene_lora_source set) must follow take A into takes/ and train on take A (1.0).
+        seq_arch = os.path.join(self.tmpdir, "seq_prepared_concurrent_archive")
+        entry_a, seg_a = _write_root_segment(
+            seq_arch,
+            box_id="b1",
+            seed=101,
+            fill_value=1.0,
+            created="2026-12-30T12:00:01",
+        )
+        self.assertIsNotNone(seg_a.scene_lora_source)
+        model = _make_dummy_model()
+        model_key = scene_lora.base_model_identity_key(model, blocks="24")
+        stamp_a = store.latent_stamp(seq_arch, entry_a)
+        lock_path_a, _ = scene_lora.scene_anchor_path(
+            seq_arch, "b1", stamp_a, rank=4, steps=2, blocks="24", model_key=model_key
+        )
+
+        holder_acquired = threading.Event()
+        release_holder = threading.Event()
+        caller_waiting = threading.Event()
+
+        def hold_lock():
+            with scene_lora._anchor_lock(lock_path_a):
+                holder_acquired.set()
+                self.assertTrue(release_holder.wait(timeout=5.0))
+
+        orig_anchor_lock = scene_lora._anchor_lock
+
+        def wrapped_lock(path):
+            if scene_lora._normalize_anchor_lock_key(path) == scene_lora._normalize_anchor_lock_key(lock_path_a):
+                caller_waiting.set()
+            return orig_anchor_lock(path)
+
+        seen_x_roots: list[torch.Tensor] = []
+
+        def fake_adapt(diffusion_model, x_root, **kwargs):
+            seen_x_roots.append(x_root.detach().clone())
+            return _make_dummy_adapter(rank=kwargs.get("rank", 4), value=0.5, metadata=kwargs.get("metadata"))
+
+        res_arch: dict = {}
+        err_arch: list[BaseException] = []
+
+        def run_arch():
+            try:
+                res_arch["out"] = scene_lora.get_or_adapt_scene_lora(model, seg_a, rank=4, steps=2, blocks="24")
+            except BaseException as exc:
+                err_arch.append(exc)
+
+        holder = threading.Thread(target=hold_lock)
+        holder.start()
+        self.assertTrue(holder_acquired.wait(timeout=3.0))
+        try:
+            with (
+                mock.patch.object(scene_lora, "_anchor_lock", side_effect=wrapped_lock),
+                mock.patch.object(scene_lora, "adapt_scene_lora", side_effect=fake_adapt),
+            ):
+                caller = threading.Thread(target=run_arch)
+                caller.start()
+                self.assertTrue(caller_waiting.wait(timeout=3.0))
+
+                norm_a = scene_lora._normalize_anchor_lock_key(lock_path_a)
+                wait_ev = threading.Event()
+                for _ in range(200):
+                    with scene_lora._ANCHOR_LOCKS_GUARD:
+                        entry = scene_lora._ANCHOR_LOCKS.get(norm_a)
+                        if entry is not None and entry.refs >= 2:
+                            break
+                    wait_ev.wait(0.005)
+                else:
+                    self.fail("Caller never waited on lock_path_a")
+
+                # Archive take A under takes/ and overwrite active seg_0001 with take B (fill_value=2.0).
+                with nodes.sequence_lock(seq_arch):
+                    arch_rel = "takes/2026-12-30_12-00-01"
+                    arch_dir = os.path.join(seq_arch, arch_rel)
+                    os.makedirs(arch_dir, exist_ok=True)
+                    shutil.copy2(store._latent_path(seq_arch, entry_a), store._latent_path(arch_dir, entry_a))
+                    _write_root_segment(
+                        seq_arch,
+                        box_id="b1",
+                        seed=202,
+                        fill_value=2.0,
+                        created="2026-12-30T12:00:02",
+                        mtime_ns=stamp_a[0] + 1_000_000_000,
+                    )
+
+                release_holder.set()
+                holder.join(timeout=5.0)
+                caller.join(timeout=5.0)
+        finally:
+            release_holder.set()
+            holder.join(timeout=5.0)
+
+        self.assertEqual(err_arch, [])
+        self.assertEqual(len(seen_x_roots), 1)
+        self.assertTrue(torch.allclose(seen_x_roots[0], torch.full_like(seen_x_roots[0], 1.0)))
+        _, saved_path, was_cached = res_arch["out"]
+        self.assertFalse(was_cached)
+        self.assertTrue(os.path.isfile(saved_path))
+
+        # 2. Concurrent unarchived overwrite: take A is replaced in place without archiving.
+        #    Prepared Timeline segment must fail closed with ValueError and never call adapt_scene_lora.
+        seq_over = os.path.join(self.tmpdir, "seq_prepared_concurrent_overwrite")
+        entry_o1, seg_o1 = _write_root_segment(
+            seq_over,
+            box_id="b1",
+            seed=101,
+            fill_value=1.0,
+            created="2026-12-30T12:00:01",
+        )
+        stamp_o1 = store.latent_stamp(seq_over, entry_o1)
+        lock_path_o1, _ = scene_lora.scene_anchor_path(
+            seq_over, "b1", stamp_o1, rank=4, steps=2, blocks="24", model_key=model_key
+        )
+
+        holder_acquired2 = threading.Event()
+        release_holder2 = threading.Event()
+        caller_waiting2 = threading.Event()
+
+        def hold_lock2():
+            with scene_lora._anchor_lock(lock_path_o1):
+                holder_acquired2.set()
+                self.assertTrue(release_holder2.wait(timeout=5.0))
+
+        def wrapped_lock2(path):
+            if scene_lora._normalize_anchor_lock_key(path) == scene_lora._normalize_anchor_lock_key(lock_path_o1):
+                caller_waiting2.set()
+            return orig_anchor_lock(path)
+
+        err_over: list[BaseException] = []
+
+        def run_over():
+            try:
+                scene_lora.get_or_adapt_scene_lora(model, seg_o1, rank=4, steps=2, blocks="24")
+            except BaseException as exc:
+                err_over.append(exc)
+
+        holder2 = threading.Thread(target=hold_lock2)
+        holder2.start()
+        self.assertTrue(holder_acquired2.wait(timeout=3.0))
+        try:
+            with (
+                mock.patch.object(scene_lora, "_anchor_lock", side_effect=wrapped_lock2),
+                mock.patch.object(scene_lora, "adapt_scene_lora") as spy_adapt,
+            ):
+                caller2 = threading.Thread(target=run_over)
+                caller2.start()
+                self.assertTrue(caller_waiting2.wait(timeout=3.0))
+
+                norm_o1 = scene_lora._normalize_anchor_lock_key(lock_path_o1)
+                wait_ev2 = threading.Event()
+                for _ in range(200):
+                    with scene_lora._ANCHOR_LOCKS_GUARD:
+                        entry = scene_lora._ANCHOR_LOCKS.get(norm_o1)
+                        if entry is not None and entry.refs >= 2:
+                            break
+                    wait_ev2.wait(0.005)
+                else:
+                    self.fail("Caller never waited on lock_path_o1")
+
+                with nodes.sequence_lock(seq_over):
+                    _write_root_segment(
+                        seq_over,
+                        box_id="b1",
+                        seed=202,
+                        fill_value=2.0,
+                        created="2026-12-30T12:00:02",
+                        mtime_ns=stamp_o1[0] + 1_000_000_000,
+                    )
+
+                release_holder2.set()
+                holder2.join(timeout=5.0)
+                caller2.join(timeout=5.0)
+                spy_adapt.assert_not_called()
+        finally:
+            release_holder2.set()
+            holder2.join(timeout=5.0)
+
+        self.assertEqual(len(err_over), 1)
+        self.assertIsInstance(err_over[0], ValueError)
+        self.assertIn("prepare the Timeline again", str(err_over[0]))
+        self.assertFalse(os.path.exists(os.path.join(seq_over, scene_lora.ANCHORS_DIR)))
+        with scene_lora._ANCHOR_LOCKS_GUARD:
+            self.assertEqual(scene_lora._ANCHOR_LOCKS, {})
 
 
 if __name__ == "__main__":
