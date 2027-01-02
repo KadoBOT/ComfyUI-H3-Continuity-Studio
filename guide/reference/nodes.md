@@ -295,6 +295,7 @@ Streaming scene-aware continuous latent master exporter (`H3C_ExportContinuousLa
 | `export_stems`, `stem_format` | bool, combo, advanced | Export aligned lossless audio stems (`wav` or `flac`) alongside the continuous movie. |
 | `export_subtitles`, `subtitle_format`, `subtitle_source`, `subtitle_include_speakers`, `burn_in_captions` | bool, combo, advanced | Paired `.srt`/`.vtt` sidecar export and streaming per-frame Pillow caption burn-in when a timeline is supplied. |
 | `in_frame`, `out_frame` | int, advanced | Frame-accurate `[in_frame, out_frame)` range export (`-1` = full sequence). |
+| `timeline` | string, optional, advanced | Optional Timeline JSON for paired `.srt`/`.vtt` subtitle sidecars and burned-in captions (default `""`; required when `export_subtitles` or `burn_in_captions` is enabled on an unlinked standalone node). |
 
 When triggered from Studio with a timeline containing clip `speed` or `reverse` edits, preflight warns that retiming is ignored by raw latent decoding and continuous export fails closed unless `allow_ignored_edits=True` is explicitly confirmed.
 

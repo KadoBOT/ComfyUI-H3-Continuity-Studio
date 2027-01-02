@@ -6122,6 +6122,16 @@
           },
           "link": null,
           "shape": 7
+        },
+        {
+          "localized_name": "timeline",
+          "name": "timeline",
+          "type": "STRING",
+          "widget": {
+            "name": "timeline"
+          },
+          "link": null,
+          "shape": 7
         }
       ],
       "outputs": [
@@ -6177,7 +6187,8 @@
         false,
         false,
         -1,
-        -1
+        -1,
+        ""
       ],
       "widgets_values_named": {
         "name": "lantern_harbor_demo",
@@ -6215,7 +6226,8 @@
         "subtitle_include_speakers": false,
         "burn_in_captions": false,
         "in_frame": -1,
-        "out_frame": -1
+        "out_frame": -1,
+        "timeline": ""
       }
     },
     {

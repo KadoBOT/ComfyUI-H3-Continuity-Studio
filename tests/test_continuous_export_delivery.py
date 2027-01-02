@@ -422,11 +422,22 @@ class ContinuousExportDeliveryAndRetimingTest(unittest.TestCase):
             "burn_in_captions",
             "in_frame",
             "out_frame",
+            "timeline",
         )
         for field in required_delivery_inputs:
             self.assertIn(field, input_ids, f"Missing schema input {field!r}")
+        self.assertEqual(input_ids[-1], "timeline")
 
-        # Valid combinations pass validate_inputs
+        valid_tl_json = json.dumps({
+            "version": 1,
+            "boxes": [{"id": "box_1", "frames": 39, "prompt": "harbor dusk"}],
+        })
+        edited_tl_json = json.dumps({
+            "version": 1,
+            "boxes": [{"id": "box_1", "frames": 39, "prompt": "harbor dawn"}],
+        })
+
+        # Valid combinations pass validate_inputs (including linked timeline=None)
         self.assertIs(
             H3C_ExportContinuousLatent.validate_inputs(
                 name="demo",
@@ -446,6 +457,49 @@ class ContinuousExportDeliveryAndRetimingTest(unittest.TestCase):
             ),
             True,
         )
+        self.assertIs(
+            H3C_ExportContinuousLatent.validate_inputs(
+                name="demo",
+                export_subtitles=True,
+                burn_in_captions=True,
+                timeline=valid_tl_json,
+            ),
+            True,
+        )
+        self.assertIs(
+            H3C_ExportContinuousLatent.validate_inputs(
+                name="demo",
+                export_subtitles=False,
+                burn_in_captions=False,
+                timeline="",
+            ),
+            True,
+        )
+
+        # Explicitly empty / whitespace unlinked timeline rejected when subtitles or captions are enabled
+        err_empty_sub = H3C_ExportContinuousLatent.validate_inputs(
+            name="demo", export_subtitles=True, timeline=""
+        )
+        self.assertIsInstance(err_empty_sub, str)
+        self.assertIn("timeline", err_empty_sub)
+
+        err_ws_burn = H3C_ExportContinuousLatent.validate_inputs(
+            name="demo", burn_in_captions=True, timeline="   \n\t "
+        )
+        self.assertIsInstance(err_ws_burn, str)
+        self.assertIn("timeline", err_ws_burn)
+
+        # Invalid timeline JSON or non-string timeline is rejected
+        err_bad_tl = H3C_ExportContinuousLatent.validate_inputs(
+            name="demo", timeline="{not valid json"
+        )
+        self.assertIsInstance(err_bad_tl, str)
+
+        err_non_str_tl = H3C_ExportContinuousLatent.validate_inputs(
+            name="demo", timeline=123
+        )
+        self.assertIsInstance(err_non_str_tl, str)
+        self.assertIn("timeline", err_non_str_tl)
 
         # Invalid combinations are rejected via delivery.resolve_delivery_spec
         err_container = H3C_ExportContinuousLatent.validate_inputs(
@@ -476,12 +530,16 @@ class ContinuousExportDeliveryAndRetimingTest(unittest.TestCase):
         self.assertIs(H3C_ExportContinuousLatent.validate_inputs(codec="H.264", audio_format="flac"), True)
         self.assertIs(H3C_ExportContinuousLatent.validate_inputs(loudness_preset="custom"), True)
         self.assertIs(H3C_ExportContinuousLatent.validate_inputs(in_frame=10), True)
+        self.assertIs(
+            H3C_ExportContinuousLatent.validate_inputs(export_subtitles=True, burn_in_captions=True, timeline=None),
+            True,
+        )
         err_auto_flac = H3C_ExportContinuousLatent.validate_inputs(
             codec="H.264", container="auto", audio_format="flac"
         )
         self.assertIsInstance(err_auto_flac, str)
 
-        # fingerprint_inputs includes resolved delivery key (including non-default CRF)
+        # fingerprint_inputs includes resolved delivery key (including non-default CRF) and timeline hash
         with tempfile.TemporaryDirectory() as tmp:
             seq_root = os.path.join(tmp, "h3_sequences")
             folder = os.path.join(seq_root, "fp_seq")
@@ -501,8 +559,40 @@ class ContinuousExportDeliveryAndRetimingTest(unittest.TestCase):
                 self.assertNotEqual(fp_default_1, fp_range)
                 self.assertNotEqual(fp_loud, fp_range)
 
+                fp_tl_1 = H3C_ExportContinuousLatent.fingerprint_inputs("fp_seq", timeline=valid_tl_json)
+                fp_tl_1_padded = H3C_ExportContinuousLatent.fingerprint_inputs("fp_seq", timeline=f"  {valid_tl_json}\n")
+                fp_tl_2 = H3C_ExportContinuousLatent.fingerprint_inputs("fp_seq", timeline=edited_tl_json)
+                self.assertNotEqual(fp_default_1, fp_tl_1)
+                self.assertEqual(fp_tl_1, fp_tl_1_padded)
+                self.assertNotEqual(fp_tl_1, fp_tl_2)
+
+                fp_tl_linked = H3C_ExportContinuousLatent.fingerprint_inputs("fp_seq", timeline=None)
+                self.assertTrue(math.isnan(fp_tl_linked))
+
                 fp_bad = H3C_ExportContinuousLatent.fingerprint_inputs("fp_seq", in_frame=40, out_frame=10)
                 self.assertTrue(math.isnan(fp_bad))
+
+            # execute forwards timeline to export_continuous_latent
+            with (
+                mock.patch.object(self.continuous_decode, "sequences_root", return_value=seq_root),
+                mock.patch.object(
+                    self.continuous_decode,
+                    "export_continuous_latent",
+                    return_value=("/tmp/out.mp4", "ok"),
+                ) as mock_export,
+            ):
+                H3C_ExportContinuousLatent.execute(
+                    name="fp_seq",
+                    vae=object(),
+                    crf=16,
+                    codec="auto",
+                    audio_normalize="raw",
+                    export_subtitles=True,
+                    burn_in_captions=True,
+                    timeline=valid_tl_json,
+                )
+                mock_export.assert_called_once()
+                self.assertEqual(mock_export.call_args.kwargs["timeline"], valid_tl_json)
 
     # ------------------------------------------------------------------
     # Requirement 3: routes._continuous_export_preflight_sync forwarding

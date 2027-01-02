@@ -7,6 +7,7 @@ follow public ideas from ComfyUI-MiniMaxH3-PrefixStream (MIT) and sfumato-ai/tel
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import logging
 import math
@@ -2304,6 +2305,9 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
                              tooltip="Inclusive start frame for range export (-1 = full sequence)."),
                 io.Int.Input("out_frame", default=-1, min=-1, max=10000000, optional=True, advanced=True,
                              tooltip="Exclusive end frame for range export (-1 = full sequence)."),
+                io.String.Input("timeline", default="", multiline=True, optional=True, advanced=True,
+                                tooltip="Optional Timeline JSON for subtitle sidecars and burned-in captions "
+                                        "(connect H3C_Timeline or paste Timeline JSON)."),
             ],
             outputs=[
                 io.String.Output(display_name="video_path"),
@@ -2341,6 +2345,7 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
         burn_in_captions=False,
         in_frame=-1,
         out_frame=-1,
+        timeline="",
         **kwargs,
     ):
         if (
@@ -2349,6 +2354,8 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
             or last_segment is None
             or output_suffix is None
             or vae_calibrator_strength is None
+            or timeline is None
+            or not isinstance(timeline, str)
             or isinstance(first_segment, bool)
             or isinstance(last_segment, bool)
             or isinstance(vae_calibrator_strength, bool)
@@ -2417,7 +2424,9 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
         )
         if disk_cache._is_nan(cal_fp):
             return float("nan")
-        return (manifest_fp, first, last, tuple(stamps), safe_suffix, cal_strength, cal_fp, dkey_fp)
+        trimmed_timeline = timeline.strip()
+        timeline_fp = hashlib.sha256(trimmed_timeline.encode("utf-8")).hexdigest() if trimmed_timeline else ""
+        return (manifest_fp, first, last, tuple(stamps), safe_suffix, cal_strength, cal_fp, dkey_fp, timeline_fp)
 
     @classmethod
     def validate_inputs(
@@ -2457,6 +2466,7 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
         burn_in_captions=None,
         in_frame=None,
         out_frame=None,
+        timeline=None,
         **kwargs,
     ):
         checks = [
@@ -2526,6 +2536,20 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
                 checks.append("H3 Export Continuous Latent: output_suffix must be a string.")
             else:
                 checks.append(validation.validate_callable(_sanitize_suffix, output_suffix))
+        if timeline is not None:
+            if not isinstance(timeline, str):
+                checks.append(
+                    validation.validate_timeline_json(timeline, rules.parse, node="H3 Export Continuous Latent")
+                )
+            elif timeline.strip():
+                checks.append(
+                    validation.validate_timeline_json(timeline, rules.parse, node="H3 Export Continuous Latent")
+                )
+            elif bool(export_subtitles) or bool(burn_in_captions):
+                checks.append(
+                    "H3 Export Continuous Latent: timeline JSON is required when "
+                    "export_subtitles or burn_in_captions is enabled."
+                )
         if validation.first_error(*checks) is True:
             delivery_params = _node_delivery_params(
                 profile=profile,
@@ -2614,6 +2638,7 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
         burn_in_captions=False,
         in_frame=-1,
         out_frame=-1,
+        timeline="",
     ) -> io.NodeOutput:
         folder = store.sequence_dir(sequences_root(), name)
         seq_name = os.path.basename(folder)
@@ -2672,6 +2697,7 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
             burn_in_captions=params["burn_in_captions"],
             in_frame=params.get("in_frame"),
             out_frame=params.get("out_frame"),
+            timeline=timeline,
             audio_core_ticks=audio_core_ticks,
             audio_halo_ticks=audio_halo_ticks,
             loop_trim=loop_trim,
