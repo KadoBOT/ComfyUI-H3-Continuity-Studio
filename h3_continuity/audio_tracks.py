@@ -371,6 +371,17 @@ def clip_spans_on_output(clips, full_parts, *, output_offset_sec=0.0):
 
 def _render_clip_windows(wave, rate, clip, windows, range_first, range_last, span_start, span_end, target):
     """Sample each output window and apply its clip mix envelope in clip-elapsed source time."""
+    active = []
+    for window in windows:
+        win_start_sample = round(window['start'] * rate)
+        win_end_sample = round((window['start'] + window['duration']) * rate)
+        seg_first = max(range_first, win_start_sample)
+        seg_last = min(range_last, win_end_sample)
+        if seg_last > seg_first:
+            active.append((window, seg_first, seg_last))
+    if not active:
+        return
+
     clip_src_start = float(clip.get('source_start', 0.0) or 0.0)
     raw_dur = clip.get('duration')
     clip_dur = float(raw_dur) if isinstance(raw_dur, (int, float)) and type(raw_dur) is not bool and float(raw_dur) > 0.0 else None
@@ -380,15 +391,8 @@ def _render_clip_windows(wave, rate, clip, windows, range_first, range_last, spa
     volume_keyframes = clip.get('volume_keyframes')
     placement = clip.get('sample_clock')
     src = dict(waveform=wave, sample_rate=rate)
-    clip_buf = torch.zeros_like(target)
-    wrote = False
-    for window in windows:
-        win_start_sample = round(window['start'] * rate)
-        win_end_sample = round((window['start'] + window['duration']) * rate)
-        seg_first = max(range_first, win_start_sample)
-        seg_last = min(range_last, win_end_sample)
-        if seg_last <= seg_first:
-            continue
+
+    def _render_window(window, seg_first, seg_last):
         win_chunk = samples(src, [window], seg_first, seg_last, placement)
         win_src_elapsed = float(window['source_start']) - clip_src_start
         is_rev = bool(window.get('reverse'))
@@ -396,7 +400,7 @@ def _render_clip_windows(wave, rate, clip, windows, range_first, range_last, spa
             source_offset_sec = win_src_elapsed + (float(window['start']) + float(window['duration']) - span_end)
         else:
             source_offset_sec = win_src_elapsed - (float(window['start']) - span_start)
-        win_chunk = delivery.apply_clip_mix_envelope(
+        return delivery.apply_clip_mix_envelope(
             win_chunk,
             rate,
             window_start_sec=seg_first / float(rate),
@@ -410,10 +414,18 @@ def _render_clip_windows(wave, rate, clip, windows, range_first, range_last, spa
             reverse=is_rev,
             keyframe_duration_sec=clip_dur,
         )
-        clip_buf[:, seg_first - range_first : seg_last - range_first] = win_chunk
-        wrote = True
-    if wrote:
-        target += clip_buf
+
+    if len(active) == 1:
+        window, seg_first, seg_last = active[0]
+        target[:, seg_first - range_first : seg_last - range_first] += _render_window(window, seg_first, seg_last)
+        return
+
+    buf_first = min(seg_first for _, seg_first, _ in active)
+    buf_last = max(seg_last for _, _, seg_last in active)
+    clip_buf = target.new_zeros((target.shape[0], buf_last - buf_first))
+    for window, seg_first, seg_last in active:
+        clip_buf[:, seg_first - buf_first : seg_last - buf_first] = _render_window(window, seg_first, seg_last)
+    target[:, buf_first - range_first : buf_last - range_first] += clip_buf
 
 
 def place(clips, sources, parts, *, loop_wrap=False, movie_offset=0, clip_spans=None):
