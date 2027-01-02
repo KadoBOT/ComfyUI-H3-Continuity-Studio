@@ -272,16 +272,21 @@ export function hasContinuingSecondClip(timelineState) {
 }
 
 export function applyModelPreflightToChecklist(state, report, { reason = null } = {}) {
-  if (reason === 'resolved') {
-    return completeChecklistStep(state, 'checkModels');
+  if (!report || typeof report !== 'object') {
+    return normalizeChecklistState(state);
+  }
+  const checkedCount = Number(report.checkedCount ?? 0);
+  if (!(checkedCount > 0)) {
+    return normalizeChecklistState(state);
   }
   if (
-    report
-    && report.ok === true
+    report.ok === true
     && !report.unavailable
     && (report.missing == null || (Array.isArray(report.missing) && report.missing.length === 0))
-    && (report.checkedCount === undefined || Number(report.checkedCount) > 0)
   ) {
+    return completeChecklistStep(state, 'checkModels');
+  }
+  if (reason === 'resolved' && report.ok !== false && !report.unavailable) {
     return completeChecklistStep(state, 'checkModels');
   }
   return normalizeChecklistState(state);
@@ -303,7 +308,17 @@ export function applyTimelineToChecklist(
 }
 
 export function applyExportSuccessToChecklist(state, status = null) {
-  if (status && status.ok === false) return normalizeChecklistState(state);
+  if (
+    status
+    && (
+      status.ok === false
+      || status.export_error
+      || status.video_export?.error
+      || status.delivery_video?.error
+    )
+  ) {
+    return normalizeChecklistState(state);
+  }
   return completeChecklistStep(state, 'exportVideo');
 }
 

@@ -599,7 +599,29 @@ async def timeline_sample_sequence(request):
         return web.json_response({"ok": False, "error": "H3 Timeline: sequence name is required"}, status=400)
     try:
         seq_name = store.validate_name(raw_name)
-        folder = store.sequence_dir(continuity.sequences_root(), seq_name)
+        seq_root = continuity.sequences_root()
+        folder = store.sequence_dir(seq_root, seq_name)
+        root_real = os.path.realpath(seq_root)
+        folder_real = os.path.realpath(folder)
+        if os.path.commonpath([root_real, folder_real]) != root_real or folder_real == root_real:
+            raise ValueError("H3 Timeline: sequence folder escapes sequences root")
+        raw_boxes = body.get("boxes")
+        if raw_boxes is not None:
+            if not isinstance(raw_boxes, list):
+                raise ValueError("H3 Timeline: sample sequence boxes must be a list")
+            seen_box_ids = set()
+            for idx, item in enumerate(raw_boxes):
+                if not isinstance(item, dict):
+                    raise ValueError(f"H3 Timeline: sample sequence box entry at index {idx} must be an object")
+                if "id" in item or "box_id" in item:
+                    raw_val = item.get("id") if "id" in item else item.get("box_id")
+                    box_id = "" if raw_val is None else str(raw_val).strip()
+                    if not box_id or not _BOX_ID_RE.fullmatch(box_id):
+                        raise ValueError(f"H3 Timeline: invalid clip ID {box_id!r}")
+                    if box_id in seen_box_ids:
+                        raise ValueError(f"H3 Timeline: duplicate clip ID {box_id!r}")
+                    seen_box_ids.add(box_id)
+            sample_sequence.validate_sample_boxes(raw_boxes)
     except ValueError as exc:
         return web.json_response({"ok": False, "error": str(exc)}, status=400)
     if takes.busy(folder):

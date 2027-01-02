@@ -137,7 +137,7 @@ function setupStudioDom() {
 
 setupStudioDom();
 
-const { Studio } = await import('../../web/h3c_studio.mjs?v=210324746369');
+const { Studio } = await import('../../web/h3c_studio.mjs?v=f58d18c5384d');
 const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs?v=5f246534825b');
 const { TimelineHistory } = await import('../../web/h3c_history.mjs?v=a95ce4ce3274');
 const { parseJSON, stringifyJSON } = await import('../../web/h3c_project.mjs?v=13b1a5354f5a');
@@ -291,11 +291,14 @@ test('Try Sample Sequence populates two H3-aligned procedural clips and First-Se
   assert.equal(studio.checklistStepRows.clip2.row.dataset.done, 'false');
   assert.equal(studio.checklistStepRows.exportVideo.row.dataset.done, 'false');
 
-  // Collapse & dismiss persist across reload in localStorage
+  // Collapse & dismiss persist across reload in localStorage, aria-controls wired, focus moves to toggle btn
+  assert.equal(studio.checklistCollapseBtn.getAttribute('aria-controls'), studio.checklistStepsEl.id);
+  assert.ok(studio.checklistStepsEl.id);
   studio.checklistCollapseBtn.click();
   assert.equal(studio.checklistStepsEl.hidden, true);
   studio.checklistDismissBtn.click();
   assert.equal(studio.onboardingChecklistEl.hidden, true);
+  assert.equal(document.activeElement, studio.checklistToggleBtn);
   assert.ok(storage.get('h3c.onboardingChecklist.v1'));
 
   const reloadedStudio = new Studio();
@@ -306,4 +309,242 @@ test('Try Sample Sequence populates two H3-aligned procedural clips and First-Se
   reloadedStudio.checklistToggleBtn.click();
   assert.equal(reloadedStudio.onboardingChecklistEl.hidden, false);
   assert.equal(reloadedStudio.checklistStepsEl.hidden, false);
+});
+
+test('non-empty timeline requires confirmation, sets active takes strictly after undoStep, and undo restores clips + activeTakes', async () => {
+  setupStudioDom();
+  const studio = new Studio();
+  const events = [];
+  let stored = JSON.stringify({
+    version: 1,
+    prompt: '',
+    boxes: [{ id: 'real1', frames: 56, prompt: 'Existing real shot', seed: 9, cut: false }],
+  });
+  let currentActiveTakes = { real1: '2027-01-01T00:00:00.000000' };
+  let status = { ok: true, message: '', boxes: [{ id: 'real1', status: 'done' }] };
+  let sampleCalls = 0;
+
+  const host = {
+    read: () => stored,
+    write: (text) => { stored = text; },
+    context: () => 39,
+    settings: () => ({ width: 512, height: 288, context_frames: 39 }),
+    connected: () => ({ images: [], audios: [], videos: [], video_audios: [] }),
+    viewUrl: (file) => `/view?filename=${file.filename}`,
+    watch: () => ({ running: false }),
+    runningBox: () => null,
+    title: () => 'Real Project',
+    titleOf: (id) => id,
+    sequenceName: () => 'real_project',
+    changed() {},
+    story: () => null,
+    node: { id: 2, widgets: [], inputs: [] },
+    hasVideo: () => true,
+    hasTextGenerator: () => false,
+    hasTextAi: () => false,
+    aiSettingsChecked: () => true,
+    setActiveTake: (boxId, created) => {
+      events.push(`setActiveTake:${boxId}`);
+      currentActiveTakes = { ...currentActiveTakes, [boxId]: created };
+    },
+    createSampleSequence: async ({ boxes }) => {
+      sampleCalls += 1;
+      events.push('createSampleSequence');
+      return {
+        ok: true,
+        cached: false,
+        sample_demo: true,
+        clips: [
+          { box_id: boxes[0].id, seed: boxes[0].seed, frames: 56, fps: 24, source_name: 'Sample Demo · Clip 1 (Procedural)', entry: { created: '2027-01-01T00:00:01.000000' } },
+          { box_id: boxes[1].id, seed: boxes[1].seed, frames: 51, fps: 24, source_name: 'Sample Demo · Clip 2 (Procedural)', entry: { created: '2027-01-01T00:00:02.000000' } },
+        ],
+      };
+    },
+    refresh: async () => { editor.setStatus(status); },
+  };
+  const editor = new TimelineEditor(host);
+  host.editor = editor;
+  document.body.append(editor.root);
+  host.history = new TimelineHistory({
+    read: () => ({ timeline: parseJSON(stored), settings: {}, activeTakes: { ...currentActiveTakes } }),
+    identity: () => 'real-project',
+    apply: (value) => {
+      stored = stringifyJSON(value.timeline);
+      currentActiveTakes = { ...(value.activeTakes ?? {}) };
+      editor.load();
+    },
+    notify: () => {},
+    group: () => null,
+    flush: () => {},
+  });
+  host.undoStep = () => {
+    events.push('undoStep');
+    host.history.capture();
+  };
+  editor.setStatus(status);
+  studio.open(host);
+
+  // 1. Cancel confirm dialog -> timeline untouched
+  const cancelPromise = studio.loadSampleSequence();
+  const cancelDialog = document.body.querySelectorAll('dialog').find((d) => d.open);
+  assert.ok(cancelDialog, 'Confirm dialog should open for non-empty timeline');
+  const cancelBtn = cancelDialog.querySelectorAll('button').find((b) => b.textContent === 'Cancel');
+  assert.ok(cancelBtn);
+  cancelBtn.click();
+  assert.equal(await cancelPromise, false);
+  assert.equal(sampleCalls, 0);
+  assert.equal(editor.state.boxes.length, 1);
+  assert.equal(editor.state.boxes[0].id, 'real1');
+
+  // 2. Confirm dialog -> replaces clips, sets activeTakes AFTER undoStep, and undo restores original
+  const confirmPromise = studio.loadSampleSequence();
+  const confirmDialog = document.body.querySelectorAll('dialog').find((d) => d.open);
+  assert.ok(confirmDialog);
+  const confirmBtn = confirmDialog.querySelectorAll('button').find((b) => b.textContent === 'Load sample');
+  assert.ok(confirmBtn);
+  confirmBtn.click();
+  assert.equal(await confirmPromise, true);
+  assert.equal(sampleCalls, 1);
+  assert.equal(editor.state.boxes.length, 2);
+
+  const firstUndoIdx = events.indexOf('undoStep');
+  const firstSetActiveIdx = events.findIndex((e) => e.startsWith('setActiveTake:'));
+  assert.ok(firstUndoIdx >= 0 && firstSetActiveIdx > firstUndoIdx, `Expected setActiveTake strictly after undoStep, got: ${JSON.stringify(events)}`);
+
+  // Undo restores original timeline AND original activeTakes snapshot
+  host.history.undo();
+  assert.equal(editor.state.boxes.length, 1);
+  assert.equal(editor.state.boxes[0].id, 'real1');
+  assert.deepEqual(currentActiveTakes, { real1: '2027-01-01T00:00:00.000000' });
+});
+
+test('host and project switches isolate _checklistClip1Baseline and reset sample progress without leaking', async () => {
+  setupStudioDom();
+  const studio = new Studio();
+  const { host: hostA, editor: editorA } = makeBlankHost();
+  studio.open(hostA);
+
+  await studio.loadSampleSequence();
+  await studio._runChecklistStepAction('checkModels');
+  editorA.state.boxes[0].prompt = 'Edited sample prompt';
+  studio.refresh();
+  studio.onVideoBuildSuccess({ ok: true });
+  assert.equal(studio.checklistProgressEl.textContent, '4/4 complete');
+
+  // Switch to an unrelated real project host that happens to have the same first box ID ('sample1')
+  let storedB = JSON.stringify({
+    version: 1,
+    prompt: '',
+    boxes: [{ id: 'sample1', frames: 56, prompt: 'Completely different real project prompt', seed: 99, cut: false }],
+  });
+  const hostB = {
+    read: () => storedB,
+    write: (text) => { storedB = text; },
+    context: () => 39,
+    settings: () => ({ width: 512, height: 288, context_frames: 39 }),
+    connected: () => ({ images: [], audios: [], videos: [], video_audios: [] }),
+    viewUrl: (file) => `/view?filename=${file.filename}`,
+    watch: () => ({ running: false }),
+    runningBox: () => null,
+    title: () => 'Other Project',
+    titleOf: (id) => id,
+    sequenceName: () => 'other_project',
+    changed() {},
+    story: () => null,
+    node: { id: 99, widgets: [], inputs: [] },
+    hasVideo: () => true,
+    hasTextGenerator: () => false,
+    hasTextAi: () => false,
+    aiSettingsChecked: () => true,
+  };
+  const editorB = new TimelineEditor(hostB);
+  hostB.editor = editorB;
+  document.body.append(editorB.root);
+  editorB.setStatus({ ok: true, message: '', boxes: [{ id: 'sample1', status: 'next' }] });
+
+  studio.open(hostB);
+
+  // checkModels preserved, sample clip steps reset, and Clip 1 NOT falsely marked edited despite same box ID!
+  assert.equal(studio.checklistStepRows.checkModels.row.dataset.done, 'true');
+  assert.equal(studio.checklistStepRows.clip1.row.dataset.done, 'false');
+  assert.equal(studio.checklistStepRows.clip2.row.dataset.done, 'false');
+  assert.equal(studio.checklistStepRows.exportVideo.row.dataset.done, 'false');
+});
+
+test('checkedCount === 0 does not complete Step 1 and shows a clear notice toast', async () => {
+  setupStudioDom();
+  const studio = new Studio();
+  const { host } = makeBlankHost();
+  const toasts = [];
+  studio.showStatusToast = (msg) => { toasts.push(msg); };
+  host.recheckModelPreflight = async () => ({ ok: true, unavailable: false, missing: [], checkedCount: 0 });
+  studio.open(host);
+
+  await studio._runChecklistStepAction('checkModels');
+  assert.equal(studio.checklistStepRows.checkModels.row.dataset.done, 'false');
+  assert.equal(toasts.length, 1);
+  assert.match(toasts[0], /No model loaders/i);
+  assert.doesNotMatch(toasts[0], /All required workflow models are installed/i);
+});
+
+test('async background buildVideo completion (building: true -> false) auto-advances Step 4 only when error-free', () => {
+  setupStudioDom();
+  const studio = new Studio();
+  const { host } = makeBlankHost();
+  studio.open(host);
+
+  // Simulate background build starting (building: true) -> Step 4 must remain false
+  let wasBuilding = false;
+  const applyStatusTransition = (status) => {
+    const isBuilding = Boolean(
+      status?.video_export?.building
+      || status?.full_video_building
+      || status?.partial_video_building
+      || status?.preview_video_building
+      || status?.delivery_video?.building,
+    );
+    const hasErr = Boolean(
+      status?.ok === false
+      || status?.export_error
+      || status?.video_export?.error
+      || status?.delivery_video?.error,
+    );
+    if (isBuilding) {
+      wasBuilding = true;
+    } else if (wasBuilding) {
+      wasBuilding = false;
+      if (status?.ok && !hasErr) studio.onVideoBuildSuccess(status);
+    }
+  };
+
+  applyStatusTransition({ ok: true, video_export: { building: true } });
+  assert.equal(studio.checklistStepRows.exportVideo.row.dataset.done, 'false');
+
+  // Background build fails with export_error -> Step 4 must remain false
+  applyStatusTransition({ ok: true, export_error: 'encoder crashed', video_export: { building: false, error: 'encoder crashed' } });
+  assert.equal(studio.checklistStepRows.exportVideo.row.dataset.done, 'false');
+
+  // Background build starts again and finishes cleanly -> Step 4 completes!
+  applyStatusTransition({ ok: true, video_export: { building: true } });
+  assert.equal(studio.checklistStepRows.exportVideo.row.dataset.done, 'false');
+  applyStatusTransition({ ok: true, video_export: { building: false, ready: true } });
+  assert.equal(studio.checklistStepRows.exportVideo.row.dataset.done, 'true');
+});
+
+test('attached API project disables starterSampleBtn and checklist Step 4 export cleanly', async () => {
+  setupStudioDom();
+  const studio = new Studio();
+  const { host } = makeBlankHost();
+  host.projectAttached = true;
+  const toasts = [];
+  studio.showStatusToast = (msg) => { toasts.push(msg); };
+  studio.open(host);
+
+  assert.equal(studio.starterSampleBtn.disabled, true);
+  assert.equal(studio.checklistStepRows.exportVideo.actionBtn.disabled, true);
+  assert.equal(await studio.loadSampleSequence(), false);
+
+  await studio._runChecklistStepAction('exportVideo');
+  assert.equal(toasts.length, 1);
+  assert.match(toasts[0], /attached/i);
 });

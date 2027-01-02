@@ -82,18 +82,28 @@ test('checklist defaults, persistence, collapse, dismiss, and corrupt-storage fa
 test('checklist steps auto-advance on preflight, clip 1 edit/play, clip 2 continue/join, and export', () => {
   let state = createDefaultChecklistState();
 
-  // Step 1: unavailable or missing models should NOT complete checkModels
+  // Step 1: unavailable, missing, null, or 0-loader preflight should NOT complete checkModels
   state = applyModelPreflightToChecklist(state, { ok: false, missing: [{ nodeId: '1' }], checkedCount: 2 });
   assert.equal(state.steps.checkModels, false);
   state = applyModelPreflightToChecklist(state, { ok: true, unavailable: true, checkedCount: 0 });
+  assert.equal(state.steps.checkModels, false);
+  state = applyModelPreflightToChecklist(state, { ok: true, unavailable: false, missing: [], checkedCount: 0 });
+  assert.equal(state.steps.checkModels, false);
+  state = applyModelPreflightToChecklist(state, { ok: true, unavailable: false, missing: [], checkedCount: 0 }, { reason: 'resolved' });
+  assert.equal(state.steps.checkModels, false);
+  state = applyModelPreflightToChecklist(state, null, { reason: 'resolved' });
   assert.equal(state.steps.checkModels, false);
 
   // Valid preflight pass completes Step 1
   state = applyModelPreflightToChecklist(state, { ok: true, unavailable: false, missing: [], checkedCount: 4 });
   assert.equal(state.steps.checkModels, true);
 
-  // Also test 'resolved' reason
-  const resolvedState = applyModelPreflightToChecklist(createDefaultChecklistState(), null, { reason: 'resolved' });
+  // 'resolved' reason completes Step 1 when checkedCount > 0
+  const resolvedState = applyModelPreflightToChecklist(
+    createDefaultChecklistState(),
+    { ok: true, unavailable: false, missing: [], checkedCount: 2 },
+    { reason: 'resolved' },
+  );
   assert.equal(resolvedState.steps.checkModels, true);
 
   // Step 2: prompt edit OR Clip 1 playback completes clip1
@@ -117,8 +127,12 @@ test('checklist steps auto-advance on preflight, clip 1 edit/play, clip 2 contin
   state = applyTimelineToChecklist(state, { boxes: [{ id: 'c1' }, { id: 'c2', cut: false }] });
   assert.equal(state.steps.clip2, true);
 
-  // Step 4: failed export does not complete, succeeded export does
+  // Step 4: failed export or export_error does not complete, succeeded export does
   state = applyExportSuccessToChecklist(state, { ok: false, error: 'failed' });
+  assert.equal(state.steps.exportVideo, false);
+  state = applyExportSuccessToChecklist(state, { ok: true, export_error: 'mux failed' });
+  assert.equal(state.steps.exportVideo, false);
+  state = applyExportSuccessToChecklist(state, { ok: true, video_export: { error: 'ffmpeg failed' } });
   assert.equal(state.steps.exportVideo, false);
   state = applyExportSuccessToChecklist(state, { ok: true });
   assert.equal(state.steps.exportVideo, true);

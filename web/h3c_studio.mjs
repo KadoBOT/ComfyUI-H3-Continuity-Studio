@@ -60,7 +60,7 @@ import {
   saveChecklistState,
   setChecklistCollapsed,
   setChecklistDismissed,
-} from './h3c_onboarding_checklist.mjs?v=f644320ba9b7';
+} from './h3c_onboarding_checklist.mjs?v=c277322cd656';
 import {
   KEYMAP_PRESETS,
   SHORTCUT_MODE_OPTIONS,
@@ -4216,7 +4216,7 @@ export class Studio {
 
   syncModelPreflight(
     report = this.host?.modelPreflightState?.() ?? this.host?.modelPreflight ?? null,
-    { reason = null } = {},
+    { reason = null, resolvedReport = null } = {},
   ) {
     if (!this.preflightBanner) return;
     const hadFocus = Boolean(
@@ -4250,7 +4250,7 @@ export class Studio {
         this.announcer?.announce('Model preflight notice dismissed.', { politeness: 'polite' });
       }
       if (reason === 'resolved' || report?.ok === true) {
-        this.onModelPreflightResult?.(report, { reason });
+        this.onModelPreflightResult?.(report ?? resolvedReport, { reason });
       }
       if (hadFocus) {
         const fallback = this.root?.querySelector?.('button:not([hidden]):not([disabled])') ?? this.root;
@@ -5401,6 +5401,7 @@ export class Studio {
     this.closeGrabFrameMenu?.({ restoreFocus: false });
     this._lastCheckpoints = [];
     this._grabFrameToken = (this._grabFrameToken ?? 0) + 1;
+    this._resetChecklistProjectContext(host);
     this._grabFrameBusy = false;
     this._userToggledBackend = null;
     this.inspectorTarget = {kind: 'clip', box: host.editor?.box?.()?.id ?? null};
@@ -6281,6 +6282,7 @@ export class Studio {
         this.setReferencesVisible(innerWidth >= 900 && caps.showReferencesSidebarDefault, { user: false });
       }
     }
+    this._resetChecklistProjectContext(host);
     if (page != null || !remembered) this.setPage(page ?? 'box', {link});
     if (opening && !remembered) this.setInspectorVisible(innerWidth >= 900);
     if (!['box', 'cast'].includes(this.page) && (page != null || !remembered)) {
@@ -15303,10 +15305,16 @@ export class Studio {
     const aiReady = this._hasStarterAi();
     const hasCast = this._hasStarterCastContext();
     const readOnly = Boolean(this.host?.editor?.readOnly?.length);
+    const attached = this._isProjectAttached();
     const boxCount = this.host?.editor?.state?.boxes?.length ?? 0;
     const mobile = Boolean(this.mobileMedia?.matches);
     const isSample = isSampleDemoTimeline(this.host?.editor?.state);
-    if (this.starterSampleBtn) this.starterSampleBtn.disabled = readOnly || Boolean(this._sampleSequenceLoading);
+    if (this.starterSampleBtn) {
+      this.starterSampleBtn.disabled = readOnly || attached || Boolean(this._sampleSequenceLoading);
+      this.starterSampleBtn.title = attached
+        ? 'Sample sequence demo is unavailable while an API project is attached.'
+        : 'Load a 2-clip procedural sample sequence to test playback, trims, and joins immediately';
+    }
     if (this.starterClipBtn) this.starterClipBtn.disabled = readOnly;
     if (this.sampleDemoBanner) this.sampleDemoBanner.hidden = !isSample;
     if (this.sampleDemoReplaceBtn) this.sampleDemoReplaceBtn.disabled = readOnly;
@@ -15395,6 +15403,8 @@ export class Studio {
   _buildOnboardingChecklist() {
     this._checklistState = loadChecklistState();
     this._checklistClip1Baseline = null;
+    this._checklistProjectKey = null;
+    this._checklistWasSampleDemo = false;
     this._sampleSequenceLoading = false;
 
     const section = el('section', 'h3cx-checklist');
@@ -15407,18 +15417,22 @@ export class Studio {
     this.checklistProgressEl = el('span', 'h3cx-checklist-progress', '0/4 done');
     titleWrap.append(title, this.checklistProgressEl);
 
+    const stepsEl = el('div', 'h3cx-checklist-steps');
+    stepsEl.id = 'h3cx-onboarding-checklist-steps';
+    stepsEl.setAttribute('role', 'list');
+
     const controls = el('div', 'h3cx-checklist-controls');
     this.checklistCollapseBtn = button('Collapse', 'Collapse or expand the First-Sequence Checklist', () => {
       this._setChecklistState(setChecklistCollapsed(this._checklistState, !this._checklistState.collapsed));
     }, 'h3cx-checklist-collapse');
+    this.checklistCollapseBtn.setAttribute('aria-controls', stepsEl.id);
     this.checklistDismissBtn = button('Dismiss', 'Hide the First-Sequence Checklist (reopen anytime from the header)', () => {
       this._setChecklistState(setChecklistDismissed(this._checklistState, true));
+      this.checklistToggleBtn?.focus?.({ preventScroll: true });
     }, 'h3cx-checklist-dismiss');
     controls.append(this.checklistCollapseBtn, this.checklistDismissBtn);
     head.append(titleWrap, controls);
 
-    const stepsEl = el('div', 'h3cx-checklist-steps');
-    stepsEl.setAttribute('role', 'list');
     this.checklistStepRows = {};
     for (const def of CHECKLIST_STEP_DEFS) {
       const row = el('div', 'h3cx-checklist-step');
@@ -15476,6 +15490,7 @@ export class Studio {
       );
     }
     const boxes = this.host?.editor?.state?.boxes ?? [];
+    const attached = this._isProjectAttached();
     for (const def of CHECKLIST_STEP_DEFS) {
       const entry = this.checklistStepRows?.[def.id];
       if (!entry) continue;
@@ -15485,6 +15500,12 @@ export class Studio {
       setText(entry.badge, isDone ? '✓' : String(def.number));
       if (def.id === 'clip2' && entry.actionBtn) {
         setText(entry.actionBtn, boxes.length >= 2 ? (def.inspectActionLabel || def.actionLabel) : def.actionLabel);
+      }
+      if (def.id === 'exportVideo' && entry.actionBtn) {
+        entry.actionBtn.disabled = attached;
+        entry.actionBtn.title = attached
+          ? 'Video export is unavailable while an API project is attached.'
+          : def.hint;
       }
     }
   }
@@ -15524,8 +15545,32 @@ export class Studio {
     if (next !== this._checklistState) this._setChecklistState(next);
   }
 
+  _isProjectAttached(host = this.host) {
+    return Boolean(host?.project || host?.editor?.host?.projectAttached === true);
+  }
+
+  _currentChecklistProjectKey(host = this.host) {
+    if (!host) return null;
+    const projectId = host.projectStore?.projectId ?? host.node?.properties?.h3c_project_id ?? '';
+    const seqName = typeof host.sequenceName === 'function' ? String(host.sequenceName() ?? '') : '';
+    const nodeId = host.node?.id != null ? String(host.node.id) : '';
+    return `${projectId}|${seqName}|${nodeId}`;
+  }
+
+  _resetChecklistProjectContext(host = this.host) {
+    const prevWasSample = Boolean(this._checklistWasSampleDemo);
+    const nextIsSample = isSampleDemoTimeline(host?.editor?.state);
+    this._checklistClip1Baseline = null;
+    this._checklistProjectKey = this._currentChecklistProjectKey(host);
+    this._checklistWasSampleDemo = nextIsSample;
+    if (prevWasSample && !nextIsSample) {
+      this._resetChecklistForNewSequence();
+    }
+  }
+
   _resetChecklistForNewSequence() {
     this._checklistClip1Baseline = null;
+    this._checklistWasSampleDemo = false;
     const next = resetClipStepsForNewSequence(this._checklistState ?? loadChecklistState());
     this._setChecklistState(next);
   }
@@ -15534,6 +15579,21 @@ export class Studio {
     const editor = this.host?.editor;
     const state = editor?.state;
     const boxes = Array.isArray(state?.boxes) ? state.boxes : [];
+    const projectKey = this._currentChecklistProjectKey(this.host);
+    const isSample = isSampleDemoTimeline(state);
+
+    if (this._checklistProjectKey !== null && projectKey !== this._checklistProjectKey) {
+      this._checklistClip1Baseline = null;
+      if (this._checklistWasSampleDemo && !isSample) {
+        this._resetChecklistForNewSequence();
+      }
+    } else if (this._checklistWasSampleDemo && !isSample) {
+      this._checklistClip1Baseline = null;
+      this._resetChecklistForNewSequence();
+    }
+    this._checklistProjectKey = projectKey;
+    this._checklistWasSampleDemo = isSample;
+
     const firstBox = boxes[0] ?? null;
     let clip1PromptEdited = false;
     if (firstBox) {
@@ -15563,9 +15623,14 @@ export class Studio {
       if (typeof this.host?.recheckModelPreflight === 'function') {
         try {
           const report = await this.host.recheckModelPreflight({ retry: false });
-          if (report?.ok) {
-            this.onModelPreflightResult(report, { reason: 'resolved' });
-            this.showStatusToast?.('All required workflow models are installed.');
+          if (report?.ok && !report?.unavailable) {
+            const checkedCount = Number(report.checkedCount ?? 0);
+            if (checkedCount > 0) {
+              this.onModelPreflightResult(report, { reason: 'resolved' });
+              this.showStatusToast?.('All required workflow models are installed.');
+            } else {
+              this.showStatusToast?.('No model loaders are connected in this workflow yet. Connect MiniMax H3 loaders to verify models.');
+            }
           }
         } catch (error) {
           this._showRecoveryError?.('Could not check models', error);
@@ -15598,13 +15663,17 @@ export class Studio {
       return;
     }
     if (stepId === 'exportVideo') {
+      if (this._isProjectAttached()) {
+        this.showStatusToast?.('Video export is unavailable while an API project is attached.');
+        return;
+      }
       this.openExportDialog?.({ tab: 'video' });
     }
   }
 
   async loadSampleSequence() {
     const editor = this.host?.editor;
-    if (!editor || editor.readOnly?.length || this._sampleSequenceLoading) return false;
+    if (!editor || editor.readOnly?.length || this._isProjectAttached() || this._sampleSequenceLoading) return false;
     const isBlank = isStarterBlankTimeline(editor.state, (item) => editor?.statusOf?.(item));
     const isAlreadySample = isSampleDemoTimeline(editor.state);
     if (!isBlank && !isAlreadySample) {
@@ -15677,6 +15746,8 @@ export class Studio {
       this._checklistClip1Baseline = firstBox
         ? { id: firstBox.id, prompt: String(firstBox.prompt ?? '').trim() }
         : null;
+      this._checklistWasSampleDemo = true;
+      this._checklistProjectKey = this._currentChecklistProjectKey(this.host);
 
       editor.commit?.();
       this.host?.undoStep?.();
@@ -15699,7 +15770,7 @@ export class Studio {
       this._sampleSequenceLoading = false;
       if (this.starterSampleBtn) {
         setText(this.starterSampleBtn, 'Try Sample Sequence');
-        this.starterSampleBtn.disabled = Boolean(this.host?.editor?.readOnly?.length);
+        this.starterSampleBtn.disabled = Boolean(this.host?.editor?.readOnly?.length) || this._isProjectAttached();
       }
     }
   }

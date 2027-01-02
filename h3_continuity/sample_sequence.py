@@ -7,9 +7,9 @@ purely on CPU using PyAV and NumPy — zero binary media in git and zero GPU/mod
 from __future__ import annotations
 
 import datetime
-import json
 import math
 import os
+import re
 import shutil
 import tempfile
 import threading
@@ -29,6 +29,7 @@ SAMPLE_AUDIO_RATE = 48000  # 48000 / 40 Hz = 1200 samples per tick (exact)
 SAMPLE_AUDIO_CHANNELS = 2
 SAMPLE_AUDIO_SAMPLES_PER_TICK = SAMPLE_AUDIO_RATE // timing.AUDIO_TICKS_PER_SECOND
 SAMPLE_CACHE_DIRNAME = ".sample_sequence_cache"
+_BOX_ID_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,128}$")
 
 # MiniMax H3 domain grid:
 # - Clip 1 (fresh): 17k + 5 frames -> 17*3 + 5 = 56 frames (93 ticks @ 40 Hz)
@@ -409,6 +410,45 @@ def _next_created(manifest: dict) -> tuple[datetime.datetime, str]:
         return now, now.isoformat(timespec="microseconds")
 
 
+def validate_sample_boxes(boxes: list[dict] | None, clip_specs: tuple[dict, ...] = SAMPLE_CLIP_SPECS) -> list[dict]:
+    """Validate optional caller-supplied `boxes` list and return normalized `(box_id, seed)` specs."""
+    if boxes is not None and not isinstance(boxes, list):
+        raise ValueError("H3 Timeline: sample sequence boxes must be a list")
+    requested_boxes = boxes if isinstance(boxes, list) else []
+
+    seen_box_ids: set[str] = set()
+    # First validate every caller-supplied entry (even if more entries were passed).
+    for idx, req in enumerate(requested_boxes):
+        if not isinstance(req, dict):
+            raise ValueError(f"H3 Timeline: sample sequence box entry at index {idx} must be an object")
+        if "id" in req or "box_id" in req:
+            raw_val = req.get("id") if "id" in req else req.get("box_id")
+            raw_box_id = "" if raw_val is None else str(raw_val).strip()
+            if not raw_box_id or not _BOX_ID_RE.fullmatch(raw_box_id):
+                raise ValueError(f"H3 Timeline: invalid clip ID {raw_box_id!r}")
+
+    normalized: list[dict] = []
+    for idx, spec in enumerate(clip_specs):
+        req = requested_boxes[idx] if idx < len(requested_boxes) else {}
+        if "id" in req or "box_id" in req:
+            raw_val = req.get("id") if "id" in req else req.get("box_id")
+            box_id = "" if raw_val is None else str(raw_val).strip()
+        else:
+            box_id = str(spec["default_box_id"])
+        if not box_id or not _BOX_ID_RE.fullmatch(box_id):
+            raise ValueError(f"H3 Timeline: invalid clip ID {box_id!r}")
+        if box_id in seen_box_ids:
+            raise ValueError(f"H3 Timeline: duplicate clip ID {box_id!r}")
+        seen_box_ids.add(box_id)
+        try:
+            seed = int(req.get("seed", 1001 + idx))
+        except (TypeError, ValueError):
+            seed = 1001 + idx
+        normalized.append({"box_id": box_id, "seed": seed})
+
+    return normalized
+
+
 def create_sample_sequence(
     folder: str,
     *,
@@ -420,76 +460,87 @@ def create_sample_sequence(
 
     from . import nodes as continuity, store
 
+    normalized_boxes = validate_sample_boxes(boxes, SAMPLE_CLIP_SPECS)
+
     resolved_cache_root = cache_root or continuity.sequences_root()
     cached_items, was_cached = ensure_sample_cache(resolved_cache_root)
-    requested_boxes = boxes if isinstance(boxes, list) else []
 
     os.makedirs(folder, exist_ok=True)
     registered_clips = []
 
     with continuity.sequence_lock(folder):
         manifest = store.load_manifest(folder)
-        for idx, item in enumerate(cached_items):
-            req = requested_boxes[idx] if idx < len(requested_boxes) and isinstance(requested_boxes[idx], dict) else {}
-            raw_box_id = str(req.get("id") or req.get("box_id") or item["default_box_id"]).strip()
-            box_id = raw_box_id or item["default_box_id"]
-            try:
-                seed = int(req.get("seed", 1001 + idx))
-            except (TypeError, ValueError):
-                seed = 1001 + idx
+        placed_files: list[str] = []
+        placed_stems: list[str] = []
+        takes_before = len(manifest.get("takes") or [])
+        staged: list[dict] = []
+        reserved_indices: set[int] = set()
+        reserved_created: set[str] = {str(seg.get("created") or "") for seg in manifest.get("segments", ())}
 
-            now, created = _next_created(manifest)
-            existing = [seg for seg in manifest["segments"] if store.box_of(seg) == box_id]
-            existing_index = int(existing[0]["index"]) if existing else None
-            if existing_index is not None:
-                next_index = existing_index
-            else:
-                next_index = max((int(seg.get("index", 0)) for seg in manifest["segments"]), default=0) + 1
+        try:
+            # Phase 1: Stage and copy all clip assets and safetensors before mutating manifest or archiving takes.
+            for item, box_spec in zip(cached_items, normalized_boxes):
+                box_id = box_spec["box_id"]
+                seed = box_spec["seed"]
 
-            stem_name = store.free_stem(folder, manifest, next_index)
-            mp4_filename = f"{stem_name}.mp4"
-            mp4_path = os.path.join(folder, mp4_filename)
-            first_thumb_path = os.path.join(folder, f"{stem_name}_first.png")
-            last_thumb_path = os.path.join(folder, f"{stem_name}_last.png")
+                now, created = _next_created(manifest)
+                while created in reserved_created:
+                    now = now + datetime.timedelta(microseconds=1)
+                    created = now.isoformat(timespec="microseconds")
+                reserved_created.add(created)
 
-            waveform_np = np.load(item["waveform_path"], allow_pickle=False)
-            waveform_tensor = torch.from_numpy(np.ascontiguousarray(waveform_np, dtype=np.float32))
+                existing = [seg for seg in manifest["segments"] if store.box_of(seg) == box_id]
+                existing_index = int(existing[0]["index"]) if existing else None
+                if existing_index is not None:
+                    next_index = existing_index
+                else:
+                    max_existing = max((int(seg.get("index", 0)) for seg in manifest["segments"]), default=0)
+                    max_reserved = max(reserved_indices, default=0)
+                    next_index = max(max_existing, max_reserved) + 1
+                reserved_indices.add(next_index)
 
-            entry = {
-                "index": next_index,
-                "stem": stem_name,
-                "frames": int(item["frames"]),
-                "played": int(item["frames"]),
-                "context_frames": 0,
-                "carried_audio": False,
-                "imported": True,
-                "sample_demo": True,
-                "has_latents": False,
-                "source_name": item["source_name"],
-                "source_fps": float(item["fps"]),
-                "created": created,
-                "audio_sample_rate": int(item["audio_sample_rate"]),
-                "video": {
-                    "file": mp4_filename,
+                stem_name = store.free_stem_for(folder, manifest, store.stem(next_index), extra_used=placed_stems)
+                placed_stems.append(stem_name)
+                mp4_filename = f"{stem_name}.mp4"
+                mp4_path = os.path.join(folder, mp4_filename)
+                first_thumb_path = os.path.join(folder, f"{stem_name}_first.png")
+                last_thumb_path = os.path.join(folder, f"{stem_name}_last.png")
+
+                waveform_np = np.load(item["waveform_path"], allow_pickle=False)
+                waveform_tensor = torch.from_numpy(np.ascontiguousarray(waveform_np, dtype=np.float32))
+
+                entry = {
+                    "index": next_index,
+                    "stem": stem_name,
                     "frames": int(item["frames"]),
-                    "fps": int(item["fps"]),
-                    "width": int(item["width"]),
-                    "height": int(item["height"]),
-                    "color_space": "sRGB",
-                    "codec": "H.264",
-                },
-                "timeline": {
-                    "box": box_id,
-                    "seed": int(seed),
+                    "played": int(item["frames"]),
+                    "context_frames": 0,
+                    "carried_audio": False,
                     "imported": True,
                     "sample_demo": True,
+                    "has_latents": False,
                     "source_name": item["source_name"],
-                },
-            }
+                    "source_fps": float(item["fps"]),
+                    "created": created,
+                    "audio_sample_rate": int(item["audio_sample_rate"]),
+                    "video": {
+                        "file": mp4_filename,
+                        "frames": int(item["frames"]),
+                        "fps": int(item["fps"]),
+                        "width": int(item["width"]),
+                        "height": int(item["height"]),
+                        "color_space": "sRGB",
+                        "codec": "H.264",
+                    },
+                    "timeline": {
+                        "box": box_id,
+                        "seed": int(seed),
+                        "imported": True,
+                        "sample_demo": True,
+                        "source_name": item["source_name"],
+                    },
+                }
 
-            placed_files = []
-            takes_before = None
-            try:
                 shutil.copy2(item["mp4_path"], mp4_path)
                 placed_files.append(mp4_path)
                 shutil.copy2(item["first_png_path"], first_thumb_path)
@@ -500,35 +551,47 @@ def create_sample_sequence(
                 st_path = store.save_imported_segment(folder, entry, waveform_tensor)
                 placed_files.append(st_path)
 
-                takes_before = len(manifest.get("takes") or [])
-                if existing:
-                    store.archive_box(folder, manifest, box_id, now)
-
-                manifest["segments"].append(entry)
-                manifest["segments"].sort(key=lambda seg: int(seg.get("index", 0)))
-                store.write_manifest(folder, manifest)
-            except BaseException:
-                if takes_before is not None:
-                    archived_relatives = [
-                        t["folder"]
-                        for t in (manifest.get("takes") or [])[takes_before:]
-                        if isinstance(t, dict) and t.get("folder")
-                    ]
-                    if archived_relatives:
-                        store.restore_takes(folder, archived_relatives)
-                for path in placed_files:
-                    try:
-                        if os.path.exists(path):
-                            os.remove(path)
-                    except OSError:
-                        pass
-                store.remove_stem_files(folder, stem_name)
-                raise
-
-            registered_clips.append(
-                {
+                staged.append({
                     "box_id": box_id,
                     "seed": int(seed),
+                    "item": item,
+                    "entry": entry,
+                    "now": now,
+                    "has_existing": bool(existing),
+                })
+
+            # Phase 2: Archive any replaced boxes and commit manifest.json once for all clips.
+            for st in staged:
+                if st["has_existing"]:
+                    store.archive_box(folder, manifest, st["box_id"], st["now"])
+            for st in staged:
+                manifest["segments"].append(st["entry"])
+            manifest["segments"].sort(key=lambda seg: int(seg.get("index", 0)))
+            store.write_manifest(folder, manifest)
+        except BaseException:
+            archived_relatives = [
+                t["folder"]
+                for t in (manifest.get("takes") or [])[takes_before:]
+                if isinstance(t, dict) and t.get("folder")
+            ]
+            if archived_relatives:
+                store.restore_takes(folder, archived_relatives)
+            for path in placed_files:
+                try:
+                    if os.path.exists(path):
+                        os.remove(path)
+                except OSError:
+                    pass
+            for stem_name in placed_stems:
+                store.remove_stem_files(folder, stem_name)
+            raise
+
+        for st in staged:
+            item = st["item"]
+            registered_clips.append(
+                {
+                    "box_id": st["box_id"],
+                    "seed": st["seed"],
                     "frames": int(item["frames"]),
                     "fps": int(item["fps"]),
                     "width": int(item["width"]),
@@ -537,7 +600,7 @@ def create_sample_sequence(
                     "audio_sample_rate": int(item["audio_sample_rate"]),
                     "source_name": item["source_name"],
                     "sample_demo": True,
-                    "entry": entry,
+                    "entry": st["entry"],
                 }
             )
 
