@@ -1,5 +1,5 @@
 import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=24f391a9cab2';
-import {hasCheckIssue} from './h3c_check.mjs?v=98b83da61ab1';
+import {hasCheckIssue} from './h3c_check.mjs?v=1bc8e523e709';
 import * as tracks from './h3c_tracks.mjs?v=f03e4eec6bae';
 import * as model from './h3c_timeline_model.mjs?v=fd59ea4524fd';
 import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=fd59ea4524fd';
@@ -8,8 +8,8 @@ import {replaceChanged} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {attachAccessibleSlider,formatFrameTime,preserveHandleFocus} from './h3c_accessible_handle.mjs?v=623d7a13445c';
 import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=3466bce79630';
 import {resolveSnap,resolveSnapFrame,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=3587f3a43521';
-import {canGenerativeExtend} from './h3c_generative_extend.mjs?v=0925aefd1806';
-import {formatExtendButtonTooltip,formatPendingExtendBadge} from './h3c_extend_dialog.mjs?v=786b24e4d149';
+import {canGenerativeExtend} from './h3c_generative_extend.mjs?v=f55c2aecf072';
+import {formatExtendButtonTooltip,formatPendingExtendBadge} from './h3c_extend_dialog.mjs?v=4f87a52e6bcb';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
 // A lane's type as an icon and its number, with the full name for screen readers and as a tooltip.
 function laneLabel(track) {
