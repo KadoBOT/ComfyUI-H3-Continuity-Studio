@@ -1220,6 +1220,47 @@ test('Post-close renderProjectClip rejections surface errors via showToast and s
   assert.equal(editor.status?.unavailable, 'Network error while starting clip render');
 });
 
+test('canGenerativeExtend accepts and forwards trackIndex to avoid unindexed track scans', async () => {
+  const tracks = await import('../../web/h3c_tracks.mjs');
+  const model = await import('../../web/h3c_timeline_model.mjs');
+  const state = {
+    version: 1,
+    tracks: [
+      { id: 'v1', name: 'V1', type: 'video', order: 0 },
+      { id: 'v2', name: 'V2', type: 'video', order: 1 },
+    ],
+    boxes: [
+      { id: 'c1', track: 'v1', start: 0, frames: 56, cut: true, prompt: 'Opening on V1' },
+      { id: 'c2', track: 'v2', start: 0, frames: 56, cut: true, prompt: 'Opening on V2' },
+      { id: 'c3', track: 'v1', start: 56, frames: 51, cut: false, prompt: 'Continuing on V1' },
+    ],
+  };
+  const trackIndex = tracks.buildIndex(state, (_box, idx, ti) => model.visibleFrames(state, idx, ti));
+
+  let indexReads = 0;
+  const wrapArray = (arr) => new Proxy(arr, {
+    get(target, prop, receiver) {
+      if (typeof prop === 'string' && /^\d+$/.test(prop)) indexReads += 1;
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+  const instrumentedIndex = {
+    ...trackIndex,
+    prevIndex: wrapArray(trackIndex.prevIndex),
+    prevAnyIndex: wrapArray(trackIndex.prevAnyIndex),
+  };
+
+  const unindexedHead = canGenerativeExtend(state, 2, 'head', { contextFrames: 39 });
+  const indexedHead = canGenerativeExtend(state, 2, 'head', { contextFrames: 39, trackIndex: instrumentedIndex });
+  const unindexedTail = canGenerativeExtend(state, 2, 'tail', { contextFrames: 39 });
+  const indexedTail = canGenerativeExtend(state, 2, 'tail', { contextFrames: 39, trackIndex: instrumentedIndex });
+
+  assert.deepEqual(indexedHead, unindexedHead, 'Indexed head extend eligibility must match unindexed result');
+  assert.deepEqual(indexedTail, unindexedTail, 'Indexed tail extend eligibility must match unindexed result');
+  assert.equal(indexedHead.fresh, false, 'Continuing clip on V1 must remain non-fresh');
+  assert.ok(indexReads >= 4, `Expected trackIndex lookup arrays to be consulted by isFresh and renderedFrames (got ${indexReads} reads)`);
+});
+
 test('applyExtendClipToTimeline coalesces pending extends, rejects conflicts without mutating, and honors renderedExtendDone', () => {
   const makeTl = () => ({
     version: 1,
