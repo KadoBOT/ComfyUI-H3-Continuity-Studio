@@ -6,17 +6,18 @@ import {
   isClipRetimed,
   isLoopTrimActive,
   clipAudioPitchPreserve,
+  clipCropX,
   AUDIO_VOLUME_KEYFRAMES_MAX,
   keptCutTransitions,
   isCutTransitionAudioActive,
-} from './h3c_timeline_model.mjs?v=487508172fba';
-import {applyVideoPitchPreserve} from './h3c_partial_video.mjs?v=e2b0340addbe';
+} from './h3c_timeline_model.mjs?v=8d5e03757ae6';
+import {applyVideoPitchPreserve} from './h3c_partial_video.mjs?v=518cf47e3c98';
 import * as tracks from './h3c_tracks.mjs?v=9ff01949afc2';
 import {timelineAudioParts, resolveWindows, indexAudioParts, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=4a4a6c17f938';
 import {icon} from './h3c_icons.mjs?v=9c4c93a4ede6';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindActionButton, syncToggleButton} from './h3c_a11y.mjs?v=07682f0adb7b';
-import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=bb222c0da7a4';
+import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=ea1c6d9cfd7e';
 import {VideoScopesDrawer} from './h3c_video_scopes.mjs?v=96af25537cd6';
 import {
   VIEWER_ZOOM_MIN,
@@ -26,10 +27,11 @@ import {
   normalizeViewerZoom,
   normalizeViewerGuide,
   computeViewerContentRect,
+  computeCropGuideRect,
   clampViewerPan,
   createGuideSvgElement,
   StageViewportController,
-} from './h3c_stage_viewport.mjs?v=108685bf3792';
+} from './h3c_stage_viewport.mjs?v=19b6361a6830';
 import {
   normalizeColorGrade,
   isColorGradeActive,
@@ -48,6 +50,7 @@ export {
   normalizeViewerZoom,
   normalizeViewerGuide,
   computeViewerContentRect,
+  computeCropGuideRect,
   clampViewerPan,
 };
 
@@ -1429,6 +1432,8 @@ export function buildSequencePlaylist(state, status, viewUrl, options = {}) {
       if (!stacked && spd !== 1.0) seg.playbackRate = spd;
       if (!stacked && rev) seg.reverse = true;
       if (!stacked && !box.freeze && !pitchPreserve) seg.audioPitchPreserve = false;
+      const cropX = clipCropX(box);
+      if (cropX !== 0) seg.cropX = cropX;
       const boxGrade = normalizeColorGrade(box.color_grade);
       if (boxGrade && isColorGradeActive(boxGrade)) seg.colorGrade = boxGrade;
       if (piece.soundId && piece.soundId !== piece.boxId) {
@@ -1983,6 +1988,9 @@ export class SequencePlayer {
     this._viewport.append(this._slots[0], this._slots[1], this._gradeCanvas, this._gapOverlay, this._guidesSvg);
     this._stage.append(this._viewport);
 
+    this._cropXOverride = null;
+    this._getActiveCropX = typeof options.getActiveCropX === 'function' ? options.getActiveCropX : null;
+
     this._viewportController = new StageViewportController({
       root: this.root,
       stage: this._stage,
@@ -1997,6 +2005,7 @@ export class SequencePlayer {
         }];
       },
       getActiveVideoDims: () => this._activeVideoDims(),
+      getActiveCropX: () => this._activeCropX(),
       defaultWidth: width,
       defaultHeight: height,
       viewerZoom: options.viewerZoom,
@@ -3610,6 +3619,7 @@ export class SequencePlayer {
         this._maybePreloadStandby();
       }
     }
+    this.syncViewerLayout();
     if (this._playing) this._scopesDrawer?.notifyPlaybackState(true);
   }
 
@@ -4587,6 +4597,37 @@ export class SequencePlayer {
 
   getGuideRect() {
     return this._viewportController?.getGuideRect() ?? {left: 0, top: 0, width: this._defaultWidth, height: this._defaultHeight};
+  }
+
+  _activeCropX() {
+    if (this._cropXOverride != null) return this._cropXOverride;
+    const seg = this.playlist?.segments?.[this._activeIndex];
+    if (seg) {
+      if (seg.cropX != null) {
+        const segCrop = Number(seg.cropX);
+        if (Number.isFinite(segCrop)) return Math.max(-1, Math.min(1, segCrop));
+      }
+      return 0;
+    }
+    if (this._getActiveCropX) {
+      const val = Number(this._getActiveCropX());
+      if (Number.isFinite(val)) return Math.max(-1, Math.min(1, val));
+    }
+    return 0;
+  }
+
+  setActiveCropX(cropX) {
+    if (cropX == null) {
+      this._cropXOverride = null;
+    } else {
+      const num = Number(cropX);
+      this._cropXOverride = Number.isFinite(num) ? Math.max(-1, Math.min(1, num)) : 0;
+    }
+    this.syncViewerLayout();
+  }
+
+  getCropGuideRect() {
+    return this._viewportController?.getCropGuideRect() ?? null;
   }
 
   _isPanInteractionBlocked() {

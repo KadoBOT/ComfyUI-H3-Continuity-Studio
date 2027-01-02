@@ -1,7 +1,7 @@
 // Pure JS Bidirectional Generative Extend planner and timeline mutator.
 // Mirrors h3_continuity/generative_extend.py (L168-L417, L604-L775) and h3_continuity/timing.py
 // with zero ComfyUI dependencies so Node unit tests and unattached H3C_Timeline sessions work offline.
-import * as model from './h3c_timeline_model.mjs?v=487508172fba';
+import * as model from './h3c_timeline_model.mjs?v=8d5e03757ae6';
 import * as tracks from './h3c_tracks.mjs?v=9ff01949afc2';
 
 export const FPS = model.FPS;

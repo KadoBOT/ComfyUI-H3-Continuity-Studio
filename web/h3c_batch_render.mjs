@@ -14,7 +14,7 @@ import {
   formatRenderEta,
   lowerClipDurationsInTimeline,
   releaseLocalLlm,
-} from './h3c_vram_meter.mjs?v=b388a303d5cb';
+} from './h3c_vram_meter.mjs?v=dd3436718268';
 
 import {
   ensureContinuityPreflightStyle,
@@ -22,7 +22,7 @@ import {
   applyContinuityAutoFixes,
   filterStaticPreflightWarnings,
   createContinuityPreflightPanel,
-} from './h3c_continuity_preflight.mjs?v=6bf064c711d9';
+} from './h3c_continuity_preflight.mjs?v=364833cbd368';
 
 const STYLE_ID = 'h3cb-batch-style';
 const AUTO_LAYER_STATUSES = new Set(['pending', 'waiting', 'next']);

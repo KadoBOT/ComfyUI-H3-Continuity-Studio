@@ -981,4 +981,48 @@ test('StageViewportController caches pan bounds during drags, deduplicates bubbl
   stage.destroy();
 });
 
+test('SingleClipStage memoizes social crop SVG guides when cropX is unchanged and rebuilds when cropX changes', () => {
+  const video = document.createElement('video');
+  video.videoWidth = 1280;
+  video.videoHeight = 720;
+  let activeCropX = 0;
+  const stage = new SingleClipStage(video, {
+    viewerZoom: 'fit',
+    viewerGuide: '9:16',
+    getActiveCropX: () => activeCropX,
+  });
+  mockRect(stage._stage, 800, 450);
+
+  stage.syncViewerLayout();
+  const findCropRect = () => stage._guidesSvg.children.find(
+    (el) => el.getAttribute('class') === 'h3csp-guide-crop',
+  );
+  assert.ok(findCropRect(), 'initial 9:16 crop rect must be rendered');
+  assert.equal(findCropRect().getAttribute('data-crop-x'), '0');
+
+  let svgReplaceCalls = 0;
+  const origReplace = stage._guidesSvg.replaceChildren.bind(stage._guidesSvg);
+  stage._guidesSvg.replaceChildren = (...nodes) => {
+    svgReplaceCalls += 1;
+    return origReplace(...nodes);
+  };
+
+  // Repeated syncViewerLayout and wheel ticks with unchanged cropX must not rebuild SVG nodes
+  stage.syncViewerLayout();
+  stage._stage.dispatchEvent({type: 'wheel', deltaY: -60, deltaMode: 0, preventDefault() {}});
+  assert.equal(svgReplaceCalls, 0, 'social crop SVG guides must stay memoized when layout and cropX are unchanged');
+
+  // Changing cropX must bust the memo key and update the rendered crop rect
+  activeCropX = 0.5;
+  stage.syncViewerLayout();
+  assert.equal(svgReplaceCalls, 1, 'changing cropX must invalidate the social crop guide memo key');
+  assert.equal(findCropRect().getAttribute('data-crop-x'), '0.5');
+
+  // Repeating with the new cropX stays memoized
+  stage.syncViewerLayout();
+  assert.equal(svgReplaceCalls, 1, 'subsequent syncLayout with unchanged cropX=0.5 must stay memoized');
+
+  stage.destroy();
+});
+
 

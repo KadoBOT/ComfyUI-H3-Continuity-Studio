@@ -3826,5 +3826,148 @@ test('Export status toast CSS enables flex-wrap, flexible exportMessage sizing, 
   assert.equal(studio.exportMessage.classList.contains('h3cx-export-status-message'), true);
 });
 
+test('Studio Export dialog cropPanInput enforces read-only and locked-track guards, coalesces undo on change, and clears _cropXOverride on close', () => {
+  const {studio, editor} = makeExportStudio({ok: true});
+  const undoCalls = [];
+  const commitCalls = [];
+  const cropOverrideCalls = [];
+  studio.host.undoStep = () => { undoCalls.push(editor.state.boxes[0].crop_x ?? 0); };
+  editor.commit = (renderPanel) => { commitCalls.push(renderPanel); };
+  studio.sequencePlayer = {
+    viewerGuide: 'off',
+    setViewerGuide(g) { this.viewerGuide = g; },
+    setActiveCropX(v) { cropOverrideCalls.push(v); },
+    syncViewerLayout() {},
+  };
+  studio._activeViewportOwner = () => studio.sequencePlayer;
+
+  // 1) Read-only timeline disables and blocks cropPanInput
+  editor.readOnly = ['future-feature'];
+  editor.state = {
+    version: 1,
+    boxes: [{id: 'b1', frames: 30, prompt: 'a'}],
+  };
+  editor.selected = 0;
+  let dialog = studio.openExportDialog();
+  let aspectSel = findAll(dialog, n => n.getAttribute?.('data-export-field') === 'aspect_preset')[0];
+  let cropPan = findAll(dialog, n => n.getAttribute?.('data-export-field') === 'clip_crop_x')[0];
+  aspectSel.value = 'vertical_9_16';
+  aspectSel.dispatchEvent({type: 'change'});
+  assert.equal(cropPan.disabled, true, 'read-only timeline must disable crop pan slider');
+  cropPan.value = '0.5';
+  cropPan.dispatchEvent({type: 'input'});
+  cropPan.dispatchEvent({type: 'change'});
+  assert.equal(editor.state.boxes[0].crop_x, undefined, 'read-only timeline must not mutate crop_x');
+  assert.equal(commitCalls.length, 0);
+  studio.closeExportDialog();
+
+  // 2) Locked track disables and blocks cropPanInput
+  editor.readOnly = [];
+  editor.state = {
+    version: 1,
+    tracks: [{id: 'v1', type: 'video', name: 'V1', locked: true}],
+    boxes: [{id: 'b1', frames: 30, prompt: 'a', track: 'v1'}],
+  };
+  dialog = studio.openExportDialog();
+  aspectSel = findAll(dialog, n => n.getAttribute?.('data-export-field') === 'aspect_preset')[0];
+  cropPan = findAll(dialog, n => n.getAttribute?.('data-export-field') === 'clip_crop_x')[0];
+  aspectSel.value = 'vertical_9_16';
+  aspectSel.dispatchEvent({type: 'change'});
+  assert.equal(cropPan.disabled, true, 'locked track must disable crop pan slider');
+  cropPan.value = '-0.6';
+  cropPan.dispatchEvent({type: 'input'});
+  cropPan.dispatchEvent({type: 'change'});
+  assert.equal(editor.state.boxes[0].crop_x, undefined, 'locked track must not mutate crop_x');
+  assert.equal(commitCalls.length, 0);
+  studio.closeExportDialog();
+
+  // 3) Editable clip: multiple input ticks coalesce into one pre-drag undoStep, commit(true) on change, and clear override
+  undoCalls.length = 0;
+  commitCalls.length = 0;
+  cropOverrideCalls.length = 0;
+  editor.state = {
+    version: 1,
+    boxes: [{id: 'b1', frames: 30, prompt: 'a'}],
+  };
+  dialog = studio.openExportDialog();
+  aspectSel = findAll(dialog, n => n.getAttribute?.('data-export-field') === 'aspect_preset')[0];
+  cropPan = findAll(dialog, n => n.getAttribute?.('data-export-field') === 'clip_crop_x')[0];
+  aspectSel.value = 'vertical_9_16';
+  aspectSel.dispatchEvent({type: 'change'});
+  assert.equal(cropPan.disabled, false);
+
+  cropPan.value = '0.25';
+  cropPan.dispatchEvent({type: 'input'});
+  cropPan.value = '0.5';
+  cropPan.dispatchEvent({type: 'input'});
+  assert.equal(undoCalls.length, 1, 'pre-drag undoStep must fire once per drag gesture');
+  assert.equal(commitCalls.length, 0, 'input ticks must not spam editor.commit()');
+  assert.deepEqual(cropOverrideCalls, [0.25, 0.5]);
+
+  cropPan.dispatchEvent({type: 'change'});
+  assert.deepEqual(commitCalls, [true], 'change must commit with boolean renderPanel=true');
+  assert.equal(undoCalls.length, 2, 'post-commit undoStep must seal the gesture');
+  assert.equal(editor.state.boxes[0].crop_x, 0.5);
+  assert.equal(cropOverrideCalls[cropOverrideCalls.length - 1], null, 'change must clear _cropXOverride via setActiveCropX(null)');
+
+  // 4) Closing dialog mid-drag clears _cropXOverride and flushes commit
+  cropOverrideCalls.length = 0;
+  commitCalls.length = 0;
+  cropPan.value = '-0.35';
+  cropPan.dispatchEvent({type: 'input'});
+  assert.deepEqual(cropOverrideCalls, [-0.35]);
+  studio.closeExportDialog();
+  assert.deepEqual(commitCalls, [true]);
+  assert.equal(cropOverrideCalls[cropOverrideCalls.length - 1], null, 'closeExportDialog must reset _cropXOverride via setActiveCropX(null)');
+});
+
+test('Studio Export dialog cropPanInput honors editor.guardTrackLock return semantics (true=unlocked, false=locked)', () => {
+  const {studio, editor} = makeExportStudio({ok: true});
+  const commitCalls = [];
+  const guardCalls = [];
+  let allowEdit = true;
+  editor.commit = (renderPanel) => { commitCalls.push(renderPanel); };
+  editor.guardTrackLock = (target) => {
+    guardCalls.push(target);
+    return allowEdit;
+  };
+  editor.state = {
+    version: 1,
+    boxes: [{id: 'b1', frames: 30, prompt: 'a', crop_x: 0.1}],
+  };
+  editor.selected = 0;
+
+  const dialog = studio.openExportDialog();
+  const aspectSel = findAll(dialog, n => n.getAttribute?.('data-export-field') === 'aspect_preset')[0];
+  const cropPan = findAll(dialog, n => n.getAttribute?.('data-export-field') === 'clip_crop_x')[0];
+  aspectSel.value = 'vertical_9_16';
+  aspectSel.dispatchEvent({type: 'change'});
+  assert.equal(cropPan.disabled, false);
+
+  // When guardTrackLock returns true (unlocked), editing succeeds and commits
+  allowEdit = true;
+  cropPan.value = '0.45';
+  cropPan.dispatchEvent({type: 'input'});
+  cropPan.dispatchEvent({type: 'change'});
+  assert.deepEqual(guardCalls, [0, 0], 'guardTrackLock must be called with selected clip index on input and change');
+  assert.equal(editor.state.boxes[0].crop_x, 0.45, 'cropPanInput must update crop_x when guardTrackLock returns true');
+  assert.equal(cropPan.value, '0.45');
+  assert.deepEqual(commitCalls, [true]);
+
+  // When guardTrackLock returns false (locked), editing is blocked and slider reverts to current crop_x
+  allowEdit = false;
+  guardCalls.length = 0;
+  commitCalls.length = 0;
+  cropPan.value = '-0.8';
+  cropPan.dispatchEvent({type: 'input'});
+  cropPan.dispatchEvent({type: 'change'});
+  assert.deepEqual(guardCalls, [0, 0]);
+  assert.equal(editor.state.boxes[0].crop_x, 0.45, 'cropPanInput must not mutate crop_x when guardTrackLock returns false');
+  assert.equal(cropPan.value, '0.45', 'cropPanInput must revert slider value when guardTrackLock returns false');
+  assert.equal(commitCalls.length, 0);
+
+  studio.closeExportDialog();
+});
+
 
 
