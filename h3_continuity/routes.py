@@ -38,6 +38,7 @@ from . import (
     prompt_spec,
     reference_assets,
     refmods,
+    sample_sequence,
     still_prompt_preparation,
     stills,
     store,
@@ -203,6 +204,7 @@ async def _single_flight(kind, body, executor, fn):
 STATUS_ROUTE = "/h3c/timeline/status"
 TIMELINE_PROXY_ROUTE = "/h3c/timeline/proxy"
 IMPORT_VIDEO_ROUTE = "/h3c/timeline/import-video"
+SAMPLE_SEQUENCE_ROUTE = "/h3c/timeline/sample-sequence"
 VIDEO_BUILD_ROUTE = "/h3c/timeline/video/build"
 DELIVERY_QUEUE_JOBS_ROUTE = "/h3c/timeline/delivery-queue/jobs"
 DELIVERY_QUEUE_START_ROUTE = "/h3c/timeline/delivery-queue/start"
@@ -584,6 +586,54 @@ async def timeline_import_video(request):
     finally:
         if tmp_path:
             await _run(_SEQUENCE_EXECUTOR, _cleanup_import_upload_temp, tmp_path)
+
+
+async def timeline_sample_sequence(request):
+    """Synthesize/reuse two procedural H3-aligned sample clips and register them as playable takes."""
+    try:
+        body = await request.json()
+    except ValueError:
+        return web.json_response({"ok": False, "error": "H3 Timeline: the sample sequence request is not JSON"}, status=400)
+    if not isinstance(body, dict):
+        return web.json_response({"ok": False, "error": "H3 Timeline: the sample sequence request must be a JSON object"}, status=400)
+    raw_name = str(body.get("name") or body.get("sequence") or "").strip()
+    if not raw_name:
+        return web.json_response({"ok": False, "error": "H3 Timeline: sequence name is required"}, status=400)
+    try:
+        seq_name = store.validate_name(raw_name)
+        seq_root = continuity.sequences_root()
+        folder = store.sequence_dir(seq_root, seq_name)
+        root_real = os.path.realpath(seq_root)
+        folder_real = os.path.realpath(folder)
+        if os.path.commonpath([root_real, folder_real]) != root_real or folder_real == root_real:
+            raise ValueError("H3 Timeline: sequence folder escapes sequences root")
+        raw_boxes = body.get("boxes")
+        if raw_boxes is not None:
+            if not isinstance(raw_boxes, list):
+                raise ValueError("H3 Timeline: sample sequence boxes must be a list")
+            seen_box_ids = set()
+            for idx, item in enumerate(raw_boxes):
+                if not isinstance(item, dict):
+                    raise ValueError(f"H3 Timeline: sample sequence box entry at index {idx} must be an object")
+                if "id" in item or "box_id" in item:
+                    raw_val = item.get("id") if "id" in item else item.get("box_id")
+                    box_id = "" if raw_val is None else str(raw_val).strip()
+                    if not box_id or not _BOX_ID_RE.fullmatch(box_id):
+                        raise ValueError(f"H3 Timeline: invalid clip ID {box_id!r}")
+                    if box_id in seen_box_ids:
+                        raise ValueError(f"H3 Timeline: duplicate clip ID {box_id!r}")
+                    seen_box_ids.add(box_id)
+            sample_sequence.validate_sample_boxes(raw_boxes)
+    except ValueError as exc:
+        return web.json_response({"ok": False, "error": str(exc)}, status=400)
+    if takes.busy(folder):
+        return web.json_response({"ok": False, "error": takes.BUSY}, status=409)
+    boxes = body.get("boxes") if isinstance(body.get("boxes"), list) else None
+    try:
+        result = await _run(_SEQUENCE_EXECUTOR, sample_sequence.create_sample_sequence, folder, boxes=boxes)
+    except (ValueError, OSError) as exc:
+        return web.json_response({"ok": False, "error": str(exc)}, status=400)
+    return web.json_response(result, status=200)
 
 
 async def timeline_video_build(request):
@@ -4029,6 +4079,7 @@ def register():
     routes.get("/h3c/diagnostics/bundle")(diagnostics_bundle)
     routes.post(STATUS_ROUTE)(timeline_status)
     routes.post(IMPORT_VIDEO_ROUTE)(timeline_import_video)
+    routes.post(SAMPLE_SEQUENCE_ROUTE)(timeline_sample_sequence)
     routes.post(VIDEO_BUILD_ROUTE)(timeline_video_build)
     routes.get(DELIVERY_QUEUE_JOBS_ROUTE)(timeline_delivery_queue_list)
     routes.post(DELIVERY_QUEUE_JOBS_ROUTE)(timeline_delivery_queue_enqueue)
