@@ -192,10 +192,27 @@ def _fake_cat(tensors, dim=0):
 class _StubCalibratedVAEWrapper:
     """Drop-in CalibratedVAEWrapper double for stub runs without torch."""
 
-    def __init__(self, vae, *, strength: float = 1.0, abs_offset: int = 0):
+    def __init__(
+        self,
+        vae,
+        calibrator=None,
+        *,
+        strength: float = 1.0,
+        abs_offset: int = 0,
+        weight_path=None,
+        weight_name=None,
+    ):
         self._vae = vae
+        self._calibrator = calibrator
         self.strength = float(strength)
         self.abs_offset = int(abs_offset)
+        self.weight_path = Path(weight_path) if weight_path is not None else None
+        if weight_name is not None:
+            self.weight_name = str(weight_name)
+        elif self.weight_path is not None:
+            self.weight_name = self.weight_path.name
+        else:
+            self.weight_name = None
         self.encode_calls = 0
         self.calibrate_calls = []
 
@@ -348,7 +365,13 @@ class CalibratedVAETimelineAndExportTests(unittest.TestCase):
                 base = vae._vae
             else:
                 base = vae
-            wrapped = _StubCalibratedVAEWrapper(base, strength=req_s, abs_offset=req_off)
+            wrapped = _StubCalibratedVAEWrapper(
+                base,
+                strength=req_s,
+                abs_offset=req_off,
+                weight_path=path,
+                weight_name=Path(path).name if path is not None else None,
+            )
             stub.wrap_calls.append((base, req_s, req_off, path, wrapped))
             return wrapped
 
@@ -563,6 +586,416 @@ class CalibratedVAETimelineAndExportTests(unittest.TestCase):
                 self.assertEqual(len(seen_flatten_vaes), 1)
                 self.assertIsInstance(seen_flatten_vaes[0], _StubCalibratedVAEWrapper)
                 self.assertEqual(seen_flatten_vaes[0].strength, 0.75)
+
+    def test_wired_calibrated_wrapper_preserved_across_all_seven_reencode_paths_at_default_strength(self):
+        from h3_continuity import continuous_decode, timeline_node
+
+        raw_vae = _make_raw_vae()
+        custom_cal = object()
+        custom_path = Path("/tmp/custom_h3_calibrator.safetensors")
+        wired = _StubCalibratedVAEWrapper(
+            raw_vae, custom_cal, strength=0.8, abs_offset=2, weight_path=custom_path
+        )
+        stub_lc = self._make_stub_learned_continuity()
+        seen: dict[str, object] = {}
+
+        def fake_flatten(index, parsed, name, folder, manifest, width, height, context, carry_audio,
+                         ref_image_size, audio_context_frames, clip, vae, audio_vae, negative, **kwargs):
+            seen["flatten_vae"] = vae
+            return "flattened"
+
+        def fake_patch(parsed, render_patch, **kwargs):
+            seen["patch_vae"] = kwargs.get("vae")
+            seen["patch_cal_vae"] = kwargs.get("cal_vae")
+            return "patched"
+
+        def fake_layer(chosen, parsed, name, folder, manifest, by_index, is_done, box_known, known, complete,
+                       media, clip, vae, audio_vae, negative, **kwargs):
+            seen["layer_vae"] = vae
+            seen["layer_cal_vae"] = kwargs.get("cal_vae")
+            return "layered"
+
+        def fake_bridge(chosen, parsed, name, folder, manifest, by_index, is_done, known, complete,
+                        clip, vae, audio_vae, ref_image_size, negative, **kwargs):
+            seen["bridge_vae"] = vae
+            seen["bridge_cal_vae"] = kwargs.get("cal_vae")
+            return "bridged"
+
+        def fake_replace(chosen, parsed, name, folder, manifest, by_index, is_done, known,
+                         clip, vae, audio_vae, ref_image_size, negative, **kwargs):
+            seen["replace_vae"] = vae
+            seen["replace_cal_vae"] = kwargs.get("cal_vae")
+            return "replaced"
+
+        def fake_tail_carry(folder, parsed, prev_idx, prev_entry, ctx, carry_audio, vae, audio_vae, **kw):
+            seen["tail_carry_vae"] = vae
+            return _FakeTensor((1, 24, 11, 2, 2)), None, None
+
+        def fake_vm_load(folder, by_index, memories, layer_entries, **kw):
+            seen["visual_memory_vae"] = kw.get("vae")
+            return [_FakeTensor((1, 24, 2, 2, 2))]
+
+        def fake_cond_encode(box, eff_clip, vae, audio_vae, width, height, ref_image_size, *args, **kw):
+            seen["conditioning_encode_vae"] = vae
+            return [], {"samples": _FakeTensor((1, 24, 11, 2, 2))}
+
+        def fake_add_guides(positive, latent, vae, guides):
+            seen["add_guides_vae"] = vae
+            return positive
+
+        def fake_prepare_segment(sequence, latent, ctx, carry_audio, pos, neg, **kw):
+            seen["noise_vae"] = kw.get("noise_vae")
+            seg = types.SimpleNamespace(
+                preserve_following=False, regeneration=None, lora_overrides=[],
+                ending_video=None, ending_audio=None, timeline={}, box_order=[],
+                restack=None, description="", timeline_complete=False,
+                protection_source=None, bridge_splicer=None, carried_video=None,
+            )
+            return latent, pos, neg, seg, "info"
+
+        def fake_export(folder, seq_name, vae, **kwargs):
+            seen["export_vae"] = vae
+            return os.path.join(folder, f"{seq_name}_continuous.mp4"), "ok"
+
+        from contextlib import ExitStack
+
+        with tempfile.TemporaryDirectory() as tmp:
+            mod_patches = {"h3_continuity.learned_continuity": stub_lc, **self._make_stub_timeline_api_service()}
+            prev_entry = {"index": 1, "frames": 39, "context_frames": 0, "timeline": {"box": "b1", "mode": "t2va", "media": {}}}
+            patches = [
+                mock.patch.dict(sys.modules, mod_patches),
+                mock.patch.object(sys.modules["h3_continuity"], "learned_continuity", stub_lc, create=True),
+                mock.patch.object(timeline_node.continuity, "sequences_root", return_value=tmp),
+                mock.patch.object(timeline_node, "saved_manifest", return_value={"segments": [prev_entry]}),
+                mock.patch.object(timeline_node.reference_replacements, "media", side_effect=lambda _p, imgs, auds, _l: (imgs, auds)),
+                mock.patch.object(timeline_node.store, "has_segment_latents", return_value=True),
+                mock.patch.object(timeline_node.store, "load_continuation_frame", return_value=None),
+                mock.patch.object(timeline_node.regeneration, "inspect", return_value={"needs_rebuild": False}),
+                mock.patch.object(timeline_node.H3C_Timeline, "flatten", side_effect=fake_flatten),
+                mock.patch.object(timeline_node.H3C_Timeline, "patch", side_effect=fake_patch),
+                mock.patch.object(timeline_node.H3C_Timeline, "layer", side_effect=fake_layer),
+                mock.patch.object(timeline_node.H3C_Timeline, "bridge", side_effect=fake_bridge),
+                mock.patch.object(timeline_node.H3C_Timeline, "replace", side_effect=fake_replace),
+                mock.patch.object(timeline_node, "_resolve_tail_carry", side_effect=fake_tail_carry),
+                mock.patch.object(timeline_node, "_tail_carry_digest", return_value="d"),
+                mock.patch.object(timeline_node.visual_memory, "records", return_value=[{"index": 1, "frames": 5}]),
+                mock.patch.object(timeline_node.visual_memory, "load", side_effect=fake_vm_load),
+                mock.patch.object(timeline_node.visual_memory, "load_pixels", return_value=[]),
+                mock.patch.object(timeline_node.visual_memory, "box_prompt", side_effect=lambda _p, _i, _c, b, _m, **k: b.prompt),
+                mock.patch.object(timeline_node.conditioning, "encode", side_effect=fake_cond_encode),
+                mock.patch.object(timeline_node.shot_preview, "add_guides", side_effect=fake_add_guides),
+                mock.patch.object(timeline_node.continuity, "prepare_segment", side_effect=fake_prepare_segment),
+                mock.patch.object(timeline_node.continuity, "apply_clip_loras_to_clip", side_effect=lambda c, _: c),
+                mock.patch.object(timeline_node, "_status", return_value={}),
+                mock.patch.object(continuous_decode, "export_continuous_latent", side_effect=fake_export),
+            ]
+            with ExitStack() as stack:
+                for p in patches:
+                    stack.enter_context(p)
+                # 1. cls.flatten (default vae_calibrator_strength omitted -> 0.0)
+                tl_flatten = json.dumps({
+                    "version": 1,
+                    "boxes": [{"id": "b1", "frames": 39, "prompt": "A", "seed": 1}],
+                    "render_flatten": "b1",
+                })
+                self.assertEqual(
+                    timeline_node.H3C_Timeline.execute(vae=wired, name="seq1", timeline=tl_flatten),
+                    "flattened",
+                )
+
+                # 2. cls.patch
+                tl_patch = json.dumps({
+                    "version": 1,
+                    "boxes": [{"id": "b1", "frames": 39, "prompt": "A", "seed": 1}],
+                    "render_patch": "p1",
+                })
+                self.assertEqual(
+                    timeline_node.H3C_Timeline.execute(clip=object(), vae=wired, name="seq1", timeline=tl_patch),
+                    "patched",
+                )
+
+                # 3. cls.layer
+                layer_state = types.SimpleNamespace(status="next", layer={"id": "l1"})
+                tl_layer = json.dumps({
+                    "version": 1,
+                    "requires": ["video-layers-1"],
+                    "boxes": [{
+                        "id": "b1",
+                        "frames": 39,
+                        "prompt": "A",
+                        "seed": 1,
+                        "layers": [{"id": "l1", "prompt": "Overlay", "seed": 3}],
+                        "switch": {"fade": 0, "cuts": [{"at": 20, "to": "l1"}]},
+                    }],
+                })
+                with mock.patch.object(timeline_node.layers, "states", return_value=[layer_state]):
+                    self.assertEqual(
+                        timeline_node.H3C_Timeline.execute(clip=object(), vae=wired, name="seq1", timeline=tl_layer),
+                        "layered",
+                    )
+
+                # 4. cls.bridge
+                bridge_state = types.SimpleNamespace(status="next", bridge={"before": "b2"}, index=1)
+                tl_bridge = json.dumps({
+                    "version": 1,
+                    "boxes": [
+                        {"id": "b1", "frames": 39, "prompt": "A", "seed": 1},
+                        {"id": "b2", "frames": 39, "prompt": "B", "seed": 2, "cut": True},
+                    ],
+                    "bridges": [{"before": "b2", "mode": "edit", "left": 6, "right": 6, "prompt": "Join", "seed": 4}],
+                    "render_bridge": "b2",
+                })
+                with mock.patch.object(timeline_node.bridges, "states", return_value=[bridge_state]):
+                    self.assertEqual(
+                        timeline_node.H3C_Timeline.execute(clip=object(), vae=wired, name="seq1", timeline=tl_bridge),
+                        "bridged",
+                    )
+
+                # 5. cls.replace
+                replace_state = types.SimpleNamespace(status="next", bridge={"before": "b2"}, index=1)
+                tl_replace = json.dumps({
+                    "version": 1,
+                    "boxes": [
+                        {"id": "b1", "frames": 39, "prompt": "A", "seed": 1},
+                        {"id": "b2", "frames": 39, "prompt": "B", "seed": 2, "cut": True},
+                    ],
+                    "bridges": [{"before": "b2", "mode": "replace", "left": 6, "right": 6, "prompt": "Replace", "seed": 5}],
+                    "render_bridge": "b2",
+                })
+                with mock.patch.object(timeline_node.replacement_candidates, "states", return_value=[replace_state]):
+                    self.assertEqual(
+                        timeline_node.H3C_Timeline.execute(clip=object(), vae=wired, name="seq1", timeline=tl_replace),
+                        "replaced",
+                    )
+
+                # 6 & 7. _resolve_tail_carry + visual_memory.load (plus raw_vae for first-gen/guides/context_noise)
+                tl_cont = json.dumps({
+                    "version": 1,
+                    "context_noise": True,
+                    "boxes": [
+                        {"id": "b1", "frames": 39, "prompt": "First", "seed": 1},
+                        {"id": "b2", "frames": 39, "prompt": "Second", "seed": 2, "cut": False},
+                    ],
+                    "render_box": 2,
+                })
+                timeline_node.H3C_Timeline.execute(
+                    clip=object(), vae=wired, name="seq1", timeline=tl_cont, carry_audio=False
+                )
+
+                # Continuous export still receives raw_vae
+                tl_export = json.dumps({
+                    "version": 1,
+                    "boxes": [{"id": "b1", "frames": 39, "prompt": "A", "seed": 1}],
+                    "render_continuous_export": True,
+                })
+                timeline_node.H3C_Timeline.execute(vae=wired, name="seq1", timeline=tl_export)
+
+        # All 7 multi-hop re-encode paths receive the EXACT wired CalibratedVAEWrapper
+        for key in (
+            "flatten_vae",
+            "patch_cal_vae",
+            "layer_cal_vae",
+            "bridge_cal_vae",
+            "replace_cal_vae",
+            "tail_carry_vae",
+            "visual_memory_vae",
+        ):
+            with self.subTest(path=key):
+                self.assertIs(seen[key], wired)
+        # No bundled weight reload occurred
+        self.assertEqual(len(stub_lc.wrap_calls), 0)
+        # First-generation encodes, guides, context_noise, continuous export, and non-cal vae args stay raw_vae
+        for key in (
+            "patch_vae",
+            "layer_vae",
+            "bridge_vae",
+            "replace_vae",
+            "conditioning_encode_vae",
+            "add_guides_vae",
+            "noise_vae",
+            "export_vae",
+        ):
+            with self.subTest(raw_path=key):
+                self.assertIs(seen[key], raw_vae)
+
+    def test_wired_calibrated_wrapper_zero_strength_falls_back_to_raw_vae(self):
+        from h3_continuity import timeline_node
+
+        raw_vae = _make_raw_vae()
+        wired_zero = _StubCalibratedVAEWrapper(raw_vae, object(), strength=0.0, weight_path="/tmp/custom.safetensors")
+        stub_lc = self._make_stub_learned_continuity()
+        seen_flatten = []
+
+        def fake_flatten(index, parsed, name, folder, manifest, width, height, context, carry_audio,
+                         ref_image_size, audio_context_frames, clip, vae, audio_vae, negative, **kwargs):
+            seen_flatten.append(vae)
+            return "flattened"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tl_flatten = json.dumps({
+                "version": 1,
+                "boxes": [{"id": "b1", "frames": 39, "prompt": "A", "seed": 1}],
+                "render_flatten": "b1",
+            })
+            mod_patches = {"h3_continuity.learned_continuity": stub_lc, **self._make_stub_timeline_api_service()}
+            with (
+                mock.patch.dict(sys.modules, mod_patches),
+                mock.patch.object(sys.modules["h3_continuity"], "learned_continuity", stub_lc, create=True),
+                mock.patch.object(timeline_node.continuity, "sequences_root", return_value=tmp),
+                mock.patch.object(timeline_node, "saved_manifest", return_value={"segments": []}),
+                mock.patch.object(timeline_node.H3C_Timeline, "flatten", side_effect=fake_flatten),
+            ):
+                timeline_node.H3C_Timeline.execute(vae=wired_zero, name="seq1", timeline=tl_flatten)
+
+        self.assertEqual(len(seen_flatten), 1)
+        self.assertIs(seen_flatten[0], raw_vae)
+        self.assertEqual(len(stub_lc.wrap_calls), 0)
+
+    def test_timeline_strength_override_retains_custom_calibrator_and_weight_path(self):
+        from h3_continuity import timeline_node
+
+        raw_vae = _make_raw_vae()
+        custom_cal = object()
+        custom_path = Path("/tmp/custom_override_cal.safetensors")
+        wired = _StubCalibratedVAEWrapper(
+            raw_vae, custom_cal, strength=0.2, abs_offset=3, weight_path=custom_path
+        )
+        stub_lc = self._make_stub_learned_continuity()
+        seen = {}
+
+        def fake_tail_carry(folder, parsed, prev_idx, prev_entry, ctx, carry_audio, vae, audio_vae, **kw):
+            seen["tail_carry_vae"] = vae
+            return _FakeTensor((1, 24, 11, 2, 2)), None, None
+
+        def fake_cond_encode(box, eff_clip, vae, audio_vae, width, height, ref_image_size, *args, **kw):
+            seen["conditioning_encode_vae"] = vae
+            return [], {"samples": _FakeTensor((1, 24, 11, 2, 2))}
+
+        def fake_add_guides(positive, latent, vae, guides):
+            seen["add_guides_vae"] = vae
+            return positive
+
+        def fake_prepare_segment(sequence, latent, ctx, carry_audio, pos, neg, **kw):
+            seen["noise_vae"] = kw.get("noise_vae")
+            seg = types.SimpleNamespace(
+                preserve_following=False, regeneration=None, lora_overrides=[],
+                ending_video=None, ending_audio=None, timeline={}, box_order=[],
+                restack=None, description="", timeline_complete=False,
+                protection_source=None, bridge_splicer=None, carried_video=None,
+            )
+            return latent, pos, neg, seg, "info"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tl = json.dumps({
+                "version": 1,
+                "context_noise": True,
+                "vae_calibrator_strength": 0.65,
+                "boxes": [
+                    {"id": "b1", "frames": 39, "prompt": "First", "seed": 1},
+                    {"id": "b2", "frames": 39, "prompt": "Second", "seed": 2, "cut": False},
+                ],
+                "render_box": 2,
+            })
+            prev_entry = {"index": 1, "frames": 39, "context_frames": 0, "timeline": {"box": "b1", "mode": "t2va", "media": {}}}
+            mod_patches = {"h3_continuity.learned_continuity": stub_lc, **self._make_stub_timeline_api_service()}
+            with (
+                mock.patch.dict(sys.modules, mod_patches),
+                mock.patch.object(sys.modules["h3_continuity"], "learned_continuity", stub_lc, create=True),
+                mock.patch.object(timeline_node.continuity, "sequences_root", return_value=tmp),
+                mock.patch.object(timeline_node, "saved_manifest", return_value={"segments": [prev_entry]}),
+                mock.patch.object(timeline_node.reference_replacements, "media", side_effect=lambda _p, imgs, auds, _l: (imgs, auds)),
+                mock.patch.object(timeline_node.store, "has_segment_latents", return_value=True),
+                mock.patch.object(timeline_node.store, "load_continuation_frame", return_value=None),
+                mock.patch.object(timeline_node.regeneration, "inspect", return_value={"needs_rebuild": False}),
+                mock.patch.object(timeline_node, "_resolve_tail_carry", side_effect=fake_tail_carry),
+                mock.patch.object(timeline_node, "_tail_carry_digest", return_value="d"),
+                mock.patch.object(timeline_node.conditioning, "encode", side_effect=fake_cond_encode),
+                mock.patch.object(timeline_node.shot_preview, "add_guides", side_effect=fake_add_guides),
+                mock.patch.object(timeline_node.continuity, "prepare_segment", side_effect=fake_prepare_segment),
+                mock.patch.object(timeline_node.continuity, "apply_clip_loras_to_clip", side_effect=lambda c, _: c),
+                mock.patch.object(timeline_node, "_status", return_value={}),
+            ):
+                timeline_node.H3C_Timeline.execute(
+                    clip=object(), vae=wired, name="seq1", timeline=tl, carry_audio=False
+                )
+
+        # First-gen / guides / context_noise stay raw_vae
+        self.assertIs(seen["conditioning_encode_vae"], raw_vae)
+        self.assertIs(seen["add_guides_vae"], raw_vae)
+        self.assertIs(seen["noise_vae"], raw_vae)
+        # Re-encode path gets overridden strength=0.65 with the SAME custom _calibrator, abs_offset, and weight_path
+        resolved = seen["tail_carry_vae"]
+        self.assertIsInstance(resolved, _StubCalibratedVAEWrapper)
+        self.assertIsNot(resolved, wired)
+        self.assertIs(resolved._vae, raw_vae)
+        self.assertIs(resolved._calibrator, custom_cal)
+        self.assertEqual(resolved.strength, 0.65)
+        self.assertEqual(resolved.abs_offset, 3)
+        self.assertEqual(resolved.weight_path, custom_path)
+        self.assertEqual(resolved.weight_name, custom_path.name)
+        # Must NOT have reloaded bundled weights via wrap_vae_with_calibrator
+        self.assertEqual(len(stub_lc.wrap_calls), 0)
+
+    def test_timeline_fingerprint_tracks_wired_calibrator_weight_and_strength(self):
+        from h3_continuity import timeline_node
+
+        raw_vae = _make_raw_vae()
+        tl_default = json.dumps({
+            "version": 1,
+            "boxes": [{"id": "b1", "frames": 39, "prompt": "A", "seed": 1}],
+        })
+        tl_override = json.dumps({
+            "version": 1,
+            "vae_calibrator_strength": 0.65,
+            "boxes": [{"id": "b1", "frames": 39, "prompt": "A", "seed": 1}],
+        })
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cal_a = Path(tmp) / "cal_custom_a.safetensors"
+            cal_b = Path(tmp) / "cal_custom_b.safetensors"
+            cal_a.write_bytes(b"cal-a-v1" * 16)
+            cal_b.write_bytes(b"cal-b-v1" * 16)
+
+            with mock.patch.object(timeline_node.continuity, "sequences_root", return_value=tmp):
+                fp_raw = timeline_node.H3C_Timeline.fingerprint_inputs("seq_fp", timeline=tl_default, vae=raw_vae)
+
+                wired_a = _StubCalibratedVAEWrapper(raw_vae, object(), strength=0.8, weight_path=cal_a)
+                fp_a1 = timeline_node.H3C_Timeline.fingerprint_inputs("seq_fp", timeline=tl_default, vae=wired_a)
+                self.assertNotEqual(fp_a1, fp_raw)
+
+                # Changing wired wrapper strength invalidates fingerprint
+                wired_a_half = _StubCalibratedVAEWrapper(raw_vae, object(), strength=0.5, weight_path=cal_a)
+                fp_a_half = timeline_node.H3C_Timeline.fingerprint_inputs("seq_fp", timeline=tl_default, vae=wired_a_half)
+                self.assertNotEqual(fp_a_half, fp_a1)
+
+                # Switching weight file path invalidates fingerprint
+                wired_b = _StubCalibratedVAEWrapper(raw_vae, object(), strength=0.8, weight_path=cal_b)
+                fp_b = timeline_node.H3C_Timeline.fingerprint_inputs("seq_fp", timeline=tl_default, vae=wired_b)
+                self.assertNotEqual(fp_b, fp_a1)
+
+                # Mutating weight file content on disk invalidates fingerprint
+                cal_a.write_bytes(b"cal-a-v2-mutated-contents" * 16)
+                fp_a2 = timeline_node.H3C_Timeline.fingerprint_inputs("seq_fp", timeline=tl_default, vae=wired_a)
+                self.assertNotEqual(fp_a2, fp_a1)
+
+                # Timeline strength override + wired wrapper tracks custom weight file and overridden strength
+                fp_override_1 = timeline_node.H3C_Timeline.fingerprint_inputs("seq_fp", timeline=tl_override, vae=wired_a)
+                self.assertNotEqual(fp_override_1, fp_a2)
+                cal_a.write_bytes(b"cal-a-v3-mutated-again" * 16)
+                fp_override_2 = timeline_node.H3C_Timeline.fingerprint_inputs("seq_fp", timeline=tl_override, vae=wired_a)
+                self.assertNotEqual(fp_override_2, fp_override_1)
+
+                # Wired wrapper with strength=0.0 at default timeline matches raw_vae (calibration off)
+                wired_zero = _StubCalibratedVAEWrapper(raw_vae, object(), strength=0.0, weight_path=cal_a)
+                fp_zero = timeline_node.H3C_Timeline.fingerprint_inputs("seq_fp", timeline=tl_default, vae=wired_zero)
+                self.assertEqual(fp_zero, fp_raw)
+
+                # Invalid strength on wired wrapper propagates bare NaN
+                wired_nan = _StubCalibratedVAEWrapper(raw_vae, object(), strength=0.5, weight_path=cal_a)
+                wired_nan.strength = float("nan")
+                fp_nan = timeline_node.H3C_Timeline.fingerprint_inputs("seq_fp", timeline=tl_default, vae=wired_nan)
+                self.assertIsInstance(fp_nan, float)
+                self.assertTrue(math.isnan(fp_nan))
 
     def test_six_pixel_reencode_sites_and_raw_context_noise_delta(self):
         from h3_continuity import imported_videos, latents, media, timeline as rules, timeline_node, timing
@@ -1090,6 +1523,8 @@ class RealTorchCalibratorBehaviorTests(unittest.TestCase):
             self.assertIsInstance(w1, learned_continuity.CalibratedVAEWrapper)
             self.assertIs(w1._vae, raw_vae)
             self.assertEqual(w1.strength, 0.5)
+            self.assertIsNotNone(w1.weight_path)
+            self.assertEqual(w1.weight_name, w1.weight_path.name)
 
             # Identical settings + path=None returns existing wrapper without reloading
             w_same = learned_continuity.wrap_vae_with_calibrator(w1, strength=0.5, abs_offset=0)
@@ -1113,6 +1548,8 @@ class RealTorchCalibratorBehaviorTests(unittest.TestCase):
             )
             self.assertIs(w_new_path._vae, raw_vae)
             self.assertIs(w_new_path._calibrator, cal2)
+            self.assertEqual(w_new_path.weight_path, Path("/tmp/custom_cal.safetensors"))
+            self.assertEqual(w_new_path.weight_name, "custom_cal.safetensors")
 
     def test_real_calibrated_wrapper_window_and_raw_context_noise_delta(self):
         import torch

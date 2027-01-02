@@ -2370,6 +2370,71 @@ class ContinuitySchemaDriftAstTest(unittest.TestCase):
         self.assertEqual(h_fresh_1, h_fresh_2)
         self.assertNotEqual(h_cont_1, h_cont_2)
 
+    def test_bundled_weight_node_invalid_input_raises_uncacheable_without_reading_file(self):
+        import builtins
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wdir = root / "weights"
+            outside_dir = root / "outside"
+            wdir.mkdir()
+            outside_dir.mkdir()
+            outside_txt = outside_dir / "secret.txt"
+            outside_txt.write_bytes(b"S" * 510)
+
+            synth_node_spec = (
+                continuity_resolution.NodeWeightSpec(
+                    kind="seam_lora",
+                    node_id="H3C_SyntheticSelectableWeightNode",
+                    strength_input="seam_lora_strength",
+                    default_strength=0.65,
+                    filename_input="lora_weights",
+                    provenance_bucket="loras",
+                    vram_stage="lora",
+                ),
+            )
+            prompt = {
+                "target": {
+                    "class_type": "H3C_SyntheticSelectableWeightNode",
+                    "inputs": {
+                        "seam_lora_strength": 0.65,
+                        "lora_weights": str(outside_txt),
+                    },
+                },
+            }
+
+            real_open = builtins.open
+            real_stat = os.stat
+
+            def _guard(fn, name):
+                def _wrapped(path, *args, **kwargs):
+                    try:
+                        raw = os.fspath(path)
+                    except TypeError:
+                        return fn(path, *args, **kwargs)
+                    if isinstance(raw, str) and "secret.txt" in raw:
+                        raise AssertionError(f"Unconfined weight path reached {name}({path!r})")
+                    return fn(path, *args, **kwargs)
+                return _wrapped
+
+            with (
+                mock.patch.object(continuity_resolution, "WEIGHTS_DIR", wdir),
+                mock.patch.dict(
+                    continuity_resolution.BUNDLED_WEIGHT_NODES,
+                    {"H3C_SyntheticSelectableWeightNode": ("seam_lora",)},
+                ),
+                mock.patch.dict(
+                    continuity_resolution.NODE_WEIGHT_SPECS,
+                    {"H3C_SyntheticSelectableWeightNode": synth_node_spec},
+                ),
+                mock.patch.object(disk_cache, "node_class", lambda name: None),
+                mock.patch("builtins.open", side_effect=_guard(real_open, "open")),
+                mock.patch("os.stat", side_effect=_guard(real_stat, "os.stat")),
+            ):
+                hasher = disk_cache.GraphHasher(_MiniPrompt(prompt), {}, lambda nid: None)
+                with self.assertRaises(disk_cache.Uncacheable):
+                    hasher.node("target")
+
 
 if __name__ == "__main__":
     unittest.main()

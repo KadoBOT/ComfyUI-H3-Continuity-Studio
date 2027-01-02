@@ -2411,11 +2411,26 @@ def _raw_box_frame_count(box: dict[str, Any]) -> int:
     return int(val)
 
 
+def _retimed_visible_frames(trimmed: int, box: dict[str, Any]) -> int:
+    """Retimed visible frame count matching `_box_visible_frames` in `jobs.py`."""
+    if trimmed <= 0:
+        return 0
+    if isinstance(box.get('freeze'), dict):
+        return trimmed
+    raw_speed = box.get('speed')
+    if type(raw_speed) is not bool and isinstance(raw_speed, (int, float)):
+        speed = float(raw_speed)
+        if math.isfinite(speed) and 0.25 <= speed <= 4.0 and speed != 1.0:
+            return max(1, math.floor(trimmed / speed + 0.5))
+    return trimmed
+
+
 def _extend_box_geometry(tl: dict[str, Any], index: int) -> tuple[int, int, int | None, int, bool]:
     box = tl['boxes'][index]
     fresh = _is_fresh(tl, index)
     freeze = box.get('freeze')
-    if isinstance(freeze, dict) and type(freeze.get('frames')) is int:
+    is_freeze = isinstance(freeze, dict)
+    if is_freeze and type(freeze.get('frames')) is int:
         rendered = freeze['frames']
     else:
         raw_f = _raw_box_frame_count(box)
@@ -2434,7 +2449,9 @@ def _extend_box_geometry(tl: dict[str, Any], index: int) -> tuple[int, int, int 
     if raw_to is not None and (type(raw_to) is not int or not ti < raw_to <= rendered):
         raise StudioError(f"Box {box.get('id')!r} trim_out ({raw_to!r}) is out of range.", code='invalid_arguments')
     eff_to = rendered if raw_to is None else raw_to
-    return rendered, ti, raw_to, max(0, eff_to - ti), fresh
+    trimmed = max(0, eff_to - ti)
+    visible = trimmed if (is_freeze or trimmed <= 0) else _retimed_visible_frames(trimmed, box)
+    return rendered, ti, raw_to, visible, fresh
 
 
 def _resolve_extend_anchor(req_ctx: int, avail_latent: int, gen_new: int, max_frames: int) -> int:
@@ -2457,8 +2474,18 @@ def _resolve_extend_anchor(req_ctx: int, avail_latent: int, gen_new: int, max_fr
     return anchor
 
 
+def _shift_non_first_previews(previews: Any, shift: int) -> None:
+    for preview in previews or ():
+        if not isinstance(preview, dict) or type(preview.get('frame')) is not int:
+            continue
+        target = preview.get('target') if isinstance(preview.get('target'), dict) else None
+        is_first = (target is not None and target.get('kind') == 'first') or (target is None and preview.get('shot') == 1)
+        if not is_first:
+            preview['frame'] += shift
+
+
 def _shift_head_extend_coords(tl: dict[str, Any], box: dict[str, Any], shift: int) -> None:
-    if shift <= 0:
+    if type(shift) is not int or shift <= 0 or not isinstance(box, dict):
         return
     for patch in box.get('patches') or ():
         if not isinstance(patch, dict):
@@ -2466,24 +2493,57 @@ def _shift_head_extend_coords(tl: dict[str, Any], box: dict[str, Any], shift: in
         for key in ('in_frame', 'out_frame', 'snapped_start', 'snapped_end', 'guide_frame'):
             if type(patch.get(key)) is int:
                 patch[key] += shift
+        raw_guides = patch.get('keyframe_guides')
+        if isinstance(raw_guides, list):
+            for guide in raw_guides:
+                if isinstance(guide, dict) and type(guide.get('frame')) is int:
+                    guide['frame'] += shift
+        spatial_mask = patch.get('spatial_mask')
+        if isinstance(spatial_mask, dict) and isinstance(spatial_mask.get('keyframes'), list):
+            for kf in spatial_mask['keyframes']:
+                if isinstance(kf, dict) and type(kf.get('frame')) is int:
+                    kf['frame'] += shift
+        raw_vboxes = patch.get('visual_boxes')
+        if isinstance(raw_vboxes, list):
+            for vbox in raw_vboxes:
+                if isinstance(vbox, dict) and isinstance(vbox.get('keyframes'), list):
+                    for kf in vbox['keyframes']:
+                        if isinstance(kf, dict) and type(kf.get('frame')) is int:
+                            kf['frame'] += shift
+    switch = box.get('switch')
+    if isinstance(switch, dict) and isinstance(switch.get('cuts'), list):
+        for cut in switch['cuts']:
+            if isinstance(cut, dict) and type(cut.get('at')) is int:
+                cut['at'] += shift
     for change in box.get('plate_changes') or ():
         if isinstance(change, dict) and type(change.get('frame')) is int:
             change['frame'] += shift
-    for preview in box.get('previews') or ():
-        if not isinstance(preview, dict) or type(preview.get('frame')) is not int:
-            continue
-        target = preview.get('target') if isinstance(preview.get('target'), dict) else None
-        is_first = (target is not None and target.get('kind') == 'first') or (target is None and preview.get('shot') == 1)
-        if not is_first:
-            preview['frame'] += shift
+    _shift_non_first_previews(box.get('previews'), shift)
+    for layer in box.get('layers') or ():
+        if isinstance(layer, dict):
+            _shift_non_first_previews(layer.get('previews'), shift)
     box_id = box.get('id')
-    if isinstance(box_id, str) and box_id:
+    if isinstance(box_id, str) and box_id and isinstance(tl, dict):
         for other in tl.get('boxes') or ():
             if not isinstance(other, dict):
                 continue
             for mem in other.get('memories') or ():
                 if isinstance(mem, dict) and mem.get('box') == box_id and type(mem.get('frame')) is int:
                     mem['frame'] += shift
+            for layer in other.get('layers') or ():
+                if not isinstance(layer, dict):
+                    continue
+                for mem in layer.get('memories') or ():
+                    if isinstance(mem, dict) and mem.get('box') == box_id and type(mem.get('frame')) is int:
+                        mem['frame'] += shift
+        bible = tl.get('bible')
+        if isinstance(bible, dict):
+            for entity in bible.get('entities') or ():
+                if not isinstance(entity, dict):
+                    continue
+                for pin in entity.get('pins') or ():
+                    if isinstance(pin, dict) and pin.get('box') == box_id and type(pin.get('frame')) is int:
+                        pin['frame'] += shift
 
 
 def _apply_extend_clip_op(
@@ -2578,6 +2638,7 @@ def _apply_extend_clip_op(
     run_ticks = 0
     new_box_frames = rendered if has_freeze else _raw_box_frame_count(box)
 
+    trimmed_before = max(0, eff_trim_out - trim_in)
     if direction == 'tail':
         avail_tail = max(0, rendered - eff_trim_out)
         revealed = min(delta_frames, avail_tail)
@@ -2586,7 +2647,10 @@ def _apply_extend_clip_op(
             uncovered_end = eff_trim_out + revealed
             new_trim_out = None if uncovered_end >= rendered else uncovered_end
             new_trim_in = trim_in
-            added = revealed
+            trimmed_after = max(0, uncovered_end - new_trim_in)
+            source_added = revealed
+            visible_after = _retimed_visible_frames(trimmed_after, box)
+            added = visible_after - visible_before
         else:
             if imported or has_freeze:
                 raise StudioError(
@@ -2615,7 +2679,9 @@ def _apply_extend_clip_op(
             new_box_frames = grid_target
             new_trim_in = trim_in
             new_trim_out = target_raw if (snap_mode == 'exact' and target_raw < grid_target) else None
-            visible_after = (grid_target if new_trim_out is None else new_trim_out) - new_trim_in
+            trimmed_after = max(0, (grid_target if new_trim_out is None else new_trim_out) - new_trim_in)
+            source_added = trimmed_after - trimmed_before
+            visible_after = _retimed_visible_frames(trimmed_after, box)
             added = visible_after - visible_before
     else:
         avail_head = max(0, trim_in)
@@ -2624,7 +2690,10 @@ def _apply_extend_clip_op(
         if rem == 0:
             new_trim_in = trim_in - revealed
             new_trim_out = raw_trim_out
-            added = revealed
+            trimmed_after = max(0, eff_trim_out - new_trim_in)
+            source_added = revealed
+            visible_after = _retimed_visible_frames(trimmed_after, box)
+            added = visible_after - visible_before
         else:
             if imported or has_freeze:
                 raise StudioError(
@@ -2657,7 +2726,9 @@ def _apply_extend_clip_op(
             shifted_end = eff_trim_out + head_shift
             new_trim_out = None if shifted_end >= new_box_frames else shifted_end
             new_trim_in = (gen_new_frames - rem) if snap_mode == 'exact' else 0
-            visible_after = (new_box_frames if new_trim_out is None else new_trim_out) - new_trim_in
+            trimmed_after = max(0, (new_box_frames if new_trim_out is None else new_trim_out) - new_trim_in)
+            source_added = trimmed_after - trimmed_before
+            visible_after = _retimed_visible_frames(trimmed_after, box)
             added = visible_after - visible_before
 
     if _tracks_enabled(tl):
@@ -2719,7 +2790,7 @@ def _apply_extend_clip_op(
             'mode': mode,
             'snap_mode': snap_mode,
             'requested_delta_frames': delta_frames,
-            'effective_added_frames': added,
+            'effective_added_frames': source_added,
             'revealed_handle_frames': revealed,
             'generated_new_frames': gen_new_frames,
             'generated_new_tokens': gen_new_tokens,
