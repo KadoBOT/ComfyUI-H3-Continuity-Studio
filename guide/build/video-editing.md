@@ -9,7 +9,7 @@ Studio provides non-destructive trimming, splitting, branching, freezing, retimi
 
 ## Timeline transport, scrubber, and shortcuts
 
-A persistent SVG transport and editing bar sits inside the Timeline dock at the bottom of the Studio. Playback, range marking, and editing tools stay visible even when you switch the centre pane between **Viewer**, **Story**, **Cast**, and **References**.
+A persistent SVG transport and editing bar sits inside the Timeline dock at the bottom of the Studio. Playback, range marking, and editing tools stay visible even when you switch the centre pane between **Viewer**, **Storyboard**, **Story**, **Cast**, and **References**.
 
 [![Timeline dock showing the SVG transport bar, 24 fps ruler, video clips, and the collapsible Edits on Clip 2 tray](../assets/screens/video-editing-transport-tray.png)](../assets/screens/video-editing-transport-tray.png)
 

@@ -5531,7 +5531,7 @@
         "operations",
         "ripple_markers"
       ],
-      "description": "Revision-checked, uint64-safe NLE, Structured Prompt JSON (prompt_spec), Join Bridges, Cast/Bible & Story editor: boxes, seamless loop, long-chain settings (set_chain_settings), trims, bidirectional generative extend (extend_clip head/tail), non-destructive retiming (retime_box), splits, freezes, patches (including `visual_boxes` and `lock_to_boxes`, which auto-compiles `spatial_mask` via `/h3c/patches/mask-from-boxes`), markers (with automatic `ripple_markers=True` marker rippling and sequence-bounds clamping across clip edits), layers, bridges (insert/flf2va/edit with 1- or 2-axis bridge_camera including optional secondary_movement_id/secondary_variant_id/secondary_movement/secondary_direction), prompt_spec (set/patch/detach incl. shots[].camera_chain secondary_* — default for new/advanced-mode clips; keep all camera/framing/lens/focus/bokeh strictly inside shots[].composition + shots[].camera_chain), audio, scene maps, Cast entities/style/links/schedules, and timeline.story. Native saves surface `prompt_warnings` whenever structured clips have lint warnings."
+      "description": "Revision-checked, uint64-safe NLE, Structured Prompt JSON (prompt_spec), Join Bridges, Cast/Bible & Story editor: boxes (including optional box.color #RRGGBB labels), track locking (set_track_lock), seamless loop, long-chain settings (set_chain_settings), trims, bidirectional generative extend (extend_clip head/tail), non-destructive retiming (retime_box), splits, freezes, patches (including `visual_boxes` and `lock_to_boxes`, which auto-compiles `spatial_mask` via `/h3c/patches/mask-from-boxes`), markers (with automatic `ripple_markers=True` marker rippling and sequence-bounds clamping across clip edits), layers, bridges (insert/flf2va/edit with 1- or 2-axis bridge_camera including optional secondary_movement_id/secondary_variant_id/secondary_movement/secondary_direction), prompt_spec (set/patch/detach incl. shots[].camera_chain secondary_* — default for new/advanced-mode clips; keep all camera/framing/lens/focus/bokeh strictly inside shots[].composition + shots[].camera_chain), audio, scene maps, Cast entities/style/links/schedules, and timeline.story. Native saves surface `prompt_warnings` whenever structured clips have lint warnings."
     },
     {
       "name": "h3_timeline_export_nle",
@@ -6469,7 +6469,7 @@
       {
         "id": "ai_automation",
         "title": "AI agent automation",
-        "subtitle": "Drive Studio headlessly via h3c-mcp (81 typed tools) or the Timeline HTTP API.",
+        "subtitle": "Drive Studio headlessly via h3c-mcp (85 typed tools) or the Timeline HTTP API.",
         "recommended_view": "mcp_api",
         "nodes": [
           "H3C_Timeline",
@@ -6673,32 +6673,44 @@
       {
         "id": "classic",
         "name": "Classic Studio",
-        "best_for": "Full editing, [In, Out] patches, Scene Maps, Takes comping, Project settings",
-        "layout": "3-column (References | Viewer/Story/Cast/References | Inspector) + bottom Timeline dock",
+        "best_for": "Full editing, [In, Out] patches, inline Compare A/B, SequencePlayer zoom/pan/framing guides, Scene Maps, Takes comping, Project settings",
+        "layout": "3-column (References | Viewer/Storyboard/Story/Cast/References | Inspector) + bottom Timeline dock with SequencePlayer zoom, pan, and framing guides",
         "prompts": "Full Prompt tab (Sections / Raw text), Story Beat, AI revise & Cast tools",
         "bridges_layers": "Full Bridge inspector (In-Place Replace 0s, FLF2VA Insert, Latent Insert) + TrackEditor",
         "audio_text": "Full multi-lane Audio & Whisper Timed Text authoring, beat snapping, and audio locks",
-        "patches_trims": "Full transport bar (I/O, Split, Branch, Freeze, Visual AI, Audio, Fix frame) + Edits tray",
+        "patches_trims": "Full transport bar (I/O, Split, Branch, Freeze, Visual AI, Audio, Fix frame), inline Compare A/B, and Edits tray",
         "mobile": "5-tab mobile bar (Viewer | Clip | References | Timeline | More) <= 600px",
         "guide_url": "../getting-started/studio-tour/"
       },
       {
+        "id": "storyboard",
+        "name": "Storyboard",
+        "best_for": "Scene-grouped shot-card overview, visual sequence pacing, drag/keyboard reordering, and quick inline clip review",
+        "layout": "Responsive multi-column shot-card grid grouped by scene chapters (All / Flagged / Unrendered filters) synced with the right Inspector and bottom Timeline",
+        "prompts": "Inline shot prompt editing, scene chapter grouping, Cast tags, and continuity health badges",
+        "bridges_layers": "Per-card Join selector (Continue / Cut / New Scene), Add/Duplicate/Delete shot actions, and drag or keyboard card reordering",
+        "audio_text": "Inline click-to-play video previews with clip audio respecting trim, speed, reverse, and stacked video rules",
+        "patches_trims": "Incoming/outgoing frame thumbnails, timecode badges, and instant Inspector sync for trims and patches",
+        "mobile": "Responsive card grid adapts column count automatically to narrow viewports",
+        "guide_url": "../getting-started/studio-tour/#storyboard-view"
+      },
+      {
         "id": "expanded",
         "name": "Expanded Timeline",
-        "best_for": "Multi-lane arrangement, Visual Memory wire dragging, Bridge & Prompt overview",
-        "layout": "Full-width Timeline above sidebars with Memory wires, nested Bridges sub-lane, and floating Composer",
+        "best_for": "Multi-lane arrangement, multi-select bulk editing, Visual Memory wire dragging, Bridge & Prompt overview",
+        "layout": "Full-width Timeline above sidebars with Memory wires, nested Bridges sub-lane, track locks, and floating Composer",
         "prompts": "Compact Prompt preview lane (Action | Beat | Summary | Dialogue) + floating Composer",
-        "bridges_layers": "Dedicated nested Bridges sub-lane with inline play, live PiP, and seam Join pills",
-        "audio_text": "Interactive addable Video/Audio/Text lanes + sticky Add lane bar",
-        "patches_trims": "Hover edge trim/resize handles, ruler markers, opt-in Edits & Text strips",
+        "bridges_layers": "Dedicated nested Bridges sub-lane with inline play, live PiP, seam Join pills, clip Disable/Enable, and color labels",
+        "audio_text": "Interactive addable Video/Audio/Text lanes with track locks, audio keyframe controls, and sticky Add lane bar",
+        "patches_trims": "Multi-select bulk editing, hover edge trim/resize & generative extend handles, ruler markers, opt-in Edits & Text strips",
         "mobile": "Remembers zoom & collapses cleanly when returning to Viewer or switching shells",
-        "guide_url": "../build/timeline/"
+        "guide_url": "../build/expanded-timeline/"
       },
       {
         "id": "mcp_api",
         "name": "Headless MCP / HTTP API",
         "best_for": "AI agents, scripted batch pipelines, automated story/prompt authoring, and CI checks",
-        "layout": "81 typed h3_* stdio MCP tools and Timeline API v1 endpoints operating directly on Studio projects",
+        "layout": "85 typed h3_* stdio MCP tools and Timeline API v1 endpoints operating directly on Studio projects",
         "prompts": "Structured prompt_spec v1 JSON via h3_prompt_fields, h3_prompt_convert, and h3_prompt_assist",
         "bridges_layers": "Full timeline & bridge schema edits via h3_timeline_edit + h3_story_draft",
         "audio_text": "Upload/inspect audio, timed_text, audio_windows, and pin_target_audio via h3_upload_media & h3_timeline_edit",
