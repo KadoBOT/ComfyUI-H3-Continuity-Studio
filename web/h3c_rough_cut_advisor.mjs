@@ -2,7 +2,8 @@
 // Pure rules aligned 1:1 with `h3_continuity/pacing_rough_cut.py`; zero top-level DOM side effects.
 import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
-import * as model from './h3c_timeline_model.mjs?v=796ef0204613';
+import * as model from './h3c_timeline_model.mjs?v=2a336ef29e77';
+import * as tracks from './h3c_tracks.mjs?v=9ff01949afc2';
 import { icon } from './h3c_icons.mjs?v=16b364896c84';
 import { commitWithUndoToast } from './h3c_history.mjs?v=1a2630e754ae';
 
@@ -1484,6 +1485,7 @@ export function applyRoughCutTrims(state, trims, { editor = null, inPlace = fals
   }
   const list = Array.isArray(trims) ? trims : [];
   const applied = [];
+  const skippedLocked = [];
 
   const mutate = () => {
     for (const item of list) {
@@ -1497,6 +1499,16 @@ export function applyRoughCutTrims(state, trims, { editor = null, inPlace = fals
       }
       if (idx < 0) continue;
       const box = target.boxes[idx];
+      if (tracks.isBoxOnLockedTrack(target, box)) {
+        const track = tracks.trackForBox(target, box);
+        skippedLocked.push({
+          clip_index: idx,
+          box_id: String(box?.id || `box_${idx + 1}`),
+          track_id: track?.id ?? box?.track ?? null,
+          track_name: track?.name || box?.track || 'Locked track',
+        });
+        continue;
+      }
       const rendered = model.renderedFrames(target, idx);
       const prevIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
       const prevOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
@@ -1546,8 +1558,18 @@ export function applyRoughCutTrims(state, trims, { editor = null, inPlace = fals
       return applied.length;
     }, {
       shouldCommit: (count) => count > 0,
-      toast: (count) => `Applied rough-cut tighten to ${count} clip${count === 1 ? '' : 's'}`,
+      toast: (count) => {
+        const base = `Applied rough-cut tighten to ${count} clip${count === 1 ? '' : 's'}`;
+        if (!skippedLocked.length) return base;
+        return `${base} (skipped ${skippedLocked.length} locked clip${skippedLocked.length === 1 ? '' : 's'})`;
+      },
     });
+    if (skippedLocked.length > 0 && applied.length === 0) {
+      const first = skippedLocked[0];
+      const msg = tracks.trackLockedMessage(target, first.track_id, first.track_name);
+      if (typeof editor.notifyTrackLocked === 'function') editor.notifyTrackLocked(msg);
+      else editor.host?.showStatusToast?.(msg, { error: true });
+    }
   } else {
     mutate();
   }
@@ -1556,6 +1578,7 @@ export function applyRoughCutTrims(state, trims, { editor = null, inPlace = fals
     timeline: target,
     applied,
     applied_count: applied.length,
+    ...(skippedLocked.length ? { skipped_locked: skippedLocked, skipped_locked_count: skippedLocked.length } : {}),
   };
 }
 
