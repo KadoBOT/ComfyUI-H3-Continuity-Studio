@@ -1487,6 +1487,7 @@ export function buildStudioCommands(studio) {
         const ed = studio?.host?.editor;
         const idx = ed?.selected ?? -1;
         if (idx < 0 || !ed?.state?.boxes?.[idx]) return false;
+        if (tracks.isBoxOnLockedTrack(ed.state, ed.state.boxes[idx])) return false;
         if (!ed.isClipRendered?.(idx)) return false;
         const ctxFrames = ed.host?.context?.() ?? 39;
         return Boolean(canGenerativeExtend(ed.state, idx, 'head', { contextFrames: ctxFrames }).allowed);
@@ -1509,6 +1510,7 @@ export function buildStudioCommands(studio) {
         const ed = studio?.host?.editor;
         const idx = ed?.selected ?? -1;
         if (idx < 0 || !ed?.state?.boxes?.[idx]) return false;
+        if (tracks.isBoxOnLockedTrack(ed.state, ed.state.boxes[idx])) return false;
         if (!ed.isClipRendered?.(idx)) return false;
         const ctxFrames = ed.host?.context?.() ?? 39;
         return Boolean(canGenerativeExtend(ed.state, idx, 'tail', { contextFrames: ctxFrames }).allowed);

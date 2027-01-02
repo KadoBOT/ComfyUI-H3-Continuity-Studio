@@ -1,6 +1,6 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=614983894ecd';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
-import {TrackEditor} from './h3c_track_editor.mjs?v=862e5351bce8';
+import {TrackEditor} from './h3c_track_editor.mjs?v=8941a5f00677';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=6d1047eaf8d1';
 import * as tracks from './h3c_tracks.mjs?v=b260649e5924';
@@ -38,13 +38,13 @@ import { formatCastChanges } from './h3c_story_client.mjs?v=db42e5830af3';
 import { createContinuityBadge, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=7cdb79cebb32';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=2bba31bcee72';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=0a220fd6149e';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=c6b2078ab4d0';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=2525f34b9060';
 import { applyCutawayRecipe, cutawayBlockedReason, openCutawayAssistantDialog } from './h3c_cutaway_assistant.mjs?v=81176a644c16';
 import { TimelineIndex } from './h3c_timeline_index.mjs?v=1192f15a77a8';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=6417426bb14a';
 import { normalizeVisualBoxes } from './h3c_stage_annotations.mjs?v=d4d528502571';
 import { applyExtendClipToTimeline, canGenerativeExtend } from './h3c_generative_extend.mjs?v=b25e54dd8982';
-import { formatExtendButtonTooltip, formatPendingExtendBadge, openExtendDialog } from './h3c_extend_dialog.mjs?v=ffd86b03814d';
+import { closeExtendDialog, formatExtendButtonTooltip, formatPendingExtendBadge, openExtendDialog } from './h3c_extend_dialog.mjs?v=3d911e955fbc';
 import { formatTriggerWordsNotice, hasActiveStillJob, hasStillData, hasStillImageCapability } from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import { describeContinuityLoraBadge, findContinuityWeight } from './h3c_continuity_weights.mjs?v=83d56831e039';
 import {
@@ -1839,7 +1839,7 @@ export class TimelineEditor {
       if (controls.exact.disabled) return;
       model.setExact(this.state, this.selected, on, this.host.context());
       this.commit();
-    }, this.framesField, this.lengthGridBadge, this.extendCard);
+    }, this.framesField, this.lengthGridBadge);
 
     this.retimeSpeedSelect = el('select', 'h3ct-select');
     this.retimeSpeedSelect.setAttribute('aria-label', 'Clip speed preset');
@@ -2192,6 +2192,7 @@ export class TimelineEditor {
       this.clipColorRow,
       this.joinSettings.root,
       this.lengthSettings.root,
+      this.extendCard,
       this.retimeSettings.root,
       this.seedSettings.root,
     );
@@ -5623,13 +5624,22 @@ export class TimelineEditor {
     }
   }
 
+  closeExtendDialog(options = {}) {
+    return closeExtendDialog(options);
+  }
+
   openExtendDialog(indexOrId, { direction = 'tail', anchorEl = null, initialDeltaFrames = null, mount = null, onClose = null } = {}) {
+    if (this.promptDraftsReady?.() === false) return null;
     if (this.readOnly?.length) return null;
     const boxes = this.state?.boxes ?? [];
     const idx = typeof indexOrId === 'number'
       ? indexOrId
       : boxes.findIndex((b) => b?.id === indexOrId);
     if (idx < 0 || idx >= boxes.length) return null;
+    if (tracks.isBoxOnLockedTrack(this.state, boxes[idx])) {
+      this.host?.showToast?.(tracks.trackLockedMessage(this.state, boxes[idx].track));
+      return null;
+    }
     if (!this.isClipRendered(idx)) return null;
     if (this.selected !== idx) this.select(idx);
     return openExtendDialog({
@@ -5652,6 +5662,9 @@ export class TimelineEditor {
       : boxes.findIndex((b) => b?.id === indexOrId);
     if (idx < 0 || idx >= boxes.length) throw new Error('Clip not found.');
     const box = boxes[idx];
+    if (tracks.isBoxOnLockedTrack(this.state, box)) {
+      throw new Error(tracks.trackLockedMessage(this.state, box.track));
+    }
     const direction = options.direction;
     const deltaFrames = Number(options.deltaFrames ?? options.delta_frames);
     const snapMode = options.snapMode ?? options.snap_mode ?? 'grid';
@@ -7304,12 +7317,14 @@ export class TimelineEditor {
       }
       const pendingExtend = formatPendingExtendBadge(box, status?.status);
       if (pendingExtend) {
-        if (!this.readOnly.length) {
+        const trackLocked = tracks.isBoxOnLockedTrack(this.state, box);
+        const trackLockedMessage = trackLocked ? tracks.trackLockedMessage(this.state, box.track) : '';
+        if (!this.readOnly.length && !trackLocked) {
           const extBadge = el('button', 'h3ct-extend-badge', pendingExtend.label);
           extBadge.type = 'button';
           extBadge.dataset.extendBadge = box.id;
           extBadge.setAttribute('aria-label', pendingExtend.ariaLabel(index + 1));
-          extBadge.title = pendingExtend.title({ readOnly: false });
+          extBadge.title = pendingExtend.title({ readOnly: false, trackLocked: false });
           extBadge.addEventListener('pointerdown', (event) => event.stopPropagation());
           extBadge.addEventListener('click', (event) => {
             event.stopPropagation();
@@ -7319,7 +7334,7 @@ export class TimelineEditor {
         } else {
           const extBadge = el('span', 'h3ct-extend-badge', pendingExtend.label);
           extBadge.dataset.extendBadge = box.id;
-          extBadge.title = pendingExtend.title({ readOnly: true });
+          extBadge.title = pendingExtend.title({ readOnly: this.readOnly.length > 0, trackLocked, trackLockedMessage });
           label.append(extBadge);
         }
       }
@@ -10681,6 +10696,8 @@ export class TimelineEditor {
       return;
     }
     const locked = this.readOnly.length > 0;
+    const trackLocked = tracks.isBoxOnLockedTrack(this.state, box);
+    const trackLockedMessage = trackLocked ? tracks.trackLockedMessage(this.state, box.track) : '';
     const isRenderedSelected = this.isClipRendered(this.selected);
     const ctxFrames = this.host.context?.() ?? 39;
     this.extendCard.hidden = !isRenderedSelected;
@@ -10688,13 +10705,13 @@ export class TimelineEditor {
       const headElig = canGenerativeExtend(this.state, this.selected, 'head', { contextFrames: ctxFrames });
       const tailElig = canGenerativeExtend(this.state, this.selected, 'tail', { contextFrames: ctxFrames });
       this.extendHeadBtn.dataset.inspectorExtendHead = box.id;
-      this.extendHeadBtn.disabled = locked || !headElig.allowed;
-      this.extendHeadBtn.title = formatExtendButtonTooltip('head', headElig, { readOnly: locked, isRendered: true });
+      this.extendHeadBtn.disabled = locked || trackLocked || !headElig.allowed;
+      this.extendHeadBtn.title = formatExtendButtonTooltip('head', headElig, { readOnly: locked, trackLocked, trackLockedMessage, isRendered: true });
       this.extendHeadBtn.setAttribute('aria-label', `+Head — extend start of Clip ${this.selected + 1}`);
 
       this.extendTailBtn.dataset.inspectorExtendTail = box.id;
-      this.extendTailBtn.disabled = locked || !tailElig.allowed;
-      this.extendTailBtn.title = formatExtendButtonTooltip('tail', tailElig, { readOnly: locked, isRendered: true });
+      this.extendTailBtn.disabled = locked || trackLocked || !tailElig.allowed;
+      this.extendTailBtn.title = formatExtendButtonTooltip('tail', tailElig, { readOnly: locked, trackLocked, trackLockedMessage, isRendered: true });
       this.extendTailBtn.setAttribute('aria-label', `+Tail — extend end of Clip ${this.selected + 1}`);
 
       const selStatus = this.statusOf(box)?.status;
@@ -10703,8 +10720,8 @@ export class TimelineEditor {
         this.extendStatusBtn.hidden = false;
         setText(this.extendStatusBtn, pendingExtend.label);
         this.extendStatusBtn.dataset.extendBadge = box.id;
-        this.extendStatusBtn.disabled = locked;
-        this.extendStatusBtn.title = pendingExtend.title({ readOnly: locked });
+        this.extendStatusBtn.disabled = locked || trackLocked;
+        this.extendStatusBtn.title = pendingExtend.title({ readOnly: locked, trackLocked, trackLockedMessage });
         this.extendStatusBtn.setAttribute('aria-label', pendingExtend.ariaLabel(this.selected + 1));
       } else {
         this.extendStatusBtn.hidden = true;

@@ -9,7 +9,7 @@ import {attachAccessibleSlider,formatFrameTime,preserveHandleFocus} from './h3c_
 import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=2bba31bcee72';
 import {resolveSnap,resolveSnapFrame,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=6417426bb14a';
 import {canGenerativeExtend} from './h3c_generative_extend.mjs?v=b25e54dd8982';
-import {formatExtendButtonTooltip,formatPendingExtendBadge} from './h3c_extend_dialog.mjs?v=ffd86b03814d';
+import {formatExtendButtonTooltip,formatPendingExtendBadge} from './h3c_extend_dialog.mjs?v=3d911e955fbc';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
 // A lane's type as an icon and its number, with the full name for screen readers and as a tooltip.
 function laneLabel(track) {
@@ -762,12 +762,14 @@ export class TrackEditor {
   this.editor.drawContinuityBadge?.(label,index,visible,this.span,0,ctx?.continuityReports);
   const pendingExtend=formatPendingExtendBadge(box,status?.status);
   if(pendingExtend){
-   if(!this.editor.readOnly?.length){
+   const trackLocked=tracks.isBoxOnLockedTrack(this.editor.state,box);
+   const trackLockedMessage=trackLocked?tracks.trackLockedMessage(this.editor.state,box.track):'';
+   if(!this.editor.readOnly?.length&&!trackLocked){
     const extBadge=el('button','h3ct-extend-badge',pendingExtend.label);
     extBadge.type='button';
     extBadge.dataset.extendBadge=box.id;
     extBadge.setAttribute('aria-label',pendingExtend.ariaLabel(index+1));
-    extBadge.title=pendingExtend.title({readOnly:false});
+    extBadge.title=pendingExtend.title({readOnly:false,trackLocked:false});
     extBadge.addEventListener('pointerdown',event=>event.stopPropagation());
     extBadge.addEventListener('click',event=>{
      event.stopPropagation();
@@ -777,7 +779,7 @@ export class TrackEditor {
    }else{
     const extBadge=el('span','h3ct-extend-badge',pendingExtend.label);
     extBadge.dataset.extendBadge=box.id;
-    extBadge.title=pendingExtend.title({readOnly:true});
+    extBadge.title=pendingExtend.title({readOnly:Boolean(this.editor.readOnly?.length),trackLocked,trackLockedMessage});
     label.append(extBadge);
    }
   }
@@ -1206,6 +1208,9 @@ export class TrackEditor {
 
   const isRendered=Boolean(this.editor.isClipRendered?.(index));
   const ctxFrames=this.editor.host?.context?.()??39;
+  const ctxBox=state?.boxes?.[index];
+  const trackLocked=tracks.isBoxOnLockedTrack(state,ctxBox);
+  const trackLockedMessage=trackLocked?tracks.trackLockedMessage(state,ctxBox?.track):'';
   const headElig=canGenerativeExtend(state,index,'head',{contextFrames:ctxFrames});
   const tailElig=canGenerativeExtend(state,index,'tail',{contextFrames:ctxFrames});
   menu.append(el('div','h3ct-clip-ctx-sep'));
@@ -1214,8 +1219,8 @@ export class TrackEditor {
    btn.type='button';
    btn.setAttribute('role','menuitem');
    btn.dataset.action=action;
-   btn.disabled=readOnly||!isRendered||!elig.allowed;
-   btn.title=formatExtendButtonTooltip(dir,elig,{readOnly,isRendered});
+   btn.disabled=readOnly||trackLocked||!isRendered||!elig.allowed;
+   btn.title=formatExtendButtonTooltip(dir,elig,{readOnly,trackLocked,trackLockedMessage,isRendered});
    btn.addEventListener('click',e=>{
     e.stopPropagation();
     if(btn.disabled)return;

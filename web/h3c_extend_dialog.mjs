@@ -239,11 +239,20 @@ function ensureExtendDialogStyle() {
   document.head.append(style);
 }
 
+export function closeExtendDialog({ restoreFocus = false, reason = 'programmatic' } = {}) {
+  if (!activeModalClose) return false;
+  const closeFn = activeModalClose;
+  activeModalClose = null;
+  closeFn({ restoreFocus, reason });
+  return true;
+}
+
 /**
  * Plain-language tooltip for +Head / +Tail buttons and menu items across all Studio surfaces.
  */
-export function formatExtendButtonTooltip(direction, elig, { readOnly = false, isRendered = true } = {}) {
+export function formatExtendButtonTooltip(direction, elig, { readOnly = false, trackLocked = false, trackLockedMessage = '', isRendered = true } = {}) {
   if (readOnly) return 'Timeline is read-only — extend is disabled.';
+  if (trackLocked) return trackLockedMessage || 'Track is locked — unlock the track to extend this clip.';
   if (!isRendered) return 'Render this clip before extending it.';
   if (!elig?.allowed) return elig?.reason || 'Cannot extend this clip.';
   if (!elig.canGenerate) return elig.reason;
@@ -276,10 +285,10 @@ export function formatPendingExtendBadge(clip, statusName) {
     ariaLabel(clipNumber) {
       return `${label} — adjust or render Clip ${clipNumber}`;
     },
-    title({ readOnly = false } = {}) {
-      return readOnly
-        ? `${label} pending (read-only timeline)`
-        : `${label} pending. Click to adjust or render.`;
+    title({ readOnly = false, trackLocked = false, trackLockedMessage = '' } = {}) {
+      if (readOnly) return `${label} pending (read-only timeline)`;
+      if (trackLocked) return trackLockedMessage || `${label} pending (locked track)`;
+      return `${label} pending. Click to adjust or render.`;
     },
   };
 }
@@ -297,6 +306,7 @@ export function populateExtendDialog({
   footerTarget = null,
   onClose = () => {},
   onDirectionChange = null,
+  onBusyChange = null,
   compact = false,
 }) {
   const state = editor?.state;
@@ -305,23 +315,31 @@ export function populateExtendDialog({
 
   const clipId = clip.id;
   const ctxFrames = editor.host?.context?.() ?? 39;
+  const resolvePendingGe = (curClip) => {
+    const ge = curClip?.generative_extend;
+    if (!ge || typeof ge !== 'object') return null;
+    const stName = editor.statusOf?.(curClip)?.status;
+    if (stName === 'done') return null;
+    return ge;
+  };
+
   const headInit = canGenerativeExtend(state, idx, 'head', { contextFrames: ctxFrames });
   const tailInit = canGenerativeExtend(state, idx, 'tail', { contextFrames: ctxFrames });
-  let direction = initialDirection === 'head'
-    ? (headInit.allowed ? 'head' : (tailInit.allowed ? 'tail' : 'head'))
-    : (tailInit.allowed ? 'tail' : (headInit.allowed ? 'head' : 'tail'));
+  const existingGe = resolvePendingGe(clip);
+  let direction = existingGe
+    ? (existingGe.direction === 'head' ? 'head' : 'tail')
+    : (initialDirection === 'head'
+      ? (headInit.allowed ? 'head' : (tailInit.allowed ? 'tail' : 'head'))
+      : (tailInit.allowed ? 'tail' : (headInit.allowed ? 'head' : 'tail')));
   onDirectionChange?.(direction);
 
-  const existingGe = clip.generative_extend && typeof clip.generative_extend === 'object'
-    ? clip.generative_extend
-    : null;
   const initElig = direction === 'head' ? headInit : tailInit;
   let deltaFrames = Number.isInteger(initialDeltaFrames) && initialDeltaFrames > 0
     ? initialDeltaFrames
     : (Number.isInteger(existingGe?.generated_new_frames) && existingGe.generated_new_frames > 0
       ? existingGe.generated_new_frames
       : (initElig.canGenerate ? 34 : Math.max(1, initElig.handleFrames)));
-  if (initElig.maxDeltaFrames > 0) deltaFrames = Math.min(deltaFrames, initElig.maxDeltaFrames);
+  if (!existingGe && initElig.maxDeltaFrames > 0) deltaFrames = Math.min(deltaFrames, initElig.maxDeltaFrames);
   let snapMode = existingGe?.snap_mode === 'exact' ? 'exact' : 'grid';
   let extendPrompt = typeof existingGe?.prompt === 'string' ? existingGe.prompt : '';
   let carryAudio = existingGe?.carry_audio !== undefined ? Boolean(existingGe.carry_audio) : true;
@@ -387,12 +405,16 @@ export function populateExtendDialog({
   framesInput.dataset.extendFrames = clipId;
   framesInput.setAttribute('aria-label', 'Frames to add');
   framesInput.addEventListener('input', () => {
-    const parsed = Number.parseInt(framesInput.value, 10);
+    const raw = String(framesInput.value ?? '').trim();
+    const parsed = /^\d+$/.test(raw) ? Number.parseInt(raw, 10) : NaN;
     if (Number.isInteger(parsed) && parsed >= 1) {
       deltaFrames = parsed;
       errorMsg = '';
-      syncUi();
+    } else {
+      deltaFrames = null;
+      errorMsg = '';
     }
+    syncUi();
   });
   customRow.append(framesInput);
 
@@ -486,7 +508,10 @@ export function populateExtendDialog({
 
   const cancelBtn = el('button', btnCls, 'Cancel');
   cancelBtn.type = 'button';
-  cancelBtn.addEventListener('click', () => onClose({ restoreFocus: true, reason: 'cancel' }));
+  cancelBtn.addEventListener('click', () => {
+    if (busy) return;
+    onClose({ restoreFocus: true, reason: 'cancel' });
+  });
 
   const extendBtn = el('button', btnCls, 'Extend');
   extendBtn.type = 'button';
@@ -514,18 +539,69 @@ export function populateExtendDialog({
     syncUi();
   });
 
-  const runExtend = async ({ andRender = false } = {}) => {
+  const queueClipRender = async (curIdx, curClipId) => {
+    const attached = Boolean(editor.host?.isManaged?.() && typeof editor.host?.renderProjectClip === 'function');
+    if (attached) {
+      await editor.host.renderProjectClip(curClipId);
+    } else {
+      if (editor.selected !== curIdx) editor.select?.(curIdx);
+      await editor.queueSelected?.();
+    }
+  };
+
+  const runRenderPending = async () => {
     if (busy) return;
-    const { curIdx } = resolveClip();
-    if (curIdx < 0) {
+    const { curState, curIdx, curClip } = resolveClip();
+    if (curIdx < 0 || !curClip) {
       onClose({ restoreFocus: false, reason: 'missing' });
+      return;
+    }
+    if (tracks.isBoxOnLockedTrack(curState, curClip)) {
+      errorMsg = tracks.trackLockedMessage(curState, curClip.track);
+      syncUi();
+      return;
+    }
+    if (editor.promptDraftsReady?.() === false) {
+      errorMsg = 'Finish editing prompt drafts before rendering.';
+      syncUi();
       return;
     }
     busy = true;
     errorMsg = '';
     syncUi();
     try {
-      await editor.extendClip(curIdx, {
+      busy = false;
+      onBusyChange?.(false);
+      onClose({ restoreFocus: false, reason: 'extend-render' });
+      await queueClipRender(curIdx, curClip.id);
+    } catch (err) {
+      busy = false;
+      errorMsg = err?.message || 'Could not queue render.';
+      syncUi();
+    }
+  };
+
+  const runExtend = async ({ andRender = false } = {}) => {
+    if (busy) return;
+    const { curState, curIdx, curClip } = resolveClip();
+    if (curIdx < 0 || !curClip) {
+      onClose({ restoreFocus: false, reason: 'missing' });
+      return;
+    }
+    if (resolvePendingGe(curClip)) {
+      if (andRender) await runRenderPending();
+      return;
+    }
+    if (tracks.isBoxOnLockedTrack(curState, curClip)) {
+      errorMsg = tracks.trackLockedMessage(curState, curClip.track);
+      syncUi();
+      return;
+    }
+    busy = true;
+    errorMsg = '';
+    syncUi();
+    try {
+      const result = await editor.extendClip(curIdx, {
         direction,
         deltaFrames,
         snapMode,
@@ -534,9 +610,20 @@ export function populateExtendDialog({
         carryAudio,
         audioContinuation,
         extendPrompt: extendPrompt.trim(),
-        andRender,
+        andRender: compact ? andRender : false,
       });
+      if (!result || result.ok === false) {
+        busy = false;
+        errorMsg = result?.error || 'Could not extend clip.';
+        syncUi();
+        return;
+      }
+      busy = false;
+      onBusyChange?.(false);
       onClose({ restoreFocus: !andRender, reason: andRender ? 'extend-render' : 'extend' });
+      if (!compact && andRender && result.plan?.needs_generation !== false) {
+        await queueClipRender(curIdx, curClip.id);
+      }
     } catch (err) {
       busy = false;
       errorMsg = err?.message || 'Could not extend clip.';
@@ -553,18 +640,82 @@ export function populateExtendDialog({
       onClose({ restoreFocus: false, reason: 'missing' });
       return;
     }
+    onBusyChange?.(busy);
+    cancelBtn.disabled = busy;
+
+    const trackLocked = tracks.isBoxOnLockedTrack(curState, curClip);
+    const trackLockedMsg = trackLocked ? tracks.trackLockedMessage(curState, curClip.track) : '';
+    const pendingGe = resolvePendingGe(curClip);
+    if (pendingGe) {
+      const pendingDir = pendingGe.direction === 'head' ? 'head' : 'tail';
+      const pendingDirLabel = pendingDir === 'head' ? 'Head' : 'Tail';
+      const pendingFrames = Number.isInteger(pendingGe.generated_new_frames) ? pendingGe.generated_new_frames : 0;
+      const prevFrames = Number.isInteger(pendingGe.previous_rendered_frames) ? pendingGe.previous_rendered_frames : null;
+      direction = pendingDir;
+
+      headDirBtn.disabled = true;
+      headDirBtn.title = 'Render or undo the pending extend before changing direction.';
+      headDirBtn.classList.toggle('is-active', pendingDir === 'head');
+      headDirBtn.setAttribute('aria-pressed', String(pendingDir === 'head'));
+
+      tailDirBtn.disabled = true;
+      tailDirBtn.title = 'Render or undo the pending extend before changing direction.';
+      tailDirBtn.classList.toggle('is-active', pendingDir === 'tail');
+      tailDirBtn.setAttribute('aria-pressed', String(pendingDir === 'tail'));
+
+      setText(
+        noteEl,
+        prevFrames
+          ? `Pending ${pendingDirLabel.toLowerCase()} extend (+${pendingFrames}f from ${prevFrames}f rendered take) is staged. Render this pending extend or undo it before extending again.`
+          : `Pending ${pendingDirLabel.toLowerCase()} extend (+${pendingFrames}f) is staged. Render this pending extend or undo it before extending again.`,
+      );
+
+      if (String(framesInput.value) !== String(pendingFrames)) framesInput.value = String(pendingFrames);
+      framesInput.disabled = true;
+      for (const { btn, frames } of presetBtns) {
+        btn.disabled = true;
+        btn.classList.toggle('is-active', pendingFrames === frames);
+      }
+      snapSel.value = pendingGe.snap_mode === 'exact' ? 'exact' : 'grid';
+      snapSel.disabled = true;
+      carryAudioIn.checked = pendingGe.carry_audio !== undefined ? Boolean(pendingGe.carry_audio) : true;
+      carryAudioIn.disabled = true;
+      audioModeSel.value = pendingGe.audio_continuation === 'guide' ? 'guide' : 'freeze';
+      audioModeSel.disabled = true;
+      promptInput.value = typeof pendingGe.prompt === 'string' ? pendingGe.prompt : '';
+      promptInput.disabled = true;
+      rippleRow.hidden = !tracks.enabled(curState);
+      rippleIn.disabled = true;
+
+      const curTotalFrames = Number.isFinite(Number(curClip.frames)) ? Math.round(Number(curClip.frames)) : pendingFrames;
+      setText(
+        summaryEl,
+        `Staged: Extend ${pendingDirLabel} +${pendingFrames}f → ${curTotalFrames}f (${model.seconds(curTotalFrames)}s) · Ready to render`,
+      );
+      const shownErr = errorMsg || trackLockedMsg;
+      errorEl.hidden = !shownErr;
+      setText(errorEl, shownErr);
+
+      extendBtn.hidden = true;
+      extendBtn.disabled = true;
+      extendRenderBtn.hidden = false;
+      extendRenderBtn.disabled = busy || trackLocked;
+      setText(extendRenderBtn, `Render pending (+${pendingFrames}f)`);
+      return;
+    }
+
     const curCtx = editor.host?.context?.() ?? 39;
     const curHead = canGenerativeExtend(curState, curIdx, 'head', { contextFrames: curCtx });
     const curTail = canGenerativeExtend(curState, curIdx, 'tail', { contextFrames: curCtx });
     const curElig = direction === 'head' ? curHead : curTail;
 
-    headDirBtn.disabled = busy || !curHead.allowed;
-    headDirBtn.title = curHead.allowed ? EXTEND_HEAD_TOOLTIP : curHead.reason;
+    headDirBtn.disabled = busy || trackLocked || !curHead.allowed;
+    headDirBtn.title = trackLocked ? trackLockedMsg : (curHead.allowed ? EXTEND_HEAD_TOOLTIP : curHead.reason);
     headDirBtn.classList.toggle('is-active', direction === 'head');
     headDirBtn.setAttribute('aria-pressed', String(direction === 'head'));
 
-    tailDirBtn.disabled = busy || !curTail.allowed;
-    tailDirBtn.title = curTail.allowed ? EXTEND_TAIL_TOOLTIP : curTail.reason;
+    tailDirBtn.disabled = busy || trackLocked || !curTail.allowed;
+    tailDirBtn.title = trackLocked ? trackLockedMsg : (curTail.allowed ? EXTEND_TAIL_TOOLTIP : curTail.reason);
     tailDirBtn.classList.toggle('is-active', direction === 'tail');
     tailDirBtn.setAttribute('aria-pressed', String(direction === 'tail'));
 
@@ -592,28 +743,30 @@ export function populateExtendDialog({
 
     const maxAllowed = Math.max(1, curElig.maxDeltaFrames || 1);
     framesInput.max = String(maxAllowed);
-    if (String(framesInput.value) !== String(deltaFrames)) framesInput.value = String(deltaFrames);
-    framesInput.disabled = busy || !curElig.allowed;
+    if (deltaFrames !== null && String(framesInput.value) !== String(deltaFrames)) {
+      framesInput.value = String(deltaFrames);
+    }
+    framesInput.disabled = busy || trackLocked || !curElig.allowed;
 
     for (const { btn, frames } of presetBtns) {
       const fits = curElig.allowed && frames <= curElig.maxDeltaFrames;
-      btn.disabled = busy || !fits;
+      btn.disabled = busy || trackLocked || !fits;
       btn.classList.toggle('is-active', deltaFrames === frames);
     }
 
     snapSel.value = snapMode;
-    snapSel.disabled = busy || !curElig.canGenerate;
+    snapSel.disabled = busy || trackLocked || !curElig.canGenerate;
     carryAudioIn.checked = carryAudio;
-    carryAudioIn.disabled = busy || !curElig.canGenerate;
+    carryAudioIn.disabled = busy || trackLocked || !curElig.canGenerate;
     audioModeSel.value = audioContinuation;
-    audioModeSel.disabled = busy || !curElig.canGenerate || !carryAudio;
-    promptInput.disabled = busy || !curElig.canGenerate;
+    audioModeSel.disabled = busy || trackLocked || !curElig.canGenerate || !carryAudio;
+    promptInput.disabled = busy || trackLocked || !curElig.canGenerate;
     rippleRow.hidden = !tracks.enabled(curState);
-    rippleIn.disabled = busy;
+    rippleIn.disabled = busy || trackLocked;
 
     let previewPlan = null;
     let planErr = '';
-    if (curElig.allowed && Number.isInteger(deltaFrames) && deltaFrames >= 1) {
+    if (!trackLocked && curElig.allowed && Number.isInteger(deltaFrames) && deltaFrames >= 1) {
       try {
         const rendered = model.renderedFrames(curState, curIdx);
         const trimIn = Number.isInteger(curClip.trim_in) && curClip.trim_in > 0 ? curClip.trim_in : 0;
@@ -660,16 +813,18 @@ export function populateExtendDialog({
       setText(summaryEl, '');
     }
 
-    const shownErr = errorMsg || planErr;
+    const shownErr = errorMsg || trackLockedMsg || planErr;
     errorEl.hidden = !shownErr;
     setText(errorEl, shownErr);
 
-    const canSubmit = !busy && Boolean(previewPlan) && !planErr;
+    const canSubmit = !busy && !trackLocked && Boolean(previewPlan) && !planErr;
+    extendBtn.hidden = false;
     extendBtn.disabled = !canSubmit;
     setText(extendBtn, previewPlan && !previewPlan.needs_generation ? 'Reveal Handle' : 'Extend');
     const needsGen = Boolean(previewPlan?.needs_generation);
     extendRenderBtn.hidden = !needsGen;
     extendRenderBtn.disabled = !canSubmit || !needsGen;
+    setText(extendRenderBtn, 'Extend & Render');
   };
 
   if (compact) {
@@ -706,7 +861,14 @@ export function populateExtendDialog({
   return {
     syncUi,
     getDirection: () => direction,
-    getPrimaryFocusTarget: () => (!extendBtn.disabled ? extendBtn : (!cancelBtn.disabled ? cancelBtn : null)),
+    isBusy: () => busy,
+    getPrimaryFocusTarget: () => (
+      !extendBtn.hidden && !extendBtn.disabled
+        ? extendBtn
+        : (!extendRenderBtn.hidden && !extendRenderBtn.disabled
+          ? extendRenderBtn
+          : (!cancelBtn.disabled ? cancelBtn : null))
+    ),
   };
 }
 
@@ -726,7 +888,9 @@ export function openExtendDialog({
   const state = editor?.state;
   const clip = state?.boxes?.[idx];
   if (!editor || !clip) return null;
+  if (editor.promptDraftsReady?.() === false) return null;
   if ((editor.readOnly?.length ?? 0) > 0) return null;
+  if (tracks.isBoxOnLockedTrack(state, clip)) return null;
 
   ensureExtendDialogStyle();
 
@@ -774,17 +938,21 @@ export function openExtendDialog({
   heading.id = titleId;
   titleWrap.append(iconWrap, heading);
 
+  let populated = null;
   const closeBtn = el('button', 'h3c-dialog-close', '×');
   closeBtn.type = 'button';
   closeBtn.title = 'Close Generative Extend dialog';
   closeBtn.setAttribute('aria-label', 'Close Generative Extend dialog');
-  closeBtn.addEventListener('click', () => close({ restoreFocus: true, reason: 'cancel' }));
+  closeBtn.addEventListener('click', () => {
+    if (populated?.isBusy?.()) return;
+    close({ restoreFocus: true, reason: 'cancel' });
+  });
   header.append(titleWrap, closeBtn);
 
   const body = el('div', 'h3c-dialog-body');
   const footer = el('div', 'h3c-dialog-foot');
 
-  const populated = populateExtendDialog({
+  populated = populateExtendDialog({
     editor,
     idx,
     initialDirection: direction,
@@ -792,6 +960,7 @@ export function openExtendDialog({
     bodyTarget: body,
     footerTarget: footer,
     onClose: close,
+    onBusyChange: (isBusy) => { closeBtn.disabled = Boolean(isBusy); },
     compact: false,
   });
   if (!populated) {
@@ -810,6 +979,7 @@ export function openExtendDialog({
     closeOnBackdrop: true,
     closeOnEscape: true,
     removeOnClose: true,
+    canDismiss: () => !populated?.isBusy?.(),
     onClose: () => {
       if (!closed) {
         closed = true;

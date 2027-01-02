@@ -725,9 +725,11 @@ test('Shared openExtendDialog works from Clip Inspector, Classic Timeline, Story
   t.after(() => studio.close());
   document.body.append(editor.root);
 
-  // 1. Plain-language tooltip check (zero "reverse-anchored" jargon)
+  // 1. Plain-language tooltip check (zero "reverse-anchored" jargon) and Clip Inspector card placement
   editor.select(0);
   assert.equal(editor.extendCard.hidden, false, 'Clip Inspector should show Generative Extend card for rendered clip');
+  assert.equal(editor.extendCard.parentNode, editor.coreStrip, 'Clip Inspector extendCard must sit directly on coreStrip');
+  assert.equal(editor.extendCard.closest('.h3sw-section:not(.on)'), null, 'Clip Inspector extendCard must not be hidden inside a collapsed SwitchSection');
   assert.equal(editor.extendHeadBtn.disabled, false);
   assert.equal(editor.extendHeadBtn.title, EXTEND_HEAD_TOOLTIP);
   assert.doesNotMatch(editor.extendHeadBtn.title, /reverse-anchored/i);
@@ -856,4 +858,274 @@ test('Shared openExtendDialog works from Clip Inspector, Classic Timeline, Story
   assert.ok(sbRoot.querySelector('button[data-extend-badge="c2"]') === null);
   assert.ok(sbRoot.querySelector('span[data-extend-badge="c2"]'), 'Read-only Storyboard should render pending badge as non-interactive span');
   assert.equal(formatPendingExtendBadge(updated.boxes[1], 'done'), null, 'Pending badge must disappear once clip status is done');
+});
+
+test('Pending extend badge queues render directly without double-extending and closes modal before batch dialog', async (t) => {
+  const doc = {
+    version: 1,
+    boxes: [
+      { id: 'c1', frames: 90, prompt: 'Opening shot' },
+      { id: 'c2', frames: 51, prompt: 'Continuing shot' },
+    ],
+  };
+  const { editor, et, host, readDoc } = makeStudioFixture(doc, {
+    statusById: { c1: 'done', c2: 'done' },
+  });
+  host.editor = editor;
+  et.setActive(false);
+  document.body.append(editor.root);
+
+  // Stage a +34f tail extend on c2
+  await editor.extendClip('c2', { direction: 'tail', deltaFrames: 34, andRender: false });
+  assert.equal(readDoc().boxes[1].frames, 85);
+  assert.equal(readDoc().boxes[1].generative_extend.generated_new_frames, 34);
+  assert.equal(readDoc().boxes[1].generative_extend.previous_rendered_frames, 51);
+
+  // Mark c2 outdated so pending badge appears; also ensure Clip Inspector card stays outside collapsed SwitchSection
+  editor.setStatus({
+    ok: true,
+    boxes: readDoc().boxes.map((b, i) => ({
+      id: b.id,
+      index: i,
+      status: i === 1 ? 'outdated' : 'done',
+      frames: b.frames,
+      file: { filename: `${b.id}.mp4`, type: 'output' },
+    })),
+  });
+  editor.select(1);
+  assert.equal(editor.extendCard.hidden, false);
+  assert.equal(editor.extendCard.closest('.h3sw-section:not(.on)'), null);
+
+  let extendClipCalls = 0;
+  const origExtendClip = editor.extendClip.bind(editor);
+  editor.extendClip = async (...args) => {
+    extendClipCalls += 1;
+    return origExtendClip(...args);
+  };
+
+  let extendDialogOpenDuringQueue = null;
+  let queueCalls = 0;
+  editor.queueSelected = async () => {
+    queueCalls += 1;
+    extendDialogOpenDuringQueue = Boolean(document.body.querySelector('dialog[data-extend-dialog="1"]'));
+  };
+
+  // Click pending badge in Classic Timeline and submit Render pending (+34f)
+  const classicBadge = editor.trackEl.querySelector('button[data-extend-badge="c2"]');
+  assert.ok(classicBadge, 'Pending badge should be clickable');
+  classicBadge.click();
+
+  const dlg = document.body.querySelector('dialog[data-extend-dialog="1"]');
+  assert.ok(dlg && dlg.open, 'Clicking pending badge should open dialog');
+  const extendBtn = dlg.querySelector('[data-extend-confirm="c2"]');
+  const renderBtn = dlg.querySelector('[data-extend-and-render="c2"]');
+  assert.equal(extendBtn.hidden, true, 'Extend button must be hidden when a pending extend is already staged');
+  assert.equal(renderBtn.hidden, false);
+  assert.equal(renderBtn.disabled, false);
+  assert.equal(renderBtn.textContent, 'Render pending (+34f)');
+  assert.equal(dlg.querySelector('[data-extend-frames="c2"]').disabled, true);
+
+  renderBtn.click();
+  await new Promise((r) => setTimeout(r, 15));
+
+  assert.equal(extendClipCalls, 0, 'Submitting Render pending must NOT re-call extendClip or double-extend');
+  assert.equal(queueCalls, 1, 'Submitting Render pending must queue render directly');
+  assert.equal(extendDialogOpenDuringQueue, false, 'Extend modal must close before queueSelected opens');
+  assert.equal(readDoc().boxes[1].frames, 85, 'Clip length must stay 85f without double-extending');
+  assert.equal(readDoc().boxes[1].generative_extend.generated_new_frames, 34);
+  assert.equal(readDoc().boxes[1].generative_extend.previous_rendered_frames, 51);
+});
+
+test('Locked tracks guard all Generative Extend entry points and extendClip throws trackLockedMessage', async (t) => {
+  const doc = {
+    version: 1,
+    tracks: [
+      { id: 'v1', name: 'Video 1', locked: true },
+    ],
+    boxes: [
+      {
+        id: 'c1',
+        track: 'v1',
+        start: 0,
+        frames: 124,
+        prompt: 'Locked track shot',
+        generative_extend: {
+          direction: 'tail',
+          mode: 'tail_continuation',
+          generated_new_frames: 34,
+          previous_rendered_frames: 90,
+        },
+      },
+    ],
+  };
+  const { editor, et, host } = makeStudioFixture(doc, {
+    statusById: { c1: 'outdated' },
+    hostOverrides: {
+      history: {
+        endGroup() {},
+        record() {},
+        canUndo: () => false,
+        canRedo: () => false,
+      },
+      story: () => null,
+      hasTextGenerator: () => false,
+      hasStillImageInput: () => false,
+      showStatusToast: () => {},
+      watch: () => ({ running: false }),
+      runningBox: () => null,
+      title: () => 'Test',
+    },
+  });
+  host.editor = editor;
+  const studio = new Studio();
+  et.setActive(false);
+  studio.open(host);
+  t.after(() => studio.close());
+  document.body.append(editor.root);
+
+  editor.select(0);
+  // 1. extendClip throws trackLockedMessage and openExtendDialog refuses
+  await assert.rejects(
+    () => editor.extendClip(0, { direction: 'tail', deltaFrames: 17 }),
+    /locked/i,
+    'extendClip must throw trackLockedMessage on locked track',
+  );
+  assert.equal(editor.openExtendDialog(0, { direction: 'tail' }), null, 'openExtendDialog must refuse locked track');
+  assert.equal(openExtendDialog({ editor, idx: 0, direction: 'tail' }), null, 'shared openExtendDialog must refuse locked track');
+
+  // 2. Clip Inspector disables +Head, +Tail, and pending badge with locked tooltip
+  assert.equal(editor.extendHeadBtn.disabled, true);
+  assert.equal(editor.extendTailBtn.disabled, true);
+  assert.equal(editor.extendStatusBtn.disabled, true);
+  assert.match(editor.extendTailBtn.title, /locked/i);
+
+  // 3. TrackEditor clip context menu disables Extend Head / Tail and renders non-interactive badge
+  editor.trackEditor._openClipContextMenu(0, editor.trackEl, { clientX: 50, clientY: 50 });
+  const ctxMenu = editor.root.querySelector('[data-clip-ctx-menu="1"]');
+  assert.ok(ctxMenu);
+  assert.equal(ctxMenu.querySelector('[data-action="extend-head"]').disabled, true);
+  assert.equal(ctxMenu.querySelector('[data-action="extend-tail"]').disabled, true);
+  assert.match(ctxMenu.querySelector('[data-action="extend-tail"]').title, /locked/i);
+  editor.trackEditor._closeClipContextMenu();
+
+  // 4. Storyboard disables Extend button and renders pending badge as non-interactive span
+  studio.setStoryboardActive(true, { moveFocus: false });
+  studio.storyboardView.render();
+  const sbBtn = studio.storyboardView.root.querySelector('button[data-extend-clip="c1"]');
+  assert.ok(sbBtn && sbBtn.disabled);
+  assert.match(sbBtn.title, /locked/i);
+  assert.equal(studio.storyboardView.root.querySelector('button[data-extend-badge="c1"]'), null);
+  assert.ok(studio.storyboardView.root.querySelector('span[data-extend-badge="c1"]'));
+
+  // 5. Command Palette disables both extend commands
+  studio.openShortcutsDialog();
+  const cmds = studio.shortcutsModal.commands();
+  assert.equal(cmds.find((c) => c.id === 'extend-clip-head').isEnabled(), false);
+  assert.equal(cmds.find((c) => c.id === 'extend-clip-tail').isEnabled(), false);
+  studio.closeShortcutsDialog({ restoreFocus: false });
+
+  // 6. Expanded Timeline disables chips, context menu, and popover opener on locked track
+  et.setActive(true);
+  et.render();
+  et.openClipComposer(0, null, et.root);
+  const etTail = et._composerEl.querySelector('[data-extend-tail="c1"]');
+  assert.ok(etTail && etTail.disabled);
+  assert.match(etTail.title, /locked/i);
+  et._openExtendPopover(0, 'tail', et.root);
+  assert.equal(et.root.querySelector('[data-popover="generative-extend"]'), null);
+});
+
+test('Extend modal closes on Studio teardown, validates empty input, blocks busy dismissal, and avoids dialog stacking', async (t) => {
+  const doc = {
+    version: 1,
+    boxes: [
+      { id: 'c1', frames: 90, prompt: 'Opening shot' },
+    ],
+  };
+  const { editor, et, host } = makeStudioFixture(doc, {
+    statusById: { c1: 'done' },
+    hostOverrides: {
+      history: {
+        endGroup() {},
+        record() {},
+        canUndo: () => false,
+        canRedo: () => false,
+      },
+      story: () => null,
+      hasTextGenerator: () => false,
+      hasStillImageInput: () => false,
+      showStatusToast: () => {},
+      watch: () => ({ running: false }),
+      runningBox: () => null,
+      title: () => 'Test',
+    },
+  });
+  host.editor = editor;
+  const studio = new Studio();
+  et.setActive(false);
+  studio.open(host);
+  t.after(() => studio.close());
+  document.body.append(editor.root);
+
+  // 1. promptDraftsReady() === false blocks openExtendDialog
+  editor.promptDraftsReady = () => false;
+  assert.equal(editor.openExtendDialog(0, { direction: 'tail' }), null);
+  editor.promptDraftsReady = () => true;
+
+  // 2. Open modal closes on Studio.onProjectSwitched() and Studio.close()
+  assert.ok(editor.openExtendDialog(0, { direction: 'tail' }));
+  assert.ok(document.body.querySelector('dialog[data-extend-dialog="1"]'));
+  studio.onProjectSwitched();
+  assert.equal(document.body.querySelector('dialog[data-extend-dialog="1"]'), null, 'onProjectSwitched must close open Extend modal');
+
+  // 3. Empty/invalid framesInput sets deltaFrames = null and disables submit buttons
+  assert.ok(editor.openExtendDialog(0, { direction: 'tail' }));
+  const dlg = document.body.querySelector('dialog[data-extend-dialog="1"]');
+  const framesInput = dlg.querySelector('[data-extend-frames="c1"]');
+  const extendBtn = dlg.querySelector('[data-extend-confirm="c1"]');
+  const extendRenderBtn = dlg.querySelector('[data-extend-and-render="c1"]');
+  framesInput.value = '';
+  framesInput.dispatchEvent({ type: 'input' });
+  assert.equal(framesInput.value, '', 'Empty input must not be overwritten');
+  assert.equal(extendBtn.disabled, true, 'Empty input must disable Extend button');
+  assert.equal(extendRenderBtn.disabled, true, 'Empty input must disable Extend & Render button');
+
+  framesInput.value = '17';
+  framesInput.dispatchEvent({ type: 'input' });
+  assert.equal(extendBtn.disabled, false);
+
+  // 4. Busy-state disables cancel/close and blocks Escape; falsy extendClip result keeps dialog open with error
+  let resolveInFlight = null;
+  const origExtendClip = editor.extendClip.bind(editor);
+  editor.extendClip = () => new Promise((resolve) => { resolveInFlight = resolve; });
+  extendBtn.click();
+  const cancelBtn = findAll(dlg, (n) => n.tagName === 'BUTTON' && n.textContent === 'Cancel')[0];
+  const closeBtn = dlg.querySelector('.h3c-dialog-close');
+  assert.equal(cancelBtn.disabled, true, 'Cancel button must be disabled while busy');
+  assert.equal(closeBtn.disabled, true, 'Close button must be disabled while busy');
+  dlg.dispatchEvent({ type: 'keydown', key: 'Escape', target: dlg, preventDefault() {}, stopPropagation() {} });
+  assert.ok(document.body.querySelector('dialog[data-extend-dialog="1"]'), 'Escape must not dismiss dialog while busy');
+
+  resolveInFlight(null);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.ok(document.body.querySelector('dialog[data-extend-dialog="1"]'), 'Falsy extendClip result must keep dialog open');
+  assert.equal(dlg.querySelector('[data-extend-error="c1"]').hidden, false, 'Error alert must appear on falsy result');
+  assert.equal(cancelBtn.disabled, false);
+  assert.equal(closeBtn.disabled, false);
+
+  // 5. Standalone Extend & Render closes modal before invoking queueSelected()
+  editor.extendClip = origExtendClip;
+  let extendDialogOpenAtQueue = null;
+  editor.queueSelected = async () => {
+    extendDialogOpenAtQueue = Boolean(document.body.querySelector('dialog[data-extend-dialog="1"]'));
+  };
+  extendRenderBtn.click();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(extendDialogOpenAtQueue, false, 'Standalone Extend & Render must close Extend dialog before calling queueSelected()');
+
+  // 6. Studio.close() also closes an open Extend dialog
+  assert.ok(editor.openExtendDialog(0, { direction: 'tail' }));
+  assert.ok(document.body.querySelector('dialog[data-extend-dialog="1"]'));
+  studio.close();
+  assert.equal(document.body.querySelector('dialog[data-extend-dialog="1"]'), null, 'Studio.close() must close open Extend modal');
 });

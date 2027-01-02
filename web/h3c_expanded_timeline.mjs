@@ -51,7 +51,7 @@ import {
   formatExtendButtonTooltip,
   formatPendingExtendBadge,
   populateExtendDialog,
-} from './h3c_extend_dialog.mjs?v=ffd86b03814d';
+} from './h3c_extend_dialog.mjs?v=3d911e955fbc';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=74751a8609f1';
 import { BRIDGE_COPY, CLIP_RETIME_COPY, FLATTEN_COPY, FLF_REFMODS_COPY, PROMPT_MODE_LABELS, RANGE_EDIT_COPY, describeBridgeBadge, describeBridgeMode } from './h3c_copy.mjs?v=9c6375399648';
 import {
@@ -72,7 +72,7 @@ import {
   createPixelTrackAdapter,
   bindPointerDrag,
 } from './h3c_timeline_interactions.mjs?v=6417426bb14a';
-import { placeClip } from './h3c_track_editor.mjs?v=862e5351bce8';
+import { placeClip } from './h3c_track_editor.mjs?v=8941a5f00677';
 import { formatLabelWithShortcut, normalizeShortcutMode } from './h3c_shortcuts.mjs?v=62b097868bb8';
 import {
   applyClipRetimeEdit,
@@ -4190,18 +4190,20 @@ export class ExpandedTimeline {
           pop.append(row);
         };
 
+        const trackLocked = tracks.isBoxOnLockedTrack(state, box);
+        const trackLockedMessage = trackLocked ? tracks.trackLockedMessage(state, box.track) : '';
         addItem('Extend Head…', 'extend-head', {
           sepBefore: true,
-          disabled: !headElig.allowed,
-          title: formatExtendButtonTooltip('head', headElig, { readOnly }),
+          disabled: readOnly || trackLocked || !headElig.allowed,
+          title: formatExtendButtonTooltip('head', headElig, { readOnly, trackLocked, trackLockedMessage }),
           run: () => {
             this._closeSubPopover();
             this._openExtendPopover(idx, 'head', card);
           },
         });
         addItem('Extend Tail…', 'extend-tail', {
-          disabled: !tailElig.allowed,
-          title: formatExtendButtonTooltip('tail', tailElig, { readOnly }),
+          disabled: readOnly || trackLocked || !tailElig.allowed,
+          title: formatExtendButtonTooltip('tail', tailElig, { readOnly, trackLocked, trackLockedMessage }),
           run: () => {
             this._closeSubPopover();
             this._openExtendPopover(idx, 'tail', card);
@@ -5103,12 +5105,14 @@ export class ExpandedTimeline {
       }
       const extendBadge = formatPendingExtendBadge(box, stName);
       if (extendBadge) {
-        if (!readOnly) {
+        const trackLocked = tracks.isBoxOnLockedTrack(state, box);
+        const trackLockedMessage = trackLocked ? tracks.trackLockedMessage(state, box.track) : '';
+        if (!readOnly && !trackLocked) {
           const gb = el('button', 'h3cet-thumb-badge is-extend', extendBadge.label);
           gb.type = 'button';
           gb.dataset.extendBadge = box.id;
           gb.setAttribute('aria-label', extendBadge.ariaLabel(idx + 1));
-          gb.title = extendBadge.title({ readOnly: false });
+          gb.title = extendBadge.title({ readOnly: false, trackLocked: false });
           gb.addEventListener('click', (event) => {
             event.stopPropagation();
             this._openExtendPopover(idx, extendBadge.direction, gb);
@@ -5117,7 +5121,7 @@ export class ExpandedTimeline {
         } else {
           const gb = el('span', 'h3cet-thumb-badge is-extend', extendBadge.label);
           gb.dataset.extendBadge = box.id;
-          gb.title = extendBadge.title({ readOnly: true });
+          gb.title = extendBadge.title({ readOnly, trackLocked, trackLockedMessage });
           tags.append(gb);
         }
       }
@@ -6802,10 +6806,11 @@ export class ExpandedTimeline {
         const lastIdx = model.lastClipIndex(state);
         if (!readOnly && lastIdx !== null) {
           const lastBox = state.boxes[lastIdx];
+          const lastTrackLocked = tracks.isBoxOnLockedTrack(state, lastBox);
           const lastStatus = editor.statusOf?.(lastBox) ?? null;
           const lastStName = lastStatus?.status ?? 'pending';
           const lastRendered = editor.isClipRendered ? editor.isClipRendered(lastIdx) : (lastStName === 'done' || lastStName === 'outdated');
-          const lastElig = lastRendered
+          const lastElig = (lastRendered && !lastTrackLocked)
             ? canGenerativeExtend(state, lastIdx, 'tail', { contextFrames: editor.host?.context?.() ?? 39 })
             : null;
           if (lastElig?.allowed) {
@@ -9271,6 +9276,8 @@ export class ExpandedTimeline {
     const isRenderedClip = editor.isClipRendered ? editor.isClipRendered(idx) : (boxStName === 'done' || boxStName === 'outdated');
     if (isRenderedClip && !layer) {
       const ctxFrames = editor.host?.context?.() ?? 39;
+      const trackLocked = tracks.isBoxOnLockedTrack(state, box);
+      const trackLockedMessage = trackLocked ? tracks.trackLockedMessage(state, box.track) : '';
       const headElig = canGenerativeExtend(state, idx, 'head', { contextFrames: ctxFrames });
       const tailElig = canGenerativeExtend(state, idx, 'tail', { contextFrames: ctxFrames });
 
@@ -9281,8 +9288,8 @@ export class ExpandedTimeline {
       headBtn.setAttribute('aria-haspopup', 'dialog');
       headBtn.setAttribute('aria-expanded', String(headPopOpen && this._extendPopoverDir === 'head'));
       headBtn.setAttribute('aria-label', `Extend head of Clip ${idx + 1}`);
-      headBtn.disabled = readOnly || !headElig.allowed;
-      headBtn.title = formatExtendButtonTooltip('head', headElig, { readOnly });
+      headBtn.disabled = readOnly || trackLocked || !headElig.allowed;
+      headBtn.title = formatExtendButtonTooltip('head', headElig, { readOnly, trackLocked, trackLockedMessage });
       headBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         this._openExtendPopover(idx, 'head', headBtn);
@@ -9294,8 +9301,8 @@ export class ExpandedTimeline {
       tailBtn.setAttribute('aria-haspopup', 'dialog');
       tailBtn.setAttribute('aria-expanded', String(headPopOpen && this._extendPopoverDir === 'tail'));
       tailBtn.setAttribute('aria-label', `Extend tail of Clip ${idx + 1}`);
-      tailBtn.disabled = readOnly || !tailElig.allowed;
-      tailBtn.title = formatExtendButtonTooltip('tail', tailElig, { readOnly });
+      tailBtn.disabled = readOnly || trackLocked || !tailElig.allowed;
+      tailBtn.title = formatExtendButtonTooltip('tail', tailElig, { readOnly, trackLocked, trackLockedMessage });
       tailBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         this._openExtendPopover(idx, 'tail', tailBtn);
@@ -11539,6 +11546,10 @@ export class ExpandedTimeline {
     if (!box) return;
     const readOnly = (editor.readOnly?.length ?? 0) > 0;
     if (readOnly) return;
+    if (tracks.isBoxOnLockedTrack(state, box)) {
+      editor.host?.showToast?.(tracks.trackLockedMessage(state, box.track));
+      return;
+    }
     const boxId = box.id;
     const key = `extend:${boxId}`;
 

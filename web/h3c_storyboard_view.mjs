@@ -20,7 +20,7 @@ import {
 import { openConfirmDialog } from './h3c_confirm_dialog.mjs?v=5497b187c813';
 import { PROMPT_MODE_LABELS } from './h3c_copy.mjs?v=9c6375399648';
 import { canGenerativeExtend } from './h3c_generative_extend.mjs?v=b25e54dd8982';
-import { formatExtendButtonTooltip, formatPendingExtendBadge } from './h3c_extend_dialog.mjs?v=ffd86b03814d';
+import { formatExtendButtonTooltip, formatPendingExtendBadge } from './h3c_extend_dialog.mjs?v=3d911e955fbc';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=614983894ecd';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=51de5e61ad5a';
 
@@ -1233,14 +1233,16 @@ export class StoryboardView {
           ? 'Flagged'
           : (clip.isRendered ? 'Rendered' : 'Unrendered');
     const topBadges = el('div', 'h3csb-card-badges');
+    const trackLocked = tracks.isBoxOnLockedTrack(editor.state, box);
+    const trackLockedMessage = trackLocked ? tracks.trackLockedMessage(editor.state, box.track) : '';
     const pendingExtend = formatPendingExtendBadge(box, clip.renderStatus);
     if (pendingExtend) {
-      if (!locked) {
+      if (!locked && !trackLocked) {
         const extBadge = el('button', 'h3csb-badge h3csb-badge-extend', pendingExtend.label);
         extBadge.type = 'button';
         extBadge.dataset.extendBadge = box.id;
         extBadge.setAttribute('aria-label', pendingExtend.ariaLabel(clip.clipNumber));
-        extBadge.title = pendingExtend.title({ readOnly: false });
+        extBadge.title = pendingExtend.title({ readOnly: false, trackLocked: false });
         extBadge.addEventListener('click', (event) => {
           event.stopPropagation?.();
           this.selectClip(clip.index, { revealInspector: false });
@@ -1250,7 +1252,7 @@ export class StoryboardView {
       } else {
         const extBadge = el('span', 'h3csb-badge h3csb-badge-extend', pendingExtend.label);
         extBadge.dataset.extendBadge = box.id;
-        extBadge.title = pendingExtend.title({ readOnly: true });
+        extBadge.title = pendingExtend.title({ readOnly: locked, trackLocked, trackLockedMessage });
         topBadges.append(extBadge);
       }
     }
@@ -1393,8 +1395,13 @@ export class StoryboardView {
     extendBtn.dataset.extendClip = box.id;
     extendBtn.setAttribute('aria-haspopup', 'dialog');
     extendBtn.setAttribute('aria-label', `Extend Clip ${clip.clipNumber}`);
-    extendBtn.disabled = locked || !extendAllowed;
-    extendBtn.title = formatExtendButtonTooltip(defaultExtendDir, defaultExtendElig, { readOnly: locked, isRendered });
+    extendBtn.disabled = locked || trackLocked || !extendAllowed;
+    extendBtn.title = formatExtendButtonTooltip(defaultExtendDir, defaultExtendElig, {
+      readOnly: locked,
+      trackLocked,
+      trackLockedMessage,
+      isRendered,
+    });
     extendBtn.append(icon('wand'), el('span', '', 'Extend'));
     extendBtn.addEventListener('click', (event) => {
       event.stopPropagation?.();
