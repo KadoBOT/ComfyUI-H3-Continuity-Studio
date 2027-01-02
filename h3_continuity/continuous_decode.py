@@ -97,7 +97,7 @@ def partition_scenes(entries: list[dict], *, folder: str | None = None) -> list[
         lineage_break = bool(
             entry.get("carried_from")
             and prev.get("created")
-            and entry["carried_from"] != prev["created"]
+            and not store.matches_lineage(prev, entry["carried_from"])
         )
         res_break = (
             entry.get("latent_width") is not None
