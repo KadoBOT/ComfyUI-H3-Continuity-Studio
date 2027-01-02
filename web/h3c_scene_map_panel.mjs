@@ -1,7 +1,7 @@
 // The Studio's scene map: the clip panel's Scene map section and the map page in the centre. Edits go through
 // h3c_scene_maps.mjs, so a clip that continues another keeps sharing its map; the timeline editor commits them.
 import * as maps from './h3c_scene_maps.mjs?v=1264025414f1';
-import {SceneMapEditor, el, inputFile} from './h3c_scene_map_editor.mjs?v=aed33ce2be82';
+import {SceneMapEditor, el, inputFile} from './h3c_scene_map_editor.mjs?v=bde2780568d9';
 import {drawLayout, setLayoutAxisResolver} from './h3c_scene_map_draw.mjs?v=993368fe424e';
 import {parseLayout} from './h3c_scene_map_model.mjs?v=e7a88f4152e0';
 import {SwitchSection} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
@@ -445,7 +445,7 @@ export class SceneMapPage {
     this.director.update(state, index, {phase: this.phase, locked});
     if (!this.editor) {
       this.editor = new SceneMapEditor({api: timeline.host.api, height: 0, layout, image, ghost, notice,
-        onLayout: changed => this.changed(changed), onImage: name => this.picked(name),
+        onLayout: changed => this.changed(changed), onDragCancel: () => this.syncDirector(), onImage: name => this.picked(name),
         markerId: () => maps.nextMarkerId(this.timeline.state), decorate: (panel, marker) => this.decorate(panel, marker)});
       this.holder.append(this.editor.root);
     } else {
@@ -489,6 +489,13 @@ export class SceneMapPage {
     const timeline = this.timeline;
     if (!timeline || timeline.readOnly.length) return;
     if (change() !== false) timeline.commit();
+  }
+
+  syncDirector() {
+    const timeline = this.timeline;
+    const index = timeline?.selected, state = timeline?.state;
+    if (!timeline || !state?.boxes?.[index]) return;
+    this.director.update(state, index, {phase: this.phase, locked: timeline.readOnly.length > 0});
   }
 
   changed(layout) {
