@@ -400,6 +400,34 @@ def _unavailable_latent_overlap(reason: str, carried_tokens: int = 0) -> dict[st
     }
 
 
+def _played_audio_bounds(total_samples: int, entry: dict[str, Any], sr: int) -> tuple[int, int]:
+    """Return `(play_start, play_end)` sample bounds for a segment's played `[context_frames, context_frames + played)` window."""
+    if total_samples <= 0:
+        return 0, 0
+    ctx = max(0, int(entry.get("context_frames") or 0))
+    play_start = timing.sample_at_frame(ctx, sr) if ctx > 0 else 0
+    if play_start >= total_samples:
+        return 0, 0
+    if entry.get("played") is not None:
+        played_frames = int(entry["played"])
+    elif entry.get("frames") is not None:
+        played_frames = int(entry["frames"]) - ctx
+    else:
+        return play_start, total_samples
+    if played_frames <= 0:
+        return 0, 0
+    play_end = min(total_samples, timing.sample_at_frame(ctx + played_frames, sr))
+    if play_end <= play_start:
+        return 0, 0
+    return play_start, play_end
+
+
+def _played_audio_slice(wave: np.ndarray, entry: dict[str, Any], sr: int) -> np.ndarray:
+    """Slice a segment's saved waveform to its played `[context_frames, context_frames + played)` window."""
+    play_start, play_end = _played_audio_bounds(wave.shape[-1], entry, sr)
+    return wave[..., play_start:play_end]
+
+
 def _evaluate_audio_seams(
     folder: str,
     prev_entry: dict[str, Any],
@@ -443,21 +471,21 @@ def _evaluate_audio_seams(
     if curr_np.ndim == 1:
         curr_np = curr_np[None, :]
 
-    prev_ctx = int(prev_entry.get("context_frames") or 0)
     curr_ctx = int(entry.get("context_frames") or 0)
-    prev_play_start = timing.sample_at_frame(prev_ctx, sr) if prev_ctx > 0 else 0
-    curr_play_start = timing.sample_at_frame(curr_ctx, sr) if curr_ctx > 0 else 0
-    before_played = prev_np[:, prev_play_start:] if prev_play_start < prev_np.shape[-1] else prev_np
-    after_played = curr_np[:, curr_play_start:] if curr_play_start < curr_np.shape[-1] else curr_np
+    prev_play_start, prev_play_end = _played_audio_bounds(prev_np.shape[-1], prev_entry, sr)
+    before_played = prev_np[..., prev_play_start:prev_play_end]
+    after_played = _played_audio_slice(curr_np, entry, sr)
 
     aj = seam_checks.audio_join(before_played, after_played, sr)
 
     if curr_ctx <= 0 or entry.get("carried_audio") is False:
         ol = _unavailable_overlap_lag("Segment does not carry audio overlap from the previous segment.")
+    elif before_played.shape[-1] == 0:
+        ol = _unavailable_overlap_lag("Previous segment has no played audio overlap.")
     else:
         overlap_samples = timing.sample_at_frame(curr_ctx, sr)
-        ref = prev_np[:, max(0, prev_np.shape[-1] - overlap_samples):]
-        rep = curr_np[:, :overlap_samples]
+        ref = prev_np[..., max(0, prev_play_end - overlap_samples):prev_play_end]
+        rep = curr_np[..., :overlap_samples]
         ol = seam_checks.overlap_lag(ref, rep, sr)
 
     return aj, ol

@@ -429,3 +429,64 @@ test('SceneMapSection and SceneMapPage mount isolated styles, XSS-safe labels, a
   assert.equal(endApplied.changed, true);
   assert.ok(maps.resolve(noCamState, 0).end.camera !== null);
 });
+
+test('SceneMapPage preserves 180° axis overlay and resets CinematographyDirectorBar after canceling an axis-crossing drag', () => {
+  const state = makeState([
+    boxWithMap('c1', {
+      cut: false,
+      camera: {x: 0.20, y: 0.72, tx: 0.65, ty: 0.50},
+      cast: {'<Subject 1>': 'e1', '<Subject 2>': 'e2'},
+    }),
+    boxWithMap('c2', {
+      cut: true,
+      // Safe side (same side of horizontal axis y=0.50 as Clip 1: y > 0.50)
+      camera: {x: 0.75, y: 0.72, tx: 0.30, ty: 0.50},
+      cast: {'<Subject 1>': 'e1', '<Subject 2>': 'e2'},
+    }),
+  ]);
+
+  let commits = 0;
+  const fakeEditor = {
+    state,
+    selected: 1,
+    readOnly: [],
+    box() { return this.state.boxes[this.selected]; },
+    commit() { commits++; page.refresh(this); },
+    host: {
+      api: {apiURL: p => p, fetchApi: async () => ({status: 200, json: async () => ({images: []})})},
+      read: () => JSON.stringify(state),
+    },
+  };
+
+  const pageRoot = document.createElement('div');
+  const page = new SceneMapPage(pageRoot);
+  page.refresh(fakeEditor);
+
+  assert.equal(page.director.badge.textContent, '180° Safe');
+  assert.equal(page.director.warningEl.hidden, true);
+  const initialLayoutRef = page.editor.layout;
+
+  // Start dragging Clip 2's camera at (0.75 * 320 = 240, 0.72 * 180 = 129.6) across the 180° axis to y=0.20 (36)
+  const press = (x, y) => ({button: 0, clientX: x, clientY: y, pointerId: 1, preventDefault() {}, stopPropagation() {}});
+  page.editor.pointerDown(press(240, 129.6));
+  assert.equal(page.editor.drag?.kind, 'camera');
+
+  canvasCalls.length = 0;
+  page.editor.pointerMove(press(240, 36));
+  // Synchronous draw in node test (no rAF) updates director bar to crossed warning and draws crossed axis pill
+  assert.equal(page.director.badge.textContent, '180° Axis Crossed');
+  assert.equal(page.director.warningEl.hidden, false);
+  assert.ok(canvasCalls.some(call => call.op === 'fillText' && String(call.args[0]) === '180° AXIS CROSSED'));
+
+  // Cancel the drag with Escape -> director resets to safe, layout identity preserved, and 180° SAFE overlay still draws
+  canvasCalls.length = 0;
+  page.editor.keyDown({key: 'Escape', preventDefault() {}, stopPropagation() {}});
+  assert.equal(page.editor.drag, null);
+  assert.equal(page.editor.layout, initialLayoutRef, 'layout object identity must be preserved for WeakMap axis resolver');
+  assert.equal(page.director.badge.textContent, '180° Safe');
+  assert.equal(page.director.warningEl.hidden, true);
+  assert.ok(canvasCalls.some(call => call.op === 'fillText' && String(call.args[0]) === '180° SAFE'),
+    '180° axis overlay must remain attached and render after drag cancel');
+  assert.equal(commits, 0);
+});
+
