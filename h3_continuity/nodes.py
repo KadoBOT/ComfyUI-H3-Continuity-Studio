@@ -3475,7 +3475,7 @@ def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *
         if plan is not None:
             plan["kind"] = kind if spec.get("is_default_mp4", True) else "delivery"
             plan["restack"] = restack
-            if not background and check_cancel is not None:
+            if check_cancel is not None:
                 plan["check_cancel"] = check_cancel
         if plan is None:
             return note
@@ -3607,6 +3607,16 @@ def wait_full_video(folder, timeout=None):
                 return
 
 
+def _is_request_cancelled(exc):
+    try:
+        from .takes import RequestCancelled
+        if isinstance(exc, RequestCancelled):
+            return True
+    except Exception:
+        pass
+    return type(exc).__name__ == "RequestCancelled"
+
+
 def _start_full_video(plan):
     key = (os.path.normcase(plan["folder"]), plan.get("kind", "full"))
     build_fp = plan.get("build_fingerprint") or plan["fingerprint"]
@@ -3620,6 +3630,7 @@ def _start_full_video(plan):
 
         def run():
             stale = False
+            cancelled_exc = False
             try:
                 note = _finish_full_video(plan)
                 if note == _STALE_FULL_VIDEO or note.startswith("Full video not recorded:"):
@@ -3628,9 +3639,13 @@ def _start_full_video(plan):
                 else:
                     error = None if note.startswith("Full video:") else note
             except Exception as failure:  # an encode error must not kill ComfyUI's server thread
-                error = f"Full video could not be saved: {failure}"
+                if _is_request_cancelled(failure):
+                    cancelled_exc = True
+                    error = None
+                else:
+                    error = f"Full video could not be saved: {failure}"
             with _BUILDS_LOCK:
-                if stale:
+                if stale or cancelled_exc:
                     if (_BUILDS.get(key) or {}).get("thread") is thread:
                         _BUILDS.pop(key, None)
                 else:
@@ -3982,6 +3997,9 @@ def _remove_unreferenced_sidecars(folder, stems, kept_stems, subtitles_out, kept
 
 
 def _finish_full_video(plan):
+    check_cancel = plan.get("check_cancel")
+    if check_cancel is not None:
+        check_cancel()
     folder, name = plan["folder"], plan["name"]
     kind = plan.get("kind", "full")
     spec = plan.get("delivery") or media.resolve_delivery_spec(None, default_crf=plan["crf"], check_available=False)
@@ -4050,6 +4068,8 @@ def _finish_full_video(plan):
     )
     stems = []
     if spec.get("export_stems"):
+        if check_cancel is not None:
+            check_cancel()
         stems = media.export_audio_stems(
             folder,
             f"{name}_{plan['fingerprint'][:8]}",
@@ -4198,6 +4218,20 @@ def _finish_full_video(plan):
             try:
                 os.remove(staged)
             except OSError:
+                pass
+        if temporary and os.path.exists(temporary):
+            try:
+                os.remove(temporary)
+            except OSError:
+                pass
+        if (stems or subtitles_out) and record is None and not discarded_written and superseded_existing is None:
+            try:
+                with sequence_lock(folder):
+                    latest = store.load_manifest(folder)
+                    kept_stems = _kept_manifest_stems(latest)
+                    kept_subtitles = _kept_manifest_subtitles(latest)
+                _remove_unreferenced_sidecars(folder, stems, kept_stems, subtitles_out, kept_subtitles)
+            except Exception:
                 pass
     if superseded_existing is not None:
         return f"Full video: {os.path.join(folder, superseded_existing)}."

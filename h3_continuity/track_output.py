@@ -1131,6 +1131,8 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
         )
     stems = []
     if spec.get('export_stems'):
+        if check_cancel is not None:
+            check_cancel()
         stems = media.export_audio_stems(
             folder,
             f'{name}_tracks_{key[:8]}',
@@ -1327,9 +1329,30 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
             if pending_cut is not None and pending_cut[3]:
                 for a_rgb in pending_cut[3]:
                     _emit_rgb(a_rgb)
+            if check_cancel is not None:
+                check_cancel()
             container.mux(video.encode(None))
-            if audio is not None: media._mux_audio(container,audio,*sound,audio_format=target_audio_fmt)
+            if audio is not None:
+                if check_cancel is not None:
+                    check_cancel()
+                media._mux_audio(container,audio,*sound,audio_format=target_audio_fmt)
+        if check_cancel is not None:
+            check_cancel()
         os.replace(temporary,path)
+    except BaseException:
+        if stems:
+            try:
+                latest = store.load_manifest(folder)
+                kept_stems = _kept_stem_files(latest)
+                for s in stems:
+                    if isinstance(s, dict) and s.get('file') and s['file'] not in kept_stems:
+                        try:
+                            os.remove(os.path.join(folder, s['file']))
+                        except OSError:
+                            pass
+            except Exception:
+                pass
+        raise
     finally:
         for stream in streams.values(): stream.close()
         if os.path.exists(temporary): os.remove(temporary)
@@ -1461,7 +1484,8 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
             cancelled_exc = False
             try:
                 record, error = build(folder, name, parsed, snapshot, effective_crf, mode, quality=quality,
-                                      active_bridges=active_bridges, mastering=opts, delivery=spec)
+                                      active_bridges=active_bridges, mastering=opts, delivery=spec,
+                                      check_cancel=check_cancel)
                 if record:
                     from .nodes import sequence_lock
                     discard_file = None
@@ -1535,7 +1559,7 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
                     error = f'Track output could not be built: {failure}'
             with _LOCK:
                 if cancelled_exc:
-                    if (_JOBS.get(job_key) or {}).get('key') == build_key:
+                    if (_JOBS.get(job_key) or {}).get('thread') is thread:
                         _JOBS.pop(job_key, None)
                 else:
                     _JOBS[job_key] = dict(key=build_key, error=error)

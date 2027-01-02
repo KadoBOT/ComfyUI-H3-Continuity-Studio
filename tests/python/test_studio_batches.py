@@ -586,6 +586,98 @@ class StudioBatchesTest(unittest.TestCase):
         project_store.delete_project("p_shared_2")
         self.assertEqual(studio_batches.get_batch(shared_batch["id"])["state"], "cancelled")
 
+    def test_takes_busy_and_delete_project_delivery_queue_lifecycle(self):
+        from h3_continuity import delivery_queue
+
+        seq = "seq_dq_busy"
+        pid = "proj_dq_busy"
+        folder = store.sequence_dir(str(self.root / "output" / "h3_sequences"), seq)
+        project_store.save_current(
+            pid,
+            title="DQ Busy Project",
+            sequence=seq,
+            timeline={"prompt": "s", "boxes": [{"id": "b1", "frames": 73, "prompt": "p", "seed": 1}]},
+        )
+        self.assertFalse(takes.busy(folder))
+
+        job = delivery_queue.enqueue_jobs(
+            {"name": seq, "quality": "master", "profile": "prores_422_mov"},
+            check_available=False,
+        )[0]
+        self.assertTrue(takes.busy(folder))
+        with self.assertRaisesRegex(ValueError, takes.BUSY.rstrip(".")):
+            project_store.delete_project(pid)
+
+        claimed = delivery_queue.claim_next_queued_job(sequence=seq)
+        self.assertIsNotNone(claimed)
+        self.assertTrue(takes.busy(folder))
+        with self.assertRaisesRegex(ValueError, takes.BUSY.rstrip(".")):
+            project_store.delete_project(pid)
+
+        delivery_queue.complete_job(job["id"], state="cancelled")
+        self.assertFalse(takes.busy(folder))
+
+        # Transactional cancellation inside delete_project and delete_projects (unshared vs shared).
+        sent = []
+
+        class _FakeServer:
+            def send_sync(self, event, payload):
+                sent.append((event, payload))
+
+        delivery_queue._reset_runner_for_tests()
+        self.addCleanup(delivery_queue._reset_runner_for_tests)
+        delivery_queue.get_runner(_FakeServer())
+
+        queued_single = delivery_queue.enqueue_jobs(
+            {"name": seq, "quality": "master", "profile": "prores_422_mov"},
+            check_available=False,
+        )[0]
+        with mock.patch("h3_continuity.takes.busy", return_value=False):
+            res = project_store.delete_project(pid)
+        self.assertTrue(res["ok"])
+        self.assertEqual(delivery_queue.get_job(queued_single["id"])["state"], "cancelled")
+        self.assertTrue(any(ev == "h3c-delivery-queue-updated" and p.get("job", {}).get("id") == queued_single["id"] for ev, p in sent))
+
+        # Bulk delete_projects cancels unshared queued jobs and leaves shared ones queued.
+        shared_seq = "seq_dq_shared"
+        unshared_seq = "seq_dq_unshared"
+        project_store.save_current("p_dq_s1", title="S1", sequence=shared_seq, timeline={"prompt": "s", "boxes": [{"id": "b1", "frames": 73, "prompt": "p", "seed": 1}]})
+        project_store.save_current("p_dq_s2", title="S2", sequence=shared_seq, timeline={"prompt": "s", "boxes": [{"id": "b1", "frames": 73, "prompt": "p", "seed": 1}]})
+        project_store.save_current("p_dq_u1", title="U1", sequence=unshared_seq, timeline={"prompt": "s", "boxes": [{"id": "b1", "frames": 73, "prompt": "p", "seed": 1}]})
+        q_shared = delivery_queue.enqueue_jobs({"name": shared_seq, "quality": "master", "profile": "prores_422_mov"}, check_available=False)[0]
+        q_unshared = delivery_queue.enqueue_jobs({"name": unshared_seq, "quality": "master", "profile": "prores_422_mov"}, check_available=False)[0]
+        sent.clear()
+        with mock.patch("h3_continuity.takes.busy", return_value=False):
+            bulk_res = project_store.delete_projects(["p_dq_s1", "p_dq_u1"])
+        self.assertTrue(bulk_res["ok"])
+        self.assertEqual(delivery_queue.get_job(q_shared["id"])["state"], "queued")
+        self.assertEqual(delivery_queue.get_job(q_unshared["id"])["state"], "cancelled")
+        self.assertTrue(any(ev == "h3c-delivery-queue-updated" and p.get("job", {}).get("id") == q_unshared["id"] for ev, p in sent))
+
+    def test_background_video_cancel_clears_builds_registry_without_sticky_error(self):
+        from h3_continuity import nodes
+
+        seq = "seq_cancel_reg"
+        folder = store.sequence_dir(str(self.root / "output" / "h3_sequences"), seq)
+        os.makedirs(folder, exist_ok=True)
+        plan = {
+            "folder": folder,
+            "name": seq,
+            "kind": "delivery",
+            "fingerprint": "fp_cancel_test_1234",
+            "build_fingerprint": "fp_cancel_test_1234",
+            "check_cancel": lambda: (_ for _ in ()).throw(takes.RequestCancelled()),
+        }
+        with mock.patch.object(nodes, "_notify"):
+            note = nodes._start_full_video(plan)
+            self.assertEqual(note, nodes.BUILDING)
+            nodes.wait_full_video(folder, timeout=2.0)
+
+        state = nodes.full_video_state(folder, "delivery")
+        self.assertFalse(state["building"])
+        self.assertIsNone(state["error"])
+        self.assertIsNone(state["fingerprint"])
+
     def test_takes_busy_detects_background_video_builds_and_draft_tasks(self):
         from h3_continuity import nodes, partial_video, track_output
 

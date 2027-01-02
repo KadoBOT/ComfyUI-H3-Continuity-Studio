@@ -89,8 +89,12 @@ def busy(folder):
                 continue
     if continuity.has_active_video_build(folder):
         return True
-    from . import studio_batches
-    return studio_batches.has_active_batch(folder) or studio_batches.has_active_draft_build(folder)
+    from . import delivery_queue, studio_batches
+    return (
+        studio_batches.has_active_batch(folder)
+        or studio_batches.has_active_draft_build(folder)
+        or delivery_queue.has_active_job(folder)
+    )
 
 
 def read_entry(path, *, _stat=None):

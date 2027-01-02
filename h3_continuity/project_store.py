@@ -2364,6 +2364,7 @@ def delete_project(project_id, *, delete_media: bool = False) -> dict:
     media_kept_reason: str | None = None
     staged_media_target: str | None = None
     cancelled_batch_summaries: list[dict] = []
+    cancelled_delivery_summaries: list[dict] = []
 
     while True:
         with LOCK, studio_db.connect() as db:
@@ -2412,6 +2413,7 @@ def delete_project(project_id, *, delete_media: bool = False) -> dict:
                 staged_media_target = _stage_media_deletion(media_target)
 
             cancelled_batch_summaries = []
+            cancelled_delivery_summaries = []
             try:
                 with studio_db.transaction() as db:
                     cp_rows = db.execute(
@@ -2446,9 +2448,10 @@ def delete_project(project_id, *, delete_media: bool = False) -> dict:
                         else False
                     )
                     if seq and not other_shared:
-                        from . import studio_batches
+                        from . import delivery_queue, studio_batches
 
                         _, cancelled_batch_summaries = studio_batches.cancel_paused_for_sequence_in_tx(db, seq)
+                        _, cancelled_delivery_summaries = delivery_queue.cancel_queued_for_sequence_in_tx(db, seq)
             except BaseException:
                 if staged_media_target is not None:
                     restored = False
@@ -2487,6 +2490,13 @@ def delete_project(project_id, *, delete_media: bool = False) -> dict:
                     studio_batches.emit_batch_updates(cancelled_batch_summaries, step_completed=False)
                 except Exception:
                     logger.debug("project_store: failed to emit cancelled batch updates", exc_info=True)
+            if cancelled_delivery_summaries:
+                try:
+                    from . import delivery_queue
+
+                    delivery_queue.emit_job_updates(cancelled_delivery_summaries)
+                except Exception:
+                    logger.debug("project_store: failed to emit cancelled delivery queue updates", exc_info=True)
             try:
                 shutil.rmtree(staged_media_target)
             except OSError:
@@ -2502,13 +2512,21 @@ def delete_project(project_id, *, delete_media: bool = False) -> dict:
             _clear_pending_media_deletes([os.path.basename(staged_media_target)])
         media_deleted = True
         cleanup_stale_deleting_media(exclude=staged_media_target if rmtree_failed else None)
-    elif cancelled_batch_summaries:
-        try:
-            from . import studio_batches
+    elif cancelled_batch_summaries or cancelled_delivery_summaries:
+        if cancelled_batch_summaries:
+            try:
+                from . import studio_batches
 
-            studio_batches.emit_batch_updates(cancelled_batch_summaries, step_completed=False)
-        except Exception:
-            logger.debug("project_store: failed to emit cancelled batch updates", exc_info=True)
+                studio_batches.emit_batch_updates(cancelled_batch_summaries, step_completed=False)
+            except Exception:
+                logger.debug("project_store: failed to emit cancelled batch updates", exc_info=True)
+        if cancelled_delivery_summaries:
+            try:
+                from . import delivery_queue
+
+                delivery_queue.emit_job_updates(cancelled_delivery_summaries)
+            except Exception:
+                logger.debug("project_store: failed to emit cancelled delivery queue updates", exc_info=True)
 
     result = {"ok": True, "id": pid, "media_deleted": media_deleted}
     if delete_media and not media_deleted and media_kept_reason:
@@ -2704,6 +2722,7 @@ def delete_projects(project_ids, *, delete_media: bool = False) -> dict:
 
     staged_entries: list[tuple[str, str, str]] = []
     cancelled_batch_summaries: list[dict] = []
+    cancelled_delivery_summaries: list[dict] = []
     remaining_ids = list(valid_ids)
     chunk_size = 400
 
@@ -2849,6 +2868,7 @@ def delete_projects(project_ids, *, delete_media: bool = False) -> dict:
                 break
 
             cancelled_batch_summaries = []
+            cancelled_delivery_summaries = []
             try:
                 with studio_db.transaction() as db:
                     for idx in range(0, len(deletable_ids), chunk_size):
@@ -2911,12 +2931,15 @@ def delete_projects(project_ids, *, delete_media: bool = False) -> dict:
 
                     unshared_seqs = [seq for seq in deleted_seqs if seq not in still_shared_seqs]
                     if unshared_seqs:
-                        from . import studio_batches
+                        from . import delivery_queue, studio_batches
 
                         for seq in unshared_seqs:
                             _, batch_summaries = studio_batches.cancel_paused_for_sequence_in_tx(db, seq)
                             if batch_summaries:
                                 cancelled_batch_summaries.extend(batch_summaries)
+                            _, delivery_summaries = delivery_queue.cancel_queued_for_sequence_in_tx(db, seq)
+                            if delivery_summaries:
+                                cancelled_delivery_summaries.extend(delivery_summaries)
             except BaseException:
                 if staged_entries:
                     _restore_staged_deletions(staged_entries)
@@ -2942,6 +2965,14 @@ def delete_projects(project_ids, *, delete_media: bool = False) -> dict:
             studio_batches.emit_batch_updates(cancelled_batch_summaries, step_completed=False)
         except Exception:
             logger.debug("project_store: failed to emit cancelled batch updates", exc_info=True)
+
+    if cancelled_delivery_summaries:
+        try:
+            from . import delivery_queue
+
+            delivery_queue.emit_job_updates(cancelled_delivery_summaries)
+        except Exception:
+            logger.debug("project_store: failed to emit cancelled delivery queue updates", exc_info=True)
 
     if staged_entries:
         cleared_pending_names: list[str] = []

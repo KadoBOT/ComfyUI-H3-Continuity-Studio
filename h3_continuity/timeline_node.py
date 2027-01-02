@@ -171,7 +171,7 @@ def _manifest_needs_master(folder, parsed, joined, spliced, replaced, track_mode
 
 
 def video_so_far(name, folder, parsed, manifest, playable, spliced, replaced, soundtrack, managed_owner=None,
-                 restack=None, *, make=True, mastering=None):
+                 restack=None, *, make=True, mastering=None, check_cancel=None):
     """The video so far: the boxes from the first up to the first one without a take, with their bridges and selected
     replacements, and the marked soundtrack (or their own audio), so timing can be checked before every box renders.
     A stacked clip plays the stack of the videos with takes; with every box rendered, it plays until the other
@@ -203,7 +203,7 @@ def video_so_far(name, folder, parsed, manifest, playable, spliced, replaced, so
             note = continuity.rebuild_full_video(folder, name, joined, FULL_VIDEO_CRF, inside, soundtrack,
                                                  managed_owner=managed_owner, replaced=kept, background=True,
                                                  kind="preview", restack=restack, timeline=parsed,
-                                                 mastering=mastering)
+                                                 mastering=mastering, check_cancel=check_cancel)
         except (OSError, ValueError) as error:
             note = f"Video so far could not be saved: {error}"
         building = continuity.full_video_state(folder, "preview")["building"]
@@ -3358,14 +3358,29 @@ def expected_video_export(body, manifest, delivery_spec):
     return False, [("full_video", master_fp), ("draft_video", draft_fp)]
 
 
-def request_video_build(body, *, managed_owner=None, cancelled=None):
+def _make_check_cancel(build_cancel):
+    """Build a cooperative zero-arg cancel callback from an Event or callable, or None."""
+    if build_cancel is None:
+        return None
+    if callable(build_cancel):
+        return build_cancel
+    return lambda: _check_cancelled(build_cancel)
+
+
+def request_video_build(body, *, managed_owner=None, cancelled=None, build_cancel=None):
     """Explicitly trigger an on-demand background build of the draft preview, video so far, partial video, master,
-    or custom mezzanine/delivery export."""
+    or custom mezzanine/delivery export.
+
+    `cancelled` is used for synchronous HTTP request disconnect checks only and is intentionally NOT forwarded
+    into background encode threads. Pass `build_cancel` (a `threading.Event` or zero-arg cancel callback) to
+    enable cooperative cancellation of background encodes (e.g. from the delivery render queue).
+    """
     if not isinstance(body, dict):
         return {"ok": False, "error": "H3 Timeline: the video build request must be a JSON object"}
     quality = body.get("quality", "draft")
     if quality not in ("draft", "master"):
         return {"ok": False, "error": "H3 Timeline: quality must be 'draft' or 'master'"}
+    build_check_cancel = _make_check_cancel(build_cancel)
     try:
         from . import delivery as _delivery, sequence_mastering, subtitles as _subtitles
         mastering_opts = sequence_mastering.normalize_options(body)
@@ -3483,15 +3498,18 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
             build_q = quality if mode == 'full' else 'draft'
             if mode == 'full' and build_q == 'draft' and is_default_mp4:
                 m_rec, _, _ = track_output.ensure(folder, name, parsed, manifest, effective_crf, 'full', make=False, quality='master',
-                                                  active_bridges=active_bridge_ids, mastering=mastering_opts, delivery=delivery_spec)
+                                                  active_bridges=active_bridge_ids, mastering=mastering_opts, delivery=delivery_spec,
+                                                  check_cancel=build_check_cancel)
                 if m_rec is None:
                     rec, bld, note = track_output.ensure(folder, name, parsed, manifest, effective_crf, 'full', make=True, quality='draft',
-                                                         active_bridges=active_bridge_ids, mastering=mastering_opts, delivery=delivery_spec)
+                                                         active_bridges=active_bridge_ids, mastering=mastering_opts, delivery=delivery_spec,
+                                                         check_cancel=build_check_cancel)
                     if rec is None and not bld and note:
                         sync_error = note
             else:
                 rec, bld, note = track_output.ensure(folder, name, parsed, manifest, effective_crf, mode, make=True, quality=build_q,
-                                                     active_bridges=active_bridge_ids, mastering=mastering_opts, delivery=delivery_spec)
+                                                     active_bridges=active_bridge_ids, mastering=mastering_opts, delivery=delivery_spec,
+                                                     check_cancel=build_check_cancel)
                 if rec is None and not bld and note:
                     sync_error = note
         else:
@@ -3532,6 +3550,7 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
                                                              managed_owner=managed_owner, replaced=use_replaced, background=True,
                                                              kind=kind, restack=restack, loop_trim=loop_trim, timeline=parsed,
                                                              mastering=mastering_opts, delivery=delivery_spec,
+                                                             check_cancel=build_check_cancel,
                                                              layout_spliced=spliced if has_range else None)
                         check_kind = kind if is_default_mp4 else "delivery"
                         if not continuity.full_video_state(folder, check_kind)["building"] and note != continuity.BUILDING and not note.startswith("Full video:"):
@@ -3546,6 +3565,7 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
                 sf_rec, sf_bld, sf_note = video_so_far(
                     name, folder, parsed, view, done | kept, spliced, replaced, soundtrack,
                     managed_owner, restack, make=True, mastering=mastering_opts,
+                    check_cancel=build_check_cancel,
                 )
                 if sf_rec is None and not sf_bld and sf_note:
                     sync_error = sf_note
