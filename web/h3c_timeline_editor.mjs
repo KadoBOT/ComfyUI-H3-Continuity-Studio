@@ -17,7 +17,7 @@ import * as videoLayers from './h3c_layers.mjs?v=487508172fba';
 import { AudioLanes } from './h3c_audio_lanes.mjs?v=678a6c88bac5';
 import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=487508172fba';
 import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=a1ea43afd9e8';
-import {StillBatchControl} from './h3c_still_batch.mjs?v=9010b846d104';
+import {StillBatchControl} from './h3c_still_batch.mjs?v=06a59b7a904a';
 import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=47130d95bc8d';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=30be713334be';
 import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=6e52941a8a1c';
@@ -39,8 +39,9 @@ import { formatCastChanges } from './h3c_story_client.mjs?v=db42e5830af3';
 import { createContinuityBadge, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=094f22a17289';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=ce3d29d9b44f';
 import { hasMediaPoolDrag, parseMediaPoolDrag, insertMediaPoolAsset } from './h3c_media_pool.mjs?v=9e9b3d759719';
-import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=274f601e8517';
-import { openContinuityPreflightDialog, runContinuityPreflight } from './h3c_continuity_preflight.mjs?v=c6d7d973cecf';
+import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=7746eb7166da';
+import { openContinuityPreflightDialog, runContinuityPreflight } from './h3c_continuity_preflight.mjs?v=6bf064c711d9';
+import { loadRenderStepTiming } from './h3c_render_watch.mjs?v=d0f0d995ed54';
 import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=1c6e459da951';
 import { applyCutawayRecipe, cutawayBlockedReason, openCutawayAssistantDialog } from './h3c_cutaway_assistant.mjs?v=82394d7a2c76';
 import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=79edb32912fe';
@@ -5867,11 +5868,14 @@ export class TimelineEditor {
       contextFrames,
       boxStatuses,
     });
-    if (!report?.warnings?.length) {
-      return { action: 'proceed', steps: normalizedSteps, report };
-    }
-    return (async () => {
-      if (manageBatchBusy) {
+    const estimateVramFn = typeof this.host?.estimateVram === 'function'
+      ? (payload) => this.host.estimateVram(payload)
+      : null;
+    const releaseLocalLlmFn = typeof this.host?.releaseLocalLlm === 'function'
+      ? () => this.host.releaseLocalLlm()
+      : null;
+    const openPreflight = (initialVramEstimate = null, ownsBatchBusy = manageBatchBusy) => (async () => {
+      if (ownsBatchBusy) {
         this.batchBusy = true;
         this.expandedTimeline?.syncQueuingState?.();
         this.renderHead();
@@ -5887,16 +5891,73 @@ export class TimelineEditor {
           editor: this,
           canMutateTimeline: !this.readOnly?.length,
           allowUpstreamPromotion: Boolean(allowUpstreamPromotion),
+          estimateVram: estimateVramFn,
+          initialVramEstimate,
+          releaseLocalLlm: releaseLocalLlmFn,
         });
         return result ?? { action: 'cancel', steps: normalizedSteps };
       } finally {
-        if (manageBatchBusy) {
+        if (ownsBatchBusy) {
           this.batchBusy = false;
           this.expandedTimeline?.syncQueuingState?.();
           this.renderHead();
         }
       }
     })();
+    if (!report?.warnings?.length) {
+      if (!estimateVramFn) {
+        return { action: 'proceed', steps: normalizedSteps, report };
+      }
+      return (async () => {
+        if (manageBatchBusy) {
+          this.batchBusy = true;
+          this.expandedTimeline?.syncQueuingState?.();
+          this.renderHead();
+        }
+        try {
+          const queuedIds = new Set(
+            normalizedSteps.filter((s) => s && s.kind === 'box' && typeof s.id === 'string').map((s) => s.id),
+          );
+          let totalFrames = 0;
+          let maxClipFrames = 0;
+          for (const clip of this.state.boxes) {
+            if (!clip || clip.imported === true || clip.disabled === true) continue;
+            if (queuedIds.size > 0 && !queuedIds.has(clip.id)) continue;
+            const frames = Number(clip.frames);
+            if (Number.isFinite(frames) && frames > 0) {
+              totalFrames += frames;
+              if (frames > maxClipFrames) maxClipFrames = frames;
+            }
+          }
+          let vramEst = null;
+          try {
+            vramEst = await estimateVramFn({
+              workload: {
+                step_count: normalizedSteps.length,
+                total_frames: totalFrames,
+                max_clip_frames: maxClipFrames,
+                is_video: true,
+                vae_chunking: false,
+              },
+              timing: loadRenderStepTiming(),
+            });
+          } catch {
+            vramEst = null;
+          }
+          if (vramEst && (vramEst.risk === 'tight' || vramEst.risk === 'high_risk')) {
+            return await openPreflight(vramEst, false);
+          }
+          return { action: 'proceed', steps: normalizedSteps, report };
+        } finally {
+          if (manageBatchBusy) {
+            this.batchBusy = false;
+            this.expandedTimeline?.syncQueuingState?.();
+            this.renderHead();
+          }
+        }
+      })();
+    }
+    return openPreflight(null);
   }
 
   async queue() {
@@ -5982,7 +6043,20 @@ export class TimelineEditor {
       }
       if (rerenderAll) {
         if (!preflight.plan.rendered_items?.length && !preflight.plan.steps?.length) return;
-        result = await openBatchRenderDialog({plan: preflight.plan, mode: 'rerender_all', opener});
+        result = await openBatchRenderDialog({
+          plan: preflight.plan,
+          mode: 'rerender_all',
+          opener,
+          timeline: this.state,
+          editor: this,
+          onTimelineMutated: () => { preflight.refreshSnapshot?.(); },
+          estimateVram: typeof this.host?.estimateVram === 'function'
+            ? (payload) => this.host.estimateVram(payload)
+            : null,
+          releaseLocalLlm: typeof this.host?.releaseLocalLlm === 'function'
+            ? () => this.host.releaseLocalLlm()
+            : null,
+        });
         if (!result || result.action === 'cancel') return;
         if (typeof preflight.isUnchanged === 'function' && !preflight.isUnchanged()) {
           this.setStatus({ok: false, error: 'The Timeline changed while reviewing the batch; press Render again.'});
@@ -5992,7 +6066,19 @@ export class TimelineEditor {
         fallbackRemaining = this.remaining();
         if (!fallbackRemaining) return;
       } else {
-        result = await openBatchRenderDialog({plan: preflight.plan, opener});
+        result = await openBatchRenderDialog({
+          plan: preflight.plan,
+          opener,
+          timeline: this.state,
+          editor: this,
+          onTimelineMutated: () => { preflight.refreshSnapshot?.(); },
+          estimateVram: typeof this.host?.estimateVram === 'function'
+            ? (payload) => this.host.estimateVram(payload)
+            : null,
+          releaseLocalLlm: typeof this.host?.releaseLocalLlm === 'function'
+            ? () => this.host.releaseLocalLlm()
+            : null,
+        });
         if (!result || result.action === 'cancel') return;
         if (typeof preflight.isUnchanged === 'function' && !preflight.isUnchanged()) {
           this.setStatus({ok: false, error: 'The Timeline changed while reviewing the batch; press Render again.'});
@@ -6060,6 +6146,15 @@ export class TimelineEditor {
         mode: 'selected',
         initialSelectedIds: ids,
         opener,
+        timeline: this.state,
+        editor: this,
+        onTimelineMutated: () => { preflight.refreshSnapshot?.(); },
+        estimateVram: typeof this.host?.estimateVram === 'function'
+          ? (payload) => this.host.estimateVram(payload)
+          : null,
+        releaseLocalLlm: typeof this.host?.releaseLocalLlm === 'function'
+          ? () => this.host.releaseLocalLlm()
+          : null,
       });
       if (!result || result.action === 'cancel') return;
       if (typeof preflight.isUnchanged === 'function' && !preflight.isUnchanged()) {
