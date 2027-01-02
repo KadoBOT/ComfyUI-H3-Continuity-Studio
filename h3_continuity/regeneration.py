@@ -50,6 +50,14 @@ def _pending_tail_extend(parsed, index, current):
     return ge_spec
 
 
+def _ignored_disabled_follower(parsed, after, manifest):
+    return (
+        after is not None
+        and rules.clip_disabled(parsed, after)
+        and after not in rules.required_box_indices(parsed, manifest=manifest)
+    )
+
+
 def _reason(folder, parsed, known, index, following, *, current=_UNSET):
     after=rules.following_index(parsed,index)
     if after is None or rules.is_fresh(parsed,after) or following is None:
@@ -136,12 +144,16 @@ def inspect(folder, parsed, known, box_id, *, rebuild=False):
     following = entries.get(parsed.boxes[after].id) if after is not None else None
     result = dict(ok=True, box=box_id, number=index + 1, needs_rebuild=False, reason="",
                   affected=[], bridges=[], replacements=[], receipt=None)
-    if following is None or rules.is_fresh(parsed,after):
+    if following is None or rules.is_fresh(parsed, after) or _ignored_disabled_follower(parsed, after, manifest):
         return result
     if rebuild:
         # An explicit rebuild never consumes the saved ending overlap.
         known = {}
         reason = f"Clip {index + 1} will generate a new ending. Clip {after + 1} will need a new render to continue it."
+    elif _pending_tail_extend(parsed, index, entries.get(box_id)) is not None:
+        # A pending tail extend always replaces the ending regardless of unresolved workflow settings.
+        known = {}
+        reason = _tail_extend_reason(index, after)
     elif any(known.get(key) is None for key in ("width", "height", "context_frames", "carry_audio", "ref_image_size")):
         # Producers without static scalar outputs resolve at execution; the renderer still checks the actual join.
         return {**result, "deferred": True}

@@ -5006,8 +5006,14 @@ class H3C_Timeline(io.ComfyNode):
             return cls.finish(name, folder, parsed, manifest, is_done, known, **finish_kw)
         if parsed.render_box is None:
             auto_following = rules.following_index(parsed, next_index)
+            auto_ignored_disabled = (
+                auto_following is not None
+                and rules.clip_disabled(parsed, auto_following)
+                and auto_following not in required_indices
+            )
             if (
                 auto_following is not None
+                and not auto_ignored_disabled
                 and not rules.is_fresh(parsed, auto_following)
                 and by_index.get(auto_following + 1) is not None
                 and regeneration._pending_tail_extend(parsed, next_index, by_index.get(next_index + 1)) is not None
@@ -5545,6 +5551,10 @@ class H3C_Timeline(io.ComfyNode):
         elif following is not None and ge_active and ge_dir == "tail":
             same_box = (following.get("timeline") or {}).get("box") == parsed.boxes[following_index].id
             cut = rules.is_fresh(parsed, following_index)
+            ignored_disabled = (
+                rules.clip_disabled(parsed, following_index)
+                and following_index not in required_indices
+            )
             rebuilding_next_job = bool(owner_job and any(
                 attempt["unit_id"] == "box:" + parsed.boxes[following_index].id
                 and attempt["state"] == "pending" for attempt in owner_job["attempts"]))
@@ -5555,7 +5565,7 @@ class H3C_Timeline(io.ComfyNode):
                 box.notes.append("Following continuation is scheduled for rebuilding in this batch."
                                  if unfreeze_ending else
                                  "Following continuation is scheduled for rebuilding by the project job.")
-            elif same_box and not cut:
+            elif same_box and not cut and not ignored_disabled:
                 raise ValueError(
                     f"H3 Timeline: {regeneration._tail_extend_reason(next_index, following_index)} "
                     "Regenerate this clip in the Studio and confirm rebuilding the affected clips."
