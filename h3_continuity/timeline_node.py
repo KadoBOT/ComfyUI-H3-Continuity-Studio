@@ -462,10 +462,12 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
         movie_seconds = store.sequence_seconds(joined, spliced)
         if loop_trim and complete and movie_seconds > 1 / timing.FPS:
             movie_seconds -= 1 / timing.FPS
+        missing_audio = audio_tracks.missing_slots(parsed)
         status = rules.status_payload(name, parsed, segments, next_index, thumb, full_video,
                                       movie_seconds, done, kept,
                                       missing_indices=missing,
-                                      prerequisite_reasons=prereq_reasons)
+                                      prerequisite_reasons=prereq_reasons,
+                                      missing_audio_slots=missing_audio)
         status["complete"] = bool(complete)
         if building and (full_video is None or (video_export and video_export.get("building_quality") == "master")):
             status["full_video_building"] = True

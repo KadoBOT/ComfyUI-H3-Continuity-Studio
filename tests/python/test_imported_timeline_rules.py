@@ -101,6 +101,81 @@ class ImportedTimelineRulesTests(unittest.TestCase):
         self.assertEqual(mixed_payload["next"], 2)
         self.assertEqual(mixed_payload["missing"], 1)
 
+    def test_status_payload_reports_missing_audio_slots(self):
+        parsed = rules.parse(json.dumps({
+            "version": 1,
+            "boxes": [{"id": "b1", "frames": 56, "cut": True, "prompt": "Scene."}],
+            "audio_clips": [
+                {
+                    "slot": "audio4",
+                    "title": "missing.wav",
+                    "file": {"type": "input", "subfolder": "h3_audio", "filename": "missing.wav"},
+                    "start": 0,
+                    "source_start": 0,
+                    "duration": 2.0,
+                    "source_duration": 5.0,
+                },
+                {
+                    "slot": "audio5",
+                    "title": "present.wav",
+                    "file": {"type": "input", "subfolder": "h3_audio", "filename": "present.wav"},
+                    "start": 0,
+                    "source_start": 0,
+                    "duration": 2.0,
+                    "source_duration": 5.0,
+                },
+            ],
+        }))
+
+        # Default call without missing_audio_slots remains backward-compatible.
+        ok_payload = rules.status_payload(
+            "seq", parsed, [{"index": 1, "stem": "seg_1"}], None, lambda e: None, None, 2.33, done_indices={0}
+        )
+        self.assertEqual(ok_payload["missing_audio"], 0)
+        self.assertEqual(ok_payload["audio_clips"], [{"slot": "audio4", "status": "ok"}, {"slot": "audio5", "status": "ok"}])
+        self.assertEqual(ok_payload["message"], "The box is rendered.")
+
+        # Missing audio slot is flagged and surfaced in summary message.
+        missing_audio_payload = rules.status_payload(
+            "seq", parsed, [{"index": 1, "stem": "seg_1"}], None, lambda e: None, None, 2.33,
+            done_indices={0}, missing_audio_slots=["audio4"],
+        )
+        self.assertEqual(missing_audio_payload["missing_audio"], 1)
+        self.assertEqual(
+            missing_audio_payload["audio_clips"],
+            [
+                {"slot": "audio4", "status": "missing", "filename": "missing.wav"},
+                {"slot": "audio5", "status": "ok"},
+            ],
+        )
+        self.assertIn("audio clip is missing media", missing_audio_payload["message"].lower())
+        self.assertIn("relink", missing_audio_payload["message"].lower())
+
+        # Combined missing video and missing audio updates message for both.
+        both_parsed = rules.parse(json.dumps({
+            "version": 1,
+            "boxes": [{"id": "imp1", "frames": 120, "exact": True, "cut": True, "imported": True}],
+            "audio_clips": [
+                {
+                    "slot": "audio4",
+                    "title": "missing.wav",
+                    "file": {"type": "input", "subfolder": "h3_audio", "filename": "missing.wav"},
+                    "start": 0,
+                    "source_start": 0,
+                    "duration": 2.0,
+                    "source_duration": 5.0,
+                },
+            ],
+        }))
+        both_payload = rules.status_payload(
+            "seq", both_parsed, [], None, lambda e: None, None, 0.0,
+            done_indices=set(), missing_indices={0}, missing_audio_slots={"audio4"},
+        )
+        self.assertEqual(both_payload["missing"], 1)
+        self.assertEqual(both_payload["missing_audio"], 1)
+        self.assertIn("missing video", both_payload["message"].lower())
+        self.assertIn("audio clip is missing media", both_payload["message"].lower())
+
     def test_timeline_api_rejects_imported_videos_feature(self):
         parsed = rules.parse(json.dumps({
             "version": 1,

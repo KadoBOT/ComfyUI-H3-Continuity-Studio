@@ -3324,14 +3324,16 @@ def next_box(count, segments_by_index, is_done, order=None):
 
 
 def status_payload(name, timeline, segments, next_index, thumb, full_video, movie_seconds, done_indices=None,
-                   kept_indices=(), missing_indices=(), prerequisite_reasons=None):
+                   kept_indices=(), missing_indices=(), prerequisite_reasons=None, missing_audio_slots=()):
     """What the editor shows; `thumb(entry)` returns a /view file dict or None. `segments` are numbered by box
     (store.align). A box in `kept_indices` has a saved take that is outdated: it keeps its picture and plays until it
-    is regenerated. A box in `missing_indices` is an imported clip whose media file is missing on disk."""
+    is regenerated. A box in `missing_indices` is an imported clip whose media file is missing on disk. A slot in
+    `missing_audio_slots` is an uploaded audio clip whose media file is missing on disk."""
     count = len(timeline.boxes)
     by_index = {entry["index"]: entry for entry in segments}
     done_indices = set(range(count if next_index is None else next_index)) if done_indices is None else done_indices
     missing_set = set(missing_indices or ())
+    missing_audio_set = set(missing_audio_slots or ())
     if prerequisite_reasons is None:
         prereq_reasons = disabled_prerequisite_reasons(timeline) if has_disabled_clips(timeline) else {}
     else:
@@ -3374,24 +3376,48 @@ def status_payload(name, timeline, segments, next_index, thumb, full_video, movi
             item["disabled_prerequisite"] = True
             item["prerequisite_reason"] = prereq_reason
         boxes.append(item)
+    audio_clips = []
+    for clip in getattr(timeline, "audio_clips", None) or ():
+        if not isinstance(clip, dict):
+            continue
+        slot = clip.get("slot")
+        if not slot:
+            continue
+        if slot in missing_audio_set:
+            audio_item = {"slot": slot, "status": "missing"}
+            file = clip.get("file")
+            if isinstance(file, dict) and file.get("filename"):
+                audio_item["filename"] = file["filename"]
+            audio_clips.append(audio_item)
+        else:
+            audio_clips.append({"slot": slot, "status": "ok"})
     trailing = [entry["index"] for entry in segments if entry["index"] > count]
     outdated = len([index for index in kept_indices if index not in done_indices and index in required_set])
     missing = len([
         index for index in missing_set
         if index not in done_indices and index not in kept_indices and index in required_set
     ])
+    missing_audio = sum(1 for item in audio_clips if item["status"] == "missing")
     if not count:
         message = "Draw a box to start."
     elif next_index is not None:
         message = f"Box {next_index + 1} is next."
+    elif missing and missing_audio:
+        message = (f"{missing} imported clip{' is' if missing == 1 else 's are'} missing video and "
+                   f"{missing_audio} audio clip{' is' if missing_audio == 1 else 's are'} missing media. "
+                   "Relink the missing files to continue.")
     elif missing:
         message = (f"{missing} imported clip{' is' if missing == 1 else 's are'} missing media. "
                    "Relink or re-import the video to continue.")
+    elif missing_audio:
+        message = (f"{missing_audio} audio clip{' is' if missing_audio == 1 else 's are'} missing media. "
+                   "Relink the audio file to continue.")
     elif outdated:
         message = (f"Every box has a take; {outdated} {'is' if outdated == 1 else 'are'} outdated. Select an outdated "
                    "box and regenerate it to update it.")
     else:
         message = "The box is rendered." if count == 1 else f"All {count} boxes are rendered."
     return {"ok": True, "name": name, "next": None if next_index is None else next_index + 1, "done": done,
-            "outdated": outdated, "missing": missing, "segments": len(segments), "trailing": len(trailing),
-            "seconds": round(movie_seconds, 2), "full_video": full_video, "boxes": boxes, "message": message}
+            "outdated": outdated, "missing": missing, "missing_audio": missing_audio, "segments": len(segments),
+            "trailing": len(trailing), "seconds": round(movie_seconds, 2), "full_video": full_video, "boxes": boxes,
+            "audio_clips": audio_clips, "message": message}

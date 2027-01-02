@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {installDom} from './fake_dom.mjs';
 import {AudioLanes} from '../../web/h3c_audio_lanes.mjs';
 import {ReferenceReplacements} from '../../web/h3c_reference_replacements.mjs';
-import {captureWindows, sourceOrigin, lockEligibility} from '../../web/h3c_audio_windows.mjs';
+import {captureWindows, sourceOrigin, lockEligibility, validateWindows} from '../../web/h3c_audio_windows.mjs';
 import * as tracks from '../../web/h3c_tracks.mjs';
 import * as voices from '../../web/h3c_voices.mjs';
 import * as dialogue from '../../web/h3c_dialogue.mjs';
@@ -23,6 +23,10 @@ document.createElement = (tag) => {
     node.close ??= () => { node.open = false; };
     node.querySelectorAll ??= () => [];
   }
+  node.querySelector ??= (sel) => {
+    const target = String(sel).toUpperCase();
+    return all(node).slice(1).find((n) => n.tagName === target) ?? null;
+  };
   return node;
 };
 const all = (node) => [node, ...(node.children ?? []).flatMap(all)];
@@ -436,3 +440,300 @@ test('describeBox reports accurate conflict wording for audio clips, audio RefMo
   assert.equal(sets.conflicts.get('audio1'), '@audio1 has both a connected audio input and an uploaded audio clip.');
   assert.equal(sets.conflicts.get('image1'), '@image1 has both an image input and a cached reference.');
 });
+
+test('missing audio status and loadAudio failure render Missing audio badge and inline Relink audio button while ignoring wired inputs', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('missing_fetch.wav')) return {ok: false, status: 404};
+    return {ok: false, status: 404};
+  };
+  try {
+    const editor = makeEditor(
+      {
+        boxes: [{id: 'a', frames: 96, exact: true}],
+        audio_clips: [
+          {
+            slot: 'audio4',
+            title: 'missing_status.wav',
+            file: {type: 'input', subfolder: 'h3_audio', filename: 'missing_status.wav'},
+            start: 0,
+            source_start: 0,
+            duration: 3,
+            source_duration: 6,
+            peaks: [0.2, 0.5],
+          },
+          {
+            slot: 'audio1',
+            title: 'Wired stem',
+            start: 0,
+            source_start: 0,
+            duration: 3,
+            source_duration: 6,
+          },
+          {
+            slot: 'audio5',
+            title: 'missing_fetch.wav',
+            file: {type: 'input', subfolder: 'h3_audio', filename: 'missing_fetch.wav'},
+            start: 0,
+            source_start: 0,
+            duration: 3,
+            source_duration: 6,
+            peaks: [0.3, 0.6],
+          },
+        ],
+      },
+      [{name: 'audio1', title: 'Wired stem'}],
+    );
+    editor.status = {
+      ok: true,
+      audio_clips: [
+        {slot: 'audio4', status: 'missing', filename: 'missing_status.wav'},
+        {slot: 'audio1', status: 'ok'},
+        {slot: 'audio5', status: 'ok'},
+      ],
+    };
+
+    const lanes = new AudioLanes(editor);
+    lanes.selected = 'audio4';
+    lanes.render(96, 800);
+
+    // Wait for rejected loadAudio(url) microtask on audio5.
+    await new Promise((resolve) => setTimeout(resolve, 15));
+
+    const clip4 = all(lanes.lanes).find((n) => n.className?.includes('h3ct-audio-clip') && n.dataset?.audioSlot === 'audio4');
+    const clip1 = all(lanes.lanes).find((n) => n.className?.includes('h3ct-audio-clip') && n.dataset?.audioSlot === 'audio1');
+    const clip5 = all(lanes.lanes).find((n) => n.className?.includes('h3ct-audio-clip') && n.dataset?.audioSlot === 'audio5');
+
+    assert.ok(clip4, 'expected audio4 lane clip');
+    assert.ok(all(clip4).some((n) => n.className === 'h3ct-missing-badge' && n.textContent === 'Missing audio'));
+    assert.ok(all(clip4).some((n) => n.className?.includes('h3ct-tile-relink') && n.textContent === 'Relink audio'));
+
+    assert.ok(clip1, 'expected wired audio1 lane clip');
+    assert.ok(!all(clip1).some((n) => n.className === 'h3ct-missing-badge'), 'wired audio input must not show missing badge');
+    assert.ok(!all(clip1).some((n) => n.className?.includes('h3ct-tile-relink')), 'wired audio input must not show relink button');
+
+    assert.ok(clip5, 'expected audio5 lane clip');
+    assert.ok(all(clip5).some((n) => n.className === 'h3ct-missing-badge' && n.textContent === 'Missing audio'));
+    assert.ok(all(clip5).some((n) => n.className?.includes('h3ct-tile-relink') && n.textContent === 'Relink audio'));
+
+    // Settings topActions also show Missing audio badge and Relink audio button.
+    const settingsBadge = all(lanes.settings).find((n) => n.className === 'h3ct-missing-badge' && n.textContent === 'Missing audio');
+    const settingsRelink = all(lanes.settings).find((n) => n.tagName === 'BUTTON' && n.dataset?.audioRelink === 'audio4');
+    assert.ok(settingsBadge, 'expected Missing audio badge in renderSettings topActions');
+    assert.ok(settingsRelink, 'expected Relink audio button in renderSettings topActions');
+    assert.equal(settingsRelink.disabled, false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('relinkAudioClip swaps file metadata in place, preserves edits, clears caches, and commits a single undo step', async () => {
+  const oldFile = {type: 'input', subfolder: 'h3_audio', filename: 'old_missing.wav'};
+  const clip = {
+    slot: 'audio4',
+    title: 'old_missing.wav',
+    file: oldFile,
+    start: 1.5,
+    source_start: 2.0,
+    duration: 4.0,
+    source_duration: 10.0,
+    peaks: [0.1, 0.2],
+    gain_db: -3.5,
+    fade_in_sec: 0.4,
+    fade_out_sec: 0.6,
+    muted: true,
+    solo: true,
+    volume_keyframes: [{t_sec: 0.5, gain_db: -2}, {t_sec: 3.0, gain_db: 1.5}],
+    in_full_video: true,
+    locked: true,
+    through_bridges: true,
+    layer: 'soundscape',
+    description: 'Rain on rooftops',
+  };
+  const boxes = [{id: 'a', frames: 96, exact: true}, {id: 'b', frames: 96, exact: true, cut: true}];
+  clip.box_windows = captureWindows(clip, [{id: 'a', start: 0, duration: 4}, {id: 'b', start: 4, duration: 4}], {file: oldFile});
+
+  const editor = makeEditor({
+    boxes,
+    audio_clips: [clip],
+    requires: ['box-audio-windows-1', 'audio-through-bridges-1'],
+  });
+  let undoSteps = 0;
+  const snapshots = [model.serialize(editor.state)];
+  editor.host.undoStep = () => { undoSteps += 1; };
+  editor.commit = () => {
+    editor.commits += 1;
+    snapshots.push(model.serialize(editor.state));
+  };
+  editor.host.uploadAudio = async (file) => ({
+    file: {type: 'input', subfolder: 'h3_audio', filename: file.name},
+    title: file.name,
+    duration: 15.0,
+    peaks: [0.9, 0.4, 0.7],
+  });
+  editor.status = {ok: true, audio_clips: [{slot: 'audio4', status: 'missing', filename: 'old_missing.wav'}]};
+
+  const lanes = new AudioLanes(editor);
+  lanes.selected = 'audio4';
+  const oldUrl = lanes.sourceUrl(editor.state.audio_clips[0]);
+  lanes.beats.set(oldUrl, [0.5, 1.0, 1.5]);
+  lanes.failedAudioUrls.add(oldUrl);
+  lanes.render(192, 800);
+
+  const ok = await lanes.relinkAudioClip('audio4', {name: 'replacement.wav'});
+  assert.equal(ok, true);
+
+  const updated = editor.state.audio_clips[0];
+  assert.deepEqual(updated.file, {type: 'input', subfolder: 'h3_audio', filename: 'replacement.wav'});
+  assert.equal(updated.title, 'replacement.wav');
+  assert.equal(updated.source_duration, 15.0);
+  assert.deepEqual(updated.peaks, [0.9, 0.4, 0.7]);
+
+  // All preserved edits remain intact.
+  assert.equal(updated.start, 1.5);
+  assert.equal(updated.source_start, 2.0);
+  assert.equal(updated.duration, 4.0);
+  assert.equal(updated.gain_db, -3.5);
+  assert.equal(updated.fade_in_sec, 0.4);
+  assert.equal(updated.fade_out_sec, 0.6);
+  assert.equal(updated.muted, true);
+  assert.equal(updated.solo, true);
+  assert.deepEqual(updated.volume_keyframes, [{t_sec: 0.5, gain_db: -2}, {t_sec: 3.0, gain_db: 1.5}]);
+  assert.equal(updated.in_full_video, true);
+  assert.equal(updated.locked, true);
+  assert.equal(updated.through_bridges, true);
+  assert.equal(updated.layer, 'soundscape');
+  assert.equal(updated.description, 'Rain on rooftops');
+  assert.deepEqual(updated.box_windows.source, {file: updated.file});
+  assert.doesNotThrow(() => validateWindows(updated, [{id: 'a', start: 0, duration: 4}, {id: 'b', start: 4, duration: 4}], sourceOrigin(editor.state, updated)));
+
+  // Old beat cache and missing state cleared.
+  assert.equal(lanes.beats.has(oldUrl), false);
+  assert.equal(lanes.isClipMissing(updated), false);
+
+  // Single undo step (before + after boundary = 2 undoStep calls, 1 commit).
+  assert.equal(editor.commits, 1);
+  assert.equal(undoSteps, 2);
+  assert.equal(snapshots.length, 2);
+
+  // Simulating one Undo restores the prior clip metadata and re-surfaces missing status.
+  editor.state = model.parseState(snapshots[0]);
+  assert.equal(editor.state.audio_clips[0].file.filename, 'old_missing.wav');
+  assert.equal(lanes.isClipMissing(editor.state.audio_clips[0]), true);
+});
+
+test('relinkAudioClip clamps shorter replacement audio and box_windows without deleting lock mapping', async () => {
+  const oldFile = {type: 'input', subfolder: 'h3_audio', filename: 'long.wav'};
+  const clip = {
+    slot: 'audio4',
+    title: 'long.wav',
+    file: oldFile,
+    start: 0,
+    source_start: 2.0,
+    duration: 8.0,
+    source_duration: 20.0,
+    fade_in_sec: 2.0,
+    fade_out_sec: 2.5,
+    volume_keyframes: [{t_sec: 0.5, gain_db: -1}, {t_sec: 2.5, gain_db: 2}, {t_sec: 6.5, gain_db: -4}],
+  };
+  const boxes = [{id: 'a', frames: 96, exact: true}, {id: 'b', frames: 96, exact: true, cut: true}];
+  const spans = [{id: 'a', start: 0, duration: 4}, {id: 'b', start: 4, duration: 4}];
+  clip.box_windows = captureWindows(clip, spans, {file: oldFile});
+
+  const editor = makeEditor({
+    boxes,
+    audio_clips: [clip],
+    requires: ['box-audio-windows-1'],
+  });
+  editor.host.uploadAudio = async (file) => ({
+    file: {type: 'input', subfolder: 'h3_audio', filename: file.name},
+    title: file.name,
+    duration: 5.0, // shorter than source_start (2.0) + duration (8.0) = 10.0
+    peaks: [0.5],
+  });
+
+  const lanes = new AudioLanes(editor);
+  const ok = await lanes.relinkAudioClip('audio4', {name: 'short.wav'});
+  assert.equal(ok, true);
+
+  const updated = editor.state.audio_clips[0];
+  assert.equal(updated.source_start, 2.0);
+  assert.equal(updated.duration, 3.0);
+  assert.ok((updated.fade_in_sec ?? 0) + (updated.fade_out_sec ?? 0) <= updated.duration + 1e-6);
+  assert.deepEqual(updated.volume_keyframes.map((kf) => kf.t_sec), [0.5, 2.5]);
+  assert.ok(updated.box_windows, 'box_windows lock mapping must be preserved');
+  assert.deepEqual(updated.box_windows.placement, {start: 0, source_start: 2.0, duration: 3.0});
+  assert.equal(updated.box_windows.by_box.a.source_start, 2.0);
+  assert.equal(updated.box_windows.by_box.a.duration, 3.0);
+  assert.equal(updated.box_windows.by_box.b, undefined);
+  assert.doesNotThrow(() => validateWindows(updated, spans, sourceOrigin(editor.state, updated)));
+});
+
+test('relinkAudioClip respects locked audio track, read-only mode, and aborts if state or clip changes during upload', async () => {
+  const toasts = [];
+  let uploadCalls = 0;
+  const editor = makeEditor({
+    tracks: [
+      {id: 'v1', type: 'video', name: 'V1'},
+      {id: 'a1', type: 'audio', name: 'A1', locked: true},
+    ],
+    boxes: [{id: 'b1', frames: 96, exact: true, track: 'v1', start: 0}],
+    audio_clips: [{
+      slot: 'audio4',
+      track: 'a1',
+      title: 'missing.wav',
+      file: {type: 'input', subfolder: 'h3_audio', filename: 'missing.wav'},
+      start: 0,
+      source_start: 0,
+      duration: 3,
+      source_duration: 6,
+    }],
+  });
+  editor.status = {ok: true, audio_clips: [{slot: 'audio4', status: 'missing'}]};
+  editor.host.showToast = (msg) => toasts.push(msg);
+  editor.host.uploadAudio = async (file) => {
+    uploadCalls += 1;
+    return {file: {type: 'input', subfolder: 'h3_audio', filename: file.name}, title: file.name, duration: 8, peaks: [0.5]};
+  };
+
+  const lanes = new AudioLanes(editor);
+  lanes.selected = 'audio4';
+  lanes.render(96, 800);
+
+  // Locked track hides inline relink button on bar and disables settings button.
+  assert.equal(all(lanes.lanes).some((n) => n.className?.includes('h3ct-tile-relink')), false);
+  const lockedBtn = all(lanes.settings).find((n) => n.tagName === 'BUTTON' && n.dataset?.audioRelink === 'audio4');
+  assert.ok(lockedBtn);
+  assert.equal(lockedBtn.disabled, true);
+  assert.equal(await lanes.relinkAudioClip('audio4', {name: 'new.wav'}), false);
+  assert.equal(uploadCalls, 0);
+  assert.equal(toasts.length, 1);
+
+  // Unlock track, test read-only guard.
+  editor.state.tracks[1].locked = false;
+  editor.readOnly = ['future-feature-1'];
+  assert.equal(await lanes.relinkAudioClip('audio4', {name: 'new.wav'}), false);
+  assert.equal(uploadCalls, 0);
+  editor.readOnly = [];
+
+  // Project state changes during async uploadAudio -> abort without mutating state.
+  let resolveUpload;
+  editor.host.uploadAudio = () => new Promise((resolve) => { resolveUpload = resolve; });
+  const pendingRelink = lanes.relinkAudioClip('audio4', {name: 'new.wav'});
+  const originalState = editor.state;
+  editor.state = model.parseState(JSON.stringify({boxes: [{id: 'other', frames: 48, exact: true}]}));
+  resolveUpload({file: {type: 'input', subfolder: 'h3_audio', filename: 'new.wav'}, title: 'new.wav', duration: 8, peaks: [0.5]});
+  assert.equal(await pendingRelink, false);
+  assert.equal(originalState.audio_clips[0].file.filename, 'missing.wav');
+  assert.equal(editor.commits, 0);
+
+  // Clip deleted during async uploadAudio -> abort without mutating state.
+  editor.state = originalState;
+  const pendingDelete = lanes.relinkAudioClip('audio4', {name: 'new2.wav'});
+  editor.state.audio_clips = [];
+  resolveUpload({file: {type: 'input', subfolder: 'h3_audio', filename: 'new2.wav'}, title: 'new2.wav', duration: 8, peaks: [0.5]});
+  assert.equal(await pendingDelete, false);
+  assert.equal(editor.state.audio_clips.length, 0);
+  assert.equal(editor.commits, 0);
+});
+

@@ -152,6 +152,21 @@ export class AudioLanes {
       const file = this.upload.files?.[0]; this.upload.value = '';
       if (file) this.addFile(file);
     });
+    this.relinkUpload = node('input');
+    this.relinkUpload.type = 'file'; this.relinkUpload.accept = 'audio/*,.wav,.mp3,.flac,.ogg,.m4a,.aac,.opus,.aiff'; this.relinkUpload.hidden = true;
+    this._pendingRelinkSlot = null;
+    this.relinkUpload.addEventListener('change', () => {
+      const slot = this._pendingRelinkSlot;
+      this._pendingRelinkSlot = null;
+      const file = this.relinkUpload.files?.[0];
+      this.relinkUpload.value = '';
+      if (slot && file) this.relinkAudioClip(slot, file);
+    });
+    this.failedAudioUrls = new Set();
+    this._pendingAudioLoads = new Set();
+    this._missingRenderScheduled = false;
+    this.relinkedFiles = new Map();
+    this.relinkingSlot = null;
     this.addButton = button('+ Audio', () => this.upload.click());
     this.addButton.title = 'Upload an audio file, or choose a connected source beside this button';
     this.connectedSelect = node('select', 'h3ct-select');
@@ -190,7 +205,7 @@ export class AudioLanes {
     this.textMessage = node('span', 'h3ct-hint'); this.textMessage.setAttribute('role', 'status');
     this.audioImportFieldset = node('fieldset', 'h3ct-audio-fieldset h3ct-audio-actions');
     this.audioImportFieldset.disabled = this._isReadOnlyForRender();
-    this.audioImportFieldset.append(this.addButton, this.connectedSelect, this.upload);
+    this.audioImportFieldset.append(this.addButton, this.connectedSelect, this.upload, this.relinkUpload);
     this.header.append(node('span', 'h3ct-label', 'Audio'), this.audioImportFieldset, this.message);
     this.textHeader = node('div', 'h3ct-row');
     this.textSelect = button('Timed text', () => this.selectText());
@@ -261,6 +276,33 @@ export class AudioLanes {
   sourceUrl(clip) {
     const file = this.sourceFile(clip);
     return file ? this.editor.host.viewUrl(file) : null;
+  }
+
+  isClipMissing(clip) {
+    if (!clip?.file) return false;
+    const reference = this.editor.host.connected().audios.find(ref => ref.name === clip.slot);
+    if (reference?.replaced) return false;
+    const statusEntry = (this.editor?.status?.audio_clips ?? []).find(item => item?.slot === clip.slot);
+    if (statusEntry && statusEntry.status !== 'missing') {
+      this.relinkedFiles.delete(clip.slot);
+    }
+    if (statusEntry?.status === 'missing' && this.relinkedFiles.get(clip.slot) !== JSON.stringify(clip.file)) {
+      return true;
+    }
+    const url = this.sourceUrl(clip);
+    return Boolean(url && this.failedAudioUrls.has(url));
+  }
+
+  _scheduleMissingAudioRender() {
+    if (this._missingRenderScheduled) return;
+    this._missingRenderScheduled = true;
+    queueMicrotask(() => {
+      this._missingRenderScheduled = false;
+      this.lanesKey = null;
+      this.settingsKey = null;
+      this.renderLanes();
+      this.renderSettings();
+    });
   }
 
   // Each enabled clip's found beats inside its window, as Timeline frames.
@@ -503,6 +545,155 @@ export class AudioLanes {
     await this.add(slot, () => this.editor.host.uploadAudio(file), true);
   }
 
+  chooseRelinkAudio(slot) {
+    if (this.busy || this.isReadOnly()) return false;
+    const clip = this.clips.find(c => c.slot === slot);
+    if (!clip || !clip.file) return false;
+    if (tracks.isAudioClipOnLockedTrack(this.editor.state, clip)) {
+      this.editor.host?.showToast?.(tracks.trackLockedMessage(this.editor.state, clip.track));
+      return false;
+    }
+    if (typeof this.editor.host?.uploadAudio !== 'function') return false;
+    this._pendingRelinkSlot = slot;
+    this.relinkUpload.click();
+    return true;
+  }
+
+  async relinkAudioClip(slot, file) {
+    if (!file || this.busy || this.isReadOnly()) return false;
+    const clip = this.clips.find(c => c.slot === slot);
+    if (!clip || !clip.file) return false;
+    if (tracks.isAudioClipOnLockedTrack(this.editor.state, clip)) {
+      this.editor.host?.showToast?.(tracks.trackLockedMessage(this.editor.state, clip.track));
+      return false;
+    }
+    if (typeof this.editor.host?.uploadAudio !== 'function') return false;
+    const originalState = this.editor.state;
+    const originalClip = clip;
+    const oldUrl = this.sourceUrl(clip);
+    this.busy = true;
+    this.relinkingSlot = slot;
+    this.addButton.disabled = true;
+    this.message.textContent = `Relinking @${slot}…`;
+    this.lanesKey = null;
+    this.settingsKey = null;
+    try {
+      const source = await this.editor.host.uploadAudio(file);
+      if (this.editor.state !== originalState) {
+        this.message.textContent = 'The project changed while relinking audio; try again.';
+        return false;
+      }
+      const liveClip = this.clips.find(c => c === originalClip && c.slot === slot);
+      if (!liveClip || !liveClip.file) {
+        this.message.textContent = 'The audio clip was removed while relinking.';
+        return false;
+      }
+      if (this.isReadOnly()) return false;
+      if (tracks.isAudioClipOnLockedTrack(this.editor.state, liveClip)) {
+        this.editor.host?.showToast?.(tracks.trackLockedMessage(this.editor.state, liveClip.track));
+        return false;
+      }
+      const newDuration = Number(source?.duration);
+      if (!source?.file || !Number.isFinite(newDuration) || newDuration <= 0) {
+        throw new Error('This file has no playable audio.');
+      }
+
+      liveClip.file = source.file;
+      liveClip.title = source.title ?? file.name ?? liveClip.title;
+      liveClip.source_duration = newDuration;
+      if (Array.isArray(source.peaks)) liveClip.peaks = source.peaks;
+      else delete liveClip.peaks;
+
+      const curSourceStart = Number.isFinite(Number(liveClip.source_start)) ? Number(liveClip.source_start) : 0;
+      const curDuration = Number.isFinite(Number(liveClip.duration)) && Number(liveClip.duration) > 0
+        ? Number(liveClip.duration)
+        : newDuration;
+      if (curSourceStart + curDuration > newDuration + 1e-9) {
+        if (curSourceStart >= newDuration - 1e-9) {
+          liveClip.source_start = 0;
+          liveClip.duration = Math.min(curDuration, newDuration);
+        } else {
+          liveClip.source_start = curSourceStart;
+          liveClip.duration = Math.max(0, newDuration - curSourceStart);
+        }
+        if ((Number(liveClip.fade_in_sec) || 0) + (Number(liveClip.fade_out_sec) || 0) > liveClip.duration + 1e-9) {
+          model.setAudioClipMix(liveClip, {
+            fade_in_sec: liveClip.fade_in_sec ?? 0,
+            fade_out_sec: liveClip.fade_out_sec ?? 0,
+          });
+        }
+        if (Array.isArray(liveClip.volume_keyframes) && liveClip.volume_keyframes.length > 0) {
+          const kept = liveClip.volume_keyframes.filter(
+            (kf) => Number(kf?.t_sec) >= -1e-6 && Number(kf?.t_sec) <= liveClip.duration + 1e-6,
+          );
+          model.setAudioClipMix(liveClip, { volume_keyframes: kept });
+        }
+      }
+
+      if (liveClip.box_windows && typeof liveClip.box_windows === 'object') {
+        liveClip.box_windows.source = sourceOrigin(this.editor.state, liveClip);
+        liveClip.box_windows.placement = {
+          start: liveClip.start,
+          source_start: liveClip.source_start,
+          duration: liveClip.duration,
+        };
+        if (liveClip.box_windows.by_box && typeof liveClip.box_windows.by_box === 'object') {
+          const minSrc = Number(liveClip.source_start) || 0;
+          const maxSrc = minSrc + (Number(liveClip.duration) || 0);
+          const nextByBox = {};
+          for (const [boxId, win] of Object.entries(liveClip.box_windows.by_box)) {
+            if (!win || typeof win !== 'object') continue;
+            const winStart = Number(win.source_start);
+            const winEnd = winStart + Number(win.duration);
+            if (!Number.isFinite(winStart) || !Number.isFinite(winEnd)) continue;
+            const clampedStart = Math.max(minSrc, Math.min(winStart, maxSrc));
+            const clampedEnd = Math.max(clampedStart, Math.min(winEnd, maxSrc));
+            const clampedDur = clampedEnd - clampedStart;
+            if (clampedDur <= 1e-9) continue;
+            const shift = clampedStart - winStart;
+            nextByBox[boxId] = {
+              ...win,
+              offset: (Number(win.offset) || 0) + (shift > 0 ? shift : 0),
+              source_start: clampedStart,
+              duration: clampedDur,
+            };
+          }
+          liveClip.box_windows.by_box = nextByBox;
+        }
+      }
+
+      if (oldUrl) {
+        this.beats.delete(oldUrl);
+        this.failedAudioUrls.delete(oldUrl);
+      }
+      this.beatMessages.delete(slot);
+      const newUrl = this.sourceUrl(liveClip);
+      if (newUrl) this.failedAudioUrls.delete(newUrl);
+      this.relinkedFiles.set(slot, JSON.stringify(liveClip.file));
+      this.selected = slot;
+      this.message.textContent = '';
+      this.lanesKey = null;
+      this.settingsKey = null;
+      await this.commitUndoStep();
+      return true;
+    } catch (error) {
+      const message = formatUserError(error, 'Could not relink audio. Try again.');
+      this.message.textContent = message;
+      if (this.editor.trackEditor) this.editor.trackEditor.message.textContent = message;
+      return false;
+    } finally {
+      this.busy = false;
+      this.relinkingSlot = null;
+      this.addButton.disabled = false;
+      this.lanesKey = null;
+      this.settingsKey = null;
+      if (this.editor.state === originalState) {
+        this.renderLanes();
+        this.renderSettings();
+      }
+    }
+  }
+
   async addConnected(ref) {
     if (this.busy || this.isReadOnly()) return;
     if (!ref.mediaFile) { this.message.textContent = 'For a draggable lane, use Load Audio or upload the source file here.'; return; }
@@ -600,7 +791,7 @@ export class AudioLanes {
     const refs = this.editor.host.connected().audios;
     const key = JSON.stringify([this.clips, this.clips.map(clip => {
       const reference = refs.find(ref => ref.name === clip.slot);
-      return [reference?.replaced, reference?.title, this.sourceUrl(clip), tracks.isAudioClipOnLockedTrack(this.editor.state, clip)];
+      return [reference?.replaced, reference?.title, this.sourceUrl(clip), tracks.isAudioClipOnLockedTrack(this.editor.state, clip), this.isClipMissing(clip), this.relinkingSlot === clip.slot];
     }), model.audioBoxSpans(this.editor.state), (this.editor.state?.boxes ?? []).map((b) => [b.id, model.clipReverse(b)]),
     this.span, laneWidth, this.editor.state.disabled_refs,
     tracks.enabled(this.editor.state), isReadOnly, globalThis.devicePixelRatio]);
@@ -670,10 +861,12 @@ export class AudioLanes {
         : totalSpanDuration;
       for(let segIdx = 0; segIdx < segments.length; segIdx += 1) {
       const clip = segments[segIdx];
+      const isMissing = this.isClipMissing(recording);
       const item = node('div', 'h3ct-audio-clip');
       item.dataset.audioSlot = clip.slot;
       const audioHandleKey = clip.box ? `audio-clip-${clip.slot}-${clip.box}` : `audio-clip-${clip.slot}`;
       item.classList.toggle('box-bound',!!recording.box_windows);
+      item.classList.toggle('missing', isMissing);
       if(clip.box)item.dataset.box=clip.box;
       const clipStart = Number.isFinite(Number(clip.start)) ? Number(clip.start) : 0;
       const clipDuration = Number.isFinite(Number(clip.duration)) ? Number(clip.duration) : 0;
@@ -700,7 +893,7 @@ export class AudioLanes {
         + (inFullVideo ? '\nIn the full video' : '');
       const url = reference?.replaced ? null : this.sourceUrl(clip);
       let pending = null;
-      if (url) {
+      if (url && !this.failedAudioUrls.has(url)) {
         // The detailed waveform, decoded in the browser; the coarse saved peaks show until it is ready.
         const canvas = node('canvas');
         canvas.setAttribute('aria-hidden', 'true');
@@ -712,7 +905,19 @@ export class AudioLanes {
         const drawing = {canvas, clip, url, fallback: null};
         this.drawings.push(drawing);
         if (!loaded(url)) {
-          loadAudio(url).then(() => this.redraw(url)).catch(() => { /* the saved peaks stay */ });
+          if (!this._pendingAudioLoads.has(url)) {
+            this._pendingAudioLoads.add(url);
+            loadAudio(url).then(() => {
+              this._pendingAudioLoads.delete(url);
+              this.redraw(url);
+            }).catch(() => {
+              this._pendingAudioLoads.delete(url);
+              if (recording.file && !this.failedAudioUrls.has(url)) {
+                this.failedAudioUrls.add(url);
+                this._scheduleMissingAudioRender();
+              }
+            });
+          }
           pending = drawing;
         }
       }
@@ -774,7 +979,28 @@ export class AudioLanes {
       const gainText = kfCount > 0
         ? ` · ${kfCount} kf`
         : (mixOverlay.gainDb !== 0 ? ` · ${mixOverlay.gainDb > 0 ? '+' : ''}${mixOverlay.gainDb.toFixed(1)} dB` : '');
-      item.append(node('span', 'h3ct-audio-label', `@${clip.slot} · ${title} · ${clipDuration.toFixed(2)} s${gainText}${reference?.replaced ? ' · Replaced source' : ''}${clip.locked === true && clip.file ? ' · locked' : ''}`));
+      const labelEl = node('span', 'h3ct-audio-label', `@${clip.slot} · ${title} · ${clipDuration.toFixed(2)} s${gainText}${reference?.replaced ? ' · Replaced source' : ''}${clip.locked === true && clip.file ? ' · locked' : ''}`);
+      item.append(labelEl);
+      if (isMissing && segIdx === 0) {
+        const missingBar = node('div', 'h3ct-audio-missing-bar');
+        missingBar.append(node('span', 'h3ct-missing-badge', 'Missing audio'));
+        if (!isReadOnly && !trackLocked && typeof this.editor.host?.uploadAudio === 'function') {
+          const relinkBtn = button(this.relinkingSlot === recording.slot ? 'Relinking…' : 'Relink audio', (event) => {
+            event.stopPropagation();
+            this.selectAudio(recording.slot, clip.box ?? null);
+            this.chooseRelinkAudio(recording.slot);
+          });
+          relinkBtn.className = 'h3ct-button h3ct-tile-relink';
+          relinkBtn.dataset.audioSlot = recording.slot;
+          relinkBtn.dataset.audioRelink = recording.slot;
+          relinkBtn.disabled = this.busy || this.relinkingSlot === recording.slot;
+          relinkBtn.title = `Upload a replacement audio file for @${recording.slot}`;
+          relinkBtn.setAttribute('aria-label', `Relink audio for @${recording.slot}`);
+          relinkBtn.addEventListener('pointerdown', (event) => event.stopPropagation());
+          missingBar.append(relinkBtn);
+        }
+        item.append(missingBar);
+      }
       item.append(mixOverlay.gainBar, mixOverlay.fadeInHandle, mixOverlay.fadeOutHandle, mixOverlay.keyframeLayer);
       for (const edge of recording.box_windows || model.audioSourceDuration(clip) === null ? [] : ['left', 'right']) {
         const slot = clip.slot;
@@ -818,7 +1044,7 @@ export class AudioLanes {
         item.append(handle);
       }
       item.addEventListener('pointerdown', event => {
-        if (event.altKey || event.target?.closest?.('.h3ct-audio-handle, .h3ct-audio-gain-bar, .h3ct-audio-fade-handle, .h3ct-audio-kf-node')) return;
+        if (event.altKey || event.target?.closest?.('.h3ct-audio-handle, .h3ct-audio-gain-bar, .h3ct-audio-fade-handle, .h3ct-audio-kf-node, .h3ct-tile-relink')) return;
         this.drag(event, clip, event.shiftKey ? 'source' : 'move', item);
       });
       selectBtn.addEventListener('click', (event) => {
@@ -1125,7 +1351,9 @@ export class AudioLanes {
     const reference = this.editor.host.connected().audios.find(ref => ref.name === clip?.slot);
     const file = this.sourceFile(clip);
     const isReadOnly = this._isReadOnlyForRender();
-    const signature = JSON.stringify([this.clips, clip?.slot, this.editor.state.boxes.map(b=>[b.id,b.frames]),this.editor.state.bridges,this.auditionBox,file,reference?.replaced,isReadOnly]);
+    const isMissing = clip ? this.isClipMissing(clip) : false;
+    const settingsTrackLocked = clip ? tracks.isAudioClipOnLockedTrack(this.editor.state, clip) : false;
+    const signature = JSON.stringify([this.clips, clip?.slot, this.editor.state.boxes.map(b=>[b.id,b.frames]),this.editor.state.bridges,this.auditionBox,file,reference?.replaced,isReadOnly,isMissing,settingsTrackLocked,this.relinkingSlot === clip?.slot]);
     const typing = this.settingsClip === clip && this.settingsState === this.editor.state
       && this.settings.contains(document.activeElement) && document.activeElement.tagName === 'TEXTAREA';
     if (typing) { this.renderPlayer(file, clip); return; }
@@ -1159,6 +1387,23 @@ export class AudioLanes {
     fit.disabled=!!clip.box_windows || sourceDuration === null;fit.title=clip.box_windows?'Unlock audio from clips before fitting the recording.':'';
     if (sourceDuration === null && file && !reference?.replaced && this.editor.host.audioInfo)
       topActions.append(button('Read source duration', () => this.recoverSourceDuration(clip, file)));
+    if (isMissing) {
+      topActions.append(node('span', 'h3ct-missing-badge', 'Missing audio'));
+      if (typeof this.editor.host?.uploadAudio === 'function') {
+        const relinkBtn = button(this.relinkingSlot === clip.slot ? 'Relinking…' : 'Relink audio', () => {
+          this.chooseRelinkAudio(clip.slot);
+        });
+        relinkBtn.className = 'h3ct-button h3ct-primary';
+        relinkBtn.dataset.audioSlot = clip.slot;
+        relinkBtn.dataset.audioRelink = clip.slot;
+        relinkBtn.disabled = isReadOnly || settingsTrackLocked || this.busy || this.relinkingSlot === clip.slot;
+        relinkBtn.title = settingsTrackLocked
+          ? tracks.trackLockedMessage(this.editor.state, clip.track)
+          : `Upload a replacement audio file for @${clip.slot}`;
+        relinkBtn.setAttribute('aria-label', `Relink audio for @${clip.slot}`);
+        topActions.append(relinkBtn);
+      }
+    }
     topActions.append(fit, button('Remove audio', () => {
       removeAudioClip(this.editor, clip.slot, this);
     }));
@@ -1324,7 +1569,6 @@ export class AudioLanes {
     mixRow.append(muteField, soloField);
     const kfCount = Array.isArray(clip.volume_keyframes) ? clip.volume_keyframes.length : 0;
     const atMaxKfs = kfCount >= model.AUDIO_VOLUME_KEYFRAMES_MAX;
-    const settingsTrackLocked = tracks.isAudioClipOnLockedTrack(this.editor.state, clip);
     const kfActions = node('div', 'h3ct-audio-mix-kf-actions');
     const kfHint = node('span', 'h3ct-audio-mix-hint', 'Alt/Option-click curve');
     kfActions.append(kfHint);

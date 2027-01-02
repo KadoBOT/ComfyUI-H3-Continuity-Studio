@@ -80,6 +80,29 @@ def file_path(file):
     return path
 
 
+def missing_slots(timeline):
+    """Slots of uploaded audio_clips whose files are missing on disk (non-throwing)."""
+    missing = []
+    replacements = getattr(timeline, "reference_replacements", None) or {}
+    for clip in getattr(timeline, "audio_clips", None) or ():
+        if not isinstance(clip, dict) or not clip.get("file"):
+            continue
+        slot = clip.get("slot")
+        if not slot:
+            continue
+        if slot in replacements:
+            file = reference_replacements.file_for(timeline, slot)
+            if file is None:
+                continue
+        else:
+            file = clip["file"]
+        try:
+            file_path(file)
+        except (ValueError, OSError):
+            missing.append(slot)
+    return missing
+
+
 def read(file):
     try:
         waveform, sample_rate = load_audio(file_path(file))
