@@ -13,6 +13,7 @@ import {markCommittedNumberInput} from './h3c_history.mjs?v=1a2630e754ae';
 import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=fb19f6dd4f34';
 import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=0bfe6bac6bbe';
 import {formatUserError} from './h3c_copy.mjs?v=57ebc74834cd';
+import {hasMediaPoolDrag, parseMediaPoolDrag, insertMediaPoolAsset} from './h3c_media_pool.mjs?v=47c812aac97c';
 import {
   gainDbToPercent,
   percentToGainDb,
@@ -211,10 +212,27 @@ export class AudioLanes {
     this.root.append(this.lanes, this.header, this.textLane, this.textSettings);
     this.root.addEventListener('dragover', event => {
       if (this.isReadOnly()) return;
-      if (event.dataTransfer?.types.includes('Files')) { event.preventDefault(); event.stopPropagation(); }
+      if (hasMediaPoolDrag(event.dataTransfer) || event.dataTransfer?.types.includes('Files')) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+      }
     });
     this.root.addEventListener('drop', event => {
       if (this.isReadOnly()) return;
+      const poolAsset = parseMediaPoolDrag(event.dataTransfer);
+      if (poolAsset && poolAsset.kind === 'audio') {
+        event.preventDefault();
+        event.stopPropagation();
+        const res = insertMediaPoolAsset(poolAsset, {
+          editor: this.editor,
+          state: this.editor.state,
+          host: this.editor.host,
+          playheadFrame: this.editor.playheadFrame,
+        });
+        if (!res.ok && res.error) this.editor.host?.showToast?.(res.error);
+        return;
+      }
       const file = event.dataTransfer?.files?.[0];
       if (file) {
         event.preventDefault(); event.stopPropagation();
