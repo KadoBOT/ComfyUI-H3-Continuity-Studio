@@ -151,7 +151,7 @@ export function indexAudioParts(parts) {
       list.push({ output: outputSec, cursor, cover, order: order++ });
       cursor += cover.frames;
     }
-    if (!coverage.length && frames) empty.push([outputSec, frames / 24]);
+    if (!coverage.length && frames && part.inserted !== false) empty.push([outputSec, frames / 24]);
     outputSec += frames / 24;
     if (!(part.inserted ?? !coverage.length)) movieFrames += frames;
     outputFrames += frames;
@@ -319,7 +319,7 @@ export function outputWindows(clip, windows, parts, partsIndex = null) {
         if (boxWindowsList) appendCoverWindows(result, output, cursor, cover, boxWindowsList, isLocked);
         cursor += cover.frames;
       }
-      if (!part.coverage.length && part.frames) empty.push([output, part.frames / 24]);
+      if (!part.coverage.length && part.frames && part.inserted !== false) empty.push([output, part.frames / 24]);
       output += part.frames / 24;
     }
   }
@@ -424,6 +424,24 @@ function visibleBoxFrames(box) {
   return spd === 1.0 ? trimmed : Math.max(1, Math.floor(trimmed / spd + 0.5));
 }
 
+function isBridgeAdjacentDisabled(state, index, hasDisabled) {
+  if (!hasDisabled) return false;
+  const box = state.boxes[index];
+  if (!box) return false;
+  if (box.disabled === true) return true;
+  if (Array.isArray(state.tracks)) {
+    for (let i = 0; i < state.boxes.length; i++) {
+      if (i === index) continue;
+      const other = state.boxes[i];
+      if (other?.track === box.track && other.start + visibleBoxFrames(other) === box.start) {
+        return other.disabled === true;
+      }
+    }
+    return false;
+  }
+  return index > 0 && state.boxes[index - 1]?.disabled === true;
+}
+
 export function timelineAudioParts(state) {
   const bridgeByBefore = new Map();
   for (const b of state.bridges ?? []) {
@@ -431,10 +449,13 @@ export function timelineAudioParts(state) {
       bridgeByBefore.set(b.before, b);
     }
   }
+  const hasDisabled = state.boxes.some((b) => b?.disabled === true);
   const parts = [];
   for (let index = 0; index < state.boxes.length; index++) {
     const box = state.boxes[index];
-    const bridge = index > 0 && box.cut ? (bridgeByBefore.get(box.id) ?? null) : null;
+    const bridge = index > 0 && box.cut && !isBridgeAdjacentDisabled(state, index, hasDisabled)
+      ? (bridgeByBefore.get(box.id) ?? null)
+      : null;
     const vis = visibleBoxFrames(box);
     const isFreeze = Boolean(box.freeze && Number.isInteger(box.freeze.frames));
     const rendered = isFreeze ? box.freeze.frames : (Number(box.frames) || 0);
@@ -482,8 +503,9 @@ export function audioSourceLocked(state, slot) {
 export function lockEligibility(state, clip) {
   if(!state.boxes.length)return {ok:false,conflicts:['Add clips before locking their audio ranges.']};
   const parts=timelineAudioParts(state);let start=0,inserted=0;
+  const hasDisabled = state.boxes.some((b) => b?.disabled === true);
   const boxes=state.boxes.map((box,index)=>{
-    if(index>0 && box.cut)inserted+=(state.bridges??[]).find(b=>b.before===box.id && b.mode!=='replace' && b.mode!=='edit' && b.bypass!==true)?.frames??0;
+    if(index>0 && box.cut && !isBridgeAdjacentDisabled(state, index, hasDisabled))inserted+=(state.bridges??[]).find(b=>b.before===box.id && b.mode!=='replace' && b.mode!=='edit' && b.bypass!==true)?.frames??0;
     const vis=visibleBoxFrames(box);const span={id:box.id,start,duration:vis/24,...(inserted?{inserted:inserted/24}:{})};start+=span.duration;return span;
   });
   const candidate={...clip,box_windows:captureWindows(clip,boxes,sourceOrigin(state,clip))};
@@ -499,7 +521,7 @@ export function lockEligibility(state, clip) {
     conflicts.push(CACHED_REF_COPY.lockedAudioAliasConflict);
   }
   if(clip.in_full_video && !equivalentWindows(outputWindows(clip,resolveWindows(clip,boxes),parts),outputWindows(candidate,resolveWindows(candidate,boxes),parts))) {
-    for(let index=1;index<state.boxes.length;index++)if((state.bridges??[]).some(b=>b.before===state.boxes[index].id && b.mode!=='replace' && b.mode!=='edit' && b.bypass!==true)) {
+    for(let index=1;index<state.boxes.length;index++)if(!isBridgeAdjacentDisabled(state, index, hasDisabled) && (state.bridges??[]).some(b=>b.before===state.boxes[index].id && b.mode!=='replace' && b.mode!=='edit' && b.bypass!==true)) {
       conflicts.push(`Resolve the inserted bridge before clip ${index+1} before locking: locking would change this soundtrack's playback.`);
     }
   }
