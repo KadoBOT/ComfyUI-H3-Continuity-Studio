@@ -722,6 +722,72 @@ def _ref_apply_rgb_photometric_anchor(
     return out.to(dtype=x_sub.dtype)
 
 
+def _ref_apply_rgb_photometric_anchor_global(
+    x_sub, root_mid, root_y_p15, alpha, *, ramp_sub=None, shadow_alpha=protection.PHOTO_SHADOW_ALPHA, spatial_mask=None
+):
+    """Reference pre-rewrite global implementation of _apply_rgb_photometric_anchor."""
+    import torch
+
+    a = protection._H3_LATENT_RGB_FACTORS.to(device=x_sub.device, dtype=torch.float32)
+    bias = protection._H3_LATENT_RGB_BIAS.to(device=x_sub.device, dtype=torch.float32)
+    pinv = protection._H3_RGB_RIDGE_PINV.to(device=x_sub.device, dtype=torch.float32)
+    m_sp = protection._spatial_bool_mask(spatial_mask, x_sub) if spatial_mask is not None else None
+    if m_sp is not None and not bool(m_sp.any()):
+        return x_sub
+    m_f = m_sp.to(dtype=torch.float32) if m_sp is not None else None
+
+    flat = x_sub.float().permute(0, 2, 3, 4, 1).reshape(-1, 24)
+    if m_sp is not None:
+        flat = flat[m_sp.expand(x_sub.shape[0], 1, x_sub.shape[2], x_sub.shape[3], x_sub.shape[4]).reshape(-1)]
+    rgb = flat @ a + bias
+    rgb_std = float(rgb.std().item()) if rgb.numel() > 3 else 0.0
+    if rgb_std < protection.PHOTO_MIN_RGB_STD:
+        return x_sub
+    y = 0.299 * rgb[:, 0] + 0.587 * rgb[:, 1] + 0.114 * rgb[:, 2]
+    q20, q80 = torch.quantile(y, torch.tensor([0.20, 0.80], device=y.device, dtype=torch.float32))
+    mid_mask = (y >= q20 - 1e-6) & (y <= q80 + 1e-6)
+    curr_mid = rgb[mid_mask].mean(dim=0) if bool(mid_mask.any()) else rgb.mean(dim=0)
+
+    target_mid = root_mid.to(device=x_sub.device, dtype=torch.float32).flatten()[:3]
+    d_rgb = target_mid - curr_mid
+    norm_d = float(d_rgb.norm().item())
+    if norm_d >= protection.PHOTO_GATE_ZERO:
+        return x_sub
+    gate = max(0.0, min(1.0, (protection.PHOTO_GATE_ZERO - norm_d) / max(1e-5, protection.PHOTO_GATE_ZERO - protection.PHOTO_GATE_FULL)))
+    eff_alpha = float(alpha) * gate
+    out = x_sub.float()
+    if norm_d >= 1e-4 and eff_alpha > 1e-5:
+        d_clamped = d_rgb.clamp(-protection.PHOTO_MAX_RGB_STEP, protection.PHOTO_MAX_RGB_STEP) * eff_alpha
+        dz = (d_clamped @ pinv).view(1, 24, 1, 1, 1)
+        step_dz = dz * ramp_sub if ramp_sub is not None else dz
+        if m_f is not None:
+            step_dz = step_dz * m_f
+        out = out + step_dz
+
+    if root_y_p15 is not None and shadow_alpha > 1e-4 and gate > protection.PHOTO_SHADOW_MIN_GATE:
+        rgb_map = torch.einsum("bcthw,cd->bdthw", out, a) + bias.view(1, 3, 1, 1, 1)
+        y_map = 0.299 * rgb_map[:, 0:1] + 0.587 * rgb_map[:, 1:2] + 0.114 * rgb_map[:, 2:3]
+        if m_sp is not None:
+            y_active = y_map[m_sp.expand_as(y_map)]
+        else:
+            y_active = y_map.reshape(-1)
+        post_y_p15 = float(torch.quantile(y_active, 0.15).item())
+        r_y15 = float(root_y_p15.to(device=out.device, dtype=torch.float32).flatten()[0].item())
+        crush = max(0.0, r_y15 - post_y_p15 - protection.PHOTO_SHADOW_MARGIN)
+        if crush > 0.0:
+            dy = min(protection.PHOTO_SHADOW_MAX_DY, crush * float(shadow_alpha) * gate)
+            denom = max(0.50, protection.PHOTO_SHADOW_Y_MID - post_y_p15)
+            w_dark = ((protection.PHOTO_SHADOW_Y_MID - y_map) / denom).clamp(0.0, 1.0)
+            dz_gray = (torch.tensor([dy, dy, dy], device=out.device, dtype=torch.float32) @ pinv).view(1, 24, 1, 1, 1)
+            delta_dark = dz_gray * w_dark
+            step_dark = delta_dark * ramp_sub if ramp_sub is not None else delta_dark
+            if m_f is not None:
+                step_dark = step_dark * m_f
+            out = out + step_dark
+
+    return out.to(dtype=x_sub.dtype)
+
+
 def _ref_compute_per_token_rgb_photometric_targets(x_sub, spatial_mask):
     """Reference per-token loop implementation of _compute_per_token_rgb_photometric_targets."""
     import torch
@@ -872,6 +938,198 @@ class ProtectionSpatialMaskPerfTests(unittest.TestCase):
                             frozen = (mask < 0.5).expand_as(act)
                             if bool(frozen.any()):
                                 self.assertTrue(torch.equal(act.masked_select(frozen), x_sub.masked_select(frozen)))
+
+    def test_photometric_anchor_branchless_cached_constants_and_single_projection(self):
+        import torch
+
+        torch.manual_seed(37)
+        t_len, h, w = 8, 6, 6
+        x_f32 = torch.randn(1, 24, t_len, h, w, dtype=torch.float32) * 0.9 - 0.3
+        x_bf16 = x_f32.to(torch.bfloat16)
+        x_flat = torch.full((1, 24, t_len, h, w), 0.1, dtype=torch.float32)
+        ramp = torch.linspace(0.4, 1.0, t_len, dtype=torch.float32).view(1, 1, t_len, 1, 1)
+        masks = self._build_masks(t_len, h, w)
+
+        # Verify public stats helpers keep their exact return types.
+        g_mid, g_y15, g_std = protection._compute_rgb_photometric_stats(x_f32)
+        self.assertIsInstance(g_mid, torch.Tensor)
+        self.assertIsInstance(g_y15, torch.Tensor)
+        self.assertIsInstance(g_std, float)
+        none_mid, none_y15, none_std = protection._compute_rgb_photometric_stats(x_f32, spatial_mask=masks["all_empty"])
+        self.assertIsNone(none_mid)
+        self.assertIsNone(none_y15)
+        self.assertEqual(none_std, 0.0)
+        pt_mid, pt_std = protection._compute_per_token_rgb_mid(x_f32)
+        self.assertEqual(tuple(pt_mid.shape), (t_len, 3))
+        self.assertIsInstance(pt_std, float)
+
+        # Warm the per-device constant cache once on CPU.
+        consts_a = protection._photo_device_consts(x_f32.device)
+        consts_b = protection._photo_device_consts(x_f32.device)
+        self.assertIs(consts_a, consts_b)
+        self.assertEqual(tuple(consts_a.gray_ridge.shape), (24,))
+        self.assertEqual(tuple(consts_a.ridge_y.shape), (3,))
+        self.assertFalse(consts_a.a.requires_grad)
+
+        root_mid_global = g_mid + 0.08
+        root_mid_global_cut = g_mid + 0.60
+        root_y15_global = g_y15 + 0.25
+        root_mid_pt = pt_mid + 0.08
+        root_mid_pt_cut = pt_mid + 0.60
+        root_y15_pt = torch.full((t_len,), float(g_y15.item()) + 0.25, dtype=torch.float32)
+
+        orig_item = torch.Tensor.item
+        orig_to = torch.Tensor.to
+        orig_bool = torch.Tensor.__bool__
+        orig_einsum = torch.einsum
+
+        const_ids = {
+            id(protection._H3_LATENT_RGB_FACTORS),
+            id(protection._H3_LATENT_RGB_BIAS),
+            id(protection._H3_RGB_RIDGE_PINV),
+        }
+
+        cases = [
+            ("global_unmasked_active", x_f32, root_mid_global, root_y15_global, ramp, None),
+            ("global_unmasked_no_ramp", x_f32, root_mid_global, root_y15_global, None, None),
+            ("global_unmasked_scene_cut", x_f32, root_mid_global_cut, root_y15_global, ramp, None),
+            ("global_unmasked_flat", x_flat, root_mid_global, root_y15_global, ramp, None),
+            ("global_masked_partial", x_f32, root_mid_global, root_y15_global, ramp, masks["partial"]),
+            ("global_masked_all_empty", x_f32, root_mid_global, root_y15_global, ramp, masks["all_empty"]),
+            ("per_token_unmasked_active", x_f32, root_mid_pt, root_y15_pt, ramp, None),
+            ("per_token_unmasked_scene_cut", x_f32, root_mid_pt_cut, root_y15_pt, ramp, None),
+            ("per_token_unmasked_flat", x_flat, root_mid_pt, root_y15_pt, ramp, None),
+            ("per_token_masked_partial", x_f32, root_mid_pt, root_y15_pt, ramp, masks["partial"]),
+            ("per_token_masked_empty_tokens", x_f32, root_mid_pt, root_y15_pt, ramp, masks["empty_tokens"]),
+            ("per_token_masked_all_empty", x_f32, root_mid_pt, root_y15_pt, ramp, masks["all_empty"]),
+            ("global_bf16_masked", x_bf16, root_mid_global, root_y15_global, ramp, masks["partial"]),
+            ("per_token_bf16_masked", x_bf16, root_mid_pt, root_y15_pt, ramp, masks["partial"]),
+        ]
+
+        for label, x_in, r_mid, r_y15, r_sub, sp_mask in cases:
+            counts = {"item": 0, "bool": 0, "to_all": 0, "to_const": 0, "einsum": 0}
+
+            def spy_item(self_t, *args, **kwargs):
+                counts["item"] += 1
+                return orig_item(self_t, *args, **kwargs)
+
+            def spy_bool(self_t):
+                counts["bool"] += 1
+                return orig_bool(self_t)
+
+            def spy_to(self_t, *args, **kwargs):
+                counts["to_all"] += 1
+                if id(self_t) in const_ids or "device" in kwargs:
+                    counts["to_const"] += 1
+                return orig_to(self_t, *args, **kwargs)
+
+            def spy_einsum(*args, **kwargs):
+                counts["einsum"] += 1
+                return orig_einsum(*args, **kwargs)
+
+            with self.subTest(case=label):
+                with mock.patch.object(torch.Tensor, "item", spy_item), \
+                     mock.patch.object(torch.Tensor, "__bool__", spy_bool), \
+                     mock.patch.object(torch.Tensor, "to", spy_to), \
+                     mock.patch.object(torch, "einsum", spy_einsum):
+                    out = protection._apply_rgb_photometric_anchor(
+                        x_in, r_mid, r_y15, alpha=0.8, ramp_sub=r_sub, spatial_mask=sp_mask
+                    )
+                self.assertEqual(out.dtype, x_in.dtype)
+                self.assertTrue(bool(torch.isfinite(out).all()))
+                self.assertEqual(counts["item"], 0, f"{label}: unexpected .item() host sync")
+                self.assertEqual(counts["bool"], 0, f"{label}: unexpected bool(tensor) host sync")
+                self.assertEqual(counts["to_const"], 0, f"{label}: unexpected constant/device .to() transfer")
+                if x_in.dtype == torch.float32:
+                    self.assertEqual(counts["to_all"], 0, f"{label}: unexpected .to() call on float32 same-device path")
+                self.assertEqual(counts["einsum"], 0, f"{label}: redundant torch.einsum RGB projection")
+                if "scene_cut" in label or "flat" in label or "all_empty" in label:
+                    self.assertTrue(torch.equal(out, x_in), f"{label}: gated-out case must be bitwise no-op")
+                if sp_mask is not None:
+                    frozen = (sp_mask < 0.5).expand_as(out)
+                    if bool(frozen.any()):
+                        self.assertTrue(torch.equal(out.masked_select(frozen), x_in.masked_select(frozen)))
+
+        # Explicit numerical parity for the rewritten global active + shadow-lift path against reference.
+        for dtype in (torch.float32, torch.bfloat16, torch.float16):
+            x_in = x_f32.to(dtype)
+            tol = 2e-2 if dtype == torch.bfloat16 else (5e-3 if dtype == torch.float16 else 1e-5)
+            for mask_name, sp_mask in (("none", None), ("full", masks["full"]), ("partial", masks["partial"]), ("all_empty", masks["all_empty"])):
+                for use_ramp in (False, True):
+                    with self.subTest(global_parity=True, dtype=dtype, mask=mask_name, use_ramp=use_ramp):
+                        r_sub = ramp if use_ramp else None
+                        ref = _ref_apply_rgb_photometric_anchor_global(
+                            x_in, root_mid_global, root_y15_global, alpha=0.8, ramp_sub=r_sub, spatial_mask=sp_mask
+                        )
+                        act = protection._apply_rgb_photometric_anchor(
+                            x_in, root_mid_global, root_y15_global, alpha=0.8, ramp_sub=r_sub, spatial_mask=sp_mask
+                        )
+                        self.assertEqual(act.dtype, dtype)
+                        self.assertTrue(bool(torch.isfinite(act).all()))
+                        self.assertTrue(torch.allclose(act, ref, atol=tol, rtol=tol))
+                        if mask_name != "all_empty":
+                            # Ensure both midtone + shadow-lift actually modified active pixels.
+                            self.assertFalse(torch.equal(act, x_in))
+
+    def test_photo_device_consts_inference_mode_and_cuda_device_normalization(self):
+        import torch
+
+        torch.manual_seed(43)
+        t_len, h, w = 4, 4, 4
+        x_base = torch.randn(1, 24, t_len, h, w, dtype=torch.float32) * 0.9 - 0.3
+        g_mid, g_y15, _ = protection._compute_rgb_photometric_stats(x_base)
+        pt_mid, _ = protection._compute_per_token_rgb_mid(x_base)
+        root_mid_global = g_mid + 0.08
+        root_y15_global = g_y15 + 0.25
+        root_mid_pt = pt_mid + 0.08
+        root_y15_pt = torch.full((t_len,), float(g_y15.item()) + 0.25, dtype=torch.float32)
+
+        # 1. Populating _PHOTO_DEVICE_CONSTS_CACHE inside torch.inference_mode() must not
+        #    store inference tensors that later break autograd outside inference_mode().
+        saved_cache = dict(protection._PHOTO_DEVICE_CONSTS_CACHE)
+        try:
+            protection._PHOTO_DEVICE_CONSTS_CACHE.clear()
+            with torch.inference_mode():
+                _ = protection._apply_rgb_photometric_anchor(
+                    x_base, root_mid_global, root_y15_global, alpha=0.8
+                )
+                consts = protection._photo_device_consts(x_base.device)
+
+            for field_name, tensor in zip(consts._fields, consts):
+                self.assertFalse(tensor.is_inference(), f"cached const {field_name} must not be an inference tensor")
+                self.assertFalse(tensor.requires_grad, f"cached const {field_name} must not require grad")
+
+            for mode, r_mid, r_y15 in (
+                ("global", root_mid_global, root_y15_global),
+                ("per_token", root_mid_pt, root_y15_pt),
+            ):
+                with self.subTest(autograd_after_inference_mode=mode):
+                    x_grad = x_base.clone().detach().requires_grad_(True)
+                    out = protection._apply_rgb_photometric_anchor(
+                        x_grad, r_mid, r_y15, alpha=0.8
+                    )
+                    out.sum().backward()
+                    self.assertIsNotNone(x_grad.grad)
+                    self.assertTrue(bool(torch.isfinite(x_grad.grad).all()))
+        finally:
+            protection._PHOTO_DEVICE_CONSTS_CACHE.clear()
+            protection._PHOTO_DEVICE_CONSTS_CACHE.update(saved_cache)
+
+        # 2. Unindexed "cuda" device must normalize to torch.device("cuda", torch.cuda.current_device()).
+        sentinel_0 = object()
+        sentinel_1 = object()
+        fake_cache = {
+            torch.device("cuda", 0): sentinel_0,
+            torch.device("cuda", 1): sentinel_1,
+        }
+        with mock.patch.dict(protection._PHOTO_DEVICE_CONSTS_CACHE, fake_cache, clear=True):
+            with mock.patch.object(torch.cuda, "current_device", return_value=0):
+                self.assertIs(protection._photo_device_consts("cuda"), sentinel_0)
+                self.assertIs(protection._photo_device_consts(torch.device("cuda")), sentinel_0)
+                self.assertIs(protection._photo_device_consts(torch.device("cuda", 0)), sentinel_0)
+            with mock.patch.object(torch.cuda, "current_device", return_value=1):
+                self.assertIs(protection._photo_device_consts("cuda"), sentinel_1)
+                self.assertIs(protection._photo_device_consts(torch.device("cuda")), sentinel_1)
 
     def test_masked_photometric_avoids_per_token_quantile_loops(self):
         import torch
