@@ -747,7 +747,10 @@ def inspect(
             else:
                 effective_parsed = _simulate_post_commit_parsed(parsed, idx, resolved_known["context_frames"])
                 try:
-                    incompat = regeneration._reason(folder, effective_parsed, resolved_known, idx, entries.get(after + 1))
+                    incompat = regeneration._reason(
+                        folder, effective_parsed, resolved_known, idx, entries.get(after + 1),
+                        current=entries.get(idx + 1),
+                    )
                 except ValueError as err:
                     incompat = str(err).removeprefix("H3 Timeline: ")
                 if incompat:
@@ -809,6 +812,11 @@ def inspect(
                 }
                 if status == "done":
                     status = "outdated"
+                if following_id is not None and ge_dir == "tail" and not incompatible_rebuild:
+                    deferred = False
+                    incompatible_rebuild = True
+                    incompatible_reason = regeneration._tail_extend_reason(idx, after)
+                    required_continuations = [following_id]
                 if not reason:
                     reason = (
                         f"Generative {ge_dir} extend (+{ge_added}f)"

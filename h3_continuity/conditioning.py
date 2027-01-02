@@ -86,7 +86,8 @@ def encode(plan, clip, vae, audio_vae, width, height, ref_image_size, images, au
     clip, memory_blocks = memory_references(clip, vae, memories, memory_frames=memory_frames, memory_pixels=memory_pixels)
     if slots.mode != "ref2va":
         blocks = []
-        cached_refs = plan.box.flf_refmods and (not plan.fresh or first is not None)
+        has_non_endpoint_refs = bool(slots.image_inputs or slots.refmods or ref_audio_slots)
+        cached_refs = plan.box.flf_refmods and (not plan.fresh or first is not None or has_non_endpoint_refs)
         if cached_refs:
             references = [image for image in (first, last) if image is not None]
             references.extend(images[name] for name in slots.image_inputs)

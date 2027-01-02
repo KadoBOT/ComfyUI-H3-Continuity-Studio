@@ -5,6 +5,7 @@ import dataclasses
 import hashlib
 import io
 import json
+import math
 import os
 import re
 
@@ -284,8 +285,47 @@ def _same_scene_fallback_guide(parsed, index, context_frames, folder):
     return None
 
 
+_TAIL_MEMORY_LABELS = rules.TAIL_MEMORY_LABELS
+
+
+def _is_tail_memory_label(label):
+    return rules.is_tail_memory_label(label)
+
+
+def _clip_retiming(parsed, source_idx):
+    """Return normalized `(speed, reverse, is_retimed)` for `source_idx`."""
+    speed = float(rules.clip_speed(parsed, source_idx) or rules.DEFAULT_CLIP_SPEED)
+    reverse = bool(rules.clip_reverse(parsed, source_idx))
+    is_retimed = abs(speed - float(rules.DEFAULT_CLIP_SPEED)) > 1e-6 or reverse
+    return speed, reverse, is_retimed
+
+
+def _pin_retiming_matches(parsed, source_idx, pin):
+    """True when `pin`'s speed/reverse metadata (defaulting legacy pins to 1.0/False) matches the current clip."""
+    if not isinstance(pin, dict):
+        return False
+    cur_speed, cur_reverse, _ = _clip_retiming(parsed, source_idx)
+    if "speed" not in pin:
+        pin_speed = float(rules.DEFAULT_CLIP_SPEED)
+    else:
+        raw_speed = pin["speed"]
+        if isinstance(raw_speed, bool) or not isinstance(raw_speed, (int, float)):
+            return False
+        pin_speed = float(raw_speed)
+        if not math.isfinite(pin_speed) or pin_speed <= 0.0:
+            return False
+    if "reverse" not in pin:
+        pin_reverse = False
+    else:
+        raw_reverse = pin["reverse"]
+        if not isinstance(raw_reverse, bool):
+            return False
+        pin_reverse = raw_reverse
+    return abs(pin_speed - cur_speed) <= 1e-6 and pin_reverse == cur_reverse
+
+
 def _resolve_actual_frame(parsed, source_idx, entry, frame, closing, label):
-    """Return `(played, actual_frame, effective_closing)` clamped to the visible trim window, or `None` if suppressed."""
+    """Return `(played, actual_frame, effective_closing)` mapped into trimmed source coordinates, or `None` if suppressed."""
     played = (
         store.played_frames(entry)
         if (isinstance(entry, dict) and ("frames" in entry or "played" in entry))
@@ -293,19 +333,35 @@ def _resolve_actual_frame(parsed, source_idx, entry, frame, closing, label):
     )
     played = max(1, int(played))
     trim_in, trim_end = _trim_window(parsed, source_idx, played)
-    visible_len = max(1, trim_end - trim_in)
+    trimmed_len = max(1, trim_end - trim_in)
+    speed, reverse, is_retimed = _clip_retiming(parsed, source_idx)
+    visible_len = max(1, rules.retimed_frames(trimmed_len, speed))
     last_visible = max(trim_in, trim_end - 1)
     if closing:
-        actual_frame = last_visible
+        actual_frame = rules.map_retimed_playback_frame(
+            0, trim_in, trim_end, speed, reverse, delivered=1, closing=True
+        )
     elif label == MID_ACTION_LABEL:
         if visible_len < MID_ACTION_MIN_FRAMES:
             return None
-        actual_frame = trim_in + max(1, int(visible_len * MID_ACTION_RATIO))
-        if actual_frame >= last_visible:
+        mid_vis = max(1, int(visible_len * MID_ACTION_RATIO))
+        if mid_vis >= visible_len - 1:
             return None
+        actual_frame = rules.map_retimed_playback_frame(
+            mid_vis, trim_in, trim_end, speed, reverse, delivered=1, closing=False
+        )
+        closing_frame = rules.map_retimed_playback_frame(
+            0, trim_in, trim_end, speed, reverse, delivered=1, closing=True
+        )
+        if actual_frame == closing_frame:
+            return None
+    elif is_retimed:
+        actual_frame = rules.map_retimed_playback_frame(
+            frame, trim_in, trim_end, speed, reverse, delivered=1, closing=False
+        )
     else:
         actual_frame = min(max(trim_in, int(frame)), last_visible)
-    effective_closing = (actual_frame == played - 1) and (bool(closing) or played > 1)
+    effective_closing = (actual_frame == played - 1) and (bool(closing) or (not reverse and played > 1))
     return played, actual_frame, effective_closing
 
 
@@ -320,7 +376,8 @@ def stack_playback_frame(parsed, source_idx, actual_frame):
     if abs(speed - 1.0) > 1e-6 or reverse:
         clamped = max(trim_in, min(trim_end - 1, int(actual_frame)))
         offset = (trim_end - 1 - clamped) if reverse else (clamped - trim_in)
-        return max(0, min(visible - 1, int(round(offset / speed))))
+        scaled = offset if abs(speed - 1.0) <= 1e-6 else math.floor(offset / speed + 0.5)
+        return max(0, min(visible - 1, scaled))
     return max(0, int(actual_frame) - trim_in)
 
 
@@ -428,6 +485,7 @@ def _resolve_video_entry(
     video_path = None
     has_last_png = False
     has_video = False
+    last_png_eligible = actual_frame == played - 1
     if entry_dir:
         if stem:
             candidate_png = os.path.join(entry_dir, stem + "_last.png")
@@ -439,7 +497,7 @@ def _resolve_video_entry(
             if os.path.isfile(candidate_mp4):
                 video_path = candidate_mp4
                 has_video = True
-        ready = (effective_closing and has_last_png) or has_video
+        ready = (last_png_eligible and has_last_png) or has_video
         if not ready:
             return None, missing_item
     else:
@@ -484,6 +542,8 @@ def _resolve_video_entry(
             video_frame_override = stack_frame
             stack_args = (parsed, manifest, source_idx, stack_frame)
 
+    use_last_png = last_png_eligible and has_last_png and patch_mode is None
+    speed, reverse, _ = _clip_retiming(parsed, source_idx)
     latent_stamp = None
     pixel_stamp = None
     if entry_dir:
@@ -491,7 +551,7 @@ def _resolve_video_entry(
             latent_stamp = store.latent_stamp(entry_dir, entry)
         if has_video:
             pixel_stamp = _file_stamp(video_path)
-        elif effective_closing and has_last_png and patch_mode is None:
+        elif use_last_png:
             pixel_stamp = _file_stamp(last_png)
 
     pin = {
@@ -503,6 +563,8 @@ def _resolve_video_entry(
         "latent_stamp": latent_stamp,
         "moment": actual_frame,
         "closing": bool(effective_closing),
+        "speed": speed,
+        "reverse": reverse,
     }
     if pixel_stamp is not None:
         pin["pixel_stamp"] = pixel_stamp
@@ -524,7 +586,7 @@ def _resolve_video_entry(
         "label": label,
         "scope": scope,
         "pin": pin,
-        "file": last_png if (effective_closing and has_last_png and patch_mode is None) else None,
+        "file": last_png if use_last_png else None,
         "video_path": video_path if has_video else None,
         "fps": fps,
         "stem": stem or None,
@@ -547,35 +609,75 @@ def _raw_memory_candidates(parsed, index, fresh, new_scene, prev_idx):
     box = parsed.boxes[index]
     candidates = []
 
-    def add(src_idx, frame, closing, label, scope="full"):
+    def add(src_idx, frame, closing, label, scope="full", *, is_selected=False):
         if src_idx is None or rules.clip_disabled(parsed, src_idx):
             return
         played = _box_played(parsed, src_idx)
         trim_in, trim_end = _trim_window(parsed, src_idx, played)
-        last = max(trim_in, trim_end - 1)
-        actual_frame = last if closing else min(max(trim_in, int(frame)), last)
+        trimmed_len = max(1, trim_end - trim_in)
+        speed, _, is_retimed = _clip_retiming(parsed, src_idx)
+        vis_len = max(1, rules.retimed_frames(trimmed_len, speed))
+        is_closing = bool(closing)
+        if is_retimed:
+            vis_last = max(0, vis_len - 1)
+            if not is_closing and not is_selected and int(frame) >= max(0, played - 5) and _is_tail_memory_label(label):
+                is_closing = True
+            cand_frame = vis_last if is_closing else min(max(0, int(frame)), vis_last)
+            near_end_lo = max(0, vis_len - 5)
+        else:
+            last = max(trim_in, trim_end - 1)
+            cand_frame = last if is_closing else min(max(trim_in, int(frame)), last)
+            near_end_lo = max(trim_in, trim_end - 5)
         for existing in candidates:
             if existing[0] != src_idx:
                 continue
             # Deduplicate identical frames, and avoid redundant near-end tail when closing frame is already included.
-            if existing[1] == actual_frame and existing[2] == closing:
+            if existing[1] == cand_frame and existing[2] == is_closing:
                 return
-            if existing[2] and not closing and actual_frame >= max(trim_in, trim_end - 5):
+            if existing[2] and not is_closing and cand_frame >= near_end_lo:
                 return
-        candidates.append((src_idx, actual_frame, bool(closing), label, scope))
+        candidates.append((src_idx, cand_frame, is_closing, label, scope))
 
     def add_predecessor_pair(src_idx, closing_label, scope="full"):
         if src_idx is None or rules.clip_disabled(parsed, src_idx):
             return
         played = _box_played(parsed, src_idx)
         trim_in, trim_end = _trim_window(parsed, src_idx, played)
-        visible_len = max(1, trim_end - trim_in)
-        last = max(trim_in, trim_end - 1)
-        if visible_len >= MID_ACTION_MIN_FRAMES:
-            mid = trim_in + max(1, int(visible_len * MID_ACTION_RATIO))
-            if mid < last:
-                add(src_idx, mid, False, MID_ACTION_LABEL, scope)
-        add(src_idx, last, True, closing_label, scope)
+        trimmed_len = max(1, trim_end - trim_in)
+        speed, _, is_retimed = _clip_retiming(parsed, src_idx)
+        visible_len = max(1, rules.retimed_frames(trimmed_len, speed))
+        if is_retimed:
+            vis_last = max(0, visible_len - 1)
+            if visible_len >= MID_ACTION_MIN_FRAMES:
+                mid_vis = max(1, int(visible_len * MID_ACTION_RATIO))
+                if mid_vis < vis_last:
+                    add(src_idx, mid_vis, False, MID_ACTION_LABEL, scope)
+            add(src_idx, vis_last, True, closing_label, scope)
+        else:
+            last = max(trim_in, trim_end - 1)
+            if visible_len >= MID_ACTION_MIN_FRAMES:
+                mid = trim_in + max(1, int(visible_len * MID_ACTION_RATIO))
+                if mid < last:
+                    add(src_idx, mid, False, MID_ACTION_LABEL, scope)
+            add(src_idx, last, True, closing_label, scope)
+
+    def add_selected_item(item, scope):
+        src_idx = next((i for i, b in enumerate(parsed.boxes) if b.id == item.get("box")), None)
+        if src_idx is None or rules.clip_disabled(parsed, src_idx):
+            return
+        played = _box_played(parsed, src_idx)
+        trim_in, trim_end = _trim_window(parsed, src_idx, played)
+        trimmed_len = max(1, trim_end - trim_in)
+        speed, _, is_retimed = _clip_retiming(parsed, src_idx)
+        if is_retimed:
+            vis_len = max(1, rules.retimed_frames(trimmed_len, speed))
+            vis_last = max(0, vis_len - 1)
+            vis_frame = min(max(0, int(item["frame"])), vis_last)
+            add(src_idx, vis_frame, vis_frame >= vis_last, item.get("label") or "visual continuity", scope, is_selected=True)
+        else:
+            last = max(trim_in, trim_end - 1)
+            frame = min(max(trim_in, int(item["frame"])), last)
+            add(src_idx, frame, frame >= last, item.get("label") or "visual continuity", scope, is_selected=True)
 
     if not fresh:
         # Continuing clip: ALWAYS carries adjacent predecessor frames even when memory == "off".
@@ -589,13 +691,7 @@ def _raw_memory_candidates(parsed, index, fresh, new_scene, prev_idx):
                 add(src_idx, frame, False, label, "full")
         elif box.memory == "selected":
             for item in box.memories:
-                src_idx = next((i for i, b in enumerate(parsed.boxes) if b.id == item.get("box")), None)
-                if src_idx is not None and not rules.clip_disabled(parsed, src_idx):
-                    played = _box_played(parsed, src_idx)
-                    trim_in, trim_end = _trim_window(parsed, src_idx, played)
-                    last = max(trim_in, trim_end - 1)
-                    frame = min(max(trim_in, int(item["frame"])), last)
-                    add(src_idx, frame, frame >= last, item.get("label") or "visual continuity", "full")
+                add_selected_item(item, "full")
         elif box.memory == "cast":
             for src_idx, frame, label in cast_memory.windows(parsed, index):
                 add(src_idx, frame, False, label, "full")
@@ -633,24 +729,29 @@ def _raw_memory_candidates(parsed, index, fresh, new_scene, prev_idx):
         if not new_scene and prev_idx is not None:
             prev_played = _box_played(parsed, prev_idx)
             prev_trim_in, prev_trim_end = _trim_window(parsed, prev_idx, prev_played)
-            prev_last = max(prev_trim_in, prev_trim_end - 1)
-            has_near_end = any(
-                item.get("box") == parsed.boxes[prev_idx].id
-                and min(max(prev_trim_in, int(item.get("frame", -1))), prev_last) >= max(prev_trim_in, prev_trim_end - 5)
-                for item in box.memories
-            )
+            prev_speed, _, prev_is_retimed = _clip_retiming(parsed, prev_idx)
+            if prev_is_retimed:
+                prev_vis_len = max(1, rules.retimed_frames(max(1, prev_trim_end - prev_trim_in), prev_speed))
+                prev_last = max(0, prev_vis_len - 1)
+                prev_near_lo = max(0, prev_vis_len - 5)
+                has_near_end = any(
+                    item.get("box") == parsed.boxes[prev_idx].id
+                    and min(max(0, int(item.get("frame", -1))), prev_last) >= prev_near_lo
+                    for item in box.memories
+                )
+            else:
+                prev_last = max(prev_trim_in, prev_trim_end - 1)
+                has_near_end = any(
+                    item.get("box") == parsed.boxes[prev_idx].id
+                    and min(max(prev_trim_in, int(item.get("frame", -1))), prev_last) >= max(prev_trim_in, prev_trim_end - 5)
+                    for item in box.memories
+                )
             if not box.memories:
                 add_predecessor_pair(prev_idx, "moment before this cut", "full")
             elif not has_near_end:
                 add(prev_idx, prev_last, True, "moment before this cut", "full")
         for item in box.memories:
-            src_idx = next((i for i, b in enumerate(parsed.boxes) if b.id == item.get("box")), None)
-            if src_idx is not None and not rules.clip_disabled(parsed, src_idx):
-                played = _box_played(parsed, src_idx)
-                trim_in, trim_end = _trim_window(parsed, src_idx, played)
-                last = max(trim_in, trim_end - 1)
-                frame = min(max(trim_in, int(item["frame"])), last)
-                add(src_idx, frame, frame >= last, item.get("label") or "visual continuity", scope)
+            add_selected_item(item, scope)
         return candidates
 
     if box.memory == "cast":
@@ -701,9 +802,11 @@ def _resolve_explicit_pin(
     src_idx = next((i for i, b in enumerate(parsed.boxes) if b.id == box_id), None)
     if src_idx is None or rules.clip_disabled(parsed, src_idx):
         return None
-    moment = pin.get("moment", 0)
-    if not isinstance(moment, int) or moment < 0:
-        moment = 0
+    if not _pin_retiming_matches(parsed, src_idx, pin):
+        return None
+    moment = pin.get("moment")
+    if type(moment) is not int or moment < 0:
+        return None
     closing = bool(pin.get("closing"))
     video_id = pin.get("video_id")
     pinned_source = _box_source_take(parsed, src_idx)
@@ -749,8 +852,12 @@ def _resolve_explicit_pin(
         return None
     played = store.played_frames(entry) if ("frames" in entry or "played" in entry) else _box_played(parsed, src_idx)
     played = max(1, int(played))
-    actual_frame = min(moment, played - 1)
-    effective_closing = (actual_frame == played - 1) and (closing or played > 1)
+    if moment >= played:
+        return None
+    actual_frame = moment
+    speed, reverse, _ = _clip_retiming(parsed, src_idx)
+    last_png_eligible = actual_frame == played - 1
+    effective_closing = last_png_eligible and (closing or (not reverse and played > 1))
     stem = entry.get("stem") or ""
     video_info = entry.get("video") if isinstance(entry.get("video"), dict) else None
     video_name = video_info.get("file") if video_info else None
@@ -763,12 +870,14 @@ def _resolve_explicit_pin(
         else None
     )
     has_video = bool(video_path and os.path.isfile(video_path))
-    if entry_dir and not ((effective_closing and has_last_png) or has_video):
+    if entry_dir and not ((last_png_eligible and has_last_png) or has_video):
         return None
     normalized_pin = copy.deepcopy(pin)
     normalized_pin.setdefault("sequence", seq_name)
     normalized_pin["moment"] = actual_frame
     normalized_pin["closing"] = bool(effective_closing)
+    normalized_pin["speed"] = speed
+    normalized_pin["reverse"] = reverse
     if video_id:
         normalized_pin["video_id"] = video_id
     patch_mode = pin.get("patch_mode")
@@ -828,7 +937,7 @@ def _resolve_explicit_pin(
         "label": "selected continuity frame",
         "scope": "subject_only" if new_scene else "full",
         "pin": normalized_pin,
-        "file": last_png if (effective_closing and has_last_png and not patch_mode) else None,
+        "file": last_png if (last_png_eligible and has_last_png and not patch_mode) else None,
         "video_path": video_path if has_video else None,
         "fps": fps,
         "stem": stem or None,
@@ -1115,13 +1224,19 @@ def extract_frame_image(source, folder=None):
                 if video_idx not in decoded:
                     return None
                 return Image.fromarray(decoded[video_idx], mode="RGB")
-            if source.get("closing"):
-                png_path = source.get("file")
-                if not png_path and folder and source.get("stem"):
-                    png_path = os.path.join(folder, source["stem"] + "_last.png")
-                if isinstance(png_path, str) and os.path.isfile(png_path):
-                    with Image.open(png_path) as img:
-                        return img.convert("RGB").copy()
+            png_path = source.get("file")
+            if (
+                not png_path
+                and source.get("closing")
+                and not (source.get("pin") or {}).get("reverse")
+                and folder
+                and source.get("stem")
+                and not source.get("video_path")
+            ):
+                png_path = os.path.join(folder, source["stem"] + "_last.png")
+            if isinstance(png_path, str) and os.path.isfile(png_path):
+                with Image.open(png_path) as img:
+                    return img.convert("RGB").copy()
             video_path = source.get("video_path")
             if not isinstance(video_path, str) or not os.path.isfile(video_path):
                 return None
