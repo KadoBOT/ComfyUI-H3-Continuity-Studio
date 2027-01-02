@@ -1,6 +1,6 @@
 // Shared project-switching and creation logic for TimelineHost.
 // Pure DOM/store coordinator (zero ComfyUI imports) so unit tests exercise the real production path.
-import {parseJSON as defaultParseJSON, stringifyJSON as defaultStringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
+import {parseJSON as defaultParseJSON, stringifyJSON as defaultStringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
 
 export function generateProjectId() {
   return (globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`).replace(/-/g, '').slice(0, 16);
@@ -85,6 +85,7 @@ export function resetEditorForProject(editor) {
   editor.picked = null;
   editor.lastGoodStatus = null;
   editor.followNote = '';
+  editor._pendingSafetyDeleteToken = null;
   editor._loraOpenForBox = null;
   editor.loraError = '';
   editor.pendingGpuFlattens?.clear?.();
