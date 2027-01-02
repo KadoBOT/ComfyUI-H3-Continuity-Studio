@@ -830,8 +830,8 @@ class SubspaceDriftDamper:
         damp = float(damping)
         if not math.isfinite(damp) or not (0.0 <= damp <= 1.0):
             raise ValueError(f"{WHO}: damping must be between 0.0 and 1.0, got {damping!r}.")
-        if total_tokens is not None and (isinstance(total_tokens, bool) or not isinstance(total_tokens, int) or total_tokens < 0):
-            raise ValueError(f"{WHO}: total_tokens must be a non-negative integer, got {total_tokens!r}.")
+        if total_tokens is not None and (isinstance(total_tokens, bool) or not isinstance(total_tokens, int) or total_tokens < 1):
+            raise ValueError(f"{WHO}: total_tokens must be a positive integer, got {total_tokens!r}.")
         self.block_index = int(block_index)
         self.rank = int(rank)
         self.damping = damp
@@ -894,6 +894,10 @@ class SubspaceDriftDamper:
             eff_total_tokens = self.total_tokens
             if eff_total_tokens is None and self._mask_state is not None:
                 eff_total_tokens = self._mask_state.total_tokens
+            if eff_total_tokens is not None and (
+                eff_total_tokens <= 0 or any(gp >= eff_total_tokens for gp in index_list)
+            ):
+                return None
 
             clean_anchor_frames: list[int] = []
             gen_frames: list[int] = []
@@ -930,6 +934,8 @@ class SubspaceDriftDamper:
                     else:
                         gen_frames.append(lp)
             else:
+                if any(index_list[i] != index_list[0] + i for i in range(1, len(index_list))):
+                    return None
                 if self._mask_state is not None and self._mask_state.active and self._mask_state.ctx_tok is not None:
                     ctx_tok = min(max(0, int(self._mask_state.ctx_tok)), latent_t)
                     clean_raw = self._mask_state.clean_ctx_tok
@@ -1020,15 +1026,15 @@ class SubspaceDriftDamper:
 
         cur_sigma = self._mask_state.sigma if (self._mask_state is not None and self._mask_state.active) else None
         cur_epoch = self._mask_state.run_epoch if self._mask_state is not None else 0
+        sigma_reset = (
+            cur_sigma is not None
+            and self._last_sigma is not None
+            and cur_sigma > self._last_sigma + 1e-7
+        )
 
         # In windowed mode, if this window has no anchors and there is no valid cached basis for this run,
         # skip damping cleanly without snapshotting or building from generated tokens.
         if context_window is not None and not anchor_ranges:
-            sigma_reset = (
-                cur_sigma is not None
-                and self._last_sigma is not None
-                and cur_sigma > self._last_sigma + 1e-7
-            )
             if self._cached_subspace is None or self._cached_epoch != cur_epoch or sigma_reset:
                 if sigma_reset:
                     self.clear_cache()
@@ -1040,17 +1046,16 @@ class SubspaceDriftDamper:
         # Snapshot pre-block `gen_in` (and `anc_in` probe when needed) BEFORE calling `_call_inner`!
         cache_prefix = (cur_epoch, tuple(sig), tuple(anchor_ranges))
         if context_window is not None:
-            sigma_reset = (
-                cur_sigma is not None
-                and self._last_sigma is not None
-                and cur_sigma > self._last_sigma + 1e-7
-            )
-            window_needs_probe = bool(anchor_ranges) and (
-                self._cached_subspace is None
-                or self._cached_epoch != cur_epoch
-                or sigma_reset
-                or (not self._cached_pinned and has_clean_video_prefix)
-                or (not self.cache_across_steps and (has_clean_video_prefix or not self._cached_pinned))
+            window_needs_probe = (
+                cur_sigma is None
+                and bool(anchor_ranges)
+                and (
+                    self._cached_subspace is None
+                    or self._cached_epoch != cur_epoch
+                    or sigma_reset
+                    or (not self._cached_pinned and has_clean_video_prefix)
+                    or (not self.cache_across_steps and (has_clean_video_prefix or not self._cached_pinned))
+                )
             )
             skip_probe = not window_needs_probe
         else:
@@ -1086,11 +1091,6 @@ class SubspaceDriftDamper:
 
             if context_window is not None:
                 # Windowed caching: pin clean-prefix basis per run_epoch; upgrade fallback when clean prefix runs.
-                sigma_reset = (
-                    cur_sigma is not None
-                    and self._last_sigma is not None
-                    and cur_sigma > self._last_sigma + 1e-7
-                )
                 if self._cached_epoch != cur_epoch or sigma_reset:
                     self._cached_subspace = None
                     self._cached_key = None
@@ -1308,8 +1308,8 @@ def apply_subspace_drift_damper(
     damp = float(damping)
     if not math.isfinite(damp) or not (0.0 <= damp <= 1.0):
         raise ValueError(f"{WHO}: damping must be between 0.0 and 1.0, got {damping!r}.")
-    if total_tokens is not None and (isinstance(total_tokens, bool) or not isinstance(total_tokens, int) or total_tokens < 0):
-        raise ValueError(f"{WHO}: total_tokens must be a non-negative integer, got {total_tokens!r}.")
+    if total_tokens is not None and (isinstance(total_tokens, bool) or not isinstance(total_tokens, int) or total_tokens < 1):
+        raise ValueError(f"{WHO}: total_tokens must be a positive integer, got {total_tokens!r}.")
 
     core = getattr(model, "model", None)
     dm = getattr(core, "diffusion_model", None)
@@ -1448,6 +1448,8 @@ def apply_subspace_drift_damper(
                 v_t = latent_image.tensors[0]
                 if torch.is_tensor(v_t) and v_t.ndim >= 3:
                     outer_total_tokens = int(v_t.shape[2])
+            elif torch.is_tensor(latent_image) and latent_image.ndim == 5:
+                outer_total_tokens = int(latent_image.shape[2])
 
             wrapped_cb = callback
             if needs_restore and callback is not None:
