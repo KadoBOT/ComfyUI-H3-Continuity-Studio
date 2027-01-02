@@ -651,26 +651,66 @@ test('Studio loadLayout/saveLayout persists viewerZoom and viewerGuide and handl
   }
 });
 
-function createMockScrubWebAudio({ state = 'running', decodeReject = false, bufferDuration = 4, keepSuspended = false } = {}) {
+function createMockScrubWebAudio({ state = 'running', decodeReject = false, bufferDuration = 4, keepSuspended = false, supportCancelAndHold = true } = {}) {
   const createdContexts = [];
   class MockAudioParam {
     constructor(initial = 1) {
+      this._defaultValue = initial;
       this.value = initial;
       this.curves = [];
+      this._activeCurves = [];
       this.events = [];
+      if (supportCancelAndHold) {
+        this.cancelAndHoldAtTime = (cancelTime) => {
+          this.events.push({ type: 'cancelAndHold', time: cancelTime });
+          const remaining = [];
+          for (const c of this._activeCurves) {
+            if (c.startTime >= cancelTime) continue;
+            if (c.startTime < cancelTime && cancelTime < c.startTime + c.duration) {
+              const frac = (cancelTime - c.startTime) / c.duration;
+              const idx = Math.min(c.values.length - 1, Math.max(0, Math.round(frac * (c.values.length - 1))));
+              this.value = c.values[idx];
+              // Truncated curve ends at cancelTime; strictly future events (> cancelTime) no longer overlap it.
+              remaining.push({ ...c, duration: Math.max(0, cancelTime - c.startTime) });
+            } else {
+              remaining.push(c);
+            }
+          }
+          this._activeCurves = remaining;
+        };
+      }
+    }
+    _assertNoActiveCurveOverlap(time) {
+      for (const c of this._activeCurves) {
+        if (time >= c.startTime && time <= c.startTime + c.duration) {
+          const err = new Error(`Cannot schedule automation at ${time} overlapping active setValueCurveAtTime [${c.startTime}, ${c.startTime + c.duration}]`);
+          err.name = 'NotSupportedError';
+          throw err;
+        }
+      }
     }
     setValueAtTime(value, time) {
+      this._assertNoActiveCurveOverlap(time);
       this.value = value;
       this.events.push({ type: 'set', value, time });
     }
     linearRampToValueAtTime(value, time) {
+      this._assertNoActiveCurveOverlap(time);
       this.events.push({ type: 'ramp', value, time });
     }
-    cancelScheduledValues(time) {
-      this.events.push({ type: 'cancel', time });
+    cancelScheduledValues(cancelTime) {
+      this.events.push({ type: 'cancel', time: cancelTime });
+      const prevCount = this._activeCurves.length;
+      // Per Web Audio API §1.10.2, cancelScheduledValues only cancels events with startTime >= cancelTime.
+      this._activeCurves = this._activeCurves.filter((c) => c.startTime < cancelTime);
+      if (cancelTime === 0 && prevCount > 0 && this._activeCurves.length === 0) {
+        this.value = this._defaultValue;
+      }
     }
     setValueCurveAtTime(values, startTime, duration) {
-      this.curves.push({ values: Array.from(values), startTime, duration });
+      const entry = { values: Array.from(values), startTime, duration };
+      this.curves.push(entry);
+      this._activeCurves.push(entry);
     }
   }
   class MockGainNode {
@@ -1250,6 +1290,134 @@ test('SequencePlayer Web Audio scrubbing: continuous drag preserves grain on thr
       assert.equal(bCtx.bufferSources.length, 0);
     } finally {
       blockedPlayer.destroy();
+      globalThis.AudioContext = prevAudioCtx;
+      globalThis.fetch = prevFetch;
+    }
+  }
+});
+
+test('SequencePlayer Web Audio scrubbing: cancels active setValueCurveAtTime mid-grain cleanly via cancelAndHoldAtTime and cancelScheduledValues(0) fallback', async () => {
+  const prevAudioCtx = globalThis.AudioContext;
+  const prevFetch = globalThis.fetch;
+  const prevPerfNow = performance.now;
+
+  const playlist = makePlaylist([
+    {
+      id: 'box:c1', kind: 'box', clipNumber: 1,
+      url: '/clips/c1.mp4', fullUrl: '/clips/c1.mp4',
+      sourceStartSec: 0, sourceEndSec: 2, outputStartSec: 0, outputEndSec: 2,
+      timelineStartFrame: 0, timelineFrames: 48,
+    },
+  ]);
+
+  // 1) Preferred path: cancelAndHoldAtTime(now) + linearRampToValueAtTime(0, now + 4ms)
+  {
+    let fakeNow = 1000;
+    performance.now = () => fakeNow;
+    const { MockAudioContext, createdContexts } = createMockScrubWebAudio({
+      state: 'running',
+      bufferDuration: 2.0,
+      supportCancelAndHold: true,
+    });
+    globalThis.AudioContext = MockAudioContext;
+    globalThis.fetch = async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(16) });
+
+    const player = new SequencePlayer(playlist, { audioScrubbing: true });
+    try {
+      player.seek(0.2, { audition: true });
+      await new Promise((r) => setTimeout(r, 0));
+      const ctx = createdContexts[0];
+
+      // Start grain #1 at ctx.currentTime = 1.25 (60ms Hann curve: [1.25, 1.31])
+      fakeNow = 1100;
+      player._seekInternal(0.5, { scrubbing: true, audition: true });
+      assert.equal(ctx.bufferSources.length, 1);
+      const grain1 = ctx.bufferSources[0];
+      const gain1 = grain1.connections[0].gain;
+      assert.equal(gain1.curves.length, 1);
+
+      // Guard: MockAudioParam rejects scheduling inside an active curve after cancelScheduledValues(now)
+      const probeGain = ctx.createGain().gain;
+      probeGain.setValueCurveAtTime(new Float32Array([0, 1, 0]), 1.25, 0.06);
+      probeGain.cancelScheduledValues(1.285);
+      assert.throws(() => probeGain.setValueAtTime(0.5, 1.285), { name: 'NotSupportedError' });
+      assert.throws(() => probeGain.linearRampToValueAtTime(0, 1.289), { name: 'NotSupportedError' });
+
+      // Advance audio clock 35ms into the 60ms curve (startTime < now < startTime + 0.06)
+      ctx.currentTime = 1.285;
+      fakeNow = 1140;
+      player._seekInternal(0.7, { scrubbing: true, audition: true });
+
+      assert.equal(grain1.stopped, 1, 'mid-curve replacement cancels active grain');
+      assert.ok(
+        Math.abs(grain1.stopWhen - (1.285 + 0.004)) < 1e-6,
+        'uses smooth fade-out stop instead of falling into hard-stop catch',
+      );
+      assert.deepEqual(
+        gain1.events.map((e) => e.type),
+        ['cancelAndHold', 'ramp'],
+        'prefers cancelAndHoldAtTime(now) followed by linearRampToValueAtTime(0, ...)',
+      );
+      assert.equal(gain1.events[0].time, 1.285);
+      assert.equal(gain1.events[1].value, 0);
+      assert.ok(Math.abs(gain1.events[1].time - 1.289) < 1e-6);
+    } finally {
+      player.destroy();
+      performance.now = prevPerfNow;
+      globalThis.AudioContext = prevAudioCtx;
+      globalThis.fetch = prevFetch;
+    }
+  }
+
+  // 2) Fallback path when cancelAndHoldAtTime is unavailable: capture currentVal before cancelScheduledValues(0)
+  {
+    let fakeNow = 2000;
+    performance.now = () => fakeNow;
+    const { MockAudioContext, createdContexts } = createMockScrubWebAudio({
+      state: 'running',
+      bufferDuration: 2.0,
+      supportCancelAndHold: false,
+    });
+    globalThis.AudioContext = MockAudioContext;
+    globalThis.fetch = async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(16) });
+
+    const player = new SequencePlayer(playlist, { audioScrubbing: true });
+    try {
+      player.seek(0.2, { audition: true });
+      await new Promise((r) => setTimeout(r, 0));
+      const ctx = createdContexts[0];
+
+      fakeNow = 2100;
+      player._seekInternal(0.5, { scrubbing: true, audition: true });
+      assert.equal(ctx.bufferSources.length, 1);
+      const grain1 = ctx.bufferSources[0];
+      const gain1 = grain1.connections[0].gain;
+      assert.equal(typeof gain1.cancelAndHoldAtTime, 'undefined');
+
+      // Simulate instantaneous mid-curve gain value before cancellation
+      gain1.value = 0.72;
+      ctx.currentTime = 1.285;
+      fakeNow = 2140;
+      player._seekInternal(0.7, { scrubbing: true, audition: true });
+
+      assert.equal(grain1.stopped, 1, 'fallback mid-curve replacement cancels active grain');
+      assert.ok(
+        Math.abs(grain1.stopWhen - (1.285 + 0.004)) < 1e-6,
+        'fallback uses smooth fade-out stop instead of hard-stop catch',
+      );
+      assert.deepEqual(
+        gain1.events.map((e) => e.type),
+        ['cancel', 'set', 'ramp'],
+        'fallback calls cancelScheduledValues(0), setValueAtTime(currentVal, now), linearRampToValueAtTime(0, ...)',
+      );
+      assert.equal(gain1.events[0].time, 0, 'passes 0 to cancelScheduledValues to clear active curve');
+      assert.equal(gain1.events[1].value, 0.72, 'captures currentVal before cancelScheduledValues(0)');
+      assert.equal(gain1.events[1].time, 1.285);
+      assert.equal(gain1.events[2].value, 0);
+      assert.ok(Math.abs(gain1.events[2].time - 1.289) < 1e-6);
+    } finally {
+      player.destroy();
+      performance.now = prevPerfNow;
       globalThis.AudioContext = prevAudioCtx;
       globalThis.fetch = prevFetch;
     }

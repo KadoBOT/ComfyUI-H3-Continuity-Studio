@@ -3505,12 +3505,16 @@ export class SequencePlayer {
       const gainParam = grain.gainNode?.gain;
       if (canRamp && gainParam && typeof gainParam.linearRampToValueAtTime === 'function') {
         try {
-          if (typeof gainParam.cancelScheduledValues === 'function') {
-            gainParam.cancelScheduledValues(now);
-          }
-          const currentVal = Number.isFinite(Number(gainParam.value)) ? Number(gainParam.value) : (grain.peakGain ?? 0);
-          if (typeof gainParam.setValueAtTime === 'function') {
-            gainParam.setValueAtTime(currentVal, now);
+          if (typeof gainParam.cancelAndHoldAtTime === 'function') {
+            gainParam.cancelAndHoldAtTime(now);
+          } else {
+            const currentVal = Number.isFinite(Number(gainParam.value)) ? Number(gainParam.value) : (grain.peakGain ?? 0);
+            if (typeof gainParam.cancelScheduledValues === 'function') {
+              gainParam.cancelScheduledValues(0);
+            }
+            if (typeof gainParam.setValueAtTime === 'function') {
+              gainParam.setValueAtTime(currentVal, now);
+            }
           }
           gainParam.linearRampToValueAtTime(0, now + SCRUB_FADE_OUT_SEC);
           grain.source.stop?.(now + SCRUB_FADE_OUT_SEC);
