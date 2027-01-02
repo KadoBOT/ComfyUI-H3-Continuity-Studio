@@ -36,7 +36,7 @@ import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=13b1a5354f5a';
 import {StageTransport} from './h3c_transport.mjs?v=56aed558dfa3';
 import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=d4f400753337';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=d4d528502571';
-import {StoryboardView} from './h3c_storyboard_view.mjs?v=09caaadf7c1e';
+import {StoryboardView} from './h3c_storyboard_view.mjs?v=657a2031fad1';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=2bba31bcee72';
 import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=b6261f7cf66e';
 import {NLE_EXPORT_URL, buildNleExportPayload} from './h3c_nle_export.mjs?v=148a77f3f442';
@@ -837,7 +837,7 @@ const CSS = `
  .h3cx-conn-pill { padding:1px 6px; font-size:11px; }
  .h3cx-main { display:flex; overflow:hidden; overflow:clip; }
  .h3cx-main > .h3cx-center, .h3cx-main > .h3cx-library, .h3cx-main > .h3cx-inspector { display:none; }
- .h3cx-studio[data-mobile-page="viewer"] .h3cx-center, .h3cx-studio[data-mobile-page="focus"] .h3cx-center { display:flex; width:100%; }
+ .h3cx-studio[data-mobile-page="viewer"] .h3cx-center, .h3cx-studio[data-mobile-page="focus"] .h3cx-center, .h3cx-studio[data-mobile-page="storyboard"] .h3cx-center { display:flex; width:100%; }
  .h3cx-studio[data-mobile-page="references"] .h3cx-library { display:block; }
  .h3cx-studio[data-mobile-page="clip"] .h3cx-inspector { display:flex; }
  .h3cx-main > .h3cx-library, .h3cx-main > .h3cx-inspector { position:static; width:100%; flex:1; box-shadow:none; border:0; }
@@ -2689,8 +2689,10 @@ export class Studio {
     this.mobileMore.setAttribute('aria-label', 'More Studio tools');
     this.mobileMore.append(el('h2', 'h3cx-title', 'Studio tools'));
     const moreWorkspace = el('div', 'h3cx-mobile-more-section');
-    for (const [page, iconName, label] of [['story', 'story', 'Story'], ['cast', 'cast', 'Cast'], ['assets', 'refs', 'References']]) {
-      const btn = button(label, `Open ${label}`, () => this.openFocus(page));
+    for (const [page, iconName, label] of [['story', 'story', 'Story'], ['cast', 'cast', 'Cast'], ['assets', 'refs', 'References'], ['storyboard', 'storyboard', 'Storyboard']]) {
+      const btn = button(label, `Open ${label}`, () => (
+        page === 'storyboard' ? this.setStoryboardActive(true, { moveFocus: true }) : this.openFocus(page)
+      ));
       decorateIcon(btn, iconName, label, {text: true});
       btn.title = `Open ${label}`;
       moreWorkspace.append(btn);
@@ -2744,7 +2746,13 @@ export class Studio {
       () => this.setPage('box'), 'h3cx-mobile-edit-clip');
     this.minimizeTrackBtn = button('', 'Hide timeline', () => this.setTimelineMinimized(true), 'h3cx-minimize-track');
     decorateIcon(this.minimizeTrackBtn, 'expand', 'Hide timeline');
-    this.storyboardTrackBtn = button('', 'Storyboard view', () => this.setStoryboardActive(!this.isStoryboardActive()), 'h3cx-storyboard-track');
+    this.storyboardTrackBtn = button('', 'Storyboard view', () => {
+      if (this.mobileMedia?.matches && this.mobilePage !== 'storyboard') {
+        this.setStoryboardActive(true, { moveFocus: true });
+        return;
+      }
+      this.setStoryboardActive(!this.isStoryboardActive());
+    }, 'h3cx-storyboard-track');
     decorateIcon(this.storyboardTrackBtn, 'storyboard', 'Storyboard view');
     this.storyboardTrackBtn.setAttribute('aria-pressed', 'false');
     this.expandTrackBtn = button('', 'Expand timeline', () => this.setTimelineExpanded(this.focusPage || this.isStoryboardActive() ? true : !this.layout.expanded), 'h3cx-expand-track');
@@ -2884,7 +2892,7 @@ export class Studio {
       this.storyboardActive = true;
       this.root?.classList?.add?.('h3cx-storyboard-active');
       this.storyboardView?.setActive?.(true, { render: true });
-      if (this.mobileMedia?.matches) this.setMobilePage('viewer');
+      if (this.mobileMedia?.matches) this.setMobilePage('storyboard');
       this.renderNavigation();
       if (moveFocus) focusSurface(this.storyboardHost, { preferred: this.storyboardView?.titleEl });
       return;
@@ -2894,6 +2902,7 @@ export class Studio {
     this.root?.classList?.remove?.('h3cx-storyboard-active');
     this.storyboardView?.setActive?.(false);
     if (wasActive) {
+      if (this.mobileMedia?.matches && this.mobilePage === 'storyboard') this.setMobilePage('viewer');
       this.renderNavigation();
       this.refresh();
     }
@@ -5414,7 +5423,7 @@ export class Studio {
     this.setReferencesVisible(snapshot.referencesVisible ?? false, { user: referencesUserToggled });
     this._referencesUserToggled = referencesUserToggled;
     this.setInspectorVisible(snapshot.inspectorVisible ?? innerWidth >= 900);
-    this.setMobilePage(snapshot.mobilePage ?? (focus ? 'focus' : 'viewer'));
+    this.setMobilePage(snapshot.mobilePage ?? (focus ? 'focus' : snapshot.storyboardActive ? 'storyboard' : 'viewer'));
     const bridge = snapshot.bridgeBox;
     this.bridgeBox = box?.id === bridge && editor.state.bridges?.some(item => item.before === bridge)
       && (editor.status == null || editor.bridgeStatusOf(bridge)?.video) ? bridge : null;
@@ -5654,7 +5663,7 @@ export class Studio {
     }
     if (visible && (innerWidth < 900 || this.mobileMedia.matches) && this.inspectorVisible) this.setInspectorVisible(false);
     if (this.mobileMedia.matches && visible) this.setMobilePage('references');
-    else if (this.mobilePage === 'references' && !visible) this.setMobilePage(this.focusPage ? 'focus' : 'viewer');
+    else if (this.mobilePage === 'references' && !visible) this.setMobilePage(this.focusPage ? 'focus' : this.isStoryboardActive() ? 'storyboard' : 'viewer');
   }
 
   setInspectorVisible(visible) {
@@ -5671,7 +5680,7 @@ export class Studio {
     this.inspectorToggle.setAttribute('aria-pressed', String(this.inspectorVisible));
     if (visible && (innerWidth < 900 || this.mobileMedia.matches) && this.referencesVisible) this.setReferencesVisible(false);
     if (this.mobileMedia.matches && visible) this.setMobilePage('clip');
-    else if (this.mobilePage === 'clip' && !visible) this.setMobilePage('viewer');
+    else if (this.mobilePage === 'clip' && !visible) this.setMobilePage(this.isStoryboardActive() ? 'storyboard' : 'viewer');
     else if (!next && wasVisible && this.mobileMedia?.matches) {
       const origin = this._mobileDrawerReturnEl;
       this._mobileDrawerReturnEl = null;
@@ -5680,7 +5689,7 @@ export class Studio {
   }
 
   setMobilePage(page) {
-    if (!['viewer','clip','references','timeline','more','focus'].includes(page)) return;
+    if (!['viewer','clip','references','timeline','more','focus','storyboard'].includes(page)) return;
     const prevPage = this.mobilePage;
     if (page !== this.mobilePage) {
       this.focusedField = null;
@@ -5689,6 +5698,9 @@ export class Studio {
       }
       if (page !== 'timeline') {
         this.transport?.closeTimecodeInput?.();
+      }
+      if (prevPage === 'storyboard' && page !== 'storyboard') {
+        this.storyboardView?.stopInlineVideo?.();
       }
     }
     if (this.mobileMedia?.matches && page === 'clip' && prevPage !== 'clip' && !this.inspector?.contains?.(document.activeElement)) {
@@ -5721,7 +5733,10 @@ export class Studio {
     if (enteringMobile) {
       const editing = field?.matches('input, textarea, select');
       this.mobilePage = editing && this.inspector.contains(field) ? 'clip'
-        : editing && this.library.contains(field) ? 'references' : this.focusPage ? 'focus' : 'viewer';
+        : editing && this.library.contains(field) ? 'references'
+        : this.focusPage ? 'focus'
+        : this.isStoryboardActive() ? 'storyboard'
+        : 'viewer';
     }
     this.syncPaneVisibility();
     this.renderMobile();
@@ -5753,7 +5768,8 @@ export class Studio {
       }
     }
     for (const [page, control] of Object.entries(this.mobileButtons))
-      control.setAttribute('aria-pressed', String(page === (this.mobilePage === 'focus' ? 'more' : this.mobilePage)));
+      control.setAttribute('aria-pressed', String(page === ((this.mobilePage === 'focus' || this.mobilePage === 'storyboard') ? 'more' : this.mobilePage)));
+    this.storyboardView?.syncMobileHeader?.();
     if (this.referencesSlotsBtn) {
       const slotsOpen = mobile ? this.mobilePage === 'references' : this.referencesVisible;
       this.referencesSlotsBtn.setAttribute('aria-expanded', String(slotsOpen));
@@ -5829,6 +5845,7 @@ export class Studio {
 
   backToViewer({keepExpanded = false, restoreFocus: shouldRestoreFocus = true} = {}) {
     const wasFocus = this.focusPage;
+    const wasStoryboard = Boolean(this.storyboardActive);
     this.closeToolsMenu?.();
     this.focusPage = null;
     if (this.storyboardActive) {
@@ -5844,6 +5861,7 @@ export class Studio {
     }
     if (this.mobileMedia.matches) this.setMobilePage('viewer');
     this.renderNavigation();
+    if (wasStoryboard || this._playerDirty) this.refresh();
     if (wasFocus) {
       const origin = this._focusReturnEl;
       this._focusReturnEl = null;
@@ -5892,8 +5910,8 @@ export class Studio {
         return;
       }
     }
-    // On mobile Timeline page, tapping a clip selects it on the timeline without ejecting to the Clip tab.
-    if (this.mobileMedia?.matches && this.mobilePage === 'timeline' && target.kind === 'clip' && target.reveal !== true) {
+    // On mobile Timeline or Storyboard page, tapping a clip selects it without ejecting to the Clip tab.
+    if (this.mobileMedia?.matches && (this.mobilePage === 'timeline' || this.mobilePage === 'storyboard') && target.kind === 'clip' && target.reveal !== true) {
       this.refresh();
       return;
     }
@@ -9096,7 +9114,7 @@ export class Studio {
     const target = this._resolveActiveLive(this.host?.watch?.() ?? null) ?? this._livePipLastTarget;
     const editor = this.host?.editor;
     if (this.isTimelineExpanded?.()) this.setTimelineExpanded(false);
-    if (this.focusPage) this.backToViewer();
+    if (this.focusPage || this.isStoryboardActive?.()) this.backToViewer();
     else if (this.mobileMedia?.matches && this.mobilePage !== 'viewer') this.setMobilePage('viewer');
     if (target && editor) {
       const idx = editor.state?.boxes?.findIndex?.((b) => b.id === target.id) ?? -1;
