@@ -750,15 +750,47 @@ def _is_clip_retimed(timeline, index):
     return clip_speed(timeline, index) != DEFAULT_CLIP_SPEED or clip_reverse(timeline, index)
 
 
+def bridge_adjacent_disabled(timeline, bridge, disabled_ids=None, index_by_id=None):
+    """True when `bridge` targets a disabled clip or its adjacent track predecessor is disabled."""
+    if disabled_ids is None:
+        disabled_ids = {box.id for index, box in enumerate(timeline.boxes) if clip_disabled(timeline, index)}
+    if not disabled_ids:
+        return False
+    bid = bridge["before"]
+    if bid in disabled_ids:
+        return True
+    if index_by_id is None:
+        index_by_id = {box.id: index for index, box in enumerate(timeline.boxes)}
+    idx = index_by_id.get(bid)
+    if idx is None:
+        return False
+    prev_idx = previous_index(timeline, idx)
+    return prev_idx is not None and timeline.boxes[prev_idx].id in disabled_ids
+
+
+def active_inserted_bridges(timeline):
+    """Inserted (`insert` / `flf2va`) bridges that actually play, excluding zero-time, bypassed, and disabled-adjacent ones."""
+    if not timeline.bridges:
+        return []
+    disabled_ids = {box.id for index, box in enumerate(timeline.boxes) if clip_disabled(timeline, index)}
+    index_by_id = {box.id: index for index, box in enumerate(timeline.boxes)} if disabled_ids else {}
+    return [
+        bridge
+        for bridge in timeline.bridges
+        if bridge.get("mode", "insert") not in ("edit", "replace")
+        and bridge.get("bypass") is not True
+        and not bridge_adjacent_disabled(timeline, bridge, disabled_ids=disabled_ids, index_by_id=index_by_id)
+    ]
+
+
 def _attach_inserted_bridges(timeline, spans):
-    if timeline.bridges:
+    active = active_inserted_bridges(timeline)
+    if active:
         at = {box.id: round(box_start(timeline, index) * FPS) for index, box in enumerate(timeline.boxes)}
         bridges = [
             (at[bridge["before"]], bridge["frames"])
-            for bridge in timeline.bridges
+            for bridge in active
             if bridge["before"] in at
-            and bridge.get("mode", "insert") not in ("edit", "replace")
-            and bridge.get("bypass") is not True
         ]
         for span in spans:
             frames = sum(count for start, count in bridges if start <= at[span["id"]])

@@ -359,10 +359,12 @@ def select_tier1_landmarks(
     target_entities: Iterable[str] = (),
     recency_half_life: float = DEFAULT_RECENCY_HALF_LIFE,
     recency_floor: float = DEFAULT_RECENCY_FLOOR,
+    scope: dict[str, Any] | None = None,
 ) -> list[FramePackCandidate]:
     """Greedy submodular Tier-1 selector combining 8x8 RGB cosine novelty, entity coverage & recency.
 
-    Returns selected candidates sorted in chronological `clip_index` order.
+    Returns selected candidates sorted in chronological order (`story_bible.order_key` when `scope` is set,
+    else `clip_index`).
     """
     if max_landmarks <= 0 or not candidates:
         return []
@@ -447,7 +449,7 @@ def select_tier1_landmarks(
             active_sigs.append(sigs[best_pos])  # type: ignore[arg-type]
 
     chosen = [candidates[p] for p in selected_positions]
-    chosen.sort(key=lambda item: (item.clip_index, item.frame))
+    chosen.sort(key=lambda item: (*story_bible.order_key(item.clip_index, scope), item.frame))
     return chosen
 
 
@@ -670,18 +672,17 @@ def _bible_entities_by_id(timeline) -> dict[str, dict[str, Any]]:
     }
 
 
-def _active_look_start(entity: dict[str, Any], box_ids: list[str], index: int, pos_by_id: dict[str, int]) -> int:
-    try:
-        look = story_bible.look_at(entity, box_ids, index)
-    except Exception:
-        return 0
-    if not look:
-        return 0
-    looks = entity.get("looks")
-    if not isinstance(looks, list) or not (1 <= look <= len(looks)):
-        return 0
-    from_id = looks[look - 1].get("from")
-    return pos_by_id.get(from_id, 0)
+_UNSET = object()
+
+
+def _active_look_start(
+    entity: dict[str, Any],
+    box_ids: list[str],
+    index: int,
+    pos_by_id: dict[str, int],
+    scope: dict[str, Any] | None = None,
+) -> int | None:
+    return story_bible.active_look_start(entity, box_ids, index, position=pos_by_id, scope=scope)
 
 
 def _box_entities(timeline, index: int, by_id: dict[str, dict[str, Any]]) -> frozenset[str]:
@@ -702,13 +703,21 @@ def _box_entities(timeline, index: int, by_id: dict[str, dict[str, Any]]) -> fro
     return frozenset(found)
 
 
-def _shown_by_picture(timeline, index: int, entity: dict[str, Any], box_ids: list[str]) -> bool:
-    try:
-        look = story_bible.look_at(entity, box_ids, index)
-        looks = entity.get("looks") or []
-        own = looks[look - 1].get("pictures", []) if (look and 1 <= look <= len(looks)) else entity.get("pictures", [])
-    except Exception:
-        own = entity.get("pictures", [])
+def _shown_by_picture(
+    timeline,
+    index: int,
+    entity: dict[str, Any],
+    box_ids: list[str],
+    *,
+    pos_by_id: dict[str, int] | None = None,
+    scope: Any = _UNSET,
+) -> bool:
+    active_scope = story_bible.track_scope(timeline) if scope is _UNSET else scope
+    _, _, chosen_look = story_bible.active_look_info(
+        entity, box_ids, index, position=pos_by_id, scope=active_scope
+    )
+    raw_own = chosen_look.get("pictures") if chosen_look is not None else entity.get("pictures")
+    own = raw_own if isinstance(raw_own, (list, tuple)) else ()
     if not own:
         return False
     mentioned = {slot for kind, slot in rules.mentions(rules.assemble_prompt(timeline, index)) if kind == "image"}
@@ -740,30 +749,33 @@ def _scene_span_before(timeline, index: int) -> tuple[int, list[int]]:
     return upto[start_pos], upto[start_pos:pos]
 
 
-def _returned_place_indices(timeline, index: int, by_id: dict[str, dict[str, Any]]) -> tuple[int | None, list[int]]:
+def _returned_place_indices(
+    timeline,
+    index: int,
+    by_id: dict[str, dict[str, Any]],
+    *,
+    box_ids: list[str] | None = None,
+    pos_by_id: dict[str, int] | None = None,
+    scope: Any = _UNSET,
+) -> tuple[int | None, list[int]]:
     """When `box.cut and box.new_scene` returns to an earlier `schedule.place` in its active look,
     return `(canonical_root_index, all_earlier_indices_at_that_place)`."""
     sched = _saved_story(timeline, index).get("schedule")
     place_id = sched.get("place") if isinstance(sched, dict) else None
     if not isinstance(place_id, str) or not place_id:
         return None, []
-    box_ids = [b.id for b in timeline.boxes]
-    pos_by_id = {bid: i for i, bid in enumerate(box_ids)}
+    if box_ids is None:
+        box_ids = [b.id for b in timeline.boxes]
+    if pos_by_id is None:
+        pos_by_id = {bid: i for i, bid in enumerate(box_ids)}
+    active_scope = story_bible.track_scope(timeline) if scope is _UNSET else scope
     place_ent = by_id.get(place_id)
-    look_start = _active_look_start(place_ent, box_ids, index, pos_by_id) if place_ent else 0
+    look_start = _active_look_start(place_ent, box_ids, index, pos_by_id, scope=active_scope) if place_ent else None
 
     matches: list[int] = []
     for src in rules.track_indices(timeline, index):
-        if src == index:
+        if not story_bible.in_look_window(src, index, look_start, scope=active_scope):
             continue
-        if timeline.tracks is None:
-            if src >= index or src < look_start:
-                continue
-        else:
-            if rules.box_start(timeline, src) >= rules.box_start(timeline, index):
-                continue
-            if rules.box_start(timeline, src) < rules.box_start(timeline, look_start):
-                continue
         src_sched = _saved_story(timeline, src).get("schedule")
         if isinstance(src_sched, dict) and src_sched.get("place") == place_id:
             matches.append(src)
@@ -807,12 +819,13 @@ def _collect_plan_candidates(timeline, index: int) -> dict[str, Any]:
     by_id = _bible_entities_by_id(timeline)
     box_ids = [b.id for b in timeline.boxes]
     pos_by_id = {bid: i for i, bid in enumerate(box_ids)}
+    scope = story_bible.track_scope(timeline)
 
     target_entities_all = _box_entities(timeline, index, by_id)
     unshown_target_entities = frozenset(
         eid
         for eid in target_entities_all
-        if eid not in by_id or not _shown_by_picture(timeline, index, by_id[eid], box_ids)
+        if eid not in by_id or not _shown_by_picture(timeline, index, by_id[eid], box_ids, pos_by_id=pos_by_id, scope=scope)
     )
 
     is_new_scene_cut = bool(box.cut and box.new_scene)
@@ -860,7 +873,9 @@ def _collect_plan_candidates(timeline, index: int) -> dict[str, Any]:
                     "pinned": False,
                 }
     else:
-        root_place_idx, place_matches = _returned_place_indices(timeline, index, by_id)
+        root_place_idx, place_matches = _returned_place_indices(
+            timeline, index, by_id, box_ids=box_ids, pos_by_id=pos_by_id, scope=scope
+        )
         if root_place_idx is not None:
             tier0 = (root_place_idx, 0, "returned location environment and lighting anchor")
             for src in place_matches[1:]:
@@ -897,26 +912,24 @@ def _collect_plan_candidates(timeline, index: int) -> dict[str, Any]:
             ent = by_id.get(eid)
             if not ent:
                 continue
-            look_start = _active_look_start(ent, box_ids, index, pos_by_id)
+            look_start = _active_look_start(ent, box_ids, index, pos_by_id, scope=scope)
             # Check explicit entity pins in the bible first, else most recent scheduled appearance in look.
-            valid_pins = [
-                (pos_by_id[p["box"]], order, int(p["frame"]))
-                for order, p in enumerate(ent.get("pins") or ())
-                if isinstance(p, dict)
-                and isinstance(p.get("box"), str)
-                and isinstance(p.get("frame"), int)
-                and look_start <= pos_by_id.get(p["box"], -1) < index
-                and 0 <= p["frame"] < rules.played_frames(timeline, pos_by_id[p["box"]])
-            ]
+            valid_pins = story_bible.valid_entity_pins(
+                ent,
+                box_ids,
+                index,
+                position=pos_by_id,
+                scope=scope,
+                look_start=look_start,
+                played_frames_fn=lambda src: rules.played_frames(timeline, src),
+            )
             chosen_src_frame: tuple[int, int] | None = None
             if valid_pins:
                 best_pin = max(valid_pins)
-                chosen_src_frame = (best_pin[0], best_pin[2])
+                chosen_src_frame = (best_pin[1], best_pin[3])
             elif eid not in entities_in_active_place:
                 for src in reversed(track_before):
-                    if timeline.tracks is None and src < look_start:
-                        continue
-                    if timeline.tracks is not None and rules.box_start(timeline, src) < rules.box_start(timeline, look_start):
+                    if not story_bible.in_look_window(src, index, look_start, scope=scope):
                         continue
                     if eid in _box_entities(timeline, src, by_id):
                         src_played = rules.played_frames(timeline, src)
@@ -947,9 +960,10 @@ def _collect_plan_candidates(timeline, index: int) -> dict[str, Any]:
     return {
         "tier0": tier0,
         "tier2": tier2,
-        "pool": sorted(pool_map.values(), key=lambda d: (d["source"], d["frame"])),
+        "pool": sorted(pool_map.values(), key=lambda d: (*story_bible.order_key(d["source"], scope), d["frame"])),
         "target_entities": unshown_target_entities,
         "is_new_scene_cut": is_new_scene_cut,
+        "scope": scope,
     }
 
 
@@ -1006,6 +1020,7 @@ def plan_sources(
         max_landmarks=max_tier1_landmarks,
         covered_entities=covered_ent,
         target_entities=target_entities,
+        scope=spec["scope"],
     )
 
     out: list[tuple[int, int, str]] = []
@@ -1488,6 +1503,7 @@ def build_records(
         seed_signatures=seed_sigs,
         covered_entities=covered_ent,
         target_entities=target_entities,
+        scope=spec["scope"],
     )
 
     records: list[dict[str, Any]] = []

@@ -973,6 +973,202 @@ test('1:1 cross-language parity for retimed multi-track timelines and freeze cli
   assert.equal(outOfRangeRep.clean, true);
 });
 
+test('1:1 cross-language parity for multi-track out-of-order looks, pins, and late V2 box[0]', () => {
+  // 1. Late V2 clip stored at boxes[0] with V2 looks & pins must NOT drop earlier V1 cast/place history
+  //    in either framepack or cast mode, and must never leak V2 dependencies onto V1.
+  const lateV2Bible = {
+    entities: [
+      {
+        id: 'e1',
+        kind: 'character',
+        name: 'Alice',
+        pictures: [],
+        looks: [{from: 'v2_late', description: 'V2 evening coat', pictures: ['image9']}],
+        pins: [{box: 'v2_late', frame: 6}],
+      },
+      {
+        id: 'e2',
+        kind: 'place',
+        name: 'Rainy Cafe',
+        pictures: [],
+        looks: [{from: 'v2_late', description: 'V2 night cafe', pictures: []}],
+        pins: [],
+      },
+      {id: 'e3', kind: 'place', name: 'Rooftop', pictures: [], looks: [], pins: []},
+    ],
+  };
+
+  for (const memoryMode of ['framepack', 'cast']) {
+    const rep = assertPythonJsParity({
+      timeline: {
+        version: 1,
+        tracks: [{id: 'v1', type: 'video'}, {id: 'v2', type: 'video'}],
+        bible: lateV2Bible,
+        boxes: [
+          {
+            id: 'v2_late',
+            track: 'v2',
+            start: 500,
+            frames: 56,
+            prompt: 'Alternate V2 clip.',
+            seed: 1,
+            cut: true,
+            schedule: {entities: ['e1'], place: 'e2'},
+          },
+          {
+            id: 'v1_cafe',
+            track: 'v1',
+            start: 0,
+            frames: 56,
+            prompt: 'Alice at the Rainy Cafe.',
+            seed: 2,
+            cut: true,
+            schedule: {entities: ['e1'], place: 'e2'},
+          },
+          {
+            id: 'v1_rooftop',
+            track: 'v1',
+            start: 56,
+            frames: 56,
+            prompt: 'Empty rooftop.',
+            seed: 3,
+            cut: true,
+            new_scene: true,
+            memory: 'off',
+            schedule: {entities: [], place: 'e3'},
+          },
+          {
+            id: 'v1_return',
+            track: 'v1',
+            start: 112,
+            frames: 56,
+            prompt: 'Alice returns to the Rainy Cafe.',
+            seed: 4,
+            cut: true,
+            new_scene: true,
+            memory: memoryMode,
+            schedule: {entities: ['e1'], place: 'e2'},
+          },
+        ],
+      },
+      steps: [{kind: 'box', id: 'v1_return', number: 4}],
+      box_statuses: {v2_late: 'pending', v1_cafe: 'pending', v1_rooftop: 'done', v1_return: 'pending'},
+      context_frames: 39,
+    });
+    assert.deepEqual(
+      rep.warnings.filter((w) => w.kind === 'upstream_prerequisite_missing').map((w) => w.prev_box_id),
+      ['v1_cafe'],
+      `${memoryMode} mode must retain earlier v1_cafe and ignore late v2_late at boxes[0]`,
+    );
+  }
+
+  // 2. Out-of-order boxes[] with chronological V1 pins and a future V1 look stored at a smaller array index:
+  //    v1_future (index 0, start=400) has a look & pin that must NOT leak backward to v1_target (index 4, start=200),
+  //    and among valid V1 pins (v1_mid at start=100, idx=1 vs v1_early at start=0, idx=3), chronological latest (v1_mid) wins.
+  const outOfOrderBible = {
+    entities: [
+      {
+        id: 'e1',
+        kind: 'character',
+        name: 'Alice',
+        pictures: [],
+        looks: [
+          {from: 'v1_future', description: 'Future disguise', pictures: ['image8']},
+          {from: 'v2_other', description: 'V2 costume', pictures: ['image7']},
+        ],
+        pins: [
+          {box: 'v1_future', frame: 8},
+          {box: 'v2_other', frame: 8},
+          {box: 'v1_mid', frame: 10},
+          {box: 'v1_early', frame: 12},
+        ],
+      },
+      {id: 'e2', kind: 'place', name: 'Studio', pictures: [], looks: [], pins: []},
+      {id: 'e3', kind: 'place', name: 'Alley', pictures: [], looks: [], pins: []},
+    ],
+  };
+
+  for (const memoryMode of ['framepack', 'cast']) {
+    const rep = assertPythonJsParity({
+      timeline: {
+        version: 1,
+        tracks: [{id: 'v1', type: 'video'}, {id: 'v2', type: 'video'}],
+        bible: outOfOrderBible,
+        boxes: [
+          {
+            id: 'v1_future',
+            track: 'v1',
+            start: 400,
+            frames: 56,
+            prompt: 'Future Alice.',
+            seed: 1,
+            cut: true,
+            new_scene: true,
+            schedule: {entities: ['e1'], place: 'e2'},
+          },
+          {
+            id: 'v1_mid',
+            track: 'v1',
+            start: 100,
+            frames: 56,
+            prompt: 'Alice mid shot.',
+            seed: 2,
+            cut: true,
+            new_scene: true,
+            schedule: {entities: ['e1'], place: 'e2'},
+          },
+          {
+            id: 'v2_other',
+            track: 'v2',
+            start: 50,
+            frames: 56,
+            prompt: 'V2 Alice.',
+            seed: 3,
+            cut: true,
+            schedule: {entities: ['e1'], place: 'e2'},
+          },
+          {
+            id: 'v1_early',
+            track: 'v1',
+            start: 0,
+            frames: 56,
+            prompt: 'Alice early shot.',
+            seed: 4,
+            cut: true,
+            schedule: {entities: ['e1'], place: 'e2'},
+          },
+          {
+            id: 'v1_target',
+            track: 'v1',
+            start: 200,
+            frames: 56,
+            prompt: 'Alice enters Alley.',
+            seed: 5,
+            cut: true,
+            new_scene: true,
+            memory: memoryMode,
+            schedule: {entities: ['e1'], place: 'e3'},
+          },
+        ],
+      },
+      steps: [{kind: 'box', id: 'v1_target', number: 5}],
+      box_statuses: {
+        v1_future: 'pending',
+        v1_mid: 'pending',
+        v2_other: 'pending',
+        v1_early: 'pending',
+        v1_target: 'pending',
+      },
+      context_frames: 39,
+    });
+    assert.deepEqual(
+      rep.warnings.filter((w) => w.kind === 'upstream_prerequisite_missing').map((w) => w.prev_box_id),
+      ['v1_mid'],
+      `${memoryMode} mode must select chronological pin v1_mid and ignore future v1_future and cross-track v2_other`,
+    );
+  }
+});
+
 function makeGateEditor(doc, hostOverrides = {}) {
   let rawText = JSON.stringify(doc);
   const queued = [];
@@ -1662,5 +1858,3 @@ test('Apply Safe Fixes + Cancel preserves applied fixes and leaves uncommitted c
   assert.equal(caseEdit.editor.state.boxes[1].frames, 150, 'uncommitted frames must remain unbaked');
   assert.equal(caseEdit.editor.state.boxes[1].trim_out, 75, 'uncommitted trim_out must remain unbaked');
 });
-
-
